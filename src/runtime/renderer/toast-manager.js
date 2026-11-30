@@ -10,7 +10,7 @@
  */
 
 const { buildOverlayChrome } = require('./ui-schema-renderer');
-const { _Promise, hardenReturnedPromise } = require('./promise-safe');
+const { hardenReturnedPromise } = require('./promise-safe');
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -322,7 +322,7 @@ function createToastAndDialogManager(
   }
 
   function openSimpleDialog(pluginMeta, mode, opts = {}) {
-    return hardenReturnedPromise(new _Promise((resolve) => {
+    return new Promise((resolve) => {
       const prevFocus = doc.activeElement || null;
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
@@ -465,15 +465,15 @@ function createToastAndDialogManager(
           inputEl.focus();
         } catch (_e) {}
       }
-    }));
+    });
   }
 
   function confirm(pluginMeta, opts) {
-    return openSimpleDialog(pluginMeta, 'confirm', typeof opts === 'string' ? { message: opts } : opts || {});
+    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'confirm', typeof opts === 'string' ? { message: opts } : opts || {}));
   }
 
   function prompt(pluginMeta, opts) {
-    return openSimpleDialog(pluginMeta, 'prompt', typeof opts === 'string' ? { message: opts } : opts || {});
+    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'prompt', typeof opts === 'string' ? { message: opts } : opts || {}));
   }
 
   function disposePlugin(pluginId) {

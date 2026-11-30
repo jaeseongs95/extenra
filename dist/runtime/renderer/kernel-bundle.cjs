@@ -6349,7 +6349,7 @@ module.exports = {
  */
 
 const { buildOverlayChrome } = require('./ui-schema-renderer');
-const { _Promise, hardenReturnedPromise } = require('./promise-safe');
+const { hardenReturnedPromise } = require('./promise-safe');
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -6661,7 +6661,7 @@ function createToastAndDialogManager(
   }
 
   function openSimpleDialog(pluginMeta, mode, opts = {}) {
-    return hardenReturnedPromise(new _Promise((resolve) => {
+    return new Promise((resolve) => {
       const prevFocus = doc.activeElement || null;
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
@@ -6804,15 +6804,15 @@ function createToastAndDialogManager(
           inputEl.focus();
         } catch (_e) {}
       }
-    }));
+    });
   }
 
   function confirm(pluginMeta, opts) {
-    return openSimpleDialog(pluginMeta, 'confirm', typeof opts === 'string' ? { message: opts } : opts || {});
+    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'confirm', typeof opts === 'string' ? { message: opts } : opts || {}));
   }
 
   function prompt(pluginMeta, opts) {
-    return openSimpleDialog(pluginMeta, 'prompt', typeof opts === 'string' ? { message: opts } : opts || {});
+    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'prompt', typeof opts === 'string' ? { message: opts } : opts || {}));
   }
 
   function disposePlugin(pluginId) {
@@ -11925,6 +11925,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return ok;
   }
 
+  function formatErrDetail(prefix, detail) {
+    return detail ? `${prefix} (${detail})` : prefix;
+  }
+
   function runBridgeConfigMutation(invokeFn, successMsg, t) {
     if (bridgeBusy) {
       return makeResolvedPromise(undefined);
@@ -11947,12 +11951,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
           flashMessage = successMsg;
           clearFlashLater();
         } else {
-          lastError = `${t.bridgeSaveError}${res?.reason ? ` (${res.reason})` : ''}`;
+          lastError = formatErrDetail(t.bridgeSaveError, res?.reason);
         }
         finish();
       },
       (err) => {
-        lastError = `${t.bridgeSaveError}${err?.message ? ` (${err.message})` : ''}`;
+        lastError = formatErrDetail(t.bridgeSaveError, err?.message);
         finish();
       }
     );
@@ -11973,7 +11977,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleRebuildBundle(t) {
-    if (!hostBridge || typeof hostBridge.rebuildRemoteBundle !== 'function' || rebuildBusy) {
+    if (typeof hostBridge?.rebuildRemoteBundle !== 'function' || rebuildBusy) {
       return makeResolvedPromise(undefined);
     }
     rebuildBusy = true;
@@ -11986,26 +11990,24 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge.rebuildRemoteBundle(),
       (res) => {
-        if (res?.state) {
-          lastState = res.state;
-        }
+        if (res?.state) lastState = res.state;
         if (res?.ok === true) {
-          flashMessage = `${t.rebuildSuccess}${res.buildSha8 ? ` (${res.buildSha8})` : ''}`;
+          flashMessage = formatErrDetail(t.rebuildSuccess, res.buildSha8);
           clearFlashLater();
         } else {
-          lastError = `${t.rebuildError}${res?.reason ? ` (${res.reason})` : ''}`;
+          lastError = formatErrDetail(t.rebuildError, res?.reason);
         }
         finish();
       },
       (err) => {
-        lastError = `${t.rebuildError}${err?.message ? ` (${err.message})` : ''}`;
+        lastError = formatErrDetail(t.rebuildError, err?.message);
         finish();
       }
     );
   }
 
   function handleToggleRemote(addon, nextEnabled, t) {
-    if (!hostBridge || typeof hostBridge.setRemoteAddonPreference !== 'function' || pendingToggleIds.has(addon.pluginId)) {
+    if (typeof hostBridge?.setRemoteAddonPreference !== 'function' || pendingToggleIds.has(addon.pluginId)) {
       return makeResolvedPromise(undefined);
     }
     pendingToggleIds.add(addon.pluginId);
@@ -12013,9 +12015,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     renderPanel();
     const finish = () => {
       pendingToggleIds.delete(addon.pluginId);
-      if (!disposed && isOpen) {
-        renderPanel();
-      }
+      if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
       () => hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled),
@@ -12025,12 +12025,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
           flashMessage = t.remotePrefsSaved;
           clearFlashLater();
         } else {
-          lastError = `${t.saveError}${res?.reason ? ` (${res.reason})` : ''}`;
+          lastError = formatErrDetail(t.saveError, res?.reason);
         }
         finish();
       },
       (err) => {
-        lastError = `${t.saveError}${err?.message ? ` (${err.message})` : ''}`;
+        lastError = formatErrDetail(t.saveError, err?.message);
         finish();
       }
     );
@@ -12601,7 +12601,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function refresh() {
-    if (disposed || !hostBridge || typeof hostBridge.getHostAdminState !== 'function') {
+    if (disposed || typeof hostBridge?.getHostAdminState !== 'function') {
       return makeResolvedPromise({ ok: false, reason: 'ERR_HOST_ADMIN_UNAVAILABLE' });
     }
     const lang = getLanguage();
@@ -12611,9 +12611,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (isOpen) renderPanel();
     const finish = () => {
       isLoading = false;
-      if (!disposed && isOpen) {
-        renderPanel();
-      }
+      if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
       () => hostBridge.getHostAdminState(),
@@ -12622,13 +12620,13 @@ function createHostSettingsUi(doc, win, opts = {}) {
           lastState = res;
           bridgeDraft = null;
         } else {
-          lastError = `${t.loadError}${res?.reason ? ` (${res.reason})` : ''}`;
+          lastError = formatErrDetail(t.loadError, res?.reason);
         }
         finish();
         return res;
       },
       (err) => {
-        lastError = `${t.loadError}${err?.message ? ` (${err.message})` : ''}`;
+        lastError = formatErrDetail(t.loadError, err?.message);
         finish();
         return { ok: false, reason: err?.message || String(err) };
       }
