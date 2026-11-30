@@ -27,6 +27,7 @@ const HOST_BRIDGE_PORT_REQUIRED_METHODS = _ObjectFreeze([
 const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'readConfigScope',
   'writeConfigScope',
+  'refreshConfigScope',
   'getHostAdminState',
   'setRemoteAddonPreference',
   'setHostLocale',
@@ -71,6 +72,7 @@ function wrapHostBridgePort(candidate) {
   const fnPing = candidate.ping;
   const fnReadConfigScope = typeof candidate.readConfigScope === 'function' ? candidate.readConfigScope : null;
   const fnWriteConfigScope = typeof candidate.writeConfigScope === 'function' ? candidate.writeConfigScope : null;
+  const fnRefreshConfigScope = typeof candidate.refreshConfigScope === 'function' ? candidate.refreshConfigScope : null;
   const fnGetHostAdminState = typeof candidate.getHostAdminState === 'function' ? candidate.getHostAdminState : null;
   const fnSetRemoteAddonPreference =
     typeof candidate.setRemoteAddonPreference === 'function' ? candidate.setRemoteAddonPreference : null;
@@ -115,6 +117,11 @@ function wrapHostBridgePort(candidate) {
   if (fnWriteConfigScope) {
     wrapped.writeConfigScope = function writeConfigScope(pluginId, scopeId, rawJson, opts) {
       return _ReflectApply(fnWriteConfigScope, candidate, [pluginId, scopeId, rawJson, opts]);
+    };
+  }
+  if (fnRefreshConfigScope) {
+    wrapped.refreshConfigScope = function refreshConfigScope(pluginId, scopeId) {
+      return _ReflectApply(fnRefreshConfigScope, candidate, [pluginId, scopeId]);
     };
   }
   if (fnGetHostAdminState) {

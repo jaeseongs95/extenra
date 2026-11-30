@@ -281,6 +281,7 @@ function createTestHost({
   uiSectionTargets = {},
   netHandler = null,
   configScopes = {},
+  onConfigScopeRefresh = null,
   initialSettings = {},
 } = {}) {
   const effectiveSurface = surface === 'remote-web' ? 'remote-web' : 'desktop';
@@ -322,10 +323,44 @@ function createTestHost({
       if (!rec) return Promise.resolve({ ok: false, scopeId, status: 'missing', data: null });
       return Promise.resolve({ ok: true, scopeId, status: 'ok', data: rec.data, sha256: rec.sha256 || 'mock-sha' });
     },
-    writeConfigScope: (_pid, scopeId, rawJson) => {
+    writeConfigScope: async (pid, scopeId, rawJson) => {
       const data = JSON.parse(rawJson);
-      scopeStore.set(scopeId, { data, sha256: 'updated-sha' });
-      return Promise.resolve({ ok: true, currentSha256: 'updated-sha', snapshot: { data } });
+      const prev = scopeStore.get(scopeId);
+      scopeStore.set(scopeId, { ...(prev && typeof prev === 'object' ? prev : {}), data, sha256: 'updated-sha' });
+      const baseRes = { ok: true, currentSha256: 'updated-sha', snapshot: { data } };
+      if (typeof onConfigScopeRefresh === 'function') {
+        const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'write' });
+        if (rr && typeof rr === 'object' && typeof rr.hostRefreshed === 'boolean') {
+          return {
+            ...baseRes,
+            hostRefreshed: rr.hostRefreshed,
+            hostRefreshReason: rr.hostRefreshed ? null : (rr.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED'),
+          };
+        }
+        return baseRes;
+      }
+      if (prev && typeof prev.hostRefreshed === 'boolean') {
+        return {
+          ...baseRes,
+          hostRefreshed: prev.hostRefreshed,
+          hostRefreshReason: prev.hostRefreshed ? null : (prev.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED'),
+        };
+      }
+      return baseRes;
+    },
+    refreshConfigScope: async (pid, scopeId) => {
+      if (typeof onConfigScopeRefresh === 'function') {
+        const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh' });
+        const ok = Boolean(rr && rr.hostRefreshed === true);
+        const reason = ok ? null : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
+        return { ok, scopeId, hostRefreshed: ok, hostRefreshReason: reason, reason };
+      }
+      const rec = scopeStore.get(scopeId);
+      if (rec && rec.hostRefreshed === false) {
+        const reason = rec.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+        return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: reason, reason };
+      }
+      return { ok: true, scopeId, hostRefreshed: true, hostRefreshReason: null, reason: null };
     },
     ...(hasLiveRemoteBridge
       ? {

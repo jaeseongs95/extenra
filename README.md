@@ -6,7 +6,16 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.10`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.11`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.11 (Main-Process Post-Write Host Refresh RPC & `configBridge.refresh()`)
+
+- **Feature / Fix: Immediate Host MCP Server Refresh After `antigravity:mcp-config` Writes**:
+  - Added generic, zero-dependency, vendor-independent loopback ConnectRPC post-write runner (`src/runtime/main/config-post-write-rpc.js`) and declared `postWriteRpc` on `antigravity:mcp-config` in `src/profiles/antigravity.js` (`POST https://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/RefreshMcpServers`, `{"shallow":false}`, 8s timeout).
+  - Resolves live Language Server port and admin CSRF token exclusively in Electron Main Process memory (`require.cache`), exposing zero tokens or World 0 access to plugins or renderers, and requiring zero new ASAR patches.
+  - Extended `configBridge.write()` responses on `postWriteRpc`-enabled scopes with `hostRefreshed` (`boolean`) and `hostRefreshReason` (`string | null`) across both Desktop IPC (`addon-host:v2:config-write`) and Remote Host Bridge (`POST /v1/config/write`), keeping file write `ok: true` even if best-effort refresh fails.
+  - Added manual/retry `ctx.configBridge.refresh(scopeId)` across Desktop IPC (`addon-host:v2:config-refresh`), Remote Host Bridge (`POST /v1/config/refresh`), renderer kernel/context, remote web adapters, and `@extenra/sdk` (`createTestHost` `onConfigScopeRefresh` + TypeScript definitions).
+  - Added regression coverage in `test/unit/v3311-config-post-write-refresh.test.js` (`TC-V3311-01..06`) while maintaining the strict `< 4096 B` thin shim budget.
 
 ## Key Updates in v3.3.10 (Promise Pollution Hardening, Zero-Exclusion SonarQube & Test Fitness Verification)
 

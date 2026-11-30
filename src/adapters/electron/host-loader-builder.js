@@ -84,6 +84,25 @@ function collectExecutableAddons(
   });
 }
 
+function arraysEqualStrings(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function compactConfigScopesForShim(scopes) {
+  if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes)) return {};
+  const out = {};
+  for (const [scopeId, raw] of Object.entries(scopes)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const entry = { ...raw };
+    if (entry.maxBytes === 262144) delete entry.maxBytes;
+    if (entry.maxPlugins === 128) delete entry.maxPlugins;
+    if (entry.maxBackups === 10) delete entry.maxBackups;
+    if (entry.ancestorSymlinkDepth === 2) delete entry.ancestorSymlinkDepth;
+    out[scopeId] = entry;
+  }
+  return out;
+}
+
 function compactUiSurfacesForShim(uiSurfaces, uiAnchors) {
   if (!uiSurfaces || typeof uiSurfaces !== 'object') return {};
   const out = {};
@@ -227,15 +246,15 @@ function serializeDeduplicatedConfigJs(obj) {
     expr = expr.split(frag).join(`...${varName}`);
   }
 
-  // 2. Deduplicate up to 2 shared base directory prefixes repeated across path values (e.g. long Windows/Linux CI paths)
-  for (let pass = 0; pass < 2; pass += 1) {
-    const varName = pass === 0 ? '_B' : '_B1';
+  // 2. Deduplicate up to 3 shared base directory prefixes repeated across path values (e.g. long Windows/Linux CI paths)
+  for (let pass = 0; pass < 3; pass += 1) {
+    const varName = pass === 0 ? '_B' : `_B${pass}`;
     const minCount = pass === 0 ? 3 : 2;
-    const minSavings = pass === 0 ? 40 : 20;
+    const minSavings = pass === 0 ? 40 : 12;
     const dirPrefixCounts = new Map();
     const matchedStrings = [];
     for (const lit of scanStringValueLiterals(expr)) {
-      if (lit.length < (pass === 0 ? 22 : 12)) continue;
+      if (lit.length < (pass === 0 ? 22 : 9)) continue;
       matchedStrings.push(lit);
       try {
         const val = JSON.parse(lit);
@@ -243,7 +262,8 @@ function serializeDeduplicatedConfigJs(obj) {
           const sep = val.includes('\\') ? '\\' : '/';
           let cut = val.lastIndexOf(sep);
           let depth = 0;
-          while (cut >= 12 && depth < 3) {
+          const minCut = pass === 0 ? 12 : 6;
+          while (cut >= minCut && depth < 3) {
             const dirPrefix = val.slice(0, cut);
             dirPrefixCounts.set(dirPrefix, (dirPrefixCounts.get(dirPrefix) || 0) + 1);
             cut = val.lastIndexOf(sep, cut - 1);
@@ -256,7 +276,7 @@ function serializeDeduplicatedConfigJs(obj) {
     let bestSavings = 0;
     for (const [prefix, count] of dirPrefixCounts.entries()) {
       if (count < minCount) continue;
-      const savings = count * prefix.length - (prefix.length + 20);
+      const savings = count * prefix.length - (prefix.length + 14);
       if (savings > bestSavings) {
         bestSavings = savings;
         bestPrefix = prefix;
@@ -276,12 +296,15 @@ function serializeDeduplicatedConfigJs(obj) {
       } catch (_e) {}
     }
     if (repMap.size < minCount) break;
-    baseDefs.push(
-      pass === 0
-        ? `const ${varName} = ${serializeSafeInlineJson(bestPrefix)};`
-        : `const ${varName}=${serializeSafeInlineJson(bestPrefix)};`
-    );
     expr = replaceStringValueLiterals(expr, repMap);
+    if (pass > 0 && expr.includes(`_B+${varName}`) && !expr.includes(`:${varName}`) && !expr.includes(`,${varName}`)) {
+      baseDefs.push(`${varName}=_B+${serializeSafeInlineJson(bestPrefix)}`);
+      expr = expr.split(`_B+${varName}`).join(varName);
+    } else if (pass === 0) {
+      baseDefs.push(`${varName} = ${serializeSafeInlineJson(bestPrefix)}`);
+    } else {
+      baseDefs.push(`${varName}=${serializeSafeInlineJson(bestPrefix)}`);
+    }
   }
 
   // 3. Deduplicate repeated non-key string value literals shared across defs & expr (e.g. uiAnchors & uiSurfaces selectors)
@@ -437,9 +460,8 @@ function serializeDeduplicatedConfigJs(obj) {
   expr = unquoteSafeObjectKeys(expr);
 
   const defs = [];
-  const merged = [...strBindings, ...arrBindings, ...objBindings];
+  const merged = [...baseDefs, ...strBindings, ...arrBindings, ...objBindings];
   if (merged.length > 0) defs.push(`const ${merged.join(',')};`);
-  if (baseDefs.length > 0) defs.push(...baseDefs);
 
   return { defs, expr };
 }
@@ -495,10 +517,7 @@ function buildHostLoaderScriptSource(
       paths.TRUST_POLICY_PATH || (loaderDir ? path.join(loaderDir, 'trust-policy.json') : null),
     ...(paths.REMOTE_PREFS_PATH ? { remotePrefsPath: paths.REMOTE_PREFS_PATH } : {}),
     ...(paths.REMOTE_DIST_DIR ? { remoteDistDir: paths.REMOTE_DIST_DIR } : {}),
-    configScopes:
-      resolvedConfigScopes && typeof resolvedConfigScopes === 'object' && !Array.isArray(resolvedConfigScopes)
-        ? resolvedConfigScopes
-        : {},
+    configScopes: compactConfigScopesForShim(resolvedConfigScopes),
     profile: {
       id: profile.id,
       ...(Array.isArray(profile.compatibleHostProfiles) ? { compatibleHostProfiles: profile.compatibleHostProfiles } : {}),
@@ -516,8 +535,12 @@ function buildHostLoaderScriptSource(
       windowOrigin: profile.windowOrigin || null,
       ...(profile.strictWindowOrigin ? { strictWindowOrigin: true } : {}),
       ...(profile.defaultSessionOnly === false ? { defaultSessionOnly: false } : {}),
-      allowedUrlProtocols: profile.allowedUrlProtocols || DEFAULT_ALLOWED_PROTOCOLS,
-      allowedUrlHosts: profile.allowedUrlHosts || DEFAULT_ALLOWED_HOSTS,
+      ...(Array.isArray(profile.allowedUrlProtocols) && !arraysEqualStrings(profile.allowedUrlProtocols, DEFAULT_ALLOWED_PROTOCOLS)
+        ? { allowedUrlProtocols: profile.allowedUrlProtocols }
+        : {}),
+      ...(Array.isArray(profile.allowedUrlHosts) && !arraysEqualStrings(profile.allowedUrlHosts, DEFAULT_ALLOWED_HOSTS)
+        ? { allowedUrlHosts: profile.allowedUrlHosts }
+        : {}),
       ...(profile.excludedUrlProtocols ? { excludedUrlProtocols: profile.excludedUrlProtocols } : {}),
       extraNoTranslateAttributes: profile.extraNoTranslateAttributes || [],
       uiAnchors: profile.uiAnchors || {},
@@ -551,10 +574,10 @@ function buildHostLoaderScriptSource(
   return `'use strict';
 // Auto-generated thin v${hostCfg.hostVersion} entry shim (${profile.patchMarker},${buildSha8}).
 const path=require('node:path');
-${cfgPrefix}const HOST_CFG=${cfgExpr};
+${cfgPrefix}const H=${cfgExpr};
 const RUNTIME_DIR=${runtimeLookupExpr};
-const j=(...p)=>path.join(RUNTIME_DIR,...p),rt=require(j('main','init-main.js')),cfg=()=>({...HOST_CFG,preloadBridgePath:j('preload','preload-bridge.cjs'),kernelBundlePath:j('renderer','kernel-bundle.cjs')});
-module.exports={HOST_CFG,RUNTIME_DIR,initMain:(a,d)=>rt.initMain(a,cfg(),d),createHostRuntimeController:d=>rt.createHostRuntimeController(cfg(),d),getBuildInfo:()=>({hostVersion:HOST_CFG.hostVersion,buildSha8:HOST_CFG.buildSha8,patchMarker:HOST_CFG.profile.patchMarker})};
+const j=(...p)=>path.join(RUNTIME_DIR,...p),rt=require(j('main','init-main.js')),cfg=()=>({...H,preloadBridgePath:j('preload','preload-bridge.cjs'),kernelBundlePath:j('renderer','kernel-bundle.cjs')});
+module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>rt.initMain(a,cfg(),d),createHostRuntimeController:d=>rt.createHostRuntimeController(cfg(),d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};
 `;
 }
 

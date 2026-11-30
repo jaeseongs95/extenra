@@ -808,6 +808,32 @@ function createRemoteHostBridge({
     });
   }
 
+  function refreshConfigScope(pluginId, scopeId) {
+    if (remoteTransport && typeof remoteTransport.refreshConfigScope === 'function' && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => remoteTransport.refreshConfigScope(pluginId, scopeId),
+        undefined,
+        (err) => {
+          recordErrorInternal(pluginId, `refresh_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+          return {
+            ok: false,
+            scopeId: String(scopeId || ''),
+            hostRefreshed: false,
+            hostRefreshReason: 'ERR_REMOTE_CONFIG_REFRESH_FAILED',
+            reason: 'ERR_REMOTE_CONFIG_REFRESH_FAILED',
+          };
+        }
+      );
+    }
+    return makeResolvedPromise({
+      ok: false,
+      scopeId: String(scopeId || ''),
+      hostRefreshed: false,
+      hostRefreshReason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
+      reason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
+    });
+  }
+
   function bindNetPlugin(pluginId, spec = {}) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return false;
     const httpsHosts = Array.isArray(spec && spec.httpsHosts) ? spec.httpsHosts.slice() : [];
@@ -1163,6 +1189,7 @@ function createRemoteHostBridge({
     ping,
     readConfigScope,
     writeConfigScope,
+    refreshConfigScope,
     getRemoteBridgeStatus,
     netFetch,
     secretsSet,

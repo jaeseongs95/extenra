@@ -600,6 +600,30 @@ function createRemoteHostTransport({
     return res.data;
   }
 
+  async function refreshConfigScope(pluginId, scopeId) {
+    if (!connected) {
+      return {
+        ok: false,
+        scopeId: String(scopeId || ''),
+        hostRefreshed: false,
+        hostRefreshReason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
+        reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
+      };
+    }
+    const res = await requestJson('POST', '/v1/config/refresh', { pluginId, scopeId });
+    if (!res.ok || !res.data) {
+      const reason = res.reason || 'ERR_REMOTE_CONFIG_REFRESH_FAILED';
+      return {
+        ok: false,
+        scopeId: String(scopeId || ''),
+        hostRefreshed: false,
+        hostRefreshReason: reason,
+        reason,
+      };
+    }
+    return res.data;
+  }
+
   async function netFetch(pluginId, url, init = {}) {
     if (!connected) {
       return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
@@ -688,6 +712,7 @@ function createRemoteHostTransport({
     saveSettings,
     readConfigScope,
     writeConfigScope,
+    refreshConfigScope,
     netFetch,
     secretsSet,
     secretsGet,

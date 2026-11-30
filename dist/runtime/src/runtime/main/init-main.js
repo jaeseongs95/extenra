@@ -206,6 +206,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   const configBridge = createConfigBridge({
     configScopes: cfg.configScopes || {},
     reservedFilePaths: reservedHostFiles,
+    ...(typeof deps.postWriteRpcRunner === 'function' ? { postWriteRpcRunner: deps.postWriteRpcRunner } : {}),
     recordDiag,
   });
 
@@ -497,7 +498,29 @@ function createHostRuntimeController(cfg, deps = {}) {
         if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
           opts.expectedSha256 = payload.expectedSha256;
         }
-        return configBridge.writeScopeForPlugin(binding.pluginId, binding, scopeId, rawJson, opts);
+        return configBridge.writeScopeForPluginWithRefresh(binding.pluginId, binding, scopeId, rawJson, opts);
+      });
+
+      ipcMain.handle(IPC_CHANNELS.CONFIG_REFRESH, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, scopeId: '', hostRefreshed: false, hostRefreshReason: 'ERR_INVALID_PAYLOAD', reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          const reason = check.reason || 'ERR_INVALID_PAYLOAD';
+          return { ok: false, scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '', hostRefreshed: false, hostRefreshReason: reason, reason };
+        }
+        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+        const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
+        if (!pluginId || !scopeId) {
+          return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_INVALID_PAYLOAD', reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+        const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
+        if (!binding) {
+          return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
+        }
+        return configBridge.refreshScopeForPlugin(binding.pluginId, binding, scopeId);
       });
 
       ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_STATE, (ev, payload) => {
