@@ -164,7 +164,7 @@ function matchesSimpleSelector(el, sel) {
   return _String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
 }
 
-function isInsideExcludedAncestor(el, excludeSelectors) {
+function buildExcludeList(excludeSelectors) {
   const allExcludes = ['[data-addon-host-ignore]', `[${SECTION_GROUP_ATTR}]`, ...DEFAULT_EXCLUDE_ANCESTORS];
   if (_ArrayIsArray(excludeSelectors)) {
     for (let i = 0; i < excludeSelectors.length; i += 1) {
@@ -173,6 +173,10 @@ function isInsideExcludedAncestor(el, excludeSelectors) {
       }
     }
   }
+  return allExcludes;
+}
+
+function isInsideExcludedAncestorList(el, allExcludes) {
   let cur = el;
   while (cur && cur.nodeType === 1) {
     for (let i = 0; i < allExcludes.length; i += 1) {
@@ -183,13 +187,13 @@ function isInsideExcludedAncestor(el, excludeSelectors) {
   return false;
 }
 
-function matchesHeadingText(rawText, headingTexts, allowCountSuffix) {
+function matchesHeadingText(rawText, headingSet, allowCountSuffix) {
   const txt = normalizeText(rawText);
   if (!txt || txt.length > MAX_LABEL_TEXT_LEN) return false;
-  if (headingTexts.includes(txt)) return true;
+  if (headingSet.has(txt)) return true;
   if (allowCountSuffix !== false) {
     const stripped = stripCountSuffix(txt);
-    if (stripped && headingTexts.includes(stripped)) return true;
+    if (stripped && headingSet.has(stripped)) return true;
   }
   return false;
 }
@@ -330,15 +334,14 @@ function resolveTargetMountPoint(doc, targetConfig) {
   if (headingTexts.length === 0 || !root || typeof root.querySelectorAll !== 'function') {
     return null;
   }
+  const headingSet = new _Set(headingTexts);
 
   const labelSelectorStr =
     _ArrayIsArray(targetConfig.labelSelectors) && targetConfig.labelSelectors.length > 0
       ? targetConfig.labelSelectors.filter((s) => typeof s === 'string' && s.trim()).join(', ')
       : DEFAULT_LABEL_SELECTORS;
   const allowCountSuffix = targetConfig.allowCountSuffix !== false;
-  const excludeAncestors = _ArrayIsArray(targetConfig.excludeAncestorSelectors)
-    ? targetConfig.excludeAncestorSelectors
-    : [];
+  const allExcludes = buildExcludeList(targetConfig.excludeAncestorSelectors);
 
   let candidates = [];
   try {
@@ -350,10 +353,10 @@ function resolveTargetMountPoint(doc, targetConfig) {
   const matched = [];
   for (let i = 0; i < candidates.length; i += 1) {
     const el = candidates[i];
-    if (!el || isInsideExcludedAncestor(el, excludeAncestors)) continue;
-    if (matchesHeadingText(el.textContent, headingTexts, allowCountSuffix)) {
-      matched.push(el);
-    }
+    if (!el) continue;
+    if (!matchesHeadingText(el.textContent, headingSet, allowCountSuffix)) continue;
+    if (isInsideExcludedAncestorList(el, allExcludes)) continue;
+    matched.push(el);
   }
   if (matched.length === 0) return null;
 
@@ -461,6 +464,22 @@ function createSectionActionRegistry(
     styleEl = el;
   }
 
+  function isMountedGroupLive(grp) {
+    if (!grp || !grp.parentNode || grp.isConnected === false || grp.parentNode.isConnected === false) {
+      return false;
+    }
+    const root = doc.body || doc.documentElement;
+    if (root) {
+      let cur = grp.parentNode;
+      while (cur) {
+        if (cur === root) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    return true;
+  }
+
   function isOwnedNode(node) {
     if (!node) return false;
     if (node === styleEl) return true;
@@ -472,11 +491,25 @@ function createSectionActionRegistry(
     return false;
   }
 
+  function isMutationIgnoredByTargets(targetNode) {
+    if (isOwnedNode(targetNode)) return true;
+    const activeTargets = new _Set();
+    for (const rec of _MapValues(items)) activeTargets.add(rec.target);
+    for (const target of activeTargets) {
+      const grp = _MapGet(mountedGroups, target);
+      if (isMountedGroupLive(grp)) continue;
+      const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+      const excludes = buildExcludeList(cfg && cfg.excludeAncestorSelectors);
+      if (!isInsideExcludedAncestorList(targetNode, excludes)) return false;
+    }
+    return true;
+  }
+
   function isSelfOnlyMutations(mutations) {
     if (!_ArrayIsArray(mutations) || mutations.length === 0) return false;
     for (let i = 0; i < mutations.length; i += 1) {
       const m = mutations[i];
-      if (!m || !isOwnedNode(m.target)) return false;
+      if (!m || !m.target || !isMutationIgnoredByTargets(m.target)) return false;
     }
     return true;
   }
@@ -631,46 +664,48 @@ function createSectionActionRegistry(
       ensureStyle();
 
       for (const [target, targetItems] of byTarget.entries()) {
-        const targetCfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
-        const mount = resolveTargetMountPoint(doc, targetCfg);
-        if (!mount || !mount.container) {
-          removeGroupForTarget(target);
-          continue;
-        }
-
         targetItems.sort((a, b) => {
           if (a.order !== b.order) return a.order - b.order;
           return a.seq - b.seq;
         });
 
         let grp = _MapGet(mountedGroups, target);
-        if (!grp || grp.parentNode !== mount.container) {
-          if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
-            try {
-              grp.parentNode.removeChild(grp);
-            } catch (_e) {}
+        if (!isMountedGroupLive(grp)) {
+          const targetCfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+          const mount = resolveTargetMountPoint(doc, targetCfg);
+          if (!mount || !mount.container) {
+            removeGroupForTarget(target);
+            continue;
           }
-          grp = doc.createElement('span');
-          grp.setAttribute(SECTION_GROUP_ATTR, target);
-          applyShieldAttrs(grp, extraNoTranslateAttributes);
 
-          if (
-            mount.insertPosition === 'before-node' &&
-            mount.referenceNode &&
-            mount.referenceNode.parentNode === mount.container &&
-            typeof mount.container.insertBefore === 'function'
-          ) {
-            mount.container.insertBefore(grp, mount.referenceNode);
-          } else if (
-            (mount.insertPosition === 'before-first-child' || mount.insertPosition === 'prepend') &&
-            mount.container.firstChild &&
-            typeof mount.container.insertBefore === 'function'
-          ) {
-            mount.container.insertBefore(grp, mount.container.firstChild);
-          } else if (typeof mount.container.appendChild === 'function') {
-            mount.container.appendChild(grp);
+          if (!grp || grp.parentNode !== mount.container) {
+            if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
+              try {
+                grp.parentNode.removeChild(grp);
+              } catch (_e) {}
+            }
+            grp = doc.createElement('span');
+            grp.setAttribute(SECTION_GROUP_ATTR, target);
+            applyShieldAttrs(grp, extraNoTranslateAttributes);
+
+            if (
+              mount.insertPosition === 'before-node' &&
+              mount.referenceNode &&
+              mount.referenceNode.parentNode === mount.container &&
+              typeof mount.container.insertBefore === 'function'
+            ) {
+              mount.container.insertBefore(grp, mount.referenceNode);
+            } else if (
+              (mount.insertPosition === 'before-first-child' || mount.insertPosition === 'prepend') &&
+              mount.container.firstChild &&
+              typeof mount.container.insertBefore === 'function'
+            ) {
+              mount.container.insertBefore(grp, mount.container.firstChild);
+            } else if (typeof mount.container.appendChild === 'function') {
+              mount.container.appendChild(grp);
+            }
+            _MapSet(mountedGroups, target, grp);
           }
-          _MapSet(mountedGroups, target, grp);
         }
 
         const desiredButtons = [];

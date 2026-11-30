@@ -842,3 +842,182 @@ test('TC-V335-SEC-07: section-action-registry avoids 30ms MutationObserver self-
 
   reg.dispose();
 });
+
+test('TC-V335-PERF-08: renderer hot-path optimizations skip redundant full-DOM scans, filter streaming mutations, keep style-manager linear, and cache theme-i18n CSS/snapshots', async () => {
+  const { validateSafeCssText, scopeCssToOwner } = require('../../src/runtime/renderer/style-manager');
+
+  // 1. section-action-registry: O(1) mounted fast-path + excluded-ancestor MO skip
+  const host1 = createTestHost({
+    surface: 'desktop',
+    uiSectionTargets: ANTIGRAVITY_HOST_PROFILE.uiSectionTargets,
+  });
+  const conv = host1.doc.createElement('div');
+  conv.setAttribute('data-testid', 'conversation-view');
+  const chatMsg = host1.doc.createElement('div');
+  const chatSpan = host1.doc.createElement('span');
+  chatSpan.textContent = 'Streaming token';
+  chatMsg.appendChild(chatSpan);
+  conv.appendChild(chatMsg);
+  host1.doc.body.appendChild(conv);
+
+  let saMoCb = null;
+  host1.win.MutationObserver = class PerfMO {
+    constructor(cb) {
+      saMoCb = cb;
+    }
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  };
+
+  const reg = createSectionActionRegistry(host1.doc, host1.win, {
+    uiSectionTargets: ANTIGRAVITY_HOST_PROFILE.uiSectionTargets,
+  });
+  reg.registerSectionAction('antigravity-mcp-manager', {
+    id: 'manage-mcp',
+    target: 'customizations.mcp-servers.header',
+    label: 'MCP',
+  });
+
+  let saQsaCount = 0;
+  const origBodyQsa = host1.doc.body.querySelectorAll.bind(host1.doc.body);
+  host1.doc.body.querySelectorAll = (...args) => {
+    saQsaCount += 1;
+    return origBodyQsa(...args);
+  };
+
+  // Streaming mutation inside excluded conversation-view must schedule 0 scans
+  saMoCb([{ type: 'childList', target: conv, addedNodes: [chatMsg], removedNodes: [] }]);
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(saQsaCount, 0);
+
+  // Mount target header, then repeated syncDomNow() calls must use O(1) live-group fast-path (0 qsa)
+  const page = host1.doc.createElement('div');
+  const row = host1.doc.createElement('div');
+  const h2 = host1.doc.createElement('h2');
+  h2.textContent = 'MCP 서버';
+  const rightActions = host1.doc.createElement('div');
+  const nativeBtn = host1.doc.createElement('button');
+  nativeBtn.textContent = '설정';
+  rightActions.appendChild(nativeBtn);
+  row.appendChild(h2);
+  row.appendChild(rightActions);
+  page.appendChild(row);
+  host1.doc.body.appendChild(page);
+  reg.syncDomNow();
+  assert.equal(reg.listSectionActions()[0].mounted, true);
+
+  const qsaAfterMount = saQsaCount;
+  for (let i = 0; i < 10; i += 1) reg.syncDomNow();
+  assert.equal(saQsaCount, qsaAfterMount);
+  // External mutation while mounted & live must also skip scheduling
+  saMoCb([{ type: 'childList', target: host1.doc.body, addedNodes: [], removedNodes: [] }]);
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(saQsaCount, qsaAfterMount);
+
+  // Detaching page invalidates live group so syncDomNow cleanly unmounts
+  host1.doc.body.removeChild(page);
+  reg.syncDomNow();
+  assert.equal(reg.listSectionActions()[0].mounted, false);
+  reg.dispose();
+
+  // 2. host-settings-ui: incremental MO filter skips unrelated streaming nodes & triggers on settings sidebar addition
+  const host2 = createTestHost({ locale: 'en' });
+  let hsMoCb = null;
+  host2.win.MutationObserver = class PerfHSMO {
+    constructor(cb) {
+      hsMoCb = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  const ui = createHostSettingsUi(host2.doc, host2.win, {
+    hostBridge: { getHostAdminState: async () => ({ ok: true, addons: [] }) },
+  });
+  ui.start();
+
+  let hsQsaCount = 0;
+  const origDocQsa = host2.doc.querySelectorAll.bind(host2.doc);
+  host2.doc.querySelectorAll = (...args) => {
+    hsQsaCount += 1;
+    return origDocQsa(...args);
+  };
+
+  // Unrelated chat node + ignored node must trigger 0 doc.querySelectorAll scans
+  const unrelatedDiv = host2.doc.createElement('div');
+  const copyBtn = host2.doc.createElement('button');
+  copyBtn.textContent = 'Copy';
+  unrelatedDiv.appendChild(copyBtn);
+  const ignoredDiv = host2.doc.createElement('div');
+  ignoredDiv.setAttribute('data-addon-host-ignore', 'true');
+  hsMoCb([
+    { type: 'childList', target: host2.doc.body, addedNodes: [unrelatedDiv, ignoredDiv], removedNodes: [] },
+  ]);
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(hsQsaCount, 0);
+
+  // Adding a settings sidebar node matching anchor labels triggers ensureMount cleanly
+  const modal = host2.doc.createElement('div');
+  modal.setMockRect({ left: 0, top: 0, width: 960, height: 640, right: 960, bottom: 640 });
+  const sidebar = host2.doc.createElement('div');
+  sidebar.setMockRect({ left: 0, top: 0, width: 220, height: 400, right: 220, bottom: 400 });
+  for (const label of ['General', 'Appearance']) {
+    const b = host2.doc.createElement('button');
+    b.textContent = label;
+    sidebar.appendChild(b);
+  }
+  const content = host2.doc.createElement('main');
+  content.setMockRect({ left: 220, top: 0, width: 740, height: 640, right: 960, bottom: 640 });
+  content.textContent = 'Settings content pane body text';
+  modal.appendChild(sidebar);
+  modal.appendChild(content);
+  host2.doc.body.appendChild(modal);
+  hsMoCb([{ type: 'childList', target: host2.doc.body, addedNodes: [modal], removedNodes: [] }]);
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(ui.isMounted(), true);
+
+  // While mounted and same language, MO records do not trigger redundant ensureMount scans
+  const qsaWhenMounted = hsQsaCount;
+  hsMoCb([{ type: 'childList', target: host2.doc.body, addedNodes: [unrelatedDiv], removedNodes: [] }]);
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(hsQsaCount, qsaWhenMounted);
+
+  // When mounted navElement disconnects, MO triggers cleanup
+  const mountedNav = Array.from(sidebar.childNodes).find(
+    (n) => n.getAttribute && n.getAttribute('data-addon-host-ignore') === 'true'
+  );
+  assert.ok(mountedNav);
+  mountedNav.isConnected = false;
+  hsMoCb([{ type: 'childList', target: host2.doc.body, addedNodes: [], removedNodes: [modal] }]);
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(ui.isMounted(), false);
+  ui.dispose();
+
+  // 3. style-manager: linear-time validation & scoping on large escaped CSS + top-level semicolon preservation
+  const rules = ['@layer base;'];
+  for (let i = 0; i < 400; i += 1) {
+    rules.push(`.card-\\3${i % 9} .btn-${i} { color: #e2e8f0; }`);
+  }
+  const bigCss = rules.join('\n');
+  const tStart = Date.now();
+  const valid = validateSafeCssText(bigCss, { scope: 'owner' });
+  const scoped = scopeCssToOwner(bigCss, 'perf-plugin');
+  const elapsedMs = Date.now() - tStart;
+  assert.equal(valid.ok, true);
+  assert.equal(scoped.includes('@layer base;'), true);
+  assert.equal(scoped.includes('[data-addon-host-owner="perf-plugin"] .card-\\30 .btn-0'), true);
+  assert.equal(elapsedMs < 1500, true, `Expected linear-time CSS validation/scoping, took ${elapsedMs}ms`);
+
+  // 4. theme-i18n: cached static CSS & frozen snapshots
+  const thHost = createTestHost();
+  thHost.doc.documentElement.setAttribute('data-theme', 'dark');
+  const th = createThemeAndI18n(thHost.doc, thHost.win);
+  assert.equal(th.buildTokenCss('dark'), th.buildTokenCss('dark'));
+  assert.equal(th.buildTokenCss('light'), th.buildTokenCss('light'));
+  assert.equal(th.getSnapshot(), th.getSnapshot());
+  thHost.doc.documentElement.setAttribute('data-theme', 'light');
+  assert.equal(th.getSnapshot().mode, 'light');
+  th.dispose();
+});

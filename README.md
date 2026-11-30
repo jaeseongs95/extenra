@@ -6,7 +6,17 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.5`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.6`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.6 (Renderer Hot-Path Performance Optimization & Node 24 CI Actions)
+
+- **Linear-Time CSS Sanitizer & Scoper (`style-manager.js`) — 127× Faster on Large Escaped Stylesheets**:
+  - Replaced repeated `O(R × N)` EOF `;` scans across `hasForbiddenOwnerSiblingSelector`, `hasForbiddenOwnerNesting`, and `scopeCssToOwner` with a single-pass `findNextTopLevelMatch` scanner, bounded hex-escape slices to 7 chars (`s.slice(i + 1, i + 8)`), and short-circuited clean CSS without comments/escapes/`url(`. Benchmark (10 × 95KB escaped CSS): `34,124ms → 268ms` (`-99.2%`).
+- **Zero-Scan Streaming Observers & O(1) Mounted Fast-Path (`section-action-registry.js`, `host-settings-ui.js`)**:
+  - Added an `O(depth)` live-group check (`isMountedGroupLive`) in `section-action-registry.js` (30 mounted `syncDomNow()` calls: `808ms → 0.24ms`, `querySelectorAll: 30 → 0`), ordered `O(1)` heading Set matching ahead of ancestor exclusion walks, and skipped `MutationObserver` timers for excluded streaming subtrees.
+  - Pre-indexed Settings anchor labels in `host-settings-ui.js` (`anchorTextToGroup` `Map`) and added vendor-neutral incremental mutation filtering (`mutationsMayAffectSettingsMount`), eliminating full-document scans during AI chat streaming (`qsa: 1 → 0` per tick).
+- **Zero-Allocation Theme Tokens (`theme-i18n.js`) & Node 24 CI Actions**:
+  - Cached static `DARK_TOKEN_CSS`/`LIGHT_TOKEN_CSS` and frozen snapshots (`10,000` calls: `121ms → 2.3ms`), added regression guard `TC-V335-PERF-08`, and upgraded `actions/checkout` & `actions/setup-node` to `@v7` (Node 24 runtime, zero deprecation warnings).
 
 ## Key Updates in v3.3.5 (Section-Action Observer Loop Fix, 90%+ Coverage & Git Flow SonarQube CI)
 
