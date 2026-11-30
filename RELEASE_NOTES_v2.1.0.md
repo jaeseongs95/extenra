@@ -1,47 +1,47 @@
-# Release Notes — `antigravity-native-addon-host` v2.1.0
+# Extenra v2.1.0 (2026-11-23)
 
-> **Language**: English | 한국어 (아래 포함)
+Adds a declarative, unidirectional read-only Host Settings File Bridge (`settingsBridge`) for trusted `AddonManifest.v2` plugins without requiring a host bundle re-patch.
 
-## English
+## Highlights
+- Introduced declarative `settingsBridge` support (`fileName`, `maxBytes`) for trusted plugins with SHA-256 approval.
+- Added real-time main-process file watching with SHA-256 deduplication and frozen snapshot pushes into World `998`.
+- Zero host bundle re-patch required; upgrade cleanly with `addon-host --upgrade`.
 
-### Highlights
+## What's Changed
 
-`antigravity-native-addon-host` `v2.1.0` adds a minimal, vendor-neutral, unidirectional read-only **Host Settings File Bridge (`settingsBridge`)** to `AddonManifest.v2` while preserving full `v1`/`v2` backward compatibility, zero new npm dependencies, and zero `app.asar` re-patching when upgrading from `v2.0.0`.
+### Security
+- Restricted `settingsBridge` strictly to `trusted` SHA-256-approved plugins and blocked reserved host filenames, path traversal, and symlinks.
+- Enforced host-token verification and deep-frozen snapshots on renderer settings updates.
 
-- **Declarative `settingsBridge` Contract (`schemas/addon-manifest.v2.schema.json`)**:
-  - Optional `settingsBridge: { fileName, maxBytes }` (`maxBytes` `1024..262144`, default `65536`) restricted to flat JSON filenames (`^[a-z0-9][a-z0-9._-]{1,63}\.json$`).
-  - Requires `trustLevel: "trusted"` and SHA-256 approval in `trust-policy.json` (`ERR_RESTRICTED_SETTINGS_BRIDGE_FORBIDDEN`).
-  - Blocks host-reserved filenames (`trust-policy.json`, `config.json`, `index.json`, `build-manifest.json`, `package.json`, `*.orig.json`) statically and at runtime, and enforces cross-plugin uniqueness in `SlotRegistry` (`ERR_DUPLICATE_SETTINGS_FILE`).
-- **Hardened Read-Only Watcher (`src/runtime/main/settings-bridge.js`)**:
-  - Reads strictly inside host-owned `HOST_DATA_DIR` (never `~/.gemini/config/plugins/`).
-  - Enforces symlink rejection (`lstatSync`), regular-file validation, `realpathSync` confinement, pre- and post-read size caps, and `parseSafeJson` prototype-pollution blocking.
-  - Uses a single debounced (`150ms`) `fs.watch` active only while trusted `settingsBridge` plugins are bound, deduplicating pushes by `(status, sha256, reason)` with monotonic `revision` and `updatedAt`.
-- **Unidirectional Authenticated World `998` Push (`renderer-injector.js` & `kernel.js`)**:
-  - Stages the initial deep-frozen snapshot inside `stagePluginHandle` before plugin execution (zero startup race).
-  - Delivers live updates via `hostToken`-authenticated `pushPluginSettings`, exposing `addonHost.getSettings()` and `addonHost.onSettingsChange(cb)` (auto-cleaned on `disposePlugin`) with **zero renderer-to-main write IPC** (`preload-bridge.cjs` unchanged).
-  - Survives dynamic loopback port rotations (where Chromium partitions `window.localStorage` per port) without fail-open defaults or shared World `0` / World `998` `localStorage` exposure.
-- **Zero-`app.asar`-Write Upgrade from `v2.0.0`**:
-  - When `ADDON_HOST_LOADER_V2` is already installed, `addon-host --upgrade` stages `runtime/<buildSha8>/`, atomically swaps `addon-host-loader.js`, and returns `asar.status: "ALREADY_INSTALLED"` with zero bytes written to `app.asar`.
+### Added
+- Added `settingsBridge` schema fields (`maxBytes` 1 KiB–256 KiB, default 64 KiB) and unique per-plugin filename collision detection.
+- Added reactive renderer subscription APIs with automatic teardown on plugin disposal.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v2.0.0...v2.1.0
 
 ---
 
-## 한국어
+# Extenra v2.1.0 (2026-11-23)
 
-### 주요 변경 사항
+호스트 번들 재패치 없이 신뢰된 `AddonManifest.v2` 플러그인을 위한 선언적 단방향 읽기 전용 설정 파일 브리지(`settingsBridge`)를 추가했습니다.
 
-`antigravity-native-addon-host` `v2.1.0`은 `v1`/`v2` 하위 호환성, 외부 의존성 0개 추가(0 new npm deps), `v2.0.0`에서의 `app.asar` 무수정 업그레이드를 유지하면서 벤더 중립·단방향·읽기 전용 **호스트 설정 파일 브리지(`settingsBridge`)**를 추가합니다.
+## 핵심 변경사항
+- SHA-256 승인을 거친 신뢰 플러그인용 선언적 `settingsBridge`(`fileName`, `maxBytes`) 계약을 추가했습니다.
+- SHA-256 중복 제거와 World `998` 동결 스냅샷 푸시를 지원하는 메인 프로세스 실시간 파일 감시기를 구현했습니다.
+- 호스트 번들 재패치 없이 `addon-host --upgrade`만으로 업그레이드할 수 있습니다.
 
-- **선언적 `settingsBridge` 계약 (`schemas/addon-manifest.v2.schema.json`)**:
-  - 선택 필드 `settingsBridge: { fileName, maxBytes }` (`maxBytes` `1024..262144`, 기본 `65536`)로 단일 평면 JSON 파일(`^[a-z0-9][a-z0-9._-]{1,63}\.json$`)을 선언할 수 있습니다.
-  - `trustLevel: "trusted"` 및 `trust-policy.json` SHA-256 승인이 필수입니다(`ERR_RESTRICTED_SETTINGS_BRIDGE_FORBIDDEN`).
-  - 호스트 예약 파일(`trust-policy.json`, `config.json`, `index.json`, `build-manifest.json`, `package.json`, `*.orig.json`)을 정적·런타임 모두 차단하고, `SlotRegistry`에서 플러그인 간 파일명 중복을 방지합니다(`ERR_DUPLICATE_SETTINGS_FILE`).
-- **하드닝된 읽기 전용 감시기 (`src/runtime/main/settings-bridge.js`)**:
-  - 호스트 소유 `HOST_DATA_DIR` 내부만 읽기 허용합니다(`~/.gemini/config/plugins/` 절대 제외).
-  - 심볼릭 링크 거부(`lstatSync`), 일반 파일 검증, `realpathSync` 경로 격리, 읽기 전·후 `maxBytes` 상한, `parseSafeJson` 프로토타입 오염 차단을 적용합니다.
-  - 활성 trusted 바인딩이 있을 때만 단일 디바운스(`150ms`) `fs.watch`를 구동하고 `(status, sha256, reason)` 기반 중복 제거와 단조 증가 `revision`을 제공합니다.
-- **단방향 인증 World `998` 푸시 (`renderer-injector.js` & `kernel.js`)**:
-  - 초기 deep-frozen 스냅샷을 플러그인 실행 전 `stagePluginHandle`로 선전달하여 초기 레이스를 제거합니다.
-  - 실시간 변경은 `hostToken` 인증 `pushPluginSettings`로 푸시하며, `addonHost.getSettings()` 및 `addonHost.onSettingsChange(cb)`(`disposePlugin` 시 자동 해제)를 제공합니다. Renderer → Main 쓰기 IPC는 열지 않습니다(`preload-bridge.cjs` 무변경).
-  - 동적 loopback 포트 회전으로 `window.localStorage`가 분리·초기화되는 환경에서도 설정이 유실되거나 fail-open 되지 않습니다.
-- **`v2.0.0`에서의 `app.asar` 무쓰기 업그레이드**:
-  - 이미 `ADDON_HOST_LOADER_V2`가 설치된 환경에서 `addon-host --upgrade` 실행 시 `runtime/<buildSha8>/` 스테이징과 `addon-host-loader.js` 원자적 교체만 수행하고 `app.asar`는 0바이트 수정(`ALREADY_INSTALLED`)으로 완료됩니다.
+## 상세 변경 내역
+
+### 보안 강화
+- `settingsBridge`를 SHA-256 승인을 받은 `trusted` 플러그인으로만 제한하고 예약 호스트 파일명, 경로 탈출 및 심볼릭 링크를 차단했습니다.
+- 렌더러 설정 스냅샷 전달 시 호스트 토큰 검증과 깊은 동결(deep-freeze) 보호를 적용했습니다.
+
+### 신규 기능
+- `settingsBridge` 스키마 필드(`maxBytes` 1 KiB~256 KiB, 기본 64 KiB) 및 플러그인 간 파일명 충돌 감지를 추가했습니다.
+- 플러그인 해제 시 자동 정리되는 반응형 렌더러 설정 구독 API를 추가했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v2.0.0...v2.1.0

@@ -1,25 +1,35 @@
-# Extenra v3.3.4
+# Extenra v3.3.4 (2026-11-27)
 
-## English
+Fixes header spacing on Desktop inline plugin Settings pages so the language switch never overlaps the native close button.
 
-### Bug Fixes
-- **Desktop Inline Settings Header Close-Button Clearance (`.ag-inline-header`)**:
-  - Added `padding-right: 36px;` to `.ag-inline-header` in `src/runtime/renderer/host-settings-ui.js` (matching Addon Manager's `.ah-header`).
-  - Prevents the host-owned `[ 한국어 | EN ]` locale switch on the right side of inline plugin Settings pages (both standard and compact/canvas modes) from overlapping Antigravity's native Settings modal close (`×`) button.
-- **Regression Test**:
-  - Extended `TC-V332-HEADER-LOCALE-06` in `test/unit/v330-ui-i18n-section-actions.test.js` to assert that the injected inline Settings stylesheet enforces `padding-right: 36px` on `.ag-inline-header`.
-- **Compatibility**:
-  - 100% backward-compatible patch release; Desktop thin shim (`addon-host-loader.js`) unchanged and strictly `< 4096 B`.
+## Highlights
+- Added right-side close-button clearance (`padding-right: 36px`) to Desktop inline Settings headers.
+- 100% backward-compatible patch release with unchanged thin desktop loader shim.
+
+## What's Changed
+
+### Fixed
+- Fixed overlap between the inline plugin Settings header `[한국어 | EN]` switch and the top-right native Settings close button.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v3.3.3...v3.3.4
 
 ---
 
-## 한국어
+# Extenra v3.3.4 (2026-11-27)
 
-### 결함 수정
-- **데스크톱 인라인 플러그인 설정 헤더 닫기(`×`) 버튼 겹침 수정 (`.ag-inline-header`)**:
-  - `src/runtime/renderer/host-settings-ui.js`의 `.ag-inline-header`에 Addon Manager(`.ah-header`)와 동일한 `padding-right: 36px;`를 추가했습니다.
-  - 일반 및 캔버스(`--compact`) 인라인 플러그인 설정 페이지 우측의 호스트 공용 `[ 한국어 | EN ]` 언어 전환 토글이 Antigravity 네이티브 설정 창 우상단의 닫기(`×`) 버튼과 겹치던 현상을 해소했습니다.
-- **회귀 테스트 추가**:
-  - `test/unit/v330-ui-i18n-section-actions.test.js` (`TC-V332-HEADER-LOCALE-06`)에 인라인 설정 ShadowRoot 스타일시트의 `.ag-inline-header` `padding-right: 36px` 회귀 검증을 추가했습니다.
-- **하위 호환성**:
-  - 기존 플러그인·프로필·CLI와 100% 하위 호환되는 패치 릴리스이며, 데스크톱 로더 심(`addon-host-loader.js`) 크기는 `< 4096 B`를 유지합니다.
+데스크톱 인라인 플러그인 설정 페이지에서 언어 전환기가 네이티브 닫기 버튼과 겹치지 않도록 헤더 우측 여백을 수정했습니다.
+
+## 핵심 변경사항
+- 데스크톱 인라인 설정 헤더에 우측 닫기 버튼 여유 공간(`padding-right: 36px`)을 추가했습니다.
+- 경량 데스크톱 로더 심 변경 없이 100% 하위 호환되는 패치 릴리즈입니다.
+
+## 상세 변경 내역
+
+### 버그 수정
+- 인라인 플러그인 설정 헤더의 `[한국어 | EN]` 언어 전환기와 우측 상단 네이티브 설정 닫기 버튼이 겹치던 문제를 수정했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v3.3.3...v3.3.4

@@ -1,23 +1,39 @@
-# Release Notes — `v3.0.4`
+# Extenra v3.0.4 (2026-11-26)
 
-## English
+Fixes modal viewport height clamping, internal scrolling in tall declarative dialogs, and automatic modal recentering when dynamic content resizes.
 
-### v3.0.4 Modal Viewport Clamping, Internal Scroll Propagation & Auto-Recentering
-- **Fix Broken `max-height` Inheritance Across `<dialog>` → `shadowHost` (`context-v3.js`, `ui-schema-renderer.js`)**:
-  - Sets `overflow: hidden; box-sizing: border-box` on modal `<dialog>` elements and propagates `max-height: inherit; width: 100%; display: flex; flex-direction: column; overflow: hidden` onto the inner `shadowHost` wrapper.
-  - Strengthens `SCHEMA_UI_CSS` (`:host`, `.ag-ui-shell`, `.ag-ui-header { flex: 0 0 auto }`, `.ag-ui-body { flex: 1 1 auto; min-height: 0; overflow-y: auto }`) so tall modals never overflow off the bottom of the viewport and always scroll cleanly inside `.ag-ui-body` while keeping header and bottom actions reachable.
-- **Auto-Recenter Modals After Late Content Mount / Dynamic Height Changes (`placement-engine.js`)**:
-  - `trackElementPlacement()` now attaches a re-entrancy-safe `ResizeObserver` (observing both the dialog/popover element and its inner wrapper) plus a post-mount `requestAnimationFrame` sync so Tier-3 modals populated after `openModal()` returns—or forms expanding dynamically (e.g., Local LLM options)—immediately recenter within viewport bounds without clipping below the bottom edge.
-  - Applies explicit `width` (clamped to `maxWidth`) consistently on `surface-center` placements.
+## Highlights
+- Propagated `max-height` cleanly through modal dialogs so tall forms scroll smoothly inside the modal body while keeping headers fixed.
+- Added re-entrancy-safe `ResizeObserver` recentering so modals stay centered after asynchronous content mounts.
+- Applied consistent clamped widths on `surface-center` overlays.
+
+## What's Changed
+
+### Fixed
+- Fixed broken `max-height` propagation across modal dialogs and Shadow DOM wrappers that could clip tall content.
+- Fixed modal off-center drift after late content mount or dynamic height changes.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v3.0.3...v3.0.4
 
 ---
 
-## 한국어
+# Extenra v3.0.4 (2026-11-26)
 
-### v3.0.4 모달 뷰포트 하단 잘림 수정 · 내부 스크롤 연결 · 자동 중앙 재배치
-- **`<dialog>` → `shadowHost` `max-height` 상속 단절 복구 (`context-v3.js`, `ui-schema-renderer.js`)**:
-  - 모달 `<dialog>`의 `overflow`를 `hidden`으로 바꾸고 중간 래퍼 `shadowHost`에 `max-height: inherit; width: 100%; display: flex; flex-direction: column; overflow: hidden`을 적용했습니다.
-  - `SCHEMA_UI_CSS`에 `:host` / `.ag-ui-shell` / `.ag-ui-header(flex: 0 0 auto)` / `.ag-ui-body(flex: 1 1 auto; min-height: 0; overflow-y: auto)` 제약을 연결해, 모달 높이가 뷰포트를 넘을 때 화면 아래로 잘려 나가지 않고 본문 내부에서 깔끔하게 스크롤됩니다.
-- **콘텐츠 지연 마운트·높이 변화 시 자동 중앙 재배치 (`placement-engine.js`)**:
-  - `trackElementPlacement()`에 재진입 방지 `ResizeObserver`와 첫 프레임 `requestAnimationFrame` 동기화를 추가해, `openModal()` 반환 직후 `bodyEl`에 DOM이 채워지거나 옵션 토글로 높이가 커져도 모달이 화면 정중앙·안전 여백 안에 자동 재배치되도록 수정했습니다.
-  - `surface-center` 배치에서도 명시 `width`(뷰포트 `maxWidth` 이내 클램프)가 일관 적용되도록 보강했습니다.
+모달 뷰포트 높이 제한, 긴 선언적 다이얼로그의 내부 스크롤 및 동적 콘텐츠 크기 변화 시 자동 중앙 재정렬을 수정했습니다.
+
+## 핵심 변경사항
+- 긴 폼에서 헤더가 고정된 채 본문만 부드럽게 스크롤되도록 모달 다이얼로그의 `max-height` 상속을 수정했습니다.
+- 비동기 콘텐츠가 늦게 마운트되더라도 모달이 중앙을 유지하도록 재진입 안전 `ResizeObserver` 재정렬을 추가했습니다.
+- `surface-center` 오버레이에 일관된 최대 너비 클램핑을 적용했습니다.
+
+## 상세 변경 내역
+
+### 버그 수정
+- 모달 다이얼로그와 Shadow DOM 래퍼 간 `max-height` 전달이 끊겨 긴 콘텐츠가 잘리던 문제를 수정했습니다.
+- 지연 마운트나 동적 높이 변경 후 모달 중앙 정렬이 어긋나던 문제를 수정했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v3.0.3...v3.0.4

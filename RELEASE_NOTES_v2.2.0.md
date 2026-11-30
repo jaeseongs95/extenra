@@ -1,49 +1,47 @@
-# antigravity-native-addon-host v2.2.0 Release Notes
+# Extenra v2.2.0 (2026-11-23)
 
-> **Language**: English | [한국어](#한국어-릴리스-노트)
+Introduces bi-directional `settingsBridge.saveSettings()` persistence for trusted plugins, centered modal portal positioning, and runtime reliability hardening.
 
-## English Release Notes
+## Highlights
+- Enabled trusted plugins declaring `settingsBridge` to persist validated JSON settings atomically through the main process.
+- Added centered modal positioning and backdrop alignment support in the modal portal.
+- Zero host bundle re-patch required over `v2.1.0`.
 
-### Overview
-`v2.2.0` is an additive, zero-`app.asar`-repatch release over `v2.1.0` that introduces **trusted `settingsBridge.saveSettings()` persistence**, fixes **top-layer `<dialog>` modal centering under app CSS resets**, and bundles all **multi-window reliability and World `998` primordial hardening** improvements.
+## What's Changed
 
-### What's New
-- **Trusted `settingsBridge.saveSettings()` IPC (`AddonManifest.v2`)**:
-  - Trusted (`trustLevel: "trusted"` + SHA-256 `trust-policy.json` pinned) renderer plugins declaring `settingsBridge` can now persist validated JSON settings via `addonHost.saveSettings(nextData)`.
-  - Main process enforces `verifyClaimedEvent`, `(wcId, pluginId)` trusted binding (`getTrustedSettingsBinding`), `HOST_DATA_DIR` path confinement, reserved-file and symlink rejection, `parseSafeJson` prototype-pollution blocking, `maxBytes` caps, atomic temp+rename writes with Windows `EBUSY`/`EPERM`/`EACCES` retries, and immediate multi-window snapshot broadcasts.
-  - Restricted plugins receive `ERR_SETTINGS_BRIDGE_NOT_DECLARED` and never gain write access.
-- **Centered Top-Layer Modal Portal (`modal-portal.js`)**:
-  - Replaces inline `marginTop` with `position: fixed; inset: 0; top: max(env(titlebar-area-height, 36px), 36px); margin: auto; width: fit-content; height: fit-content;` so plugin `<dialog>` modals center horizontally and vertically below the titlebar safe area even under Tailwind Preflight (`* { margin: 0 }`).
-- **Multi-Window Reliability, Lock Recovery & World `998` Primordial Hardening (`I1`, `I2`, `I4`, `I10`)**:
-  - Propagates file updates detected during joining-window `readSnapshotForPlugin` to existing windows with per-`wcId` delivery deduplication.
-  - Adds bounded Windows file-lock retry (`80ms → 160ms → 320ms`) and `fs.watch` exponential reconnect (`500ms → 5000ms`).
-  - Captures all critical JS primordials in `kernel.js` before plugin execution and enforces `trustLevel` isolation on `listActions()` / `invokeAction()`.
-  - Runs `onDispose` callbacks before marking handles disposed, re-aggregates `lifecycleStates` on window close, switches `before-quit` to `will-quit`, and preserves `[attr]` owner-prefixed CSS selectors.
+### Security
+- Enforced per-window trusted plugin binding, host data directory confinement, symlink checks, and payload size validation on `saveSettings()` writes.
+- Hardened modal portal and sibling shadow-root lifecycle isolation.
 
-### Upgrade Notes
-- Upgrading from `v2.0.0` or `v2.1.0` requires **zero `app.asar` re-patching** (`addon-host --upgrade` only updates the staged runtime in `~/.gemini/antigravity/runtime/<buildSha8>`).
-- Restart Antigravity Desktop after upgrading so Electron main/preload loads the new staged runtime.
+### Added
+- Added bi-directional `saveSettings()` IPC persistence with automatic snapshot broadcast to open windows.
+- Added centered modal layout support with LIFO Escape and focus restoration.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v2.1.0...v2.2.0
 
 ---
 
-## 한국어 릴리스 노트
+# Extenra v2.2.0 (2026-11-23)
 
-### 개요
-`v2.2.0`은 `v2.1.0` 대비 `app.asar` 재패치 없이 하위 호환으로 확장되는 마이너 릴리스로, **신뢰 플러그인 전용 `settingsBridge.saveSettings()` 원자적 저장 IPC**, **앱 CSS 리셋 환경에서의 `<dialog>` 모달 중앙 정렬 수정**, 그리고 **다중 창 안정성 및 World `998` 원시 객체 보안 경화**를 포함합니다.
+신뢰 플러그인을 위한 양방향 `settingsBridge.saveSettings()` 영구 저장, 중앙 정렬 모달 포털 배치 및 런타임 안정성 강화를 제공합니다.
 
-### 주요 변경 사항
-- **신뢰 `settingsBridge.saveSettings()` 양방향 영구 저장 IPC (`AddonManifest.v2`)**:
-  - `trustLevel: "trusted"` 및 `trust-policy.json` SHA-256 승인을 받은 렌더러 플러그인이 World `998`에서 `addonHost.saveSettings(nextData)`로 설정 JSON을 영구 저장할 수 있습니다.
-  - 메인 프로세스에서 `verifyClaimedEvent`, `(wcId, pluginId)` 신뢰 바인딩(`getTrustedSettingsBinding`), `HOST_DATA_DIR` 경로 격리, 예약 파일·심볼릭 링크 차단, `parseSafeJson` 프로토타입 오염 차단, `maxBytes` 상한, Windows `EBUSY`/`EPERM`/`EACCES` 락 재시도 원자적 쓰기, 그리고 모든 열린 창으로의 즉시 브로드캐스트를 강제합니다.
-  - `restricted` 플러그인은 쓰기 권한이 차단됩니다(`ERR_SETTINGS_BRIDGE_NOT_DECLARED`).
-- **Top-Layer 모달 포털 중앙 정렬 수정 (`modal-portal.js`)**:
-  - 인라인 `marginTop` 대신 `position: fixed; inset: 0; top: max(env(titlebar-area-height, 36px), 36px); margin: auto; width: fit-content; height: fit-content;`를 적용해 Tailwind Preflight(`* { margin: 0 }`) 환경에서도 모든 플러그인 모달이 타이틀바 아래 정중앙에 표시됩니다.
-- **다중 창 안정성·락 복구·World `998` 원시 객체 보안 경화 (`I1`, `I2`, `I4`, `I10`)**:
-  - 신규 창 진입 시 감지된 설정 변경을 기존 활성 창에도 즉시 전파하고 창별 중복 푸시를 제거했습니다.
-  - Windows 일시 파일 잠금 재시도(`80ms → 160ms → 320ms`) 및 `fs.watch` 지수 백오프 자동 재연결(`500ms → 5000ms`)을 추가했습니다.
-  - `kernel.js` 로드 시 핵심 JS 원시 객체를 사전 캡처하고 `listActions()`/`invokeAction()`에 `trustLevel` 경계를 적용했습니다.
-  - `onDispose` 선실행 후 폐기 마킹, 창 종료 시 `lifecycleStates` 재집계, `will-quit` 전환, `[attr]` 소유자 셀렉터 보존을 반영했습니다.
+## 핵심 변경사항
+- `settingsBridge`를 선언한 신뢰 플러그인이 메인 프로세스를 통해 검증된 JSON 설정을 원자적으로 저장할 수 있게 했습니다.
+- 모달 포털의 중앙 정렬 배치 및 배경 정렬 지원을 추가했습니다.
+- `v2.1.0` 대비 호스트 번들 재패치 없이 업그레이드할 수 있습니다.
 
-### 업그레이드 안내
-- `v2.0.0` / `v2.1.0`에서 업그레이드 시 **`app.asar` 재패치는 발생하지 않습니다**(`addon-host --upgrade`가 `~/.gemini/antigravity/runtime/<buildSha8>` 스테이징 런타임만 갱신합니다).
-- 업그레이드 후 Antigravity Desktop을 완전히 종료하고 재시작하면 새 런타임이 적용됩니다.
+## 상세 변경 내역
+
+### 보안 강화
+- `saveSettings()` 쓰기 시 창별 신뢰 플러그인 바인딩, 호스트 데이터 디렉터리 격리, 심볼릭 링크 차단 및 크기 검증을 강제했습니다.
+- 모달 포털과 형제 Shadow Root 간 생명주기 격리를 강화했습니다.
+
+### 신규 기능
+- 열린 창으로 스냅샷을 자동 브로드캐스트하는 양방향 `saveSettings()` IPC 영구 저장을 추가했습니다.
+- LIFO Escape 처리와 포커스 복원을 포함한 중앙 정렬 모달 배치를 추가했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v2.1.0...v2.2.0

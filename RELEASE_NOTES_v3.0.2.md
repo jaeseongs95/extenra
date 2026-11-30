@@ -1,25 +1,45 @@
-# Release Notes — `v3.0.2`
+# Extenra v3.0.2 (2026-11-26)
 
-## English
+Suppresses uninvited floating fallback statusbars on Desktop, anchors the Remote Web fallback statusbar to the bottom-right corner, and improves automatic light/dark theme detection.
 
-### v3.0.2 Desktop Floating Pill Suppression, Remote Web Bottom-Right Placement & Accurate Theme Detection
-- **Suppress Uninvited Floating Fallback Statusbar on Desktop (`surface === 'desktop'`)**:
-  - `src/runtime/renderer/kernel.js` now passes `surface: hostSurface` into `createStatusItemRegistry`.
-  - `src/runtime/renderer/status-item-registry.js` suppresses mounting `.ag-fallback-bar` (`[data-addon-host-fallback-statusbar]`) on Desktop when no `host.statusbar` v3 service is installed, so native Desktop windows are never cluttered with a stray floating pill (plugin settings belong in Desktop Settings; registered status items still work programmatically and auto-delegate whenever a `host.statusbar` provider registers).
-- **Anchor Remote Web Fallback Statusbar to Bottom-Right (`surface === 'remote-web'`)**:
-  - Moves `.ag-fallback-bar` from bottom-left (`left: 12px; bottom: 12px`) to bottom-right (`right: max(12px, env(safe-area-inset-right, 0px)); bottom: max(64px, calc(64px + env(safe-area-inset-bottom, 0px)));`) cleanly above the Remote Web `Addons` drawer pill, with dynamic theme CSS synchronization.
-- **Page Background Luminance Detection in `theme-i18n.js`**:
-  - `createThemeAndI18n().detectMode()` now inspects actual computed opaque background luminance on `document.body` / `document.documentElement` before falling back to `prefers-color-scheme: light`, preventing dark-mode host apps running on a Light-mode OS from rendering bright-white `--ag-surface` overlays, toasts, dialogs, or Remote Web pills.
+## Highlights
+- Suppressed floating fallback statusbars on Desktop so status items mount strictly in native status bar anchors.
+- Anchored the Remote Web fallback statusbar to the bottom-right corner with safe-area insets.
+- Improved `ctx.theme` light/dark detection using computed opaque page background luminance.
+
+## What's Changed
+
+### Changed
+- Moved Remote Web fallback statusbar placement from bottom-left to bottom-right with safe-area inset support.
+- Improved automatic theme mode detection by inspecting computed opaque background luminance.
+
+### Fixed
+- Prevented uninvited floating statusbar pills from appearing on Desktop surfaces.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v3.0.1...v3.0.2
 
 ---
 
-## 한국어
+# Extenra v3.0.2 (2026-11-26)
 
-### v3.0.2 데스크톱 플로팅 알약 제거 · Remote Web 우측 하단 배치 · 실제 배경 기반 테마 감지
-- **데스크톱 네이티브 앱(`surface === 'desktop'`) 플로팅 폴백 상태바 미표시**:
-  - `src/runtime/renderer/kernel.js`가 `createStatusItemRegistry`에 `surface: hostSurface`를 전달하도록 수정했습니다.
-  - `host.statusbar` v3 서비스가 없는 데스크톱 네이티브 앱에서 `status-item-registry.js`가 임의의 플로팅 `.ag-fallback-bar` DOM 알약을 화면에 띄우지 않습니다(설정은 데스크톱 Settings에 표시되며, 등록된 상태 항목의 API 조회·호출 및 추후 `host.statusbar` 자동 위임은 그대로 유지됩니다).
-- **Remote Web(`surface === 'remote-web'`) 폴백 상태바 우측 하단 배치**:
-  - `.ag-fallback-bar` 위치를 기존 좌측 하단(`left: 12px; bottom: 12px`)에서 Remote Web `Addons` 드로어 알약 바로 위 **우측 하단**(`right: max(12px, env(safe-area-inset-right, 0px)); bottom: max(64px, calc(64px + env(safe-area-inset-bottom, 0px)));`)으로 옮기고 테마 변경 시 스타일을 동기화합니다.
-- **`theme-i18n.js` 실제 페이지 배경 밝기 기반 다크/라이트 감지**:
-  - `detectMode()`가 OS `prefers-color-scheme: light`로 폴백하기 전에 `document.body` / `document.documentElement`의 실제 불투명 `backgroundColor` 휘도를 먼저 판별하도록 수정하여, Windows 라이트 모드 위에서 실행 중인 다크 테마 앱이 흰색 알약·토스트·모달로 튀어나오는 결함을 근본적으로 차단했습니다.
+데스크톱의 불필요한 플로팅 폴백 상태바를 억제하고, 원격 웹 폴백 상태바를 우측 하단으로 이동하며, 자동 라이트/다크 테마 감지를 개선했습니다.
+
+## 핵심 변경사항
+- 데스크톱에서 상태 항목이 네이티브 상태바 앵커에만 표시되도록 플로팅 폴백 상태바 마운트를 억제했습니다.
+- 원격 웹 폴백 상태바를 안전 영역 여백과 함께 우측 하단에 배치했습니다.
+- 계산된 불투명 페이지 배경 휘도를 기반으로 `ctx.theme` 라이트/다크 감지를 개선했습니다.
+
+## 상세 변경 내역
+
+### 개선 및 변경
+- 원격 웹 폴백 상태바 위치를 안전 영역 여백을 반영한 우측 하단으로 변경했습니다.
+- 계산된 불투명 배경 휘도를 검사하도록 자동 테마 감지를 개선했습니다.
+
+### 버그 수정
+- 데스크톱 화면에서 원치 않는 플로팅 상태바 알약 UI가 표시되던 문제를 수정했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v3.0.1...v3.0.2
