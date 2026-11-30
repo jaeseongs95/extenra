@@ -649,7 +649,7 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
     }
 
     // 4. SEC-09 AST & fallback token sink scanner catches obfuscated computed/indirect sinks and ignores comments
-    const cleanWithComment = '// innerHTML eval() new Function() document.write()\nconst msg = "safe";\n';
+    const cleanWithComment = '// innerHTML eval() new Function() document.write()\n/* eval() */\nconst msg = "safe\\"ok";\n';
     assert.equal(scanUnsafeSinksAst(cleanWithComment).ok, true);
     assert.equal(scanUnsafeSinksAst(cleanWithComment, { forceFallback: true }).ok, true);
 
@@ -660,6 +660,10 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
       '(0, eval)("1+1");',
       'const f = [].constructor.constructor("return 1");',
       'document["write"]("x");',
+      '/* unterminated block comment',
+      'const s = "unterminated string',
+      'function broken( { return 1; }',
+      'const extra = );',
     ]) {
       assert.equal(scanUnsafeSinksAst(badCode).ok, false, `Acorn AST must reject: ${badCode}`);
       assert.equal(scanUnsafeSinksAst(badCode, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${badCode}`);
