@@ -10,9 +10,41 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const FORBIDDEN_DOM_PROPS = new Set(['innerHTML', 'outerHTML', 'insertAdjacentHTML']);
+const FORBIDDEN_DOM_PROPS = new Set([
+  'innerHTML',
+  'outerHTML',
+  'insertAdjacentHTML',
+  'srcdoc',
+  'setHTMLUnsafe',
+  'parseHTMLUnsafe',
+  'createContextualFragment',
+]);
 const FORBIDDEN_DOC_METHODS = new Set(['write', 'writeln']);
 const FORBIDDEN_CALL_NAMES = new Set(['eval', 'Function']);
+const TIMER_CALL_NAMES = new Set(['setTimeout', 'setInterval']);
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'of',
+  'new',
+  'yield',
+  'await',
+]);
+const NON_REGEX_PREV_PUNCT = new Set([')', ']', '}']);
+
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
 
 function sha256File(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
@@ -64,8 +96,8 @@ function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, l
     if (!isInsideDir(rootReal, cursor)) {
       return { ok: false, error: `Resolved ${label} escapes root directory: ${rel}` };
     }
-    if (fs.existsSync(cursor)) {
-      const st = fs.lstatSync(cursor);
+    const st = lstatOrNull(cursor);
+    if (st) {
       if (st.isSymbolicLink()) {
         return { ok: false, error: `Symlink forbidden in ${label} path: ${rel}` };
       }
@@ -76,10 +108,10 @@ function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, l
   }
 
   if (mustExist) {
-    if (!fs.existsSync(cursor)) {
+    const targetStat = lstatOrNull(cursor);
+    if (!targetStat) {
       return { ok: false, error: `Missing ${label}: ${rel}` };
     }
-    const targetStat = fs.lstatSync(cursor);
     if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
       return { ok: false, error: `${label} must be a regular non-symlink file: ${rel}` };
     }
@@ -130,6 +162,81 @@ function extractMemberPropertyName(node) {
   return null;
 }
 
+function isDocumentNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'Identifier' && node.name === 'document') return true;
+  if (node.type === 'MemberExpression') {
+    return extractMemberPropertyName(node) === 'document';
+  }
+  return false;
+}
+
+function isFunctionLikeNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  return (
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression' ||
+    node.type === 'ClassExpression' ||
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'ClassDeclaration'
+  );
+}
+
+function checkAstMemberNode(node, violations) {
+  const prop = extractMemberPropertyName(node);
+  if (!prop) return;
+  if (FORBIDDEN_DOM_PROPS.has(prop)) {
+    violations.push(`Forbidden DOM HTML sink: ${prop}`);
+  }
+  if (FORBIDDEN_DOC_METHODS.has(prop) && isDocumentNode(node.object)) {
+    violations.push(`Forbidden document.${prop} sink`);
+  }
+  if (prop === 'eval' || prop === 'Function') {
+    violations.push(`Forbidden dynamic code sink member: ${prop}`);
+  }
+  if (prop === 'constructor') {
+    const obj = node.object;
+    if (obj && obj.type === 'MemberExpression' && extractMemberPropertyName(obj) === 'constructor') {
+      violations.push('Forbidden constructor.constructor escape sink');
+    } else if (isFunctionLikeNode(obj)) {
+      violations.push('Forbidden function.constructor escape sink');
+    }
+  }
+}
+
+function getTimerCallName(callee) {
+  if (!callee) return null;
+  if (callee.type === 'Identifier' && TIMER_CALL_NAMES.has(callee.name)) return callee.name;
+  if (callee.type === 'MemberExpression') {
+    const prop = extractMemberPropertyName(callee);
+    if (prop && TIMER_CALL_NAMES.has(prop)) return prop;
+  }
+  return null;
+}
+
+function checkAstCallNode(node, violations) {
+  const rawCallee = node.callee;
+  const callee = rawCallee && rawCallee.type === 'ChainExpression' ? rawCallee.expression : rawCallee;
+  if (!callee) return;
+  if (callee.type === 'Identifier' && FORBIDDEN_CALL_NAMES.has(callee.name)) {
+    violations.push(`Forbidden dynamic code sink: ${callee.name}`);
+  } else if (callee.type === 'SequenceExpression' && Array.isArray(callee.expressions)) {
+    const last = callee.expressions[callee.expressions.length - 1];
+    if (last && last.type === 'Identifier' && FORBIDDEN_CALL_NAMES.has(last.name)) {
+      violations.push(`Forbidden indirect dynamic code sink: ${last.name}`);
+    }
+  } else if (callee.type === 'MemberExpression' && extractMemberPropertyName(callee) === 'constructor') {
+    violations.push('Forbidden constructor() dynamic code sink');
+  }
+  const timerName = getTimerCallName(callee);
+  if (timerName && Array.isArray(node.arguments) && node.arguments.length > 0) {
+    const firstArg = node.arguments[0];
+    if (evalStaticStringNode(firstArg) !== null || (firstArg && firstArg.type === 'TemplateLiteral')) {
+      violations.push(`Forbidden string timer sink: ${timerName}`);
+    }
+  }
+}
+
 function scanWithAcornAst(acorn, source) {
   let ast;
   try {
@@ -149,34 +256,11 @@ function scanWithAcornAst(acorn, source) {
       return;
     }
     if (node.type === 'MemberExpression') {
-      const prop = extractMemberPropertyName(node);
-      if (prop && FORBIDDEN_DOM_PROPS.has(prop)) {
-        violations.push(`Forbidden DOM HTML sink: ${prop}`);
-      }
-      if (prop && FORBIDDEN_DOC_METHODS.has(prop)) {
-        const objName = node.object && node.object.type === 'Identifier' ? node.object.name : '';
-        if (objName === 'document') {
-          violations.push(`Forbidden document.${prop} sink`);
-        }
-      }
-      if (prop === 'eval' || prop === 'Function') {
-        violations.push(`Forbidden dynamic code sink member: ${prop}`);
-      }
-      if (prop === 'constructor' && node.object && node.object.type === 'MemberExpression') {
-        if (extractMemberPropertyName(node.object) === 'constructor') {
-          violations.push('Forbidden constructor.constructor escape sink');
-        }
-      }
+      checkAstMemberNode(node, violations);
     } else if (node.type === 'CallExpression' || node.type === 'NewExpression') {
-      const callee = node.callee;
-      if (callee && callee.type === 'Identifier' && FORBIDDEN_CALL_NAMES.has(callee.name)) {
-        violations.push(`Forbidden dynamic code sink: ${callee.name}`);
-      } else if (callee && callee.type === 'SequenceExpression' && Array.isArray(callee.expressions)) {
-        const last = callee.expressions[callee.expressions.length - 1];
-        if (last && last.type === 'Identifier' && FORBIDDEN_CALL_NAMES.has(last.name)) {
-          violations.push(`Forbidden indirect dynamic code sink: ${last.name}`);
-        }
-      }
+      checkAstCallNode(node, violations);
+    } else if (node.type === 'ImportExpression') {
+      violations.push('Forbidden dynamic import() sink');
     }
     for (const key of Object.keys(node)) {
       if (key === 'start' || key === 'end' || key === 'loc' || key === 'type') continue;
@@ -189,8 +273,8 @@ function scanWithAcornAst(acorn, source) {
 
 /**
  * Zero-dependency JS lexer fallback when acorn is absent in standalone `@extenra/sdk` installs.
- * Strips comments and parses string/template/identifier tokens so comments do not false-positive
- * while computed string sinks (`el['inner' + 'HTML']`, `globalThis['eval']`) are caught.
+ * Strips comments, handles regex literals, decodes hex/unicode string escapes, and tokenizes
+ * template literal `${...}` interpolations so obfuscated sinks are caught cleanly.
  */
 function readBlockComment(source, start) {
   const closeIdx = source.indexOf('*/', start + 2);
@@ -198,15 +282,36 @@ function readBlockComment(source, start) {
   return { nextIndex: closeIdx + 2, error: null };
 }
 
-function readStringLiteral(source, start) {
+function decodeEscape(source, backslashIdx) {
+  const next = source[backslashIdx + 1];
+  if (next === 'x' && /^[0-9a-fA-F]{2}/.test(source.slice(backslashIdx + 2, backslashIdx + 4))) {
+    return { ch: String.fromCodePoint(Number.parseInt(source.slice(backslashIdx + 2, backslashIdx + 4), 16)), step: 4 };
+  }
+  if (next === 'u' && source[backslashIdx + 2] === '{') {
+    const endBrace = source.indexOf('}', backslashIdx + 3);
+    const hex = endBrace > backslashIdx + 3 ? source.slice(backslashIdx + 3, endBrace) : '';
+    if (/^[0-9a-fA-F]+$/.test(hex)) {
+      const cp = Number.parseInt(hex, 16);
+      if (cp <= 0x10ffff) return { ch: String.fromCodePoint(cp), step: endBrace - backslashIdx + 1 };
+    }
+  }
+  if (next === 'u' && /^[0-9a-fA-F]{4}/.test(source.slice(backslashIdx + 2, backslashIdx + 6))) {
+    return { ch: String.fromCodePoint(Number.parseInt(source.slice(backslashIdx + 2, backslashIdx + 6), 16)), step: 6 };
+  }
+  const simple = { n: '\n', r: '\r', t: '\t', '0': '\0', '\\': '\\', "'": "'", '"': '"', '`': '`' };
+  return { ch: simple[next] !== undefined ? simple[next] : next, step: 2 };
+}
+
+function readQuotedString(source, start) {
   const quote = source[start];
   const n = source.length;
   let i = start + 1;
   let val = '';
   while (i < n && source[i] !== quote) {
     if (source[i] === '\\' && i + 1 < n) {
-      val += source[i + 1];
-      i += 2;
+      const esc = decodeEscape(source, i);
+      val += esc.ch;
+      i += esc.step;
     } else {
       val += source[i];
       i += 1;
@@ -216,35 +321,124 @@ function readStringLiteral(source, start) {
   return { nextIndex: i + 1, value: val, error: null };
 }
 
-function tokenizeJsFallback(source) {
-  const tokens = [];
-  let i = 0;
+function readTemplateSegment(source, start) {
   const n = source.length;
+  let i = start;
+  let val = '';
   while (i < n) {
     const ch = source[i];
-    if (/\s/.test(ch)) {
-      i += 1;
-    } else if (ch === '/' && source[i + 1] === '/') {
-      const nl = source.indexOf('\n', i + 2);
-      i = nl === -1 ? n : nl + 1;
-    } else if (ch === '/' && source[i + 1] === '*') {
-      const res = readBlockComment(source, i);
-      if (res.error) return { tokens, syntaxError: res.error };
-      i = res.nextIndex;
-    } else if (ch === '\'' || ch === '"' || ch === '`') {
-      const res = readStringLiteral(source, i);
-      if (res.error) return { tokens, syntaxError: res.error };
-      tokens.push({ type: 'string', value: res.value });
-      i = res.nextIndex;
-    } else if (/[A-Za-z_$]/.test(ch)) {
-      let end = i + 1;
-      while (end < n && /[A-Za-z0-9_$]/.test(source[end])) end += 1;
-      tokens.push({ type: 'ident', value: source.slice(i, end) });
-      i = end;
+    if (ch === '`') return { nextIndex: i + 1, value: val, hasExpr: false, error: null };
+    if (ch === '$' && source[i + 1] === '{') return { nextIndex: i + 2, value: val, hasExpr: true, error: null };
+    if (ch === '\\' && i + 1 < n) {
+      const esc = decodeEscape(source, i);
+      val += esc.ch;
+      i += esc.step;
     } else {
-      tokens.push({ type: 'punct', value: ch });
+      val += ch;
       i += 1;
     }
+  }
+  return { nextIndex: n, value: val, hasExpr: false, error: 'Unterminated template literal' };
+}
+
+function canStartRegex(prevTok) {
+  if (!prevTok) return true;
+  if (prevTok.type === 'punct') return !NON_REGEX_PREV_PUNCT.has(prevTok.value);
+  if (prevTok.type === 'ident') return REGEX_PREFIX_KEYWORDS.has(prevTok.value);
+  return false;
+}
+
+function readRegexLiteral(source, start) {
+  const n = source.length;
+  let i = start + 1;
+  let inClass = false;
+  while (i < n) {
+    const ch = source[i];
+    if (ch === '\n' || ch === '\r') return { nextIndex: i, error: 'Unterminated regex literal' };
+    if (ch === '\\' && i + 1 < n) {
+      i += 2;
+      continue;
+    }
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) {
+      i += 1;
+      while (i < n && /[a-z]/i.test(source[i])) i += 1;
+      return { nextIndex: i, error: null };
+    }
+    i += 1;
+  }
+  return { nextIndex: n, error: 'Unterminated regex literal' };
+}
+
+function pushTemplateTail(source, startIdx, tokens, braceKinds) {
+  const res = readTemplateSegment(source, startIdx);
+  if (res.error) return { nextIndex: startIdx, error: res.error };
+  tokens.push({ type: 'string', value: res.value });
+  if (res.hasExpr) {
+    tokens.push({ type: 'punct', value: '{' });
+    braceKinds.push('template');
+  }
+  return { nextIndex: res.nextIndex, error: null };
+}
+
+function readSlashToken(source, i, tokens) {
+  if (source[i + 1] === '/') {
+    const nl = source.indexOf('\n', i + 2);
+    return { nextIndex: nl === -1 ? source.length : nl + 1, error: null };
+  }
+  if (source[i + 1] === '*') {
+    return readBlockComment(source, i);
+  }
+  if (canStartRegex(tokens[tokens.length - 1])) {
+    const res = readRegexLiteral(source, i);
+    if (res.error) return res;
+    tokens.push({ type: 'regex', value: source.slice(i, res.nextIndex) });
+    return res;
+  }
+  tokens.push({ type: 'punct', value: '/' });
+  return { nextIndex: i + 1, error: null };
+}
+
+function readNextFallbackToken(source, i, tokens, braceKinds) {
+  const ch = source[i];
+  if (/\s/.test(ch)) return { nextIndex: i + 1, error: null };
+  if (ch === '/') return readSlashToken(source, i, tokens);
+  if (ch === '\'' || ch === '"') {
+    const res = readQuotedString(source, i);
+    if (!res.error) tokens.push({ type: 'string', value: res.value });
+    return res;
+  }
+  if (ch === '`') return pushTemplateTail(source, i + 1, tokens, braceKinds);
+  if (ch === '}' && braceKinds[braceKinds.length - 1] === 'template') {
+    braceKinds.pop();
+    tokens.push({ type: 'punct', value: '}' });
+    return pushTemplateTail(source, i + 1, tokens, braceKinds);
+  }
+  if (ch === '?' && source[i + 1] === '.' && !/[0-9]/.test(source[i + 2] || '')) {
+    tokens.push({ type: 'punct', value: '?.' });
+    return { nextIndex: i + 2, error: null };
+  }
+  if (/[A-Za-z_$]/.test(ch)) {
+    let end = i + 1;
+    while (end < source.length && /[A-Za-z0-9_$]/.test(source[end])) end += 1;
+    tokens.push({ type: 'ident', value: source.slice(i, end) });
+    return { nextIndex: end, error: null };
+  }
+  if (ch === '{') braceKinds.push('block');
+  else if (ch === '}' && braceKinds.length > 0) braceKinds.pop();
+  tokens.push({ type: 'punct', value: ch });
+  return { nextIndex: i + 1, error: null };
+}
+
+function tokenizeJsFallback(source) {
+  const tokens = [];
+  const braceKinds = [];
+  let i = 0;
+  while (i < source.length) {
+    const step = readNextFallbackToken(source, i, tokens, braceKinds);
+    if (step.error) return { tokens, syntaxError: step.error };
+    i = step.nextIndex;
   }
   return { tokens, syntaxError: null };
 }
@@ -267,6 +461,81 @@ function checkDelimiterBalance(tokens) {
   return stack.length > 0 ? `Unclosed delimiter (expected '${stack[stack.length - 1]}')` : null;
 }
 
+function isDotPunct(tok) {
+  return Boolean(tok && tok.type === 'punct' && (tok.value === '.' || tok.value === '?.'));
+}
+
+function getCallOpenIndex(tokens, idx) {
+  const next = tokens[idx + 1];
+  if (next && next.type === 'punct' && next.value === '(') return idx + 1;
+  if (next && next.type === 'punct' && next.value === '?.' && tokens[idx + 2] && tokens[idx + 2].value === '(') {
+    return idx + 2;
+  }
+  return -1;
+}
+
+function checkFallbackIdent(tokens, i, violations) {
+  const tok = tokens[i];
+  const prev = i > 0 ? tokens[i - 1] : null;
+  const next = i + 1 < tokens.length ? tokens[i + 1] : null;
+  const callOpenIdx = getCallOpenIndex(tokens, i);
+  if (FORBIDDEN_DOM_PROPS.has(tok.value) && isDotPunct(prev)) {
+    violations.push(`Forbidden DOM HTML sink: ${tok.value}`);
+  }
+  if (tok.value === 'document' && isDotPunct(next)) {
+    const member = tokens[i + 2];
+    if (member && member.type === 'ident' && FORBIDDEN_DOC_METHODS.has(member.value)) {
+      violations.push(`Forbidden document.${member.value} sink`);
+    }
+  }
+  if (FORBIDDEN_CALL_NAMES.has(tok.value) && (callOpenIdx !== -1 || (next && next.value === ')') || isDotPunct(prev))) {
+    violations.push(`Forbidden dynamic code sink: ${tok.value}`);
+  }
+  if (tok.value === 'import' && callOpenIdx !== -1) {
+    violations.push('Forbidden dynamic import() sink');
+  }
+  if (TIMER_CALL_NAMES.has(tok.value) && callOpenIdx !== -1) {
+    const firstArg = tokens[callOpenIdx + 1];
+    if (firstArg && firstArg.type === 'string') {
+      violations.push(`Forbidden string timer sink: ${tok.value}`);
+    }
+  }
+  if (tok.value === 'constructor') {
+    const chainedCtor = isDotPunct(next) && tokens[i + 2] && tokens[i + 2].value === 'constructor';
+    if (chainedCtor || callOpenIdx !== -1) {
+      violations.push('Forbidden constructor escape sink');
+    }
+  }
+}
+
+function checkFallbackComputed(tokens, i, violations) {
+  const prev = i > 0 ? tokens[i - 1] : null;
+  const owner = prev && prev.value === '?.' && i > 1 ? tokens[i - 2] : prev;
+  let j = i + 1;
+  let combined = '';
+  let isStaticStr = false;
+  while (j < tokens.length && tokens[j].value !== ']') {
+    if (tokens[j].type === 'string') {
+      combined += tokens[j].value;
+      isStaticStr = true;
+    } else if (tokens[j].value !== '+') {
+      isStaticStr = false;
+      break;
+    }
+    j += 1;
+  }
+  if (!isStaticStr || !tokens[j] || tokens[j].value !== ']') return;
+  if (FORBIDDEN_DOM_PROPS.has(combined)) {
+    violations.push(`Forbidden computed DOM HTML sink: ${combined}`);
+  } else if (FORBIDDEN_CALL_NAMES.has(combined)) {
+    violations.push(`Forbidden computed dynamic code sink: ${combined}`);
+  } else if (FORBIDDEN_DOC_METHODS.has(combined) && owner && owner.value === 'document') {
+    violations.push(`Forbidden computed document.${combined} sink`);
+  } else if (combined === 'constructor' && getCallOpenIndex(tokens, j) !== -1) {
+    violations.push('Forbidden computed constructor escape sink');
+  }
+}
+
 function scanWithTokenFallback(source) {
   const { tokens, syntaxError } = tokenizeJsFallback(source);
   if (syntaxError) {
@@ -279,53 +548,10 @@ function scanWithTokenFallback(source) {
   const violations = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    const prev = i > 0 ? tokens[i - 1] : null;
-    const next = i + 1 < tokens.length ? tokens[i + 1] : null;
     if (tok.type === 'ident') {
-      if (FORBIDDEN_DOM_PROPS.has(tok.value) && prev && prev.value === '.') {
-        violations.push(`Forbidden DOM HTML sink: ${tok.value}`);
-      }
-      if (tok.value === 'document' && next && next.value === '.') {
-        const member = tokens[i + 2];
-        if (member && member.type === 'ident' && FORBIDDEN_DOC_METHODS.has(member.value)) {
-          violations.push(`Forbidden document.${member.value} sink`);
-        }
-      }
-      if (FORBIDDEN_CALL_NAMES.has(tok.value) && next && (next.value === '(' || next.value === ')')) {
-        violations.push(`Forbidden dynamic code sink: ${tok.value}`);
-      }
-      if (
-        tok.value === 'constructor' &&
-        next &&
-        next.value === '.' &&
-        tokens[i + 2] &&
-        tokens[i + 2].value === 'constructor'
-      ) {
-        violations.push('Forbidden constructor.constructor escape sink');
-      }
+      checkFallbackIdent(tokens, i, violations);
     } else if (tok.type === 'punct' && tok.value === '[') {
-      let j = i + 1;
-      let combined = '';
-      let isStaticStr = false;
-      while (j < tokens.length && tokens[j].value !== ']') {
-        if (tokens[j].type === 'string') {
-          combined += tokens[j].value;
-          isStaticStr = true;
-        } else if (tokens[j].value !== '+') {
-          isStaticStr = false;
-          break;
-        }
-        j += 1;
-      }
-      if (isStaticStr && tokens[j] && tokens[j].value === ']') {
-        if (FORBIDDEN_DOM_PROPS.has(combined)) {
-          violations.push(`Forbidden computed DOM HTML sink: ${combined}`);
-        } else if (FORBIDDEN_CALL_NAMES.has(combined)) {
-          violations.push(`Forbidden computed dynamic code sink: ${combined}`);
-        } else if (FORBIDDEN_DOC_METHODS.has(combined) && prev && prev.value === 'document') {
-          violations.push(`Forbidden computed document.${combined} sink`);
-        }
-      }
+      checkFallbackComputed(tokens, i, violations);
     }
   }
   return { ok: violations.length === 0, violations };
@@ -475,8 +701,8 @@ function cmdBuildOrPack(targetDir, mode = 'build') {
   if (!check.ok) return { ...check, command: mode };
   const dir = path.resolve(targetDir || '.');
   const distDir = path.join(dir, 'dist');
-  if (fs.existsSync(distDir)) {
-    const distStat = fs.lstatSync(distDir);
+  const distStat = lstatOrNull(distDir);
+  if (distStat) {
     if (distStat.isSymbolicLink() || !distStat.isDirectory()) {
       return { ok: false, command: mode, errors: ['dist directory must be a non-symlink directory'] };
     }
@@ -492,7 +718,14 @@ function cmdBuildOrPack(targetDir, mode = 'build') {
       rendererSha256: check.rendererSha256,
     },
   };
-  fs.writeFileSync(path.join(distDir, 'addon-manifest.json'), JSON.stringify(outManifest, null, 2) + '\n', 'utf8');
+  const outManifestCheck = resolveContainedRelativePath(distDir, 'addon-manifest.json', {
+    mustExist: false,
+    label: 'dist addon-manifest.json',
+  });
+  if (!outManifestCheck.ok) {
+    return { ok: false, command: mode, errors: [outManifestCheck.error] };
+  }
+  fs.writeFileSync(outManifestCheck.resolvedPath, JSON.stringify(outManifest, null, 2) + '\n', 'utf8');
   if (rendererRel) {
     const srcCheck = resolveContainedRelativePath(dir, rendererRel, {
       mustExist: true,
@@ -512,7 +745,14 @@ function cmdBuildOrPack(targetDir, mode = 'build') {
     fs.mkdirSync(path.dirname(dstCheck.resolvedPath), { recursive: true });
     fs.copyFileSync(srcCheck.resolvedPath, dstCheck.resolvedPath);
   }
-  const shaPath = path.join(distDir, 'SHA256SUMS.txt');
+  const shaCheck = resolveContainedRelativePath(distDir, 'SHA256SUMS.txt', {
+    mustExist: false,
+    label: 'dist SHA256SUMS.txt',
+  });
+  if (!shaCheck.ok) {
+    return { ok: false, command: mode, errors: [shaCheck.error] };
+  }
+  const shaPath = shaCheck.resolvedPath;
   const lines = [];
   if (check.rendererSha256 && rendererRel) {
     lines.push(`${check.rendererSha256}  ${rendererRel}`);

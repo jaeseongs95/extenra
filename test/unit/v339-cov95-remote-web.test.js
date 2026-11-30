@@ -2065,7 +2065,8 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   });
   assert.equal(peerBoot.ok, true);
   assert.equal(peerBoot.peerCoexist, true);
-  peerBoot.controller.drawerUi.setOpen(true);
+  assert.ok(peerBoot.controller && peerBoot.controller.drawerUi);
+  ctrl.drawerUi.setOpen(true);
   assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), false);
   peerBoot.controller.drawerUi.setOpen(false);
   assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), true);
@@ -2853,8 +2854,12 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
     ],
   });
   assert.equal(peerBoot.ok, true);
-  peerBoot.controller.drawerUi.setOpen(true);
-  const peerTabCard = sr.querySelector('[data-settings-tab-id="peer-t1"]');
+  assert.ok(peerBoot.controller && peerBoot.controller.drawerUi);
+  ctrl.drawerUi.setOpen(true);
+  const drawerHostEl = doc.getElementById('remote-addon-host-drawer-root');
+  const peerTabCard =
+    sr.querySelector('[data-settings-tab-id="peer-t1"]') ||
+    (drawerHostEl && drawerHostEl.querySelector('[data-settings-tab-id="peer-t1"]'));
   assert.ok(peerTabCard);
   peerTabCard.click({ isTrusted: true });
   assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), true);

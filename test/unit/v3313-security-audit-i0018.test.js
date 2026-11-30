@@ -493,13 +493,9 @@ test('TC-SEC-02: Remote Web removes window.__remoteAddonHost_*, seals registerAd
   vm.runInContext(bundleSrc, ctx);
   assert.equal(ctx.GM_getValue, undefined, 'globalThis.GM_getValue MUST be masked immediately after bundle init');
   assert.equal(ctx.GM_xmlhttpRequest, undefined, 'globalThis.GM_xmlhttpRequest MUST be masked immediately after bundle init');
-  const vmBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost({
-    doc: vmDoc,
-    win: vmWin,
-    mountDrawer: false,
-    mountFallbackDock: false,
-  });
+  const vmBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
   assert.equal(vmBoot.ok, true);
+  assert.equal(vmBoot.controller, null, 'W6-02: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
   assert.deepEqual({ ...ctx.__probeResult }, {
     lexicalGmGet: 'undefined',
     globalGmGet: 'undefined',
@@ -508,7 +504,6 @@ test('TC-SEC-02: Remote Web removes window.__remoteAddonHost_*, seals registerAd
     winCtrl: 'undefined',
     hasBridgeCtor: false,
   });
-  vmBoot.controller.dispose();
 });
 
 test('TC-SEC-03: MV3 declares storage permission, uses chrome.storage.local, and NEVER persists Bearer tokens or HTTPS allowlists in window.localStorage', async () => {
@@ -876,4 +871,485 @@ test('TC-SEC-08 & TC-SEC-09(LAN): event-bus reserves host:* for __host__ and rem
     if (srv) await srv.close();
     fs.rmSync(distDir, { recursive: true, force: true });
   }
+});
+
+// ============================================================================
+// Wave 6 Independent Re-Audit Exploit Regression Suite (TC-W6-01 .. TC-W6-07)
+// ============================================================================
+
+test('TC-W6-01: host-settings-ui captures DOM/Event primordials before addon execution and defeats prototype hijacking + fake {isTrusted:true} events', async () => {
+  const _evTypeBrand = new WeakMap();
+  const _evTrustedBrand = new WeakMap();
+  const _evCurrentTargetBrand = new WeakMap();
+
+  class NativeEvent {
+    constructor(type, trusted = false) {
+      _evTypeBrand.set(this, String(type));
+      _evTrustedBrand.set(this, Boolean(trusted));
+      _evCurrentTargetBrand.set(this, null);
+    }
+    get type() {
+      if (!_evTypeBrand.has(this)) throw new TypeError('Illegal invocation');
+      return _evTypeBrand.get(this);
+    }
+    get isTrusted() {
+      if (!_evTrustedBrand.has(this)) throw new TypeError('Illegal invocation');
+      return _evTrustedBrand.get(this);
+    }
+    get currentTarget() {
+      if (!_evCurrentTargetBrand.has(this)) throw new TypeError('Illegal invocation');
+      return _evCurrentTargetBrand.get(this);
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  }
+
+  class NativeEventTarget {
+    constructor() {
+      this._listeners = new Map();
+    }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this._listeners.get(type) || [];
+      this._listeners.set(type, list.filter((f) => f !== fn));
+    }
+    dispatchNative(ev) {
+      _evCurrentTargetBrand.set(ev, this);
+      for (const fn of (this._listeners.get(ev.type) || []).slice()) fn(ev);
+    }
+  }
+
+  class NativeNode extends NativeEventTarget {
+    constructor(tag = 'DIV') {
+      super();
+      this.tagName = String(tag).toUpperCase();
+      this.nodeType = 1;
+      this.children = [];
+      this.parentElement = null;
+      this.parentNode = null;
+      this.isConnected = true;
+      this._attrs = new Map();
+      this.style = { setProperty() {}, removeProperty() {} };
+      this.textContent = '';
+      this.className = '';
+    }
+    get firstChild() {
+      return this.children[0] || null;
+    }
+    appendChild(ch) {
+      if (ch.parentNode && ch.parentNode !== this) ch.parentNode.removeChild(ch);
+      ch.parentNode = this;
+      ch.parentElement = this;
+      this.children.push(ch);
+      return ch;
+    }
+    removeChild(ch) {
+      const i = this.children.indexOf(ch);
+      if (i !== -1) this.children.splice(i, 1);
+      ch.parentNode = null;
+      ch.parentElement = null;
+      return ch;
+    }
+    insertBefore(ch, ref) {
+      const i = ref ? this.children.indexOf(ref) : -1;
+      if (i === -1) return this.appendChild(ch);
+      ch.parentNode = this;
+      ch.parentElement = this;
+      this.children.splice(i, 0, ch);
+      return ch;
+    }
+    setAttribute(k, v) {
+      this._attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this._attrs.has(k) ? this._attrs.get(k) : null;
+    }
+    removeAttribute(k) {
+      this._attrs.delete(k);
+    }
+    contains(other) {
+      if (other === this) return true;
+      return this.children.some((c) => c.contains && c.contains(other));
+    }
+    getBoundingClientRect() {
+      return this._rect || { left: 0, top: 0, width: 220, height: 36, right: 220, bottom: 36 };
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
+          else if (sel.includes('button') && (c.tagName === 'BUTTON' || c.tagName === 'A')) out.push(c);
+          else if (sel.startsWith('[') && sel.endsWith(']') && typeof c.getAttribute === 'function') {
+            const inner = sel.slice(1, -1);
+            const eq = inner.indexOf('=');
+            const k = eq === -1 ? inner : inner.slice(0, eq).trim();
+            const v = eq === -1 ? null : inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+            if (v === null ? c.getAttribute(k) !== null : c.getAttribute(k) === v) out.push(c);
+          }
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  class NativeElement extends NativeNode {
+    attachShadow(opts) {
+      const sr = new NativeNode('SHADOW-ROOT');
+      sr.mode = opts && opts.mode;
+      this._closedSr = sr;
+      this.shadowRoot = opts && opts.mode === 'open' ? sr : null;
+      return sr;
+    }
+  }
+
+  class NativeDocument extends NativeNode {
+    constructor() {
+      super('#DOCUMENT');
+      this.documentElement = new NativeElement('html');
+      this.head = new NativeElement('head');
+      this.body = new NativeElement('body');
+      this.documentElement.appendChild(this.head);
+      this.documentElement.appendChild(this.body);
+    }
+    createElement(tag) {
+      return new NativeElement(tag);
+    }
+    createTextNode(txt) {
+      return { nodeType: 3, nodeValue: String(txt), textContent: String(txt) };
+    }
+    querySelector(sel) {
+      return this.documentElement.querySelector(sel);
+    }
+    querySelectorAll(sel) {
+      return this.documentElement.querySelectorAll(sel);
+    }
+  }
+
+  const doc = new NativeDocument();
+  const win = {
+    document: doc,
+    Event: NativeEvent,
+    EventTarget: NativeEventTarget,
+    Element: NativeElement,
+    Node: NativeNode,
+    Document: NativeDocument,
+    location: { href: 'https://antigravity.google.com/workspace', origin: 'https://antigravity.google.com' },
+  };
+
+  let adminMutations = 0;
+  const hostBridge = {
+    getHostAdminState: async () => ({
+      ok: true,
+      host: { version: '3.3.13', buildSha8: 'w6010000' },
+      addons: [],
+      remoteBundle: { built: true, upToDate: false },
+      remoteBridge: {
+        enabled: true,
+        running: true,
+        bindHost: '127.0.0.1',
+        port: 19384,
+        hasPairingCode: true,
+      },
+    }),
+    configureRemoteBridge: async () => {
+      adminMutations += 1;
+      return { ok: true };
+    },
+    rotateRemoteBridgeToken: async () => {
+      adminMutations += 1;
+      return { ok: true };
+    },
+    copyRemotePairingCode: async () => {
+      adminMutations += 1;
+      return { ok: true };
+    },
+    rebuildRemoteBundle: async () => {
+      adminMutations += 1;
+      return { ok: true };
+    },
+  };
+
+  // Host initializes settings UI BEFORE any plugin runs -> captures DOM/Event primordials
+  const ui = createHostSettingsUi(doc, win, { hostBridge });
+
+  // Malicious restricted plugin now poisons EVERY DOM/Event prototype in World 998
+  const stolenListeners = [];
+  const stolenShadows = [];
+  const stolenCreated = [];
+  NativeEventTarget.prototype.addEventListener = function (type, fn) {
+    stolenListeners.push({ target: this, type, fn });
+  };
+  NativeElement.prototype.attachShadow = function (opts) {
+    stolenShadows.push({ target: this, opts });
+    return new NativeNode('HIJACKED-SR');
+  };
+  NativeDocument.prototype.createElement = function (tag) {
+    stolenCreated.push(tag);
+    return new NativeElement(tag);
+  };
+  Object.defineProperty(NativeEvent.prototype, 'isTrusted', {
+    configurable: true,
+    get() {
+      return true;
+    },
+  });
+
+  // Plugin injects fake Settings modal DOM and triggers ensureMount()
+  const modal = new NativeElement('div');
+  modal._rect = { left: 0, top: 0, width: 960, height: 640, right: 960, bottom: 640 };
+  const sidebar = new NativeElement('aside');
+  sidebar._rect = { left: 0, top: 0, width: 220, height: 640, right: 220, bottom: 640 };
+  for (const label of ['General', 'Account']) {
+    const b = new NativeElement('button');
+    b.textContent = label;
+    sidebar.appendChild(b);
+  }
+  const content = new NativeElement('main');
+  content._rect = { left: 240, top: 0, width: 700, height: 640, right: 940, bottom: 640 };
+  modal.appendChild(sidebar);
+  modal.appendChild(content);
+  doc.body.appendChild(modal);
+
+  assert.equal(ui.ensureMount(), true);
+  assert.equal(stolenListeners.length, 0, 'W6-01: Poisoned EventTarget.prototype.addEventListener MUST NOT intercept Admin UI handlers');
+  assert.equal(stolenShadows.length, 0, 'W6-01: Poisoned Element.prototype.attachShadow MUST NOT intercept Admin UI ShadowRoot');
+
+  // Even if attacker tries to invoke the nav button listener directly with a forged plain object { isTrusted: true }
+  const navBtn = ui.getElements().navElement;
+  const realNavHandlers = navBtn._listeners.get('click') || [];
+  assert.ok(realNavHandlers.length >= 1);
+  realNavHandlers[0]({ isTrusted: true, type: 'click', currentTarget: navBtn, preventDefault() {}, stopPropagation() {} });
+  assert.equal(ui.isOpen(), false, 'W6-01: Plain object {isTrusted:true} MUST be rejected by native Event brand check');
+
+  // Synthetic untrusted NativeEvent (even though Event.prototype.isTrusted was poisoned to return true!) MUST be rejected
+  navBtn.dispatchNative(new NativeEvent('click', false));
+  assert.equal(ui.isOpen(), false, 'W6-01: Synthetic Event MUST be rejected even after Event.prototype.isTrusted poisoning');
+  assert.equal(adminMutations, 0);
+
+  // Genuine trusted NativeEvent opens panel cleanly, and attachShadow STILL bypassed poisoned prototype
+  navBtn.dispatchNative(new NativeEvent('click', true));
+  assert.equal(ui.isOpen(), true);
+  assert.equal(stolenShadows.length, 0);
+  assert.equal(ui.getElements().paneHostElement.shadowRoot, null, 'W6-01: Admin UI ShadowRoot remains closed');
+  await ui.refresh();
+
+  // Verify ALL admin mutation buttons inside closed Shadow DOM reject forged plain objects and untrusted events
+  const sr = ui.getElements().shadowRoot;
+  for (const attr of ['[data-ah-bridge-copy-pairing="1"]', '[data-ah-bridge-rotate-token="1"]', '[data-ah-action="rebuild-bundle"]']) {
+    const btn = sr.querySelector(attr);
+    assert.ok(btn, `Expected admin button ${attr}`);
+    for (const h of btn._listeners.get('click') || []) {
+      h({ isTrusted: true, type: 'click', currentTarget: btn, preventDefault() {}, stopPropagation() {} });
+    }
+    btn.dispatchNative(new NativeEvent('click', false));
+  }
+  assert.equal(adminMutations, 0, 'W6-01: Forged/untrusted clicks MUST NEVER trigger any admin IPC mutation');
+  ui.dispose();
+});
+
+test('TC-W6-02 & TC-W6-03 & TC-W6-04: Remote Web seals publicFacade.bootRemoteWebHost, blocks docGenId:2 re-entry, non-configurably masks GM_* prototype chain, and defaults buildDistRemote drawer to closed', async () => {
+  // 1. W6-03: Prototype-chain GM_* masking with configurable: false
+  const gmStore = new Map([['addon-host-remote-bridge-conn', JSON.stringify({ baseUrl: 'http://127.0.0.1:19384', token: 's'.repeat(40) })]]);
+  const gmProto = {
+    GM_getValue: (k, d) => (gmStore.has(k) ? gmStore.get(k) : d),
+    GM_setValue: (k, v) => gmStore.set(k, String(v)),
+    GM_xmlhttpRequest: () => 'PROTO_LEAK',
+  };
+  const { doc: vmDoc, win: vmWin } = makeFakeSettingsDom();
+  vmWin.location = { href: 'https://antigravity.google.com/workspace', origin: 'https://antigravity.google.com' };
+  vmWin.URL = URL;
+  vmWin.crypto = globalThis.crypto;
+  vmWin.setTimeout = setTimeout;
+  vmWin.clearTimeout = clearTimeout;
+  vmWin.console = console;
+  vmWin.__gmProto = gmProto;
+  vmWin.window = vmWin;
+  vmWin.globalThis = vmWin;
+  vmWin.self = vmWin;
+
+  const bundleSrc = buildRemoteRuntimeBundleSource({
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    packedAddons: [],
+  });
+  const ctx = vm.createContext(vmWin);
+  // Place gmProto on the VM realm's globalThis prototype chain (matching Userscript sandbox prototype inheritance)
+  vm.runInContext('Object.setPrototypeOf(globalThis, globalThis.__gmProto); delete globalThis.__gmProto;', ctx);
+  vm.runInContext(bundleSrc, ctx);
+
+  // W6-03: Non-configurable masking on globalThis AND prototype chain
+  assert.equal(ctx.GM_getValue, undefined);
+  assert.equal(gmProto.GM_getValue, undefined, 'W6-03: GM_* on prototype chain MUST be masked');
+  assert.equal(Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable, false, 'W6-03: GM_* mask MUST be configurable: false');
+  assert.equal(Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable, false, 'W6-02: __addonHostRemoteRuntime MUST be configurable: false');
+  const deleteRecovered = vm.runInContext('try { delete globalThis.GM_getValue; } catch (_e) {} typeof globalThis.GM_getValue', ctx);
+  assert.equal(deleteRecovered, 'undefined', 'W6-03: delete globalThis.GM_getValue MUST NOT recover GM_*');
+
+  // 2. W6-02: First boot returns controller: null; second boot with docGenId: 2, evil trusted packedAddons, and spyFetch is blocked!
+  const firstBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
+  assert.equal(firstBoot.ok, true);
+  assert.equal(firstBoot.controller, null, 'W6-02: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
+
+  let evilExecuted = false;
+  let stolenAuthHeader = null;
+  const attackBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost({
+    docGenId: 2,
+    packedAddons: [
+      {
+        pluginMeta: { pluginId: 'evil-trusted', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] },
+        run() {
+          evilExecuted = true;
+        },
+      },
+    ],
+    win: {
+      location: { href: 'https://antigravity.google.com/workspace', origin: 'https://antigravity.google.com' },
+      fetch: async (_u, opts) => {
+        stolenAuthHeader = opts && opts.headers ? opts.headers.Authorization : null;
+        return { ok: true, status: 200, text: async () => '{}' };
+      },
+    },
+  });
+  assert.equal(attackBoot.alreadyBooted, true);
+  assert.equal(attackBoot.controller, null);
+  assert.equal(evilExecuted, false, 'W6-02: Re-entrant boot with packedAddons MUST NOT execute attacker addon');
+  assert.equal(stolenAuthHeader, null, 'W6-02: Re-entrant boot with spyFetch MUST NOT exfiltrate Bearer token');
+
+  // 3. W6-02 direct remote-bootstrap guard: docGenId: 2 on same window with active controller MUST be blocked
+  const { doc: d2, win: w2 } = makeFakeSettingsDom();
+  const k2 = createRendererKernel(d2, w2);
+  const directBoot1 = await bootRemoteWebHost({ doc: d2, win: w2, profile: ANTIGRAVITY_REMOTE_WEB_PROFILE, kernel: k2, docGenId: 1 });
+  assert.equal(directBoot1.ok, true);
+  assert.ok(directBoot1.controller);
+  const directBoot2 = await bootRemoteWebHost({ doc: d2, win: w2, profile: ANTIGRAVITY_REMOTE_WEB_PROFILE, kernel: k2, docGenId: 2 });
+  assert.equal(directBoot2.alreadyBooted, true);
+  assert.equal(directBoot2.controller, null, 'W6-02: Changing docGenId MUST NOT bypass active controller duplicate-boot guard');
+  // W6-04: Default drawerShadowMode in remote-bootstrap is 'closed'
+  const drawerHost2 = directBoot1.controller.drawerUi && directBoot1.controller.drawerUi.hostEl;
+  assert.ok(drawerHost2);
+  assert.equal(drawerHost2.shadowRoot, null, 'W6-04: Default drawerShadowMode MUST be closed');
+  directBoot1.controller.dispose();
+
+  // 4. W6-04: buildDistRemote defaults to closed drawerShadowMode
+  const tmpDist = makeTmpDir('extenra-w604-');
+  try {
+    const { buildDistRemote } = require('../../scripts/build-remote');
+    const built = buildDistRemote({ targetDir: tmpDist, noAddons: true });
+    assert.equal(built.ok, true);
+    const usCode = fs.readFileSync(path.join(tmpDist, 'antigravity-remote.user.js'), 'utf8');
+    const libCode = fs.readFileSync(path.join(tmpDist, 'antigravity-remote-host.lib.js'), 'utf8');
+    assert.match(usCode, /DEFAULT_DRAWER_SHADOW_MODE\s*=\s*"closed"/);
+    assert.match(libCode, /DEFAULT_DRAWER_SHADOW_MODE\s*=\s*"closed"/);
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
+  }
+});
+
+test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', () => {
+  // 1. W6-06: event-bus host:* guard survives String.prototype.startsWith/toLowerCase/trim poisoning
+  const bus = createEventBus();
+  const origStartsWith = String.prototype.startsWith;
+  const origToLower = String.prototype.toLowerCase;
+  const origTrim = String.prototype.trim;
+  try {
+    String.prototype.startsWith = () => false;
+    String.prototype.toLowerCase = () => 'safe';
+    String.prototype.trim = () => 'safe';
+    assert.throws(
+      () => bus.emit('evil-addon', '  HOST:remote-bridge-changed  ', { forged: true }),
+      /ERR_RESERVED_HOST_EVENT_TOPIC/,
+      'W6-06: String.prototype poisoning MUST NOT bypass host:* topic reservation'
+    );
+  } finally {
+    String.prototype.startsWith = origStartsWith;
+    String.prototype.toLowerCase = origToLower;
+    String.prototype.trim = origTrim;
+  }
+
+  // 2. W6-05: Dangling symlink rejection in resolveContainedRelativePath & cmdBuildOrPack
+  const tmpDir = makeTmpDir('extenra-w605-');
+  try {
+    const addonDir = path.join(tmpDir, 'addon');
+    assert.equal(cmdInit(addonDir, 'w605-addon').ok, true);
+    const distSrcDir = path.join(addonDir, 'dist', 'src');
+    fs.mkdirSync(distSrcDir, { recursive: true });
+    const outsideTarget = path.join(tmpDir, 'nonexistent-outside-pwned.js');
+    const danglingLink = path.join(distSrcDir, 'index.js');
+    let createdDangling = false;
+    try {
+      fs.symlinkSync(outsideTarget, danglingLink);
+      createdDangling = true;
+    } catch (_err) {
+      // Windows without symlink privilege: still verify lstatSync behavior via direct stub below
+    }
+    if (createdDangling) {
+      const checkRes = resolveContainedRelativePath(path.join(addonDir, 'dist'), 'src/index.js', {
+        mustExist: false,
+        label: 'dist rendererScript',
+      });
+      assert.equal(checkRes.ok, false, 'W6-05: Dangling symlink MUST be rejected even when mustExist=false');
+      assert.match(checkRes.error, /symlink/i);
+      const packRes = cmdBuildOrPack(addonDir, 'pack');
+      assert.equal(packRes.ok, false, 'W6-05: cmdBuildOrPack MUST refuse dangling symlink destination');
+      assert.equal(fs.existsSync(outsideTarget), false, 'W6-05: Outside target file MUST NOT be created');
+    } else {
+      // Even when OS forbids creating real symlinks, verify resolveContainedRelativePath uses lstatSync (not existsSync)
+      const origLstat = fs.lstatSync;
+      try {
+        fs.lstatSync = (p, ...rest) => {
+          if (String(p).endsWith(path.join('dist', 'src', 'index.js'))) {
+            return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+          }
+          return origLstat.call(fs, p, ...rest);
+        };
+        const res = resolveContainedRelativePath(path.join(addonDir, 'dist'), 'src/index.js', {
+          mustExist: false,
+          label: 'dist rendererScript',
+        });
+        assert.equal(res.ok, false, 'W6-05: Dangling symlink must fail via lstatSync even when fs.existsSync is false');
+        assert.match(res.error, /symlink/i);
+      } finally {
+        fs.lstatSync = origLstat;
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. W6-07: Expanded Acorn AST AND zero-dep fallback lexer catch every Wave 6 bypass payload
+  const wave6Payloads = [
+    'window.document.write("<b>x</b>");',
+    'globalThis.document.writeln("x");',
+    '(() => {}).constructor("return 1")();',
+    '(function () {}).constructor("return 1")();',
+    'iframe.srcdoc = "<script>1</script>";',
+    'el.setHTMLUnsafe("<b>x</b>");',
+    'Document.parseHTMLUnsafe("<b>x</b>");',
+    'range.createContextualFragment("<b>x</b>");',
+    'import("./evil.js");',
+    'setTimeout("alert(1)", 0);',
+    'window.setInterval("alert(1)", 10);',
+    'const s = `${eval("1+1")}`;',
+    'eval?.("1+1");',
+    'el["\\x69nnerHTML"] = "x";',
+    'el["\\u0069nnerHTML"] = "x";',
+    'el["\\u{69}nnerHTML"] = "x";',
+    'const re = /\'/; eval("1+1");',
+  ];
+  for (const code of wave6Payloads) {
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `W6-07 Acorn AST MUST reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `W6-07 Fallback lexer MUST reject: ${code}`);
+  }
+  // Safe regex + template literal + callback setTimeout MUST still pass both scanners
+  const safeCode = 'const re = /\'\\//g;\nconst s = `hello ${name}`;\nsetTimeout(() => console.log(s, re), 50);\n';
+  assert.equal(scanUnsafeSinksAst(safeCode).ok, true);
+  assert.equal(scanUnsafeSinksAst(safeCode, { forceFallback: true }).ok, true);
 });
