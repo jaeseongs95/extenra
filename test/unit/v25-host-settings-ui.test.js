@@ -175,6 +175,7 @@ function createFakeDom() {
       if (this.disabled) return;
       const ev = {
         target: this,
+        isTrusted: true,
         defaultPrevented: false,
         stopped: false,
         preventDefault() {

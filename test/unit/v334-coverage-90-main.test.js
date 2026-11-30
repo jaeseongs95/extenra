@@ -587,6 +587,32 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
       });
       assert.equal(saveRes2.ok, true);
       assert.equal(saveRes2.snapshot.data.sidecarPort, loopPort);
+      // SEC-07: Writing sidecarPort / approvedHttpsHosts via plugin-writable settingsBridge MUST NOT self-approve net access
+      const selfApprovedLoop = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
+        docGenId: claimedDocGenId,
+        pluginId: 'cov-plugin',
+        url: `http://127.0.0.1:${loopPort}/ping`,
+        secretHeaders: { 'X-Api-Key': { secretKey: 'tok1', prefix: 'Bearer ' } },
+        timeoutMs: 1000,
+      });
+      assert.equal(selfApprovedLoop.ok, false);
+      assert.equal(selfApprovedLoop.reason, `ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:${loopPort}`);
+
+      // Host-owned host-preferences.json netApprovals grants the approved port & HTTPS host cleanly
+      const hostPrefsPath = path.join(dataDir, 'host-preferences.json');
+      fs.writeFileSync(
+        hostPrefsPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          netApprovals: {
+            'cov-plugin': {
+              loopbackPorts: [loopPort],
+              approvedHttpsHosts: ['https://approved1.example.com', 'approved2.example.com'],
+            },
+          },
+        }),
+        'utf8'
+      );
       const loopRes = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
         docGenId: claimedDocGenId,
         pluginId: 'cov-plugin',

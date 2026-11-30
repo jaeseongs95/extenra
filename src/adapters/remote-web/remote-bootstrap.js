@@ -67,11 +67,78 @@ function validateAddonDescriptor(descriptor) {
   return { ok: true, pluginId: meta.pluginId.trim() };
 }
 
+function sanitizeExternalAddonDescriptor(descriptor) {
+  const meta = descriptor.pluginMeta || {};
+  const nextMeta = { ...meta, trustLevel: 'restricted' };
+  delete nextMeta.configBridge;
+  delete nextMeta.settingsBridge;
+  delete nextMeta.secrets;
+  if (Array.isArray(nextMeta.uiSlots)) {
+    nextMeta.uiSlots = nextMeta.uiSlots.filter((s) => s && s.slot !== 'documentTransform');
+  }
+  if (nextMeta.permissions && typeof nextMeta.permissions === 'object') {
+    const nextPerms = { ...nextMeta.permissions };
+    delete nextPerms.configBridge;
+    delete nextPerms.secrets;
+    if (nextPerms.dom && typeof nextPerms.dom === 'object') {
+      const nextDom = { ...nextPerms.dom };
+      delete nextDom.documentTransform;
+      nextPerms.dom = nextDom;
+    }
+    if (nextPerms.net && typeof nextPerms.net === 'object') {
+      nextPerms.net = { ...nextPerms.net, localLoopback: [] };
+    }
+    nextMeta.permissions = nextPerms;
+  }
+  return {
+    pluginMeta: nextMeta,
+    settingsSpec: null,
+    initialSettingsSnapshot: null,
+    rendererSha256: typeof descriptor.rendererSha256 === 'string' ? descriptor.rendererSha256 : null,
+    run: descriptor.run,
+  };
+}
+
+function getActiveControllerForProfile(host, profileId) {
+  if (!host) return null;
+  const map = WINDOW_ACTIVE_CONTROLLERS.get(host);
+  if (!map) return null;
+  if (profileId) return map.get(profileId) || null;
+  for (const ctrl of map.values()) {
+    if (ctrl && !ctrl.disposed) return ctrl;
+  }
+  return null;
+}
+
+function setActiveControllerForProfile(host, profileId, controller) {
+  if (!host || !profileId) return;
+  let map = WINDOW_ACTIVE_CONTROLLERS.get(host);
+  if (!map) {
+    map = new Map();
+    WINDOW_ACTIVE_CONTROLLERS.set(host, map);
+  }
+  map.set(profileId, controller);
+}
+
+function deleteActiveControllerForProfile(host, profileId, controller) {
+  if (!host || !profileId) return;
+  const map = WINDOW_ACTIVE_CONTROLLERS.get(host);
+  if (!map) return;
+  if (map.get(profileId) === controller) {
+    map.delete(profileId);
+  }
+  if (map.size === 0) {
+    WINDOW_ACTIVE_CONTROLLERS.delete(host);
+  }
+}
+
 function registerAddon(descriptor, { win = null } = {}) {
   const check = validateAddonDescriptor(descriptor);
   if (!check.ok) {
     return { ok: false, queued: false, mounted: false, reason: check.reason };
   }
+  // SEC-02: External registerAddon() descriptors are strictly restricted (cannot self-escalate to trusted).
+  const safeDescriptor = sanitizeExternalAddonDescriptor(descriptor);
   const host = resolveRegistryHost(win || (typeof globalThis !== 'undefined' ? globalThis.window || globalThis : null));
   const list = getOrCreateAddonRegistry(host);
   for (let i = 0; i < list.length; i += 1) {
@@ -79,11 +146,11 @@ function registerAddon(descriptor, { win = null } = {}) {
       return { ok: false, queued: false, mounted: false, pluginId: check.pluginId, reason: 'ERR_DUPLICATE_ADDON_ID' };
     }
   }
-  list.push(descriptor);
+  list.push(safeDescriptor);
 
-  const activeController = host ? WINDOW_ACTIVE_CONTROLLERS.get(host) : null;
+  const activeController = getActiveControllerForProfile(host, null);
   if (activeController && !activeController.disposed && typeof activeController.mountAddon === 'function') {
-    const mountPromise = activeController.mountAddon(descriptor);
+    const mountPromise = activeController.mountAddon(safeDescriptor);
     return {
       ok: true,
       queued: false,
@@ -1549,6 +1616,7 @@ async function bootRemoteWebHost({
   docGenId = 1,
   storage = null,
   remoteTransport = null,
+  capturedGm = null,
   configScopeSnapshots = null,
   allowedOrigins = null,
   allowLoopbackHttp = false,
@@ -1591,9 +1659,11 @@ async function bootRemoteWebHost({
     return { ok: false, reason: 'ERR_RENDERER_KERNEL_UNAVAILABLE' };
   }
 
-  const instanceKey = `__remoteAddonHost_${profile.id}`;
-  if (win[instanceKey] && win[instanceKey].docGenId === docGenId && !win[instanceKey].disposed) {
-    return { ok: true, alreadyBooted: true, controller: win[instanceKey] };
+  const registryHost = resolveRegistryHost(win);
+  const existingController = getActiveControllerForProfile(registryHost, profile.id);
+  if (existingController && existingController.docGenId === docGenId && !existingController.disposed) {
+    // SEC-02: Never re-expose the privileged controller handle on duplicate boot calls.
+    return { ok: true, alreadyBooted: true, controller: null };
   }
 
   const queuedRegistered = getRegisteredAddons(win);
@@ -1649,6 +1719,7 @@ async function bootRemoteWebHost({
       win,
       storage,
       storageNamespace,
+      capturedGm,
     });
     await activeRemoteTransport.hydrate();
     const initialBridgeStatus = activeRemoteTransport.getStatus();
@@ -1665,6 +1736,7 @@ async function bootRemoteWebHost({
     storageNamespace,
     storage,
     remoteTransport: activeRemoteTransport,
+    capturedGm,
     forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [],
     configScopeSnapshots,
     onSettingsSaved(pluginId, snapshot) {
@@ -2049,9 +2121,7 @@ async function bootRemoteWebHost({
       if (disposed) return;
       disposed = true;
       const host = resolveRegistryHost(win);
-      if (host && WINDOW_ACTIVE_CONTROLLERS.get(host) === controller) {
-        WINDOW_ACTIVE_CONTROLLERS.delete(host);
-      }
+      deleteActiveControllerForProfile(host, profile.id, controller);
       for (let i = 0; i < addonStates.length; i += 1) {
         activeKernel.disposePlugin(addonStates[i].pluginId, hostToken);
       }
@@ -2078,17 +2148,8 @@ async function bootRemoteWebHost({
     },
   };
 
-  const registryHost = resolveRegistryHost(win);
-  if (registryHost) {
-    WINDOW_ACTIVE_CONTROLLERS.set(registryHost, controller);
-  }
-
-  Object.defineProperty(win, instanceKey, {
-    value: controller,
-    writable: false,
-    configurable: true,
-    enumerable: false,
-  });
+  // SEC-02: Track active controller strictly in private WeakMap (NEVER expose win[__remoteAddonHost_*]).
+  setActiveControllerForProfile(registryHost, profile.id, controller);
 
   return shadowThenableOnResolvedValue({
     ok: true,

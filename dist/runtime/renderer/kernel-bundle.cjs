@@ -7201,6 +7201,10 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
   function emit(pluginId, topic, payload) {
     if (typeof topic !== 'string' || !topic.trim()) throw new Error('ERR_INVALID_EVENT_TOPIC');
     const cleanTopic = topic.trim();
+    // SEC-08: Reserve host:* event namespace exclusively for the host runtime (__host__).
+    if (cleanTopic.toLowerCase().startsWith('host:') && pluginId !== '__host__') {
+      throw new Error('ERR_RESERVED_HOST_EVENT_TOPIC');
+    }
     const set = listenersByTopic.get(cleanTopic);
     if (!set || set.size === 0) return 0;
     const cleanPayload = payload === undefined ? undefined : sanitizeBusPayload(payload);
@@ -10158,6 +10162,7 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'setHostLocale',
   'configureRemoteBridge',
   'rotateRemoteBridgeToken',
+  'copyRemotePairingCode',
   'rebuildRemoteBundle',
   'getRemoteBridgeStatus',
   'netFetch',
@@ -10207,6 +10212,8 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.configureRemoteBridge === 'function' ? candidate.configureRemoteBridge : null;
   const fnRotateRemoteBridgeToken =
     typeof candidate.rotateRemoteBridgeToken === 'function' ? candidate.rotateRemoteBridgeToken : null;
+  const fnCopyRemotePairingCode =
+    typeof candidate.copyRemotePairingCode === 'function' ? candidate.copyRemotePairingCode : null;
   const fnRebuildRemoteBundle =
     typeof candidate.rebuildRemoteBundle === 'function' ? candidate.rebuildRemoteBundle : null;
   const fnGetRemoteBridgeStatus =
@@ -10278,6 +10285,11 @@ function wrapHostBridgePort(candidate) {
   if (fnRotateRemoteBridgeToken) {
     wrapped.rotateRemoteBridgeToken = function rotateRemoteBridgeToken() {
       return _ReflectApply(fnRotateRemoteBridgeToken, candidate, []);
+    };
+  }
+  if (fnCopyRemotePairingCode) {
+    wrapped.copyRemotePairingCode = function copyRemotePairingCode() {
+      return _ReflectApply(fnCopyRemotePairingCode, candidate, []);
     };
   }
   if (fnRebuildRemoteBundle) {
@@ -11925,6 +11937,29 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }, 2600);
   }
 
+  function isTrustedEvent(ev) {
+    return Boolean(ev && ev.isTrusted === true);
+  }
+
+  function onTrusted(el, eventName, handler) {
+    if (!el || typeof el.addEventListener !== 'function') return;
+    el.addEventListener(eventName, (ev) => {
+      if (!isTrustedEvent(ev)) return;
+      handler(ev);
+    });
+  }
+
+  function flashCopyButton(triggerBtn, ok, t) {
+    if (!triggerBtn) return;
+    const prev = triggerBtn.textContent;
+    triggerBtn.textContent = ok ? t.copied : t.copyFailed;
+    setTimeout(() => {
+      if (triggerBtn && triggerBtn.isConnected) {
+        triggerBtn.textContent = prev;
+      }
+    }, 1500);
+  }
+
   async function copyText(text, triggerBtn, t) {
     let ok = false;
     try {
@@ -11950,16 +11985,27 @@ function createHostSettingsUi(doc, win, opts = {}) {
         ok = false;
       }
     }
-    if (triggerBtn) {
-      const prev = triggerBtn.textContent;
-      triggerBtn.textContent = ok ? t.copied : t.copyFailed;
-      setTimeout(() => {
-        if (triggerBtn && triggerBtn.isConnected) {
-          triggerBtn.textContent = prev;
-        }
-      }, 1500);
-    }
+    flashCopyButton(triggerBtn, ok, t);
     return ok;
+  }
+
+  function handleCopyPairingCode(triggerBtn, t) {
+    if (!hostBridge || typeof hostBridge.copyRemotePairingCode !== 'function') {
+      flashCopyButton(triggerBtn, false, t);
+      return makeResolvedPromise(false);
+    }
+    return invokePromiseSafe(
+      () => hostBridge.copyRemotePairingCode(),
+      (res) => {
+        const ok = Boolean(res && res.ok === true);
+        flashCopyButton(triggerBtn, ok, t);
+        return ok;
+      },
+      () => {
+        flashCopyButton(triggerBtn, false, t);
+        return false;
+      }
+    );
   }
 
   function formatErrDetail(prefix, detail) {
@@ -12135,7 +12181,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       lBtn.setAttribute('type', 'button');
       lBtn.setAttribute('data-ah-lang', def.code);
       lBtn.setAttribute('aria-pressed', lang === def.code ? 'true' : 'false');
-      lBtn.addEventListener('click', () => {
+      onTrusted(lBtn, 'click', () => {
         setLanguage(def.code);
       });
       langGroup.appendChild(lBtn);
@@ -12145,7 +12191,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const refreshBtn = createEl('button', 'ah-btn', isLoading ? t.refreshing : t.refresh);
     refreshBtn.setAttribute('type', 'button');
     refreshBtn.disabled = isLoading;
-    refreshBtn.addEventListener('click', () => {
+    onTrusted(refreshBtn, 'click', () => {
       void refresh();
     });
     actions.appendChild(refreshBtn);
@@ -12304,7 +12350,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
             openBtn.setAttribute('title', page.title);
             openBtn.setAttribute('aria-label', page.title);
             openBtn.setAttribute('data-ah-settings-page', pageKey);
-            openBtn.addEventListener('click', () => {
+            onTrusted(openBtn, 'click', () => {
               settingsPageCoordinator.openSettingsPage(addon.pluginId, page.id);
             });
             actionRow.appendChild(openBtn);
@@ -12327,7 +12373,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         switchBtn.appendChild(createEl('span', 'ah-switch-thumb'));
 
         if (addon.remoteToggleable) {
-          switchBtn.addEventListener('click', () => {
+          onTrusted(switchBtn, 'click', () => {
             void handleToggleRemote(addon, !addon.remoteEnabled, t);
           });
         }
@@ -12357,7 +12403,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         const btn = createEl('button', 'ah-btn ah-btn-primary', pg.title);
         btn.setAttribute('type', 'button');
         btn.setAttribute('data-ah-settings-page', pageKey);
-        btn.addEventListener('click', () => {
+        onTrusted(btn, 'click', () => {
           settingsPageCoordinator.openSettingsPage(pg.pluginId, pg.id);
         });
         extraBar.appendChild(btn);
@@ -12394,7 +12440,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       bridgeSwitch.setAttribute('data-ah-bridge-toggle', '1');
       bridgeSwitch.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
       bridgeSwitch.appendChild(createEl('span', 'ah-switch-thumb'));
-      bridgeSwitch.addEventListener('click', () => {
+      onTrusted(bridgeSwitch, 'click', () => {
         const nextPort = Number(bridgeDraft.port);
         void handleConfigureBridge(
           {
@@ -12426,7 +12472,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       portInput.setAttribute('max', '65535');
       portInput.setAttribute('data-ah-bridge-port', '1');
       portInput.value = bridgeDraft.port;
-      portInput.addEventListener('input', () => {
+      onTrusted(portInput, 'input', () => {
         bridgeDraft.port = String(portInput.value || '').trim();
       });
       portField.appendChild(portInput);
@@ -12443,7 +12489,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       bindSelect.appendChild(optLocal);
       bindSelect.appendChild(optAll);
       bindSelect.value = bridgeDraft.bindHost === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
-      bindSelect.addEventListener('change', () => {
+      onTrusted(bindSelect, 'change', () => {
         bridgeDraft.bindHost = bindSelect.value === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
       });
       bindField.appendChild(bindSelect);
@@ -12456,7 +12502,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       pubInput.setAttribute('placeholder', t.bridgePublicUrlPlaceholder);
       pubInput.setAttribute('data-ah-bridge-public-url', '1');
       pubInput.value = bridgeDraft.publicUrl;
-      pubInput.addEventListener('input', () => {
+      onTrusted(pubInput, 'input', () => {
         bridgeDraft.publicUrl = String(pubInput.value || '').trim();
       });
       pubField.appendChild(pubInput);
@@ -12469,7 +12515,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       saveBridgeBtn.setAttribute('type', 'button');
       saveBridgeBtn.setAttribute('data-ah-bridge-save', '1');
       saveBridgeBtn.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
-      saveBridgeBtn.addEventListener('click', () => {
+      onTrusted(saveBridgeBtn, 'click', () => {
         const nextPort = Number(bridgeDraft.port);
         void handleConfigureBridge(
           {
@@ -12483,12 +12529,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
       });
       bridgeActions.appendChild(saveBridgeBtn);
 
-      if (typeof rb.pairingCode === 'string' && rb.pairingCode.length > 0) {
+      if (rb.hasPairingCode === true && typeof hostBridge.copyRemotePairingCode === 'function') {
         const copyPairBtn = createEl('button', 'ah-btn ah-btn-primary', t.bridgeCopyPairing);
         copyPairBtn.setAttribute('type', 'button');
         copyPairBtn.setAttribute('data-ah-bridge-copy-pairing', '1');
-        copyPairBtn.addEventListener('click', () => {
-          void copyText(rb.pairingCode, copyPairBtn, t);
+        onTrusted(copyPairBtn, 'click', () => {
+          void handleCopyPairingCode(copyPairBtn, t);
         });
         bridgeActions.appendChild(copyPairBtn);
       }
@@ -12498,7 +12544,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         rotateBtn.setAttribute('type', 'button');
         rotateBtn.setAttribute('data-ah-bridge-rotate-token', '1');
         rotateBtn.disabled = bridgeBusy;
-        rotateBtn.addEventListener('click', () => {
+        onTrusted(rotateBtn, 'click', () => {
           void handleRotateBridgeToken(t);
         });
         bridgeActions.appendChild(rotateBtn);
@@ -12546,7 +12592,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       rebuildBtn.setAttribute('type', 'button');
       rebuildBtn.setAttribute('data-ah-action', 'rebuild-bundle');
       rebuildBtn.disabled = rebuildBusy;
-      rebuildBtn.addEventListener('click', () => {
+      onTrusted(rebuildBtn, 'click', () => {
         void handleRebuildBundle(t);
       });
       cmdRow.appendChild(rebuildBtn);
@@ -12555,7 +12601,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const copyCmdBtn = createEl('button', needsAttention && typeof hostBridge.rebuildRemoteBundle !== 'function' ? 'ah-btn ah-btn-primary' : 'ah-btn', t.copyCommand);
     copyCmdBtn.setAttribute('type', 'button');
     copyCmdBtn.setAttribute('data-ah-action', 'copy-command');
-    copyCmdBtn.addEventListener('click', () => {
+    onTrusted(copyCmdBtn, 'click', () => {
       void copyText(buildCmd, copyCmdBtn, t);
     });
     cmdRow.appendChild(copyCmdBtn);
@@ -12589,7 +12635,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         );
         copyUserBtn.setAttribute('type', 'button');
         copyUserBtn.setAttribute('data-ah-action', 'copy-userscript-path');
-        copyUserBtn.addEventListener('click', () => {
+        onTrusted(copyUserBtn, 'click', () => {
           void copyText(bundle.userscriptPath, copyUserBtn, t);
         });
         deliveryRow.appendChild(copyUserBtn);
@@ -12598,7 +12644,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         const copyServeBtn = createEl('button', 'ah-btn', t.copyServeCommand);
         copyServeBtn.setAttribute('type', 'button');
         copyServeBtn.setAttribute('data-ah-action', 'copy-serve-command');
-        copyServeBtn.addEventListener('click', () => {
+        onTrusted(copyServeBtn, 'click', () => {
           void copyText(bundle.serveCommand, copyServeBtn, t);
         });
         deliveryRow.appendChild(copyServeBtn);
@@ -12611,7 +12657,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         );
         copyExtBtn.setAttribute('type', 'button');
         copyExtBtn.setAttribute('data-ah-action', 'copy-extension-path');
-        copyExtBtn.addEventListener('click', () => {
+        onTrusted(copyExtBtn, 'click', () => {
           void copyText(bundle.extensionDir, copyExtBtn, t);
         });
         deliveryRow.appendChild(copyExtBtn);
@@ -12620,7 +12666,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         const copyBmBtn = createEl('button', 'ah-btn', t.copyBookmarklet);
         copyBmBtn.setAttribute('type', 'button');
         copyBmBtn.setAttribute('data-ah-action', 'copy-bookmarklet');
-        copyBmBtn.addEventListener('click', () => {
+        onTrusted(copyBmBtn, 'click', () => {
           void copyText(bundle.bookmarkletText, copyBmBtn, t);
         });
         deliveryRow.appendChild(copyBmBtn);
@@ -12868,7 +12914,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       paneHostElement.style.width = '100%';
       paneHostElement.style.height = '100%';
       paneHostElement.style.overflow = 'hidden';
-      shadowRoot = paneHostElement.attachShadow({ mode: 'open' });
+      shadowRoot = paneHostElement.attachShadow({ mode: 'closed' });
       mountedContentPane.appendChild(paneHostElement);
     }
     paneHostElement.style.display = 'block';
@@ -12938,7 +12984,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       btn.style.cursor = 'pointer';
     }
 
-    btn.addEventListener('click', (ev) => {
+    onTrusted(btn, 'click', (ev) => {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
       openPanel();
@@ -13019,7 +13065,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       btn.style.cursor = 'pointer';
     }
 
-    btn.addEventListener('click', (ev) => {
+    onTrusted(btn, 'click', (ev) => {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
       if (settingsPageCoordinator && typeof settingsPageCoordinator.openSettingsPage === 'function') {

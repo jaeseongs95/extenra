@@ -1748,7 +1748,7 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
   });
   assert.equal(dupBoot.ok, true);
   assert.equal(dupBoot.alreadyBooted, true);
-  assert.equal(dupBoot.controller, ctrl);
+  assert.equal(dupBoot.controller, null);
 
   // Swappable bridge port while ACTIVE
   assert.equal(capturedHostBridge.docGenId, 1);

@@ -2410,7 +2410,7 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
       port: 19384,
       listeningPort: 19384,
       publicUrl: 'https://bridge.example',
-      pairingCode: 'agb1.pair-code',
+      hasPairingCode: true,
       connectUrl: 'https://bridge.example/connect',
       tokenHint: '****1234',
       error: 'Previous warning',
@@ -2434,6 +2434,7 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
   const bridgeCalls = {
     configure: [],
     rotate: 0,
+    copyPairing: 0,
     rebuild: 0,
     toggle: [],
   };
@@ -2455,6 +2456,10 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
       if (rotateMode === 'fail') return { ok: false, reason: 'ROT_FAIL' };
       if (rotateMode === 'throw') throw new Error('ROT_THROW');
       return { ok: true, state: makeFullState() };
+    },
+    copyRemotePairingCode: async () => {
+      bridgeCalls.copyPairing += 1;
+      return { ok: true, reason: null };
     },
     rebuildRemoteBundle: async () => {
       bridgeCalls.rebuild += 1;
@@ -2539,17 +2544,24 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     // Bridge form inputs (lines 2087, 2104, 2117)
     const portInput = sr.querySelector('[data-ah-bridge-port="1"]');
     portInput.value = '19999';
-    portInput.dispatchEvent({ type: 'input' });
+    portInput.dispatchEvent({ type: 'input', isTrusted: true });
     const bindSelect = sr.querySelector('[data-ah-bridge-bind="1"]');
     bindSelect.value = '0.0.0.0';
-    bindSelect.dispatchEvent({ type: 'change' });
+    bindSelect.dispatchEvent({ type: 'change', isTrusted: true });
     const pubInput = sr.querySelector('[data-ah-bridge-public-url="1"]');
     pubInput.value = 'https://new.example';
-    pubInput.dispatchEvent({ type: 'input' });
+    pubInput.dispatchEvent({ type: 'input', isTrusted: true });
 
-    // Copy pairing code -> clipboard throws -> execCommand('copy') succeeds (lines 1600-1616)
+    // Copy pairing code -> Main IPC copyRemotePairingCode (SEC-01)
     const copyPairBtn = sr.querySelector('[data-ah-bridge-copy-pairing="1"]');
-    copyPairBtn.dispatchEvent({ type: 'click' });
+    copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(bridgeCalls.copyPairing, 1);
+
+    // Copy userscript path -> clipboard throws -> execCommand('copy') succeeds (lines 1600-1616)
+    const copyUserBtn = sr.querySelector('[data-ah-action="copy-userscript-path"]');
+    copyUserBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();
     await Promise.resolve();
     assert.ok(execCopyCalls >= 1);
@@ -2558,7 +2570,7 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     execCopyShouldThrow = true;
     const copyCmdBtn = sr.querySelector('[data-ah-action="copy-command"]');
     const prevCopyCmdLabel = copyCmdBtn.textContent;
-    copyCmdBtn.dispatchEvent({ type: 'click' });
+    copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();
     await Promise.resolve();
     assert.notEqual(copyCmdBtn.textContent, prevCopyCmdLabel);
@@ -2566,7 +2578,7 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
 
     // Exercise failure, throw, and success for configureRemoteBridge, rotateRemoteBridgeToken, rebuildRemoteBundle, setRemoteAddonPreference
     const saveBridgeBtn = sr.querySelector('[data-ah-bridge-save="1"]');
-    saveBridgeBtn.dispatchEvent({ type: 'click' }); // fail
+    saveBridgeBtn.dispatchEvent({ type: 'click', isTrusted: true }); // fail
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 1);
     assert.deepEqual(bridgeCalls.configure[0], {
@@ -2578,73 +2590,73 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_FAIL'));
 
     configBridgeMode = 'throw';
-    sr.querySelector('[data-ah-bridge-toggle="1"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-bridge-toggle="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 2);
     assert.equal(bridgeCalls.configure[1].enabled, false);
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_THROW'));
 
     configBridgeMode = 'ok';
-    sr.querySelector('[data-ah-bridge-save="1"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-bridge-save="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 3);
     assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
     assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
 
     // Rotate token fail -> throw -> ok
-    sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 1);
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_FAIL'));
 
     rotateMode = 'throw';
-    sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 2);
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_THROW'));
 
     rotateMode = 'ok';
-    sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 3);
     assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
     assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
 
     // Rebuild bundle fail -> throw -> ok
-    sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 1);
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_FAIL'));
 
     rebuildMode = 'throw';
-    sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 2);
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_THROW'));
 
     rebuildMode = 'ok';
-    sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 3);
     assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
     assert.ok(sr.querySelector('[role="status"]').textContent.includes('deadbeef'));
 
     // Toggle remote addon fail -> throw -> ok
-    sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 1);
     assert.deepEqual(bridgeCalls.toggle[0], ['p-act', true]);
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_FAIL'));
 
     toggleMode = 'throw';
-    sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 2);
     assert.deepEqual(bridgeCalls.toggle[1], ['p-act', true]);
     assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_THROW'));
 
     toggleMode = 'ok';
-    sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click' });
+    sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 3);
     assert.deepEqual(bridgeCalls.toggle[2], ['p-act', true]);
@@ -2826,7 +2838,7 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
     await uiH.refresh();
     const srH = uiH.getElements().shadowRoot;
     // Click extra orphan settings page button (line 2018)
-    srH.querySelector('[data-ah-settings-page="extra-only:pg-e"]').dispatchEvent({ type: 'click' });
+    srH.querySelector('[data-ah-settings-page="extra-only:pg-e"]').dispatchEvent({ type: 'click', isTrusted: true });
     assert.equal(extraClicked, 1);
     // Re-open same page to trigger onClose leftover node cleanup (lines 2381-2383)
     spcH.openSettingsPage('extra-only', 'pg-e');
@@ -2836,13 +2848,13 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
     stateVariant = 'ext-only';
     uiH.openPanel();
     await uiH.refresh();
-    srH.querySelector('[data-ah-lang="en"]').dispatchEvent({ type: 'click' });
+    srH.querySelector('[data-ah-lang="en"]').dispatchEvent({ type: 'click', isTrusted: true });
     const extBtn = srH.querySelector('[data-ah-action="copy-extension-path"]');
     const bmBtn = srH.querySelector('[data-ah-action="copy-bookmarklet"]');
     assert.ok(extBtn);
     assert.ok(bmBtn);
-    extBtn.dispatchEvent({ type: 'click' });
-    bmBtn.dispatchEvent({ type: 'click' });
+    extBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    bmBtn.dispatchEvent({ type: 'click', isTrusted: true });
     t.mock.timers.tick(1600);
   } finally {
     uiH.dispose();

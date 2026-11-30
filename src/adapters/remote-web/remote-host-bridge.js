@@ -18,6 +18,7 @@
  */
 
 const { evaluateNetRequest, isPublicFqdnHost, normalizeHostName } = require('../../core/net-policy');
+const { detectChromeLocalStorage, createChromeLocalStorageAdapter } = require('./remote-host-transport');
 const {
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
@@ -154,16 +155,19 @@ function createMemoryStorageFallback() {
   };
 }
 
-function detectSyncGmApi(win) {
+function detectSyncGmApi(win, capturedGm = null) {
   const getFn =
+    (capturedGm && typeof capturedGm.GM_getValue === 'function' && capturedGm.GM_getValue) ||
     (win && typeof win.GM_getValue === 'function' && win.GM_getValue) ||
     (typeof globalThis !== 'undefined' && typeof globalThis.GM_getValue === 'function' && globalThis.GM_getValue) ||
     (typeof GM_getValue === 'function' ? GM_getValue : null);
   const setFn =
+    (capturedGm && typeof capturedGm.GM_setValue === 'function' && capturedGm.GM_setValue) ||
     (win && typeof win.GM_setValue === 'function' && win.GM_setValue) ||
     (typeof globalThis !== 'undefined' && typeof globalThis.GM_setValue === 'function' && globalThis.GM_setValue) ||
     (typeof GM_setValue === 'function' ? GM_setValue : null);
   const delFn =
+    (capturedGm && typeof capturedGm.GM_deleteValue === 'function' && capturedGm.GM_deleteValue) ||
     (win && typeof win.GM_deleteValue === 'function' && win.GM_deleteValue) ||
     (typeof globalThis !== 'undefined' && typeof globalThis.GM_deleteValue === 'function' && globalThis.GM_deleteValue) ||
     (typeof GM_deleteValue === 'function' ? GM_deleteValue : null);
@@ -174,8 +178,9 @@ function detectSyncGmApi(win) {
   return null;
 }
 
-function detectAsyncGmApi(win) {
+function detectAsyncGmApi(win, capturedGm = null) {
   const gmObj =
+    (capturedGm && capturedGm.GM && typeof capturedGm.GM === 'object' && capturedGm.GM) ||
     (win && win.GM && typeof win.GM === 'object' && win.GM) ||
     (typeof globalThis !== 'undefined' && globalThis.GM && typeof globalThis.GM === 'object' && globalThis.GM) ||
     (typeof GM !== 'undefined' && GM && typeof GM === 'object' ? GM : null);
@@ -256,12 +261,12 @@ function createGmAsyncStorageAdapter(gmObj) {
   };
 }
 
-function resolveStorage(storage, win) {
+function resolveStorage(storage, win, { allowLocalStorage = true, capturedGm = null } = {}) {
   if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
     return { store: storage, kind: 'injected' };
   }
   try {
-    const syncGm = detectSyncGmApi(win);
+    const syncGm = detectSyncGmApi(win, capturedGm);
     if (syncGm) {
       return { store: createGmSyncStorageAdapter(syncGm), kind: 'gm-sync' };
     }
@@ -269,7 +274,7 @@ function resolveStorage(storage, win) {
     // Fall through if GM_* probe fails.
   }
   try {
-    const asyncGm = detectAsyncGmApi(win);
+    const asyncGm = detectAsyncGmApi(win, capturedGm);
     if (asyncGm) {
       return { store: createGmAsyncStorageAdapter(asyncGm), kind: 'gm-async' };
     }
@@ -277,11 +282,21 @@ function resolveStorage(storage, win) {
     // Fall through if GM.* probe fails.
   }
   try {
-    if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
-      return { store: win.localStorage, kind: 'localStorage' };
+    const chromeArea = detectChromeLocalStorage(win);
+    if (chromeArea) {
+      return { store: createChromeLocalStorageAdapter(chromeArea), kind: 'chrome-storage-local' };
     }
   } catch (_err) {
-    // Storage access may be restricted by browser privacy settings; fall back explicitly.
+    // Fall through if chrome.storage.local probe fails.
+  }
+  if (allowLocalStorage) {
+    try {
+      if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
+        return { store: win.localStorage, kind: 'localStorage' };
+      }
+    } catch (_err) {
+      // Storage access may be restricted by browser privacy settings; fall back explicitly.
+    }
   }
   return { store: createMemoryStorageFallback(), kind: 'memory-ephemeral' };
 }
@@ -294,6 +309,7 @@ function createRemoteHostBridge({
   storageNamespace = 'remote-addon-host:v2',
   storage = null,
   remoteTransport = null,
+  capturedGm = null,
   netTransport = null,
   forbiddenNetHosts = [],
   settingsBindings = null,
@@ -303,9 +319,16 @@ function createRemoteHostBridge({
   onError = null,
   onPortalClaimsChanged = null,
 } = {}) {
-  const resolved = resolveStorage(storage, win);
+  const resolved = resolveStorage(storage, win, { allowLocalStorage: true, capturedGm });
   const store = resolved.store;
   const storageKind = resolved.kind;
+  // SEC-03: Security policy allowlists (user-allowed-https-hosts) MUST NEVER be stored in
+  // page-shared window.localStorage. Use GM_* / chrome.storage.local or fail closed to memory.
+  const policyResolved =
+    storageKind === 'localStorage'
+      ? { store: createMemoryStorageFallback(), kind: 'memory-ephemeral' }
+      : resolved;
+  const policyStore = policyResolved.store;
 
   const activePortalClaims = new Set();
   const recordedErrors = [];
@@ -431,7 +454,7 @@ function createRemoteHostBridge({
   function loadAllUserAllowedHttpsHostsMap() {
     const out = Object.create(null);
     try {
-      const raw = store.getItem(userHttpsHostsStorageKey());
+      const raw = policyStore.getItem(userHttpsHostsStorageKey());
       if (!raw) return out;
       const parsed = parseSafeJsonObject(raw);
       if (!parsed.ok || !parsed.data) return out;
@@ -461,7 +484,7 @@ function createRemoteHostBridge({
 
   function persistAllUserAllowedHttpsHostsMap(mapObj) {
     try {
-      store.setItem(userHttpsHostsStorageKey(), JSON.stringify(mapObj));
+      policyStore.setItem(userHttpsHostsStorageKey(), JSON.stringify(mapObj));
       return true;
     } catch (err) {
       recordErrorInternal('remote-host-bridge', `user_https_hosts_save_failed: ${err && err.message ? err.message : String(err)}`);
@@ -470,9 +493,9 @@ function createRemoteHostBridge({
   }
 
   async function hydrateUserAllowedHttpsHosts() {
-    if (store && typeof store.hydrateKey === 'function') {
+    if (policyStore && typeof policyStore.hydrateKey === 'function') {
       try {
-        await store.hydrateKey(userHttpsHostsStorageKey());
+        await policyStore.hydrateKey(userHttpsHostsStorageKey());
       } catch (_err) {}
     }
     return loadAllUserAllowedHttpsHostsMap();
@@ -1047,14 +1070,60 @@ function createRemoteHostBridge({
     return merged;
   }
 
+  const MAX_HTTPS_REDIRECTS = 3;
+  const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+  const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key']);
+
   function detectGmXhr() {
     if (typeof netTransport === 'function') return netTransport;
+    if (capturedGm && typeof capturedGm.GM_xmlhttpRequest === 'function') return capturedGm.GM_xmlhttpRequest;
+    if (capturedGm && capturedGm.GM && typeof capturedGm.GM.xmlHttpRequest === 'function') {
+      return capturedGm.GM.xmlHttpRequest;
+    }
     if (win && typeof win.GM_xmlhttpRequest === 'function') return win.GM_xmlhttpRequest;
     if (typeof globalThis !== 'undefined' && typeof globalThis.GM_xmlhttpRequest === 'function') {
       return globalThis.GM_xmlhttpRequest;
     }
     if (win && win.GM && typeof win.GM.xmlHttpRequest === 'function') return win.GM.xmlHttpRequest;
     return null;
+  }
+
+  function extractResponseHeaderValue(rawHeaders, headerName) {
+    if (typeof rawHeaders !== 'string' || !rawHeaders) return null;
+    const target = String(headerName || '').toLowerCase();
+    const lines = rawHeaders.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const idx = lines[i].indexOf(':');
+      if (idx <= 0) continue;
+      if (lines[i].slice(0, idx).trim().toLowerCase() === target) {
+        return lines[i].slice(idx + 1).trim();
+      }
+    }
+    return null;
+  }
+
+  function stripSensitiveHeadersForCrossOrigin(headersObj, injectedNamesSet) {
+    const out = {};
+    if (!headersObj || typeof headersObj !== 'object') return out;
+    for (const [k, v] of Object.entries(headersObj)) {
+      const lower = k.toLowerCase();
+      if (SENSITIVE_REDIRECT_HEADERS.has(lower) || (injectedNamesSet && injectedNamesSet.has(lower))) {
+        continue;
+      }
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function hasAnySensitiveHeader(headersObj, injectedNamesSet) {
+    if (!headersObj || typeof headersObj !== 'object') return false;
+    for (const k of Object.keys(headersObj)) {
+      const lower = k.toLowerCase();
+      if (SENSITIVE_REDIRECT_HEADERS.has(lower) || (injectedNamesSet && injectedNamesSet.has(lower))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function isLoopbackUrl(rawUrl) {
@@ -1067,10 +1136,10 @@ function createRemoteHostBridge({
     }
   }
 
-  function handleNetXhrLoad(resp, plan, init, effectiveHttpsHosts, resolve) {
-    // NB-03: Re-validate redirect finalUrl against the same fail-closed allowlist and cap response size
-    const finalUrl = typeof resp?.finalUrl === 'string' && resp.finalUrl ? resp.finalUrl : plan.url;
-    if (finalUrl !== plan.url) {
+  function handleNetXhrLoad(resp, currentUrl, currentHeaders, injectedNamesSet, init, effectiveHttpsHosts, resolve) {
+    // NB-03 / SEC-05: Defense-in-depth re-validation if a legacy userscript engine ignored redirect:'manual'.
+    const finalUrl = typeof resp?.finalUrl === 'string' && resp.finalUrl ? resp.finalUrl : currentUrl;
+    if (finalUrl !== currentUrl) {
       const finalCheck = evaluateNetRequest(finalUrl, { method: 'GET' }, {
         httpsHosts: effectiveHttpsHosts,
         localLoopback: [],
@@ -1079,6 +1148,15 @@ function createRemoteHostBridge({
       });
       if (!finalCheck.ok) {
         resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${finalCheck.reason}` }));
+        return;
+      }
+      try {
+        if (new URL(finalUrl).origin !== new URL(currentUrl).origin && hasAnySensitiveHeader(currentHeaders, injectedNamesSet)) {
+          resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE' }));
+          return;
+        }
+      } catch (_urlErr) {
+        resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
         return;
       }
     }
@@ -1151,6 +1229,7 @@ function createRemoteHostBridge({
     }
 
     let finalHeaders = { ...plan.headers };
+    let injectedNamesSet = null;
     if (hasSecretHeaders) {
       const secretsBinding = allowedSecrets.get(pluginId);
       if (!secretsBinding) {
@@ -1165,10 +1244,10 @@ function createRemoteHostBridge({
       if (!secretRes.ok) {
         return makeResolvedPromise({ ok: false, reason: secretRes.reason });
       }
-      const injectedSet = new Set(secretRes.injectedHeaderNames);
+      injectedNamesSet = new Set(secretRes.injectedHeaderNames);
       const merged = {};
       for (const [k, v] of Object.entries(finalHeaders)) {
-        if (injectedSet.has(k.toLowerCase())) continue;
+        if (injectedNamesSet.has(k.toLowerCase())) continue;
         merged[k] = v;
       }
       Object.assign(merged, secretRes.headers);
@@ -1182,28 +1261,69 @@ function createRemoteHostBridge({
     if (!xhrFn) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' });
     }
+    const timeoutVal = Number.isFinite(Number(init.timeoutMs))
+      ? Math.min(30000, Math.max(500, Number(init.timeoutMs)))
+      : 15000;
+    const initialBody = typeof init.body === 'string' ? init.body : undefined;
     return hardenReturnedPromise(new _Promise((resolve) => {
-      try {
-        xhrFn({
-          method: plan.method,
-          url: plan.url,
-          headers: finalHeaders,
-          data: typeof init.body === 'string' ? init.body : undefined,
-          anonymous: true,
-          timeout: Number.isFinite(Number(init.timeoutMs)) ? Math.min(30000, Math.max(500, Number(init.timeoutMs))) : 15000,
-          onload(resp) {
-            handleNetXhrLoad(resp, plan, init, effectiveHttpsHosts, resolve);
-          },
-          onerror() {
-            resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
-          },
-          ontimeout() {
-            resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_TIMEOUT' }));
-          },
-        });
-      } catch (err) {
-        resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err?.message || String(err)}` }));
-      }
+      const sendHop = (hop, curUrl, curMethod, curHeaders, curBody) => {
+        try {
+          xhrFn({
+            method: curMethod,
+            url: curUrl,
+            headers: curHeaders,
+            data: curBody,
+            anonymous: true,
+            redirect: 'manual',
+            timeout: timeoutVal,
+            onload(resp) {
+              const status = Number(resp?.status) || 0;
+              const loc = extractResponseHeaderValue(resp?.responseHeaders, 'location');
+              if (REDIRECT_STATUS_CODES.has(status) && loc) {
+                if (hop >= MAX_HTTPS_REDIRECTS) {
+                  resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_TOO_MANY_REDIRECTS' }));
+                  return;
+                }
+                let nextUrl;
+                try {
+                  nextUrl = new URL(loc, curUrl).toString();
+                } catch (_uErr) {
+                  resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
+                  return;
+                }
+                const nextMethod = status === 301 || status === 302 || status === 303 ? 'GET' : curMethod;
+                const nextBody = nextMethod === 'GET' ? undefined : curBody;
+                const nextCheck = evaluateNetRequest(nextUrl, { method: nextMethod }, {
+                  httpsHosts: effectiveHttpsHosts,
+                  localLoopback: [],
+                  forbiddenHosts: getForbiddenHostsList(),
+                  allowLoopback: false,
+                });
+                if (!nextCheck.ok) {
+                  resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${nextCheck.reason}` }));
+                  return;
+                }
+                const sameOrigin = new URL(nextCheck.url).origin === new URL(curUrl).origin;
+                const nextHeaders = sameOrigin
+                  ? curHeaders
+                  : stripSensitiveHeadersForCrossOrigin(curHeaders, injectedNamesSet);
+                sendHop(hop + 1, nextCheck.url, nextMethod, nextHeaders, nextBody);
+                return;
+              }
+              handleNetXhrLoad(resp, curUrl, curHeaders, injectedNamesSet, init, effectiveHttpsHosts, resolve);
+            },
+            onerror() {
+              resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
+            },
+            ontimeout() {
+              resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_TIMEOUT' }));
+            },
+          });
+        } catch (err) {
+          resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err?.message || String(err)}` }));
+        }
+      };
+      sendHop(0, plan.url, plan.method, finalHeaders, initialBody);
     }));
   }
 

@@ -717,7 +717,7 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
     assert.equal(resA.buildManifest.extension.versionName, extManifest.version_name);
     assert.equal(extManifest.content_scripts[0].world, 'ISOLATED');
     assert.deepEqual(extManifest.content_scripts[0].js, [EXTENSION_CONTENT_SCRIPT_FILENAME]);
-    assert.equal('permissions' in extManifest, false);
+    assert.deepEqual(extManifest.permissions, ['storage']);
     assert.equal('host_permissions' in extManifest, false);
     assert.equal('background' in extManifest, false);
     assert.equal('web_accessible_resources' in extManifest, false);
@@ -1050,7 +1050,7 @@ test('TC-RW-012: extension-manifest.js validates MV3 versions/origins fail-close
     match_about_blank: false,
     match_origin_as_fallback: false,
   });
-  assert.equal('permissions' in manifest, false);
+  assert.deepEqual(manifest.permissions, ['storage']);
   assert.equal('host_permissions' in manifest, false);
   assert.equal('background' in manifest, false);
   assert.equal('web_accessible_resources' in manifest, false);
