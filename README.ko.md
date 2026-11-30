@@ -6,7 +6,17 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.4`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.5`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.5 주요 업데이트 (섹션 액션 옵저버 루프 수정 · 전체 커버리지 90%+ · Git Flow SonarQube CI)
+
+- **결함 수정: 섹션 액션 30ms `MutationObserver` 자체 DOM 재생성 루프 및 클릭 유실 해소**:
+  - `src/runtime/renderer/section-action-registry.js`에서 `syncDomNow()` 호출마다 `<button>`을 전부 제거·재생성하던 방식을 제자리 갱신(`syncButtonElement`, `syncOptionalSpan`, `reconcileGroupChildren`, `isExactChildList`)으로 전환해 변경이 없으면 DOM 쓰기 0회를 보장합니다.
+  - `MutationObserver`가 레지스트리 소유 노드(`grp`, `styleEl`) 내부 변이만 온 콜백을 무시(`isSelfOnlyMutations`)하고, `syncDomNow()` 종료 시 `observer.takeRecords()`로 자체 변이를 드레인하도록 보강해 `mousedown`~`mouseup` 사이 버튼 detach로 인한 클릭 유실을 원천 차단했습니다.
+  - `test/unit/v330-ui-i18n-section-actions.test.js`에 회귀 테스트(`TC-V335-SEC-07`)를 추가해 루프 차단, 클릭 유지, 제자리 업데이트, 다중 버튼 재정렬/제거 및 SPA 재마운트를 검증했습니다.
+- **전체 코드 커버리지 90%+ 달성 및 공개 저장소 안전 SonarQube CI (Git Flow)**:
+  - 메인·렌더러·원격 CLI 분기/실패 경로 테스트 23건을 추가해 기존 단언이나 `sonar.exclusions` 완화 없이 공식 SonarQube **전체 코드 커버리지 `90.2%`**(`Quality Gate: OK`, 미해결 이슈 `0`건, 분석 경고 `0`건)를 달성했습니다.
+  - Git Flow(`feature/*`, `fix/*` → `develop` → `main`)를 적용하고 `develop` 브랜치에 `.github/workflows/sonarqube.yml`을 연동(`sonar.verbose=false`, `sonar.log.level=INFO`)했습니다.
 
 ## v3.3.4 주요 업데이트 (인라인 설정 헤더 닫기 버튼 겹침 수정)
 
