@@ -203,10 +203,19 @@ function createHostRuntimeController(cfg, deps = {}) {
     recordDiag,
   });
 
+  let openExternalUrl = null;
+  if (typeof deps.openExternalUrl === 'function') {
+    openExternalUrl = deps.openExternalUrl;
+  } else if (electron && electron.shell && typeof electron.shell.openExternal === 'function') {
+    openExternalUrl = (url) => electron.shell.openExternal(url);
+  }
+
   const configBridge = createConfigBridge({
     configScopes: cfg.configScopes || {},
     reservedFilePaths: reservedHostFiles,
     ...(typeof deps.postWriteRpcRunner === 'function' ? { postWriteRpcRunner: deps.postWriteRpcRunner } : {}),
+    ...(typeof deps.rpcJsonRunner === 'function' ? { rpcJsonRunner: deps.rpcJsonRunner } : {}),
+    ...(openExternalUrl ? { openExternalUrl } : {}),
     recordDiag,
   });
 
@@ -501,26 +510,48 @@ function createHostRuntimeController(cfg, deps = {}) {
         return configBridge.writeScopeForPluginWithRefresh(binding.pluginId, binding, scopeId, rawJson, opts);
       });
 
-      ipcMain.handle(IPC_CHANNELS.CONFIG_REFRESH, (ev, payload) => {
+      function resolveConfigIpcContext(ev, payload) {
         if (!payload || typeof payload !== 'object') {
-          return { ok: false, scopeId: '', hostRefreshed: false, hostRefreshReason: 'ERR_INVALID_PAYLOAD', reason: 'ERR_INVALID_PAYLOAD' };
+          return { ok: false, scopeId: '', reason: 'ERR_INVALID_PAYLOAD' };
         }
+        const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
         const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
         if (!check.ok) {
-          const reason = check.reason || 'ERR_INVALID_PAYLOAD';
-          return { ok: false, scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '', hostRefreshed: false, hostRefreshReason: reason, reason };
+          return { ok: false, scopeId, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
         }
         const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
         if (!pluginId || !scopeId) {
-          return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_INVALID_PAYLOAD', reason: 'ERR_INVALID_PAYLOAD' };
+          return { ok: false, scopeId, reason: 'ERR_INVALID_PAYLOAD' };
         }
         const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
         const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
         if (!binding) {
-          return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
+          return { ok: false, scopeId, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
         }
-        return configBridge.refreshScopeForPlugin(binding.pluginId, binding, scopeId);
+        return { ok: true, scopeId, binding };
+      }
+
+      ipcMain.handle(IPC_CHANNELS.CONFIG_REFRESH, (ev, payload) => {
+        const ctx = resolveConfigIpcContext(ev, payload);
+        if (!ctx.ok) {
+          return { ok: false, scopeId: ctx.scopeId, hostRefreshed: false, hostRefreshReason: ctx.reason, reason: ctx.reason };
+        }
+        return configBridge.refreshScopeForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
+      });
+
+      ipcMain.handle(IPC_CHANNELS.CONFIG_ACTION, (ev, payload) => {
+        const actionId = payload && typeof payload.actionId === 'string' ? payload.actionId : '';
+        const ctx = resolveConfigIpcContext(ev, payload);
+        if (!ctx.ok) {
+          return { ok: false, scopeId: ctx.scopeId, actionId, reason: ctx.reason };
+        }
+        if (!actionId) {
+          return { ok: false, scopeId: ctx.scopeId, actionId: '', reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        const actionPayload = payload.payload && typeof payload.payload === 'object' ? payload.payload : {};
+        return configBridge.invokeActionForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, actionId, actionPayload, {
+          allowOpenExternal: true,
+        });
       });
 
       ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_STATE, (ev, payload) => {

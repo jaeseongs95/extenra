@@ -493,26 +493,60 @@ function createRemoteBridgeServer({
     };
   }
 
-  async function handleConfigRefreshRoute(res, payload, allowedCorsOrigin) {
-    if (!configBridge || typeof configBridge.refreshScopeForPlugin !== 'function') {
-      writeJsonResponse(res, 503, { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_BRIDGE_UNAVAILABLE', reason: 'ERR_CONFIG_BRIDGE_UNAVAILABLE' }, allowedCorsOrigin);
-      return;
+  function verifyConfigBridgeRoute(res, payload, methodName, allowedCorsOrigin, failShape) {
+    if (!configBridge || typeof configBridge[methodName] !== 'function') {
+      writeJsonResponse(res, 503, failShape('ERR_CONFIG_BRIDGE_UNAVAILABLE'), allowedCorsOrigin);
+      return null;
     }
     const verified = resolveVerifiedPlugin(payload.pluginId);
     if (!verified.ok) {
-      writeJsonResponse(res, 403, { ok: false, hostRefreshed: false, hostRefreshReason: verified.reason, reason: verified.reason }, allowedCorsOrigin);
-      return;
+      writeJsonResponse(res, 403, failShape(verified.reason), allowedCorsOrigin);
+      return null;
     }
     if (!verified.configBinding) {
-      writeJsonResponse(res, 403, { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' }, allowedCorsOrigin);
-      return;
+      writeJsonResponse(res, 403, failShape('ERR_CONFIG_BRIDGE_NOT_BOUND'), allowedCorsOrigin);
+      return null;
     }
     const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
     if (!scopeId) {
-      writeJsonResponse(res, 400, { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_INVALID_PAYLOAD', reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
+      writeJsonResponse(res, 400, failShape('ERR_INVALID_PAYLOAD'), allowedCorsOrigin);
+      return null;
+    }
+    return { verified, scopeId };
+  }
+
+  async function handleConfigRefreshRoute(res, payload, allowedCorsOrigin) {
+    const checked = verifyConfigBridgeRoute(res, payload, 'refreshScopeForPlugin', allowedCorsOrigin, (reason) => ({
+      ok: false,
+      hostRefreshed: false,
+      hostRefreshReason: reason,
+      reason,
+    }));
+    if (!checked) return;
+    const result = await configBridge.refreshScopeForPlugin(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
+
+  async function handleConfigActionRoute(res, payload, allowedCorsOrigin) {
+    const checked = verifyConfigBridgeRoute(res, payload, 'invokeActionForPlugin', allowedCorsOrigin, (reason) => ({
+      ok: false,
+      reason,
+    }));
+    if (!checked) return;
+    const actionId = typeof payload.actionId === 'string' ? payload.actionId : '';
+    if (!actionId) {
+      writeJsonResponse(res, 400, { ok: false, scopeId: checked.scopeId, actionId: '', reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
       return;
     }
-    const result = await configBridge.refreshScopeForPlugin(verified.pluginId, verified.configBinding, scopeId);
+    const actionPayload = payload.payload && typeof payload.payload === 'object' ? payload.payload : {};
+    const result = await configBridge.invokeActionForPlugin(
+      checked.verified.pluginId,
+      checked.verified.configBinding,
+      checked.scopeId,
+      actionId,
+      actionPayload,
+      { allowOpenExternal: false }
+    );
     writeJsonResponse(res, 200, result, allowedCorsOrigin);
   }
 
@@ -699,6 +733,11 @@ function createRemoteBridgeServer({
 
     if (pathname === '/v1/config/refresh') {
       await handleConfigRefreshRoute(res, payload, allowedCorsOrigin);
+      return;
+    }
+
+    if (pathname === '/v1/config/action') {
+      await handleConfigActionRoute(res, payload, allowedCorsOrigin);
       return;
     }
 

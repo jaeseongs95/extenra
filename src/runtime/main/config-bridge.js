@@ -22,7 +22,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
-const { invokePostWriteRpc } = require('./config-post-write-rpc');
+const { invokePostWriteRpc, invokeLoopbackConnectRpcJson } = require('./config-post-write-rpc');
+const { normalizeScopeActionSpec, executeScopeAction } = require('./config-scope-actions');
 
 const DEFAULT_MAX_BYTES = 262144;
 const MIN_MAX_BYTES = 1024;
@@ -1052,6 +1053,8 @@ function createConfigBridge({
   reservedFilePaths = [],
   fsImpl = fs,
   postWriteRpcRunner = invokePostWriteRpc,
+  rpcJsonRunner = invokeLoopbackConnectRpcJson,
+  openExternalUrl = null,
   recordDiag = () => {},
 } = {}) {
   const scopeMap = new Map();
@@ -1190,6 +1193,56 @@ function createConfigBridge({
     };
   }
 
+  async function invokeActionForPlugin(pluginId, binding, scopeId, actionId, payload = {}, opts = {}) {
+    if (typeof scopeId !== 'string' || !scopeId) {
+      return { ok: false, scopeId: '', actionId: typeof actionId === 'string' ? actionId : '', reason: 'ERR_INVALID_CONFIG_SCOPE_ID' };
+    }
+    if (typeof actionId !== 'string' || !actionId) {
+      return { ok: false, scopeId, actionId: '', reason: 'ERR_INVALID_CONFIG_ACTION_ID' };
+    }
+    const pluginScope = resolvePluginScopeBinding(binding, scopeId);
+    if (!pluginScope) {
+      return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_SCOPE_NOT_DECLARED' };
+    }
+    const hostScope = scopeMap.get(scopeId);
+    if (!hostScope) {
+      return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED' };
+    }
+    const actionsMap = hostScope.scopeActions;
+    const rawActionSpec =
+      actionsMap && typeof actionsMap === 'object' && Object.prototype.hasOwnProperty.call(actionsMap, actionId)
+        ? actionsMap[actionId]
+        : null;
+    const actionSpec = normalizeScopeActionSpec(rawActionSpec);
+    if (!actionSpec) {
+      return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
+    }
+    const requiredAccess = actionSpec.access === 'ro' ? 'ro' : 'rw';
+    if (requiredAccess === 'rw' && (pluginScope.access !== 'rw' || hostScope.access !== 'rw')) {
+      return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_SCOPE_READ_ONLY' };
+    }
+    try {
+      const res = await executeScopeAction({
+        scopeId,
+        actionId,
+        actionSpec,
+        baseRpcSpec: hostScope.postWriteRpc || null,
+        payload,
+        allowOpenExternal: Boolean(opts && opts.allowOpenExternal),
+        openExternalUrl,
+        rpcJsonRunner,
+        postWriteRpcRunner,
+      });
+      if (!res || !res.ok) {
+        recordDiag('warn', 'CONFIG_BRIDGE_ACTION_FAILED', `${pluginId}@${scopeId}:${actionId}: ${(res && res.reason) || 'ERR_CONFIG_ACTION_FAILED'}`);
+      }
+      return res;
+    } catch (_err) {
+      recordDiag('warn', 'CONFIG_BRIDGE_ACTION_FAILED', `${pluginId}@${scopeId}:${actionId}: ERR_CONFIG_ACTION_FAILED`);
+      return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_FAILED' };
+    }
+  }
+
   function getStatus() {
     return {
       scopeCount: scopeMap.size,
@@ -1207,6 +1260,7 @@ function createConfigBridge({
     writeScopeForPlugin,
     writeScopeForPluginWithRefresh,
     refreshScopeForPlugin,
+    invokeActionForPlugin,
     getStatus,
   });
 }

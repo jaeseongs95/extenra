@@ -986,6 +986,8 @@ test('TC-BR-06: preload-bridge.js enforces mainFrame/contextIsolated/verify-fram
     await bridge.writeConfigScope('p1', 'mcp', '{"x":1}', { expectedSha256: 'abc' });
     await bridge.writeConfigScope('p1', 'mcp', null);
     await bridge.refreshConfigScope('p1', 'mcp');
+    await bridge.invokeConfigAction('p1', 'mcp', 'get-states', { a: 1 });
+    await bridge.invokeConfigAction('p1', 'mcp', 'get-states', null);
     await bridge.getHostAdminState();
     await bridge.setRemoteAddonPreference('p1', true);
     await bridge.setHostLocale('ko');
@@ -1021,6 +1023,8 @@ test('TC-BR-06: preload-bridge.js enforces mainFrame/contextIsolated/verify-fram
       },
       { channel: 'addon-host:v2:config-write', payload: { docGenId: 77, pluginId: 'p1', scopeId: 'mcp', rawJson: '' } },
       { channel: 'addon-host:v2:config-refresh', payload: { docGenId: 77, pluginId: 'p1', scopeId: 'mcp' } },
+      { channel: 'addon-host:v2:config-action', payload: { docGenId: 77, pluginId: 'p1', scopeId: 'mcp', actionId: 'get-states', payload: { a: 1 } } },
+      { channel: 'addon-host:v2:config-action', payload: { docGenId: 77, pluginId: 'p1', scopeId: 'mcp', actionId: 'get-states', payload: {} } },
       { channel: 'addon-host:v2:host-admin-state', payload: { docGenId: 77 } },
       { channel: 'addon-host:v2:host-admin-set-remote-pref', payload: { docGenId: 77, pluginId: 'p1', enabled: true } },
       { channel: 'addon-host:v3:host-admin-set-host-locale', payload: { docGenId: 77, locale: 'ko' } },

@@ -624,6 +624,32 @@ function createRemoteHostTransport({
     return res.data;
   }
 
+  async function invokeConfigAction(pluginId, scopeId, actionId, actionPayload = {}) {
+    if (!connected) {
+      return {
+        ok: false,
+        scopeId: String(scopeId || ''),
+        actionId: String(actionId || ''),
+        reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
+      };
+    }
+    const res = await requestJson('POST', '/v1/config/action', {
+      pluginId,
+      scopeId,
+      actionId,
+      payload: actionPayload && typeof actionPayload === 'object' ? actionPayload : {},
+    });
+    if (!res.ok || !res.data) {
+      return {
+        ok: false,
+        scopeId: String(scopeId || ''),
+        actionId: String(actionId || ''),
+        reason: res.reason || 'ERR_REMOTE_CONFIG_ACTION_FAILED',
+      };
+    }
+    return res.data;
+  }
+
   async function netFetch(pluginId, url, init = {}) {
     if (!connected) {
       return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
@@ -713,6 +739,7 @@ function createRemoteHostTransport({
     readConfigScope,
     writeConfigScope,
     refreshConfigScope,
+    invokeConfigAction,
     netFetch,
     secretsSet,
     secretsGet,
