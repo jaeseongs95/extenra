@@ -6,7 +6,16 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.6`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.7`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.7 주요 업데이트 (전역 Promise 오염 내성 복구 · 초기 MainHook 이중 Reconcile 경합 해소)
+
+- **보안·격리 수정 (`D-0013` / `R1-F2` / `R2-F3`): World 998 전역 `Promise.prototype` 오염 내성 완전 복구**:
+  - 모듈 로드 시점에 네이티브 `Promise`·`Object`·`Reflect`·`Symbol.species` 프리미티브를 사전 캡처하는 공용 `src/runtime/renderer/promise-safe.js`를 도입하고 `kernel.js`, `service-bus.js`, `event-bus.js`, `context-v3.js`에 일괄 적용했습니다(중복 제거 포함).
+  - `kernel.runStagedPlugin()` · `kernel.hardenPromise()`를 통해 `renderer-injector.js` 및 `remote-bootstrap.js`가 `Promise.prototype.then/catch/finally/constructor`, `Promise.resolve/reject`, `Promise[Symbol.species]`, `Object.prototype.then` 오염 상황에서도 비동기 실패 플러그인의 부분 DOM을 즉시 회수하고 `FAILED` 전이 및 unhandled rejection 0건을 보장합니다.
+- **동시성 수정 (`F2` / `TC-022`): 초기 `app.whenReady()` 이중 `reconcile` 경합 제거**:
+  - `src/runtime/main/init-main.js`에서 명시적 `reconcileMainHooks()` 호출 또는 `dispose()`/`will-quit` 이후에는 `app.whenReady()`의 초기 자동 reconcile을 건너뛰도록 가드해, 훅 2회 실행 및 `FAILED → ACTIVATING` 상태 플립 경합을 제거했습니다.
+  - `TC-024`, `TC-022`, `TC-D0013-01~03` 회귀 테스트를 복구·강화하고 `TC-V211-002`의 Windows 병렬 타이머 지터 대기를 결정론적 폴링으로 안정화했습니다.
 
 ## v3.3.6 주요 업데이트 (렌더러 핫패스 성능 최적화 · Node 24 CI 액션 전환)
 

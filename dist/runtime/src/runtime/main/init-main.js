@@ -672,6 +672,14 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   let started = false;
+  let disposed = false;
+  let initialMainHookReconcileScheduled = false;
+
+  function runMainHookReconcile() {
+    initialMainHookReconcileScheduled = true;
+    return mainHookRunner.reconcile(planCurrentAddons().active, readCurrentPolicy());
+  }
+
   function start() {
     if (started) return controller;
     started = true;
@@ -692,20 +700,22 @@ function createHostRuntimeController(cfg, deps = {}) {
         attachWebContents(contents);
       });
       app.whenReady().then(() => {
-        try {
-          const plan = planCurrentAddons();
-          const policy = readCurrentPolicy();
-          Promise.resolve(mainHookRunner.reconcile(plan.active, policy)).catch((err) => {
+        if (disposed) return;
+        if (!initialMainHookReconcileScheduled) {
+          try {
+            Promise.resolve(runMainHookReconcile()).catch((err) => {
+              recordDiag('error', 'MAIN_READY_RECONCILE_ERR', err && err.message ? err.message : String(err));
+            });
+          } catch (err) {
             recordDiag('error', 'MAIN_READY_RECONCILE_ERR', err && err.message ? err.message : String(err));
-          });
-        } catch (err) {
-          recordDiag('error', 'MAIN_READY_RECONCILE_ERR', err && err.message ? err.message : String(err));
+          }
         }
         remoteBridgeServer.startIfEnabled().catch((err) => {
           recordDiag('warn', 'REMOTE_BRIDGE_AUTOSTART_ERR', err && err.message ? err.message : String(err));
         });
       });
       app.on('will-quit', () => {
+        disposed = true;
         Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
           recordDiag('warn', 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
         });
@@ -724,7 +734,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   const controller = Object.freeze({
     start,
     attachWebContents,
-    reconcileMainHooks: () => mainHookRunner.reconcile(planCurrentAddons().active, readCurrentPolicy()),
+    reconcileMainHooks: () => runMainHookReconcile(),
     collectRendererErrors: () => rendererInjector.collectRendererErrors(),
     getDiagnostics: () => diagnostics.slice(),
     getAddonLifecycleStates: () => Object.fromEntries(lifecycleStates.entries()),
@@ -742,6 +752,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     setRemoteAddonPreference: (pluginId, enabled) => hostAdminService.setRemoteAddonPreference(pluginId, enabled),
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {
+      disposed = true;
       const bridgeDone = Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
         recordDiag('warn', 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
       });

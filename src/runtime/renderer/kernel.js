@@ -30,6 +30,14 @@ const { createAddonContextV3 } = require('./context-v3');
 const { createV2CompatAdapter } = require('./v2-compat-adapter');
 const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
+const {
+  hardenReturnedPromise,
+  isNativePromise,
+  makeRejectedPromise,
+  observeAsyncValue,
+  safeResolveAndThen,
+  shadowThenableOnResolvedValue,
+} = require('./promise-safe');
 
 // I4: Capture JS primordials BEFORE any plugin executes in shared Isolated World 998
 const _Error = Error;
@@ -77,8 +85,6 @@ const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
 const _MathRound = Math.round;
 const _DateNow = Date.now;
 const _JSONStringify = JSON.stringify;
-const _PromiseResolve = Promise.resolve.bind(Promise);
-const _PromiseReject = Promise.reject.bind(Promise);
 const _GlobalCrypto = typeof globalThis !== 'undefined' && globalThis.crypto ? globalThis.crypto : null;
 const _CryptoGetRandomValues =
   _GlobalCrypto && typeof _GlobalCrypto.getRandomValues === 'function'
@@ -637,19 +643,19 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const readConfigScope = (scopeId) => {
       assertActive();
       if (!hasConfigBridge) {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
       }
       if (typeof scopeId !== 'string' || !scopeId) {
-        return _PromiseReject(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
       }
       const boundScopes = _MapGet(pluginConfigScopes, pluginId);
       if (!boundScopes || !_MapHas(boundScopes, scopeId)) {
-        return _PromiseReject(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
       }
       if (!hostBridge || typeof hostBridge.readConfigScope !== 'function') {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
       }
-      return _PromiseResolve(hostBridge.readConfigScope(pluginId, scopeId)).then((res) => {
+      return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
@@ -668,21 +674,21 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const writeConfigScope = (scopeId, nextDataOrRawJson, opts) => {
       assertActive();
       if (!hasConfigBridge) {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
       }
       if (typeof scopeId !== 'string' || !scopeId) {
-        return _PromiseReject(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
       }
       const boundScopes = _MapGet(pluginConfigScopes, pluginId);
       const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
       if (!scopeEntry) {
-        return _PromiseReject(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
       }
       if (scopeEntry.access !== 'rw') {
-        return _PromiseReject(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
       }
       if (!hostBridge || typeof hostBridge.writeConfigScope !== 'function') {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
       }
       let rawJson;
       if (typeof nextDataOrRawJson === 'string') {
@@ -693,7 +699,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           rawJson = _JSONStringify(clean);
         } catch (err) {
           const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
-          return _PromiseReject(
+          return makeRejectedPromise(
             new _Error(
               msg === 'ERR_SETTINGS_UNSAFE_PROTO_KEY'
                 ? 'ERR_CONFIG_UNSAFE_PROTO_KEY'
@@ -704,19 +710,19 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           );
         }
       } else {
-        return _PromiseReject(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
       }
       if (typeof rawJson !== 'string') {
-        return _PromiseReject(new _Error('ERR_CONFIG_INVALID_JSON'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_INVALID_JSON'));
       }
       const forwardOpts = {};
       if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
         if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
-          return _PromiseReject(new _Error('ERR_INVALID_EXPECTED_SHA256'));
+          return makeRejectedPromise(new _Error('ERR_INVALID_EXPECTED_SHA256'));
         }
         forwardOpts.expectedSha256 = opts.expectedSha256;
       }
-      return _PromiseResolve(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts)).then((res) => {
+      return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
@@ -738,9 +744,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (disposed) return;
         try {
           const ret = listener(ev);
-          if (ret && typeof ret.then === 'function') {
-            ret.catch((err) => reportPluginError(pluginId, err && err.message ? err.message : _String(err)));
-          }
+          observeAsyncValue(ret, undefined, (err) => {
+            reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+            return undefined;
+          });
         } catch (err) {
           reportPluginError(pluginId, err && err.message ? err.message : _String(err));
         }
@@ -761,13 +768,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (disposed || typeof fn !== 'function') return undefined;
       try {
         const ret = fn();
-        if (ret && typeof ret.then === 'function') {
-          return ret.catch((err) => {
-            reportPluginError(pluginId, err && err.message ? err.message : _String(err));
-            return undefined;
-          });
-        }
-        return ret;
+        const obs = observeAsyncValue(ret, undefined, (err) => {
+          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          return undefined;
+        });
+        return obs.isAsync ? obs.promise : ret;
       } catch (err) {
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
         return undefined;
@@ -815,25 +820,25 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const saveSettingsFn = (nextData) => {
       assertActive();
       if (!hasSettingsBridge) {
-        return _PromiseReject(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
       }
       if (!nextData || typeof nextData !== 'object' || _ArrayIsArray(nextData)) {
-        return _PromiseReject(new _Error('ERR_SETTINGS_MUST_BE_OBJECT'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_MUST_BE_OBJECT'));
       }
       if (!hostBridge || typeof hostBridge.saveSettings !== 'function') {
-        return _PromiseReject(new _Error('ERR_SETTINGS_SAVE_UNAVAILABLE'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_SAVE_UNAVAILABLE'));
       }
       let rawJson;
       try {
         const clean = sanitizeJsonPayload(nextData);
         rawJson = _JSONStringify(clean);
       } catch (err) {
-        return _PromiseReject(new _Error(err && err.message ? err.message : 'ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error(err && err.message ? err.message : 'ERR_SETTINGS_INVALID_JSON'));
       }
       if (typeof rawJson !== 'string') {
-        return _PromiseReject(new _Error('ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_INVALID_JSON'));
       }
-      return _PromiseResolve(hostBridge.saveSettings(pluginId, rawJson)).then((res) => {
+      return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
         if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
           const frozen = deepFreezeClone(res.snapshot);
           return _ObjectFreeze({ ok: true, reason: null, snapshot: frozen });
@@ -962,9 +967,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       delivered += 1;
       try {
         const ret = cbs[i](frozen);
-        if (ret && typeof ret.then === 'function') {
-          ret.catch((err) => reportPluginError(pluginId, err && err.message ? err.message : _String(err)));
-        }
+        observeAsyncValue(ret, undefined, (err) => {
+          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          return undefined;
+        });
       } catch (err) {
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
       }
@@ -981,6 +987,44 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return entry.handle;
   }
 
+  // D-0013 / R1-F2 / R2-F3: Primordial-captured plugin runner immune to global
+  // Promise.prototype.then/catch/finally/constructor, Promise.resolve/reject, and Symbol.species pollution.
+  function runStagedPlugin(runNonce, runnerFn) {
+    if (typeof runNonce !== 'string' || !_MapHas(stagedHandles, runNonce)) {
+      throw new _Error('ERR_INVALID_OR_CONSUMED_RUN_NONCE');
+    }
+    const entry = _MapGet(stagedHandles, runNonce);
+    _MapDelete(stagedHandles, runNonce);
+    const { pluginId, handle } = entry;
+    const failPlugin = (err) => {
+      const detail = err && err.message ? _String(err.message) : _String(err);
+      try {
+        disposePluginInternal(pluginId);
+      } catch (_d) {}
+      try {
+        reportPluginError(pluginId, detail);
+      } catch (_r) {}
+      return shadowThenableOnResolvedValue({ ok: false, error: detail });
+    };
+    if (typeof runnerFn !== 'function') {
+      return failPlugin(new _Error('ERR_PLUGIN_RUNNER_REQUIRED'));
+    }
+    try {
+      const ret = _ReflectApply(runnerFn, undefined, [handle]);
+      const obs = observeAsyncValue(
+        ret,
+        () => shadowThenableOnResolvedValue({ ok: true }),
+        (asyncErr) => failPlugin(asyncErr)
+      );
+      if (obs.isAsync) {
+        return obs.promise;
+      }
+      return shadowThenableOnResolvedValue({ ok: true });
+    } catch (syncErr) {
+      return failPlugin(syncErr);
+    }
+  }
+
   function clearStagedHandle(runNonce, token) {
     assertHostToken(token);
     if (typeof runNonce !== 'string') return false;
@@ -995,8 +1039,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const res = settingsTabs.selectTab(pluginId, tabId);
     if (res && res.ok === false && res.reason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
       reportPluginError(pluginId, res.error || res.reason);
-    } else if (res && res.ok === true && res.result && typeof res.result.then === 'function') {
-      res.result.catch((err) => reportPluginError(pluginId, err && err.message ? err.message : _String(err)));
+    } else if (res && res.ok === true && res.result !== undefined) {
+      observeAsyncValue(res.result, undefined, (err) => {
+        reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+        return undefined;
+      });
     }
     return res;
   }
@@ -1029,10 +1076,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     try {
       const result = _ReflectApply(a.run, undefined, _ArrayIsArray(args) ? args : []);
-      if (result && typeof result.then === 'function') {
-        result.catch((err) => reportPluginError(targetPluginId, err && err.message ? err.message : _String(err)));
-      }
-      return { ok: true, reason: null, result };
+      const obs = observeAsyncValue(result, undefined, (err) => {
+        reportPluginError(targetPluginId, err && err.message ? err.message : _String(err));
+        return undefined;
+      });
+      return { ok: true, reason: null, result: obs.isAsync ? obs.promise : result };
     } catch (err) {
       const detail = err && err.message ? err.message : _String(err);
       reportPluginError(targetPluginId, detail);
@@ -1048,6 +1096,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return eventBus.emit('__host__', topic, payload);
   }
 
+  function hardenPromise(p) {
+    return isNativePromise(p) ? hardenReturnedPromise(p) : p;
+  }
+
   const api = _ObjectFreeze({
     boot,
     createPluginHandle,
@@ -1055,6 +1107,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     pushPluginSettings,
     emitHostEvent,
     consumeStagedHandle,
+    runStagedPlugin,
+    hardenPromise,
     clearStagedHandle,
     disposePlugin,
     reportPluginError,

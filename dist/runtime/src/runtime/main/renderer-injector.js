@@ -421,26 +421,23 @@ function createRendererInjector({
 
         const runNonce = stageRes.runNonce;
 
-        // Phase 2 (Plugin-only, ZERO hostToken in script text, strict mode, CSP-safe without new Function/eval)
-        const runCode = `(async () => {
+        // Phase 2 (Plugin-only, ZERO hostToken in script text, strict mode, CSP-safe without new Function/eval,
+        // hardened outer promise + primordial-captured kernel.runStagedPlugin immune to Promise.prototype pollution)
+        const runCode = `(() => {
           'use strict';
-          if (!globalThis.__addonHostKernel) return { ok: false, reason: 'NO_KERNEL' };
-          const __h = globalThis.__addonHostKernel.consumeStagedHandle(${JSON.stringify(runNonce)});
-          try {
+          if (!globalThis.__addonHostKernel || typeof globalThis.__addonHostKernel.runStagedPlugin !== 'function') {
+            return { ok: false, reason: 'NO_KERNEL' };
+          }
+          const __p = (async () => {
             const __fn = (function(addonHost) {
               'use strict';
 ${verified.source}
             });
-            const __ret = __fn(__h);
-            if (__ret && typeof __ret.then === 'function') {
-              await __ret;
-            }
-            return { ok: true };
-          } catch (e) {
-            try { __h.dispose(); } catch (_d) {}
-            globalThis.__addonHostKernel.reportPluginError(${JSON.stringify(addon.pluginId)}, e && e.message ? e.message : String(e));
-            return { ok: false, error: e && e.message ? e.message : String(e) };
-          }
+            return globalThis.__addonHostKernel.runStagedPlugin(${JSON.stringify(runNonce)}, __fn);
+          })();
+          return typeof globalThis.__addonHostKernel.hardenPromise === 'function'
+            ? globalThis.__addonHostKernel.hardenPromise(__p)
+            : __p;
         })()`;
 
         if (hasConfigBridge) {
