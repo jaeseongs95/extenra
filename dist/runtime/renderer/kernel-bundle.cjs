@@ -1929,8 +1929,8 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
   return { ok: true };
 }
 
-function findNextTopLevelDelimiter(str, startIdx) {
-  // Single-pass top-level scanner stopping at the first `{` or `;` (eliminates O(N^2) EOF scans per rule)
+function findNextTopLevelMatch(str, startIdx, charA, charB) {
+  // F11: Match charA (or optional charB) ONLY at top level (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0)
   let quote = null;
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -1953,7 +1953,7 @@ function findNextTopLevelDelimiter(str, startIdx) {
       quote = ch;
       continue;
     }
-    if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && (ch === '{' || ch === ';')) {
+    if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && (ch === charA || (charB !== null && ch === charB))) {
       return { idx: i, ch };
     }
     if (ch === '(') parenDepth++;
@@ -1966,41 +1966,13 @@ function findNextTopLevelDelimiter(str, startIdx) {
   return null;
 }
 
+function findNextTopLevelDelimiter(str, startIdx) {
+  return findNextTopLevelMatch(str, startIdx, '{', ';');
+}
+
 function findNextTopLevelChar(str, startIdx, targetChar) {
-  // F11: Match targetChar ONLY at top level (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0)
-  let quote = null;
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-  for (let i = startIdx; i < str.length; i++) {
-    const ch = str[i];
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '\\') {
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && ch === targetChar) {
-      return i;
-    }
-    if (ch === '(') parenDepth++;
-    else if (ch === ')' && parenDepth > 0) parenDepth--;
-    else if (ch === '[') bracketDepth++;
-    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}' && braceDepth > 0) braceDepth--;
-  }
-  return -1;
+  const hit = findNextTopLevelMatch(str, startIdx, targetChar, null);
+  return hit ? hit.idx : -1;
 }
 
 function findMatchingCloseBrace(str, openBraceIdx) {
