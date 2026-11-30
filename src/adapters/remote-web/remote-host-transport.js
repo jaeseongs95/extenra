@@ -162,20 +162,90 @@ function createMemoryStorageFallback() {
   };
 }
 
-function resolveTransportStorage(storage, win) {
+function createChromeLocalStorageAdapter(storageArea) {
+  const cache = new Map();
+  return {
+    async hydrateKey(k) {
+      const key = String(k);
+      try {
+        const res = await new _Promise((resolve) => {
+          try {
+            const ret = storageArea.get([key], (items) => resolve(items || {}));
+            if (ret && typeof ret.then === 'function') {
+              ret.then((items) => resolve(items || {}), () => resolve({}));
+            }
+          } catch (_err) {
+            resolve({});
+          }
+        });
+        const val = res && Object.prototype.hasOwnProperty.call(res, key) ? res[key] : null;
+        if (val === undefined || val === null) {
+          cache.delete(key);
+          return null;
+        }
+        const s = String(val);
+        cache.set(key, s);
+        return s;
+      } catch (_e) {
+        return null;
+      }
+    },
+    getItem(k) {
+      return cache.has(String(k)) ? cache.get(String(k)) : null;
+    },
+    setItem(k, v) {
+      const key = String(k);
+      const val = String(v);
+      cache.set(key, val);
+      try {
+        const r = storageArea.set({ [key]: val });
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      } catch (_e) {}
+    },
+    removeItem(k) {
+      const key = String(k);
+      cache.delete(key);
+      try {
+        const r = storageArea.remove([key]);
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      } catch (_e) {}
+    },
+  };
+}
+
+function detectChromeLocalStorage(win) {
+  const candidates = [
+    win && win.chrome && win.chrome.storage && win.chrome.storage.local,
+    win && win.browser && win.browser.storage && win.browser.storage.local,
+    typeof globalThis !== 'undefined' && globalThis.chrome && globalThis.chrome.storage && globalThis.chrome.storage.local,
+    typeof globalThis !== 'undefined' && globalThis.browser && globalThis.browser.storage && globalThis.browser.storage.local,
+  ];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const area = candidates[i];
+    if (area && typeof area.get === 'function' && typeof area.set === 'function' && typeof area.remove === 'function') {
+      return area;
+    }
+  }
+  return null;
+}
+
+function resolveTransportStorage(storage, win, capturedGm = null) {
   if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
     return storage;
   }
   try {
     const getFn =
+      (capturedGm && typeof capturedGm.GM_getValue === 'function' && capturedGm.GM_getValue) ||
       (win && typeof win.GM_getValue === 'function' && win.GM_getValue) ||
       (typeof globalThis !== 'undefined' && typeof globalThis.GM_getValue === 'function' && globalThis.GM_getValue) ||
       (typeof GM_getValue === 'function' ? GM_getValue : null);
     const setFn =
+      (capturedGm && typeof capturedGm.GM_setValue === 'function' && capturedGm.GM_setValue) ||
       (win && typeof win.GM_setValue === 'function' && win.GM_setValue) ||
       (typeof globalThis !== 'undefined' && typeof globalThis.GM_setValue === 'function' && globalThis.GM_setValue) ||
       (typeof GM_setValue === 'function' ? GM_setValue : null);
     const delFn =
+      (capturedGm && typeof capturedGm.GM_deleteValue === 'function' && capturedGm.GM_deleteValue) ||
       (win && typeof win.GM_deleteValue === 'function' && win.GM_deleteValue) ||
       (typeof globalThis !== 'undefined' && typeof globalThis.GM_deleteValue === 'function' && globalThis.GM_deleteValue) ||
       (typeof GM_deleteValue === 'function' ? GM_deleteValue : null);
@@ -197,6 +267,7 @@ function resolveTransportStorage(storage, win) {
   } catch (_err) {}
   try {
     const gmObj =
+      (capturedGm && capturedGm.GM && typeof capturedGm.GM === 'object' && capturedGm.GM) ||
       (win && win.GM && typeof win.GM === 'object' && win.GM) ||
       (typeof globalThis !== 'undefined' && globalThis.GM && typeof globalThis.GM === 'object' && globalThis.GM) ||
       null;
@@ -238,10 +309,13 @@ function resolveTransportStorage(storage, win) {
     }
   } catch (_err) {}
   try {
-    if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
-      return win.localStorage;
+    const chromeArea = detectChromeLocalStorage(win);
+    if (chromeArea) {
+      return createChromeLocalStorageAdapter(chromeArea);
     }
   } catch (_err) {}
+  // SEC-03: NEVER persist Bearer tokens into page-shared window.localStorage.
+  // Fail closed to ephemeral in-memory storage when neither GM_* nor chrome.storage.local is available.
   return createMemoryStorageFallback();
 }
 
@@ -251,9 +325,10 @@ function createRemoteHostTransport({
   storageNamespace = 'remote-addon-host:v2',
   fetchFn = null,
   gmXhrFn = null,
+  capturedGm = null,
   timeoutMs = 15000,
 } = {}) {
-  const store = resolveTransportStorage(storage, win);
+  const store = resolveTransportStorage(storage, win, capturedGm);
   const storageKey = `${storageNamespace}:__host__:remote-bridge-config`;
   const listeners = new Set();
 
@@ -327,6 +402,10 @@ function createRemoteHostTransport({
 
   function detectGmXhr() {
     if (typeof gmXhrFn === 'function') return gmXhrFn;
+    if (capturedGm && typeof capturedGm.GM_xmlhttpRequest === 'function') return capturedGm.GM_xmlhttpRequest;
+    if (capturedGm && capturedGm.GM && typeof capturedGm.GM.xmlHttpRequest === 'function') {
+      return capturedGm.GM.xmlHttpRequest;
+    }
     if (win && typeof win.GM_xmlhttpRequest === 'function') return win.GM_xmlhttpRequest;
     if (typeof globalThis !== 'undefined' && typeof globalThis.GM_xmlhttpRequest === 'function') {
       return globalThis.GM_xmlhttpRequest;
@@ -756,5 +835,7 @@ module.exports = {
   PAIRING_CODE_PREFIX,
   normalizeBridgeBaseUrl,
   parsePairingCode,
+  detectChromeLocalStorage,
+  createChromeLocalStorageAdapter,
   createRemoteHostTransport,
 };

@@ -224,21 +224,31 @@ function startRemoteLanServer({
   const rootRoute = `/${effectiveToken}/`;
   const installRoute = `/${effectiveToken}/install`;
 
-  const routeMap = new Map();
-  routeMap.set(userscriptRoute, {
+  const expectedTokenDigest = crypto.createHash('sha256').update(effectiveToken, 'utf8').digest();
+  function isMatchingSessionToken(candidateToken) {
+    if (typeof candidateToken !== 'string' || !candidateToken) return false;
+    const candDigest = crypto.createHash('sha256').update(candidateToken, 'utf8').digest();
+    const digestMatch = crypto.timingSafeEqual(expectedTokenDigest, candDigest);
+    const a = Buffer.from(effectiveToken, 'utf8');
+    const b = Buffer.from(candidateToken, 'utf8');
+    return digestMatch && a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  const assetByRelName = new Map();
+  assetByRelName.set(assets.userscript.fileName, {
     filePath: assets.userscript.filePath,
     contentType: 'text/javascript; charset=utf-8',
     isUserscript: true,
   });
   if (metaRoute && assets.meta) {
-    routeMap.set(metaRoute, {
+    assetByRelName.set(assets.meta.fileName, {
       filePath: assets.meta.filePath,
       contentType: 'text/javascript; charset=utf-8',
       isUserscript: false,
     });
   }
   if (hostLibRoute && assets.hostLib) {
-    routeMap.set(hostLibRoute, {
+    assetByRelName.set(assets.hostLib.fileName, {
       filePath: assets.hostLib.filePath,
       contentType: 'text/javascript; charset=utf-8',
       isUserscript: false,
@@ -279,8 +289,18 @@ function startRemoteLanServer({
     }
 
     const pathOnly = rawUrl.split('?')[0];
+    // SEC-09: Constant-time session token verification before dispatching any route.
+    const secondSlash = pathOnly.startsWith('/') ? pathOnly.indexOf('/', 1) : -1;
+    const candidateToken = secondSlash > 1 ? pathOnly.slice(1, secondSlash) : '';
+    const relPath = secondSlash > 1 ? pathOnly.slice(secondSlash + 1) : null;
+    if (!isMatchingSessionToken(candidateToken) || relPath === null) {
+      setSecurityHeaders(res, 'text/plain; charset=utf-8');
+      res.statusCode = 404;
+      res.end('Not Found\n');
+      return;
+    }
 
-    if (pathOnly === rootRoute || pathOnly === installRoute) {
+    if (relPath === '' || relPath === 'install') {
       const html = buildInstallLandingHtml({
         userscriptUrl: userscriptRoute,
         userscriptFileName: assets.userscript.fileName,
@@ -297,7 +317,7 @@ function startRemoteLanServer({
       return;
     }
 
-    const assetEntry = routeMap.get(pathOnly);
+    const assetEntry = assetByRelName.get(relPath);
     if (!assetEntry || !isRegularNonSymlinkFile(assetEntry.filePath)) {
       setSecurityHeaders(res, 'text/plain; charset=utf-8');
       res.statusCode = 404;

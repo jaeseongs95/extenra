@@ -657,12 +657,10 @@ test('TC-COV90-RC05: remote-host-bridge error/catch paths, update-reconciler pos
       secretsList: async () => { throw new Error('SEC_LIST_FAIL'); },
     };
     const bFail = createRemoteHostBridge({
-      win: {
-        localStorage: {
-          getItem: () => '{bad-json',
-          setItem: () => { throw new Error('QUOTA_ERR'); },
-          removeItem: () => {},
-        },
+      storage: {
+        getItem: () => '{bad-json',
+        setItem: () => { throw new Error('QUOTA_ERR'); },
+        removeItem: () => {},
       },
       remoteTransport: failingTransport,
       settingsBindings: { p1: { maxBytes: 4096 } },

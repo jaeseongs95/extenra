@@ -71,20 +71,11 @@ function buildCuratedAllInOneUserscript({
   const grants = ['GM_getValue', 'GM_setValue', 'GM_deleteValue'];
   if (safeConnects.length > 0) grants.push('GM_xmlhttpRequest');
 
-  // Shadow GM_* & unsafeWindow inside every curated addon's closure so plugins MUST use AddonContextV3
-  const shadowedAddons = (Array.isArray(packedAddons) ? packedAddons : []).map((addon) => ({
-    ...addon,
-    rendererSource: [
-      'return (function(addonHost, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_deleteValue, GM_addStyle, GM_info, GM_openInTab, GM_registerMenuCommand, GM_notification, GM_download, GM_cookie, unsafeWindow) {',
-      '  "use strict";',
-      toLf(addon.rendererSource || ''),
-      '})(addonHost, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);',
-    ].join('\n'),
-  }));
-
+  // SEC-02: GM_* & unsafeWindow closure shadowing + global masking are enforced centrally by
+  // buildRemoteRuntimeBundleSource (serializePackedAddonLiteral + captureAndMaskGm).
   const runtimeSource = buildRemoteRuntimeBundleSource({
     profile,
-    packedAddons: shadowedAddons,
+    packedAddons: Array.isArray(packedAddons) ? packedAddons : [],
     drawerShadowMode: 'closed',
   });
 

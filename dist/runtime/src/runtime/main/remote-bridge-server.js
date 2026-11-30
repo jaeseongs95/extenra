@@ -1019,6 +1019,7 @@ function createRemoteBridgeServer({
       connectUrl,
       allowedOrigins: getEffectiveAllowedOrigins(),
       tokenHint,
+      hasPairingCode: Boolean(connectUrl && typeof config.token === 'string' && config.token.length >= 32),
       updatedAt: config.updatedAt,
       error: lastError,
     };

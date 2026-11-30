@@ -210,7 +210,7 @@ function createMinimalSettingsDom() {
     click() {
       const set = this.listeners.get('click');
       if (set) {
-        for (const fn of Array.from(set)) fn({ target: this, preventDefault() {}, stopPropagation() {} });
+        for (const fn of Array.from(set)) fn({ target: this, isTrusted: true, preventDefault() {}, stopPropagation() {} });
       }
     }
     getBoundingClientRect() {

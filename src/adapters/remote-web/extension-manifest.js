@@ -169,6 +169,7 @@ function buildMv3ExtensionManifest({
     version: mv3Version,
     version_name: versionName,
     description: `Self-contained AddonManifest.v2 renderer addon host for ${rawDisplayName}`,
+    permissions: ['storage'],
     content_scripts: [
       {
         matches: Array.from(matches),

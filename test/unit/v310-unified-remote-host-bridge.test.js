@@ -646,6 +646,7 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
     allowedOrigins: ['https://allowed.example'],
   });
   let rebuildCalls = 0;
+  let copiedSecret = null;
   const adminSvc = createHostAdminService({
     hostVersion: '3.1.0',
     buildSha8: 'adm31000',
@@ -654,6 +655,9 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
     pluginsRootDir: path.join(tmpDir, 'plugins'),
     remoteDistDir: path.join(tmpDir, 'remote-dist'),
     remoteBridgeServer: bridgeServer,
+    writeClipboardText: (txt) => {
+      copiedSecret = txt;
+    },
     runBuildRemote: async ({ outDir }) => {
       rebuildCalls += 1;
       fs.mkdirSync(outDir, { recursive: true });
@@ -676,7 +680,13 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
     const cfgRes = await adminSvc.configureRemoteBridge({ enabled: true, port: 0, bindHost: '127.0.0.1' });
     assert.equal(cfgRes.ok, true);
     assert.equal(cfgRes.state.remoteBridge.running, true);
-    assert.ok(cfgRes.state.remoteBridge.pairingCode.startsWith('ag-bridge-v1:'));
+    // SEC-01: Plaintext pairingCode & token MUST NOT be exposed in getState() / IPC snapshots
+    assert.equal(cfgRes.state.remoteBridge.pairingCode, undefined);
+    assert.equal(cfgRes.state.remoteBridge.token, undefined);
+    assert.equal(cfgRes.state.remoteBridge.hasPairingCode, true);
+    const copyRes = adminSvc.copyRemotePairingCode();
+    assert.equal(copyRes.ok, true);
+    assert.ok(typeof copiedSecret === 'string' && copiedSecret.startsWith('ag-bridge-v1:'));
 
     const rebRes = await adminSvc.rebuildRemoteBundle();
     assert.equal(rebRes.ok, true);
@@ -707,6 +717,7 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
         setRemoteAddonPreference: (pid, en) => adminSvc.setRemoteAddonPreference(pid, en),
         configureRemoteBridge: (p) => adminSvc.configureRemoteBridge(p),
         rotateRemoteBridgeToken: () => adminSvc.rotateRemoteBridgeToken(),
+        copyRemotePairingCode: () => adminSvc.copyRemotePairingCode(),
         rebuildRemoteBundle: () => adminSvc.rebuildRemoteBundle(),
       },
     });
@@ -717,11 +728,15 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
     await new Promise((r) => setTimeout(r, 20));
 
     const pane = content.querySelector('[data-addon-host-admin-pane="true"]');
-    assert.ok(pane && pane.shadowRoot);
-    assert.ok(pane.shadowRoot.querySelector('[data-ah-section="remote-bridge"]'));
-    assert.ok(pane.shadowRoot.querySelector('[data-ah-bridge-toggle="1"]'));
-    assert.ok(pane.shadowRoot.querySelector('[data-ah-bridge-copy-pairing="1"]'));
-    const rebuildBtn = pane.shadowRoot.querySelector('[data-ah-action="rebuild-bundle"]');
+    assert.ok(pane);
+    // SEC-01: Admin UI mounts closed Shadow DOM so page/addon scripts see pane.shadowRoot === null
+    assert.equal(pane.shadowRoot, null);
+    const sr = ui.getElements().shadowRoot;
+    assert.ok(sr);
+    assert.ok(sr.querySelector('[data-ah-section="remote-bridge"]'));
+    assert.ok(sr.querySelector('[data-ah-bridge-toggle="1"]'));
+    assert.ok(sr.querySelector('[data-ah-bridge-copy-pairing="1"]'));
+    const rebuildBtn = sr.querySelector('[data-ah-action="rebuild-bundle"]');
     assert.ok(rebuildBtn);
     rebuildBtn.click();
     await new Promise((r) => setTimeout(r, 20));
