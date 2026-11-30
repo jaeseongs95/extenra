@@ -1,23 +1,37 @@
-# Extenra v3.3.1 Release Notes
+# Extenra v3.3.1 (2026-11-26)
 
-## English
+Fixes Desktop `uiSectionTargets` serialization in the loader shim and improves Customizations section-action DOM matching.
 
-### Bug Fixes
-- **Desktop `HOST_CFG.profile.uiSectionTargets` Serialization Fix (`src/adapters/electron/host-loader-builder.js`)**:
-  - Serializes `profile.uiSectionTargets` into the generated `addon-host-loader.js` shim so Desktop plugins using `ctx.ui.registerSectionAction(...)` receive declarative section target definitions at runtime instead of an empty object.
-- **Real Antigravity Customizations DOM Matcher Hardening (`src/runtime/renderer/section-action-registry.js`, `src/profiles/antigravity.js`, `src/profiles/antigravity-remote-web.js`)**:
-  - Supports non-heading collapsible label structures (`button`, `span`, `summary` in addition to `h1`–`h6` / `[role="heading"]`) with innermost-node preference and optional trailing numeric count badges (`MCP 서버 3`, `MCP Servers (3)`).
-  - Walks up to `maxParentDepth` (5) ancestor levels to locate the header row's right-side sibling action container (or direct interactive button siblings via `before-node` insertion).
-  - Broadens Antigravity `'customizations.mcp-servers.header'` `rootSelectors` with safe `fallbackToDocumentRoot: true`, `requireSiblingActions: true`, and `excludeAncestorSelectors` (`conversation-view`, `conversation-list-sidebar`, `aside`, `nav`, `pre`, `code`, `[contenteditable="true"]`) to prevent false-positive mounting in chat or sidebar views while remaining 100% vendor-neutral (SOLID #0).
+## Highlights
+- Serialized `uiSectionTargets` into the Desktop loader shim so plugins using `ctx.ui.registerSectionAction` mount reliably on Desktop.
+- Expanded section-header DOM matching to support collapsible non-heading label structures and deeper sibling action rows.
+
+## What's Changed
+
+### Fixed
+- Fixed missing `uiSectionTargets` profile serialization on Desktop.
+- Fixed section-action header discovery across collapsible button/span/summary label variants.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v3.3.0...v3.3.1
 
 ---
 
-## 한국어
+# Extenra v3.3.1 (2026-11-26)
+
+데스크톱 로더 심의 `uiSectionTargets` 직렬화 누락을 수정하고 Customizations 섹션 액션 DOM 매칭 안정성을 개선했습니다.
+
+## 핵심 변경사항
+- `ctx.ui.registerSectionAction`을 사용하는 플러그인이 데스크톱에서 정상 마운트되도록 로더 심에 `uiSectionTargets` 직렬화를 반영했습니다.
+- 접이식 비-헤딩 라벨 구조와 깊은 형제 액션 행까지 인식하도록 섹션 헤더 DOM 매칭을 확장했습니다.
+
+## 상세 변경 내역
 
 ### 버그 수정
-- **Desktop `HOST_CFG.profile.uiSectionTargets` 직렬화 누락 수정 (`src/adapters/electron/host-loader-builder.js`)**:
-  - `buildHostLoaderScriptSource()`가 생성하는 `addon-host-loader.js`의 `HOST_CFG.profile`에 `uiSectionTargets`를 정상 포함하도록 수정해, Desktop에서도 `ctx.ui.registerSectionAction(...)` 마운트 탐색이 정상 동작합니다.
-- **실제 Antigravity Customizations DOM 매처 보강 (`src/runtime/renderer/section-action-registry.js`, `src/profiles/antigravity.js`, `src/profiles/antigravity-remote-web.js`)**:
-  - `h1`–`h6`/`[role="heading"]`뿐 아니라 접기/펼치기 `<button><span>MCP 서버</span><span>3</span>` 같은 비-heading 구조와 뒤따르는 숫자 배지(`MCP 서버 3`, `MCP Servers (3)`)를 최내부 노드 우선으로 매칭합니다.
-  - 최대 5단계 상위 헤더 행(`maxParentDepth: 5`)까지 탐색해 우측 형제 액션 컨테이너(또는 직접 형제 `<button>` 앞)에 정확히 삽입합니다.
-  - `rootSelectors` 확장 + `fallbackToDocumentRoot: true` + `requireSiblingActions: true` + `excludeAncestorSelectors`(대화창·사이드바·코드·편집창 제외)를 선언형 `HostProfile`에 반영해 오탐 없이 실제 Antigravity v2.35.2 화면에서 안정적으로 마운트됩니다(SOLID #0 벤더 중립성 100% 유지).
+- 데스크톱 로더 심에서 `uiSectionTargets` 프로필 직렬화가 누락되던 문제를 수정했습니다.
+- 접이식 button/span/summary 라벨 변형에서 섹션 액션 헤더를 찾지 못하던 문제를 수정했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v3.3.0...v3.3.1

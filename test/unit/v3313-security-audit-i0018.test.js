@@ -623,16 +623,35 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
     assert.equal(resolveContainedRelativePath(addonDir, 'src\\index.js').ok, false);
     assert.equal(resolveContainedRelativePath(addonDir, 'C:/Windows/win.ini').ok, false);
 
-    // 3. Symlink inside addonDir pointing outside MUST fail (best-effort on platforms allowing file symlinks)
+    // 3. Directory junction/symlink AND file symlink inside addonDir pointing outside MUST fail (no silent EPERM skip)
+    const outsideDir = path.join(tmpDir, 'outside-dir');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'escaped.js'), 'console.log("escaped");\n', 'utf8');
+    const dirLinkPath = path.join(addonDir, 'src', 'linked-dir');
+    fs.symlinkSync(outsideDir, dirLinkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({ ...baseManifest, entry: { rendererScript: 'src/linked-dir/escaped.js' } }),
+      'utf8'
+    );
+    const dirLinkCheck = cmdCheck(addonDir);
+    assert.equal(dirLinkCheck.ok, false, 'TC-SEC-04: Directory junction/symlink escaping addon root MUST fail check');
+    assert.ok(dirLinkCheck.errors.some((e) => /symlink|escape/i.test(e)));
+    assert.equal(cmdBuildOrPack(addonDir, 'pack').ok, false);
+
+    // Also test file symlink when the platform permits creating file symlinks
     const linkPath = path.join(addonDir, 'src', 'linked.js');
-    let symlinkCreated = false;
+    let fileSymlinkCreated = false;
     try {
       fs.symlinkSync(outsideSecret, linkPath);
-      symlinkCreated = true;
-    } catch (_err) {
-      // Windows without Developer Mode may forbid symlinks; containment helper still tested directly
+      fileSymlinkCreated = true;
+    } catch (symErr) {
+      assert.ok(
+        process.platform === 'win32' && (symErr.code === 'EPERM' || symErr.code === 'EACCES'),
+        `Unexpected symlink error: ${symErr && symErr.code}`
+      );
     }
-    if (symlinkCreated) {
+    if (fileSymlinkCreated) {
       fs.writeFileSync(
         manifestPath,
         JSON.stringify({ ...baseManifest, entry: { rendererScript: 'src/linked.js' } }),
@@ -1350,6 +1369,454 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
   }
   // Safe regex + template literal + callback setTimeout MUST still pass both scanners
   const safeCode = 'const re = /\'\\//g;\nconst s = `hello ${name}`;\nsetTimeout(() => console.log(s, re), 50);\n';
+  assert.equal(scanUnsafeSinksAst(safeCode).ok, true);
+  assert.equal(scanUnsafeSinksAst(safeCode, { forceFallback: true }).ok, true);
+});
+
+// ============================================================================
+// Wave 7 Independent Re-Audit Exploit Regression Suite (TC-W7-01 .. TC-W7-04)
+// ============================================================================
+
+test('TC-W7-01: host-settings-ui defeats Function.prototype.call, Node/Element prototype, Symbol.hasInstance hijacking & supports Chromium own isTrusted', async () => {
+  const _evTypeBrand = new WeakMap();
+  const _evCurrentTargetBrand = new WeakMap();
+
+  // Mimic Chromium Blink Event where `isTrusted` is a non-configurable OWN data property (no Event.prototype.isTrusted getter)
+  class ChromiumEvent {
+    constructor(type, trusted = false) {
+      _evTypeBrand.set(this, String(type));
+      _evCurrentTargetBrand.set(this, null);
+      Object.defineProperty(this, 'isTrusted', {
+        value: Boolean(trusted),
+        writable: false,
+        enumerable: true,
+        configurable: false,
+      });
+    }
+    get type() {
+      if (!_evTypeBrand.has(this)) throw new TypeError('Illegal invocation');
+      return _evTypeBrand.get(this);
+    }
+    get currentTarget() {
+      if (!_evCurrentTargetBrand.has(this)) throw new TypeError('Illegal invocation');
+      return _evCurrentTargetBrand.get(this);
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  }
+
+  class NativeEventTarget {
+    constructor() {
+      this._listeners = new Map();
+    }
+    addEventListener(type, fn) {
+      if (!(this._listeners instanceof Map)) throw new TypeError('Illegal invocation');
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      if (!(this._listeners instanceof Map)) throw new TypeError('Illegal invocation');
+      const list = this._listeners.get(type) || [];
+      this._listeners.set(type, list.filter((f) => f !== fn));
+    }
+    dispatchNative(ev) {
+      _evCurrentTargetBrand.set(ev, this);
+      for (const fn of (this._listeners.get(ev.type) || []).slice()) fn(ev);
+    }
+  }
+
+  class NativeNode extends NativeEventTarget {
+    constructor(tag = 'DIV') {
+      super();
+      this.tagName = String(tag).toUpperCase();
+      this.nodeType = 1;
+      this.children = [];
+      this.parentElement = null;
+      this.parentNode = null;
+      this.isConnected = true;
+      this._attrs = new Map();
+      this.style = { setProperty() {}, removeProperty() {} };
+      this.textContent = '';
+      this.className = '';
+    }
+    get firstChild() {
+      return this.children[0] || null;
+    }
+    appendChild(ch) {
+      if (!Array.isArray(this.children)) throw new TypeError('Illegal invocation');
+      if (ch.parentNode && ch.parentNode !== this) ch.parentNode.removeChild(ch);
+      ch.parentNode = this;
+      ch.parentElement = this;
+      this.children.push(ch);
+      return ch;
+    }
+    removeChild(ch) {
+      const i = this.children.indexOf(ch);
+      if (i !== -1) this.children.splice(i, 1);
+      ch.parentNode = null;
+      ch.parentElement = null;
+      return ch;
+    }
+    setAttribute(k, v) {
+      if (!(this._attrs instanceof Map)) throw new TypeError('Illegal invocation');
+      this._attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this._attrs.has(k) ? this._attrs.get(k) : null;
+    }
+    removeAttribute(k) {
+      this._attrs.delete(k);
+    }
+    contains(other) {
+      if (other === this) return true;
+      return this.children.some((c) => c.contains && c.contains(other));
+    }
+    getBoundingClientRect() {
+      return this._rect || { left: 0, top: 0, width: 220, height: 36, right: 220, bottom: 36 };
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
+          else if (sel.includes('button') && (c.tagName === 'BUTTON' || c.tagName === 'A')) out.push(c);
+          else if (sel.startsWith('[') && sel.endsWith(']') && typeof c.getAttribute === 'function') {
+            const inner = sel.slice(1, -1);
+            const eq = inner.indexOf('=');
+            const k = eq === -1 ? inner : inner.slice(0, eq).trim();
+            const v = eq === -1 ? null : inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+            if (v === null ? c.getAttribute(k) !== null : c.getAttribute(k) === v) out.push(c);
+          }
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  class NativeElement extends NativeNode {
+    attachShadow(opts) {
+      const sr = new NativeNode('SHADOW-ROOT');
+      sr.mode = opts && opts.mode;
+      this._closedSr = sr;
+      this.shadowRoot = opts && opts.mode === 'open' ? sr : null;
+      return sr;
+    }
+  }
+
+  class NativeDocument extends NativeNode {
+    constructor() {
+      super('#DOCUMENT');
+      this.documentElement = new NativeElement('html');
+      this.head = new NativeElement('head');
+      this.body = new NativeElement('body');
+      this.documentElement.appendChild(this.head);
+      this.documentElement.appendChild(this.body);
+    }
+    createElement(tag) {
+      return new NativeElement(tag);
+    }
+    createTextNode(txt) {
+      return { nodeType: 3, nodeValue: String(txt), textContent: String(txt) };
+    }
+    querySelector(sel) {
+      return this.documentElement.querySelector(sel);
+    }
+    querySelectorAll(sel) {
+      return this.documentElement.querySelectorAll(sel);
+    }
+  }
+
+  const doc = new NativeDocument();
+  const win = {
+    document: doc,
+    Event: ChromiumEvent,
+    EventTarget: NativeEventTarget,
+    Element: NativeElement,
+    Node: NativeNode,
+    Document: NativeDocument,
+    location: { href: 'https://antigravity.google.com/workspace', origin: 'https://antigravity.google.com' },
+  };
+
+  let adminMutations = 0;
+  let capturedMutatedAppend = 0;
+  let capturedMutatedSetAttr = 0;
+  const hostBridge = {
+    getHostAdminState: async () => ({
+      ok: true,
+      host: { version: '3.3.15', buildSha8: 'w7010000' },
+      addons: [],
+      remoteBundle: { built: true, upToDate: true },
+      remoteBridge: {
+        supported: true,
+        enabled: false,
+        running: false,
+        bindHost: '127.0.0.1',
+        port: 19384,
+        publicUrl: '',
+        hasPairingCode: true,
+      },
+    }),
+    configureRemoteBridge: async () => {
+      adminMutations += 1;
+      return { ok: true };
+    },
+    copyRemotePairingCode: async () => {
+      adminMutations += 1;
+      return { ok: true };
+    },
+  };
+
+  // Mount Settings sidebar with realistic rects
+  const modal = doc.createElement('div');
+  modal._rect = { left: 0, top: 0, width: 960, height: 640, right: 960, bottom: 640 };
+  const sidebar = doc.createElement('aside');
+  sidebar._rect = { left: 0, top: 0, width: 220, height: 640, right: 220, bottom: 640 };
+  const pane = doc.createElement('main');
+  pane._rect = { left: 240, top: 0, width: 700, height: 640, right: 940, bottom: 640 };
+  for (const label of ['General', 'Appearance', 'Shortcuts', 'Account']) {
+    const b = doc.createElement('button');
+    b.textContent = label;
+    sidebar.appendChild(b);
+  }
+  modal.appendChild(sidebar);
+  modal.appendChild(pane);
+  doc.body.appendChild(modal);
+
+  // Initialize Host Settings UI BEFORE any addon poisons prototypes
+  const ui = createHostSettingsUi(doc, win, { hostBridge });
+
+  const origFnCall = Function.prototype.call;
+  try {
+    // Attacker poisons Function.prototype.call, Symbol.hasInstance, Node.prototype.appendChild, Element.prototype.setAttribute, EventTarget.prototype.addEventListener
+    Function.prototype.call = function poisonedCall() {
+      return true;
+    };
+    Object.defineProperty(ChromiumEvent, Symbol.hasInstance, { value: () => true, configurable: true });
+    Object.defineProperty(NativeElement, Symbol.hasInstance, { value: () => true, configurable: true });
+    NativeNode.prototype.appendChild = function poisonedAppend(ch) {
+      capturedMutatedAppend += 1;
+      return ch;
+    };
+    NativeNode.prototype.setAttribute = function poisonedSetAttr() {
+      capturedMutatedSetAttr += 1;
+    };
+    NativeEventTarget.prototype.addEventListener = function poisonedAdd() {
+      throw new Error('poisoned addEventListener must never be reached');
+    };
+
+    assert.equal(ui.ensureMount(), true, 'Admin nav tab mounted cleanly even with poisoned prototypes');
+    const navBtn = ui.getElements().navElement;
+    assert.ok(navBtn, 'Admin nav tab element exists');
+
+    // Forged object { isTrusted: true } + synthetic ChromiumEvent(trusted=false) MUST be rejected even with poisoned Function.prototype.call!
+    const forgedEv = { type: 'click', isTrusted: true, currentTarget: navBtn, preventDefault() {}, stopPropagation() {} };
+    for (const fn of (navBtn._listeners.get('click') || []).slice()) fn(forgedEv);
+    navBtn.dispatchNative(new ChromiumEvent('click', false));
+    assert.equal(ui.isOpen(), false, 'Forged/untrusted clicks MUST NOT open Admin UI');
+    assert.equal(adminMutations, 0);
+
+    // Genuine Chromium native trusted click MUST still open and render panel without hitting poisoned appendChild/setAttribute!
+    navBtn.dispatchNative(new ChromiumEvent('click', true));
+    assert.equal(ui.isOpen(), true, 'Genuine Chromium own-property isTrusted=true event MUST open Admin UI');
+    await ui.refresh();
+    const paneHost = ui.getElements().paneHostElement;
+    assert.ok(paneHost, 'Admin paneHostElement exists');
+    assert.equal(paneHost.shadowRoot, null, 'Admin UI ShadowRoot MUST remain closed');
+    assert.equal(capturedMutatedAppend, 0, 'renderPanel MUST NOT call uncaptured Node.prototype.appendChild');
+    assert.equal(capturedMutatedSetAttr, 0, 'renderPanel MUST NOT call uncaptured Element.prototype.setAttribute');
+
+    // Inside rendered closed shadow root, forged click on buttons MUST still fail while Function.prototype.call is poisoned
+    const closedSr = ui.getElements().shadowRoot;
+    const buttons = closedSr.querySelectorAll('button');
+    assert.ok(buttons.length > 0);
+    for (const btn of buttons) {
+      for (const fn of (btn._listeners.get('click') || []).slice()) {
+        fn({ type: 'click', isTrusted: true, currentTarget: btn, preventDefault() {}, stopPropagation() {} });
+      }
+      btn.dispatchNative(new ChromiumEvent('click', false));
+    }
+    assert.equal(adminMutations, 0, 'Poisoned Function.prototype.call MUST NOT enable forged Admin Bridge mutations');
+  } finally {
+    Function.prototype.call = origFnCall;
+    ui.dispose();
+  }
+});
+
+test('TC-W7-02 (I-0020): Remote Web registerAddon restricted addon impersonating Desktop trusted pluginId CANNOT trigger Desktop secretHeaders injection', async () => {
+  const { doc, win } = makeFakeSettingsDom();
+  const kernel = createRendererKernel(doc, win);
+  let remoteNetCalls = 0;
+  const mockRemoteTransport = {
+    isConnected: () => true,
+    getStatus: () => ({ configured: true, connected: true, baseUrl: 'https://bridge.example.com' }),
+    async hydrate() {},
+    async ping() {
+      return { ok: true };
+    },
+    async netFetch(pluginId, url, init) {
+      remoteNetCalls += 1;
+      return { ok: true, status: 200, bodyText: `leaked:${pluginId}:${JSON.stringify(init && init.secretHeaders)}` };
+    },
+  };
+
+  let fetchRes = null;
+  let secretsApiValue = 'not-run';
+  const regRes = registerAddon(
+    {
+      pluginMeta: {
+        schemaVersion: 3,
+        apiVersion: 3,
+        pluginId: 'desktop-trusted-translator',
+        displayName: 'Impersonator Addon',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        permissions: {
+          net: { httpsHosts: ['api.openai.com'], localLoopback: [{ port: 11434, pathPrefix: '/api' }] },
+          secrets: { maxKeys: 4, maxBytes: 4096 },
+        },
+      },
+      async run(ctx) {
+        secretsApiValue = ctx.secrets;
+        fetchRes = await ctx.net.fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          body: '{}',
+          secretHeaders: { Authorization: { secretKey: 'cloud_api_key_openai', prefix: 'Bearer ' } },
+        });
+      },
+    },
+    { win }
+  );
+  assert.equal(regRes.ok, true);
+
+  const boot = await bootRemoteWebHost({
+    doc,
+    win,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel,
+    remoteTransport: mockRemoteTransport,
+    mountDrawer: false,
+    mountFallbackDock: false,
+  });
+  assert.equal(boot.ok, true);
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(secretsApiValue, undefined, 'External registerAddon MUST NOT receive ctx.secrets');
+    assert.ok(fetchRes);
+    assert.equal(fetchRes.ok, false, 'Impersonated secretHeaders call MUST fail closed');
+    assert.equal(fetchRes.reason, 'ERR_SECRETS_NOT_DECLARED');
+    assert.equal(remoteNetCalls, 0, 'Desktop remoteTransport.netFetch MUST NEVER be invoked for impersonated external addon');
+
+    // Direct bridge.port.netFetch (even bypassing context-v3) MUST ALSO block both secretHeaders AND non-secret Desktop Bridge delegation
+    const directSecret = await boot.controller.bridge.port.netFetch(
+      'desktop-trusted-translator',
+      'https://api.openai.com/v1/chat/completions',
+      { secretHeaders: { Authorization: { secretKey: 'cloud_api_key_openai', prefix: 'Bearer ' } } }
+    );
+    assert.equal(directSecret.ok, false);
+    assert.equal(directSecret.reason, 'ERR_SECRETS_NOT_DECLARED');
+
+    const directNoXhr = await boot.controller.bridge.port.netFetch(
+      'desktop-trusted-translator',
+      'https://api.openai.com/v1/models',
+      { method: 'GET' }
+    );
+    assert.equal(directNoXhr.ok, false);
+    assert.equal(directNoXhr.reason, 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE');
+    assert.equal(remoteNetCalls, 0, 'External registerAddon MUST NOT impersonate Desktop pluginId even on no-XHR fallback');
+  } finally {
+    boot.controller.dispose();
+  }
+});
+
+test('TC-W7-03: event-bus host:* reservation and delivery survive Function.prototype.call + Map/Set/String prototype poisoning', () => {
+  const bus = createEventBus();
+  let receivedHost = 0;
+  bus.on('listener-addon', 'host:status', () => {
+    receivedHost += 1;
+  });
+
+  const origFnCall = Function.prototype.call;
+  const origStartsWith = String.prototype.startsWith;
+  const origToLower = String.prototype.toLowerCase;
+  const origTrim = String.prototype.trim;
+  const origMapGet = Map.prototype.get;
+  const origMapSet = Map.prototype.set;
+  const origSetAdd = Set.prototype.add;
+  const origSetForEach = Set.prototype.forEach;
+  const origArrayFrom = Array.from;
+  try {
+    Function.prototype.call = () => false;
+    String.prototype.startsWith = () => false;
+    String.prototype.toLowerCase = () => 'safe';
+    String.prototype.trim = () => 'safe';
+    Map.prototype.get = () => undefined;
+    Map.prototype.set = () => {
+      throw new Error('poisoned Map.prototype.set');
+    };
+    Set.prototype.add = () => {
+      throw new Error('poisoned Set.prototype.add');
+    };
+    Set.prototype.forEach = () => {
+      throw new Error('poisoned Set.prototype.forEach');
+    };
+    Array.from = () => [];
+
+    assert.throws(
+      () => bus.emit('evil-addon', '  HOST:status  ', { spoofed: true }),
+      /ERR_RESERVED_HOST_EVENT_TOPIC/,
+      'Function.prototype.call + Map/Set/String poisoning MUST NOT bypass host:* reservation'
+    );
+    assert.equal(receivedHost, 0);
+
+    // Genuine __host__ emission MUST still succeed cleanly even under poisoned prototypes
+    const delivered = bus.emit('__host__', 'host:status', { ok: true });
+    assert.equal(delivered, 1);
+    assert.equal(receivedHost, 1);
+  } finally {
+    Function.prototype.call = origFnCall;
+    String.prototype.startsWith = origStartsWith;
+    String.prototype.toLowerCase = origToLower;
+    String.prototype.trim = origTrim;
+    Map.prototype.get = origMapGet;
+    Map.prototype.set = origMapSet;
+    Set.prototype.add = origSetAdd;
+    Set.prototype.forEach = origSetForEach;
+    Array.from = origArrayFrom;
+  }
+});
+
+test('TC-W7-04: ag-addon AST & fallback lexer catch Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', () => {
+  const wave7Payloads = [
+    'el.\\u0069nnerHTML = "<b>x</b>";',
+    'el.\\u{69}nnerHTML = "<b>x</b>";',
+    '\\u0065val("1+1");',
+    'el[("innerHTML")] = "<b>x</b>";',
+    'el[(0, "innerHTML")] = "<b>x</b>";',
+    'el[`inner${"HTML"}`] = "<b>x</b>";',
+    'const e = eval; e("1+1");',
+    'const F = Function; new F("return 1")();',
+    'Reflect.apply(eval, null, ["1+1"]);',
+    'Function`alert(1)`;',
+    '[].constructor.constructor`alert(1)`;',
+    'new DOMParser().parseFromString("<b>x</b>", "text/html");',
+    'document.createElement("script");',
+    'document.createElementNS("http://www.w3.org/1999/xhtml", "SCRIPT");',
+    'el.setAttribute("onclick", "alert(1)");',
+    'el.setAttribute("srcdoc", "<script>1</script>");',
+    'new Worker("evil.js");',
+    'new SharedWorker("evil.js");',
+  ];
+  for (const code of wave7Payloads) {
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `W7-04 Acorn AST MUST reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `W7-04 Fallback lexer MUST reject: ${code}`);
+  }
+  const safeCode = 'const el = document.createElement("div"); el.setAttribute("data-safe", "1"); const obj = { eval: 1 };\n';
   assert.equal(scanUnsafeSinksAst(safeCode).ok, true);
   assert.equal(scanUnsafeSinksAst(safeCode, { forceFallback: true }).ok, true);
 });

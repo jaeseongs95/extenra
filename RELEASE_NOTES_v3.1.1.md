@@ -1,21 +1,41 @@
-# antigravity-addons v3.1.1
+# Extenra v3.1.1 (2026-11-26)
 
-## English
+Adds Chrome/Edge Private Network Access (PNA) preflight header support on the Remote Host Bridge and adds self-hosted HTTPS deployment examples.
 
-### Highlights
-- **Chrome/Edge Private Network Access (PNA) Preflight Support (`src/runtime/main/remote-bridge-server.js`)**:
-  - Responds with `Access-Control-Allow-Private-Network: true` (and `Vary: Origin, Access-Control-Request-Private-Network`) on `OPTIONS` preflights **strictly for allowlisted `Origin`s** when `Access-Control-Request-Private-Network: true` is sent. Disallowed origins continue to fail closed with HTTP `403` and zero CORS/PNA headers.
-  - Prevents Chromium Private Network Access preflight rejections when `https://antigravity.google.com` connects to a same-PC `http://127.0.0.1:19384` bridge or a private-IP HTTPS reverse proxy.
-- **Self-Hosted Remote Host Bridge Connection Docs (`README.md`, `README.ko.md`, `docs/REMOTE_WEB.md`, `docs/REMOTE_WEB.ko.md`)**:
-  - Added concise, copy-pasteable connection examples for **Same PC**, **Home Router (Port Forwarding + DDNS + Caddy/HTTPS reverse proxy)**, **Cloudflare Tunnel**, and **Tailscale Funnel**, plus explicit Android Edge extension/Userscript support notes.
+## Highlights
+- Added `Access-Control-Allow-Private-Network: true` preflight handling so Chromium browsers on the same PC can reach the local Remote Host Bridge cleanly.
+- Added copy-pasteable self-hosted HTTPS guides for reverse proxies, Cloudflare Tunnel, and Tailscale Funnel.
+
+## What's Changed
+
+### Changed
+- Expanded Remote Web documentation with self-hosted HTTPS termination examples.
+
+### Fixed
+- Fixed Chromium Private Network Access preflight rejections when connecting from `https://antigravity.google.com` to a same-PC `127.0.0.1` bridge.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v3.1.0...v3.1.1
 
 ---
 
-## 한국어
+# Extenra v3.1.1 (2026-11-26)
 
-### 주요 변경 사항
-- **Chrome/Edge Private Network Access(PNA) 프리플라이트 지원 (`src/runtime/main/remote-bridge-server.js`)**:
-  - 허용된 `Origin`에서 `Access-Control-Request-Private-Network: true` 프리플라이트(`OPTIONS`) 요청이 올 때에만 `Access-Control-Allow-Private-Network: true` (`Vary: Origin, Access-Control-Request-Private-Network`) 헤더를 응답합니다. 미허용 오리진은 기존과 동일하게 HTTP `403` 및 CORS/PNA 헤더 미반환으로 차단합니다.
-  - 최신 Chromium 브라우저에서 `https://antigravity.google.com`이 같은 PC의 `http://127.0.0.1:19384` 또는 사설망 HTTPS 리버스 프록시에 연결할 때 PNA 프리플라이트로 차단되는 문제를 예방합니다.
-- **원격 호스트 브리지 셀프 호스팅 연결 예시 문서화 (`README.md`, `README.ko.md`, `docs/REMOTE_WEB.md`, `docs/REMOTE_WEB.ko.md`)**:
-  - **같은 PC**, **공유기(포트포워딩 + DDNS + Caddy/HTTPS 리버스 프록시)**, **Cloudflare Tunnel**, **Tailscale Funnel** 연결 예시와 Android Edge 확장/Userscript 지원 안내를 간결하게 추가했습니다.
+원격 호스트 브리지에 Chrome/Edge Private Network Access(PNA) 프리플라이트 헤더 지원을 추가하고 셀프 호스팅 HTTPS 연결 문서를 보강했습니다.
+
+## 핵심 변경사항
+- 같은 PC의 Chromium 브라우저가 로컬 원격 호스트 브리지에 원활히 연결할 수 있도록 `Access-Control-Allow-Private-Network: true` 프리플라이트 응답을 추가했습니다.
+- 리버스 프록시, Cloudflare Tunnel, Tailscale Funnel을 이용한 셀프 호스팅 HTTPS 연결 예시를 문서에 추가했습니다.
+
+## 상세 변경 내역
+
+### 개선 및 변경
+- 원격 웹 문서에 셀프 호스팅 HTTPS 종단 구성 예시를 보강했습니다.
+
+### 버그 수정
+- `https://antigravity.google.com`에서 동일 PC의 `127.0.0.1` 브리지로 연결할 때 Chromium PNA 프리플라이트가 차단되던 문제를 수정했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v3.1.0...v3.1.1
