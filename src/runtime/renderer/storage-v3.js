@@ -111,84 +111,82 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
   function createPluginStorage(pluginId, { namespace = null, maxBytes = 65536, assertActive = () => {}, registerDisposer = () => {} } = {}) {
     const bucket = getBucket(pluginId, namespace);
 
+    function runStorageOp(fn) {
+      try {
+        assertActive();
+        return makeResolvedPromise(fn());
+      } catch (err) {
+        return makeRejectedPromise(err);
+      }
+    }
+
+    function assertValidKey(key) {
+      if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
+        throw new Error('ERR_INVALID_STORAGE_KEY');
+      }
+    }
+
     return _ObjectFreeze({
       get(key) {
-        try {
-          assertActive();
-          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
-          }
+        return runStorageOp(() => {
+          assertValidKey(key);
           const rec = _MapGet(bucket.map, key);
-          if (!rec) return makeResolvedPromise(undefined);
+          if (!rec) return undefined;
           if (rec.exp !== null && rec.exp <= Date.now()) {
             _MapDelete(bucket.map, key);
             persistBucket(bucket);
-            return makeResolvedPromise(undefined);
+            return undefined;
           }
-          return makeResolvedPromise(sanitizeBusPayload(rec.v));
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return sanitizeBusPayload(rec.v);
+        });
       },
 
       set(key, value, opts = {}) {
-        try {
-          assertActive();
-          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
-          }
+        return runStorageOp(() => {
+          assertValidKey(key);
           const cleanVal = sanitizeBusPayload(value);
           const serialized = JSON.stringify(cleanVal);
           if (serialized && serialized.length > maxBytes) {
-            return makeRejectedPromise(new Error('ERR_STORAGE_QUOTA_EXCEEDED'));
+            throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const ttlMs = opts && Number.isFinite(Number(opts.ttlMs)) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : null;
-          const exp = ttlMs ? Date.now() + ttlMs : null;
           const now = Date.now();
+          const exp = ttlMs ? now + ttlMs : null;
           // NB-04: Enforce total bucket serialized byte quota across all live keys
           const projected = {};
           _MapForEach(bucket.map, (rec, existingKey) => {
-            if (existingKey === key) return;
-            if (rec.exp !== null && rec.exp <= now) return;
+            if (existingKey === key || (rec.exp !== null && rec.exp <= now)) return;
             projected[existingKey] = rec;
           });
           projected[key] = { v: cleanVal, exp };
           const totalSerialized = JSON.stringify(projected);
           if (totalSerialized && totalSerialized.length > maxBytes) {
-            return makeRejectedPromise(new Error('ERR_STORAGE_QUOTA_EXCEEDED'));
+            throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const prevRec = _MapGet(bucket.map, key);
           const oldValue = prevRec && (prevRec.exp === null || prevRec.exp > now) ? sanitizeBusPayload(prevRec.v) : undefined;
           _MapSet(bucket.map, key, { v: cleanVal, exp });
           persistBucket(bucket);
           emitChange(bucket, { key, oldValue, newValue: sanitizeBusPayload(cleanVal) });
-          return makeResolvedPromise(true);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return true;
+        });
       },
 
       delete(key) {
-        try {
-          assertActive();
-          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
-          }
+        return runStorageOp(() => {
+          assertValidKey(key);
           const prev = _MapGet(bucket.map, key);
           const existed = _MapDelete(bucket.map, key);
           if (existed) {
             persistBucket(bucket);
             emitChange(bucket, { key, oldValue: prev ? sanitizeBusPayload(prev.v) : undefined, newValue: undefined });
           }
-          return makeResolvedPromise(existed);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return existed;
+        });
       },
 
       keys() {
-        try {
-          assertActive();
+        return runStorageOp(() => {
           const now = Date.now();
           const out = [];
           const expired = [];
@@ -203,22 +201,16 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
             _MapDelete(bucket.map, expired[i]);
           }
           if (expired.length > 0) persistBucket(bucket);
-          return makeResolvedPromise(out);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return out;
+        });
       },
 
       clear() {
-        try {
-          assertActive();
+        return runStorageOp(() => {
           _MapClear(bucket.map);
           persistBucket(bucket);
           emitChange(bucket, { key: '*', oldValue: undefined, newValue: undefined });
-          return makeResolvedPromise(undefined);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+        });
       },
 
       onDidChange(cb) {

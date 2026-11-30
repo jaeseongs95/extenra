@@ -938,6 +938,54 @@ function renderErrorCardList(doc, container, errors) {
   }
 }
 
+function runBridgeConnectCall({ btn, inputToClear, arg, controls, errEl, onUpdated }) {
+  btn.disabled = true;
+  const onConnectErr = (err) => {
+    btn.disabled = false;
+    errEl.removeAttribute('hidden');
+    setTextSafe(errEl, err && err.message ? err.message : 'ERR_REMOTE_BRIDGE_UNREACHABLE');
+  };
+  let callVal;
+  try {
+    callVal = controls.connect(arg);
+  } catch (err) {
+    onConnectErr(err);
+    return;
+  }
+  safeResolveAndThen(
+    callVal,
+    (res) => {
+      btn.disabled = false;
+      if (res && res.ok) {
+        inputToClear.value = '';
+        errEl.setAttribute('hidden', 'true');
+        setTextSafe(errEl, '');
+      } else {
+        errEl.removeAttribute('hidden');
+        setTextSafe(errEl, (res && res.reason) || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
+      }
+      if (typeof onUpdated === 'function') onUpdated();
+    },
+    onConnectErr
+  );
+}
+
+function runBridgePingCall(testBtn, controls, onUpdated) {
+  testBtn.disabled = true;
+  const finishPing = () => {
+    testBtn.disabled = false;
+    if (typeof onUpdated === 'function') onUpdated();
+  };
+  let pingVal;
+  try {
+    pingVal = controls.ping();
+  } catch (_pingErr) {
+    finishPing();
+    return;
+  }
+  safeResolveAndThen(pingVal, finishPing, finishPing);
+}
+
 function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated) {
   clearChildrenSafe(container);
   const st = bridgeStatus && typeof bridgeStatus === 'object' ? bridgeStatus : { configured: false, connected: false };
@@ -1000,37 +1048,6 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
       },
       'Connect'
     );
-    const runConnectCall = (btn, inputToClear, arg) => {
-      btn.disabled = true;
-      const onConnectErr = (err) => {
-        btn.disabled = false;
-        errEl.removeAttribute('hidden');
-        setTextSafe(errEl, err && err.message ? err.message : 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-      };
-      let callVal;
-      try {
-        callVal = controls.connect(arg);
-      } catch (err) {
-        onConnectErr(err);
-        return;
-      }
-      safeResolveAndThen(
-        callVal,
-        (res) => {
-          btn.disabled = false;
-          if (res && res.ok) {
-            inputToClear.value = '';
-            errEl.setAttribute('hidden', 'true');
-            setTextSafe(errEl, '');
-          } else {
-            errEl.removeAttribute('hidden');
-            setTextSafe(errEl, (res && res.reason) || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-          }
-          if (typeof onUpdated === 'function') onUpdated();
-        },
-        onConnectErr
-      );
-    };
     connectBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
       const code = typeof pairInput.value === 'string' ? pairInput.value.trim() : '';
@@ -1039,7 +1056,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         setTextSafe(errEl, 'ERR_INVALID_PAIRING_CODE');
         return;
       }
-      runConnectCall(connectBtn, pairInput, code);
+      runBridgeConnectCall({ btn: connectBtn, inputToClear: pairInput, arg: code, controls, errEl, onUpdated });
     });
     pairRow.appendChild(pairInput);
     pairRow.appendChild(connectBtn);
@@ -1076,7 +1093,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
       if (ev && ev.isTrusted === false) return;
       const u = typeof urlInput.value === 'string' ? urlInput.value.trim() : '';
       const tk = typeof tokInput.value === 'string' ? tokInput.value.trim() : '';
-      runConnectCall(manualBtn, tokInput, { baseUrl: u, token: tk });
+      runBridgeConnectCall({ btn: manualBtn, inputToClear: tokInput, arg: { baseUrl: u, token: tk }, controls, errEl, onUpdated });
     });
     manualBox.appendChild(urlInput);
     manualBox.appendChild(tokInput);
@@ -1094,19 +1111,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         );
         testBtn.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          testBtn.disabled = true;
-          const finishPing = () => {
-            testBtn.disabled = false;
-            if (typeof onUpdated === 'function') onUpdated();
-          };
-          let pingVal;
-          try {
-            pingVal = controls.ping();
-          } catch (_pingErr) {
-            finishPing();
-            return;
-          }
-          safeResolveAndThen(pingVal, finishPing, finishPing);
+          runBridgePingCall(testBtn, controls, onUpdated);
         });
         actionRow.appendChild(testBtn);
       }

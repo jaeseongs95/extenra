@@ -83,12 +83,39 @@ function isNonExtensiblePromiseSpeciesSafe(p) {
   return Boolean(protoDesc && !protoDesc.get && !protoDesc.set && protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned());
 }
 
+function tryPatchOwnConstructor(target, ctorValue) {
+  if (!_ObjectIsExtensible(target)) {
+    return null;
+  }
+  try {
+    const hadOwn = _ObjectHasOwn(target, 'constructor');
+    const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
+    _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
+    return { hadOwn, prevDesc };
+  } catch (_defineErr) {
+    return null;
+  }
+}
+
+function restoreOwnConstructor(target, saved) {
+  if (!saved) return;
+  try {
+    if (saved.hadOwn && saved.prevDesc) {
+      _ObjectDefineProperty(target, 'constructor', saved.prevDesc);
+    } else {
+      delete target.constructor;
+    }
+  } catch (_restoreErr) {
+    // Best-effort restoration; target may have been frozen mid-flight by a hostile trap.
+  }
+}
+
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
     try {
       _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
       return;
-    } catch (_e) {
+    } catch (_defineErr) {
       // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
     }
   }
@@ -132,62 +159,28 @@ function readThenableFn(val) {
 
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
-  if (_SymbolSpecies && _ObjectIsExtensible(val)) {
-    let hadOwnCtor = false;
-    let prevCtorDesc = null;
-    let patched = false;
+  const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
+  if (saved) {
     try {
-      hadOwnCtor = _ObjectHasOwn(val, 'constructor');
-      if (hadOwnCtor) {
-        prevCtorDesc = _ObjectGetOwnPropertyDescriptor(val, 'constructor');
-      }
-      _ObjectDefineProperty(val, 'constructor', makeDataDesc(_PROMISE_BRAND_PROBE_CTOR, true, false, true));
-      patched = true;
-    } catch (_defineErr) {
-      patched = false;
-    }
-    if (patched) {
-      try {
-        _ReflectApply(_PromiseProtoThen, val, [undefined, undefined]);
-        return false;
-      } catch (probeErr) {
-        return probeErr === _PROMISE_BRAND_SENTINEL;
-      } finally {
-        try {
-          if (hadOwnCtor && prevCtorDesc) {
-            _ObjectDefineProperty(val, 'constructor', prevCtorDesc);
-          } else {
-            delete val.constructor;
-          }
-        } catch (_restoreErr) {}
-      }
+      _ReflectApply(_PromiseProtoThen, val, [undefined, undefined]);
+      return false;
+    } catch (probeErr) {
+      return probeErr === _PROMISE_BRAND_SENTINEL;
+    } finally {
+      restoreOwnConstructor(val, saved);
     }
   }
   // Fallback for non-extensible objects or non-configurable own constructor: never trust Symbol.toStringTag.
   try {
     return _ObjectProtoIsPrototypeOf(_PromisePrototype, val);
-  } catch (_e) {
+  } catch (_protoErr) {
     return false;
   }
 }
 
 function attachNativeRaw(nativePromise, onFulfilled, onRejected) {
-  let hadOwnCtor = false;
-  let prevCtorDesc = null;
-  let patchedCtor = false;
-  if (_ObjectIsExtensible(nativePromise)) {
-    try {
-      hadOwnCtor = _ObjectHasOwn(nativePromise, 'constructor');
-      if (hadOwnCtor) {
-        prevCtorDesc = _ObjectGetOwnPropertyDescriptor(nativePromise, 'constructor');
-      }
-      _ObjectDefineProperty(nativePromise, 'constructor', makeDataDesc(undefined, true, false, true));
-      patchedCtor = true;
-    } catch (_e) {
-      patchedCtor = false;
-    }
-  }
-  if (!patchedCtor && !isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
+  const saved = tryPatchOwnConstructor(nativePromise, undefined);
+  if (!saved && !isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
     onRejected(new _Error('ERR_PROMISE_UNSAFE'));
     return;
   }
@@ -196,14 +189,29 @@ function attachNativeRaw(nativePromise, onFulfilled, onRejected) {
   } catch (attachErr) {
     onRejected(attachErr);
   } finally {
-    if (patchedCtor) {
-      try {
-        if (hadOwnCtor && prevCtorDesc) {
-          _ObjectDefineProperty(nativePromise, 'constructor', prevCtorDesc);
-        } else {
-          delete nativePromise.constructor;
-        }
-      } catch (_e) {}
+    restoreOwnConstructor(nativePromise, saved);
+  }
+}
+
+function invokeThenableOnce(val, thenFn, onFulfill, onReject) {
+  let settled = false;
+  try {
+    _ReflectApply(thenFn, val, [
+      (v) => {
+        if (settled) return;
+        settled = true;
+        onFulfill(v);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        onReject(err);
+      },
+    ]);
+  } catch (thenErr) {
+    if (!settled) {
+      settled = true;
+      onReject(thenErr);
     }
   }
 }
@@ -216,45 +224,33 @@ function unwrapThenableChain(val, onValue, onError, depth = 0) {
     onError(new _Error('ERR_PROMISE_RESOLUTION_DEPTH'));
     return;
   }
-  if (val !== null && (typeof val === 'object' || typeof val === 'function')) {
-    if (isNativePromise(val)) {
-      attachNativeRaw(
-        val,
-        (innerVal) => unwrapThenableChain(innerVal, onValue, onError, depth + 1),
-        (innerErr) => onError(innerErr)
-      );
-      return;
-    }
-    let thenFn = null;
-    try {
-      thenFn = readThenableFn(val);
-    } catch (getterErr) {
-      onError(getterErr);
-      return;
-    }
-    if (typeof thenFn === 'function') {
-      let settled = false;
-      try {
-        _ReflectApply(thenFn, val, [
-          (v) => {
-            if (settled) return;
-            settled = true;
-            unwrapThenableChain(v, onValue, onError, depth + 1);
-          },
-          (err) => {
-            if (settled) return;
-            settled = true;
-            onError(err);
-          },
-        ]);
-      } catch (thenErr) {
-        if (!settled) {
-          settled = true;
-          onError(thenErr);
-        }
-      }
-      return;
-    }
+  if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
+    onValue(val);
+    return;
+  }
+  if (isNativePromise(val)) {
+    attachNativeRaw(
+      val,
+      (innerVal) => unwrapThenableChain(innerVal, onValue, onError, depth + 1),
+      onError
+    );
+    return;
+  }
+  let thenFn = null;
+  try {
+    thenFn = readThenableFn(val);
+  } catch (getterErr) {
+    onError(getterErr);
+    return;
+  }
+  if (typeof thenFn === 'function') {
+    invokeThenableOnce(
+      val,
+      thenFn,
+      (v) => unwrapThenableChain(v, onValue, onError, depth + 1),
+      onError
+    );
+    return;
   }
   onValue(val);
 }
@@ -263,7 +259,7 @@ function resolveSafely(resolve, reject, val, depth = 0) {
   unwrapThenableChain(
     val,
     (v) => resolve(shadowThenableOnResolvedValue(v)),
-    (err) => reject(err),
+    reject,
     depth
   );
 }
@@ -271,8 +267,7 @@ function resolveSafely(resolve, reject, val, depth = 0) {
 function settleWithHandler(resolve, reject, handler, value, isRejection) {
   if (typeof handler === 'function') {
     try {
-      const out = handler(value);
-      resolveSafely(resolve, reject, out, 0);
+      resolveSafely(resolve, reject, handler(value), 0);
     } catch (cbErr) {
       reject(cbErr);
     }
@@ -304,6 +299,42 @@ function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
       );
     })
   );
+}
+
+function runFinallyCallback(onFinally, onComplete, reject) {
+  try {
+    const finRet = onFinally();
+    const obs = observeAsyncValue(
+      finRet,
+      () => {
+        onComplete();
+        return undefined;
+      },
+      (finErr) => {
+        reject(finErr);
+        return undefined;
+      }
+    );
+    if (!obs.isAsync) {
+      onComplete();
+    }
+  } catch (err) {
+    reject(err);
+  }
+}
+
+function createHardenedFinally(p, onFinally) {
+  if (typeof onFinally !== 'function') {
+    return attachNativePromiseHandlers(p, onFinally, onFinally);
+  }
+  const settled = new _Promise((resolve, reject) => {
+    attachNativeRaw(
+      p,
+      (val) => runFinallyCallback(onFinally, () => resolveSafely(resolve, reject, val, 0), reject),
+      (reason) => runFinallyCallback(onFinally, () => reject(reason), reject)
+    );
+  });
+  return hardenReturnedPromise(settled);
 }
 
 function hardenReturnedPromise(p) {
@@ -340,57 +371,7 @@ function hardenReturnedPromise(p) {
     'finally',
     makeDataDesc(
       function safeFinally(onFinally) {
-        if (typeof onFinally !== 'function') {
-          return attachNativePromiseHandlers(p, onFinally, onFinally);
-        }
-        const settled = new _Promise((resolve, reject) => {
-          attachNativeRaw(
-            p,
-            (val) => {
-              try {
-                const finRet = onFinally();
-                const obs = observeAsyncValue(
-                  finRet,
-                  () => {
-                    resolveSafely(resolve, reject, val, 0);
-                    return undefined;
-                  },
-                  (finErr) => {
-                    reject(finErr);
-                    return undefined;
-                  }
-                );
-                if (!obs.isAsync) {
-                  resolveSafely(resolve, reject, val, 0);
-                }
-              } catch (err) {
-                reject(err);
-              }
-            },
-            (reason) => {
-              try {
-                const finRet = onFinally();
-                const obs = observeAsyncValue(
-                  finRet,
-                  () => {
-                    reject(reason);
-                    return undefined;
-                  },
-                  (finErr) => {
-                    reject(finErr);
-                    return undefined;
-                  }
-                );
-                if (!obs.isAsync) {
-                  reject(reason);
-                }
-              } catch (err) {
-                reject(err);
-              }
-            }
-          );
-        });
-        return hardenReturnedPromise(settled);
+        return createHardenedFinally(p, onFinally);
       },
       true,
       false,
@@ -438,26 +419,12 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
     if (typeof thenFn === 'function') {
       const wrappedThenable = hardenReturnedPromise(
         new _Promise((resolve, reject) => {
-          let settled = false;
-          try {
-            _ReflectApply(thenFn, val, [
-              (v) => {
-                if (settled) return;
-                settled = true;
-                observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1);
-              },
-              (err) => {
-                if (settled) return;
-                settled = true;
-                settleWithHandler(resolve, reject, onRejected, err, true);
-              },
-            ]);
-          } catch (thenErr) {
-            if (!settled) {
-              settled = true;
-              settleWithHandler(resolve, reject, onRejected, thenErr, true);
-            }
-          }
+          invokeThenableOnce(
+            val,
+            thenFn,
+            (v) => observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1),
+            (err) => settleWithHandler(resolve, reject, onRejected, err, true)
+          );
         })
       );
       return { isAsync: true, promise: wrappedThenable };

@@ -1637,8 +1637,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return safeResolveAndThen(callVal, onResolved, onFailed);
   }
 
-  function handleConfigureBridge(patch, t) {
-    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function' || bridgeBusy) {
+  function runBridgeConfigMutation(invokeFn, successMsg, t) {
+    if (bridgeBusy) {
       return makeResolvedPromise(undefined);
     }
     bridgeBusy = true;
@@ -1649,14 +1649,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!disposed && isOpen) renderPanel();
     };
     return runBridgePromiseSafe(
-      () => hostBridge.configureRemoteBridge(patch),
+      invokeFn,
       (res) => {
         if (res && res.state) {
           lastState = res.state;
           bridgeDraft = null;
         }
         if (res && res.ok === true) {
-          flashMessage = t.bridgeSaved;
+          flashMessage = successMsg;
           clearFlashLater();
         } else {
           lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
@@ -1670,37 +1670,18 @@ function createHostSettingsUi(doc, win, opts = {}) {
     );
   }
 
-  function handleRotateBridgeToken(t) {
-    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function' || bridgeBusy) {
+  function handleConfigureBridge(patch, t) {
+    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function') {
       return makeResolvedPromise(undefined);
     }
-    bridgeBusy = true;
-    lastError = null;
-    renderPanel();
-    const finish = () => {
-      bridgeBusy = false;
-      if (!disposed && isOpen) renderPanel();
-    };
-    return runBridgePromiseSafe(
-      () => hostBridge.rotateRemoteBridgeToken(),
-      (res) => {
-        if (res && res.state) {
-          lastState = res.state;
-          bridgeDraft = null;
-        }
-        if (res && res.ok === true) {
-          flashMessage = t.bridgeTokenRotated;
-          clearFlashLater();
-        } else {
-          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-        }
-        finish();
-      },
-      (err) => {
-        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
-        finish();
-      }
-    );
+    return runBridgeConfigMutation(() => hostBridge.configureRemoteBridge(patch), t.bridgeSaved, t);
+  }
+
+  function handleRotateBridgeToken(t) {
+    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function') {
+      return makeResolvedPromise(undefined);
+    }
+    return runBridgeConfigMutation(() => hostBridge.rotateRemoteBridgeToken(), t.bridgeTokenRotated, t);
   }
 
   function handleRebuildBundle(t) {

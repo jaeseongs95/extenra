@@ -1311,12 +1311,39 @@ function isNonExtensiblePromiseSpeciesSafe(p) {
   return Boolean(protoDesc && !protoDesc.get && !protoDesc.set && protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned());
 }
 
+function tryPatchOwnConstructor(target, ctorValue) {
+  if (!_ObjectIsExtensible(target)) {
+    return null;
+  }
+  try {
+    const hadOwn = _ObjectHasOwn(target, 'constructor');
+    const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
+    _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
+    return { hadOwn, prevDesc };
+  } catch (_defineErr) {
+    return null;
+  }
+}
+
+function restoreOwnConstructor(target, saved) {
+  if (!saved) return;
+  try {
+    if (saved.hadOwn && saved.prevDesc) {
+      _ObjectDefineProperty(target, 'constructor', saved.prevDesc);
+    } else {
+      delete target.constructor;
+    }
+  } catch (_restoreErr) {
+    // Best-effort restoration; target may have been frozen mid-flight by a hostile trap.
+  }
+}
+
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
     try {
       _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
       return;
-    } catch (_e) {
+    } catch (_defineErr) {
       // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
     }
   }
@@ -1360,62 +1387,28 @@ function readThenableFn(val) {
 
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
-  if (_SymbolSpecies && _ObjectIsExtensible(val)) {
-    let hadOwnCtor = false;
-    let prevCtorDesc = null;
-    let patched = false;
+  const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
+  if (saved) {
     try {
-      hadOwnCtor = _ObjectHasOwn(val, 'constructor');
-      if (hadOwnCtor) {
-        prevCtorDesc = _ObjectGetOwnPropertyDescriptor(val, 'constructor');
-      }
-      _ObjectDefineProperty(val, 'constructor', makeDataDesc(_PROMISE_BRAND_PROBE_CTOR, true, false, true));
-      patched = true;
-    } catch (_defineErr) {
-      patched = false;
-    }
-    if (patched) {
-      try {
-        _ReflectApply(_PromiseProtoThen, val, [undefined, undefined]);
-        return false;
-      } catch (probeErr) {
-        return probeErr === _PROMISE_BRAND_SENTINEL;
-      } finally {
-        try {
-          if (hadOwnCtor && prevCtorDesc) {
-            _ObjectDefineProperty(val, 'constructor', prevCtorDesc);
-          } else {
-            delete val.constructor;
-          }
-        } catch (_restoreErr) {}
-      }
+      _ReflectApply(_PromiseProtoThen, val, [undefined, undefined]);
+      return false;
+    } catch (probeErr) {
+      return probeErr === _PROMISE_BRAND_SENTINEL;
+    } finally {
+      restoreOwnConstructor(val, saved);
     }
   }
   // Fallback for non-extensible objects or non-configurable own constructor: never trust Symbol.toStringTag.
   try {
     return _ObjectProtoIsPrototypeOf(_PromisePrototype, val);
-  } catch (_e) {
+  } catch (_protoErr) {
     return false;
   }
 }
 
 function attachNativeRaw(nativePromise, onFulfilled, onRejected) {
-  let hadOwnCtor = false;
-  let prevCtorDesc = null;
-  let patchedCtor = false;
-  if (_ObjectIsExtensible(nativePromise)) {
-    try {
-      hadOwnCtor = _ObjectHasOwn(nativePromise, 'constructor');
-      if (hadOwnCtor) {
-        prevCtorDesc = _ObjectGetOwnPropertyDescriptor(nativePromise, 'constructor');
-      }
-      _ObjectDefineProperty(nativePromise, 'constructor', makeDataDesc(undefined, true, false, true));
-      patchedCtor = true;
-    } catch (_e) {
-      patchedCtor = false;
-    }
-  }
-  if (!patchedCtor && !isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
+  const saved = tryPatchOwnConstructor(nativePromise, undefined);
+  if (!saved && !isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
     onRejected(new _Error('ERR_PROMISE_UNSAFE'));
     return;
   }
@@ -1424,14 +1417,29 @@ function attachNativeRaw(nativePromise, onFulfilled, onRejected) {
   } catch (attachErr) {
     onRejected(attachErr);
   } finally {
-    if (patchedCtor) {
-      try {
-        if (hadOwnCtor && prevCtorDesc) {
-          _ObjectDefineProperty(nativePromise, 'constructor', prevCtorDesc);
-        } else {
-          delete nativePromise.constructor;
-        }
-      } catch (_e) {}
+    restoreOwnConstructor(nativePromise, saved);
+  }
+}
+
+function invokeThenableOnce(val, thenFn, onFulfill, onReject) {
+  let settled = false;
+  try {
+    _ReflectApply(thenFn, val, [
+      (v) => {
+        if (settled) return;
+        settled = true;
+        onFulfill(v);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        onReject(err);
+      },
+    ]);
+  } catch (thenErr) {
+    if (!settled) {
+      settled = true;
+      onReject(thenErr);
     }
   }
 }
@@ -1444,45 +1452,33 @@ function unwrapThenableChain(val, onValue, onError, depth = 0) {
     onError(new _Error('ERR_PROMISE_RESOLUTION_DEPTH'));
     return;
   }
-  if (val !== null && (typeof val === 'object' || typeof val === 'function')) {
-    if (isNativePromise(val)) {
-      attachNativeRaw(
-        val,
-        (innerVal) => unwrapThenableChain(innerVal, onValue, onError, depth + 1),
-        (innerErr) => onError(innerErr)
-      );
-      return;
-    }
-    let thenFn = null;
-    try {
-      thenFn = readThenableFn(val);
-    } catch (getterErr) {
-      onError(getterErr);
-      return;
-    }
-    if (typeof thenFn === 'function') {
-      let settled = false;
-      try {
-        _ReflectApply(thenFn, val, [
-          (v) => {
-            if (settled) return;
-            settled = true;
-            unwrapThenableChain(v, onValue, onError, depth + 1);
-          },
-          (err) => {
-            if (settled) return;
-            settled = true;
-            onError(err);
-          },
-        ]);
-      } catch (thenErr) {
-        if (!settled) {
-          settled = true;
-          onError(thenErr);
-        }
-      }
-      return;
-    }
+  if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
+    onValue(val);
+    return;
+  }
+  if (isNativePromise(val)) {
+    attachNativeRaw(
+      val,
+      (innerVal) => unwrapThenableChain(innerVal, onValue, onError, depth + 1),
+      onError
+    );
+    return;
+  }
+  let thenFn = null;
+  try {
+    thenFn = readThenableFn(val);
+  } catch (getterErr) {
+    onError(getterErr);
+    return;
+  }
+  if (typeof thenFn === 'function') {
+    invokeThenableOnce(
+      val,
+      thenFn,
+      (v) => unwrapThenableChain(v, onValue, onError, depth + 1),
+      onError
+    );
+    return;
   }
   onValue(val);
 }
@@ -1491,7 +1487,7 @@ function resolveSafely(resolve, reject, val, depth = 0) {
   unwrapThenableChain(
     val,
     (v) => resolve(shadowThenableOnResolvedValue(v)),
-    (err) => reject(err),
+    reject,
     depth
   );
 }
@@ -1499,8 +1495,7 @@ function resolveSafely(resolve, reject, val, depth = 0) {
 function settleWithHandler(resolve, reject, handler, value, isRejection) {
   if (typeof handler === 'function') {
     try {
-      const out = handler(value);
-      resolveSafely(resolve, reject, out, 0);
+      resolveSafely(resolve, reject, handler(value), 0);
     } catch (cbErr) {
       reject(cbErr);
     }
@@ -1532,6 +1527,42 @@ function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
       );
     })
   );
+}
+
+function runFinallyCallback(onFinally, onComplete, reject) {
+  try {
+    const finRet = onFinally();
+    const obs = observeAsyncValue(
+      finRet,
+      () => {
+        onComplete();
+        return undefined;
+      },
+      (finErr) => {
+        reject(finErr);
+        return undefined;
+      }
+    );
+    if (!obs.isAsync) {
+      onComplete();
+    }
+  } catch (err) {
+    reject(err);
+  }
+}
+
+function createHardenedFinally(p, onFinally) {
+  if (typeof onFinally !== 'function') {
+    return attachNativePromiseHandlers(p, onFinally, onFinally);
+  }
+  const settled = new _Promise((resolve, reject) => {
+    attachNativeRaw(
+      p,
+      (val) => runFinallyCallback(onFinally, () => resolveSafely(resolve, reject, val, 0), reject),
+      (reason) => runFinallyCallback(onFinally, () => reject(reason), reject)
+    );
+  });
+  return hardenReturnedPromise(settled);
 }
 
 function hardenReturnedPromise(p) {
@@ -1568,57 +1599,7 @@ function hardenReturnedPromise(p) {
     'finally',
     makeDataDesc(
       function safeFinally(onFinally) {
-        if (typeof onFinally !== 'function') {
-          return attachNativePromiseHandlers(p, onFinally, onFinally);
-        }
-        const settled = new _Promise((resolve, reject) => {
-          attachNativeRaw(
-            p,
-            (val) => {
-              try {
-                const finRet = onFinally();
-                const obs = observeAsyncValue(
-                  finRet,
-                  () => {
-                    resolveSafely(resolve, reject, val, 0);
-                    return undefined;
-                  },
-                  (finErr) => {
-                    reject(finErr);
-                    return undefined;
-                  }
-                );
-                if (!obs.isAsync) {
-                  resolveSafely(resolve, reject, val, 0);
-                }
-              } catch (err) {
-                reject(err);
-              }
-            },
-            (reason) => {
-              try {
-                const finRet = onFinally();
-                const obs = observeAsyncValue(
-                  finRet,
-                  () => {
-                    reject(reason);
-                    return undefined;
-                  },
-                  (finErr) => {
-                    reject(finErr);
-                    return undefined;
-                  }
-                );
-                if (!obs.isAsync) {
-                  reject(reason);
-                }
-              } catch (err) {
-                reject(err);
-              }
-            }
-          );
-        });
-        return hardenReturnedPromise(settled);
+        return createHardenedFinally(p, onFinally);
       },
       true,
       false,
@@ -1666,26 +1647,12 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
     if (typeof thenFn === 'function') {
       const wrappedThenable = hardenReturnedPromise(
         new _Promise((resolve, reject) => {
-          let settled = false;
-          try {
-            _ReflectApply(thenFn, val, [
-              (v) => {
-                if (settled) return;
-                settled = true;
-                observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1);
-              },
-              (err) => {
-                if (settled) return;
-                settled = true;
-                settleWithHandler(resolve, reject, onRejected, err, true);
-              },
-            ]);
-          } catch (thenErr) {
-            if (!settled) {
-              settled = true;
-              settleWithHandler(resolve, reject, onRejected, thenErr, true);
-            }
-          }
+          invokeThenableOnce(
+            val,
+            thenFn,
+            (v) => observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1),
+            (err) => settleWithHandler(resolve, reject, onRejected, err, true)
+          );
         })
       );
       return { isAsync: true, promise: wrappedThenable };
@@ -7380,84 +7347,82 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
   function createPluginStorage(pluginId, { namespace = null, maxBytes = 65536, assertActive = () => {}, registerDisposer = () => {} } = {}) {
     const bucket = getBucket(pluginId, namespace);
 
+    function runStorageOp(fn) {
+      try {
+        assertActive();
+        return makeResolvedPromise(fn());
+      } catch (err) {
+        return makeRejectedPromise(err);
+      }
+    }
+
+    function assertValidKey(key) {
+      if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
+        throw new Error('ERR_INVALID_STORAGE_KEY');
+      }
+    }
+
     return _ObjectFreeze({
       get(key) {
-        try {
-          assertActive();
-          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
-          }
+        return runStorageOp(() => {
+          assertValidKey(key);
           const rec = _MapGet(bucket.map, key);
-          if (!rec) return makeResolvedPromise(undefined);
+          if (!rec) return undefined;
           if (rec.exp !== null && rec.exp <= Date.now()) {
             _MapDelete(bucket.map, key);
             persistBucket(bucket);
-            return makeResolvedPromise(undefined);
+            return undefined;
           }
-          return makeResolvedPromise(sanitizeBusPayload(rec.v));
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return sanitizeBusPayload(rec.v);
+        });
       },
 
       set(key, value, opts = {}) {
-        try {
-          assertActive();
-          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
-          }
+        return runStorageOp(() => {
+          assertValidKey(key);
           const cleanVal = sanitizeBusPayload(value);
           const serialized = JSON.stringify(cleanVal);
           if (serialized && serialized.length > maxBytes) {
-            return makeRejectedPromise(new Error('ERR_STORAGE_QUOTA_EXCEEDED'));
+            throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const ttlMs = opts && Number.isFinite(Number(opts.ttlMs)) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : null;
-          const exp = ttlMs ? Date.now() + ttlMs : null;
           const now = Date.now();
+          const exp = ttlMs ? now + ttlMs : null;
           // NB-04: Enforce total bucket serialized byte quota across all live keys
           const projected = {};
           _MapForEach(bucket.map, (rec, existingKey) => {
-            if (existingKey === key) return;
-            if (rec.exp !== null && rec.exp <= now) return;
+            if (existingKey === key || (rec.exp !== null && rec.exp <= now)) return;
             projected[existingKey] = rec;
           });
           projected[key] = { v: cleanVal, exp };
           const totalSerialized = JSON.stringify(projected);
           if (totalSerialized && totalSerialized.length > maxBytes) {
-            return makeRejectedPromise(new Error('ERR_STORAGE_QUOTA_EXCEEDED'));
+            throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const prevRec = _MapGet(bucket.map, key);
           const oldValue = prevRec && (prevRec.exp === null || prevRec.exp > now) ? sanitizeBusPayload(prevRec.v) : undefined;
           _MapSet(bucket.map, key, { v: cleanVal, exp });
           persistBucket(bucket);
           emitChange(bucket, { key, oldValue, newValue: sanitizeBusPayload(cleanVal) });
-          return makeResolvedPromise(true);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return true;
+        });
       },
 
       delete(key) {
-        try {
-          assertActive();
-          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
-          }
+        return runStorageOp(() => {
+          assertValidKey(key);
           const prev = _MapGet(bucket.map, key);
           const existed = _MapDelete(bucket.map, key);
           if (existed) {
             persistBucket(bucket);
             emitChange(bucket, { key, oldValue: prev ? sanitizeBusPayload(prev.v) : undefined, newValue: undefined });
           }
-          return makeResolvedPromise(existed);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return existed;
+        });
       },
 
       keys() {
-        try {
-          assertActive();
+        return runStorageOp(() => {
           const now = Date.now();
           const out = [];
           const expired = [];
@@ -7472,22 +7437,16 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
             _MapDelete(bucket.map, expired[i]);
           }
           if (expired.length > 0) persistBucket(bucket);
-          return makeResolvedPromise(out);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+          return out;
+        });
       },
 
       clear() {
-        try {
-          assertActive();
+        return runStorageOp(() => {
           _MapClear(bucket.map);
           persistBucket(bucket);
           emitChange(bucket, { key: '*', oldValue: undefined, newValue: undefined });
-          return makeResolvedPromise(undefined);
-        } catch (err) {
-          return makeRejectedPromise(err);
-        }
+        });
       },
 
       onDidChange(cb) {
@@ -11956,8 +11915,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return safeResolveAndThen(callVal, onResolved, onFailed);
   }
 
-  function handleConfigureBridge(patch, t) {
-    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function' || bridgeBusy) {
+  function runBridgeConfigMutation(invokeFn, successMsg, t) {
+    if (bridgeBusy) {
       return makeResolvedPromise(undefined);
     }
     bridgeBusy = true;
@@ -11968,14 +11927,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!disposed && isOpen) renderPanel();
     };
     return runBridgePromiseSafe(
-      () => hostBridge.configureRemoteBridge(patch),
+      invokeFn,
       (res) => {
         if (res && res.state) {
           lastState = res.state;
           bridgeDraft = null;
         }
         if (res && res.ok === true) {
-          flashMessage = t.bridgeSaved;
+          flashMessage = successMsg;
           clearFlashLater();
         } else {
           lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
@@ -11989,37 +11948,18 @@ function createHostSettingsUi(doc, win, opts = {}) {
     );
   }
 
-  function handleRotateBridgeToken(t) {
-    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function' || bridgeBusy) {
+  function handleConfigureBridge(patch, t) {
+    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function') {
       return makeResolvedPromise(undefined);
     }
-    bridgeBusy = true;
-    lastError = null;
-    renderPanel();
-    const finish = () => {
-      bridgeBusy = false;
-      if (!disposed && isOpen) renderPanel();
-    };
-    return runBridgePromiseSafe(
-      () => hostBridge.rotateRemoteBridgeToken(),
-      (res) => {
-        if (res && res.state) {
-          lastState = res.state;
-          bridgeDraft = null;
-        }
-        if (res && res.ok === true) {
-          flashMessage = t.bridgeTokenRotated;
-          clearFlashLater();
-        } else {
-          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-        }
-        finish();
-      },
-      (err) => {
-        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
-        finish();
-      }
-    );
+    return runBridgeConfigMutation(() => hostBridge.configureRemoteBridge(patch), t.bridgeSaved, t);
+  }
+
+  function handleRotateBridgeToken(t) {
+    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function') {
+      return makeResolvedPromise(undefined);
+    }
+    return runBridgeConfigMutation(() => hostBridge.rotateRemoteBridgeToken(), t.bridgeTokenRotated, t);
   }
 
   function handleRebuildBundle(t) {

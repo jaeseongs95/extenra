@@ -640,6 +640,16 @@ function createRemoteHostBridge({
     return { ok: true, claimCount: activePortalClaims.size };
   }
 
+  function runTransportCall(invokeFn, onResolved, onFailed) {
+    let callVal;
+    try {
+      callVal = invokeFn();
+    } catch (err) {
+      return makeResolvedPromise(onFailed(err));
+    }
+    return safeResolveAndThen(callVal, onResolved, onFailed);
+  }
+
   function saveSettings(pluginId, rawJson) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID', snapshot: null });
@@ -660,20 +670,15 @@ function createRemoteHostBridge({
     }
 
     if (remoteTransport && typeof remoteTransport.saveSettings === 'function' && isRemoteTransportConnected()) {
-      let saveCall;
-      try {
-        saveCall = remoteTransport.saveSettings(pluginId, rawJson);
-      } catch (err) {
-        recordErrorInternal(pluginId, `remote_save_settings_failed: ${err && err.message ? err.message : String(err)}`);
-        return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_SETTINGS_SAVE_FAILED', snapshot: null });
-      }
-      return safeResolveAndThen(
-        saveCall,
+      return runTransportCall(
+        () => remoteTransport.saveSettings(pluginId, rawJson),
         (res) => {
           if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
             try {
               store.setItem(storageKeyFor(pluginId), JSON.stringify(res.snapshot));
-            } catch (_cacheErr) {}
+            } catch (_cacheErr) {
+              // Ignore local cache write failures when remote save succeeded.
+            }
             if (typeof onSettingsSaved === 'function') {
               onSettingsSaved(pluginId, res.snapshot);
             }
@@ -743,33 +748,22 @@ function createRemoteHostBridge({
 
   function readConfigScope(pluginId, scopeId) {
     if (remoteTransport && typeof remoteTransport.readConfigScope === 'function' && isRemoteTransportConnected()) {
-      let readCall;
-      try {
-        readCall = remoteTransport.readConfigScope(pluginId, scopeId);
-      } catch (err) {
-        recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
-        return makeResolvedPromise({
-          ok: false,
-          scopeId: String(scopeId || ''),
-          status: 'error',
-          data: null,
-          rawText: null,
-          sha256: null,
-          reason: 'ERR_REMOTE_CONFIG_READ_FAILED',
-        });
-      }
-      return safeResolveAndThen(readCall, undefined, (err) => {
-        recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
-        return {
-          ok: false,
-          scopeId: String(scopeId || ''),
-          status: 'error',
-          data: null,
-          rawText: null,
-          sha256: null,
-          reason: 'ERR_REMOTE_CONFIG_READ_FAILED',
-        };
-      });
+      return runTransportCall(
+        () => remoteTransport.readConfigScope(pluginId, scopeId),
+        undefined,
+        (err) => {
+          recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+          return {
+            ok: false,
+            scopeId: String(scopeId || ''),
+            status: 'error',
+            data: null,
+            rawText: null,
+            sha256: null,
+            reason: 'ERR_REMOTE_CONFIG_READ_FAILED',
+          };
+        }
+      );
     }
 
     const packedKey = `${pluginId}:${scopeId}`;
@@ -800,27 +794,19 @@ function createRemoteHostBridge({
 
   function writeConfigScope(pluginId, scopeId, rawJson, opts = {}) {
     if (remoteTransport && typeof remoteTransport.writeConfigScope === 'function' && isRemoteTransportConnected()) {
-      let writeCall;
-      try {
-        writeCall = remoteTransport.writeConfigScope(pluginId, scopeId, rawJson, opts);
-      } catch (err) {
-        recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
-        return makeResolvedPromise({
-          ok: false,
-          reason: 'ERR_REMOTE_CONFIG_WRITE_FAILED',
-          currentSha256: null,
-          snapshot: null,
-        });
-      }
-      return safeResolveAndThen(writeCall, undefined, (err) => {
-        recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
-        return {
-          ok: false,
-          reason: 'ERR_REMOTE_CONFIG_WRITE_FAILED',
-          currentSha256: null,
-          snapshot: null,
-        };
-      });
+      return runTransportCall(
+        () => remoteTransport.writeConfigScope(pluginId, scopeId, rawJson, opts),
+        undefined,
+        (err) => {
+          recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+          return {
+            ok: false,
+            reason: 'ERR_REMOTE_CONFIG_WRITE_FAILED',
+            currentSha256: null,
+            snapshot: null,
+          };
+        }
+      );
     }
 
     return makeResolvedPromise({
