@@ -10,6 +10,7 @@
  */
 
 const { buildOverlayChrome } = require('./ui-schema-renderer');
+const { hardenReturnedPromise } = require('./promise-safe');
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -468,11 +469,11 @@ function createToastAndDialogManager(
   }
 
   function confirm(pluginMeta, opts) {
-    return openSimpleDialog(pluginMeta, 'confirm', typeof opts === 'string' ? { message: opts } : opts || {});
+    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'confirm', typeof opts === 'string' ? { message: opts } : opts || {}));
   }
 
   function prompt(pluginMeta, opts) {
-    return openSimpleDialog(pluginMeta, 'prompt', typeof opts === 'string' ? { message: opts } : opts || {});
+    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'prompt', typeof opts === 'string' ? { message: opts } : opts || {}));
   }
 
   function disposePlugin(pluginId) {

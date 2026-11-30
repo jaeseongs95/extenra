@@ -23,6 +23,12 @@ const {
 } = require('./dom-guard');
 const { createRemoteHostBridge } = require('./remote-host-bridge');
 const { createRemoteHostTransport } = require('./remote-host-transport');
+const {
+  makeResolvedPromise,
+  observeAsyncValue,
+  invokePromiseSafe,
+  shadowThenableOnResolvedValue,
+} = require('../../runtime/renderer/promise-safe');
 
 const KERNEL_BOOT_STATE = new WeakMap();
 const WINDOW_ADDON_REGISTRIES = new WeakMap();
@@ -112,7 +118,7 @@ function createSwappableBridgePort(kernelState) {
     },
     saveSettings(pluginId, rawJson) {
       const p = activePort();
-      return p ? p.saveSettings(pluginId, rawJson) : Promise.resolve({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+      return p ? p.saveSettings(pluginId, rawJson) : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     reportError(pluginId, detail) {
       const p = activePort();
@@ -120,55 +126,55 @@ function createSwappableBridgePort(kernelState) {
     },
     ping() {
       const p = activePort();
-      return p ? p.ping() : Promise.resolve({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+      return p ? p.ping() : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     readConfigScope(pluginId, scopeId) {
       const p = activePort();
       return p
         ? p.readConfigScope(pluginId, scopeId)
-        : Promise.resolve({ ok: false, scopeId, status: 'error', reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, scopeId, status: 'error', reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     writeConfigScope(pluginId, scopeId, rawJson, opts) {
       const p = activePort();
       return p
         ? p.writeConfigScope(pluginId, scopeId, rawJson, opts)
-        : Promise.resolve({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     netFetch(pluginId, url, init) {
       const p = activePort();
       return p && typeof p.netFetch === 'function'
         ? p.netFetch(pluginId, url, init)
-        : Promise.resolve({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     secretsSet(pluginId, key, value) {
       const p = activePort();
       return p && typeof p.secretsSet === 'function'
         ? p.secretsSet(pluginId, key, value)
-        : Promise.resolve({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     secretsGet(pluginId, key) {
       const p = activePort();
       return p && typeof p.secretsGet === 'function'
         ? p.secretsGet(pluginId, key)
-        : Promise.resolve({ ok: false, exists: false, value: undefined, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, exists: false, value: undefined, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     secretsHas(pluginId, key) {
       const p = activePort();
       return p && typeof p.secretsHas === 'function'
         ? p.secretsHas(pluginId, key)
-        : Promise.resolve({ ok: false, exists: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, exists: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     secretsDelete(pluginId, key) {
       const p = activePort();
       return p && typeof p.secretsDelete === 'function'
         ? p.secretsDelete(pluginId, key)
-        : Promise.resolve({ ok: false, deleted: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, deleted: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     secretsList(pluginId) {
       const p = activePort();
       return p && typeof p.secretsList === 'function'
         ? p.secretsList(pluginId)
-        : Promise.resolve({ ok: false, keys: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise({ ok: false, keys: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
     getRemoteBridgeStatus() {
       const p = activePort();
@@ -932,6 +938,40 @@ function renderErrorCardList(doc, container, errors) {
   }
 }
 
+function runBridgeConnectCall({ btn, inputToClear, arg, controls, errEl, onUpdated }) {
+  btn.disabled = true;
+  const onConnectErr = (err) => {
+    btn.disabled = false;
+    errEl.removeAttribute('hidden');
+    setTextSafe(errEl, err?.message || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
+  };
+  invokePromiseSafe(
+    () => controls.connect(arg),
+    (res) => {
+      btn.disabled = false;
+      if (res?.ok) {
+        inputToClear.value = '';
+        errEl.setAttribute('hidden', 'true');
+        setTextSafe(errEl, '');
+      } else {
+        errEl.removeAttribute('hidden');
+        setTextSafe(errEl, res?.reason || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
+      }
+      if (typeof onUpdated === 'function') onUpdated();
+    },
+    onConnectErr
+  );
+}
+
+function runBridgePingCall(testBtn, controls, onUpdated) {
+  testBtn.disabled = true;
+  const finishPing = () => {
+    testBtn.disabled = false;
+    if (typeof onUpdated === 'function') onUpdated();
+  };
+  invokePromiseSafe(() => controls.ping(), finishPing, finishPing);
+}
+
 function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated) {
   clearChildrenSafe(container);
   const st = bridgeStatus && typeof bridgeStatus === 'object' ? bridgeStatus : { configured: false, connected: false };
@@ -1002,25 +1042,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         setTextSafe(errEl, 'ERR_INVALID_PAIRING_CODE');
         return;
       }
-      connectBtn.disabled = true;
-      Promise.resolve(controls.connect(code))
-        .then((res) => {
-          connectBtn.disabled = false;
-          if (res && res.ok) {
-            pairInput.value = '';
-            errEl.setAttribute('hidden', 'true');
-            setTextSafe(errEl, '');
-          } else {
-            errEl.removeAttribute('hidden');
-            setTextSafe(errEl, (res && res.reason) || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-          }
-          if (typeof onUpdated === 'function') onUpdated();
-        })
-        .catch((err) => {
-          connectBtn.disabled = false;
-          errEl.removeAttribute('hidden');
-          setTextSafe(errEl, err && err.message ? err.message : 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-        });
+      runBridgeConnectCall({ btn: connectBtn, inputToClear: pairInput, arg: code, controls, errEl, onUpdated });
     });
     pairRow.appendChild(pairInput);
     pairRow.appendChild(connectBtn);
@@ -1057,25 +1079,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
       if (ev && ev.isTrusted === false) return;
       const u = typeof urlInput.value === 'string' ? urlInput.value.trim() : '';
       const tk = typeof tokInput.value === 'string' ? tokInput.value.trim() : '';
-      manualBtn.disabled = true;
-      Promise.resolve(controls.connect({ baseUrl: u, token: tk }))
-        .then((res) => {
-          manualBtn.disabled = false;
-          if (res && res.ok) {
-            tokInput.value = '';
-            errEl.setAttribute('hidden', 'true');
-            setTextSafe(errEl, '');
-          } else {
-            errEl.removeAttribute('hidden');
-            setTextSafe(errEl, (res && res.reason) || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-          }
-          if (typeof onUpdated === 'function') onUpdated();
-        })
-        .catch((err) => {
-          manualBtn.disabled = false;
-          errEl.removeAttribute('hidden');
-          setTextSafe(errEl, err && err.message ? err.message : 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-        });
+      runBridgeConnectCall({ btn: manualBtn, inputToClear: tokInput, arg: { baseUrl: u, token: tk }, controls, errEl, onUpdated });
     });
     manualBox.appendChild(urlInput);
     manualBox.appendChild(tokInput);
@@ -1093,14 +1097,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         );
         testBtn.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          testBtn.disabled = true;
-          void Promise.resolve()
-            .then(() => controls.ping())
-            .catch(() => null)
-            .then(() => {
-              testBtn.disabled = false;
-              if (typeof onUpdated === 'function') onUpdated();
-            });
+          runBridgePingCall(testBtn, controls, onUpdated);
         });
         actionRow.appendChild(testBtn);
       }
@@ -1752,7 +1749,7 @@ async function bootRemoteWebHost({
       return { ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' };
     }
     const res = activeRemoteTransport.disconnect();
-    syncRemoteBridgeChange().catch(() => {});
+    observeAsyncValue(syncRemoteBridgeChange(), undefined, () => undefined);
     return res;
   }
 
@@ -1828,11 +1825,11 @@ async function bootRemoteWebHost({
   async function mountAddon(addon) {
     const meta = addon && addon.pluginMeta;
     if (!meta || typeof meta.pluginId !== 'string' || !meta.pluginId.trim()) {
-      return { ok: false, status: 'rejected', pluginId: null, error: 'ERR_INVALID_ADDON_META' };
+      return shadowThenableOnResolvedValue({ ok: false, status: 'rejected', pluginId: null, error: 'ERR_INVALID_ADDON_META' });
     }
     const pluginId = meta.pluginId.trim();
     if (mountedPluginIds.has(pluginId) || readMountedPlugins(docEl).has(pluginId)) {
-      return { ok: false, status: 'duplicate', pluginId, error: 'ERR_DUPLICATE_ADDON_ID' };
+      return shadowThenableOnResolvedValue({ ok: false, status: 'duplicate', pluginId, error: 'ERR_DUPLICATE_ADDON_ID' });
     }
     mountedPluginIds.add(pluginId);
     claimMountedPlugin(docEl, pluginId);
@@ -1899,7 +1896,7 @@ async function bootRemoteWebHost({
       record.error = err && err.message ? err.message : String(err);
       bridge.port.reportError(pluginId, record.error);
       if (drawerUi) drawerUi.render();
-      return { ok: false, status: 'failed', pluginId, error: record.error };
+      return shadowThenableOnResolvedValue({ ok: false, status: 'failed', pluginId, error: record.error });
     }
 
     if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
@@ -1907,7 +1904,7 @@ async function bootRemoteWebHost({
       record.error = (stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED';
       bridge.port.reportError(pluginId, record.error);
       if (drawerUi) drawerUi.render();
-      return { ok: false, status: 'failed', pluginId, error: record.error };
+      return shadowThenableOnResolvedValue({ ok: false, status: 'failed', pluginId, error: record.error });
     }
 
     const runNonce = stageRes.runNonce;
@@ -1952,12 +1949,12 @@ async function bootRemoteWebHost({
       }
     }
     if (drawerUi) drawerUi.render();
-    return {
+    return shadowThenableOnResolvedValue({
       ok: record.status === 'active',
       status: record.status,
       pluginId,
       error: record.error,
-    };
+    });
   }
 
   for (let i = 0; i < initialAddons.length; i += 1) {
@@ -2070,12 +2067,12 @@ async function bootRemoteWebHost({
     enumerable: false,
   });
 
-  return {
+  return shadowThenableOnResolvedValue({
     ok: true,
     alreadyBooted: false,
     peerCoexist: isPeerCoexist,
-    controller,
-  };
+    controller: shadowThenableOnResolvedValue(controller),
+  });
 }
 
 module.exports = {

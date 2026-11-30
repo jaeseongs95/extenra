@@ -355,19 +355,73 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
   const listRes = await sdkCtx.secrets.keys();
   assert.deepEqual(listRes, ['a_key', 'm_key', 'z_key']);
 
-  // 3. init-main will-quit & dispose handle async disposal cleanly without floating promise rejections
+  // 3. init-main will-quit & dispose handle async rejecting mainHook disposal cleanly without unhandled rejections
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-sonar-init-'));
+  const unhandledRejections = [];
+  const onUnhandledRejection = (reason) => {
+    unhandledRejections.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandledRejection);
   try {
     const addonsDir = path.join(dir, 'addons');
     const pluginsRoot = path.join(dir, 'plugins');
+    const hookPluginDir = path.join(pluginsRoot, 'sonar-reject-hook');
     const configPath = path.join(dir, 'config.json');
     const trustPath = path.join(dir, 'trust.json');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(pluginsRoot, { recursive: true });
+    fs.mkdirSync(hookPluginDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(hookPluginDir, 'hook.cjs'),
+      [
+        "'use strict';",
+        'module.exports = {',
+        '  onMainReady(broker) {',
+        '    broker.onDispose(() => Promise.reject(new Error("ASYNC_HOOK_DISPOSE_BOOM")));',
+        '  },',
+        '  dispose() {',
+        '    return Promise.reject(new Error("EXPORTED_DISPOSE_BOOM"));',
+        '  },',
+        '};',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(addonsDir, 'sonar-reject-hook.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        pluginId: 'sonar-reject-hook',
+        displayName: 'Sonar Reject Hook',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['mainHook'],
+        entry: { mainHookScript: 'hook.cjs' },
+        isolation: { noTranslate: true, i18nSelfManaged: true },
+      }),
+      'utf8'
+    );
+    const snap = snapshotPluginBundleInMemory(hookPluginDir);
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
-    fs.writeFileSync(trustPath, JSON.stringify({ schemaVersion: 1, trustedPlugins: {} }), 'utf8');
+    fs.writeFileSync(
+      trustPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        approved: {
+          'sonar-reject-hook': {
+            pluginId: 'sonar-reject-hook',
+            version: '1.0.0',
+            mainHookBundleSha256: snap.bundleSha256,
+            approvedAt: new Date().toISOString(),
+          },
+        },
+      }),
+      'utf8'
+    );
 
     const listeners = new Map();
+    const unregisteredPreloads = [];
+    const ipcOnHandlers = new Map();
+    const ipcHandleHandlers = new Map();
     const app = {
       isReady: () => true,
       whenReady: () => Promise.resolve(),
@@ -382,9 +436,21 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     const defaultSession = {
       getPreloadScripts: () => [],
       registerPreloadScript: () => 'p1',
-      unregisterPreloadScript: () => {},
+      unregisterPreloadScript(id) {
+        unregisteredPreloads.push(id);
+      },
     };
-    const ipcMain = { on() {}, handle() {}, removeHandler() {} };
+    const ipcMain = {
+      on(ch, fn) {
+        ipcOnHandlers.set(ch, fn);
+      },
+      handle(ch, fn) {
+        ipcHandleHandlers.set(ch, fn);
+      },
+      removeHandler(ch) {
+        ipcHandleHandlers.delete(ch);
+      },
+    };
 
     const controller = createHostRuntimeController(
       {
@@ -399,13 +465,36 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       { app, session: { defaultSession }, ipcMain }
     );
     controller.start();
-    await new Promise((r) => setTimeout(r, 30));
-    for (const fn of listeners.get('will-quit') || []) {
+    await controller.reconcileMainHooks();
+    assert.equal(
+      controller.getAddonLifecycleStates()['sonar-reject-hook'],
+      'ACTIVE',
+      'Trusted mainHook must activate before will-quit'
+    );
+
+    const willQuitListeners = Array.from(listeners.get('will-quit') || []);
+    assert.equal(willQuitListeners.length > 0, true, 'start() must register will-quit listener');
+    for (const fn of willQuitListeners) {
       fn();
     }
+    await new Promise((r) => setTimeout(r, 80));
     await controller.dispose();
-    assert.ok(Array.isArray(controller.getDiagnostics()));
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(unhandledRejections.length, 0, 'Async rejecting mainHook disposal must produce zero unhandled rejections');
+    assert.equal(controller.getAddonLifecycleStates()['sonar-reject-hook'], 'DISPOSED');
+    const diags = controller.getDiagnostics();
+    assert.ok(
+      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('ASYNC_HOOK_DISPOSE_BOOM')),
+      'Broker onDispose async rejection must be caught and recorded in diagnostics'
+    );
+    assert.ok(
+      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('EXPORTED_DISPOSE_BOOM')),
+      'Exported dispose() async rejection must be caught and recorded in diagnostics'
+    );
+    assert.ok(ipcHandleHandlers.size > 0 && ipcOnHandlers.size > 0);
   } finally {
+    process.removeListener('unhandledRejection', onUnhandledRejection);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

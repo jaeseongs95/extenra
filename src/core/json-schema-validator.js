@@ -1,0 +1,280 @@
+'use strict';
+
+/**
+ * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest v1/v2/v3.
+ *
+ * Pure JavaScript with ZERO Node.js built-ins, ZERO external packages, and ZERO vendor literals.
+ * Supports all validation keywords used by `schemas/addon-manifest.v{1,2,3}.schema.json`:
+ *   type, const, enum, pattern, minLength, maxLength, minimum, maximum,
+ *   items, minItems, maxItems, uniqueItems, required, properties, additionalProperties, oneOf.
+ */
+
+const hasOwn = Object.prototype.hasOwnProperty;
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function escapeJsonPointer(segment) {
+  return String(segment).replaceAll('~', '~0').replaceAll('/', '~1');
+}
+
+function appendPointer(basePath, segment) {
+  return `${basePath}/${escapeJsonPointer(segment)}`;
+}
+
+function deepEqualArrays(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!deepEqual(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function deepEqualObjects(a, b) {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!hasOwn.call(b, k) || !deepEqual(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return deepEqualArrays(a, b);
+  if (typeof a === 'object') return deepEqualObjects(a, b);
+  return false;
+}
+
+function matchesSingleType(value, expectedType) {
+  switch (expectedType) {
+    case 'object':
+      return isPlainObject(value);
+    case 'array':
+      return Array.isArray(value);
+    case 'string':
+      return typeof value === 'string';
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'null':
+      return value === null;
+    default:
+      return false;
+  }
+}
+
+function matchesSchemaType(value, typeSpec) {
+  if (Array.isArray(typeSpec)) {
+    return typeSpec.some((t) => matchesSingleType(value, t));
+  }
+  return matchesSingleType(value, typeSpec);
+}
+
+function pushError(errors, instancePath, keyword, message) {
+  errors.push({ instancePath, keyword, message });
+}
+
+function optionalNumber(val) {
+  return typeof val === 'number' ? val : null;
+}
+
+function optionalString(val) {
+  return typeof val === 'string' ? val : null;
+}
+
+function prepareProperties(rawProps) {
+  if (!isPlainObject(rawProps)) return null;
+  const compiled = Object.create(null);
+  for (const key of Object.keys(rawProps)) {
+    compiled[key] = prepareNode(rawProps[key]);
+  }
+  return compiled;
+}
+
+function prepareAdditionalProperties(rawAdditional) {
+  if (rawAdditional === false) return false;
+  if (isPlainObject(rawAdditional)) return prepareNode(rawAdditional);
+  return undefined;
+}
+
+function prepareNode(rawSchema) {
+  if (!isPlainObject(rawSchema)) {
+    throw new TypeError('ERR_INVALID_JSON_SCHEMA');
+  }
+  const patternSource = optionalString(rawSchema.pattern);
+  return {
+    type: rawSchema.type,
+    hasConst: hasOwn.call(rawSchema, 'const'),
+    constVal: rawSchema.const,
+    enumVals: Array.isArray(rawSchema.enum) ? rawSchema.enum : null,
+    pattern: patternSource === null ? null : new RegExp(patternSource, 'u'),
+    patternSource,
+    minLength: optionalNumber(rawSchema.minLength),
+    maxLength: optionalNumber(rawSchema.maxLength),
+    minimum: optionalNumber(rawSchema.minimum),
+    maximum: optionalNumber(rawSchema.maximum),
+    minItems: optionalNumber(rawSchema.minItems),
+    maxItems: optionalNumber(rawSchema.maxItems),
+    uniqueItems: rawSchema.uniqueItems === true,
+    items: isPlainObject(rawSchema.items) ? prepareNode(rawSchema.items) : null,
+    required: Array.isArray(rawSchema.required) ? rawSchema.required : null,
+    properties: prepareProperties(rawSchema.properties),
+    additionalProperties: prepareAdditionalProperties(rawSchema.additionalProperties),
+    oneOf: Array.isArray(rawSchema.oneOf) ? rawSchema.oneOf.map(prepareNode) : null,
+  };
+}
+
+function validateStringKeywords(node, data, instancePath, errors) {
+  const codePointLen = [...data].length;
+  if (node.minLength !== null && codePointLen < node.minLength) {
+    pushError(errors, instancePath, 'minLength', `must NOT have fewer than ${node.minLength} characters`);
+  }
+  if (node.maxLength !== null && codePointLen > node.maxLength) {
+    pushError(errors, instancePath, 'maxLength', `must NOT have more than ${node.maxLength} characters`);
+  }
+  if (node.pattern && !node.pattern.test(data)) {
+    pushError(errors, instancePath, 'pattern', `must match pattern "${node.patternSource}"`);
+  }
+}
+
+function validateNumberKeywords(node, data, instancePath, errors) {
+  if (node.minimum !== null && data < node.minimum) {
+    pushError(errors, instancePath, 'minimum', `must be >= ${node.minimum}`);
+  }
+  if (node.maximum !== null && data > node.maximum) {
+    pushError(errors, instancePath, 'maximum', `must be <= ${node.maximum}`);
+  }
+}
+
+function hasDuplicateItems(arr) {
+  for (let i = 0; i < arr.length; i += 1) {
+    for (let j = i + 1; j < arr.length; j += 1) {
+      if (deepEqual(arr[i], arr[j])) return true;
+    }
+  }
+  return false;
+}
+
+function validateArrayKeywords(node, data, instancePath, errors) {
+  if (node.minItems !== null && data.length < node.minItems) {
+    pushError(errors, instancePath, 'minItems', `must NOT have fewer than ${node.minItems} items`);
+  }
+  if (node.maxItems !== null && data.length > node.maxItems) {
+    pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
+  }
+  if (node.uniqueItems && hasDuplicateItems(data)) {
+    pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
+  }
+  if (node.items) {
+    for (let i = 0; i < data.length; i += 1) {
+      validateNode(node.items, data[i], appendPointer(instancePath, i), errors);
+    }
+  }
+}
+
+function validateRequiredProps(required, data, instancePath, errors) {
+  for (const reqKey of required) {
+    if (!hasOwn.call(data, reqKey)) {
+      pushError(errors, instancePath, 'required', `must have required property '${reqKey}'`);
+    }
+  }
+}
+
+function validateKnownProps(props, data, instancePath, errors) {
+  for (const key of Object.keys(props)) {
+    if (hasOwn.call(data, key)) {
+      validateNode(props[key], data[key], appendPointer(instancePath, key), errors);
+    }
+  }
+}
+
+function validateAdditionalProps(additionalSchema, props, data, instancePath, errors) {
+  for (const key of Object.keys(data)) {
+    if (props && hasOwn.call(props, key)) continue;
+    if (additionalSchema === false) {
+      pushError(errors, instancePath, 'additionalProperties', `must NOT have additional properties (${key})`);
+    } else {
+      validateNode(additionalSchema, data[key], appendPointer(instancePath, key), errors);
+    }
+  }
+}
+
+function validateObjectKeywords(node, data, instancePath, errors) {
+  if (node.required) {
+    validateRequiredProps(node.required, data, instancePath, errors);
+  }
+  if (node.properties) {
+    validateKnownProps(node.properties, data, instancePath, errors);
+  }
+  if (node.additionalProperties !== undefined) {
+    validateAdditionalProps(node.additionalProperties, node.properties, data, instancePath, errors);
+  }
+}
+
+function validateOneOf(branches, data, instancePath, errors) {
+  let matches = 0;
+  for (const branch of branches) {
+    const branchErrors = [];
+    validateNode(branch, data, instancePath, branchErrors);
+    if (branchErrors.length === 0) {
+      matches += 1;
+    }
+  }
+  if (matches !== 1) {
+    pushError(errors, instancePath, 'oneOf', 'must match exactly one schema in oneOf');
+  }
+}
+
+function validateByRuntimeType(node, data, instancePath, errors) {
+  if (typeof data === 'string') {
+    validateStringKeywords(node, data, instancePath, errors);
+  } else if (typeof data === 'number' && Number.isFinite(data)) {
+    validateNumberKeywords(node, data, instancePath, errors);
+  } else if (Array.isArray(data)) {
+    validateArrayKeywords(node, data, instancePath, errors);
+  } else if (isPlainObject(data)) {
+    validateObjectKeywords(node, data, instancePath, errors);
+  }
+}
+
+function validateNode(node, data, instancePath, errors) {
+  if (node.type !== undefined && !matchesSchemaType(data, node.type)) {
+    const label = Array.isArray(node.type) ? node.type.join(',') : node.type;
+    pushError(errors, instancePath, 'type', `must be ${label}`);
+  }
+  if (node.hasConst && !deepEqual(data, node.constVal)) {
+    pushError(errors, instancePath, 'const', 'must be equal to constant');
+  }
+  if (node.enumVals && !node.enumVals.some((item) => deepEqual(data, item))) {
+    pushError(errors, instancePath, 'enum', 'must be equal to one of the allowed values');
+  }
+  validateByRuntimeType(node, data, instancePath, errors);
+  if (node.oneOf) {
+    validateOneOf(node.oneOf, data, instancePath, errors);
+  }
+}
+
+function compileSchemaValidator(rawSchema) {
+  const root = prepareNode(rawSchema);
+  function validate(data) {
+    const errors = [];
+    validateNode(root, data, '', errors);
+    validate.errors = errors.length === 0 ? null : errors;
+    return errors.length === 0;
+  }
+  validate.errors = null;
+  return validate;
+}
+
+module.exports = {
+  compileSchemaValidator,
+  deepEqual,
+};

@@ -13,6 +13,8 @@
  *   for ALL plugins through one unified framework transport.
  */
 
+const { _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('../../runtime/renderer/promise-safe');
+
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -407,7 +409,7 @@ function createRemoteHostTransport({
     }
 
     if (activeGmXhr) {
-      return new Promise((resolve) => {
+      return hardenReturnedPromise(new _Promise((resolve) => {
         try {
           activeGmXhr({
             method,
@@ -420,27 +422,27 @@ function createRemoteHostTransport({
               const status = Number(resp && resp.status) || 0;
               const parsed = parseSafeJsonObject(String((resp && resp.responseText) || ''));
               if (status < 200 || status >= 300) {
-                resolve({
+                resolve(shadowThenableOnResolvedValue({
                   ok: false,
                   status,
                   reason: (parsed && parsed.reason) || `ERR_REMOTE_BRIDGE_HTTP_${status}`,
                   data: parsed,
-                });
+                }));
                 return;
               }
-              resolve({ ok: true, status, reason: null, data: parsed || {} });
+              resolve(shadowThenableOnResolvedValue({ ok: true, status, reason: null, data: parsed || {} }));
             },
             onerror() {
-              resolve({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null });
+              resolve(shadowThenableOnResolvedValue({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
             },
             ontimeout() {
-              resolve({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_TIMEOUT', data: null });
+              resolve(shadowThenableOnResolvedValue({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_TIMEOUT', data: null }));
             },
           });
         } catch (_err) {
-          resolve({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null });
+          resolve(shadowThenableOnResolvedValue({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
         }
-      });
+      }));
     }
 
     return { ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null };

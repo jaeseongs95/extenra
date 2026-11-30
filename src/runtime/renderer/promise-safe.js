@@ -1,12 +1,13 @@
 'use strict';
 
 /**
- * Shared-world (World 998) Promise & Thenable Primordial Guard (D-0013 / R1-F2 / R2-F3).
+ * Shared-world (World 998) Promise & Thenable Primordial Guard (D-0013 / R1-F2 / R2-F3 / R3-F1).
  *
  * Captures native Promise & Object/Reflect primordials at module load BEFORE any plugin
  * executes, so host async runners, service-bus calls, event/settings callbacks, and bridge
  * wrappers remain immune to global Promise.prototype.then/catch/finally/constructor,
- * Promise.resolve/reject, Promise[Symbol.species], and Object.prototype.then pollution.
+ * Promise.prototype[Symbol.toStringTag], Promise.resolve/reject, Promise[Symbol.species],
+ * and Object.prototype.then pollution.
  */
 
 const _Error = Error;
@@ -15,16 +16,19 @@ const _PromisePrototype = Promise.prototype;
 const _PromiseProtoThen = Promise.prototype.then;
 const _PromiseThen = Function.prototype.call.bind(_PromiseProtoThen);
 const _ReflectApply = Reflect.apply;
+const _ObjectPrototype = Object.prototype;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectProtoToString = Object.prototype.toString;
+const _ObjectProtoIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
+
+const MAX_RESOLVE_DEPTH = 64;
 
 function makeDataDesc(value, writable, enumerable, configurable) {
   const desc = _ObjectCreate(null);
@@ -35,28 +39,87 @@ function makeDataDesc(value, writable, enumerable, configurable) {
   return desc;
 }
 
+// F1-b: Unforgeable [[PromiseState]] brand probe via ECMA-262 27.2.5.4 Step 2 (IsPromise) ->
+// Step 3 (SpeciesConstructor) -> Step 4 (NewPromiseCapability) BEFORE Step 5 (PerformPromiseThen).
+// Throws _PROMISE_BRAND_SENTINEL before any reaction is attached, immune to Symbol.toStringTag spoofing.
+const _PROMISE_BRAND_SENTINEL = new _Error('PROMISE_BRAND_PROBE');
+const _PROMISE_BRAND_PROBE_CTOR = _ObjectCreate(null);
+if (_SymbolSpecies) {
+  _ObjectDefineProperty(
+    _PROMISE_BRAND_PROBE_CTOR,
+    _SymbolSpecies,
+    makeDataDesc(
+      function PromiseBrandProbe() {
+        throw _PROMISE_BRAND_SENTINEL;
+      },
+      false,
+      false,
+      false
+    )
+  );
+}
+
+function isPromiseSpeciesUnpoisoned() {
+  if (!_SymbolSpecies) return true;
+  const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
+  return Boolean(speciesDesc?.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
+}
+
 function isNonExtensiblePromiseSpeciesSafe(p) {
   if (_ObjectHasOwn(p, 'constructor')) {
     const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    return Boolean(ownDesc && !ownDesc.get && !ownDesc.set && ownDesc.value === undefined);
+    if (!ownDesc || ownDesc.get || ownDesc.set) return false;
+    if (ownDesc.value === undefined) return true;
+    return ownDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
+  }
+  const proto = _ObjectGetPrototypeOf(p);
+  if (proto === null) {
+    return true;
+  }
+  if (proto !== _PromisePrototype) {
+    return false;
   }
   const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  const speciesDesc = _SymbolSpecies ? _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) : null;
-  return Boolean(
-    protoDesc &&
-      !protoDesc.get &&
-      !protoDesc.set &&
-      protoDesc.value === _Promise &&
-      (!_SymbolSpecies || (speciesDesc && speciesDesc.get === _OrigPromiseSpeciesGetter && !speciesDesc.set))
-  );
+  return Boolean(protoDesc && !protoDesc.get && !protoDesc.set && protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned());
+}
+
+function tryPatchOwnConstructor(target, ctorValue) {
+  if (!_ObjectIsExtensible(target)) {
+    return null;
+  }
+  try {
+    const hadOwn = _ObjectHasOwn(target, 'constructor');
+    const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
+    _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
+    return { hadOwn, prevDesc };
+  } catch {
+    return null;
+  }
+}
+
+function restoreOwnConstructor(target, saved) {
+  if (!saved) return;
+  try {
+    if (saved.hadOwn && saved.prevDesc) {
+      _ObjectDefineProperty(target, 'constructor', saved.prevDesc);
+    } else {
+      delete target.constructor;
+    }
+  } catch {
+    // Best-effort restoration; target may have been frozen mid-flight by a hostile trap.
+  }
 }
 
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
-    _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
-    return;
+    try {
+      _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
+      return;
+    } catch {
+      // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
+    }
   }
-  // R4-BLK-01: Non-extensible Promise — fail closed unless constructor & Promise[Symbol.species] are provably unpoisoned.
+  // R4-BLK-01: Non-extensible or non-configurable Promise — fail closed unless species is provably unpoisoned.
   if (isNonExtensiblePromiseSpeciesSafe(p)) {
     return;
   }
@@ -64,13 +127,219 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
 }
 
 function shadowThenableOnResolvedValue(val) {
-  // R5-BLK-01 / R6-BLK-01: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
+  // R5-BLK-01 / R6-BLK-01 / F1-d: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
   // so ECMA-262 Promise Resolve Functions & caller `await` never walk `Object.prototype.then`,
   // without throwing TypeError on frozen/sealed/non-extensible values.
   if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
     _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
   }
   return val;
+}
+
+function hasCustomProtoThen(val) {
+  let cur = val;
+  let hops = 0;
+  while (cur !== null && cur !== _ObjectPrototype && hops < MAX_RESOLVE_DEPTH) {
+    if (_ObjectHasOwn(cur, 'then')) return true;
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+  return false;
+}
+
+function readThenableFn(val) {
+  // F1-d: When Object.prototype.then is polluted, ignore inheritance solely from Object.prototype
+  // so normal host/plugin objects are never misclassified as hanging/throwing thenables.
+  if (_ObjectHasOwn(_ObjectPrototype, 'then') && !hasCustomProtoThen(val)) {
+    return null;
+  }
+  const thenFn = val.then;
+  return typeof thenFn === 'function' ? thenFn : null;
+}
+
+function invokePromiseBrandProbe(target) {
+  // Throws synchronously: TypeError on non-Promise, or _PROMISE_BRAND_SENTINEL before PerformPromiseThen on native Promise.
+  void _ReflectApply(_PromiseProtoThen, target, [undefined, undefined]);
+}
+
+function isNativePromise(val) {
+  if (val === null || typeof val !== 'object') return false;
+  const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
+  if (saved) {
+    try {
+      invokePromiseBrandProbe(val);
+      return false;
+    } catch (probeErr) {
+      return probeErr === _PROMISE_BRAND_SENTINEL;
+    } finally {
+      restoreOwnConstructor(val, saved);
+    }
+  }
+  // Fallback for non-extensible objects or non-configurable own constructor: never trust Symbol.toStringTag.
+  try {
+    return _ObjectProtoIsPrototypeOf(_PromisePrototype, val);
+  } catch {
+    return false;
+  }
+}
+
+function attachNativeRaw(nativePromise, onFulfilled, onRejected) {
+  const saved = tryPatchOwnConstructor(nativePromise, undefined);
+  if (!saved && !isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
+    onRejected(new _Error('ERR_PROMISE_UNSAFE'));
+    return;
+  }
+  try {
+    _ReflectApply(_PromiseProtoThen, nativePromise, [onFulfilled, onRejected]);
+  } catch (attachErr) {
+    onRejected(attachErr);
+  } finally {
+    restoreOwnConstructor(nativePromise, saved);
+  }
+}
+
+function invokeThenableOnce(val, thenFn, onFulfill, onReject) {
+  let settled = false;
+  try {
+    _ReflectApply(thenFn, val, [
+      (v) => {
+        if (settled) return;
+        settled = true;
+        onFulfill(v);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        onReject(err);
+      },
+    ]);
+  } catch (thenErr) {
+    if (!settled) {
+      settled = true;
+      onReject(thenErr);
+    }
+  }
+}
+
+// F1-a & F1-c: Unified recursive unwrapper for native Promises and custom thenables.
+// Never passes an unhardened native Promise or Object.prototype.then-inherited object to resolve(),
+// and recursively observes rejecting native Promises resolved inside custom thenables.
+function unwrapThenableChain(val, onValue, onError, depth = 0) {
+  if (depth > MAX_RESOLVE_DEPTH) {
+    onError(new _Error('ERR_PROMISE_RESOLUTION_DEPTH'));
+    return;
+  }
+  if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
+    onValue(val);
+    return;
+  }
+  if (isNativePromise(val)) {
+    attachNativeRaw(
+      val,
+      (innerVal) => unwrapThenableChain(innerVal, onValue, onError, depth + 1),
+      onError
+    );
+    return;
+  }
+  let thenFn = null;
+  try {
+    thenFn = readThenableFn(val);
+  } catch (getterErr) {
+    onError(getterErr);
+    return;
+  }
+  if (typeof thenFn === 'function') {
+    invokeThenableOnce(
+      val,
+      thenFn,
+      (v) => unwrapThenableChain(v, onValue, onError, depth + 1),
+      onError
+    );
+    return;
+  }
+  onValue(val);
+}
+
+function resolveSafely(resolve, reject, val, depth = 0) {
+  unwrapThenableChain(
+    val,
+    (v) => resolve(shadowThenableOnResolvedValue(v)),
+    reject,
+    depth
+  );
+}
+
+function settleWithHandler(resolve, reject, handler, value, isRejection) {
+  if (typeof handler === 'function') {
+    try {
+      resolveSafely(resolve, reject, handler(value), 0);
+    } catch (cbErr) {
+      reject(cbErr);
+    }
+    return;
+  }
+  if (isRejection) {
+    reject(value);
+  } else {
+    resolveSafely(resolve, reject, value, 0);
+  }
+}
+
+function observeThenableChain(val, onFulfilled, onRejected, resolve, reject, depth) {
+  unwrapThenableChain(
+    val,
+    (v) => settleWithHandler(resolve, reject, onFulfilled, v, false),
+    (err) => settleWithHandler(resolve, reject, onRejected, err, true),
+    depth
+  );
+}
+
+function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
+  return hardenReturnedPromise(
+    new _Promise((resolve, reject) => {
+      attachNativeRaw(
+        nativePromise,
+        (v) => observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1),
+        (err) => settleWithHandler(resolve, reject, onRejected, err, true)
+      );
+    })
+  );
+}
+
+function runFinallyCallback(onFinally, onComplete, reject) {
+  try {
+    const finRet = onFinally();
+    const obs = observeAsyncValue(
+      finRet,
+      () => {
+        onComplete();
+        return undefined;
+      },
+      (finErr) => {
+        reject(finErr);
+        return undefined;
+      }
+    );
+    if (!obs.isAsync) {
+      onComplete();
+    }
+  } catch (err) {
+    reject(err);
+  }
+}
+
+function createHardenedFinally(p, onFinally) {
+  if (typeof onFinally !== 'function') {
+    return attachNativePromiseHandlers(p, onFinally, onFinally);
+  }
+  const settled = new _Promise((resolve, reject) => {
+    attachNativeRaw(
+      p,
+      (val) => runFinallyCallback(onFinally, () => resolveSafely(resolve, reject, val, 0), reject),
+      (reason) => runFinallyCallback(onFinally, () => reject(reason), reject)
+    );
+  });
+  return hardenReturnedPromise(settled);
 }
 
 function hardenReturnedPromise(p) {
@@ -80,7 +349,7 @@ function hardenReturnedPromise(p) {
     'then',
     makeDataDesc(
       function safeThen(onFulfilled, onRejected) {
-        return hardenReturnedPromise(_PromiseThen(p, onFulfilled, onRejected));
+        return attachNativePromiseHandlers(p, onFulfilled, onRejected);
       },
       true,
       false,
@@ -94,7 +363,7 @@ function hardenReturnedPromise(p) {
     'catch',
     makeDataDesc(
       function safeCatch(onRejected) {
-        return hardenReturnedPromise(_PromiseThen(p, undefined, onRejected));
+        return attachNativePromiseHandlers(p, undefined, onRejected);
       },
       true,
       false,
@@ -107,41 +376,7 @@ function hardenReturnedPromise(p) {
     'finally',
     makeDataDesc(
       function safeFinally(onFinally) {
-        if (typeof onFinally !== 'function') {
-          return hardenReturnedPromise(_PromiseThen(p, onFinally, onFinally));
-        }
-        const settled = new _Promise((resolve, reject) => {
-          _PromiseThen(
-            p,
-            (val) => {
-              try {
-                const finRet = onFinally();
-                if (isNativePromise(finRet)) {
-                  pinSafePromiseConstructor(finRet);
-                  _PromiseThen(finRet, () => resolve(shadowThenableOnResolvedValue(val)), reject);
-                } else {
-                  resolve(shadowThenableOnResolvedValue(val));
-                }
-              } catch (err) {
-                reject(err);
-              }
-            },
-            (reason) => {
-              try {
-                const finRet = onFinally();
-                if (isNativePromise(finRet)) {
-                  pinSafePromiseConstructor(finRet);
-                  _PromiseThen(finRet, () => reject(reason), reject);
-                } else {
-                  reject(reason);
-                }
-              } catch (err) {
-                reject(err);
-              }
-            }
-          );
-        });
-        return hardenReturnedPromise(settled);
+        return createHardenedFinally(p, onFinally);
       },
       true,
       false,
@@ -152,19 +387,10 @@ function hardenReturnedPromise(p) {
   return p;
 }
 
-function isNativePromise(val) {
-  if (val === null || typeof val !== 'object') return false;
-  try {
-    return _ObjectGetPrototypeOf(val) === _PromisePrototype || _ReflectApply(_ObjectProtoToString, val, []) === '[object Promise]';
-  } catch (_e) {
-    return false;
-  }
-}
-
 function makeResolvedPromise(val) {
   return hardenReturnedPromise(
-    new _Promise((resolve) => {
-      resolve(isNativePromise(val) ? val : shadowThenableOnResolvedValue(val));
+    new _Promise((resolve, reject) => {
+      resolveSafely(resolve, reject, val, 0);
     })
   );
 }
@@ -177,64 +403,6 @@ function makeRejectedPromise(err) {
   );
 }
 
-function settleWithHandler(resolve, reject, handler, value, isRejection) {
-  if (typeof handler === 'function') {
-    try {
-      const out = handler(value);
-      resolve(isNativePromise(out) ? out : shadowThenableOnResolvedValue(out));
-    } catch (cbErr) {
-      reject(cbErr);
-    }
-    return;
-  }
-  if (isRejection) {
-    reject(value);
-  } else {
-    resolve(isNativePromise(value) ? value : shadowThenableOnResolvedValue(value));
-  }
-}
-
-function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
-  return hardenReturnedPromise(
-    new _Promise((resolve, reject) => {
-      let hadOwnCtor = false;
-      let prevCtorDesc = null;
-      let patchedCtor = false;
-      if (_ObjectIsExtensible(nativePromise)) {
-        try {
-          hadOwnCtor = _ObjectHasOwn(nativePromise, 'constructor');
-          if (hadOwnCtor) {
-            prevCtorDesc = _ObjectGetOwnPropertyDescriptor(nativePromise, 'constructor');
-          }
-          _ObjectDefineProperty(nativePromise, 'constructor', makeDataDesc(undefined, true, false, true));
-          patchedCtor = true;
-        } catch (_e) {}
-      } else if (!isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
-        settleWithHandler(resolve, reject, onRejected, new _Error('ERR_PROMISE_UNSAFE'), true);
-        return;
-      }
-      try {
-        _ReflectApply(_PromiseProtoThen, nativePromise, [
-          (v) => settleWithHandler(resolve, reject, onFulfilled, v, false),
-          (err) => settleWithHandler(resolve, reject, onRejected, err, true),
-        ]);
-      } catch (attachErr) {
-        settleWithHandler(resolve, reject, onRejected, attachErr, true);
-      } finally {
-        if (patchedCtor) {
-          try {
-            if (hadOwnCtor && prevCtorDesc) {
-              _ObjectDefineProperty(nativePromise, 'constructor', prevCtorDesc);
-            } else {
-              delete nativePromise.constructor;
-            }
-          } catch (_e) {}
-        }
-      }
-    })
-  );
-}
-
 function observeAsyncValue(val, onFulfilled, onRejected) {
   if (isNativePromise(val)) {
     return { isAsync: true, promise: attachNativePromiseHandlers(val, onFulfilled, onRejected) };
@@ -242,7 +410,7 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
   if (val !== null && (typeof val === 'object' || typeof val === 'function')) {
     let thenFn = null;
     try {
-      thenFn = val.then;
+      thenFn = readThenableFn(val);
     } catch (getterErr) {
       if (typeof onRejected === 'function') {
         try {
@@ -256,26 +424,12 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
     if (typeof thenFn === 'function') {
       const wrappedThenable = hardenReturnedPromise(
         new _Promise((resolve, reject) => {
-          let settled = false;
-          try {
-            _ReflectApply(thenFn, val, [
-              (v) => {
-                if (settled) return;
-                settled = true;
-                settleWithHandler(resolve, reject, onFulfilled, v, false);
-              },
-              (err) => {
-                if (settled) return;
-                settled = true;
-                settleWithHandler(resolve, reject, onRejected, err, true);
-              },
-            ]);
-          } catch (thenErr) {
-            if (!settled) {
-              settled = true;
-              settleWithHandler(resolve, reject, onRejected, thenErr, true);
-            }
-          }
+          invokeThenableOnce(
+            val,
+            thenFn,
+            (v) => observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1),
+            (err) => settleWithHandler(resolve, reject, onRejected, err, true)
+          );
         })
       );
       return { isAsync: true, promise: wrappedThenable };
@@ -306,6 +460,16 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
   return makeResolvedPromise(obs.value);
 }
 
+function invokePromiseSafe(invokeFn, onResolved, onFailed) {
+  let callVal;
+  try {
+    callVal = invokeFn();
+  } catch (err) {
+    return typeof onFailed === 'function' ? makeResolvedPromise(onFailed(err)) : makeRejectedPromise(err);
+  }
+  return safeResolveAndThen(callVal, onResolved, onFailed);
+}
+
 module.exports = {
   _Promise,
   _PromisePrototype,
@@ -319,4 +483,5 @@ module.exports = {
   attachNativePromiseHandlers,
   observeAsyncValue,
   safeResolveAndThen,
+  invokePromiseSafe,
 };

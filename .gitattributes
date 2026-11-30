@@ -1,3 +1,2 @@
 *.cjs text eol=lf
-src/core/generated/** text eol=lf
 dist/runtime/** text eol=lf

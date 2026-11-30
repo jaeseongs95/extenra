@@ -454,86 +454,165 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
     verifyFn(verifyEv);
     assert.equal(verifyEv.returnValue.ok, true);
     const claimedDocGenId = verifyEv.returnValue.docGenId;
-    if (capturedClaimNonce) {
-      const claimFn = fakeIpc.listeners.get(IPC_CHANNELS.CLAIM_NONCE);
-      const claimEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame, returnValue: null };
-      claimFn(claimEv, capturedClaimNonce);
-      assert.equal(claimEv.returnValue.ok, true);
+    assert.ok(capturedClaimNonce, 'expected claimNonce to be captured from isolated world injection');
+    const claimFn = fakeIpc.listeners.get(IPC_CHANNELS.CLAIM_NONCE);
+    const claimEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame, returnValue: null };
+    claimFn(claimEv, capturedClaimNonce);
+    assert.equal(claimEv.returnValue.ok, true);
+    assert.equal(claimEv.returnValue.docGenId, claimedDocGenId);
 
-      // Exercise ALL claimed IPC handlers (secrets, config, settings, netFetch dynamic extractors, hostAdmin, portal, ping, reportError)
-      const okEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame };
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.PING)(okEv, { docGenId: claimedDocGenId })).ok, true);
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.PORTAL_CLAIM)(okEv, { docGenId: claimedDocGenId, claimId: 'c1', active: true })).ok, true);
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.PORTAL_CLAIM)(okEv, { docGenId: claimedDocGenId, claimId: 'c1', active: false })).ok, true);
-      await fakeIpc.handlers.get(IPC_CHANNELS.SAVE_SETTINGS)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', rawJson: JSON.stringify({
-        sidecarPort: 18101, loopbackPort: 18102, port: 18103,
-        baseUrl: 'http://127.0.0.1:18104', sidecarUrl: 'http://localhost:18105',
-        sidecar: { port: 18106, baseUrl: 'http://127.0.0.1:18107' },
-        cloudApiConfig: { baseUrl: 'https://cloud.example.com/v1' },
-        llmConfig: { allowRemoteHttps: true, baseUrl: 'https://llm.example.com/v1' },
-        approvedHttpsHosts: ['https://approved1.example.com', 'approved2.example.com', ''],
-      }) });
-      await fakeIpc.handlers.get(IPC_CHANNELS.CONFIG_READ)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', scopeId: 'antigravity:mcp' });
-      await fakeIpc.handlers.get(IPC_CHANNELS.CONFIG_WRITE)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', scopeId: 'antigravity:mcp', rawJson: '{"mcpServers":{"a":1}}' });
-      await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_STATE)(okEv, { docGenId: claimedDocGenId });
-      await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_SET_REMOTE_PREF)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', enabled: true });
-      await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE)(okEv, { docGenId: claimedDocGenId, enabled: false });
-      await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN)(okEv, { docGenId: claimedDocGenId });
-      await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_SET)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1', value: 'v1' });
-      await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_GET)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1' });
-      await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_HAS)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1' });
-      await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_LIST)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin' });
-      await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_DELETE)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1' });
-      // Undeclared plugin checks on claimed event
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_SET)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1', value: 'v1' })).reason, 'ERR_SECRETS_NOT_DECLARED');
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_GET)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1' })).reason, 'ERR_SECRETS_NOT_DECLARED');
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_HAS)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1' })).reason, 'ERR_SECRETS_NOT_DECLARED');
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_DELETE)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1' })).reason, 'ERR_SECRETS_NOT_DECLARED');
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_LIST)(okEv, { docGenId: claimedDocGenId, pluginId: 'other' })).reason, 'ERR_SECRETS_NOT_DECLARED');
-      assert.equal((await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', url: 'https://api.example.com' })).reason, 'ERR_NET_NOT_DECLARED');
-      // NET_FETCH triggers dynamic loopback port + dynamic HTTPS host extractors + resolvePluginSecret!
-      await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_SET)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'tok1', value: 'secret-val' });
-      const loopSrv = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('loop-ok'); });
-      await new Promise((r) => loopSrv.listen(0, '127.0.0.1', r));
-      const loopPort = loopSrv.address().port;
-      try {
-        await fakeIpc.handlers.get(IPC_CHANNELS.SAVE_SETTINGS)(okEv, {
-          docGenId: claimedDocGenId,
-          pluginId: 'cov-plugin',
-          rawJson: JSON.stringify({
-            sidecarPort: loopPort,
-            loopbackPort: 18102,
-            port: 18103,
-            baseUrl: 'http://127.0.0.1:18104',
-            sidecarUrl: 'http://localhost:18105',
-            sidecar: { port: 18106, baseUrl: 'http://127.0.0.1:18107' },
-            cloudApiConfig: { baseUrl: 'https://cloud.example.com/v1' },
-            llmConfig: { allowRemoteHttps: true, baseUrl: 'https://llm.example.com/v1' },
-            approvedHttpsHosts: ['https://approved1.example.com', 'approved2.example.com', 'bad://x', ''],
-          }),
-        });
-        const loopRes = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
-          docGenId: claimedDocGenId,
-          pluginId: 'cov-plugin',
-          url: `http://127.0.0.1:${loopPort}/ping`,
-          secretHeaders: { 'X-Api-Key': { secretKey: 'tok1', prefix: 'Bearer ' } },
-          timeoutMs: 1000,
-        });
-        assert.equal(loopRes.ok, true, JSON.stringify(loopRes));
-        assert.equal(loopRes.status, 200);
-        // Trigger resolveDynamicHttpsHosts path
-        await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
-          docGenId: claimedDocGenId,
-          pluginId: 'cov-plugin',
-          url: 'https://not-allowed.example.invalid/x',
-          timeoutMs: 200,
-        });
-      } finally {
-        await new Promise((r) => loopSrv.close(r));
-      }
-      const errFn = fakeIpc.listeners.get(IPC_CHANNELS.REPORT_ERROR);
-      if (errFn) errFn(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', detail: 'test-err' });
+    // Exercise ALL claimed IPC handlers (secrets, config, settings, netFetch dynamic extractors, hostAdmin, portal, ping, reportError)
+    const okEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame };
+    const pingRes = await fakeIpc.handlers.get(IPC_CHANNELS.PING)(okEv, { docGenId: claimedDocGenId });
+    assert.equal(pingRes.ok, true);
+    assert.equal(pingRes.docGenId, claimedDocGenId);
+
+    const portalOnRes = await fakeIpc.handlers.get(IPC_CHANNELS.PORTAL_CLAIM)(okEv, { docGenId: claimedDocGenId, claimId: 'c1', active: true });
+    assert.equal(portalOnRes.ok, true);
+    const portalOffRes = await fakeIpc.handlers.get(IPC_CHANNELS.PORTAL_CLAIM)(okEv, { docGenId: claimedDocGenId, claimId: 'c1', active: false });
+    assert.equal(portalOffRes.ok, true);
+
+    const saveRes1 = await fakeIpc.handlers.get(IPC_CHANNELS.SAVE_SETTINGS)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', rawJson: JSON.stringify({
+      sidecarPort: 18101, loopbackPort: 18102, port: 18103,
+      baseUrl: 'http://127.0.0.1:18104', sidecarUrl: 'http://localhost:18105',
+      sidecar: { port: 18106, baseUrl: 'http://127.0.0.1:18107' },
+      cloudApiConfig: { baseUrl: 'https://cloud.example.com/v1' },
+      llmConfig: { allowRemoteHttps: true, baseUrl: 'https://llm.example.com/v1' },
+      approvedHttpsHosts: ['https://approved1.example.com', 'approved2.example.com', ''],
+    }) });
+    assert.equal(saveRes1.ok, true);
+    assert.equal(saveRes1.snapshot.status, 'ok');
+    assert.equal(saveRes1.snapshot.data.sidecarPort, 18101);
+    assert.ok(typeof saveRes1.snapshot.sha256 === 'string' && saveRes1.snapshot.sha256.length === 64);
+
+    const cfgReadRes = await fakeIpc.handlers.get(IPC_CHANNELS.CONFIG_READ)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', scopeId: 'antigravity:mcp' });
+    assert.equal(cfgReadRes.ok, true);
+    assert.equal(cfgReadRes.scopeId, 'antigravity:mcp');
+    assert.equal(cfgReadRes.status, 'ok');
+    assert.deepEqual(cfgReadRes.data, { servers: {} });
+    assert.ok(typeof cfgReadRes.sha256 === 'string' && cfgReadRes.sha256.length === 64);
+
+    const cfgWriteRes = await fakeIpc.handlers.get(IPC_CHANNELS.CONFIG_WRITE)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', scopeId: 'antigravity:mcp', rawJson: '{"mcpServers":{"a":1}}' });
+    assert.equal(cfgWriteRes.ok, true);
+    assert.ok(typeof cfgWriteRes.currentSha256 === 'string' && cfgWriteRes.currentSha256.length === 64);
+    assert.deepEqual(cfgWriteRes.snapshot.data, { mcpServers: { a: 1 } });
+
+    const adminStateRes = await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_STATE)(okEv, { docGenId: claimedDocGenId });
+    assert.equal(adminStateRes.ok, true);
+    assert.ok(Array.isArray(adminStateRes.addons));
+    assert.ok(adminStateRes.addons.some((a) => a.pluginId === 'cov-plugin'));
+
+    const remotePrefRes = await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_SET_REMOTE_PREF)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', enabled: true });
+    assert.equal(remotePrefRes.ok, true);
+    assert.ok(remotePrefRes.state && remotePrefRes.state.ok === true);
+
+    const cfgBridgeRes = await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE)(okEv, { docGenId: claimedDocGenId, patch: { enabled: false } });
+    assert.equal(cfgBridgeRes.ok, true);
+    assert.equal(cfgBridgeRes.state.remoteBridge.enabled, false);
+
+    const rotRes = await fakeIpc.handlers.get(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN)(okEv, { docGenId: claimedDocGenId });
+    assert.equal(rotRes.ok, true);
+    assert.ok(rotRes.state && rotRes.state.ok === true);
+
+    const secSetRes = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_SET)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1', value: 'v1' });
+    assert.equal(secSetRes.ok, true);
+    const secGetRes = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_GET)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1' });
+    assert.equal(secGetRes.ok, true);
+    assert.equal(secGetRes.exists, true);
+    assert.equal(secGetRes.value, 'v1');
+    const secHasRes = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_HAS)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1' });
+    assert.equal(secHasRes.ok, true);
+    assert.equal(secHasRes.exists, true);
+    const secListRes = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_LIST)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin' });
+    assert.equal(secListRes.ok, true);
+    assert.deepEqual(secListRes.keys, ['k1']);
+    const secDelRes = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_DELETE)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1' });
+    assert.equal(secDelRes.ok, true);
+    assert.equal(secDelRes.deleted, true);
+    const secHasAfterDel = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_HAS)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'k1' });
+    assert.equal(secHasAfterDel.ok, true);
+    assert.equal(secHasAfterDel.exists, false);
+
+    // Undeclared plugin checks on claimed event
+    const unSecSet = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_SET)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1', value: 'v1' });
+    assert.equal(unSecSet.ok, false);
+    assert.equal(unSecSet.reason, 'ERR_SECRETS_NOT_DECLARED');
+    const unSecGet = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_GET)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1' });
+    assert.equal(unSecGet.ok, false);
+    assert.equal(unSecGet.exists, false);
+    assert.equal(unSecGet.reason, 'ERR_SECRETS_NOT_DECLARED');
+    const unSecHas = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_HAS)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1' });
+    assert.equal(unSecHas.ok, false);
+    assert.equal(unSecHas.exists, false);
+    assert.equal(unSecHas.reason, 'ERR_SECRETS_NOT_DECLARED');
+    const unSecDel = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_DELETE)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', key: 'k1' });
+    assert.equal(unSecDel.ok, false);
+    assert.equal(unSecDel.deleted, false);
+    assert.equal(unSecDel.reason, 'ERR_SECRETS_NOT_DECLARED');
+    const unSecList = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_LIST)(okEv, { docGenId: claimedDocGenId, pluginId: 'other' });
+    assert.equal(unSecList.ok, false);
+    assert.deepEqual(unSecList.keys, []);
+    assert.equal(unSecList.reason, 'ERR_SECRETS_NOT_DECLARED');
+    const unNet = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, { docGenId: claimedDocGenId, pluginId: 'other', url: 'https://api.example.com' });
+    assert.equal(unNet.ok, false);
+    assert.equal(unNet.reason, 'ERR_NET_NOT_DECLARED');
+
+    // NET_FETCH triggers dynamic loopback port + dynamic HTTPS host extractors + resolvePluginSecret!
+    const vaultVal = 'vault-demo-val-01';
+    const secSetTokRes = await fakeIpc.handlers.get(IPC_CHANNELS.SECRETS_SET)(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', key: 'tok1', value: vaultVal });
+    assert.equal(secSetTokRes.ok, true);
+    let capturedApiKeyHeader = null;
+    const loopSrv = http.createServer((req, res) => {
+      capturedApiKeyHeader = req.headers['x-api-key'] || null;
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('loop-ok');
+    });
+    await new Promise((r) => loopSrv.listen(0, '127.0.0.1', r));
+    const loopPort = loopSrv.address().port;
+    try {
+      const saveRes2 = await fakeIpc.handlers.get(IPC_CHANNELS.SAVE_SETTINGS)(okEv, {
+        docGenId: claimedDocGenId,
+        pluginId: 'cov-plugin',
+        rawJson: JSON.stringify({
+          sidecarPort: loopPort,
+          loopbackPort: 18102,
+          port: 18103,
+          baseUrl: 'http://127.0.0.1:18104',
+          sidecarUrl: 'http://localhost:18105',
+          sidecar: { port: 18106, baseUrl: 'http://127.0.0.1:18107' },
+          cloudApiConfig: { baseUrl: 'https://cloud.example.com/v1' },
+          llmConfig: { allowRemoteHttps: true, baseUrl: 'https://llm.example.com/v1' },
+          approvedHttpsHosts: ['https://approved1.example.com', 'approved2.example.com', 'bad://x', ''],
+        }),
+      });
+      assert.equal(saveRes2.ok, true);
+      assert.equal(saveRes2.snapshot.data.sidecarPort, loopPort);
+      const loopRes = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
+        docGenId: claimedDocGenId,
+        pluginId: 'cov-plugin',
+        url: `http://127.0.0.1:${loopPort}/ping`,
+        secretHeaders: { 'X-Api-Key': { secretKey: 'tok1', prefix: 'Bearer ' } },
+        timeoutMs: 1000,
+      });
+      assert.equal(loopRes.ok, true, JSON.stringify(loopRes));
+      assert.equal(loopRes.status, 200);
+      assert.equal(loopRes.bodyText, 'loop-ok');
+      assert.equal(capturedApiKeyHeader, `Bearer ${vaultVal}`);
+      // Trigger resolveDynamicHttpsHosts path and assert exact disallowed-host rejection
+      const disallowedNetRes = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
+        docGenId: claimedDocGenId,
+        pluginId: 'cov-plugin',
+        url: 'https://not-allowed.example.invalid/x',
+        timeoutMs: 200,
+      });
+      assert.equal(disallowedNetRes.ok, false);
+      assert.equal(disallowedNetRes.reason, 'ERR_NET_HOST_NOT_ALLOWED:not-allowed.example.invalid');
+    } finally {
+      await new Promise((r) => loopSrv.close(r));
     }
+    const errFn = fakeIpc.listeners.get(IPC_CHANNELS.REPORT_ERROR);
+    assert.ok(errFn, 'REPORT_ERROR listener must be registered');
+    errFn(okEv, { docGenId: claimedDocGenId, pluginId: 'cov-plugin', detail: 'test-err' });
 
     // Invalid payload / unverified checks across all IPC handlers
     const badEv = { sender: { id: 999 }, senderFrame: null };

@@ -16,7 +16,7 @@ const {
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
 
-test('writeSettingsFileSnapshot enforces path confinement, reserved files, symlinks, proto keys, and maxBytes', () => {
+test('writeSettingsFileSnapshot enforces path confinement, reserved files, symlinks, proto keys, and maxBytes', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-save-snap-'));
   try {
     const spec = { fileName: 'ko_translator_settings.json', maxBytes: 1024 };
@@ -54,20 +54,24 @@ test('writeSettingsFileSnapshot enforces path confinement, reserved files, symli
 
     // 5. Reject symlink target
     const outsidePath = path.join(dir, 'outside-target.json');
-    fs.writeFileSync(outsidePath, '{"secret":true}\n', 'utf8');
+    fs.writeFileSync(outsidePath, '{"protected":true}\n', 'utf8');
     const symlinkPath = path.join(dir, 'symlink_settings.json');
     let symlinkCreated = false;
     try {
       fs.symlinkSync(outsidePath, symlinkPath);
       symlinkCreated = true;
-    } catch (_err) {
-      // Windows without Developer Mode may forbid symlink creation; skip only symlink assertion if OS denies creation
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        t.diagnostic(`Symlink write test skipped due to OS privilege (${err.code})`);
+      } else {
+        throw err;
+      }
     }
     if (symlinkCreated) {
       const symRes = writeSettingsFileSnapshot(dir, { fileName: 'symlink_settings.json', maxBytes: 1024 }, '{"a":1}');
       assert.equal(symRes.ok, false);
       assert.equal(symRes.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
-      assert.equal(fs.readFileSync(outsidePath, 'utf8'), '{"secret":true}\n');
+      assert.equal(fs.readFileSync(outsidePath, 'utf8'), '{"protected":true}\n');
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

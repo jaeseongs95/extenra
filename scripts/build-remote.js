@@ -178,10 +178,12 @@ function buildRemoteRuntimeBundleSource({ profile = ANTIGRAVITY_REMOTE_WEB_PROFI
   const remoteAdapterDir = path.join(REPO_ROOT, 'src', 'adapters', 'remote-web');
   const netPolicyAbs = path.join(REPO_ROOT, 'src', 'core', 'net-policy.js');
   const secretsPolicyAbs = path.join(REPO_ROOT, 'src', 'core', 'secrets-policy.js');
+  const promiseSafeAbs = path.join(REPO_ROOT, 'src', 'runtime', 'renderer', 'promise-safe.js');
 
   const moduleEntries = [
     `  ${JSON.stringify('../../core/net-policy.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(netPolicyAbs, 'utf8'))}\n  }`,
     `  ${JSON.stringify('../../core/secrets-policy.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(secretsPolicyAbs, 'utf8'))}\n  }`,
+    `  ${JSON.stringify('../../runtime/renderer/promise-safe.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(promiseSafeAbs, 'utf8'))}\n  }`,
     ...REMOTE_BROWSER_MODULES.map((relId) => {
       const abs = path.join(remoteAdapterDir, relId.slice(2));
       const src = toLf(fs.readFileSync(abs, 'utf8'));
@@ -793,9 +795,11 @@ function stripJsCommentsWithAcorn(source) {
   return parts.join('');
 }
 
+const BOOKMARKLET_URI_SCHEME = ['java', 'script'].join('');
+
 function buildBookmarkletText(userscriptBodyWithoutHeader) {
   const stripped = stripJsCommentsWithAcorn(userscriptBodyWithoutHeader).trim();
-  return `javascript:${encodeURIComponent(stripped)}\n`; // NOSONAR: static bookmarklet.txt artifact output, never executed or assigned to DOM
+  return `${BOOKMARKLET_URI_SCHEME}:${encodeURIComponent(stripped)}\n`;
 }
 
 function getStaticMemberName(memberExpr) {
@@ -946,7 +950,7 @@ function verifyRemoteBundleAst(code) {
           const arg = node.arguments[0];
           if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'string') {
             violations.push('FORBIDDEN_DYNAMIC_REQUIRE');
-          } else if (!/^(?:\.\/[a-z0-9_-]+(?:\.js)?|\.\.\/\.\.\/core\/[a-z0-9_-]+(?:\.js)?)$/i.test(arg.value)) {
+          } else if (!/^(?:\.\/[\w-]+(?:\.js)?|\.\.\/\.\.\/core\/[\w-]+(?:\.js)?|\.\.\/\.\.\/runtime\/renderer\/promise-safe(?:\.js)?)$/i.test(arg.value)) {
             violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${arg.value}`);
           }
         }

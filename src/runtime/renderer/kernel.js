@@ -176,7 +176,7 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
     for (let i = 0; i < value.length; i++) {
       defineSafeOwnProp(out, i, deepFreezeClone(value[i], seen));
     }
-    return _ObjectFreeze(out);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(out));
   }
   const out = {};
   _WeakMapSet(seen, value, out);
@@ -186,7 +186,7 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
     if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) continue;
     defineSafeOwnProp(out, k, deepFreezeClone(value[k], seen));
   }
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 function sanitizeJsonPayload(value, seen = new _WeakSet()) {
@@ -308,9 +308,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   function boot(cfg = {}) {
     if (booted) {
       if (hostToken !== null && cfg.hostToken !== hostToken) {
-        return { ok: false, reason: 'ERR_KERNEL_ALREADY_BOOTED' };
+        return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_ALREADY_BOOTED' });
       }
-      return { ok: true, alreadyBooted: true, docGenId, hostProfileId };
+      return shadowThenableOnResolvedValue({ ok: true, alreadyBooted: true, docGenId, hostProfileId });
     }
     if (typeof cfg.hostToken === 'string' && cfg.hostToken.length >= 16) {
       hostToken = cfg.hostToken;
@@ -327,10 +327,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       try {
         hostBridge = wrapHostBridgePort(cfg.hostBridge);
       } catch (err) {
-        return {
+        return shadowThenableOnResolvedValue({
           ok: false,
           reason: err && err.message ? err.message : 'ERR_INVALID_HOST_BRIDGE_PORT',
-        };
+        });
       }
     } else {
       const bootstrap = win && win.__addonHostBootstrap;
@@ -338,10 +338,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           hostBridge = wrapHostBridgePort(bootstrap.claim(cfg.claimNonce));
         } catch (err) {
-          return {
+          return shadowThenableOnResolvedValue({
             ok: false,
             reason: err && err.message ? err.message : 'ERR_BRIDGE_CLAIM_FAILED',
-          };
+          });
         }
       }
     }
@@ -448,7 +448,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     const hasUiGridMerges = applyUiGridMerges(doc, cfg.uiGridMerges);
     booted = true;
-    return {
+    return shadowThenableOnResolvedValue({
       ok: true,
       alreadyBooted: false,
       docGenId,
@@ -456,7 +456,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hasBridge: !!hostBridge,
       hasHostSettingsUi: !!hostSettingsUi,
       hasUiGridMerges,
-    };
+    });
   }
 
   function addPluginDisposer(pluginId, fn) {
@@ -669,15 +669,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
-        return _ObjectFreeze({
-          ok: false,
-          scopeId,
-          status: 'error',
-          data: null,
-          rawText: null,
-          sha256: null,
-          reason: 'ERR_CONFIG_READ_FAILED',
-        });
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            scopeId,
+            status: 'error',
+            data: null,
+            rawText: null,
+            sha256: null,
+            reason: 'ERR_CONFIG_READ_FAILED',
+          })
+        );
       });
     };
 
@@ -736,12 +738,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
-        return _ObjectFreeze({
-          ok: false,
-          reason: 'ERR_CONFIG_WRITE_FAILED',
-          currentSha256: null,
-          snapshot: null,
-        });
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_CONFIG_WRITE_FAILED',
+            currentSha256: null,
+            snapshot: null,
+          })
+        );
       });
     };
 
@@ -851,13 +855,15 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
         if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
           const frozen = deepFreezeClone(res.snapshot);
-          return _ObjectFreeze({ ok: true, reason: null, snapshot: frozen });
+          return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
         }
-        return _ObjectFreeze({
-          ok: false,
-          reason: (res && res.reason) || 'ERR_SETTINGS_SAVE_FAILED',
-          snapshot: null,
-        });
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: res?.reason || 'ERR_SETTINGS_SAVE_FAILED',
+            snapshot: null,
+          })
+        );
       });
     };
 
@@ -951,22 +957,22 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
     const runNonce = generateRunNonce();
     _MapSet(stagedHandles, runNonce, { pluginId: pluginMeta.pluginId, handle });
-    return { ok: true, runNonce };
+    return shadowThenableOnResolvedValue({ ok: true, runNonce });
   }
 
   function pushPluginSettings(pluginId, snapshot, token) {
     assertHostToken(token);
     if (!booted) {
-      return { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED', delivered: 0 };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_NOT_BOOTED', delivered: 0 });
     }
     if (!_SetHas(pluginSettingsAllowed, pluginId)) {
-      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', delivered: 0 };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', delivered: 0 });
     }
     const frozen = snapshot && typeof snapshot === 'object' ? deepFreezeClone(snapshot) : null;
     _MapSet(pluginSettingsSnapshots, pluginId, frozen);
     const subs = _MapGet(pluginSettingsListeners, pluginId);
     if (!subs || _SetSize(subs) === 0) {
-      return { ok: true, delivered: 0 };
+      return shadowThenableOnResolvedValue({ ok: true, delivered: 0 });
     }
     const cbs = [];
     _SetForEach(subs, (cb) => {
@@ -985,7 +991,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
       }
     }
-    return { ok: true, delivered };
+    return shadowThenableOnResolvedValue({ ok: true, delivered });
   }
 
   function consumeStagedHandle(runNonce) {
@@ -1044,7 +1050,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   function selectSettingsTab(pluginId, tabId, token) {
     assertHostToken(token);
     if (!booted || !settingsTabs || typeof settingsTabs.selectTab !== 'function') {
-      return { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' });
     }
     const res = settingsTabs.selectTab(pluginId, tabId);
     if (res && res.ok === false && res.reason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
@@ -1055,7 +1061,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return undefined;
       });
     }
-    return res;
+    return shadowThenableOnResolvedValue(res);
   }
 
   function listHostActions(token) {
@@ -1071,18 +1077,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         });
       });
     });
-    return out;
+    return shadowThenableOnResolvedValue(out);
   }
 
   function invokeHostAction(targetPluginId, actionId, args, token) {
     assertHostToken(token);
     if (typeof targetPluginId !== 'string' || !targetPluginId || typeof actionId !== 'string' || !actionId) {
-      return { ok: false, reason: 'ERR_ACTION_NOT_FOUND' };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_ACTION_NOT_FOUND' });
     }
     const map = _MapGet(pluginActions, targetPluginId);
     const a = map && _MapGet(map, actionId);
     if (!a || typeof a.run !== 'function') {
-      return { ok: false, reason: `ERR_ACTION_NOT_FOUND:${targetPluginId}:${actionId}` };
+      return shadowThenableOnResolvedValue({ ok: false, reason: `ERR_ACTION_NOT_FOUND:${targetPluginId}:${actionId}` });
     }
     try {
       const result = _ReflectApply(a.run, undefined, _ArrayIsArray(args) ? args : []);
@@ -1090,11 +1096,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         reportPluginError(targetPluginId, err && err.message ? err.message : _String(err));
         return undefined;
       });
-      return { ok: true, reason: null, result: obs.isAsync ? obs.promise : result };
+      return shadowThenableOnResolvedValue({ ok: true, reason: null, result: obs.isAsync ? obs.promise : result });
     } catch (err) {
       const detail = err && err.message ? err.message : _String(err);
       reportPluginError(targetPluginId, detail);
-      return { ok: false, reason: 'ERR_ACTION_EXEC_FAILED', error: detail };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_ACTION_EXEC_FAILED', error: detail });
     }
   }
 
@@ -1123,25 +1129,36 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     disposePlugin,
     reportPluginError,
     getErrors: () => _ArraySlice(recordedErrors),
-    getBridgeStatus: () => ({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge }),
+    getBridgeStatus: () =>
+      shadowThenableOnResolvedValue({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge }),
     listSettingsTabs: () => (settingsTabs ? settingsTabs.listTabs() : []),
     selectSettingsTab,
     listSettingsPages: () => (settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : []),
     openSettingsPage: (pid, pageId, token) => {
       assertHostToken(token);
-      return settingsPageCoordinator ? settingsPageCoordinator.openSettingsPage(pid, pageId) : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue(
+        settingsPageCoordinator
+          ? settingsPageCoordinator.openSettingsPage(pid, pageId)
+          : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
+      );
     },
     listStatusItems: () => (statusItemRegistry ? statusItemRegistry.listStatusItems() : []),
     invokeStatusItem: (pid, itemId, clickEv, token) => {
       assertHostToken(token);
-      return statusItemRegistry ? statusItemRegistry.invokeStatusItem(pid, itemId, clickEv) : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue(
+        statusItemRegistry
+          ? statusItemRegistry.invokeStatusItem(pid, itemId, clickEv)
+          : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
+      );
     },
     listSectionActions: () => (sectionActionRegistry ? sectionActionRegistry.listSectionActions() : []),
     invokeSectionAction: (pid, actionId, clickEv, token) => {
       assertHostToken(token);
-      return sectionActionRegistry
-        ? sectionActionRegistry.invokeSectionAction(pid, actionId, clickEv)
-        : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue(
+        sectionActionRegistry
+          ? sectionActionRegistry.invokeSectionAction(pid, actionId, clickEv)
+          : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
+      );
     },
     syncSectionActions: (token) => {
       assertHostToken(token);

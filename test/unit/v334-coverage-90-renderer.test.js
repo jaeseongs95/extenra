@@ -130,6 +130,31 @@ function createRichMockDom() {
       },
       setMockRect(r) { rect = { ...rect, ...r }; },
       getBoundingClientRect() { return { ...rect }; },
+      select() { el._selected = true; },
+      attachShadow({ mode } = {}) {
+        const sr = makeEl('#shadow-root');
+        sr.mode = mode || 'open';
+        sr.host = el;
+        el.shadowRoot = sr;
+        return sr;
+      },
+      cloneNode(deep = false) {
+        const clone = makeEl(tag);
+        for (const [k, v] of attrs.entries()) clone.setAttribute(k, v);
+        clone.className = el.className;
+        clone.value = el.value;
+        clone.setMockRect({ ...rect });
+        if (deep) {
+          for (const c of childNodes) {
+            if (c && c.nodeType === 3) {
+              clone.appendChild({ nodeType: 3, textContent: c.textContent, parentNode: null });
+            } else if (c && typeof c.cloneNode === 'function') {
+              clone.appendChild(c.cloneNode(true));
+            }
+          }
+        }
+        return clone;
+      },
       querySelectorAll(sel) {
         const out = [];
         const parts = String(sel || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -466,13 +491,38 @@ test('TC-COV90-R02: placement-engine covers all 4 flip axes, alignments, drawer,
   assert.equal(pe.computePlacement({ zone: 'surface-center' }).zone, 'surface-center');
 
   // Live tracking + cleanup
-  if (typeof pe.track === 'function') {
-    const updates = [];
-    const overlayEl = doc.createElement('div');
-    const stop = pe.track(overlayEl, { zone: 'corner', corner: 'bottom-right' }, (pos) => updates.push(pos));
-    win.dispatchEvent({ type: 'resize' });
-    stop();
-  }
+  const updates = [];
+  const overlayEl = doc.createElement('div');
+  overlayEl.setMockRect({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 });
+  const tracker = pe.trackElementPlacement(
+    overlayEl,
+    { zone: 'corner', corner: 'bottom-right', margin: 8 },
+    (pos) => updates.push(pos)
+  );
+  assert.equal(updates.length, 1);
+  assert.equal(tracker.initial.zone, 'corner');
+  assert.equal(tracker.initial.left, 1072);
+  assert.equal(tracker.initial.top, 692);
+  assert.equal(overlayEl.style.position, 'fixed');
+  assert.equal(overlayEl.style.left, '1072px');
+  assert.equal(overlayEl.style.top, '692px');
+  assert.equal(overlayEl.getAttribute('data-addon-host-placement-zone'), 'corner');
+
+  win.innerWidth = 1000;
+  win.innerHeight = 600;
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(updates.length, 2);
+  assert.equal(updates[1].left, 792);
+  assert.equal(updates[1].top, 492);
+  assert.equal(overlayEl.style.left, '792px');
+  assert.equal(overlayEl.style.top, '492px');
+
+  tracker.dispose();
+  win.innerWidth = 1280;
+  win.innerHeight = 800;
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(updates.length, 2);
+  assert.equal(tracker.reposition(), null);
 });
 
 test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-registry fallbacks, and context-v3 namespaces', async () => {
@@ -639,30 +689,100 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   assert.deepEqual(await ctx.storage.get('k1'), { a: 1 });
   await ctx.storage.delete('k1');
 
-  // Exercise context-v3 overlays (popover outside click, Escape LIFO, setTitle, reposition, createStyleElementSafe, mountCanvas)
+  // Exercise context-v3 overlays (popover outside click, Escape LIFO, setTitle, reposition, createStyleElementSafe)
+  const docCaptured = new Map();
+  const origDocAdd = host.doc.addEventListener.bind(host.doc);
+  const origDocRemove = host.doc.removeEventListener.bind(host.doc);
+  host.doc.addEventListener = (type, fn, opts) => {
+    if (!docCaptured.has(type)) docCaptured.set(type, new Set());
+    docCaptured.get(type).add(fn);
+    return origDocAdd(type, fn, opts);
+  };
+  host.doc.removeEventListener = (type, fn, opts) => {
+    if (docCaptured.has(type)) docCaptured.get(type).delete(fn);
+    return origDocRemove(type, fn, opts);
+  };
+  const dispatchDocEvent = (ev) => {
+    const set = docCaptured.get(ev.type);
+    assert.ok(set && set.size > 0, `expected registered doc listener for ${ev.type}`);
+    for (const fn of Array.from(set)) fn(ev);
+  };
+
   const popAnchor = host.doc.createElement('button');
   host.doc.body.appendChild(popAnchor);
+  let popClosed = false;
   const pop = ctx.ui.openPopup({
     title: 'Pop',
     placement: { zone: 'anchor', anchorEl: popAnchor, prefer: 'bottom-start' },
     closeOnOutsideClick: true,
+    onClose: () => { popClosed = true; },
   });
   pop.setTitle('Pop Updated');
-  pop.reposition();
+  const popPlacement = pop.reposition();
+  assert.equal(popPlacement.zone, 'anchor');
   assert.throws(() => pop.update({}, {}), /ERR_OVERLAY_NOT_SCHEMA_DRIVEN/);
-  // pointerdown inside anchor does not close; outside closes
-  host.doc.dispatchEvent && host.doc.dispatchEvent({ type: 'pointerdown', target: popAnchor, composedPath: () => [popAnchor] });
+  assert.equal(host.doc.body.contains(pop.element), true);
+  // pointerdown inside anchor does not close; outside closes and unregisters listener
+  dispatchDocEvent({ type: 'pointerdown', target: popAnchor, composedPath: () => [popAnchor] });
+  assert.equal(popClosed, false);
+  assert.equal(host.doc.body.contains(pop.element), true);
   const outsideEl = host.doc.createElement('div');
-  host.doc.dispatchEvent && host.doc.dispatchEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl] });
-  pop.close();
+  dispatchDocEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl] });
+  assert.equal(popClosed, true);
+  assert.equal(host.doc.body.contains(pop.element), false);
+  assert.equal(pop.close(), false);
+  assert.equal(docCaptured.get('pointerdown').size, 0);
 
-  const pop2 = ctx.ui.openPopup({ title: 'Pop2', placement: { zone: 'corner', corner: 'bottom-right' } });
-  if (typeof host.win.dispatchEvent === 'function') {
-    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, isTrusted: true });
-    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, isTrusted: false });
-    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
-  }
-  pop2.close();
+  // Escape LIFO order: topmost overlay closes first; composing & untrusted Escape events are ignored
+  const closeOrder = [];
+  const pop2 = ctx.ui.openPopup({
+    title: 'Pop2',
+    placement: { zone: 'corner', corner: 'bottom-right' },
+    onClose: () => closeOrder.push('pop2'),
+  });
+  const modal3 = ctx.ui.openModal({
+    title: 'Modal3',
+    onClose: () => closeOrder.push('modal3'),
+  });
+  assert.equal(host.doc.body.contains(pop2.element), true);
+  assert.equal(host.doc.body.contains(modal3.element), true);
+
+  host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, isTrusted: true });
+  host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, isTrusted: false });
+  assert.deepEqual(closeOrder, []);
+
+  let esc1Prevented = false;
+  let esc1Stopped = false;
+  host.win.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    isComposing: false,
+    isTrusted: true,
+    preventDefault() { esc1Prevented = true; },
+    stopImmediatePropagation() { esc1Stopped = true; },
+  });
+  assert.equal(esc1Prevented, true);
+  assert.equal(esc1Stopped, true);
+  assert.deepEqual(closeOrder, ['modal3']);
+  assert.equal(host.doc.body.contains(modal3.element), false);
+  assert.equal(host.doc.body.contains(pop2.element), true);
+
+  let esc2Prevented = false;
+  let esc2Stopped = false;
+  host.win.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    isComposing: false,
+    isTrusted: true,
+    preventDefault() { esc2Prevented = true; },
+    stopImmediatePropagation() { esc2Stopped = true; },
+  });
+  assert.equal(esc2Prevented, true);
+  assert.equal(esc2Stopped, true);
+  assert.deepEqual(closeOrder, ['modal3', 'pop2']);
+  assert.equal(host.doc.body.contains(pop2.element), false);
+  assert.equal(modal3.close(), false);
+  assert.equal(pop2.close(), false);
 
   const safeStyle = ctx.ui.createStyleElementSafe('.box { color: #fff; }');
   assert.ok(safeStyle);
@@ -805,9 +925,10 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
   assert.throws(() => mp.openPopover(pMeta, 'mp-p.missing'), /ERR_UNDECLARED_SLOT/);
   assert.throws(() => mp.openPopover(pMeta, 'mp-p.inline'), /ERR_INVALID_POPOVER_SLOT_KIND/);
 
-  // 3. host-settings-ui loading/DOMContentLoaded/MutationObserver/dispose + execCommand fallback + extraPages
+  // 3. host-settings-ui loading/DOMContentLoaded/MutationObserver/dispose + execCommand fallback (true / false / throw) + extraPages
   const hDom = createRichMockDom();
   hDom.doc.readyState = 'loading';
+  hDom.win.navigator = {};
   const docEvs = new Map();
   hDom.doc.addEventListener = (t, fn) => {
     if (!docEvs.has(t)) docEvs.set(t, new Set());
@@ -816,51 +937,119 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
   hDom.doc.removeEventListener = (t, fn) => {
     if (docEvs.has(t)) docEvs.get(t).delete(fn);
   };
-  let execCopied = false;
+
+  // Mount realistic Settings sidebar + content pane so ensureMount() and openPanel() render the real Shadow DOM UI
+  const settingsWrap = hDom.makeEl('div');
+  const sidebarCol = hDom.makeEl('div');
+  sidebarCol.setMockRect({ left: 0, top: 0, width: 220, height: 600, right: 220, bottom: 600 });
+  const navGeneral = hDom.makeEl('div');
+  navGeneral.appendChild(hDom.doc.createTextNode('General'));
+  const navAccount = hDom.makeEl('div');
+  navAccount.appendChild(hDom.doc.createTextNode('Account'));
+  sidebarCol.appendChild(navGeneral);
+  sidebarCol.appendChild(navAccount);
+  const contentPane = hDom.makeEl('div');
+  contentPane.setAttribute('data-content-pane', '1');
+  contentPane.setMockRect({ left: 230, top: 0, width: 650, height: 600, right: 880, bottom: 600 });
+  contentPane.appendChild(hDom.makeEl('div'));
+  settingsWrap.appendChild(sidebarCol);
+  settingsWrap.appendChild(contentPane);
+  hDom.body.appendChild(settingsWrap);
+
+  let execMode = 'ok';
+  const copiedPayloads = [];
   hDom.doc.execCommand = (cmd) => {
-    if (cmd === 'copy') execCopied = true;
-    return true;
+    if (cmd !== 'copy') return false;
+    const ta = hDom.body.childNodes.find((n) => n && n.tagName === 'TEXTAREA');
+    copiedPayloads.push(ta ? ta.value : null);
+    if (execMode === 'throw') throw new Error('EXEC_COPY_BOOM');
+    return execMode === 'ok';
   };
   const moList = [];
   hDom.win.MutationObserver = class FakeHMO {
     constructor(cb) { this.cb = cb; this.disconnected = false; moList.push(this); }
-    observe() {}
+    observe() { this.observed = true; }
     disconnect() { this.disconnected = true; }
   };
   let openedExtra = null;
   const fakePageCoord = {
     listSettingsPages: () => [{ pluginId: 'ext-p', id: 'pg1', title: 'Extra Page', order: 10 }],
     openSettingsPage: (pid, id) => { openedExtra = `${pid}:${id}`; },
-    setInlineHost: () => () => {},
-    onChange: () => () => {},
+    setInlineHost: () => () => undefined,
+    onChange: () => () => undefined,
   };
   const ui = createHostSettingsUi(hDom.doc, hDom.win, {
     settingsUi: {
-      sidebarNavLabels: ['Account', 'General'],
-      contentPaneSelectors: ['[data-content-pane]'],
+      anchorGroups: [['General'], ['Account']],
     },
     hostBridge: {
       getHostAdminState: async () => ({
         ok: true,
-        state: {
-          hostVersion: '3.3.4',
-          addons: [],
-          remoteBridge: { enabled: true, running: true, bindHost: '127.0.0.1', port: 19384, listeningPort: 19384, pairingCode: 'agb1.testcode' },
+        hostVersion: '3.3.4',
+        addons: [],
+        remoteBridge: {
+          enabled: true,
+          running: true,
+          bindHost: '127.0.0.1',
+          port: 19384,
+          listeningPort: 19384,
+          pairingCode: 'agb1.testcode',
         },
       }),
     },
     settingsPageCoordinator: fakePageCoord,
   });
   assert.equal(ui.start(), true);
+  assert.ok(moList[0] && moList[0].observed === true);
   // Trigger MutationObserver -> scheduleEnsureMount()
-  if (moList[0]) moList[0].cb();
+  moList[0].cb();
   await new Promise((r) => setTimeout(r, 45));
   // Trigger DOMContentLoaded
   for (const fn of Array.from(docEvs.get('DOMContentLoaded') || [])) fn();
+  assert.equal(ui.isMounted(), true);
+
+  ui.openPanel();
+  const refreshRes = await ui.refresh();
+  assert.equal(refreshRes.ok, true);
+  assert.equal(ui.isOpen(), true);
+
+  const srUi = ui.getElements().shadowRoot;
+  assert.ok(srUi);
+  const copyPairBtn = srUi.querySelector('[data-ah-bridge-copy-pairing="1"]');
+  assert.ok(copyPairBtn, 'Copy Pairing Code button must be rendered');
+
+  // Case 1: execCommand('copy') succeeds -> returns true -> button text becomes 'Copied'
+  execMode = 'ok';
+  copyPairBtn.dispatchEvent({ type: 'click' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(copiedPayloads, ['agb1.testcode']);
+  assert.equal(copyPairBtn.textContent, 'Copied');
+
+  // Case 2: execCommand('copy') returns false -> copyText returns false -> button text becomes 'Copy failed'
+  execMode = 'false';
+  copyPairBtn.textContent = 'Copy Pairing Code';
+  copyPairBtn.dispatchEvent({ type: 'click' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(copiedPayloads.length, 2);
+  assert.equal(copyPairBtn.textContent, 'Copy failed');
+
+  // Case 3: execCommand('copy') throws -> caught, copyText returns false -> button text becomes 'Copy failed'
+  execMode = 'throw';
+  copyPairBtn.textContent = 'Copy Pairing Code';
+  copyPairBtn.dispatchEvent({ type: 'click' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(copiedPayloads.length, 3);
+  assert.equal(copyPairBtn.textContent, 'Copy failed');
+
+  // Clicking extra settings page button invokes settingsPageCoordinator.openSettingsPage
+  const extraPageBtn = srUi.querySelector('[data-ah-settings-page="ext-p:pg1"]');
+  assert.ok(extraPageBtn);
+  extraPageBtn.dispatchEvent({ type: 'click' });
+  assert.equal(openedExtra, 'ext-p:pg1');
+
   ui.dispose();
   assert.equal(moList[0].disconnected, true);
-  assert.equal(typeof execCopied, 'boolean');
-  assert.equal(openedExtra, null);
+  assert.equal(ui.isMounted(), false);
 });
 
 test('TC-COV90-R06: section-action-registry validation/MO/invoke, service-bus error guards, and storage-v3 quota/keys/clear/expiry', async () => {
@@ -1102,7 +1291,7 @@ test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-g
   tm.disposePlugin('p-tm');
 });
 
-test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolation paths', () => {
+test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolation paths', async () => {
   const { doc, win } = createRichMockDom();
   const opened = [];
   const spc = createSettingsPageCoordinator({
@@ -1179,33 +1368,33 @@ test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolat
   assert.equal(wMin.readConfigScope, undefined);
   const wFull = wrapHostBridgePort({
     ...basePort,
-    readConfigScope: async () => ({ ok: true }),
-    writeConfigScope: async () => ({ ok: true }),
-    getHostAdminState: async () => ({ ok: true }),
-    setRemoteAddonPreference: async () => ({ ok: true }),
-    configureRemoteBridge: async () => ({ ok: true }),
-    rotateRemoteBridgeToken: async () => ({ ok: true }),
-    rebuildRemoteBundle: async () => ({ ok: true }),
+    readConfigScope: async (pid, sid) => ({ ok: true, op: 'readConfigScope', pid, sid }),
+    writeConfigScope: async (pid, sid, raw) => ({ ok: true, op: 'writeConfigScope', pid, sid, raw }),
+    getHostAdminState: async () => ({ ok: true, op: 'getHostAdminState', hostVersion: '3.3.4' }),
+    setRemoteAddonPreference: async (pid, enabled) => ({ ok: true, op: 'setRemoteAddonPreference', pid, enabled }),
+    configureRemoteBridge: async (patch) => ({ ok: true, op: 'configureRemoteBridge', patch }),
+    rotateRemoteBridgeToken: async () => ({ ok: true, op: 'rotateRemoteBridgeToken', rotated: true }),
+    rebuildRemoteBundle: async () => ({ ok: true, op: 'rebuildRemoteBundle', rebuilt: true }),
     getRemoteBridgeStatus: () => ({ connected: false }),
-    netFetch: async () => ({ ok: true }),
-    secretsSet: async () => ({ ok: true }),
-    secretsGet: async () => ({ ok: true }),
-    secretsHas: async () => ({ ok: true }),
-    secretsDelete: async () => ({ ok: true }),
-    secretsList: async () => ({ ok: true }),
+    netFetch: async (pid, url) => ({ ok: true, op: 'netFetch', pid, url }),
+    secretsSet: async (pid, k, v) => ({ ok: true, op: 'secretsSet', pid, k, v }),
+    secretsGet: async (pid, k) => ({ ok: true, op: 'secretsGet', pid, k, exists: true, value: 'v' }),
+    secretsHas: async (pid, k) => ({ ok: true, op: 'secretsHas', pid, k, exists: true }),
+    secretsDelete: async (pid, k) => ({ ok: true, op: 'secretsDelete', pid, k, deleted: true }),
+    secretsList: async (pid) => ({ ok: true, op: 'secretsList', pid, keys: ['k'] }),
   });
   assert.equal(wFull.getRemoteBridgeStatus().connected, false);
-  wFull.readConfigScope('p', 's');
-  wFull.writeConfigScope('p', 's', '{}');
-  wFull.getHostAdminState();
-  wFull.setRemoteAddonPreference('p', true);
-  wFull.configureRemoteBridge({});
-  wFull.rotateRemoteBridgeToken();
-  wFull.rebuildRemoteBundle();
-  wFull.netFetch('p', 'https://a.com');
-  wFull.secretsSet('p', 'k', 'v');
-  wFull.secretsGet('p', 'k');
-  wFull.secretsHas('p', 'k');
-  wFull.secretsDelete('p', 'k');
-  wFull.secretsList('p');
+  assert.deepEqual(await wFull.readConfigScope('p', 's'), { ok: true, op: 'readConfigScope', pid: 'p', sid: 's' });
+  assert.deepEqual(await wFull.writeConfigScope('p', 's', '{}'), { ok: true, op: 'writeConfigScope', pid: 'p', sid: 's', raw: '{}' });
+  assert.deepEqual(await wFull.getHostAdminState(), { ok: true, op: 'getHostAdminState', hostVersion: '3.3.4' });
+  assert.deepEqual(await wFull.setRemoteAddonPreference('p', true), { ok: true, op: 'setRemoteAddonPreference', pid: 'p', enabled: true });
+  assert.deepEqual(await wFull.configureRemoteBridge({ enabled: false }), { ok: true, op: 'configureRemoteBridge', patch: { enabled: false } });
+  assert.deepEqual(await wFull.rotateRemoteBridgeToken(), { ok: true, op: 'rotateRemoteBridgeToken', rotated: true });
+  assert.deepEqual(await wFull.rebuildRemoteBundle(), { ok: true, op: 'rebuildRemoteBundle', rebuilt: true });
+  assert.deepEqual(await wFull.netFetch('p', 'https://a.com'), { ok: true, op: 'netFetch', pid: 'p', url: 'https://a.com' });
+  assert.deepEqual(await wFull.secretsSet('p', 'k', 'v'), { ok: true, op: 'secretsSet', pid: 'p', k: 'k', v: 'v' });
+  assert.deepEqual(await wFull.secretsGet('p', 'k'), { ok: true, op: 'secretsGet', pid: 'p', k: 'k', exists: true, value: 'v' });
+  assert.deepEqual(await wFull.secretsHas('p', 'k'), { ok: true, op: 'secretsHas', pid: 'p', k: 'k', exists: true });
+  assert.deepEqual(await wFull.secretsDelete('p', 'k'), { ok: true, op: 'secretsDelete', pid: 'p', k: 'k', deleted: true });
+  assert.deepEqual(await wFull.secretsList('p'), { ok: true, op: 'secretsList', pid: 'p', keys: ['k'] });
 });
