@@ -6,7 +6,15 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.7`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.8`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.8 (Persistent Desktop Host Locale Across Ephemeral Port Restarts)
+
+- **Fix: Host-Owned File Persistence (`host-preferences.json`) for Desktop `KO / EN` Language Setting**:
+  - Added atomic, symlink- & prototype-guarded `host-preferences.json` storage (`readHostPreferencesFile` / `writeHostPreferencesFileAtomic`) in `host-admin-service.js` and reserved `host-preferences.json` in `manifest-validator.js` and `init-main.js`.
+  - Added `HOST_ADMIN_SET_HOST_LOCALE` IPC across `constants.js`, `preload-bridge.js`, `host-bridge-port.js`, and `init-main.js`, persisting locale changes to disk and broadcasting `pushHostLocaleUpdate(..., { persist: false })` to peer windows without write loops.
+  - Hydrated `kernelConfig.hostLocale` directly at kernel boot (`renderer-injector.js` → `kernel.js` → `theme-i18n.js`) so desktop restarts on new ephemeral `127.0.0.1:<port>` origins start immediately in the user's saved language (zero flash, auto-migrating existing `localStorage` values once, preserving `localStorage` fallback on Remote Web).
+  - Added unit regression coverage in `test/unit/v338-host-locale-persistence.test.js` (`TC-V338-LOCALE-01..03`).
 
 ## Key Updates in v3.3.7 (Global Promise Pollution Immunity & Startup MainHook Reconcile Race Fix)
 
