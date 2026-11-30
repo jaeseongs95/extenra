@@ -12,6 +12,7 @@
  */
 
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
+const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
 
 const NAV_ATTR = 'data-addon-host-admin-nav';
 const PLUGIN_NAV_ATTR = 'data-addon-host-plugin-settings-nav';
@@ -1626,108 +1627,144 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return ok;
   }
 
-  async function handleConfigureBridge(patch, t) {
-    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function') return;
-    if (bridgeBusy) return;
+  function runBridgePromiseSafe(invokeFn, onResolved, onFailed) {
+    let callVal;
+    try {
+      callVal = invokeFn();
+    } catch (err) {
+      return makeResolvedPromise(onFailed(err));
+    }
+    return safeResolveAndThen(callVal, onResolved, onFailed);
+  }
+
+  function handleConfigureBridge(patch, t) {
+    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function' || bridgeBusy) {
+      return makeResolvedPromise(undefined);
+    }
     bridgeBusy = true;
     lastError = null;
     renderPanel();
-    try {
-      const res = await Promise.resolve(hostBridge.configureRemoteBridge(patch));
-      if (res && res.state) {
-        lastState = res.state;
-        bridgeDraft = null;
-      }
-      if (res && res.ok === true) {
-        flashMessage = t.bridgeSaved;
-        clearFlashLater();
-      } else {
-        lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       bridgeBusy = false;
       if (!disposed && isOpen) renderPanel();
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.configureRemoteBridge(patch),
+      (res) => {
+        if (res && res.state) {
+          lastState = res.state;
+          bridgeDraft = null;
+        }
+        if (res && res.ok === true) {
+          flashMessage = t.bridgeSaved;
+          clearFlashLater();
+        } else {
+          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
-  async function handleRotateBridgeToken(t) {
-    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function') return;
-    if (bridgeBusy) return;
+  function handleRotateBridgeToken(t) {
+    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function' || bridgeBusy) {
+      return makeResolvedPromise(undefined);
+    }
     bridgeBusy = true;
     lastError = null;
     renderPanel();
-    try {
-      const res = await Promise.resolve(hostBridge.rotateRemoteBridgeToken());
-      if (res && res.state) {
-        lastState = res.state;
-        bridgeDraft = null;
-      }
-      if (res && res.ok === true) {
-        flashMessage = t.bridgeTokenRotated;
-        clearFlashLater();
-      } else {
-        lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       bridgeBusy = false;
       if (!disposed && isOpen) renderPanel();
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.rotateRemoteBridgeToken(),
+      (res) => {
+        if (res && res.state) {
+          lastState = res.state;
+          bridgeDraft = null;
+        }
+        if (res && res.ok === true) {
+          flashMessage = t.bridgeTokenRotated;
+          clearFlashLater();
+        } else {
+          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
-  async function handleRebuildBundle(t) {
-    if (!hostBridge || typeof hostBridge.rebuildRemoteBundle !== 'function') return;
-    if (rebuildBusy) return;
+  function handleRebuildBundle(t) {
+    if (!hostBridge || typeof hostBridge.rebuildRemoteBundle !== 'function' || rebuildBusy) {
+      return makeResolvedPromise(undefined);
+    }
     rebuildBusy = true;
     lastError = null;
     renderPanel();
-    try {
-      const res = await Promise.resolve(hostBridge.rebuildRemoteBundle());
-      if (res && res.state) {
-        lastState = res.state;
-      }
-      if (res && res.ok === true) {
-        flashMessage = `${t.rebuildSuccess}${res.buildSha8 ? ` (${res.buildSha8})` : ''}`;
-        clearFlashLater();
-      } else {
-        lastError = `${t.rebuildError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.rebuildError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       rebuildBusy = false;
       if (!disposed && isOpen) renderPanel();
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.rebuildRemoteBundle(),
+      (res) => {
+        if (res && res.state) {
+          lastState = res.state;
+        }
+        if (res && res.ok === true) {
+          flashMessage = `${t.rebuildSuccess}${res.buildSha8 ? ` (${res.buildSha8})` : ''}`;
+          clearFlashLater();
+        } else {
+          lastError = `${t.rebuildError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.rebuildError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
-  async function handleToggleRemote(addon, nextEnabled, t) {
-    if (!hostBridge || typeof hostBridge.setRemoteAddonPreference !== 'function') return;
-    if (pendingToggleIds.has(addon.pluginId)) return;
-
+  function handleToggleRemote(addon, nextEnabled, t) {
+    if (!hostBridge || typeof hostBridge.setRemoteAddonPreference !== 'function' || pendingToggleIds.has(addon.pluginId)) {
+      return makeResolvedPromise(undefined);
+    }
     pendingToggleIds.add(addon.pluginId);
     lastError = null;
     renderPanel();
-
-    try {
-      const res = await Promise.resolve(hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled));
-      if (res && res.ok === true && res.state) {
-        lastState = res.state;
-        flashMessage = t.remotePrefsSaved;
-        clearFlashLater();
-      } else {
-        lastError = `${t.saveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.saveError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       pendingToggleIds.delete(addon.pluginId);
       if (!disposed && isOpen) {
         renderPanel();
       }
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled),
+      (res) => {
+        if (res && res.ok === true && res.state) {
+          lastState = res.state;
+          flashMessage = t.remotePrefsSaved;
+          clearFlashLater();
+        } else {
+          lastError = `${t.saveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.saveError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
   function createEl(tag, className, text) {
@@ -2294,34 +2331,39 @@ function createHostSettingsUi(doc, win, opts = {}) {
     root.appendChild(syncCard);
   }
 
-  async function refresh() {
+  function refresh() {
     if (disposed || !hostBridge || typeof hostBridge.getHostAdminState !== 'function') {
-      return { ok: false, reason: 'ERR_HOST_ADMIN_UNAVAILABLE' };
+      return makeResolvedPromise({ ok: false, reason: 'ERR_HOST_ADMIN_UNAVAILABLE' });
     }
     const lang = getLanguage();
     const t = COPY[lang] || COPY.en;
     isLoading = true;
     lastError = null;
     if (isOpen) renderPanel();
-
-    try {
-      const res = await Promise.resolve(hostBridge.getHostAdminState());
-      if (res && res.ok === true) {
-        lastState = res;
-        bridgeDraft = null;
-      } else {
-        lastError = `${t.loadError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-      return res;
-    } catch (err) {
-      lastError = `${t.loadError}${err && err.message ? ` (${err.message})` : ''}`;
-      return { ok: false, reason: err && err.message ? err.message : String(err) };
-    } finally {
+    const finish = () => {
       isLoading = false;
       if (!disposed && isOpen) {
         renderPanel();
       }
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.getHostAdminState(),
+      (res) => {
+        if (res && res.ok === true) {
+          lastState = res;
+          bridgeDraft = null;
+        } else {
+          lastError = `${t.loadError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+        return res;
+      },
+      (err) => {
+        lastError = `${t.loadError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+        return { ok: false, reason: err && err.message ? err.message : String(err) };
+      }
+    );
   }
 
   function closePluginPane({ restoreNative = true } = {}) {

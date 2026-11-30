@@ -10,6 +10,7 @@
  */
 
 const { buildOverlayChrome } = require('./ui-schema-renderer');
+const { _Promise, hardenReturnedPromise } = require('./promise-safe');
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -321,7 +322,7 @@ function createToastAndDialogManager(
   }
 
   function openSimpleDialog(pluginMeta, mode, opts = {}) {
-    return new Promise((resolve) => {
+    return hardenReturnedPromise(new _Promise((resolve) => {
       const prevFocus = doc.activeElement || null;
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
@@ -464,7 +465,7 @@ function createToastAndDialogManager(
           inputEl.focus();
         } catch (_e) {}
       }
-    });
+    }));
   }
 
   function confirm(pluginMeta, opts) {

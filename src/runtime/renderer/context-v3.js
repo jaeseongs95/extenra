@@ -737,7 +737,7 @@ function createAddonContextV3({
       _ObjectFreeze({
         fetch(url, init = {}) {
           assertActive();
-          return hostBridge.netFetch(pluginId, url, init);
+          return makeResolvedPromise(hostBridge.netFetch(pluginId, url, init));
         },
       })
     );
