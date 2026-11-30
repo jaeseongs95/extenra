@@ -54,6 +54,7 @@ function createRendererInjector({
   policyProvider,
   hostLocaleProvider = null,
   settingsBridge = null,
+  pluginStorageStore = null,
   recordDiag = () => {},
   lifecycleStates = new Map(),
 } = {}) {
@@ -66,6 +67,7 @@ function createRendererInjector({
   const trustedConfigByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, scopes }>
   const trustedSecretsByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, maxKeys, maxBytes, allowRead }>
   const pluginNetByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, httpsHosts, userApprovedHttps, localLoopback, allowLoopback }>
+  const pluginStorageByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, maxBytes }>
   const deliveredSettingsKeyByWcId = new Map(); // wcId -> Map<pluginId, string> (I1: per-window delivery dedup)
   const lifecycleStatesByWcId = new Map(); // wcId -> Map<pluginId, state> (I10: multi-window state isolation)
   const navAttemptSeqByWcId = new Map(); // wcId -> incremented on did-start-navigation to abort in-flight loops without bricking live doc (R-1)
@@ -273,6 +275,11 @@ function createRendererInjector({
       pluginNetMap = new Map();
       pluginNetByWcId.set(wcId, pluginNetMap);
     }
+    let pluginStorageMap = pluginStorageByWcId.get(wcId);
+    if (!pluginStorageMap) {
+      pluginStorageMap = new Map();
+      pluginStorageByWcId.set(wcId, pluginStorageMap);
+    }
 
     // Dispose any previously injected plugins that are now disabled/unregistered
     const hostToken = hostTokensByWcId.get(wcId) || null;
@@ -291,6 +298,7 @@ function createRendererInjector({
             trustedConfigMap.delete(oldId);
             trustedSecretsMap.delete(oldId);
             pluginNetMap.delete(oldId);
+            pluginStorageMap.delete(oldId);
             const delivMap = deliveredSettingsKeyByWcId.get(wcId);
             if (delivMap) delivMap.delete(oldId);
             setWindowLifecycleState(wcId, oldId, LIFECYCLE_STATES.DISPOSED);
@@ -393,6 +401,20 @@ function createRendererInjector({
           isolation: addon.manifest.isolation || {},
         };
 
+        const rawStorageMaxBytes =
+          addon.manifest.permissions &&
+          addon.manifest.permissions.storage &&
+          typeof addon.manifest.permissions.storage === 'object'
+            ? Number(addon.manifest.permissions.storage.maxBytes)
+            : 65536;
+        const storageMaxBytes = Number.isFinite(rawStorageMaxBytes) && rawStorageMaxBytes > 0 ? rawStorageMaxBytes : 65536;
+        const initialStorageRead =
+          pluginStorageStore && typeof pluginStorageStore.readBucket === 'function'
+            ? pluginStorageStore.readBucket(addon.pluginId, { maxBytes: storageMaxBytes })
+            : null;
+        const initialStorageSnapshot =
+          initialStorageRead && initialStorageRead.ok && initialStorageRead.data ? initialStorageRead.data : null;
+
         // Phase 1 (Host-only): authenticate with hostToken and stage handle behind a single-use runNonce
         let stageRes;
         try {
@@ -402,7 +424,7 @@ function createRendererInjector({
               if (!globalThis.__addonHostKernel) {
                 return Object.defineProperty({ ok: false, reason: 'NO_KERNEL' }, 'then', { value: undefined, configurable: true, writable: true });
               }
-              return globalThis.__addonHostKernel.stagePluginHandle(${serializeSafeInlineJson(pluginMeta)}, ${JSON.stringify(hostToken)}, ${serializeSafeInlineJson(initialSettingsSnapshot)});
+              return globalThis.__addonHostKernel.stagePluginHandle(${serializeSafeInlineJson(pluginMeta)}, ${JSON.stringify(hostToken)}, ${serializeSafeInlineJson(initialSettingsSnapshot)}, ${serializeSafeInlineJson(initialStorageSnapshot)});
             })()`,
             `stage:${addon.pluginId}`
           );
@@ -455,6 +477,10 @@ ${verified.source}
             : __p;
         })()`;
 
+        pluginStorageMap.set(addon.pluginId, {
+          pluginId: addon.pluginId,
+          maxBytes: storageMaxBytes,
+        });
         if (hasConfigBridge) {
           // Bind before Phase 2 execution so verified trusted plugins can call readConfigScope during async startup.
           trustedConfigMap.set(addon.pluginId, {
@@ -670,6 +696,7 @@ ${verified.source}
       trustedConfigByWcId.delete(wcId);
       trustedSecretsByWcId.delete(wcId);
       pluginNetByWcId.delete(wcId);
+      pluginStorageByWcId.delete(wcId);
       deliveredSettingsKeyByWcId.delete(wcId);
       clearWindowLifecycleStates(wcId);
       syncSettingsBridgeBindings();
@@ -685,6 +712,7 @@ ${verified.source}
       trustedConfigByWcId.delete(wcId);
       trustedSecretsByWcId.delete(wcId);
       pluginNetByWcId.delete(wcId);
+      pluginStorageByWcId.delete(wcId);
       deliveredSettingsKeyByWcId.delete(wcId);
       clearWindowLifecycleStates(wcId);
       syncSettingsBridgeBindings();
@@ -714,6 +742,7 @@ ${verified.source}
       trustedConfigByWcId.delete(wcId);
       trustedSecretsByWcId.delete(wcId);
       pluginNetByWcId.delete(wcId);
+      pluginStorageByWcId.delete(wcId);
       deliveredSettingsKeyByWcId.delete(wcId);
       clearWindowLifecycleStates(wcId);
       navAttemptSeqByWcId.delete(wcId);
@@ -786,6 +815,18 @@ ${verified.source}
     };
   }
 
+  function getPluginStorageBinding(wcId, pluginId) {
+    if (typeof pluginId !== 'string' || !pluginId) return null;
+    const map = pluginStorageByWcId.get(wcId);
+    if (!map) return null;
+    const binding = map.get(pluginId);
+    if (!binding) return null;
+    return {
+      pluginId: binding.pluginId,
+      maxBytes: binding.maxBytes,
+    };
+  }
+
   return Object.freeze({
     attachWebContents,
     scheduleSync,
@@ -795,6 +836,7 @@ ${verified.source}
     getTrustedConfigBinding,
     getTrustedSecretsBinding,
     getPluginNetBinding,
+    getPluginStorageBinding,
     recordRendererError,
     collectRendererErrors,
   });

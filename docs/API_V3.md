@@ -24,7 +24,7 @@ Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifes
 | `theme` | Host theme mode and `--ag-*` design tokens |
 | `i18n` | Host locale state and change subscription |
 | `ui` | Tier 1/2/3 UI surfaces governed by `permissions.ui` |
-| `storage` | Plugin-scoped KV store with byte quota, TTL, and `onDidChange` |
+| `storage` | Host-persistent plugin-scoped KV store (`get`, `getAll`, `set`, `setMany`, `delete`, `keys`, `clear`, `getPersistenceMode`, `onDidChange`) backed by `HOST_DATA_DIR/plugin-storage/<pluginId>.json` on Desktop (immune to random-port restarts) and isolated extension/userscript storage on Remote Web |
 | `events` | Sanitized cross-plugin pub/sub bus (`host:*` emission reserved exclusively for the host runtime) |
 | `services` | Cross-plugin RPC (`<pluginId>.<name>`) with default-deny `allowedCallers` and payload sanitization |
 | `lifecycle` | `AbortSignal` and `onDispose(fn)` teardown registration |
@@ -51,7 +51,7 @@ Available to `trusted` plugins declaring `permissions.configBridge.scopes` (Desk
 | `invokeAction(scopeId, actionId, payload?)` | Per-action `ro` \| `rw` | Invoke a profile-declared Main-Process scope action (for example, `get-states`, `start-oauth`, `complete-oauth`, `disconnect-oauth` on `antigravity:mcp-config`) with strict permission intersection and redacted state projections |
 
 #### `ctx.settingsBridge`
-Available to `trusted` plugins declaring `settingsBridge`: provides deep-frozen settings snapshots (`getSettings()`, `onSettingsChange(cb)`, and `saveSettings()` on Remote Web).
+Available to `trusted` plugins declaring `settingsBridge`: provides deep-frozen settings snapshots and atomic host-file persistence (`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, and `save(data)` / `saveSettings(data)`).
 
 #### `ctx.dom`
 Manifest-gated DOM helpers (`observeRegion`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`).

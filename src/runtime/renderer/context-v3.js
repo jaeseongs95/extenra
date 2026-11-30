@@ -878,8 +878,10 @@ function createAddonContextV3({
       ctx,
       'settingsBridge',
       _ObjectFreeze({
+        get: readSnap,
         getSettings: readSnap,
         getSnapshot: readSnap,
+        onChange: subscribeSnap,
         onSettingsChange: subscribeSnap,
         onDidChange: subscribeSnap,
         saveSettings: persistSnap,

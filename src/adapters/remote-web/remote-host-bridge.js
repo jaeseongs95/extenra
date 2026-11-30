@@ -1352,6 +1352,88 @@ function createRemoteHostBridge({
     }));
   }
 
+  function pluginStorageKey(pluginId) {
+    return `${storageNamespace}:plugin-storage:${pluginId}`;
+  }
+
+  function getStoragePersistenceMode() {
+    if (storageKind === 'gm-sync' || storageKind === 'gm-async') return 'gm-storage';
+    if (storageKind === 'chrome-storage-local') return 'extension-storage';
+    if (storageKind === 'localStorage') return 'local-storage';
+    return 'memory';
+  }
+
+  function readPluginStorage(pluginId) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+      return makeResolvedPromise({ ok: false, data: null, reason: 'ERR_INVALID_PLUGIN_ID' });
+    }
+    try {
+      const raw = store.getItem(pluginStorageKey(pluginId));
+      if (!raw) return makeResolvedPromise({ ok: true, data: {}, reason: null });
+      const parsed = parseSafeJsonObject(raw);
+      if (!parsed.ok || !parsed.data) {
+        const reason =
+          parsed.reason === 'ERR_SETTINGS_UNSAFE_PROTO_KEY' ? 'ERR_STORAGE_UNSAFE_PROTO_KEY' : 'ERR_STORAGE_INVALID_JSON';
+        return makeResolvedPromise({ ok: false, data: null, reason });
+      }
+      return makeResolvedPromise({ ok: true, data: parsed.data, reason: null });
+    } catch (_err) {
+      return makeResolvedPromise({ ok: false, data: null, reason: 'ERR_STORAGE_READ_FAILED' });
+    }
+  }
+
+  function loadPersistedPluginStorage(pluginId) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return null;
+    try {
+      const raw = store.getItem(pluginStorageKey(pluginId));
+      if (!raw) return null;
+      const parsed = parseSafeJsonObject(raw);
+      if (!parsed.ok || !parsed.data) return null;
+      return shadowThenableOnResolvedValue(parsed.data);
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function needsAsyncStorageHydration() {
+    return Boolean(store && typeof store.hydrateKey === 'function');
+  }
+
+  function hydratePluginStorage(pluginId) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+      return makeResolvedPromise(null);
+    }
+    if (store && typeof store.hydrateKey === 'function') {
+      return safeResolveAndThen(
+        invokePromiseSafe(() => store.hydrateKey(pluginStorageKey(pluginId))),
+        () => loadPersistedPluginStorage(pluginId),
+        () => loadPersistedPluginStorage(pluginId)
+      );
+    }
+    return makeResolvedPromise(loadPersistedPluginStorage(pluginId));
+  }
+
+  function writePluginStorage(pluginId, rawJson) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+      return makeResolvedPromise({ ok: false, data: null, reason: 'ERR_INVALID_PLUGIN_ID' });
+    }
+    if (typeof rawJson !== 'string' || utf8ByteLength(rawJson) > MAX_SETTINGS_BYTES) {
+      return makeResolvedPromise({ ok: false, data: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' });
+    }
+    const parsed = parseSafeJsonObject(rawJson);
+    if (!parsed.ok || !parsed.data) {
+      const reason =
+        parsed.reason === 'ERR_SETTINGS_UNSAFE_PROTO_KEY' ? 'ERR_STORAGE_UNSAFE_PROTO_KEY' : 'ERR_STORAGE_INVALID_JSON';
+      return makeResolvedPromise({ ok: false, data: null, reason });
+    }
+    try {
+      store.setItem(pluginStorageKey(pluginId), JSON.stringify(parsed.data));
+      return makeResolvedPromise({ ok: true, data: parsed.data, reason: null });
+    } catch (_err) {
+      return makeResolvedPromise({ ok: false, data: null, reason: 'ERR_STORAGE_WRITE_FAILED' });
+    }
+  }
+
   const port = Object.freeze({
     docGenId: Number(docGenId) || 1,
     profileId: String(profileId || 'remote-web'),
@@ -1370,6 +1452,9 @@ function createRemoteHostBridge({
     secretsHas,
     secretsDelete,
     secretsList,
+    readPluginStorage,
+    writePluginStorage,
+    getStoragePersistenceMode,
   });
 
   function dispose() {
@@ -1384,6 +1469,9 @@ function createRemoteHostBridge({
     bindNetPlugin,
     bindSecretsPlugin,
     hydrateSettings,
+    hydratePluginStorage,
+    loadPersistedPluginStorage,
+    needsAsyncStorageHydration,
     loadPersistedSettings,
     hydrateUserAllowedHttpsHosts,
     listUserAllowedHttpsHosts,

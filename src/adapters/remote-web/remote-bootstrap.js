@@ -270,6 +270,22 @@ function createSwappableBridgePort(kernelState) {
         ? p.secretsList(pluginId)
         : makeResolvedPromise({ ok: false, keys: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
+    readPluginStorage(pluginId) {
+      const p = activePort();
+      return p && typeof p.readPluginStorage === 'function'
+        ? p.readPluginStorage(pluginId)
+        : makeResolvedPromise({ ok: false, data: null, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+    },
+    writePluginStorage(pluginId, rawJson) {
+      const p = activePort();
+      return p && typeof p.writePluginStorage === 'function'
+        ? p.writePluginStorage(pluginId, rawJson)
+        : makeResolvedPromise({ ok: false, data: null, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+    },
+    getStoragePersistenceMode() {
+      const p = activePort();
+      return p && typeof p.getStoragePersistenceMode === 'function' ? p.getStoragePersistenceMode() : 'memory';
+    },
     getRemoteBridgeStatus() {
       const p = activePort();
       return p && typeof p.getRemoteBridgeStatus === 'function'
@@ -2074,9 +2090,18 @@ async function bootRemoteWebHost({
       bridge.bindSecretsPlugin(pluginId, secretsPerm);
     }
 
+    let initialStorage = null;
+    if (typeof bridge.needsAsyncStorageHydration === 'function' && bridge.needsAsyncStorageHydration()) {
+      if (typeof bridge.hydratePluginStorage === 'function') {
+        initialStorage = await bridge.hydratePluginStorage(pluginId);
+      }
+    } else if (typeof bridge.loadPersistedPluginStorage === 'function') {
+      initialStorage = bridge.loadPersistedPluginStorage(pluginId);
+    }
+
     let stageRes;
     try {
-      stageRes = activeKernel.stagePluginHandle(meta, hostToken, initialSettings);
+      stageRes = activeKernel.stagePluginHandle(meta, hostToken, initialSettings, initialStorage);
     } catch (err) {
       record.status = 'failed';
       record.error = err && err.message ? err.message : String(err);

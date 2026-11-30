@@ -26,6 +26,7 @@ const { createRendererInjector } = require('./renderer-injector');
 const { createUpdateSurvivalHook } = require('./update-survival-hook');
 const { createNetFetchBroker } = require('./net-fetch-broker');
 const { DEFAULT_SECRETS_VAULT_FILENAME, createSecretsVault } = require('./secrets-vault');
+const { createPluginStorageStore } = require('./plugin-storage-store');
 const { DEFAULT_REMOTE_BRIDGE_FILENAME, createRemoteBridgeServer } = require('./remote-bridge-server');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
@@ -189,6 +190,12 @@ function createHostRuntimeController(cfg, deps = {}) {
     recordDiag,
   });
 
+  const pluginStorageDir =
+    cfg.pluginStorageDir || (settingsDataDir ? path.join(settingsDataDir, 'plugin-storage') : null);
+  const pluginStorageStore = createPluginStorageStore({
+    storageDir: pluginStorageDir,
+  });
+
   let rendererInjectorRef = null;
   const settingsBridge = createSettingsBridge({
     settingsDataDir,
@@ -313,6 +320,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     policyProvider: readCurrentPolicy,
     hostLocaleProvider: () => hostAdminService.getHostLocale(),
     settingsBridge,
+    pluginStorageStore,
     recordDiag,
     lifecycleStates,
   });
@@ -668,6 +676,40 @@ function createHostRuntimeController(cfg, deps = {}) {
         return secretsVault.listSecretKeys(binding.pluginId, binding);
       });
 
+      ipcMain.handle(IPC_CHANNELS.STORAGE_READ, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, data: null, reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, data: null, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
+        }
+        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+        const binding = wcId !== null ? rendererInjector.getPluginStorageBinding(wcId, pluginId) : null;
+        if (!binding) {
+          return { ok: false, data: null, reason: 'ERR_STORAGE_PLUGIN_NOT_BOUND' };
+        }
+        return pluginStorageStore.readBucket(binding.pluginId, { maxBytes: binding.maxBytes });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.STORAGE_WRITE, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, data: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, data: null, sha256: null, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
+        }
+        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+        const binding = wcId !== null ? rendererInjector.getPluginStorageBinding(wcId, pluginId) : null;
+        if (!binding) {
+          return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_PLUGIN_NOT_BOUND' };
+        }
+        return pluginStorageStore.writeBucket(binding.pluginId, payload.rawJson, { maxBytes: binding.maxBytes });
+      });
+
       ipcMain.handle(IPC_CHANNELS.PING, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) return { ok: false, reason: check.reason };
@@ -754,6 +796,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     getSettingsBridgeStatus: () => settingsBridge.getStatus(),
     getConfigBridgeStatus: () => configBridge.getStatus(),
     getSecretsVaultStatus: () => secretsVault.getStatus(),
+    getPluginStorageStatus: () => pluginStorageStore.getStatus(),
     getRemoteBridgeStatus: (opts) => remoteBridgeServer.getStatus(opts),
     configureRemoteBridge: (patch) => hostAdminService.configureRemoteBridge(patch),
     rotateRemoteBridgeToken: () => hostAdminService.rotateRemoteBridgeToken(),

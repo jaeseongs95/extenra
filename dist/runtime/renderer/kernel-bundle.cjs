@@ -7304,21 +7304,30 @@ module.exports = {
 'use strict';
 
 /**
- * Vendor-neutral Plugin-Scoped KV Storage with TTL & `onDidChange` (v3.0.0 — SOLID #0).
+ * Vendor-neutral Plugin-Scoped KV Storage with Host-File Persistence, TTL, Batch Save & `onDidChange` (v3.4.0 — SOLID #0).
  *
  * - Strictly scoped per plugin (`storageNamespace`).
- * - Supports async `get(key)`, `set(key, value, { ttlMs? })`, `delete(key)`, `keys()`, `clear()`,
- *   and `onDidChange(cb)`.
- * - Strips/rejects prototype-pollution keys via `sanitizeBusPayload`.
- * - Persists to `localStorage` when available, with automatic in-memory fallback.
+ * - Supports async `get(key)`, `getAll()`, `set(key, value, { ttlMs? })`, `setMany(entries, { ttlMs? })`,
+ *   `delete(key)`, `keys()`, `clear()`, `onDidChange(cb)`, and sync `getPersistenceMode()`.
+ * - On Desktop Electron, persists durably via `hostBridge.writePluginStorage` (`HOST_DATA_DIR/plugin-storage/<pluginId>.json`),
+ *   making plugin storage 100% immune to `127.0.0.1:<random-port>` origin rotation restarts.
+ * - On Remote Web, persists via isolated extension/userscript storage (`GM_*` / `chrome.storage.local`).
+ * - Falls back cleanly to `localStorage` or in-memory storage when no host storage bridge is attached.
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
-const { makeResolvedPromise, makeRejectedPromise } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen } = require('./promise-safe');
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectEntries = Object.entries;
+const _ObjectKeys = Object.keys;
 const _ArrayIsArray = Array.isArray;
+const _DateNow = Date.now;
+const _Number = Number;
+const _NumberIsFinite = Number.isFinite;
+const _Error = Error;
+const _JSONStringify = JSON.stringify;
+const _JSONParse = JSON.parse;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
@@ -7334,13 +7343,36 @@ const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
-function buildProjectedStorageMap(map, key, cleanVal, exp, now) {
+function serializeLiveBucketMap(map, now) {
+  const obj = {};
+  const expired = [];
+  _MapForEach(map, (rec, k) => {
+    if (rec.exp !== null && rec.exp <= now) {
+      expired[expired.length] = k;
+    } else {
+      obj[k] = rec;
+    }
+  });
+  for (let i = 0; i < expired.length; i += 1) {
+    _MapDelete(map, expired[i]);
+  }
+  return obj;
+}
+
+function buildProjectedStorageMap(map, patchEntries, now) {
   const projected = {};
+  const patchKeys = new _Set();
+  for (let i = 0; i < patchEntries.length; i += 1) {
+    _SetAdd(patchKeys, patchEntries[i].key);
+  }
   _MapForEach(map, (rec, existingKey) => {
-    if (existingKey === key || (rec.exp !== null && rec.exp <= now)) return;
+    if (_SetHas(patchKeys, existingKey) || (rec.exp !== null && rec.exp <= now)) return;
     projected[existingKey] = rec;
   });
-  projected[key] = { v: cleanVal, exp };
+  for (let i = 0; i < patchEntries.length; i += 1) {
+    const p = patchEntries[i];
+    projected[p.key] = { v: p.val, exp: p.exp };
+  }
   return projected;
 }
 
@@ -7354,14 +7386,41 @@ function collectLiveStorageKeys(map, now) {
       out[out.length] = k;
     }
   });
-  for (const expiredKey of expired) {
-    _MapDelete(map, expiredKey);
+  for (let i = 0; i < expired.length; i += 1) {
+    _MapDelete(map, expired[i]);
   }
   return { keys: out, pruned: expired.length > 0 };
 }
 
-function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
-  const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey }
+function populateMapFromObject(map, parsed) {
+  if (!parsed || typeof parsed !== 'object' || _ArrayIsArray(parsed)) return;
+  const now = _DateNow();
+  const entries = _ObjectEntries(parsed);
+  for (let i = 0; i < entries.length; i += 1) {
+    const k = entries[i][0];
+    const rec = entries[i][1];
+    if (_SetHas(FORBIDDEN_KEYS, k) || !rec || typeof rec !== 'object' || _ArrayIsArray(rec)) continue;
+    if (typeof rec.exp === 'number' && rec.exp <= now) continue;
+    _MapSet(map, k, { v: sanitizeBusPayload(rec.v), exp: typeof rec.exp === 'number' ? rec.exp : null });
+  }
+}
+
+function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null } = {}) {
+  const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey, hydratedFromHost }
+
+  function activeHostBridge() {
+    if (typeof getHostBridge !== 'function') return null;
+    try {
+      return getHostBridge() || null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function hasHostStorageWriter() {
+    const hb = activeHostBridge();
+    return !!(hb && typeof hb.writePluginStorage === 'function');
+  }
 
   function resolveBackingStore() {
     try {
@@ -7372,56 +7431,75 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
     return null;
   }
 
+  function resolvePersistenceMode() {
+    const hb = activeHostBridge();
+    if (hb && typeof hb.writePluginStorage === 'function') {
+      if (typeof hb.getStoragePersistenceMode === 'function') {
+        try {
+          const mode = hb.getStoragePersistenceMode();
+          if (typeof mode === 'string' && mode) return mode;
+        } catch (_e) {}
+      }
+      return 'host-file';
+    }
+    return resolveBackingStore() ? 'local-storage' : 'memory';
+  }
+
   function getBucket(pluginId, customNamespace) {
     let bucket = _MapGet(buckets, pluginId);
     if (bucket) return bucket;
     const ns = typeof customNamespace === 'string' && customNamespace ? customNamespace : pluginId;
     const storageKey = `${namespacePrefix}:${ns}`;
     const map = new _Map();
-    const store = resolveBackingStore();
-    if (store) {
-      try {
-        const raw = store.getItem(storageKey);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === 'object' && !_ArrayIsArray(parsed)) {
-            const now = Date.now();
-            const entries = _ObjectEntries(parsed);
-            for (let i = 0; i < entries.length; i += 1) {
-              const k = entries[i][0];
-              const rec = entries[i][1];
-              if (_SetHas(FORBIDDEN_KEYS, k) || !rec || typeof rec !== 'object') continue;
-              if (typeof rec.exp === 'number' && rec.exp <= now) continue;
-              _MapSet(map, k, { v: sanitizeBusPayload(rec.v), exp: typeof rec.exp === 'number' ? rec.exp : null });
-            }
-          }
-        }
-      } catch (_e) {}
+    if (!hasHostStorageWriter()) {
+      const store = resolveBackingStore();
+      if (store) {
+        try {
+          const raw = store.getItem(storageKey);
+          if (raw) populateMapFromObject(map, _JSONParse(raw));
+        } catch (_e) {}
+      }
     }
-    bucket = { map, listeners: new _Set(), storageKey };
+    bucket = { map, listeners: new _Set(), storageKey, hydratedFromHost: false };
     _MapSet(buckets, pluginId, bucket);
     return bucket;
   }
 
-  function persistBucket(bucket) {
+  function hydrateBucket(pluginId, snapshotObj, customNamespace = null) {
+    if (typeof pluginId !== 'string' || !pluginId) return false;
+    const bucket = getBucket(pluginId, customNamespace);
+    if (snapshotObj && typeof snapshotObj === 'object' && !_ArrayIsArray(snapshotObj)) {
+      _MapClear(bucket.map);
+      populateMapFromObject(bucket.map, snapshotObj);
+      bucket.hydratedFromHost = true;
+      return true;
+    }
+    return false;
+  }
+
+  function persistBucketLocal(bucket) {
     const store = resolveBackingStore();
     if (!store) return;
     try {
-      const obj = {};
-      const now = Date.now();
-      const expired = [];
-      _MapForEach(bucket.map, (rec, k) => {
-        if (rec.exp !== null && rec.exp <= now) {
-          expired[expired.length] = k;
-        } else {
-          obj[k] = rec;
-        }
-      });
-      for (let i = 0; i < expired.length; i += 1) {
-        _MapDelete(bucket.map, expired[i]);
-      }
-      store.setItem(bucket.storageKey, JSON.stringify(obj));
+      const obj = serializeLiveBucketMap(bucket.map, _DateNow());
+      store.setItem(bucket.storageKey, _JSONStringify(obj));
     } catch (_e) {}
+  }
+
+  function persistBucketDurable(pluginId, bucket, returnValue) {
+    const hb = activeHostBridge();
+    if (hb && typeof hb.writePluginStorage === 'function') {
+      const obj = serializeLiveBucketMap(bucket.map, _DateNow());
+      const rawJson = _JSONStringify(obj);
+      return safeResolveAndThen(hb.writePluginStorage(pluginId, rawJson), (res) => {
+        if (!res || res.ok !== true) {
+          throw new _Error((res && res.reason) || 'ERR_STORAGE_WRITE_FAILED');
+        }
+        return returnValue;
+      });
+    }
+    persistBucketLocal(bucket);
+    return makeResolvedPromise(returnValue);
   }
 
   function emitChange(bucket, change) {
@@ -7451,8 +7529,44 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
 
     function assertValidKey(key) {
       if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-        throw new Error('ERR_INVALID_STORAGE_KEY');
+        throw new _Error('ERR_INVALID_STORAGE_KEY');
       }
+    }
+
+    function applyBatchWrite(rawEntries, opts = {}) {
+      const ttlMs = opts && _NumberIsFinite(_Number(opts.ttlMs)) && _Number(opts.ttlMs) > 0 ? _Number(opts.ttlMs) : null;
+      const now = _DateNow();
+      const exp = ttlMs ? now + ttlMs : null;
+      const normalized = [];
+      for (let i = 0; i < rawEntries.length; i += 1) {
+        const key = rawEntries[i][0];
+        assertValidKey(key);
+        const cleanVal = sanitizeBusPayload(rawEntries[i][1]);
+        const serialized = _JSONStringify(cleanVal);
+        if (serialized && serialized.length > maxBytes) {
+          throw new _Error('ERR_STORAGE_QUOTA_EXCEEDED');
+        }
+        normalized[normalized.length] = { key, val: cleanVal, exp };
+      }
+      const projected = buildProjectedStorageMap(bucket.map, normalized, now);
+      const totalSerialized = _JSONStringify(projected);
+      if (totalSerialized && totalSerialized.length > maxBytes) {
+        throw new _Error('ERR_STORAGE_QUOTA_EXCEEDED');
+      }
+      const changes = [];
+      for (let i = 0; i < normalized.length; i += 1) {
+        const item = normalized[i];
+        const prevRec = _MapGet(bucket.map, item.key);
+        const oldValue =
+          prevRec && (prevRec.exp === null || prevRec.exp > now) ? sanitizeBusPayload(prevRec.v) : undefined;
+        _MapSet(bucket.map, item.key, { v: item.val, exp: item.exp });
+        changes[changes.length] = { key: item.key, oldValue, newValue: sanitizeBusPayload(item.val) };
+      }
+      const persistPromise = persistBucketDurable(pluginId, bucket, true);
+      for (let i = 0; i < changes.length; i += 1) {
+        emitChange(bucket, changes[i]);
+      }
+      return persistPromise;
     }
 
     return _ObjectFreeze({
@@ -7461,38 +7575,51 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
           assertValidKey(key);
           const rec = _MapGet(bucket.map, key);
           if (!rec) return undefined;
-          if (rec.exp !== null && rec.exp <= Date.now()) {
+          if (rec.exp !== null && rec.exp <= _DateNow()) {
             _MapDelete(bucket.map, key);
-            persistBucket(bucket);
-            return undefined;
+            return persistBucketDurable(pluginId, bucket, undefined);
           }
           return sanitizeBusPayload(rec.v);
         });
       },
 
-      set(key, value, opts = {}) {
+      getAll() {
         return runStorageOp(() => {
-          assertValidKey(key);
-          const cleanVal = sanitizeBusPayload(value);
-          const serialized = JSON.stringify(cleanVal);
-          if (serialized?.length > maxBytes) {
-            throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
+          const now = _DateNow();
+          const out = {};
+          const expired = [];
+          _MapForEach(bucket.map, (rec, k) => {
+            if (rec.exp !== null && rec.exp <= now) {
+              expired[expired.length] = k;
+            } else {
+              out[k] = sanitizeBusPayload(rec.v);
+            }
+          });
+          if (expired.length > 0) {
+            for (let i = 0; i < expired.length; i += 1) {
+              _MapDelete(bucket.map, expired[i]);
+            }
+            return persistBucketDurable(pluginId, bucket, out);
           }
-          const ttlMs = opts && Number.isFinite(Number(opts.ttlMs)) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : null;
-          const now = Date.now();
-          const exp = ttlMs ? now + ttlMs : null;
-          // NB-04: Enforce total bucket serialized byte quota across all live keys
-          const projected = buildProjectedStorageMap(bucket.map, key, cleanVal, exp, now);
-          const totalSerialized = JSON.stringify(projected);
-          if (totalSerialized?.length > maxBytes) {
-            throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
+          return out;
+        });
+      },
+
+      set(key, value, opts = {}) {
+        return runStorageOp(() => applyBatchWrite([[key, value]], opts));
+      },
+
+      setMany(entriesObj, opts = {}) {
+        return runStorageOp(() => {
+          if (!entriesObj || typeof entriesObj !== 'object' || _ArrayIsArray(entriesObj)) {
+            throw new _Error('ERR_INVALID_STORAGE_ENTRIES');
           }
-          const prevRec = _MapGet(bucket.map, key);
-          const oldValue = prevRec && (prevRec.exp === null || prevRec.exp > now) ? sanitizeBusPayload(prevRec.v) : undefined;
-          _MapSet(bucket.map, key, { v: cleanVal, exp });
-          persistBucket(bucket);
-          emitChange(bucket, { key, oldValue, newValue: sanitizeBusPayload(cleanVal) });
-          return true;
+          const keys = _ObjectKeys(entriesObj);
+          const pairs = [];
+          for (let i = 0; i < keys.length; i += 1) {
+            pairs[pairs.length] = [keys[i], entriesObj[keys[i]]];
+          }
+          return applyBatchWrite(pairs, opts);
         });
       },
 
@@ -7502,17 +7629,18 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
           const prev = _MapGet(bucket.map, key);
           const existed = _MapDelete(bucket.map, key);
           if (existed) {
-            persistBucket(bucket);
+            const p = persistBucketDurable(pluginId, bucket, true);
             emitChange(bucket, { key, oldValue: prev ? sanitizeBusPayload(prev.v) : undefined, newValue: undefined });
+            return p;
           }
-          return existed;
+          return false;
         });
       },
 
       keys() {
         return runStorageOp(() => {
-          const { keys, pruned } = collectLiveStorageKeys(bucket.map, Date.now());
-          if (pruned) persistBucket(bucket);
+          const { keys, pruned } = collectLiveStorageKeys(bucket.map, _DateNow());
+          if (pruned) return persistBucketDurable(pluginId, bucket, keys);
           return keys;
         });
       },
@@ -7520,14 +7648,20 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
       clear() {
         return runStorageOp(() => {
           _MapClear(bucket.map);
-          persistBucket(bucket);
+          const p = persistBucketDurable(pluginId, bucket, undefined);
           emitChange(bucket, { key: '*', oldValue: undefined, newValue: undefined });
+          return p;
         });
+      },
+
+      getPersistenceMode() {
+        assertActive();
+        return resolvePersistenceMode();
       },
 
       onDidChange(cb) {
         assertActive();
-        if (typeof cb !== 'function') throw new Error('ERR_INVALID_STORAGE_LISTENER');
+        if (typeof cb !== 'function') throw new _Error('ERR_INVALID_STORAGE_LISTENER');
         _SetAdd(bucket.listeners, cb);
         const unsub = () => _SetDelete(bucket.listeners, cb);
         registerDisposer(unsub);
@@ -7544,6 +7678,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
   }
 
   return _ObjectFreeze({
+    hydrateBucket,
     createPluginStorage,
     disposePlugin,
   });
@@ -10043,8 +10178,10 @@ function createAddonContextV3({
       ctx,
       'settingsBridge',
       _ObjectFreeze({
+        get: readSnap,
         getSettings: readSnap,
         getSnapshot: readSnap,
+        onChange: subscribeSnap,
         onSettingsChange: subscribeSnap,
         onDidChange: subscribeSnap,
         saveSettings: persistSnap,
@@ -10234,6 +10371,9 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'secretsHas',
   'secretsDelete',
   'secretsList',
+  'readPluginStorage',
+  'writePluginStorage',
+  'getStoragePersistenceMode',
 ]);
 
 function isValidHostBridgePort(candidate) {
@@ -10287,6 +10427,10 @@ function wrapHostBridgePort(candidate) {
   const fnSecretsHas = typeof candidate.secretsHas === 'function' ? candidate.secretsHas : null;
   const fnSecretsDelete = typeof candidate.secretsDelete === 'function' ? candidate.secretsDelete : null;
   const fnSecretsList = typeof candidate.secretsList === 'function' ? candidate.secretsList : null;
+  const fnReadPluginStorage = typeof candidate.readPluginStorage === 'function' ? candidate.readPluginStorage : null;
+  const fnWritePluginStorage = typeof candidate.writePluginStorage === 'function' ? candidate.writePluginStorage : null;
+  const fnGetStoragePersistenceMode =
+    typeof candidate.getStoragePersistenceMode === 'function' ? candidate.getStoragePersistenceMode : null;
 
   const wrapped = {
     docGenId,
@@ -10393,6 +10537,21 @@ function wrapHostBridgePort(candidate) {
   if (fnSecretsList) {
     wrapped.secretsList = function secretsList(pluginId) {
       return _ReflectApply(fnSecretsList, candidate, [pluginId]);
+    };
+  }
+  if (fnReadPluginStorage) {
+    wrapped.readPluginStorage = function readPluginStorage(pluginId) {
+      return _ReflectApply(fnReadPluginStorage, candidate, [pluginId]);
+    };
+  }
+  if (fnWritePluginStorage) {
+    wrapped.writePluginStorage = function writePluginStorage(pluginId, rawJson) {
+      return _ReflectApply(fnWritePluginStorage, candidate, [pluginId, rawJson]);
+    };
+  }
+  if (fnGetStoragePersistenceMode) {
+    wrapped.getStoragePersistenceMode = function getStoragePersistenceMode() {
+      return _ReflectApply(fnGetStoragePersistenceMode, candidate, []);
     };
   }
 
@@ -14142,7 +14301,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       onPortalClaimChange,
     });
     eventBus = createEventBus({ reportPluginError });
-    storageV3 = createStorageV3(win);
+    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge });
     serviceBus = createServiceBus({
       onServiceRegistryChange: (serviceName) => {
         if (serviceName === 'host.statusbar' && statusItemRegistry) {
@@ -14779,8 +14938,23 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return handle;
   }
 
-  function stagePluginHandle(pluginMeta, token, initialSettingsSnapshot = null) {
+  function stagePluginHandle(pluginMeta, token, initialSettingsSnapshot = null, initialStorageSnapshot = null) {
     assertHostToken(token);
+    if (
+      storageV3 &&
+      typeof storageV3.hydrateBucket === 'function' &&
+      initialStorageSnapshot &&
+      typeof initialStorageSnapshot === 'object' &&
+      !_ArrayIsArray(initialStorageSnapshot)
+    ) {
+      const storagePerm = pluginMeta && pluginMeta.permissions && pluginMeta.permissions.storage;
+      const isoMeta = pluginMeta && pluginMeta.isolation;
+      const storageNs =
+        (storagePerm && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
+        (isoMeta && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
+        pluginMeta.pluginId;
+      storageV3.hydrateBucket(pluginMeta.pluginId, initialStorageSnapshot, storageNs);
+    }
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
     const runNonce = generateRunNonce();
     _MapSet(stagedHandles, runNonce, { pluginId: pluginMeta.pluginId, handle });
