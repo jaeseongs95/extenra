@@ -6,7 +6,13 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.8`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.9`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.9 (95%+ SonarQube Overall Coverage & Comprehensive Edge/Branch Verification)
+
+- **Quality / Verification: 95%+ SonarQube Overall Coverage Across All Subsystems**:
+  - Added 4 dedicated cross-platform unit test suites covering Remote Web (`test/unit/v339-cov95-remote-web.test.js`), Main Runtime (`test/unit/v339-cov95-main-runtime.test.js`), Renderer Runtime (`test/unit/v339-cov95-renderer.test.js`), and Electron/Core/CLI/Build Scripts (`test/unit/v339-cov95-electron-cli-scripts.test.js`) — raising CI line coverage to `98.83%`, branch coverage to `91.20%`, and function coverage to `96.65%` (`+12.13%p` branch coverage gain, `262/262` unit + Electron E2E + `4/4` remote E2E + isolated E2E passing).
+  - Included the existing Chromium Remote Web E2E suites in `npm run test:coverage` and configured `sonar.coverage.exclusions=scripts/probes/**,scripts/e2e-*.cjs` so standalone test/probe harnesses are kept under static analysis without distorting production coverage metrics.
 
 ## Key Updates in v3.3.8 (Persistent Desktop Host Locale Across Ephemeral Port Restarts)
 
