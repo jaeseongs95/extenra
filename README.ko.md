@@ -6,7 +6,15 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.10`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.11`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.11 주요 업데이트 (설정 저장 후 Main Process 호스트 즉시 갱신 RPC · `configBridge.refresh()` 지원)
+
+- **기능·수정: `antigravity:mcp-config` 저장 직후 Antigravity 네이티브 MCP 서버 목록 즉시 갱신**:
+  - 벤더 중립·무의존성 루프백 ConnectRPC 후처리 실행기(`src/runtime/main/config-post-write-rpc.js`)를 추가하고, `src/profiles/antigravity.js`의 `antigravity:mcp-config` 스코프에 선언적 `postWriteRpc` (`POST https://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/RefreshMcpServers`, `{"shallow":false}`, 8초 타임아웃)를 정의했습니다.
+  - Electron Main Process 메모리(`require.cache`) 내부에서만 Language Server 포트와 관리자 CSRF 토큰을 조회해 호출하므로 플러그인·렌더러에 World 0 접근이나 토큰이 전혀 노출되지 않으며, 신규 ASAR 패치 없이 `extenra --upgrade`만으로 적용됩니다.
+  - Desktop IPC(`addon-host:v2:config-write`)와 Remote Host Bridge(`POST /v1/config/write`) 양쪽 모두 쓰기 성공 시 `hostRefreshed` (`boolean`)와 `hostRefreshReason` (`string | null`)을 반환합니다(best-effort 갱신 실패 시에도 파일 저장 `ok: true` 유지).
+  - 수동·재시도 갱신용 `ctx.configBridge.refresh(scopeId)` (`addon-host:v2:config-refresh`, `POST /v1/config/refresh`)와 `@extenra/sdk` (`createTestHost` `onConfigScopeRefresh` 및 타입 정의)를 일괄 추가하고, 씬 심 `< 4096 B` 예산을 유지하면서 회귀 테스트(`test/unit/v3311-config-post-write-refresh.test.js`, `TC-V3311-01..06`)를 보강했습니다.
 
 ## v3.3.10 주요 업데이트 (Promise 오염 내성 보강 · 무제외 SonarQube 품질 게이트 · 테스트 적합성 강화)
 
