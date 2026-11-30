@@ -1334,7 +1334,9 @@ const ALLOWED_OWNER_AT_RULES = new Set([
 
 function preprocessCssInput(css) {
   // F4 (W3C CSS Syntax L3 §3.3): normalize CRLF -> LF, stray CR/FF -> LF, NUL -> U+FFFD
-  return String(css || '')
+  const s = String(css || '');
+  if (!s.includes('\r') && !s.includes('\f') && !s.includes('\0')) return s;
+  return s
     .replace(/\r\n/g, '\n')
     .replace(/[\r\f]/g, '\n')
     .replaceAll('\0', '\uFFFD');
@@ -1343,9 +1345,10 @@ function preprocessCssInput(css) {
 function stripCssComments(css, replacement = ' ') {
   // F8: Default to `' '` (token separator) so `//**/*` NEVER coalesces into a live `/*` comment.
   // Callers checking keyword smuggling (`@im/**/port`) explicitly pass `''`.
+  const s = preprocessCssInput(css);
+  if (!s.includes('/*')) return s;
   let out = '';
   let quote = null;
-  const s = preprocessCssInput(css);
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     const next = s[i + 1];
@@ -1381,7 +1384,9 @@ function stripCssComments(css, replacement = ' ') {
 }
 
 function decodeCssEscapesRaw(s) {
-  return preprocessCssInput(s)
+  const normalized = preprocessCssInput(s);
+  if (!normalized.includes('\\')) return normalized;
+  return normalized
     .replace(/\\\n/g, '')
     .replace(/\\([0-9a-fA-F]{1,6})[ \t\n]?/g, (_m, hex) => {
       const cp = Number.parseInt(hex, 16);
@@ -1395,14 +1400,10 @@ function decodeCssEscapesRaw(s) {
     .replace(/\\([^\n0-9a-fA-F])/g, '$1');
 }
 
-function decodeCssEscapesForCheck(css) {
-  // S-2 + F4: Preprocess CRLF/CR/FF per CSS Syntax L3 §3.3, collapse comments (`''`) for `@im/**/port`, then decode escapes
-  return decodeCssEscapesRaw(stripCssComments(preprocessCssInput(css), ''));
-}
-
 function decodeIdentEscapesForUrlCheck(css) {
   // F9: Decode ONLY ASCII ident escapes ([a-zA-Z0-9_-]) outside strings so hex quotes (\22/\27) NEVER synthesize string delimiters
   const s = preprocessCssInput(css);
+  if (!s.includes('\\')) return s;
   let out = '';
   let quote = null;
   let inComment = false;
@@ -1439,7 +1440,7 @@ function decodeIdentEscapesForUrlCheck(css) {
       continue;
     }
     if (ch === '\\') {
-      const hexMatch = s.slice(i + 1).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
+      const hexMatch = s.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
       if (hexMatch) {
         const cp = Number.parseInt(hexMatch[1], 16);
         const decodedCh = Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
@@ -1546,6 +1547,7 @@ function hasDangerousUnquotedEscape(cssText) {
   // F6 + F9: Reject both literal (`\"`) and hex (`\22`, `\27`, `\2f`, `\7b`, etc.) unquoted escapes
   // that decode to syntax/delimiter/control characters.
   const s = preprocessCssInput(cssText);
+  if (!s.includes('\\')) return false;
   let quote = null;
   let inComment = false;
   for (let i = 0; i < s.length; i++) {
@@ -1576,7 +1578,7 @@ function hasDangerousUnquotedEscape(cssText) {
       continue;
     }
     if (ch === '\\') {
-      const hexMatch = s.slice(i + 1).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
+      const hexMatch = s.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
       if (hexMatch) {
         const cp = Number.parseInt(hexMatch[1], 16);
         if (!Number.isFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return true;
@@ -1596,6 +1598,7 @@ function hasDangerousUnquotedEscape(cssText) {
 
 function hasInvalidUnquotedUrlToken(str) {
   const s = preprocessCssInput(str);
+  if (!/url\(/i.test(s)) return false;
   let quote = null;
   let inComment = false;
   let i = 0;
@@ -1802,13 +1805,13 @@ function hasForbiddenOwnerSiblingSelector(cleanCss) {
   let i = 0;
   const len = cleanCss.length;
   while (i < len) {
-    const braceIdx = findNextTopLevelChar(cleanCss, i, '{');
-    if (braceIdx === -1) break;
-    const semiIdx = findNextTopLevelChar(cleanCss, i, ';');
-    if (semiIdx !== -1 && semiIdx < braceIdx) {
-      i = semiIdx + 1;
+    const delim = findNextTopLevelDelimiter(cleanCss, i);
+    if (!delim) break;
+    if (delim.ch === ';') {
+      i = delim.idx + 1;
       continue;
     }
+    const braceIdx = delim.idx;
     const prelude = cleanCss.slice(i, braceIdx);
     const closeIdx = findMatchingCloseBrace(cleanCss, braceIdx);
     const body = cleanCss.slice(braceIdx + 1, closeIdx);
@@ -1836,13 +1839,13 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
   let i = 0;
   const len = cleanCss.length;
   while (i < len) {
-    const braceIdx = findNextTopLevelChar(cleanCss, i, '{');
-    if (braceIdx === -1) break;
-    const semiIdx = findNextTopLevelChar(cleanCss, i, ';');
-    if (semiIdx !== -1 && semiIdx < braceIdx) {
-      i = semiIdx + 1;
+    const delim = findNextTopLevelDelimiter(cleanCss, i);
+    if (!delim) break;
+    if (delim.ch === ';') {
+      i = delim.idx + 1;
       continue;
     }
+    const braceIdx = delim.idx;
     const prelude = cleanCss.slice(i, braceIdx).trim().toLowerCase();
     const closeIdx = findMatchingCloseBrace(cleanCss, braceIdx);
     const body = cleanCss.slice(braceIdx + 1, closeIdx);
@@ -1868,17 +1871,19 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
   const normalized = preprocessCssInput(cssText);
   const strippedSpace = stripCssComments(normalized, ' ');
   // F8: Verify BOTH pre-strip and space-stripped CSS are syntax-balanced (blocks `//**/*` comment synthesis)
-  if (!validateCssSyntaxBalanced(normalized) || !validateCssSyntaxBalanced(strippedSpace)) {
+  if (!validateCssSyntaxBalanced(normalized) || (strippedSpace !== normalized && !validateCssSyntaxBalanced(strippedSpace))) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
-  const decoded = decodeCssEscapesForCheck(normalized);
+  const strippedCollapsed = stripCssComments(normalized, '');
+  const decoded = decodeCssEscapesRaw(strippedCollapsed);
   // F10: Also check escape-decoded text WITHOUT comment stripping so unquoted `url(http://x/*)` cannot mask escaped keywords
-  const decodedNoStrip = decodeCssEscapesRaw(normalized);
+  const decodedNoStrip = strippedCollapsed === normalized ? decoded : decodeCssEscapesRaw(normalized);
   for (let i = 0; i < DANGEROUS_CSS_PATTERNS.length; i++) {
+    const pat = DANGEROUS_CSS_PATTERNS[i];
     if (
-      DANGEROUS_CSS_PATTERNS[i].test(decoded) ||
-      DANGEROUS_CSS_PATTERNS[i].test(decodedNoStrip) ||
-      DANGEROUS_CSS_PATTERNS[i].test(normalized)
+      pat.test(decoded) ||
+      (decodedNoStrip !== decoded && pat.test(decodedNoStrip)) ||
+      (normalized !== decoded && pat.test(normalized))
     ) {
       return { ok: false, reason: 'ERR_UNSAFE_CSS_CONSTRUCT' };
     }
@@ -1888,16 +1893,15 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
   const identDecoded = decodeIdentEscapesForUrlCheck(normalized);
   if (
     hasInvalidUnquotedUrlToken(normalized) ||
-    hasInvalidUnquotedUrlToken(strippedSpace) ||
-    hasInvalidUnquotedUrlToken(identDecoded) ||
+    (strippedSpace !== normalized && hasInvalidUnquotedUrlToken(strippedSpace)) ||
+    (identDecoded !== normalized && hasInvalidUnquotedUrlToken(identDecoded)) ||
     hasDangerousUnquotedEscape(normalized)
   ) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
   if (scope === 'owner') {
     // S-2: Reject backslash escapes inside @-rule identifiers (prevents @\media / @\6d edia scoping bypass)
-    const strippedCollapsed = stripCssComments(normalized, '');
-    if (/@[^@;{}\s"'()]*\\/.test(strippedSpace) || /@[^@;{}\s"'()]*\\/.test(strippedCollapsed)) {
+    if (/@[^@;{}\s"'()]*\\/.test(strippedSpace) || (strippedCollapsed !== strippedSpace && /@[^@;{}\s"'()]*\\/.test(strippedCollapsed))) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
     // Enforce strict lowercased @-rule allowlist (rejects @scope, @property, @starting-style, @font-face, @container, etc.)
@@ -1908,18 +1912,58 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
       }
     }
     // F7: Paren/bracket-aware sibling-combinator escape check out of owner/body/root (blocks `:is(*, .x) ~ *`)
-    if (hasForbiddenOwnerSiblingSelector(strippedSpace) || hasForbiddenOwnerSiblingSelector(decoded)) {
+    if (
+      hasForbiddenOwnerSiblingSelector(strippedSpace) ||
+      (decoded !== strippedSpace && hasForbiddenOwnerSiblingSelector(decoded))
+    ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SELECTOR' };
     }
     if (
       /(?:&[^&;{}]*[+~]|:\s*has\s*\()/i.test(decoded) ||
       hasForbiddenOwnerNesting(strippedSpace) ||
-      hasForbiddenOwnerNesting(decoded)
+      (decoded !== strippedSpace && hasForbiddenOwnerNesting(decoded))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_NESTING' };
     }
   }
   return { ok: true };
+}
+
+function findNextTopLevelDelimiter(str, startIdx) {
+  // Single-pass top-level scanner stopping at the first `{` or `;` (eliminates O(N^2) EOF scans per rule)
+  let quote = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let i = startIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && (ch === '{' || ch === ';')) {
+      return { idx: i, ch };
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')' && parenDepth > 0) parenDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}' && braceDepth > 0) braceDepth--;
+  }
+  return null;
 }
 
 function findNextTopLevelChar(str, startIdx, targetChar) {
@@ -2046,18 +2090,18 @@ function scopeCssToOwner(cssText, pluginId) {
   }
 
   while (i < len) {
-    const braceIdx = findNextTopLevelChar(clean, i, '{');
-    if (braceIdx === -1) {
+    const delim = findNextTopLevelDelimiter(clean, i);
+    if (!delim) {
       out += clean.slice(i);
       break;
     }
     // S-2: Split top-level `;`-terminated statements (e.g. `@layer a;`) before `{` so subsequent selectors are scoped
-    const semiIdx = findNextTopLevelChar(clean, i, ';');
-    if (semiIdx !== -1 && semiIdx < braceIdx) {
-      out += clean.slice(i, semiIdx + 1);
-      i = semiIdx + 1;
+    if (delim.ch === ';') {
+      out += clean.slice(i, delim.idx + 1);
+      i = delim.idx + 1;
       continue;
     }
+    const braceIdx = delim.idx;
     const prelude = clean.slice(i, braceIdx);
     const closeIdx = findMatchingCloseBrace(clean, braceIdx);
     const body = clean.slice(braceIdx + 1, closeIdx);
@@ -4268,7 +4312,7 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
 });
 
-function buildTokenCss(mode) {
+function buildTokenCssRaw(mode) {
   const isLight = mode === 'light';
   const tokens = isLight ? LIGHT_TOKENS : DARK_TOKENS;
   const keys = _ObjectKeys(tokens);
@@ -4277,6 +4321,15 @@ function buildTokenCss(mode) {
     lines[lines.length] = `  ${keys[i]}: ${tokens[keys[i]]};`;
   }
   return `:host {\n${lines.join('\n')}\n}`;
+}
+
+const DARK_TOKEN_CSS = buildTokenCssRaw('dark');
+const LIGHT_TOKEN_CSS = buildTokenCssRaw('light');
+const DARK_SNAPSHOT = _ObjectFreeze({ mode: 'dark', tokens: DARK_TOKENS });
+const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: 'light', tokens: LIGHT_TOKENS });
+
+function buildTokenCss(mode) {
+  return mode === 'light' ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
 function createThemeAndI18n(doc, win) {
@@ -4332,10 +4385,7 @@ function createThemeAndI18n(doc, win) {
   function getSnapshot() {
     const mode = detectMode();
     currentMode = mode;
-    return _ObjectFreeze({
-      mode,
-      tokens: mode === 'light' ? LIGHT_TOKENS : DARK_TOKENS,
-    });
+    return mode === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
   }
 
   function getLocale() {
@@ -7699,7 +7749,7 @@ function matchesSimpleSelector(el, sel) {
   return _String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
 }
 
-function isInsideExcludedAncestor(el, excludeSelectors) {
+function buildExcludeList(excludeSelectors) {
   const allExcludes = ['[data-addon-host-ignore]', `[${SECTION_GROUP_ATTR}]`, ...DEFAULT_EXCLUDE_ANCESTORS];
   if (_ArrayIsArray(excludeSelectors)) {
     for (let i = 0; i < excludeSelectors.length; i += 1) {
@@ -7708,6 +7758,10 @@ function isInsideExcludedAncestor(el, excludeSelectors) {
       }
     }
   }
+  return allExcludes;
+}
+
+function isInsideExcludedAncestorList(el, allExcludes) {
   let cur = el;
   while (cur && cur.nodeType === 1) {
     for (let i = 0; i < allExcludes.length; i += 1) {
@@ -7718,13 +7772,13 @@ function isInsideExcludedAncestor(el, excludeSelectors) {
   return false;
 }
 
-function matchesHeadingText(rawText, headingTexts, allowCountSuffix) {
+function matchesHeadingText(rawText, headingSet, allowCountSuffix) {
   const txt = normalizeText(rawText);
   if (!txt || txt.length > MAX_LABEL_TEXT_LEN) return false;
-  if (headingTexts.includes(txt)) return true;
+  if (headingSet.has(txt)) return true;
   if (allowCountSuffix !== false) {
     const stripped = stripCountSuffix(txt);
-    if (stripped && headingTexts.includes(stripped)) return true;
+    if (stripped && headingSet.has(stripped)) return true;
   }
   return false;
 }
@@ -7865,15 +7919,14 @@ function resolveTargetMountPoint(doc, targetConfig) {
   if (headingTexts.length === 0 || !root || typeof root.querySelectorAll !== 'function') {
     return null;
   }
+  const headingSet = new _Set(headingTexts);
 
   const labelSelectorStr =
     _ArrayIsArray(targetConfig.labelSelectors) && targetConfig.labelSelectors.length > 0
       ? targetConfig.labelSelectors.filter((s) => typeof s === 'string' && s.trim()).join(', ')
       : DEFAULT_LABEL_SELECTORS;
   const allowCountSuffix = targetConfig.allowCountSuffix !== false;
-  const excludeAncestors = _ArrayIsArray(targetConfig.excludeAncestorSelectors)
-    ? targetConfig.excludeAncestorSelectors
-    : [];
+  const allExcludes = buildExcludeList(targetConfig.excludeAncestorSelectors);
 
   let candidates = [];
   try {
@@ -7885,10 +7938,10 @@ function resolveTargetMountPoint(doc, targetConfig) {
   const matched = [];
   for (let i = 0; i < candidates.length; i += 1) {
     const el = candidates[i];
-    if (!el || isInsideExcludedAncestor(el, excludeAncestors)) continue;
-    if (matchesHeadingText(el.textContent, headingTexts, allowCountSuffix)) {
-      matched.push(el);
-    }
+    if (!el) continue;
+    if (!matchesHeadingText(el.textContent, headingSet, allowCountSuffix)) continue;
+    if (isInsideExcludedAncestorList(el, allExcludes)) continue;
+    matched.push(el);
   }
   if (matched.length === 0) return null;
 
@@ -7996,6 +8049,22 @@ function createSectionActionRegistry(
     styleEl = el;
   }
 
+  function isMountedGroupLive(grp) {
+    if (!grp || !grp.parentNode || grp.isConnected === false || grp.parentNode.isConnected === false) {
+      return false;
+    }
+    const root = doc.body || doc.documentElement;
+    if (root) {
+      let cur = grp.parentNode;
+      while (cur) {
+        if (cur === root) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    return true;
+  }
+
   function isOwnedNode(node) {
     if (!node) return false;
     if (node === styleEl) return true;
@@ -8007,11 +8076,25 @@ function createSectionActionRegistry(
     return false;
   }
 
+  function isMutationIgnoredByTargets(targetNode) {
+    if (isOwnedNode(targetNode)) return true;
+    const activeTargets = new _Set();
+    for (const rec of _MapValues(items)) activeTargets.add(rec.target);
+    for (const target of activeTargets) {
+      const grp = _MapGet(mountedGroups, target);
+      if (isMountedGroupLive(grp)) continue;
+      const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+      const excludes = buildExcludeList(cfg && cfg.excludeAncestorSelectors);
+      if (!isInsideExcludedAncestorList(targetNode, excludes)) return false;
+    }
+    return true;
+  }
+
   function isSelfOnlyMutations(mutations) {
     if (!_ArrayIsArray(mutations) || mutations.length === 0) return false;
     for (let i = 0; i < mutations.length; i += 1) {
       const m = mutations[i];
-      if (!m || !isOwnedNode(m.target)) return false;
+      if (!m || !m.target || !isMutationIgnoredByTargets(m.target)) return false;
     }
     return true;
   }
@@ -8166,46 +8249,48 @@ function createSectionActionRegistry(
       ensureStyle();
 
       for (const [target, targetItems] of byTarget.entries()) {
-        const targetCfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
-        const mount = resolveTargetMountPoint(doc, targetCfg);
-        if (!mount || !mount.container) {
-          removeGroupForTarget(target);
-          continue;
-        }
-
         targetItems.sort((a, b) => {
           if (a.order !== b.order) return a.order - b.order;
           return a.seq - b.seq;
         });
 
         let grp = _MapGet(mountedGroups, target);
-        if (!grp || grp.parentNode !== mount.container) {
-          if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
-            try {
-              grp.parentNode.removeChild(grp);
-            } catch (_e) {}
+        if (!isMountedGroupLive(grp)) {
+          const targetCfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+          const mount = resolveTargetMountPoint(doc, targetCfg);
+          if (!mount || !mount.container) {
+            removeGroupForTarget(target);
+            continue;
           }
-          grp = doc.createElement('span');
-          grp.setAttribute(SECTION_GROUP_ATTR, target);
-          applyShieldAttrs(grp, extraNoTranslateAttributes);
 
-          if (
-            mount.insertPosition === 'before-node' &&
-            mount.referenceNode &&
-            mount.referenceNode.parentNode === mount.container &&
-            typeof mount.container.insertBefore === 'function'
-          ) {
-            mount.container.insertBefore(grp, mount.referenceNode);
-          } else if (
-            (mount.insertPosition === 'before-first-child' || mount.insertPosition === 'prepend') &&
-            mount.container.firstChild &&
-            typeof mount.container.insertBefore === 'function'
-          ) {
-            mount.container.insertBefore(grp, mount.container.firstChild);
-          } else if (typeof mount.container.appendChild === 'function') {
-            mount.container.appendChild(grp);
+          if (!grp || grp.parentNode !== mount.container) {
+            if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
+              try {
+                grp.parentNode.removeChild(grp);
+              } catch (_e) {}
+            }
+            grp = doc.createElement('span');
+            grp.setAttribute(SECTION_GROUP_ATTR, target);
+            applyShieldAttrs(grp, extraNoTranslateAttributes);
+
+            if (
+              mount.insertPosition === 'before-node' &&
+              mount.referenceNode &&
+              mount.referenceNode.parentNode === mount.container &&
+              typeof mount.container.insertBefore === 'function'
+            ) {
+              mount.container.insertBefore(grp, mount.referenceNode);
+            } else if (
+              (mount.insertPosition === 'before-first-child' || mount.insertPosition === 'prepend') &&
+              mount.container.firstChild &&
+              typeof mount.container.insertBefore === 'function'
+            ) {
+              mount.container.insertBefore(grp, mount.container.firstChild);
+            } else if (typeof mount.container.appendChild === 'function') {
+              mount.container.appendChild(grp);
+            }
+            _MapSet(mountedGroups, target, grp);
           }
-          _MapSet(mountedGroups, target, grp);
         }
 
         const desiredButtons = [];
@@ -11013,20 +11098,24 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return norm;
   }
 
+  const NAV_CANDIDATE_SEL = 'button, a, [role="tab"], [role="menuitem"], [role="button"], li, div';
+  const anchorTextToGroup = new Map();
+  for (let g = 0; g < anchorGroups.length; g += 1) {
+    const group = anchorGroups[g];
+    if (!Array.isArray(group)) continue;
+    for (let i = 0; i < group.length; i += 1) {
+      const candidate = normalizeText(group[i]);
+      if (candidate && !anchorTextToGroup.has(candidate)) {
+        anchorTextToGroup.set(candidate, g);
+      }
+    }
+  }
+
   function matchAnchorGroupIndex(text) {
     const norm = normalizeText(text);
     if (!norm || norm.length > 48) return -1;
-    for (let g = 0; g < anchorGroups.length; g += 1) {
-      const group = anchorGroups[g];
-      if (!Array.isArray(group)) continue;
-      for (let i = 0; i < group.length; i += 1) {
-        const candidate = normalizeText(group[i]);
-        if (candidate && norm === candidate) {
-          return g;
-        }
-      }
-    }
-    return -1;
+    const hit = anchorTextToGroup.get(norm);
+    return hit === undefined ? -1 : hit;
   }
 
   function unwrapNavItem(el, groupIdx, stopContainer) {
@@ -11055,7 +11144,6 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function findSettingsSidebarAndContent() {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
-    const NAV_CANDIDATE_SEL = 'button, a, [role="tab"], [role="menuitem"], [role="button"], li, div';
     const candidates = doc.querySelectorAll(NAV_CANDIDATE_SEL);
     const matchedLeaves = [];
 
@@ -11063,10 +11151,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const el = candidates[i];
       if (!el || !el.parentElement) continue;
       if (el.children && el.children.length > 2) continue;
-      if (el.getAttribute && el.getAttribute(NAV_ATTR) === 'true') continue;
-      if (el.closest && el.closest(`[${PANE_ATTR}="true"]`)) continue;
+      if (!el.firstChild && !el.textContent) continue;
       const groupIdx = matchAnchorGroupIndex(el.textContent);
       if (groupIdx === -1) continue;
+      if (el.getAttribute && el.getAttribute(NAV_ATTR) === 'true') continue;
+      if (el.closest && el.closest(`[${PANE_ATTR}="true"]`)) continue;
       // Keep only the innermost matching node so outer wrappers don't shadow actual clickable items
       let hasMatchingChild = false;
       if (el.children && el.children.length > 0 && typeof el.querySelectorAll === 'function') {
@@ -12630,6 +12719,52 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return true;
   }
 
+  function subtreeHasAnchorCandidate(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (
+      typeof node.getAttribute === 'function' &&
+      (node.getAttribute(NAV_ATTR) === 'true' || node.getAttribute('data-addon-host-ignore') === 'true')
+    ) {
+      return false;
+    }
+    if (node.children && node.children.length <= 2 && (node.firstChild || node.textContent)) {
+      if (matchAnchorGroupIndex(node.textContent) !== -1) return true;
+    }
+    if (typeof node.querySelectorAll === 'function') {
+      const desc = node.querySelectorAll(NAV_CANDIDATE_SEL);
+      for (let i = 0; i < desc.length; i += 1) {
+        const d = desc[i];
+        if (!d || (d.children && d.children.length > 2) || (!d.firstChild && !d.textContent)) continue;
+        if (matchAnchorGroupIndex(d.textContent) !== -1) return true;
+      }
+    }
+    return false;
+  }
+
+  function mutationsMayAffectSettingsMount(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return true;
+    if (navElement) {
+      if (!navElement.isConnected || !mountedListParent || !mountedListParent.isConnected) {
+        return true;
+      }
+      return getLanguage() !== mountedLang;
+    }
+    for (let i = 0; i < mutations.length; i += 1) {
+      const m = mutations[i];
+      if (!m) return true;
+      if (m.target && m.target.nodeType === 1 && m.target.children && m.target.children.length <= 2) {
+        if (matchAnchorGroupIndex(m.target.textContent) !== -1) return true;
+      }
+      const added = m.addedNodes;
+      if (added && added.length > 0) {
+        for (let j = 0; j < added.length; j += 1) {
+          if (subtreeHasAnchorCandidate(added[j])) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function scheduleEnsureMount() {
     if (disposed || mountTimer) return;
     mountTimer = setTimeout(() => {
@@ -12671,7 +12806,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
     const observeTarget = doc && (doc.documentElement || doc.body);
     if (MO && observeTarget) {
-      observer = new MO(() => {
+      observer = new MO((mutations) => {
+        if (disposed || mountTimer || !mutationsMayAffectSettingsMount(mutations)) return;
         scheduleEnsureMount();
       });
       observer.observe(observeTarget, {

@@ -142,7 +142,7 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
 });
 
-function buildTokenCss(mode) {
+function buildTokenCssRaw(mode) {
   const isLight = mode === 'light';
   const tokens = isLight ? LIGHT_TOKENS : DARK_TOKENS;
   const keys = _ObjectKeys(tokens);
@@ -151,6 +151,15 @@ function buildTokenCss(mode) {
     lines[lines.length] = `  ${keys[i]}: ${tokens[keys[i]]};`;
   }
   return `:host {\n${lines.join('\n')}\n}`;
+}
+
+const DARK_TOKEN_CSS = buildTokenCssRaw('dark');
+const LIGHT_TOKEN_CSS = buildTokenCssRaw('light');
+const DARK_SNAPSHOT = _ObjectFreeze({ mode: 'dark', tokens: DARK_TOKENS });
+const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: 'light', tokens: LIGHT_TOKENS });
+
+function buildTokenCss(mode) {
+  return mode === 'light' ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
 function createThemeAndI18n(doc, win) {
@@ -206,10 +215,7 @@ function createThemeAndI18n(doc, win) {
   function getSnapshot() {
     const mode = detectMode();
     currentMode = mode;
-    return _ObjectFreeze({
-      mode,
-      tokens: mode === 'light' ? LIGHT_TOKENS : DARK_TOKENS,
-    });
+    return mode === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
   }
 
   function getLocale() {

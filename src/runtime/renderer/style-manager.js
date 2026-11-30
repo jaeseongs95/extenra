@@ -32,7 +32,9 @@ const ALLOWED_OWNER_AT_RULES = new Set([
 
 function preprocessCssInput(css) {
   // F4 (W3C CSS Syntax L3 §3.3): normalize CRLF -> LF, stray CR/FF -> LF, NUL -> U+FFFD
-  return String(css || '')
+  const s = String(css || '');
+  if (!s.includes('\r') && !s.includes('\f') && !s.includes('\0')) return s;
+  return s
     .replace(/\r\n/g, '\n')
     .replace(/[\r\f]/g, '\n')
     .replaceAll('\0', '\uFFFD');
@@ -41,9 +43,10 @@ function preprocessCssInput(css) {
 function stripCssComments(css, replacement = ' ') {
   // F8: Default to `' '` (token separator) so `//**/*` NEVER coalesces into a live `/*` comment.
   // Callers checking keyword smuggling (`@im/**/port`) explicitly pass `''`.
+  const s = preprocessCssInput(css);
+  if (!s.includes('/*')) return s;
   let out = '';
   let quote = null;
-  const s = preprocessCssInput(css);
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     const next = s[i + 1];
@@ -79,7 +82,9 @@ function stripCssComments(css, replacement = ' ') {
 }
 
 function decodeCssEscapesRaw(s) {
-  return preprocessCssInput(s)
+  const normalized = preprocessCssInput(s);
+  if (!normalized.includes('\\')) return normalized;
+  return normalized
     .replace(/\\\n/g, '')
     .replace(/\\([0-9a-fA-F]{1,6})[ \t\n]?/g, (_m, hex) => {
       const cp = Number.parseInt(hex, 16);
@@ -93,14 +98,10 @@ function decodeCssEscapesRaw(s) {
     .replace(/\\([^\n0-9a-fA-F])/g, '$1');
 }
 
-function decodeCssEscapesForCheck(css) {
-  // S-2 + F4: Preprocess CRLF/CR/FF per CSS Syntax L3 §3.3, collapse comments (`''`) for `@im/**/port`, then decode escapes
-  return decodeCssEscapesRaw(stripCssComments(preprocessCssInput(css), ''));
-}
-
 function decodeIdentEscapesForUrlCheck(css) {
   // F9: Decode ONLY ASCII ident escapes ([a-zA-Z0-9_-]) outside strings so hex quotes (\22/\27) NEVER synthesize string delimiters
   const s = preprocessCssInput(css);
+  if (!s.includes('\\')) return s;
   let out = '';
   let quote = null;
   let inComment = false;
@@ -137,7 +138,7 @@ function decodeIdentEscapesForUrlCheck(css) {
       continue;
     }
     if (ch === '\\') {
-      const hexMatch = s.slice(i + 1).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
+      const hexMatch = s.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
       if (hexMatch) {
         const cp = Number.parseInt(hexMatch[1], 16);
         const decodedCh = Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
@@ -244,6 +245,7 @@ function hasDangerousUnquotedEscape(cssText) {
   // F6 + F9: Reject both literal (`\"`) and hex (`\22`, `\27`, `\2f`, `\7b`, etc.) unquoted escapes
   // that decode to syntax/delimiter/control characters.
   const s = preprocessCssInput(cssText);
+  if (!s.includes('\\')) return false;
   let quote = null;
   let inComment = false;
   for (let i = 0; i < s.length; i++) {
@@ -274,7 +276,7 @@ function hasDangerousUnquotedEscape(cssText) {
       continue;
     }
     if (ch === '\\') {
-      const hexMatch = s.slice(i + 1).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
+      const hexMatch = s.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
       if (hexMatch) {
         const cp = Number.parseInt(hexMatch[1], 16);
         if (!Number.isFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return true;
@@ -294,6 +296,7 @@ function hasDangerousUnquotedEscape(cssText) {
 
 function hasInvalidUnquotedUrlToken(str) {
   const s = preprocessCssInput(str);
+  if (!/url\(/i.test(s)) return false;
   let quote = null;
   let inComment = false;
   let i = 0;
@@ -500,13 +503,13 @@ function hasForbiddenOwnerSiblingSelector(cleanCss) {
   let i = 0;
   const len = cleanCss.length;
   while (i < len) {
-    const braceIdx = findNextTopLevelChar(cleanCss, i, '{');
-    if (braceIdx === -1) break;
-    const semiIdx = findNextTopLevelChar(cleanCss, i, ';');
-    if (semiIdx !== -1 && semiIdx < braceIdx) {
-      i = semiIdx + 1;
+    const delim = findNextTopLevelDelimiter(cleanCss, i);
+    if (!delim) break;
+    if (delim.ch === ';') {
+      i = delim.idx + 1;
       continue;
     }
+    const braceIdx = delim.idx;
     const prelude = cleanCss.slice(i, braceIdx);
     const closeIdx = findMatchingCloseBrace(cleanCss, braceIdx);
     const body = cleanCss.slice(braceIdx + 1, closeIdx);
@@ -534,13 +537,13 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
   let i = 0;
   const len = cleanCss.length;
   while (i < len) {
-    const braceIdx = findNextTopLevelChar(cleanCss, i, '{');
-    if (braceIdx === -1) break;
-    const semiIdx = findNextTopLevelChar(cleanCss, i, ';');
-    if (semiIdx !== -1 && semiIdx < braceIdx) {
-      i = semiIdx + 1;
+    const delim = findNextTopLevelDelimiter(cleanCss, i);
+    if (!delim) break;
+    if (delim.ch === ';') {
+      i = delim.idx + 1;
       continue;
     }
+    const braceIdx = delim.idx;
     const prelude = cleanCss.slice(i, braceIdx).trim().toLowerCase();
     const closeIdx = findMatchingCloseBrace(cleanCss, braceIdx);
     const body = cleanCss.slice(braceIdx + 1, closeIdx);
@@ -566,17 +569,19 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
   const normalized = preprocessCssInput(cssText);
   const strippedSpace = stripCssComments(normalized, ' ');
   // F8: Verify BOTH pre-strip and space-stripped CSS are syntax-balanced (blocks `//**/*` comment synthesis)
-  if (!validateCssSyntaxBalanced(normalized) || !validateCssSyntaxBalanced(strippedSpace)) {
+  if (!validateCssSyntaxBalanced(normalized) || (strippedSpace !== normalized && !validateCssSyntaxBalanced(strippedSpace))) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
-  const decoded = decodeCssEscapesForCheck(normalized);
+  const strippedCollapsed = stripCssComments(normalized, '');
+  const decoded = decodeCssEscapesRaw(strippedCollapsed);
   // F10: Also check escape-decoded text WITHOUT comment stripping so unquoted `url(http://x/*)` cannot mask escaped keywords
-  const decodedNoStrip = decodeCssEscapesRaw(normalized);
+  const decodedNoStrip = strippedCollapsed === normalized ? decoded : decodeCssEscapesRaw(normalized);
   for (let i = 0; i < DANGEROUS_CSS_PATTERNS.length; i++) {
+    const pat = DANGEROUS_CSS_PATTERNS[i];
     if (
-      DANGEROUS_CSS_PATTERNS[i].test(decoded) ||
-      DANGEROUS_CSS_PATTERNS[i].test(decodedNoStrip) ||
-      DANGEROUS_CSS_PATTERNS[i].test(normalized)
+      pat.test(decoded) ||
+      (decodedNoStrip !== decoded && pat.test(decodedNoStrip)) ||
+      (normalized !== decoded && pat.test(normalized))
     ) {
       return { ok: false, reason: 'ERR_UNSAFE_CSS_CONSTRUCT' };
     }
@@ -586,16 +591,15 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
   const identDecoded = decodeIdentEscapesForUrlCheck(normalized);
   if (
     hasInvalidUnquotedUrlToken(normalized) ||
-    hasInvalidUnquotedUrlToken(strippedSpace) ||
-    hasInvalidUnquotedUrlToken(identDecoded) ||
+    (strippedSpace !== normalized && hasInvalidUnquotedUrlToken(strippedSpace)) ||
+    (identDecoded !== normalized && hasInvalidUnquotedUrlToken(identDecoded)) ||
     hasDangerousUnquotedEscape(normalized)
   ) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
   if (scope === 'owner') {
     // S-2: Reject backslash escapes inside @-rule identifiers (prevents @\media / @\6d edia scoping bypass)
-    const strippedCollapsed = stripCssComments(normalized, '');
-    if (/@[^@;{}\s"'()]*\\/.test(strippedSpace) || /@[^@;{}\s"'()]*\\/.test(strippedCollapsed)) {
+    if (/@[^@;{}\s"'()]*\\/.test(strippedSpace) || (strippedCollapsed !== strippedSpace && /@[^@;{}\s"'()]*\\/.test(strippedCollapsed))) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
     // Enforce strict lowercased @-rule allowlist (rejects @scope, @property, @starting-style, @font-face, @container, etc.)
@@ -606,18 +610,58 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
       }
     }
     // F7: Paren/bracket-aware sibling-combinator escape check out of owner/body/root (blocks `:is(*, .x) ~ *`)
-    if (hasForbiddenOwnerSiblingSelector(strippedSpace) || hasForbiddenOwnerSiblingSelector(decoded)) {
+    if (
+      hasForbiddenOwnerSiblingSelector(strippedSpace) ||
+      (decoded !== strippedSpace && hasForbiddenOwnerSiblingSelector(decoded))
+    ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SELECTOR' };
     }
     if (
       /(?:&[^&;{}]*[+~]|:\s*has\s*\()/i.test(decoded) ||
       hasForbiddenOwnerNesting(strippedSpace) ||
-      hasForbiddenOwnerNesting(decoded)
+      (decoded !== strippedSpace && hasForbiddenOwnerNesting(decoded))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_NESTING' };
     }
   }
   return { ok: true };
+}
+
+function findNextTopLevelDelimiter(str, startIdx) {
+  // Single-pass top-level scanner stopping at the first `{` or `;` (eliminates O(N^2) EOF scans per rule)
+  let quote = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let i = startIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && (ch === '{' || ch === ';')) {
+      return { idx: i, ch };
+    }
+    if (ch === '(') parenDepth++;
+    else if (ch === ')' && parenDepth > 0) parenDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}' && braceDepth > 0) braceDepth--;
+  }
+  return null;
 }
 
 function findNextTopLevelChar(str, startIdx, targetChar) {
@@ -744,18 +788,18 @@ function scopeCssToOwner(cssText, pluginId) {
   }
 
   while (i < len) {
-    const braceIdx = findNextTopLevelChar(clean, i, '{');
-    if (braceIdx === -1) {
+    const delim = findNextTopLevelDelimiter(clean, i);
+    if (!delim) {
       out += clean.slice(i);
       break;
     }
     // S-2: Split top-level `;`-terminated statements (e.g. `@layer a;`) before `{` so subsequent selectors are scoped
-    const semiIdx = findNextTopLevelChar(clean, i, ';');
-    if (semiIdx !== -1 && semiIdx < braceIdx) {
-      out += clean.slice(i, semiIdx + 1);
-      i = semiIdx + 1;
+    if (delim.ch === ';') {
+      out += clean.slice(i, delim.idx + 1);
+      i = delim.idx + 1;
       continue;
     }
+    const braceIdx = delim.idx;
     const prelude = clean.slice(i, braceIdx);
     const closeIdx = findMatchingCloseBrace(clean, braceIdx);
     const body = clean.slice(braceIdx + 1, closeIdx);

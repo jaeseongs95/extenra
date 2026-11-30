@@ -1194,20 +1194,24 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return norm;
   }
 
+  const NAV_CANDIDATE_SEL = 'button, a, [role="tab"], [role="menuitem"], [role="button"], li, div';
+  const anchorTextToGroup = new Map();
+  for (let g = 0; g < anchorGroups.length; g += 1) {
+    const group = anchorGroups[g];
+    if (!Array.isArray(group)) continue;
+    for (let i = 0; i < group.length; i += 1) {
+      const candidate = normalizeText(group[i]);
+      if (candidate && !anchorTextToGroup.has(candidate)) {
+        anchorTextToGroup.set(candidate, g);
+      }
+    }
+  }
+
   function matchAnchorGroupIndex(text) {
     const norm = normalizeText(text);
     if (!norm || norm.length > 48) return -1;
-    for (let g = 0; g < anchorGroups.length; g += 1) {
-      const group = anchorGroups[g];
-      if (!Array.isArray(group)) continue;
-      for (let i = 0; i < group.length; i += 1) {
-        const candidate = normalizeText(group[i]);
-        if (candidate && norm === candidate) {
-          return g;
-        }
-      }
-    }
-    return -1;
+    const hit = anchorTextToGroup.get(norm);
+    return hit === undefined ? -1 : hit;
   }
 
   function unwrapNavItem(el, groupIdx, stopContainer) {
@@ -1236,7 +1240,6 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function findSettingsSidebarAndContent() {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
-    const NAV_CANDIDATE_SEL = 'button, a, [role="tab"], [role="menuitem"], [role="button"], li, div';
     const candidates = doc.querySelectorAll(NAV_CANDIDATE_SEL);
     const matchedLeaves = [];
 
@@ -1244,10 +1247,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const el = candidates[i];
       if (!el || !el.parentElement) continue;
       if (el.children && el.children.length > 2) continue;
-      if (el.getAttribute && el.getAttribute(NAV_ATTR) === 'true') continue;
-      if (el.closest && el.closest(`[${PANE_ATTR}="true"]`)) continue;
+      if (!el.firstChild && !el.textContent) continue;
       const groupIdx = matchAnchorGroupIndex(el.textContent);
       if (groupIdx === -1) continue;
+      if (el.getAttribute && el.getAttribute(NAV_ATTR) === 'true') continue;
+      if (el.closest && el.closest(`[${PANE_ATTR}="true"]`)) continue;
       // Keep only the innermost matching node so outer wrappers don't shadow actual clickable items
       let hasMatchingChild = false;
       if (el.children && el.children.length > 0 && typeof el.querySelectorAll === 'function') {
@@ -2811,6 +2815,52 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return true;
   }
 
+  function subtreeHasAnchorCandidate(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (
+      typeof node.getAttribute === 'function' &&
+      (node.getAttribute(NAV_ATTR) === 'true' || node.getAttribute('data-addon-host-ignore') === 'true')
+    ) {
+      return false;
+    }
+    if (node.children && node.children.length <= 2 && (node.firstChild || node.textContent)) {
+      if (matchAnchorGroupIndex(node.textContent) !== -1) return true;
+    }
+    if (typeof node.querySelectorAll === 'function') {
+      const desc = node.querySelectorAll(NAV_CANDIDATE_SEL);
+      for (let i = 0; i < desc.length; i += 1) {
+        const d = desc[i];
+        if (!d || (d.children && d.children.length > 2) || (!d.firstChild && !d.textContent)) continue;
+        if (matchAnchorGroupIndex(d.textContent) !== -1) return true;
+      }
+    }
+    return false;
+  }
+
+  function mutationsMayAffectSettingsMount(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return true;
+    if (navElement) {
+      if (!navElement.isConnected || !mountedListParent || !mountedListParent.isConnected) {
+        return true;
+      }
+      return getLanguage() !== mountedLang;
+    }
+    for (let i = 0; i < mutations.length; i += 1) {
+      const m = mutations[i];
+      if (!m) return true;
+      if (m.target && m.target.nodeType === 1 && m.target.children && m.target.children.length <= 2) {
+        if (matchAnchorGroupIndex(m.target.textContent) !== -1) return true;
+      }
+      const added = m.addedNodes;
+      if (added && added.length > 0) {
+        for (let j = 0; j < added.length; j += 1) {
+          if (subtreeHasAnchorCandidate(added[j])) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function scheduleEnsureMount() {
     if (disposed || mountTimer) return;
     mountTimer = setTimeout(() => {
@@ -2852,7 +2902,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
     const observeTarget = doc && (doc.documentElement || doc.body);
     if (MO && observeTarget) {
-      observer = new MO(() => {
+      observer = new MO((mutations) => {
+        if (disposed || mountTimer || !mutationsMayAffectSettingsMount(mutations)) return;
         scheduleEnsureMount();
       });
       observer.observe(observeTarget, {
