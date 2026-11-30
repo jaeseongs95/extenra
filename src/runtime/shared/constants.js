@@ -19,6 +19,7 @@ const IPC_CHANNELS = Object.freeze({
   SAVE_SETTINGS: 'addon-host:v2:save-settings',
   CONFIG_READ: 'addon-host:v2:config-read',
   CONFIG_WRITE: 'addon-host:v2:config-write',
+  CONFIG_REFRESH: 'addon-host:v2:config-refresh',
   HOST_ADMIN_STATE: 'addon-host:v2:host-admin-state',
   HOST_ADMIN_SET_REMOTE_PREF: 'addon-host:v2:host-admin-set-remote-pref',
   HOST_ADMIN_SET_HOST_LOCALE: 'addon-host:v3:host-admin-set-host-locale',

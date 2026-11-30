@@ -308,7 +308,14 @@ export interface AddonContextV3 {
   readonly configBridge?: {
     readonly scopes: ReadonlyArray<{ readonly scopeId: string; readonly access: 'ro' | 'rw'; readonly maxBytes: number }>;
     read(scopeId: string): Promise<Record<string, unknown>>;
-    write(scopeId: string, nextDataOrRawJson: Record<string, unknown> | string, opts?: { expectedSha256?: string | null }): Promise<Record<string, unknown>>;
+    write(
+      scopeId: string,
+      nextDataOrRawJson: Record<string, unknown> | string,
+      opts?: { expectedSha256?: string | null }
+    ): Promise<Record<string, unknown> & { hostRefreshed?: boolean; hostRefreshReason?: string | null }>;
+    refresh?(
+      scopeId: string
+    ): Promise<{ ok: boolean; scopeId: string; hostRefreshed: boolean; hostRefreshReason: string | null; reason: string | null }>;
   };
   readonly settingsBridge?: {
     getSettings(): Record<string, unknown> | null;
@@ -377,7 +384,11 @@ export interface TestHostOptions {
   remoteBridgeConnected?: boolean;
   uiSectionTargets?: Record<string, { rootSelectors?: string[]; headingTexts?: string[]; containerSelectors?: string[]; insertPosition?: 'before-first-child' | 'append' | 'prepend' }>;
   netHandler?: (pluginId: string, url: string, init?: Record<string, unknown>) => Promise<NetFetchResponse> | NetFetchResponse;
-  configScopes?: Record<string, { data: Record<string, unknown>; sha256?: string }>;
+  configScopes?: Record<string, { data: Record<string, unknown>; sha256?: string; hostRefreshed?: boolean; hostRefreshReason?: string | null }>;
+  onConfigScopeRefresh?: (
+    scopeId: string,
+    meta: { pluginId: string; kind: 'write' | 'refresh' }
+  ) => { hostRefreshed: boolean; hostRefreshReason?: string | null } | null | undefined | Promise<{ hostRefreshed: boolean; hostRefreshReason?: string | null } | null | undefined>;
   initialSettings?: Record<string, Record<string, unknown>>;
 }
 

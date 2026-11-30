@@ -112,6 +112,14 @@ function resolveAntigravityConfigScopes(paths = {}) {
       maxBackups: 10,
       allowRawRecovery: true,
       ancestorSymlinkDepth: 2,
+      postWriteRpc: Object.freeze({
+        modules: Object.freeze(['languageServer.js', 'authBootstrap.js']),
+        portFns: Object.freeze(['getLsPort', 'getActiveLsPort']),
+        csrfFns: Object.freeze(['getLsCsrfToken', 'getActiveLsCsrfToken']),
+        csrfHeader: 'x-codeium-csrf-token',
+        rpcPath: '/exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+        body: Object.freeze({ shallow: false }),
+      }),
     }),
     'antigravity:plugin-mcp-configs': Object.freeze({
       kind: 'plugin-files',
