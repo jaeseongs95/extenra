@@ -384,43 +384,61 @@ test('TC-COV90-RC04: remote-bootstrap drawer bridge connect/manual-connect/disco
       removeEventListener(t, fn) { if (listeners.has(t)) listeners.get(t).delete(fn); },
       dispatchEvent(ev) { const s = listeners.get(ev && ev.type); if (s) for (const fn of Array.from(s)) fn(ev); },
       attachShadow() { el.shadowRoot = makeMockEl('shadow-root'); return el.shadowRoot; },
-      querySelector(sel) {
+      querySelectorAll(sel) {
+        const out = [];
         const attrM = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(sel);
+        const matchNode = (c) => {
+          if (!c || c.nodeType !== 1) return false;
+          if (sel.startsWith('#')) return c.getAttribute && c.getAttribute('id') === sel.slice(1);
+          if (sel.startsWith('.')) return String((c.getAttribute && c.getAttribute('class')) || c.className || '').split(/\s+/).includes(sel.slice(1));
+          if (attrM) {
+            const v = c.getAttribute && c.getAttribute(attrM[1]);
+            return v !== null && (attrM[2] === undefined || v === attrM[2]);
+          }
+          return String(c.tagName || '').toLowerCase() === sel.toLowerCase();
+        };
         const walk = (n) => {
           for (const c of n.childNodes || []) {
-            if (attrM) {
-              const v = c.getAttribute && c.getAttribute(attrM[1]);
-              if (v !== null && (attrM[2] === undefined || v === attrM[2])) return c;
-            }
-            const sub = walk(c);
-            if (sub) return sub;
+            if (matchNode(c)) out.push(c);
+            walk(c);
           }
-          return null;
         };
-        return walk(el);
+        walk(el);
+        return out;
+      },
+      querySelector(sel) {
+        return el.querySelectorAll(sel)[0] || null;
       },
     };
     return el;
   }
 
+  const docListeners = new Map();
   const doc = {
     documentElement: makeMockEl('html'),
     head: makeMockEl('head'),
     body: makeMockEl('body'),
     createElement: (t) => makeMockEl(t),
     createTextNode: (t) => ({ nodeType: 3, textContent: String(t || '') }),
-    getElementById: (id) => doc.body.querySelector(`[id="${id}"]`),
+    getElementById: (id) => doc.body.querySelector(`#${id}`),
     querySelector: (s) => doc.body.querySelector(s),
-    querySelectorAll: () => [],
-    addEventListener() {},
-    removeEventListener() {},
+    querySelectorAll: (s) => doc.body.querySelectorAll(s),
+    addEventListener(t, fn) {
+      if (!docListeners.has(t)) docListeners.set(t, new Set());
+      docListeners.get(t).add(fn);
+    },
+    removeEventListener(t, fn) {
+      if (docListeners.has(t)) docListeners.get(t).delete(fn);
+    },
   };
   doc.documentElement.appendChild(doc.head);
   doc.documentElement.appendChild(doc.body);
 
   let mode = 'ok';
   let connected = false;
+  let fetchCalls = 0;
   const fakeFetch = async () => {
+    fetchCalls += 1;
     if (mode === 'ok') {
       connected = true;
       return {
@@ -434,17 +452,24 @@ test('TC-COV90-RC04: remote-bootstrap drawer bridge connect/manual-connect/disco
     }
     throw new Error('NET_DOWN');
   };
+  const winListeners = new Map();
   const win = {
     document: doc,
     location: { href: 'https://antigravity.google.com/', origin: 'https://antigravity.google.com', protocol: 'https:', hostname: 'antigravity.google.com' },
     innerWidth: 1280,
     innerHeight: 800,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(t, fn) {
+      if (!winListeners.has(t)) winListeners.set(t, new Set());
+      winListeners.get(t).add(fn);
+    },
+    removeEventListener(t, fn) {
+      if (winListeners.has(t)) winListeners.get(t).delete(fn);
+    },
     crypto: globalThis.crypto,
     fetch: fakeFetch,
   };
 
+  const remoteTransport = createRemoteHostTransport({ win, fetchFn: fakeFetch });
   const boot = await bootRemoteWebHost({
     doc,
     win,
@@ -458,56 +483,159 @@ test('TC-COV90-RC04: remote-bootstrap drawer bridge connect/manual-connect/disco
       uiSurfaces: {},
     },
     packedAddons: [],
-    remoteTransport: createRemoteHostTransport({ win, fetchFn: fakeFetch }),
+    remoteTransport,
   });
   assert.equal(boot.ok, true);
-  // Open drawer by clicking the launcher pill in shadowRoot
-  const drawerHost = doc.body.querySelector('[data-addon-host-remote-drawer="1"]') || doc.body.childNodes.find((c) => c.shadowRoot);
-  if (drawerHost && drawerHost.shadowRoot) {
-    const toggleBtn = drawerHost.shadowRoot.querySelector('[data-rah-toggle="1"]') || drawerHost.shadowRoot.querySelector('[aria-expanded]');
-    if (toggleBtn) toggleBtn.dispatchEvent({ type: 'click', isTrusted: true });
 
-    const pairInput = drawerHost.shadowRoot.querySelector('[data-rah-bridge-pairing-input="1"]');
-    const connectBtn = drawerHost.shadowRoot.querySelector('[data-rah-bridge-connect="1"]');
-    const urlInput = drawerHost.shadowRoot.querySelector('[data-rah-bridge-url-input="1"]');
-    const tokInput = drawerHost.shadowRoot.querySelector('[data-rah-bridge-token-input="1"]');
-    const manualBtn = drawerHost.shadowRoot.querySelector('[data-rah-bridge-manual-connect="1"]');
-    if (connectBtn && pairInput) {
-      connectBtn.dispatchEvent({ type: 'click', isTrusted: false });
-      pairInput.value = '';
-      connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      mode = 'fail';
-      pairInput.value = 'agb1.invalid';
-      connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      await new Promise((r) => setTimeout(r, 20));
-      mode = 'throw';
-      const validPair = 'ag-bridge-v1:' + Buffer.from(JSON.stringify({ v: 1, url: 'http://127.0.0.1:19384', token: 'a'.repeat(64) })).toString('base64url');
-      pairInput.value = validPair;
-      connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      await new Promise((r) => setTimeout(r, 20));
-      mode = 'ok';
-      pairInput.value = validPair;
-      connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    if (manualBtn && urlInput && tokInput) {
-      manualBtn.dispatchEvent({ type: 'click', isTrusted: false });
-      urlInput.value = 'http://127.0.0.1:19384';
-      tokInput.value = 'b'.repeat(64);
-      mode = 'fail';
-      manualBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      await new Promise((r) => setTimeout(r, 20));
-      mode = 'throw';
-      manualBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      await new Promise((r) => setTimeout(r, 20));
-      mode = 'ok';
-      manualBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    const discBtn = drawerHost.shadowRoot.querySelector('[data-rah-bridge-disconnect="1"]');
-    if (discBtn) discBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  }
-  assert.equal(typeof connected, 'boolean');
+  // Open drawer by clicking the real launcher pill in #remote-addon-host-drawer-root shadowRoot
+  const drawerHost = doc.getElementById('remote-addon-host-drawer-root');
+  assert.ok(drawerHost);
+  assert.ok(drawerHost.shadowRoot);
+  const sr = drawerHost.shadowRoot;
+
+  const drawerPanel = sr.querySelector('#rah-drawer-panel');
+  const pillBtn = sr.querySelector('.rah-pill');
+  assert.ok(drawerPanel);
+  assert.ok(pillBtn);
+  assert.equal(pillBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(drawerPanel.hasAttribute('hidden'), true);
+  pillBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(pillBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(drawerPanel.hasAttribute('hidden'), false);
+
+  // Switch to the Host Bridge tab and verify pane visibility transition
+  const bridgeTab = sr.querySelectorAll('[role="tab"]').find((tab) => tab.textContent === 'Host Bridge');
+  const bridgePane = sr.querySelector('[data-rah-pane="bridge"]');
+  assert.ok(bridgeTab);
+  assert.ok(bridgePane);
+  assert.equal(bridgePane.hasAttribute('hidden'), true);
+  bridgeTab.dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(bridgeTab.getAttribute('aria-selected'), 'true');
+  assert.equal(bridgePane.hasAttribute('hidden'), false);
+
+  const initialStatus = sr.querySelector('[data-rah-bridge-status]');
+  assert.ok(initialStatus);
+  assert.equal(initialStatus.getAttribute('data-rah-bridge-status'), 'disconnected');
+  assert.equal(connected, false);
+
+  // Pairing code flow: untrusted ignored -> empty rejected -> invalid format -> network throw -> valid ok
+  const pairInput = sr.querySelector('[data-rah-bridge-pairing-input="1"]');
+  const connectBtn = sr.querySelector('[data-rah-bridge-connect="1"]');
+  const errEl = sr.querySelector('[data-rah-bridge-error="1"]');
+  assert.ok(pairInput);
+  assert.ok(connectBtn);
+  assert.ok(errEl);
+  assert.equal(errEl.hasAttribute('hidden'), true);
+
+  connectBtn.dispatchEvent({ type: 'click', isTrusted: false });
+  assert.equal(errEl.hasAttribute('hidden'), true);
+  assert.equal(fetchCalls, 0);
+
+  pairInput.value = '';
+  connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(errEl.hasAttribute('hidden'), false);
+  assert.equal(errEl.textContent, 'ERR_INVALID_PAIRING_CODE');
+
+  mode = 'fail';
+  pairInput.value = 'agb1.invalid';
+  connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').hasAttribute('hidden'), false);
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').textContent, 'ERR_INVALID_PAIRING_CODE');
+  assert.equal(connected, false);
+
+  const sampleHexA = 'a'.repeat(64);
+  const validPair = 'ag-bridge-v1:' + Buffer.from(JSON.stringify({ v: 1, url: 'http://127.0.0.1:19384', token: sampleHexA })).toString('base64url');
+  mode = 'throw';
+  const pairInputThrow = sr.querySelector('[data-rah-bridge-pairing-input="1"]');
+  const connectBtnThrow = sr.querySelector('[data-rah-bridge-connect="1"]');
+  assert.ok(pairInputThrow);
+  assert.ok(connectBtnThrow);
+  pairInputThrow.value = validPair;
+  connectBtnThrow.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(connected, false);
+  assert.equal(remoteTransport.isConnected(), false);
+  assert.equal(sr.querySelector('[data-rah-bridge-status]').getAttribute('data-rah-bridge-status'), 'disconnected');
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').hasAttribute('hidden'), false);
+
+  mode = 'ok';
+  const pairInputOk = sr.querySelector('[data-rah-bridge-pairing-input="1"]');
+  const connectBtnOk = sr.querySelector('[data-rah-bridge-connect="1"]');
+  assert.ok(pairInputOk);
+  assert.ok(connectBtnOk);
+  pairInputOk.value = validPair;
+  connectBtnOk.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(connected, true);
+  assert.equal(remoteTransport.isConnected(), true);
+  assert.equal(sr.querySelector('[data-rah-bridge-status]').getAttribute('data-rah-bridge-status'), 'connected');
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').hasAttribute('hidden'), true);
+
+  // Manual URL & auth-key flow: untrusted ignored -> 401 fail -> network throw -> valid ok
+  const sampleHexB = 'b'.repeat(64);
+  const urlInput = sr.querySelector('[data-rah-bridge-url-input="1"]');
+  const tokInput = sr.querySelector('[data-rah-bridge-token-input="1"]');
+  const manualBtn = sr.querySelector('[data-rah-bridge-manual-connect="1"]');
+  assert.ok(urlInput);
+  assert.ok(tokInput);
+  assert.ok(manualBtn);
+
+  const callsBeforeUntrusted = fetchCalls;
+  manualBtn.dispatchEvent({ type: 'click', isTrusted: false });
+  assert.equal(fetchCalls, callsBeforeUntrusted);
+
+  urlInput.value = 'http://127.0.0.1:19384';
+  tokInput.value = sampleHexB;
+  mode = 'fail';
+  manualBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').hasAttribute('hidden'), false);
+
+  const urlInputThrow = sr.querySelector('[data-rah-bridge-url-input="1"]');
+  const tokInputThrow = sr.querySelector('[data-rah-bridge-token-input="1"]');
+  const manualBtnThrow = sr.querySelector('[data-rah-bridge-manual-connect="1"]');
+  assert.ok(urlInputThrow);
+  assert.ok(tokInputThrow);
+  assert.ok(manualBtnThrow);
+  urlInputThrow.value = 'http://127.0.0.1:19384';
+  tokInputThrow.value = sampleHexB;
+  mode = 'throw';
+  manualBtnThrow.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').hasAttribute('hidden'), false);
+
+  const urlInputOk = sr.querySelector('[data-rah-bridge-url-input="1"]');
+  const tokInputOk = sr.querySelector('[data-rah-bridge-token-input="1"]');
+  const manualBtnOk = sr.querySelector('[data-rah-bridge-manual-connect="1"]');
+  assert.ok(urlInputOk);
+  assert.ok(tokInputOk);
+  assert.ok(manualBtnOk);
+  urlInputOk.value = 'http://127.0.0.1:19384';
+  tokInputOk.value = sampleHexB;
+  mode = 'ok';
+  manualBtnOk.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(remoteTransport.isConnected(), true);
+  assert.equal(sr.querySelector('[data-rah-bridge-status]').getAttribute('data-rah-bridge-status'), 'connected');
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').hasAttribute('hidden'), true);
+
+  // Test Connection and Disconnect controls
+  const testBtn = sr.querySelector('[data-rah-bridge-test="1"]');
+  assert.ok(testBtn);
+  const callsBeforePing = fetchCalls;
+  testBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetchCalls, callsBeforePing + 1);
+  assert.equal(remoteTransport.isConnected(), true);
+
+  const discBtn = sr.querySelector('[data-rah-bridge-disconnect="1"]');
+  assert.ok(discBtn);
+  discBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(remoteTransport.isConnected(), false);
+  assert.equal(sr.querySelector('[data-rah-bridge-status]').getAttribute('data-rah-bridge-status'), 'disconnected');
+  assert.equal(sr.querySelector('[data-rah-bridge-disconnect="1"]'), null);
+  assert.equal(connected, true);
   boot.controller.dispose();
 });
 
@@ -670,12 +798,18 @@ test('TC-COV90-RC06: remote-host-bridge/transport helpers, pairing parser, and f
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-rc06-'));
   try {
     // 1. remote-host-bridge helpers & edge cases
-    assert.ok(redactSecrets('Authorization: Bearer secret1234567890').includes('[REDACTED]') || typeof redactSecrets('abc') === 'string');
+    const redacted = redactSecrets('Authorization: Bearer demoToken1234567890');
+    assert.ok(redacted.includes('[REDACTED]'));
+    assert.equal(redacted.includes('demoToken1234567890'), false);
+    assert.equal(redactSecrets('abc'), 'abc');
     assert.equal(parseSafeJsonObject('{bad').ok, false);
     assert.equal(parseSafeJsonObject('[1,2]').ok, false);
     assert.equal(parseSafeJsonObject('{"__proto__":{"a":1}}').ok, false);
     assert.equal(parseSafeJsonObject('{"a":1}').ok, true);
-    assert.equal(typeof deterministicHexDigest('hello'), 'string');
+    const digestHello = deterministicHexDigest('hello');
+    assert.match(digestHello, /^[0-9a-f]{64}$/);
+    assert.equal(deterministicHexDigest('hello'), digestHello);
+    assert.notEqual(deterministicHexDigest('world'), digestHello);
 
     const gmMap = new Map([['remote-addon-host:v2:settings:p1', '{corrupt']]);
     const bEdge = createRemoteHostBridge({
@@ -705,8 +839,9 @@ test('TC-COV90-RC06: remote-host-bridge/transport helpers, pairing parser, and f
     const goodCode = 'ag-bridge-v1:' + Buffer.from(JSON.stringify({ v: 1, url: 'http://127.0.0.1:19384', token: 'a'.repeat(40) })).toString('base64url');
     assert.equal(parsePairingCode(goodCode).ok, true);
 
+    const sampleHexC = 'a'.repeat(40);
     const asyncStore = new Map([
-      ['remote-addon-host:v3:bridge-config', JSON.stringify({ baseUrl: 'http://127.0.0.1:19384', token: 'a'.repeat(40) })],
+      ['remote-addon-host:v2:__host__:remote-bridge-config', JSON.stringify({ v: 1, baseUrl: 'http://127.0.0.1:19384', token: sampleHexC })],
     ]);
     const tHydrate = createRemoteHostTransport({
       win: {
@@ -718,11 +853,13 @@ test('TC-COV90-RC06: remote-host-bridge/transport helpers, pairing parser, and f
       },
       fetchFn: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, hostVersion: '3.3.4' }) }),
     });
-    if (typeof tHydrate.hydrateStoredConnection === 'function') {
-      await tHydrate.hydrateStoredConnection();
-    }
+    const hydratedStatus = await tHydrate.hydrate();
+    assert.equal(hydratedStatus.configured, true);
+    assert.equal(hydratedStatus.baseUrl, 'http://127.0.0.1:19384');
     assert.equal((await tHydrate.connectWithPairingCode(goodCode)).ok, true);
+    assert.equal(tHydrate.isConnected(), true);
     tHydrate.disconnect();
+    assert.equal(tHydrate.isConnected(), false);
 
     // 3. src/cli/main.js full command dispatch coverage (--help, --version, --status, --doctor, --validate, --register, --unregister, --install, --upgrade, --reconcile)
     const manifestFile = path.join(tmpDir, 'm.json');
@@ -756,18 +893,38 @@ test('TC-COV90-RC06: remote-host-bridge/transport helpers, pairing parser, and f
         },
       });
       assert.ok(cli.getHelpText().length > 20);
-      await cli.runCli(['--help']);
-      await cli.runCli(['--version']);
-      await cli.runCli(['--status']);
-      await cli.runCli(['--doctor']);
-      await cli.runCli(['--validate', manifestFile]);
-      await cli.runCli(['--register', manifestFile]);
-      await cli.runCli(['--unregister', 'p1']);
-      await cli.runCli(['--install']);
-      await cli.runCli(['--upgrade']);
-      await cli.runCli(['--reconcile']);
-      await cli.runCli(['--launch']);
-      await cli.runCli(['--rollback']);
+      const helpRes = await cli.runCli(['--help']);
+      assert.equal(helpRes.ok, true);
+      assert.ok(helpRes.help.includes('Extenra v3.3.4'));
+      const verRes = await cli.runCli(['--version']);
+      assert.deepEqual(verRes, { ok: true, version: '3.3.4' });
+      const statusRes = await cli.runCli(['--status']);
+      assert.equal(statusRes.hostVersion, '3.3.4');
+      assert.equal(statusRes.hostProfileId, 'mock');
+      assert.equal(statusRes.hostStatus.mode, 'mock');
+      assert.deepEqual(statusRes.activeAddons, []);
+      const doctorRes = await cli.runCli(['--doctor']);
+      assert.equal(doctorRes.healthy, true);
+      assert.equal(doctorRes.hostProfileId, 'mock');
+      assert.equal(doctorRes.addons.activeCount, 0);
+      const valRes = await cli.runCli(['--validate', manifestFile]);
+      assert.deepEqual(valRes, { ok: true });
+      const regRes = await cli.runCli(['--register', manifestFile]);
+      assert.deepEqual(regRes, { ok: true, pluginId: 'p1' });
+      const unregRes = await cli.runCli(['--unregister', 'p1']);
+      assert.deepEqual(unregRes, { ok: true, removed: true });
+      const instRes = await cli.runCli(['--install']);
+      assert.equal(instRes.ok, true);
+      const upgRes = await cli.runCli(['--upgrade']);
+      assert.deepEqual(upgRes, { ok: false, reason: 'ERR_UPGRADE_UNSUPPORTED' });
+      assert.equal(process.exitCode, 1);
+      process.exitCode = 0;
+      const recRes = await cli.runCli(['--reconcile']);
+      assert.deepEqual(recRes, { ok: true, action: 'NOOP' });
+      const launchRes = await cli.runCli(['--launch']);
+      assert.deepEqual(launchRes, { ok: true });
+      const rbRes = await cli.runCli(['--rollback']);
+      assert.deepEqual(rbRes, { ok: true });
       assert.throws(() => cli.loadHostProfileFromFile(path.join(tmpDir, 'missing-profile.js')), /ERR_PROFILE_NOT_FOUND/);
     } finally {
       process.stdout.write = origWrite;

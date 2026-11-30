@@ -2548,7 +2548,9 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
     wc2.isDestroyed = () => destroyed2;
     let url2 = 'http://127.0.0.1:3000/';
     wc2.getURL = () => url2;
+    let wc2ExecCalls = 0;
     wc2.executeJavaScriptInIsolatedWorld = async (_w, scripts) => {
+      wc2ExecCalls += 1;
       const code = scripts[0].code;
       if (execBehavior === 'failBoot') return { ok: false, reason: 'BOOT_DENIED' };
       if (execBehavior === 'rotateMidBoot') {
@@ -2582,9 +2584,12 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
     assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d.includes('ERR_RENDERER_EXEC_TIMEOUT')));
 
     // enqueue catch from isAllowedUrl throwing
+    const beforeAllowThrow = wc2ExecCalls;
     allowUrlThrow = true;
     await inj2.scheduleSync(wc2);
     allowUrlThrow = false;
+    assert.equal(wc2ExecCalls - beforeAllowThrow, 0);
+    assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d.includes('ALLOW_URL_BOOM')));
 
     // Boot & inject cleanly
     execBehavior = 'ok';
@@ -2597,31 +2602,49 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
     assert.equal(inj2.getPluginNetBinding(20, ''), null);
 
     // pushSettingsUpdate: dedup same key, then error on new key, then disallowed URL, then rotated gen, then destroyed
+    const beforeDedup = wc2ExecCalls;
     await inj2.pushSettingsUpdate('p-set', { status: 'ok', revision: 1, sha256: 'aaa', reason: null });
+    assert.equal(wc2ExecCalls - beforeDedup, 0);
+
     execBehavior = 'throwPush';
+    const beforeThrowSettings = wc2ExecCalls;
     await inj2.pushSettingsUpdate('p-set', { status: 'ok', revision: 2, sha256: 'bbb', reason: null });
+    assert.equal(wc2ExecCalls - beforeThrowSettings, 1);
     assert.ok(diags.some((d) => d.c === 'SETTINGS_PUSH_ERR'));
+
+    const beforeNoopLocale = wc2ExecCalls;
     await inj2.pushHostLocaleUpdate(''); // empty locale
     await inj2.pushHostLocaleUpdate('ko', { excludeWcId: 20 }); // excluded
+    assert.equal(wc2ExecCalls - beforeNoopLocale, 0);
+
+    const beforeThrowLocale = wc2ExecCalls;
     await inj2.pushHostLocaleUpdate('ko'); // throws HOST_LOCALE_PUSH_ERR
+    assert.equal(wc2ExecCalls - beforeThrowLocale, 1);
     assert.ok(diags.some((d) => d.c === 'HOST_LOCALE_PUSH_ERR'));
 
-    // Disallowed URL skips push
+    // Disallowed URL skips push (strictly 0 executeJavaScriptInIsolatedWorld calls)
+    execBehavior = 'ok';
+    const beforeEvilUrl = wc2ExecCalls;
     url2 = 'https://evil.example.com/';
     await inj2.pushSettingsUpdate('p-set', { status: 'ok', revision: 3, sha256: 'ccc', reason: null });
     await inj2.pushHostLocaleUpdate('en');
+    assert.equal(wc2ExecCalls - beforeEvilUrl, 0);
 
-    // Rotated docGenId skips push
+    // Rotated docGenId skips push (strictly 0 executeJavaScriptInIsolatedWorld calls)
+    const beforeRotatedGen = wc2ExecCalls;
     url2 = 'http://127.0.0.1:3000/';
     originResolver.rotateGeneration(20, 'http://127.0.0.1:3002/');
     await inj2.pushSettingsUpdate('p-set', { status: 'ok', revision: 4, sha256: 'ddd', reason: null });
     await inj2.pushHostLocaleUpdate('en');
+    assert.equal(wc2ExecCalls - beforeRotatedGen, 0);
 
-    // Destroyed webContents skips push & throws ERR_CONTENTS_DESTROYED if scheduled
+    // Destroyed webContents skips push & scheduleSync (strictly 0 executeJavaScriptInIsolatedWorld calls)
+    const beforeDestroyed = wc2ExecCalls;
     destroyed2 = true;
     await inj2.pushSettingsUpdate('p-set', null);
     await inj2.pushHostLocaleUpdate('en');
     await inj2.scheduleSync(wc2);
+    assert.equal(wc2ExecCalls - beforeDestroyed, 0);
 
     // recordRendererError cap (>200)
     for (let i = 0; i < 205; i += 1) {
@@ -3203,13 +3226,16 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
 
     // --- renderer-injector extra branches (160-161, 560, 574, 602, 607, 630) ---
     const or2 = createHostOriginResolver({ profile: { defaultSessionOnly: false } });
+    const riExtraDiags = [];
     const riExtra = createRendererInjector({
       kernelBundleSource: '/* k */',
       originResolver: or2,
       planProvider: () => ({ active: [] }),
       policyProvider: () => ({ approved: {} }),
+      recordDiag: (l, c, d) => riExtraDiags.push({ l, c, d }),
     });
     let destroyToggleCalls = 0;
+    let wcFlipExecCalls = 0;
     const wcFlip = new EventEmitter();
     wcFlip.id = 88;
     wcFlip.isDestroyed = () => {
@@ -3218,26 +3244,47 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
       return destroyToggleCalls >= 2;
     };
     wcFlip.getURL = () => 'http://127.0.0.1:4000/';
-    wcFlip.executeJavaScriptInIsolatedWorld = async () => ({ ok: true });
+    wcFlip.executeJavaScriptInIsolatedWorld = async () => {
+      wcFlipExecCalls += 1;
+      return { ok: true };
+    };
     riExtra.attachWebContents(wcFlip);
     await riExtra.scheduleSync(wcFlip);
+    assert.ok(destroyToggleCalls >= 2);
+    assert.equal(wcFlipExecCalls, 0);
+    assert.ok(
+      riExtraDiags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d.includes('ERR_CONTENTS_DESTROYED'))
+    );
 
     // WebContents without getURL + pushHostLocaleUpdate with isDestroyed flipping inside queued task
     let flip2 = 0;
+    const wcNoGetUrlExecs = [];
     const wcNoGetUrl = new EventEmitter();
     wcNoGetUrl.id = 89;
     wcNoGetUrl.isDestroyed = () => false;
     wcNoGetUrl.getURL = () => 'http://127.0.0.1:4000/';
-    wcNoGetUrl.executeJavaScriptInIsolatedWorld = async () => ({ ok: true, hasBridge: true });
+    wcNoGetUrl.executeJavaScriptInIsolatedWorld = async (_w, scripts) => {
+      wcNoGetUrlExecs.push(scripts && scripts[0] ? scripts[0].code : '');
+      return { ok: true, hasBridge: true };
+    };
     riExtra.attachWebContents(wcNoGetUrl);
     await riExtra.scheduleSync(wcNoGetUrl);
-    delete wcNoGetUrl.getURL; // hits `typeof contents.getURL === 'function'` false branch (607)
+    assert.equal(wcNoGetUrlExecs.length, 1);
+
+    delete wcNoGetUrl.getURL; // hits `typeof contents.getURL === 'function'` false branch (607) and falls back to pinnedUrl
+    const beforeKoPush = wcNoGetUrlExecs.length;
     await riExtra.pushHostLocaleUpdate('ko');
+    assert.equal(wcNoGetUrlExecs.length - beforeKoPush, 1);
+    assert.ok(wcNoGetUrlExecs[wcNoGetUrlExecs.length - 1].includes('setHostLocale("ko"'));
+
     wcNoGetUrl.isDestroyed = () => {
       flip2 += 1;
       return flip2 >= 2; // passes outer loop check, caught inside queued task (602)
     };
+    const beforeEnPush = wcNoGetUrlExecs.length;
     await riExtra.pushHostLocaleUpdate('en');
+    assert.equal(flip2, 2);
+    assert.equal(wcNoGetUrlExecs.length - beforeEnPush, 0);
 
     // --- init-main extra branches (75 diag cap, 732-733 reconcile throw, 737 bridge autostart reject) ---
     const imDir = path.join(tmpDir, 'im-extra');

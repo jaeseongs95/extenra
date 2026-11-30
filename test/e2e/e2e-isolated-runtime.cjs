@@ -30,10 +30,12 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const ELECTRON_BIN = require('electron');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../src/profiles/antigravity');
-const { buildHostLoaderScriptSource } = require('../src/adapters/electron/host-loader-builder');
-const { readDistRuntimeBuildInfo } = require('../src/adapters/electron/electron-host-lifecycle-port');
-const { snapshotPluginBundleInMemory, sha256Hex } = require('../src/runtime/main/trust-verifier');
+const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
+const { readDistRuntimeBuildInfo } = require('../../src/adapters/electron/electron-host-lifecycle-port');
+const { snapshotPluginBundleInMemory, sha256Hex } = require('../../src/runtime/main/trust-verifier');
+
+const CI_ELECTRON_FLAGS = Object.freeze(['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage']);
 
 function copyDir(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
@@ -496,7 +498,7 @@ app.whenReady().then(async () => {
 
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const res = spawnSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', electronMainPath], {
+    const res = spawnSync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, electronMainPath], {
       cwd: tmpRoot,
       env,
       encoding: 'utf8',
@@ -562,8 +564,17 @@ app.whenReady().then(async () => {
   } finally {
     try {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
-    } catch (_e) {}
+    } catch (_e) {
+      // Ignore best-effort temp directory cleanup errors.
+    }
   }
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  CI_ELECTRON_FLAGS,
+  main,
+};

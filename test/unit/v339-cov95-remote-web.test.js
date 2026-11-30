@@ -724,16 +724,20 @@ test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit toke
     assert.equal(trav2.statusCode, 404);
 
     // Simulate fs.readFileSync failure -> HTTP 500
-    fs.readFileSync = function patchedRead(p, ...args) {
-      if (String(p) === usPath) {
-        const err = new Error('EACCES mock');
-        err.code = 'EACCES';
-        throw err;
-      }
-      return origReadFileSync.call(fs, p, ...args);
-    };
-    const err500 = await httpRequest(srv.userscriptUrl, 'GET');
-    fs.readFileSync = origReadFileSync;
+    let err500;
+    try {
+      fs.readFileSync = function patchedRead(p, ...args) {
+        if (String(p) === usPath) {
+          const err = new Error('EACCES mock');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return origReadFileSync.call(fs, p, ...args);
+      };
+      err500 = await httpRequest(srv.userscriptUrl, 'GET');
+    } finally {
+      fs.readFileSync = origReadFileSync;
+    }
     assert.equal(err500.statusCode, 500);
 
     // Actual GET download with once:true + throwing onDownload
@@ -1829,9 +1833,11 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   // Wrap frozen kernel to test failure branch on selectSettingsTab and disabled tab entry
   let failTabSelect = false;
   let includeDisabledTab = false;
+  const selectTabCalls = [];
   const kernel = {
     ...baseKernel,
     selectSettingsTab(pid, tabId, token) {
+      selectTabCalls.push([pid, tabId]);
       if (failTabSelect) return { ok: false, reason: 'ERR_TAB_FAIL' };
       return baseKernel.selectSettingsTab(pid, tabId, token);
     },
@@ -1840,24 +1846,29 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
       if (!includeDisabledTab) return base;
       return [
         ...base,
+        { pluginId: 'ui-interactive-addon', tabId: 'tab-ok', label: 'Tab OK', selectable: true },
         { pluginId: 'ui-interactive-addon', tabId: 'tab-disabled', label: 'Disabled Tab', selectable: false },
       ];
     },
   };
 
   let rejectConnect = false;
+  const transportCalls = { pair: [], manual: [], disconnect: 0 };
   const customTransport = {
     getStatus: () => ({ configured: true, connected: false, baseUrl: 'https://host.example.com', lastError: null }),
     isConnected: () => false,
-    async connectWithPairingCode() {
+    async connectWithPairingCode(code) {
+      transportCalls.pair.push(code);
       if (rejectConnect) throw new Error('pair_reject_boom');
       return { ok: false, reason: '' };
     },
-    async connect() {
+    async connect(cfg) {
+      transportCalls.manual.push(cfg);
       if (rejectConnect) throw new Error('manual_reject_boom');
       return { ok: false, reason: '' };
     },
     disconnect() {
+      transportCalls.disconnect += 1;
       return { ok: true };
     },
     async ping() {
@@ -1954,10 +1965,12 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
 
   failTabSelect = true;
   const okCard = sr.querySelector('[data-settings-tab-id="tab-ok"]');
-  if (okCard) {
-    okCard.click({ isTrusted: false });
-    okCard.click({ isTrusted: true });
-  }
+  assert.ok(okCard);
+  okCard.click({ isTrusted: false });
+  assert.equal(selectTabCalls.length, 0);
+  okCard.click({ isTrusted: true });
+  assert.equal(selectTabCalls.length, 1);
+  assert.deepEqual(selectTabCalls[0], ['ui-interactive-addon', 'tab-ok']);
   failTabSelect = false;
 
   // Bridge pane: empty pairing input, pairing connect reject, manual connect reject, disconnect
@@ -1966,26 +1979,60 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   const manualUrl = sr.querySelector('[data-rah-bridge-url-input="1"]');
   const manualTok = sr.querySelector('[data-rah-bridge-token-input="1"]');
   const manualBtn = sr.querySelector('[data-rah-bridge-manual-connect="1"]');
-  const discBtn = sr.querySelector('[data-rah-bridge-disconnect="1"]');
+  const bridgeErrEl = sr.querySelector('[data-rah-bridge-error="1"]');
+  assert.ok(bridgeErrEl);
 
   pairInput.value = '';
   pairBtn.click({ isTrusted: true }); // ERR_INVALID_PAIRING_CODE
+  assert.equal(transportCalls.pair.length, 0);
+  assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
+  assert.equal(bridgeErrEl.textContent, 'ERR_INVALID_PAIRING_CODE');
+
   rejectConnect = true;
   pairInput.value = 'ag-bridge-v1:abc';
   pairBtn.click({ isTrusted: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(transportCalls.pair, ['ag-bridge-v1:abc']);
+  assert.equal(pairBtn.disabled, false);
+  assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
+  assert.equal(bridgeErrEl.textContent, 'pair_reject_boom');
+
   manualUrl.value = 'https://host.example.com';
   manualTok.value = 't'.repeat(40);
   manualBtn.click({ isTrusted: false });
+  assert.equal(transportCalls.manual.length, 0);
   manualBtn.click({ isTrusted: true });
   await new Promise((r) => setTimeout(r, 15));
+  assert.equal(transportCalls.manual.length, 1);
+  assert.equal(transportCalls.manual[0].baseUrl, 'https://host.example.com');
+  assert.equal(manualBtn.disabled, false);
+  assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
+  assert.equal(bridgeErrEl.textContent, 'manual_reject_boom');
 
   rejectConnect = false;
   pairInput.value = 'ag-bridge-v1:abc';
   pairBtn.click({ isTrusted: true });
-  manualBtn.click({ isTrusted: true });
-  discBtn.click({ isTrusted: false });
-  discBtn.click({ isTrusted: true });
   await new Promise((r) => setTimeout(r, 15));
+  assert.equal(transportCalls.pair.length, 2);
+  assert.equal(pairBtn.disabled, false);
+
+  const manualBtn2 = sr.querySelector('[data-rah-bridge-manual-connect="1"]');
+  const manualUrl2 = sr.querySelector('[data-rah-bridge-url-input="1"]');
+  const manualTok2 = sr.querySelector('[data-rah-bridge-token-input="1"]');
+  manualUrl2.value = 'https://host.example.com';
+  manualTok2.value = 't'.repeat(40);
+  manualBtn2.click({ isTrusted: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(transportCalls.manual.length, 2);
+  assert.equal(manualBtn2.disabled, false);
+
+  const discBtn2 = sr.querySelector('[data-rah-bridge-disconnect="1"]');
+  assert.ok(discBtn2);
+  discBtn2.click({ isTrusted: false });
+  assert.equal(transportCalls.disconnect, 0);
+  discBtn2.click({ isTrusted: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(transportCalls.disconnect, 1);
 
   // Peer coexist host on same doc -> exercise attachPeerDrawerContributor.setOpen(true/false) & dispose
   const peerWin = {
@@ -2158,7 +2205,7 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarkle
   assert.equal(parsedArgs.namespace, 'https://ns.example.com');
 });
 
-test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', () => {
+test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', (t) => {
   const tmpDir = makeTmpDir('extenra-build-remote-');
   const origWriteFileSync = fs.writeFileSync;
   const origReaddirSync = fs.readdirSync;
@@ -2211,11 +2258,13 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.writeFileSync(path.join(outsideDir, 'evil.js'), 'addonHost.log("escaped");\n', 'utf8');
     const junctionPath = path.join(pluginDir, 'ext-link');
     let junctionCreated = false;
+    let junctionErr = null;
     try {
       fs.symlinkSync(outsideDir, junctionPath, 'junction');
       junctionCreated = true;
-    } catch (_err) {
+    } catch (err) {
       junctionCreated = false;
+      junctionErr = err;
     }
     if (junctionCreated) {
       const escManifest = path.join(pluginDir, 'escape.json');
@@ -2235,6 +2284,11 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       assert.throws(
         () => buildRemoteMod.buildAddonUserscript({ manifestPath: escManifest, pluginDir, targetDir: outDir }),
         /ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR/
+      );
+      assert.equal(fs.existsSync(path.join(outDir, 'escape-addon.user.js')), false);
+    } else {
+      t.diagnostic(
+        `Skipping directory junction escape assertion: OS denied symlink/junction creation (${junctionErr && junctionErr.code ? junctionErr.code : 'unknown'})`
       );
     }
 
@@ -2286,54 +2340,68 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.writeFileSync(path.join(syncDir, 'stale-sub', 'old.js'), 'old', 'utf8');
 
     let ebusyOnce = true;
-    fs.writeFileSync = function patchedWrite(p, data, enc) {
-      if (ebusyOnce && String(p).endsWith('fresh.js')) {
-        ebusyOnce = false;
-        const err = new Error('EBUSY mock');
-        err.code = 'EBUSY';
-        throw err;
-      }
-      return origWriteFileSync.call(fs, p, data, enc);
-    };
-    buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh.js': 'var x = 1;\n' });
-    fs.writeFileSync = origWriteFileSync;
+    try {
+      fs.writeFileSync = function patchedWrite(p, data, enc) {
+        if (ebusyOnce && String(p).endsWith('fresh.js')) {
+          ebusyOnce = false;
+          const err = new Error('EBUSY mock');
+          err.code = 'EBUSY';
+          throw err;
+        }
+        return origWriteFileSync.call(fs, p, data, enc);
+      };
+      buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh.js': 'var x = 1;\n' });
+    } finally {
+      fs.writeFileSync = origWriteFileSync;
+    }
+    assert.equal(ebusyOnce, false);
     assert.equal(fs.existsSync(path.join(syncDir, 'fresh.js')), true);
     assert.equal(fs.existsSync(path.join(syncDir, 'stale.txt')), false);
     assert.equal(fs.existsSync(path.join(syncDir, 'stale-sub')), false);
 
     // Non-retryable writeFileSync error propagates immediately
-    fs.writeFileSync = function patchedWriteFail() {
-      const err = new Error('ENOSPC mock');
-      err.code = 'ENOSPC';
-      throw err;
-    };
-    assert.throws(
-      () => buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fail.js': 'var y = 2;\n' }),
-      /ENOSPC mock/
-    );
-    fs.writeFileSync = origWriteFileSync;
+    try {
+      fs.writeFileSync = function patchedWriteFail() {
+        const err = new Error('ENOSPC mock');
+        err.code = 'ENOSPC';
+        throw err;
+      };
+      assert.throws(
+        () => buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fail.js': 'var y = 2;\n' }),
+        /ENOSPC mock/
+      );
+    } finally {
+      fs.writeFileSync = origWriteFileSync;
+    }
 
     // Persistent EBUSY exhausts all 4 attempts and throws lastErr
-    fs.writeFileSync = function patchedWriteBusyForever() {
-      const err = new Error('EBUSY persistent');
-      err.code = 'EBUSY';
-      throw err;
-    };
-    assert.throws(
-      () => buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'busy.js': 'var z = 3;\n' }),
-      /EBUSY persistent/
-    );
-    fs.writeFileSync = origWriteFileSync;
+    try {
+      fs.writeFileSync = function patchedWriteBusyForever() {
+        const err = new Error('EBUSY persistent');
+        err.code = 'EBUSY';
+        throw err;
+      };
+      assert.throws(
+        () => buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'busy.js': 'var z = 3;\n' }),
+        /EBUSY persistent/
+      );
+    } finally {
+      fs.writeFileSync = origWriteFileSync;
+    }
 
     // pruneStale readdirSync throw is caught cleanly
-    fs.readdirSync = function patchedReaddir(p, opts) {
-      if (String(p) === syncDir) {
-        throw new Error('readdir_boom');
-      }
-      return origReaddirSync.call(fs, p, opts);
-    };
-    buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh2.js': 'var a = 1;\n' });
-    fs.readdirSync = origReaddirSync;
+    try {
+      fs.readdirSync = function patchedReaddir(p, opts) {
+        if (String(p) === syncDir) {
+          throw new Error('readdir_boom');
+        }
+        return origReaddirSync.call(fs, p, opts);
+      };
+      buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh2.js': 'var a = 1;\n' });
+    } finally {
+      fs.readdirSync = origReaddirSync;
+    }
+    assert.equal(fs.existsSync(path.join(syncDir, 'fresh2.js')), true);
 
     // buildDistRemote with an addon containing AST violation -> REMOTE_RUNTIME_AST_VIOLATIONS
     const badAddonsDir = path.join(tmpDir, 'bad-addons');
@@ -2668,6 +2736,7 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
   };
 
   let pingCalled = 0;
+  let runCalled = false;
   let capturedInitSettings = null;
   const boot = await remoteBootstrapMod.bootRemoteWebHost({
     doc,
@@ -2703,14 +2772,21 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
         },
         settingsSpec: { fileName: 'tp.json', maxBytes: 4096 },
         run(handle) {
-          capturedInitSettings = handle && handle.getSettings ? handle.getSettings() : null;
+          runCalled = true;
+          capturedInitSettings = handle && typeof handle.getSettings === 'function' ? handle.getSettings() : null;
         },
       },
     ],
   });
   assert.equal(boot.ok, true);
   const ctrl = boot.controller;
-  assert.ok(capturedInitSettings !== undefined);
+  assert.equal(runCalled, true);
+  assert.ok(capturedInitSettings && capturedInitSettings.data);
+  assert.equal(capturedInitSettings.status, 'ok');
+  assert.deepEqual(capturedInitSettings.data, { persisted: true });
+  assert.equal(capturedInitSettings.revision, 3);
+  assert.equal(capturedInitSettings.reason, null);
+  assert.equal(capturedInitSettings.persistence, 'localStorage');
 
   // Active controller methods (lines 1981, 1985, 1991)
   assert.equal(ctrl.selectSettingsTab('trusted-persisted', 'tab-1').ok, false);

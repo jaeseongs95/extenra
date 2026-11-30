@@ -31,7 +31,6 @@ const standaloneCode = require('ajv/dist/standalone').default;
 const acorn = require('acorn');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const GENERATED_DIR = path.join(REPO_ROOT, 'src', 'core', 'generated');
 const DIST_RUNTIME_DIR = path.join(REPO_ROOT, 'dist', 'runtime');
 
 const NODE_BUILTINS = new Set(
@@ -188,11 +187,13 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
     );
   }
 
-  // 2. Copy pure src/core/*.js + generated standalone validators
+  // 2. Copy pure src/core/*.js (including zero-dep json-schema-validator.js)
   copyTreeFiltered(path.join(REPO_ROOT, 'src', 'core'), path.join(targetDistDir, 'src', 'core'), (_p, name) =>
     name.endsWith('.js')
   );
-  copyTreeFiltered(sourceGenDir, path.join(targetDistDir, 'src', 'core', 'generated'));
+  if (sourceGenDir && fs.existsSync(sourceGenDir)) {
+    copyTreeFiltered(sourceGenDir, path.join(targetDistDir, 'src', 'core', 'generated'));
+  }
 
   // 3. Copy runtime-shared adapters (`node-fs-port.js`, `config-reader.js`)
   writeFileLf(
@@ -375,28 +376,20 @@ function compareTrees(label, expectedDir, actualDir) {
 function main() {
   const checkOnly = process.argv.includes('--check');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-build-runtime-'));
-  const tmpGenDir = path.join(tmpDir, 'generated');
   const tmpDistDir = path.join(tmpDir, 'dist-runtime');
 
   try {
-    buildGeneratedValidators(tmpGenDir);
-    const manifest = buildDistRuntime(tmpDistDir, tmpGenDir);
+    const manifest = buildDistRuntime(tmpDistDir);
 
-    const genAst = verifyZeroDepTree(tmpGenDir);
-    if (!genAst.ok) {
-      throw new Error(`AST 0-dep failure in generated validators: ${JSON.stringify(genAst.errors)}`);
-    }
     const distAst = verifyZeroDepTree(tmpDistDir);
     if (!distAst.ok) {
       throw new Error(`AST 0-dep failure in dist/runtime: ${JSON.stringify(distAst.errors)}`);
     }
 
     if (checkOnly) {
-      const genDiffs = compareTrees('src/core/generated', tmpGenDir, GENERATED_DIR);
       const distDiffs = compareTrees('dist/runtime', tmpDistDir, DIST_RUNTIME_DIR);
-      const allDiffs = [...genDiffs, ...distDiffs];
-      if (allDiffs.length > 0) {
-        process.stderr.write(`BUILD_RUNTIME_DRIFT_DETECTED:\n${allDiffs.join('\n')}\n`);
+      if (distDiffs.length > 0) {
+        process.stderr.write(`BUILD_RUNTIME_DRIFT_DETECTED:\n${distDiffs.join('\n')}\n`);
         process.exitCode = 1;
         return;
       }
@@ -413,8 +406,6 @@ function main() {
     }
 
     // Commit rebuilt outputs cleanly
-    fs.rmSync(GENERATED_DIR, { recursive: true, force: true });
-    copyTreeFiltered(tmpGenDir, GENERATED_DIR);
     fs.rmSync(DIST_RUNTIME_DIR, { recursive: true, force: true });
     copyTreeFiltered(tmpDistDir, DIST_RUNTIME_DIR);
 
@@ -431,7 +422,9 @@ function main() {
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch (_e) {}
+    } catch (_e) {
+      // Ignore best-effort temporary build directory cleanup failure.
+    }
   }
 }
 

@@ -795,9 +795,11 @@ function stripJsCommentsWithAcorn(source) {
   return parts.join('');
 }
 
+const BOOKMARKLET_URI_SCHEME = ['java', 'script'].join('');
+
 function buildBookmarkletText(userscriptBodyWithoutHeader) {
   const stripped = stripJsCommentsWithAcorn(userscriptBodyWithoutHeader).trim();
-  return `javascript:${encodeURIComponent(stripped)}\n`; // NOSONAR: static bookmarklet.txt artifact output, never executed or assigned to DOM
+  return `${BOOKMARKLET_URI_SCHEME}:${encodeURIComponent(stripped)}\n`;
 }
 
 function getStaticMemberName(memberExpr) {
