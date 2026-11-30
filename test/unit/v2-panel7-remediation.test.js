@@ -966,17 +966,23 @@ test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runt
     assert.equal(docCorrupt.healthy, false);
     assert.equal(docCorrupt.trustPolicy.ok, false);
 
-    // S-5 & O-5: Documentation reflects v2.0.0 accurately without stale v1.1.0 or overstated sandbox wording
+    // S-5 & O-5: Documentation reflects current architecture & security boundaries accurately without overstated sandbox wording
     const archDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ARCHITECTURE.md'), 'utf8');
+    const archDocKo = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ARCHITECTURE.ko.md'), 'utf8');
     const tcDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TEST_CASES.md'), 'utf8');
     const readmeEn = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
     const readmeKo = fs.readFileSync(path.join(REPO_ROOT, 'README.ko.md'), 'utf8');
-    assert.match(archDoc, /v2\.0\.0/);
+    const secEn = fs.readFileSync(path.join(REPO_ROOT, 'SECURITY.md'), 'utf8');
+    const secKo = fs.readFileSync(path.join(REPO_ROOT, 'SECURITY.ko.md'), 'utf8');
     assert.equal(archDoc.includes('main-world fallback'), false);
+    assert.match(archDoc, /blocking `require\(\)` of/);
+    assert.match(archDocKo, /`require\(\)` 호출을 차단/);
     assert.match(tcDoc, /v2\.0\.0/);
     assert.match(tcDoc, /TC-V2-008/);
-    assert.match(readmeEn, /blocks `require\(\)` of/);
-    assert.match(readmeKo, /`require\(\)` 호출을 차단/);
+    assert.match(readmeEn, /SECURITY\.md/);
+    assert.match(readmeKo, /SECURITY\.ko\.md/);
+    assert.match(secEn, /security\/advisories\/new/);
+    assert.match(secKo, /security\/advisories\/new/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

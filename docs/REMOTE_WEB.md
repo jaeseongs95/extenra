@@ -1,6 +1,6 @@
 # Remote Web Host (`antigravity-remote-web`)
 
-[한국어 문서 (Korean)](./REMOTE_WEB.ko.md)
+[한국어](REMOTE_WEB.ko.md) · [Documentation Index](guide.md)
 
 **Extenra** (`extenra`, formerly `antigravity-addons`) delivers a **universal Remote Web Host** (`antigravity-remote-web`) built directly on top of the shared renderer kernel (`src/runtime/renderer/kernel.js`) and `HostBridgePort` contract.
 
@@ -49,9 +49,9 @@ To route `ctx.settingsBridge`, `ctx.configBridge`, and trusted `localLoopback` `
   - `origin-guard.js`: Fail-closed origin allowlist (blocks non-HTTPS schemes, credentials, lookalike domains, `about:`, `data:`, `javascript:`, `file:`).
   - `trusted-types-guard.js`: Scoped TrustedTypes policy forbidding `default` / `dompurify` / `angular` and unconditionally rejecting HTML string sinks.
   - `dom-guard.js`: Zero-HTML-sink DOM helpers (`createElement`, `textContent`, Shadow DOM container factory).
-  - `remote-host-bridge.js`: Concrete `HostBridgePort` with automatic storage selection: `GM_getValue`/`GM_setValue`/`GM_deleteValue` (sync) or `GM.getValue`/`GM.setValue`/`GM.deleteValue` (async + `hydrateSettings()`) first, falling back cleanly to `localStorage` → `memory-ephemeral`.
+  - `remote-host-bridge.js`: Concrete `HostBridgePort` with isolated storage selection: `GM_getValue`/`GM_setValue`/`GM_deleteValue` (sync) or `GM.getValue`/`GM.setValue`/`GM.deleteValue` (async + `hydrateSettings()`) in userscripts, `chrome.storage.local` in MV3 extensions, or ephemeral in-memory storage (never falling back to page-accessible `window.localStorage` for bridge bearer tokens or allowlists).
   - `addon-collector.js`: Reuses `planAddonExecution`, `readVerifiedRendererScript`, and Default-Deny `trust-policy.json` SHA-256 verification while excluding desktop-only `configBridge` addons by default (`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`).
-  - `remote-bootstrap.js`: Origin-gated browser bootstrap supporting both static packed addons and modular `@require` dynamic `registerAddon(descriptor)` addons, mounting a mobile-first Shadow-DOM drawer (`44px` touch targets, `<= 640px` bottom sheet, `env(safe-area-inset-*)`, clickable Settings Tabs & Quick Actions).
+  - `remote-bootstrap.js`: Origin-gated browser bootstrap supporting both static packed addons and modular `@require` dynamic `registerAddon(descriptor)` addons, mounting a mobile-first closed Shadow DOM drawer (`44px` touch targets, `<= 640px` bottom sheet, `env(safe-area-inset-*)`, slotted multi-sandbox coexistence, clickable Settings Tabs & Quick Actions).
   - `qr-ascii.js` & `remote-lan-server.js`: Zero-dependency ISO/IEC 18004 QR code encoder and 128-bit random-token LAN HTTP transfer server (`--serve-remote`).
 
 ## Plugin Compatibility Rules
@@ -68,7 +68,7 @@ To route `ctx.settingsBridge`, `ctx.configBridge`, and trusted `localLoopback` `
 
 ## Modular Public HTTPS `@require` Addon Delivery & Multi-Sandbox Coexistence (`v2.8.0`)
 
-`antigravity-remote-host.lib.js` is a standalone, 0-addon public HTTPS host library. Starting in **`v2.8.0`**, multiple independent Userscripts running in separate Userscript-manager sandboxes automatically coexist inside a **single unified Shadow-DOM drawer (`#remote-addon-host-drawer-root`) and shared slot dock** while keeping each sandbox's `hostToken` and `GM_*` storage strictly isolated.
+`antigravity-remote-host.lib.js` is a standalone, 0-addon public HTTPS host library. Multiple independent Userscripts running in separate Userscript-manager sandboxes automatically coexist inside a **single unified closed Shadow DOM drawer (`#remote-addon-host-drawer-root`) and shared slot dock** while keeping each sandbox's `hostToken` and `GM_*` storage strictly isolated.
 
 Any plugin repository can deterministically generate its own Acorn-AST-verified `<pluginId>.user.js` + `<pluginId>.meta.js` for GitHub Releases in one command:
 

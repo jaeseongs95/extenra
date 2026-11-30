@@ -1,6 +1,6 @@
 # 원격 웹 호스트 (`antigravity-remote-web`)
 
-[English Documentation](./REMOTE_WEB.md)
+[English](REMOTE_WEB.md) · [문서 목차](guide.ko.md)
 
 **Extenra** (`extenra`, 구 `antigravity-addons`)는 공용 렌더러 커널(`src/runtime/renderer/kernel.js`)과 `HostBridgePort` 계약 위에 통합된 **범용 원격 웹 호스트**(`antigravity-remote-web`)를 제공합니다.
 
@@ -49,9 +49,9 @@
   - `origin-guard.js`: Fail-closed 오리진 허용 목록 검증 (비-HTTPS 스킴, URL 자격 증명, 유사 도메인, `about:`, `data:`, `javascript:`, `file:` 차단).
   - `trusted-types-guard.js`: `default`·`dompurify`·`angular` 정책 생성 금지 및 HTML 문자열 싱크 무조건 거부.
   - `dom-guard.js`: HTML 싱크 제로 DOM 생성 도우미 (`createElement`, `textContent`, Shadow DOM 컨테이너 팩토리).
-  - `remote-host-bridge.js`: `HostBridgePort` 구현체. `GM_getValue`/`GM_setValue`/`GM_deleteValue`(동기) 및 `GM.getValue`/`GM.setValue`/`GM.deleteValue`(비동기 + `hydrateSettings()`)를 우선 사용하고, 없을 때 `localStorage` → `memory-ephemeral`로 안전하게 폴백합니다.
+  - `remote-host-bridge.js`: 격리 저장소를 자동 선택하는 `HostBridgePort` 구현체. 유저스크립트에서는 `GM_getValue`/`GM_setValue`/`GM_deleteValue`(동기) 또는 `GM.*`(비동기 + `hydrateSettings()`), MV3 확장에서는 `chrome.storage.local`을 사용하며, 지원 저장소가 없을 때는 휘발성 메모리(`memory-ephemeral`)로 동작합니다(브리지 Bearer 토큰과 허용 목록은 페이지에서 접근 가능한 `window.localStorage`로 절대 폴백하지 않습니다).
   - `addon-collector.js`: `planAddonExecution`, `readVerifiedRendererScript`, Default-Deny `trust-policy.json` SHA-256 검증을 재사용하며, `configBridge`에 의존하는 데스크톱 전용 애드온은 기본 제외(`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`)합니다.
-  - `remote-bootstrap.js`: 오리진 검증 통과 시 공용 커널을 부팅하고, 정적 패킹 애드온 + `@require` 기반 동적 `registerAddon(descriptor)` 등록 애드온을 실행합니다. 모바일 우선 Shadow-DOM 드로어(`44px` 터치 타깃, `<= 640px` 바텀 시트, `env(safe-area-inset-*)`, 클릭 가능한 Settings Tab·Quick Actions)를 마운트합니다.
+  - `remote-bootstrap.js`: 오리진 검증 통과 시 공용 커널을 부팅하고, 정적 패킹 애드온 + `@require` 기반 동적 `registerAddon(descriptor)` 등록 애드온을 실행합니다. 모바일 우선 closed Shadow DOM 드로어(`44px` 터치 타깃, `<= 640px` 바텀 시트, `env(safe-area-inset-*)`, 슬롯 기반 다중 샌드박스 공존, 클릭 가능한 Settings Tab·Quick Actions)를 마운트합니다.
   - `qr-ascii.js` & `remote-lan-server.js`: 외부 의존성 0건의 ISO/IEC 18004 QR 코드 인코더 및 128비트 일회성 토큰 LAN HTTP 전송 서버 (`--serve-remote`).
 
 ## 플러그인 호환성 규칙
@@ -68,7 +68,7 @@
 
 ## 모듈형 공개 HTTPS `@require` 애드온 배포 및 다중 샌드박스 공존 (`v2.8.0`)
 
-`antigravity-remote-host.lib.js`는 애드온 0건의 자립형 공개 HTTPS 호스트 라이브러리이며, **`v2.8.0`부터 서로 다른 Userscript 샌드박스(Tampermonkey/Violentmonkey/Safari Userscripts)에 설치된 여러 애드온이 하나의 Shadow-DOM 드로어(`#remote-addon-host-drawer-root`)와 슬롯 도크를 공유하며 자동 공존**합니다(각 샌드박스의 `hostToken`과 `GM_*` 저장소는 서로 격리 유지).
+`antigravity-remote-host.lib.js`는 애드온 0건의 자립형 공개 HTTPS 호스트 라이브러리이며, **서로 다른 Userscript 샌드박스(Tampermonkey/Violentmonkey/Safari Userscripts)에 설치된 여러 애드온이 하나의 closed Shadow DOM 드로어(`#remote-addon-host-drawer-root`)와 슬롯 도크를 공유하며 자동 공존**합니다(각 샌드박스의 `hostToken`과 `GM_*` 저장소는 서로 격리 유지).
 
 플러그인 저장소는 아래 CLI 명령 한 번으로 Acorn AST 보안 검증을 통과한 공개 HTTPS 배포용 `<pluginId>.user.js` + `<pluginId>.meta.js`를 결정적으로 생성해 GitHub Releases에 첨부할 수 있습니다:
 
