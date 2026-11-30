@@ -24,7 +24,7 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 | `theme` | 호스트 테마 모드 및 `--ag-*` 디자인 토큰 |
 | `i18n` | 호스트 언어 상태 및 변경 구독 |
 | `ui` | `permissions.ui`에 따라 허용된 Tier 1/2/3 UI 표면 |
-| `storage` | 용량 제한·TTL·`onDidChange`를 지원하는 플러그인 전용 KV 저장소 |
+| `storage` | 호스트 영구 저장 플러그인 전용 KV 저장소(`get`, `getAll`, `set`, `setMany`, `delete`, `keys`, `clear`, `getPersistenceMode`, `onDidChange`) — 데스크톱에서는 `HOST_DATA_DIR/plugin-storage/<pluginId>.json`(랜덤 포트 재시작 면역), 원격 웹에서는 격리된 확장·유저스크립트 저장소에 저장 |
 | `events` | 정제된 플러그인 간 pub/sub 버스(`host:*` 발행은 호스트 런타임 전용 예약) |
 | `services` | 기본 거부 `allowedCallers`와 페이로드 정제가 적용된 플러그인 간 RPC(`<pluginId>.<name>`) |
 | `lifecycle` | `AbortSignal` 및 `onDispose(fn)` 정리 콜백 등록 |
@@ -51,7 +51,7 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 | `invokeAction(scopeId, actionId, payload?)` | 액션별 `ro` \| `rw` | 프로필에 선언된 메인 프로세스 스코프 액션 실행(예: `antigravity:mcp-config`의 `get-states`, `start-oauth`, `complete-oauth`, `disconnect-oauth`) — 권한 교집합과 민감 정보 마스킹 투영 강제 |
 
 #### `ctx.settingsBridge`
-`settingsBridge`를 선언한 `trusted` 플러그인에 제공되며, 깊은 동결 설정 스냅샷(`getSettings()`, `onSettingsChange(cb)` 및 원격 웹 `saveSettings()`)을 제공합니다.
+`settingsBridge`를 선언한 `trusted` 플러그인에 제공되며, 깊은 동결 설정 스냅샷과 원자적 호스트 파일 저장(`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, `save(data)` / `saveSettings(data)`)을 제공합니다.
 
 #### `ctx.dom`
 매니페스트로 게이팅되는 DOM 도우미(`observeRegion`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`)입니다.
