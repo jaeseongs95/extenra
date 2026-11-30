@@ -451,9 +451,14 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
       'Closed Shadow DOM hostEl.shadowRoot MUST remain null to page/addon scripts'
     );
 
-    // 2. Live GM_* globals exist outside the addon closure, yet packed addon MUST see undefined for all of them
-    assert.equal(sandbox.GM_xmlhttpRequest(), 'LEAKED', 'VM global GM_xmlhttpRequest must exist outside closure');
-    assert.equal(sandbox.GM_getValue(), 'LEAKED', 'VM global GM_getValue must exist outside closure');
+    // 2. SEC-02: Bootstrap captures GM_* into private closure and masks globalThis.GM_* so neither lexical nor globalThis access leaks
+    assert.equal(sandbox.GM_xmlhttpRequest, undefined, 'Bootstrap MUST mask globalThis.GM_xmlhttpRequest to undefined (SEC-02)');
+    assert.equal(sandbox.GM_getValue, undefined, 'Bootstrap MUST mask globalThis.GM_getValue to undefined (SEC-02)');
+    assert.equal(
+      sandbox['__remoteAddonHost_antigravity-remote-web'],
+      undefined,
+      'Remote Web bootstrap MUST NOT expose window.__remoteAddonHost_* global (SEC-02)'
+    );
     const probeRaw = vmDocEl.getAttribute('data-gm-probe');
     assert.ok(probeRaw, 'Packed addon must execute during auto-boot and record GM_* probe');
     const gmProbe = JSON.parse(probeRaw);

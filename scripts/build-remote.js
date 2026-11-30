@@ -154,12 +154,32 @@ function readPackageVersion() {
   }
 }
 
+const GM_SHADOW_PARAMS = [
+  'GM',
+  'GM_xmlhttpRequest',
+  'GM_getValue',
+  'GM_setValue',
+  'GM_deleteValue',
+  'GM_listValues',
+  'GM_addStyle',
+  'GM_info',
+  'GM_openInTab',
+  'GM_registerMenuCommand',
+  'GM_notification',
+  'GM_download',
+  'GM_cookie',
+  'unsafeWindow',
+];
+
 function serializePackedAddonLiteral(addon) {
   const metaJson = serializeSafeInlineJson(addon.pluginMeta);
   const settingsSpecJson = serializeSafeInlineJson(addon.settingsSpec || null);
   const initSnapJson = serializeSafeInlineJson(addon.initialSettingsSnapshot || null);
   const shaJson = serializeSafeInlineJson(addon.rendererSha256 || null);
   const source = toLf(addon.rendererSource || '');
+  // SEC-02: Shadow all GM_* / unsafeWindow / __addonHostRemoteRuntime bindings inside every packed addon closure
+  const shadowParams = [...GM_SHADOW_PARAMS, '__addonHostRemoteRuntime'].join(', ');
+  const shadowArgs = new Array(GM_SHADOW_PARAMS.length + 1).fill('undefined').join(', ');
   return `{
     pluginMeta: ${metaJson},
     settingsSpec: ${settingsSpecJson},
@@ -167,7 +187,10 @@ function serializePackedAddonLiteral(addon) {
     rendererSha256: ${shaJson},
     run: function(addonHost) {
       'use strict';
+      return (function(addonHost, ${shadowParams}) {
+        'use strict';
 ${source}
+      })(addonHost, ${shadowArgs});
     }
   }`;
 }
@@ -196,6 +219,48 @@ function buildRemoteRuntimeBundleSource({ profile = ANTIGRAVITY_REMOTE_WEB_PROFI
   return `'use strict';
 // Auto-generated Remote Web Addon Host Runtime Bundle (zero external dependencies, zero HTML sinks).
 (function(root) {
+  // SEC-02: Capture GM_* APIs into private closure bindings before any addon executes,
+  // then mask them on globalThis/window so neither lexical nor globalThis.GM_* access leaks tokens.
+  const __capturedGm = (function captureAndMaskGm(g) {
+    const bag = {};
+    const names = ${JSON.stringify(GM_SHADOW_PARAMS)};
+    const readLexical = function(name) {
+      if (name === 'GM') return typeof GM !== 'undefined' ? GM : undefined;
+      if (name === 'GM_xmlhttpRequest') return typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined;
+      if (name === 'GM_getValue') return typeof GM_getValue === 'function' ? GM_getValue : undefined;
+      if (name === 'GM_setValue') return typeof GM_setValue === 'function' ? GM_setValue : undefined;
+      if (name === 'GM_deleteValue') return typeof GM_deleteValue === 'function' ? GM_deleteValue : undefined;
+      return undefined;
+    };
+    const targets = [];
+    if (g && typeof g === 'object') targets.push(g);
+    try {
+      if (g && g.window && typeof g.window === 'object' && g.window !== g) targets.push(g.window);
+    } catch (_e) {}
+    for (let i = 0; i < names.length; i += 1) {
+      const k = names[i];
+      let val = undefined;
+      try { val = readLexical(k); } catch (_e) {}
+      if (val === undefined && g && typeof g === 'object') {
+        try { val = g[k]; } catch (_e) {}
+      }
+      if (val !== undefined) bag[k] = val;
+      for (let t = 0; t < targets.length; t += 1) {
+        const tgt = targets[t];
+        try {
+          if (k in tgt) {
+            try {
+              Object.defineProperty(tgt, k, { value: undefined, writable: false, configurable: true, enumerable: false });
+            } catch (_defErr) {
+              try { tgt[k] = undefined; } catch (_setErr) {}
+            }
+          }
+        } catch (_inErr) {}
+      }
+    }
+    return Object.freeze(bag);
+  })(root);
+
 ${kernelSrc}
 
   const __remoteMods = {
@@ -235,6 +300,7 @@ ${addonLiterals.join(',\n')}
       docGenId: opts.docGenId,
       storage: opts.storage,
       remoteTransport: opts.remoteTransport,
+      capturedGm: opts.capturedGm || __capturedGm,
       configScopeSnapshots: opts.configScopeSnapshots,
       allowedOrigins: opts.allowedOrigins,
       allowLoopbackHttp: opts.allowLoopbackHttp,
@@ -264,11 +330,18 @@ ${addonLiterals.join(',\n')}
     remoteHostBridge: bridgeMod,
   });
 
+  const publicFacade = Object.freeze({
+    REMOTE_WEB_PROFILE,
+    bootRemoteWebHost,
+    registerAddon,
+    getRegisteredAddons,
+  });
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = exported;
   } else if (root && typeof root === 'object') {
     Object.defineProperty(root, '__addonHostRemoteRuntime', {
-      value: exported,
+      value: publicFacade,
       writable: false,
       configurable: true,
       enumerable: false,

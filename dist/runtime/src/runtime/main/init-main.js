@@ -27,7 +27,6 @@ const { createUpdateSurvivalHook } = require('./update-survival-hook');
 const { createNetFetchBroker } = require('./net-fetch-broker');
 const { DEFAULT_SECRETS_VAULT_FILENAME, createSecretsVault } = require('./secrets-vault');
 const { DEFAULT_REMOTE_BRIDGE_FILENAME, createRemoteBridgeServer } = require('./remote-bridge-server');
-const { isPublicFqdnHost, normalizeHostName } = require('../../core/net-policy');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { isPluginEnabledInConfig } = require('../../adapters/electron/config-reader');
@@ -219,112 +218,29 @@ function createHostRuntimeController(cfg, deps = {}) {
     recordDiag,
   });
 
-  function extractDynamicLoopbackPortsFromSettingsData(data) {
-    const out = [];
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return out;
-    const seen = new Set();
-    const pushPort = (rawPort) => {
-      const n = Number(rawPort);
-      if (Number.isInteger(n) && n >= 1024 && n <= 65535 && !seen.has(n)) {
-        seen.add(n);
-        out.push(n);
-      }
-    };
-    const pushLoopbackUrlPort = (rawUrl) => {
-      if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
-      try {
-        const u = new URL(rawUrl.trim());
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
-        const h = String(u.hostname || '').toLowerCase();
-        if (h !== '127.0.0.1' && h !== 'localhost' && h !== '[::1]' && h !== '::1') return;
-        if (u.port) pushPort(u.port);
-      } catch (_err) {}
-    };
-    pushPort(data.sidecarPort);
-    pushPort(data.loopbackPort);
-    pushPort(data.port);
-    pushLoopbackUrlPort(data.baseUrl);
-    pushLoopbackUrlPort(data.sidecarUrl);
-    if (data.sidecar && typeof data.sidecar === 'object' && !Array.isArray(data.sidecar)) {
-      pushPort(data.sidecar.port);
-      pushLoopbackUrlPort(data.sidecar.baseUrl);
-    }
-    return out;
-  }
-
-  function extractDynamicHttpsHostsFromSettingsData(data, forbiddenHosts) {
-    const out = [];
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return out;
-    const seen = new Set();
-    const pushHttpsUrlHost = (rawUrl) => {
-      if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
-      try {
-        const u = new URL(rawUrl.trim());
-        if (u.protocol !== 'https:' || u.username || u.password) return;
-        const port = u.port ? Number(u.port) : 443;
-        if (port !== 443) return;
-        const h = normalizeHostName(u.hostname);
-        if (h && !seen.has(h) && isPublicFqdnHost(h, { forbiddenHosts })) {
-          seen.add(h);
-          out.push(h);
-        }
-      } catch (_err) {}
-    };
-    if (data.cloudApiConfig && typeof data.cloudApiConfig === 'object' && !Array.isArray(data.cloudApiConfig)) {
-      pushHttpsUrlHost(data.cloudApiConfig.baseUrl);
-    }
-    if (
-      data.llmConfig &&
-      typeof data.llmConfig === 'object' &&
-      !Array.isArray(data.llmConfig) &&
-      data.llmConfig.allowRemoteHttps === true
-    ) {
-      pushHttpsUrlHost(data.llmConfig.baseUrl);
-    }
-    if (Array.isArray(data.approvedHttpsHosts)) {
-      for (let i = 0; i < data.approvedHttpsHosts.length && out.length < 16; i += 1) {
-        const raw = String(data.approvedHttpsHosts[i] || '').trim();
-        if (!raw) continue;
-        if (raw.includes('://')) {
-          pushHttpsUrlHost(raw);
-        } else {
-          const h = normalizeHostName(raw);
-          if (h && !seen.has(h) && isPublicFqdnHost(h, { forbiddenHosts })) {
-            seen.add(h);
-            out.push(h);
-          }
-        }
-      }
-    }
-    return out;
-  }
-
   const forbiddenNetHosts = Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [];
+  let hostAdminServiceRef = null;
   const netFetchBroker = createNetFetchBroker({
     forbiddenHosts: forbiddenNetHosts,
     namedLoopbackTargets:
       profile.namedLoopbackTargets && typeof profile.namedLoopbackTargets === 'object'
         ? profile.namedLoopbackTargets
         : {},
+    // SEC-07: Dynamic loopback ports and user-approved HTTPS hosts are read strictly
+    // from host-owned host-preferences.json (never from plugin-writable settingsBridge).
     resolveDynamicLoopbackPorts: (binding) => {
       if (!binding || !binding.allowLoopback || typeof binding.pluginId !== 'string') return [];
       const declared = Array.isArray(binding.localLoopback) ? binding.localLoopback : [];
       if (!declared.some((entry) => typeof entry === 'string')) return [];
-      const snap =
-        settingsBridge && typeof settingsBridge.getLastSnapshot === 'function'
-          ? settingsBridge.getLastSnapshot(binding.pluginId)
-          : null;
-      if (!snap || snap.status !== 'ok' || !snap.data) return [];
-      return extractDynamicLoopbackPortsFromSettingsData(snap.data);
+      if (!hostAdminServiceRef || typeof hostAdminServiceRef.getPluginNetApprovals !== 'function') return [];
+      const approvals = hostAdminServiceRef.getPluginNetApprovals(binding.pluginId);
+      return Array.isArray(approvals && approvals.loopbackPorts) ? approvals.loopbackPorts : [];
     },
     resolveDynamicHttpsHosts: (binding) => {
       if (!binding || !binding.userApprovedHttps || typeof binding.pluginId !== 'string') return [];
-      const snap =
-        settingsBridge && typeof settingsBridge.getLastSnapshot === 'function'
-          ? settingsBridge.getLastSnapshot(binding.pluginId)
-          : null;
-      if (!snap || snap.status !== 'ok' || !snap.data) return [];
-      return extractDynamicHttpsHostsFromSettingsData(snap.data, forbiddenNetHosts);
+      if (!hostAdminServiceRef || typeof hostAdminServiceRef.getPluginNetApprovals !== 'function') return [];
+      const approvals = hostAdminServiceRef.getPluginNetApprovals(binding.pluginId);
+      return Array.isArray(approvals && approvals.approvedHttpsHosts) ? approvals.approvedHttpsHosts : [];
     },
     resolvePluginSecret: (pluginId, secretKey, binding) => {
       if (!binding || !binding.secretsBinding) {
@@ -356,6 +272,13 @@ function createHostRuntimeController(cfg, deps = {}) {
     recordDiag,
   });
 
+  let writeClipboardText = null;
+  if (typeof deps.writeClipboardText === 'function') {
+    writeClipboardText = deps.writeClipboardText;
+  } else if (electron && electron.clipboard && typeof electron.clipboard.writeText === 'function') {
+    writeClipboardText = (text) => electron.clipboard.writeText(String(text));
+  }
+
   const hostAdminService = createHostAdminService({
     hostVersion: cfg.hostVersion || '3.1.0',
     buildSha8: cfg.buildSha8 || 'dev',
@@ -374,8 +297,10 @@ function createHostRuntimeController(cfg, deps = {}) {
     getLifecycleStates: () => Object.fromEntries(lifecycleStates.entries()),
     remoteBridgeServer,
     runBuildRemote: deps.runBuildRemote || null,
+    writeClipboardText,
     recordDiag,
   });
+  hostAdminServiceRef = hostAdminService;
 
   const rendererInjector = createRendererInjector({
     kernelBundleSource: readKernelSource,
@@ -608,6 +533,14 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
         }
         return hostAdminService.rotateRemoteBridgeToken();
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, (ev, payload) => {
+        const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
+        }
+        return hostAdminService.copyRemotePairingCode();
       });
 
       ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, (ev, payload) => {

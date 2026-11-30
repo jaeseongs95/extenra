@@ -978,6 +978,8 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
     setInlineHost: () => () => undefined,
     onChange: () => () => undefined,
   };
+  let copyPairMode = 'ok';
+  let copyPairCalls = 0;
   const ui = createHostSettingsUi(hDom.doc, hDom.win, {
     settingsUi: {
       anchorGroups: [['General'], ['Account']],
@@ -993,9 +995,20 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
           bindHost: '127.0.0.1',
           port: 19384,
           listeningPort: 19384,
-          pairingCode: 'agb1.testcode',
+          hasPairingCode: true,
+        },
+        remoteBundle: {
+          built: true,
+          needsRebuild: false,
+          buildCommand: 'addon-host --build-remote',
         },
       }),
+      copyRemotePairingCode: async () => {
+        copyPairCalls += 1;
+        if (copyPairMode === 'throw') throw new Error('CLIP_THROW');
+        if (copyPairMode === 'false') return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
+        return { ok: true, reason: null };
+      },
     },
     settingsPageCoordinator: fakePageCoord,
   });
@@ -1018,33 +1031,59 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
   const copyPairBtn = srUi.querySelector('[data-ah-bridge-copy-pairing="1"]');
   assert.ok(copyPairBtn, 'Copy Pairing Code button must be rendered');
 
-  // Case 1: execCommand('copy') succeeds -> returns true -> button text becomes 'Copied'
-  execMode = 'ok';
-  copyPairBtn.dispatchEvent({ type: 'click' });
+  // SEC-01: Synthetic untrusted click MUST be ignored
+  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: false });
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(copiedPayloads, ['agb1.testcode']);
+  assert.equal(copyPairCalls, 0);
+
+  // Main-IPC pairing code copy: ok / false / throw
+  copyPairMode = 'ok';
+  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(copyPairCalls, 1);
   assert.equal(copyPairBtn.textContent, 'Copied');
 
-  // Case 2: execCommand('copy') returns false -> copyText returns false -> button text becomes 'Copy failed'
-  execMode = 'false';
+  copyPairMode = 'false';
   copyPairBtn.textContent = 'Copy Pairing Code';
-  copyPairBtn.dispatchEvent({ type: 'click' });
+  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(copiedPayloads.length, 2);
+  assert.equal(copyPairCalls, 2);
   assert.equal(copyPairBtn.textContent, 'Copy failed');
 
-  // Case 3: execCommand('copy') throws -> caught, copyText returns false -> button text becomes 'Copy failed'
-  execMode = 'throw';
+  copyPairMode = 'throw';
   copyPairBtn.textContent = 'Copy Pairing Code';
-  copyPairBtn.dispatchEvent({ type: 'click' });
+  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(copyPairCalls, 3);
+  assert.equal(copyPairBtn.textContent, 'Copy failed');
+
+  // Non-secret CLI command copy exercises execCommand('copy') ok / false / throw
+  const copyCmdBtn = srUi.querySelector('[data-ah-action="copy-command"]');
+  assert.ok(copyCmdBtn);
+  execMode = 'ok';
+  copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(copiedPayloads, ['addon-host --build-remote']);
+  assert.equal(copyCmdBtn.textContent, 'Copied');
+
+  execMode = 'false';
+  copyCmdBtn.textContent = 'Copy Command';
+  copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(copiedPayloads.length, 2);
+  assert.equal(copyCmdBtn.textContent, 'Copy failed');
+
+  execMode = 'throw';
+  copyCmdBtn.textContent = 'Copy Command';
+  copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(copiedPayloads.length, 3);
-  assert.equal(copyPairBtn.textContent, 'Copy failed');
+  assert.equal(copyCmdBtn.textContent, 'Copy failed');
 
   // Clicking extra settings page button invokes settingsPageCoordinator.openSettingsPage
   const extraPageBtn = srUi.querySelector('[data-ah-settings-page="ext-p:pg1"]');
   assert.ok(extraPageBtn);
-  extraPageBtn.dispatchEvent({ type: 'click' });
+  extraPageBtn.dispatchEvent({ type: 'click', isTrusted: true });
   assert.equal(openedExtra, 'ext-p:pg1');
 
   ui.dispose();

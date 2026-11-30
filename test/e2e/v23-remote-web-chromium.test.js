@@ -212,7 +212,7 @@ test(
       assert.equal(extManifest.manifest_version, 3);
       assert.equal(extManifest.content_scripts[0].world, 'ISOLATED');
       assert.equal(extManifest.content_scripts[0].all_frames, false);
-      assert.equal('permissions' in extManifest, false);
+      assert.deepEqual(extManifest.permissions, ['storage']);
       assert.equal('host_permissions' in extManifest, false);
 
       const runnerPath = path.join(tmpDir, 'chromium-runner.cjs');

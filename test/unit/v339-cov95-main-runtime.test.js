@@ -1645,7 +1645,37 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
       assert.equal(ipcHandle2.get(ch)(claimEv, { docGenId, pluginId: 'p-net', key: 'k', value: 'v' }).reason, 'ERR_SECRETS_NOT_DECLARED');
     }
 
-    // Dynamic loopback port & dynamic HTTPS host resolution through NET_FETCH!
+    // SEC-07: Plugin-writable settingsBridge MUST NOT self-approve dynamic loopback ports or HTTPS hosts
+    const deniedLoopFetch = await ipcHandle2.get(IPC_CHANNELS.NET_FETCH)(claimEv, {
+      docGenId,
+      pluginId: 'p-net',
+      url: 'http://127.0.0.1:18083/ping',
+    });
+    assert.equal(deniedLoopFetch.ok, false);
+    assert.equal(deniedLoopFetch.reason, 'ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:18083');
+
+    const deniedDynHttps = await ipcHandle2.get(IPC_CHANNELS.NET_FETCH)(claimEv, {
+      docGenId,
+      pluginId: 'p-net',
+      url: 'https://cloud.example.com/test',
+    });
+    assert.equal(deniedDynHttps.ok, false);
+    assert.equal(deniedDynHttps.reason, 'ERR_NET_HOST_NOT_ALLOWED:cloud.example.com');
+
+    // Host-owned host-preferences.json netApprovals grants dynamic loopback port & dynamic HTTPS host!
+    fs.writeFileSync(
+      path.join(settingsDir, 'host-preferences.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        netApprovals: {
+          'p-net': {
+            loopbackPorts: [18083],
+            approvedHttpsHosts: ['https://cloud.example.com/v1', 'plain.example.com'],
+          },
+        },
+      }),
+      'utf8'
+    );
     const loopFetch = await ipcHandle2.get(IPC_CHANNELS.NET_FETCH)(claimEv, {
       docGenId,
       pluginId: 'p-net',

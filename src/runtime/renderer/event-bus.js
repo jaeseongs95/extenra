@@ -36,6 +36,10 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
   function emit(pluginId, topic, payload) {
     if (typeof topic !== 'string' || !topic.trim()) throw new Error('ERR_INVALID_EVENT_TOPIC');
     const cleanTopic = topic.trim();
+    // SEC-08: Reserve host:* event namespace exclusively for the host runtime (__host__).
+    if (cleanTopic.toLowerCase().startsWith('host:') && pluginId !== '__host__') {
+      throw new Error('ERR_RESERVED_HOST_EVENT_TOPIC');
+    }
     const set = listenersByTopic.get(cleanTopic);
     if (!set || set.size === 0) return 0;
     const cleanPayload = payload === undefined ? undefined : sanitizeBusPayload(payload);

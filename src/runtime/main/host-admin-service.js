@@ -19,6 +19,7 @@ const childProcess = require('node:child_process');
 const { parseSafeJson } = require('../shared/safe-json');
 const { BOOKMARKLET_MAX_RUNNABLE_CHARS } = require('../shared/constants');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
+const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
 const { readVerifiedRendererScript, sha256Hex } = require('./trust-verifier');
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
@@ -377,12 +378,65 @@ function writeRemotePreferencesFileAtomic(prefsPath, nextData) {
   });
 }
 
-function readHostPreferencesFile(prefsPath) {
+function normalizePluginNetApprovalEntry(entry, forbiddenHosts = []) {
+  const hosts = [];
+  const seenHosts = new Set();
+  const rawHosts = Array.isArray(entry && entry.approvedHttpsHosts) ? entry.approvedHttpsHosts : [];
+  for (let i = 0; i < rawHosts.length && hosts.length < 16; i += 1) {
+    const raw = String(rawHosts[i] || '').trim();
+    if (!raw) continue;
+    let candidate = '';
+    if (raw.includes('://')) {
+      try {
+        const u = new URL(raw);
+        if (u.protocol !== 'https:' || u.username || u.password) continue;
+        const p = u.port ? Number(u.port) : 443;
+        if (p !== 443) continue;
+        candidate = normalizeHostName(u.hostname);
+      } catch (_err) {
+        continue;
+      }
+    } else {
+      candidate = normalizeHostName(raw);
+    }
+    if (candidate && !seenHosts.has(candidate) && isPublicFqdnHost(candidate, { forbiddenHosts })) {
+      seenHosts.add(candidate);
+      hosts.push(candidate);
+    }
+  }
+  const ports = [];
+  const seenPorts = new Set();
+  const rawPorts = Array.isArray(entry && entry.loopbackPorts) ? entry.loopbackPorts : [];
+  for (let i = 0; i < rawPorts.length && ports.length < 16; i += 1) {
+    const n = Number(rawPorts[i]);
+    if (Number.isInteger(n) && n >= 1024 && n <= 65535 && !seenPorts.has(n)) {
+      seenPorts.add(n);
+      ports.push(n);
+    }
+  }
+  return { approvedHttpsHosts: hosts, loopbackPorts: ports };
+}
+
+function normalizeNetApprovalsMap(rawMap, forbiddenHosts = []) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
+  for (const [id, entry] of Object.entries(rawMap)) {
+    if (!PLUGIN_ID_RE.test(id) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const norm = normalizePluginNetApprovalEntry(entry, forbiddenHosts);
+    if (norm.approvedHttpsHosts.length > 0 || norm.loopbackPorts.length > 0) {
+      out[id] = norm;
+    }
+  }
+  return out;
+}
+
+function readHostPreferencesFile(prefsPath, { forbiddenHosts = [] } = {}) {
   const empty = {
     ok: true,
     exists: false,
     path: prefsPath || null,
     hostLocale: null,
+    netApprovals: {},
     updatedAt: null,
     error: null,
   };
@@ -410,6 +464,7 @@ function readHostPreferencesFile(prefsPath) {
       exists: true,
       path: prefsPath,
       hostLocale: normalizeHostLocaleValue(parsed.hostLocale),
+      netApprovals: normalizeNetApprovalsMap(parsed.netApprovals, forbiddenHosts),
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
       error: null,
     };
@@ -680,6 +735,7 @@ function createHostAdminService({
   getLifecycleStates = () => ({}),
   remoteBridgeServer = null,
   runBuildRemote = null,
+  writeClipboardText = null,
   recordDiag = () => {},
 } = {}) {
   const effectiveRemotePrefsPath =
@@ -913,7 +969,7 @@ function createHostAdminService({
 
     const remoteBridgeStatus =
       remoteBridgeServer && typeof remoteBridgeServer.getStatus === 'function'
-        ? remoteBridgeServer.getStatus({ includeSecrets: true })
+        ? remoteBridgeServer.getStatus({ includeSecrets: false })
         : null;
 
     return {
@@ -955,6 +1011,12 @@ function createHostAdminService({
     };
   }
 
+  function getSanitizedRemoteBridgeStatus() {
+    return remoteBridgeServer && typeof remoteBridgeServer.getStatus === 'function'
+      ? remoteBridgeServer.getStatus({ includeSecrets: false })
+      : null;
+  }
+
   async function configureRemoteBridge(patch = {}) {
     if (!remoteBridgeServer || typeof remoteBridgeServer.configure !== 'function') {
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_UNAVAILABLE', state: getState() };
@@ -963,7 +1025,7 @@ function createHostAdminService({
     return {
       ok: Boolean(res && res.ok),
       reason: res && res.reason ? res.reason : null,
-      remoteBridge: res && res.status ? res.status : null,
+      remoteBridge: getSanitizedRemoteBridgeStatus(),
       state: getState(),
     };
   }
@@ -976,9 +1038,30 @@ function createHostAdminService({
     return {
       ok: Boolean(res && res.ok),
       reason: res && res.reason ? res.reason : null,
-      remoteBridge: res && res.status ? res.status : null,
+      remoteBridge: getSanitizedRemoteBridgeStatus(),
       state: getState(),
     };
+  }
+
+  function copyRemotePairingCode() {
+    if (!remoteBridgeServer || typeof remoteBridgeServer.getStatus !== 'function') {
+      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_UNAVAILABLE' };
+    }
+    if (typeof writeClipboardText !== 'function') {
+      return { ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' };
+    }
+    const fullStatus = remoteBridgeServer.getStatus({ includeSecrets: true });
+    const pairingCode = fullStatus && typeof fullStatus.pairingCode === 'string' ? fullStatus.pairingCode : '';
+    if (!pairingCode) {
+      return { ok: false, reason: 'ERR_REMOTE_PAIRING_CODE_UNAVAILABLE' };
+    }
+    try {
+      writeClipboardText(pairingCode);
+      return { ok: true, reason: null };
+    } catch (err) {
+      recordDiag('warn', 'REMOTE_PAIRING_COPY_ERR', err && err.message ? err.message : String(err));
+      return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
+    }
   }
 
   function execBuildRemoteCli() {
@@ -1103,8 +1186,10 @@ function createHostAdminService({
     };
   }
 
+  const forbiddenNetHostsList = Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [];
+
   function getHostLocale() {
-    const res = readHostPreferencesFile(effectiveHostPrefsPath);
+    const res = readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList });
     return res.ok ? res.hostLocale : null;
   }
 
@@ -1113,10 +1198,14 @@ function createHostAdminService({
     if (!normalized) {
       return { ok: false, reason: 'ERR_INVALID_HOST_LOCALE', hostLocale: null };
     }
+    const existing = readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList });
     const nowIso = new Date().toISOString();
     const writeRes = writeHostPreferencesFileAtomic(effectiveHostPrefsPath, {
       schemaVersion: 1,
       hostLocale: normalized,
+      ...(existing.ok && existing.netApprovals && Object.keys(existing.netApprovals).length > 0
+        ? { netApprovals: existing.netApprovals }
+        : {}),
       updatedAt: nowIso,
     });
     if (!writeRes.ok) {
@@ -1130,13 +1219,59 @@ function createHostAdminService({
     };
   }
 
+  function getPluginNetApprovals(pluginId) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
+      return { approvedHttpsHosts: [], loopbackPorts: [] };
+    }
+    const res = readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList });
+    if (!res.ok || !res.netApprovals) {
+      return { approvedHttpsHosts: [], loopbackPorts: [] };
+    }
+    const rec = res.netApprovals[pluginId.trim()];
+    if (!rec) return { approvedHttpsHosts: [], loopbackPorts: [] };
+    return {
+      approvedHttpsHosts: rec.approvedHttpsHosts.slice(),
+      loopbackPorts: rec.loopbackPorts.slice(),
+    };
+  }
+
+  function setPluginNetApprovals(pluginId, approval = {}) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
+      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', approvals: null };
+    }
+    const cleanId = pluginId.trim();
+    const existing = readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList });
+    const nextMap = existing.ok && existing.netApprovals ? { ...existing.netApprovals } : {};
+    const norm = normalizePluginNetApprovalEntry(approval, forbiddenNetHostsList);
+    if (norm.approvedHttpsHosts.length > 0 || norm.loopbackPorts.length > 0) {
+      nextMap[cleanId] = norm;
+    } else {
+      delete nextMap[cleanId];
+    }
+    const nowIso = new Date().toISOString();
+    const writeRes = writeHostPreferencesFileAtomic(effectiveHostPrefsPath, {
+      schemaVersion: 1,
+      ...(existing.ok && existing.hostLocale ? { hostLocale: existing.hostLocale } : {}),
+      netApprovals: nextMap,
+      updatedAt: nowIso,
+    });
+    if (!writeRes.ok) {
+      recordDiag('warn', 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
+      return { ok: false, reason: writeRes.reason, approvals: null };
+    }
+    return { ok: true, reason: null, pluginId: cleanId, approvals: norm };
+  }
+
   return Object.freeze({
     getState,
     getHostLocale,
     setHostLocale,
+    getPluginNetApprovals,
+    setPluginNetApprovals,
     setRemoteAddonPreference,
     configureRemoteBridge,
     rotateRemoteBridgeToken,
+    copyRemotePairingCode,
     rebuildRemoteBundle,
     getRemotePrefsPath: () => effectiveRemotePrefsPath,
     getHostPrefsPath: () => effectiveHostPrefsPath,
