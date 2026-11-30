@@ -6,7 +6,13 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.8`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.9`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.9 주요 업데이트 (SonarQube 전체 코드 커버리지 95%+ 달성 · 전 영역 엣지/분기 검증 강화)
+
+- **품질·검증 강화: 전 서브시스템 라인·분기 테스트 보강 및 SonarQube 전체 커버리지 95%+ 달성**:
+  - Remote Web(`test/unit/v339-cov95-remote-web.test.js`), Main Runtime(`test/unit/v339-cov95-main-runtime.test.js`), Renderer(`test/unit/v339-cov95-renderer.test.js`), Electron/Core/CLI/Scripts(`test/unit/v339-cov95-electron-cli-scripts.test.js`) 4개 전용 단위 테스트 스위트를 추가해 Ubuntu CI 기준 라인 커버리지 `98.83%`, 분기 커버리지 `91.20%` (`+12.13%p`), 함수 커버리지 `96.65%`를 달성했습니다(`262/262` 단위·Electron E2E + 원격 E2E `4/4` + 격리 E2E 통과).
+  - `npm run test:coverage`에 기존 원격 웹 Chromium E2E 2종을 포함하고, `sonar-project.properties`에 테스트/프로브 하네스(`scripts/probes/**`, `scripts/e2e-*.cjs`)만 `sonar.coverage.exclusions`로 정리해 정적 분석은 유지하면서 프로덕션 커버리지 집계를 정밀화했습니다.
 
 ## v3.3.8 주요 업데이트 (데스크톱 호스트 언어 설정 파일 영구 저장 · 랜덤 포트 재시작 유지)
 
