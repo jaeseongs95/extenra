@@ -122,7 +122,7 @@ test('TC-V21-002: SlotRegistry enforces unique settingsBridge.fileName across ac
   assert.equal(reg.snapshot().settingsBridgeFiles['shared_cfg.json'], 'plugin-alpha');
 });
 
-test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, symlink, reserved path, proto guard, and SHA-256 dedupe', () => {
+test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, symlink, reserved path, proto guard, and SHA-256 dedupe', (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-settings-bridge-unit-'));
   try {
     // Missing file
@@ -175,11 +175,18 @@ test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, sy
     try {
       fs.symlinkSync(outsideFile, symPath);
       symlinkCreated = true;
-    } catch (_e) {}
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        t.diagnostic(`Symlink read test skipped due to OS privilege (${err.code})`);
+      } else {
+        throw err;
+      }
+    }
     if (symlinkCreated) {
       const symSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'sym_settings.json' });
       assert.equal(symSnap.status, 'error');
       assert.equal(symSnap.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
+      assert.equal(symSnap.data, null);
     }
 
     // Bridge lifecycle: SHA-256 deduplication, monotonic revision, watcher open/close
@@ -639,14 +646,26 @@ test('TC-V211-004 (I10): style-manager preserves [attr] ownerPrefix and host-loa
   const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
   const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 
-  const scoped = scopeCssToOwner(
-    'ko-thought-translator',
-    '[data-addon-host-owner="ko-thought-translator"][data-addon-host-slot="main"] { color: green; }'
+  const ownerId = 'ko-thought-translator';
+  const ownerAttr = `[data-addon-host-owner="${ownerId}"]`;
+
+  // Already-rooted owner attribute selector must keep exact single prefix (no double-prefixing)
+  const scopedRooted = scopeCssToOwner(
+    `${ownerAttr}[data-addon-host-slot="main"] { color: green; }`,
+    ownerId
   );
   assert.equal(
-    scoped.includes('[data-addon-host-owner="ko-thought-translator"] [data-addon-host-owner="ko-thought-translator"]'),
-    false,
-    'Owner-prefixed attribute selector must not be double-prefixed'
+    scopedRooted,
+    `${ownerAttr}[data-addon-host-slot="main"] { color: green; }`,
+    'Owner-prefixed attribute selector must preserve single owner prefix without double-prefixing'
+  );
+
+  // Unprefixed rules & body selector MUST be actively scoped to ownerAttr
+  const scopedUnprefixed = scopeCssToOwner('.panel-item, body { color: blue; }', ownerId);
+  assert.equal(
+    scopedUnprefixed,
+    `${ownerAttr} .panel-item, ${ownerAttr} { color: blue; }`,
+    'Unprefixed selectors and body must be scoped to ownerPrefix'
   );
 
   const shim = buildHostLoaderScriptSource(

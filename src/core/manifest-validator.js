@@ -13,9 +13,10 @@
 const MANIFEST_SCHEMA_V1 = require('../../schemas/addon-manifest.v1.schema.json');
 const MANIFEST_SCHEMA_V2 = require('../../schemas/addon-manifest.v2.schema.json');
 const MANIFEST_SCHEMA_V3 = require('../../schemas/addon-manifest.v3.schema.json');
-const defaultValidateV1 = require('./generated/validate-v1.cjs');
-const defaultValidateV2 = require('./generated/validate-v2.cjs');
-const defaultValidateV3 = require('./generated/validate-v3.cjs');
+const { compileSchemaValidator } = require('./json-schema-validator');
+const defaultValidateV1 = compileSchemaValidator(MANIFEST_SCHEMA_V1);
+const defaultValidateV2 = compileSchemaValidator(MANIFEST_SCHEMA_V2);
+const defaultValidateV3 = compileSchemaValidator(MANIFEST_SCHEMA_V3);
 const { assertFileSystemPort } = require('./fs-port');
 const { normalizeManifestToV2 } = require('./manifest-normalizer');
 const { getPrivilegedRequirements } = require('./trust-policy-port');

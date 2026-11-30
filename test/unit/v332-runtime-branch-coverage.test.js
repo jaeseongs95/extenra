@@ -200,7 +200,7 @@ test('TC-BR-01: build-hub and build-runtime build deterministic zero-dep artifac
   }
 });
 
-test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths, remote-host-bridge secretsList, and LAN server TTL expiry', async () => {
+test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths, remote-host-bridge secretsList, and LAN server TTL expiry', async (t) => {
   // 1. Direct src/runtime/renderer/kernel.js require (covers win.crypto path & fail-closed ERR_WEBCRYPTO_UNAVAILABLE)
   const { doc } = createSimpleDom();
   const win = {
@@ -406,21 +406,35 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
     assert.equal(srv.isClosed(), true);
     assert.equal(closedReason, 'once_completed');
 
-    // TTL expiry branch (MIN_TTL_SEC = 5)
+    // TTL expiry branch (MIN_TTL_SEC = 5, driven deterministically via mock timers without 5.2s wall-clock sleep)
     let ttlClosedReason = null;
-    const ttlSrv = await startRemoteLanServer({
-      distDir: tmpDist,
-      bindHost: '127.0.0.1',
-      port: 0,
-      ttlSec: 5,
-      once: false,
-      onClose: ({ reason }) => {
-        ttlClosedReason = reason;
-      },
+    let resolveTtlClosed;
+    const ttlClosedPromise = new Promise((resolve) => {
+      resolveTtlClosed = resolve;
     });
-    await new Promise((r) => setTimeout(r, 5200));
-    assert.equal(ttlSrv.isClosed(), true);
-    assert.equal(ttlClosedReason, 'ttl_expired');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const ttlSrv = await startRemoteLanServer({
+        distDir: tmpDist,
+        bindHost: '127.0.0.1',
+        port: 0,
+        ttlSec: 1,
+        once: false,
+        onClose: ({ reason }) => {
+          ttlClosedReason = reason;
+          resolveTtlClosed(reason);
+        },
+      });
+      assert.equal(ttlSrv.ttlSec, 5, 'ttlSec below MIN_TTL_SEC must be clamped to 5 seconds');
+      t.mock.timers.tick(4999);
+      assert.equal(ttlSrv.isClosed(), false, 'LAN server must remain open before 5000ms TTL expires');
+      t.mock.timers.tick(1);
+      await ttlClosedPromise;
+      assert.equal(ttlSrv.isClosed(), true);
+      assert.equal(ttlClosedReason, 'ttl_expired');
+    } finally {
+      t.mock.timers.reset();
+    }
   } finally {
     fs.rmSync(tmpDist, { recursive: true, force: true });
   }
@@ -973,6 +987,7 @@ test('TC-BR-06: preload-bridge.js enforces mainFrame/contextIsolated/verify-fram
     await bridge.writeConfigScope('p1', 'mcp', null);
     await bridge.getHostAdminState();
     await bridge.setRemoteAddonPreference('p1', true);
+    await bridge.setHostLocale('ko');
     await bridge.configureRemoteBridge({ enabled: true });
     await bridge.configureRemoteBridge(null);
     await bridge.rotateRemoteBridgeToken();
@@ -994,8 +1009,59 @@ test('TC-BR-06: preload-bridge.js enforces mainFrame/contextIsolated/verify-fram
     bridge.reportError('p1', 'boom');
     await bridge.ping();
 
-    assert.equal(okRun.invoked.length, 21);
-    assert.equal(okRun.sent.length, 1);
+    assert.deepEqual(okRun.invoked, [
+      { channel: 'addon-host:v2:portal-claim', payload: { docGenId: 77, claimId: 'c1', active: true } },
+      { channel: 'addon-host:v2:save-settings', payload: { docGenId: 77, pluginId: 'p1', rawJson: '{"a":1}' } },
+      { channel: 'addon-host:v2:save-settings', payload: { docGenId: 77, pluginId: 'p1', rawJson: '' } },
+      { channel: 'addon-host:v2:config-read', payload: { docGenId: 77, pluginId: 'p1', scopeId: 'mcp' } },
+      {
+        channel: 'addon-host:v2:config-write',
+        payload: { docGenId: 77, pluginId: 'p1', scopeId: 'mcp', rawJson: '{"x":1}', expectedSha256: 'abc' },
+      },
+      { channel: 'addon-host:v2:config-write', payload: { docGenId: 77, pluginId: 'p1', scopeId: 'mcp', rawJson: '' } },
+      { channel: 'addon-host:v2:host-admin-state', payload: { docGenId: 77 } },
+      { channel: 'addon-host:v2:host-admin-set-remote-pref', payload: { docGenId: 77, pluginId: 'p1', enabled: true } },
+      { channel: 'addon-host:v3:host-admin-set-host-locale', payload: { docGenId: 77, locale: 'ko' } },
+      { channel: 'addon-host:v3:host-admin-configure-remote-bridge', payload: { docGenId: 77, patch: { enabled: true } } },
+      { channel: 'addon-host:v3:host-admin-configure-remote-bridge', payload: { docGenId: 77, patch: {} } },
+      { channel: 'addon-host:v3:host-admin-rotate-remote-token', payload: { docGenId: 77 } },
+      { channel: 'addon-host:v3:host-admin-rebuild-remote-bundle', payload: { docGenId: 77 } },
+      {
+        channel: 'addon-host:v3:net-fetch',
+        payload: {
+          docGenId: 77,
+          pluginId: 'p1',
+          url: 'https://api.example.com',
+          method: 'POST',
+          headers: { 'X-A': '1' },
+          body: 'hi',
+          timeoutMs: 3000,
+          secretHeaders: { Authorization: { secretKey: 'k1' } },
+        },
+      },
+      {
+        channel: 'addon-host:v3:net-fetch',
+        payload: {
+          docGenId: 77,
+          pluginId: 'p1',
+          url: 'https://api.example.com',
+          method: 'GET',
+          headers: {},
+          body: null,
+          timeoutMs: undefined,
+        },
+      },
+      { channel: 'addon-host:v3:secrets-set', payload: { docGenId: 77, pluginId: 'p1', key: 'k1', value: 'val' } },
+      { channel: 'addon-host:v3:secrets-set', payload: { docGenId: 77, pluginId: 'p1', key: 'k1', value: '' } },
+      { channel: 'addon-host:v3:secrets-get', payload: { docGenId: 77, pluginId: 'p1', key: 'k1' } },
+      { channel: 'addon-host:v3:secrets-has', payload: { docGenId: 77, pluginId: 'p1', key: 'k1' } },
+      { channel: 'addon-host:v3:secrets-delete', payload: { docGenId: 77, pluginId: 'p1', key: 'k1' } },
+      { channel: 'addon-host:v3:secrets-list', payload: { docGenId: 77, pluginId: 'p1' } },
+      { channel: 'addon-host:v2:ping', payload: { docGenId: 77 } },
+    ]);
+    assert.deepEqual(okRun.sent, [
+      { channel: 'addon-host:v2:report-error', payload: { docGenId: 77, pluginId: 'p1', detail: 'boom' } },
+    ]);
 
     // 4. reportError swallows ipcRenderer.send exceptions cleanly
     const errSendRun = runPreloadWith({ sendThrows: true });

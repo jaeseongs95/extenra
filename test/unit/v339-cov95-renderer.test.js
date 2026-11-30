@@ -27,6 +27,8 @@ const {
 } = require('../../src/runtime/renderer/ui-schema-renderer');
 const {
   SECTION_STYLE_ATTR,
+  SECTION_GROUP_ATTR,
+  SECTION_BTN_ATTR,
   createSectionActionRegistry,
 } = require('../../src/runtime/renderer/section-action-registry');
 const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
@@ -1419,25 +1421,33 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
   const noFieldIn = ctrl.getElementById('no-field-in');
   noFieldIn.value = 'v';
   noFieldIn.dispatchEvent({ type: 'input' });
+  assert.equal(ctrl.getState()['no-field-in'], 'v');
   noFieldIn.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(ctrl.getState()['no-field-in'], 'v');
 
   const tg = ctrl.getElementById('no-field-tg');
   tg.checked = true;
   tg.dispatchEvent({ type: 'change', isTrusted: false });
+  assert.notEqual(ctrl.getState()['no-field-tg'], true);
   tg.dispatchEvent({ type: 'change', isTrusted: true });
+  assert.equal(ctrl.getState()['no-field-tg'], true);
 
   const ta = ctrl.getElementById('no-field-ta');
   ta.value = 'ta-v';
   ta.dispatchEvent({ type: 'input' });
+  assert.equal(ctrl.getState()['no-field-ta'], 'ta-v');
 
   const sl = ctrl.getElementById('no-field-sl');
   sl.value = 'y';
   sl.dispatchEvent({ type: 'change', isTrusted: false });
+  assert.notEqual(ctrl.getState()['no-field-sl'], 'y');
   sl.dispatchEvent({ type: 'change', isTrusted: true });
+  assert.equal(ctrl.getState()['no-field-sl'], 'y');
 
   const sd = ctrl.getElementById('no-field-sd');
   sd.value = '42';
   sd.dispatchEvent({ type: 'input' });
+  assert.equal(ctrl.getState()['no-field-sd'], 42);
 
   const btn = ctrl.getElementById('no-act-btn');
   btn.dispatchEvent({ type: 'click', isTrusted: true });
@@ -1467,10 +1477,13 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
   );
   const segBtn0 = ctrl.getElementById('seg-str').childNodes[0];
   segBtn0.dispatchEvent({ type: 'click', isTrusted: false });
+  assert.equal(ctrl.getState()['seg-str'], 'two');
   segBtn0.dispatchEvent({ type: 'click', isTrusted: true }); // disabled -> ignored
+  assert.equal(ctrl.getState()['seg-str'], 'two');
 
   const patchedListBtn = ctrl.getElementById('list-id-fb').querySelector('button');
   patchedListBtn.dispatchEvent({ type: 'click', isTrusted: false });
+  assert.equal(actions.filter((a) => a.actionId === 'act2').length, 0);
   patchedListBtn.dispatchEvent({ type: 'click', isTrusted: true });
   assert.ok(actions.some((a) => a.actionId === 'act2' && a.payload === 'it-2'));
 
@@ -1484,6 +1497,11 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
       { type: 'segmented', id: 'seg-str', options: ['one', 'two'] },
     ],
   });
+  const rootChildren = ctrl.getElementById('root').childNodes;
+  assert.equal(rootChildren.length, 3);
+  assert.equal(rootChildren[0] === ctrl.getElementById('new-first'), true);
+  assert.equal(rootChildren[1] === ctrl.getElementById('list-id-fb'), true);
+  assert.equal(rootChildren[2].contains(ctrl.getElementById('seg-str')), true);
 
   // Invalid tree on update
   assert.throws(() => ctrl.update({ type: 'invalid-node' }));
@@ -1499,8 +1517,14 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
 
   // createHeaderLocaleSwitch & buildOverlayChrome edge cases
   const swNull = createHeaderLocaleSwitch(doc, null);
+  assert.equal(swNull.element.childNodes.length, 2);
+  assert.equal(swNull.element.childNodes[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(swNull.element.childNodes[1].getAttribute('aria-pressed'), 'true');
   swNull.element.childNodes[0].dispatchEvent({ type: 'click', isTrusted: false });
+  assert.equal(swNull.element.childNodes[0].getAttribute('aria-pressed'), 'false');
   swNull.element.childNodes[0].dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(swNull.element.childNodes[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(swNull.element.childNodes[1].getAttribute('aria-pressed'), 'false');
   swNull.dispose();
 
   const swThrow = createHeaderLocaleSwitch(doc, {
@@ -1509,26 +1533,35 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
       throw new Error('SUB_BOOM');
     },
   });
+  assert.equal(swThrow.element.childNodes[0].getAttribute('aria-pressed'), 'true');
   swThrow.dispose();
 
+  let unsubCalled = 0;
   const swUnsubThrow = createHeaderLocaleSwitch(doc, {
     getLocale: () => 'en',
     onLocaleDidChange: () => () => {
+      unsubCalled += 1;
       throw new Error('UNSUB_BOOM');
     },
   });
+  assert.equal(swUnsubThrow.element.childNodes[1].getAttribute('aria-pressed'), 'true');
   swUnsubThrow.dispose();
+  assert.equal(unsubCalled, 1);
 
   const sr = doc.createElement('div');
   const chrome = buildOverlayChrome(doc, sr, { title: 'Init', displayName: '', closable: false });
+  assert.equal(sr.querySelector('.ag-ui-title').textContent, 'Init');
+  assert.equal(sr.querySelector('.ag-ui-attribution').textContent, 'Addon: Unknown');
+  assert.equal(sr.querySelector('.ag-ui-close'), null);
   chrome.setTitle(null);
+  assert.equal(sr.querySelector('.ag-ui-title').textContent, '');
   chrome.disposeChrome();
 });
 
 // ============================================================================
 // 10. section-action-registry.js
 // ============================================================================
-test('TC-COV95-R10: section-action-registry covers shield attrs, existing style reuse, heading/sibling row mounts, order tie-break, observer errors, and invoke error isolation', () => {
+test('TC-COV95-R10: section-action-registry covers shield attrs, existing style reuse, heading/sibling row mounts, order tie-break, dedup, click args, observer errors, and invoke error isolation', () => {
   const { doc, win, head, body } = createFullMockDom();
 
   // Pre-existing style reused by ensureStyle()
@@ -1584,13 +1617,19 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
   win.MutationObserver = class FakeMO {
     constructor(cb) {
       this.cb = cb;
+      this.observeCount = 0;
+      this.disconnectCount = 0;
       moList.push(this);
     }
-    observe() {}
+    observe() {
+      this.observeCount += 1;
+    }
     takeRecords() {
       return [];
     }
-    disconnect() {}
+    disconnect() {
+      this.disconnectCount += 1;
+    }
   };
 
   const reg = createSectionActionRegistry(doc, win, {
@@ -1627,6 +1666,17 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
   });
 
   // Two actions with same order -> tests seq tie-break (line 669) + badge/tooltip/icon add & remove
+  const a1Clicks = [];
+  const a1Orig = reg.registerSectionAction('p1', {
+    id: 'a1',
+    target: 'before-row',
+    label: 'One Original',
+    order: 10,
+    onClick(payload) {
+      a1Clicks.push({ ver: 'orig', payload });
+    },
+  });
+  // Dedup: re-registering same (pluginId, id) replaces existing record without duplicating DOM button
   const a1 = reg.registerSectionAction('p1', {
     id: 'a1',
     target: 'before-row',
@@ -1635,10 +1685,15 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
     tooltip: 'Tip 1',
     badge: '2',
     order: 10,
-    onClick() {
+    onClick(payload) {
+      a1Clicks.push({ ver: 'dedup', payload });
       throw new Error('CLICK_FAIL');
     },
   });
+  // Disposing stale replaced handle must not remove the replacement action
+  a1Orig.dispose();
+  assert.equal(reg.listSectionActions().filter((x) => x.id === 'a1').length, 1);
+
   const a2 = reg.registerSectionAction('p1', {
     id: 'a2',
     target: 'before-row',
@@ -1646,12 +1701,24 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
     order: 10,
     // no onClick -> ERR_SECTION_ACTION_NO_HANDLER
   });
+  const a3Clicks = [];
   const a3 = reg.registerSectionAction('p1', {
     id: 'a3',
     target: 'box-row',
     label: 'BoxAct',
-    onClick() {
+    onClick(payload) {
+      a3Clicks.push(payload);
       throw 'NON_ERROR_THROW';
+    },
+  });
+  const okClicks = [];
+  const aOk = reg.registerSectionAction('p1', {
+    id: 'a-ok',
+    target: 'box-row',
+    label: 'BoxOk',
+    order: 5,
+    onClick(payload) {
+      okClicks.push(payload);
     },
   });
   reg.registerSectionAction('p1', { id: 'a4', target: 'lonely', label: 'L' });
@@ -1659,37 +1726,134 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
   reg.registerSectionAction('p1', { id: 'a6', target: 'excluded', label: 'E' });
   reg.registerSectionAction('p1', { id: 'a7', target: 'empty-headings', label: 'H' });
 
-  // Invoke handler error paths
-  assert.equal(reg.invokeSectionAction('p1', 'a1').reason, 'CLICK_FAIL');
-  assert.equal(reg.invokeSectionAction('p1', 'a2').reason, 'ERR_SECTION_ACTION_NO_HANDLER');
-  assert.equal(reg.invokeSectionAction('p1', 'a3').reason, 'ERR_SECTION_ACTION_CLICK_FAILED');
+  // Existing style reused without inserting a duplicate style tag
+  assert.equal(head.querySelectorAll(`style[${SECTION_STYLE_ATTR}="1"]`).length, 1);
 
-  // Update order & clear tooltip/icon/badge + reorder buttons
+  // Verify before-row mount placement, shield attrs, button attrs, dedup (2 buttons not 3), and seq tie-break order (a1 before a2)
+  const beforeGroup = rowBefore.querySelector(`[${SECTION_GROUP_ATTR}="before-row"]`);
+  assert.ok(beforeGroup);
+  assert.equal(beforeGroup.getAttribute('translate'), 'no');
+  assert.equal(beforeGroup.getAttribute('data-sec-extra'), 'true');
+  assert.ok(rowBefore.childNodes.indexOf(beforeGroup) < rowBefore.childNodes.indexOf(beforeBtn));
+  assert.equal(beforeGroup.childNodes.length, 2);
+  assert.equal(beforeGroup.childNodes[0].getAttribute(SECTION_BTN_ATTR), 'p1:a1');
+  assert.equal(beforeGroup.childNodes[1].getAttribute(SECTION_BTN_ATTR), 'p1:a2');
+
+  const btnA1 = beforeGroup.childNodes[0];
+  assert.equal(btnA1.getAttribute('data-addon-host-owner'), 'p1');
+  assert.equal(btnA1.getAttribute('data-addon-host-section-target'), 'before-row');
+  assert.equal(btnA1.getAttribute('data-sec-extra'), 'true');
+  assert.equal(btnA1.getAttribute('title'), 'Tip 1');
+  assert.equal(btnA1.querySelector('.ag-sec-act-icon').textContent, '+');
+  assert.equal(btnA1.querySelector('.ag-sec-act-label').textContent, 'One');
+  assert.equal(btnA1.querySelector('.ag-sec-act-badge').textContent, '2');
+
+  // Verify box-row mount inside actionsDiv with numeric order sorting (a-ok order:5 before a3 default order:100)
+  const boxGroup = actionsDiv.querySelector(`[${SECTION_GROUP_ATTR}="box-row"]`);
+  assert.ok(boxGroup);
+  assert.equal(boxGroup.childNodes.length, 2);
+  assert.equal(boxGroup.childNodes[0].getAttribute(SECTION_BTN_ATTR), 'p1:a-ok');
+  assert.equal(boxGroup.childNodes[1].getAttribute(SECTION_BTN_ATTR), 'p1:a3');
+
+  // Verify null-mount targets did not inject any section groups
+  assert.equal(rowLonely.querySelector(`[${SECTION_GROUP_ATTR}="lonely"]`), null);
+  assert.equal(exclWrap.querySelector(`[${SECTION_GROUP_ATTR}="excluded"]`), null);
+  assert.equal(body.querySelector(`[${SECTION_GROUP_ATTR}="direct"]`), null);
+  assert.equal(body.querySelector(`[${SECTION_GROUP_ATTR}="empty-headings"]`), null);
+
+  // Verify click invocation count, untrusted guard, modifier args, and error isolation
+  const okBtn = boxGroup.childNodes[0];
+  okBtn.dispatchEvent({ type: 'click', isTrusted: false, shiftKey: true });
+  assert.equal(okClicks.length, 0);
+  okBtn.dispatchEvent({ type: 'click', isTrusted: true, shiftKey: true, ctrlKey: false, metaKey: true, altKey: false });
+  assert.equal(okClicks.length, 1);
+  assert.equal(okClicks[0].pluginId, 'p1');
+  assert.equal(okClicks[0].actionId, 'a-ok');
+  assert.equal(okClicks[0].target, 'box-row');
+  assert.equal(okClicks[0].shiftKey, true);
+  assert.equal(okClicks[0].ctrlKey, false);
+  assert.equal(okClicks[0].metaKey, true);
+  assert.equal(okClicks[0].altKey, false);
+  assert.equal(okClicks[0].anchorEl === okBtn, true);
+
+  // Invoke handler error paths (isolated without breaking subsequent working actions)
+  const inv1 = reg.invokeSectionAction('p1', 'a1', { altKey: true });
+  assert.equal(inv1.ok, false);
+  assert.equal(inv1.reason, 'CLICK_FAIL');
+  assert.equal(a1Clicks.length, 1);
+  assert.equal(a1Clicks[0].ver, 'dedup');
+  assert.equal(a1Clicks[0].payload.altKey, true);
+
+  const inv2 = reg.invokeSectionAction('p1', 'a2');
+  assert.equal(inv2.ok, false);
+  assert.equal(inv2.reason, 'ERR_SECTION_ACTION_NO_HANDLER');
+
+  const inv3 = reg.invokeSectionAction('p1', 'a3', { ctrlKey: true });
+  assert.equal(inv3.ok, false);
+  assert.equal(inv3.reason, 'ERR_SECTION_ACTION_CLICK_FAILED');
+  assert.equal(a3Clicks.length, 1);
+  assert.equal(a3Clicks[0].ctrlKey, true);
+
+  // Confirm working action remains unaffected after throwing handlers
+  assert.equal(reg.invokeSectionAction('p1', 'a-ok').ok, true);
+  assert.equal(okClicks.length, 2);
+
+  // Update order & clear tooltip/icon/badge + verify DOM reorder and attribute mutations
   a2.update({ order: 1, label: 'Two First', icon: '!', tooltip: 'T2', badge: '9' });
+  assert.equal(beforeGroup.childNodes[0].getAttribute(SECTION_BTN_ATTR), 'p1:a2');
+  assert.equal(beforeGroup.childNodes[1].getAttribute(SECTION_BTN_ATTR), 'p1:a1');
+  const btnA2 = beforeGroup.childNodes[0];
+  assert.equal(btnA2.querySelector('.ag-sec-act-label').textContent, 'Two First');
+  assert.equal(btnA2.querySelector('.ag-sec-act-icon').textContent, '!');
+  assert.equal(btnA2.getAttribute('title'), 'T2');
+  assert.equal(btnA2.querySelector('.ag-sec-act-badge').textContent, '9');
+
   a1.update({ icon: '', tooltip: '', badge: null });
+  assert.equal(btnA1.querySelector('.ag-sec-act-icon'), null);
+  assert.equal(btnA1.querySelector('.ag-sec-act-badge'), null);
+  assert.equal(btnA1.getAttribute('title'), null);
+
   // Trigger mutation on non-owned node to start syncTimer, then dispose immediately to clear syncTimer (lines 526-529)
-  if (moList[0]) {
-    moList[0].cb([{ target: preStyle }]); // owned -> ignored
-    moList[0].cb([{ target: body }]); // external -> schedules syncTimer
-  }
+  assert.ok(moList.length >= 1);
+  assert.ok(moList[0].observeCount >= 1);
+  moList[0].cb([{ target: preStyle }]); // owned -> ignored
+  moList[0].cb([{ target: body }]); // external -> schedules syncTimer
 
   // Detach rowBefore from body so mounted group becomes stale -> re-sync removes stale group (lines 682-686)
   body.removeChild(rowBefore);
   reg.syncDomNow();
+  assert.equal(rowBefore.querySelector(`[${SECTION_GROUP_ATTR}="before-row"]`), null);
 
+  // Teardown cleanup: per-action dispose + idempotency + post-dispose update no-op + full registry dispose
   a1.dispose();
+  assert.equal(reg.invokeSectionAction('p1', 'a1').ok, false);
   a1.dispose();
   a1.update({ label: 'AfterDispose' });
+  assert.equal(reg.listSectionActions().some((x) => x.id === 'a1'), false);
+
+  aOk.dispose();
+  assert.equal(boxGroup.childNodes.length, 1);
+  assert.equal(boxGroup.childNodes[0].getAttribute(SECTION_BTN_ATTR), 'p1:a3');
+
   reg.dispose();
+  assert.equal(actionsDiv.querySelector(`[${SECTION_GROUP_ATTR}="box-row"]`), null);
+  assert.equal(reg.listSectionActions().length, 0);
+  assert.equal(reg.invokeSectionAction('p1', 'a3').ok, false);
+  assert.ok(moList[0].disconnectCount >= 1);
   reg.dispose();
 
   // Separate registry where observer.observe throws (lines 552-554) and querySelectorAll throws (lines 350-351)
   const domErr = createFullMockDom();
+  let throwMoObsAttempts = 0;
+  let throwMoDisconnects = 0;
   domErr.win.MutationObserver = class ThrowMO {
     observe() {
+      throwMoObsAttempts += 1;
       throw new Error('OBS_FAIL');
     }
-    disconnect() {}
+    disconnect() {
+      throwMoDisconnects += 1;
+    }
   };
   domErr.body.querySelectorAll = () => {
     throw new Error('QSA_FAIL');
@@ -1697,8 +1861,14 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
   const regErr = createSectionActionRegistry(domErr.doc, domErr.win, {
     uiSectionTargets: { t1: { headingTexts: ['Foo'] } },
   });
-  regErr.registerSectionAction('p1', { id: 'x1', target: 't1', label: 'X' });
+  const xHandle = regErr.registerSectionAction('p1', { id: 'x1', target: 't1', label: 'X' });
+  assert.equal(xHandle.id, 'x1');
+  assert.equal(throwMoObsAttempts, 1);
+  assert.equal(regErr.listSectionActions().length, 1);
+  assert.equal(regErr.listSectionActions()[0].mounted, false);
   regErr.dispose();
+  assert.equal(regErr.listSectionActions().length, 0);
+  assert.equal(throwMoDisconnects, 0);
 });
 
 // ============================================================================
@@ -2261,6 +2431,12 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     ...extra,
   });
 
+  const bridgeCalls = {
+    configure: [],
+    rotate: 0,
+    rebuild: 0,
+    toggle: [],
+  };
   const hostBridge = {
     getHostAdminState: async () => {
       if (adminMode === 'fail') return { ok: false, reason: 'ADMIN_FAIL' };
@@ -2268,22 +2444,26 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
       if (adminMode === 'minimal') return { ok: true, addons: [] }; // exercises missing summary & remoteBundle defaults (lines 1827-1840)
       return makeFullState();
     },
-    configureRemoteBridge: async () => {
+    configureRemoteBridge: async (patch) => {
+      bridgeCalls.configure.push(patch);
       if (configBridgeMode === 'fail') return { ok: false, reason: 'CFG_FAIL' };
       if (configBridgeMode === 'throw') throw new Error('CFG_THROW');
       return { ok: true, state: makeFullState() };
     },
     rotateRemoteBridgeToken: async () => {
+      bridgeCalls.rotate += 1;
       if (rotateMode === 'fail') return { ok: false, reason: 'ROT_FAIL' };
       if (rotateMode === 'throw') throw new Error('ROT_THROW');
       return { ok: true, state: makeFullState() };
     },
     rebuildRemoteBundle: async () => {
+      bridgeCalls.rebuild += 1;
       if (rebuildMode === 'fail') return { ok: false, reason: 'REBUILD_FAIL' };
       if (rebuildMode === 'throw') throw new Error('REBUILD_THROW');
       return { ok: true, buildSha8: 'deadbeef', state: makeFullState() };
     },
-    setRemoteAddonPreference: async () => {
+    setRemoteAddonPreference: async (pluginId, enabled) => {
+      bridgeCalls.toggle.push([pluginId, enabled]);
       if (toggleMode === 'fail') return { ok: false, reason: 'TOG_FAIL' };
       if (toggleMode === 'throw') throw new Error('TOG_THROW');
       return { ok: true, state: makeFullState() };
@@ -2376,57 +2556,104 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
 
     // Copy command with execCommand throwing -> copyFailed branch
     execCopyShouldThrow = true;
-    sr.querySelector('[data-ah-action="copy-command"]').dispatchEvent({ type: 'click' });
+    const copyCmdBtn = sr.querySelector('[data-ah-action="copy-command"]');
+    const prevCopyCmdLabel = copyCmdBtn.textContent;
+    copyCmdBtn.dispatchEvent({ type: 'click' });
     await Promise.resolve();
     await Promise.resolve();
+    assert.notEqual(copyCmdBtn.textContent, prevCopyCmdLabel);
     execCopyShouldThrow = false;
 
     // Exercise failure, throw, and success for configureRemoteBridge, rotateRemoteBridgeToken, rebuildRemoteBundle, setRemoteAddonPreference
     const saveBridgeBtn = sr.querySelector('[data-ah-bridge-save="1"]');
     saveBridgeBtn.dispatchEvent({ type: 'click' }); // fail
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
-    assert.ok(sr.querySelector('.ah-banner--error'));
+    assert.equal(bridgeCalls.configure.length, 1);
+    assert.deepEqual(bridgeCalls.configure[0], {
+      enabled: true,
+      bindHost: '0.0.0.0',
+      port: 19999,
+      publicUrl: 'https://new.example',
+    });
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_FAIL'));
 
     configBridgeMode = 'throw';
     sr.querySelector('[data-ah-bridge-toggle="1"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.configure.length, 2);
+    assert.equal(bridgeCalls.configure[1].enabled, false);
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_THROW'));
 
     configBridgeMode = 'ok';
     sr.querySelector('[data-ah-bridge-save="1"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.configure.length, 3);
+    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
+    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
 
     // Rotate token fail -> throw -> ok
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.rotate, 1);
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_FAIL'));
+
     rotateMode = 'throw';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.rotate, 2);
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_THROW'));
+
     rotateMode = 'ok';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.rotate, 3);
+    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
+    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
 
     // Rebuild bundle fail -> throw -> ok
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.rebuild, 1);
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_FAIL'));
+
     rebuildMode = 'throw';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.rebuild, 2);
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_THROW'));
+
     rebuildMode = 'ok';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.rebuild, 3);
+    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
+    assert.ok(sr.querySelector('[role="status"]').textContent.includes('deadbeef'));
 
     // Toggle remote addon fail -> throw -> ok
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.toggle.length, 1);
+    assert.deepEqual(bridgeCalls.toggle[0], ['p-act', true]);
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_FAIL'));
+
     toggleMode = 'throw';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.toggle.length, 2);
+    assert.deepEqual(bridgeCalls.toggle[1], ['p-act', true]);
+    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_THROW'));
+
     toggleMode = 'ok';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click' });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
+    assert.equal(bridgeCalls.toggle.length, 3);
+    assert.deepEqual(bridgeCalls.toggle[2], ['p-act', true]);
+    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
+    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
 
     // Tick mocked timers to fire flashTimer (lines 1585-1589) & copyText restore timer (lines 1620-1624)!
     t.mock.timers.tick(3000);
+    assert.equal(Boolean(sr.querySelector('[role="status"]')), false);
 
     // Refresh fail, throw, and minimal state (lines 1827-1840, 2312-2318)
     adminMode = 'fail';
@@ -2664,12 +2891,59 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
   });
   ctxC.ui.mountCanvas('c1');
   assert.ok(emptyShadow.querySelector('[data-addon-host-tokens="1"]'));
-  const ov1 = ctxC.ui.openModal({ getTitle: () => 'M1', closable: false });
-  const ov2 = ctxC.ui.openPopup({ title: 'P2', closeOnOutsideClick: false });
-  // Escape closes top (ov2) while ov1 ignores non-top Escape (line 459)
-  domC.win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
-  ov1.close();
-  ov2.close();
+  const closedOrder = [];
+  const ov1 = ctxC.ui.openModal({
+    getTitle: () => 'M1',
+    closable: false,
+    onClose: () => closedOrder.push('ov1'),
+  });
+  const ov2 = ctxC.ui.openPopup({
+    title: 'P2',
+    closeOnOutsideClick: false,
+    onClose: () => closedOrder.push('ov2'),
+  });
+  assert.equal(ov1.element.parentNode === domC.body, true);
+  assert.equal(ov2.element.parentNode === domC.body, true);
+  // First Escape closes topmost overlay (ov2) while underlying overlay (ov1) remains open (LIFO)
+  let esc1Prevented = false;
+  let esc1Stopped = false;
+  domC.win.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    isTrusted: true,
+    preventDefault() {
+      esc1Prevented = true;
+    },
+    stopImmediatePropagation() {
+      esc1Stopped = true;
+    },
+  });
+  assert.equal(esc1Prevented, true);
+  assert.equal(esc1Stopped, true);
+  assert.deepEqual(closedOrder, ['ov2']);
+  assert.equal(ov2.element.parentNode, null);
+  assert.equal(ov1.element.parentNode === domC.body, true);
+
+  // Second Escape closes the underlying overlay (ov1)
+  let esc2Prevented = false;
+  let esc2Stopped = false;
+  domC.win.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    isTrusted: true,
+    preventDefault() {
+      esc2Prevented = true;
+    },
+    stopImmediatePropagation() {
+      esc2Stopped = true;
+    },
+  });
+  assert.equal(esc2Prevented, true);
+  assert.equal(esc2Stopped, true);
+  assert.deepEqual(closedOrder, ['ov2', 'ov1']);
+  assert.equal(ov1.element.parentNode, null);
+  assert.equal(ov1.close(), false);
+  assert.equal(ov2.close(), false);
   ctxC.lifecycle.dispose();
   tiC.dispose();
 
@@ -2685,6 +2959,7 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
   regS.registerSectionAction('p1', { id: 'b1', target: 'sec1', label: 'Go', onClick: () => { btnClicks += 1; } });
   const mountedBtn = box1.querySelector('button');
   mountedBtn.dispatchEvent({ type: 'click', isTrusted: false });
+  assert.equal(btnClicks, 0);
   mountedBtn.dispatchEvent({ type: 'click', isTrusted: true });
   assert.equal(btnClicks, 1);
 
@@ -2700,12 +2975,17 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
   // Cover line 480: doc.body & doc.documentElement null while group still has live parentNode
   const origBody = domS.doc.body;
   const origDocEl = domS.doc.documentElement;
-  domS.doc.body = null;
-  domS.doc.documentElement = null;
-  regS.syncDomNow();
-  domS.doc.body = origBody;
-  domS.doc.documentElement = origDocEl;
+  try {
+    domS.doc.body = null;
+    domS.doc.documentElement = null;
+    regS.syncDomNow();
+    assert.ok(box2.querySelector('button'));
+  } finally {
+    domS.doc.body = origBody;
+    domS.doc.documentElement = origDocEl;
+  }
   regS.dispose();
+  assert.equal(box2.querySelector('button'), null);
 
   // D. modal-portal & toast-manager & surface-geometry remaining branches
   const domM = createFullMockDom({ withShadow: false });
@@ -2713,10 +2993,14 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
   const pMetaM = { pluginId: 'pm', trustLevel: 'trusted', uiSlots: [{ slotId: 'm', slot: 'modal' }, { slotId: 'o', slot: 'overlay' }] };
   // pointerdown on empty stack (line 152) and with modal on top (line 154)
   const mm = mpM.openModal(pMetaM, 'm');
+  assert.equal(mm.element.parentNode === domM.body, true);
   domM.doc.dispatchEvent({ type: 'pointerdown', target: domM.body });
+  assert.equal(mm.element.parentNode === domM.body, true);
   mm.close();
+  assert.equal(mm.element.parentNode, null);
   domM.doc.dispatchEvent({ type: 'pointerdown', target: domM.body });
   domM.win.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(domM.body.childNodes.length, 0);
 
   const tmNoShadow = createToastAndDialogManager(domM.doc, domM.win);
   domM.doc.body = null; // falls back to documentElement (lines 202, 452)

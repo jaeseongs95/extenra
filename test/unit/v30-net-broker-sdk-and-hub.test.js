@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
 
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
@@ -233,21 +235,255 @@ test('TC-V30-11: @extenra/sdk parity harness (Desktop vs Remote Web) and extenra
   }
 });
 
-test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Shadow DOM + GM_* closure shadowing', () => {
+test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Shadow DOM + GM_* closure shadowing (live VM)', async () => {
   const curated = buildCuratedAllInOneUserscript({
     packedAddons: [
       {
         pluginMeta: { pluginId: 'demo-v3', displayName: 'Demo V3', version: '1.0.0', sourceSchemaVersion: 3 },
-        rendererSource: 'addonHost.ui.showToast("hi");',
+        rendererSource: [
+          'const gmSnapshot = {',
+          '  GM: typeof GM,',
+          '  GM_xmlhttpRequest: typeof GM_xmlhttpRequest,',
+          '  GM_getValue: typeof GM_getValue,',
+          '  GM_setValue: typeof GM_setValue,',
+          '  GM_deleteValue: typeof GM_deleteValue,',
+          '  GM_addStyle: typeof GM_addStyle,',
+          '  GM_info: typeof GM_info,',
+          '  GM_openInTab: typeof GM_openInTab,',
+          '  GM_registerMenuCommand: typeof GM_registerMenuCommand,',
+          '  GM_notification: typeof GM_notification,',
+          '  GM_download: typeof GM_download,',
+          '  GM_cookie: typeof GM_cookie,',
+          '  unsafeWindow: typeof unsafeWindow,',
+          '};',
+          'document.documentElement.setAttribute("data-gm-probe", JSON.stringify(gmSnapshot));',
+          'addonHost.ui.showToast("hi");',
+        ].join('\n'),
       },
     ],
     connectHosts: ['api.example.com'],
   });
-  assert.ok(curated.includes('drawerShadowMode: opts.drawerShadowMode || "closed"'));
-  assert.ok(curated.includes('GM, GM_xmlhttpRequest, GM_getValue, GM_setValue'));
-  assert.ok(curated.includes('GM_info, GM_openInTab, GM_registerMenuCommand, GM_notification, GM_download, GM_cookie'));
-  assert.ok(curated.includes('bootRemoteWebHost()'), 'BLK-05: Curated All-in-One bundle MUST include auto-boot snippet');
   assert.equal(curated.includes('@require'), false);
+
+  // Execute the curated all-in-one bundle in a fresh VM with live GM_* globals and a Shadow-tracking DOM
+  const attachShadowCalls = [];
+  const elementsById = new Map();
+  function makeVmNode(tag) {
+    const attrs = Object.create(null);
+    const listeners = Object.create(null);
+    const node = {
+      nodeType: 1,
+      tagName: String(tag || 'div').toUpperCase(),
+      className: '',
+      textContent: '',
+      value: '',
+      disabled: false,
+      hidden: false,
+      isConnected: true,
+      style: {},
+      children: [],
+      childNodes: [],
+      parentNode: null,
+      parentElement: null,
+      shadowRoot: null,
+      get firstChild() {
+        return this.children[0] || null;
+      },
+      setAttribute(k, v) {
+        attrs[k] = String(v);
+        if (k === 'id') {
+          this.id = String(v);
+          elementsById.set(this.id, this);
+        }
+      },
+      getAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null;
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(attrs, k);
+      },
+      removeAttribute(k) {
+        if (k === 'id' && this.id) elementsById.delete(this.id);
+        delete attrs[k];
+      },
+      appendChild(ch) {
+        ch.parentNode = this;
+        ch.parentElement = this;
+        this.children.push(ch);
+        this.childNodes.push(ch);
+        return ch;
+      },
+      removeChild(ch) {
+        this.children = this.children.filter((c) => c !== ch);
+        this.childNodes = this.childNodes.filter((c) => c !== ch);
+        ch.parentNode = null;
+        ch.parentElement = null;
+        return ch;
+      },
+      remove() {
+        if (this.parentNode && typeof this.parentNode.removeChild === 'function') {
+          this.parentNode.removeChild(this);
+        }
+      },
+      attachShadow(init) {
+        const mode = init && init.mode ? String(init.mode) : 'open';
+        const sr = makeVmNode('#shadow-root');
+        sr.host = this;
+        sr.mode = mode;
+        attachShadowCalls.push({ id: this.getAttribute('id'), mode, hostEl: this });
+        this.shadowRoot = mode === 'open' ? sr : null;
+        return sr;
+      },
+      addEventListener(ev, fn) {
+        if (!listeners[ev]) listeners[ev] = [];
+        listeners[ev].push(fn);
+      },
+      removeEventListener(ev, fn) {
+        if (listeners[ev]) listeners[ev] = listeners[ev].filter((f) => f !== fn);
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      focus() {
+        this.focused = true;
+      },
+    };
+    return node;
+  }
+
+  const vmDocEl = makeVmNode('html');
+  const vmHead = makeVmNode('head');
+  const vmBody = makeVmNode('body');
+  vmDocEl.appendChild(vmHead);
+  vmDocEl.appendChild(vmBody);
+  const vmDoc = {
+    documentElement: vmDocEl,
+    head: vmHead,
+    body: vmBody,
+    activeElement: null,
+    createElement: (tag) => makeVmNode(tag),
+    getElementById: (id) => elementsById.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(ev, fn) {
+      vmDocEl.addEventListener(ev, fn);
+    },
+    removeEventListener(ev, fn) {
+      vmDocEl.removeEventListener(ev, fn);
+    },
+  };
+
+  const vmStorageMap = new Map();
+  const vmLocalStorage = {
+    getItem: (k) => (vmStorageMap.has(k) ? vmStorageMap.get(k) : null),
+    setItem: (k, v) => vmStorageMap.set(k, String(v)),
+    removeItem: (k) => vmStorageMap.delete(k),
+  };
+  const vmBootWarnings = [];
+  const winListeners = Object.create(null);
+  const vmWin = {
+    document: vmDoc,
+    location: {
+      href: 'https://antigravity.google.com/workspace',
+      origin: 'https://antigravity.google.com',
+      protocol: 'https:',
+      hostname: 'antigravity.google.com',
+    },
+    navigator: { language: 'en-US' },
+    crypto: crypto.webcrypto,
+    URL,
+    TextEncoder,
+    console: {
+      warn(...args) {
+        vmBootWarnings.push(args.join(' '));
+      },
+      error(...args) {
+        vmBootWarnings.push(args.join(' '));
+      },
+    },
+    localStorage: vmLocalStorage,
+    setTimeout,
+    clearTimeout,
+    addEventListener(ev, fn) {
+      if (!winListeners[ev]) winListeners[ev] = [];
+      winListeners[ev].push(fn);
+    },
+    removeEventListener(ev, fn) {
+      if (winListeners[ev]) winListeners[ev] = winListeners[ev].filter((f) => f !== fn);
+    },
+    // Live userscript GM_* globals exposed in the VM to verify closure shadowing blocks exfiltration
+    GM: { xmlHttpRequest: () => 'LEAKED' },
+    GM_xmlhttpRequest: () => 'LEAKED',
+    GM_getValue: () => 'LEAKED',
+    GM_setValue: () => 'LEAKED',
+    GM_deleteValue: () => 'LEAKED',
+    GM_addStyle: () => 'LEAKED',
+    GM_info: { script: { name: 'LEAKED' } },
+    GM_openInTab: () => 'LEAKED',
+    GM_registerMenuCommand: () => 'LEAKED',
+    GM_notification: () => 'LEAKED',
+    GM_download: () => 'LEAKED',
+    GM_cookie: () => 'LEAKED',
+    unsafeWindow: { leaked: true },
+  };
+  vmWin.window = vmWin;
+  vmWin.globalThis = vmWin;
+  vmWin.self = vmWin;
+
+  const sandbox = vm.createContext(vmWin);
+  vm.runInContext(curated, sandbox, { filename: 'curated-all-in-one.user.js' });
+  // Wait for auto-boot snippet promise chain to settle
+  await new Promise((r) => setTimeout(r, 60));
+
+  try {
+    // 1. Auto-boot MUST have booted runtime and mounted closed Shadow DOM drawer
+    assert.deepEqual(vmBootWarnings, [], `Auto-boot emitted warnings: ${vmBootWarnings.join('; ')}`);
+    assert.ok(sandbox.__addonHostRemoteRuntime, 'Curated bundle must initialize __addonHostRemoteRuntime');
+    const drawerAttach = attachShadowCalls.find((c) => c.id === 'remote-addon-host-drawer-root');
+    assert.ok(drawerAttach, 'Auto-boot must mount the host drawer shadow container');
+    assert.equal(drawerAttach.mode, 'closed', 'Curated bundle drawer MUST attach Shadow DOM with mode: "closed"');
+    assert.equal(
+      drawerAttach.hostEl.shadowRoot,
+      null,
+      'Closed Shadow DOM hostEl.shadowRoot MUST remain null to page/addon scripts'
+    );
+
+    // 2. Live GM_* globals exist outside the addon closure, yet packed addon MUST see undefined for all of them
+    assert.equal(sandbox.GM_xmlhttpRequest(), 'LEAKED', 'VM global GM_xmlhttpRequest must exist outside closure');
+    assert.equal(sandbox.GM_getValue(), 'LEAKED', 'VM global GM_getValue must exist outside closure');
+    const probeRaw = vmDocEl.getAttribute('data-gm-probe');
+    assert.ok(probeRaw, 'Packed addon must execute during auto-boot and record GM_* probe');
+    const gmProbe = JSON.parse(probeRaw);
+    for (const key of [
+      'GM',
+      'GM_xmlhttpRequest',
+      'GM_getValue',
+      'GM_setValue',
+      'GM_deleteValue',
+      'GM_addStyle',
+      'GM_info',
+      'GM_openInTab',
+      'GM_registerMenuCommand',
+      'GM_notification',
+      'GM_download',
+      'GM_cookie',
+      'unsafeWindow',
+    ]) {
+      assert.equal(
+        gmProbe[key],
+        'undefined',
+        `Packed addon closure MUST shadow ${key} to undefined (observed: ${gmProbe[key]})`
+      );
+    }
+  } finally {
+    const ctrlKey = '__remoteAddonHost_antigravity-remote-web';
+    if (sandbox[ctrlKey] && typeof sandbox[ctrlKey].dispose === 'function') {
+      sandbox[ctrlKey].dispose();
+    }
+  }
 
   // BLK-06: Remote Web collector forwards v3 apiVersion & sanitized permissions (stripping localLoopback)
   const { collectRemoteWebAddons } = require('../../src/adapters/remote-web/addon-collector');

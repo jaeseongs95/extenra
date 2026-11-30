@@ -836,11 +836,15 @@ test('TC-V2-008e (R-2, R-3, R-5, R-6): popover-in-dialog, mountSlot isConnected,
 test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-o15-'));
   try {
-    // O-1: scripts/e2e-isolated-runtime.cjs passes Linux CI Electron flags
-    const e2eIsoSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'e2e-isolated-runtime.cjs'), 'utf8');
-    assert.match(e2eIsoSrc, /--no-sandbox/);
-    assert.match(e2eIsoSrc, /--disable-gpu/);
-    assert.match(e2eIsoSrc, /--disable-dev-shm-usage/);
+    // O-1: test/e2e/e2e-isolated-runtime.cjs exports and uses Linux CI Electron flags
+    const { CI_ELECTRON_FLAGS } = require('../e2e/e2e-isolated-runtime.cjs');
+    assert.ok(Array.isArray(CI_ELECTRON_FLAGS), 'CI_ELECTRON_FLAGS must be exported as an array');
+    assert.ok(CI_ELECTRON_FLAGS.includes('--no-sandbox'), 'CI_ELECTRON_FLAGS must include --no-sandbox');
+    assert.ok(CI_ELECTRON_FLAGS.includes('--disable-gpu'), 'CI_ELECTRON_FLAGS must include --disable-gpu');
+    assert.ok(
+      CI_ELECTRON_FLAGS.includes('--disable-dev-shm-usage'),
+      'CI_ELECTRON_FLAGS must include --disable-dev-shm-usage'
+    );
 
     const resourcesDir = path.join(dir, 'resources');
     const asarPath = path.join(resourcesDir, 'app.asar');

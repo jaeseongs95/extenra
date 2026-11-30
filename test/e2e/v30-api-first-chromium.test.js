@@ -46,6 +46,18 @@ test(
         app.commandLine.appendSwitch('disable-dev-shm-usage');
 
         const kernelSrc = fs.readFileSync(${JSON.stringify(kernelPath)}, 'utf8');
+        const WORLD_ID = 998;
+
+        function runWorld(win, code) {
+          return win.webContents.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code }]);
+        }
+
+        async function sendTrustedClick(win, x, y) {
+          win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+          win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          await new Promise((r) => setTimeout(r, 150));
+        }
 
         app.whenReady().then(async () => {
           const win = new BrowserWindow({
@@ -60,10 +72,12 @@ test(
             '</body></html>'
           ));
 
-          const initRes = await win.webContents.executeJavaScript(\`(() => {
+          // Boot kernel & create V3 context strictly inside Isolated World 998
+          const bootAndToast = await runWorld(win, \`(() => {
             \${kernelSrc}
             const k = globalThis.__addonHostKernel;
             const tok = 'e2e-v30-host-token-0123456789abcdef';
+            globalThis.__v3Errors = [];
             k.boot({
               docGenId: 1,
               hostToken: tok,
@@ -74,7 +88,7 @@ test(
                 profileId: 'e2e-desktop',
                 setPortalClaim: () => ({ ok: true }),
                 saveSettings: () => Promise.resolve({ ok: true }),
-                reportError: () => {},
+                reportError: (pid, detail) => { globalThis.__v3Errors.push({ pid, detail }); },
                 ping: () => Promise.resolve({ ok: true }),
               },
             });
@@ -86,7 +100,114 @@ test(
               sourceSchemaVersion: 3,
               trustLevel: 'restricted',
             }, tok, null);
+            globalThis.__v3Ctx = ctx;
 
+            // Tier 1a: showToast
+            const toastHandle = ctx.ui.showToast({
+              title: 'E2E Notice',
+              message: 'Toast from World 998',
+              variant: 'success',
+              durationMs: 0,
+            });
+            const toastHost = document.querySelector('[data-addon-host-toast-root="1"]');
+            const toastSr = toastHost && toastHost.shadowRoot;
+            const toastCard = toastSr && toastSr.querySelector('.ag-toast[data-addon-host-owner="e2e-v3-plugin"]');
+            const toastInfo = {
+              rendered: Boolean(toastCard),
+              variant: toastCard ? toastCard.getAttribute('data-variant') : null,
+              title: toastCard ? toastCard.querySelector('.ag-toast-title').textContent : null,
+              message: toastCard ? toastCard.querySelector('.ag-toast-msg').textContent : null,
+              badge: toastCard ? toastCard.querySelector('[data-addon-host-attribution="1"]').textContent : null,
+            };
+            toastHandle.dismiss();
+            toastInfo.removedAfterDismiss = !toastSr.querySelector('.ag-toast[data-addon-host-owner="e2e-v3-plugin"]');
+
+            return {
+              hasHostProfileId: Object.prototype.hasOwnProperty.call(ctx.env, 'hostProfileId'),
+              hasNet: ctx.net !== undefined,
+              hasConfigBridge: ctx.configBridge !== undefined,
+              toastInfo,
+            };
+          })()\`);
+
+          // Verify Page World 0 cannot observe World 998 kernel
+          const world0KernelType = await win.webContents.executeJavaScript('typeof globalThis.__addonHostKernel');
+
+          // Tier 1b: confirm() — verify dialog, attribution badge, synthetic click blocked, trusted click resolves true
+          const confirmPrep = await runWorld(win, \`(async () => {
+            globalThis.__v3ConfirmState = { settled: false, value: null };
+            const p = globalThis.__v3Ctx.ui.confirm({
+              title: 'Confirm E2E',
+              message: 'Proceed with action?',
+              confirmLabel: 'Confirm',
+              cancelLabel: 'Cancel',
+            });
+            p.then((val) => {
+              globalThis.__v3ConfirmState = { settled: true, value: val };
+            });
+            const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+            const sr = dlg && dlg.firstElementChild && dlg.firstElementChild.shadowRoot;
+            const confirmBtn = sr && sr.querySelector('[data-ag-dialog-confirm="1"]');
+            const badge = sr && sr.querySelector('[data-addon-host-attribution="1"]');
+            confirmBtn.click();
+            await Promise.resolve();
+            const rect = confirmBtn.getBoundingClientRect();
+            return {
+              open: Boolean(dlg && dlg.open),
+              badge: badge ? badge.textContent : null,
+              settledAfterSynthetic: globalThis.__v3ConfirmState.settled,
+              x: Math.round(rect.left + rect.width / 2),
+              y: Math.round(rect.top + rect.height / 2),
+            };
+          })()\`);
+
+          await sendTrustedClick(win, confirmPrep.x, confirmPrep.y);
+          const confirmDone = await runWorld(win, \`({
+            state: globalThis.__v3ConfirmState,
+            dialogRemoved: !document.querySelector('dialog[data-addon-host-modal-dialog="1"]'),
+          })\`);
+
+          // Tier 1c: prompt() — set input value, verify synthetic click blocked, trusted click resolves entered string
+          const promptPrep = await runWorld(win, \`(async () => {
+            globalThis.__v3PromptState = { settled: false, value: null };
+            const p = globalThis.__v3Ctx.ui.prompt({
+              title: 'Prompt E2E',
+              message: 'Enter label',
+              defaultValue: 'initial',
+              confirmLabel: 'Submit',
+            });
+            p.then((val) => {
+              globalThis.__v3PromptState = { settled: true, value: val };
+            });
+            const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+            const sr = dlg && dlg.firstElementChild && dlg.firstElementChild.shadowRoot;
+            const inp = sr && sr.querySelector('input.ag-input');
+            const confirmBtn = sr && sr.querySelector('[data-ag-dialog-confirm="1"]');
+            const badge = sr && sr.querySelector('[data-addon-host-attribution="1"]');
+            const initialVal = inp ? inp.value : null;
+            if (inp) inp.value = 'world-998-entered';
+            confirmBtn.click();
+            await Promise.resolve();
+            const rect = confirmBtn.getBoundingClientRect();
+            return {
+              open: Boolean(dlg && dlg.open),
+              badge: badge ? badge.textContent : null,
+              initialVal,
+              settledAfterSynthetic: globalThis.__v3PromptState.settled,
+              x: Math.round(rect.left + rect.width / 2),
+              y: Math.round(rect.top + rect.height / 2),
+            };
+          })()\`);
+
+          await sendTrustedClick(win, promptPrep.x, promptPrep.y);
+          const promptDone = await runWorld(win, \`({
+            state: globalThis.__v3PromptState,
+            dialogRemoved: !document.querySelector('dialog[data-addon-host-modal-dialog="1"]'),
+          })\`);
+
+          // Tier 2: openPopup — focus-preserving update, synthetic click guard, trusted click, anchor flip & mobile sheet
+          const initRes = await runWorld(win, \`(() => {
+            const ctx = globalThis.__v3Ctx;
             globalThis.__v3ActionCount = 0;
             const anchorEl = document.getElementById('anchor-btn');
             const makeTree = (label) => ({
@@ -124,9 +245,6 @@ test(
             const placementDesktop = popup.getPlacement();
 
             return {
-              hasHostProfileId: Object.prototype.hasOwnProperty.call(ctx.env, 'hostProfileId'),
-              hasNet: ctx.net !== undefined,
-              hasConfigBridge: ctx.configBridge !== undefined,
               badgeText: popup.attributionBadge.textContent,
               activeBefore,
               activeAfter,
@@ -139,37 +257,79 @@ test(
           })()\`);
 
           // Perform REAL trusted Chromium click via sendInputEvent
-          win.webContents.sendInputEvent({ type: 'mouseMove', x: initRes.btnX, y: initRes.btnY });
-          win.webContents.sendInputEvent({ type: 'mouseDown', x: initRes.btnX, y: initRes.btnY, button: 'left', clickCount: 1 });
-          win.webContents.sendInputEvent({ type: 'mouseUp', x: initRes.btnX, y: initRes.btnY, button: 'left', clickCount: 1 });
-          await new Promise((r) => setTimeout(r, 150));
-
-          const afterTrusted = await win.webContents.executeJavaScript('globalThis.__v3ActionCount');
+          await sendTrustedClick(win, initRes.btnX, initRes.btnY);
+          const afterTrusted = await runWorld(win, 'globalThis.__v3ActionCount');
 
           // Resize window to mobile width <= 640px and verify automatic bottom-sheet switch
           win.setContentSize(420, 740);
           await new Promise((r) => setTimeout(r, 150));
-          const placementMobile = await win.webContents.executeJavaScript('globalThis.__v3Popup.getPlacement()');
+          const placementMobile = await runWorld(win, 'globalThis.__v3Popup.getPlacement()');
 
-          process.stdout.write(JSON.stringify({ initRes, afterTrusted, placementMobile }) + '\\n');
+          process.stdout.write(
+            JSON.stringify({
+              world0KernelType,
+              bootAndToast,
+              confirmPrep,
+              confirmDone,
+              promptPrep,
+              promptDone,
+              initRes,
+              afterTrusted,
+              placementMobile,
+            }) + '\\n'
+          );
           app.exit(0);
         });
         `,
         'utf8'
       );
 
+      const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0' };
+      delete env.ELECTRON_RUN_AS_NODE;
+
       const res = spawnSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', mainScript], {
         encoding: 'utf8',
         timeout: 30000,
-        env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0' },
+        env,
       });
       assert.equal(res.status, 0, `Electron E2E exited with ${res.status}: ${res.stderr}`);
       const line = (res.stdout || '').trim().split(/\r?\n/).pop();
       const parsed = JSON.parse(line);
 
-      assert.equal(parsed.initRes.hasHostProfileId, false);
-      assert.equal(parsed.initRes.hasNet, false);
-      assert.equal(parsed.initRes.hasConfigBridge, false);
+      // Isolated World 998 verification
+      assert.equal(parsed.world0KernelType, 'undefined', 'Kernel must stay isolated in World 998, invisible in World 0');
+
+      // ISP checks
+      assert.equal(parsed.bootAndToast.hasHostProfileId, false);
+      assert.equal(parsed.bootAndToast.hasNet, false);
+      assert.equal(parsed.bootAndToast.hasConfigBridge, false);
+
+      // Tier 1a: showToast
+      assert.equal(parsed.bootAndToast.toastInfo.rendered, true);
+      assert.equal(parsed.bootAndToast.toastInfo.variant, 'success');
+      assert.equal(parsed.bootAndToast.toastInfo.title, 'E2E Notice');
+      assert.equal(parsed.bootAndToast.toastInfo.message, 'Toast from World 998');
+      assert.equal(parsed.bootAndToast.toastInfo.badge, 'Addon: E2E V3 Plugin');
+      assert.equal(parsed.bootAndToast.toastInfo.removedAfterDismiss, true);
+
+      // Tier 1b: confirm()
+      assert.equal(parsed.confirmPrep.open, true);
+      assert.equal(parsed.confirmPrep.badge, 'Addon: E2E V3 Plugin');
+      assert.equal(parsed.confirmPrep.settledAfterSynthetic, false, 'Synthetic confirm click must be blocked by ev.isTrusted');
+      assert.equal(parsed.confirmDone.state.settled, true);
+      assert.equal(parsed.confirmDone.state.value, true);
+      assert.equal(parsed.confirmDone.dialogRemoved, true);
+
+      // Tier 1c: prompt()
+      assert.equal(parsed.promptPrep.open, true);
+      assert.equal(parsed.promptPrep.badge, 'Addon: E2E V3 Plugin');
+      assert.equal(parsed.promptPrep.initialVal, 'initial');
+      assert.equal(parsed.promptPrep.settledAfterSynthetic, false, 'Synthetic prompt click must be blocked by ev.isTrusted');
+      assert.equal(parsed.promptDone.state.settled, true);
+      assert.equal(parsed.promptDone.state.value, 'world-998-entered');
+      assert.equal(parsed.promptDone.dialogRemoved, true);
+
+      // Tier 2: openPopup
       assert.equal(parsed.initRes.badgeText, 'Addon: E2E V3 Plugin');
       assert.equal(parsed.initRes.sameNode, true);
       assert.equal(parsed.initRes.activeBefore, true);
