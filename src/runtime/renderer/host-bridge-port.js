@@ -29,6 +29,7 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'writeConfigScope',
   'getHostAdminState',
   'setRemoteAddonPreference',
+  'setHostLocale',
   'configureRemoteBridge',
   'rotateRemoteBridgeToken',
   'rebuildRemoteBundle',
@@ -73,6 +74,7 @@ function wrapHostBridgePort(candidate) {
   const fnGetHostAdminState = typeof candidate.getHostAdminState === 'function' ? candidate.getHostAdminState : null;
   const fnSetRemoteAddonPreference =
     typeof candidate.setRemoteAddonPreference === 'function' ? candidate.setRemoteAddonPreference : null;
+  const fnSetHostLocale = typeof candidate.setHostLocale === 'function' ? candidate.setHostLocale : null;
   const fnConfigureRemoteBridge =
     typeof candidate.configureRemoteBridge === 'function' ? candidate.configureRemoteBridge : null;
   const fnRotateRemoteBridgeToken =
@@ -123,6 +125,11 @@ function wrapHostBridgePort(candidate) {
   if (fnSetRemoteAddonPreference) {
     wrapped.setRemoteAddonPreference = function setRemoteAddonPreference(pluginId, enabled) {
       return _ReflectApply(fnSetRemoteAddonPreference, candidate, [pluginId, enabled]);
+    };
+  }
+  if (fnSetHostLocale) {
+    wrapped.setHostLocale = function setHostLocale(locale) {
+      return _ReflectApply(fnSetHostLocale, candidate, [locale]);
     };
   }
   if (fnConfigureRemoteBridge) {

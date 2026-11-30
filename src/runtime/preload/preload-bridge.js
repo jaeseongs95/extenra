@@ -28,6 +28,7 @@ const IPC_CONFIG_READ = 'addon-host:v2:config-read';
 const IPC_CONFIG_WRITE = 'addon-host:v2:config-write';
 const IPC_HOST_ADMIN_STATE = 'addon-host:v2:host-admin-state';
 const IPC_HOST_ADMIN_SET_REMOTE_PREF = 'addon-host:v2:host-admin-set-remote-pref';
+const IPC_HOST_ADMIN_SET_HOST_LOCALE = 'addon-host:v3:host-admin-set-host-locale';
 const IPC_HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE = 'addon-host:v3:host-admin-configure-remote-bridge';
 const IPC_HOST_ADMIN_ROTATE_REMOTE_TOKEN = 'addon-host:v3:host-admin-rotate-remote-token';
 const IPC_HOST_ADMIN_REBUILD_REMOTE_BUNDLE = 'addon-host:v3:host-admin-rebuild-remote-bundle';
@@ -119,6 +120,12 @@ try {
             docGenId,
             pluginId: String(pluginId || ''),
             enabled: Boolean(enabled),
+          });
+        },
+        setHostLocale(locale) {
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_SET_HOST_LOCALE, {
+            docGenId,
+            locale: String(locale || ''),
           });
         },
         configureRemoteBridge(patch) {

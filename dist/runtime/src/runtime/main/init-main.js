@@ -21,7 +21,7 @@ const { loadTrustPolicyFile } = require('./trust-verifier');
 const { createMainHookRunner } = require('./main-hook-runner');
 const { createSettingsBridge } = require('./settings-bridge');
 const { createConfigBridge } = require('./config-bridge');
-const { createHostAdminService } = require('./host-admin-service');
+const { DEFAULT_HOST_PREFS_FILENAME, createHostAdminService } = require('./host-admin-service');
 const { createRendererInjector } = require('./renderer-injector');
 const { createUpdateSurvivalHook } = require('./update-survival-hook');
 const { createNetFetchBroker } = require('./net-fetch-broker');
@@ -171,11 +171,15 @@ function createHostRuntimeController(cfg, deps = {}) {
   const secretsVaultPath =
     cfg.secretsVaultPath ||
     (settingsDataDir ? path.join(settingsDataDir, DEFAULT_SECRETS_VAULT_FILENAME) : null);
+  const hostPrefsPath =
+    cfg.hostPrefsPath ||
+    (settingsDataDir ? path.join(settingsDataDir, DEFAULT_HOST_PREFS_FILENAME) : null);
   const reservedHostFiles = [
     cfg.trustPolicyPath,
     cfg.configJsonPath,
     remoteBridgeConfigPath,
     secretsVaultPath,
+    hostPrefsPath,
     cfg.remotePrefsPath || (settingsDataDir ? path.join(settingsDataDir, 'remote-preferences.json') : null),
     settingsDataDir ? path.join(settingsDataDir, 'host-cli.json') : null,
   ].filter(Boolean);
@@ -349,6 +353,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     addonsDir: cfg.addonsDir,
     pluginsRootDir: cfg.pluginsRootDir,
     remotePrefsPath: cfg.remotePrefsPath || null,
+    hostPrefsPath,
     remoteDistDir: cfg.remoteDistDir || null,
     strictTrustPolicy,
     fsPort,
@@ -371,6 +376,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     rendererExecTimeoutMs: cfg.rendererExecTimeoutMs || 10000,
     planProvider: planCurrentAddons,
     policyProvider: readCurrentPolicy,
+    hostLocaleProvider: () => hostAdminService.getHostLocale(),
     settingsBridge,
     recordDiag,
     lifecycleStates,
@@ -511,6 +517,24 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
         }
         return hostAdminService.setRemoteAddonPreference(payload.pluginId, Boolean(payload.enabled));
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_SET_HOST_LOCALE, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', hostLocale: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', hostLocale: null };
+        }
+        const res = hostAdminService.setHostLocale(payload.locale);
+        if (res && res.ok && res.hostLocale) {
+          const senderWcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+          Promise.resolve(
+            rendererInjector.pushHostLocaleUpdate(res.hostLocale, { excludeWcId: senderWcId })
+          ).catch(() => {});
+        }
+        return res;
       });
 
       ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE, (ev, payload) => {
@@ -748,6 +772,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     rotateRemoteBridgeToken: () => hostAdminService.rotateRemoteBridgeToken(),
     rebuildRemoteBundle: () => hostAdminService.rebuildRemoteBundle(),
     getHostAdminState: () => hostAdminService.getState(),
+    getHostLocale: () => hostAdminService.getHostLocale(),
+    setHostLocale: (locale) => hostAdminService.setHostLocale(locale),
     setRemoteAddonPreference: (pluginId, enabled) => hostAdminService.setRemoteAddonPreference(pluginId, enabled),
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {

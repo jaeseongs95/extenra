@@ -162,10 +162,20 @@ function buildTokenCss(mode) {
   return mode === 'light' ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
-function createThemeAndI18n(doc, win) {
+function createThemeAndI18n(doc, win, opts = {}) {
   const listeners = new _Set();
   const localeListeners = new _Set();
-  let overrideLocale = readStoredHostLocale(win);
+  const onPersistLocale = opts && typeof opts.onPersistLocale === 'function' ? opts.onPersistLocale : null;
+  const initialLocale = normalizeHostLocale(opts && opts.initialLocale);
+  const storedLocalLocale = readStoredHostLocale(win);
+  let overrideLocale = initialLocale || storedLocalLocale;
+  if (initialLocale) {
+    writeStoredHostLocale(win, initialLocale);
+  } else if (storedLocalLocale && onPersistLocale) {
+    try {
+      onPersistLocale(storedLocalLocale);
+    } catch (_e) {}
+  }
 
   function detectMode() {
     try {
@@ -250,6 +260,11 @@ function createThemeAndI18n(doc, win) {
     overrideLocale = normalized;
     if (persist !== false) {
       writeStoredHostLocale(win, normalized);
+      if (onPersistLocale) {
+        try {
+          onPersistLocale(normalized);
+        } catch (_e) {}
+      }
     }
     if (normalized !== prev) {
       notifyLocaleChange(normalized);

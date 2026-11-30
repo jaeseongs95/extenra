@@ -29,6 +29,7 @@ const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'trust-policy.json',
   'remote-bridge.json',
   'remote-preferences.json',
+  'host-preferences.json',
   'secrets-vault.json',
   'host-cli.json',
   'config.json',
