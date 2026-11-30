@@ -1721,7 +1721,12 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     fs.writeFileSync(fakeWinBin, '@echo off\n', 'utf8');
     fs.mkdirSync(path.join(binDir, 'dir-as-cmd.cmd'), { recursive: true });
 
-    assert.equal(isCommandOnPath('package.json', { pathEnv: '.', platform: 'linux' }), true);
+    if (process.platform === 'win32') {
+      assert.equal(isCommandOnPath('package.json', { pathEnv: '.', platform: 'linux' }), true);
+    } else {
+      fs.chmodSync(fakeLinuxBin, 0o755);
+      assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, platform: 'linux' }), true);
+    }
     assert.equal(isCommandOnPath('my-cli.cmd', { pathEnv: binDir, pathExtEnv: 'NODOT;.CMD;.cmd', platform: 'win32' }), true);
     assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, pathExtEnv: 'NODOT', platform: 'win32' }), true);
     assert.equal(isCommandOnPath('dir-as-cmd', { pathEnv: binDir, pathExtEnv: '.CMD', platform: 'win32' }), false);

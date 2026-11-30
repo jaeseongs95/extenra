@@ -2177,6 +2177,7 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
         }
         return origWrite.call(process.stdout, chunk, encoding, cb);
       };
+      const keepAlive = setInterval(() => {}, 50);
       try {
         const args = [
           '--serve-remote',
@@ -2197,6 +2198,7 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
         assert.equal(serveRes.ok, true);
         assert.equal(serveRes.downloads, 1);
       } finally {
+        clearInterval(keepAlive);
         process.stdout.write = origWrite;
       }
     }
