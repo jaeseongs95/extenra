@@ -7298,8 +7298,8 @@ function collectLiveStorageKeys(map, now) {
       out[out.length] = k;
     }
   });
-  for (let i = 0; i < expired.length; i += 1) {
-    _MapDelete(map, expired[i]);
+  for (const expiredKey of expired) {
+    _MapDelete(map, expiredKey);
   }
   return { keys: out, pruned: expired.length > 0 };
 }

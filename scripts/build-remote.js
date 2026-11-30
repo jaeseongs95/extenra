@@ -948,7 +948,7 @@ function verifyRemoteBundleAst(code) {
           const arg = node.arguments[0];
           if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'string') {
             violations.push('FORBIDDEN_DYNAMIC_REQUIRE');
-          } else if (!/^(?:\.\/[a-z0-9_-]+(?:\.js)?|\.\.\/\.\.\/core\/[a-z0-9_-]+(?:\.js)?|\.\.\/\.\.\/runtime\/renderer\/promise-safe(?:\.js)?)$/i.test(arg.value)) {
+          } else if (!/^(?:\.\/[\w-]+(?:\.js)?|\.\.\/\.\.\/core\/[\w-]+(?:\.js)?|\.\.\/\.\.\/runtime\/renderer\/promise-safe(?:\.js)?)$/i.test(arg.value)) {
             violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${arg.value}`);
           }
         }

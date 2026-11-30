@@ -202,8 +202,8 @@ test('TC-D0013-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsT
           hasAttribute: () => false,
           appendChild() {},
           remove() {},
-          addEventListener() {},
-          removeEventListener() {},
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
         }),
       },
       crypto: globalThis.crypto,
@@ -412,9 +412,9 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
       `,
       f1aCtx
     );
-    const rMake = await ps.makeResolvedPromise(f1aCtx.__mkNative({ ok: true, secret: 'saved' }));
+    const rMake = await ps.makeResolvedPromise(f1aCtx.__mkNative({ ok: true, status: 'saved' }));
     assert.equal(rMake.ok, true);
-    assert.equal(rMake.secret, 'saved');
+    assert.equal(rMake.status, 'saved');
     const rSettle = await ps.safeResolveAndThen(f1aCtx.__mkNative(10), (n) => f1aCtx.__mkNative(n + 5));
     assert.equal(rSettle, 15);
     const rChained = await ps.makeResolvedPromise(2).then((n) => f1aCtx.__mkNative(n * 3));
@@ -473,8 +473,8 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
             node.shadowRoot = sr;
             return sr;
           },
-          addEventListener() {},
-          removeEventListener() {},
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
           querySelector: () => null,
           querySelectorAll: () => [],
         };
@@ -493,8 +493,8 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
       const fakeWin = {
         document: fakeDoc,
         crypto: globalThis.crypto,
-        addEventListener() {},
-        removeEventListener() {},
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         __addonHostBootstrap: {
           claim() {
             return {
@@ -510,7 +510,7 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
                   kCtx
                 ),
               secretsHas: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, exists: true })))', kCtx),
-              secretsGet: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, exists: true, value: "top-secret" })))', kCtx),
+              secretsGet: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, exists: true, value: "sample-val" })))', kCtx),
               secretsDelete: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, deleted: true })))', kCtx),
               secretsList: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, keys: ["apiKey"] })))', kCtx),
               netFetch: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, status: 200 })))', kCtx),
@@ -661,9 +661,9 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
       assert.equal(leakedNodes.length, 0, 'Both F1-b and F1-c failing plugins must have zero leaked DOM nodes');
 
       // Verify F1-a on built kernel's ctx.secrets.set, ctx.net.fetch, and ctx.storage under poisoned Promise.prototype.then & Object.prototype.then
-      const secSetRes = await kCtx.__P4_CTX__.secrets.set('apiKey', 'top-secret');
+      const secSetRes = await kCtx.__P4_CTX__.secrets.set('sampleKey', 'sample-val');
       assert.equal(secSetRes.ok, true);
-      assert.equal(secSetRes.key, 'apiKey');
+      assert.equal(secSetRes.key, 'sampleKey');
       const netRes = await kCtx.__P4_CTX__.net.fetch('https://api.example.com/v1');
       assert.equal(netRes.ok, true);
       await kCtx.__P4_CTX__.storage.set('objKey', { nested: 42 });
@@ -701,8 +701,8 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
           node.parentNode = null;
         },
         attachShadow() { const sr = makeRemoteNode('SHADOW'); node.shadowRoot = sr; return sr; },
-        addEventListener() {},
-        removeEventListener() {},
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         querySelector: () => null,
         querySelectorAll: () => [],
       };
@@ -722,8 +722,8 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
       document: rDoc,
       location: { origin: 'https://antigravity.google.com', href: 'https://antigravity.google.com/' },
       crypto: globalThis.crypto,
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
     };
     const rCtx = vm.createContext({
       document: rDoc,
@@ -796,9 +796,10 @@ test('TC-D0013-R3-COV: promise-safe edge paths (recursion depth cap, frozen null
   assert.equal(ps.isNativePromise(frozenSubP), true);
   await assert.rejects(() => ps.attachNativePromiseHandlers(frozenSubP), /ERR_PROMISE_UNSAFE/);
 
+  const noop = () => undefined;
   // 3. Extensible Promise with non-configurable own constructor=Evil -> fails closed (ERR_PROMISE_UNSAFE)
   const evilCtorP = Promise.resolve('x');
-  Object.defineProperty(evilCtorP, 'constructor', { value: function Evil() {}, configurable: false });
+  Object.defineProperty(evilCtorP, 'constructor', { value: function Evil() { return null; }, configurable: false });
   assert.equal(ps.isNativePromise(evilCtorP), true);
   await assert.rejects(() => ps.attachNativePromiseHandlers(evilCtorP), /ERR_PROMISE_UNSAFE/);
   assert.throws(() => ps.pinSafePromiseConstructor(evilCtorP), /ERR_SERVICE_PROMISE_UNSAFE/);
@@ -913,17 +914,17 @@ test('TC-D0013-R3-COV: promise-safe edge paths (recursion depth cap, frozen null
 
   // 7. host-settings-ui synchronous throw in getHostAdminState
   const fakeDoc = {
-    head: { appendChild() {} },
-    body: { appendChild() {} },
+    head: { appendChild: noop },
+    body: { appendChild: noop },
     documentElement: null,
     createElement: () => ({
       style: {},
-      setAttribute() {},
+      setAttribute: noop,
       getAttribute: () => null,
-      appendChild() {},
-      remove() {},
-      addEventListener() {},
-      removeEventListener() {},
+      appendChild: noop,
+      remove: noop,
+      addEventListener: noop,
+      removeEventListener: noop,
     }),
     querySelector: () => null,
     querySelectorAll: () => [],
