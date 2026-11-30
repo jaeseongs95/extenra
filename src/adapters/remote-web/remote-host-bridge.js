@@ -889,7 +889,8 @@ function createRemoteHostBridge({
     const httpsHosts = Array.isArray(spec && spec.httpsHosts) ? spec.httpsHosts.slice() : [];
     const userApprovedHttps = Boolean(spec && spec.userApprovedHttps === true);
     const localLoopback = Array.isArray(spec && spec.localLoopback) ? spec.localLoopback.slice() : [];
-    allowedNet.set(pluginId, { httpsHosts, userApprovedHttps, localLoopback });
+    const externalDynamic = Boolean(spec && spec.externalDynamic === true);
+    allowedNet.set(pluginId, { httpsHosts, userApprovedHttps, localLoopback, externalDynamic });
     return true;
   }
 
@@ -1189,10 +1190,16 @@ function createRemoteHostBridge({
     }
 
     const declaredLoopback = Array.isArray(binding.localLoopback) ? binding.localLoopback : [];
+    const isExternalDynamic = binding.externalDynamic === true;
     const targetsLoopback = isLoopbackUrl(rawUrl);
 
     if (targetsLoopback) {
-      if (remoteTransport && typeof remoteTransport.netFetch === 'function' && declaredLoopback.length > 0) {
+      if (
+        !isExternalDynamic &&
+        remoteTransport &&
+        typeof remoteTransport.netFetch === 'function' &&
+        declaredLoopback.length > 0
+      ) {
         if (!isRemoteTransportConnected()) {
           return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
         }
@@ -1218,25 +1225,41 @@ function createRemoteHostBridge({
       return makeResolvedPromise({ ok: false, reason: plan.reason });
     }
 
+    const rawSecretHeaders = init && typeof init === 'object' ? init.secretHeaders : undefined;
     const hasSecretHeaders = Boolean(
-      init && init.secretHeaders && typeof init.secretHeaders === 'object' && Object.keys(init.secretHeaders).length > 0
+      rawSecretHeaders && typeof rawSecretHeaders === 'object' && Object.keys(rawSecretHeaders).length > 0
     );
+    const secretsBinding = allowedSecrets.get(pluginId);
 
-    // When connected to Desktop Remote Bridge AND secretHeaders are requested, delegate to Desktop so
-    // the OS-encrypted secret is injected server-side without ever exposing plaintext in the browser.
-    if (hasSecretHeaders && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
+    // Fail closed BEFORE any Desktop Remote Bridge delegation if plugin has no declared secrets binding
+    // or was dynamically registered via public registerAddon() (prevents Desktop pluginId impersonation).
+    if (hasSecretHeaders || (rawSecretHeaders !== undefined && rawSecretHeaders !== null)) {
+      if (!secretsBinding) {
+        return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      }
+      if (isExternalDynamic) {
+        return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN' });
+      }
+    }
+
+    // When connected to Desktop Remote Bridge AND an authorized trusted plugin requests secretHeaders,
+    // delegate to Desktop so the OS-encrypted secret is injected server-side without exposing plaintext.
+    if (
+      hasSecretHeaders &&
+      secretsBinding &&
+      !isExternalDynamic &&
+      remoteTransport &&
+      typeof remoteTransport.netFetch === 'function' &&
+      isRemoteTransportConnected()
+    ) {
       return makeResolvedPromise(remoteTransport.netFetch(pluginId, rawUrl, init));
     }
 
     let finalHeaders = { ...plan.headers };
     let injectedNamesSet = null;
     if (hasSecretHeaders) {
-      const secretsBinding = allowedSecrets.get(pluginId);
-      if (!secretsBinding) {
-        return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
-      }
       const bucket = getSessionSecretsBucket(pluginId, false);
-      const secretRes = resolveSecretHeaders(init.secretHeaders, (secretKey) => {
+      const secretRes = resolveSecretHeaders(rawSecretHeaders, (secretKey) => {
         const rec = bucket ? bucket.get(secretKey) : null;
         if (!rec) return { ok: false, reason: `ERR_SECRET_NOT_FOUND:${secretKey}` };
         return { ok: true, value: rec.value };
@@ -1255,8 +1278,10 @@ function createRemoteHostBridge({
     }
 
     const xhrFn = detectGmXhr();
-    if (!xhrFn && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
-      return makeResolvedPromise(remoteTransport.netFetch(pluginId, rawUrl, init));
+    if (!xhrFn && !isExternalDynamic && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
+      const cleanForwardInit = { ...(init && typeof init === 'object' ? init : {}) };
+      delete cleanForwardInit.secretHeaders;
+      return makeResolvedPromise(remoteTransport.netFetch(pluginId, rawUrl, cleanForwardInit));
     }
     if (!xhrFn) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' });

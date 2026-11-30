@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "605a6357",
-  "buildSha256": "605a63571bbe66364909686245c75c4bc988071a485d2776b63a9423260b2ea7",
+  "buildSha8": "579102c0",
+  "buildSha256": "579102c0d57639ea45474c17423499625c9462039b3418ebae4203add9ba6347",
   "fileCount": 40,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
     "preload/preload-bridge.cjs": "b0c8246a5dd84099a6416bde2130b8957ac368b5fec343fecc5e7ad68365e2d3",
-    "renderer/kernel-bundle.cjs": "32c91f6dc17712549ea16c326f620cf7bb6c483926c70ba8395a270c3cab0683",
+    "renderer/kernel-bundle.cjs": "e2c42b836098682dee22be0a20907d371c306f20096519d7b26b33931e9c4f96",
     "schemas/addon-manifest.v1.schema.json": "effb7a2775a2b753146bd272d4856bd6b8b0fee4fef4da6c4d2fed29638e679c",
     "schemas/addon-manifest.v2.schema.json": "152112923460a84e2121c6d96368c2ed44981324f51826f3ca9388d9e4240d46",
     "schemas/addon-manifest.v3.schema.json": "af27ef75e4a1b93953c4969105b13526d37e8164fdb0b6207f77c678cc3e9770",
