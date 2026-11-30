@@ -699,17 +699,16 @@ function createHostRuntimeController(cfg, deps = {}) {
       app.on('web-contents-created', (_ev, contents) => {
         attachWebContents(contents);
       });
-      app.whenReady().then(() => {
+      app.whenReady().then(async () => {
         if (disposed) return;
         if (!initialMainHookReconcileScheduled) {
           try {
-            Promise.resolve(runMainHookReconcile()).catch((err) => {
-              recordDiag('error', 'MAIN_READY_RECONCILE_ERR', err && err.message ? err.message : String(err));
-            });
+            await runMainHookReconcile();
           } catch (err) {
             recordDiag('error', 'MAIN_READY_RECONCILE_ERR', err && err.message ? err.message : String(err));
           }
         }
+        if (disposed) return;
         remoteBridgeServer.startIfEnabled().catch((err) => {
           recordDiag('warn', 'REMOTE_BRIDGE_AUTOSTART_ERR', err && err.message ? err.message : String(err));
         });

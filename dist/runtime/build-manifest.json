@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "338bb0ec",
-  "buildSha256": "338bb0ecef53fdb925b1c14d0371d1837cd2ec3503d688871c58dceb04ca1db3",
+  "buildSha8": "b2530b79",
+  "buildSha256": "b2530b79dd43768978480e09ab2e33b820049676a2ee3bbb40f7387470f6b0fd",
   "fileCount": 42,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -33,7 +33,7 @@
     "src/runtime/main/config-bridge.js": "48e122d4115b1e66de2e571243e2dcf1d449e884dd419342fa0cc7f4a81e5b93",
     "src/runtime/main/host-admin-service.js": "b4d761c25fc6c9cde0c281d7873e3003d727229d1dabe6453339255a18a52db8",
     "src/runtime/main/host-origin-resolver.js": "faed20a13ba9d26139743b9e79a0bbdf5c9e80c2103f81ee9e7b2a693fd0ad44",
-    "src/runtime/main/init-main.js": "6bd053add16c73d65f6d797c4a752c126260aea5d34593c1378fd794213a4cf2",
+    "src/runtime/main/init-main.js": "a9c0a2bc852dcc5bc0763b4a5b72856730fd3e65f9e979ec5872a8caf447eefc",
     "src/runtime/main/main-hook-runner.js": "7aaa3ea2b8cf3664592eed241b1521e7fbffa1a49d7bc35ff3f298cb4a4a9682",
     "src/runtime/main/net-fetch-broker.js": "208ec146aabd007cbda76d4c7cd54742a164fd8b0b4b1b4c8f8144e5904d620f",
     "src/runtime/main/portal-arbiter.js": "3dbb4c85ada7a7d9046956aef130d655ce1b05c8dfb196bb4230b12f7a473704",
