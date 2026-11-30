@@ -7173,17 +7173,35 @@ const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { observeAsyncValue } = require('./promise-safe');
 
 const _String = String;
+const _fnCall = Function.prototype.call;
+const _strTrim = String.prototype.trim;
+const _strToLowerCase = String.prototype.toLowerCase;
+const _strStartsWith = String.prototype.startsWith;
+const _ArrayFrom = Array.from;
+const _ObjectFreeze = Object.freeze;
+const _Map = Map;
+const _Set = Set;
 
 function createEventBus({ reportPluginError = () => {} } = {}) {
-  const listenersByTopic = new Map(); // topic -> Set<{ pluginId, handler, once }>
+  const listenersByTopic = new _Map(); // topic -> Set<{ pluginId, handler, once }>
+
+  function normalizeTopic(topic) {
+    if (typeof topic !== 'string') return '';
+    return _fnCall.call(_strTrim, topic);
+  }
+
+  function isReservedHostTopic(cleanTopic) {
+    const lower = _fnCall.call(_strToLowerCase, cleanTopic);
+    return _fnCall.call(_strStartsWith, lower, 'host:');
+  }
 
   function on(pluginId, topic, handler, { once = false } = {}) {
-    if (typeof topic !== 'string' || !topic.trim()) throw new Error('ERR_INVALID_EVENT_TOPIC');
+    const cleanTopic = normalizeTopic(topic);
+    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
     if (typeof handler !== 'function') throw new Error('ERR_INVALID_EVENT_HANDLER');
-    const cleanTopic = topic.trim();
     let set = listenersByTopic.get(cleanTopic);
     if (!set) {
-      set = new Set();
+      set = new _Set();
       listenersByTopic.set(cleanTopic, set);
     }
     const entry = { pluginId, handler, once: Boolean(once) };
@@ -7199,16 +7217,16 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
   }
 
   function emit(pluginId, topic, payload) {
-    if (typeof topic !== 'string' || !topic.trim()) throw new Error('ERR_INVALID_EVENT_TOPIC');
-    const cleanTopic = topic.trim();
-    // SEC-08: Reserve host:* event namespace exclusively for the host runtime (__host__).
-    if (cleanTopic.toLowerCase().startsWith('host:') && pluginId !== '__host__') {
+    const cleanTopic = normalizeTopic(topic);
+    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
+    // SEC-08 / W6-06: Reserve host:* event namespace exclusively for __host__ using captured String primordials.
+    if (isReservedHostTopic(cleanTopic) && pluginId !== '__host__') {
       throw new Error('ERR_RESERVED_HOST_EVENT_TOPIC');
     }
     const set = listenersByTopic.get(cleanTopic);
     if (!set || set.size === 0) return 0;
     const cleanPayload = payload === undefined ? undefined : sanitizeBusPayload(payload);
-    const snapshot = Array.from(set);
+    const snapshot = _ArrayFrom(set);
     let delivered = 0;
     for (let i = 0; i < snapshot.length; i += 1) {
       const entry = snapshot[i];
@@ -7217,14 +7235,14 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
       try {
         const ret = entry.handler(
           cleanPayload === undefined ? undefined : sanitizeBusPayload(cleanPayload),
-          Object.freeze({ topic: cleanTopic, sourcePluginId: pluginId })
+          _ObjectFreeze({ topic: cleanTopic, sourcePluginId: pluginId })
         );
         observeAsyncValue(ret, undefined, (err) => {
           reportPluginError(entry.pluginId, err && err.message ? err.message : _String(err));
           return undefined;
         });
       } catch (err) {
-        reportPluginError(entry.pluginId, err && err.message ? err.message : String(err));
+        reportPluginError(entry.pluginId, err && err.message ? err.message : _String(err));
       }
     }
     if (set.size === 0) listenersByTopic.delete(cleanTopic);
@@ -7232,15 +7250,15 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
   }
 
   function disposePlugin(pluginId) {
-    for (const [topic, set] of Array.from(listenersByTopic.entries())) {
-      for (const entry of Array.from(set)) {
+    for (const [topic, set] of _ArrayFrom(listenersByTopic.entries())) {
+      for (const entry of _ArrayFrom(set)) {
         if (entry.pluginId === pluginId) set.delete(entry);
       }
       if (set.size === 0) listenersByTopic.delete(topic);
     }
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     on,
     once,
     emit,
@@ -10361,6 +10379,101 @@ module.exports = {
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 
+// W6-01: Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
+// so prototype hijacking (EventTarget.prototype.addEventListener, Element.prototype.attachShadow,
+// Document.prototype.createElement, Event.prototype.isTrusted) cannot intercept or forge Admin UI actions.
+const _fnCall = Function.prototype.call;
+const _getOwnPropDesc = Object.getOwnPropertyDescriptor;
+
+function readProtoGetter(proto, prop) {
+  if (!proto) return null;
+  const desc = _getOwnPropDesc(proto, prop);
+  return desc && typeof desc.get === 'function' ? desc.get : null;
+}
+
+function captureDomPrimordials(scope) {
+  const g = scope && typeof scope === 'object' ? scope : null;
+  const EventCtor = g && typeof g.Event === 'function' ? g.Event : null;
+  const EventTargetCtor = g && typeof g.EventTarget === 'function' ? g.EventTarget : null;
+  const ElementCtor = g && typeof g.Element === 'function' ? g.Element : null;
+  const NodeCtor = g && typeof g.Node === 'function' ? g.Node : null;
+  const DocumentCtor = g && typeof g.Document === 'function' ? g.Document : null;
+  const MutationObserverCtor = g && typeof g.MutationObserver === 'function' ? g.MutationObserver : null;
+
+  const eventProto = EventCtor ? EventCtor.prototype : null;
+  const eventTargetProto = EventTargetCtor ? EventTargetCtor.prototype : null;
+  const elementProto = ElementCtor ? ElementCtor.prototype : null;
+  const nodeProto = NodeCtor ? NodeCtor.prototype : null;
+  const documentProto = DocumentCtor ? DocumentCtor.prototype : null;
+
+  return Object.freeze({
+    hasNativeDom: Boolean(ElementCtor && EventTargetCtor && EventCtor),
+    EventCtor,
+    EventTargetCtor,
+    ElementCtor,
+    NodeCtor,
+    DocumentCtor,
+    MutationObserverCtor,
+    addEventListener:
+      eventTargetProto && typeof eventTargetProto.addEventListener === 'function'
+        ? eventTargetProto.addEventListener
+        : null,
+    removeEventListener:
+      eventTargetProto && typeof eventTargetProto.removeEventListener === 'function'
+        ? eventTargetProto.removeEventListener
+        : null,
+    attachShadow:
+      elementProto && typeof elementProto.attachShadow === 'function' ? elementProto.attachShadow : null,
+    createElement:
+      documentProto && typeof documentProto.createElement === 'function' ? documentProto.createElement : null,
+    appendChild: nodeProto && typeof nodeProto.appendChild === 'function' ? nodeProto.appendChild : null,
+    eventTypeGet: readProtoGetter(eventProto, 'type'),
+    eventIsTrustedGet: readProtoGetter(eventProto, 'isTrusted'),
+    eventCurrentTargetGet: readProtoGetter(eventProto, 'currentTarget'),
+  });
+}
+
+const MODULE_DOM_PRIMORDIALS = captureDomPrimordials(typeof globalThis !== 'undefined' ? globalThis : null);
+
+function isNativeTrustedEvent(ev, expectedTarget, domPrims) {
+  if (domPrims.eventTypeGet) {
+    try {
+      _fnCall.call(domPrims.eventTypeGet, ev);
+    } catch (_err) {
+      return false;
+    }
+  } else if (domPrims.EventCtor && !(ev instanceof domPrims.EventCtor)) {
+    return false;
+  }
+  let trusted = false;
+  if (domPrims.eventIsTrustedGet) {
+    try {
+      trusted = _fnCall.call(domPrims.eventIsTrustedGet, ev) === true;
+    } catch (_err) {
+      return false;
+    }
+  } else {
+    const ownDesc = _getOwnPropDesc(ev, 'isTrusted');
+    if (!ownDesc || ownDesc.configurable !== false || typeof ownDesc.get !== 'function') {
+      return false;
+    }
+    try {
+      trusted = _fnCall.call(ownDesc.get, ev) === true;
+    } catch (_err) {
+      return false;
+    }
+  }
+  if (!trusted) return false;
+  if (expectedTarget && domPrims.eventCurrentTargetGet) {
+    try {
+      return _fnCall.call(domPrims.eventCurrentTargetGet, ev) === expectedTarget;
+    } catch (_err) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const NAV_ATTR = 'data-addon-host-admin-nav';
 const PLUGIN_NAV_ATTR = 'data-addon-host-plugin-settings-nav';
 const PANE_ATTR = 'data-addon-host-admin-pane';
@@ -11456,6 +11569,7 @@ function removeStyleProp(el, prop, restoreValue) {
 }
 
 function createHostSettingsUi(doc, win, opts = {}) {
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
   const hostBridge = opts.hostBridge || null;
   const settingsPageCoordinator = opts.settingsPageCoordinator || null;
   const themeAndI18n = opts.themeAndI18n || null;
@@ -11937,14 +12051,70 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }, 2600);
   }
 
-  function isTrustedEvent(ev) {
-    return Boolean(ev && ev.isTrusted === true);
+  function safeCreateElement(tag) {
+    if (domPrims.hasNativeDom && domPrims.createElement && domPrims.DocumentCtor && doc instanceof domPrims.DocumentCtor) {
+      return _fnCall.call(domPrims.createElement, doc, tag);
+    }
+    return doc.createElement(tag);
+  }
+
+  function safeAppendChild(parent, child) {
+    if (domPrims.hasNativeDom && domPrims.appendChild && domPrims.NodeCtor && parent instanceof domPrims.NodeCtor) {
+      return _fnCall.call(domPrims.appendChild, parent, child);
+    }
+    return parent.appendChild(child);
+  }
+
+  function safeAttachShadow(el, mode) {
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.attachShadow || !domPrims.ElementCtor || !(el instanceof domPrims.ElementCtor)) {
+        throw new Error('ERR_UNTRUSTED_SHADOW_HOST');
+      }
+      return _fnCall.call(domPrims.attachShadow, el, { mode });
+    }
+    return el.attachShadow({ mode });
+  }
+
+  function safeAddEventListener(el, eventName, listener, options) {
+    if (!el) return;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.addEventListener || !domPrims.EventTargetCtor || !(el instanceof domPrims.EventTargetCtor)) {
+        return;
+      }
+      _fnCall.call(domPrims.addEventListener, el, eventName, listener, options);
+      return;
+    }
+    if (typeof el.addEventListener === 'function') {
+      el.addEventListener(eventName, listener, options);
+    }
+  }
+
+  function safeRemoveEventListener(el, eventName, listener, options) {
+    if (!el) return;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.removeEventListener || !domPrims.EventTargetCtor || !(el instanceof domPrims.EventTargetCtor)) {
+        return;
+      }
+      _fnCall.call(domPrims.removeEventListener, el, eventName, listener, options);
+      return;
+    }
+    if (typeof el.removeEventListener === 'function') {
+      el.removeEventListener(eventName, listener, options);
+    }
+  }
+
+  function isTrustedEvent(ev, expectedTarget) {
+    if (!ev || typeof ev !== 'object') return false;
+    if (domPrims.hasNativeDom) {
+      return isNativeTrustedEvent(ev, expectedTarget, domPrims);
+    }
+    return ev.isTrusted === true;
   }
 
   function onTrusted(el, eventName, handler) {
-    if (!el || typeof el.addEventListener !== 'function') return;
-    el.addEventListener(eventName, (ev) => {
-      if (!isTrustedEvent(ev)) return;
+    if (!el) return;
+    safeAddEventListener(el, eventName, (ev) => {
+      if (!isTrustedEvent(ev, el)) return;
       handler(ev);
     });
   }
@@ -12120,7 +12290,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function createEl(tag, className, text) {
-    const el = doc.createElement(tag);
+    const el = safeCreateElement(tag);
     if (className) el.className = className;
     if (text !== undefined && text !== null) el.textContent = String(text);
     return el;
@@ -12144,12 +12314,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
       shadowRoot.removeChild(shadowRoot.firstChild);
     }
 
-    const styleEl = doc.createElement('style');
+    const styleEl = safeCreateElement('style');
     styleEl.textContent = PANEL_CSS;
-    shadowRoot.appendChild(styleEl);
+    safeAppendChild(shadowRoot, styleEl);
 
     const root = createEl('div', 'ah-root');
-    shadowRoot.appendChild(root);
+    safeAppendChild(shadowRoot, root);
 
     // 1. Header
     const header = createEl('div', 'ah-header');
@@ -12755,17 +12925,17 @@ function createHostSettingsUi(doc, win, opts = {}) {
     hideOtherContentChildren();
 
     if (!pluginPaneHostElement || pluginPaneHostElement.parentElement !== mountedContentPane) {
-      pluginPaneHostElement = doc.createElement('div');
+      pluginPaneHostElement = safeCreateElement('div');
       pluginPaneHostElement.setAttribute(PLUGIN_PANE_ATTR, 'true');
       applyShieldAttributes(pluginPaneHostElement, extraNoTranslateAttributes);
       pluginPaneHostElement.style.width = '100%';
       pluginPaneHostElement.style.height = '100%';
       pluginPaneHostElement.style.overflow = 'hidden';
       pluginShadowRoot =
-        typeof pluginPaneHostElement.attachShadow === 'function'
-          ? pluginPaneHostElement.attachShadow({ mode: 'open' })
+        domPrims.hasNativeDom || typeof pluginPaneHostElement.attachShadow === 'function'
+          ? safeAttachShadow(pluginPaneHostElement, 'open')
           : pluginPaneHostElement;
-      mountedContentPane.appendChild(pluginPaneHostElement);
+      safeAppendChild(mountedContentPane, pluginPaneHostElement);
     }
     pluginPaneHostElement.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
     pluginPaneHostElement.setAttribute('data-addon-host-settings-page', key);
@@ -12775,9 +12945,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
-    const styleEl = doc.createElement('style');
+    const styleEl = safeCreateElement('style');
     styleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
-    pluginShadowRoot.appendChild(styleEl);
+    safeAppendChild(pluginShadowRoot, styleEl);
 
     const isCanvas = kind === 'canvas';
     const pageWrap = createEl('div', isCanvas ? 'ag-inline-page ag-inline-page--canvas' : 'ag-inline-page');
@@ -12908,14 +13078,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
     hideOtherContentChildren();
 
     if (!paneHostElement || paneHostElement.parentElement !== mountedContentPane) {
-      paneHostElement = doc.createElement('div');
+      paneHostElement = safeCreateElement('div');
       paneHostElement.setAttribute(PANE_ATTR, 'true');
       applyShieldAttributes(paneHostElement, extraNoTranslateAttributes);
       paneHostElement.style.width = '100%';
       paneHostElement.style.height = '100%';
       paneHostElement.style.overflow = 'hidden';
-      shadowRoot = paneHostElement.attachShadow({ mode: 'closed' });
-      mountedContentPane.appendChild(paneHostElement);
+      shadowRoot = safeAttachShadow(paneHostElement, 'closed');
+      safeAppendChild(mountedContentPane, paneHostElement);
     }
     paneHostElement.style.display = 'block';
     isOpen = true;
@@ -12944,7 +13114,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function detachNavListeners() {
     if (clickHostElement && listClickHandler) {
       try {
-        clickHostElement.removeEventListener('click', listClickHandler, true);
+        safeRemoveEventListener(clickHostElement, 'click', listClickHandler, true);
       } catch (_err) {}
     }
     clickHostElement = null;
@@ -12971,7 +13141,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       }
       replaceLeafText(btn, getNavLabel(lang), doc);
     } else {
-      btn = doc.createElement('button');
+      btn = safeCreateElement('button');
       btn.setAttribute('type', 'button');
       btn.textContent = getNavLabel(lang);
     }
@@ -13050,7 +13220,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       }
       replaceLeafText(btn, page.title, doc);
     } else {
-      btn = doc.createElement('button');
+      btn = safeCreateElement('button');
       btn.setAttribute('type', 'button');
       btn.textContent = page.title;
     }
@@ -13203,7 +13373,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         }
       }
     };
-    clickHost.addEventListener('click', listClickHandler, true);
+    safeAddEventListener(clickHost, 'click', listClickHandler, true);
     return true;
   }
 
@@ -13291,7 +13461,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       });
     }
     ensureMount();
-    const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+    const MO =
+      domPrims.MutationObserverCtor ||
+      (win && win.MutationObserver) ||
+      (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
     const observeTarget = doc && (doc.documentElement || doc.body);
     if (MO && observeTarget) {
       observer = new MO((mutations) => {
@@ -13303,12 +13476,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
         subtree: true,
       });
     }
-    if (doc && doc.readyState === 'loading' && typeof doc.addEventListener === 'function') {
+    if (doc && doc.readyState === 'loading') {
       domReadyHandler = () => {
         domReadyHandler = null;
         if (!disposed) ensureMount();
       };
-      doc.addEventListener('DOMContentLoaded', domReadyHandler, { once: true });
+      safeAddEventListener(doc, 'DOMContentLoaded', domReadyHandler, { once: true });
     }
     return true;
   }
@@ -13324,9 +13497,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
       clearTimeout(flashTimer);
       flashTimer = null;
     }
-    if (domReadyHandler && doc && typeof doc.removeEventListener === 'function') {
+    if (domReadyHandler && doc) {
       try {
-        doc.removeEventListener('DOMContentLoaded', domReadyHandler);
+        safeRemoveEventListener(doc, 'DOMContentLoaded', domReadyHandler);
       } catch (_err) {}
       domReadyHandler = null;
     }

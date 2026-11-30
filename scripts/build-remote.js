@@ -195,7 +195,12 @@ ${source}
   }`;
 }
 
-function buildRemoteRuntimeBundleSource({ profile = ANTIGRAVITY_REMOTE_WEB_PROFILE, packedAddons = [], drawerShadowMode = 'open' } = {}) {
+function buildRemoteRuntimeBundleSource({
+  profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  packedAddons = [],
+  drawerShadowMode = 'closed',
+  allowLoopbackHttp = false,
+} = {}) {
   const browserProfile = toBrowserRemoteWebProfile(profile);
   const kernelSrc = toLf(buildRendererKernelBundleSource({ includeHostSettingsUi: false }));
   const remoteAdapterDir = path.join(REPO_ROOT, 'src', 'adapters', 'remote-web');
@@ -233,9 +238,18 @@ function buildRemoteRuntimeBundleSource({ profile = ANTIGRAVITY_REMOTE_WEB_PROFI
       return undefined;
     };
     const targets = [];
-    if (g && typeof g === 'object') targets.push(g);
+    const addChain = (obj) => {
+      let cur = obj;
+      let depth = 0;
+      while (cur && typeof cur === 'object' && cur !== Object.prototype && depth < 12) {
+        if (targets.indexOf(cur) === -1) targets.push(cur);
+        try { cur = Object.getPrototypeOf(cur); } catch (_e) { break; }
+        depth += 1;
+      }
+    };
+    addChain(g);
     try {
-      if (g && g.window && typeof g.window === 'object' && g.window !== g) targets.push(g.window);
+      if (g && g.window && typeof g.window === 'object' && g.window !== g) addChain(g.window);
     } catch (_e) {}
     for (let i = 0; i < names.length; i += 1) {
       const k = names[i];
@@ -248,10 +262,12 @@ function buildRemoteRuntimeBundleSource({ profile = ANTIGRAVITY_REMOTE_WEB_PROFI
       for (let t = 0; t < targets.length; t += 1) {
         const tgt = targets[t];
         try {
-          if (k in tgt) {
+          const isPrimary = tgt === g || (g && tgt === g.window);
+          if (isPrimary || Object.prototype.hasOwnProperty.call(tgt, k)) {
             try {
-              Object.defineProperty(tgt, k, { value: undefined, writable: false, configurable: true, enumerable: false });
+              Object.defineProperty(tgt, k, { value: undefined, writable: false, configurable: false, enumerable: false });
             } catch (_defErr) {
+              try { delete tgt[k]; } catch (_delErr) {}
               try { tgt[k] = undefined; } catch (_setErr) {}
             }
           }
@@ -289,6 +305,9 @@ ${addonLiterals.join(',\n')}
   const transportMod = __remoteReq('./remote-host-transport.js');
   const bridgeMod = __remoteReq('./remote-host-bridge.js');
 
+  const DEFAULT_DRAWER_SHADOW_MODE = ${JSON.stringify(drawerShadowMode === 'open' ? 'open' : 'closed')};
+  const DEFAULT_ALLOW_LOOPBACK_HTTP = ${JSON.stringify(Boolean(allowLoopbackHttp))};
+
   function bootRemoteWebHost(overrides) {
     const opts = overrides && typeof overrides === 'object' ? overrides : {};
     return bootstrapMod.bootRemoteWebHost({
@@ -303,11 +322,62 @@ ${addonLiterals.join(',\n')}
       capturedGm: opts.capturedGm || __capturedGm,
       configScopeSnapshots: opts.configScopeSnapshots,
       allowedOrigins: opts.allowedOrigins,
-      allowLoopbackHttp: opts.allowLoopbackHttp,
+      allowLoopbackHttp: opts.allowLoopbackHttp !== undefined ? opts.allowLoopbackHttp : DEFAULT_ALLOW_LOOPBACK_HTTP,
       mountDrawer: opts.mountDrawer,
-      drawerShadowMode: opts.drawerShadowMode || ${JSON.stringify(drawerShadowMode === 'closed' ? 'closed' : 'open')},
+      drawerShadowMode: opts.drawerShadowMode || DEFAULT_DRAWER_SHADOW_MODE,
       mountFallbackDock: opts.mountFallbackDock,
     });
+  }
+
+  // W6-02: Public browser facade NEVER accepts untrusted overrides (packedAddons, win, doc, docGenId,
+  // capturedGm, drawerShadowMode, etc.), NEVER returns the privileged controller handle, and is sealed
+  // to a single boot execution per runtime instance.
+  let __publicBootPromise = null;
+  let __publicBootDone = false;
+  function bootPublicRemoteWebHost() {
+    if (__publicBootDone) {
+      return Promise.resolve({ ok: true, alreadyBooted: true, controller: null });
+    }
+    if (__publicBootPromise) {
+      return __publicBootPromise.then(function () {
+        return { ok: true, alreadyBooted: true, controller: null };
+      });
+    }
+    const p = Promise.resolve(
+      bootstrapMod.bootRemoteWebHost({
+        profile: REMOTE_WEB_PROFILE,
+        packedAddons: PACKED_ADDONS,
+        doc: root && root.document ? root.document : undefined,
+        win: root,
+        docGenId: 1,
+        capturedGm: __capturedGm,
+        allowLoopbackHttp: DEFAULT_ALLOW_LOOPBACK_HTTP,
+        drawerShadowMode: DEFAULT_DRAWER_SHADOW_MODE,
+      })
+    ).then(
+      function (res) {
+        if (res && res.ok) {
+          __publicBootDone = true;
+        } else {
+          __publicBootPromise = null;
+        }
+        return {
+          ok: Boolean(res && res.ok),
+          alreadyBooted: Boolean(res && res.alreadyBooted),
+          crossWorld: Boolean(res && res.crossWorld),
+          reason: (res && res.reason) || null,
+          error: (res && res.error) || null,
+          profileId: REMOTE_WEB_PROFILE.id,
+          controller: null,
+        };
+      },
+      function (err) {
+        __publicBootPromise = null;
+        throw err;
+      }
+    );
+    __publicBootPromise = p;
+    return p;
   }
 
   function registerAddon(descriptor, opts) {
@@ -332,7 +402,7 @@ ${addonLiterals.join(',\n')}
 
   const publicFacade = Object.freeze({
     REMOTE_WEB_PROFILE,
-    bootRemoteWebHost,
+    bootRemoteWebHost: bootPublicRemoteWebHost,
     registerAddon,
     getRegisteredAddons,
   });
@@ -343,7 +413,7 @@ ${addonLiterals.join(',\n')}
     Object.defineProperty(root, '__addonHostRemoteRuntime', {
       value: publicFacade,
       writable: false,
-      configurable: true,
+      configurable: false,
       enumerable: false,
     });
   }
@@ -830,10 +900,16 @@ function buildUserscriptSource(
   return `${header}${toLf(runtimeSource)}\n${buildAutoBootSnippet()}`;
 }
 
-function buildHostLibrarySource({ profile = ANTIGRAVITY_REMOTE_WEB_PROFILE } = {}) {
+function buildHostLibrarySource({
+  profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  drawerShadowMode = 'closed',
+  allowLoopbackHttp = false,
+} = {}) {
   return buildRemoteRuntimeBundleSource({
     profile,
     packedAddons: [],
+    drawerShadowMode,
+    allowLoopbackHttp,
   });
 }
 
@@ -1134,6 +1210,8 @@ function buildDistRemote({
   updateBaseUrl = null,
   hostVersion = null,
   isEnabled = null,
+  drawerShadowMode = 'closed',
+  allowLoopbackHttp = false,
 } = {}) {
   const effectiveVersion = hostVersion || readPackageVersion();
   const safeUpdateBaseUrl = normalizeUpdateBaseUrl(updateBaseUrl);
@@ -1173,8 +1251,14 @@ function buildDistRemote({
   const runtimeSource = buildRemoteRuntimeBundleSource({
     profile,
     packedAddons: collection.addons,
+    drawerShadowMode,
+    allowLoopbackHttp,
   });
-  const hostLibSource = buildHostLibrarySource({ profile });
+  const hostLibSource = buildHostLibrarySource({
+    profile,
+    drawerShadowMode,
+    allowLoopbackHttp,
+  });
   const userscriptMetaSource = buildUserscriptMetaHeader({
     profile,
     version: effectiveVersion,

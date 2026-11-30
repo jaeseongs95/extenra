@@ -8,17 +8,35 @@ const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { observeAsyncValue } = require('./promise-safe');
 
 const _String = String;
+const _fnCall = Function.prototype.call;
+const _strTrim = String.prototype.trim;
+const _strToLowerCase = String.prototype.toLowerCase;
+const _strStartsWith = String.prototype.startsWith;
+const _ArrayFrom = Array.from;
+const _ObjectFreeze = Object.freeze;
+const _Map = Map;
+const _Set = Set;
 
 function createEventBus({ reportPluginError = () => {} } = {}) {
-  const listenersByTopic = new Map(); // topic -> Set<{ pluginId, handler, once }>
+  const listenersByTopic = new _Map(); // topic -> Set<{ pluginId, handler, once }>
+
+  function normalizeTopic(topic) {
+    if (typeof topic !== 'string') return '';
+    return _fnCall.call(_strTrim, topic);
+  }
+
+  function isReservedHostTopic(cleanTopic) {
+    const lower = _fnCall.call(_strToLowerCase, cleanTopic);
+    return _fnCall.call(_strStartsWith, lower, 'host:');
+  }
 
   function on(pluginId, topic, handler, { once = false } = {}) {
-    if (typeof topic !== 'string' || !topic.trim()) throw new Error('ERR_INVALID_EVENT_TOPIC');
+    const cleanTopic = normalizeTopic(topic);
+    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
     if (typeof handler !== 'function') throw new Error('ERR_INVALID_EVENT_HANDLER');
-    const cleanTopic = topic.trim();
     let set = listenersByTopic.get(cleanTopic);
     if (!set) {
-      set = new Set();
+      set = new _Set();
       listenersByTopic.set(cleanTopic, set);
     }
     const entry = { pluginId, handler, once: Boolean(once) };
@@ -34,16 +52,16 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
   }
 
   function emit(pluginId, topic, payload) {
-    if (typeof topic !== 'string' || !topic.trim()) throw new Error('ERR_INVALID_EVENT_TOPIC');
-    const cleanTopic = topic.trim();
-    // SEC-08: Reserve host:* event namespace exclusively for the host runtime (__host__).
-    if (cleanTopic.toLowerCase().startsWith('host:') && pluginId !== '__host__') {
+    const cleanTopic = normalizeTopic(topic);
+    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
+    // SEC-08 / W6-06: Reserve host:* event namespace exclusively for __host__ using captured String primordials.
+    if (isReservedHostTopic(cleanTopic) && pluginId !== '__host__') {
       throw new Error('ERR_RESERVED_HOST_EVENT_TOPIC');
     }
     const set = listenersByTopic.get(cleanTopic);
     if (!set || set.size === 0) return 0;
     const cleanPayload = payload === undefined ? undefined : sanitizeBusPayload(payload);
-    const snapshot = Array.from(set);
+    const snapshot = _ArrayFrom(set);
     let delivered = 0;
     for (let i = 0; i < snapshot.length; i += 1) {
       const entry = snapshot[i];
@@ -52,14 +70,14 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
       try {
         const ret = entry.handler(
           cleanPayload === undefined ? undefined : sanitizeBusPayload(cleanPayload),
-          Object.freeze({ topic: cleanTopic, sourcePluginId: pluginId })
+          _ObjectFreeze({ topic: cleanTopic, sourcePluginId: pluginId })
         );
         observeAsyncValue(ret, undefined, (err) => {
           reportPluginError(entry.pluginId, err && err.message ? err.message : _String(err));
           return undefined;
         });
       } catch (err) {
-        reportPluginError(entry.pluginId, err && err.message ? err.message : String(err));
+        reportPluginError(entry.pluginId, err && err.message ? err.message : _String(err));
       }
     }
     if (set.size === 0) listenersByTopic.delete(cleanTopic);
@@ -67,15 +85,15 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
   }
 
   function disposePlugin(pluginId) {
-    for (const [topic, set] of Array.from(listenersByTopic.entries())) {
-      for (const entry of Array.from(set)) {
+    for (const [topic, set] of _ArrayFrom(listenersByTopic.entries())) {
+      for (const entry of _ArrayFrom(set)) {
         if (entry.pluginId === pluginId) set.delete(entry);
       }
       if (set.size === 0) listenersByTopic.delete(topic);
     }
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     on,
     once,
     emit,

@@ -564,9 +564,13 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
     assert.ok(pluginCtx);
 
     // Drawer keeps existing tab order: [Addons(0), Settings Tabs(1), Diagnostics(2), Host Bridge(3)]
+    // W6-04: Default drawerShadowMode is 'closed' (host.shadowRoot === null); inspect via controller.drawerUi.shadowRoot.
     const drawerHostEl = doc.getElementById(DRAWER_HOST_ID);
-    assert.ok(drawerHostEl && drawerHostEl.shadowRoot);
-    const tabs = drawerHostEl.shadowRoot.querySelectorAll('.rah-tab');
+    assert.ok(drawerHostEl);
+    assert.equal(drawerHostEl.shadowRoot, null, 'Default Remote Web drawer must use closed Shadow DOM');
+    const drawerSr = remoteController.drawerUi && remoteController.drawerUi.shadowRoot;
+    assert.ok(drawerSr);
+    const tabs = drawerSr.querySelectorAll('.rah-tab');
     assert.equal(tabs.length, 4);
     assert.equal(tabs[1].textContent, 'Settings Tabs');
     assert.equal(tabs[3].textContent, 'Host Bridge');

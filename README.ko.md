@@ -8,15 +8,13 @@
 
 **Extenra (`v3.3.13`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
 
-## v3.3.13 주요 업데이트 (보안 감사 전 항목 하드닝 — `SEC-01`..`SEC-09`)
+## v3.3.13 주요 업데이트 (데스크톱·원격 웹·SDK 전반 보안 강화)
 
-- **보안 하드닝 (`ANTIGRAVITY_NATIVE_ADDON_HOST-I-0018`, 9 / 9 전량 조치)**:
-  - **Desktop Admin UI 및 시크릿 격리 (`SEC-01`)**: `host-settings-ui.js`를 `closed` Shadow DOM으로 전환하고 모든 조작 이벤트에 `ev.isTrusted === true`를 강제했습니다. 렌더러 IPC 스냅샷에서 평문 `token`·`pairingCode`를 완전 제거(`includeSecrets: false`, `hasPairingCode`만 노출)하고 페어링 코드 복사를 Main 전용 IPC(`HOST_ADMIN_COPY_REMOTE_PAIRING_CODE`)로 이관했습니다.
-  - **원격 웹 런타임 및 `GM_*` 격리 (`SEC-02`)**: `window[__remoteAddonHost_*]` 전역 노출을 제거(비공개 `WeakMap`, 중복 부트 시 `controller: null`)하고, `registerAddon()` 외부 등록 시 `trustLevel: 'restricted'` 강제 및 민감 권한 제거를 적용했습니다. 번들 진입 시 `GM_*`/`GM`을 비공개 클로저로 캡처한 뒤 전역 `GM_*`/`unsafeWindow` 14종을 마스킹하고 팩된 애드온 스코프에서도 `undefined` 섀도잉 처리했습니다.
-  - **MV3 저장소 격리 (`SEC-03`)**: MV3 `manifest.json`에 `permissions: ['storage']`를 선언하고 `chrome.storage.local` 어댑터를 도입했으며, Bearer 토큰과 `user-allowed-https-hosts` 정책의 `window.localStorage` 폴백을 완전 제거했습니다.
-  - **`@extenra/sdk` 경로 격리 및 AST 싱크 검사 (`SEC-04`, `SEC-09`)**: `packages/sdk/bin/ag-addon.js`에 무의존성 상대 경로 격리·심볼릭 링크 차단(`resolveContainedRelativePath`)과 `acorn` AST + 순수 정적 렉서·구분자 균형 싱크 검사기를 도입했습니다.
-  - **리다이렉트·CI 공급망·호스트 소유 네트워크 승인·이벤트 버스·상수시간 LAN 토큰 검증 (`SEC-05`..`SEC-09`)**: Standalone `GM_xmlhttpRequest` 수동 리다이렉트 홉별 검증 및 교차 출처 민감 헤더 제거, GitHub Actions 셸 인젝션 차단 및 커밋 SHA 고정, 동적 네트워크 승인의 `host-preferences.json` 이관, `host:*` 이벤트 네임스페이스 예약, `remote-lan-server.js`의 `crypto.timingSafeEqual` 검증을 일괄 적용했습니다.
-  - 전용 보안 회귀 테스트(`test/unit/v3313-security-audit-i0018.test.js`, `TC-SEC-01`..`TC-SEC-09`)를 추가했습니다.
+- **보안 강화**:
+  - 데스크톱 애드온 관리 화면의 관리자 조작이 다른 플러그인으로부터 격리되고 실제 사용자 입력으로만 동작하도록 강화했으며, 페어링 자격증명이 메인 프로세스 외부로 노출되지 않도록 보호했습니다.
+  - 원격 웹 런타임 제어 핸들을 내부 캡슐화하고 동적 등록 애드온에 최소 권한 기본값을 강제했으며, 특권 유저스크립트 API 격리와 MV3 브라우저 확장 전용 저장소 전환을 적용했습니다.
+  - 독립형 원격 웹 네트워크 요청의 리다이렉트 단계별 재검증 및 교차 출처 민감 헤더 제거, 호스트 소유 동적 네트워크 권한 분리, 내부 호스트 이벤트 네임스페이스 예약 및 로컬 LAN 배포 토큰 검증 강화를 반영했습니다.
+  - `@extenra/sdk` CLI의 경로 격리 및 AST 기반 정적 안전성 검사를 고도화하고, 재사용 가능한 CI 워크플로 템플릿에 최소 권한 및 버전·커밋 고정 정책을 적용했습니다.
 
 ## v3.3.12 주요 업데이트 (Main Process 선언적 Scope Action · `configBridge.invokeAction()` MCP 인증 상태·OAuth 연동)
 
@@ -34,15 +32,12 @@
   - Desktop IPC(`addon-host:v2:config-write`)와 Remote Host Bridge(`POST /v1/config/write`) 양쪽 모두 쓰기 성공 시 `hostRefreshed` (`boolean`)와 `hostRefreshReason` (`string | null`)을 반환합니다(best-effort 갱신 실패 시에도 파일 저장 `ok: true` 유지).
   - 수동·재시도 갱신용 `ctx.configBridge.refresh(scopeId)` (`addon-host:v2:config-refresh`, `POST /v1/config/refresh`)와 `@extenra/sdk` (`createTestHost` `onConfigScopeRefresh` 및 타입 정의)를 일괄 추가하고, 씬 심 `< 4096 B` 예산을 유지하면서 회귀 테스트(`test/unit/v3311-config-post-write-refresh.test.js`, `TC-V3311-01..06`)를 보강했습니다.
 
-## v3.3.10 주요 업데이트 (Promise 오염 내성 보강 · 무제외 SonarQube 품질 게이트 · 테스트 적합성 강화)
+## v3.3.10 주요 업데이트 (비동기 실행 격리 강화 · 무의존성 스키마 검증기)
 
-- **보안·격리 강화 (`D-0013` Round 3 F1-a~d 전량 차단)**:
-  - `src/runtime/renderer/promise-safe.js` 및 `kernel.js`에 동기 `[[PromiseState]]` 브랜드 프로브, 재귀 커스텀 thenable 관찰(`unwrapThenableChain`), `Object.prototype.then` 섀도잉 및 raw `Promise.resolve` 제거를 적용해 4종 우회 경로를 완전 차단했습니다(`promise-safe-immunity` 5/5 PASS).
-- **SonarQube 제외/억제 0건 달성 (`I-0016`)**:
-  - 생성 코드(`src/core/generated/`)를 무의존성 순수 JSON Schema Draft-07 검증기(`src/core/json-schema-validator.js`, Ajv 16키워드 100% 패리티 테스트 검증)로 대체하고, 미사용 프로브 제거, `e2e-isolated-runtime.cjs`를 `test/e2e/`로 이관, `scripts/build-remote.js`의 `// NOSONAR` 제거, `sonar-project.properties`의 모든 `exclusions`/`inclusions` 지시어를 제거했습니다.
-  - 제외·억제 0건 상태에서 공식 SonarQube Quality Gate **`OK`** (`A/A/A/A`, 미해결 이슈 `0`건, 경고 `0`건, **전체 커버리지 `97.3%`**, 신규 커버리지 `97.4%`, 신규 중복 `0.0%`)를 달성했습니다.
-- **테스트 목적 적합성 전면 보강 (`I-0017`)**:
-  - 13개 단위·E2E 테스트 파일의 항진 단언·데드코드·무보고 스킵·정적 문자열 검사를 제거하고, Electron Isolated World `998` 실 Chromium Tier-1(`showToast`/`confirm`/`prompt`) E2E 및 `vm` 기반 커레이티드 유저스크립트 closed Shadow DOM·`GM_*` 섀도잉 실실행 검증으로 강화했습니다.
+- **보안·격리 강화**:
+  - 렌더러 런타임의 비동기 값 검증과 프로미스 처리를 강화하여 신뢰할 수 없거나 변형된 비동기 객체가 전달되더라도 플러그인 격리 경계가 유지되도록 개선했습니다.
+- **무의존성 스키마 검증 및 검증 체계 고도화**:
+  - 기존 생성 스키마 코드를 무의존성 순수 JSON Schema Draft-07 검증기(`src/core/json-schema-validator.js`)로 대체해 `AddonManifest` v1/v2/v3 호환성을 검증했으며, 실브라우저 UI 기반 E2E 검증을 보강했습니다.
 
 ## v3.3.9 주요 업데이트 (SonarQube 전체 코드 커버리지 95%+ 달성 · 전 영역 엣지/분기 검증 강화)
 
