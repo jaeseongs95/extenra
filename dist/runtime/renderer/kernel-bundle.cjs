@@ -4629,10 +4629,20 @@ function buildTokenCss(mode) {
   return mode === 'light' ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
-function createThemeAndI18n(doc, win) {
+function createThemeAndI18n(doc, win, opts = {}) {
   const listeners = new _Set();
   const localeListeners = new _Set();
-  let overrideLocale = readStoredHostLocale(win);
+  const onPersistLocale = opts && typeof opts.onPersistLocale === 'function' ? opts.onPersistLocale : null;
+  const initialLocale = normalizeHostLocale(opts && opts.initialLocale);
+  const storedLocalLocale = readStoredHostLocale(win);
+  let overrideLocale = initialLocale || storedLocalLocale;
+  if (initialLocale) {
+    writeStoredHostLocale(win, initialLocale);
+  } else if (storedLocalLocale && onPersistLocale) {
+    try {
+      onPersistLocale(storedLocalLocale);
+    } catch (_e) {}
+  }
 
   function detectMode() {
     try {
@@ -4717,6 +4727,11 @@ function createThemeAndI18n(doc, win) {
     overrideLocale = normalized;
     if (persist !== false) {
       writeStoredHostLocale(win, normalized);
+      if (onPersistLocale) {
+        try {
+          onPersistLocale(normalized);
+        } catch (_e) {}
+      }
     }
     if (normalized !== prev) {
       notifyLocaleChange(normalized);
@@ -9931,6 +9946,7 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'writeConfigScope',
   'getHostAdminState',
   'setRemoteAddonPreference',
+  'setHostLocale',
   'configureRemoteBridge',
   'rotateRemoteBridgeToken',
   'rebuildRemoteBundle',
@@ -9975,6 +9991,7 @@ function wrapHostBridgePort(candidate) {
   const fnGetHostAdminState = typeof candidate.getHostAdminState === 'function' ? candidate.getHostAdminState : null;
   const fnSetRemoteAddonPreference =
     typeof candidate.setRemoteAddonPreference === 'function' ? candidate.setRemoteAddonPreference : null;
+  const fnSetHostLocale = typeof candidate.setHostLocale === 'function' ? candidate.setHostLocale : null;
   const fnConfigureRemoteBridge =
     typeof candidate.configureRemoteBridge === 'function' ? candidate.configureRemoteBridge : null;
   const fnRotateRemoteBridgeToken =
@@ -10025,6 +10042,11 @@ function wrapHostBridgePort(candidate) {
   if (fnSetRemoteAddonPreference) {
     wrapped.setRemoteAddonPreference = function setRemoteAddonPreference(pluginId, enabled) {
       return _ReflectApply(fnSetRemoteAddonPreference, candidate, [pluginId, enabled]);
+    };
+  }
+  if (fnSetHostLocale) {
+    wrapped.setHostLocale = function setHostLocale(locale) {
+      return _ReflectApply(fnSetHostLocale, candidate, [locale]);
     };
   }
   if (fnConfigureRemoteBridge) {
@@ -13509,7 +13531,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     });
     regionObserver = createRegionObserver(doc, win);
     settingsTabs = createSettingsTabCoordinator();
-    themeAndI18n = createThemeAndI18n(doc, win);
+    themeAndI18n = createThemeAndI18n(doc, win, {
+      initialLocale: typeof cfg.hostLocale === 'string' ? cfg.hostLocale : null,
+      onPersistLocale:
+        hostBridge && typeof hostBridge.setHostLocale === 'function'
+          ? (nextLocale) => {
+              try {
+                observeAsyncValue(hostBridge.setHostLocale(nextLocale), undefined, () => undefined);
+              } catch (_e) {}
+            }
+          : null,
+    });
     toastManager = createToastAndDialogManager(doc, win, {
       themeAndI18n,
       extraNoTranslateAttributes,
@@ -14268,9 +14300,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return false;
     },
     getHostLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en'),
-    setHostLocale: (locale, token) => {
+    setHostLocale: (locale, token, opts) => {
       assertHostToken(token);
-      return themeAndI18n && typeof themeAndI18n.setLocale === 'function' ? themeAndI18n.setLocale(locale) : 'en';
+      return themeAndI18n && typeof themeAndI18n.setLocale === 'function'
+        ? themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined)
+        : 'en';
     },
     listHostActions,
     invokeHostAction,

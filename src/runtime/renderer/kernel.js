@@ -383,7 +383,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     });
     regionObserver = createRegionObserver(doc, win);
     settingsTabs = createSettingsTabCoordinator();
-    themeAndI18n = createThemeAndI18n(doc, win);
+    themeAndI18n = createThemeAndI18n(doc, win, {
+      initialLocale: typeof cfg.hostLocale === 'string' ? cfg.hostLocale : null,
+      onPersistLocale:
+        hostBridge && typeof hostBridge.setHostLocale === 'function'
+          ? (nextLocale) => {
+              try {
+                observeAsyncValue(hostBridge.setHostLocale(nextLocale), undefined, () => undefined);
+              } catch (_e) {}
+            }
+          : null,
+    });
     toastManager = createToastAndDialogManager(doc, win, {
       themeAndI18n,
       extraNoTranslateAttributes,
@@ -1142,9 +1152,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return false;
     },
     getHostLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en'),
-    setHostLocale: (locale, token) => {
+    setHostLocale: (locale, token, opts) => {
       assertHostToken(token);
-      return themeAndI18n && typeof themeAndI18n.setLocale === 'function' ? themeAndI18n.setLocale(locale) : 'en';
+      return themeAndI18n && typeof themeAndI18n.setLocale === 'function'
+        ? themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined)
+        : 'en';
     },
     listHostActions,
     invokeHostAction,
