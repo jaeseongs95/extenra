@@ -860,7 +860,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
-            reason: (res && res.reason) || 'ERR_SETTINGS_SAVE_FAILED',
+            reason: res?.reason || 'ERR_SETTINGS_SAVE_FAILED',
             snapshot: null,
           })
         );

@@ -866,6 +866,15 @@ test('TC-D0013-R3-COV: promise-safe edge paths (recursion depth cap, frozen null
     /FIN_OVERRIDE_REJ/
   );
 
+  // invokePromiseSafe without onFailed rejects cleanly on sync throw
+  await assert.rejects(
+    () =>
+      ps.invokePromiseSafe(() => {
+        throw new Error('INVOKE_SYNC_REJECT');
+      }),
+    /INVOKE_SYNC_REJECT/
+  );
+
   // 5. storage-v3 catch branches when assertActive throws
   const stV3 = createStorageV3({});
   const disposedStore = stV3.createPluginStorage('p-disposed', {

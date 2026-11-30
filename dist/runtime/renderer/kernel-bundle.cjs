@@ -1270,7 +1270,7 @@ function makeDataDesc(value, writable, enumerable, configurable) {
 // F1-b: Unforgeable [[PromiseState]] brand probe via ECMA-262 27.2.5.4 Step 2 (IsPromise) ->
 // Step 3 (SpeciesConstructor) -> Step 4 (NewPromiseCapability) BEFORE Step 5 (PerformPromiseThen).
 // Throws _PROMISE_BRAND_SENTINEL before any reaction is attached, immune to Symbol.toStringTag spoofing.
-const _PROMISE_BRAND_SENTINEL = _ObjectCreate(null);
+const _PROMISE_BRAND_SENTINEL = new _Error('PROMISE_BRAND_PROBE');
 const _PROMISE_BRAND_PROBE_CTOR = _ObjectCreate(null);
 if (_SymbolSpecies) {
   _ObjectDefineProperty(
@@ -1290,7 +1290,7 @@ if (_SymbolSpecies) {
 function isPromiseSpeciesUnpoisoned() {
   if (!_SymbolSpecies) return true;
   const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
-  return Boolean(speciesDesc && speciesDesc.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
+  return Boolean(speciesDesc?.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
 }
 
 function isNonExtensiblePromiseSpeciesSafe(p) {
@@ -1320,7 +1320,7 @@ function tryPatchOwnConstructor(target, ctorValue) {
     const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
     _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
     return { hadOwn, prevDesc };
-  } catch (_defineErr) {
+  } catch {
     return null;
   }
 }
@@ -1333,7 +1333,7 @@ function restoreOwnConstructor(target, saved) {
     } else {
       delete target.constructor;
     }
-  } catch (_restoreErr) {
+  } catch {
     // Best-effort restoration; target may have been frozen mid-flight by a hostile trap.
   }
 }
@@ -1343,7 +1343,7 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
     try {
       _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
       return;
-    } catch (_defineErr) {
+    } catch {
       // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
     }
   }
@@ -1401,7 +1401,7 @@ function isNativePromise(val) {
   // Fallback for non-extensible objects or non-configurable own constructor: never trust Symbol.toStringTag.
   try {
     return _ObjectProtoIsPrototypeOf(_PromisePrototype, val);
-  } catch (_protoErr) {
+  } catch {
     return false;
   }
 }
@@ -1683,6 +1683,16 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
   return makeResolvedPromise(obs.value);
 }
 
+function invokePromiseSafe(invokeFn, onResolved, onFailed) {
+  let callVal;
+  try {
+    callVal = invokeFn();
+  } catch (err) {
+    return typeof onFailed === 'function' ? makeResolvedPromise(onFailed(err)) : makeRejectedPromise(err);
+  }
+  return safeResolveAndThen(callVal, onResolved, onFailed);
+}
+
 module.exports = {
   _Promise,
   _PromisePrototype,
@@ -1696,6 +1706,7 @@ module.exports = {
   attachNativePromiseHandlers,
   observeAsyncValue,
   safeResolveAndThen,
+  invokePromiseSafe,
 };
 
   },
@@ -7267,6 +7278,32 @@ const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
+function buildProjectedStorageMap(map, key, cleanVal, exp, now) {
+  const projected = {};
+  _MapForEach(map, (rec, existingKey) => {
+    if (existingKey === key || (rec.exp !== null && rec.exp <= now)) return;
+    projected[existingKey] = rec;
+  });
+  projected[key] = { v: cleanVal, exp };
+  return projected;
+}
+
+function collectLiveStorageKeys(map, now) {
+  const out = [];
+  const expired = [];
+  _MapForEach(map, (rec, k) => {
+    if (rec.exp !== null && rec.exp <= now) {
+      expired[expired.length] = k;
+    } else {
+      out[out.length] = k;
+    }
+  });
+  for (let i = 0; i < expired.length; i += 1) {
+    _MapDelete(map, expired[i]);
+  }
+  return { keys: out, pruned: expired.length > 0 };
+}
+
 function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey }
 
@@ -7382,21 +7419,16 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
           assertValidKey(key);
           const cleanVal = sanitizeBusPayload(value);
           const serialized = JSON.stringify(cleanVal);
-          if (serialized && serialized.length > maxBytes) {
+          if (serialized?.length > maxBytes) {
             throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const ttlMs = opts && Number.isFinite(Number(opts.ttlMs)) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : null;
           const now = Date.now();
           const exp = ttlMs ? now + ttlMs : null;
           // NB-04: Enforce total bucket serialized byte quota across all live keys
-          const projected = {};
-          _MapForEach(bucket.map, (rec, existingKey) => {
-            if (existingKey === key || (rec.exp !== null && rec.exp <= now)) return;
-            projected[existingKey] = rec;
-          });
-          projected[key] = { v: cleanVal, exp };
+          const projected = buildProjectedStorageMap(bucket.map, key, cleanVal, exp, now);
           const totalSerialized = JSON.stringify(projected);
-          if (totalSerialized && totalSerialized.length > maxBytes) {
+          if (totalSerialized?.length > maxBytes) {
             throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const prevRec = _MapGet(bucket.map, key);
@@ -7423,21 +7455,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
 
       keys() {
         return runStorageOp(() => {
-          const now = Date.now();
-          const out = [];
-          const expired = [];
-          _MapForEach(bucket.map, (rec, k) => {
-            if (rec.exp !== null && rec.exp <= now) {
-              expired[expired.length] = k;
-            } else {
-              out[out.length] = k;
-            }
-          });
-          for (let i = 0; i < expired.length; i += 1) {
-            _MapDelete(bucket.map, expired[i]);
-          }
-          if (expired.length > 0) persistBucket(bucket);
-          return out;
+          const { keys, pruned } = collectLiveStorageKeys(bucket.map, Date.now());
+          if (pruned) persistBucket(bucket);
+          return keys;
         });
       },
 
@@ -10290,7 +10310,7 @@ module.exports = {
  */
 
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
-const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
+const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 
 const NAV_ATTR = 'data-addon-host-admin-nav';
 const PLUGIN_NAV_ATTR = 'data-addon-host-plugin-settings-nav';
@@ -11905,16 +11925,6 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return ok;
   }
 
-  function runBridgePromiseSafe(invokeFn, onResolved, onFailed) {
-    let callVal;
-    try {
-      callVal = invokeFn();
-    } catch (err) {
-      return makeResolvedPromise(onFailed(err));
-    }
-    return safeResolveAndThen(callVal, onResolved, onFailed);
-  }
-
   function runBridgeConfigMutation(invokeFn, successMsg, t) {
     if (bridgeBusy) {
       return makeResolvedPromise(undefined);
@@ -11926,23 +11936,23 @@ function createHostSettingsUi(doc, win, opts = {}) {
       bridgeBusy = false;
       if (!disposed && isOpen) renderPanel();
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       invokeFn,
       (res) => {
-        if (res && res.state) {
+        if (res?.state) {
           lastState = res.state;
           bridgeDraft = null;
         }
-        if (res && res.ok === true) {
+        if (res?.ok === true) {
           flashMessage = successMsg;
           clearFlashLater();
         } else {
-          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.bridgeSaveError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
       },
       (err) => {
-        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.bridgeSaveError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
       }
     );
@@ -11973,22 +11983,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
       rebuildBusy = false;
       if (!disposed && isOpen) renderPanel();
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       () => hostBridge.rebuildRemoteBundle(),
       (res) => {
-        if (res && res.state) {
+        if (res?.state) {
           lastState = res.state;
         }
-        if (res && res.ok === true) {
+        if (res?.ok === true) {
           flashMessage = `${t.rebuildSuccess}${res.buildSha8 ? ` (${res.buildSha8})` : ''}`;
           clearFlashLater();
         } else {
-          lastError = `${t.rebuildError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.rebuildError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
       },
       (err) => {
-        lastError = `${t.rebuildError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.rebuildError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
       }
     );
@@ -12007,20 +12017,20 @@ function createHostSettingsUi(doc, win, opts = {}) {
         renderPanel();
       }
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       () => hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled),
       (res) => {
-        if (res && res.ok === true && res.state) {
+        if (res?.ok === true && res.state) {
           lastState = res.state;
           flashMessage = t.remotePrefsSaved;
           clearFlashLater();
         } else {
-          lastError = `${t.saveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.saveError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
       },
       (err) => {
-        lastError = `${t.saveError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.saveError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
       }
     );
@@ -12605,22 +12615,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
         renderPanel();
       }
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       () => hostBridge.getHostAdminState(),
       (res) => {
-        if (res && res.ok === true) {
+        if (res?.ok === true) {
           lastState = res;
           bridgeDraft = null;
         } else {
-          lastError = `${t.loadError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.loadError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
         return res;
       },
       (err) => {
-        lastError = `${t.loadError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.loadError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
-        return { ok: false, reason: err && err.message ? err.message : String(err) };
+        return { ok: false, reason: err?.message || String(err) };
       }
     );
   }
@@ -14195,7 +14205,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
-            reason: (res && res.reason) || 'ERR_SETTINGS_SAVE_FAILED',
+            reason: res?.reason || 'ERR_SETTINGS_SAVE_FAILED',
             snapshot: null,
           })
         );

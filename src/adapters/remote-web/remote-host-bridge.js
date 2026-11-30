@@ -33,6 +33,7 @@ const {
   hardenReturnedPromise,
   makeResolvedPromise,
   safeResolveAndThen,
+  invokePromiseSafe,
   shadowThenableOnResolvedValue,
 } = require('../../runtime/renderer/promise-safe');
 
@@ -640,16 +641,6 @@ function createRemoteHostBridge({
     return { ok: true, claimCount: activePortalClaims.size };
   }
 
-  function runTransportCall(invokeFn, onResolved, onFailed) {
-    let callVal;
-    try {
-      callVal = invokeFn();
-    } catch (err) {
-      return makeResolvedPromise(onFailed(err));
-    }
-    return safeResolveAndThen(callVal, onResolved, onFailed);
-  }
-
   function saveSettings(pluginId, rawJson) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID', snapshot: null });
@@ -670,13 +661,13 @@ function createRemoteHostBridge({
     }
 
     if (remoteTransport && typeof remoteTransport.saveSettings === 'function' && isRemoteTransportConnected()) {
-      return runTransportCall(
+      return invokePromiseSafe(
         () => remoteTransport.saveSettings(pluginId, rawJson),
         (res) => {
           if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
             try {
               store.setItem(storageKeyFor(pluginId), JSON.stringify(res.snapshot));
-            } catch (_cacheErr) {
+            } catch {
               // Ignore local cache write failures when remote save succeeded.
             }
             if (typeof onSettingsSaved === 'function') {
@@ -748,7 +739,7 @@ function createRemoteHostBridge({
 
   function readConfigScope(pluginId, scopeId) {
     if (remoteTransport && typeof remoteTransport.readConfigScope === 'function' && isRemoteTransportConnected()) {
-      return runTransportCall(
+      return invokePromiseSafe(
         () => remoteTransport.readConfigScope(pluginId, scopeId),
         undefined,
         (err) => {
@@ -794,7 +785,7 @@ function createRemoteHostBridge({
 
   function writeConfigScope(pluginId, scopeId, rawJson, opts = {}) {
     if (remoteTransport && typeof remoteTransport.writeConfigScope === 'function' && isRemoteTransportConnected()) {
-      return runTransportCall(
+      return invokePromiseSafe(
         () => remoteTransport.writeConfigScope(pluginId, scopeId, rawJson, opts),
         undefined,
         (err) => {
@@ -1154,7 +1145,7 @@ function createRemoteHostBridge({
           },
         });
       } catch (err) {
-        resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err && err.message ? err.message : String(err)}` }));
+        resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err?.message || String(err)}` }));
       }
     }));
   }

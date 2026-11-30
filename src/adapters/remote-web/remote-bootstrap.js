@@ -26,7 +26,7 @@ const { createRemoteHostTransport } = require('./remote-host-transport');
 const {
   makeResolvedPromise,
   observeAsyncValue,
-  safeResolveAndThen,
+  invokePromiseSafe,
   shadowThenableOnResolvedValue,
 } = require('../../runtime/renderer/promise-safe');
 
@@ -943,26 +943,19 @@ function runBridgeConnectCall({ btn, inputToClear, arg, controls, errEl, onUpdat
   const onConnectErr = (err) => {
     btn.disabled = false;
     errEl.removeAttribute('hidden');
-    setTextSafe(errEl, err && err.message ? err.message : 'ERR_REMOTE_BRIDGE_UNREACHABLE');
+    setTextSafe(errEl, err?.message || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
   };
-  let callVal;
-  try {
-    callVal = controls.connect(arg);
-  } catch (err) {
-    onConnectErr(err);
-    return;
-  }
-  safeResolveAndThen(
-    callVal,
+  invokePromiseSafe(
+    () => controls.connect(arg),
     (res) => {
       btn.disabled = false;
-      if (res && res.ok) {
+      if (res?.ok) {
         inputToClear.value = '';
         errEl.setAttribute('hidden', 'true');
         setTextSafe(errEl, '');
       } else {
         errEl.removeAttribute('hidden');
-        setTextSafe(errEl, (res && res.reason) || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
+        setTextSafe(errEl, res?.reason || 'ERR_REMOTE_BRIDGE_UNREACHABLE');
       }
       if (typeof onUpdated === 'function') onUpdated();
     },
@@ -976,14 +969,7 @@ function runBridgePingCall(testBtn, controls, onUpdated) {
     testBtn.disabled = false;
     if (typeof onUpdated === 'function') onUpdated();
   };
-  let pingVal;
-  try {
-    pingVal = controls.ping();
-  } catch (_pingErr) {
-    finishPing();
-    return;
-  }
-  safeResolveAndThen(pingVal, finishPing, finishPing);
+  invokePromiseSafe(() => controls.ping(), finishPing, finishPing);
 }
 
 function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated) {

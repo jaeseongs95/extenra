@@ -12,7 +12,7 @@
  */
 
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
-const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
+const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 
 const NAV_ATTR = 'data-addon-host-admin-nav';
 const PLUGIN_NAV_ATTR = 'data-addon-host-plugin-settings-nav';
@@ -1627,16 +1627,6 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return ok;
   }
 
-  function runBridgePromiseSafe(invokeFn, onResolved, onFailed) {
-    let callVal;
-    try {
-      callVal = invokeFn();
-    } catch (err) {
-      return makeResolvedPromise(onFailed(err));
-    }
-    return safeResolveAndThen(callVal, onResolved, onFailed);
-  }
-
   function runBridgeConfigMutation(invokeFn, successMsg, t) {
     if (bridgeBusy) {
       return makeResolvedPromise(undefined);
@@ -1648,23 +1638,23 @@ function createHostSettingsUi(doc, win, opts = {}) {
       bridgeBusy = false;
       if (!disposed && isOpen) renderPanel();
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       invokeFn,
       (res) => {
-        if (res && res.state) {
+        if (res?.state) {
           lastState = res.state;
           bridgeDraft = null;
         }
-        if (res && res.ok === true) {
+        if (res?.ok === true) {
           flashMessage = successMsg;
           clearFlashLater();
         } else {
-          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.bridgeSaveError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
       },
       (err) => {
-        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.bridgeSaveError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
       }
     );
@@ -1695,22 +1685,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
       rebuildBusy = false;
       if (!disposed && isOpen) renderPanel();
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       () => hostBridge.rebuildRemoteBundle(),
       (res) => {
-        if (res && res.state) {
+        if (res?.state) {
           lastState = res.state;
         }
-        if (res && res.ok === true) {
+        if (res?.ok === true) {
           flashMessage = `${t.rebuildSuccess}${res.buildSha8 ? ` (${res.buildSha8})` : ''}`;
           clearFlashLater();
         } else {
-          lastError = `${t.rebuildError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.rebuildError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
       },
       (err) => {
-        lastError = `${t.rebuildError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.rebuildError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
       }
     );
@@ -1729,20 +1719,20 @@ function createHostSettingsUi(doc, win, opts = {}) {
         renderPanel();
       }
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       () => hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled),
       (res) => {
-        if (res && res.ok === true && res.state) {
+        if (res?.ok === true && res.state) {
           lastState = res.state;
           flashMessage = t.remotePrefsSaved;
           clearFlashLater();
         } else {
-          lastError = `${t.saveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.saveError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
       },
       (err) => {
-        lastError = `${t.saveError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.saveError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
       }
     );
@@ -2327,22 +2317,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
         renderPanel();
       }
     };
-    return runBridgePromiseSafe(
+    return invokePromiseSafe(
       () => hostBridge.getHostAdminState(),
       (res) => {
-        if (res && res.ok === true) {
+        if (res?.ok === true) {
           lastState = res;
           bridgeDraft = null;
         } else {
-          lastError = `${t.loadError}${res && res.reason ? ` (${res.reason})` : ''}`;
+          lastError = `${t.loadError}${res?.reason ? ` (${res.reason})` : ''}`;
         }
         finish();
         return res;
       },
       (err) => {
-        lastError = `${t.loadError}${err && err.message ? ` (${err.message})` : ''}`;
+        lastError = `${t.loadError}${err?.message ? ` (${err.message})` : ''}`;
         finish();
-        return { ok: false, reason: err && err.message ? err.message : String(err) };
+        return { ok: false, reason: err?.message || String(err) };
       }
     );
   }

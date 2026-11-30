@@ -42,7 +42,7 @@ function makeDataDesc(value, writable, enumerable, configurable) {
 // F1-b: Unforgeable [[PromiseState]] brand probe via ECMA-262 27.2.5.4 Step 2 (IsPromise) ->
 // Step 3 (SpeciesConstructor) -> Step 4 (NewPromiseCapability) BEFORE Step 5 (PerformPromiseThen).
 // Throws _PROMISE_BRAND_SENTINEL before any reaction is attached, immune to Symbol.toStringTag spoofing.
-const _PROMISE_BRAND_SENTINEL = _ObjectCreate(null);
+const _PROMISE_BRAND_SENTINEL = new _Error('PROMISE_BRAND_PROBE');
 const _PROMISE_BRAND_PROBE_CTOR = _ObjectCreate(null);
 if (_SymbolSpecies) {
   _ObjectDefineProperty(
@@ -62,7 +62,7 @@ if (_SymbolSpecies) {
 function isPromiseSpeciesUnpoisoned() {
   if (!_SymbolSpecies) return true;
   const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
-  return Boolean(speciesDesc && speciesDesc.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
+  return Boolean(speciesDesc?.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
 }
 
 function isNonExtensiblePromiseSpeciesSafe(p) {
@@ -92,7 +92,7 @@ function tryPatchOwnConstructor(target, ctorValue) {
     const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
     _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
     return { hadOwn, prevDesc };
-  } catch (_defineErr) {
+  } catch {
     return null;
   }
 }
@@ -105,7 +105,7 @@ function restoreOwnConstructor(target, saved) {
     } else {
       delete target.constructor;
     }
-  } catch (_restoreErr) {
+  } catch {
     // Best-effort restoration; target may have been frozen mid-flight by a hostile trap.
   }
 }
@@ -115,7 +115,7 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
     try {
       _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
       return;
-    } catch (_defineErr) {
+    } catch {
       // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
     }
   }
@@ -173,7 +173,7 @@ function isNativePromise(val) {
   // Fallback for non-extensible objects or non-configurable own constructor: never trust Symbol.toStringTag.
   try {
     return _ObjectProtoIsPrototypeOf(_PromisePrototype, val);
-  } catch (_protoErr) {
+  } catch {
     return false;
   }
 }
@@ -455,6 +455,16 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
   return makeResolvedPromise(obs.value);
 }
 
+function invokePromiseSafe(invokeFn, onResolved, onFailed) {
+  let callVal;
+  try {
+    callVal = invokeFn();
+  } catch (err) {
+    return typeof onFailed === 'function' ? makeResolvedPromise(onFailed(err)) : makeRejectedPromise(err);
+  }
+  return safeResolveAndThen(callVal, onResolved, onFailed);
+}
+
 module.exports = {
   _Promise,
   _PromisePrototype,
@@ -468,4 +478,5 @@ module.exports = {
   attachNativePromiseHandlers,
   observeAsyncValue,
   safeResolveAndThen,
+  invokePromiseSafe,
 };

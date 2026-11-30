@@ -31,6 +31,32 @@ const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
+function buildProjectedStorageMap(map, key, cleanVal, exp, now) {
+  const projected = {};
+  _MapForEach(map, (rec, existingKey) => {
+    if (existingKey === key || (rec.exp !== null && rec.exp <= now)) return;
+    projected[existingKey] = rec;
+  });
+  projected[key] = { v: cleanVal, exp };
+  return projected;
+}
+
+function collectLiveStorageKeys(map, now) {
+  const out = [];
+  const expired = [];
+  _MapForEach(map, (rec, k) => {
+    if (rec.exp !== null && rec.exp <= now) {
+      expired[expired.length] = k;
+    } else {
+      out[out.length] = k;
+    }
+  });
+  for (let i = 0; i < expired.length; i += 1) {
+    _MapDelete(map, expired[i]);
+  }
+  return { keys: out, pruned: expired.length > 0 };
+}
+
 function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey }
 
@@ -146,21 +172,16 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
           assertValidKey(key);
           const cleanVal = sanitizeBusPayload(value);
           const serialized = JSON.stringify(cleanVal);
-          if (serialized && serialized.length > maxBytes) {
+          if (serialized?.length > maxBytes) {
             throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const ttlMs = opts && Number.isFinite(Number(opts.ttlMs)) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : null;
           const now = Date.now();
           const exp = ttlMs ? now + ttlMs : null;
           // NB-04: Enforce total bucket serialized byte quota across all live keys
-          const projected = {};
-          _MapForEach(bucket.map, (rec, existingKey) => {
-            if (existingKey === key || (rec.exp !== null && rec.exp <= now)) return;
-            projected[existingKey] = rec;
-          });
-          projected[key] = { v: cleanVal, exp };
+          const projected = buildProjectedStorageMap(bucket.map, key, cleanVal, exp, now);
           const totalSerialized = JSON.stringify(projected);
-          if (totalSerialized && totalSerialized.length > maxBytes) {
+          if (totalSerialized?.length > maxBytes) {
             throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
           }
           const prevRec = _MapGet(bucket.map, key);
@@ -187,21 +208,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
 
       keys() {
         return runStorageOp(() => {
-          const now = Date.now();
-          const out = [];
-          const expired = [];
-          _MapForEach(bucket.map, (rec, k) => {
-            if (rec.exp !== null && rec.exp <= now) {
-              expired[expired.length] = k;
-            } else {
-              out[out.length] = k;
-            }
-          });
-          for (let i = 0; i < expired.length; i += 1) {
-            _MapDelete(bucket.map, expired[i]);
-          }
-          if (expired.length > 0) persistBucket(bucket);
-          return out;
+          const { keys, pruned } = collectLiveStorageKeys(bucket.map, Date.now());
+          if (pruned) persistBucket(bucket);
+          return keys;
         });
       },
 
