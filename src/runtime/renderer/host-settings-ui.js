@@ -14,16 +14,26 @@
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 
-// W6-01: Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
-// so prototype hijacking (EventTarget.prototype.addEventListener, Element.prototype.attachShadow,
-// Document.prototype.createElement, Event.prototype.isTrusted) cannot intercept or forge Admin UI actions.
-const _fnCall = Function.prototype.call;
+// Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
+// using pre-uncurried bound functions so mutating Function.prototype.call, Symbol.hasInstance,
+// EventTarget.prototype.addEventListener, Element.prototype.attachShadow, Node.prototype.appendChild,
+// Element.prototype.setAttribute, Document.prototype.createElement, or Event.prototype.isTrusted
+// cannot intercept or forge Admin UI actions.
+const _uncurry = Function.prototype.bind.bind(Function.prototype.call);
+const _callCaptured = _uncurry(Function.prototype.call);
 const _getOwnPropDesc = Object.getOwnPropertyDescriptor;
+const _ObjectFreeze = Object.freeze;
 
-function readProtoGetter(proto, prop) {
+function uncurryMethod(proto, prop) {
+  if (!proto) return null;
+  const fn = proto[prop];
+  return typeof fn === 'function' ? _uncurry(fn) : null;
+}
+
+function uncurryProtoGetter(proto, prop) {
   if (!proto) return null;
   const desc = _getOwnPropDesc(proto, prop);
-  return desc && typeof desc.get === 'function' ? desc.get : null;
+  return desc && typeof desc.get === 'function' ? _uncurry(desc.get) : null;
 }
 
 function captureDomPrimordials(scope) {
@@ -41,67 +51,67 @@ function captureDomPrimordials(scope) {
   const nodeProto = NodeCtor ? NodeCtor.prototype : null;
   const documentProto = DocumentCtor ? DocumentCtor.prototype : null;
 
-  return Object.freeze({
+  return _ObjectFreeze({
     hasNativeDom: Boolean(ElementCtor && EventTargetCtor && EventCtor),
-    EventCtor,
-    EventTargetCtor,
-    ElementCtor,
-    NodeCtor,
-    DocumentCtor,
     MutationObserverCtor,
-    addEventListener:
-      eventTargetProto && typeof eventTargetProto.addEventListener === 'function'
-        ? eventTargetProto.addEventListener
-        : null,
-    removeEventListener:
-      eventTargetProto && typeof eventTargetProto.removeEventListener === 'function'
-        ? eventTargetProto.removeEventListener
-        : null,
-    attachShadow:
-      elementProto && typeof elementProto.attachShadow === 'function' ? elementProto.attachShadow : null,
-    createElement:
-      documentProto && typeof documentProto.createElement === 'function' ? documentProto.createElement : null,
-    appendChild: nodeProto && typeof nodeProto.appendChild === 'function' ? nodeProto.appendChild : null,
-    eventTypeGet: readProtoGetter(eventProto, 'type'),
-    eventIsTrustedGet: readProtoGetter(eventProto, 'isTrusted'),
-    eventCurrentTargetGet: readProtoGetter(eventProto, 'currentTarget'),
+    addEventListener: uncurryMethod(eventTargetProto, 'addEventListener'),
+    removeEventListener: uncurryMethod(eventTargetProto, 'removeEventListener'),
+    attachShadow: uncurryMethod(elementProto, 'attachShadow'),
+    createElement: uncurryMethod(documentProto, 'createElement'),
+    createTextNode: uncurryMethod(documentProto, 'createTextNode'),
+    appendChild: uncurryMethod(nodeProto, 'appendChild'),
+    removeChild: uncurryMethod(nodeProto, 'removeChild'),
+    insertBefore: uncurryMethod(nodeProto, 'insertBefore'),
+    setAttribute: uncurryMethod(elementProto, 'setAttribute'),
+    getAttribute: uncurryMethod(elementProto, 'getAttribute'),
+    removeAttribute: uncurryMethod(elementProto, 'removeAttribute'),
+    eventTypeGet: uncurryProtoGetter(eventProto, 'type'),
+    eventIsTrustedGet: uncurryProtoGetter(eventProto, 'isTrusted'),
+    eventCurrentTargetGet: uncurryProtoGetter(eventProto, 'currentTarget'),
   });
 }
 
 const MODULE_DOM_PRIMORDIALS = captureDomPrimordials(typeof globalThis !== 'undefined' ? globalThis : null);
 
 function isNativeTrustedEvent(ev, expectedTarget, domPrims) {
-  if (domPrims.eventTypeGet) {
-    try {
-      _fnCall.call(domPrims.eventTypeGet, ev);
-    } catch (_err) {
-      return false;
-    }
-  } else if (domPrims.EventCtor && !(ev instanceof domPrims.EventCtor)) {
+  // Enforce native Event internal-slot brand check via captured getter (zero Symbol.hasInstance / instanceof).
+  if (!domPrims.eventTypeGet) {
+    return false;
+  }
+  try {
+    domPrims.eventTypeGet(ev);
+  } catch (_err) {
     return false;
   }
   let trusted = false;
   if (domPrims.eventIsTrustedGet) {
     try {
-      trusted = _fnCall.call(domPrims.eventIsTrustedGet, ev) === true;
+      trusted = domPrims.eventIsTrustedGet(ev) === true;
     } catch (_err) {
       return false;
     }
   } else {
+    // Chromium defines `isTrusted` as a non-configurable own property (data or accessor) on native Event instances.
     const ownDesc = _getOwnPropDesc(ev, 'isTrusted');
-    if (!ownDesc || ownDesc.configurable !== false || typeof ownDesc.get !== 'function') {
+    if (!ownDesc || ownDesc.configurable !== false) {
       return false;
     }
-    try {
-      trusted = _fnCall.call(ownDesc.get, ev) === true;
-    } catch (_err) {
+    if (typeof ownDesc.get === 'function') {
+      try {
+        trusted = _callCaptured(ownDesc.get, ev) === true;
+      } catch (_err) {
+        return false;
+      }
+    } else if (ownDesc.writable === false && 'value' in ownDesc) {
+      trusted = ownDesc.value === true;
+    } else {
       return false;
     }
   }
   if (!trusted) return false;
   if (expectedTarget && domPrims.eventCurrentTargetGet) {
     try {
-      return _fnCall.call(domPrims.eventCurrentTargetGet, ev) === expectedTarget;
+      return domPrims.eventCurrentTargetGet(ev) === expectedTarget;
     } catch (_err) {
       return false;
     }
@@ -1092,17 +1102,22 @@ function resolveLanguage(win, doc, overrideLang) {
   return 'en';
 }
 
-function applyShieldAttributes(el, extraNoTranslateAttributes) {
-  if (!el || typeof el.setAttribute !== 'function') return;
-  el.setAttribute(IGNORE_ATTR, 'true');
-  el.setAttribute(NO_TRANSLATE_ATTR, 'true');
-  el.setAttribute('translate', 'no');
+function applyShieldAttributes(el, extraNoTranslateAttributes, setAttrFn) {
+  if (!el) return;
+  const setAttr = typeof setAttrFn === 'function'
+    ? setAttrFn
+    : (target, k, v) => {
+        if (typeof target.setAttribute === 'function') target.setAttribute(k, v);
+      };
+  setAttr(el, IGNORE_ATTR, 'true');
+  setAttr(el, NO_TRANSLATE_ATTR, 'true');
+  setAttr(el, 'translate', 'no');
   if (Array.isArray(extraNoTranslateAttributes)) {
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
       const attr = extraNoTranslateAttributes[i];
       if (typeof attr === 'string' && attr) {
         try {
-          el.setAttribute(attr, 'true');
+          setAttr(el, attr, 'true');
         } catch (_e) {}
       }
     }
@@ -1141,7 +1156,7 @@ function hasVisibleBackground(el, win) {
   }
 }
 
-function replaceLeafText(rootEl, nextText, doc) {
+function replaceLeafText(rootEl, nextText, doc, createElFn, appendFn) {
   if (!rootEl) return;
   const textNodes = [];
   function walk(node) {
@@ -1175,10 +1190,11 @@ function replaceLeafText(rootEl, nextText, doc) {
   }
   // If cloned item contains an SVG icon alongside empty text wrapper, preserve SVG; otherwise replace text cleanly
   const hasSvg = Boolean(rootEl.querySelector && rootEl.querySelector('svg'));
-  if (hasSvg && doc && typeof doc.createElement === 'function') {
-    const span = doc.createElement('span');
+  if (hasSvg && (typeof createElFn === 'function' || (doc && typeof doc.createElement === 'function'))) {
+    const span = typeof createElFn === 'function' ? createElFn('span') : doc.createElement('span');
     span.textContent = nextText;
-    rootEl.appendChild(span);
+    if (typeof appendFn === 'function') appendFn(rootEl, span);
+    else rootEl.appendChild(span);
     return;
   }
   rootEl.textContent = nextText;
@@ -1283,7 +1299,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     mountedLang = norm;
     if (navElement && navElement.isConnected) {
-      replaceLeafText(navElement, getNavLabel(norm), doc);
+      replaceLeafText(navElement, getNavLabel(norm), doc, safeCreateElement, safeAppendChild);
     }
     if (!disposed && isOpen) {
       renderPanel();
@@ -1347,7 +1363,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!el.firstChild && !el.textContent) continue;
       const groupIdx = matchAnchorGroupIndex(el.textContent);
       if (groupIdx === -1) continue;
-      if (el.getAttribute && el.getAttribute(NAV_ATTR) === 'true') continue;
+      if (el.getAttribute && safeGetAttribute(el, NAV_ATTR) === 'true') continue;
       if (el.closest && el.closest(`[${PANE_ATTR}="true"]`)) continue;
       // Keep only the innermost matching node so outer wrappers don't shadow actual clickable items
       let hasMatchingChild = false;
@@ -1496,8 +1512,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function isCloseButtonElement(el, contentPaneRect) {
     if (!el || el.nodeType !== 1) return false;
     const checkBtn = (btn) => {
-      const aria = normalizeText(btn.getAttribute ? btn.getAttribute('aria-label') : '');
-      const title = normalizeText(btn.getAttribute ? btn.getAttribute('title') : '');
+      const aria = normalizeText(btn.getAttribute ? safeGetAttribute(btn, 'aria-label') : '');
+      const title = normalizeText(btn.getAttribute ? safeGetAttribute(btn, 'title') : '');
       const text = normalizeText(btn.textContent);
       if (
         aria.includes('close') ||
@@ -1561,7 +1577,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     for (let i = 0; i < children.length; i += 1) {
       const sib = children[i];
       if (!sib || sib.nodeType !== 1 || sib === navElement) continue;
-      if (sib.getAttribute && (sib.getAttribute(NAV_ATTR) === 'true' || sib.getAttribute(PLUGIN_NAV_ATTR))) continue;
+      if (sib.getAttribute && (safeGetAttribute(sib, NAV_ATTR) === 'true' || safeGetAttribute(sib, PLUGIN_NAV_ATTR))) continue;
       if (hasVisibleBackground(sib, win)) {
         try {
           const cs = win.getComputedStyle(sib);
@@ -1598,8 +1614,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function updateNavVisualState(active, activeTheme) {
     if (!navElement) return;
-    navElement.setAttribute('aria-selected', active ? 'true' : 'false');
-    navElement.setAttribute('data-active', active ? 'true' : 'false');
+    safeSetAttribute(navElement, 'aria-selected', active ? 'true' : 'false');
+    safeSetAttribute(navElement, 'data-active', active ? 'true' : 'false');
     if (active) {
       const bg = (activeTheme && activeTheme.activeBg) || 'rgba(56, 189, 248, 0.14)';
       const fg = (activeTheme && activeTheme.activeColor) || '#f8fafc';
@@ -1622,10 +1638,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     for (let i = 0; i < pluginNavElements.length; i += 1) {
       const el = pluginNavElements[i];
       if (!el) continue;
-      const key = el.getAttribute ? el.getAttribute(PLUGIN_NAV_ATTR) : null;
+      const key = el.getAttribute ? safeGetAttribute(el, PLUGIN_NAV_ATTR) : null;
       const active = Boolean(selectedKey && key === selectedKey);
-      el.setAttribute('aria-selected', active ? 'true' : 'false');
-      el.setAttribute('data-active', active ? 'true' : 'false');
+      safeSetAttribute(el, 'aria-selected', active ? 'true' : 'false');
+      safeSetAttribute(el, 'data-active', active ? 'true' : 'false');
       if (active) {
         const bg = (activeTheme && activeTheme.activeBg) || 'rgba(56, 189, 248, 0.14)';
         const fg = (activeTheme && activeTheme.activeColor) || '#f8fafc';
@@ -1687,25 +1703,103 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function safeCreateElement(tag) {
-    if (domPrims.hasNativeDom && domPrims.createElement && domPrims.DocumentCtor && doc instanceof domPrims.DocumentCtor) {
-      return _fnCall.call(domPrims.createElement, doc, tag);
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.createElement) {
+        throw new Error('ERR_UNTRUSTED_DOCUMENT');
+      }
+      return domPrims.createElement(doc, tag);
     }
     return doc.createElement(tag);
   }
 
+  function safeCreateTextNode(text) {
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.createTextNode) {
+        throw new Error('ERR_UNTRUSTED_DOCUMENT');
+      }
+      return domPrims.createTextNode(doc, text);
+    }
+    return doc.createTextNode(text);
+  }
+
   function safeAppendChild(parent, child) {
-    if (domPrims.hasNativeDom && domPrims.appendChild && domPrims.NodeCtor && parent instanceof domPrims.NodeCtor) {
-      return _fnCall.call(domPrims.appendChild, parent, child);
+    if (!parent) return child;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.appendChild) {
+        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+      }
+      return domPrims.appendChild(parent, child);
     }
     return parent.appendChild(child);
   }
 
+  function safeRemoveChild(parent, child) {
+    if (!parent) return child;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.removeChild) {
+        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+      }
+      return domPrims.removeChild(parent, child);
+    }
+    return parent.removeChild(child);
+  }
+
+  function safeInsertBefore(parent, child, ref) {
+    if (!parent) return child;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.insertBefore) {
+        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+      }
+      return domPrims.insertBefore(parent, child, ref);
+    }
+    return parent.insertBefore(child, ref);
+  }
+
+  function safeSetAttribute(el, name, value) {
+    if (!el) return;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.setAttribute) {
+        throw new Error('ERR_UNTRUSTED_DOM_ELEMENT');
+      }
+      domPrims.setAttribute(el, name, value);
+      return;
+    }
+    if (typeof el.setAttribute === 'function') {
+      el.setAttribute(name, value);
+    }
+  }
+
+  function safeGetAttribute(el, name) {
+    if (!el) return null;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.getAttribute) return null;
+      try {
+        return domPrims.getAttribute(el, name);
+      } catch (_err) {
+        return null;
+      }
+    }
+    return typeof el.getAttribute === 'function' ? el.getAttribute(name) : null;
+  }
+
+  function safeRemoveAttribute(el, name) {
+    if (!el) return;
+    if (domPrims.hasNativeDom) {
+      if (!domPrims.removeAttribute) return;
+      domPrims.removeAttribute(el, name);
+      return;
+    }
+    if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute(name);
+    }
+  }
+
   function safeAttachShadow(el, mode) {
     if (domPrims.hasNativeDom) {
-      if (!domPrims.attachShadow || !domPrims.ElementCtor || !(el instanceof domPrims.ElementCtor)) {
+      if (!domPrims.attachShadow) {
         throw new Error('ERR_UNTRUSTED_SHADOW_HOST');
       }
-      return _fnCall.call(domPrims.attachShadow, el, { mode });
+      return domPrims.attachShadow(el, { mode });
     }
     return el.attachShadow({ mode });
   }
@@ -1713,10 +1807,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function safeAddEventListener(el, eventName, listener, options) {
     if (!el) return;
     if (domPrims.hasNativeDom) {
-      if (!domPrims.addEventListener || !domPrims.EventTargetCtor || !(el instanceof domPrims.EventTargetCtor)) {
-        return;
+      if (!domPrims.addEventListener) return;
+      try {
+        domPrims.addEventListener(el, eventName, listener, options);
+      } catch (_err) {
+        // Non-native EventTarget fails closed
       }
-      _fnCall.call(domPrims.addEventListener, el, eventName, listener, options);
       return;
     }
     if (typeof el.addEventListener === 'function') {
@@ -1727,10 +1823,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function safeRemoveEventListener(el, eventName, listener, options) {
     if (!el) return;
     if (domPrims.hasNativeDom) {
-      if (!domPrims.removeEventListener || !domPrims.EventTargetCtor || !(el instanceof domPrims.EventTargetCtor)) {
-        return;
+      if (!domPrims.removeEventListener) return;
+      try {
+        domPrims.removeEventListener(el, eventName, listener, options);
+      } catch (_err) {
+        // Non-native EventTarget fails closed
       }
-      _fnCall.call(domPrims.removeEventListener, el, eventName, listener, options);
       return;
     }
     if (typeof el.removeEventListener === 'function') {
@@ -1777,12 +1875,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     if (!ok && doc && typeof doc.createElement === 'function' && typeof doc.execCommand === 'function') {
       try {
-        const ta = doc.createElement('textarea');
+        const ta = safeCreateElement('textarea');
         ta.value = text;
-        ta.setAttribute('readonly', 'true');
+        safeSetAttribute(ta, 'readonly', 'true');
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
-        doc.body.appendChild(ta);
+        safeAppendChild(doc.body, ta);
         ta.select();
         ok = Boolean(doc.execCommand('copy'));
         ta.remove();
@@ -1934,9 +2032,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function createBadge(text, variant, withDot = false) {
     const badge = createEl('span', `ah-badge ah-badge--${variant}`);
     if (withDot) {
-      badge.appendChild(createEl('span', 'ah-badge-dot'));
+      safeAppendChild(badge, createEl('span', 'ah-badge-dot'));
     }
-    badge.appendChild(doc.createTextNode(String(text)));
+    safeAppendChild(badge, safeCreateTextNode(String(text)));
     return badge;
   }
 
@@ -1946,7 +2044,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const t = COPY[lang] || COPY.en;
 
     while (shadowRoot.firstChild) {
-      shadowRoot.removeChild(shadowRoot.firstChild);
+      safeRemoveChild(shadowRoot, shadowRoot.firstChild);
     }
 
     const styleEl = safeCreateElement('style');
@@ -1959,23 +2057,23 @@ function createHostSettingsUi(doc, win, opts = {}) {
     // 1. Header
     const header = createEl('div', 'ah-header');
     const titleWrap = createEl('div', 'ah-title-wrap');
-    titleWrap.appendChild(createEl('h2', 'ah-title', t.title));
-    titleWrap.appendChild(createEl('p', 'ah-subtitle', t.subtitle));
-    header.appendChild(titleWrap);
+    safeAppendChild(titleWrap, createEl('h2', 'ah-title', t.title));
+    safeAppendChild(titleWrap, createEl('p', 'ah-subtitle', t.subtitle));
+    safeAppendChild(header, titleWrap);
 
     const actions = createEl('div', 'ah-header-actions');
     if (lastState && lastState.host) {
-      actions.appendChild(
+      safeAppendChild(actions, 
         createEl('span', 'ah-meta-pill', `${t.hostLabel} v${lastState.host.version || '3.0.1'}`)
       );
       if (lastState.host.buildSha8) {
-        actions.appendChild(createEl('span', 'ah-meta-pill', `${t.buildLabel} ${lastState.host.buildSha8}`));
+        safeAppendChild(actions, createEl('span', 'ah-meta-pill', `${t.buildLabel} ${lastState.host.buildSha8}`));
       }
     }
     const langGroup = createEl('div', 'ah-lang-switch');
-    langGroup.setAttribute('role', 'group');
-    langGroup.setAttribute('aria-label', t.langSwitchAria);
-    langGroup.setAttribute('data-ah-control', 'language-switch');
+    safeSetAttribute(langGroup, 'role', 'group');
+    safeSetAttribute(langGroup, 'aria-label', t.langSwitchAria);
+    safeSetAttribute(langGroup, 'data-ah-control', 'language-switch');
     const langDefs = [
       { code: 'ko', label: t.langKo },
       { code: 'en', label: t.langEn },
@@ -1983,38 +2081,38 @@ function createHostSettingsUi(doc, win, opts = {}) {
     for (let i = 0; i < langDefs.length; i += 1) {
       const def = langDefs[i];
       const lBtn = createEl('button', 'ah-lang-btn', def.label);
-      lBtn.setAttribute('type', 'button');
-      lBtn.setAttribute('data-ah-lang', def.code);
-      lBtn.setAttribute('aria-pressed', lang === def.code ? 'true' : 'false');
+      safeSetAttribute(lBtn, 'type', 'button');
+      safeSetAttribute(lBtn, 'data-ah-lang', def.code);
+      safeSetAttribute(lBtn, 'aria-pressed', lang === def.code ? 'true' : 'false');
       onTrusted(lBtn, 'click', () => {
         setLanguage(def.code);
       });
-      langGroup.appendChild(lBtn);
+      safeAppendChild(langGroup, lBtn);
     }
-    actions.appendChild(langGroup);
+    safeAppendChild(actions, langGroup);
 
     const refreshBtn = createEl('button', 'ah-btn', isLoading ? t.refreshing : t.refresh);
-    refreshBtn.setAttribute('type', 'button');
+    safeSetAttribute(refreshBtn, 'type', 'button');
     refreshBtn.disabled = isLoading;
     onTrusted(refreshBtn, 'click', () => {
       void refresh();
     });
-    actions.appendChild(refreshBtn);
-    header.appendChild(actions);
-    root.appendChild(header);
+    safeAppendChild(actions, refreshBtn);
+    safeAppendChild(header, actions);
+    safeAppendChild(root, header);
 
     if (lastError) {
       const errBanner = createEl('div', 'ah-banner ah-banner--error', lastError);
-      errBanner.setAttribute('role', 'alert');
-      root.appendChild(errBanner);
+      safeSetAttribute(errBanner, 'role', 'alert');
+      safeAppendChild(root, errBanner);
     } else if (flashMessage) {
       const okBanner = createEl('div', 'ah-banner ah-banner--ok', flashMessage);
-      okBanner.setAttribute('role', 'status');
-      root.appendChild(okBanner);
+      safeSetAttribute(okBanner, 'role', 'status');
+      safeAppendChild(root, okBanner);
     }
 
     if (!lastState) {
-      root.appendChild(createEl('div', 'ah-empty', isLoading ? t.loading : t.loadError));
+      safeAppendChild(root, createEl('div', 'ah-empty', isLoading ? t.loading : t.loadError));
       return;
     }
 
@@ -2037,27 +2135,27 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const summaryGrid = createEl('div', 'ah-summary-grid');
 
     const statDesktop = createEl('div', 'ah-stat-card');
-    statDesktop.appendChild(createEl('div', 'ah-stat-label', t.summaryDesktop));
+    safeAppendChild(statDesktop, createEl('div', 'ah-stat-label', t.summaryDesktop));
     const desktopRow = createEl('div', 'ah-stat-value-row');
-    desktopRow.appendChild(
+    safeAppendChild(desktopRow, 
       createEl('span', 'ah-stat-value ah-stat-value--ok', `${summary.desktopActiveCount} / ${summary.totalCount}`)
     );
-    statDesktop.appendChild(desktopRow);
-    statDesktop.appendChild(createEl('div', 'ah-stat-sub', `${t.summaryDesktopSub}: ${summary.totalCount}`));
-    summaryGrid.appendChild(statDesktop);
+    safeAppendChild(statDesktop, desktopRow);
+    safeAppendChild(statDesktop, createEl('div', 'ah-stat-sub', `${t.summaryDesktopSub}: ${summary.totalCount}`));
+    safeAppendChild(summaryGrid, statDesktop);
 
     const statRemote = createEl('div', 'ah-stat-card');
-    statRemote.appendChild(createEl('div', 'ah-stat-label', t.summaryRemote));
+    safeAppendChild(statRemote, createEl('div', 'ah-stat-label', t.summaryRemote));
     const remoteRow = createEl('div', 'ah-stat-value-row');
-    remoteRow.appendChild(
+    safeAppendChild(remoteRow, 
       createEl('span', 'ah-stat-value', `${summary.remoteEnabledCount} / ${summary.remoteEligibleCount}`)
     );
-    statRemote.appendChild(remoteRow);
-    statRemote.appendChild(createEl('div', 'ah-stat-sub', `${t.summaryRemoteSub}: ${summary.remoteEligibleCount}`));
-    summaryGrid.appendChild(statRemote);
+    safeAppendChild(statRemote, remoteRow);
+    safeAppendChild(statRemote, createEl('div', 'ah-stat-sub', `${t.summaryRemoteSub}: ${summary.remoteEligibleCount}`));
+    safeAppendChild(summaryGrid, statRemote);
 
     const statBundle = createEl('div', 'ah-stat-card');
-    statBundle.appendChild(createEl('div', 'ah-stat-label', t.summaryBundle));
+    safeAppendChild(statBundle, createEl('div', 'ah-stat-label', t.summaryBundle));
     const bundleRow = createEl('div', 'ah-stat-value-row');
     const bundleLabel = !bundle.built
       ? t.bundleNotBuilt
@@ -2065,14 +2163,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
         ? t.bundleNeedsRebuild
         : t.bundleUpToDate;
     const bundleValueClass = !bundle.built || bundle.needsRebuild ? 'ah-stat-value ah-stat-value--warn' : 'ah-stat-value ah-stat-value--ok';
-    bundleRow.appendChild(createEl('span', bundleValueClass, bundleLabel));
-    statBundle.appendChild(bundleRow);
-    statBundle.appendChild(
+    safeAppendChild(bundleRow, createEl('span', bundleValueClass, bundleLabel));
+    safeAppendChild(statBundle, bundleRow);
+    safeAppendChild(statBundle, 
       createEl('div', 'ah-stat-sub', bundle.buildSha8 ? `SHA ${bundle.buildSha8}` : 'remote-dist')
     );
-    summaryGrid.appendChild(statBundle);
+    safeAppendChild(summaryGrid, statBundle);
 
-    root.appendChild(summaryGrid);
+    safeAppendChild(root, summaryGrid);
 
     // 3. Addon list
     const registeredPages =
@@ -2088,57 +2186,57 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     const renderedPageKeys = new Set();
 
-    root.appendChild(createEl('h3', 'ah-section-title', t.sectionAddons));
+    safeAppendChild(root, createEl('h3', 'ah-section-title', t.sectionAddons));
     const addons = Array.isArray(lastState.addons) ? lastState.addons : [];
     if (addons.length === 0) {
       const empty = createEl('div', 'ah-empty');
-      empty.appendChild(createEl('div', 'ah-empty-title', t.emptyTitle));
-      empty.appendChild(createEl('div', 'ah-empty-body', t.emptyBody));
-      root.appendChild(empty);
+      safeAppendChild(empty, createEl('div', 'ah-empty-title', t.emptyTitle));
+      safeAppendChild(empty, createEl('div', 'ah-empty-body', t.emptyBody));
+      safeAppendChild(root, empty);
     } else {
       const list = createEl('div', 'ah-addon-list');
       for (let i = 0; i < addons.length; i += 1) {
         const addon = addons[i];
         const card = createEl('div', 'ah-addon-card');
-        card.setAttribute('data-plugin-id', addon.pluginId);
+        safeSetAttribute(card, 'data-plugin-id', addon.pluginId);
 
         const main = createEl('div', 'ah-addon-main');
         const top = createEl('div', 'ah-addon-top');
-        top.appendChild(createEl('span', 'ah-addon-name', addon.displayName || addon.pluginId));
-        top.appendChild(createEl('span', 'ah-addon-ver', `v${addon.version || '0.0.0'}`));
+        safeAppendChild(top, createEl('span', 'ah-addon-name', addon.displayName || addon.pluginId));
+        safeAppendChild(top, createEl('span', 'ah-addon-ver', `v${addon.version || '0.0.0'}`));
         if (addon.displayName && addon.displayName !== addon.pluginId) {
-          top.appendChild(createEl('span', 'ah-addon-id', addon.pluginId));
+          safeAppendChild(top, createEl('span', 'ah-addon-id', addon.pluginId));
         }
-        main.appendChild(top);
+        safeAppendChild(main, top);
 
         const badges = createEl('div', 'ah-badge-row');
         if (addon.desktopStatus === 'active') {
-          badges.appendChild(createBadge(t.statusActive, 'ok', true));
+          safeAppendChild(badges, createBadge(t.statusActive, 'ok', true));
         } else if (addon.desktopStatus === 'disabled') {
-          badges.appendChild(createBadge(t.statusDisabled, 'neutral', true));
+          safeAppendChild(badges, createBadge(t.statusDisabled, 'neutral', true));
         } else if (addon.desktopStatus === 'rejected') {
-          badges.appendChild(createBadge(t.statusRejected, 'err', true));
+          safeAppendChild(badges, createBadge(t.statusRejected, 'err', true));
         } else if (addon.desktopStatus === 'failed') {
-          badges.appendChild(createBadge(t.statusFailed, 'err', true));
+          safeAppendChild(badges, createBadge(t.statusFailed, 'err', true));
         } else {
-          badges.appendChild(createBadge(t.statusPending, 'warn', true));
+          safeAppendChild(badges, createBadge(t.statusPending, 'warn', true));
         }
 
         if (addon.trustLevel === 'trusted') {
-          badges.appendChild(
+          safeAppendChild(badges, 
             createBadge(addon.trustApproved ? t.trustApproved : t.trustUnapproved, addon.trustApproved ? 'neutral' : 'warn')
           );
         } else {
-          badges.appendChild(createBadge(t.trustRestricted, 'neutral'));
+          safeAppendChild(badges, createBadge(t.trustRestricted, 'neutral'));
         }
 
         const caps = Array.isArray(addon.capabilities) ? addon.capabilities : [];
-        if (caps.includes('renderer')) badges.appendChild(createBadge(t.capRenderer, 'neutral'));
-        if (caps.includes('mainHook')) badges.appendChild(createBadge(t.capMainHook, 'neutral'));
-        if (addon.hasSettingsBridge) badges.appendChild(createBadge(t.capSettings, 'neutral'));
-        if (addon.hasConfigBridge) badges.appendChild(createBadge(t.capConfig, 'neutral'));
-        main.appendChild(badges);
-        card.appendChild(main);
+        if (caps.includes('renderer')) safeAppendChild(badges, createBadge(t.capRenderer, 'neutral'));
+        if (caps.includes('mainHook')) safeAppendChild(badges, createBadge(t.capMainHook, 'neutral'));
+        if (addon.hasSettingsBridge) safeAppendChild(badges, createBadge(t.capSettings, 'neutral'));
+        if (addon.hasConfigBridge) safeAppendChild(badges, createBadge(t.capConfig, 'neutral'));
+        safeAppendChild(main, badges);
+        safeAppendChild(card, main);
 
         // Right control: Plugin Settings Page button(s) + Remote Web visibility toggle
         const ctrl = createEl('div', 'ah-addon-control');
@@ -2151,69 +2249,69 @@ function createHostSettingsUi(doc, win, opts = {}) {
             renderedPageKeys.add(pageKey);
             const btnLabel = pluginPages.length === 1 ? t.openSettings : page.title;
             const openBtn = createEl('button', 'ah-btn ah-btn-primary', btnLabel);
-            openBtn.setAttribute('type', 'button');
-            openBtn.setAttribute('title', page.title);
-            openBtn.setAttribute('aria-label', page.title);
-            openBtn.setAttribute('data-ah-settings-page', pageKey);
+            safeSetAttribute(openBtn, 'type', 'button');
+            safeSetAttribute(openBtn, 'title', page.title);
+            safeSetAttribute(openBtn, 'aria-label', page.title);
+            safeSetAttribute(openBtn, 'data-ah-settings-page', pageKey);
             onTrusted(openBtn, 'click', () => {
               settingsPageCoordinator.openSettingsPage(addon.pluginId, page.id);
             });
-            actionRow.appendChild(openBtn);
+            safeAppendChild(actionRow, openBtn);
           }
-          ctrl.appendChild(actionRow);
+          safeAppendChild(ctrl, actionRow);
         }
         const toggleRow = createEl('div', 'ah-toggle-row');
         const toggleLabel = createEl('span', 'ah-toggle-label', t.remoteToggleLabel);
-        toggleRow.appendChild(toggleLabel);
+        safeAppendChild(toggleRow, toggleLabel);
 
         const isPending = pendingToggleIds.has(addon.pluginId);
         const switchBtn = createEl('button', 'ah-switch');
-        switchBtn.setAttribute('type', 'button');
-        switchBtn.setAttribute('role', 'switch');
-        switchBtn.setAttribute('aria-label', `${addon.displayName || addon.pluginId} ${t.remoteToggleLabel}`);
-        switchBtn.setAttribute('aria-checked', addon.remoteEnabled ? 'true' : 'false');
-        switchBtn.setAttribute('data-remote-toggle', addon.pluginId);
-        if (isPending) switchBtn.setAttribute('aria-busy', 'true');
+        safeSetAttribute(switchBtn, 'type', 'button');
+        safeSetAttribute(switchBtn, 'role', 'switch');
+        safeSetAttribute(switchBtn, 'aria-label', `${addon.displayName || addon.pluginId} ${t.remoteToggleLabel}`);
+        safeSetAttribute(switchBtn, 'aria-checked', addon.remoteEnabled ? 'true' : 'false');
+        safeSetAttribute(switchBtn, 'data-remote-toggle', addon.pluginId);
+        if (isPending) safeSetAttribute(switchBtn, 'aria-busy', 'true');
         switchBtn.disabled = !addon.remoteToggleable || isPending;
-        switchBtn.appendChild(createEl('span', 'ah-switch-thumb'));
+        safeAppendChild(switchBtn, createEl('span', 'ah-switch-thumb'));
 
         if (addon.remoteToggleable) {
           onTrusted(switchBtn, 'click', () => {
             void handleToggleRemote(addon, !addon.remoteEnabled, t);
           });
         }
-        toggleRow.appendChild(switchBtn);
-        ctrl.appendChild(toggleRow);
+        safeAppendChild(toggleRow, switchBtn);
+        safeAppendChild(ctrl, toggleRow);
 
         const hintText = addon.remoteToggleable
           ? addon.remoteEnabled
             ? t.remoteToggleOn
             : t.remoteToggleOff
           : resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
-        ctrl.appendChild(createEl('div', 'ah-toggle-hint', hintText));
-        card.appendChild(ctrl);
+        safeAppendChild(ctrl, createEl('div', 'ah-toggle-hint', hintText));
+        safeAppendChild(card, ctrl);
 
-        list.appendChild(card);
+        safeAppendChild(list, card);
       }
-      root.appendChild(list);
+      safeAppendChild(root, list);
     }
 
     const extraPages = registeredPages.filter((pg) => pg && !renderedPageKeys.has(`${pg.pluginId}:${pg.id}`));
     if (extraPages.length > 0 && settingsPageCoordinator && typeof settingsPageCoordinator.openSettingsPage === 'function') {
-      root.appendChild(createEl('h3', 'ah-section-title', t.sectionPluginPages));
+      safeAppendChild(root, createEl('h3', 'ah-section-title', t.sectionPluginPages));
       const extraBar = createEl('div', 'ah-plugin-pages-bar');
       for (let e = 0; e < extraPages.length; e += 1) {
         const pg = extraPages[e];
         const pageKey = `${pg.pluginId}:${pg.id}`;
         const btn = createEl('button', 'ah-btn ah-btn-primary', pg.title);
-        btn.setAttribute('type', 'button');
-        btn.setAttribute('data-ah-settings-page', pageKey);
+        safeSetAttribute(btn, 'type', 'button');
+        safeSetAttribute(btn, 'data-ah-settings-page', pageKey);
         onTrusted(btn, 'click', () => {
           settingsPageCoordinator.openSettingsPage(pg.pluginId, pg.id);
         });
-        extraBar.appendChild(btn);
+        safeAppendChild(extraBar, btn);
       }
-      root.appendChild(extraBar);
+      safeAppendChild(root, extraBar);
     }
 
     // 3.5 Native Host Remote Bridge Card
@@ -2227,24 +2325,24 @@ function createHostSettingsUi(doc, win, opts = {}) {
         };
       }
       const bridgeCard = createEl('div', 'ah-sync-card');
-      bridgeCard.setAttribute('data-ah-section', 'remote-bridge');
+      safeSetAttribute(bridgeCard, 'data-ah-section', 'remote-bridge');
       const bridgeHead = createEl('div', 'ah-sync-head');
-      bridgeHead.appendChild(createEl('h3', 'ah-sync-title', t.bridgeTitle));
+      safeAppendChild(bridgeHead, createEl('h3', 'ah-sync-title', t.bridgeTitle));
 
       const bridgeHeadRight = createEl('div', 'ah-toggle-row');
       const statusText = rb.running
         ? `${t.bridgeStatusRunning} · :${rb.listeningPort || rb.port}`
         : t.bridgeStatusStopped;
-      bridgeHeadRight.appendChild(createBadge(statusText, rb.running ? 'ok' : 'neutral', true));
+      safeAppendChild(bridgeHeadRight, createBadge(statusText, rb.running ? 'ok' : 'neutral', true));
 
       const bridgeSwitch = createEl('button', 'ah-switch');
-      bridgeSwitch.setAttribute('type', 'button');
-      bridgeSwitch.setAttribute('role', 'switch');
-      bridgeSwitch.setAttribute('aria-label', t.bridgeToggleLabel);
-      bridgeSwitch.setAttribute('aria-checked', rb.enabled ? 'true' : 'false');
-      bridgeSwitch.setAttribute('data-ah-bridge-toggle', '1');
+      safeSetAttribute(bridgeSwitch, 'type', 'button');
+      safeSetAttribute(bridgeSwitch, 'role', 'switch');
+      safeSetAttribute(bridgeSwitch, 'aria-label', t.bridgeToggleLabel);
+      safeSetAttribute(bridgeSwitch, 'aria-checked', rb.enabled ? 'true' : 'false');
+      safeSetAttribute(bridgeSwitch, 'data-ah-bridge-toggle', '1');
       bridgeSwitch.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
-      bridgeSwitch.appendChild(createEl('span', 'ah-switch-thumb'));
+      safeAppendChild(bridgeSwitch, createEl('span', 'ah-switch-thumb'));
       onTrusted(bridgeSwitch, 'click', () => {
         const nextPort = Number(bridgeDraft.port);
         void handleConfigureBridge(
@@ -2257,68 +2355,68 @@ function createHostSettingsUi(doc, win, opts = {}) {
           t
         );
       });
-      bridgeHeadRight.appendChild(bridgeSwitch);
-      bridgeHead.appendChild(bridgeHeadRight);
-      bridgeCard.appendChild(bridgeHead);
+      safeAppendChild(bridgeHeadRight, bridgeSwitch);
+      safeAppendChild(bridgeHead, bridgeHeadRight);
+      safeAppendChild(bridgeCard, bridgeHead);
 
-      bridgeCard.appendChild(createEl('p', 'ah-sync-desc', t.bridgeDesc));
+      safeAppendChild(bridgeCard, createEl('p', 'ah-sync-desc', t.bridgeDesc));
       if (rb.error) {
         const bErr = createEl('div', 'ah-banner ah-banner--error', String(rb.error));
-        bridgeCard.appendChild(bErr);
+        safeAppendChild(bridgeCard, bErr);
       }
 
       const formGrid = createEl('div', 'ah-bridge-grid');
 
       const portField = createEl('label', 'ah-field');
-      portField.appendChild(createEl('span', 'ah-field-label', t.bridgePortLabel));
+      safeAppendChild(portField, createEl('span', 'ah-field-label', t.bridgePortLabel));
       const portInput = createEl('input', 'ah-input');
-      portInput.setAttribute('type', 'number');
-      portInput.setAttribute('min', '1024');
-      portInput.setAttribute('max', '65535');
-      portInput.setAttribute('data-ah-bridge-port', '1');
+      safeSetAttribute(portInput, 'type', 'number');
+      safeSetAttribute(portInput, 'min', '1024');
+      safeSetAttribute(portInput, 'max', '65535');
+      safeSetAttribute(portInput, 'data-ah-bridge-port', '1');
       portInput.value = bridgeDraft.port;
       onTrusted(portInput, 'input', () => {
         bridgeDraft.port = String(portInput.value || '').trim();
       });
-      portField.appendChild(portInput);
-      formGrid.appendChild(portField);
+      safeAppendChild(portField, portInput);
+      safeAppendChild(formGrid, portField);
 
       const bindField = createEl('label', 'ah-field');
-      bindField.appendChild(createEl('span', 'ah-field-label', t.bridgeBindLabel));
+      safeAppendChild(bindField, createEl('span', 'ah-field-label', t.bridgeBindLabel));
       const bindSelect = createEl('select', 'ah-select');
-      bindSelect.setAttribute('data-ah-bridge-bind', '1');
+      safeSetAttribute(bindSelect, 'data-ah-bridge-bind', '1');
       const optLocal = createEl('option', null, t.bridgeBindLocal);
       optLocal.value = '127.0.0.1';
       const optAll = createEl('option', null, t.bridgeBindAll);
       optAll.value = '0.0.0.0';
-      bindSelect.appendChild(optLocal);
-      bindSelect.appendChild(optAll);
+      safeAppendChild(bindSelect, optLocal);
+      safeAppendChild(bindSelect, optAll);
       bindSelect.value = bridgeDraft.bindHost === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
       onTrusted(bindSelect, 'change', () => {
         bridgeDraft.bindHost = bindSelect.value === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
       });
-      bindField.appendChild(bindSelect);
-      formGrid.appendChild(bindField);
+      safeAppendChild(bindField, bindSelect);
+      safeAppendChild(formGrid, bindField);
 
       const pubField = createEl('label', 'ah-field ah-field--full');
-      pubField.appendChild(createEl('span', 'ah-field-label', t.bridgePublicUrlLabel));
+      safeAppendChild(pubField, createEl('span', 'ah-field-label', t.bridgePublicUrlLabel));
       const pubInput = createEl('input', 'ah-input');
-      pubInput.setAttribute('type', 'url');
-      pubInput.setAttribute('placeholder', t.bridgePublicUrlPlaceholder);
-      pubInput.setAttribute('data-ah-bridge-public-url', '1');
+      safeSetAttribute(pubInput, 'type', 'url');
+      safeSetAttribute(pubInput, 'placeholder', t.bridgePublicUrlPlaceholder);
+      safeSetAttribute(pubInput, 'data-ah-bridge-public-url', '1');
       pubInput.value = bridgeDraft.publicUrl;
       onTrusted(pubInput, 'input', () => {
         bridgeDraft.publicUrl = String(pubInput.value || '').trim();
       });
-      pubField.appendChild(pubInput);
-      formGrid.appendChild(pubField);
+      safeAppendChild(pubField, pubInput);
+      safeAppendChild(formGrid, pubField);
 
-      bridgeCard.appendChild(formGrid);
+      safeAppendChild(bridgeCard, formGrid);
 
       const bridgeActions = createEl('div', 'ah-delivery-row');
       const saveBridgeBtn = createEl('button', 'ah-btn ah-btn-primary', bridgeBusy ? t.bridgeSaving : t.bridgeSave);
-      saveBridgeBtn.setAttribute('type', 'button');
-      saveBridgeBtn.setAttribute('data-ah-bridge-save', '1');
+      safeSetAttribute(saveBridgeBtn, 'type', 'button');
+      safeSetAttribute(saveBridgeBtn, 'data-ah-bridge-save', '1');
       saveBridgeBtn.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
       onTrusted(saveBridgeBtn, 'click', () => {
         const nextPort = Number(bridgeDraft.port);
@@ -2332,36 +2430,36 @@ function createHostSettingsUi(doc, win, opts = {}) {
           t
         );
       });
-      bridgeActions.appendChild(saveBridgeBtn);
+      safeAppendChild(bridgeActions, saveBridgeBtn);
 
       if (rb.hasPairingCode === true && typeof hostBridge.copyRemotePairingCode === 'function') {
         const copyPairBtn = createEl('button', 'ah-btn ah-btn-primary', t.bridgeCopyPairing);
-        copyPairBtn.setAttribute('type', 'button');
-        copyPairBtn.setAttribute('data-ah-bridge-copy-pairing', '1');
+        safeSetAttribute(copyPairBtn, 'type', 'button');
+        safeSetAttribute(copyPairBtn, 'data-ah-bridge-copy-pairing', '1');
         onTrusted(copyPairBtn, 'click', () => {
           void handleCopyPairingCode(copyPairBtn, t);
         });
-        bridgeActions.appendChild(copyPairBtn);
+        safeAppendChild(bridgeActions, copyPairBtn);
       }
 
       if (typeof hostBridge.rotateRemoteBridgeToken === 'function') {
         const rotateBtn = createEl('button', 'ah-btn', t.bridgeRotateToken);
-        rotateBtn.setAttribute('type', 'button');
-        rotateBtn.setAttribute('data-ah-bridge-rotate-token', '1');
+        safeSetAttribute(rotateBtn, 'type', 'button');
+        safeSetAttribute(rotateBtn, 'data-ah-bridge-rotate-token', '1');
         rotateBtn.disabled = bridgeBusy;
         onTrusted(rotateBtn, 'click', () => {
           void handleRotateBridgeToken(t);
         });
-        bridgeActions.appendChild(rotateBtn);
+        safeAppendChild(bridgeActions, rotateBtn);
       }
-      bridgeCard.appendChild(bridgeActions);
+      safeAppendChild(bridgeCard, bridgeActions);
 
       if (rb.connectUrl) {
         const maskedHint = `${t.bridgePairingLabel}: ${rb.connectUrl}${rb.tokenHint ? ` · token ${rb.tokenHint}` : ''}`;
-        bridgeCard.appendChild(createEl('p', 'ah-install-guide', maskedHint));
+        safeAppendChild(bridgeCard, createEl('p', 'ah-install-guide', maskedHint));
       }
 
-      root.appendChild(bridgeCard);
+      safeAppendChild(root, bridgeCard);
     }
 
     // 4. Remote Web Bundle Sync Footer
@@ -2373,20 +2471,20 @@ function createHostSettingsUi(doc, win, opts = {}) {
       : bundle.needsRebuild
         ? t.syncTitleNeedsRebuild
         : t.syncTitleUpToDate;
-    syncHead.appendChild(createEl('h3', 'ah-sync-title', syncTitleText));
-    syncHead.appendChild(createBadge(bundleLabel, needsAttention ? 'warn' : 'ok', true));
-    syncCard.appendChild(syncHead);
+    safeAppendChild(syncHead, createEl('h3', 'ah-sync-title', syncTitleText));
+    safeAppendChild(syncHead, createBadge(bundleLabel, needsAttention ? 'warn' : 'ok', true));
+    safeAppendChild(syncCard, syncHead);
 
     const syncDescText = !bundle.built
       ? t.syncDescNotBuilt
       : bundle.needsRebuild
         ? t.syncDescNeedsRebuild
         : t.syncDescUpToDate;
-    syncCard.appendChild(createEl('p', 'ah-sync-desc', syncDescText));
+    safeAppendChild(syncCard, createEl('p', 'ah-sync-desc', syncDescText));
 
     const cmdRow = createEl('div', 'ah-cmd-row');
     const buildCmd = bundle.buildCommand || 'addon-host --build-remote';
-    cmdRow.appendChild(createEl('code', 'ah-cmd-code', buildCmd));
+    safeAppendChild(cmdRow, createEl('code', 'ah-cmd-code', buildCmd));
 
     if (typeof hostBridge.rebuildRemoteBundle === 'function' && bundle.canRebuildInApp !== false) {
       const rebuildBtn = createEl(
@@ -2394,23 +2492,23 @@ function createHostSettingsUi(doc, win, opts = {}) {
         needsAttention ? 'ah-btn ah-btn-primary' : 'ah-btn',
         rebuildBusy ? t.rebuilding : t.rebuildNow
       );
-      rebuildBtn.setAttribute('type', 'button');
-      rebuildBtn.setAttribute('data-ah-action', 'rebuild-bundle');
+      safeSetAttribute(rebuildBtn, 'type', 'button');
+      safeSetAttribute(rebuildBtn, 'data-ah-action', 'rebuild-bundle');
       rebuildBtn.disabled = rebuildBusy;
       onTrusted(rebuildBtn, 'click', () => {
         void handleRebuildBundle(t);
       });
-      cmdRow.appendChild(rebuildBtn);
+      safeAppendChild(cmdRow, rebuildBtn);
     }
 
     const copyCmdBtn = createEl('button', needsAttention && typeof hostBridge.rebuildRemoteBundle !== 'function' ? 'ah-btn ah-btn-primary' : 'ah-btn', t.copyCommand);
-    copyCmdBtn.setAttribute('type', 'button');
-    copyCmdBtn.setAttribute('data-ah-action', 'copy-command');
+    safeSetAttribute(copyCmdBtn, 'type', 'button');
+    safeSetAttribute(copyCmdBtn, 'data-ah-action', 'copy-command');
     onTrusted(copyCmdBtn, 'click', () => {
       void copyText(buildCmd, copyCmdBtn, t);
     });
-    cmdRow.appendChild(copyCmdBtn);
-    syncCard.appendChild(cmdRow);
+    safeAppendChild(cmdRow, copyCmdBtn);
+    safeAppendChild(syncCard, cmdRow);
 
     const canCopyExtension = Boolean(
       bundle.built && bundle.hasExtension && typeof bundle.extensionDir === 'string' && bundle.extensionDir.length > 0
@@ -2438,21 +2536,21 @@ function createHostSettingsUi(doc, win, opts = {}) {
           !needsAttention ? 'ah-btn ah-btn-primary' : 'ah-btn',
           t.copyUserscriptPath
         );
-        copyUserBtn.setAttribute('type', 'button');
-        copyUserBtn.setAttribute('data-ah-action', 'copy-userscript-path');
+        safeSetAttribute(copyUserBtn, 'type', 'button');
+        safeSetAttribute(copyUserBtn, 'data-ah-action', 'copy-userscript-path');
         onTrusted(copyUserBtn, 'click', () => {
           void copyText(bundle.userscriptPath, copyUserBtn, t);
         });
-        deliveryRow.appendChild(copyUserBtn);
+        safeAppendChild(deliveryRow, copyUserBtn);
       }
       if (canCopyServeCommand) {
         const copyServeBtn = createEl('button', 'ah-btn', t.copyServeCommand);
-        copyServeBtn.setAttribute('type', 'button');
-        copyServeBtn.setAttribute('data-ah-action', 'copy-serve-command');
+        safeSetAttribute(copyServeBtn, 'type', 'button');
+        safeSetAttribute(copyServeBtn, 'data-ah-action', 'copy-serve-command');
         onTrusted(copyServeBtn, 'click', () => {
           void copyText(bundle.serveCommand, copyServeBtn, t);
         });
-        deliveryRow.appendChild(copyServeBtn);
+        safeAppendChild(deliveryRow, copyServeBtn);
       }
       if (canCopyExtension) {
         const copyExtBtn = createEl(
@@ -2460,32 +2558,32 @@ function createHostSettingsUi(doc, win, opts = {}) {
           !needsAttention && !canCopyUserscript ? 'ah-btn ah-btn-primary' : 'ah-btn',
           t.copyExtensionPath
         );
-        copyExtBtn.setAttribute('type', 'button');
-        copyExtBtn.setAttribute('data-ah-action', 'copy-extension-path');
+        safeSetAttribute(copyExtBtn, 'type', 'button');
+        safeSetAttribute(copyExtBtn, 'data-ah-action', 'copy-extension-path');
         onTrusted(copyExtBtn, 'click', () => {
           void copyText(bundle.extensionDir, copyExtBtn, t);
         });
-        deliveryRow.appendChild(copyExtBtn);
+        safeAppendChild(deliveryRow, copyExtBtn);
       }
       if (canCopyBookmarklet) {
         const copyBmBtn = createEl('button', 'ah-btn', t.copyBookmarklet);
-        copyBmBtn.setAttribute('type', 'button');
-        copyBmBtn.setAttribute('data-ah-action', 'copy-bookmarklet');
+        safeSetAttribute(copyBmBtn, 'type', 'button');
+        safeSetAttribute(copyBmBtn, 'data-ah-action', 'copy-bookmarklet');
         onTrusted(copyBmBtn, 'click', () => {
           void copyText(bundle.bookmarkletText, copyBmBtn, t);
         });
-        deliveryRow.appendChild(copyBmBtn);
+        safeAppendChild(deliveryRow, copyBmBtn);
       }
-      syncCard.appendChild(deliveryRow);
+      safeAppendChild(syncCard, deliveryRow);
     }
 
     if (canCopyUserscript) {
-      syncCard.appendChild(createEl('p', 'ah-install-guide', t.userscriptGuide));
+      safeAppendChild(syncCard, createEl('p', 'ah-install-guide', t.userscriptGuide));
     } else if (canCopyExtension) {
-      syncCard.appendChild(createEl('p', 'ah-install-guide', t.extensionGuide));
+      safeAppendChild(syncCard, createEl('p', 'ah-install-guide', t.extensionGuide));
     }
 
-    root.appendChild(syncCard);
+    safeAppendChild(root, syncCard);
   }
 
   function refresh() {
@@ -2528,7 +2626,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     activePluginPageKey = null;
     updatePluginNavVisualState(null);
     if (pluginShadowRoot) {
-      while (pluginShadowRoot.firstChild) pluginShadowRoot.removeChild(pluginShadowRoot.firstChild);
+      while (pluginShadowRoot.firstChild) safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
     }
     if (pluginPaneHostElement && pluginPaneHostElement.style) {
       pluginPaneHostElement.style.display = 'none';
@@ -2561,8 +2659,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     if (!pluginPaneHostElement || pluginPaneHostElement.parentElement !== mountedContentPane) {
       pluginPaneHostElement = safeCreateElement('div');
-      pluginPaneHostElement.setAttribute(PLUGIN_PANE_ATTR, 'true');
-      applyShieldAttributes(pluginPaneHostElement, extraNoTranslateAttributes);
+      safeSetAttribute(pluginPaneHostElement, PLUGIN_PANE_ATTR, 'true');
+      applyShieldAttributes(pluginPaneHostElement, extraNoTranslateAttributes, safeSetAttribute);
       pluginPaneHostElement.style.width = '100%';
       pluginPaneHostElement.style.height = '100%';
       pluginPaneHostElement.style.overflow = 'hidden';
@@ -2572,11 +2670,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
           : pluginPaneHostElement;
       safeAppendChild(mountedContentPane, pluginPaneHostElement);
     }
-    pluginPaneHostElement.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
-    pluginPaneHostElement.setAttribute('data-addon-host-settings-page', key);
+    safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', pluginMeta.pluginId);
+    safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
 
     while (pluginShadowRoot.firstChild) {
-      pluginShadowRoot.removeChild(pluginShadowRoot.firstChild);
+      safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
     }
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
@@ -2590,24 +2688,24 @@ function createHostSettingsUi(doc, win, opts = {}) {
     let titleEl = null;
     if (!isCanvas) {
       titleEl = createEl('h2', 'ag-inline-title', title);
-      header.appendChild(titleEl);
+      safeAppendChild(header, titleEl);
     }
     const headerActions = createEl('div', 'ag-inline-header-actions');
     const badge = createEl('span', 'ag-ui-attribution', `Addon: ${String(pluginMeta.displayName || pluginMeta.pluginId)}`);
-    badge.setAttribute('data-addon-host-attribution', '1');
-    headerActions.appendChild(badge);
+    safeSetAttribute(badge, 'data-addon-host-attribution', '1');
+    safeAppendChild(headerActions, badge);
 
     let localeSwitch = null;
     if (showLocaleSwitch !== false && themeAndI18n && typeof themeAndI18n.setLocale === 'function') {
       localeSwitch = createHeaderLocaleSwitch(doc, themeAndI18n);
-      headerActions.appendChild(localeSwitch.element);
+      safeAppendChild(headerActions, localeSwitch.element);
     }
-    header.appendChild(headerActions);
-    pageWrap.appendChild(header);
+    safeAppendChild(header, headerActions);
+    safeAppendChild(pageWrap, header);
 
     const bodyEl = createEl('div', 'ag-inline-body');
-    pageWrap.appendChild(bodyEl);
-    pluginShadowRoot.appendChild(pageWrap);
+    safeAppendChild(pageWrap, bodyEl);
+    safeAppendChild(pluginShadowRoot, pageWrap);
 
     let closed = false;
     let schemaController = null;
@@ -2714,8 +2812,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     if (!paneHostElement || paneHostElement.parentElement !== mountedContentPane) {
       paneHostElement = safeCreateElement('div');
-      paneHostElement.setAttribute(PANE_ATTR, 'true');
-      applyShieldAttributes(paneHostElement, extraNoTranslateAttributes);
+      safeSetAttribute(paneHostElement, PANE_ATTR, 'true');
+      applyShieldAttributes(paneHostElement, extraNoTranslateAttributes, safeSetAttribute);
       paneHostElement.style.width = '100%';
       paneHostElement.style.height = '100%';
       paneHostElement.style.overflow = 'hidden';
@@ -2760,31 +2858,31 @@ function createHostSettingsUi(doc, win, opts = {}) {
     let btn;
     if (referenceItem && typeof referenceItem.cloneNode === 'function') {
       btn = referenceItem.cloneNode(true);
-      btn.removeAttribute('id');
-      btn.removeAttribute('aria-current');
-      btn.removeAttribute('data-state');
-      btn.removeAttribute('data-active');
+      safeRemoveAttribute(btn, 'id');
+      safeRemoveAttribute(btn, 'aria-current');
+      safeRemoveAttribute(btn, 'data-state');
+      safeRemoveAttribute(btn, 'data-active');
       if (btn.tagName && String(btn.tagName).toUpperCase() === 'BUTTON') {
-        btn.setAttribute('type', 'button');
+        safeSetAttribute(btn, 'type', 'button');
       }
       if (typeof btn.querySelectorAll === 'function') {
         const innerBtns = btn.querySelectorAll('button');
         for (let i = 0; i < innerBtns.length; i += 1) {
-          innerBtns[i].removeAttribute('id');
-          innerBtns[i].setAttribute('type', 'button');
+          safeRemoveAttribute(innerBtns[i], 'id');
+          safeSetAttribute(innerBtns[i], 'type', 'button');
         }
       }
-      replaceLeafText(btn, getNavLabel(lang), doc);
+      replaceLeafText(btn, getNavLabel(lang), doc, safeCreateElement, safeAppendChild);
     } else {
       btn = safeCreateElement('button');
-      btn.setAttribute('type', 'button');
+      safeSetAttribute(btn, 'type', 'button');
       btn.textContent = getNavLabel(lang);
     }
 
-    btn.setAttribute(NAV_ATTR, 'true');
-    btn.setAttribute('role', 'tab');
-    btn.setAttribute('aria-selected', 'false');
-    applyShieldAttributes(btn, extraNoTranslateAttributes);
+    safeSetAttribute(btn, NAV_ATTR, 'true');
+    safeSetAttribute(btn, 'role', 'tab');
+    safeSetAttribute(btn, 'aria-selected', 'false');
+    applyShieldAttributes(btn, extraNoTranslateAttributes, safeSetAttribute);
     if (btn.style && !btn.style.cursor) {
       btn.style.cursor = 'pointer';
     }
@@ -2812,7 +2910,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (
         next &&
         next.getAttribute &&
-        (next.getAttribute('data-addon-host-slot') || next.getAttribute('data-addon-host-owner'))
+        (safeGetAttribute(next, 'data-addon-host-slot') || safeGetAttribute(next, 'data-addon-host-owner'))
       ) {
         idx += 1;
         anchor = next;
@@ -2826,9 +2924,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function removePluginNavItems() {
     for (let i = 0; i < pluginNavElements.length; i += 1) {
       const el = pluginNavElements[i];
-      if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
+      if (el && el.parentNode && (domPrims.hasNativeDom || typeof el.parentNode.removeChild === 'function')) {
         try {
-          el.parentNode.removeChild(el);
+          safeRemoveChild(el.parentNode, el);
         } catch (_err) {}
       }
     }
@@ -2839,33 +2937,33 @@ function createHostSettingsUi(doc, win, opts = {}) {
     let btn;
     if (referenceItem && typeof referenceItem.cloneNode === 'function') {
       btn = referenceItem.cloneNode(true);
-      btn.removeAttribute('id');
-      btn.removeAttribute('aria-current');
-      btn.removeAttribute('data-state');
-      btn.removeAttribute('data-active');
+      safeRemoveAttribute(btn, 'id');
+      safeRemoveAttribute(btn, 'aria-current');
+      safeRemoveAttribute(btn, 'data-state');
+      safeRemoveAttribute(btn, 'data-active');
       if (btn.tagName && String(btn.tagName).toUpperCase() === 'BUTTON') {
-        btn.setAttribute('type', 'button');
+        safeSetAttribute(btn, 'type', 'button');
       }
       if (typeof btn.querySelectorAll === 'function') {
         const innerBtns = btn.querySelectorAll('button');
         for (let i = 0; i < innerBtns.length; i += 1) {
-          innerBtns[i].removeAttribute('id');
-          innerBtns[i].setAttribute('type', 'button');
+          safeRemoveAttribute(innerBtns[i], 'id');
+          safeSetAttribute(innerBtns[i], 'type', 'button');
         }
       }
-      replaceLeafText(btn, page.title, doc);
+      replaceLeafText(btn, page.title, doc, safeCreateElement, safeAppendChild);
     } else {
       btn = safeCreateElement('button');
-      btn.setAttribute('type', 'button');
+      safeSetAttribute(btn, 'type', 'button');
       btn.textContent = page.title;
     }
 
     const pageKey = `${page.pluginId}:${page.id}`;
-    btn.setAttribute(PLUGIN_NAV_ATTR, pageKey);
-    btn.setAttribute('data-addon-host-owner', page.pluginId);
-    btn.setAttribute('role', 'tab');
-    btn.setAttribute('aria-selected', 'false');
-    applyShieldAttributes(btn, extraNoTranslateAttributes);
+    safeSetAttribute(btn, PLUGIN_NAV_ATTR, pageKey);
+    safeSetAttribute(btn, 'data-addon-host-owner', page.pluginId);
+    safeSetAttribute(btn, 'role', 'tab');
+    safeSetAttribute(btn, 'aria-selected', 'false');
+    applyShieldAttributes(btn, extraNoTranslateAttributes, safeSetAttribute);
     if (btn.style && !btn.style.cursor) {
       btn.style.cursor = 'pointer';
     }
@@ -2898,10 +2996,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!page || !page.pluginId || !page.id) continue;
       const btn = buildPluginNavItem(mountedReferenceItem, page);
       const nextSib = anchor.nextSibling || null;
-      if (nextSib && typeof mountedListParent.insertBefore === 'function') {
-        mountedListParent.insertBefore(btn, nextSib);
-      } else if (typeof mountedListParent.appendChild === 'function') {
-        mountedListParent.appendChild(btn);
+      if (nextSib && (domPrims.hasNativeDom || typeof mountedListParent.insertBefore === 'function')) {
+        safeInsertBefore(mountedListParent, btn, nextSib);
+      } else if (domPrims.hasNativeDom || typeof mountedListParent.appendChild === 'function') {
+        safeAppendChild(mountedListParent, btn);
       }
       pluginNavElements.push(btn);
       anchor = btn;
@@ -2918,7 +3016,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const liveLang = getLanguage();
       if (liveLang !== mountedLang) {
         mountedLang = liveLang;
-        replaceLeafText(navElement, getNavLabel(liveLang), doc);
+        replaceLeafText(navElement, getNavLabel(liveLang), doc, safeCreateElement, safeAppendChild);
         if (isOpen) renderPanel();
       }
       return true;
@@ -2969,10 +3067,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     const btn = buildNavItem(referenceItem, lang);
     const insertRef = findInsertReferenceAfterSettingsGroup(listParent, lastMatchedItem);
-    if (insertRef && typeof listParent.insertBefore === 'function') {
-      listParent.insertBefore(btn, insertRef);
+    if (insertRef && (domPrims.hasNativeDom || typeof listParent.insertBefore === 'function')) {
+      safeInsertBefore(listParent, btn, insertRef);
     } else {
-      listParent.appendChild(btn);
+      safeAppendChild(listParent, btn);
     }
 
     mountedListParent = listParent;
@@ -3016,7 +3114,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!node || node.nodeType !== 1) return false;
     if (
       typeof node.getAttribute === 'function' &&
-      (node.getAttribute(NAV_ATTR) === 'true' || node.getAttribute('data-addon-host-ignore') === 'true')
+      (safeGetAttribute(node, NAV_ATTR) === 'true' || safeGetAttribute(node, 'data-addon-host-ignore') === 'true')
     ) {
       return false;
     }
@@ -3089,7 +3187,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         userLangOverride = norm;
         mountedLang = norm;
         if (navElement && navElement.isConnected) {
-          replaceLeafText(navElement, getNavLabel(norm), doc);
+          replaceLeafText(navElement, getNavLabel(norm), doc, safeCreateElement, safeAppendChild);
         }
         syncPluginNavItems();
         if (isOpen) renderPanel();
@@ -3170,17 +3268,17 @@ function createHostSettingsUi(doc, win, opts = {}) {
     removePluginNavItems();
     if (navElement && navElement.parentNode) {
       try {
-        navElement.parentNode.removeChild(navElement);
+        safeRemoveChild(navElement.parentNode, navElement);
       } catch (_err) {}
     }
     if (paneHostElement && paneHostElement.parentNode) {
       try {
-        paneHostElement.parentNode.removeChild(paneHostElement);
+        safeRemoveChild(paneHostElement.parentNode, paneHostElement);
       } catch (_err) {}
     }
     if (pluginPaneHostElement && pluginPaneHostElement.parentNode) {
       try {
-        pluginPaneHostElement.parentNode.removeChild(pluginPaneHostElement);
+        safeRemoveChild(pluginPaneHostElement.parentNode, pluginPaneHostElement);
       } catch (_err) {}
     }
     navElement = null;

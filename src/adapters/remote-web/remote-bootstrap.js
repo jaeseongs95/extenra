@@ -67,6 +67,8 @@ function validateAddonDescriptor(descriptor) {
   return { ok: true, pluginId: meta.pluginId.trim() };
 }
 
+const EXTERNAL_DYNAMIC_DESCRIPTORS = new WeakSet();
+
 function sanitizeExternalAddonDescriptor(descriptor) {
   const meta = descriptor.pluginMeta || {};
   const nextMeta = { ...meta, trustLevel: 'restricted' };
@@ -90,13 +92,15 @@ function sanitizeExternalAddonDescriptor(descriptor) {
     }
     nextMeta.permissions = nextPerms;
   }
-  return {
+  const sanitized = {
     pluginMeta: nextMeta,
     settingsSpec: null,
     initialSettingsSnapshot: null,
     rendererSha256: typeof descriptor.rendererSha256 === 'string' ? descriptor.rendererSha256 : null,
     run: descriptor.run,
   };
+  EXTERNAL_DYNAMIC_DESCRIPTORS.add(sanitized);
+  return sanitized;
 }
 
 function getActiveControllerForProfile(host, profileId) {
@@ -2046,6 +2050,7 @@ async function bootRemoteWebHost({
         initialSettings = persisted;
       }
     }
+    const isExternalDynamic = EXTERNAL_DYNAMIC_DESCRIPTORS.has(addon);
     if (staticHttpsHosts.length > 0 || allowUserHttps || trustedLoopback.length > 0) {
       if (allowUserHttps && typeof bridge.hydrateUserAllowedHttpsHosts === 'function') {
         await bridge.hydrateUserAllowedHttpsHosts();
@@ -2053,10 +2058,12 @@ async function bootRemoteWebHost({
       bridge.bindNetPlugin(pluginId, {
         httpsHosts: staticHttpsHosts,
         userApprovedHttps: allowUserHttps,
-        localLoopback: trustedLoopback,
+        localLoopback: isExternalDynamic ? [] : trustedLoopback,
+        externalDynamic: isExternalDynamic,
       });
     }
     const secretsPerm =
+      !isExternalDynamic &&
       meta.trustLevel === 'trusted' &&
       meta.permissions &&
       meta.permissions.secrets &&

@@ -8,42 +8,66 @@ const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { observeAsyncValue } = require('./promise-safe');
 
 const _String = String;
-const _fnCall = Function.prototype.call;
-const _strTrim = String.prototype.trim;
-const _strToLowerCase = String.prototype.toLowerCase;
-const _strStartsWith = String.prototype.startsWith;
-const _ArrayFrom = Array.from;
+const _uncurry = Function.prototype.bind.bind(Function.prototype.call);
+const _strTrim = _uncurry(String.prototype.trim);
+const _strToLowerCase = _uncurry(String.prototype.toLowerCase);
+const _strStartsWith = _uncurry(String.prototype.startsWith);
 const _ObjectFreeze = Object.freeze;
 const _Map = Map;
+const _mapGet = _uncurry(Map.prototype.get);
+const _mapSet = _uncurry(Map.prototype.set);
+const _mapDelete = _uncurry(Map.prototype.delete);
+const _mapForEach = _uncurry(Map.prototype.forEach);
 const _Set = Set;
+const _setAdd = _uncurry(Set.prototype.add);
+const _setDelete = _uncurry(Set.prototype.delete);
+const _setForEach = _uncurry(Set.prototype.forEach);
+const _setSizeGet = _uncurry(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+const _arrayPush = _uncurry(Array.prototype.push);
+
+function snapshotSet(set) {
+  const out = [];
+  _setForEach(set, (item) => {
+    _arrayPush(out, item);
+  });
+  return out;
+}
+
+function snapshotMapEntries(map) {
+  const out = [];
+  _mapForEach(map, (val, key) => {
+    _arrayPush(out, [key, val]);
+  });
+  return out;
+}
 
 function createEventBus({ reportPluginError = () => {} } = {}) {
   const listenersByTopic = new _Map(); // topic -> Set<{ pluginId, handler, once }>
 
   function normalizeTopic(topic) {
     if (typeof topic !== 'string') return '';
-    return _fnCall.call(_strTrim, topic);
+    return _strTrim(topic);
   }
 
   function isReservedHostTopic(cleanTopic) {
-    const lower = _fnCall.call(_strToLowerCase, cleanTopic);
-    return _fnCall.call(_strStartsWith, lower, 'host:');
+    const lower = _strToLowerCase(cleanTopic);
+    return _strStartsWith(lower, 'host:');
   }
 
   function on(pluginId, topic, handler, { once = false } = {}) {
     const cleanTopic = normalizeTopic(topic);
     if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
     if (typeof handler !== 'function') throw new Error('ERR_INVALID_EVENT_HANDLER');
-    let set = listenersByTopic.get(cleanTopic);
+    let set = _mapGet(listenersByTopic, cleanTopic);
     if (!set) {
       set = new _Set();
-      listenersByTopic.set(cleanTopic, set);
+      _mapSet(listenersByTopic, cleanTopic, set);
     }
     const entry = { pluginId, handler, once: Boolean(once) };
-    set.add(entry);
+    _setAdd(set, entry);
     return () => {
-      set.delete(entry);
-      if (set.size === 0) listenersByTopic.delete(cleanTopic);
+      _setDelete(set, entry);
+      if (_setSizeGet(set) === 0) _mapDelete(listenersByTopic, cleanTopic);
     };
   }
 
@@ -54,18 +78,18 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
   function emit(pluginId, topic, payload) {
     const cleanTopic = normalizeTopic(topic);
     if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
-    // SEC-08 / W6-06: Reserve host:* event namespace exclusively for __host__ using captured String primordials.
+    // Reserve host:* event namespace exclusively for __host__ using uncurried primordials.
     if (isReservedHostTopic(cleanTopic) && pluginId !== '__host__') {
       throw new Error('ERR_RESERVED_HOST_EVENT_TOPIC');
     }
-    const set = listenersByTopic.get(cleanTopic);
-    if (!set || set.size === 0) return 0;
+    const set = _mapGet(listenersByTopic, cleanTopic);
+    if (!set || _setSizeGet(set) === 0) return 0;
     const cleanPayload = payload === undefined ? undefined : sanitizeBusPayload(payload);
-    const snapshot = _ArrayFrom(set);
+    const snapshot = snapshotSet(set);
     let delivered = 0;
     for (let i = 0; i < snapshot.length; i += 1) {
       const entry = snapshot[i];
-      if (entry.once) set.delete(entry);
+      if (entry.once) _setDelete(set, entry);
       delivered += 1;
       try {
         const ret = entry.handler(
@@ -80,16 +104,21 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
         reportPluginError(entry.pluginId, err && err.message ? err.message : _String(err));
       }
     }
-    if (set.size === 0) listenersByTopic.delete(cleanTopic);
+    if (_setSizeGet(set) === 0) _mapDelete(listenersByTopic, cleanTopic);
     return delivered;
   }
 
   function disposePlugin(pluginId) {
-    for (const [topic, set] of _ArrayFrom(listenersByTopic.entries())) {
-      for (const entry of _ArrayFrom(set)) {
-        if (entry.pluginId === pluginId) set.delete(entry);
+    const entries = snapshotMapEntries(listenersByTopic);
+    for (let i = 0; i < entries.length; i += 1) {
+      const topic = entries[i][0];
+      const set = entries[i][1];
+      const listeners = snapshotSet(set);
+      for (let j = 0; j < listeners.length; j += 1) {
+        const entry = listeners[j];
+        if (entry.pluginId === pluginId) _setDelete(set, entry);
       }
-      if (set.size === 0) listenersByTopic.delete(topic);
+      if (_setSizeGet(set) === 0) _mapDelete(listenersByTopic, topic);
     }
   }
 

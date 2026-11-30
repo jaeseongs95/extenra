@@ -18,6 +18,7 @@ const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ReflectApply = Reflect.apply;
 const _ArrayIsArray = Array.isArray;
@@ -739,7 +740,22 @@ function createAddonContextV3({
       _ObjectFreeze({
         fetch(url, init = {}) {
           assertActive();
-          return makeResolvedPromise(hostBridge.netFetch(pluginId, url, init));
+          const rawInit = init && typeof init === 'object' ? init : {};
+          if (!hasSecretsCapability) {
+            const reqSecretHeaders = rawInit.secretHeaders;
+            if (reqSecretHeaders !== undefined && reqSecretHeaders !== null) {
+              return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+            }
+            const cleanInit = {};
+            const keys = _ObjectKeys(rawInit);
+            for (let i = 0; i < keys.length; i += 1) {
+              const k = keys[i];
+              if (k === 'secretHeaders') continue;
+              cleanInit[k] = rawInit[k];
+            }
+            return makeResolvedPromise(hostBridge.netFetch(pluginId, url, cleanInit));
+          }
+          return makeResolvedPromise(hostBridge.netFetch(pluginId, url, rawInit));
         },
       })
     );

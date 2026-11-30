@@ -1,21 +1,43 @@
-# Release Notes — `v3.0.3`
+# Extenra v3.0.3 (2026-11-26)
 
-## English
+Renders `ctx.ui.registerSettingsPage` plugins inline inside the native Desktop Settings right pane instead of opening a separate modal overlay.
 
-### v3.0.3 True Desktop Inline Settings Pane Rendering for `ui.registerSettingsPage`
-- **Desktop Inline Settings Host (`settings-page-coordinator.js` + `host-settings-ui.js` + `kernel.js`)**:
-  - `createSettingsPageCoordinator()` now accepts an inline Settings host via `setInlineHost({ canMountInline, mountInlinePage })`, and `createHostSettingsUi()` registers itself automatically as the Desktop Settings right-pane host.
-  - Clicking any v3 plugin settings page in the Desktop Settings left sidebar (`한국어 번역 설정`, `MCP Manager`, etc.) or its `Addon Manager` card `Settings` button now renders **directly inline inside the Settings right content pane** (with Shadow DOM isolation, live `--ag-*` tokens, native-matched sidebar active highlight, and non-removable host attribution) instead of opening a floating modal dialog on top of another native Settings tab.
-  - Supports **both** Tier-2 declarative `schema`/`getSchema` pages (including live `pageHandle.update()` in-place patching) and Tier-3 `render(canvasRoot, handle)` canvas pages seamlessly with zero plugin changes required.
-  - Cleanly switches between native Settings tabs, `Addon Manager`, and multiple plugin settings pages—invoking `onClose()` and restoring native sidebar/content state on every switch or disposal—while preserving automatic modal fallback whenever the Desktop Settings pane is not open (e.g., Command Palette or Remote Web Drawer).
+## Highlights
+- Mounted v3 plugin settings pages directly inside the Desktop Settings right content pane alongside native tabs and Addon Manager.
+- Supported both Tier-2 declarative schema pages (with live in-place updates) and Tier-3 canvas settings pages.
+- Preserved clean tab switching and native content restoration when leaving a plugin settings page.
+
+## What's Changed
+
+### Added
+- Added inline Desktop Settings pane rendering for `ctx.ui.registerSettingsPage` across both Tier-2 declarative forms and Tier-3 canvases.
+
+### Fixed
+- Fixed tab-switching cleanup so closing a plugin settings page invokes `onClose()` and restores native Settings content.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v3.0.2...v3.0.3
 
 ---
 
-## 한국어
+# Extenra v3.0.3 (2026-11-26)
 
-### v3.0.3 데스크톱 Settings 우측 본문 인라인 플러그인 설정 렌더링 (`ui.registerSettingsPage`)
-- **데스크톱 Settings 인라인 호스트 전환 (`settings-page-coordinator.js` · `host-settings-ui.js` · `kernel.js`)**:
-  - `createSettingsPageCoordinator()`에 `setInlineHost()` 계약을 추가하고 `createHostSettingsUi()`가 데스크톱 Settings 우측 본문 호스트로 자동 등록되도록 개편했습니다.
-  - 이제 데스크톱 Settings 좌측 사이드바(`한국어 번역 설정`, `MCP Manager` 등)나 `Addon Manager` 카드의 `설정` 버튼을 누르면, 기존 `권한` 등 다른 설정 화면 위에 팝업 모달이 뜨는 대신 **`애드온 관리` 및 네이티브 설정 탭과 똑같이 오른쪽 Settings 본문 영역에 인라인으로 꽉 차게 렌더링**됩니다(사이드바 활성 표시 + Shadow DOM 격리 + `--ag-*` 테마 토큰 + 호스트 귀속 배지 유지).
-  - 플러그인 코드를 수정하지 않고도 Tier-2 선언형 `schema`/`getSchema`(실시간 `update()` 인플레이스 패치 포함)와 Tier-3 `render(canvasRoot, handle)` 캔버스 페이지 모두 동일하게 인라인 렌더링됩니다.
-  - 네이티브 설정 탭 ↔ `애드온 관리` ↔ 여러 플러그인 설정 페이지 간 전환 및 해제 시 이전 페이지의 `onClose()` 정리와 네이티브 본문 복원이 깔끔하게 동작하며, Settings 창이 열려 있지 않은 진입점(커맨드 팔레트·원격 웹 드로어)에서는 기존 모달/드로어 폴백을 그대로 유지합니다.
+`ctx.ui.registerSettingsPage` 플러그인 설정 페이지를 별도 모달 대신 데스크톱 설정 우측 패널 내부에 인라인으로 렌더링하도록 개선했습니다.
+
+## 핵심 변경사항
+- v3 플러그인 설정 페이지를 네이티브 탭 및 애드온 관리자와 함께 데스크톱 설정 우측 콘텐츠 영역에 인라인 마운트했습니다.
+- Tier-2 선언적 스키마 페이지(실시간 부분 갱신 포함)와 Tier-3 캔버스 설정 페이지를 모두 지원합니다.
+- 플러그인 설정 페이지를 벗어날 때 네이티브 설정 탭과 콘텐츠가 깔끔하게 복원되도록 처리했습니다.
+
+## 상세 변경 내역
+
+### 신규 기능
+- Tier-2 선언적 폼과 Tier-3 캔버스를 모두 지원하는 `ctx.ui.registerSettingsPage` 데스크톱 인라인 설정 패널 렌더링을 추가했습니다.
+
+### 버그 수정
+- 플러그인 설정 페이지 전환 시 `onClose()`가 호출되고 네이티브 설정 콘텐츠가 정상 복원되도록 수정했습니다.
+
+## 호환성 및 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity 데스크톱 및 원격 웹
+- **전체 변경 이력**: https://github.com/jaeseongs95/extenra/compare/v3.0.2...v3.0.3

@@ -2662,7 +2662,7 @@ test('GAP-PASS: transport direct ping state update & GM_deleteValue; bridge URL/
   assert.equal(rOk.ok, true);
   assert.equal(rOk.url, 'https://api.example.com/final');
 
-  // netFetch with secretHeaders delegating to connected remoteTransport
+  // netFetch with secretHeaders delegating to connected remoteTransport (requires explicit bindSecretsPlugin)
   const bRemSec = remoteBridgeMod.createRemoteHostBridge({
     netBindings: { 'p-rs': { httpsHosts: ['api.example.com'] } },
     remoteTransport: {
@@ -2673,6 +2673,14 @@ test('GAP-PASS: transport direct ping state update & GM_deleteValue; bridge URL/
       },
     },
   });
+  const deniedWithoutSecrets = await bRemSec.port.netFetch('p-rs', 'https://api.example.com/x', {
+    secretHeaders: { Authorization: { secretKey: 'K1', prefix: 'Bearer ' } },
+  });
+  assert.equal(deniedWithoutSecrets.ok, false);
+  assert.equal(deniedWithoutSecrets.reason, 'ERR_SECRETS_NOT_DECLARED');
+  assert.equal(remoteNetCalled, false);
+
+  bRemSec.bindSecretsPlugin('p-rs', { maxKeys: 10, maxBytes: 4096 });
   const remRes = await bRemSec.port.netFetch('p-rs', 'https://api.example.com/x', {
     secretHeaders: { Authorization: { secretKey: 'K1', prefix: 'Bearer ' } },
   });
