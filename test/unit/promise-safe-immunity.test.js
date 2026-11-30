@@ -1,0 +1,386 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const PROMISE_SAFE_PATH = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js');
+const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+const EVENT_BUS_PATH = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'event-bus.js');
+const SERVICE_BUS_POLICY_PATH = path.resolve(__dirname, '..', '..', 'src', 'core', 'service-bus-policy.js');
+
+function loadModuleInFreshVm(filePath, extraRequires = {}) {
+  const ctx = vm.createContext({
+    setTimeout,
+    clearTimeout,
+    console,
+  });
+  const src = fs.readFileSync(filePath, 'utf8');
+  const mod = { exports: {} };
+  const localRequire = (spec) => {
+    if (Object.prototype.hasOwnProperty.call(extraRequires, spec)) {
+      return extraRequires[spec];
+    }
+    throw new Error(`Unexpected require in test VM: ${spec}`);
+  };
+  const fn = vm.runInContext(`(function(exports, require, module) { ${src}\n})`, ctx, { filename: filePath });
+  fn(mod.exports, localRequire, mod);
+  return { ctx, exports: mod.exports };
+}
+
+function poisonVmPromises(ctx) {
+  vm.runInContext(
+    `
+    Promise.prototype.then = null;
+    Promise.prototype.catch = function() { throw new Error('HIJACKED_CATCH'); };
+    Promise.prototype.finally = function() { throw new Error('HIJACKED_FINALLY'); };
+    Promise.prototype.constructor = function PoisonCtor() { throw new Error('POISON_CTOR'); };
+    Promise.resolve = function() { throw new Error('HIJACKED_RESOLVE'); };
+    Promise.reject = function() { throw new Error('HIJACKED_REJECT'); };
+    Object.defineProperty(Promise, Symbol.species, {
+      configurable: true,
+      get() { throw new Error('POISON_SPECIES'); },
+    });
+    `,
+    ctx
+  );
+}
+
+test('TC-D0013-01: promise-safe.js resists full Promise.prototype / species / Object.prototype.then pollution across native promises, frozen promises, and custom thenables', async () => {
+  const { ctx, exports: ps } = loadModuleInFreshVm(PROMISE_SAFE_PATH);
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    poisonVmPromises(ctx);
+
+    // 1. Native resolving & rejecting Promises under poisoned Promise.prototype
+    const pOk = vm.runInContext('new Promise((resolve) => setTimeout(() => resolve({ ok: 1 }), 5))', ctx);
+    const obsOk = ps.observeAsyncValue(pOk, (v) => v.ok + 1);
+    assert.equal(obsOk.isAsync, true);
+    assert.equal(await obsOk.promise, 2);
+
+    const pErr = vm.runInContext('new Promise((_, reject) => setTimeout(() => reject(new Error("BOOM_NATIVE")), 5))', ctx);
+    let caughtMsg = null;
+    const obsErr = ps.observeAsyncValue(pErr, undefined, (err) => {
+      caughtMsg = err.message;
+      return 'RECOVERED';
+    });
+    assert.equal(await obsErr.promise, 'RECOVERED');
+    assert.equal(caughtMsg, 'BOOM_NATIVE');
+
+    // 2. Non-extensible native Promise under poisoned constructor/species fails closed cleanly
+    const pFrozen = vm.runInContext('Object.preventExtensions(new Promise(() => {}))', ctx);
+    let frozenErr = null;
+    const obsFrozen = ps.observeAsyncValue(pFrozen, undefined, (err) => {
+      frozenErr = err.message;
+      return 'FROZEN_HANDLED';
+    });
+    assert.equal(await obsFrozen.promise, 'FROZEN_HANDLED');
+    assert.equal(frozenErr, 'ERR_PROMISE_UNSAFE');
+
+    // 3. Custom thenable: resolve, reject, double-settle, sync throw, and throwing .then getter
+    const customOk = {
+      then(resolve, reject) {
+        resolve(41);
+        reject(new Error('IGNORED_SECOND'));
+      },
+    };
+    const obsCustomOk = ps.observeAsyncValue(customOk, (v) => v + 1);
+    assert.equal(await obsCustomOk.promise, 42);
+
+    const customThrow = {
+      then() {
+        throw new Error('THENABLE_SYNC_THROW');
+      },
+    };
+    const obsCustomThrow = ps.observeAsyncValue(customThrow, undefined, (err) => err.message);
+    assert.equal(await obsCustomThrow.promise, 'THENABLE_SYNC_THROW');
+
+    const badGetter = {};
+    Object.defineProperty(badGetter, 'then', {
+      get() {
+        throw new Error('THENABLE_GETTER_THROW');
+      },
+    });
+    const obsGetter = ps.observeAsyncValue(badGetter, undefined, (err) => err.message);
+    assert.equal(await obsGetter.promise, 'THENABLE_GETTER_THROW');
+    await assert.rejects(() => ps.observeAsyncValue(badGetter).promise, /THENABLE_GETTER_THROW/);
+
+    // 4. safeResolveAndThen handles sync values, sync throw in onFulfilled, and hardened .catch/.finally
+    assert.equal(await ps.safeResolveAndThen(10, (x) => x * 2), 20);
+    assert.equal(await ps.safeResolveAndThen(10), 10);
+    assert.equal(
+      await ps.safeResolveAndThen(
+        10,
+        () => {
+          throw new Error('SYNC_MAP_ERR');
+        },
+        (e) => e.message
+      ),
+      'SYNC_MAP_ERR'
+    );
+    await assert.rejects(
+      () =>
+        ps.safeResolveAndThen(10, () => {
+          throw new Error('UNCAUGHT_MAP_ERR');
+        }),
+      /UNCAUGHT_MAP_ERR/
+    );
+
+    let finallyRan = 0;
+    const chained = await ps
+      .makeRejectedPromise(new Error('CHAIN_ERR'))
+      .catch((e) => e.message)
+      .finally(() => {
+        finallyRan += 1;
+      });
+    assert.equal(chained, 'CHAIN_ERR');
+    assert.equal(finallyRan, 1);
+
+    // 5. Hardened promise survives Object.prototype.then pollution too
+    vm.runInContext(
+      `Object.prototype.then = function() { throw new Error('POISON_OBJECT_PROTO_THEN'); };`,
+      ctx
+    );
+    const plainRes = await ps.makeResolvedPromise(vm.runInContext('({ status: "safe" })', ctx));
+    assert.equal(plainRes.status, 'safe');
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+});
+
+test('TC-D0013-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsTab, pushPluginSettings, config/settings bridge) and event-bus.js stay immune under poisoned Promise.prototype', async () => {
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // Test event-bus directly in isolated VM
+    const policyMod = require(SERVICE_BUS_POLICY_PATH);
+    const { ctx: ebCtx, exports: ebPs } = loadModuleInFreshVm(PROMISE_SAFE_PATH);
+    const ebSrc = fs.readFileSync(EVENT_BUS_PATH, 'utf8');
+    const ebMod = { exports: {} };
+    vm.runInContext(`(function(exports, require, module) { ${ebSrc}\n})`, ebCtx)(
+      ebMod.exports,
+      (spec) => {
+        if (spec === './promise-safe') return ebPs;
+        if (spec === '../../core/service-bus-policy') return policyMod;
+        throw new Error(`Unexpected require: ${spec}`);
+      },
+      ebMod
+    );
+    const ebErrors = [];
+    const bus = ebMod.exports.createEventBus({
+      reportPluginError: (pid, detail) => ebErrors.push({ pid, detail }),
+    });
+    poisonVmPromises(ebCtx);
+    bus.on('p-evt', 'demo.topic', () =>
+      vm.runInContext('new Promise((_, reject) => setTimeout(() => reject(new Error("EVT_POISON_BOOM")), 5))', ebCtx)
+    );
+    assert.equal(bus.emit('host', 'demo.topic', { x: 1 }), 1);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(ebErrors.some((e) => e.pid === 'p-evt' && e.detail.includes('EVT_POISON_BOOM')));
+
+    // Test compiled kernel-bundle.cjs in isolated VM
+    const kCtx = vm.createContext({
+      window: null,
+      document: {
+        head: { appendChild() {} },
+        body: { appendChild() {} },
+        documentElement: null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({
+          style: {},
+          setAttribute() {},
+          getAttribute: () => null,
+          hasAttribute: () => false,
+          appendChild() {},
+          remove() {},
+          addEventListener() {},
+          removeEventListener() {},
+        }),
+      },
+      crypto: globalThis.crypto,
+      setTimeout,
+      clearTimeout,
+    });
+    kCtx.window = kCtx;
+    kCtx.globalThis = kCtx;
+    vm.runInContext(fs.readFileSync(KERNEL_BUNDLE_PATH, 'utf8'), kCtx);
+    const kernel = kCtx.__addonHostKernel;
+    const hostToken = '0123456789abcdef0123456789abcdef';
+    const bridge = {
+      docGenId: 1,
+      profileId: 'test',
+      setPortalClaim() {},
+      saveSettings: (_pid, raw) => vm.runInContext(`new Promise((r) => r({ ok: true, snapshot: { raw: ${JSON.stringify(raw)} } }))`, kCtx),
+      readConfigScope: () => vm.runInContext('new Promise((r) => r({ ok: true, data: { a: 1 } }))', kCtx),
+      writeConfigScope: () => vm.runInContext('new Promise((r) => r({ ok: true }))', kCtx),
+      reportError() {},
+      ping: () => true,
+    };
+    kernel.boot({ hostToken, docGenId: 1, hostProfileId: 'test', hostBridge: bridge });
+
+    // Poison Promise.prototype AFTER kernel boot (simulating Plugin A)
+    poisonVmPromises(kCtx);
+
+    // Stage Plugin B and verify runStagedPlugin, invokeHostAction, selectSettingsTab, pushPluginSettings, saveSettings, configBridge
+    const stage = kernel.stagePluginHandle(
+      {
+        pluginId: 'p-b',
+        displayName: 'B',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        hasSettingsBridge: true,
+        hasConfigBridge: true,
+        configScopes: [{ scopeId: 's1', access: 'rw' }],
+      },
+      hostToken,
+      { status: 'ok', data: { init: true } }
+    );
+    const runRes = await kernel.runStagedPlugin(stage.runNonce, (h) => {
+      h.onSettingsChange(() =>
+        vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("SETTINGS_CB_POISON")), 5))', kCtx)
+      );
+      h.registerAction('act1', {
+        label: 'Act1',
+        run: () => vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("ACTION_POISON")), 5))', kCtx),
+      });
+      h.registerSettingsTab('tab1', {
+        label: 'Tab1',
+        onSelect: () => vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("TAB_POISON")), 5))', kCtx),
+      });
+      kCtx.__PB_HANDLE__ = h;
+    });
+    assert.equal(runRes.ok, true);
+
+    kernel.pushPluginSettings('p-b', { status: 'ok', data: { init: false } }, hostToken);
+    kernel.invokeHostAction('p-b', 'act1', [], hostToken);
+    kernel.selectSettingsTab('p-b', 'tab1', hostToken);
+
+    const readRes = await kCtx.__PB_HANDLE__.readConfigScope('s1');
+    assert.equal(readRes.ok, true);
+    const writeRes = await kCtx.__PB_HANDLE__.writeConfigScope('s1', { k: 2 });
+    assert.equal(writeRes.ok, true);
+    const saveRes = await kCtx.__PB_HANDLE__.saveSettings({ x: 1 });
+    assert.equal(saveRes.ok, true);
+
+    // Invalid runnerFn fails closed
+    const badStage = kernel.stagePluginHandle({ pluginId: 'p-bad', version: '1.0.0' }, hostToken);
+    const badRun = kernel.runStagedPlugin(badStage.runNonce, null);
+    assert.equal(badRun.ok, false);
+    assert.match(badRun.error, /ERR_PLUGIN_RUNNER_REQUIRED/);
+
+    await new Promise((r) => setTimeout(r, 40));
+    const errs = kernel.getErrors();
+    assert.ok(errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('SETTINGS_CB_POISON')));
+    assert.ok(errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('ACTION_POISON')));
+    assert.ok(errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('TAB_POISON')));
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+});
+
+test('TC-D0013-03: direct src/runtime/renderer/promise-safe.js and kernel.js coverage for runStagedPlugin, hardenPromise, and finally/thenable edges', async () => {
+  const ps = require('../../src/runtime/renderer/promise-safe');
+  const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+
+  // Direct promise-safe.js branch coverage (finally sync/async/non-fn, rejected finally, thenable reject)
+  let finCount = 0;
+  const okFin = await ps.makeResolvedPromise(7).finally(() => {
+    finCount += 1;
+    return Promise.resolve('ignored');
+  });
+  assert.equal(okFin, 7);
+  assert.equal(finCount, 1);
+
+  await assert.rejects(
+    () =>
+      ps.makeRejectedPromise(new Error('FIN_REJ')).finally(() => {
+        finCount += 1;
+        return Promise.resolve();
+      }),
+    /FIN_REJ/
+  );
+  assert.equal(finCount, 2);
+  assert.equal(await ps.makeResolvedPromise(9).finally('not-a-fn'), 9);
+  await assert.rejects(
+    () =>
+      ps.makeResolvedPromise(1).finally(() => {
+        throw new Error('FIN_THROW');
+      }),
+    /FIN_THROW/
+  );
+  await assert.rejects(
+    () =>
+      ps.makeRejectedPromise(new Error('ORIG')).finally(() => {
+        throw new Error('FIN_REJ_THROW');
+      }),
+    /FIN_REJ_THROW/
+  );
+  const rejThenable = {
+    then(_res, rej) {
+      rej(new Error('THENABLE_REJ'));
+    },
+  };
+  assert.equal(
+    await ps.observeAsyncValue(rejThenable, undefined, (e) => e.message).promise,
+    'THENABLE_REJ'
+  );
+  assert.equal(await ps.observeAsyncValue(Promise.resolve(3), (v) => v + 4).promise, 7);
+  await assert.rejects(
+    () =>
+      ps.observeAsyncValue(Promise.resolve(1), () => {
+        throw new Error('ON_FULFILLED_ERR');
+      }).promise,
+    /ON_FULFILLED_ERR/
+  );
+  const frozenSafe = Object.preventExtensions(Promise.resolve(5));
+  ps.pinSafePromiseConstructor(frozenSafe);
+  assert.equal(await ps.observeAsyncValue(frozenSafe, (v) => v + 1).promise, 6);
+
+  // Direct src/runtime/renderer/kernel.js runStagedPlugin & hardenPromise branches
+  const fakeDoc = {
+    head: { appendChild() {} },
+    body: { appendChild() {} },
+    documentElement: null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ style: {}, setAttribute() {}, getAttribute: () => null, hasAttribute: () => false, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} }),
+  };
+  const k = createRendererKernel(fakeDoc, {});
+  const tok = 'abcdef0123456789abcdef0123456789';
+  k.boot({ hostToken: tok, docGenId: 1, hostProfileId: 'test' });
+
+  assert.throws(() => k.runStagedPlugin('missing-nonce', () => {}), /ERR_INVALID_OR_CONSUMED_RUN_NONCE/);
+  const s1 = k.stagePluginHandle({ pluginId: 'p-sync', version: '1.0.0' }, tok);
+  assert.equal(k.runStagedPlugin(s1.runNonce, () => 'sync-ok').ok, true);
+
+  const s2 = k.stagePluginHandle({ pluginId: 'p-async-ok', version: '1.0.0' }, tok);
+  assert.equal((await k.runStagedPlugin(s2.runNonce, async () => true)).ok, true);
+
+  const s3 = k.stagePluginHandle({ pluginId: 'p-async-fail', version: '1.0.0' }, tok);
+  const r3 = await k.runStagedPlugin(s3.runNonce, async () => {
+    throw new Error('DIRECT_ASYNC_FAIL');
+  });
+  assert.equal(r3.ok, false);
+  assert.match(r3.error, /DIRECT_ASYNC_FAIL/);
+
+  const s4 = k.stagePluginHandle({ pluginId: 'p-sync-fail', version: '1.0.0' }, tok);
+  const r4 = k.runStagedPlugin(s4.runNonce, () => {
+    throw new Error('DIRECT_SYNC_FAIL');
+  });
+  assert.equal(r4.ok, false);
+  assert.match(r4.error, /DIRECT_SYNC_FAIL/);
+
+  const s5 = k.stagePluginHandle({ pluginId: 'p-bad-runner', version: '1.0.0' }, tok);
+  assert.equal(k.runStagedPlugin(s5.runNonce, 'not-a-fn').ok, false);
+
+  assert.equal(k.hardenPromise(123), 123);
+  assert.equal(await k.hardenPromise(Promise.resolve('hardened')), 'hardened');
+});

@@ -385,6 +385,14 @@ test('TC-V211-002 (I2): Transient Windows EBUSY/EPERM lock retries gracefully an
       onSnapshotChange: (pluginId, snap) => events.push({ pluginId, snap }),
     });
 
+    const waitUntil = async (predicate, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
     const init = bridge.readSnapshotForPlugin('p-lock', { fileName: 'lock_test.json', maxBytes: 4096 });
     assert.equal(init.status, 'ok');
     assert.equal(watchCalls, 1);
@@ -395,7 +403,7 @@ test('TC-V211-002 (I2): Transient Windows EBUSY/EPERM lock retries gracefully an
     assert.equal(bridge.refreshNow(), 0, 'Transient lock deferred during grace retry');
     assert.equal(events.length, 0, 'Must not immediately emit error on 1st EBUSY');
 
-    await new Promise((r) => setTimeout(r, 70));
+    await waitUntil(() => events.length >= 1);
     assert.equal(events.length, 1);
     assert.equal(events[0].snap.status, 'ok');
     assert.equal(events[0].snap.data.enabled, false);
@@ -403,7 +411,11 @@ test('TC-V211-002 (I2): Transient Windows EBUSY/EPERM lock retries gracefully an
     // 2. Sustained lock exceeding grace retries (3 EBUSY) -> MUST Fail-Closed, then self-heal on post-error recheck!
     remainingLockFailures = 3;
     bridge.refreshNow();
-    await new Promise((r) => setTimeout(r, 140));
+    await waitUntil(
+      () =>
+        events.some((e) => e.snap.status === 'error' && e.snap.reason === 'ERR_SETTINGS_READ_FAILED') &&
+        events[events.length - 1].snap.status === 'ok'
+    );
     assert.ok(events.some((e) => e.snap.status === 'error' && e.snap.reason === 'ERR_SETTINGS_READ_FAILED'));
     assert.equal(events[events.length - 1].snap.status, 'ok', 'Self-healed back to ok once lock cleared');
 
@@ -413,7 +425,13 @@ test('TC-V211-002 (I2): Transient Windows EBUSY/EPERM lock retries gracefully an
     assert.equal(bridge.getStatus().watcherActive, false);
     assert.equal(bridge.getStatus().watcherReconnectPending, true);
 
-    await new Promise((r) => setTimeout(r, 80));
+    await waitUntil(
+      () =>
+        watchCalls === 2 &&
+        bridge.getStatus().watcherActive === true &&
+        events[events.length - 1].snap.data &&
+        events[events.length - 1].snap.data.provider === 'google-translate'
+    );
     assert.equal(watchCalls, 2, 'Watcher must reconnect automatically after error');
     assert.equal(bridge.getStatus().watcherActive, true);
     assert.equal(events[events.length - 1].snap.data.provider, 'google-translate');

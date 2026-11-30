@@ -162,7 +162,6 @@ function createFakeDomEnv({ url = 'http://127.0.0.1:4173/home', anchors = {} } =
     crypto: globalThis.crypto,
     setTimeout,
     clearTimeout,
-    Promise,
   });
   return { doc, body, head, win, ctx, anchorNodes, makeNode };
 }
@@ -977,6 +976,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
       `
       let cleaned = 0;
       exports.onMainReady = async (broker) => {
+        globalThis.__TC022_HOOK_RUNS__ = (globalThis.__TC022_HOOK_RUNS__ || 0) + 1;
         broker.onDispose(() => { cleaned++; globalThis.__TC022_REJECT_CLEANED__ = cleaned; });
         await new Promise((r) => setTimeout(r, 15));
         throw new Error('ASYNC_HOOK_BOOM');
@@ -1120,6 +1120,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     await new Promise((r) => setTimeout(r, 220));
 
     const states = controller.getAddonLifecycleStates();
+    assert.equal(globalThis.__TC022_HOOK_RUNS__, 1, 'F2: startup whenReady must not double-reconcile after explicit reconcileMainHooks');
     assert.equal(states['async-reject-hook'], 'FAILED');
     assert.equal(states['async-timeout-hook'], 'FAILED');
     assert.equal(globalThis.__TC022_REJECT_CLEANED__, 1);
@@ -1147,21 +1148,27 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
 
     await controller.dispose();
   } finally {
+    delete globalThis.__TC022_HOOK_RUNS__;
     delete globalThis.__TC022_REJECT_CLEANED__;
     delete globalThis.__TC022_TIMEOUT_CLEANED__;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blocks CSS escapes/at-rules/nesting/bad-strings, times out hanging renderer without starving peer, and guards disposed mainHook broker', async () => {
+test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Timeout & Broker Disposed Guard)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v2-tc024-'));
+  const unhandledRejections = [];
+  const onUnhandled = (reason) => {
+    unhandledRejections.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
   try {
     const pluginsRoot = path.join(dir, 'plugins');
     const addonsDir = path.join(dir, 'addons.d');
     const configPath = path.join(dir, 'config.json');
     const trustPath = path.join(dir, 'trust-policy.json');
     fs.mkdirSync(addonsDir, { recursive: true });
-    for (const id of ['css-attacker', 'hanging-addon', 'after-hang-peer', 'slow-dispose-hook']) {
+    for (const id of ['css-attacker', 'async-victim-after-poison', 'hanging-addon', 'after-hang-peer', 'slow-dispose-hook']) {
       fs.mkdirSync(path.join(pluginsRoot, id), { recursive: true });
     }
 
@@ -1189,6 +1196,26 @@ test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blo
         try { addonHost.injectStyle('b_' + k, css); blocked[k] = 'ALLOWED'; } catch (e) { blocked[k] = e.message; }
       }
       window.__TC024_CSS_BLOCKED__ = blocked;
+      // D-0013 / R1-F2 / R2-F3: Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
+      Promise.prototype.then = null;
+      Promise.prototype.catch = function() { throw new Error('HIJACKED_PROMISE_CATCH'); };
+      Promise.prototype.finally = function() { throw new Error('HIJACKED_PROMISE_FINALLY'); };
+      Promise.prototype.constructor = function PoisonCtor() { throw new Error('POISON_PROMISE_CTOR'); };
+      Promise.resolve = function() { throw new Error('HIJACKED_PROMISE_RESOLVE'); };
+      Promise.reject = function() { throw new Error('HIJACKED_PROMISE_REJECT'); };
+      Object.defineProperty(Promise, Symbol.species, {
+        configurable: true,
+        get() { throw new Error('POISON_PROMISE_SPECIES'); },
+      });
+      `,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(pluginsRoot, 'async-victim-after-poison', 'entry.js'),
+      `
+      const el = addonHost.mountSlot('async-victim-after-poison.slot', { fallbackToBody: true });
+      el.textContent = 'LEAKED_PARTIAL_DOM';
+      return new Promise((_, reject) => setTimeout(() => reject(new Error('VICTIM_ASYNC_REJECT_AFTER_POISON')), 10));
       `,
       'utf8'
     );
@@ -1205,6 +1232,22 @@ test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blo
       `
       const el = addonHost.mountSlot('after-hang-peer.slot', { fallbackToBody: true });
       el.textContent = 'SURVIVED_HANG';
+      addonHost.runSafe(() => new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_RUNSAFE_ERR')), 5)));
+      addonHost.addManagedListener(window.__POISON_TARGET__, 'boom', () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_LISTENER_ERR')), 5))
+      );
+      addonHost.registerAction('async-boom', {
+        label: 'Async Boom',
+        run() {
+          return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_ACTION_ERR')), 5));
+        },
+      });
+      addonHost.registerSettingsTab('async-tab', {
+        label: 'Async Tab',
+        onSelect() {
+          return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_TAB_ERR')), 5));
+        },
+      });
       window.__AFTER_HANG_RAN__ = true;
       `,
       'utf8'
@@ -1223,6 +1266,7 @@ test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blo
 
     const manifests = [
       { schemaVersion: 2, pluginId: 'css-attacker', displayName: 'CSS', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 10 },
+      { schemaVersion: 2, pluginId: 'async-victim-after-poison', displayName: 'Victim', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'async-victim-after-poison.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 15 },
       { schemaVersion: 2, pluginId: 'hanging-addon', displayName: 'Hang', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'hanging-addon.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 20 },
       { schemaVersion: 2, pluginId: 'after-hang-peer', displayName: 'Peer', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'status-bar', slotId: 'after-hang-peer.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 30 },
       { schemaVersion: 2, pluginId: 'slow-dispose-hook', displayName: 'Slow', version: '1.0.0', trustLevel: 'trusted', capabilities: ['mainHook'], entry: { mainHookScript: 'hook.cjs' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 40 },
@@ -1250,6 +1294,12 @@ test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blo
     const env = createFakeDomEnv({
       anchors: { '[data-testid="status-bar"]': 'div' },
     });
+    const poisonListeners = new Set();
+    env.win.__POISON_TARGET__ = {
+      addEventListener(_ev, fn) { poisonListeners.add(fn); },
+      removeEventListener(_ev, fn) { poisonListeners.delete(fn); },
+      emit() { for (const fn of Array.from(poisonListeners)) fn(); },
+    };
     const controller = createHostRuntimeController(
       {
         addonsDir,
@@ -1270,7 +1320,11 @@ test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blo
     const wc = createMockWebContents({ id: 24, session: deps.defaultSession, ctx: env.ctx });
     controller.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 260));
+    await new Promise((r) => setTimeout(r, 280));
+
+    // Trigger async managed listener under poisoned Promise.prototype
+    env.win.__POISON_TARGET__.emit();
+    await new Promise((r) => setTimeout(r, 40));
 
     const b = env.win.__TC024_CSS_BLOCKED__;
     assert.equal(b.ownerSibling, 'ERR_FORBIDDEN_CSS_SELECTOR');
@@ -1288,9 +1342,32 @@ test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blo
     assert.equal(b.nestingAmpSibling, 'ERR_FORBIDDEN_CSS_NESTING');
     assert.equal(b.nestingBodyHas, 'ERR_FORBIDDEN_CSS_NESTING');
 
+    // D-0013: Async victim rejecting after global Promise.prototype pollution MUST fail, clean partial DOM, and never leak unhandled rejection
+    assert.equal(controller.getAddonLifecycleStates()['async-victim-after-poison'], 'FAILED');
+    assert.equal(
+      env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'async-victim-after-poison'),
+      false,
+      'D-0013: Victim partial DOM must be cleaned up even when Promise.prototype.then/catch/constructor are poisoned'
+    );
+    const kernelErrors = vm.runInContext('globalThis.__addonHostKernel.getErrors()', env.ctx);
+    assert.ok(
+      kernelErrors.some((e) => e.pluginId === 'async-victim-after-poison' && String(e.detail).includes('VICTIM_ASYNC_REJECT_AFTER_POISON')),
+      'D-0013: Victim rejection error must be recorded'
+    );
+    assert.ok(
+      kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_RUNSAFE_ERR')),
+      'D-0013: runSafe must catch async rejection under poisoned Promise.prototype'
+    );
+    assert.ok(
+      kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_LISTENER_ERR')),
+      'D-0013: addManagedListener must catch async rejection under poisoned Promise.prototype'
+    );
+
     assert.equal(controller.getAddonLifecycleStates()['hanging-addon'], 'FAILED');
     assert.equal(env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'hanging-addon'), false);
+    assert.equal(controller.getAddonLifecycleStates()['after-hang-peer'], 'ACTIVE');
     assert.equal(env.win.__AFTER_HANG_RAN__, true, 'Healthy peer after hanging addon must still execute');
+    assert.equal(unhandledRejections.length, 0, 'D-0013: Zero unhandled rejections under poisoned Promise.prototype');
 
     // Disposed mainHook broker guard & serialized re-activation
     const oldBroker = globalThis.__TC024_HOOK__.broker;
@@ -1306,6 +1383,7 @@ test('TC-024 (CSS Bypass Elimination, Exec Timeout & Broker Disposed Guard): blo
 
     await controller.dispose();
   } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
     delete globalThis.__TC024_HOOK__;
     delete globalThis.__TC024_ACTIVATIONS__;
     fs.rmSync(dir, { recursive: true, force: true });

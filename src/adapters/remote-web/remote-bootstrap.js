@@ -1912,14 +1912,23 @@ async function bootRemoteWebHost({
 
     const runNonce = stageRes.runNonce;
     let handle = null;
+    let reportedByKernel = false;
     try {
-      handle = activeKernel.consumeStagedHandle(runNonce);
       if (typeof addon.run !== 'function') {
         throw new Error('ERR_PACKED_ADDON_RUN_FN_REQUIRED');
       }
-      const ret = addon.run(handle);
-      if (ret && typeof ret.then === 'function') {
-        await ret;
+      if (typeof activeKernel.runStagedPlugin === 'function') {
+        const execRes = await activeKernel.runStagedPlugin(runNonce, addon.run);
+        if (!execRes || execRes.ok !== true) {
+          reportedByKernel = true;
+          throw new Error((execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
+        }
+      } else {
+        handle = activeKernel.consumeStagedHandle(runNonce);
+        const ret = addon.run(handle);
+        if (ret && typeof ret.then === 'function') {
+          await ret;
+        }
       }
       record.status = 'active';
     } catch (err) {
@@ -1934,10 +1943,12 @@ async function bootRemoteWebHost({
       }
       activeKernel.clearStagedHandle(runNonce, hostToken);
       activeKernel.disposePlugin(pluginId, hostToken);
-      if (typeof activeKernel.reportPluginError === 'function') {
-        activeKernel.reportPluginError(pluginId, record.error);
-      } else {
-        bridge.port.reportError(pluginId, record.error);
+      if (!reportedByKernel) {
+        if (typeof activeKernel.reportPluginError === 'function') {
+          activeKernel.reportPluginError(pluginId, record.error);
+        } else {
+          bridge.port.reportError(pluginId, record.error);
+        }
       }
     }
     if (drawerUi) drawerUi.render();

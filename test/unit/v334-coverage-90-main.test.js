@@ -392,7 +392,9 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
       decryptString: (b) => b.toString('utf8').replace(/^enc:/, ''),
     };
 
-    const ctrl = createHostRuntimeController(
+    let ctrl = null;
+    try {
+    ctrl = createHostRuntimeController(
       {
         profile: {
           ...ANTIGRAVITY_HOST_PROFILE,
@@ -613,9 +615,9 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
         const code = scripts && scripts[0] && scripts[0].code ? scripts[0].code : '';
         if (code.includes('stagePluginHandle')) return { ok: true, runNonce: 'rn-202' };
         if (code.includes('pushPluginSettings') && failMode === 'push-err') throw new Error('PUSH_FAIL');
-        if (code.includes('cov-plugin') && failMode === 'exec-fail') return { ok: false, error: 'SYNTAX_BOOM' };
-        if (code.includes('cov-plugin') && failMode === 'exec-throw') throw new Error('EXEC_THROW');
-        if (code.includes('cov-plugin') && failMode === 'catchup') {
+        if (code.includes('runStagedPlugin') && failMode === 'exec-fail') return { ok: false, error: 'SYNTAX_BOOM' };
+        if (code.includes('runStagedPlugin') && failMode === 'exec-throw') throw new Error('EXEC_THROW');
+        if (code.includes('runStagedPlugin') && failMode === 'catchup') {
           return { ok: true };
         }
         return { ok: true };
@@ -654,8 +656,9 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
     for (const fn of wc2Listeners.get('did-navigate-in-page') || []) fn();
     for (const fn of wc2Listeners.get('destroyed') || []) fn();
     await new Promise((r) => setTimeout(r, 40));
-
-    await ctrl.dispose();
+    } finally {
+      if (ctrl) await ctrl.dispose();
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

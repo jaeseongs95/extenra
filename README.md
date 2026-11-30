@@ -6,7 +6,16 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.6`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.7`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.7 (Global Promise Pollution Immunity & Startup MainHook Reconcile Race Fix)
+
+- **Security / Isolation Fix (`D-0013` / `R1-F2` / `R2-F3`): World 998 Global `Promise.prototype` Pollution Immunity**:
+  - Added shared primordial-captured `src/runtime/renderer/promise-safe.js` (reused across `kernel.js`, `service-bus.js`, `event-bus.js`, and `context-v3.js` with zero duplication) immune to `Promise.prototype.then/catch/finally/constructor`, `Promise.resolve/reject`, `Promise[Symbol.species]`, and `Object.prototype.then` tampering, including non-extensible Promises and throwing custom thenables.
+  - Added `kernel.runStagedPlugin()` & `kernel.hardenPromise()` and updated `renderer-injector.js` and `remote-bootstrap.js` so rejecting async plugins under poisoned `Promise.prototype` deterministically clean up partial DOM, transition to `FAILED`, and emit zero unhandled rejections.
+- **Concurrency Fix (`F2` / `TC-022`): Eliminate Startup `app.whenReady()` Double-Reconcile Race**:
+  - Updated `src/runtime/main/init-main.js` so `app.whenReady()` skips redundant initial `mainHookRunner.reconcile()` when `reconcileMainHooks()` was already invoked or after `dispose()`/`will-quit`, eliminating `FAILED -> ACTIVATING` state flips and duplicate hook executions.
+  - Restored & expanded adversarial regression tests in `TC-024`, `TC-022`, `TC-D0013-01..03`, and stabilized timer-jitter waiting in `TC-V211-002`.
 
 ## Key Updates in v3.3.6 (Renderer Hot-Path Performance Optimization & Node 24 CI Actions)
 

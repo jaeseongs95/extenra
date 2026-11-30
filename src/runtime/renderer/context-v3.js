@@ -13,13 +13,13 @@
 
 const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
+const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
 
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ReflectApply = Reflect.apply;
-const _PromiseResolve = Promise.resolve.bind(Promise);
 const _ArrayIsArray = Array.isArray;
 const _Set = Set;
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
@@ -747,21 +747,21 @@ function createAddonContextV3({
     const secretsApi = {};
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsSet(pluginId, key, value));
+      return makeResolvedPromise(hostBridge.secretsSet(pluginId, key, value));
     });
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsHas(pluginId, key)).then((res) => Boolean(res && res.ok && res.exists));
+      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => Boolean(res && res.ok && res.exists));
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsDelete(pluginId, key)).then((res) =>
+      return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) =>
         Boolean(res && res.ok && res.deleted)
       );
     });
     defineSafeReadOnlyProp(secretsApi, 'keys', function keys() {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsList(pluginId)).then((res) =>
+      return safeResolveAndThen(hostBridge.secretsList(pluginId), (res) =>
         res && res.ok && _ArrayIsArray(res.keys) ? res.keys.slice() : []
       );
     });
@@ -772,7 +772,7 @@ function createAddonContextV3({
     if (secretsAllowRead) {
       defineSafeReadOnlyProp(secretsApi, 'get', function get(key) {
         assertActive();
-        return _PromiseResolve(hostBridge.secretsGet(pluginId, key)).then((res) =>
+        return safeResolveAndThen(hostBridge.secretsGet(pluginId, key), (res) =>
           res && res.ok && res.exists ? res.value : undefined
         );
       });

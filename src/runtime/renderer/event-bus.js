@@ -5,6 +5,9 @@
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
+const { observeAsyncValue } = require('./promise-safe');
+
+const _String = String;
 
 function createEventBus({ reportPluginError = () => {} } = {}) {
   const listenersByTopic = new Map(); // topic -> Set<{ pluginId, handler, once }>
@@ -47,9 +50,10 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
           cleanPayload === undefined ? undefined : sanitizeBusPayload(cleanPayload),
           Object.freeze({ topic: cleanTopic, sourcePluginId: pluginId })
         );
-        if (ret && typeof ret.then === 'function') {
-          ret.catch((err) => reportPluginError(entry.pluginId, err && err.message ? err.message : String(err)));
-        }
+        observeAsyncValue(ret, undefined, (err) => {
+          reportPluginError(entry.pluginId, err && err.message ? err.message : _String(err));
+          return undefined;
+        });
       } catch (err) {
         reportPluginError(entry.pluginId, err && err.message ? err.message : String(err));
       }

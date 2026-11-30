@@ -1225,6 +1225,331 @@ module.exports = {
 };
 
   },
+  "./promise-safe.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Shared-world (World 998) Promise & Thenable Primordial Guard (D-0013 / R1-F2 / R2-F3).
+ *
+ * Captures native Promise & Object/Reflect primordials at module load BEFORE any plugin
+ * executes, so host async runners, service-bus calls, event/settings callbacks, and bridge
+ * wrappers remain immune to global Promise.prototype.then/catch/finally/constructor,
+ * Promise.resolve/reject, Promise[Symbol.species], and Object.prototype.then pollution.
+ */
+
+const _Error = Error;
+const _Promise = Promise;
+const _PromisePrototype = Promise.prototype;
+const _PromiseProtoThen = Promise.prototype.then;
+const _PromiseThen = Function.prototype.call.bind(_PromiseProtoThen);
+const _ReflectApply = Reflect.apply;
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _ObjectIsExtensible = Object.isExtensible;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectProtoToString = Object.prototype.toString;
+const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
+const _OrigPromiseSpeciesGetter =
+  _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
+
+function makeDataDesc(value, writable, enumerable, configurable) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.writable = writable;
+  desc.enumerable = enumerable;
+  desc.configurable = configurable;
+  return desc;
+}
+
+function isNonExtensiblePromiseSpeciesSafe(p) {
+  if (_ObjectHasOwn(p, 'constructor')) {
+    const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
+    return Boolean(ownDesc && !ownDesc.get && !ownDesc.set && ownDesc.value === undefined);
+  }
+  const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
+  const speciesDesc = _SymbolSpecies ? _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) : null;
+  return Boolean(
+    protoDesc &&
+      !protoDesc.get &&
+      !protoDesc.set &&
+      protoDesc.value === _Promise &&
+      (!_SymbolSpecies || (speciesDesc && speciesDesc.get === _OrigPromiseSpeciesGetter && !speciesDesc.set))
+  );
+}
+
+function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
+  if (_ObjectIsExtensible(p)) {
+    _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
+    return;
+  }
+  // R4-BLK-01: Non-extensible Promise — fail closed unless constructor & Promise[Symbol.species] are provably unpoisoned.
+  if (isNonExtensiblePromiseSpeciesSafe(p)) {
+    return;
+  }
+  throw new _Error(errorCode);
+}
+
+function shadowThenableOnResolvedValue(val) {
+  // R5-BLK-01 / R6-BLK-01: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
+  // so ECMA-262 Promise Resolve Functions & caller `await` never walk `Object.prototype.then`,
+  // without throwing TypeError on frozen/sealed/non-extensible values.
+  if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
+    _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
+  }
+  return val;
+}
+
+function hardenReturnedPromise(p) {
+  pinSafePromiseConstructor(p);
+  _ObjectDefineProperty(
+    p,
+    'then',
+    makeDataDesc(
+      function safeThen(onFulfilled, onRejected) {
+        return hardenReturnedPromise(_PromiseThen(p, onFulfilled, onRejected));
+      },
+      true,
+      false,
+      true
+    )
+  );
+
+  // R5-BLK-02: Pin own non-enumerable `catch` and `finally` so poisoned Promise.prototype.catch/finally cannot hijack chains.
+  _ObjectDefineProperty(
+    p,
+    'catch',
+    makeDataDesc(
+      function safeCatch(onRejected) {
+        return hardenReturnedPromise(_PromiseThen(p, undefined, onRejected));
+      },
+      true,
+      false,
+      true
+    )
+  );
+
+  _ObjectDefineProperty(
+    p,
+    'finally',
+    makeDataDesc(
+      function safeFinally(onFinally) {
+        if (typeof onFinally !== 'function') {
+          return hardenReturnedPromise(_PromiseThen(p, onFinally, onFinally));
+        }
+        const settled = new _Promise((resolve, reject) => {
+          _PromiseThen(
+            p,
+            (val) => {
+              try {
+                const finRet = onFinally();
+                if (isNativePromise(finRet)) {
+                  pinSafePromiseConstructor(finRet);
+                  _PromiseThen(finRet, () => resolve(shadowThenableOnResolvedValue(val)), reject);
+                } else {
+                  resolve(shadowThenableOnResolvedValue(val));
+                }
+              } catch (err) {
+                reject(err);
+              }
+            },
+            (reason) => {
+              try {
+                const finRet = onFinally();
+                if (isNativePromise(finRet)) {
+                  pinSafePromiseConstructor(finRet);
+                  _PromiseThen(finRet, () => reject(reason), reject);
+                } else {
+                  reject(reason);
+                }
+              } catch (err) {
+                reject(err);
+              }
+            }
+          );
+        });
+        return hardenReturnedPromise(settled);
+      },
+      true,
+      false,
+      true
+    )
+  );
+
+  return p;
+}
+
+function isNativePromise(val) {
+  if (val === null || typeof val !== 'object') return false;
+  try {
+    return _ObjectGetPrototypeOf(val) === _PromisePrototype || _ReflectApply(_ObjectProtoToString, val, []) === '[object Promise]';
+  } catch (_e) {
+    return false;
+  }
+}
+
+function makeResolvedPromise(val) {
+  return hardenReturnedPromise(
+    new _Promise((resolve) => {
+      resolve(isNativePromise(val) ? val : shadowThenableOnResolvedValue(val));
+    })
+  );
+}
+
+function makeRejectedPromise(err) {
+  return hardenReturnedPromise(
+    new _Promise((_resolve, reject) => {
+      reject(err);
+    })
+  );
+}
+
+function settleWithHandler(resolve, reject, handler, value, isRejection) {
+  if (typeof handler === 'function') {
+    try {
+      const out = handler(value);
+      resolve(isNativePromise(out) ? out : shadowThenableOnResolvedValue(out));
+    } catch (cbErr) {
+      reject(cbErr);
+    }
+    return;
+  }
+  if (isRejection) {
+    reject(value);
+  } else {
+    resolve(isNativePromise(value) ? value : shadowThenableOnResolvedValue(value));
+  }
+}
+
+function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
+  return hardenReturnedPromise(
+    new _Promise((resolve, reject) => {
+      let hadOwnCtor = false;
+      let prevCtorDesc = null;
+      let patchedCtor = false;
+      if (_ObjectIsExtensible(nativePromise)) {
+        try {
+          hadOwnCtor = _ObjectHasOwn(nativePromise, 'constructor');
+          if (hadOwnCtor) {
+            prevCtorDesc = _ObjectGetOwnPropertyDescriptor(nativePromise, 'constructor');
+          }
+          _ObjectDefineProperty(nativePromise, 'constructor', makeDataDesc(undefined, true, false, true));
+          patchedCtor = true;
+        } catch (_e) {}
+      } else if (!isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
+        settleWithHandler(resolve, reject, onRejected, new _Error('ERR_PROMISE_UNSAFE'), true);
+        return;
+      }
+      try {
+        _ReflectApply(_PromiseProtoThen, nativePromise, [
+          (v) => settleWithHandler(resolve, reject, onFulfilled, v, false),
+          (err) => settleWithHandler(resolve, reject, onRejected, err, true),
+        ]);
+      } catch (attachErr) {
+        settleWithHandler(resolve, reject, onRejected, attachErr, true);
+      } finally {
+        if (patchedCtor) {
+          try {
+            if (hadOwnCtor && prevCtorDesc) {
+              _ObjectDefineProperty(nativePromise, 'constructor', prevCtorDesc);
+            } else {
+              delete nativePromise.constructor;
+            }
+          } catch (_e) {}
+        }
+      }
+    })
+  );
+}
+
+function observeAsyncValue(val, onFulfilled, onRejected) {
+  if (isNativePromise(val)) {
+    return { isAsync: true, promise: attachNativePromiseHandlers(val, onFulfilled, onRejected) };
+  }
+  if (val !== null && (typeof val === 'object' || typeof val === 'function')) {
+    let thenFn = null;
+    try {
+      thenFn = val.then;
+    } catch (getterErr) {
+      if (typeof onRejected === 'function') {
+        try {
+          return { isAsync: true, promise: makeResolvedPromise(onRejected(getterErr)) };
+        } catch (cbErr) {
+          return { isAsync: true, promise: makeRejectedPromise(cbErr) };
+        }
+      }
+      return { isAsync: true, promise: makeRejectedPromise(getterErr) };
+    }
+    if (typeof thenFn === 'function') {
+      const wrappedThenable = hardenReturnedPromise(
+        new _Promise((resolve, reject) => {
+          let settled = false;
+          try {
+            _ReflectApply(thenFn, val, [
+              (v) => {
+                if (settled) return;
+                settled = true;
+                settleWithHandler(resolve, reject, onFulfilled, v, false);
+              },
+              (err) => {
+                if (settled) return;
+                settled = true;
+                settleWithHandler(resolve, reject, onRejected, err, true);
+              },
+            ]);
+          } catch (thenErr) {
+            if (!settled) {
+              settled = true;
+              settleWithHandler(resolve, reject, onRejected, thenErr, true);
+            }
+          }
+        })
+      );
+      return { isAsync: true, promise: wrappedThenable };
+    }
+  }
+  return { isAsync: false, value: val };
+}
+
+function safeResolveAndThen(val, onFulfilled, onRejected) {
+  const obs = observeAsyncValue(val, onFulfilled, onRejected);
+  if (obs.isAsync) {
+    return obs.promise;
+  }
+  if (typeof onFulfilled === 'function') {
+    try {
+      return makeResolvedPromise(onFulfilled(obs.value));
+    } catch (err) {
+      if (typeof onRejected === 'function') {
+        try {
+          return makeResolvedPromise(onRejected(err));
+        } catch (cbErr) {
+          return makeRejectedPromise(cbErr);
+        }
+      }
+      return makeRejectedPromise(err);
+    }
+  }
+  return makeResolvedPromise(obs.value);
+}
+
+module.exports = {
+  _Promise,
+  _PromisePrototype,
+  _PromiseThen,
+  pinSafePromiseConstructor,
+  shadowThenableOnResolvedValue,
+  hardenReturnedPromise,
+  isNativePromise,
+  makeResolvedPromise,
+  makeRejectedPromise,
+  attachNativePromiseHandlers,
+  observeAsyncValue,
+  safeResolveAndThen,
+};
+
+  },
   "./ignore-guard.js": function(module, exports, require) {
 'use strict';
 
@@ -6357,6 +6682,14 @@ const {
   isCallerAllowed,
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
+const {
+  _Promise,
+  _PromisePrototype,
+  _PromiseThen,
+  pinSafePromiseConstructor,
+  shadowThenableOnResolvedValue,
+  hardenReturnedPromise,
+} = require('./promise-safe');
 
 // NEW-BLK-01 / R3-BLK-01..03: Capture JS primordials at module load so shared World 998 prototype tampering cannot hijack host.statusbar, ACLs, or bus payloads.
 const _Error = Error;
@@ -6367,8 +6700,6 @@ const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
-const _ObjectIsExtensible = Object.isExtensible;
-const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -6381,58 +6712,6 @@ const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _ReflectApply = Reflect.apply;
-const _Promise = Promise;
-const _PromisePrototype = Promise.prototype;
-const _PromiseThen = Function.prototype.call.bind(Promise.prototype.then);
-const _SymbolSpecies = Symbol.species;
-const _OrigPromiseSpeciesGetter = (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get;
-
-function pinSafePromiseConstructor(p) {
-  if (_ObjectIsExtensible(p)) {
-    const desc = _ObjectCreate(null);
-    desc.value = undefined;
-    desc.writable = true;
-    desc.configurable = true;
-    desc.enumerable = false;
-    _ObjectDefineProperty(p, 'constructor', desc);
-    return;
-  }
-  // R4-BLK-01: Non-extensible Promise — fail closed unless constructor & Promise[Symbol.species] are provably unpoisoned.
-  if (_ObjectHasOwn(p, 'constructor')) {
-    const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    if (ownDesc && !ownDesc.get && !ownDesc.set && ownDesc.value === undefined) return;
-    throw new _Error('ERR_SERVICE_PROMISE_UNSAFE');
-  }
-  const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
-  if (
-    protoDesc &&
-    !protoDesc.get &&
-    !protoDesc.set &&
-    protoDesc.value === _Promise &&
-    speciesDesc &&
-    speciesDesc.get === _OrigPromiseSpeciesGetter &&
-    !speciesDesc.set
-  ) {
-    return;
-  }
-  throw new _Error('ERR_SERVICE_PROMISE_UNSAFE');
-}
-
-function shadowThenableOnResolvedValue(val) {
-  // R5-BLK-01 / R6-BLK-01: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
-  // so ECMA-262 Promise Resolve Functions & caller `await` never walk `Object.prototype.then`,
-  // without throwing TypeError on frozen/sealed/non-extensible values (e.g. caller `.then(() => Object.freeze(...)).finally(...)`).
-  if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
-    const desc = _ObjectCreate(null);
-    desc.value = undefined;
-    desc.writable = true;
-    desc.configurable = true;
-    desc.enumerable = false;
-    _ObjectDefineProperty(val, 'then', desc);
-  }
-  return val;
-}
 
 function shadowThenableDeep(val) {
   // R6-BLK-02: Recursively shadow non-enumerable own `then: undefined` across the entire freshly
@@ -6458,73 +6737,6 @@ function shadowThenableDeep(val) {
     }
   }
   return val;
-}
-
-function hardenReturnedPromise(p) {
-  pinSafePromiseConstructor(p);
-  const thenDesc = _ObjectCreate(null);
-  thenDesc.value = function safeThen(onFulfilled, onRejected) {
-    return hardenReturnedPromise(_PromiseThen(p, onFulfilled, onRejected));
-  };
-  thenDesc.writable = true;
-  thenDesc.configurable = true;
-  thenDesc.enumerable = false;
-  _ObjectDefineProperty(p, 'then', thenDesc);
-
-  // R5-BLK-02: Pin own non-enumerable `catch` and `finally` so poisoned Promise.prototype.catch/finally cannot hijack chains.
-  const catchDesc = _ObjectCreate(null);
-  catchDesc.value = function safeCatch(onRejected) {
-    return hardenReturnedPromise(_PromiseThen(p, undefined, onRejected));
-  };
-  catchDesc.writable = true;
-  catchDesc.configurable = true;
-  catchDesc.enumerable = false;
-  _ObjectDefineProperty(p, 'catch', catchDesc);
-
-  const finallyDesc = _ObjectCreate(null);
-  finallyDesc.value = function safeFinally(onFinally) {
-    if (typeof onFinally !== 'function') {
-      return hardenReturnedPromise(_PromiseThen(p, onFinally, onFinally));
-    }
-    const settled = new _Promise((resolve, reject) => {
-      _PromiseThen(
-        p,
-        (val) => {
-          try {
-            const finRet = onFinally();
-            if (finRet !== null && typeof finRet === 'object' && _ObjectGetPrototypeOf(finRet) === _PromisePrototype) {
-              pinSafePromiseConstructor(finRet);
-              _PromiseThen(finRet, () => resolve(shadowThenableOnResolvedValue(val)), reject);
-            } else {
-              resolve(shadowThenableOnResolvedValue(val));
-            }
-          } catch (err) {
-            reject(err);
-          }
-        },
-        (reason) => {
-          try {
-            const finRet = onFinally();
-            if (finRet !== null && typeof finRet === 'object' && _ObjectGetPrototypeOf(finRet) === _PromisePrototype) {
-              pinSafePromiseConstructor(finRet);
-              _PromiseThen(finRet, () => reject(reason), reject);
-            } else {
-              reject(reason);
-            }
-          } catch (err) {
-            reject(err);
-          }
-        }
-      );
-    });
-    return hardenReturnedPromise(settled);
-  };
-  finallyDesc.writable = true;
-  finallyDesc.configurable = true;
-  finallyDesc.enumerable = false;
-  _ObjectDefineProperty(p, 'finally', finallyDesc);
-
-  return p;
 }
 
 function defineSafeDataProp(target, key, value) {
@@ -6777,6 +6989,9 @@ module.exports = {
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
+const { observeAsyncValue } = require('./promise-safe');
+
+const _String = String;
 
 function createEventBus({ reportPluginError = () => {} } = {}) {
   const listenersByTopic = new Map(); // topic -> Set<{ pluginId, handler, once }>
@@ -6819,9 +7034,10 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
           cleanPayload === undefined ? undefined : sanitizeBusPayload(cleanPayload),
           Object.freeze({ topic: cleanTopic, sourcePluginId: pluginId })
         );
-        if (ret && typeof ret.then === 'function') {
-          ret.catch((err) => reportPluginError(entry.pluginId, err && err.message ? err.message : String(err)));
-        }
+        observeAsyncValue(ret, undefined, (err) => {
+          reportPluginError(entry.pluginId, err && err.message ? err.message : _String(err));
+          return undefined;
+        });
       } catch (err) {
         reportPluginError(entry.pluginId, err && err.message ? err.message : String(err));
       }
@@ -8707,13 +8923,13 @@ module.exports = {
 
 const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
+const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
 
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ReflectApply = Reflect.apply;
-const _PromiseResolve = Promise.resolve.bind(Promise);
 const _ArrayIsArray = Array.isArray;
 const _Set = Set;
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
@@ -9441,21 +9657,21 @@ function createAddonContextV3({
     const secretsApi = {};
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsSet(pluginId, key, value));
+      return makeResolvedPromise(hostBridge.secretsSet(pluginId, key, value));
     });
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsHas(pluginId, key)).then((res) => Boolean(res && res.ok && res.exists));
+      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => Boolean(res && res.ok && res.exists));
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsDelete(pluginId, key)).then((res) =>
+      return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) =>
         Boolean(res && res.ok && res.deleted)
       );
     });
     defineSafeReadOnlyProp(secretsApi, 'keys', function keys() {
       assertActive();
-      return _PromiseResolve(hostBridge.secretsList(pluginId)).then((res) =>
+      return safeResolveAndThen(hostBridge.secretsList(pluginId), (res) =>
         res && res.ok && _ArrayIsArray(res.keys) ? res.keys.slice() : []
       );
     });
@@ -9466,7 +9682,7 @@ function createAddonContextV3({
     if (secretsAllowRead) {
       defineSafeReadOnlyProp(secretsApi, 'get', function get(key) {
         assertActive();
-        return _PromiseResolve(hostBridge.secretsGet(pluginId, key)).then((res) =>
+        return safeResolveAndThen(hostBridge.secretsGet(pluginId, key), (res) =>
           res && res.ok && res.exists ? res.value : undefined
         );
       });
@@ -12940,6 +13156,14 @@ const { createAddonContextV3 } = require('./context-v3');
 const { createV2CompatAdapter } = require('./v2-compat-adapter');
 const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
+const {
+  hardenReturnedPromise,
+  isNativePromise,
+  makeRejectedPromise,
+  observeAsyncValue,
+  safeResolveAndThen,
+  shadowThenableOnResolvedValue,
+} = require('./promise-safe');
 
 // I4: Capture JS primordials BEFORE any plugin executes in shared Isolated World 998
 const _Error = Error;
@@ -12987,8 +13211,6 @@ const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
 const _MathRound = Math.round;
 const _DateNow = Date.now;
 const _JSONStringify = JSON.stringify;
-const _PromiseResolve = Promise.resolve.bind(Promise);
-const _PromiseReject = Promise.reject.bind(Promise);
 const _GlobalCrypto = typeof globalThis !== 'undefined' && globalThis.crypto ? globalThis.crypto : null;
 const _CryptoGetRandomValues =
   _GlobalCrypto && typeof _GlobalCrypto.getRandomValues === 'function'
@@ -13547,19 +13769,19 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const readConfigScope = (scopeId) => {
       assertActive();
       if (!hasConfigBridge) {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
       }
       if (typeof scopeId !== 'string' || !scopeId) {
-        return _PromiseReject(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
       }
       const boundScopes = _MapGet(pluginConfigScopes, pluginId);
       if (!boundScopes || !_MapHas(boundScopes, scopeId)) {
-        return _PromiseReject(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
       }
       if (!hostBridge || typeof hostBridge.readConfigScope !== 'function') {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
       }
-      return _PromiseResolve(hostBridge.readConfigScope(pluginId, scopeId)).then((res) => {
+      return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
@@ -13578,21 +13800,21 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const writeConfigScope = (scopeId, nextDataOrRawJson, opts) => {
       assertActive();
       if (!hasConfigBridge) {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
       }
       if (typeof scopeId !== 'string' || !scopeId) {
-        return _PromiseReject(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
       }
       const boundScopes = _MapGet(pluginConfigScopes, pluginId);
       const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
       if (!scopeEntry) {
-        return _PromiseReject(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
       }
       if (scopeEntry.access !== 'rw') {
-        return _PromiseReject(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
       }
       if (!hostBridge || typeof hostBridge.writeConfigScope !== 'function') {
-        return _PromiseReject(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
       }
       let rawJson;
       if (typeof nextDataOrRawJson === 'string') {
@@ -13603,7 +13825,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           rawJson = _JSONStringify(clean);
         } catch (err) {
           const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
-          return _PromiseReject(
+          return makeRejectedPromise(
             new _Error(
               msg === 'ERR_SETTINGS_UNSAFE_PROTO_KEY'
                 ? 'ERR_CONFIG_UNSAFE_PROTO_KEY'
@@ -13614,19 +13836,19 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           );
         }
       } else {
-        return _PromiseReject(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
       }
       if (typeof rawJson !== 'string') {
-        return _PromiseReject(new _Error('ERR_CONFIG_INVALID_JSON'));
+        return makeRejectedPromise(new _Error('ERR_CONFIG_INVALID_JSON'));
       }
       const forwardOpts = {};
       if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
         if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
-          return _PromiseReject(new _Error('ERR_INVALID_EXPECTED_SHA256'));
+          return makeRejectedPromise(new _Error('ERR_INVALID_EXPECTED_SHA256'));
         }
         forwardOpts.expectedSha256 = opts.expectedSha256;
       }
-      return _PromiseResolve(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts)).then((res) => {
+      return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
@@ -13648,9 +13870,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (disposed) return;
         try {
           const ret = listener(ev);
-          if (ret && typeof ret.then === 'function') {
-            ret.catch((err) => reportPluginError(pluginId, err && err.message ? err.message : _String(err)));
-          }
+          observeAsyncValue(ret, undefined, (err) => {
+            reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+            return undefined;
+          });
         } catch (err) {
           reportPluginError(pluginId, err && err.message ? err.message : _String(err));
         }
@@ -13671,13 +13894,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (disposed || typeof fn !== 'function') return undefined;
       try {
         const ret = fn();
-        if (ret && typeof ret.then === 'function') {
-          return ret.catch((err) => {
-            reportPluginError(pluginId, err && err.message ? err.message : _String(err));
-            return undefined;
-          });
-        }
-        return ret;
+        const obs = observeAsyncValue(ret, undefined, (err) => {
+          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          return undefined;
+        });
+        return obs.isAsync ? obs.promise : ret;
       } catch (err) {
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
         return undefined;
@@ -13725,25 +13946,25 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const saveSettingsFn = (nextData) => {
       assertActive();
       if (!hasSettingsBridge) {
-        return _PromiseReject(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
       }
       if (!nextData || typeof nextData !== 'object' || _ArrayIsArray(nextData)) {
-        return _PromiseReject(new _Error('ERR_SETTINGS_MUST_BE_OBJECT'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_MUST_BE_OBJECT'));
       }
       if (!hostBridge || typeof hostBridge.saveSettings !== 'function') {
-        return _PromiseReject(new _Error('ERR_SETTINGS_SAVE_UNAVAILABLE'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_SAVE_UNAVAILABLE'));
       }
       let rawJson;
       try {
         const clean = sanitizeJsonPayload(nextData);
         rawJson = _JSONStringify(clean);
       } catch (err) {
-        return _PromiseReject(new _Error(err && err.message ? err.message : 'ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error(err && err.message ? err.message : 'ERR_SETTINGS_INVALID_JSON'));
       }
       if (typeof rawJson !== 'string') {
-        return _PromiseReject(new _Error('ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error('ERR_SETTINGS_INVALID_JSON'));
       }
-      return _PromiseResolve(hostBridge.saveSettings(pluginId, rawJson)).then((res) => {
+      return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
         if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
           const frozen = deepFreezeClone(res.snapshot);
           return _ObjectFreeze({ ok: true, reason: null, snapshot: frozen });
@@ -13872,9 +14093,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       delivered += 1;
       try {
         const ret = cbs[i](frozen);
-        if (ret && typeof ret.then === 'function') {
-          ret.catch((err) => reportPluginError(pluginId, err && err.message ? err.message : _String(err)));
-        }
+        observeAsyncValue(ret, undefined, (err) => {
+          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          return undefined;
+        });
       } catch (err) {
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
       }
@@ -13891,6 +14113,44 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return entry.handle;
   }
 
+  // D-0013 / R1-F2 / R2-F3: Primordial-captured plugin runner immune to global
+  // Promise.prototype.then/catch/finally/constructor, Promise.resolve/reject, and Symbol.species pollution.
+  function runStagedPlugin(runNonce, runnerFn) {
+    if (typeof runNonce !== 'string' || !_MapHas(stagedHandles, runNonce)) {
+      throw new _Error('ERR_INVALID_OR_CONSUMED_RUN_NONCE');
+    }
+    const entry = _MapGet(stagedHandles, runNonce);
+    _MapDelete(stagedHandles, runNonce);
+    const { pluginId, handle } = entry;
+    const failPlugin = (err) => {
+      const detail = err && err.message ? _String(err.message) : _String(err);
+      try {
+        disposePluginInternal(pluginId);
+      } catch (_d) {}
+      try {
+        reportPluginError(pluginId, detail);
+      } catch (_r) {}
+      return shadowThenableOnResolvedValue({ ok: false, error: detail });
+    };
+    if (typeof runnerFn !== 'function') {
+      return failPlugin(new _Error('ERR_PLUGIN_RUNNER_REQUIRED'));
+    }
+    try {
+      const ret = _ReflectApply(runnerFn, undefined, [handle]);
+      const obs = observeAsyncValue(
+        ret,
+        () => shadowThenableOnResolvedValue({ ok: true }),
+        (asyncErr) => failPlugin(asyncErr)
+      );
+      if (obs.isAsync) {
+        return obs.promise;
+      }
+      return shadowThenableOnResolvedValue({ ok: true });
+    } catch (syncErr) {
+      return failPlugin(syncErr);
+    }
+  }
+
   function clearStagedHandle(runNonce, token) {
     assertHostToken(token);
     if (typeof runNonce !== 'string') return false;
@@ -13905,8 +14165,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const res = settingsTabs.selectTab(pluginId, tabId);
     if (res && res.ok === false && res.reason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
       reportPluginError(pluginId, res.error || res.reason);
-    } else if (res && res.ok === true && res.result && typeof res.result.then === 'function') {
-      res.result.catch((err) => reportPluginError(pluginId, err && err.message ? err.message : _String(err)));
+    } else if (res && res.ok === true && res.result !== undefined) {
+      observeAsyncValue(res.result, undefined, (err) => {
+        reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+        return undefined;
+      });
     }
     return res;
   }
@@ -13939,10 +14202,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     try {
       const result = _ReflectApply(a.run, undefined, _ArrayIsArray(args) ? args : []);
-      if (result && typeof result.then === 'function') {
-        result.catch((err) => reportPluginError(targetPluginId, err && err.message ? err.message : _String(err)));
-      }
-      return { ok: true, reason: null, result };
+      const obs = observeAsyncValue(result, undefined, (err) => {
+        reportPluginError(targetPluginId, err && err.message ? err.message : _String(err));
+        return undefined;
+      });
+      return { ok: true, reason: null, result: obs.isAsync ? obs.promise : result };
     } catch (err) {
       const detail = err && err.message ? err.message : _String(err);
       reportPluginError(targetPluginId, detail);
@@ -13958,6 +14222,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return eventBus.emit('__host__', topic, payload);
   }
 
+  function hardenPromise(p) {
+    return isNativePromise(p) ? hardenReturnedPromise(p) : p;
+  }
+
   const api = _ObjectFreeze({
     boot,
     createPluginHandle,
@@ -13965,6 +14233,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     pushPluginSettings,
     emitHostEvent,
     consumeStagedHandle,
+    runStagedPlugin,
+    hardenPromise,
     clearStagedHandle,
     disposePlugin,
     reportPluginError,

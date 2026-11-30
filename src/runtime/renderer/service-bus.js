@@ -14,6 +14,14 @@ const {
   isCallerAllowed,
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
+const {
+  _Promise,
+  _PromisePrototype,
+  _PromiseThen,
+  pinSafePromiseConstructor,
+  shadowThenableOnResolvedValue,
+  hardenReturnedPromise,
+} = require('./promise-safe');
 
 // NEW-BLK-01 / R3-BLK-01..03: Capture JS primordials at module load so shared World 998 prototype tampering cannot hijack host.statusbar, ACLs, or bus payloads.
 const _Error = Error;
@@ -24,8 +32,6 @@ const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
-const _ObjectIsExtensible = Object.isExtensible;
-const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -38,58 +44,6 @@ const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _ReflectApply = Reflect.apply;
-const _Promise = Promise;
-const _PromisePrototype = Promise.prototype;
-const _PromiseThen = Function.prototype.call.bind(Promise.prototype.then);
-const _SymbolSpecies = Symbol.species;
-const _OrigPromiseSpeciesGetter = (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get;
-
-function pinSafePromiseConstructor(p) {
-  if (_ObjectIsExtensible(p)) {
-    const desc = _ObjectCreate(null);
-    desc.value = undefined;
-    desc.writable = true;
-    desc.configurable = true;
-    desc.enumerable = false;
-    _ObjectDefineProperty(p, 'constructor', desc);
-    return;
-  }
-  // R4-BLK-01: Non-extensible Promise — fail closed unless constructor & Promise[Symbol.species] are provably unpoisoned.
-  if (_ObjectHasOwn(p, 'constructor')) {
-    const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    if (ownDesc && !ownDesc.get && !ownDesc.set && ownDesc.value === undefined) return;
-    throw new _Error('ERR_SERVICE_PROMISE_UNSAFE');
-  }
-  const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
-  if (
-    protoDesc &&
-    !protoDesc.get &&
-    !protoDesc.set &&
-    protoDesc.value === _Promise &&
-    speciesDesc &&
-    speciesDesc.get === _OrigPromiseSpeciesGetter &&
-    !speciesDesc.set
-  ) {
-    return;
-  }
-  throw new _Error('ERR_SERVICE_PROMISE_UNSAFE');
-}
-
-function shadowThenableOnResolvedValue(val) {
-  // R5-BLK-01 / R6-BLK-01: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
-  // so ECMA-262 Promise Resolve Functions & caller `await` never walk `Object.prototype.then`,
-  // without throwing TypeError on frozen/sealed/non-extensible values (e.g. caller `.then(() => Object.freeze(...)).finally(...)`).
-  if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
-    const desc = _ObjectCreate(null);
-    desc.value = undefined;
-    desc.writable = true;
-    desc.configurable = true;
-    desc.enumerable = false;
-    _ObjectDefineProperty(val, 'then', desc);
-  }
-  return val;
-}
 
 function shadowThenableDeep(val) {
   // R6-BLK-02: Recursively shadow non-enumerable own `then: undefined` across the entire freshly
@@ -115,73 +69,6 @@ function shadowThenableDeep(val) {
     }
   }
   return val;
-}
-
-function hardenReturnedPromise(p) {
-  pinSafePromiseConstructor(p);
-  const thenDesc = _ObjectCreate(null);
-  thenDesc.value = function safeThen(onFulfilled, onRejected) {
-    return hardenReturnedPromise(_PromiseThen(p, onFulfilled, onRejected));
-  };
-  thenDesc.writable = true;
-  thenDesc.configurable = true;
-  thenDesc.enumerable = false;
-  _ObjectDefineProperty(p, 'then', thenDesc);
-
-  // R5-BLK-02: Pin own non-enumerable `catch` and `finally` so poisoned Promise.prototype.catch/finally cannot hijack chains.
-  const catchDesc = _ObjectCreate(null);
-  catchDesc.value = function safeCatch(onRejected) {
-    return hardenReturnedPromise(_PromiseThen(p, undefined, onRejected));
-  };
-  catchDesc.writable = true;
-  catchDesc.configurable = true;
-  catchDesc.enumerable = false;
-  _ObjectDefineProperty(p, 'catch', catchDesc);
-
-  const finallyDesc = _ObjectCreate(null);
-  finallyDesc.value = function safeFinally(onFinally) {
-    if (typeof onFinally !== 'function') {
-      return hardenReturnedPromise(_PromiseThen(p, onFinally, onFinally));
-    }
-    const settled = new _Promise((resolve, reject) => {
-      _PromiseThen(
-        p,
-        (val) => {
-          try {
-            const finRet = onFinally();
-            if (finRet !== null && typeof finRet === 'object' && _ObjectGetPrototypeOf(finRet) === _PromisePrototype) {
-              pinSafePromiseConstructor(finRet);
-              _PromiseThen(finRet, () => resolve(shadowThenableOnResolvedValue(val)), reject);
-            } else {
-              resolve(shadowThenableOnResolvedValue(val));
-            }
-          } catch (err) {
-            reject(err);
-          }
-        },
-        (reason) => {
-          try {
-            const finRet = onFinally();
-            if (finRet !== null && typeof finRet === 'object' && _ObjectGetPrototypeOf(finRet) === _PromisePrototype) {
-              pinSafePromiseConstructor(finRet);
-              _PromiseThen(finRet, () => reject(reason), reject);
-            } else {
-              reject(reason);
-            }
-          } catch (err) {
-            reject(err);
-          }
-        }
-      );
-    });
-    return hardenReturnedPromise(settled);
-  };
-  finallyDesc.writable = true;
-  finallyDesc.configurable = true;
-  finallyDesc.enumerable = false;
-  _ObjectDefineProperty(p, 'finally', finallyDesc);
-
-  return p;
 }
 
 function defineSafeDataProp(target, key, value) {
