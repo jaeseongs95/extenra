@@ -6,7 +6,17 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.5`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.6`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.6 주요 업데이트 (렌더러 핫패스 성능 최적화 · Node 24 CI 액션 전환)
+
+- **선형 시간 CSS 검증·스코핑 (`style-manager.js`) — 대용량 이스케이프 CSS 127× 가속**:
+  - `hasForbiddenOwnerSiblingSelector`, `hasForbiddenOwnerNesting`, `scopeCssToOwner`가 규칙마다 문서 끝까지 `;`를 재탐색하던 `O(R × N)` 루프를 단일 패스 `findNextTopLevelMatch`로 통합하고, 16진수 이스케이프 슬라이스를 7자(`s.slice(i + 1, i + 8)`)로 제한하며 주석·이스케이프·`url(` 부재 시 불필요한 재검증을 단락했습니다(10 × 95KB CSS: `34,124ms → 268ms`, `-99.2%`).
+- **스트리밍 중 전체 DOM 스캔 0회 및 O(1) 마운트 재사용 (`section-action-registry.js`, `host-settings-ui.js`)**:
+  - `section-action-registry.js`에 상향 `O(depth)` 라이브 그룹 확인(`isMountedGroupLive`)을 도입해 마운트 상태 30회 `syncDomNow`를 `808ms → 0.24ms`(`qsa 30 → 0회`)로 단축하고, `Set` 기반 텍스트 선판정 및 제외 조상 내부 변이 스케줄링 생략을 적용했습니다.
+  - `host-settings-ui.js`에 설정 앵커 `Map` 사전 인덱싱과 벤더 중립 증분 변이 필터(`mutationsMayAffectSettingsMount`)를 도입해 AI 채팅 스트리밍 중 불필요한 전체 DOM 스캔을 `0회`로 제거했습니다.
+- **테마 토큰 무할당 캐싱 (`theme-i18n.js`) 및 Node 24 CI 액션 업그레이드**:
+  - 정적 테마 CSS 및 동결 스냅샷을 1회 사전 생성·캐싱(`10,000회`: `121ms → 2.3ms`)하고 `TC-V335-PERF-08` 회귀 시험을 추가했으며, GitHub Actions의 `actions/checkout` · `actions/setup-node`를 `@v7`(Node 24 런타임, 경고 0건)으로 전환했습니다.
 
 ## v3.3.5 주요 업데이트 (섹션 액션 옵저버 루프 수정 · 전체 커버리지 90%+ · Git Flow SonarQube CI)
 
