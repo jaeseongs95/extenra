@@ -6,7 +6,17 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.9`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.10`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.10 주요 업데이트 (Promise 오염 내성 보강 · 무제외 SonarQube 품질 게이트 · 테스트 적합성 강화)
+
+- **보안·격리 강화 (`D-0013` Round 3 F1-a~d 전량 차단)**:
+  - `src/runtime/renderer/promise-safe.js` 및 `kernel.js`에 동기 `[[PromiseState]]` 브랜드 프로브, 재귀 커스텀 thenable 관찰(`unwrapThenableChain`), `Object.prototype.then` 섀도잉 및 raw `Promise.resolve` 제거를 적용해 4종 우회 경로를 완전 차단했습니다(`promise-safe-immunity` 5/5 PASS).
+- **SonarQube 제외/억제 0건 달성 (`I-0016`)**:
+  - 생성 코드(`src/core/generated/`)를 무의존성 순수 JSON Schema Draft-07 검증기(`src/core/json-schema-validator.js`, Ajv 16키워드 100% 패리티 테스트 검증)로 대체하고, 미사용 프로브 제거, `e2e-isolated-runtime.cjs`를 `test/e2e/`로 이관, `scripts/build-remote.js`의 `// NOSONAR` 제거, `sonar-project.properties`의 모든 `exclusions`/`inclusions` 지시어를 제거했습니다.
+  - 제외·억제 0건 상태에서 공식 SonarQube Quality Gate **`OK`** (`A/A/A/A`, 미해결 이슈 `0`건, 경고 `0`건, **전체 커버리지 `97.3%`**, 신규 커버리지 `97.4%`, 신규 중복 `0.0%`)를 달성했습니다.
+- **테스트 목적 적합성 전면 보강 (`I-0017`)**:
+  - 13개 단위·E2E 테스트 파일의 항진 단언·데드코드·무보고 스킵·정적 문자열 검사를 제거하고, Electron Isolated World `998` 실 Chromium Tier-1(`showToast`/`confirm`/`prompt`) E2E 및 `vm` 기반 커레이티드 유저스크립트 closed Shadow DOM·`GM_*` 섀도잉 실실행 검증으로 강화했습니다.
 
 ## v3.3.9 주요 업데이트 (SonarQube 전체 코드 커버리지 95%+ 달성 · 전 영역 엣지/분기 검증 강화)
 

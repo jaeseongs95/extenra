@@ -6,7 +6,17 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.9`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.10`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.10 (Promise Pollution Hardening, Zero-Exclusion SonarQube & Test Fitness Verification)
+
+- **Security / Isolation Hardening (`D-0013` Round 3 F1-a..d)**:
+  - Replaced configurable `Symbol.toStringTag` Promise brand checks with a synchronous `[[PromiseState]]` brand probe, added recursive custom-thenable observation (`unwrapThenableChain`), shadowed `Object.prototype.then`, and eliminated raw `Promise.resolve` paths across `src/runtime/renderer/promise-safe.js` and `kernel.js` (`promise-safe-immunity` 5/5 PASS).
+- **Zero-Exclusion SonarQube Compliance (`I-0016`)**:
+  - Replaced Ajv-generated validators with a pure zero-dependency JSON Schema Draft-07 validator (`src/core/json-schema-validator.js`, 100% Ajv parity tested across v1/v2/v3 manifests), removed obsolete `scripts/probes/phase1-probes.cjs`, moved `e2e-isolated-runtime.cjs` into `test/e2e/`, removed `// NOSONAR` in `scripts/build-remote.js`, and removed all `sonar.exclusions`, `sonar.coverage.exclusions`, and `sonar.test.inclusions` directives from `sonar-project.properties`.
+  - Achieved SonarQube Quality Gate `OK` (`A/A/A/A`, `0` open issues, `0` analysis warnings, **`97.3%` overall coverage**, **`97.4%` new coverage**, **`0.0%` new duplication**) with zero exclusions or inline suppressions.
+- **Test Suite Fitness-for-Purpose Hardening (`I-0017`)**:
+  - Strengthened 13 unit/E2E test files (eliminating tautological assertions, dead code, silent skips, and static string checks; adding Isolated World `998` live Tier 1 `showToast`/`confirm`/`prompt` Chromium E2E and live `vm` curated userscript closed-Shadow/GM shadowing checks).
 
 ## Key Updates in v3.3.9 (95%+ SonarQube Overall Coverage & Comprehensive Edge/Branch Verification)
 
