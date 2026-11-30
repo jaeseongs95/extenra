@@ -21,6 +21,7 @@ const IPC_CHANNELS = Object.freeze({
   CONFIG_WRITE: 'addon-host:v2:config-write',
   HOST_ADMIN_STATE: 'addon-host:v2:host-admin-state',
   HOST_ADMIN_SET_REMOTE_PREF: 'addon-host:v2:host-admin-set-remote-pref',
+  HOST_ADMIN_SET_HOST_LOCALE: 'addon-host:v3:host-admin-set-host-locale',
   HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE: 'addon-host:v3:host-admin-configure-remote-bridge',
   HOST_ADMIN_ROTATE_REMOTE_TOKEN: 'addon-host:v3:host-admin-rotate-remote-token',
   HOST_ADMIN_REBUILD_REMOTE_BUNDLE: 'addon-host:v3:host-admin-rebuild-remote-bundle',

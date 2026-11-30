@@ -23,12 +23,26 @@ const { readVerifiedRendererScript, sha256Hex } = require('./trust-verifier');
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const MAX_REMOTE_PREFS_BYTES = 65536;
+const MAX_HOST_PREFS_BYTES = 16384;
 const MAX_HOST_CLI_META_BYTES = 16384;
 const MAX_EXTENSION_MANIFEST_BYTES = 65536;
 const DEFAULT_REMOTE_PREFS_FILENAME = 'remote-preferences.json';
+const DEFAULT_HOST_PREFS_FILENAME = 'host-preferences.json';
 const DEFAULT_HOST_CLI_META_FILENAME = 'host-cli.json';
 const DEFAULT_CLI_COMMAND_NAME = 'addon-host';
 const UNSAFE_SHELL_PATH_RE = /[\r\n\0"'`$;&|<>]/;
+const SAFE_HOST_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+
+function normalizeHostLocaleValue(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'ko' || lower.startsWith('ko-')) return 'ko';
+  if (lower === 'en' || lower.startsWith('en-')) return 'en';
+  if (SAFE_HOST_LOCALE_RE.test(trimmed)) return trimmed;
+  return null;
+}
 
 function isSafeShellQuotedPath(filePath) {
   if (typeof filePath !== 'string') return false;
@@ -308,27 +322,27 @@ function isAddonEnabledInRemotePreferences(prefs, pluginId) {
   return rec.enabled !== false;
 }
 
-function writeRemotePreferencesFileAtomic(prefsPath, nextData) {
-  if (!prefsPath || typeof prefsPath !== 'string') {
-    return { ok: false, reason: 'ERR_REMOTE_PREFS_PATH_MISSING' };
+function writeJsonFileAtomic(filePath, nextData, { maxBytes, tmpPrefix, errPrefix }) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { ok: false, reason: `${errPrefix}_PATH_MISSING` };
   }
-  const absPath = path.resolve(prefsPath);
+  const absPath = path.resolve(filePath);
   const dir = path.dirname(absPath);
   fs.mkdirSync(dir, { recursive: true });
 
   if (fs.existsSync(absPath)) {
     const lstat = fs.lstatSync(absPath);
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { ok: false, reason: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK' };
+      return { ok: false, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
     }
   }
 
   const serialized = JSON.stringify(nextData, null, 2) + '\n';
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_REMOTE_PREFS_BYTES) {
-    return { ok: false, reason: 'ERR_REMOTE_PREFS_TOO_LARGE' };
+  if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
+    return { ok: false, reason: `${errPrefix}_TOO_LARGE` };
   }
 
-  const tmpName = `.remote-prefs.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const tmpPath = path.join(dir, tmpName);
   try {
     fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
@@ -351,8 +365,70 @@ function writeRemotePreferencesFileAtomic(prefsPath, nextData) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch (_cleanupErr) {}
-    return { ok: false, reason: err && err.message ? err.message : 'ERR_REMOTE_PREFS_WRITE_FAILED' };
+    return { ok: false, reason: err && err.message ? err.message : `${errPrefix}_WRITE_FAILED` };
   }
+}
+
+function writeRemotePreferencesFileAtomic(prefsPath, nextData) {
+  return writeJsonFileAtomic(prefsPath, nextData, {
+    maxBytes: MAX_REMOTE_PREFS_BYTES,
+    tmpPrefix: 'remote-prefs',
+    errPrefix: 'ERR_REMOTE_PREFS',
+  });
+}
+
+function readHostPreferencesFile(prefsPath) {
+  const empty = {
+    ok: true,
+    exists: false,
+    path: prefsPath || null,
+    hostLocale: null,
+    updatedAt: null,
+    error: null,
+  };
+  if (!prefsPath || typeof prefsPath !== 'string') {
+    return empty;
+  }
+  if (!fs.existsSync(prefsPath)) {
+    return empty;
+  }
+  try {
+    const lstat = fs.lstatSync(prefsPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK' };
+    }
+    if (lstat.size > MAX_HOST_PREFS_BYTES) {
+      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_TOO_LARGE' };
+    }
+    const raw = fs.readFileSync(prefsPath, 'utf8');
+    const parsed = parseSafeJson(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_INVALID_ROOT' };
+    }
+    return {
+      ok: true,
+      exists: true,
+      path: prefsPath,
+      hostLocale: normalizeHostLocaleValue(parsed.hostLocale),
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      ...empty,
+      ok: false,
+      exists: true,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+function writeHostPreferencesFileAtomic(prefsPath, nextData) {
+  return writeJsonFileAtomic(prefsPath, nextData, {
+    maxBytes: MAX_HOST_PREFS_BYTES,
+    tmpPrefix: 'host-prefs',
+    errPrefix: 'ERR_HOST_PREFS',
+  });
 }
 
 function resolveSafeChildPath(rootDir, relPosix) {
@@ -587,6 +663,7 @@ function createHostAdminService({
   addonsDir = null,
   pluginsRootDir = null,
   remotePrefsPath = null,
+  hostPrefsPath = null,
   remoteDistDir = null,
   hostCliMetaPath = null,
   cliEntryPath = null,
@@ -608,6 +685,9 @@ function createHostAdminService({
   const effectiveRemotePrefsPath =
     remotePrefsPath ||
     (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_REMOTE_PREFS_FILENAME) : null);
+  const effectiveHostPrefsPath =
+    hostPrefsPath ||
+    (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_HOST_PREFS_FILENAME) : null);
   const effectiveRemoteDistDir =
     remoteDistDir ||
     (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), 'remote-dist') : null);
@@ -844,6 +924,7 @@ function createHostAdminService({
         profileId: profile.id || null,
         remoteProfileId: effectiveRemoteProfileId,
         strictTrustPolicy,
+        hostLocale: getHostLocale(),
       },
       summary: {
         totalCount: addons.length,
@@ -1022,26 +1103,60 @@ function createHostAdminService({
     };
   }
 
+  function getHostLocale() {
+    const res = readHostPreferencesFile(effectiveHostPrefsPath);
+    return res.ok ? res.hostLocale : null;
+  }
+
+  function setHostLocale(locale) {
+    const normalized = normalizeHostLocaleValue(locale);
+    if (!normalized) {
+      return { ok: false, reason: 'ERR_INVALID_HOST_LOCALE', hostLocale: null };
+    }
+    const nowIso = new Date().toISOString();
+    const writeRes = writeHostPreferencesFileAtomic(effectiveHostPrefsPath, {
+      schemaVersion: 1,
+      hostLocale: normalized,
+      updatedAt: nowIso,
+    });
+    if (!writeRes.ok) {
+      recordDiag('warn', 'HOST_PREFS_WRITE_ERR', `${normalized}: ${writeRes.reason}`);
+      return { ok: false, reason: writeRes.reason, hostLocale: null };
+    }
+    return {
+      ok: true,
+      reason: null,
+      hostLocale: normalized,
+    };
+  }
+
   return Object.freeze({
     getState,
+    getHostLocale,
+    setHostLocale,
     setRemoteAddonPreference,
     configureRemoteBridge,
     rotateRemoteBridgeToken,
     rebuildRemoteBundle,
     getRemotePrefsPath: () => effectiveRemotePrefsPath,
+    getHostPrefsPath: () => effectiveHostPrefsPath,
   });
 }
 
 module.exports = {
   DEFAULT_REMOTE_PREFS_FILENAME,
+  DEFAULT_HOST_PREFS_FILENAME,
   DEFAULT_HOST_CLI_META_FILENAME,
   isCommandOnPath,
+  normalizeHostLocaleValue,
   readHostCliMetaFile,
   resolveBuildRemoteCommand,
   resolveServeRemoteCommand,
   readRemotePreferencesFile,
   isAddonEnabledInRemotePreferences,
   writeRemotePreferencesFileAtomic,
+  readHostPreferencesFile,
+  writeHostPreferencesFileAtomic,
   readRemoteBundleStatus,
   createHostAdminService,
 };

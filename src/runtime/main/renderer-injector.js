@@ -52,6 +52,7 @@ function createRendererInjector({
   rendererExecTimeoutMs = 10000,
   planProvider,
   policyProvider,
+  hostLocaleProvider = null,
   settingsBridge = null,
   recordDiag = () => {},
   lifecycleStates = new Map(),
@@ -183,11 +184,23 @@ function createRendererInjector({
     }
 
     const hostToken = crypto.randomBytes(24).toString('hex');
+    let persistedHostLocale = null;
+    if (typeof hostLocaleProvider === 'function') {
+      try {
+        const rawLocale = hostLocaleProvider();
+        if (typeof rawLocale === 'string' && rawLocale.trim()) {
+          persistedHostLocale = rawLocale.trim();
+        }
+      } catch (_localeErr) {
+        persistedHostLocale = null;
+      }
+    }
     const kernelConfig = {
       docGenId: state.docGenId,
       hostProfileId: profile.id || null,
       claimNonce: nonce || null,
       hostToken,
+      hostLocale: persistedHostLocale,
       extraNoTranslateAttributes: Array.isArray(profile.extraNoTranslateAttributes) ? profile.extraNoTranslateAttributes : [],
       uiAnchors: profile.uiAnchors || {},
       uiSurfaces: profile.uiSurfaces || {},
@@ -576,6 +589,38 @@ ${verified.source}
     return Promise.allSettled(tasks);
   }
 
+  function pushHostLocaleUpdate(locale, { excludeWcId = null } = {}) {
+    if (typeof locale !== 'string' || !locale.trim()) return Promise.resolve([]);
+    const cleanLocale = locale.trim();
+    const tasks = [];
+    for (const [wcId, contents] of webContentsByWcId.entries()) {
+      if (excludeWcId !== null && wcId === excludeWcId) continue;
+      if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) continue;
+      if (!kernelGenByWcId.has(wcId)) continue;
+      tasks.push(
+        enqueue(wcId, async () => {
+          if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return;
+          const genId = kernelGenByWcId.get(wcId);
+          const hostToken = hostTokensByWcId.get(wcId);
+          const latest = originResolver.getState(wcId);
+          if (!genId || !hostToken || !latest || latest.docGenId !== genId) return;
+          const curUrl = typeof contents.getURL === 'function' ? contents.getURL() : latest.pinnedUrl;
+          if (!originResolver.isAllowedUrl(curUrl)) return;
+          try {
+            await execInWorld(
+              contents,
+              `globalThis.__addonHostKernel && globalThis.__addonHostKernel.setHostLocale(${JSON.stringify(cleanLocale)}, ${JSON.stringify(hostToken)}, { persist: false })`,
+              `host-locale-push:${cleanLocale}`
+            );
+          } catch (err) {
+            recordDiag('warn', 'HOST_LOCALE_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+          }
+        })
+      );
+    }
+    return Promise.allSettled(tasks);
+  }
+
   function scheduleSync(contents) {
     if (!contents || typeof contents.id !== 'number') return Promise.resolve();
     if (!originResolver.isSessionAllowed(contents)) return Promise.resolve();
@@ -743,6 +788,7 @@ ${verified.source}
     attachWebContents,
     scheduleSync,
     pushSettingsUpdate,
+    pushHostLocaleUpdate,
     getTrustedSettingsBinding,
     getTrustedConfigBinding,
     getTrustedSecretsBinding,
