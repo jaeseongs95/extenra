@@ -157,12 +157,17 @@ function readThenableFn(val) {
   return typeof thenFn === 'function' ? thenFn : null;
 }
 
+function invokePromiseBrandProbe(target) {
+  // Throws synchronously: TypeError on non-Promise, or _PROMISE_BRAND_SENTINEL before PerformPromiseThen on native Promise.
+  void _ReflectApply(_PromiseProtoThen, target, [undefined, undefined]);
+}
+
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
   const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
   if (saved) {
     try {
-      _ReflectApply(_PromiseProtoThen, val, [undefined, undefined]);
+      invokePromiseBrandProbe(val);
       return false;
     } catch (probeErr) {
       return probeErr === _PROMISE_BRAND_SENTINEL;
