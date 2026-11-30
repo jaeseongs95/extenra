@@ -6,7 +6,17 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.12`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.13`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.13 주요 업데이트 (보안 감사 전 항목 하드닝 — `SEC-01`..`SEC-09`)
+
+- **보안 하드닝 (`ANTIGRAVITY_NATIVE_ADDON_HOST-I-0018`, 9 / 9 전량 조치)**:
+  - **Desktop Admin UI 및 시크릿 격리 (`SEC-01`)**: `host-settings-ui.js`를 `closed` Shadow DOM으로 전환하고 모든 조작 이벤트에 `ev.isTrusted === true`를 강제했습니다. 렌더러 IPC 스냅샷에서 평문 `token`·`pairingCode`를 완전 제거(`includeSecrets: false`, `hasPairingCode`만 노출)하고 페어링 코드 복사를 Main 전용 IPC(`HOST_ADMIN_COPY_REMOTE_PAIRING_CODE`)로 이관했습니다.
+  - **원격 웹 런타임 및 `GM_*` 격리 (`SEC-02`)**: `window[__remoteAddonHost_*]` 전역 노출을 제거(비공개 `WeakMap`, 중복 부트 시 `controller: null`)하고, `registerAddon()` 외부 등록 시 `trustLevel: 'restricted'` 강제 및 민감 권한 제거를 적용했습니다. 번들 진입 시 `GM_*`/`GM`을 비공개 클로저로 캡처한 뒤 전역 `GM_*`/`unsafeWindow` 14종을 마스킹하고 팩된 애드온 스코프에서도 `undefined` 섀도잉 처리했습니다.
+  - **MV3 저장소 격리 (`SEC-03`)**: MV3 `manifest.json`에 `permissions: ['storage']`를 선언하고 `chrome.storage.local` 어댑터를 도입했으며, Bearer 토큰과 `user-allowed-https-hosts` 정책의 `window.localStorage` 폴백을 완전 제거했습니다.
+  - **`@extenra/sdk` 경로 격리 및 AST 싱크 검사 (`SEC-04`, `SEC-09`)**: `packages/sdk/bin/ag-addon.js`에 무의존성 상대 경로 격리·심볼릭 링크 차단(`resolveContainedRelativePath`)과 `acorn` AST + 순수 정적 렉서·구분자 균형 싱크 검사기를 도입했습니다.
+  - **리다이렉트·CI 공급망·호스트 소유 네트워크 승인·이벤트 버스·상수시간 LAN 토큰 검증 (`SEC-05`..`SEC-09`)**: Standalone `GM_xmlhttpRequest` 수동 리다이렉트 홉별 검증 및 교차 출처 민감 헤더 제거, GitHub Actions 셸 인젝션 차단 및 커밋 SHA 고정, 동적 네트워크 승인의 `host-preferences.json` 이관, `host:*` 이벤트 네임스페이스 예약, `remote-lan-server.js`의 `crypto.timingSafeEqual` 검증을 일괄 적용했습니다.
+  - 전용 보안 회귀 테스트(`test/unit/v3313-security-audit-i0018.test.js`, `TC-SEC-01`..`TC-SEC-09`)를 추가했습니다.
 
 ## v3.3.12 주요 업데이트 (Main Process 선언적 Scope Action · `configBridge.invokeAction()` MCP 인증 상태·OAuth 연동)
 
