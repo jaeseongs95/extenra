@@ -140,6 +140,18 @@ function createSwappableBridgePort(kernelState) {
         ? p.writeConfigScope(pluginId, scopeId, rawJson, opts)
         : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
+    refreshConfigScope(pluginId, scopeId) {
+      const p = activePort();
+      return p && typeof p.refreshConfigScope === 'function'
+        ? p.refreshConfigScope(pluginId, scopeId)
+        : makeResolvedPromise({
+            ok: false,
+            scopeId: String(scopeId || ''),
+            hostRefreshed: false,
+            hostRefreshReason: 'ERR_REMOTE_HOST_DISPOSED',
+            reason: 'ERR_REMOTE_HOST_DISPOSED',
+          });
+    },
     netFetch(pluginId, url, init) {
       const p = activePort();
       return p && typeof p.netFetch === 'function'

@@ -143,6 +143,7 @@ function createAddonContextV3({
   isElementInsideIgnored,
   readConfigScope,
   writeConfigScope,
+  refreshConfigScope,
   hasConfigBridge,
   frozenConfigScopes,
   hasSettingsBridge,
@@ -818,6 +819,14 @@ function createAddonContextV3({
           assertActive();
           return writeConfigScope(scopeId, nextDataOrRawJson, opts);
         },
+        ...(typeof refreshConfigScope === 'function'
+          ? {
+              refresh(scopeId) {
+                assertActive();
+                return refreshConfigScope(scopeId);
+              },
+            }
+          : {}),
       })
     );
   }

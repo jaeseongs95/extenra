@@ -493,6 +493,29 @@ function createRemoteBridgeServer({
     };
   }
 
+  async function handleConfigRefreshRoute(res, payload, allowedCorsOrigin) {
+    if (!configBridge || typeof configBridge.refreshScopeForPlugin !== 'function') {
+      writeJsonResponse(res, 503, { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_BRIDGE_UNAVAILABLE', reason: 'ERR_CONFIG_BRIDGE_UNAVAILABLE' }, allowedCorsOrigin);
+      return;
+    }
+    const verified = resolveVerifiedPlugin(payload.pluginId);
+    if (!verified.ok) {
+      writeJsonResponse(res, 403, { ok: false, hostRefreshed: false, hostRefreshReason: verified.reason, reason: verified.reason }, allowedCorsOrigin);
+      return;
+    }
+    if (!verified.configBinding) {
+      writeJsonResponse(res, 403, { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' }, allowedCorsOrigin);
+      return;
+    }
+    const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
+    if (!scopeId) {
+      writeJsonResponse(res, 400, { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_INVALID_PAYLOAD', reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
+      return;
+    }
+    const result = await configBridge.refreshScopeForPlugin(verified.pluginId, verified.configBinding, scopeId);
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
+
   async function handleRequest(req, res) {
     const rawOrigin = req && req.headers ? req.headers.origin : null;
     const hasOriginHeader = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
@@ -665,8 +688,17 @@ function createRemoteBridgeServer({
       if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
         opts.expectedSha256 = payload.expectedSha256;
       }
-      const result = configBridge.writeScopeForPlugin(verified.pluginId, verified.configBinding, scopeId, rawJson, opts);
+      const writeFn =
+        typeof configBridge.writeScopeForPluginWithRefresh === 'function'
+          ? configBridge.writeScopeForPluginWithRefresh
+          : configBridge.writeScopeForPlugin;
+      const result = await writeFn(verified.pluginId, verified.configBinding, scopeId, rawJson, opts);
       writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      return;
+    }
+
+    if (pathname === '/v1/config/refresh') {
+      await handleConfigRefreshRoute(res, payload, allowedCorsOrigin);
       return;
     }
 

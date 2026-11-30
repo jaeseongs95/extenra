@@ -22,6 +22,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
+const { invokePostWriteRpc } = require('./config-post-write-rpc');
 
 const DEFAULT_MAX_BYTES = 262144;
 const MIN_MAX_BYTES = 1024;
@@ -1050,6 +1051,7 @@ function createConfigBridge({
   configScopes = {},
   reservedFilePaths = [],
   fsImpl = fs,
+  postWriteRpcRunner = invokePostWriteRpc,
   recordDiag = () => {},
 } = {}) {
   const scopeMap = new Map();
@@ -1125,6 +1127,69 @@ function createConfigBridge({
     }
   }
 
+  async function runPostWriteRpcForScope(pluginId, scopeId, hostScope) {
+    if (!hostScope || !hostScope.postWriteRpc) {
+      return { supported: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_UNSUPPORTED' };
+    }
+    try {
+      const rpcRes = await postWriteRpcRunner(hostScope.postWriteRpc);
+      const refreshed = Boolean(rpcRes && rpcRes.hostRefreshed === true);
+      const reason = refreshed ? null : (rpcRes && typeof rpcRes.hostRefreshReason === 'string' && rpcRes.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+      if (!refreshed) {
+        recordDiag('warn', 'CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED', `${pluginId}@${scopeId}: ${reason}`);
+      }
+      return { supported: true, hostRefreshed: refreshed, hostRefreshReason: reason };
+    } catch (_err) {
+      recordDiag('warn', 'CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED', `${pluginId}@${scopeId}: ERR_HOST_REFRESH_REQUEST_FAILED`);
+      return { supported: true, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED' };
+    }
+  }
+
+  async function writeScopeForPluginWithRefresh(pluginId, binding, scopeId, rawJson, opts = {}) {
+    const writeRes = writeScopeForPlugin(pluginId, binding, scopeId, rawJson, opts);
+    if (!writeRes || writeRes.ok !== true) {
+      return writeRes;
+    }
+    const hostScope = scopeMap.get(scopeId);
+    if (!hostScope || !hostScope.postWriteRpc) {
+      return writeRes;
+    }
+    const refreshRes = await runPostWriteRpcForScope(pluginId, scopeId, hostScope);
+    return {
+      ...writeRes,
+      hostRefreshed: refreshRes.hostRefreshed,
+      hostRefreshReason: refreshRes.hostRefreshReason,
+    };
+  }
+
+  async function refreshScopeForPlugin(pluginId, binding, scopeId) {
+    if (typeof scopeId !== 'string' || !scopeId) {
+      return { ok: false, scopeId: '', hostRefreshed: false, hostRefreshReason: 'ERR_INVALID_CONFIG_SCOPE_ID', reason: 'ERR_INVALID_CONFIG_SCOPE_ID' };
+    }
+    const pluginScope = resolvePluginScopeBinding(binding, scopeId);
+    if (!pluginScope) {
+      return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_NOT_DECLARED', reason: 'ERR_CONFIG_SCOPE_NOT_DECLARED' };
+    }
+    if (pluginScope.access !== 'rw') {
+      return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_READ_ONLY', reason: 'ERR_CONFIG_SCOPE_READ_ONLY' };
+    }
+    const hostScope = scopeMap.get(scopeId);
+    if (!hostScope) {
+      return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED', reason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED' };
+    }
+    if (hostScope.kind !== 'file' || hostScope.access !== 'rw') {
+      return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_READ_ONLY', reason: 'ERR_CONFIG_SCOPE_READ_ONLY' };
+    }
+    const refreshRes = await runPostWriteRpcForScope(pluginId, scopeId, hostScope);
+    return {
+      ok: refreshRes.hostRefreshed,
+      scopeId,
+      hostRefreshed: refreshRes.hostRefreshed,
+      hostRefreshReason: refreshRes.hostRefreshReason,
+      reason: refreshRes.hostRefreshed ? null : refreshRes.hostRefreshReason,
+    };
+  }
+
   function getStatus() {
     return {
       scopeCount: scopeMap.size,
@@ -1140,6 +1205,8 @@ function createConfigBridge({
   return Object.freeze({
     readScopeForPlugin,
     writeScopeForPlugin,
+    writeScopeForPluginWithRefresh,
+    refreshScopeForPlugin,
     getStatus,
   });
 }

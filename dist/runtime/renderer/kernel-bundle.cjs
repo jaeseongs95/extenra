@@ -9257,6 +9257,7 @@ function createAddonContextV3({
   isElementInsideIgnored,
   readConfigScope,
   writeConfigScope,
+  refreshConfigScope,
   hasConfigBridge,
   frozenConfigScopes,
   hasSettingsBridge,
@@ -9932,6 +9933,14 @@ function createAddonContextV3({
           assertActive();
           return writeConfigScope(scopeId, nextDataOrRawJson, opts);
         },
+        ...(typeof refreshConfigScope === 'function'
+          ? {
+              refresh(scopeId) {
+                assertActive();
+                return refreshConfigScope(scopeId);
+              },
+            }
+          : {}),
       })
     );
   }
@@ -10133,6 +10142,7 @@ const HOST_BRIDGE_PORT_REQUIRED_METHODS = _ObjectFreeze([
 const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'readConfigScope',
   'writeConfigScope',
+  'refreshConfigScope',
   'getHostAdminState',
   'setRemoteAddonPreference',
   'setHostLocale',
@@ -10177,6 +10187,7 @@ function wrapHostBridgePort(candidate) {
   const fnPing = candidate.ping;
   const fnReadConfigScope = typeof candidate.readConfigScope === 'function' ? candidate.readConfigScope : null;
   const fnWriteConfigScope = typeof candidate.writeConfigScope === 'function' ? candidate.writeConfigScope : null;
+  const fnRefreshConfigScope = typeof candidate.refreshConfigScope === 'function' ? candidate.refreshConfigScope : null;
   const fnGetHostAdminState = typeof candidate.getHostAdminState === 'function' ? candidate.getHostAdminState : null;
   const fnSetRemoteAddonPreference =
     typeof candidate.setRemoteAddonPreference === 'function' ? candidate.setRemoteAddonPreference : null;
@@ -10221,6 +10232,11 @@ function wrapHostBridgePort(candidate) {
   if (fnWriteConfigScope) {
     wrapped.writeConfigScope = function writeConfigScope(pluginId, scopeId, rawJson, opts) {
       return _ReflectApply(fnWriteConfigScope, candidate, [pluginId, scopeId, rawJson, opts]);
+    };
+  }
+  if (fnRefreshConfigScope) {
+    wrapped.refreshConfigScope = function refreshConfigScope(pluginId, scopeId) {
+      return _ReflectApply(fnRefreshConfigScope, candidate, [pluginId, scopeId]);
     };
   }
   if (fnGetHostAdminState) {
@@ -14097,6 +14113,41 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       });
     };
 
+    const refreshConfigScope = (scopeId) => {
+      assertActive();
+      if (!hasConfigBridge) {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+      }
+      if (typeof scopeId !== 'string' || !scopeId) {
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+      }
+      const boundScopes = _MapGet(pluginConfigScopes, pluginId);
+      const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
+      if (!scopeEntry) {
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+      }
+      if (scopeEntry.access !== 'rw') {
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
+      }
+      if (!hostBridge || typeof hostBridge.refreshConfigScope !== 'function') {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_REFRESH_UNAVAILABLE'));
+      }
+      return safeResolveAndThen(hostBridge.refreshConfigScope(pluginId, scopeId), (res) => {
+        if (res && typeof res === 'object') {
+          return deepFreezeClone(res);
+        }
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            scopeId,
+            hostRefreshed: false,
+            hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+            reason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+          })
+        );
+      });
+    };
+
     const addManagedListenerFn = (target, type, listener, opts) => {
       assertActive();
       if (!target || typeof target.addEventListener !== 'function') {
@@ -14242,6 +14293,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       isElementInsideIgnored: isIgnoredFn,
       readConfigScope,
       writeConfigScope,
+      refreshConfigScope,
       hasConfigBridge,
       frozenConfigScopes,
       hasSettingsBridge,
@@ -14295,6 +14347,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       saveSettings: saveSettingsFn,
       readConfigScope,
       writeConfigScope,
+      refreshConfigScope,
     });
 
     return handle;
