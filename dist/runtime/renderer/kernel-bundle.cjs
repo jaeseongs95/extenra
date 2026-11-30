@@ -1229,12 +1229,13 @@ module.exports = {
 'use strict';
 
 /**
- * Shared-world (World 998) Promise & Thenable Primordial Guard (D-0013 / R1-F2 / R2-F3).
+ * Shared-world (World 998) Promise & Thenable Primordial Guard (D-0013 / R1-F2 / R2-F3 / R3-F1).
  *
  * Captures native Promise & Object/Reflect primordials at module load BEFORE any plugin
  * executes, so host async runners, service-bus calls, event/settings callbacks, and bridge
  * wrappers remain immune to global Promise.prototype.then/catch/finally/constructor,
- * Promise.resolve/reject, Promise[Symbol.species], and Object.prototype.then pollution.
+ * Promise.prototype[Symbol.toStringTag], Promise.resolve/reject, Promise[Symbol.species],
+ * and Object.prototype.then pollution.
  */
 
 const _Error = Error;
@@ -1243,16 +1244,19 @@ const _PromisePrototype = Promise.prototype;
 const _PromiseProtoThen = Promise.prototype.then;
 const _PromiseThen = Function.prototype.call.bind(_PromiseProtoThen);
 const _ReflectApply = Reflect.apply;
+const _ObjectPrototype = Object.prototype;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectProtoToString = Object.prototype.toString;
+const _ObjectProtoIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
+
+const MAX_RESOLVE_DEPTH = 64;
 
 function makeDataDesc(value, writable, enumerable, configurable) {
   const desc = _ObjectCreate(null);
@@ -1263,28 +1267,60 @@ function makeDataDesc(value, writable, enumerable, configurable) {
   return desc;
 }
 
+// F1-b: Unforgeable [[PromiseState]] brand probe via ECMA-262 27.2.5.4 Step 2 (IsPromise) ->
+// Step 3 (SpeciesConstructor) -> Step 4 (NewPromiseCapability) BEFORE Step 5 (PerformPromiseThen).
+// Throws _PROMISE_BRAND_SENTINEL before any reaction is attached, immune to Symbol.toStringTag spoofing.
+const _PROMISE_BRAND_SENTINEL = _ObjectCreate(null);
+const _PROMISE_BRAND_PROBE_CTOR = _ObjectCreate(null);
+if (_SymbolSpecies) {
+  _ObjectDefineProperty(
+    _PROMISE_BRAND_PROBE_CTOR,
+    _SymbolSpecies,
+    makeDataDesc(
+      function PromiseBrandProbe() {
+        throw _PROMISE_BRAND_SENTINEL;
+      },
+      false,
+      false,
+      false
+    )
+  );
+}
+
+function isPromiseSpeciesUnpoisoned() {
+  if (!_SymbolSpecies) return true;
+  const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
+  return Boolean(speciesDesc && speciesDesc.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
+}
+
 function isNonExtensiblePromiseSpeciesSafe(p) {
   if (_ObjectHasOwn(p, 'constructor')) {
     const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    return Boolean(ownDesc && !ownDesc.get && !ownDesc.set && ownDesc.value === undefined);
+    if (!ownDesc || ownDesc.get || ownDesc.set) return false;
+    if (ownDesc.value === undefined) return true;
+    return ownDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
+  }
+  const proto = _ObjectGetPrototypeOf(p);
+  if (proto === null) {
+    return true;
+  }
+  if (proto !== _PromisePrototype) {
+    return false;
   }
   const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  const speciesDesc = _SymbolSpecies ? _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) : null;
-  return Boolean(
-    protoDesc &&
-      !protoDesc.get &&
-      !protoDesc.set &&
-      protoDesc.value === _Promise &&
-      (!_SymbolSpecies || (speciesDesc && speciesDesc.get === _OrigPromiseSpeciesGetter && !speciesDesc.set))
-  );
+  return Boolean(protoDesc && !protoDesc.get && !protoDesc.set && protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned());
 }
 
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
-    _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
-    return;
+    try {
+      _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
+      return;
+    } catch (_e) {
+      // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
+    }
   }
-  // R4-BLK-01: Non-extensible Promise — fail closed unless constructor & Promise[Symbol.species] are provably unpoisoned.
+  // R4-BLK-01: Non-extensible or non-configurable Promise — fail closed unless species is provably unpoisoned.
   if (isNonExtensiblePromiseSpeciesSafe(p)) {
     return;
   }
@@ -1292,13 +1328,210 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
 }
 
 function shadowThenableOnResolvedValue(val) {
-  // R5-BLK-01 / R6-BLK-01: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
+  // R5-BLK-01 / R6-BLK-01 / F1-d: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
   // so ECMA-262 Promise Resolve Functions & caller `await` never walk `Object.prototype.then`,
   // without throwing TypeError on frozen/sealed/non-extensible values.
   if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
     _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
   }
   return val;
+}
+
+function hasCustomProtoThen(val) {
+  let cur = val;
+  let hops = 0;
+  while (cur !== null && cur !== _ObjectPrototype && hops < MAX_RESOLVE_DEPTH) {
+    if (_ObjectHasOwn(cur, 'then')) return true;
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+  return false;
+}
+
+function readThenableFn(val) {
+  // F1-d: When Object.prototype.then is polluted, ignore inheritance solely from Object.prototype
+  // so normal host/plugin objects are never misclassified as hanging/throwing thenables.
+  if (_ObjectHasOwn(_ObjectPrototype, 'then') && !hasCustomProtoThen(val)) {
+    return null;
+  }
+  const thenFn = val.then;
+  return typeof thenFn === 'function' ? thenFn : null;
+}
+
+function isNativePromise(val) {
+  if (val === null || typeof val !== 'object') return false;
+  if (_SymbolSpecies && _ObjectIsExtensible(val)) {
+    let hadOwnCtor = false;
+    let prevCtorDesc = null;
+    let patched = false;
+    try {
+      hadOwnCtor = _ObjectHasOwn(val, 'constructor');
+      if (hadOwnCtor) {
+        prevCtorDesc = _ObjectGetOwnPropertyDescriptor(val, 'constructor');
+      }
+      _ObjectDefineProperty(val, 'constructor', makeDataDesc(_PROMISE_BRAND_PROBE_CTOR, true, false, true));
+      patched = true;
+    } catch (_defineErr) {
+      patched = false;
+    }
+    if (patched) {
+      try {
+        _ReflectApply(_PromiseProtoThen, val, [undefined, undefined]);
+        return false;
+      } catch (probeErr) {
+        return probeErr === _PROMISE_BRAND_SENTINEL;
+      } finally {
+        try {
+          if (hadOwnCtor && prevCtorDesc) {
+            _ObjectDefineProperty(val, 'constructor', prevCtorDesc);
+          } else {
+            delete val.constructor;
+          }
+        } catch (_restoreErr) {}
+      }
+    }
+  }
+  // Fallback for non-extensible objects or non-configurable own constructor: never trust Symbol.toStringTag.
+  try {
+    return _ObjectProtoIsPrototypeOf(_PromisePrototype, val);
+  } catch (_e) {
+    return false;
+  }
+}
+
+function attachNativeRaw(nativePromise, onFulfilled, onRejected) {
+  let hadOwnCtor = false;
+  let prevCtorDesc = null;
+  let patchedCtor = false;
+  if (_ObjectIsExtensible(nativePromise)) {
+    try {
+      hadOwnCtor = _ObjectHasOwn(nativePromise, 'constructor');
+      if (hadOwnCtor) {
+        prevCtorDesc = _ObjectGetOwnPropertyDescriptor(nativePromise, 'constructor');
+      }
+      _ObjectDefineProperty(nativePromise, 'constructor', makeDataDesc(undefined, true, false, true));
+      patchedCtor = true;
+    } catch (_e) {
+      patchedCtor = false;
+    }
+  }
+  if (!patchedCtor && !isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
+    onRejected(new _Error('ERR_PROMISE_UNSAFE'));
+    return;
+  }
+  try {
+    _ReflectApply(_PromiseProtoThen, nativePromise, [onFulfilled, onRejected]);
+  } catch (attachErr) {
+    onRejected(attachErr);
+  } finally {
+    if (patchedCtor) {
+      try {
+        if (hadOwnCtor && prevCtorDesc) {
+          _ObjectDefineProperty(nativePromise, 'constructor', prevCtorDesc);
+        } else {
+          delete nativePromise.constructor;
+        }
+      } catch (_e) {}
+    }
+  }
+}
+
+// F1-a & F1-c: Unified recursive unwrapper for native Promises and custom thenables.
+// Never passes an unhardened native Promise or Object.prototype.then-inherited object to resolve(),
+// and recursively observes rejecting native Promises resolved inside custom thenables.
+function unwrapThenableChain(val, onValue, onError, depth = 0) {
+  if (depth > MAX_RESOLVE_DEPTH) {
+    onError(new _Error('ERR_PROMISE_RESOLUTION_DEPTH'));
+    return;
+  }
+  if (val !== null && (typeof val === 'object' || typeof val === 'function')) {
+    if (isNativePromise(val)) {
+      attachNativeRaw(
+        val,
+        (innerVal) => unwrapThenableChain(innerVal, onValue, onError, depth + 1),
+        (innerErr) => onError(innerErr)
+      );
+      return;
+    }
+    let thenFn = null;
+    try {
+      thenFn = readThenableFn(val);
+    } catch (getterErr) {
+      onError(getterErr);
+      return;
+    }
+    if (typeof thenFn === 'function') {
+      let settled = false;
+      try {
+        _ReflectApply(thenFn, val, [
+          (v) => {
+            if (settled) return;
+            settled = true;
+            unwrapThenableChain(v, onValue, onError, depth + 1);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            onError(err);
+          },
+        ]);
+      } catch (thenErr) {
+        if (!settled) {
+          settled = true;
+          onError(thenErr);
+        }
+      }
+      return;
+    }
+  }
+  onValue(val);
+}
+
+function resolveSafely(resolve, reject, val, depth = 0) {
+  unwrapThenableChain(
+    val,
+    (v) => resolve(shadowThenableOnResolvedValue(v)),
+    (err) => reject(err),
+    depth
+  );
+}
+
+function settleWithHandler(resolve, reject, handler, value, isRejection) {
+  if (typeof handler === 'function') {
+    try {
+      const out = handler(value);
+      resolveSafely(resolve, reject, out, 0);
+    } catch (cbErr) {
+      reject(cbErr);
+    }
+    return;
+  }
+  if (isRejection) {
+    reject(value);
+  } else {
+    resolveSafely(resolve, reject, value, 0);
+  }
+}
+
+function observeThenableChain(val, onFulfilled, onRejected, resolve, reject, depth) {
+  unwrapThenableChain(
+    val,
+    (v) => settleWithHandler(resolve, reject, onFulfilled, v, false),
+    (err) => settleWithHandler(resolve, reject, onRejected, err, true),
+    depth
+  );
+}
+
+function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
+  return hardenReturnedPromise(
+    new _Promise((resolve, reject) => {
+      attachNativeRaw(
+        nativePromise,
+        (v) => observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1),
+        (err) => settleWithHandler(resolve, reject, onRejected, err, true)
+      );
+    })
+  );
 }
 
 function hardenReturnedPromise(p) {
@@ -1308,7 +1541,7 @@ function hardenReturnedPromise(p) {
     'then',
     makeDataDesc(
       function safeThen(onFulfilled, onRejected) {
-        return hardenReturnedPromise(_PromiseThen(p, onFulfilled, onRejected));
+        return attachNativePromiseHandlers(p, onFulfilled, onRejected);
       },
       true,
       false,
@@ -1322,7 +1555,7 @@ function hardenReturnedPromise(p) {
     'catch',
     makeDataDesc(
       function safeCatch(onRejected) {
-        return hardenReturnedPromise(_PromiseThen(p, undefined, onRejected));
+        return attachNativePromiseHandlers(p, undefined, onRejected);
       },
       true,
       false,
@@ -1336,19 +1569,27 @@ function hardenReturnedPromise(p) {
     makeDataDesc(
       function safeFinally(onFinally) {
         if (typeof onFinally !== 'function') {
-          return hardenReturnedPromise(_PromiseThen(p, onFinally, onFinally));
+          return attachNativePromiseHandlers(p, onFinally, onFinally);
         }
         const settled = new _Promise((resolve, reject) => {
-          _PromiseThen(
+          attachNativeRaw(
             p,
             (val) => {
               try {
                 const finRet = onFinally();
-                if (isNativePromise(finRet)) {
-                  pinSafePromiseConstructor(finRet);
-                  _PromiseThen(finRet, () => resolve(shadowThenableOnResolvedValue(val)), reject);
-                } else {
-                  resolve(shadowThenableOnResolvedValue(val));
+                const obs = observeAsyncValue(
+                  finRet,
+                  () => {
+                    resolveSafely(resolve, reject, val, 0);
+                    return undefined;
+                  },
+                  (finErr) => {
+                    reject(finErr);
+                    return undefined;
+                  }
+                );
+                if (!obs.isAsync) {
+                  resolveSafely(resolve, reject, val, 0);
                 }
               } catch (err) {
                 reject(err);
@@ -1357,10 +1598,18 @@ function hardenReturnedPromise(p) {
             (reason) => {
               try {
                 const finRet = onFinally();
-                if (isNativePromise(finRet)) {
-                  pinSafePromiseConstructor(finRet);
-                  _PromiseThen(finRet, () => reject(reason), reject);
-                } else {
+                const obs = observeAsyncValue(
+                  finRet,
+                  () => {
+                    reject(reason);
+                    return undefined;
+                  },
+                  (finErr) => {
+                    reject(finErr);
+                    return undefined;
+                  }
+                );
+                if (!obs.isAsync) {
                   reject(reason);
                 }
               } catch (err) {
@@ -1380,19 +1629,10 @@ function hardenReturnedPromise(p) {
   return p;
 }
 
-function isNativePromise(val) {
-  if (val === null || typeof val !== 'object') return false;
-  try {
-    return _ObjectGetPrototypeOf(val) === _PromisePrototype || _ReflectApply(_ObjectProtoToString, val, []) === '[object Promise]';
-  } catch (_e) {
-    return false;
-  }
-}
-
 function makeResolvedPromise(val) {
   return hardenReturnedPromise(
-    new _Promise((resolve) => {
-      resolve(isNativePromise(val) ? val : shadowThenableOnResolvedValue(val));
+    new _Promise((resolve, reject) => {
+      resolveSafely(resolve, reject, val, 0);
     })
   );
 }
@@ -1405,64 +1645,6 @@ function makeRejectedPromise(err) {
   );
 }
 
-function settleWithHandler(resolve, reject, handler, value, isRejection) {
-  if (typeof handler === 'function') {
-    try {
-      const out = handler(value);
-      resolve(isNativePromise(out) ? out : shadowThenableOnResolvedValue(out));
-    } catch (cbErr) {
-      reject(cbErr);
-    }
-    return;
-  }
-  if (isRejection) {
-    reject(value);
-  } else {
-    resolve(isNativePromise(value) ? value : shadowThenableOnResolvedValue(value));
-  }
-}
-
-function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
-  return hardenReturnedPromise(
-    new _Promise((resolve, reject) => {
-      let hadOwnCtor = false;
-      let prevCtorDesc = null;
-      let patchedCtor = false;
-      if (_ObjectIsExtensible(nativePromise)) {
-        try {
-          hadOwnCtor = _ObjectHasOwn(nativePromise, 'constructor');
-          if (hadOwnCtor) {
-            prevCtorDesc = _ObjectGetOwnPropertyDescriptor(nativePromise, 'constructor');
-          }
-          _ObjectDefineProperty(nativePromise, 'constructor', makeDataDesc(undefined, true, false, true));
-          patchedCtor = true;
-        } catch (_e) {}
-      } else if (!isNonExtensiblePromiseSpeciesSafe(nativePromise)) {
-        settleWithHandler(resolve, reject, onRejected, new _Error('ERR_PROMISE_UNSAFE'), true);
-        return;
-      }
-      try {
-        _ReflectApply(_PromiseProtoThen, nativePromise, [
-          (v) => settleWithHandler(resolve, reject, onFulfilled, v, false),
-          (err) => settleWithHandler(resolve, reject, onRejected, err, true),
-        ]);
-      } catch (attachErr) {
-        settleWithHandler(resolve, reject, onRejected, attachErr, true);
-      } finally {
-        if (patchedCtor) {
-          try {
-            if (hadOwnCtor && prevCtorDesc) {
-              _ObjectDefineProperty(nativePromise, 'constructor', prevCtorDesc);
-            } else {
-              delete nativePromise.constructor;
-            }
-          } catch (_e) {}
-        }
-      }
-    })
-  );
-}
-
 function observeAsyncValue(val, onFulfilled, onRejected) {
   if (isNativePromise(val)) {
     return { isAsync: true, promise: attachNativePromiseHandlers(val, onFulfilled, onRejected) };
@@ -1470,7 +1652,7 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
   if (val !== null && (typeof val === 'object' || typeof val === 'function')) {
     let thenFn = null;
     try {
-      thenFn = val.then;
+      thenFn = readThenableFn(val);
     } catch (getterErr) {
       if (typeof onRejected === 'function') {
         try {
@@ -1490,7 +1672,7 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
               (v) => {
                 if (settled) return;
                 settled = true;
-                settleWithHandler(resolve, reject, onFulfilled, v, false);
+                observeThenableChain(v, onFulfilled, onRejected, resolve, reject, 1);
               },
               (err) => {
                 if (settled) return;
@@ -6189,6 +6371,7 @@ module.exports = {
  */
 
 const { buildOverlayChrome } = require('./ui-schema-renderer');
+const { _Promise, hardenReturnedPromise } = require('./promise-safe');
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -6500,7 +6683,7 @@ function createToastAndDialogManager(
   }
 
   function openSimpleDialog(pluginMeta, mode, opts = {}) {
-    return new Promise((resolve) => {
+    return hardenReturnedPromise(new _Promise((resolve) => {
       const prevFocus = doc.activeElement || null;
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
@@ -6643,7 +6826,7 @@ function createToastAndDialogManager(
           inputEl.focus();
         } catch (_e) {}
       }
-    });
+    }));
   }
 
   function confirm(pluginMeta, opts) {
@@ -7097,6 +7280,7 @@ module.exports = {
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
+const { makeResolvedPromise, makeRejectedPromise } = require('./promise-safe');
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectEntries = Object.entries;
@@ -7197,92 +7381,113 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage' } = {}) {
     const bucket = getBucket(pluginId, namespace);
 
     return _ObjectFreeze({
-      async get(key) {
-        assertActive();
-        if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-          throw new Error('ERR_INVALID_STORAGE_KEY');
-        }
-        const rec = _MapGet(bucket.map, key);
-        if (!rec) return undefined;
-        if (rec.exp !== null && rec.exp <= Date.now()) {
-          _MapDelete(bucket.map, key);
-          persistBucket(bucket);
-          return undefined;
-        }
-        return sanitizeBusPayload(rec.v);
-      },
-
-      async set(key, value, opts = {}) {
-        assertActive();
-        if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-          throw new Error('ERR_INVALID_STORAGE_KEY');
-        }
-        const cleanVal = sanitizeBusPayload(value);
-        const serialized = JSON.stringify(cleanVal);
-        if (serialized && serialized.length > maxBytes) {
-          throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
-        }
-        const ttlMs = opts && Number.isFinite(Number(opts.ttlMs)) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : null;
-        const exp = ttlMs ? Date.now() + ttlMs : null;
-        const now = Date.now();
-        // NB-04: Enforce total bucket serialized byte quota across all live keys
-        const projected = {};
-        _MapForEach(bucket.map, (rec, existingKey) => {
-          if (existingKey === key) return;
-          if (rec.exp !== null && rec.exp <= now) return;
-          projected[existingKey] = rec;
-        });
-        projected[key] = { v: cleanVal, exp };
-        const totalSerialized = JSON.stringify(projected);
-        if (totalSerialized && totalSerialized.length > maxBytes) {
-          throw new Error('ERR_STORAGE_QUOTA_EXCEEDED');
-        }
-        const prevRec = _MapGet(bucket.map, key);
-        const oldValue = prevRec && (prevRec.exp === null || prevRec.exp > now) ? sanitizeBusPayload(prevRec.v) : undefined;
-        _MapSet(bucket.map, key, { v: cleanVal, exp });
-        persistBucket(bucket);
-        emitChange(bucket, { key, oldValue, newValue: sanitizeBusPayload(cleanVal) });
-        return true;
-      },
-
-      async delete(key) {
-        assertActive();
-        if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
-          throw new Error('ERR_INVALID_STORAGE_KEY');
-        }
-        const prev = _MapGet(bucket.map, key);
-        const existed = _MapDelete(bucket.map, key);
-        if (existed) {
-          persistBucket(bucket);
-          emitChange(bucket, { key, oldValue: prev ? sanitizeBusPayload(prev.v) : undefined, newValue: undefined });
-        }
-        return existed;
-      },
-
-      async keys() {
-        assertActive();
-        const now = Date.now();
-        const out = [];
-        const expired = [];
-        _MapForEach(bucket.map, (rec, k) => {
-          if (rec.exp !== null && rec.exp <= now) {
-            expired[expired.length] = k;
-          } else {
-            out[out.length] = k;
+      get(key) {
+        try {
+          assertActive();
+          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
+            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
           }
-        });
-        for (let i = 0; i < expired.length; i += 1) {
-          _MapDelete(bucket.map, expired[i]);
+          const rec = _MapGet(bucket.map, key);
+          if (!rec) return makeResolvedPromise(undefined);
+          if (rec.exp !== null && rec.exp <= Date.now()) {
+            _MapDelete(bucket.map, key);
+            persistBucket(bucket);
+            return makeResolvedPromise(undefined);
+          }
+          return makeResolvedPromise(sanitizeBusPayload(rec.v));
+        } catch (err) {
+          return makeRejectedPromise(err);
         }
-        if (expired.length > 0) persistBucket(bucket);
-        return out;
       },
 
-      async clear() {
-        assertActive();
-        _MapClear(bucket.map);
-        persistBucket(bucket);
-        emitChange(bucket, { key: '*', oldValue: undefined, newValue: undefined });
+      set(key, value, opts = {}) {
+        try {
+          assertActive();
+          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
+            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
+          }
+          const cleanVal = sanitizeBusPayload(value);
+          const serialized = JSON.stringify(cleanVal);
+          if (serialized && serialized.length > maxBytes) {
+            return makeRejectedPromise(new Error('ERR_STORAGE_QUOTA_EXCEEDED'));
+          }
+          const ttlMs = opts && Number.isFinite(Number(opts.ttlMs)) && Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : null;
+          const exp = ttlMs ? Date.now() + ttlMs : null;
+          const now = Date.now();
+          // NB-04: Enforce total bucket serialized byte quota across all live keys
+          const projected = {};
+          _MapForEach(bucket.map, (rec, existingKey) => {
+            if (existingKey === key) return;
+            if (rec.exp !== null && rec.exp <= now) return;
+            projected[existingKey] = rec;
+          });
+          projected[key] = { v: cleanVal, exp };
+          const totalSerialized = JSON.stringify(projected);
+          if (totalSerialized && totalSerialized.length > maxBytes) {
+            return makeRejectedPromise(new Error('ERR_STORAGE_QUOTA_EXCEEDED'));
+          }
+          const prevRec = _MapGet(bucket.map, key);
+          const oldValue = prevRec && (prevRec.exp === null || prevRec.exp > now) ? sanitizeBusPayload(prevRec.v) : undefined;
+          _MapSet(bucket.map, key, { v: cleanVal, exp });
+          persistBucket(bucket);
+          emitChange(bucket, { key, oldValue, newValue: sanitizeBusPayload(cleanVal) });
+          return makeResolvedPromise(true);
+        } catch (err) {
+          return makeRejectedPromise(err);
+        }
+      },
+
+      delete(key) {
+        try {
+          assertActive();
+          if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
+            return makeRejectedPromise(new Error('ERR_INVALID_STORAGE_KEY'));
+          }
+          const prev = _MapGet(bucket.map, key);
+          const existed = _MapDelete(bucket.map, key);
+          if (existed) {
+            persistBucket(bucket);
+            emitChange(bucket, { key, oldValue: prev ? sanitizeBusPayload(prev.v) : undefined, newValue: undefined });
+          }
+          return makeResolvedPromise(existed);
+        } catch (err) {
+          return makeRejectedPromise(err);
+        }
+      },
+
+      keys() {
+        try {
+          assertActive();
+          const now = Date.now();
+          const out = [];
+          const expired = [];
+          _MapForEach(bucket.map, (rec, k) => {
+            if (rec.exp !== null && rec.exp <= now) {
+              expired[expired.length] = k;
+            } else {
+              out[out.length] = k;
+            }
+          });
+          for (let i = 0; i < expired.length; i += 1) {
+            _MapDelete(bucket.map, expired[i]);
+          }
+          if (expired.length > 0) persistBucket(bucket);
+          return makeResolvedPromise(out);
+        } catch (err) {
+          return makeRejectedPromise(err);
+        }
+      },
+
+      clear() {
+        try {
+          assertActive();
+          _MapClear(bucket.map);
+          persistBucket(bucket);
+          emitChange(bucket, { key: '*', oldValue: undefined, newValue: undefined });
+          return makeResolvedPromise(undefined);
+        } catch (err) {
+          return makeRejectedPromise(err);
+        }
       },
 
       onDidChange(cb) {
@@ -9662,7 +9867,7 @@ function createAddonContextV3({
       _ObjectFreeze({
         fetch(url, init = {}) {
           assertActive();
-          return hostBridge.netFetch(pluginId, url, init);
+          return makeResolvedPromise(hostBridge.netFetch(pluginId, url, init));
         },
       })
     );
@@ -10126,6 +10331,7 @@ module.exports = {
  */
 
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
+const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
 
 const NAV_ATTR = 'data-addon-host-admin-nav';
 const PLUGIN_NAV_ATTR = 'data-addon-host-plugin-settings-nav';
@@ -11740,108 +11946,144 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return ok;
   }
 
-  async function handleConfigureBridge(patch, t) {
-    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function') return;
-    if (bridgeBusy) return;
+  function runBridgePromiseSafe(invokeFn, onResolved, onFailed) {
+    let callVal;
+    try {
+      callVal = invokeFn();
+    } catch (err) {
+      return makeResolvedPromise(onFailed(err));
+    }
+    return safeResolveAndThen(callVal, onResolved, onFailed);
+  }
+
+  function handleConfigureBridge(patch, t) {
+    if (!hostBridge || typeof hostBridge.configureRemoteBridge !== 'function' || bridgeBusy) {
+      return makeResolvedPromise(undefined);
+    }
     bridgeBusy = true;
     lastError = null;
     renderPanel();
-    try {
-      const res = await Promise.resolve(hostBridge.configureRemoteBridge(patch));
-      if (res && res.state) {
-        lastState = res.state;
-        bridgeDraft = null;
-      }
-      if (res && res.ok === true) {
-        flashMessage = t.bridgeSaved;
-        clearFlashLater();
-      } else {
-        lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       bridgeBusy = false;
       if (!disposed && isOpen) renderPanel();
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.configureRemoteBridge(patch),
+      (res) => {
+        if (res && res.state) {
+          lastState = res.state;
+          bridgeDraft = null;
+        }
+        if (res && res.ok === true) {
+          flashMessage = t.bridgeSaved;
+          clearFlashLater();
+        } else {
+          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
-  async function handleRotateBridgeToken(t) {
-    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function') return;
-    if (bridgeBusy) return;
+  function handleRotateBridgeToken(t) {
+    if (!hostBridge || typeof hostBridge.rotateRemoteBridgeToken !== 'function' || bridgeBusy) {
+      return makeResolvedPromise(undefined);
+    }
     bridgeBusy = true;
     lastError = null;
     renderPanel();
-    try {
-      const res = await Promise.resolve(hostBridge.rotateRemoteBridgeToken());
-      if (res && res.state) {
-        lastState = res.state;
-        bridgeDraft = null;
-      }
-      if (res && res.ok === true) {
-        flashMessage = t.bridgeTokenRotated;
-        clearFlashLater();
-      } else {
-        lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       bridgeBusy = false;
       if (!disposed && isOpen) renderPanel();
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.rotateRemoteBridgeToken(),
+      (res) => {
+        if (res && res.state) {
+          lastState = res.state;
+          bridgeDraft = null;
+        }
+        if (res && res.ok === true) {
+          flashMessage = t.bridgeTokenRotated;
+          clearFlashLater();
+        } else {
+          lastError = `${t.bridgeSaveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.bridgeSaveError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
-  async function handleRebuildBundle(t) {
-    if (!hostBridge || typeof hostBridge.rebuildRemoteBundle !== 'function') return;
-    if (rebuildBusy) return;
+  function handleRebuildBundle(t) {
+    if (!hostBridge || typeof hostBridge.rebuildRemoteBundle !== 'function' || rebuildBusy) {
+      return makeResolvedPromise(undefined);
+    }
     rebuildBusy = true;
     lastError = null;
     renderPanel();
-    try {
-      const res = await Promise.resolve(hostBridge.rebuildRemoteBundle());
-      if (res && res.state) {
-        lastState = res.state;
-      }
-      if (res && res.ok === true) {
-        flashMessage = `${t.rebuildSuccess}${res.buildSha8 ? ` (${res.buildSha8})` : ''}`;
-        clearFlashLater();
-      } else {
-        lastError = `${t.rebuildError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.rebuildError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       rebuildBusy = false;
       if (!disposed && isOpen) renderPanel();
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.rebuildRemoteBundle(),
+      (res) => {
+        if (res && res.state) {
+          lastState = res.state;
+        }
+        if (res && res.ok === true) {
+          flashMessage = `${t.rebuildSuccess}${res.buildSha8 ? ` (${res.buildSha8})` : ''}`;
+          clearFlashLater();
+        } else {
+          lastError = `${t.rebuildError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.rebuildError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
-  async function handleToggleRemote(addon, nextEnabled, t) {
-    if (!hostBridge || typeof hostBridge.setRemoteAddonPreference !== 'function') return;
-    if (pendingToggleIds.has(addon.pluginId)) return;
-
+  function handleToggleRemote(addon, nextEnabled, t) {
+    if (!hostBridge || typeof hostBridge.setRemoteAddonPreference !== 'function' || pendingToggleIds.has(addon.pluginId)) {
+      return makeResolvedPromise(undefined);
+    }
     pendingToggleIds.add(addon.pluginId);
     lastError = null;
     renderPanel();
-
-    try {
-      const res = await Promise.resolve(hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled));
-      if (res && res.ok === true && res.state) {
-        lastState = res.state;
-        flashMessage = t.remotePrefsSaved;
-        clearFlashLater();
-      } else {
-        lastError = `${t.saveError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-    } catch (err) {
-      lastError = `${t.saveError}${err && err.message ? ` (${err.message})` : ''}`;
-    } finally {
+    const finish = () => {
       pendingToggleIds.delete(addon.pluginId);
       if (!disposed && isOpen) {
         renderPanel();
       }
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled),
+      (res) => {
+        if (res && res.ok === true && res.state) {
+          lastState = res.state;
+          flashMessage = t.remotePrefsSaved;
+          clearFlashLater();
+        } else {
+          lastError = `${t.saveError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+      },
+      (err) => {
+        lastError = `${t.saveError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+      }
+    );
   }
 
   function createEl(tag, className, text) {
@@ -12408,34 +12650,39 @@ function createHostSettingsUi(doc, win, opts = {}) {
     root.appendChild(syncCard);
   }
 
-  async function refresh() {
+  function refresh() {
     if (disposed || !hostBridge || typeof hostBridge.getHostAdminState !== 'function') {
-      return { ok: false, reason: 'ERR_HOST_ADMIN_UNAVAILABLE' };
+      return makeResolvedPromise({ ok: false, reason: 'ERR_HOST_ADMIN_UNAVAILABLE' });
     }
     const lang = getLanguage();
     const t = COPY[lang] || COPY.en;
     isLoading = true;
     lastError = null;
     if (isOpen) renderPanel();
-
-    try {
-      const res = await Promise.resolve(hostBridge.getHostAdminState());
-      if (res && res.ok === true) {
-        lastState = res;
-        bridgeDraft = null;
-      } else {
-        lastError = `${t.loadError}${res && res.reason ? ` (${res.reason})` : ''}`;
-      }
-      return res;
-    } catch (err) {
-      lastError = `${t.loadError}${err && err.message ? ` (${err.message})` : ''}`;
-      return { ok: false, reason: err && err.message ? err.message : String(err) };
-    } finally {
+    const finish = () => {
       isLoading = false;
       if (!disposed && isOpen) {
         renderPanel();
       }
-    }
+    };
+    return runBridgePromiseSafe(
+      () => hostBridge.getHostAdminState(),
+      (res) => {
+        if (res && res.ok === true) {
+          lastState = res;
+          bridgeDraft = null;
+        } else {
+          lastError = `${t.loadError}${res && res.reason ? ` (${res.reason})` : ''}`;
+        }
+        finish();
+        return res;
+      },
+      (err) => {
+        lastError = `${t.loadError}${err && err.message ? ` (${err.message})` : ''}`;
+        finish();
+        return { ok: false, reason: err && err.message ? err.message : String(err) };
+      }
+    );
   }
 
   function closePluginPane({ restoreNative = true } = {}) {
@@ -13324,7 +13571,7 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
     for (let i = 0; i < value.length; i++) {
       defineSafeOwnProp(out, i, deepFreezeClone(value[i], seen));
     }
-    return _ObjectFreeze(out);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(out));
   }
   const out = {};
   _WeakMapSet(seen, value, out);
@@ -13334,7 +13581,7 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
     if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) continue;
     defineSafeOwnProp(out, k, deepFreezeClone(value[k], seen));
   }
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 function sanitizeJsonPayload(value, seen = new _WeakSet()) {
@@ -13456,9 +13703,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   function boot(cfg = {}) {
     if (booted) {
       if (hostToken !== null && cfg.hostToken !== hostToken) {
-        return { ok: false, reason: 'ERR_KERNEL_ALREADY_BOOTED' };
+        return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_ALREADY_BOOTED' });
       }
-      return { ok: true, alreadyBooted: true, docGenId, hostProfileId };
+      return shadowThenableOnResolvedValue({ ok: true, alreadyBooted: true, docGenId, hostProfileId });
     }
     if (typeof cfg.hostToken === 'string' && cfg.hostToken.length >= 16) {
       hostToken = cfg.hostToken;
@@ -13475,10 +13722,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       try {
         hostBridge = wrapHostBridgePort(cfg.hostBridge);
       } catch (err) {
-        return {
+        return shadowThenableOnResolvedValue({
           ok: false,
           reason: err && err.message ? err.message : 'ERR_INVALID_HOST_BRIDGE_PORT',
-        };
+        });
       }
     } else {
       const bootstrap = win && win.__addonHostBootstrap;
@@ -13486,10 +13733,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           hostBridge = wrapHostBridgePort(bootstrap.claim(cfg.claimNonce));
         } catch (err) {
-          return {
+          return shadowThenableOnResolvedValue({
             ok: false,
             reason: err && err.message ? err.message : 'ERR_BRIDGE_CLAIM_FAILED',
-          };
+          });
         }
       }
     }
@@ -13596,7 +13843,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     const hasUiGridMerges = applyUiGridMerges(doc, cfg.uiGridMerges);
     booted = true;
-    return {
+    return shadowThenableOnResolvedValue({
       ok: true,
       alreadyBooted: false,
       docGenId,
@@ -13604,7 +13851,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hasBridge: !!hostBridge,
       hasHostSettingsUi: !!hostSettingsUi,
       hasUiGridMerges,
-    };
+    });
   }
 
   function addPluginDisposer(pluginId, fn) {
@@ -13817,15 +14064,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
-        return _ObjectFreeze({
-          ok: false,
-          scopeId,
-          status: 'error',
-          data: null,
-          rawText: null,
-          sha256: null,
-          reason: 'ERR_CONFIG_READ_FAILED',
-        });
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            scopeId,
+            status: 'error',
+            data: null,
+            rawText: null,
+            sha256: null,
+            reason: 'ERR_CONFIG_READ_FAILED',
+          })
+        );
       });
     };
 
@@ -13884,12 +14133,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
         }
-        return _ObjectFreeze({
-          ok: false,
-          reason: 'ERR_CONFIG_WRITE_FAILED',
-          currentSha256: null,
-          snapshot: null,
-        });
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_CONFIG_WRITE_FAILED',
+            currentSha256: null,
+            snapshot: null,
+          })
+        );
       });
     };
 
@@ -13999,13 +14250,15 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
         if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
           const frozen = deepFreezeClone(res.snapshot);
-          return _ObjectFreeze({ ok: true, reason: null, snapshot: frozen });
+          return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
         }
-        return _ObjectFreeze({
-          ok: false,
-          reason: (res && res.reason) || 'ERR_SETTINGS_SAVE_FAILED',
-          snapshot: null,
-        });
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: (res && res.reason) || 'ERR_SETTINGS_SAVE_FAILED',
+            snapshot: null,
+          })
+        );
       });
     };
 
@@ -14099,22 +14352,22 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
     const runNonce = generateRunNonce();
     _MapSet(stagedHandles, runNonce, { pluginId: pluginMeta.pluginId, handle });
-    return { ok: true, runNonce };
+    return shadowThenableOnResolvedValue({ ok: true, runNonce });
   }
 
   function pushPluginSettings(pluginId, snapshot, token) {
     assertHostToken(token);
     if (!booted) {
-      return { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED', delivered: 0 };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_NOT_BOOTED', delivered: 0 });
     }
     if (!_SetHas(pluginSettingsAllowed, pluginId)) {
-      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', delivered: 0 };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', delivered: 0 });
     }
     const frozen = snapshot && typeof snapshot === 'object' ? deepFreezeClone(snapshot) : null;
     _MapSet(pluginSettingsSnapshots, pluginId, frozen);
     const subs = _MapGet(pluginSettingsListeners, pluginId);
     if (!subs || _SetSize(subs) === 0) {
-      return { ok: true, delivered: 0 };
+      return shadowThenableOnResolvedValue({ ok: true, delivered: 0 });
     }
     const cbs = [];
     _SetForEach(subs, (cb) => {
@@ -14133,7 +14386,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
       }
     }
-    return { ok: true, delivered };
+    return shadowThenableOnResolvedValue({ ok: true, delivered });
   }
 
   function consumeStagedHandle(runNonce) {
@@ -14192,7 +14445,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   function selectSettingsTab(pluginId, tabId, token) {
     assertHostToken(token);
     if (!booted || !settingsTabs || typeof settingsTabs.selectTab !== 'function') {
-      return { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' });
     }
     const res = settingsTabs.selectTab(pluginId, tabId);
     if (res && res.ok === false && res.reason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
@@ -14203,7 +14456,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return undefined;
       });
     }
-    return res;
+    return shadowThenableOnResolvedValue(res);
   }
 
   function listHostActions(token) {
@@ -14219,18 +14472,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         });
       });
     });
-    return out;
+    return shadowThenableOnResolvedValue(out);
   }
 
   function invokeHostAction(targetPluginId, actionId, args, token) {
     assertHostToken(token);
     if (typeof targetPluginId !== 'string' || !targetPluginId || typeof actionId !== 'string' || !actionId) {
-      return { ok: false, reason: 'ERR_ACTION_NOT_FOUND' };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_ACTION_NOT_FOUND' });
     }
     const map = _MapGet(pluginActions, targetPluginId);
     const a = map && _MapGet(map, actionId);
     if (!a || typeof a.run !== 'function') {
-      return { ok: false, reason: `ERR_ACTION_NOT_FOUND:${targetPluginId}:${actionId}` };
+      return shadowThenableOnResolvedValue({ ok: false, reason: `ERR_ACTION_NOT_FOUND:${targetPluginId}:${actionId}` });
     }
     try {
       const result = _ReflectApply(a.run, undefined, _ArrayIsArray(args) ? args : []);
@@ -14238,11 +14491,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         reportPluginError(targetPluginId, err && err.message ? err.message : _String(err));
         return undefined;
       });
-      return { ok: true, reason: null, result: obs.isAsync ? obs.promise : result };
+      return shadowThenableOnResolvedValue({ ok: true, reason: null, result: obs.isAsync ? obs.promise : result });
     } catch (err) {
       const detail = err && err.message ? err.message : _String(err);
       reportPluginError(targetPluginId, detail);
-      return { ok: false, reason: 'ERR_ACTION_EXEC_FAILED', error: detail };
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_ACTION_EXEC_FAILED', error: detail });
     }
   }
 
@@ -14271,25 +14524,36 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     disposePlugin,
     reportPluginError,
     getErrors: () => _ArraySlice(recordedErrors),
-    getBridgeStatus: () => ({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge }),
+    getBridgeStatus: () =>
+      shadowThenableOnResolvedValue({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge }),
     listSettingsTabs: () => (settingsTabs ? settingsTabs.listTabs() : []),
     selectSettingsTab,
     listSettingsPages: () => (settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : []),
     openSettingsPage: (pid, pageId, token) => {
       assertHostToken(token);
-      return settingsPageCoordinator ? settingsPageCoordinator.openSettingsPage(pid, pageId) : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue(
+        settingsPageCoordinator
+          ? settingsPageCoordinator.openSettingsPage(pid, pageId)
+          : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
+      );
     },
     listStatusItems: () => (statusItemRegistry ? statusItemRegistry.listStatusItems() : []),
     invokeStatusItem: (pid, itemId, clickEv, token) => {
       assertHostToken(token);
-      return statusItemRegistry ? statusItemRegistry.invokeStatusItem(pid, itemId, clickEv) : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue(
+        statusItemRegistry
+          ? statusItemRegistry.invokeStatusItem(pid, itemId, clickEv)
+          : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
+      );
     },
     listSectionActions: () => (sectionActionRegistry ? sectionActionRegistry.listSectionActions() : []),
     invokeSectionAction: (pid, actionId, clickEv, token) => {
       assertHostToken(token);
-      return sectionActionRegistry
-        ? sectionActionRegistry.invokeSectionAction(pid, actionId, clickEv)
-        : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' };
+      return shadowThenableOnResolvedValue(
+        sectionActionRegistry
+          ? sectionActionRegistry.invokeSectionAction(pid, actionId, clickEv)
+          : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
+      );
     },
     syncSectionActions: (token) => {
       assertHostToken(token);

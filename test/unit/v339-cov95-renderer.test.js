@@ -433,7 +433,12 @@ test('TC-COV95-R01: promise-safe non-extensible species safety, hardened finally
   });
   assert.equal(promiseSafe.isNativePromise(throwingProxy), false);
   const tagPromiseLike = { [Symbol.toStringTag]: 'Promise' };
-  assert.equal(promiseSafe.isNativePromise(tagPromiseLike), true);
+  assert.equal(promiseSafe.isNativePromise(tagPromiseLike), false);
+  class SubPromise extends Promise {}
+  const subP = new SubPromise((r) => r(1));
+  Object.defineProperty(subP, Symbol.toStringTag, { value: 'Spoofed', configurable: true });
+  assert.equal(promiseSafe.isNativePromise(subP), true);
+  assert.equal(promiseSafe.isNativePromise(Object.freeze(Promise.resolve(1))), true);
 
   // attachNativePromiseHandlers: own ctor save/restore, non-configurable own ctor, frozen poisoned promise, fake native throwing _PromiseProtoThen
   const pWithOwnCtor = Promise.resolve('v1');

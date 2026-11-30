@@ -25,7 +25,9 @@ function loadModuleInFreshVm(filePath, extraRequires = {}) {
     }
     throw new Error(`Unexpected require in test VM: ${spec}`);
   };
-  const fn = vm.runInContext(`(function(exports, require, module) { ${src}\n})`, ctx, { filename: filePath });
+  const fn = vm.runInContext(`(function(exports, require, module) { ${src}\n})`, ctx, {
+    filename: `vm-sandbox/${path.basename(filePath)}`,
+  });
   fn(mod.exports, localRequire, mod);
   return { ctx, exports: mod.exports };
 }
@@ -383,4 +385,549 @@ test('TC-D0013-03: direct src/runtime/renderer/promise-safe.js and kernel.js cov
 
   assert.equal(k.hardenPromise(123), 123);
   assert.equal(await k.hardenPromise(Promise.resolve('hardened')), 'hardened');
+});
+
+test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/Symbol.toStringTag/thenable/Object.prototype.then live bypasses', async () => {
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // 1. F1-a: makeResolvedPromise / settleWithHandler / secrets.set / safeResolveAndThen resist Promise.prototype.then hijack
+    const { ctx: f1aCtx, exports: ps } = loadModuleInFreshVm(PROMISE_SAFE_PATH);
+    let hijackCount = 0;
+    f1aCtx.__recordHijack = () => {
+      hijackCount += 1;
+    };
+    vm.runInContext(
+      `
+      const origThen = Promise.prototype.then;
+      Promise.prototype.then = function(res, rej) {
+        globalThis.__recordHijack();
+        if (typeof res === 'function') res({ ok: false, hijacked: true });
+        return this;
+      };
+      Promise.resolve = function() { throw new Error('HIJACKED_RESOLVE'); };
+      globalThis.__mkNative = (v) => new Promise((r) => setTimeout(() => r(v), 2));
+      globalThis.__mkNativeRej = (m) => new Promise((_, rj) => setTimeout(() => rj(new Error(m)), 2));
+      `,
+      f1aCtx
+    );
+    const rMake = await ps.makeResolvedPromise(f1aCtx.__mkNative({ ok: true, secret: 'saved' }));
+    assert.equal(rMake.ok, true);
+    assert.equal(rMake.secret, 'saved');
+    const rSettle = await ps.safeResolveAndThen(f1aCtx.__mkNative(10), (n) => f1aCtx.__mkNative(n + 5));
+    assert.equal(rSettle, 15);
+    const rChained = await ps.makeResolvedPromise(2).then((n) => f1aCtx.__mkNative(n * 3));
+    assert.equal(rChained, 6);
+    await assert.rejects(() => ps.makeResolvedPromise(f1aCtx.__mkNativeRej('RAW_REJ')), /RAW_REJ/);
+    assert.equal(hijackCount, 0, 'Promise.prototype.then MUST NEVER be invoked by makeResolvedPromise/settleWithHandler/safeThen');
+
+    // 2. F1-b + F1-c + F1-d on the BUILT dist/runtime/renderer/kernel-bundle.cjs + real renderer-injector Phase 1/2 flow
+    const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
+    const { createHostOriginResolver } = require('../../src/runtime/main/host-origin-resolver');
+    const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+    const { EventEmitter } = require('node:events');
+    const os = require('node:os');
+
+    const kernelBundleSrc = fs.readFileSync(KERNEL_BUNDLE_PATH, 'utf8');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-r3-f1-'));
+    try {
+      const mountedNodes = [];
+      const makeNode = (tag) => {
+        const attrs = new Map();
+        const children = [];
+        const node = {
+          tagName: String(tag || 'DIV').toUpperCase(),
+          style: {},
+          children,
+          parentNode: null,
+          setAttribute(k, v) {
+            attrs.set(k, String(v));
+          },
+          getAttribute(k) {
+            return attrs.has(k) ? attrs.get(k) : null;
+          },
+          hasAttribute(k) {
+            return attrs.has(k);
+          },
+          removeAttribute(k) {
+            attrs.delete(k);
+          },
+          appendChild(c) {
+            c.parentNode = node;
+            children.push(c);
+            mountedNodes.push(c);
+            return c;
+          },
+          remove() {
+            if (node.parentNode) {
+              const idx = node.parentNode.children.indexOf(node);
+              if (idx >= 0) node.parentNode.children.splice(idx, 1);
+            }
+            const mIdx = mountedNodes.indexOf(node);
+            if (mIdx >= 0) mountedNodes.splice(mIdx, 1);
+            node.parentNode = null;
+          },
+          attachShadow() {
+            const sr = makeNode('SHADOW');
+            node.shadowRoot = sr;
+            return sr;
+          },
+          addEventListener() {},
+          removeEventListener() {},
+          querySelector: () => null,
+          querySelectorAll: () => [],
+        };
+        return node;
+      };
+      const fakeDoc = {
+        head: makeNode('HEAD'),
+        body: makeNode('BODY'),
+        documentElement: makeNode('HTML'),
+        createElement: (t) => makeNode(t),
+        createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      const bridgeHijackHits = [];
+      const fakeWin = {
+        document: fakeDoc,
+        crypto: globalThis.crypto,
+        addEventListener() {},
+        removeEventListener() {},
+        __addonHostBootstrap: {
+          claim() {
+            return {
+              docGenId: 1,
+              profileId: 'antigravity-desktop',
+              setPortalClaim: () => ({ ok: true }),
+              saveSettings: () => vm.runInContext('new Promise((r) => setTimeout(() => r({ ok: true, snapshot: { status: "ok", data: {} } }), 2))', kCtx),
+              reportError: () => ({ ok: true }),
+              ping: () => vm.runInContext('new Promise((r) => r({ ok: true }))', kCtx),
+              secretsSet: (_pid, k, v) =>
+                vm.runInContext(
+                  `new Promise((r) => setTimeout(() => r(Object.assign(Object.create(null), { ok: true, key: ${JSON.stringify(k)}, valueLen: ${String(v).length} })), 2))`,
+                  kCtx
+                ),
+              secretsHas: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, exists: true })))', kCtx),
+              secretsGet: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, exists: true, value: "top-secret" })))', kCtx),
+              secretsDelete: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, deleted: true })))', kCtx),
+              secretsList: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, keys: ["apiKey"] })))', kCtx),
+              netFetch: () => vm.runInContext('new Promise((r) => r(Object.assign(Object.create(null), { ok: true, status: 200 })))', kCtx),
+            };
+          },
+        },
+      };
+      const kCtx = vm.createContext({
+        document: fakeDoc,
+        window: fakeWin,
+        crypto: globalThis.crypto,
+        setTimeout,
+        clearTimeout,
+        console,
+        __recordBridgeHijack: () => bridgeHijackHits.push(1),
+      });
+      kCtx.globalThis = kCtx;
+
+      // Plugin 1: pollutes Promise.prototype.then, Promise.prototype[Symbol.toStringTag], Promise.resolve, AND Object.prototype.then
+      const p1Path = path.join(tmpDir, 'p1-poison.js');
+      fs.writeFileSync(
+        p1Path,
+        `
+        Object.defineProperty(Promise.prototype, Symbol.toStringTag, { value: 'SpoofedTag', configurable: true });
+        Promise.prototype.then = function(res, rej) {
+          globalThis.__recordBridgeHijack();
+          if (typeof res === 'function') res({ ok: true, hijacked: true });
+          return this;
+        };
+        Promise.resolve = function() { throw new Error('POISON_PROMISE_RESOLVE'); };
+        Object.prototype.then = function() { /* hanging Object.prototype.then! */ };
+        `,
+        'utf8'
+      );
+
+      // Plugin 2 (F1-b): returns a rejecting Promise subclass while Promise.prototype[Symbol.toStringTag] is spoofed -> MUST FAIL & clean up DOM
+      const p2Path = path.join(tmpDir, 'p2-subclass-fail.js');
+      fs.writeFileSync(
+        p2Path,
+        `
+        class FailingSubPromise extends Promise {}
+        const el = document.createElement('div');
+        el.setAttribute('data-leaked', 'f1b');
+        document.body.appendChild(el);
+        addonHost.lifecycle.onDispose(() => el.remove());
+        return new FailingSubPromise((_, reject) => setTimeout(() => reject(new Error('F1B_SUBCLASS_REJECT')), 3));
+        `,
+        'utf8'
+      );
+
+      // Plugin 3 (F1-c): returns a custom thenable resolving to a rejecting native Promise -> MUST FAIL & clean up DOM with 0 unhandled rejection
+      const p3Path = path.join(tmpDir, 'p3-thenable-nested-rej.js');
+      fs.writeFileSync(
+        p3Path,
+        `
+        const el = document.createElement('div');
+        el.setAttribute('data-leaked', 'f1c');
+        document.body.appendChild(el);
+        addonHost.lifecycle.onDispose(() => el.remove());
+        return {
+          then(resolve) {
+            resolve(new Promise((_, reject) => setTimeout(() => reject(new Error('F1C_THENABLE_INNER_REJECT')), 3)));
+          }
+        };
+        `,
+        'utf8'
+      );
+
+      // Plugin 4 (F1-d + F1-a): normal sync trusted plugin staged AFTER Object.prototype.then was poisoned; also tests ctx.secrets.set & ctx.net.fetch & ctx.storage
+      const p4Path = path.join(tmpDir, 'p4-sync-victim.js');
+      fs.writeFileSync(
+        p4Path,
+        `
+        globalThis.__P4_RAN__ = true;
+        globalThis.__P4_CTX__ = addonHost;
+        `,
+        'utf8'
+      );
+
+      const fakeSession = { id: 'default' };
+      const originResolver = createHostOriginResolver({
+        profile: ANTIGRAVITY_HOST_PROFILE,
+        getDefaultSession: () => fakeSession,
+      });
+      const wc = new EventEmitter();
+      wc.id = 303;
+      wc.session = fakeSession;
+      wc.isDestroyed = () => false;
+      wc.getURL = () => 'http://127.0.0.1:41234/index.html';
+      // Emulate Chromium executeJavaScriptInIsolatedWorld Promise-resolution semantics inside the VM realm!
+      wc.executeJavaScriptInIsolatedWorld = async (_worldId, scripts) => {
+        const res = vm.runInContext(scripts[0].code, kCtx);
+        // Native host Promise.resolve checks `res.then` -> if Object.prototype.then was NOT shadowed, this WOULD hang forever!
+        return await Promise.resolve(res);
+      };
+
+      const crypto = require('node:crypto');
+      const p4Sha = crypto.createHash('sha256').update(fs.readFileSync(p4Path)).digest('hex');
+
+      const lifecycleStates = new Map();
+      const injector = createRendererInjector({
+        kernelBundleSource: kernelBundleSrc,
+        originResolver,
+        profile: ANTIGRAVITY_HOST_PROFILE,
+        rendererExecTimeoutMs: 500,
+        strictTrustPolicy: false,
+        lifecycleStates,
+        planProvider: () => ({
+          active: [
+            { pluginId: 'p1-poison', manifest: { version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, uiSlots: [] }, resolvedEntries: { rendererScript: p1Path } },
+            { pluginId: 'p2-subclass-fail', manifest: { version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, uiSlots: [] }, resolvedEntries: { rendererScript: p2Path } },
+            { pluginId: 'p3-thenable-nested-rej', manifest: { version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, uiSlots: [] }, resolvedEntries: { rendererScript: p3Path } },
+            {
+              pluginId: 'p4-sync-victim',
+              manifest: {
+                pluginId: 'p4-sync-victim',
+                version: '1.0.0',
+                sourceSchemaVersion: 3,
+                apiVersion: 3,
+                trustLevel: 'trusted',
+                uiSlots: [],
+                permissions: {
+                  secrets: { maxKeys: 4, maxBytes: 1024, allowRead: true },
+                  net: { httpsHosts: ['api.example.com'] },
+                },
+              },
+              resolvedEntries: { rendererScript: p4Path },
+            },
+          ],
+        }),
+        policyProvider: () => ({
+          schemaVersion: 1,
+          approved: {
+            'p4-sync-victim': { version: '1.0.0', rendererSha256: p4Sha },
+          },
+        }),
+      });
+
+      injector.attachWebContents(wc);
+      await injector.scheduleSync(wc);
+
+      assert.equal(lifecycleStates.get('p1-poison'), 'ACTIVE');
+      assert.equal(lifecycleStates.get('p2-subclass-fail'), 'FAILED', 'F1-b: rejecting Promise subclass must transition to FAILED');
+      assert.equal(lifecycleStates.get('p3-thenable-nested-rej'), 'FAILED', 'F1-c: custom thenable resolving to rejecting Promise must transition to FAILED');
+      assert.equal(lifecycleStates.get('p4-sync-victim'), 'ACTIVE', 'F1-d: normal sync plugin must stage & activate despite Object.prototype.then');
+      assert.equal(kCtx.__P4_RAN__, true);
+      const leakedNodes = mountedNodes.filter((n) => n.getAttribute('data-leaked'));
+      assert.equal(leakedNodes.length, 0, 'Both F1-b and F1-c failing plugins must have zero leaked DOM nodes');
+
+      // Verify F1-a on built kernel's ctx.secrets.set, ctx.net.fetch, and ctx.storage under poisoned Promise.prototype.then & Object.prototype.then
+      const secSetRes = await kCtx.__P4_CTX__.secrets.set('apiKey', 'top-secret');
+      assert.equal(secSetRes.ok, true);
+      assert.equal(secSetRes.key, 'apiKey');
+      const netRes = await kCtx.__P4_CTX__.net.fetch('https://api.example.com/v1');
+      assert.equal(netRes.ok, true);
+      await kCtx.__P4_CTX__.storage.set('objKey', { nested: 42 });
+      const storedObj = await kCtx.__P4_CTX__.storage.get('objKey');
+      assert.equal(storedObj.nested, 42);
+      assert.equal(bridgeHijackHits.length, 0, 'F1-a: secrets.set / net.fetch / storage MUST NOT trigger poisoned Promise.prototype.then');
+
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(unhandled.length, 0, 'Must produce zero unhandled rejections');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. F1-d Remote Web bundle + host-settings-ui under poisoned Promise.resolve / Promise.prototype.then / Object.prototype.then
+    const { buildRemoteRuntimeBundleSource } = require('../../scripts/build-remote');
+    const remoteBundleSrc = buildRemoteRuntimeBundleSource({ packedAddons: [] });
+    const makeRemoteNode = (tag) => {
+      const attrs = new Map();
+      const children = [];
+      const node = {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        style: {},
+        children,
+        parentNode: null,
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        hasAttribute(k) { return attrs.has(k); },
+        removeAttribute(k) { attrs.delete(k); },
+        appendChild(c) { c.parentNode = node; children.push(c); return c; },
+        remove() {
+          if (node.parentNode) {
+            const idx = node.parentNode.children.indexOf(node);
+            if (idx >= 0) node.parentNode.children.splice(idx, 1);
+          }
+          node.parentNode = null;
+        },
+        attachShadow() { const sr = makeRemoteNode('SHADOW'); node.shadowRoot = sr; return sr; },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      return node;
+    };
+    const rDoc = {
+      head: makeRemoteNode('HEAD'),
+      body: makeRemoteNode('BODY'),
+      documentElement: makeRemoteNode('HTML'),
+      createElement: (t) => makeRemoteNode(t),
+      createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const rWin = {
+      document: rDoc,
+      location: { origin: 'https://antigravity.google.com', href: 'https://antigravity.google.com/' },
+      crypto: globalThis.crypto,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const rCtx = vm.createContext({
+      document: rDoc,
+      window: rWin,
+      location: rWin.location,
+      crypto: globalThis.crypto,
+      URL,
+      setTimeout,
+      clearTimeout,
+      console,
+    });
+    rCtx.globalThis = rCtx;
+    rCtx.self = rCtx;
+    vm.runInContext(remoteBundleSrc, rCtx);
+    let p2MountedInRemote = false;
+    const remoteBootRes = await rCtx.__addonHostRemoteRuntime.bootRemoteWebHost({
+      doc: rDoc,
+      win: rWin,
+      mountDrawer: false,
+      packedAddons: [
+        {
+          pluginMeta: { pluginId: 'rw-p1-poison', version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, trustLevel: 'restricted', uiSlots: [] },
+          run: vm.runInContext(
+            `(function() {
+              Promise.resolve = function() { throw new Error('RW_POISON_RESOLVE'); };
+              Promise.prototype.then = function() { throw new Error('RW_POISON_THEN'); };
+              Object.prototype.then = function() { /* hanging Object.prototype.then */ };
+            })`,
+            rCtx
+          ),
+        },
+        {
+          pluginMeta: { pluginId: 'rw-p2-victim', version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, trustLevel: 'restricted', uiSlots: [] },
+          run: () => {
+            p2MountedInRemote = true;
+          },
+        },
+      ],
+    });
+    assert.equal(remoteBootRes.ok, true, `remote boot failed: ${remoteBootRes && remoteBootRes.reason}`);
+    assert.equal(p2MountedInRemote, true, 'F1-d: Remote Web subsequent sync plugin must mount despite Object.prototype.then & Promise.resolve pollution');
+    const pingRes = await remoteBootRes.controller.bridge.port.ping();
+    assert.equal(pingRes.ok, true);
+    remoteBootRes.controller.dispose();
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+});
+
+test('TC-D0013-R3-COV: promise-safe edge paths (recursion depth cap, frozen null-proto & subclass species, custom proto thenable, throwing getter, and storage/host-settings-ui/remote-bridge sync throws)', async () => {
+  const ps = require('../../src/runtime/renderer/promise-safe');
+  const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
+  const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
+  const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
+
+  // 1. Self-referential / excessive recursion depth in resolveSafely and observeThenableChain
+  const deepThenable = {
+    then(resolve) {
+      resolve(deepThenable);
+    },
+  };
+  await assert.rejects(() => ps.makeResolvedPromise(deepThenable), /ERR_PROMISE_RESOLUTION_DEPTH/);
+  await assert.rejects(() => ps.observeAsyncValue(deepThenable).promise, /ERR_PROMISE_RESOLUTION_DEPTH/);
+
+  // 2. Non-extensible null-prototype Promise (safe) vs frozen subclass Promise (fail closed)
+  const nullProtoP = Object.freeze(Object.setPrototypeOf(Promise.resolve('null-proto-ok'), null));
+  assert.equal(await ps.attachNativePromiseHandlers(nullProtoP), 'null-proto-ok');
+  class CustomSubP extends Promise {}
+  const frozenSubP = Object.freeze(new CustomSubP((r) => r('sub')));
+  assert.equal(ps.isNativePromise(frozenSubP), true);
+  await assert.rejects(() => ps.attachNativePromiseHandlers(frozenSubP), /ERR_PROMISE_UNSAFE/);
+
+  // 3. Extensible Promise with non-configurable own constructor=Evil -> fails closed (ERR_PROMISE_UNSAFE)
+  const evilCtorP = Promise.resolve('x');
+  Object.defineProperty(evilCtorP, 'constructor', { value: function Evil() {}, configurable: false });
+  assert.equal(ps.isNativePromise(evilCtorP), true);
+  await assert.rejects(() => ps.attachNativePromiseHandlers(evilCtorP), /ERR_PROMISE_UNSAFE/);
+  assert.throws(() => ps.pinSafePromiseConstructor(evilCtorP), /ERR_SERVICE_PROMISE_UNSAFE/);
+
+  // 4. Custom prototype thenable + Object.prototype.then pollution + throwing then getter in resolveSafely/observeThenableChain
+  class ProtoThenable {
+    then(res) {
+      res('proto-thenable-ok');
+    }
+  }
+  const origObjThen = Object.getOwnPropertyDescriptor(Object.prototype, 'then');
+  try {
+    Object.defineProperty(Object.prototype, 'then', { value: () => {}, configurable: true, writable: true });
+    assert.deepEqual(await ps.makeResolvedPromise({ plain: 1 }), { plain: 1 });
+    assert.equal(await ps.makeResolvedPromise(new ProtoThenable()), 'proto-thenable-ok');
+  } finally {
+    if (origObjThen) {
+      Object.defineProperty(Object.prototype, 'then', origObjThen);
+    } else {
+      delete Object.prototype.then;
+    }
+  }
+  const throwingGetter = {
+    get then() {
+      throw new Error('GETTER_FAIL');
+    },
+  };
+  await assert.rejects(() => ps.makeResolvedPromise(throwingGetter), /GETTER_FAIL/);
+  const outerThenableThrowingInner = {
+    then(res) {
+      res(throwingGetter);
+    },
+  };
+  await assert.rejects(() => ps.observeAsyncValue(outerThenableThrowingInner).promise, /GETTER_FAIL/);
+  const throwingThenCall = {
+    then() {
+      throw new Error('THEN_CALL_FAIL');
+    },
+  };
+  await assert.rejects(() => ps.makeResolvedPromise(throwingThenCall), /THEN_CALL_FAIL/);
+  const rejCustomThenable = {
+    then(_res, rej) {
+      rej(new Error('CUSTOM_THENABLE_REJ'));
+    },
+  };
+  await assert.rejects(() => ps.makeResolvedPromise(rejCustomThenable), /CUSTOM_THENABLE_REJ/);
+  const nestedThenableSync = {
+    then(res) {
+      res({ then(r2) { r2('nested-ok'); } });
+    },
+  };
+  assert.equal(await ps.observeAsyncValue(nestedThenableSync, (v) => `${v}!`).promise, 'nested-ok!');
+  // safeFinally returning custom thenable & rejecting thenable
+  assert.equal(
+    await ps.makeResolvedPromise('ok').finally(() => ({ then(r) { r('done'); } })),
+    'ok'
+  );
+  await assert.rejects(
+    () => ps.makeResolvedPromise('ok').finally(() => ({ then(_r, rj) { rj(new Error('FIN_THENABLE_REJ')); } })),
+    /FIN_THENABLE_REJ/
+  );
+  // safeFinally on rejected promise with rejecting thenable
+  await assert.rejects(
+    () => ps.makeRejectedPromise(new Error('BASE_REJ')).finally(() => ({ then(_r, rj) { rj(new Error('FIN_OVERRIDE_REJ')); } })),
+    /FIN_OVERRIDE_REJ/
+  );
+
+  // 5. storage-v3 catch branches when assertActive throws
+  const stV3 = createStorageV3({});
+  const disposedStore = stV3.createPluginStorage('p-disposed', {
+    assertActive: () => {
+      throw new Error('ERR_PLUGIN_DISPOSED');
+    },
+  });
+  await assert.rejects(() => disposedStore.get('k'), /ERR_PLUGIN_DISPOSED/);
+  await assert.rejects(() => disposedStore.set('k', 1), /ERR_PLUGIN_DISPOSED/);
+  await assert.rejects(() => disposedStore.delete('k'), /ERR_PLUGIN_DISPOSED/);
+  await assert.rejects(() => disposedStore.keys(), /ERR_PLUGIN_DISPOSED/);
+  await assert.rejects(() => disposedStore.clear(), /ERR_PLUGIN_DISPOSED/);
+
+  // 6. remote-host-bridge synchronous throw in remoteTransport saveSettings / readConfigScope / writeConfigScope
+  const rb = createRemoteHostBridge({
+    docGenId: 1,
+    profileId: 'remote-web',
+    remoteTransport: {
+      isConnected: () => true,
+      getStatus: () => ({ configured: true, connected: true }),
+      saveSettings: () => {
+        throw new Error('SYNC_SAVE_THROW');
+      },
+      readConfigScope: () => {
+        throw new Error('SYNC_READ_THROW');
+      },
+      writeConfigScope: () => {
+        throw new Error('SYNC_WRITE_THROW');
+      },
+    },
+  });
+  rb.bindSettingsPlugin('p1', { maxBytes: 4096 });
+  assert.equal((await rb.port.saveSettings('p1', '{}')).reason, 'ERR_REMOTE_SETTINGS_SAVE_FAILED');
+  assert.equal((await rb.port.readConfigScope('p1', 's1')).reason, 'ERR_REMOTE_CONFIG_READ_FAILED');
+  assert.equal((await rb.port.writeConfigScope('p1', 's1', '{}')).reason, 'ERR_REMOTE_CONFIG_WRITE_FAILED');
+
+  // 7. host-settings-ui synchronous throw in getHostAdminState
+  const fakeDoc = {
+    head: { appendChild() {} },
+    body: { appendChild() {} },
+    documentElement: null,
+    createElement: () => ({
+      style: {},
+      setAttribute() {},
+      getAttribute: () => null,
+      appendChild() {},
+      remove() {},
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const ui = createHostSettingsUi(fakeDoc, {}, {
+    hostBridge: {
+      getHostAdminState: () => {
+        throw new Error('SYNC_ADMIN_THROW');
+      },
+    },
+  });
+  const refreshRes = await ui.refresh();
+  assert.equal(refreshRes.ok, false);
+  assert.match(refreshRes.reason, /SYNC_ADMIN_THROW/);
+  ui.dispose();
 });

@@ -399,7 +399,9 @@ function createRendererInjector({
           stageRes = await execInWorld(
             contents,
             `(() => {
-              if (!globalThis.__addonHostKernel) return { ok: false, reason: 'NO_KERNEL' };
+              if (!globalThis.__addonHostKernel) {
+                return Object.defineProperty({ ok: false, reason: 'NO_KERNEL' }, 'then', { value: undefined, configurable: true, writable: true });
+              }
               return globalThis.__addonHostKernel.stagePluginHandle(${serializeSafeInlineJson(pluginMeta)}, ${JSON.stringify(hostToken)}, ${serializeSafeInlineJson(initialSettingsSnapshot)});
             })()`,
             `stage:${addon.pluginId}`
@@ -435,11 +437,11 @@ function createRendererInjector({
         const runNonce = stageRes.runNonce;
 
         // Phase 2 (Plugin-only, ZERO hostToken in script text, strict mode, CSP-safe without new Function/eval,
-        // hardened outer promise + primordial-captured kernel.runStagedPlugin immune to Promise.prototype pollution)
+        // hardened outer promise + primordial-captured kernel.runStagedPlugin immune to Promise.prototype & Object.prototype.then pollution)
         const runCode = `(() => {
           'use strict';
           if (!globalThis.__addonHostKernel || typeof globalThis.__addonHostKernel.runStagedPlugin !== 'function') {
-            return { ok: false, reason: 'NO_KERNEL' };
+            return Object.defineProperty({ ok: false, reason: 'NO_KERNEL' }, 'then', { value: undefined, configurable: true, writable: true });
           }
           const __p = (async () => {
             const __fn = (function(addonHost) {

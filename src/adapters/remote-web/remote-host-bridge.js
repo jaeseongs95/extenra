@@ -28,6 +28,13 @@ const {
   validateSecretValue,
   resolveSecretHeaders,
 } = require('../../core/secrets-policy');
+const {
+  _Promise,
+  hardenReturnedPromise,
+  makeResolvedPromise,
+  safeResolveAndThen,
+  shadowThenableOnResolvedValue,
+} = require('../../runtime/renderer/promise-safe');
 
 const DEFAULT_MAX_SETTINGS_BYTES = 65536;
 const MIN_SETTINGS_BYTES = 1024;
@@ -635,27 +642,34 @@ function createRemoteHostBridge({
 
   function saveSettings(pluginId, rawJson) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return Promise.resolve({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID', snapshot: null });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID', snapshot: null });
     }
     const binding = allowedSettings.get(pluginId);
     if (!binding) {
-      return Promise.resolve({ ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null });
     }
     if (typeof rawJson !== 'string') {
-      return Promise.resolve({ ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', snapshot: null });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', snapshot: null });
     }
     if (utf8ByteLength(rawJson) > binding.maxBytes) {
-      return Promise.resolve({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null });
     }
     const parsed = parseSafeJsonObject(rawJson);
     if (!parsed.ok) {
-      return Promise.resolve({ ok: false, reason: parsed.reason, snapshot: null });
+      return makeResolvedPromise({ ok: false, reason: parsed.reason, snapshot: null });
     }
 
     if (remoteTransport && typeof remoteTransport.saveSettings === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve()
-        .then(() => remoteTransport.saveSettings(pluginId, rawJson))
-        .then((res) => {
+      let saveCall;
+      try {
+        saveCall = remoteTransport.saveSettings(pluginId, rawJson);
+      } catch (err) {
+        recordErrorInternal(pluginId, `remote_save_settings_failed: ${err && err.message ? err.message : String(err)}`);
+        return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_SETTINGS_SAVE_FAILED', snapshot: null });
+      }
+      return safeResolveAndThen(
+        saveCall,
+        (res) => {
           if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
             try {
               store.setItem(storageKeyFor(pluginId), JSON.stringify(res.snapshot));
@@ -670,16 +684,17 @@ function createRemoteHostBridge({
             reason: (res && res.reason) || 'ERR_REMOTE_SETTINGS_SAVE_FAILED',
             snapshot: null,
           };
-        })
-        .catch((err) => {
+        },
+        (err) => {
           recordErrorInternal(pluginId, `remote_save_settings_failed: ${err && err.message ? err.message : String(err)}`);
           return { ok: false, reason: 'ERR_REMOTE_SETTINGS_SAVE_FAILED', snapshot: null };
-        });
+        }
+      );
     }
 
     const canonical = JSON.stringify(parsed.data);
     if (utf8ByteLength(canonical) > binding.maxBytes) {
-      return Promise.resolve({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null });
     }
 
     binding.revision += 1;
@@ -697,7 +712,7 @@ function createRemoteHostBridge({
       store.setItem(storageKeyFor(pluginId), JSON.stringify(snapshot));
     } catch (err) {
       recordErrorInternal(pluginId, `local_storage_write_failed: ${err && err.message ? err.message : String(err)}`);
-      return Promise.resolve({ ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', snapshot: null });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', snapshot: null });
     }
 
     if (typeof onSettingsSaved === 'function') {
@@ -708,7 +723,7 @@ function createRemoteHostBridge({
       }
     }
 
-    return Promise.resolve({ ok: true, reason: null, snapshot });
+    return makeResolvedPromise({ ok: true, reason: null, snapshot });
   }
 
   function reportError(pluginId, detail) {
@@ -716,7 +731,7 @@ function createRemoteHostBridge({
   }
 
   function ping() {
-    return Promise.resolve({
+    return makeResolvedPromise({
       ok: true,
       docGenId: Number(docGenId) || 1,
       profileId: String(profileId || 'remote-web'),
@@ -728,26 +743,39 @@ function createRemoteHostBridge({
 
   function readConfigScope(pluginId, scopeId) {
     if (remoteTransport && typeof remoteTransport.readConfigScope === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve()
-        .then(() => remoteTransport.readConfigScope(pluginId, scopeId))
-        .catch((err) => {
-          recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
-          return {
-            ok: false,
-            scopeId: String(scopeId || ''),
-            status: 'error',
-            data: null,
-            rawText: null,
-            sha256: null,
-            reason: 'ERR_REMOTE_CONFIG_READ_FAILED',
-          };
+      let readCall;
+      try {
+        readCall = remoteTransport.readConfigScope(pluginId, scopeId);
+      } catch (err) {
+        recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+        return makeResolvedPromise({
+          ok: false,
+          scopeId: String(scopeId || ''),
+          status: 'error',
+          data: null,
+          rawText: null,
+          sha256: null,
+          reason: 'ERR_REMOTE_CONFIG_READ_FAILED',
         });
+      }
+      return safeResolveAndThen(readCall, undefined, (err) => {
+        recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+        return {
+          ok: false,
+          scopeId: String(scopeId || ''),
+          status: 'error',
+          data: null,
+          rawText: null,
+          sha256: null,
+          reason: 'ERR_REMOTE_CONFIG_READ_FAILED',
+        };
+      });
     }
 
     const packedKey = `${pluginId}:${scopeId}`;
     if (packedConfigScopes.has(packedKey)) {
       const snap = packedConfigScopes.get(packedKey);
-      return Promise.resolve({
+      return makeResolvedPromise({
         ok: true,
         scopeId: String(scopeId || ''),
         status: 'ok',
@@ -759,7 +787,7 @@ function createRemoteHostBridge({
       });
     }
 
-    return Promise.resolve({
+    return makeResolvedPromise({
       ok: false,
       scopeId: String(scopeId || ''),
       status: 'unavailable',
@@ -772,20 +800,30 @@ function createRemoteHostBridge({
 
   function writeConfigScope(pluginId, scopeId, rawJson, opts = {}) {
     if (remoteTransport && typeof remoteTransport.writeConfigScope === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve()
-        .then(() => remoteTransport.writeConfigScope(pluginId, scopeId, rawJson, opts))
-        .catch((err) => {
-          recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
-          return {
-            ok: false,
-            reason: 'ERR_REMOTE_CONFIG_WRITE_FAILED',
-            currentSha256: null,
-            snapshot: null,
-          };
+      let writeCall;
+      try {
+        writeCall = remoteTransport.writeConfigScope(pluginId, scopeId, rawJson, opts);
+      } catch (err) {
+        recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+        return makeResolvedPromise({
+          ok: false,
+          reason: 'ERR_REMOTE_CONFIG_WRITE_FAILED',
+          currentSha256: null,
+          snapshot: null,
         });
+      }
+      return safeResolveAndThen(writeCall, undefined, (err) => {
+        recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+        return {
+          ok: false,
+          reason: 'ERR_REMOTE_CONFIG_WRITE_FAILED',
+          currentSha256: null,
+          snapshot: null,
+        };
+      });
     }
 
-    return Promise.resolve({
+    return makeResolvedPromise({
       ok: false,
       reason: 'ERR_REMOTE_CONFIG_BRIDGE_READ_ONLY',
       currentSha256: null,
@@ -831,19 +869,19 @@ function createRemoteHostBridge({
 
   function secretsSet(pluginId, rawKey, rawValue) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return Promise.resolve({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' });
     }
     const binding = allowedSecrets.get(pluginId);
     if (!binding) {
-      return Promise.resolve({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
     }
     const kc = validateSecretKey(rawKey);
-    if (!kc.ok) return Promise.resolve({ ok: false, reason: kc.reason });
+    if (!kc.ok) return makeResolvedPromise({ ok: false, reason: kc.reason });
     const vc = validateSecretValue(rawValue);
-    if (!vc.ok) return Promise.resolve({ ok: false, reason: vc.reason });
+    if (!vc.ok) return makeResolvedPromise({ ok: false, reason: vc.reason });
 
     if (remoteTransport && typeof remoteTransport.secretsSet === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve(remoteTransport.secretsSet(pluginId, kc.key, vc.value)).then((res) =>
+      return safeResolveAndThen(remoteTransport.secretsSet(pluginId, kc.key, vc.value), (res) =>
         res && res.ok ? { ...res, persistence: 'remote-bridge' } : res
       );
     }
@@ -851,7 +889,7 @@ function createRemoteHostBridge({
     const bucket = getSessionSecretsBucket(pluginId, true);
     const isNew = !bucket.has(kc.key);
     if (isNew && bucket.size >= binding.maxKeys) {
-      return Promise.resolve({ ok: false, reason: 'ERR_SECRETS_MAX_KEYS_EXCEEDED' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_MAX_KEYS_EXCEEDED' });
     }
     let projectedBytes = vc.byteLength;
     for (const [k, rec] of bucket.entries()) {
@@ -859,32 +897,32 @@ function createRemoteHostBridge({
       projectedBytes += Number(rec && rec.byteLength) || 0;
     }
     if (projectedBytes > binding.maxBytes) {
-      return Promise.resolve({ ok: false, reason: 'ERR_SECRETS_QUOTA_EXCEEDED' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_QUOTA_EXCEEDED' });
     }
     const updatedAt = new Date().toISOString();
     bucket.set(kc.key, { value: vc.value, byteLength: vc.byteLength, updatedAt });
-    return Promise.resolve({ ok: true, key: kc.key, persistence: 'session-memory', updatedAt, reason: null });
+    return makeResolvedPromise({ ok: true, key: kc.key, persistence: 'session-memory', updatedAt, reason: null });
   }
 
   function secretsHas(pluginId, rawKey) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return Promise.resolve({ ok: false, exists: false, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeResolvedPromise({ ok: false, exists: false, reason: 'ERR_INVALID_PLUGIN_ID' });
     }
     const binding = allowedSecrets.get(pluginId);
     if (!binding) {
-      return Promise.resolve({ ok: false, exists: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      return makeResolvedPromise({ ok: false, exists: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
     }
     const kc = validateSecretKey(rawKey);
-    if (!kc.ok) return Promise.resolve({ ok: false, exists: false, reason: kc.reason });
+    if (!kc.ok) return makeResolvedPromise({ ok: false, exists: false, reason: kc.reason });
 
     if (remoteTransport && typeof remoteTransport.secretsHas === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve(remoteTransport.secretsHas(pluginId, kc.key)).then((res) =>
+      return safeResolveAndThen(remoteTransport.secretsHas(pluginId, kc.key), (res) =>
         res && res.ok ? { ...res, persistence: 'remote-bridge' } : res
       );
     }
 
     const bucket = getSessionSecretsBucket(pluginId, false);
-    return Promise.resolve({
+    return makeResolvedPromise({
       ok: true,
       exists: Boolean(bucket && bucket.has(kc.key)),
       persistence: 'session-memory',
@@ -894,20 +932,20 @@ function createRemoteHostBridge({
 
   function secretsGet(pluginId, rawKey) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return Promise.resolve({ ok: false, exists: false, value: undefined, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeResolvedPromise({ ok: false, exists: false, value: undefined, reason: 'ERR_INVALID_PLUGIN_ID' });
     }
     const binding = allowedSecrets.get(pluginId);
     if (!binding) {
-      return Promise.resolve({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      return makeResolvedPromise({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_NOT_DECLARED' });
     }
     if (!binding.allowRead) {
-      return Promise.resolve({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_READ_NOT_ALLOWED' });
+      return makeResolvedPromise({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_READ_NOT_ALLOWED' });
     }
     const kc = validateSecretKey(rawKey);
-    if (!kc.ok) return Promise.resolve({ ok: false, exists: false, value: undefined, reason: kc.reason });
+    if (!kc.ok) return makeResolvedPromise({ ok: false, exists: false, value: undefined, reason: kc.reason });
 
     if (remoteTransport && typeof remoteTransport.secretsGet === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve(remoteTransport.secretsGet(pluginId, kc.key)).then((res) =>
+      return safeResolveAndThen(remoteTransport.secretsGet(pluginId, kc.key), (res) =>
         res && res.ok ? { ...res, persistence: 'remote-bridge' } : res
       );
     }
@@ -915,49 +953,49 @@ function createRemoteHostBridge({
     const bucket = getSessionSecretsBucket(pluginId, false);
     const rec = bucket ? bucket.get(kc.key) : null;
     if (!rec) {
-      return Promise.resolve({ ok: true, exists: false, value: undefined, persistence: 'session-memory', reason: null });
+      return makeResolvedPromise({ ok: true, exists: false, value: undefined, persistence: 'session-memory', reason: null });
     }
-    return Promise.resolve({ ok: true, exists: true, value: rec.value, persistence: 'session-memory', reason: null });
+    return makeResolvedPromise({ ok: true, exists: true, value: rec.value, persistence: 'session-memory', reason: null });
   }
 
   function secretsDelete(pluginId, rawKey) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return Promise.resolve({ ok: false, deleted: false, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeResolvedPromise({ ok: false, deleted: false, reason: 'ERR_INVALID_PLUGIN_ID' });
     }
     const binding = allowedSecrets.get(pluginId);
     if (!binding) {
-      return Promise.resolve({ ok: false, deleted: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      return makeResolvedPromise({ ok: false, deleted: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
     }
     const kc = validateSecretKey(rawKey);
-    if (!kc.ok) return Promise.resolve({ ok: false, deleted: false, reason: kc.reason });
+    if (!kc.ok) return makeResolvedPromise({ ok: false, deleted: false, reason: kc.reason });
 
     if (remoteTransport && typeof remoteTransport.secretsDelete === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve(remoteTransport.secretsDelete(pluginId, kc.key));
+      return makeResolvedPromise(remoteTransport.secretsDelete(pluginId, kc.key));
     }
 
     const bucket = getSessionSecretsBucket(pluginId, false);
     const deleted = Boolean(bucket && bucket.delete(kc.key));
-    return Promise.resolve({ ok: true, deleted, reason: null });
+    return makeResolvedPromise({ ok: true, deleted, reason: null });
   }
 
   function secretsList(pluginId) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return Promise.resolve({ ok: false, keys: [], reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeResolvedPromise({ ok: false, keys: [], reason: 'ERR_INVALID_PLUGIN_ID' });
     }
     const binding = allowedSecrets.get(pluginId);
     if (!binding) {
-      return Promise.resolve({ ok: false, keys: [], reason: 'ERR_SECRETS_NOT_DECLARED' });
+      return makeResolvedPromise({ ok: false, keys: [], reason: 'ERR_SECRETS_NOT_DECLARED' });
     }
 
     if (remoteTransport && typeof remoteTransport.secretsList === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve(remoteTransport.secretsList(pluginId)).then((res) =>
+      return safeResolveAndThen(remoteTransport.secretsList(pluginId), (res) =>
         res && res.ok ? { ...res, persistence: 'remote-bridge' } : res
       );
     }
 
     const bucket = getSessionSecretsBucket(pluginId, false);
     const keys = bucket ? Array.from(bucket.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : [];
-    return Promise.resolve({ ok: true, keys, persistence: 'session-memory', reason: null });
+    return makeResolvedPromise({ ok: true, keys, persistence: 'session-memory', reason: null });
   }
 
   function getEffectiveHttpsHosts(pluginId, binding) {
@@ -1001,11 +1039,11 @@ function createRemoteHostBridge({
 
   function netFetch(pluginId, rawUrl, init = {}) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return Promise.resolve({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' });
     }
     const binding = allowedNet.get(pluginId);
     if (!binding) {
-      return Promise.resolve({ ok: false, reason: 'ERR_NET_NOT_DECLARED' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_NET_NOT_DECLARED' });
     }
 
     const declaredLoopback = Array.isArray(binding.localLoopback) ? binding.localLoopback : [];
@@ -1014,16 +1052,16 @@ function createRemoteHostBridge({
     if (targetsLoopback) {
       if (remoteTransport && typeof remoteTransport.netFetch === 'function' && declaredLoopback.length > 0) {
         if (!isRemoteTransportConnected()) {
-          return Promise.resolve({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+          return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
         }
-        return Promise.resolve(remoteTransport.netFetch(pluginId, rawUrl, init));
+        return makeResolvedPromise(remoteTransport.netFetch(pluginId, rawUrl, init));
       }
-      return Promise.resolve({ ok: false, reason: 'ERR_NET_LOOPBACK_NOT_SUPPORTED' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_NET_LOOPBACK_NOT_SUPPORTED' });
     }
 
     const effectiveHttpsHosts = getEffectiveHttpsHosts(pluginId, binding);
     if (effectiveHttpsHosts.length === 0) {
-      return Promise.resolve({
+      return makeResolvedPromise({
         ok: false,
         reason: binding.userApprovedHttps ? 'ERR_NET_USER_HTTPS_HOST_NOT_APPROVED' : 'ERR_NET_NOT_DECLARED',
       });
@@ -1035,7 +1073,7 @@ function createRemoteHostBridge({
       allowLoopback: false,
     });
     if (!plan.ok) {
-      return Promise.resolve({ ok: false, reason: plan.reason });
+      return makeResolvedPromise({ ok: false, reason: plan.reason });
     }
 
     const hasSecretHeaders = Boolean(
@@ -1045,14 +1083,14 @@ function createRemoteHostBridge({
     // When connected to Desktop Remote Bridge AND secretHeaders are requested, delegate to Desktop so
     // the OS-encrypted secret is injected server-side without ever exposing plaintext in the browser.
     if (hasSecretHeaders && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve(remoteTransport.netFetch(pluginId, rawUrl, init));
+      return makeResolvedPromise(remoteTransport.netFetch(pluginId, rawUrl, init));
     }
 
     let finalHeaders = { ...plan.headers };
     if (hasSecretHeaders) {
       const secretsBinding = allowedSecrets.get(pluginId);
       if (!secretsBinding) {
-        return Promise.resolve({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+        return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
       }
       const bucket = getSessionSecretsBucket(pluginId, false);
       const secretRes = resolveSecretHeaders(init.secretHeaders, (secretKey) => {
@@ -1061,7 +1099,7 @@ function createRemoteHostBridge({
         return { ok: true, value: rec.value };
       });
       if (!secretRes.ok) {
-        return Promise.resolve({ ok: false, reason: secretRes.reason });
+        return makeResolvedPromise({ ok: false, reason: secretRes.reason });
       }
       const injectedSet = new Set(secretRes.injectedHeaderNames);
       const merged = {};
@@ -1075,12 +1113,12 @@ function createRemoteHostBridge({
 
     const xhrFn = detectGmXhr();
     if (!xhrFn && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
-      return Promise.resolve(remoteTransport.netFetch(pluginId, rawUrl, init));
+      return makeResolvedPromise(remoteTransport.netFetch(pluginId, rawUrl, init));
     }
     if (!xhrFn) {
-      return Promise.resolve({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' });
+      return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' });
     }
-    return new Promise((resolve) => {
+    return hardenReturnedPromise(new _Promise((resolve) => {
       try {
         xhrFn({
           method: plan.method,
@@ -1100,7 +1138,7 @@ function createRemoteHostBridge({
                 allowLoopback: false,
               });
               if (!finalCheck.ok) {
-                resolve({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${finalCheck.reason}` });
+                resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${finalCheck.reason}` }));
                 return;
               }
             }
@@ -1109,10 +1147,10 @@ function createRemoteHostBridge({
               ? Math.min(4 * 1024 * 1024, Math.max(1024, Number(init.maxResponseBytes)))
               : 2 * 1024 * 1024;
             if (utf8ByteLength(bodyText) > maxBytes) {
-              resolve({ ok: false, reason: 'ERR_NET_RESPONSE_TOO_LARGE' });
+              resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_RESPONSE_TOO_LARGE' }));
               return;
             }
-            resolve({
+            resolve(shadowThenableOnResolvedValue({
               ok: true,
               status: Number(resp && resp.status) || 0,
               statusText: String((resp && resp.statusText) || ''),
@@ -1120,19 +1158,19 @@ function createRemoteHostBridge({
               bodyText,
               url: finalUrl,
               channel: 'https',
-            });
+            }));
           },
           onerror() {
-            resolve({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' });
+            resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
           },
           ontimeout() {
-            resolve({ ok: false, reason: 'ERR_NET_TIMEOUT' });
+            resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_TIMEOUT' }));
           },
         });
       } catch (err) {
-        resolve({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err && err.message ? err.message : String(err)}` });
+        resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err && err.message ? err.message : String(err)}` }));
       }
-    });
+    }));
   }
 
   const port = Object.freeze({
