@@ -734,12 +734,13 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
       setTimeout,
       clearTimeout,
       console,
+      module: { exports: {} },
     });
     rCtx.globalThis = rCtx;
     rCtx.self = rCtx;
     vm.runInContext(remoteBundleSrc, rCtx);
     let p2MountedInRemote = false;
-    const remoteBootRes = await rCtx.__addonHostRemoteRuntime.bootRemoteWebHost({
+    const remoteBootRes = await rCtx.module.exports.bootRemoteWebHost({
       doc: rDoc,
       win: rWin,
       mountDrawer: false,

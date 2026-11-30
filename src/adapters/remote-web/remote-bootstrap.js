@@ -767,28 +767,49 @@ function findAllInSubtree(root, predicate) {
   return out;
 }
 
-function syncDrawerShellSummary(shadowRoot) {
+function collectPeerSummaryFromContainer(container, acc) {
+  if (!container || !container.children) return;
+  const peerGroups = container.children;
+  for (let i = 0; i < peerGroups.length; i += 1) {
+    const g = peerGroups[i];
+    if (!g || typeof g.getAttribute !== 'function' || !g.getAttribute('data-rah-peer-sandbox')) continue;
+    const slotAttr = g.getAttribute('slot');
+    if (slotAttr && slotAttr !== 'rah-peer-addons') continue;
+    acc.activeCount += Number(g.getAttribute('data-rah-active') || 0) || 0;
+    acc.totalCount += Number(g.getAttribute('data-rah-total') || 0) || 0;
+    acc.errorCount += Number(g.getAttribute('data-rah-errors') || 0) || 0;
+  }
+}
+
+function hasSlottedCardsForPane(hostEl, paneName) {
+  if (!hostEl || !hostEl.children) return false;
+  const targetSlot = `rah-peer-${paneName}`;
+  for (let i = 0; i < hostEl.children.length; i += 1) {
+    const child = hostEl.children[i];
+    if (!child || typeof child.getAttribute !== 'function') continue;
+    if (child.getAttribute('slot') !== targetSlot) continue;
+    if (findFirstInSubtree(child, (n) => hasClassSafe(n, 'rah-card'))) return true;
+  }
+  return false;
+}
+
+function syncDrawerShellSummary(shadowRoot, hostEl = null) {
   if (!shadowRoot) return;
+  const effectiveHost = hostEl || shadowRoot.host || null;
   const shell = findFirstInSubtree(shadowRoot, (n) => hasClassSafe(n, 'rah-shell'));
   if (!shell) return;
-  let activeCount = Number(shell.getAttribute('data-rah-primary-active') || 0) || 0;
-  let totalCount = Number(shell.getAttribute('data-rah-primary-total') || 0) || 0;
-  let errorCount = Number(shell.getAttribute('data-rah-primary-errors') || 0) || 0;
+  const acc = {
+    activeCount: Number(shell.getAttribute('data-rah-primary-active') || 0) || 0,
+    totalCount: Number(shell.getAttribute('data-rah-primary-total') || 0) || 0,
+    errorCount: Number(shell.getAttribute('data-rah-primary-errors') || 0) || 0,
+  };
 
   const addonsPeerHost = findFirstInSubtree(
     shadowRoot,
     (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'addons'
   );
-  if (addonsPeerHost && addonsPeerHost.children) {
-    const peerGroups = addonsPeerHost.children;
-    for (let i = 0; i < peerGroups.length; i += 1) {
-      const g = peerGroups[i];
-      if (!g || typeof g.getAttribute !== 'function' || !g.getAttribute('data-rah-peer-sandbox')) continue;
-      activeCount += Number(g.getAttribute('data-rah-active') || 0) || 0;
-      totalCount += Number(g.getAttribute('data-rah-total') || 0) || 0;
-      errorCount += Number(g.getAttribute('data-rah-errors') || 0) || 0;
-    }
-  }
+  collectPeerSummaryFromContainer(addonsPeerHost, acc);
+  collectPeerSummaryFromContainer(effectiveHost, acc);
 
   const countBadge = findFirstInSubtree(
     shadowRoot,
@@ -802,12 +823,12 @@ function syncDrawerShellSummary(shadowRoot) {
     shadowRoot,
     (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-dot') !== null
   );
-  if (countBadge) setTextSafe(countBadge, `${activeCount}/${totalCount}`);
+  if (countBadge) setTextSafe(countBadge, `${acc.activeCount}/${acc.totalCount}`);
   if (dotEl && errBadge) {
-    if (errorCount > 0) {
+    if (acc.errorCount > 0) {
       dotEl.setAttribute('class', 'rah-dot has-error');
       errBadge.removeAttribute('hidden');
-      setTextSafe(errBadge, `${errorCount} err`);
+      setTextSafe(errBadge, `${acc.errorCount} err`);
     } else {
       dotEl.setAttribute('class', 'rah-dot');
       errBadge.setAttribute('hidden', 'true');
@@ -824,7 +845,9 @@ function syncDrawerShellSummary(shadowRoot) {
     if (!paneEl) continue;
     const emptyEl = findFirstInSubtree(paneEl, (n) => hasClassSafe(n, 'rah-empty'));
     if (!emptyEl) continue;
-    const hasCards = Boolean(findFirstInSubtree(paneEl, (n) => hasClassSafe(n, 'rah-card')));
+    const hasCards =
+      Boolean(findFirstInSubtree(paneEl, (n) => hasClassSafe(n, 'rah-card'))) ||
+      hasSlottedCardsForPane(effectiveHost, paneName);
     if (hasCards) {
       emptyEl.setAttribute('hidden', 'true');
     } else {
@@ -1353,6 +1376,10 @@ function createHostDrawerUi({
     const paneEl = createElementSafe(doc, 'div', paneAttrs);
     const primaryItems = createElementSafe(doc, 'div', { class: 'rah-primary-items', 'data-rah-primary-items': def.id });
     const peerItems = createElementSafe(doc, 'div', { class: 'rah-peer-items', 'data-rah-peer-items': def.id });
+    if (def.id !== 'bridge') {
+      const peerSlot = createElementSafe(doc, 'slot', { name: `rah-peer-${def.id}` });
+      peerItems.appendChild(peerSlot);
+    }
     const emptyEl = createElementSafe(doc, 'div', { class: 'rah-empty' }, def.emptyText);
     paneEl.appendChild(primaryItems);
     paneEl.appendChild(peerItems);
@@ -1415,6 +1442,17 @@ function createHostDrawerUi({
     win.addEventListener('keydown', onKeyDown);
   }
 
+  const onPeerSync = () => {
+    syncDrawerShellSummary(shadowRoot, hostEl);
+  };
+  const onPeerClose = () => {
+    setOpen(false);
+  };
+  if (typeof hostEl.addEventListener === 'function') {
+    hostEl.addEventListener('extenra:peer-drawer-sync', onPeerSync);
+    hostEl.addEventListener('extenra:peer-drawer-close', onPeerClose);
+  }
+
   function render() {
     const state = getState();
     const activeCount = state.addons.filter((a) => a.status === 'active').length;
@@ -1472,7 +1510,7 @@ function createHostDrawerUi({
       renderHostBridgePane(doc, bridgePane.primaryItems, state.remoteBridge, remoteBridgeControls, render);
       if (bridgePane.emptyEl) bridgePane.emptyEl.setAttribute('hidden', 'true');
     }
-    syncDrawerShellSummary(shadowRoot);
+    syncDrawerShellSummary(shadowRoot, hostEl);
   }
 
   render();
@@ -1486,6 +1524,10 @@ function createHostDrawerUi({
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('keydown', onKeyDown);
       }
+      if (typeof hostEl.removeEventListener === 'function') {
+        hostEl.removeEventListener('extenra:peer-drawer-sync', onPeerSync);
+        hostEl.removeEventListener('extenra:peer-drawer-close', onPeerClose);
+      }
       if (hostEl && hostEl.parentNode && typeof hostEl.parentNode.removeChild === 'function') {
         hostEl.parentNode.removeChild(hostEl);
       }
@@ -1493,9 +1535,18 @@ function createHostDrawerUi({
   });
 }
 
+function dispatchHostSignal(hostEl, eventName) {
+  if (!hostEl || typeof hostEl.dispatchEvent !== 'function') return;
+  try {
+    const EvCtor = typeof CustomEvent === 'function' ? CustomEvent : typeof Event === 'function' ? Event : null;
+    hostEl.dispatchEvent(EvCtor ? new EvCtor(eventName) : { type: eventName });
+  } catch (_err) {}
+}
+
 function attachPeerDrawerContributor({
   doc,
-  shadowRoot,
+  hostEl = null,
+  shadowRoot = null,
   sandboxId,
   getState,
   onSelectSettingsTab = null,
@@ -1504,20 +1555,26 @@ function attachPeerDrawerContributor({
   onSetHostLocale = null,
   netConsent = null,
 }) {
-  if (!shadowRoot) return null;
-  const addonsPeerHost = findFirstInSubtree(
-    shadowRoot,
-    (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'addons'
-  );
-  const settingsPeerHost = findFirstInSubtree(
-    shadowRoot,
-    (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'settings'
-  );
-  const errorsPeerHost = findFirstInSubtree(
-    shadowRoot,
-    (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'errors'
-  );
-  if (!addonsPeerHost || !settingsPeerHost || !errorsPeerHost) return null;
+  const effectiveHost = hostEl || (shadowRoot && shadowRoot.host) || null;
+  let addonsPeerHost = null;
+  let settingsPeerHost = null;
+  let errorsPeerHost = null;
+  if (shadowRoot) {
+    addonsPeerHost = findFirstInSubtree(
+      shadowRoot,
+      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'addons'
+    );
+    settingsPeerHost = findFirstInSubtree(
+      shadowRoot,
+      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'settings'
+    );
+    errorsPeerHost = findFirstInSubtree(
+      shadowRoot,
+      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'errors'
+    );
+  }
+  const useSlottedHost = !(addonsPeerHost && settingsPeerHost && errorsPeerHost);
+  if (useSlottedHost && !effectiveHost) return null;
 
   const addonsGroup = createElementSafe(doc, 'div', {
     class: 'rah-peer-group',
@@ -1525,28 +1582,41 @@ function attachPeerDrawerContributor({
     'data-rah-active': '0',
     'data-rah-total': '0',
     'data-rah-errors': '0',
+    ...(useSlottedHost ? { slot: 'rah-peer-addons' } : {}),
   });
   const settingsGroup = createElementSafe(doc, 'div', {
     class: 'rah-peer-group',
     'data-rah-peer-sandbox': sandboxId,
+    ...(useSlottedHost ? { slot: 'rah-peer-settings' } : {}),
   });
   const errorsGroup = createElementSafe(doc, 'div', {
     class: 'rah-peer-group',
     'data-rah-peer-sandbox': sandboxId,
+    ...(useSlottedHost ? { slot: 'rah-peer-errors' } : {}),
   });
 
-  addonsPeerHost.appendChild(addonsGroup);
-  settingsPeerHost.appendChild(settingsGroup);
-  errorsPeerHost.appendChild(errorsGroup);
+  if (useSlottedHost) {
+    effectiveHost.appendChild(addonsGroup);
+    effectiveHost.appendChild(settingsGroup);
+    effectiveHost.appendChild(errorsGroup);
+  } else {
+    addonsPeerHost.appendChild(addonsGroup);
+    settingsPeerHost.appendChild(settingsGroup);
+    errorsPeerHost.appendChild(errorsGroup);
+  }
 
   function closeSharedDrawer() {
-    const panel = findFirstInSubtree(
-      shadowRoot,
-      (n) => typeof n.getAttribute === 'function' && n.getAttribute('id') === 'rah-drawer-panel'
-    );
-    const pill = findFirstInSubtree(shadowRoot, (n) => hasClassSafe(n, 'rah-pill'));
-    if (panel) panel.setAttribute('hidden', 'true');
-    if (pill) pill.setAttribute('aria-expanded', 'false');
+    if (shadowRoot) {
+      const panel = findFirstInSubtree(
+        shadowRoot,
+        (n) => typeof n.getAttribute === 'function' && n.getAttribute('id') === 'rah-drawer-panel'
+      );
+      const pill = findFirstInSubtree(shadowRoot, (n) => hasClassSafe(n, 'rah-pill'));
+      if (panel) panel.setAttribute('hidden', 'true');
+      if (pill) pill.setAttribute('aria-expanded', 'false');
+    } else {
+      dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-close');
+    }
   }
 
   function render() {
@@ -1576,22 +1646,30 @@ function attachPeerDrawerContributor({
       render
     );
     renderErrorCardList(doc, errorsGroup, Array.isArray(state.errors) ? state.errors : []);
-    syncDrawerShellSummary(shadowRoot);
+    if (shadowRoot) {
+      syncDrawerShellSummary(shadowRoot, effectiveHost);
+    } else {
+      dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-sync');
+    }
   }
 
   render();
 
   return Object.freeze({
-    hostEl: shadowRoot.host || null,
+    hostEl: effectiveHost,
     shadowRoot,
     setOpen(nextOpen) {
-      const panel = shadowRoot.querySelector('#rah-drawer-panel');
-      const pill = shadowRoot.querySelector('.rah-pill');
-      if (panel) {
-        if (nextOpen) panel.removeAttribute('hidden');
-        else panel.setAttribute('hidden', 'true');
+      if (shadowRoot) {
+        const panel = shadowRoot.querySelector('#rah-drawer-panel');
+        const pill = shadowRoot.querySelector('.rah-pill');
+        if (panel) {
+          if (nextOpen) panel.removeAttribute('hidden');
+          else panel.setAttribute('hidden', 'true');
+        }
+        if (pill) pill.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      } else if (!nextOpen) {
+        dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-close');
       }
-      if (pill) pill.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
     },
     render,
     dispose() {
@@ -1602,7 +1680,11 @@ function attachPeerDrawerContributor({
           g.parentNode.removeChild(g);
         }
       }
-      syncDrawerShellSummary(shadowRoot);
+      if (shadowRoot) {
+        syncDrawerShellSummary(shadowRoot, effectiveHost);
+      } else {
+        dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-sync');
+      }
     },
   });
 }
@@ -1621,7 +1703,7 @@ async function bootRemoteWebHost({
   allowedOrigins = null,
   allowLoopbackHttp = false,
   mountDrawer = true,
-  drawerShadowMode = 'open',
+  drawerShadowMode = 'closed',
   mountFallbackDock = true,
 } = {}) {
   if (!profile || typeof profile !== 'object' || typeof profile.id !== 'string' || !profile.id.trim()) {
@@ -1661,8 +1743,9 @@ async function bootRemoteWebHost({
 
   const registryHost = resolveRegistryHost(win);
   const existingController = getActiveControllerForProfile(registryHost, profile.id);
-  if (existingController && existingController.docGenId === docGenId && !existingController.disposed) {
-    // SEC-02: Never re-expose the privileged controller handle on duplicate boot calls.
+  if (existingController && !existingController.disposed) {
+    // SEC-02 / W6-02: Block ALL duplicate boot re-entry while an active controller exists (regardless of docGenId)
+    // and never re-expose the privileged controller handle.
     return { ok: true, alreadyBooted: true, controller: null };
   }
 
@@ -1896,10 +1979,11 @@ async function bootRemoteWebHost({
 
   if (mountDrawer !== false) {
     if (isPeerCoexist) {
-      if (existingDrawer && existingDrawer.shadowRoot) {
+      if (existingDrawer) {
         drawerUi = attachPeerDrawerContributor({
           doc,
-          shadowRoot: existingDrawer.shadowRoot,
+          hostEl: existingDrawer,
+          shadowRoot: existingDrawer.shadowRoot || null,
           sandboxId: generateHostToken(win),
           ...drawerCallbacks,
         });
