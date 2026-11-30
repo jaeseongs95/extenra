@@ -235,24 +235,17 @@ async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner)
   }
 }
 
-async function runOAuthCompleteAction({
+async function runOAuthMutationAction({
   scopeId,
   actionId,
   actionSpec,
   baseRpcSpec,
-  payload,
+  serverName,
+  rpcBody,
   rpcJsonRunner,
   postWriteRpcRunner,
 }) {
-  const serverName = normalizeServerName(payload);
-  if (!serverName) {
-    return { ok: false, scopeId, actionId, serverName: '', hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_SERVER_NAME' };
-  }
-  const rawCode = payload && typeof payload.authorizationCode === 'string' ? payload.authorizationCode.trim() : '';
-  if (!rawCode || rawCode.length > MAX_AUTH_CODE_LEN || hasControlChar(rawCode)) {
-    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_AUTHORIZATION_CODE' };
-  }
-  const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, { serverName, authorizationCode: rawCode });
+  const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, rpcBody);
   if (!spec) {
     return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_HOST_ACTION_INVALID_SPEC' };
   }
@@ -282,15 +275,21 @@ async function runOAuthCompleteAction({
   };
 }
 
-async function runOAuthDisconnectAction({
-  scopeId,
-  actionId,
-  actionSpec,
-  baseRpcSpec,
-  payload,
-  rpcJsonRunner,
-  postWriteRpcRunner,
-}) {
+async function runOAuthCompleteAction(ctx) {
+  const { scopeId, actionId, payload } = ctx;
+  const serverName = normalizeServerName(payload);
+  if (!serverName) {
+    return { ok: false, scopeId, actionId, serverName: '', hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_SERVER_NAME' };
+  }
+  const rawCode = payload && typeof payload.authorizationCode === 'string' ? payload.authorizationCode.trim() : '';
+  if (!rawCode || rawCode.length > MAX_AUTH_CODE_LEN || hasControlChar(rawCode)) {
+    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_AUTHORIZATION_CODE' };
+  }
+  return runOAuthMutationAction({ ...ctx, serverName, rpcBody: { serverName, authorizationCode: rawCode } });
+}
+
+async function runOAuthDisconnectAction(ctx) {
+  const { scopeId, actionId, payload } = ctx;
   const serverName = normalizeServerName(payload);
   if (!serverName) {
     return { ok: false, scopeId, actionId, serverName: '', hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_SERVER_NAME' };
@@ -299,34 +298,7 @@ async function runOAuthDisconnectAction({
   if (rawAccount.length > MAX_ACCOUNT_LEN || hasControlChar(rawAccount)) {
     return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_ACCOUNT' };
   }
-  const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, { serverName, account: rawAccount });
-  if (!spec) {
-    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_HOST_ACTION_INVALID_SPEC' };
-  }
-  const rpcRes = await rpcJsonRunner(spec);
-  if (!rpcRes || !rpcRes.ok) {
-    return {
-      ok: false,
-      scopeId,
-      actionId,
-      serverName,
-      hostRefreshed: false,
-      hostRefreshReason: null,
-      reason: (rpcRes && rpcRes.reason) || 'ERR_HOST_REFRESH_REQUEST_FAILED',
-    };
-  }
-  const ref = actionSpec.refresh
-    ? await runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner)
-    : { hostRefreshed: false, hostRefreshReason: null };
-  return {
-    ok: true,
-    scopeId,
-    actionId,
-    serverName,
-    hostRefreshed: ref.hostRefreshed,
-    hostRefreshReason: ref.hostRefreshReason,
-    reason: null,
-  };
+  return runOAuthMutationAction({ ...ctx, serverName, rpcBody: { serverName, account: rawAccount } });
 }
 
 const COMPACT_ACTION_KIND_MAP = Object.freeze({
