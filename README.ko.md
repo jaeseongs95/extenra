@@ -6,7 +6,15 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.7`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.8`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.8 주요 업데이트 (데스크톱 호스트 언어 설정 파일 영구 저장 · 랜덤 포트 재시작 유지)
+
+- **수정: 데스크톱 `한국어 / EN` 언어 설정을 호스트 파일(`host-preferences.json`)에 영구 저장**:
+  - `host-admin-service.js`에 원자적 읽기/쓰기(`readHostPreferencesFile` / `writeHostPreferencesFileAtomic`, 심볼릭 링크·크기·프로토타입 오염 차단)를 추가하고 `manifest-validator.js` 및 `init-main.js`에서 `host-preferences.json`을 호스트 예약 파일로 보호했습니다.
+  - `constants.js`, `preload-bridge.js`, `host-bridge-port.js`, `init-main.js`에 `HOST_ADMIN_SET_HOST_LOCALE` IPC를 추가해 언어 전환 즉시 디스크에 저장하고 열려 있는 다른 창에도 `pushHostLocaleUpdate(..., { persist: false })`로 루프 없이 실시간 동기화합니다.
+  - `renderer-injector.js` → `kernel.js` → `theme-i18n.js` 부팅 시점에 `kernelConfig.hostLocale`을 직접 주입해, 앱 재시작·업그레이드로 로컬 서버 포트(`127.0.0.1:<랜덤포트>`)가 바뀌어 `localStorage`가 비더라도 깜빡임 없이 저장된 언어로 즉시 복원됩니다(기존 `localStorage` 값 1회 자동 마이그레이션 및 Remote Web `localStorage` 폴백 유지).
+  - 회귀 단위 테스트 `test/unit/v338-host-locale-persistence.test.js` (`TC-V338-LOCALE-01..03`) 추가.
 
 ## v3.3.7 주요 업데이트 (전역 Promise 오염 내성 복구 · 초기 MainHook 이중 Reconcile 경합 해소)
 
