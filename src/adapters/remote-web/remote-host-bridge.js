@@ -834,6 +834,33 @@ function createRemoteHostBridge({
     });
   }
 
+  function invokeConfigAction(pluginId, scopeId, actionId, actionPayload = {}) {
+    if (remoteTransport && typeof remoteTransport.invokeConfigAction === 'function' && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => remoteTransport.invokeConfigAction(pluginId, scopeId, actionId, actionPayload),
+        undefined,
+        (err) => {
+          recordErrorInternal(
+            pluginId,
+            `invoke_config_action_failed:${scopeId}:${actionId}: ${err && err.message ? err.message : String(err)}`
+          );
+          return {
+            ok: false,
+            scopeId: String(scopeId || ''),
+            actionId: String(actionId || ''),
+            reason: 'ERR_REMOTE_CONFIG_ACTION_FAILED',
+          };
+        }
+      );
+    }
+    return makeResolvedPromise({
+      ok: false,
+      scopeId: String(scopeId || ''),
+      actionId: String(actionId || ''),
+      reason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
+    });
+  }
+
   function bindNetPlugin(pluginId, spec = {}) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return false;
     const httpsHosts = Array.isArray(spec && spec.httpsHosts) ? spec.httpsHosts.slice() : [];
@@ -1190,6 +1217,7 @@ function createRemoteHostBridge({
     readConfigScope,
     writeConfigScope,
     refreshConfigScope,
+    invokeConfigAction,
     getRemoteBridgeStatus,
     netFetch,
     secretsSet,

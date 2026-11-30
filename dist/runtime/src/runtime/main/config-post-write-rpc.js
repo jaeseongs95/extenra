@@ -19,6 +19,7 @@ const MAX_RESPONSE_BYTES = 262144;
 const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SAFE_HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const SAFE_RPC_PATH_RE = /^\/[A-Za-z0-9._/-]+$/;
+const SAFE_RPC_METHOD_RE = /^[A-Za-z0-9_]+$/;
 
 function clampTimeoutMs(raw) {
   const n = Number(raw);
@@ -140,38 +141,63 @@ function safeDestroyStream(stream) {
   }
 }
 
-function attachResponseHandlers(res, settle, destroyStreams) {
-  res.on('error', () => settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED'));
+function parseJsonResponseChunks(chunks, totalBytes) {
+  if (totalBytes === 0) return {};
+  try {
+    const raw = Buffer.concat(chunks, totalBytes).toString('utf8').trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_err) {
+    return null;
+  }
+}
+
+function attachResponseHandlers(res, settle, destroyStreams, collectJson) {
+  res.on('error', () => settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null));
   res.on('close', () => {
     if (res.complete === false) {
-      settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+      settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null);
     }
   });
   const statusCode = Number(res.statusCode) || 0;
   if (statusCode !== 200) {
     res.resume();
-    settle(false, `ERR_HOST_REFRESH_HTTP_${statusCode}`);
+    settle(false, `ERR_HOST_REFRESH_HTTP_${statusCode}`, null);
     return;
   }
+  const chunks = [];
   let totalBytes = 0;
   res.on('data', (chunk) => {
-    const len = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), 'utf8');
-    totalBytes += len;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    totalBytes += buf.length;
     if (totalBytes > MAX_RESPONSE_BYTES) {
       destroyStreams();
-      settle(false, 'ERR_HOST_REFRESH_RESPONSE_TOO_LARGE');
+      settle(false, 'ERR_HOST_REFRESH_RESPONSE_TOO_LARGE', null);
+      return;
     }
+    if (collectJson) chunks.push(buf);
   });
   res.on('end', () => {
     if (res.complete === false) {
-      settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+      settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null);
       return;
     }
-    settle(true, null);
+    if (!collectJson) {
+      settle(true, null, null);
+      return;
+    }
+    const parsed = parseJsonResponseChunks(chunks, totalBytes);
+    if (parsed === null) {
+      settle(false, 'ERR_HOST_RPC_INVALID_JSON', null);
+      return;
+    }
+    settle(true, null, parsed);
   });
 }
 
 function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
+  const collectJson = Boolean(deps.collectJson);
   return new Promise((resolve) => {
     let settled = false;
     let hasResponse = false;
@@ -184,20 +210,24 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
     };
 
     let timer = null;
-    const settle = (hostRefreshed, hostRefreshReason) => {
+    const settle = (hostRefreshed, hostRefreshReason, data) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      resolve({
+      const out = {
         ok: Boolean(hostRefreshed),
         hostRefreshed: Boolean(hostRefreshed),
         hostRefreshReason: hostRefreshed ? null : hostRefreshReason,
-      });
+      };
+      if (collectJson) {
+        out.data = hostRefreshed ? data : null;
+      }
+      resolve(out);
     };
 
     timer = setTimeout(() => {
       destroyStreams();
-      settle(false, 'ERR_HOST_REFRESH_TIMEOUT');
+      settle(false, 'ERR_HOST_REFRESH_TIMEOUT', null);
     }, validSpec.timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
 
@@ -225,11 +255,11 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
       req = requestImpl(reqOptions, (res) => {
         hasResponse = true;
         activeRes = res;
-        attachResponseHandlers(res, settle, destroyStreams);
+        attachResponseHandlers(res, settle, destroyStreams, collectJson);
       });
-      req.on('error', () => settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED'));
+      req.on('error', () => settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null));
       req.on('close', () => {
-        if (!hasResponse) settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+        if (!hasResponse) settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null);
       });
       if (settled) {
         destroyStreams();
@@ -238,9 +268,22 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
       req.end(bodyBuf);
     } catch (_err) {
       destroyStreams();
-      settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+      settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null);
     }
   });
+}
+
+function deriveSiblingRpcSpec(baseSpec, methodName, body = {}) {
+  const valid = validatePostWriteRpcSpec(baseSpec);
+  if (!valid || typeof methodName !== 'string' || !SAFE_RPC_METHOD_RE.test(methodName)) return null;
+  const lastSlash = valid.rpcPath.lastIndexOf('/');
+  if (lastSlash <= 0) return null;
+  const servicePrefix = valid.rpcPath.slice(0, lastSlash + 1);
+  return {
+    ...baseSpec,
+    rpcPath: `${servicePrefix}${methodName}`,
+    body: body && typeof body === 'object' && !Array.isArray(body) ? body : {},
+  };
 }
 
 async function invokePostWriteRpc(spec, deps = {}) {
@@ -261,6 +304,15 @@ async function invokePostWriteRpc(spec, deps = {}) {
   return sendLoopbackConnectRpc(validSpec, creds, deps);
 }
 
+async function invokeLoopbackConnectRpcJson(spec, deps = {}) {
+  const res = await invokePostWriteRpc(spec, { ...deps, collectJson: true });
+  return {
+    ok: Boolean(res && res.ok),
+    reason: res && res.ok ? null : (res && res.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED',
+    data: res && res.ok ? (res.data || {}) : null,
+  };
+}
+
 module.exports = {
   DEFAULT_TIMEOUT_MS,
   MIN_TIMEOUT_MS,
@@ -268,5 +320,7 @@ module.exports = {
   MAX_RESPONSE_BYTES,
   validatePostWriteRpcSpec,
   resolveCachedHostModule,
+  deriveSiblingRpcSpec,
   invokePostWriteRpc,
+  invokeLoopbackConnectRpcJson,
 };

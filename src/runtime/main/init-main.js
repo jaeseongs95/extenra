@@ -203,10 +203,19 @@ function createHostRuntimeController(cfg, deps = {}) {
     recordDiag,
   });
 
+  let openExternalUrl = null;
+  if (typeof deps.openExternalUrl === 'function') {
+    openExternalUrl = deps.openExternalUrl;
+  } else if (electron && electron.shell && typeof electron.shell.openExternal === 'function') {
+    openExternalUrl = (url) => electron.shell.openExternal(url);
+  }
+
   const configBridge = createConfigBridge({
     configScopes: cfg.configScopes || {},
     reservedFilePaths: reservedHostFiles,
     ...(typeof deps.postWriteRpcRunner === 'function' ? { postWriteRpcRunner: deps.postWriteRpcRunner } : {}),
+    ...(typeof deps.rpcJsonRunner === 'function' ? { rpcJsonRunner: deps.rpcJsonRunner } : {}),
+    ...(openExternalUrl ? { openExternalUrl } : {}),
     recordDiag,
   });
 
@@ -521,6 +530,36 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
         }
         return configBridge.refreshScopeForPlugin(binding.pluginId, binding, scopeId);
+      });
+
+      ipcMain.handle(IPC_CHANNELS.CONFIG_ACTION, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, scopeId: '', actionId: '', reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return {
+            ok: false,
+            scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '',
+            actionId: typeof payload.actionId === 'string' ? payload.actionId : '',
+            reason: check.reason || 'ERR_INVALID_PAYLOAD',
+          };
+        }
+        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+        const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
+        const actionId = typeof payload.actionId === 'string' ? payload.actionId : '';
+        if (!pluginId || !scopeId || !actionId) {
+          return { ok: false, scopeId, actionId, reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+        const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
+        if (!binding) {
+          return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
+        }
+        const actionPayload = payload.payload && typeof payload.payload === 'object' ? payload.payload : {};
+        return configBridge.invokeActionForPlugin(binding.pluginId, binding, scopeId, actionId, actionPayload, {
+          allowOpenExternal: true,
+        });
       });
 
       ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_STATE, (ev, payload) => {

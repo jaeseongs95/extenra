@@ -120,6 +120,12 @@ function resolveAntigravityConfigScopes(paths = {}) {
         rpcPath: '/exa.language_server_pb.LanguageServerService/RefreshMcpServers',
         body: Object.freeze({ shallow: false }),
       }),
+      scopeActions: Object.freeze({
+        'get-states': Object.freeze({ access: 'ro', method: 'GetMcpServerStates', kind: 'state-map' }),
+        'start-oauth': Object.freeze({ method: 'StartMcpOAuthSignIn', kind: 'oauth-start', fallback: 'GetMcpServerStates' }),
+        'complete-oauth': Object.freeze({ method: 'CompleteMcpOAuth', kind: 'oauth-complete', refresh: true }),
+        'disconnect-oauth': Object.freeze({ method: 'DisconnectMcpOAuth', kind: 'oauth-disconnect', refresh: true }),
+      }),
     }),
     'antigravity:plugin-mcp-configs': Object.freeze({
       kind: 'plugin-files',

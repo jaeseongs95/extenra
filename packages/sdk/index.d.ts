@@ -316,6 +316,11 @@ export interface AddonContextV3 {
     refresh?(
       scopeId: string
     ): Promise<{ ok: boolean; scopeId: string; hostRefreshed: boolean; hostRefreshReason: string | null; reason: string | null }>;
+    invokeAction?(
+      scopeId: string,
+      actionId: string,
+      payload?: Record<string, unknown>
+    ): Promise<Record<string, unknown> & { ok: boolean; scopeId?: string; actionId?: string; reason?: string | null }>;
   };
   readonly settingsBridge?: {
     getSettings(): Record<string, unknown> | null;
@@ -389,6 +394,12 @@ export interface TestHostOptions {
     scopeId: string,
     meta: { pluginId: string; kind: 'write' | 'refresh' }
   ) => { hostRefreshed: boolean; hostRefreshReason?: string | null } | null | undefined | Promise<{ hostRefreshed: boolean; hostRefreshReason?: string | null } | null | undefined>;
+  onConfigScopeAction?: (
+    scopeId: string,
+    actionId: string,
+    payload: Record<string, unknown>,
+    meta: { pluginId: string }
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   initialSettings?: Record<string, Record<string, unknown>>;
 }
 

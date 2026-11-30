@@ -516,6 +516,38 @@ function createRemoteBridgeServer({
     writeJsonResponse(res, 200, result, allowedCorsOrigin);
   }
 
+  async function handleConfigActionRoute(res, payload, allowedCorsOrigin) {
+    if (!configBridge || typeof configBridge.invokeActionForPlugin !== 'function') {
+      writeJsonResponse(res, 503, { ok: false, reason: 'ERR_CONFIG_BRIDGE_UNAVAILABLE' }, allowedCorsOrigin);
+      return;
+    }
+    const verified = resolveVerifiedPlugin(payload.pluginId);
+    if (!verified.ok) {
+      writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
+      return;
+    }
+    if (!verified.configBinding) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' }, allowedCorsOrigin);
+      return;
+    }
+    const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
+    const actionId = typeof payload.actionId === 'string' ? payload.actionId : '';
+    if (!scopeId || !actionId) {
+      writeJsonResponse(res, 400, { ok: false, scopeId, actionId, reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
+      return;
+    }
+    const actionPayload = payload.payload && typeof payload.payload === 'object' ? payload.payload : {};
+    const result = await configBridge.invokeActionForPlugin(
+      verified.pluginId,
+      verified.configBinding,
+      scopeId,
+      actionId,
+      actionPayload,
+      { allowOpenExternal: false }
+    );
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
+
   async function handleRequest(req, res) {
     const rawOrigin = req && req.headers ? req.headers.origin : null;
     const hasOriginHeader = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
@@ -699,6 +731,11 @@ function createRemoteBridgeServer({
 
     if (pathname === '/v1/config/refresh') {
       await handleConfigRefreshRoute(res, payload, allowedCorsOrigin);
+      return;
+    }
+
+    if (pathname === '/v1/config/action') {
+      await handleConfigActionRoute(res, payload, allowedCorsOrigin);
       return;
     }
 

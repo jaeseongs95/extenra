@@ -152,6 +152,17 @@ function createSwappableBridgePort(kernelState) {
             reason: 'ERR_REMOTE_HOST_DISPOSED',
           });
     },
+    invokeConfigAction(pluginId, scopeId, actionId, payload) {
+      const p = activePort();
+      return p && typeof p.invokeConfigAction === 'function'
+        ? p.invokeConfigAction(pluginId, scopeId, actionId, payload)
+        : makeResolvedPromise({
+            ok: false,
+            scopeId: String(scopeId || ''),
+            actionId: String(actionId || ''),
+            reason: 'ERR_REMOTE_HOST_DISPOSED',
+          });
+    },
     netFetch(pluginId, url, init) {
       const p = activePort();
       return p && typeof p.netFetch === 'function'

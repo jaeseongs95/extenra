@@ -784,6 +784,52 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       });
     };
 
+    const invokeConfigAction = (scopeId, actionId, actionPayload) => {
+      assertActive();
+      if (!hasConfigBridge) {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+      }
+      if (typeof scopeId !== 'string' || !scopeId) {
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+      }
+      if (typeof actionId !== 'string' || !actionId) {
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_ACTION_ID'));
+      }
+      const boundScopes = _MapGet(pluginConfigScopes, pluginId);
+      const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
+      if (!scopeEntry) {
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+      }
+      if (!hostBridge || typeof hostBridge.invokeConfigAction !== 'function') {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_ACTION_UNAVAILABLE'));
+      }
+      let cleanPayload = {};
+      if (actionPayload !== undefined && actionPayload !== null) {
+        if (typeof actionPayload !== 'object' || _ArrayIsArray(actionPayload)) {
+          return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_ACTION_PAYLOAD'));
+        }
+        try {
+          cleanPayload = sanitizeJsonPayload(actionPayload);
+        } catch (err) {
+          const msg = err && err.message ? err.message : 'ERR_INVALID_CONFIG_ACTION_PAYLOAD';
+          return makeRejectedPromise(new _Error(msg));
+        }
+      }
+      return safeResolveAndThen(hostBridge.invokeConfigAction(pluginId, scopeId, actionId, cleanPayload), (res) => {
+        if (res && typeof res === 'object') {
+          return deepFreezeClone(res);
+        }
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            scopeId,
+            actionId,
+            reason: 'ERR_CONFIG_ACTION_FAILED',
+          })
+        );
+      });
+    };
+
     const addManagedListenerFn = (target, type, listener, opts) => {
       assertActive();
       if (!target || typeof target.addEventListener !== 'function') {
@@ -930,6 +976,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       readConfigScope,
       writeConfigScope,
       refreshConfigScope,
+      invokeConfigAction,
       hasConfigBridge,
       frozenConfigScopes,
       hasSettingsBridge,
@@ -984,6 +1031,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       readConfigScope,
       writeConfigScope,
       refreshConfigScope,
+      invokeConfigAction,
     });
 
     return handle;

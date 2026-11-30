@@ -282,6 +282,7 @@ function createTestHost({
   netHandler = null,
   configScopes = {},
   onConfigScopeRefresh = null,
+  onConfigScopeAction = null,
   initialSettings = {},
 } = {}) {
   const effectiveSurface = surface === 'remote-web' ? 'remote-web' : 'desktop';
@@ -361,6 +362,19 @@ function createTestHost({
         return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: reason, reason };
       }
       return { ok: true, scopeId, hostRefreshed: true, hostRefreshReason: null, reason: null };
+    },
+    invokeConfigAction: async (pid, scopeId, actionId, payload = {}) => {
+      if (typeof onConfigScopeAction === 'function') {
+        const res = await onConfigScopeAction(scopeId, actionId, payload, { pluginId: pid });
+        if (res && typeof res === 'object') {
+          return { scopeId, actionId, ...res };
+        }
+        return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_FAILED' };
+      }
+      if (actionId === 'get-states') {
+        return { ok: true, scopeId, actionId, isLoading: false, servers: {}, reason: null };
+      }
+      return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
     },
     ...(hasLiveRemoteBridge
       ? {
