@@ -400,7 +400,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       onPortalClaimChange,
     });
     eventBus = createEventBus({ reportPluginError });
-    storageV3 = createStorageV3(win);
+    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge });
     serviceBus = createServiceBus({
       onServiceRegistryChange: (serviceName) => {
         if (serviceName === 'host.statusbar' && statusItemRegistry) {
@@ -1037,8 +1037,23 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return handle;
   }
 
-  function stagePluginHandle(pluginMeta, token, initialSettingsSnapshot = null) {
+  function stagePluginHandle(pluginMeta, token, initialSettingsSnapshot = null, initialStorageSnapshot = null) {
     assertHostToken(token);
+    if (
+      storageV3 &&
+      typeof storageV3.hydrateBucket === 'function' &&
+      initialStorageSnapshot &&
+      typeof initialStorageSnapshot === 'object' &&
+      !_ArrayIsArray(initialStorageSnapshot)
+    ) {
+      const storagePerm = pluginMeta && pluginMeta.permissions && pluginMeta.permissions.storage;
+      const isoMeta = pluginMeta && pluginMeta.isolation;
+      const storageNs =
+        (storagePerm && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
+        (isoMeta && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
+        pluginMeta.pluginId;
+      storageV3.hydrateBucket(pluginMeta.pluginId, initialStorageSnapshot, storageNs);
+    }
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
     const runNonce = generateRunNonce();
     _MapSet(stagedHandles, runNonce, { pluginId: pluginMeta.pluginId, handle });

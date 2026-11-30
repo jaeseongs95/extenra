@@ -41,6 +41,8 @@ const IPC_SECRETS_GET = 'addon-host:v3:secrets-get';
 const IPC_SECRETS_HAS = 'addon-host:v3:secrets-has';
 const IPC_SECRETS_DELETE = 'addon-host:v3:secrets-delete';
 const IPC_SECRETS_LIST = 'addon-host:v3:secrets-list';
+const IPC_STORAGE_READ = 'addon-host:v3:storage-read';
+const IPC_STORAGE_WRITE = 'addon-host:v3:storage-write';
 const IPC_REPORT_ERROR = 'addon-host:v2:report-error';
 const IPC_PING = 'addon-host:v2:ping';
 
@@ -212,6 +214,19 @@ try {
           return ipcRenderer.invoke(IPC_SECRETS_LIST, {
             docGenId,
             pluginId: String(pluginId || ''),
+          });
+        },
+        readPluginStorage(pluginId) {
+          return ipcRenderer.invoke(IPC_STORAGE_READ, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+          });
+        },
+        writePluginStorage(pluginId, rawJson) {
+          return ipcRenderer.invoke(IPC_STORAGE_WRITE, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            rawJson: typeof rawJson === 'string' ? rawJson : '',
           });
         },
         reportError(pluginId, detail) {

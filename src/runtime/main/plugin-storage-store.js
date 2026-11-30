@@ -1,0 +1,296 @@
+'use strict';
+
+/**
+ * Host-Owned Durable Plugin KV Storage Store (`HOST_DATA_DIR/plugin-storage/<pluginId>.json`) — v3.4.0.
+ *
+ * Gives every active plugin (restricted or trusted) durable file-backed `ctx.storage` persistence
+ * that survives Electron Desktop random-port origin rotations (`127.0.0.1:<port>`), app restarts,
+ * and host updates — without relying on origin-bound `window.localStorage`.
+ *
+ * Security invariants:
+ * - Zero external dependencies, vendor-neutral (SOLID #0).
+ * - Strict `PLUGIN_ID_RE` validation, `lstatSync` + `realpathSync` symlink/junction rejection
+ *   (never `existsSync` before `lstatSync`).
+ * - Prototype-pollution-safe JSON parsing (`parseSafeJson`) and strict per-plugin byte quota.
+ * - Atomic temp-file write (`0o600`) + rename with transient Windows lock retry.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const MIN_STORAGE_MAX_BYTES = 1024;
+const MAX_STORAGE_MAX_BYTES = 262144;
+const DEFAULT_STORAGE_MAX_BYTES = 65536;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function clampMaxBytes(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_STORAGE_MAX_BYTES;
+  return Math.max(MIN_STORAGE_MAX_BYTES, Math.min(MAX_STORAGE_MAX_BYTES, Math.floor(n)));
+}
+
+function lstatOrNull(fsImpl, targetPath) {
+  try {
+    return fsImpl.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function isInsideDir(baseReal, targetReal) {
+  const rel = path.relative(baseReal, targetReal);
+  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function parseSafeJson(rawText) {
+  const stack = [];
+  const parsed = JSON.parse(rawText, (key, value) => {
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY');
+    }
+    return value;
+  });
+  stack.push(parsed);
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    const keys = Object.keys(cur);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (FORBIDDEN_KEYS.has(keys[i])) {
+        throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY');
+      }
+      const child = cur[keys[i]];
+      if (child && typeof child === 'object') stack.push(child);
+    }
+  }
+  return parsed;
+}
+
+function isTransientRenameError(err) {
+  const code = err && err.code;
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+}
+
+function ensureSafeStorageDir(storageDir, fsImpl) {
+  const resolved = path.resolve(storageDir);
+  const existing = lstatOrNull(fsImpl, resolved);
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
+  } else {
+    fsImpl.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  }
+  const realDir = fsImpl.realpathSync(resolved);
+  return { ok: true, reason: null, realDir };
+}
+
+function resolvePluginFile(storageDir, pluginId, fsImpl) {
+  if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', filePath: null, realDir: null };
+  }
+  if (!storageDir || typeof storageDir !== 'string') {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_UNAVAILABLE', filePath: null, realDir: null };
+  }
+  let dirCheck;
+  try {
+    dirCheck = ensureSafeStorageDir(storageDir, fsImpl);
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_FAILED', filePath: null, realDir: null };
+  }
+  if (!dirCheck.ok) {
+    return { ok: false, reason: dirCheck.reason, filePath: null, realDir: null };
+  }
+  const filePath = path.join(dirCheck.realDir, `${pluginId}.json`);
+  if (path.dirname(filePath) !== dirCheck.realDir) {
+    return { ok: false, reason: 'ERR_STORAGE_PATH_ESCAPE', filePath: null, realDir: null };
+  }
+  let st;
+  try {
+    st = lstatOrNull(fsImpl, filePath);
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_STORAGE_STAT_FAILED', filePath: null, realDir: null };
+  }
+  if (st) {
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { ok: false, reason: 'ERR_STORAGE_SYMLINK_FORBIDDEN', filePath: null, realDir: null };
+    }
+    try {
+      const realFile = fsImpl.realpathSync(filePath);
+      if (!isInsideDir(dirCheck.realDir, realFile)) {
+        return { ok: false, reason: 'ERR_STORAGE_PATH_ESCAPE', filePath: null, realDir: null };
+      }
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_STORAGE_REALPATH_FAILED', filePath: null, realDir: null };
+    }
+  }
+  return { ok: true, reason: null, filePath, realDir: dirCheck.realDir, exists: Boolean(st) };
+}
+
+function normalizeBucketObject(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const now = Date.now();
+  const out = {};
+  const keys = Object.keys(parsed);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    const rec = parsed[k];
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    const exp = typeof rec.exp === 'number' && Number.isFinite(rec.exp) ? rec.exp : null;
+    if (exp !== null && exp <= now) continue;
+    if (!Object.prototype.hasOwnProperty.call(rec, 'v')) continue;
+    out[k] = { v: rec.v, exp };
+  }
+  return out;
+}
+
+function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
+  function readBucket(pluginId, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
+    const limit = clampMaxBytes(maxBytes);
+    const resolved = resolvePluginFile(storageDir, pluginId, fsImpl);
+    if (!resolved.ok) {
+      return { ok: false, data: null, reason: resolved.reason };
+    }
+    if (!resolved.exists) {
+      return { ok: true, data: {}, reason: null };
+    }
+    let buf;
+    let fd = null;
+    try {
+      fd = fsImpl.openSync(resolved.filePath, 'r');
+      const st = fsImpl.fstatSync(fd);
+      if (!st.isFile()) {
+        return { ok: false, data: null, reason: 'ERR_STORAGE_NOT_REGULAR_FILE' };
+      }
+      if (st.size > limit) {
+        return { ok: false, data: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
+      }
+      const readBuf = Buffer.allocUnsafe(limit + 1);
+      let total = 0;
+      while (total <= limit) {
+        const n = fsImpl.readSync(fd, readBuf, total, readBuf.length - total, total);
+        if (n <= 0) break;
+        total += n;
+      }
+      if (total > limit) {
+        return { ok: false, data: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
+      }
+      buf = readBuf.subarray(0, total);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { ok: true, data: {}, reason: null };
+      }
+      return { ok: false, data: null, reason: 'ERR_STORAGE_READ_FAILED' };
+    } finally {
+      if (fd !== null) {
+        try {
+          fsImpl.closeSync(fd);
+        } catch (_e) {}
+      }
+    }
+
+    try {
+      const parsed = parseSafeJson(buf.toString('utf8'));
+      const normalized = normalizeBucketObject(parsed);
+      if (!normalized) {
+        return { ok: false, data: null, reason: 'ERR_STORAGE_INVALID_JSON' };
+      }
+      return { ok: true, data: normalized, reason: null };
+    } catch (err) {
+      const reason =
+        err && err.message === 'ERR_STORAGE_UNSAFE_PROTO_KEY'
+          ? 'ERR_STORAGE_UNSAFE_PROTO_KEY'
+          : 'ERR_STORAGE_INVALID_JSON';
+      return { ok: false, data: null, reason };
+    }
+  }
+
+  function writeBucket(pluginId, rawJson, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
+    const limit = clampMaxBytes(maxBytes);
+    if (typeof rawJson !== 'string') {
+      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_INVALID_JSON' };
+    }
+    if (Buffer.byteLength(rawJson, 'utf8') > limit) {
+      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
+    }
+    let normalized;
+    try {
+      const parsed = parseSafeJson(rawJson);
+      normalized = normalizeBucketObject(parsed);
+      if (!normalized) {
+        return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_INVALID_JSON' };
+      }
+    } catch (err) {
+      const reason =
+        err && err.message === 'ERR_STORAGE_UNSAFE_PROTO_KEY'
+          ? 'ERR_STORAGE_UNSAFE_PROTO_KEY'
+          : 'ERR_STORAGE_INVALID_JSON';
+      return { ok: false, data: null, sha256: null, reason };
+    }
+
+    const formatted = JSON.stringify(normalized);
+    const formattedBuf = Buffer.from(formatted, 'utf8');
+    if (formattedBuf.length > limit) {
+      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
+    }
+
+    const resolved = resolvePluginFile(storageDir, pluginId, fsImpl);
+    if (!resolved.ok) {
+      return { ok: false, data: null, sha256: null, reason: resolved.reason };
+    }
+
+    const tmpPath = path.join(
+      resolved.realDir,
+      `.${pluginId}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
+    );
+    try {
+      fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600 });
+      let renamed = false;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          fsImpl.renameSync(tmpPath, resolved.filePath);
+          renamed = true;
+          break;
+        } catch (renErr) {
+          if (attempt === 2 || !isTransientRenameError(renErr)) throw renErr;
+        }
+      }
+      if (!renamed) {
+        return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_WRITE_FAILED' };
+      }
+      const sha256 = crypto.createHash('sha256').update(formattedBuf).digest('hex');
+      return { ok: true, data: normalized, sha256, reason: null };
+    } catch (_err) {
+      try {
+        fsImpl.rmSync(tmpPath, { force: true });
+      } catch (_rmErr) {}
+      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_WRITE_FAILED' };
+    }
+  }
+
+  function getStatus() {
+    return Object.freeze({
+      storageDir: storageDir ? path.resolve(storageDir) : null,
+      persistenceMode: storageDir ? 'host-file' : 'unavailable',
+    });
+  }
+
+  return Object.freeze({
+    readBucket,
+    writeBucket,
+    getStatus,
+  });
+}
+
+module.exports = {
+  PLUGIN_ID_RE,
+  DEFAULT_STORAGE_MAX_BYTES,
+  clampMaxBytes,
+  createPluginStorageStore,
+};

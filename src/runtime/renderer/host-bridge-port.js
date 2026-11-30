@@ -43,6 +43,9 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'secretsHas',
   'secretsDelete',
   'secretsList',
+  'readPluginStorage',
+  'writePluginStorage',
+  'getStoragePersistenceMode',
 ]);
 
 function isValidHostBridgePort(candidate) {
@@ -96,6 +99,10 @@ function wrapHostBridgePort(candidate) {
   const fnSecretsHas = typeof candidate.secretsHas === 'function' ? candidate.secretsHas : null;
   const fnSecretsDelete = typeof candidate.secretsDelete === 'function' ? candidate.secretsDelete : null;
   const fnSecretsList = typeof candidate.secretsList === 'function' ? candidate.secretsList : null;
+  const fnReadPluginStorage = typeof candidate.readPluginStorage === 'function' ? candidate.readPluginStorage : null;
+  const fnWritePluginStorage = typeof candidate.writePluginStorage === 'function' ? candidate.writePluginStorage : null;
+  const fnGetStoragePersistenceMode =
+    typeof candidate.getStoragePersistenceMode === 'function' ? candidate.getStoragePersistenceMode : null;
 
   const wrapped = {
     docGenId,
@@ -202,6 +209,21 @@ function wrapHostBridgePort(candidate) {
   if (fnSecretsList) {
     wrapped.secretsList = function secretsList(pluginId) {
       return _ReflectApply(fnSecretsList, candidate, [pluginId]);
+    };
+  }
+  if (fnReadPluginStorage) {
+    wrapped.readPluginStorage = function readPluginStorage(pluginId) {
+      return _ReflectApply(fnReadPluginStorage, candidate, [pluginId]);
+    };
+  }
+  if (fnWritePluginStorage) {
+    wrapped.writePluginStorage = function writePluginStorage(pluginId, rawJson) {
+      return _ReflectApply(fnWritePluginStorage, candidate, [pluginId, rawJson]);
+    };
+  }
+  if (fnGetStoragePersistenceMode) {
+    wrapped.getStoragePersistenceMode = function getStoragePersistenceMode() {
+      return _ReflectApply(fnGetStoragePersistenceMode, candidate, []);
     };
   }
 

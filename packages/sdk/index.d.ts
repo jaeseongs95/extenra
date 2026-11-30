@@ -254,10 +254,13 @@ export interface AddonContextV3 {
   };
   readonly storage: {
     get<T = unknown>(key: string): Promise<T | undefined>;
+    getAll(): Promise<Record<string, unknown>>;
     set(key: string, value: unknown, opts?: { ttlMs?: number }): Promise<boolean>;
+    setMany(entries: Record<string, unknown>, opts?: { ttlMs?: number }): Promise<boolean>;
     delete(key: string): Promise<boolean>;
     keys(): Promise<string[]>;
     clear(): Promise<void>;
+    getPersistenceMode(): 'host-file' | 'gm-storage' | 'extension-storage' | 'local-storage' | 'memory';
     onDidChange(cb: (ev: { key: string; oldValue: unknown; newValue: unknown }) => void): () => void;
   };
   readonly events: {
@@ -323,8 +326,10 @@ export interface AddonContextV3 {
     ): Promise<Record<string, unknown> & { ok: boolean; scopeId?: string; actionId?: string; reason?: string | null }>;
   };
   readonly settingsBridge?: {
+    get(): Record<string, unknown> | null;
     getSettings(): Record<string, unknown> | null;
     getSnapshot(): Record<string, unknown> | null;
+    onChange(cb: (snapshot: Record<string, unknown> | null) => void): () => void;
     onSettingsChange(cb: (snapshot: Record<string, unknown> | null) => void): () => void;
     onDidChange(cb: (snapshot: Record<string, unknown> | null) => void): () => void;
     saveSettings(nextData: Record<string, unknown>): Promise<{ ok: boolean; reason: string | null; snapshot: Record<string, unknown> | null }>;

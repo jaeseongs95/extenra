@@ -34,6 +34,8 @@ const IPC_CHANNELS = Object.freeze({
   SECRETS_HAS: 'addon-host:v3:secrets-has',
   SECRETS_DELETE: 'addon-host:v3:secrets-delete',
   SECRETS_LIST: 'addon-host:v3:secrets-list',
+  STORAGE_READ: 'addon-host:v3:storage-read',
+  STORAGE_WRITE: 'addon-host:v3:storage-write',
   REPORT_ERROR: 'addon-host:v2:report-error',
   PING: 'addon-host:v2:ping',
 });
