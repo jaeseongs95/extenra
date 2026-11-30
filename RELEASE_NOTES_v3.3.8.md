@@ -1,11 +1,49 @@
-# Extenra v3.3.8 Release Notes
+# Extenra v3.3.8 (2026-11-30)
+
+This release adds persistent desktop host language preferences across application restarts and synchronizes locale changes across windows.
 
 ## Highlights
-- **Fix: Persistent Desktop Host Locale (`host-preferences.json`) Across Ephemeral Port Restarts**
-  - Desktop apps running on dynamic loopback ports (`https://127.0.0.1:<random-port>`) get a fresh `window.localStorage` on every restart, which previously reset the `KO / EN` host language toggle (`addon-host:settings-ui-lang`) back to the default locale.
-  - Added atomic, symlink- & prototype-guarded `host-preferences.json` persistence in `src/runtime/main/host-admin-service.js` and reserved `host-preferences.json` in `src/core/manifest-validator.js` and `src/runtime/main/init-main.js`.
-  - Added `HOST_ADMIN_SET_HOST_LOCALE` IPC (`constants.js`, `preload-bridge.js`, `host-bridge-port.js`, `init-main.js`) to save locale switches to disk and broadcast `pushHostLocaleUpdate(..., { persist: false })` across peer windows without write loops.
-  - Hydrated `kernelConfig.hostLocale` directly during kernel boot (`renderer-injector.js` → `kernel.js` → `theme-i18n.js`) for zero-flash restoration on new random ports, with one-time auto-migration from existing `localStorage` and full `localStorage` fallback on Remote Web.
-- **Verification**
-  - Added `test/unit/v338-host-locale-persistence.test.js` (`TC-V338-LOCALE-01..03`).
-  - Full `npm run test:all` (SOLID, Runtime AST, Remote AST, Hub, Unit + Electron 45 E2E + Remote/Isolated E2E) and `npm run test:coverage` (`94.31%` line coverage) passed on both Ubuntu & Windows CI and SonarQube Quality Gate `OK`.
+- Host UI language preference (`KO` / `EN`) now persists reliably across desktop restarts even when the host runs on ephemeral loopback ports.
+- Language changes synchronize automatically across open desktop windows without visual flicker.
+
+## What's Changed
+
+### Added
+- Added host-managed preference storage for the desktop UI language setting so the selected locale is restored immediately on startup.
+- Added automatic one-time migration from existing browser storage preferences while preserving standard storage support on Remote Web.
+
+### Changed
+- Synchronized host locale updates across peer desktop windows in real time without redundant disk writes.
+
+### Fixed
+- Fixed an issue where switching the Addon Manager language (`KO` / `EN`) reverted to the default locale after restarting desktop apps that use dynamic local ports.
+
+## Compatibility & Full Changelog
+- **Supported Environments**: Windows / macOS / Linux · Node.js `>= 20` · Antigravity Desktop & Remote Web
+- **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v3.3.7...v3.3.8
+
+---
+
+# Extenra v3.3.8 (2026-11-30)
+
+이번 릴리즈는 데스크톱 앱 재시작 이후에도 호스트 언어 설정이 유지되도록 영구 저장 기능을 추가하고 다중 창 간 언어 동기화를 지원합니다.
+
+## 핵심 변경사항
+- 동적 로컬 포트를 사용하는 데스크톱 환경에서도 호스트 UI 언어 설정(`KO` / `EN`)이 재시작 후 안정적으로 유지됩니다.
+- 열려 있는 여러 데스크톱 창 간에 언어 변경이 깜빡임 없이 즉시 동기화됩니다.
+
+## 상세 변경 내역
+
+### 신규 기능
+- 데스크톱 호스트 전용 설정 저장소를 추가하여 앱 시작 시 선택한 언어가 즉시 복원되도록 했습니다.
+- 기존 저장소 언어 설정을 1회 자동 이관하며, 원격 웹 환경에서는 기존 브라우저 저장소 연동을 그대로 유지합니다.
+
+### 개선 및 변경
+- 여러 데스크톱 창 간 언어 변경 사항이 불필요한 중복 쓰기 없이 실시간으로 반영되도록 개선했습니다.
+
+### 버그 수정
+- 동적 로컬 포트를 사용하는 데스크톱 앱을 재시작할 때 애드온 관리 화면의 언어 설정(`KO` / `EN`)이 기본값으로 초기화되던 문제를 수정했습니다.
+
+## 호환성 및 전체 변경 이력
+- **지원 환경**: Windows / macOS / Linux · Node.js `20` 이상 · Antigravity Desktop 및 Remote Web
+- **전체 변경 비교**: https://github.com/jaeseongs95/extenra/compare/v3.3.7...v3.3.8

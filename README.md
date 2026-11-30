@@ -8,15 +8,13 @@
 
 **Extenra (`v3.3.13`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
 
-## Key Updates in v3.3.13 (Comprehensive Security Audit Hardening — `SEC-01`..`SEC-09`)
+## Key Updates in v3.3.13 (Comprehensive Security Hardening)
 
-- **Security Hardening (`ANTIGRAVITY_NATIVE_ADDON_HOST-I-0018`, 9 / 9 Remediated)**:
-  - **Desktop Admin UI & Secret Isolation (`SEC-01`)**: Switched `host-settings-ui.js` to `closed` Shadow DOM, enforced `ev.isTrusted === true` on all interactive controls, stripped plaintext `token` / `pairingCode` from all renderer IPC snapshots (`includeSecrets: false`, `hasPairingCode` boolean only), and moved pairing-code copy to Main-only IPC (`HOST_ADMIN_COPY_REMOTE_PAIRING_CODE`).
-  - **Remote Web Runtime & `GM_*` Isolation (`SEC-02`)**: Removed `window[__remoteAddonHost_*]` global controller exposure (private `WeakMap` + `controller: null` on duplicate boot), sealed `registerAddon()` against privilege escalation (`trustLevel: 'restricted'`, stripped sensitive capabilities), captured `GM_*`/`GM` in a private closure at bundle entry while masking all 14 `GM_*`/`unsafeWindow` globals, and shadowed them as `undefined` parameters for all packed addons.
-  - **MV3 Storage Isolation (`SEC-03`)**: Declared MV3 `permissions: ['storage']`, added `chrome.storage.local` persistence in `remote-host-transport.js` and `remote-host-bridge.js`, and completely removed `window.localStorage` fallback for Bearer tokens and `user-allowed-https-hosts`.
-  - **`@extenra/sdk` CLI Path Jail & AST Sink Scanner (`SEC-04`, `SEC-09`)**: Added zero-dependency relative path containment & symlink rejection (`resolveContainedRelativePath`) plus ESTree AST (`acorn`) + pure static lexical/delimiter-balance sink scanning in `packages/sdk/bin/ag-addon.js`.
-  - **Redirect, Workflow, Host-Owned Approvals, Event Bus & Constant-Time LAN Auth (`SEC-05`..`SEC-09`)**: Enforced `redirect: 'manual'` per-hop validation & cross-origin sensitive header stripping on standalone Remote Web `GM_xmlhttpRequest`; fixed GitHub Actions shell injection & pinned all action SHAs; moved dynamic net approvals from `settingsBridge` to host-owned `host-preferences.json`; reserved `host:*` event-bus topics for `__host__`; upgraded LAN server token comparison to `crypto.timingSafeEqual`.
-  - Added dedicated security regression suite `test/unit/v3313-security-audit-i0018.test.js` (`TC-SEC-01`..`TC-SEC-09`).
+- **Security Hardening Across Desktop, Remote Web, and `@extenra/sdk`**:
+  - Hardened the Desktop Addon Manager UI so administrative actions stay isolated from peer plugins, require genuine user interaction, and keep pairing credentials confined to the Main Process.
+  - Strengthened Remote Web runtime isolation by encapsulating runtime handles, enforcing least-privilege defaults for dynamically registered addons, isolating privileged userscript APIs, and migrating MV3 extension storage away from page-shared browser storage.
+  - Added per-hop redirect policy validation and cross-origin sensitive header removal for standalone Remote Web network requests, separated dynamic network approvals into host-owned preferences, reserved internal host event namespaces, and strengthened local LAN distribution token verification.
+  - Tightened `@extenra/sdk` CLI file path containment, upgraded static script safety checks to AST-based validation, and hardened reusable CI workflow templates with minimal permissions and pinned references.
 
 ## Key Updates in v3.3.12 (Main-Process Declarative Scope Actions & `configBridge.invokeAction()` for MCP Auth Status & OAuth)
 
@@ -36,13 +34,12 @@
   - Added manual/retry `ctx.configBridge.refresh(scopeId)` across Desktop IPC (`addon-host:v2:config-refresh`), Remote Host Bridge (`POST /v1/config/refresh`), renderer kernel/context, remote web adapters, and `@extenra/sdk` (`createTestHost` `onConfigScopeRefresh` + TypeScript definitions).
   - Added regression coverage in `test/unit/v3311-config-post-write-refresh.test.js` (`TC-V3311-01..06`) while maintaining the strict `< 4096 B` thin shim budget.
 
-## Key Updates in v3.3.10 (Promise Pollution Hardening, Zero-Exclusion SonarQube & Test Fitness Verification)
+## Key Updates in v3.3.10 (Asynchronous Isolation Hardening & Zero-Dependency Schema Validation)
 
-- **Security / Isolation Hardening (`D-0013` Round 3 F1-a..d)**:
-  - Replaced configurable `Symbol.toStringTag` Promise brand checks with a synchronous `[[PromiseState]]` brand probe, added recursive custom-thenable observation (`unwrapThenableChain`), shadowed `Object.prototype.then`, and eliminated raw `Promise.resolve` paths across `src/runtime/renderer/promise-safe.js` and `kernel.js` (`promise-safe-immunity` 5/5 PASS).
-- **Zero-Exclusion SonarQube Compliance (`I-0016`)**:
-  - Replaced Ajv-generated validators with a pure zero-dependency JSON Schema Draft-07 validator (`src/core/json-schema-validator.js`, 100% Ajv parity tested across v1/v2/v3 manifests), removed obsolete `scripts/probes/phase1-probes.cjs`, moved `e2e-isolated-runtime.cjs` into `test/e2e/`, removed `// NOSONAR` in `scripts/build-remote.js`, and removed all `sonar.exclusions`, `sonar.coverage.exclusions`, and `sonar.test.inclusions` directives from `sonar-project.properties`.
-  - Achieved SonarQube Quality Gate `OK` (`A/A/A/A`, `0` open issues, `0` analysis warnings, **`97.3%` overall coverage**, **`97.4%` new coverage**, **`0.0%` new duplication**) with zero exclusions or inline suppressions.
+- **Security & Isolation Hardening**:
+  - Strengthened asynchronous value inspection and promise handling across the renderer runtime so plugin isolation boundaries remain consistent against untrusted or customized asynchronous objects.
+- **Zero-Dependency Manifest Validation & Verification Quality**:
+  - Replaced generated manifest schema code with a lightweight, zero-dependency JSON Schema Draft-07 validator (`src/core/json-schema-validator.js`) verified across v1/v2/v3 manifests, and expanded real-browser end-to-end UI verification.
 - **Test Suite Fitness-for-Purpose Hardening (`I-0017`)**:
   - Strengthened 13 unit/E2E test files (eliminating tautological assertions, dead code, silent skips, and static string checks; adding Isolated World `998` live Tier 1 `showToast`/`confirm`/`prompt` Chromium E2E and live `vm` curated userscript closed-Shadow/GM shadowing checks).
 
