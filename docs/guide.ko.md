@@ -1,0 +1,26 @@
+# 문서 목차
+
+[English](guide.md) · [README](../README.ko.md)
+
+이 목차는 목적에 맞는 문서를 바로 찾을 수 있도록 Extenra 문서를 Diátaxis 4분면(튜토리얼, 실전 가이드, 기술 레퍼런스, 아키텍처 해설)으로 분류해 안내합니다.
+
+## 튜토리얼 (따라 하며 배우기)
+
+- [시작하기](getting-started.ko.md) — Extenra 설치, 상태 진단 확인 및 `@extenra/sdk`로 첫 `AddonManifest.v3` 플러그인을 만들고 검증하는 단계별 실습.
+
+## 실전 가이드 (특정 과업 해결)
+
+- [설치 및 운영 가이드](installation-and-operations.ko.md) — 데스크톱 설치·업그레이드, 앱 자동 업데이트 후 복구(`--reconcile`), SHA-256 신뢰 승인 관리, Remote Host Bridge 페어링 및 롤백 절차.
+- [원격 웹 배포 가이드](REMOTE_WEB.ko.md) — 모바일·데스크톱 브라우저용 원격 웹 유저스크립트, 모듈형 `@require` 애드온, MV3 확장 및 LAN QR 전송 절차.
+
+## 레퍼런스 (정확한 기술 명세)
+
+- [CLI 및 설정 레퍼런스](cli-reference.ko.md) — `extenra`(`addon-host`) 및 `@extenra/sdk`(`extenra-addon`)의 전체 명령·옵션, 설정 파일 경로 및 주요 오류 코드 정본.
+- [AddonManifest.v3 & `AddonContextV3` API 레퍼런스](API_V3.ko.md) — 3-Tier UI API, 권한 게이팅 네임스페이스(`net.fetch`, `configBridge`, `dom`) 및 `@extenra/sdk` 테스트 하네스 명세.
+- [AddonManifest.v1 레거시 계약(영문)](SPEC_ADDON_MANIFEST_V1.md) — v3 런타임 호환 어댑터가 유지하는 동결된 v1.x 계약 명세.
+
+## 개념 및 아키텍처 (설계 배경 이해)
+
+- [아키텍처 개요](ARCHITECTURE.ko.md) — 헥사고날(포트·어댑터) 구조, 스테이징 런타임 생명주기, Electron·원격 웹 어댑터 구성 및 설계 트레이드오프.
+- [보안 모델 및 신뢰 경계](security-model.ko.md) — 프로세스·월드 격리, closed Shadow DOM 경계, 기본 거부 SHA-256 신뢰 핀닝, 네트워크·설정 브리지 통제 및 안전한 운영 지침.
+- [보안 정책](../SECURITY.ko.md) — 보안 지원 버전 범위 및 비공개 취약점 제보 절차.
