@@ -6,7 +6,15 @@
 > **언어**: [English (README.md)](./README.md) | 한국어  
 > *(구 `antigravity-addons` / `antigravity-native-addon-host` — 기존 `addon-host` / `antigravity-addons` CLI 별칭, `ag-addon` SDK 별칭, `ADDON_HOST_LOADER_V2` 패치 마커, `~/.gemini/antigravity` 경로, `ag-bridge-v1:` 페어링 접두어, 원격 번들 파일명 및 `antigravity-desktop` / `antigravity-remote-web` 프로필은 100% 하위 호환됩니다.)*
 
-**Extenra (`v3.3.11`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+**Extenra (`v3.3.12`)는 호스트 중앙 관리형 통합 원격 브리지(`ag-bridge-v1:` 한 줄 페어링 코드 + Chrome PNA 프리플라이트 + 앱 내 1클릭 원격 번들 재빌드), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-메이저 `v2` 하위 호환 어댑터), 이중 키 `net.fetch`(DNS Rebinding 차단 + 신뢰 `localLoopback`), 별도 `@extenra/sdk`, GitHub Pages 1-Click Hub, 데스크톱 자동 업데이트 생존(`--reconcile --handoff`), 무의존성 스테이징 런타임, Shadow DOM 격리 및 SHA-256 신뢰 핀닝을 제공하는 벤더 중립 API-First 데스크톱·원격 웹 애드온 호스트 프레임워크입니다.**
+
+## v3.3.12 주요 업데이트 (Main Process 선언적 Scope Action · `configBridge.invokeAction()` MCP 인증 상태·OAuth 연동)
+
+- **기능: Main Process 전용 선언적 Scope Action 실행기(`ctx.configBridge.invokeAction(scopeId, actionId, payload?)`)**:
+  - 벤더 중립·무의존성 Main Process 액션 실행기(`src/runtime/main/config-scope-actions.js`)를 추가하고 `src/runtime/main/config-post-write-rpc.js`에 크기 제한 JSON ConnectRPC(`invokeLoopbackConnectRpcJson`)와 동일 서비스 메서드 파생기(`deriveSiblingRpcSpec`)를 확장했습니다.
+  - `src/profiles/antigravity.js`의 `antigravity:mcp-config` 스코프에 `scopeActions`(`get-states`(ro), `start-oauth`(rw), `complete-oauth`(rw), `disconnect-oauth`(rw))를 선언해 플러그인·렌더러에 World 0 접근이나 토큰을 노출하지 않고 MCP 서버 인증 상태 조회 및 OAuth 인증/완료/연결 해제를 안전하게 실행합니다.
+  - `ro`/`rw` 권한 교집합과 허용 액션 화이트리스트, 민감 정보 마스킹 투영(`authUrl`·토큰 비노출), OAuth URL 프로토콜 검증(`https:` 또는 루프백 `http:`), 원격 웹 `allowOpenExternal: false` 격리, OAuth 완료·해제 후 자동 `RefreshMcpServers` 갱신을 강제합니다.
+  - Desktop IPC(`addon-host:v2:config-action`), Remote Host Bridge(`POST /v1/config/action`), preload/kernel/context-v3, 원격 웹 어댑터, `@extenra/sdk`(`createTestHost` `onConfigScopeAction` 및 타입 정의)에 일괄 연동하고, 씬 심 `< 4096 B` 예산을 유지하면서 전용 테스트(`test/unit/v3312-config-scope-actions.test.js`, `TC-V3312-01..07`)를 추가했습니다.
 
 ## v3.3.11 주요 업데이트 (설정 저장 후 Main Process 호스트 즉시 갱신 RPC · `configBridge.refresh()` 지원)
 
