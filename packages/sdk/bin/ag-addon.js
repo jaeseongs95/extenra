@@ -9,7 +9,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
 
 const FORBIDDEN_DOM_PROPS = new Set(['innerHTML', 'outerHTML', 'insertAdjacentHTML']);
 const FORBIDDEN_DOC_METHODS = new Set(['write', 'writeln']);
@@ -193,6 +192,30 @@ function scanWithAcornAst(acorn, source) {
  * Strips comments and parses string/template/identifier tokens so comments do not false-positive
  * while computed string sinks (`el['inner' + 'HTML']`, `globalThis['eval']`) are caught.
  */
+function readBlockComment(source, start) {
+  const closeIdx = source.indexOf('*/', start + 2);
+  if (closeIdx === -1) return { nextIndex: source.length, error: 'Unterminated block comment' };
+  return { nextIndex: closeIdx + 2, error: null };
+}
+
+function readStringLiteral(source, start) {
+  const quote = source[start];
+  const n = source.length;
+  let i = start + 1;
+  let val = '';
+  while (i < n && source[i] !== quote) {
+    if (source[i] === '\\' && i + 1 < n) {
+      val += source[i + 1];
+      i += 2;
+    } else {
+      val += source[i];
+      i += 1;
+    }
+  }
+  if (i >= n) return { nextIndex: n, value: val, error: 'Unterminated string literal' };
+  return { nextIndex: i + 1, value: val, error: null };
+}
+
 function tokenizeJsFallback(source) {
   const tokens = [];
   let i = 0;
@@ -201,58 +224,58 @@ function tokenizeJsFallback(source) {
     const ch = source[i];
     if (/\s/.test(ch)) {
       i += 1;
-      continue;
-    }
-    if (ch === '/' && source[i + 1] === '/') {
-      i += 2;
-      while (i < n && source[i] !== '\n') i += 1;
-      continue;
-    }
-    if (ch === '/' && source[i + 1] === '*') {
-      i += 2;
-      while (i + 1 < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
-      i += 2;
-      continue;
-    }
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      const quote = ch;
-      i += 1;
-      let val = '';
-      while (i < n && source[i] !== quote) {
-        if (source[i] === '\\' && i + 1 < n) {
-          val += source[i + 1];
-          i += 2;
-        } else {
-          val += source[i];
-          i += 1;
-        }
-      }
-      i += 1;
-      tokens.push({ type: 'string', value: val });
-      continue;
-    }
-    if (/[A-Za-z_$]/.test(ch)) {
+    } else if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i + 2);
+      i = nl === -1 ? n : nl + 1;
+    } else if (ch === '/' && source[i + 1] === '*') {
+      const res = readBlockComment(source, i);
+      if (res.error) return { tokens, syntaxError: res.error };
+      i = res.nextIndex;
+    } else if (ch === '\'' || ch === '"' || ch === '`') {
+      const res = readStringLiteral(source, i);
+      if (res.error) return { tokens, syntaxError: res.error };
+      tokens.push({ type: 'string', value: res.value });
+      i = res.nextIndex;
+    } else if (/[A-Za-z_$]/.test(ch)) {
       let end = i + 1;
       while (end < n && /[A-Za-z0-9_$]/.test(source[end])) end += 1;
       tokens.push({ type: 'ident', value: source.slice(i, end) });
       i = end;
-      continue;
+    } else {
+      tokens.push({ type: 'punct', value: ch });
+      i += 1;
     }
-    tokens.push({ type: 'punct', value: ch });
-    i += 1;
   }
-  return tokens;
+  return { tokens, syntaxError: null };
+}
+
+function checkDelimiterBalance(tokens) {
+  const pairs = { '(': ')', '[': ']', '{': '}' };
+  const closers = new Set([')', ']', '}']);
+  const stack = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].type !== 'punct') continue;
+    const ch = tokens[i].value;
+    if (pairs[ch]) {
+      stack.push(pairs[ch]);
+    } else if (closers.has(ch)) {
+      if (stack.length === 0 || stack.pop() !== ch) {
+        return `Unexpected closing delimiter '${ch}'`;
+      }
+    }
+  }
+  return stack.length > 0 ? `Unclosed delimiter (expected '${stack[stack.length - 1]}')` : null;
 }
 
 function scanWithTokenFallback(source) {
-  try {
-    new vm.Script(source);
-  } catch (err) {
-    if (!/\b(import|export)\b/.test(source)) {
-      return { ok: false, violations: [`Syntax error: ${err.message}`] };
-    }
+  const { tokens, syntaxError } = tokenizeJsFallback(source);
+  if (syntaxError) {
+    return { ok: false, violations: [`Syntax error: ${syntaxError}`] };
   }
-  const tokens = tokenizeJsFallback(source);
+  const balanceErr = checkDelimiterBalance(tokens);
+  if (balanceErr) {
+    return { ok: false, violations: [`Syntax error: ${balanceErr}`] };
+  }
   const violations = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
