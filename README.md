@@ -6,7 +6,17 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.4`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.5`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.5 (Section-Action Observer Loop Fix, 90%+ Coverage & Git Flow SonarQube CI)
+
+- **Fix: Section-Action Registry 30ms MutationObserver Self-Recreation Loop & Click Loss**:
+  - Updated `src/runtime/renderer/section-action-registry.js` to reconcile mounted `<button>` nodes in place (`syncButtonElement`, `syncOptionalSpan`, `reconcileGroupChildren`, `isExactChildList`) instead of tearing down and recreating every button on every `syncDomNow()` call.
+  - Filtered registry-owned mutations in `MutationObserver` (`isSelfOnlyMutations`, `isOwnedNode`), drained synchronous self-mutations via `observer.takeRecords()`, made `ensureStyle()` CSS writes idempotent, and tightened `listSectionActions().mounted` checks.
+  - Added regression test `TC-V335-SEC-07` in `test/unit/v330-ui-i18n-section-actions.test.js` proving user clicks survive across unrelated DOM mutations, updates, reordering, and SPA teardown/remount.
+- **90%+ Overall Code Coverage & Public-Safe SonarQube CI (Git Flow)**:
+  - Expanded unit/branch/error-path test suites (`v334-coverage-90-main`, `renderer`, `remote-cli`), raising official SonarQube **Overall Code Coverage** from `83.4%` to **`90.2%`** (`Quality Gate: OK`, `0` open issues, `0` warnings) without weakening assertions or `sonar.exclusions`.
+  - Adopted Git Flow (`feature/*`, `fix/*` → `develop` → `main`) and wired `.github/workflows/sonarqube.yml` on `develop` with public-repo safe logging (`sonar.verbose=false`, `sonar.log.level=INFO`).
 
 ## Key Updates in v3.3.4 (Inline Settings Header Close-Button Clearance Fix)
 
