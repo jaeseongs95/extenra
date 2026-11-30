@@ -6,7 +6,16 @@
 > **Language**: English | [한국어 (README.ko.md)](./README.ko.md)  
 > *(Formerly `antigravity-addons` / `antigravity-native-addon-host` — existing `addon-host` / `antigravity-addons` CLI aliases, `ag-addon` SDK alias, `ADDON_HOST_LOADER_V2` marker, `~/.gemini/antigravity` paths, `ag-bridge-v1:` pairing prefix, remote bundle filenames, and `antigravity-desktop` / `antigravity-remote-web` profiles remain 100% backward-compatible.)*
 
-**Extenra (`v3.3.11`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+**Extenra (`v3.3.12`) is a vendor-independent, API-First native desktop & universal remote web addon host framework with Host-Managed Unified Remote Bridge (`ag-bridge-v1:` 1-line Pairing Code + Chrome PNA preflight + 1-click in-app Remote Bundle rebuild), 3-Tier `AddonContextV3` (`AddonManifest.v3` + 1-major `v2` compatibility adapter), dual-key `net.fetch` (DNS-rebinding protection + trusted `localLoopback`), separate `@extenra/sdk`, GitHub Pages 1-Click Hub, Desktop auto-update survival (`--reconcile --handoff`), zero-dependency staged runtime, Electron 45 sandboxed preload isolation, Shadow DOM UI isolation, and SHA-256 trust pinning.**
+
+## Key Updates in v3.3.12 (Main-Process Declarative Scope Actions & `configBridge.invokeAction()` for MCP Auth Status & OAuth)
+
+- **Feature: Declarative Main-Process Scope Actions (`ctx.configBridge.invokeAction(scopeId, actionId, payload?)`)**:
+  - Added zero-dependency, vendor-independent Main Process scope action executor (`src/runtime/main/config-scope-actions.js`) and extended `src/runtime/main/config-post-write-rpc.js` with bounded JSON ConnectRPC (`invokeLoopbackConnectRpcJson`) and sibling method derivation (`deriveSiblingRpcSpec`).
+  - Declared `scopeActions` on `antigravity:mcp-config` in `src/profiles/antigravity.js`: `get-states` (`ro`), `start-oauth` (`rw`), `complete-oauth` (`rw`), and `disconnect-oauth` (`rw`).
+  - Enforces strict `ro`/`rw` permission intersection, per-scope action allowlists, redacted state projections (no raw `authUrl` or OAuth token leakage), safe OAuth URL protocol validation (`https:` or loopback `http:` only), Desktop `shell.openExternal` isolation (`allowOpenExternal: false` on Remote Web), and automatic `RefreshMcpServers` after OAuth completion/disconnect.
+  - Wired `ctx.configBridge.invokeAction()` across Desktop IPC (`addon-host:v2:config-action`), Remote Host Bridge (`POST /v1/config/action`), preload/kernel/context-v3, remote web adapters, and `@extenra/sdk` (`createTestHost` `onConfigScopeAction` + TypeScript definitions).
+  - Compacted `scopeActions` serialization (`compactScopeActionsForShim` + multi-pass suffix hoisting in `src/adapters/electron/host-loader-builder.js`) to keep the generated thin shim strictly `< 4096 B` on Windows and Linux CI, and added regression suite `test/unit/v3312-config-scope-actions.test.js` (`TC-V3312-01..07`).
 
 ## Key Updates in v3.3.11 (Main-Process Post-Write Host Refresh RPC & `configBridge.refresh()`)
 
