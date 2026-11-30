@@ -27,6 +27,7 @@ const IPC_SAVE_SETTINGS = 'addon-host:v2:save-settings';
 const IPC_CONFIG_READ = 'addon-host:v2:config-read';
 const IPC_CONFIG_WRITE = 'addon-host:v2:config-write';
 const IPC_CONFIG_REFRESH = 'addon-host:v2:config-refresh';
+const IPC_CONFIG_ACTION = 'addon-host:v2:config-action';
 const IPC_HOST_ADMIN_STATE = 'addon-host:v2:host-admin-state';
 const IPC_HOST_ADMIN_SET_REMOTE_PREF = 'addon-host:v2:host-admin-set-remote-pref';
 const IPC_HOST_ADMIN_SET_HOST_LOCALE = 'addon-host:v3:host-admin-set-host-locale';
@@ -118,6 +119,15 @@ try {
             docGenId,
             pluginId: String(pluginId || ''),
             scopeId: String(scopeId || ''),
+          });
+        },
+        invokeConfigAction(pluginId, scopeId, actionId, actionPayload) {
+          return ipcRenderer.invoke(IPC_CONFIG_ACTION, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            scopeId: String(scopeId || ''),
+            actionId: String(actionId || ''),
+            payload: actionPayload && typeof actionPayload === 'object' ? actionPayload : {},
           });
         },
         getHostAdminState() {

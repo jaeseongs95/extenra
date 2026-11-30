@@ -144,6 +144,7 @@ function createAddonContextV3({
   readConfigScope,
   writeConfigScope,
   refreshConfigScope,
+  invokeConfigAction,
   hasConfigBridge,
   frozenConfigScopes,
   hasSettingsBridge,
@@ -824,6 +825,14 @@ function createAddonContextV3({
               refresh(scopeId) {
                 assertActive();
                 return refreshConfigScope(scopeId);
+              },
+            }
+          : {}),
+        ...(typeof invokeConfigAction === 'function'
+          ? {
+              invokeAction(scopeId, actionId, payload) {
+                assertActive();
+                return invokeConfigAction(scopeId, actionId, payload);
               },
             }
           : {}),
