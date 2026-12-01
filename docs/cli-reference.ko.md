@@ -23,6 +23,7 @@ node bin/addon-host.js [options] <command>
 | `--validate <manifest.json>` | 아니오 | `AddonManifest` (v1/v2/v3) 스키마·경로·정책 검증 |
 | `--register <manifest.json>` | 예 | 매니페스트 검증 후 `addons.d/`에 원자적 등록 |
 | `--unregister <pluginId>` | 예 | `addons.d/`에서 플러그인 매니페스트 등록 해제 |
+| `--install-github <url> [--ref <ref>]` | 예 | GitHub 저장소에서 Extenra 호환 플러그인을 다운로드·검증 후 자동 설치 및 등록 |
 | `--install [--replace-legacy] [--refresh-orig]` | 예 | 스테이징 런타임 배치 및 공유 데스크톱 부트스트랩 훅 설치 |
 | `--upgrade [--replace-legacy] [--refresh-orig]` | 예 | 이전 버전에서 스테이징 런타임 및 로더 심 업그레이드 |
 | `--reconcile [--handoff] [--relaunch]` | 예 | 네이티브 앱 자동 업데이트 이후 호스트 부트스트랩 멱등 복구 |
