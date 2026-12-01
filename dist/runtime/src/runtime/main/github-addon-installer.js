@@ -236,7 +236,14 @@ function requestGitHubUrl(rawUrl, { httpsModule = https, hostVersion = '3.6.0', 
             done({ ok: false, status, reason: 'ERR_GITHUB_UNSAFE_URL', buffer: null });
             return;
           }
-          requestGitHubUrl(nextUrl, { httpsModule: activeHttps, hostVersion, accept, maxBytes, timeoutMs, hops: hops + 1 }).then(done);
+          void requestGitHubUrl(nextUrl, {
+            httpsModule: activeHttps,
+            hostVersion,
+            accept,
+            maxBytes,
+            timeoutMs,
+            hops: hops + 1,
+          }).then(done, () => done({ ok: false, status: 0, reason: 'ERR_GITHUB_NETWORK_FAILED', buffer: null }));
           return;
         }
 
@@ -294,10 +301,16 @@ function readTarOctal(buf, start, len) {
   const raw = readTarString(buf, start, len).trim();
   if (!raw) return 0;
   if ((buf[start] & 0x80) !== 0) {
-    return NaN;
+    return Number.NaN;
   }
   const n = Number.parseInt(raw, 8);
-  return Number.isFinite(n) && n >= 0 ? n : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : Number.NaN;
+}
+
+function normalizeSlashesTrimEnd(raw) {
+  let s = String(raw || '').replaceAll('\\', '/');
+  while (s.endsWith('/')) s = s.slice(0, -1);
+  return s;
 }
 
 function parsePaxPathAttribute(payloadBuf) {
@@ -334,7 +347,7 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
   ) {
     throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
   }
-  const clean = rawEntryPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const clean = normalizeSlashesTrimEnd(rawEntryPath);
   if (!clean) return { skip: true, relPath: null };
 
   let rel = clean;
@@ -387,7 +400,7 @@ function assertPathTreeNoSymlink(baseDir, candidatePath) {
 function detectCommonRootPrefix(entries) {
   let firstTop = null;
   for (let i = 0; i < entries.length; i += 1) {
-    const raw = String(entries[i].rawName || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const raw = normalizeSlashesTrimEnd(entries[i].rawName || '');
     if (!raw || raw === '.' || raw === './.') continue;
     const top = raw.split('/')[0];
     if (!top || top === '.' || top === '..') return '';
@@ -447,7 +460,9 @@ function extractTarGzSafe(
       continue;
     }
     if (typeFlag === 'L') {
-      nextLongName = dataBuf.toString('utf8').replace(/\0.*$/, '');
+      const rawLong = dataBuf.toString('utf8');
+      const nulIdx = rawLong.indexOf('\0');
+      nextLongName = nulIdx === -1 ? rawLong : rawLong.slice(0, nulIdx);
       continue;
     }
 
