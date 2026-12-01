@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "2f4cc715",
-  "buildSha256": "2f4cc715a551d353215c5d30d89bd286976db685b87fd56358860dca3e4419bc",
+  "buildSha8": "2aba2dfd",
+  "buildSha256": "2aba2dfdb62845561bffe429dcc31ee307b2b1367fd45d39ddcf015115e43cbf",
   "fileCount": 45,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -39,7 +39,7 @@
     "src/runtime/main/plugin-storage-store.js": "85eb0ef244fae3c039dea6d65a0df88533fe727113482369494ad07bc81de91e",
     "src/runtime/main/portal-arbiter.js": "3dbb4c85ada7a7d9046956aef130d655ce1b05c8dfb196bb4230b12f7a473704",
     "src/runtime/main/preload-registrar.js": "c323aa7c2a4da31091fe57ca66e0d90b4c549883b739dcbed513fae766a79c47",
-    "src/runtime/main/remote-bridge-server.js": "c311890a8836c1407135983ff13265625b6d9bd3dcf32094962cb04900363305",
+    "src/runtime/main/remote-bridge-server.js": "694d41b7463122e679954e9065e8bd7aae6f7e9b81e95dda32d6abf72b606e9e",
     "src/runtime/main/renderer-injector.js": "fe5d81d44326ca8892ba8dc4fa0c9a4e2f9e13fe0cb0f0e7e4440cf15c42dab5",
     "src/runtime/main/secrets-vault.js": "86802a93a425b64798d2a1b5ba7fae4f4d3a78d521c75fc2bb7d4c3458dee7de",
     "src/runtime/main/settings-bridge.js": "42760ecef805de63f6a98c74c59be92c1d0e23ae310d5c18ee164eb0cc846222",

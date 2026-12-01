@@ -332,6 +332,20 @@ function stripFourthNumericSegment(rawVer) {
   return clean;
 }
 
+function parseUserscriptDirective(line) {
+  if (typeof line !== 'string' || !line.startsWith('//')) return null;
+  const rest = line.slice(2).trimStart();
+  if (!rest.startsWith('@')) return null;
+  let splitIdx = 1;
+  while (splitIdx < rest.length && rest[splitIdx] !== ' ' && rest[splitIdx] !== '\t') {
+    splitIdx += 1;
+  }
+  return {
+    tag: rest.slice(1, splitIdx).toLowerCase(),
+    value: rest.slice(splitIdx).trim(),
+  };
+}
+
 function rewriteUserscriptForAutoUpdate(
   rawSource,
   { baseUrl, bundleToken, userscriptFile, metaFile, buildEpochSec } = {}
@@ -344,9 +358,11 @@ function rewriteUserscriptForAutoUpdate(
 
   const cleanBaseUrl = urlCheck.value;
   const cleanToken = bundleToken.trim();
-  if (/[\r\n]/.test(cleanBaseUrl) || /[\r\n]/.test(cleanToken)) return null;
+  if (cleanBaseUrl.includes('\n') || cleanBaseUrl.includes('\r') || cleanToken.includes('\n') || cleanToken.includes('\r')) {
+    return null;
+  }
 
-  const normalized = rawSource.replace(/\r\n/g, '\n');
+  const normalized = rawSource.replaceAll('\r\n', '\n');
   const startMarker = '// ==UserScript==\n';
   const endMarker = '\n// ==/UserScript==';
   const startIdx = normalized.indexOf(startMarker);
@@ -363,14 +379,14 @@ function rewriteUserscriptForAutoUpdate(
 
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
-    const verMatch = line.match(/^\/\/\s+@version\s+([^\r\n]+)$/);
-    if (verMatch) {
-      const baseVer = stripFourthNumericSegment(verMatch[1]);
+    const directive = parseUserscriptDirective(line);
+    if (directive && directive.tag === 'version') {
+      const baseVer = stripFourthNumericSegment(directive.value);
       nextVersion = `${baseVer}.${epoch}`;
       filteredLines.push(`// @version      ${nextVersion}`);
       continue;
     }
-    if (/^\/\/\s+@(?:updateURL|downloadURL)\b/i.test(line)) {
+    if (directive && (directive.tag === 'updateurl' || directive.tag === 'downloadurl')) {
       continue;
     }
     filteredLines.push(line);
