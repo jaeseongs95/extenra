@@ -1,0 +1,44 @@
+# 릴리즈 노트 아카이브
+
+[English](README.md) · [문서 목차](../guide.ko.md)
+
+이 문서는 Extenra의 공식 릴리즈 노트를 최신순으로 정리한 레퍼런스 색인입니다. 각 버전 문서는 영문·한글 상세 변경 내역, 호환성 안내 및 검증 정보를 함께 제공합니다.
+
+| 버전 | 배포일 | 핵심 요약 |
+| --- | --- | --- |
+| [v3.7.0](RELEASE_NOTES_v3.7.0.md) | 2026-12-01 | 신뢰 자산 검증 기반 호스트 자체 업데이터, 플러그인 자동 업데이트, `ctx.updates` API 및 엄격 GitHub 설치 검증 |
+| [v3.6.0](RELEASE_NOTES_v3.6.0.md) | 2026-12-01 | 데스크톱 애드온 관리 화면 내 신뢰 승인·해제 UI 및 의존성 없는 GitHub 저장소 설치 기능 |
+| [v3.5.0](RELEASE_NOTES_v3.5.0.md) | 2026-12-01 | `AddonContextV3` API 확장(`configBridge` 백업, `AbortSignal`, 호스트 브리지 상태, 공통 유틸리티) |
+| [v3.4.0](RELEASE_NOTES_v3.4.0.md) | 2026-12-01 | 호스트 파일 기반 영구 `ctx.storage` 저장소 및 `ctx.settingsBridge` 단축 별칭(`.get()`, `.onChange()`, `.save()`) |
+| [v3.3.15](RELEASE_NOTES_v3.3.15.md) | 2026-12-01 | 심층 방어 런타임 강화, 설정 관리 UI 보호 및 이중언어 기술 문서·릴리즈 노트 표준화 |
+| [v3.3.14](RELEASE_NOTES_v3.3.14.md) | 2026-11-30 | 데스크톱 애드온 관리자, 원격 웹 런타임 및 `@extenra/sdk` 검사 계층 격리 강화 |
+| [v3.3.13](RELEASE_NOTES_v3.3.13.md) | 2026-11-30 | 데스크톱 애드온 관리자, MV3 확장 저장소, 네트워크 정책 및 SDK CLI 경계 격리 강화 |
+| [v3.3.12](RELEASE_NOTES_v3.3.12.md) | 2026-11-30 | 선언형 메인 프로세스 스코프 액션(`ctx.configBridge.invokeAction()`) 및 OAuth 인증 흐름 지원 |
+| [v3.3.11](RELEASE_NOTES_v3.3.11.md) | 2026-11-30 | 설정 저장 직후 호스트 MCP 목록 즉시 갱신 RPC 및 수동 `ctx.configBridge.refresh()` API 추가 |
+| [v3.3.10](RELEASE_NOTES_v3.3.10.md) | 2026-11-30 | 렌더러 비동기 실행 격리 강화, 무의존성 매니페스트 스키마 검증기 및 E2E 검증 확대 |
+| [v3.3.9](RELEASE_NOTES_v3.3.9.md) | 2026-11-30 | 데스크톱 런타임, 원격 웹 어댑터, CLI 및 빌드 스크립트 크로스 플랫폼 자동 검증 확대 |
+| [v3.3.8](RELEASE_NOTES_v3.3.8.md) | 2026-11-30 | 데스크톱 호스트 UI 언어 설정 영구 저장 및 멀티 윈도우 실시간 동기화 |
+| [v3.3.7](RELEASE_NOTES_v3.3.7.md) | 2026-11-30 | 데스크톱·원격 웹 비동기 런타임 격리 강화 및 시작 시 복구 안정화 |
+| [v3.3.6](RELEASE_NOTES_v3.3.6.md) | 2026-11-30 | CSS 검증 및 DOM 옵저버 핫 패스 성능 최적화 및 CI 워크플로 정비 |
+| [v3.3.5](RELEASE_NOTES_v3.3.5.md) | 2026-11-30 | 반복 옵저버 갱신 시 섹션 액션 버튼 클릭 유실 수정 및 크로스 플랫폼 CI 확대 |
+| [v3.3.4](RELEASE_NOTES_v3.3.4.md) | 2026-11-27 | 데스크톱 인라인 설정 페이지 헤더의 언어 전환 버튼·닫기 버튼 여백 겹침 수정 |
+| [v3.3.3](RELEASE_NOTES_v3.3.3.md) | 2026-11-27 | 암호화 난수 토큰 생성, 선형 시간 입력 파싱, 결정적 정렬 및 비동기 안정성 강화 |
+| [v3.3.2](RELEASE_NOTES_v3.3.2.md) | 2026-11-27 | 설정 페이지 공통 `[한국어 \| EN]` 언어 전환 스위치 및 동적 제목 API(`getTitle`, `setTitle`) 추가 |
+| [v3.3.1](RELEASE_NOTES_v3.3.1.md) | 2026-11-26 | 로더 심의 `uiSectionTargets` 직렬화 수정 및 Customizations 섹션 액션 DOM 매칭 개선 |
+| [v3.3.0](RELEASE_NOTES_v3.3.0.md) | 2026-11-26 | OS 암호화 `ctx.secrets` 금고 API 및 `ctx.net.fetch` 호스트 측 `secretHeaders` 주입 지원 |
+| [v3.2.1](RELEASE_NOTES_v3.2.1.md) | 2026-11-26 | Tier-1 토스트 알림·Tier-2 선언형 모달 UI 다듬기 및 블러 백드롭 스크림 추가 |
+| [v3.2.0](RELEASE_NOTES_v3.2.0.md) | 2026-11-26 | 프레임워크·SDK 이름을 **Extenra**(`extenra`, `@extenra/sdk`)로 정식 리브랜딩(기존 호환성 유지) |
+| [v3.1.1](RELEASE_NOTES_v3.1.1.md) | 2026-11-26 | Remote Host Bridge PNA(Private Network Access) 프리플라이트 헤더 지원 및 HTTPS 배포 가이드 |
+| [v3.1.0](RELEASE_NOTES_v3.1.0.md) | 2026-11-26 | 통합 Remote Host Bridge 페어링 도입(원격 웹에서 `settingsBridge`·`configBridge`·로컬 루프백 연동) |
+| [v3.0.4](RELEASE_NOTES_v3.0.4.md) | 2026-11-26 | 모달 뷰포트 높이 클램핑, 긴 선언형 다이얼로그 내부 스크롤 및 동적 리사이즈 중앙 정렬 수정 |
+| [v3.0.3](RELEASE_NOTES_v3.0.3.md) | 2026-11-26 | `ctx.ui.registerSettingsPage` 플러그인을 데스크톱 설정 우측 패널에 인라인 렌더링 |
+| [v3.0.2](RELEASE_NOTES_v3.0.2.md) | 2026-11-26 | 데스크톱 미선언 폴백 상태바 억제, 원격 웹 상태바 위치 고정 및 다크·라이트 테마 자동 감지 개선 |
+| [v3.0.1](RELEASE_NOTES_v3.0.1.md) | 2026-11-26 | `AddonContextV3` 권한 게이팅 보완, 설정 사이드바 통합 및 원격 웹 HTTPS 사용자 동의 추가 |
+| [v2.5.0](RELEASE_NOTES_v2.5.0.md) | 2026-11-24 | 내장 데스크톱 설정 애드온 관리자 UI 및 플러그인별 원격 웹 활성화 영구 토글 추가 |
+| [v2.4.0](RELEASE_NOTES_v2.4.0.md) | 2026-11-24 | 뷰포트 인식 오버레이 배치를 위한 벤더 중립 표면 영역·중심 좌표 API 도입 |
+| [v2.3.0](RELEASE_NOTES_v2.3.0.md) | 2026-11-24 | 전송 계층 중립 `HostBridgePort` 기반 통합 원격 웹 호스트(`antigravity-remote-web`) 도입 |
+| [v2.2.0](RELEASE_NOTES_v2.2.0.md) | 2026-11-23 | `trusted` 플러그인용 양방향 `settingsBridge.saveSettings()` 영구 저장 및 중앙 모달 포털 배치 |
+| [v2.1.0](RELEASE_NOTES_v2.1.0.md) | 2026-11-23 | 호스트 번들 재패치 없이 동작하는 단방향 선언형 `settingsBridge` 파일 브리지 도입 |
+| [v2.0.0](RELEASE_NOTES_v2.0.0.md) | 2026-11-23 | 무의존성 콘텐츠 주소 기반 스테이징 런타임, Isolated World `998`, closed Shadow DOM 및 SHA-256 피닝 |
+
+배포 바이너리 및 체크섬 다운로드는 [GitHub Releases](https://github.com/jaeseongs95/extenra/releases)에서 확인할 수 있습니다.
