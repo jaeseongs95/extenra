@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+const { createRegionObserver, isNodeInsideEditable } = require('../../src/runtime/renderer/region-observer');
 const {
   DRAWER_HOST_ID,
   SLOT_DOCK_ID,
@@ -203,6 +204,7 @@ function makeRemoteUiHarness({
   documentElement.appendChild(head);
   documentElement.appendChild(body);
 
+  const docListeners = new Map();
   const doc = {
     documentElement,
     head,
@@ -213,8 +215,20 @@ function makeRemoteUiHarness({
     getElementById: (id) => documentElement.querySelector(`#${id}`),
     querySelector: (sel) => documentElement.querySelector(sel),
     querySelectorAll: (sel) => documentElement.querySelectorAll(sel),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (docListeners.has(type)) docListeners.get(type).delete(fn);
+    },
+    dispatchEvent(ev) {
+      const set = docListeners.get(ev && ev.type);
+      if (set) {
+        for (const fn of Array.from(set)) fn(ev);
+      }
+      return true;
+    },
   };
 
   const cryptoStub = {
@@ -344,10 +358,10 @@ test('TC-V375-RUX-01: fallback slot dock projects into closed drawer by default 
   }
 });
 
-test('TC-V375-RUX-02: pin-to-top toggle moves dock between drawer and top-safe bar, persists preference, and defaults safely without drawer', async () => {
+test('TC-V375-RUX-02: pin-to-bottom toggle moves dock between drawer and bottom above composer, lifts pill cleanly, persists preference, and defaults safely without drawer', async () => {
   const harness = makeRemoteUiHarness();
   const { doc, win, storageMap } = harness;
-  const kernel1 = createRendererKernel();
+  const kernel1 = createRendererKernel(doc, win);
   const profile = makeTestProfile();
 
   const res1 = await bootRemoteWebHost({
@@ -359,15 +373,16 @@ test('TC-V375-RUX-02: pin-to-top toggle moves dock between drawer and top-safe b
     packedAddons: [
       {
         pluginMeta: {
+          schemaVersion: 2,
           pluginId: 'slot-widget',
           displayName: 'Slot Widget',
           version: '1.0.0',
           trustLevel: 'restricted',
           capabilities: ['renderer'],
-          uiSlots: [{ slot: 'status-bar', slotId: 'slot-widget.root' }],
+          uiSlots: [{ slot: 'status-bar', slotId: 'slot-widget.root', anchor: 'status-bar' }],
         },
         run(addonHost) {
-          const el = addonHost.ui.mountSlot('status-bar');
+          const el = addonHost.mountSlot('slot-widget.root');
           if (el) el.textContent = 'Pinned Status';
         },
       },
@@ -375,59 +390,97 @@ test('TC-V375-RUX-02: pin-to-top toggle moves dock between drawer and top-safe b
   });
   assert.equal(res1.ok, true);
   const ctrl1 = res1.controller;
+  assert.equal(ctrl1.getAddonStates()[0].status, 'active');
 
   const sr1 = ctrl1.drawerUi.shadowRoot;
+  const shell1 = sr1.querySelector('.rah-shell');
   ctrl1.drawerUi.setOpen(true);
   sr1.querySelector('[data-rah-lang="en"]').click();
   const pinBtn = sr1.querySelector('[data-rah-dock-pin-toggle="1"]');
   assert.ok(pinBtn);
-  assert.equal(pinBtn.textContent, 'Pin to Top');
+  assert.equal(pinBtn.textContent, 'Pin to Bottom');
 
   // Untrusted click ignored
   pinBtn.click({ isTrusted: false });
   assert.equal(doc.getElementById(SLOT_DOCK_ID).getAttribute('data-rah-dock-mode'), 'drawer');
 
-  // Trusted click pins dock to safe top bar on document.body
-  pinBtn.click();
+  // Trusted click pins dock to bottom above composer on document.body and lifts pill above dock
   const dockEl = doc.getElementById(SLOT_DOCK_ID);
+  dockEl.setMockRect({ left: 12, top: 650, right: 378, bottom: 714, height: 64 });
+  pinBtn.click();
   assert.equal(dockEl.parentNode, doc.body);
   assert.equal(dockEl.getAttribute('data-rah-dock-mode'), 'pinned');
   assert.equal(dockEl.hasAttribute('slot'), false);
   assert.equal(dockEl.style.position, 'fixed');
-  assert.equal(dockEl.style.bottom, 'auto');
-  assert.ok(String(dockEl.style.top).startsWith('max(56px'));
+  assert.equal(dockEl.style.top, 'auto');
+  assert.equal(dockEl.style.bottom, '128px');
   assert.equal(pinBtn.textContent, 'Dock in Drawer');
   assert.equal(storageMap.get('test-remote-ux:v1:dock-mode'), 'pinned');
 
+  ctrl1.drawerUi.setOpen(false);
+  assert.equal(shell1.style['--rah-pill-bottom'], '200px');
+
+  // Resize while pinned with taller composer updates pinned dock bottom & lifted pill dynamically
+  const compEl = doc.createElement('div');
+  compEl.setAttribute('data-testid', 'composer-box');
+  compEl.setMockRect({ left: 8, top: 690, right: 382, bottom: 844, height: 154 });
+  doc.body.appendChild(compEl);
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(dockEl.style.bottom, '168px');
+  assert.equal(shell1.style['--rah-pill-bottom'], '240px');
+  doc.body.removeChild(compEl);
+
   // Re-boot restores persisted pinned mode automatically
   ctrl1.dispose();
-  const kernel2 = createRendererKernel();
+  const kernel2 = createRendererKernel(doc, win);
   const res2 = await bootRemoteWebHost({
     doc,
     win,
     kernel: kernel2,
     profile,
     drawerShadowMode: 'open',
-    packedAddons: [],
+    packedAddons: [
+      {
+        pluginMeta: {
+          schemaVersion: 2,
+          pluginId: 'slot-widget',
+          displayName: 'Slot Widget',
+          version: '1.0.0',
+          trustLevel: 'restricted',
+          capabilities: ['renderer'],
+          uiSlots: [{ slot: 'status-bar', slotId: 'slot-widget.root', anchor: 'status-bar' }],
+        },
+        run(addonHost) {
+          const el = addonHost.mountSlot('slot-widget.root');
+          if (el) el.textContent = 'Pinned Status';
+        },
+      },
+    ],
   });
   assert.equal(res2.ok, true);
   const ctrl2 = res2.controller;
   try {
     const dock2 = doc.getElementById(SLOT_DOCK_ID);
+    const sr2 = ctrl2.drawerUi.shadowRoot;
+    const shell2 = sr2.querySelector('.rah-shell');
     assert.equal(dock2.getAttribute('data-rah-dock-mode'), 'pinned');
     assert.equal(dock2.parentNode, doc.body);
+    assert.equal(dock2.style.top, 'auto');
+    assert.equal(dock2.style.bottom, '128px');
 
-    // Toggle back to drawer mode
+    // Toggle back to drawer mode lowers pill bottom back to base clearance (128px)
     ctrl2.drawerUi.setOpen(true);
-    ctrl2.drawerUi.shadowRoot.querySelector('[data-rah-dock-pin-toggle="1"]').click();
+    sr2.querySelector('[data-rah-dock-pin-toggle="1"]').click();
     assert.equal(dock2.getAttribute('data-rah-dock-mode'), 'drawer');
     assert.equal(dock2.parentNode, doc.getElementById(DRAWER_HOST_ID));
+    ctrl2.drawerUi.setOpen(false);
+    assert.equal(shell2.style['--rah-pill-bottom'], '128px');
   } finally {
     ctrl2.dispose();
   }
 
-  // mountDrawer: false defaults dock to top-safe pinned mode rather than bottom-left
-  const kernel3 = createRendererKernel();
+  // mountDrawer: false defaults dock to bottom-safe pinned mode above composer
+  const kernel3 = createRendererKernel(doc, win);
   const res3 = await bootRemoteWebHost({
     doc,
     win,
@@ -440,7 +493,8 @@ test('TC-V375-RUX-02: pin-to-top toggle moves dock between drawer and top-safe b
   try {
     const dock3 = doc.getElementById(SLOT_DOCK_ID);
     assert.equal(dock3.getAttribute('data-rah-dock-mode'), 'pinned');
-    assert.equal(dock3.style.bottom, 'auto');
+    assert.equal(dock3.style.top, 'auto');
+    assert.ok(String(dock3.style.bottom).startsWith('max(124px'));
   } finally {
     res3.controller.dispose();
   }
@@ -494,6 +548,21 @@ test('TC-V375-RUX-03: detectBottomComposerClearance lifts pill above composer on
 
   // 6. Null/missing document returns viewport default
   assert.equal(detectBottomComposerClearance(null, d1.win), 20);
+
+  // 7. contenteditable="" and contenteditable="plaintext-only" variants detected
+  const m2 = makeRemoteUiHarness({ innerWidth: 390, innerHeight: 844 });
+  const ceEmpty = m2.doc.createElement('div');
+  ceEmpty.setAttribute('contenteditable', '');
+  ceEmpty.setMockRect({ left: 8, top: 730, right: 382, bottom: 836, height: 106 });
+  m2.doc.body.appendChild(ceEmpty);
+  assert.equal(detectBottomComposerClearance(m2.doc, m2.win, []), 128);
+
+  const m3 = makeRemoteUiHarness({ innerWidth: 390, innerHeight: 844 });
+  const cePlain = m3.doc.createElement('div');
+  cePlain.setAttribute('contenteditable', 'plaintext-only');
+  cePlain.setMockRect({ left: 8, top: 710, right: 382, bottom: 836, height: 126 });
+  m3.doc.body.appendChild(cePlain);
+  assert.equal(detectBottomComposerClearance(m3.doc, m3.win, []), 148);
 });
 
 test('TC-V375-RUX-04: pointer drag repositions pill vertically, backdrop dismisses drawer, locale toggles KO labels, and resize updates clearance', async () => {
@@ -545,8 +614,14 @@ test('TC-V375-RUX-04: pointer drag repositions pill vertically, backdrop dismiss
     const koBtn = sr.querySelector('[data-rah-lang="ko"]');
     assert.ok(koBtn);
     koBtn.click();
-    assert.equal(sr.querySelector('[data-rah-dock-pin-toggle="1"]').textContent, '상단 고정');
+    assert.equal(sr.querySelector('[data-rah-dock-pin-toggle="1"]').textContent, '하단 고정');
     assert.equal(sr.querySelector('[aria-label="Close remote addon host panel"]').textContent, '닫기');
+
+    // Escape during IME composition must NOT close drawer
+    win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, isTrusted: true });
+    assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), false);
+    win.dispatchEvent({ type: 'keydown', key: 'Escape', keyCode: 229, isTrusted: true });
+    assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), false);
 
     // Tapping backdrop closes drawer and restores focus to pill
     backdrop.click({ isTrusted: false }); // untrusted ignored
@@ -615,4 +690,131 @@ test('TC-V375-RUX-04: pointer drag repositions pill vertically, backdrop dismiss
   } finally {
     resRestored.controller.dispose();
   }
+});
+
+test('TC-V375-IME-01: observeMutations filters editable subtrees and defers callbacks cleanly across Korean IME composition', async () => {
+  const { doc, win } = makeRemoteUiHarness();
+
+  const ta = doc.createElement('textarea');
+  const taText = doc.createTextNode('한글');
+  taText.parentNode = ta;
+
+  const input = doc.createElement('input');
+  const ceTrue = doc.createElement('div');
+  ceTrue.setAttribute('contenteditable', 'true');
+  const ceChild = doc.createElement('p');
+  const ceText = doc.createTextNode('가');
+  ceChild.appendChild(ceText);
+  ceText.parentNode = ceChild;
+  ceTrue.appendChild(ceChild);
+
+  const ceEmpty = doc.createElement('div');
+  ceEmpty.setAttribute('contenteditable', '');
+  const cePlain = doc.createElement('div');
+  cePlain.setAttribute('contenteditable', 'plaintext-only');
+  const ceIsProp = { nodeType: 1, tagName: 'DIV', isContentEditable: true, parentNode: null };
+  const ceFalse = doc.createElement('div');
+  ceFalse.setAttribute('contenteditable', 'false');
+  const plainDiv = doc.createElement('div');
+
+  doc.body.appendChild(ta);
+  doc.body.appendChild(input);
+  doc.body.appendChild(ceTrue);
+  doc.body.appendChild(ceEmpty);
+  doc.body.appendChild(cePlain);
+  doc.body.appendChild(ceFalse);
+  doc.body.appendChild(plainDiv);
+
+  assert.equal(isNodeInsideEditable(ta), true);
+  assert.equal(isNodeInsideEditable(taText), true);
+  assert.equal(isNodeInsideEditable(input), true);
+  assert.equal(isNodeInsideEditable(ceTrue), true);
+  assert.equal(isNodeInsideEditable(ceText), true);
+  assert.equal(isNodeInsideEditable(ceEmpty), true);
+  assert.equal(isNodeInsideEditable(cePlain), true);
+  assert.equal(isNodeInsideEditable(ceIsProp), true);
+  assert.equal(isNodeInsideEditable(ceFalse), false);
+  assert.equal(isNodeInsideEditable(plainDiv), false);
+  assert.equal(isNodeInsideEditable(null), false);
+
+  const observers = [];
+  win.MutationObserver = class MockImeObserver {
+    constructor(cb) {
+      this._cb = cb;
+      observers.push(this);
+    }
+    observe() {}
+    takeRecords() {
+      return [];
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    emit(records) {
+      this._cb(records);
+    }
+  };
+
+  const ro = createRegionObserver(doc, win);
+  const batches = [];
+  const handle = ro.observeMutations('ime-plugin', doc.body, (recs) => batches.push(recs), {
+    debounceMs: 0,
+  });
+  const mo = observers[0];
+  assert.ok(mo);
+
+  // Editable targets filtered out; non-editable target delivered immediately
+  mo.emit([
+    { target: taText },
+    { target: input },
+    { target: ceText },
+    { target: ceEmpty },
+    { target: cePlain },
+    { target: ceIsProp },
+    { target: ceFalse },
+    { target: plainDiv },
+  ]);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].length, 2);
+
+  // Composition buffers non-editable mutations until compositionend
+  doc.dispatchEvent({ type: 'compositionstart' });
+  mo.emit([{ target: plainDiv }]);
+  assert.equal(batches.length, 1);
+  doc.dispatchEvent({ type: 'compositionend' });
+  assert.equal(batches.length, 2);
+
+  // Blur clears composition state and flushes buffered mutations safely
+  doc.dispatchEvent({ type: 'compositionstart' });
+  mo.emit([{ target: ceFalse }]);
+  assert.equal(batches.length, 2);
+  doc.dispatchEvent({ type: 'blur' });
+  assert.equal(batches.length, 3);
+
+  // Extra compositionend when not composing is a no-op
+  doc.dispatchEvent({ type: 'compositionend' });
+  assert.equal(batches.length, 3);
+
+  // Disconnect detaches document listeners so late compositionend never fires callback
+  doc.dispatchEvent({ type: 'compositionstart' });
+  mo.emit([{ target: plainDiv }]);
+  handle.disconnect();
+  doc.dispatchEvent({ type: 'compositionend' });
+  assert.equal(batches.length, 3);
+
+  // Explicit opt-out: ignoreEditable: false + deferDuringComposition: false
+  const rawBatches = [];
+  const rawHandle = ro.observeMutations('raw-plugin', doc.body, (recs) => rawBatches.push(recs), {
+    debounceMs: 0,
+    ignoreHostOwned: false,
+    ignoreEditable: false,
+    deferDuringComposition: false,
+  });
+  const moRaw = observers[1];
+  doc.dispatchEvent({ type: 'compositionstart' });
+  moRaw.emit([{ target: taText }]);
+  assert.equal(rawBatches.length, 1);
+  assert.equal(rawBatches[0].length, 1);
+  doc.dispatchEvent({ type: 'compositionend' });
+  rawHandle.disconnect();
 });

@@ -1099,7 +1099,7 @@ app.whenReady().then(async () => {
 );
 
 test(
-  'TC-V375-MOBILE-E2E (Real Chromium 390x844): pill clears bottom composer, fallback statusbar stows in drawer and pins safely to top bar, backdrop closes sheet',
+  'TC-V375-MOBILE-E2E (Real Chromium 390x844): pill clears bottom composer, fallback statusbar stows in drawer and pins safely at bottom above composer with pill lifted cleanly above it, backdrop closes sheet',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
   () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v375-mobile-e2e-'));
@@ -1282,16 +1282,23 @@ app.whenReady().then(async () => {
     const bridgeInputRect = await evalInClosedDrawerShadow(win, 'function(){ const el = this.querySelector("[data-rah-bridge-pairing-input]"); const r = el ? el.getBoundingClientRect() : { width: 0, height: 0 }; return { width: r.width, height: r.height }; }');
     await saveShot(win, shotDir, 'mobile-bridge-tab.png');
 
-    // 3. Pin to top + tap backdrop to dismiss drawer
+    // 3. Pin to bottom above composer + tap backdrop to dismiss drawer
     await clickShadowTrusted(win, 998, '[data-rah-dock-pin-toggle="1"]', 0);
     win.webContents.sendInputEvent({ type: 'mouseMove', x: 25, y: 20 });
     win.webContents.sendInputEvent({ type: 'mouseDown', x: 25, y: 20, button: 'left', clickCount: 1 });
     win.webContents.sendInputEvent({ type: 'mouseUp', x: 25, y: 20, button: 'left', clickCount: 1 });
     await new Promise((r) => setTimeout(r, 120));
     const drawerHiddenAfterBackdrop = await evalInClosedDrawerShadow(win, 'function(){ return this.querySelector("#rah-drawer-panel").hasAttribute("hidden"); }');
+    const pillRectPinned = await evalInClosedDrawerShadow(win, 'function(){ const r = this.querySelector(".rah-pill").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, width: r.width, height: r.height }; }');
     const sbRectPinned = await win.webContents.executeJavaScript(sbQuery);
     const dockModePinned = await win.webContents.executeJavaScript('document.getElementById("remote-addon-host-slot-dock").getAttribute("data-rah-dock-mode")');
-    await saveShot(win, shotDir, 'mobile-top-pinned.png');
+    await win.webContents.executeJavaScript('document.activeElement && typeof document.activeElement.blur === "function" && document.activeElement.blur()');
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: 60, y: Math.round(composerRect.top + 25) });
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: 60, y: Math.round(composerRect.top + 25), button: 'left', clickCount: 1 });
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: 60, y: Math.round(composerRect.top + 25), button: 'left', clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 60));
+    const composerFocusedPinned = await win.webContents.executeJavaScript('document.activeElement && document.activeElement.id === "chat-input"');
+    await saveShot(win, shotDir, 'mobile-bottom-pinned.png');
 
     process.stdout.write(JSON.stringify({
       consoleErrors,
@@ -1306,8 +1313,10 @@ app.whenReady().then(async () => {
       bridgeInputRect,
       sbRectOpen,
       drawerHiddenAfterBackdrop,
+      pillRectPinned,
       sbRectPinned,
       dockModePinned,
+      composerFocusedPinned,
     }) + '\\n');
     win.destroy();
     target.srv.close();
@@ -1356,9 +1365,14 @@ app.whenReady().then(async () => {
       assert.equal(out.drawerHiddenAfterBackdrop, true, 'Tapping outside backdrop must dismiss bottom-sheet drawer');
       assert.equal(out.dockModePinned, 'pinned');
       assert.ok(
-        out.sbRectPinned.top >= 48 && out.sbRectPinned.bottom < out.composerRect.top,
-        `Pinned statusbar (${out.sbRectPinned.top}..${out.sbRectPinned.bottom}) must sit below header and clear bottom composer (${out.composerRect.top})`
+        out.sbRectPinned.bottom <= out.composerRect.top && out.sbRectPinned.top >= out.composerRect.top - 180,
+        `Pinned statusbar (${out.sbRectPinned.top}..${out.sbRectPinned.bottom}) must sit at bottom cleanly above composer (${out.composerRect.top})`
       );
+      assert.ok(
+        out.pillRectPinned.bottom <= out.sbRectPinned.top,
+        `Floating pill (${out.pillRectPinned.bottom}) must lift cleanly above bottom-pinned statusbar (${out.sbRectPinned.top})`
+      );
+      assert.equal(out.composerFocusedPinned, true, 'Composer textarea must remain directly clickable while statusbar is bottom-pinned');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

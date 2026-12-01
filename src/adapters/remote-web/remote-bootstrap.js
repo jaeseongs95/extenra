@@ -383,7 +383,7 @@ const DRAWER_COPY = Object.freeze({
     }),
     close: 'Close',
     dockTitle: 'Status & Widgets',
-    pinToTop: 'Pin to Top',
+    pinToBottom: 'Pin to Bottom',
     dockInDrawer: 'Dock in Drawer',
   }),
   ko: Object.freeze({
@@ -396,12 +396,18 @@ const DRAWER_COPY = Object.freeze({
     }),
     close: '닫기',
     dockTitle: '상태바 · 위젯',
-    pinToTop: '상단 고정',
+    pinToBottom: '하단 고정',
     dockInDrawer: '드로어에 넣기',
   }),
 });
 
-const FALLBACK_COMPOSER_SELECTORS = Object.freeze(['textarea', '[contenteditable="true"]', '[role="textbox"]']);
+const FALLBACK_COMPOSER_SELECTORS = Object.freeze([
+  'textarea',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[contenteditable="plaintext-only"]',
+  '[role="textbox"]',
+]);
 
 function readUiPref(win, key) {
   try {
@@ -501,7 +507,7 @@ function hasMountedFallbackSlots(dockEl) {
   return false;
 }
 
-function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null } = {}) {
+function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null, bottomPx = null } = {}) {
   if (!dockEl) return 'drawer';
   const effectiveMode = mode === 'pinned' || !drawerHostEl ? 'pinned' : 'drawer';
   if (typeof dockEl.setAttribute === 'function') {
@@ -530,10 +536,12 @@ function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null }
     dockEl.removeAttribute('slot');
   }
   dockEl.style.position = 'fixed';
-  dockEl.style.top = 'max(56px, calc(52px + env(safe-area-inset-top, 0px)))';
+  dockEl.style.top = 'auto';
   dockEl.style.left = '12px';
   dockEl.style.right = '12px';
-  dockEl.style.bottom = 'auto';
+  dockEl.style.bottom = Number.isFinite(bottomPx)
+    ? `${Math.max(12, Math.round(bottomPx))}px`
+    : 'max(124px, calc(116px + env(safe-area-inset-bottom, 0px)))';
   dockEl.style.margin = '0 auto';
   dockEl.style.width = 'auto';
   dockEl.style.maxWidth = 'min(640px, calc(100vw - 24px))';
@@ -1569,10 +1577,19 @@ function createHostDrawerUi({
   const dockModeKey = `${prefBase}:dock-mode`;
   const pillBottomKey = `${prefBase}:pill-bottom`;
 
+  const composerSelectors =
+    profile && profile.uiAnchors && Array.isArray(profile.uiAnchors['active-composer'])
+      ? profile.uiAnchors['active-composer']
+      : [];
+
   const savedDockMode = readUiPref(win, dockModeKey);
   let dockMode = savedDockMode === 'pinned' ? 'pinned' : 'drawer';
   if (fallbackDockEl) {
-    dockMode = applyFallbackDockMode(fallbackDockEl, dockMode, { drawerHostEl: hostEl, doc });
+    dockMode = applyFallbackDockMode(fallbackDockEl, dockMode, {
+      drawerHostEl: hostEl,
+      doc,
+      bottomPx: detectBottomComposerClearance(doc, win, composerSelectors),
+    });
   }
 
   const backdropEl = createElementSafe(doc, 'div', {
@@ -1672,7 +1689,7 @@ function createHostDrawerUi({
       class: 'rah-btn rah-dock-pin-btn',
       'data-rah-dock-pin-toggle': '1',
     },
-    DRAWER_COPY.en.pinToTop
+    DRAWER_COPY.en.pinToBottom
   );
   dockBar.appendChild(dockTitleEl);
   dockBar.appendChild(dockPinBtn);
@@ -1764,10 +1781,6 @@ function createHostDrawerUi({
   shadowRoot.appendChild(backdropEl);
   shadowRoot.appendChild(shell);
 
-  const composerSelectors =
-    profile && profile.uiAnchors && Array.isArray(profile.uiAnchors['active-composer'])
-      ? profile.uiAnchors['active-composer']
-      : [];
   let customBottomPx = null;
   const savedBottomRaw = readUiPref(win, pillBottomKey);
   if (savedBottomRaw !== null) {
@@ -1788,15 +1801,33 @@ function createHostDrawerUi({
     return clamped;
   }
 
-  applyPillBottom(currentBottomPx);
+  function syncPinnedDockBottom(baseClearance) {
+    if (!fallbackDockEl || dockMode !== 'pinned' || !fallbackDockEl.style) return;
+    const nextBottom = `${Math.max(12, Math.round(baseClearance))}px`;
+    if (fallbackDockEl.style.bottom !== nextBottom) {
+      fallbackDockEl.style.bottom = nextBottom;
+    }
+  }
+
+  function measurePinnedDockExtraClearance() {
+    if (!fallbackDockEl || dockMode !== 'pinned' || !hasMountedFallbackSlots(fallbackDockEl)) {
+      return 0;
+    }
+    const r = readElementRectSafe(fallbackDockEl);
+    return r && r.height > 0 ? Math.ceil(r.height) + 8 : 0;
+  }
 
   function refreshAutoClearance() {
+    const baseClearance = detectBottomComposerClearance(doc, win, composerSelectors);
+    syncPinnedDockBottom(baseClearance);
     if (customBottomPx !== null) {
       applyPillBottom(customBottomPx);
       return;
     }
-    applyPillBottom(detectBottomComposerClearance(doc, win, composerSelectors));
+    applyPillBottom(baseClearance + measurePinnedDockExtraClearance());
   }
+
+  refreshAutoClearance();
 
   function syncDockTrayVisibility() {
     if (!fallbackDockEl) {
@@ -1891,13 +1922,15 @@ function createHostDrawerUi({
     dockMode = applyFallbackDockMode(fallbackDockEl, dockMode === 'drawer' ? 'pinned' : 'drawer', {
       drawerHostEl: hostEl,
       doc,
+      bottomPx: detectBottomComposerClearance(doc, win, composerSelectors),
     });
     writeUiPref(win, dockModeKey, dockMode);
     render();
+    refreshAutoClearance();
   });
 
   const onKeyDown = (ev) => {
-    if (isOpen && ev && ev.key === 'Escape' && ev.isTrusted !== false) {
+    if (isOpen && ev && ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && ev.isTrusted !== false) {
       setOpen(false);
       if (typeof pillBtn.focus === 'function') pillBtn.focus();
     }
@@ -1916,6 +1949,7 @@ function createHostDrawerUi({
   const onPeerSync = () => {
     syncDockTrayVisibility();
     syncDrawerShellSummary(shadowRoot, hostEl);
+    if (!isOpen) refreshAutoClearance();
   };
   const onPeerClose = () => {
     setOpen(false);
@@ -1942,7 +1976,7 @@ function createHostDrawerUi({
     setTextSafe(labelEl, copy.pillLabel);
     setTextSafe(closeBtn, copy.close);
     setTextSafe(dockTitleEl, copy.dockTitle);
-    setTextSafe(dockPinBtn, dockMode === 'pinned' ? copy.dockInDrawer : copy.pinToTop);
+    setTextSafe(dockPinBtn, dockMode === 'pinned' ? copy.dockInDrawer : copy.pinToBottom);
 
     for (let i = 0; i < langButtons.length; i += 1) {
       langButtons[i].el.setAttribute('aria-pressed', langButtons[i].code === activeLoc ? 'true' : 'false');
@@ -1991,6 +2025,7 @@ function createHostDrawerUi({
       if (bridgePane.emptyEl) bridgePane.emptyEl.setAttribute('hidden', 'true');
     }
     syncDrawerShellSummary(shadowRoot, hostEl);
+    if (!isOpen) refreshAutoClearance();
   }
 
   render();

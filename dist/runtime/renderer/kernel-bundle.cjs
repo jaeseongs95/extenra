@@ -4466,6 +4466,32 @@ module.exports = {
 
 const { isElementInsideIgnored } = require('./ignore-guard');
 
+function isEditableElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'TEXTAREA' || tag === 'INPUT') return true;
+  if (el.isContentEditable === true) return true;
+  if (typeof el.getAttribute === 'function') {
+    const ce = el.getAttribute('contenteditable');
+    if (ce !== null) {
+      const norm = String(ce).trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+    }
+  }
+  return false;
+}
+
+function isNodeInsideEditable(node) {
+  let cur = node;
+  let guard = 0;
+  while (cur && guard < 128) {
+    guard += 1;
+    if (isEditableElement(cur)) return true;
+    cur = cur.parentNode || cur.host || null;
+  }
+  return false;
+}
+
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
   const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
 
@@ -4552,6 +4578,8 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       characterData = false,
       debounceMs = 16,
       ignoreHostOwned = true,
+      ignoreEditable = true,
+      deferDuringComposition = true,
     } = {}
   ) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
@@ -4569,6 +4597,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
     let disconnected = false;
     let paused = false;
+    let composing = false;
     let timer = null;
     let pending = [];
 
@@ -4576,6 +4605,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       timer = null;
       if (disconnected || paused || pending.length === 0) {
         pending = [];
+        return;
+      }
+      if (composing) {
         return;
       }
       const batch = pending;
@@ -4586,18 +4618,42 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     };
 
     const filterBatch = (records) => {
-      if (!ignoreHostOwned) return Array.isArray(records) ? records.slice() : [];
+      if (!ignoreHostOwned && !ignoreEditable) {
+        return Array.isArray(records) ? records.slice() : [];
+      }
       const out = [];
       for (let i = 0; i < (records ? records.length : 0); i += 1) {
         const rec = records[i];
         const t = rec && rec.target;
-        if (t && isElementInsideIgnored(t, { extraNoTranslateAttributes })) {
+        if (ignoreHostOwned && t && isElementInsideIgnored(t, { extraNoTranslateAttributes })) {
+          continue;
+        }
+        if (ignoreEditable && t && isNodeInsideEditable(t)) {
           continue;
         }
         out.push(rec);
       }
       return out;
     };
+
+    const onCompositionStart = () => {
+      composing = true;
+    };
+    const onCompositionDone = () => {
+      if (!composing) return;
+      composing = false;
+      if (!disconnected && !paused && pending.length > 0) {
+        flush();
+      }
+    };
+    let compositionListenersAttached = false;
+    if (deferDuringComposition && doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('compositionstart', onCompositionStart, true);
+      doc.addEventListener('compositionend', onCompositionDone, true);
+      doc.addEventListener('compositioncancel', onCompositionDone, true);
+      doc.addEventListener('blur', onCompositionDone, true);
+      compositionListenersAttached = true;
+    }
 
     let mo = null;
     if (typeof MutationObs === 'function' && targetEl) {
@@ -4606,6 +4662,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         const filtered = filterBatch(records);
         if (filtered.length === 0) return;
         for (let i = 0; i < filtered.length; i += 1) pending.push(filtered[i]);
+        if (composing) return;
         if (debounceMs <= 0) {
           flush();
           return;
@@ -4646,10 +4703,18 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       },
       disconnect() {
         disconnected = true;
+        composing = false;
         pending = [];
         if (timer) {
           clearTimeout(timer);
           timer = null;
+        }
+        if (compositionListenersAttached && typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('compositionstart', onCompositionStart, true);
+          doc.removeEventListener('compositionend', onCompositionDone, true);
+          doc.removeEventListener('compositioncancel', onCompositionDone, true);
+          doc.removeEventListener('blur', onCompositionDone, true);
+          compositionListenersAttached = false;
         }
         if (mo && typeof mo.disconnect === 'function') {
           try {
@@ -4678,6 +4743,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 }
 
 module.exports = {
+  isNodeInsideEditable,
   createRegionObserver,
 };
 
