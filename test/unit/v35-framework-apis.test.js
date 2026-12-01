@@ -13,6 +13,9 @@ const { createRegionObserver } = require('../../src/runtime/renderer/region-obse
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
 const { createSchemaUiController } = require('../../src/runtime/renderer/ui-schema-renderer');
+const { wrapHostBridgePort } = require('../../src/runtime/renderer/host-bridge-port');
+const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
+const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
 
 function createFakeDom() {
   const th = createTestHost({ surface: 'desktop' });
@@ -222,6 +225,34 @@ test('TC-V35-01: security-redactor and browser-io cover redaction, clipboard, ex
   nextInputBehavior = 'reader-ok';
   assert.equal((await bioFallback.importText()).reason, 'ERR_FILE_READ_FAILED');
 
+  // exportText anchor click throw, openExternal win.open throw, importText post-read UTF-8 limit & unavailable click
+  win.open = () => {
+    throw new Error('OPEN_THROW');
+  };
+  assert.equal((await bioFallback.openExternal('https://example.com')).reason, 'ERR_OPEN_EXTERNAL_FAILED');
+  doc.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (tag === 'a') {
+      el.click = () => {
+        throw new Error('CLICK_THROW');
+      };
+    } else if (tag === 'input') {
+      el.click =
+        nextInputBehavior === 'no-click'
+          ? null
+          : () => {
+              el.files = [{ name: 'utf8big.txt', size: 100, text: async () => '한'.repeat(600) }];
+              el.dispatchEvent({ type: 'change' });
+            };
+    }
+    return el;
+  };
+  assert.equal((await bioFallback.exportText({ content: 'ok' })).reason, 'ERR_FILE_EXPORT_FAILED');
+  nextInputBehavior = 'utf8-over';
+  assert.equal((await bioFallback.importText({ maxBytes: 1024 })).reason, 'ERR_FILE_TOO_LARGE');
+  nextInputBehavior = 'no-click';
+  assert.equal((await bioFallback.importText()).reason, 'ERR_FILE_IMPORT_UNAVAILABLE');
+
   // Unavailable branches
   const bioNoDom = createBrowserIo(null, {});
   assert.equal((await bioNoDom.writeClipboardText('x')).reason, 'ERR_CLIPBOARD_UNAVAILABLE');
@@ -368,19 +399,37 @@ test('TC-V35-02: storage-v3 compareAndSet/has/getQuota, theme-i18n tokens/create
   });
   assert.equal(batches.length, 1);
 
-  // Selector string + debounced timer + ignoreHostOwned: false
+  // Selector string + debounced timer + ignoreHostOwned: false + pauseWhile(null) + disconnect cancels debounce + no MutationObserver
   const debouncedBatches = [];
   const selHandle = ro.observeMutations('p2', '[data-ro-target="1"]', (recs) => debouncedBatches.push(recs), {
     debounceMs: 10,
     ignoreHostOwned: false,
   });
+  assert.equal(selHandle.pauseWhile(null), undefined);
   fakeMoInstance.emit([{ target: ignoredEl }]);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(debouncedBatches.length, 1);
+
+  const cancelHandle = ro.observeMutations('p2', target, (recs) => debouncedBatches.push(recs), { debounceMs: 50 });
+  fakeMoInstance.emit([{ target }]);
+  cancelHandle.disconnect();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(debouncedBatches.length, 1);
+
   ro.observeMutations('p2', null, () => {});
   ro.disposePluginObservers('p1');
   ro.disposePluginObservers('p2');
-  assert.equal(selHandle !== null, true);
+
+  const SavedMO = globalThis.MutationObserver;
+  globalThis.MutationObserver = undefined;
+  try {
+    const noMoRo = createRegionObserver(doc, {});
+    const noMoH = noMoRo.observeMutations('p3', target, () => {});
+    assert.deepEqual(noMoH.takeRecords(), []);
+    noMoRo.disposePluginObservers('p3');
+  } finally {
+    globalThis.MutationObserver = SavedMO;
+  }
   } finally {
     f1.dispose();
     f2.dispose();
@@ -739,6 +788,91 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     assert.equal(remCtx.env.getRemoteBridgeState().connected, true);
     assert.equal(remCtx.ui.openHostBridgeDialog().reason, 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE');
     remHost.disposePlugin('rem-only');
+
+    // host-bridge-port wrapping of v3.5.0 optional methods (present & absent)
+    const calledPort = [];
+    const wrappedFull = wrapHostBridgePort({
+      setPortalClaim: () => ({ ok: true }),
+      saveSettings: async () => ({ ok: true }),
+      reportError: () => {},
+      ping: async () => ({ ok: true }),
+      listConfigBackups: async (p, s) => { calledPort.push(['list', p, s]); return { ok: true, backups: [] }; },
+      restoreConfigBackup: async (p, s, o) => { calledPort.push(['rest', p, s, o]); return { ok: true }; },
+      writeClipboardText: async (t) => { calledPort.push(['clip', t]); return { ok: true }; },
+      openExternal: async (u) => { calledPort.push(['ext', u]); return { ok: true }; },
+      abortNetFetch: async (r) => { calledPort.push(['abort', r]); return { ok: true }; },
+    });
+    await wrappedFull.listConfigBackups('p1', 's1');
+    await wrappedFull.restoreConfigBackup('p1', 's1', { backupFileName: 'b.bak' });
+    await wrappedFull.writeClipboardText('hi');
+    await wrappedFull.openExternal('https://example.com');
+    await wrappedFull.abortNetFetch('req-1');
+    assert.equal(calledPort.length, 5);
+    const wrappedMin = wrapHostBridgePort({ setPortalClaim: () => {}, saveSettings: () => {}, reportError: () => {}, ping: () => {} });
+    assert.equal(wrappedMin.listConfigBackups, undefined);
+
+    // status-item-registry 4-arg delegated handle.update(patch) & services.onDidChange / whenReady on ctx
+    const delUpdates = [];
+    const regHost = createTestHost({ surface: 'desktop' });
+    const regCtx = await regHost.mountPlugin({
+      schemaVersion: 3,
+      pluginId: 'v35-reg',
+      displayName: 'Reg',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['renderer'],
+      entry: { rendererScript: 'i.js' },
+      permissions: { services: { provide: [{ name: 'v35-reg.live', allowedCallers: ['*'] }], consume: ['v35-reg.live'] } },
+    });
+    const svcEvs = [];
+    const unsubCtxSvc = regCtx.services.onDidChange('v35-reg.live', (ev) => svcEvs.push(ev));
+    const waitCtxSvc = regCtx.services.whenReady('v35-reg.live', { timeoutMs: 200 });
+    const svcH = regCtx.services.provide('v35-reg.live', { ping: () => 1 });
+    assert.equal(await waitCtxSvc, true);
+    svcH.dispose();
+    unsubCtxSvc();
+    assert.equal(svcEvs.length, 2);
+
+    const sir = createStatusItemRegistry(host.doc, host.win, {
+      surface: 'desktop',
+      serviceBus: {
+        getInternalService: () => ({
+          impl: {
+            registerItem: () => ({
+              update: (patch) => delUpdates.push(patch),
+              dispose: () => {},
+            }),
+          },
+        }),
+      },
+    });
+    const sItem = sir.registerStatusItem('v35-reg', { id: 'i1', label: 'Init' });
+    sItem.update({ badge: '9' });
+    assert.equal(delUpdates.some((p) => p.badge === '9'), true);
+    sir.disposePlugin('v35-reg');
+
+    // overlay pushEscapeHandler returning false falls through to close, and loading whenDomReady aborts on dispose
+    const escFallHost = createTestHost({ surface: 'desktop' });
+    escFallHost.doc.readyState = 'loading';
+    const escFallCtx = await escFallHost.mountPlugin({
+      schemaVersion: 3,
+      pluginId: 'v35-esc',
+      displayName: 'Esc',
+      version: '1.0.0',
+      trustLevel: 'restricted',
+      capabilities: ['renderer', 'ui.overlay'],
+      entry: { rendererScript: 'e.js' },
+      permissions: { ui: { overlay: true } },
+    });
+    let fallClosed = 0;
+    const fallPop = escFallCtx.ui.openPopup({ title: 'Fall', tree: { type: 'text', id: 'ft', text: 'x' }, onClose: () => { fallClosed += 1; } });
+    fallPop.pushEscapeHandler(() => false);
+    escFallHost.win.dispatchEvent({ type: 'keydown', key: 'Escape', target: escFallHost.doc.body, preventDefault() {} });
+    assert.equal(fallClosed, 1);
+    const abortDomP = escFallCtx.lifecycle.whenDomReady();
+    escFallHost.disposePlugin('v35-esc');
+    assert.equal(await abortDomP, false);
+    assert.throws(() => host.kernel.setHostBridgeDialogOpener(() => {}, 'wrong-token'), /ERR_FORBIDDEN_HOST_TOKEN/);
   } finally {
     host.disposePlugin('v35-demo');
     host.disposePlugin('v35-peer');

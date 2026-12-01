@@ -405,6 +405,61 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
 
     await ctrl.dispose();
 
+    // Unavailable clipboard/openExternal & unbound plugin config backups on a minimal controller
+    const minHandlers = new Map();
+    const minSync = new Map();
+    const minWcListeners = new Map();
+    const minCtrl = createHostRuntimeController(
+      {
+        hostVersion: '3.5.0',
+        addonsDir,
+        settingsDataDir: tmpDir,
+        pluginsRootDir: pluginsDir,
+        strictTrustPolicy: false,
+        configScopes: {},
+        profile: { id: 'test-desktop', patchMarker: 'ADDON_HOST_LOADER_V2', windowOrigin: 'https://127.0.0.1', allowedUrlProtocols: ['https:'], allowedUrlHosts: ['127.0.0.1'] },
+        kernelBundleSource: 'globalThis.__addonHostKernel = { boot:()=>({ok:true}), stagePluginHandle:()=>({runNonce:"rn-m"}), clearStagedHandle:()=>{}, disposePlugin:()=>{}, pushPluginSettings:()=>{} };',
+      },
+      {
+        app: fakeApp,
+        ipcMain: { handle: (c, f) => minHandlers.set(c, f), on: (c, f) => minSync.set(c, f), removeHandler() {} },
+        session: { defaultSession: defaultSess },
+        BrowserWindow: { getAllWindows: () => [] },
+        protocol: { handle() {} },
+      }
+    );
+    minCtrl.start();
+    let minNonce = null;
+    const minWc = {
+      id: 78,
+      session: defaultSess,
+      mainFrame: { url: 'https://127.0.0.1/', origin: 'https://127.0.0.1', frameTreeNodeId: 1, parent: null },
+      isDestroyed: () => false,
+      getURL: () => 'https://127.0.0.1/',
+      on(ev, fn) { if (!minWcListeners.has(ev)) minWcListeners.set(ev, []); minWcListeners.get(ev).push(fn); },
+      once(ev, fn) { this.on(ev, fn); },
+      executeJavaScriptInIsolatedWorld: async (_w, scripts) => {
+        const c = (scripts && scripts[0] && scripts[0].code) || '';
+        const nm = /"claimNonce":"([^"]+)"/.exec(c);
+        if (nm) minNonce = nm[1];
+        return c.includes('stagePluginHandle') ? { ok: true, runNonce: 'rn-m' } : { ok: true };
+      },
+    };
+    minCtrl.attachWebContents(minWc);
+    for (const fn of minWcListeners.get('dom-ready') || []) fn();
+    await new Promise((r) => setTimeout(r, 30));
+    minSync.get(IPC_CHANNELS.VERIFY_FRAME)({ sender: minWc, senderFrame: minWc.mainFrame, returnValue: null });
+    const minClaimEv = { sender: minWc, senderFrame: minWc.mainFrame, returnValue: null };
+    minSync.get(IPC_CHANNELS.CLAIM_NONCE)(minClaimEv, minNonce);
+    const mDocGen = minClaimEv.returnValue.docGenId;
+    const mEv = { sender: minWc, senderFrame: minWc.mainFrame };
+    assert.equal(minHandlers.get(IPC_CHANNELS.CLIPBOARD_WRITE)(mEv, { docGenId: mDocGen, text: 'x' }).reason, 'ERR_CLIPBOARD_UNAVAILABLE');
+    assert.equal((await minHandlers.get(IPC_CHANNELS.OPEN_EXTERNAL)(mEv, { docGenId: mDocGen, url: 'https://example.com' })).reason, 'ERR_OPEN_EXTERNAL_UNAVAILABLE');
+    assert.equal((await minHandlers.get(IPC_CHANNELS.CONFIG_LIST_BACKUPS)(mEv, { docGenId: mDocGen, pluginId: 'unbound-plugin', scopeId: 'demo:cfg' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await minHandlers.get(IPC_CHANNELS.CONFIG_RESTORE_BACKUP)(mEv, { docGenId: mDocGen, pluginId: 'unbound-plugin', scopeId: 'demo:cfg' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await minHandlers.get(IPC_CHANNELS.CONFIG_LIST_BACKUPS)(mEv, { docGenId: mDocGen, pluginId: 'ipc-p1', scopeId: 'demo:cfg' })).reason, 'ERR_CONFIG_SCOPE_NOT_SUPPORTED');
+    await minCtrl.dispose();
+
     // 3. preload-bridge v3.5.0 IPC wrappers
     const Module = require('node:module');
     const origLoad = Module._load;
@@ -597,6 +652,43 @@ test('TC-V35-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-
     const gmRes = await gmPromise;
     assert.equal(gmRes.reason, 'ERR_NET_ABORTED');
     assert.equal(gmAborted, true);
+
+    // remote-bootstrap v3.5.0 swappable bridge port + openTab('bridge') via setHostBridgeDialogOpener
+    const { bootRemoteWebHost } = require('../../src/adapters/remote-web/remote-bootstrap');
+    const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
+    const rbHost = createTestHost({ surface: 'remote-web' });
+    rbHost.win.location = { origin: 'https://antigravity.google.com', href: 'https://antigravity.google.com/' };
+    let capturedHb = null;
+    let openedBridgeTab = null;
+    const rbRes = await bootRemoteWebHost({
+      doc: rbHost.doc,
+      win: rbHost.win,
+      profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+      kernel: {
+        boot(opts) { capturedHb = opts.hostBridge; return { ok: true }; },
+        stagePluginHandle: () => ({ ok: true, runNonce: 'n1' }),
+        consumeStagedHandle: () => ({ nonce: 'n1', dispose() {} }),
+        clearStagedHandle() {},
+        disposePlugin() {},
+        setHostBridgeDialogOpener(fn) { openedBridgeTab = fn; },
+      },
+      remoteTransport: {
+        getStatus: () => ({ configured: true, connected: false, baseUrl: null, lastError: null }),
+        listConfigBackups: async () => ({ ok: true, backups: [] }),
+        restoreConfigBackup: async () => ({ ok: true }),
+      },
+      packedAddons: [],
+    });
+    assert.equal(rbRes.ok, true);
+    assert.equal(typeof openedBridgeTab, 'function');
+    assert.equal(openedBridgeTab(), true);
+    assert.equal((await capturedHb.listConfigBackups('rem-p1', 'demo:cfg')).ok, true);
+    assert.equal((await capturedHb.restoreConfigBackup('rem-p1', 'demo:cfg')).ok, true);
+    assert.equal((await capturedHb.writeClipboardText('rb')).reason, 'ERR_CLIPBOARD_UNAVAILABLE');
+    assert.equal((await capturedHb.openExternal('https://example.com')).reason, 'ERR_OPEN_EXTERNAL_UNAVAILABLE');
+    await rbRes.controller.dispose();
+    assert.equal((await capturedHb.listConfigBackups('rem-p1', 'demo:cfg')).ok, false);
+    assert.equal((await capturedHb.restoreConfigBackup('rem-p1', 'demo:cfg')).ok, false);
   } finally {
     await server.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
