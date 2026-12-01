@@ -735,33 +735,28 @@ function createRemoteHostBridge({
   }
 
   function writeClipboardText(text) {
-    const clean = typeof text === 'string' ? text : String(text || '');
     const navClip = win && win.navigator && win.navigator.clipboard;
     if (!navClip || typeof navClip.writeText !== 'function') {
       return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' });
     }
-    return invokePromiseSafe(
-      () => navClip.writeText(clean),
-      () => ({ ok: true, reason: null }),
-      () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
-    );
+    const clean = typeof text === 'string' ? text : String(text || '');
+    return invokePromiseSafe(() => navClip.writeText(clean), () => ({ ok: true, reason: null }), () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' }));
   }
 
   function openExternal(rawUrl) {
-    let parsed;
+    const normalized = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    let parsedUrl = null;
     try {
-      parsed = new URL(typeof rawUrl === 'string' ? rawUrl.trim() : '');
-    } catch (_uErr) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
-    }
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      parsedUrl = normalized ? new URL(normalized) : null;
+    } catch (_uErr) {}
+    if (!parsedUrl || parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
     }
     if (!win || typeof win.open !== 'function') {
       return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
     }
     try {
-      win.open(parsed.href, '_blank', 'noopener,noreferrer');
+      win.open(parsedUrl.href, '_blank', 'noopener,noreferrer');
       return makeResolvedPromise({ ok: true, reason: null });
     } catch (_err) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });

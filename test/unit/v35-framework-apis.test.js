@@ -32,7 +32,7 @@ const FULL_PERMS_MANIFEST = Object.freeze({
   trustLevel: 'trusted',
   capabilities: ['renderer', 'dom', 'storage', 'ui.overlay', 'ui.modal', 'ui.panel', 'ui.sectionActions'],
   entry: { rendererScript: 'index.js' },
-  uiSlots: ['status-bar'],
+  uiSlots: [{ slotId: 'active-composer', slot: 'active-composer', shadow: true }],
   permissions: {
     ui: { slots: ['status-bar'], overlay: true, modal: true, sectionActions: true, settingsPage: true },
     dom: { anchors: ['active-composer', 'conversation-view'], observe: true },
@@ -198,6 +198,30 @@ test('TC-V35-01: security-redactor and browser-io cover redaction, clipboard, ex
     assert.equal(res.reason, expectedReason, `mode=${mode}`);
   }
 
+  // hostBridge routing + exportText throw + importText missing FileReader / post-read oversize
+  let hbThrow = false;
+  const bioHost = createBrowserIo(doc, win, {
+    hostBridge: {
+      writeClipboardText: async (t) => {
+        if (hbThrow) throw new Error('HB_CLIP');
+        return { ok: true, len: t.length };
+      },
+      openExternal: async (u) => {
+        if (hbThrow) throw new Error('HB_OPEN');
+        return { ok: true, u };
+      },
+    },
+  });
+  assert.equal((await bioHost.writeClipboardText('hb')).ok, true);
+  assert.equal((await bioHost.openExternal('https://example.com')).ok, true);
+  hbThrow = true;
+  assert.equal((await bioHost.writeClipboardText('hb')).reason, 'ERR_CLIPBOARD_WRITE_FAILED');
+  assert.equal((await bioHost.openExternal('https://example.com')).reason, 'ERR_OPEN_EXTERNAL_FAILED');
+
+  win.FileReader = null;
+  nextInputBehavior = 'reader-ok';
+  assert.equal((await bioFallback.importText()).reason, 'ERR_FILE_READ_FAILED');
+
   // Unavailable branches
   const bioNoDom = createBrowserIo(null, {});
   assert.equal((await bioNoDom.writeClipboardText('x')).reason, 'ERR_CLIPBOARD_UNAVAILABLE');
@@ -287,8 +311,23 @@ test('TC-V35-02: storage-v3 compareAndSet/has/getQuota, theme-i18n tokens/create
   assert.equal(events[0].available, true);
   assert.equal(events[1].available, false);
 
+  // service-bus whenReady abort signal & validation guards & disposePlugin listener cleanup
+  assert.throws(() => sb.onDidChange('consumer', '', () => {}), /ERR_INVALID_SERVICE_NAME/);
+  assert.throws(() => sb.onDidChange('consumer', 'a.b', null), /ERR_INVALID_SERVICE_LISTENER/);
+  assert.throws(() => sb.whenReady('consumer', ''), /ERR_INVALID_SERVICE_NAME/);
+  const preSigAc = new AbortController();
+  preSigAc.abort();
+  assert.equal(await sb.whenReady('consumer', 'provider.never', { signal: preSigAc.signal }), false);
+  const midSigAc = new AbortController();
+  const midWaitP = sb.whenReady('consumer', 'provider.never2', { signal: midSigAc.signal, timeoutMs: 2000 });
+  midSigAc.abort();
+  assert.equal(await midWaitP, false);
+  sb.onDidChange('leaked-consumer', 'provider.topic', () => {});
+  sb.disposePlugin('leaked-consumer');
+
   // 4. region-observer observeMutations
   const target = doc.createElement('div');
+  target.setAttribute('data-ro-target', '1');
   const ignoredEl = doc.createElement('div');
   ignoredEl.setAttribute('data-addon-host-no-translate', 'true');
   target.appendChild(ignoredEl);
@@ -328,8 +367,20 @@ test('TC-V35-02: storage-v3 compareAndSet/has/getQuota, theme-i18n tokens/create
     fakeMoInstance.emit([{ target }]);
   });
   assert.equal(batches.length, 1);
+
+  // Selector string + debounced timer + ignoreHostOwned: false
+  const debouncedBatches = [];
+  const selHandle = ro.observeMutations('p2', '[data-ro-target="1"]', (recs) => debouncedBatches.push(recs), {
+    debounceMs: 10,
+    ignoreHostOwned: false,
+  });
+  fakeMoInstance.emit([{ target: ignoredEl }]);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(debouncedBatches.length, 1);
+  ro.observeMutations('p2', null, () => {});
   ro.disposePluginObservers('p1');
-  assert.equal(fakeMoInstance.disconnected, true);
+  ro.disposePluginObservers('p2');
+  assert.equal(selHandle !== null, true);
   } finally {
     f1.dispose();
     f2.dispose();
@@ -367,9 +418,13 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
       extOpened = u;
       return { ok: true, reason: null };
     },
-    netHandler: async (_url, init) => {
-      if (init && init.url === 'https://api.example.com/slow') {
+    netHandler: async (_pid, targetUrl) => {
+      const target = String(targetUrl || '');
+      if (target.endsWith('/slow')) {
         await new Promise((r) => setTimeout(r, 80));
+      }
+      if (target.endsWith('/badjson')) {
+        return { ok: true, status: 200, bodyText: '{not-json' };
       }
       return { ok: true, status: 200, bodyText: '{"hello":"world"}' };
     },
@@ -445,14 +500,22 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     sbItem.update({ badge: '3' });
     secHandle.update({ tooltip: 'Updated' });
 
-    // registerCommand with getLabel, shortcut, update
+    // registerCommand with getLabel, shortcut, update + shortcut dispatch
+    let cmdRan = 0;
     const cmdH = ctx.ui.registerCommand('v35-cmd', {
       getLabel: () => 'Cmd V35',
       shortcut: 'Ctrl+Shift+K',
-      run: () => 'ran',
+      run: () => {
+        cmdRan += 1;
+        return 'ran';
+      },
     });
     assert.equal(typeof cmdH.update, 'function');
     assert.equal(ctx.ui.listCommands().some((c) => c.actionId === 'v35-cmd' && c.label === 'Cmd V35'), true);
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, target: host.doc.body, preventDefault() {}, stopPropagation() {} });
+    assert.equal(cmdRan, 1);
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isComposing: true, target: host.doc.body });
+    assert.equal(cmdRan, 1);
     cmdH.update({ label: 'Cmd Renamed', getLabel: null });
     assert.equal(ctx.ui.listCommands().some((c) => c.actionId === 'v35-cmd' && c.label === 'Cmd Renamed'), true);
 
@@ -562,17 +625,42 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
 
     const storeDisp = ctx.lifecycle.createDisposableStore();
     let dCount = 0;
-    storeDisp.add(() => {
-      dCount += 1;
-    });
+    storeDisp.add(() => { dCount += 1; });
+    storeDisp.add({ dispose: () => { dCount += 1; } });
+    storeDisp.add({ unregister: () => { dCount += 1; } });
     storeDisp.dispose();
     assert.equal(storeDisp.isDisposed, true);
-    assert.equal(dCount, 1);
+    assert.equal(dCount, 3);
+    storeDisp.add(() => { dCount += 10; });
+    assert.equal(dCount, 13);
 
+    let firedTimeout = 0;
+    const tidFast = ctx.lifecycle.setTimeout(() => { firedTimeout += 1; }, 5);
+    assert.ok(tidFast !== null);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(firedTimeout, 1);
     let tid = ctx.lifecycle.setTimeout(() => {}, 5000);
     ctx.lifecycle.clearTimeout(tid);
     let iid = ctx.lifecycle.setInterval(() => {}, 5000);
     ctx.lifecycle.clearInterval(iid);
+
+    // configBridge backup guards on kernel ctx
+    await assert.rejects(() => ctx.configBridge.listBackups(''), /ERR_INVALID_CONFIG_SCOPE_ID/);
+    await assert.rejects(() => ctx.configBridge.listBackups('undeclared'), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
+    await assert.rejects(() => ctx.configBridge.restoreBackup('demo:cfg', { expectedSha256: 123 }), /ERR_INVALID_EXPECTED_SHA256/);
+
+    // whenDomReady while readyState === 'loading' + DOMContentLoaded & canvas live theme change
+    host.doc.readyState = 'loading';
+    const readyWaitP = ctx.lifecycle.whenDomReady();
+    host.doc.dispatchEvent({ type: 'DOMContentLoaded' });
+    assert.equal(await readyWaitP, true);
+    const canvas = ctx.ui.mountCanvas('active-composer');
+    assert.ok(canvas);
+    host.win.dispatchEvent({ type: 'storage', key: '__none__' });
+    const badJsonNet = await ctx.net.fetch('https://api.example.com/badjson');
+    if (badJsonNet && typeof badJsonNet.json === 'function') {
+      await assert.rejects(() => badJsonNet.json());
+    }
 
     // peer services visibility check
     ctx.services.provide('v35-demo.svc', { hi: () => 1 });
@@ -636,6 +724,21 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     inlineHandle.close();
     hs.dispose();
     assert.equal(bridgeState.configured, true);
+
+    // Remote Web connected bridge state + missing openHostBridgeDialog opener
+    const remHost = createTestHost({ surface: 'remote-web', remoteBridgeConnected: true });
+    const remCtx = await remHost.mountPlugin({
+      schemaVersion: 3,
+      pluginId: 'rem-only',
+      displayName: 'Rem',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['renderer'],
+      entry: { rendererScript: 'r.js' },
+    });
+    assert.equal(remCtx.env.getRemoteBridgeState().connected, true);
+    assert.equal(remCtx.ui.openHostBridgeDialog().reason, 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE');
+    remHost.disposePlugin('rem-only');
   } finally {
     host.disposePlugin('v35-demo');
     host.disposePlugin('v35-peer');

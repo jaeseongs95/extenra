@@ -134,10 +134,38 @@ test('TC-V35-CFG-01: config-bridge deriveScopeDisplayPath, sibling metaFileName,
     assert.equal(restored.snapshot.data.mcpServers.a.command, 'node');
     assert.ok(refreshCount >= 2);
 
-    // Guard branches: RO binding, undeclared, unsupported
+    // Guard & boundary branches for config-bridge backups + displayPath home shortening
+    assert.equal(deriveScopeDisplayPath({ kind: 'file', path: os.homedir() }), '~');
+    assert.equal(deriveScopeDisplayPath({ kind: 'file', path: path.join(os.homedir(), 'foo', 'bar.json') }), '~/foo/bar.json');
     assert.equal(bridge.listBackupsForPlugin('p1', roBinding, 'main').reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
+    assert.equal(bridge.listBackupsForPlugin('p1', rwBinding, '').reason, 'ERR_INVALID_CONFIG_SCOPE_ID');
     assert.equal(bridge.listBackupsForPlugin('p1', rwBinding, 'missing').reason, 'ERR_CONFIG_SCOPE_NOT_DECLARED');
     assert.equal((await bridge.restoreBackupForPlugin('p1', roBinding, 'main')).reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
+    assert.equal((await bridge.restoreBackupForPlugin('p1', { scopes: [{ scopeId: 'plugins', access: 'rw' }] }, 'plugins')).reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
+
+    // Missing backup file + corrupt backup file + default latest backup restore + no-backupDir scope
+    assert.equal((await bridge.restoreBackupForPlugin('p1', rwBinding, 'main', { backupFileName: 'mcp_config.json.nonexistent.bak' })).reason, 'ERR_CONFIG_BACKUP_NOT_FOUND');
+    fs.writeFileSync(path.join(backupDir, 'mcp_config.json.9999999999999.bak'), '{corrupt', 'utf8');
+    assert.equal((await bridge.restoreBackupForPlugin('p1', rwBinding, 'main', { backupFileName: 'mcp_config.json.9999999999999.bak' })).reason, 'ERR_CONFIG_INVALID_JSON');
+    fs.unlinkSync(path.join(backupDir, 'mcp_config.json.9999999999999.bak'));
+    const defaultRestored = await bridge.restoreBackupForPlugin('p1', rwBinding, 'main');
+    assert.equal(defaultRestored.ok, true);
+
+    const noBackupFile = path.join(tmpDir, 'nobackup.json');
+    const fileAsBackupDir = path.join(tmpDir, 'notadir');
+    fs.writeFileSync(noBackupFile, '{}', 'utf8');
+    fs.writeFileSync(fileAsBackupDir, 'x', 'utf8');
+    const edgeBridge = createConfigBridge({
+      configScopes: {
+        noBk: { kind: 'file', access: 'rw', path: noBackupFile },
+        badDir: { kind: 'file', access: 'rw', path: noBackupFile, backupDir: fileAsBackupDir },
+        missingDir: { kind: 'file', access: 'rw', path: noBackupFile, backupDir: path.join(tmpDir, 'nonexistent-bk') },
+      },
+    });
+    const edgeBind = { scopes: [{ scopeId: 'noBk', access: 'rw' }, { scopeId: 'badDir', access: 'rw' }, { scopeId: 'missingDir', access: 'rw' }] };
+    assert.equal(edgeBridge.listBackupsForPlugin('p1', edgeBind, 'noBk').reason, 'ERR_CONFIG_BACKUPS_UNSUPPORTED');
+    assert.equal(edgeBridge.listBackupsForPlugin('p1', edgeBind, 'badDir').reason, 'ERR_CONFIG_BACKUP_NOT_DIRECTORY');
+    assert.equal((await edgeBridge.restoreBackupForPlugin('p1', edgeBind, 'missingDir')).reason, 'ERR_CONFIG_NO_BACKUPS_AVAILABLE');
 
     // TestHost configBridge parity
     const th = createTestHost({
@@ -189,6 +217,12 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
   });
 
   const binding = { httpsHosts: ['example.com'], userApprovedHttps: false, localLoopback: [] };
+  assert.equal(broker.abortRequest(''), false);
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const preRes = await broker.fetchForPlugin(binding, 'https://example.com/pre', { signal: preAborted.signal });
+  assert.equal(preRes.reason, 'ERR_NET_ABORTED');
+
   const pendingFetch = broker.fetchForPlugin(binding, 'https://example.com/slow', { requestId: 'req-42' });
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(broker.abortRequest('req-42'), true);
@@ -199,12 +233,40 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
   assert.equal(fetchRes.aborted, true);
   assert.equal(reqDestroyed, true);
 
-  // 2. init-main new IPC handlers
+  // 2. init-main new IPC handlers (unclaimed + claimed frame + unavailable fallback)
   const tmpDir = makeTempDir('extenra-v35-ipc-');
   try {
+    const cfgPath = path.join(tmpDir, 'cfg.json');
+    const bkDir = path.join(tmpDir, 'bk');
+    const addonsDir = path.join(tmpDir, 'addons.d');
+    const pluginsDir = path.join(tmpDir, 'plugins');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginsDir, 'ipc-p1'), { recursive: true });
+    fs.writeFileSync(cfgPath, '{"a":1}', 'utf8');
+    fs.writeFileSync(path.join(pluginsDir, 'ipc-p1', 'index.js'), 'module.exports = () => {};', 'utf8');
+    fs.writeFileSync(
+      path.join(addonsDir, 'ipc-p1.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'ipc-p1',
+        displayName: 'IPC P1',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'index.js' },
+        permissions: { configBridge: { scopes: [{ scopeId: 'demo:cfg', access: 'rw' }] } },
+      }),
+      'utf8'
+    );
+
     const handlers = new Map();
+    const syncListeners = new Map();
+    const wcListeners = new Map();
     const copiedClip = [];
     const openedExt = [];
+    let clipShouldThrow = false;
+    let openShouldThrow = false;
+    const defaultSess = { registerPreloadScript() {}, getPreloadScripts: () => [] };
     const fakeApp = {
       isReady: () => true,
       whenReady: () => Promise.resolve(),
@@ -214,7 +276,9 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
       handle(ch, fn) {
         handlers.set(ch, fn);
       },
-      on() {},
+      on(ch, fn) {
+        syncListeners.set(ch, fn);
+      },
       removeHandler(ch) {
         handlers.delete(ch);
       },
@@ -222,10 +286,11 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
     const ctrl = createHostRuntimeController(
       {
         hostVersion: '3.5.0',
-        addonsDir: path.join(tmpDir, 'addons.d'),
+        addonsDir,
         settingsDataDir: tmpDir,
-        pluginsRootDir: path.join(tmpDir, 'plugins'),
-        configScopes: {},
+        pluginsRootDir: pluginsDir,
+        strictTrustPolicy: false,
+        configScopes: { 'demo:cfg': { kind: 'file', access: 'rw', path: cfgPath, backupDir: bkDir, maxBackups: 5 } },
         profile: {
           id: 'test-desktop',
           patchMarker: 'ADDON_HOST_LOADER_V2',
@@ -233,21 +298,60 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
           allowedUrlProtocols: ['https:'],
           allowedUrlHosts: ['127.0.0.1'],
         },
+        kernelBundleSource: 'globalThis.__addonHostKernel = { boot:()=>({ok:true}), stagePluginHandle:()=>({runNonce:"rn-1"}), clearStagedHandle:()=>{}, disposePlugin:()=>{}, pushPluginSettings:()=>{} };',
       },
       {
         app: fakeApp,
         ipcMain: fakeIpc,
-        clipboard: { writeText: (t) => copiedClip.push(t) },
-        shell: { openExternal: async (u) => openedExt.push(u) },
+        session: { defaultSession: defaultSess },
+        writeClipboardText: (t) => {
+          if (clipShouldThrow) throw new Error('CLIP_ERR');
+          copiedClip.push(t);
+        },
+        openExternalUrl: async (u) => {
+          if (openShouldThrow) throw new Error('OPEN_ERR');
+          openedExt.push(u);
+        },
         BrowserWindow: { getAllWindows: () => [] },
         protocol: { handle() {} },
-        session: {},
       }
     );
     ctrl.start();
-    await new Promise((r) => setTimeout(r, 20));
+    let capturedNonce = null;
+    const fakeWc = {
+      id: 77,
+      session: defaultSess,
+      mainFrame: { url: 'https://127.0.0.1/', origin: 'https://127.0.0.1', frameTreeNodeId: 1, parent: null },
+      isDestroyed: () => false,
+      getURL: () => 'https://127.0.0.1/',
+      on(ev, fn) {
+        if (!wcListeners.has(ev)) wcListeners.set(ev, []);
+        wcListeners.get(ev).push(fn);
+      },
+      once(ev, fn) {
+        this.on(ev, fn);
+      },
+      executeJavaScriptInIsolatedWorld: async (_w, scripts) => {
+        const code = (scripts && scripts[0] && scripts[0].code) || '';
+        const nm = /"claimNonce":"([^"]+)"/.exec(code);
+        if (nm) capturedNonce = nm[1];
+        if (code.includes('stagePluginHandle')) return { ok: true, runNonce: 'rn-1' };
+        return { ok: true };
+      },
+    };
+    ctrl.attachWebContents(fakeWc);
+    for (const fn of wcListeners.get('dom-ready') || []) fn();
+    await new Promise((r) => setTimeout(r, 40));
 
-    // Missing/unclaimed frame guards + valid clipboard/openExternal
+    // Verify & claim frame
+    const verifyEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame, returnValue: null };
+    syncListeners.get(IPC_CHANNELS.VERIFY_FRAME)(verifyEv);
+    const claimEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame, returnValue: null };
+    syncListeners.get(IPC_CHANNELS.CLAIM_NONCE)(claimEv, capturedNonce);
+    const docGenId = claimEv.returnValue.docGenId;
+    const okEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame };
+
+    // Invalid payload / missing frame guards
     const badEvent = { sender: { id: 999 }, senderFrame: null };
     for (const ch of [
       IPC_CHANNELS.CLIPBOARD_WRITE,
@@ -257,7 +361,47 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
       IPC_CHANNELS.NET_FETCH_ABORT,
     ]) {
       assert.equal((await handlers.get(ch)(badEvent, { docGenId: 1 })).reason, 'ERR_MISSING_SENDER_OR_FRAME');
+      assert.equal((await handlers.get(ch)(okEv, null)).reason, 'ERR_INVALID_PAYLOAD');
     }
+
+    // Claimed frame success & validation paths
+    assert.equal(handlers.get(IPC_CHANNELS.NET_FETCH_ABORT)(okEv, { docGenId, requestId: '' }).reason, 'ERR_INVALID_PAYLOAD');
+    assert.deepEqual(handlers.get(IPC_CHANNELS.NET_FETCH_ABORT)(okEv, { docGenId, requestId: 'missing' }), { ok: true, aborted: false });
+
+    assert.equal(handlers.get(IPC_CHANNELS.CLIPBOARD_WRITE)(okEv, { docGenId, text: 123 }).reason, 'ERR_INVALID_CLIPBOARD_TEXT');
+    assert.equal(handlers.get(IPC_CHANNELS.CLIPBOARD_WRITE)(okEv, { docGenId, text: 'hello-ipc' }).ok, true);
+    assert.deepEqual(copiedClip, ['hello-ipc']);
+    clipShouldThrow = true;
+    assert.equal(handlers.get(IPC_CHANNELS.CLIPBOARD_WRITE)(okEv, { docGenId, text: 'x' }).reason, 'ERR_CLIPBOARD_WRITE_FAILED');
+
+    assert.equal((await handlers.get(IPC_CHANNELS.OPEN_EXTERNAL)(okEv, { docGenId, url: 'bad' })).reason, 'ERR_INVALID_EXTERNAL_URL');
+    assert.equal((await handlers.get(IPC_CHANNELS.OPEN_EXTERNAL)(okEv, { docGenId, url: 'https://u:p@example.com' })).reason, 'ERR_INVALID_EXTERNAL_URL');
+    assert.equal((await handlers.get(IPC_CHANNELS.OPEN_EXTERNAL)(okEv, { docGenId, url: 'https://example.com/ok' })).ok, true);
+    assert.deepEqual(openedExt, ['https://example.com/ok']);
+    openShouldThrow = true;
+    assert.equal((await handlers.get(IPC_CHANNELS.OPEN_EXTERNAL)(okEv, { docGenId, url: 'https://example.com/err' })).reason, 'ERR_OPEN_EXTERNAL_FAILED');
+
+    // CONFIG_WRITE + CONFIG_LIST_BACKUPS + CONFIG_RESTORE_BACKUP over claimed IPC
+    await handlers.get(IPC_CHANNELS.CONFIG_WRITE)(okEv, { docGenId, pluginId: 'ipc-p1', scopeId: 'demo:cfg', rawJson: '{"a":2}' });
+    const ipcList = await handlers.get(IPC_CHANNELS.CONFIG_LIST_BACKUPS)(okEv, { docGenId, pluginId: 'ipc-p1', scopeId: 'demo:cfg' });
+    assert.equal(ipcList.ok, true);
+    assert.equal(ipcList.backups.length, 1);
+    const ipcRest = await handlers.get(IPC_CHANNELS.CONFIG_RESTORE_BACKUP)(okEv, {
+      docGenId,
+      pluginId: 'ipc-p1',
+      scopeId: 'demo:cfg',
+      backupFileName: ipcList.backups[0].fileName,
+      expectedSha256: 'wrong',
+    });
+    assert.equal(ipcRest.reason, 'ERR_CONFIG_CAS_CONFLICT');
+    const ipcRestOk = await handlers.get(IPC_CHANNELS.CONFIG_RESTORE_BACKUP)(okEv, {
+      docGenId,
+      pluginId: 'ipc-p1',
+      scopeId: 'demo:cfg',
+      backupFileName: ipcList.backups[0].fileName,
+    });
+    assert.equal(ipcRestOk.ok, true);
+    assert.equal(ipcRestOk.snapshot.data.a, 1);
 
     await ctrl.dispose();
 
@@ -391,11 +535,42 @@ test('TC-V35-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-
     assert.equal((await remBridge.port.openExternal('https://example.com')).ok, true);
     assert.equal((await remBridge.port.openExternal('http://example.com')).reason, 'ERR_INVALID_EXTERNAL_URL');
 
-    // External AbortSignal aborts netFetch on fetch transport
+    // Remote Web error/offline & unavailable clipboard/openExternal branches
+    const noCapBridge = createRemoteHostBridge({ doc: null, win: {}, remoteTransport: null });
+    assert.equal((await noCapBridge.port.listConfigBackups('rem-p1', 'demo:cfg')).reason, 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE');
+    assert.equal((await noCapBridge.port.restoreConfigBackup('rem-p1', 'demo:cfg')).reason, 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE');
+    assert.equal((await noCapBridge.port.writeClipboardText('x')).reason, 'ERR_CLIPBOARD_UNAVAILABLE');
+    assert.equal((await noCapBridge.port.openExternal('https://example.com')).reason, 'ERR_OPEN_EXTERNAL_UNAVAILABLE');
+
+    const offTr = createRemoteHostTransport({ win: null, fetchFn: fetch });
+    assert.equal((await offTr.listConfigBackups('rem-p1', 'demo:cfg')).reason, 'ERR_REMOTE_HOST_NOT_CONNECTED');
+    assert.equal((await offTr.restoreConfigBackup('rem-p1', 'demo:cfg')).reason, 'ERR_REMOTE_HOST_NOT_CONNECTED');
+
+    // Pre-aborted + mid-flight AbortSignal abort on fetch transport
     const ac = new AbortController();
     ac.abort();
-    const abortedRes = await transport.netFetch('rem-p1', 'https://example.com', { method: 'GET', signal: ac.signal });
-    assert.equal(abortedRes.reason, 'ERR_NET_ABORTED');
+    assert.equal((await transport.netFetch('rem-p1', 'https://example.com', { method: 'GET', signal: ac.signal })).reason, 'ERR_NET_ABORTED');
+
+    const acMid = new AbortController();
+    const slowTr = createRemoteHostTransport({
+      win: null,
+      fetchFn: (url, opts) => {
+        if (String(url).includes('/v1/ping')) {
+          return fetch(url, { ...opts, headers: { ...(opts && opts.headers ? opts.headers : {}), Origin: 'https://remote.example.com' } });
+        }
+        return new Promise((_res, rej) => {
+          opts.signal.addEventListener('abort', () => {
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            rej(e);
+          });
+        });
+      },
+    });
+    assert.equal((await slowTr.connectWithPairingCode(started.status.pairingCode)).ok, true);
+    const midP = slowTr.netFetch('rem-p1', 'https://example.com', { method: 'GET', signal: acMid.signal });
+    acMid.abort();
+    assert.equal((await midP).reason, 'ERR_NET_ABORTED');
 
     // GM_xmlhttpRequest external AbortSignal parity
     let gmAborted = false;

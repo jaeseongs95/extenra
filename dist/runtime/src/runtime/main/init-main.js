@@ -617,14 +617,20 @@ function createHostRuntimeController(cfg, deps = {}) {
         );
       });
 
-      ipcMain.handle(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
+      function verifyClaimedIpcPayload(ev, payload, extraFailure = {}) {
         if (!payload || typeof payload !== 'object') {
-          return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
+          return { ok: false, error: { ok: false, reason: 'ERR_INVALID_PAYLOAD', ...extraFailure } };
         }
         const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
         if (!check.ok) {
-          return { ok: false, aborted: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
+          return { ok: false, error: { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', ...extraFailure } };
         }
+        return { ok: true, check };
+      }
+
+      ipcMain.handle(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
+        const verified = verifyClaimedIpcPayload(ev, payload, { aborted: false });
+        if (!verified.ok) return verified.error;
         const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
         if (!requestId) {
           return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
@@ -633,13 +639,8 @@ function createHostRuntimeController(cfg, deps = {}) {
       });
 
       ipcMain.handle(IPC_CHANNELS.CLIPBOARD_WRITE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
+        const verified = verifyClaimedIpcPayload(ev, payload);
+        if (!verified.ok) return verified.error;
         if (typeof payload.text !== 'string' || Buffer.byteLength(payload.text, 'utf8') > 262144) {
           return { ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' };
         }
@@ -655,13 +656,8 @@ function createHostRuntimeController(cfg, deps = {}) {
       });
 
       ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
+        const verified = verifyClaimedIpcPayload(ev, payload);
+        if (!verified.ok) return verified.error;
         let parsed;
         try {
           parsed = new URL(typeof payload.url === 'string' ? payload.url.trim() : '');

@@ -16339,25 +16339,31 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       });
     };
 
-    const listConfigBackups = (scopeId) => {
+    const resolveRwConfigBridgeScope = (scopeId, bridgeMethod, unavailableErr) => {
       assertActive();
       if (!hasConfigBridge) {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+        return { err: makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED')) };
       }
       if (typeof scopeId !== 'string' || !scopeId) {
-        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+        return { err: makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID')) };
       }
       const boundScopes = _MapGet(pluginConfigScopes, pluginId);
       const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
       if (!scopeEntry) {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+        return { err: makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`)) };
       }
       if (scopeEntry.access !== 'rw') {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
+        return { err: makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`)) };
       }
-      if (!hostBridge || typeof hostBridge.listConfigBackups !== 'function') {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_BACKUPS_UNAVAILABLE'));
+      if (!hostBridge || typeof hostBridge[bridgeMethod] !== 'function') {
+        return { err: makeRejectedPromise(new _Error(unavailableErr)) };
       }
+      return { err: null };
+    };
+
+    const listConfigBackups = (scopeId) => {
+      const guard = resolveRwConfigBridgeScope(scopeId, 'listConfigBackups', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
+      if (guard.err) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
@@ -16374,24 +16380,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     };
 
     const restoreConfigBackup = (scopeId, opts = {}) => {
-      assertActive();
-      if (!hasConfigBridge) {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
-      }
-      if (typeof scopeId !== 'string' || !scopeId) {
-        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
-      }
-      const boundScopes = _MapGet(pluginConfigScopes, pluginId);
-      const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
-      if (!scopeEntry) {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
-      }
-      if (scopeEntry.access !== 'rw') {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
-      }
-      if (!hostBridge || typeof hostBridge.restoreConfigBackup !== 'function') {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_BACKUPS_UNAVAILABLE'));
-      }
+      const guard = resolveRwConfigBridgeScope(scopeId, 'restoreConfigBackup', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
+      if (guard.err) return guard.err;
       const forwardOpts = {};
       if (opts && typeof opts === 'object') {
         if (typeof opts.backupFileName === 'string' && _StringTrim(opts.backupFileName)) {
