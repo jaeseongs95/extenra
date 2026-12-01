@@ -13,8 +13,22 @@
 
 const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
-const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
+const { evaluateNetRequest } = require('../../core/net-policy');
+const { redactSensitiveText } = require('./security-redactor');
+const { createBrowserIo } = require('./browser-io');
+const {
+  _Promise,
+  hardenReturnedPromise,
+  makeResolvedPromise,
+  makeRejectedPromise,
+  observeAsyncValue,
+  safeResolveAndThen,
+  shadowThenableOnResolvedValue,
+} = require('./promise-safe');
 
+const _String = String;
+const _DateNow = Date.now;
+const _JSONParse = JSON.parse;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
@@ -22,6 +36,8 @@ const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ReflectApply = Reflect.apply;
 const _ArrayIsArray = Array.isArray;
+const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _Set = Set;
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
@@ -60,6 +76,37 @@ function getOwn(obj, key) {
 // NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
 const v3EscapeStack = [];
 let v3OverlaySeq = 0;
+let v3NetReqSeq = 0;
+
+function attachNonEnumerableMethod(target, name, fn) {
+  const desc = _ObjectCreate(null);
+  desc.value = fn;
+  desc.enumerable = false;
+  desc.configurable = true;
+  desc.writable = true;
+  _ObjectDefineProperty(target, name, desc);
+}
+
+function decorateNetResponse(res) {
+  if (!res || typeof res !== 'object') return res;
+  const out = {};
+  const keys = _ObjectKeys(res);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    defineSafeDataProp(out, k, res[k]);
+  }
+  shadowThenableOnResolvedValue(out);
+  attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
+  attachNonEnumerableMethod(out, 'json', () => {
+    try {
+      const parsed = _JSONParse(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : ''));
+      return makeResolvedPromise(shadowThenableOnResolvedValue(parsed));
+    } catch (err) {
+      return makeRejectedPromise(err);
+    }
+  });
+  return out;
+}
 
 const MODAL_BACKDROP_STYLE_ATTR = 'data-addon-host-v3-backdrop';
 const MODAL_BACKDROP_CSS = `
@@ -122,6 +169,8 @@ function createAddonContextV3({
   win,
   pluginMeta,
   surface = 'desktop',
+  hostVersion = '3.5.0',
+  uiAnchors = {},
   hostBridge = null,
   extraNoTranslateAttributes = [],
   styleManager,
@@ -146,12 +195,17 @@ function createAddonContextV3({
   writeConfigScope,
   refreshConfigScope,
   invokeConfigAction,
+  listConfigBackups,
+  restoreConfigBackup,
   hasConfigBridge,
   frozenConfigScopes,
   hasSettingsBridge,
   getSettings,
   onSettingsChange,
   saveSettings,
+  onSecretsChange,
+  emitSecretsChange,
+  openHostBridgeDialog,
   assertActive,
   addDisposer,
   disposeSelf,
@@ -249,6 +303,24 @@ function createAddonContextV3({
     });
   }
 
+  const browserIo = createBrowserIo(doc, win, { hostBridge, assertActive });
+  const activeTimeouts = new _Set();
+  const activeIntervals = new _Set();
+  addDisposer(() => {
+    _SetForEach(activeTimeouts, (tid) => {
+      try {
+        clearTimeout(tid);
+      } catch (_e) {}
+    });
+    _SetClear(activeTimeouts);
+    _SetForEach(activeIntervals, (iid) => {
+      try {
+        clearInterval(iid);
+      } catch (_e) {}
+    });
+    _SetClear(activeIntervals);
+  });
+
   // Helper to mount a Tier-2 or Tier-3 overlay using Top Layer + PlacementEngine + non-removable attribution
   const activeOverlays = new _Set();
   addDisposer(() => {
@@ -278,6 +350,7 @@ function createAddonContextV3({
       el.setAttribute('data-addon-host-popover', '1');
     }
     el.setAttribute('data-addon-host-v3-overlay', kind);
+    el.setAttribute('data-ag-surface-mode', kind);
     el.setAttribute('data-addon-host-owner', pluginId);
     el.setAttribute('role', 'dialog');
     el.setAttribute('translate', 'no');
@@ -316,6 +389,7 @@ function createAddonContextV3({
     let escCleanup = null;
     let chromeCleanup = null;
     let titleLocaleCleanup = null;
+    const escapeHandlers = [];
     v3OverlaySeq += 1;
     const claimId = `v3:${pluginId}:${kind}:${v3OverlaySeq}`;
     const notifyPortalClaim = (active) => {
@@ -462,6 +536,17 @@ function createAddonContextV3({
         if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
         if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
         if (ev.isTrusted === false) return;
+        if (escapeHandlers.length > 0) {
+          const topHandler = escapeHandlers[escapeHandlers.length - 1];
+          escapeHandlers.length -= 1;
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+          try {
+            if (topHandler() !== false) return;
+          } catch (_e) {
+            return;
+          }
+        }
         if (typeof ev.preventDefault === 'function') ev.preventDefault();
         if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
         close();
@@ -476,9 +561,25 @@ function createAddonContextV3({
 
     return _ObjectFreeze({
       kind,
+      surfaceMode: kind,
       element: el,
       bodyEl: opts.tree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
       attributionBadge: badge,
+      pushEscapeHandler(fn) {
+        if (closed || typeof fn !== 'function') return () => {};
+        pushSafe(escapeHandlers, fn);
+        return () => {
+          for (let i = escapeHandlers.length - 1; i >= 0; i -= 1) {
+            if (escapeHandlers[i] === fn) {
+              for (let j = i; j < escapeHandlers.length - 1; j += 1) {
+                defineSafeDataProp(escapeHandlers, j, escapeHandlers[j + 1]);
+              }
+              escapeHandlers.length -= 1;
+              break;
+            }
+          }
+        };
+      },
       getPlacement: () => (tracker ? tracker.reposition() : null),
       reposition: () => (tracker ? tracker.reposition() : null),
       update(nextTree, nextState) {
@@ -525,6 +626,18 @@ function createAddonContextV3({
       } else if (typeof targetRoot.appendChild === 'function') {
         targetRoot.appendChild(tokenStyle);
       }
+      if (typeof themeAndI18n.createThemeHandle === 'function') {
+        try {
+          const th = themeAndI18n.createThemeHandle(addDisposer);
+          if (th && typeof th.onDidChange === 'function') {
+            th.onDidChange((snap) => {
+              try {
+                tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
+              } catch (_e) {}
+            });
+          }
+        } catch (_e) {}
+      }
     }
     return slotHandle;
   }
@@ -537,9 +650,26 @@ function createAddonContextV3({
     sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 3,
   });
 
+  const getRemoteBridgeStateFn = () => {
+    if (!supportsRemoteHostBridge) {
+      return _ObjectFreeze({ available: false, connected: false, baseUrl: null });
+    }
+    try {
+      const st = hostBridge.getRemoteBridgeStatus();
+      return _ObjectFreeze({
+        available: true,
+        connected: !!(st && st.connected === true),
+        baseUrl: st && typeof st.baseUrl === 'string' ? st.baseUrl : null,
+      });
+    } catch (_err) {
+      return _ObjectFreeze({ available: true, connected: false, baseUrl: null });
+    }
+  };
+
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
     surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
+    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.5.0',
     get layoutMode() {
       return detectLayoutMode(win);
     },
@@ -556,9 +686,37 @@ function createAddonContextV3({
         return getSecretsPersistenceMode();
       },
       hasConfigBridge: !!hasConfigBridge,
+      hasConfigBackups: !!(
+        hasConfigBridge &&
+        hostBridge &&
+        typeof hostBridge.listConfigBackups === 'function' &&
+        typeof hostBridge.restoreConfigBackup === 'function'
+      ),
       hasSettingsBridge: !!hasSettingsBridge,
       hasDocumentTransform,
     }),
+    getRemoteBridgeState() {
+      assertActive();
+      return getRemoteBridgeStateFn();
+    },
+    onRemoteBridgeChange(cb) {
+      assertActive();
+      if (typeof cb !== 'function') throw new Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
+      const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
+        cb(
+          _ObjectFreeze({
+            available: supportsRemoteHostBridge,
+            connected: !!(payload && payload.connected === true),
+            baseUrl: payload && typeof payload.baseUrl === 'string' ? payload.baseUrl : null,
+          })
+        );
+      });
+      addDisposer(unsub);
+      return unsub;
+    },
+    openExternal(url) {
+      return browserIo.openExternal(url);
+    },
   });
 
   const ui = _ObjectFreeze({
@@ -604,6 +762,21 @@ function createAddonContextV3({
       const handle = sectionActionRegistry.registerSectionAction(pluginId, spec);
       addDisposer(() => handle.dispose());
       return handle;
+    },
+    hasSectionTarget(targetId) {
+      assertActive();
+      return !!(
+        sectionActionRegistry &&
+        typeof sectionActionRegistry.hasTarget === 'function' &&
+        sectionActionRegistry.hasTarget(targetId)
+      );
+    },
+    openHostBridgeDialog() {
+      assertActive();
+      if (typeof openHostBridgeDialog === 'function') {
+        return openHostBridgeDialog();
+      }
+      return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
     },
     registerSettingsPage(spec) {
       assertActive();
@@ -705,10 +878,159 @@ function createAddonContextV3({
       }
       return _ReflectApply(serviceBus.call, undefined, callArgs);
     },
+    onDidChange(serviceName, cb) {
+      assertActive();
+      if (!serviceBus || typeof serviceBus.onDidChange !== 'function') {
+        return () => {};
+      }
+      const unsub = serviceBus.onDidChange(pluginId, serviceName, cb);
+      addDisposer(unsub);
+      return unsub;
+    },
+    whenReady(serviceName, opts) {
+      assertActive();
+      if (!serviceBus || typeof serviceBus.whenReady !== 'function') {
+        return makeResolvedPromise(serviceBus ? serviceBus.has(pluginId, serviceName) : false);
+      }
+      return serviceBus.whenReady(pluginId, serviceName, opts);
+    },
   });
 
   const lifecycle = _ObjectFreeze({
     signal: abortController ? abortController.signal : null,
+    get isVisible() {
+      return !!(doc ? !doc.hidden : true);
+    },
+    onVisibilityChange(cb) {
+      assertActive();
+      if (typeof cb !== 'function') throw new Error('ERR_INVALID_VISIBILITY_LISTENER');
+      let lastVisible = doc ? !doc.hidden : true;
+      const emit = (reason) => {
+        const nextVisible = doc ? !doc.hidden : true;
+        if (nextVisible === lastVisible && reason === 'visibilitychange') return;
+        lastVisible = nextVisible;
+        cb(_ObjectFreeze({ visible: nextVisible, reason }));
+      };
+      const cleanups = [];
+      if (doc && typeof doc.addEventListener === 'function') {
+        pushSafe(cleanups, addManagedListener(doc, 'visibilitychange', () => emit('visibilitychange')));
+      }
+      if (win && typeof win.addEventListener === 'function') {
+        pushSafe(cleanups, addManagedListener(win, 'focus', () => emit('focus')));
+        pushSafe(cleanups, addManagedListener(win, 'blur', () => emit('blur')));
+      }
+      return () => {
+        for (let i = 0; i < cleanups.length; i += 1) {
+          try {
+            cleanups[i]();
+          } catch (_e) {}
+        }
+      };
+    },
+    whenDomReady() {
+      assertActive();
+      if (!doc || doc.readyState !== 'loading') {
+        return makeResolvedPromise(true);
+      }
+      return hardenReturnedPromise(
+        new _Promise((resolve) => {
+          let settled = false;
+          let removeReady = null;
+          let onAbort = null;
+          const finish = (ready) => {
+            if (settled) return;
+            settled = true;
+            if (removeReady) {
+              try {
+                removeReady();
+              } catch (_e) {}
+              removeReady = null;
+            }
+            if (abortController && abortController.signal && onAbort && typeof abortController.signal.removeEventListener === 'function') {
+              try {
+                abortController.signal.removeEventListener('abort', onAbort);
+              } catch (_e) {}
+            }
+            resolve(!!ready);
+          };
+          onAbort = () => finish(false);
+          if (abortController && abortController.signal && typeof abortController.signal.addEventListener === 'function') {
+            abortController.signal.addEventListener('abort', onAbort, { once: true });
+          }
+          if (typeof doc.addEventListener === 'function') {
+            removeReady = addManagedListener(doc, 'DOMContentLoaded', () => finish(true), { once: true });
+          } else {
+            finish(true);
+          }
+        })
+      );
+    },
+    setTimeout(fn, delayMs) {
+      assertActive();
+      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = setTimeout(() => {
+        _SetDelete(activeTimeouts, id);
+        runSafe(fn);
+      }, delayMs);
+      _SetAdd(activeTimeouts, id);
+      return id;
+    },
+    clearTimeout(id) {
+      _SetDelete(activeTimeouts, id);
+      clearTimeout(id);
+    },
+    setInterval(fn, intervalMs) {
+      assertActive();
+      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = setInterval(() => {
+        runSafe(fn);
+      }, intervalMs);
+      _SetAdd(activeIntervals, id);
+      return id;
+    },
+    clearInterval(id) {
+      _SetDelete(activeIntervals, id);
+      clearInterval(id);
+    },
+    createDisposableStore() {
+      assertActive();
+      const entries = [];
+      let storeDisposed = false;
+      const disposeStore = () => {
+        if (storeDisposed) return;
+        storeDisposed = true;
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const d = entries[i];
+          try {
+            if (typeof d === 'function') d();
+            else if (d && typeof d.dispose === 'function') d.dispose();
+            else if (d && typeof d.unregister === 'function') d.unregister();
+          } catch (_e) {}
+        }
+        entries.length = 0;
+      };
+      addDisposer(disposeStore);
+      return _ObjectFreeze({
+        get isDisposed() {
+          return storeDisposed;
+        },
+        add(disposable) {
+          if (storeDisposed) {
+            try {
+              if (typeof disposable === 'function') disposable();
+              else if (disposable && typeof disposable.dispose === 'function') disposable.dispose();
+              else if (disposable && typeof disposable.unregister === 'function') disposable.unregister();
+            } catch (_e) {}
+            return disposable;
+          }
+          if (disposable && (typeof disposable === 'function' || typeof disposable.dispose === 'function' || typeof disposable.unregister === 'function')) {
+            pushSafe(entries, disposable);
+          }
+          return disposable;
+        },
+        dispose: disposeStore,
+      });
+    },
     onDispose(fn) {
       assertActive();
       addDisposer(fn);
@@ -716,6 +1038,28 @@ function createAddonContextV3({
     addManagedListener,
     runSafe,
     dispose: disposeSelf,
+  });
+
+  const clipboard = _ObjectFreeze({
+    writeText(text) {
+      return browserIo.writeClipboardText(text);
+    },
+  });
+
+  const files = _ObjectFreeze({
+    exportText(opts) {
+      return browserIo.exportText(opts);
+    },
+    importText(opts) {
+      return browserIo.importText(opts);
+    },
+  });
+
+  const security = _ObjectFreeze({
+    redactText(text) {
+      assertActive();
+      return redactSensitiveText(text);
+    },
   });
 
   const ctx = {};
@@ -729,33 +1073,102 @@ function createAddonContextV3({
   defineSafeReadOnlyProp(ctx, 'events', events);
   defineSafeReadOnlyProp(ctx, 'services', services);
   defineSafeReadOnlyProp(ctx, 'lifecycle', lifecycle);
+  defineSafeReadOnlyProp(ctx, 'clipboard', clipboard);
+  defineSafeReadOnlyProp(ctx, 'files', files);
+  defineSafeReadOnlyProp(ctx, 'security', security);
 
   // Capability-gated namespaces: strictly omitted when not declared/permitted/supported.
   // BLK-02: defineSafeReadOnlyProp uses a null-prototype descriptor so neither
   // Object.prototype.<prop> setters nor Object.prototype.get/set can hijack or crash World 998.
   if (hasNetCapability) {
+    const baseNetHttps = _ArrayIsArray(netHttpsHosts) ? netHttpsHosts : [];
+    const baseNetLoopback = _ArrayIsArray(netLocalLoopback) ? netLocalLoopback : [];
     defineSafeReadOnlyProp(
       ctx,
       'net',
       _ObjectFreeze({
+        canFetch(url) {
+          assertActive();
+          const allowLoopbackNow = !!(hasDesktopLoopback || (hasRemoteLoopbackViaBridge && isRemoteHostBridgeConnected()));
+          const check = evaluateNetRequest(
+            url,
+            { method: 'GET' },
+            {
+              httpsHosts: baseNetHttps,
+              localLoopback: baseNetLoopback,
+              allowLoopback: allowLoopbackNow,
+              forbiddenHosts: [],
+            }
+          );
+          return _ObjectFreeze({
+            allowed: !!check.ok,
+            channel: check.channel || null,
+            reason: check.ok ? null : check.reason || null,
+            requiresUserApproval: !!(!check.ok && netUserApprovedHttps),
+          });
+        },
         fetch(url, init = {}) {
           assertActive();
           const rawInit = init && typeof init === 'object' ? init : {};
-          if (!hasSecretsCapability) {
-            const reqSecretHeaders = rawInit.secretHeaders;
-            if (reqSecretHeaders !== undefined && reqSecretHeaders !== null) {
-              return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
-            }
-            const cleanInit = {};
-            const keys = _ObjectKeys(rawInit);
-            for (let i = 0; i < keys.length; i += 1) {
-              const k = keys[i];
-              if (k === 'secretHeaders') continue;
-              cleanInit[k] = rawInit[k];
-            }
-            return makeResolvedPromise(hostBridge.netFetch(pluginId, url, cleanInit));
+          const reqSignal = rawInit.signal && typeof rawInit.signal === 'object' ? rawInit.signal : null;
+          if (reqSignal && reqSignal.aborted) {
+            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
           }
-          return makeResolvedPromise(hostBridge.netFetch(pluginId, url, rawInit));
+          if (!hasSecretsCapability && rawInit.secretHeaders !== undefined && rawInit.secretHeaders !== null) {
+            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+          }
+          v3NetReqSeq += 1;
+          const requestId = `${pluginId}:${v3NetReqSeq}:${_DateNow()}`;
+          const cleanInit = {};
+          const keys = _ObjectKeys(rawInit);
+          for (let i = 0; i < keys.length; i += 1) {
+            const k = keys[i];
+            if (!hasSecretsCapability && k === 'secretHeaders') continue;
+            cleanInit[k] = rawInit[k];
+          }
+          cleanInit.requestId = requestId;
+          if (!reqSignal) {
+            return safeResolveAndThen(hostBridge.netFetch(pluginId, url, cleanInit), decorateNetResponse);
+          }
+          return hardenReturnedPromise(
+            new _Promise((resolve, reject) => {
+              let settled = false;
+              const cleanup = () => {
+                if (typeof reqSignal.removeEventListener === 'function') {
+                  try {
+                    reqSignal.removeEventListener('abort', onAbort);
+                  } catch (_e) {}
+                }
+              };
+              const finish = (val) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(decorateNetResponse(val));
+              };
+              const onAbort = () => {
+                if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
+                  try {
+                    observeAsyncValue(hostBridge.abortNetFetch(requestId), undefined, () => undefined);
+                  } catch (_e) {}
+                }
+                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+              };
+              if (typeof reqSignal.addEventListener === 'function') {
+                reqSignal.addEventListener('abort', onAbort, { once: true });
+              }
+              observeAsyncValue(
+                hostBridge.netFetch(pluginId, url, cleanInit),
+                (val) => finish(val),
+                (err) => {
+                  if (settled) return;
+                  settled = true;
+                  cleanup();
+                  reject(err);
+                }
+              );
+            })
+          );
         },
       })
     );
@@ -765,17 +1178,26 @@ function createAddonContextV3({
     const secretsApi = {};
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
-      return makeResolvedPromise(hostBridge.secretsSet(pluginId, key, value));
+      return safeResolveAndThen(hostBridge.secretsSet(pluginId, key, value), (res) => {
+        if (res && res.ok === true && typeof emitSecretsChange === 'function') {
+          emitSecretsChange('set', typeof res.key === 'string' ? res.key : _String(key || ''));
+        }
+        return res;
+      });
     });
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => Boolean(res && res.ok && res.exists));
+      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => !!(res && res.ok && res.exists));
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) =>
-        Boolean(res && res.ok && res.deleted)
-      );
+      return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) => {
+        const deleted = !!(res && res.ok && res.deleted);
+        if (deleted && typeof emitSecretsChange === 'function') {
+          emitSecretsChange('delete', _String(key || ''));
+        }
+        return deleted;
+      });
     });
     defineSafeReadOnlyProp(secretsApi, 'keys', function keys() {
       assertActive();
@@ -787,6 +1209,12 @@ function createAddonContextV3({
       assertActive();
       return getSecretsPersistenceMode();
     });
+    if (typeof onSecretsChange === 'function') {
+      defineSafeReadOnlyProp(secretsApi, 'onDidChange', function onDidChange(cb) {
+        assertActive();
+        return onSecretsChange(cb);
+      });
+    }
     if (secretsAllowRead) {
       defineSafeReadOnlyProp(secretsApi, 'get', function get(key) {
         assertActive();
@@ -799,13 +1227,58 @@ function createAddonContextV3({
   }
 
   if (hasDomCapability) {
+    const noTranslateParts = [
+      '[data-addon-host-ignore]',
+      '[data-addon-host-owner]',
+      '[data-addon-host-slot]',
+      '[data-addon-host-no-translate="true"]',
+      '[translate="no"]',
+    ];
+    if (_ArrayIsArray(extraNoTranslateAttributes)) {
+      for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+        const attr = extraNoTranslateAttributes[i];
+        if (typeof attr === 'string' && _StringTrim(attr)) {
+          noTranslateParts[noTranslateParts.length] = `[${_StringTrim(attr)}="true"]`;
+        }
+      }
+    }
+    const noTranslateSelector = _ArrayJoin(noTranslateParts, ', ');
     defineSafeReadOnlyProp(
       ctx,
       'dom',
       _ObjectFreeze({
+        getNoTranslateSelector() {
+          assertActive();
+          return noTranslateSelector;
+        },
         observeRegion(selector, callback, opts) {
           assertActive();
           return regionObserver.observeRegion(pluginId, selector, callback, opts);
+        },
+        observeMutations(targetOrSelector, callback, opts) {
+          assertActive();
+          return regionObserver && typeof regionObserver.observeMutations === 'function'
+            ? regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts)
+            : { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
+        },
+        queryAnchor(anchorKey) {
+          assertActive();
+          if (typeof anchorKey !== 'string' || !anchorKey || !uiAnchors || !doc || typeof doc.querySelector !== 'function') {
+            return null;
+          }
+          const sels = getOwn(uiAnchors, anchorKey);
+          if (!_ArrayIsArray(sels)) return null;
+          for (let i = 0; i < sels.length; i += 1) {
+            try {
+              const el = doc.querySelector(sels[i]);
+              if (el) return el;
+            } catch (_e) {}
+          }
+          return null;
+        },
+        listAnchors() {
+          assertActive();
+          return uiAnchors && typeof uiAnchors === 'object' ? _ObjectFreeze(_ObjectKeys(uiAnchors)) : _ObjectFreeze([]);
         },
         isElementInsideIgnored(nodeOrEvent, opts) {
           return isElementInsideIgnored(nodeOrEvent, opts);
@@ -849,6 +1322,22 @@ function createAddonContextV3({
               invokeAction(scopeId, actionId, payload) {
                 assertActive();
                 return invokeConfigAction(scopeId, actionId, payload);
+              },
+            }
+          : {}),
+        ...(typeof listConfigBackups === 'function'
+          ? {
+              listBackups(scopeId) {
+                assertActive();
+                return listConfigBackups(scopeId);
+              },
+            }
+          : {}),
+        ...(typeof restoreConfigBackup === 'function'
+          ? {
+              restoreBackup(scopeId, opts) {
+                assertActive();
+                return restoreConfigBackup(scopeId, opts);
               },
             }
           : {}),

@@ -234,6 +234,30 @@ function createSwappableBridgePort(kernelState) {
             reason: 'ERR_REMOTE_HOST_DISPOSED',
           });
     },
+    listConfigBackups(pluginId, scopeId) {
+      const p = activePort();
+      return p && typeof p.listConfigBackups === 'function'
+        ? p.listConfigBackups(pluginId, scopeId)
+        : makeResolvedPromise({ ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
+    },
+    restoreConfigBackup(pluginId, scopeId, opts) {
+      const p = activePort();
+      return p && typeof p.restoreConfigBackup === 'function'
+        ? p.restoreConfigBackup(pluginId, scopeId, opts)
+        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', currentSha256: null, snapshot: null });
+    },
+    writeClipboardText(text) {
+      const p = activePort();
+      return p && typeof p.writeClipboardText === 'function'
+        ? p.writeClipboardText(text)
+        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+    },
+    openExternal(url) {
+      const p = activePort();
+      return p && typeof p.openExternal === 'function'
+        ? p.openExternal(url)
+        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+    },
     netFetch(pluginId, url, init) {
       const p = activePort();
       return p && typeof p.netFetch === 'function'
@@ -1539,6 +1563,12 @@ function createHostDrawerUi({
     hostEl,
     shadowRoot,
     setOpen,
+    openTab(tabId) {
+      if (tabButtons.has(tabId)) {
+        activeTab = tabId;
+      }
+      setOpen(true);
+    },
     render,
     dispose() {
       if (win && typeof win.removeEventListener === 'function') {
@@ -2016,6 +2046,16 @@ async function bootRemoteWebHost({
         shadowMode: drawerShadowMode,
         ...drawerCallbacks,
       });
+    }
+    if (
+      drawerUi &&
+      typeof drawerUi.openTab === 'function' &&
+      typeof activeKernel.setHostBridgeDialogOpener === 'function'
+    ) {
+      activeKernel.setHostBridgeDialogOpener(() => {
+        drawerUi.openTab('bridge');
+        return true;
+      }, hostToken);
     }
   }
 

@@ -476,11 +476,15 @@ function createRemoteHostTransport({
     return null;
   }
 
-  async function requestJson(method, routePath, bodyObj, overrideCreds = null) {
+  async function requestJson(method, routePath, bodyObj, overrideCreds = null, extraOpts = {}) {
     const activeBase = overrideCreds ? overrideCreds.baseUrl : baseUrl;
     const activeToken = overrideCreds ? overrideCreds.token : token;
     if (!activeBase || !activeToken) {
       return { ok: false, status: 0, reason: 'ERR_REMOTE_HOST_NOT_CONFIGURED', data: null };
+    }
+    const extSignal = extraOpts && extraOpts.signal && typeof extraOpts.signal === 'object' ? extraOpts.signal : null;
+    if (extSignal && extSignal.aborted) {
+      return { ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null };
     }
     const targetUrl = `${activeBase}${routePath}`;
     const headers = {
@@ -501,6 +505,18 @@ function createRemoteHostTransport({
         return { ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null };
       }
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let extAborted = Boolean(extSignal && extSignal.aborted);
+      const onExtAbort = () => {
+        extAborted = true;
+        if (controller) {
+          try {
+            controller.abort();
+          } catch (_e) {}
+        }
+      };
+      if (extSignal && typeof extSignal.addEventListener === 'function') {
+        extSignal.addEventListener('abort', onExtAbort, { once: true });
+      }
       const timer = controller
         ? setTimeout(() => {
             try {
@@ -529,6 +545,9 @@ function createRemoteHostTransport({
         }
         return { ok: true, status: Number(resp.status) || 200, reason: null, data: parsed || {} };
       } catch (err) {
+        if (extAborted || (extSignal && extSignal.aborted)) {
+          return { ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null };
+        }
         return {
           ok: false,
           status: 0,
@@ -537,13 +556,42 @@ function createRemoteHostTransport({
         };
       } finally {
         if (timer) clearTimeout(timer);
+        if (extSignal && typeof extSignal.removeEventListener === 'function') {
+          try {
+            extSignal.removeEventListener('abort', onExtAbort);
+          } catch (_e) {}
+        }
       }
     }
 
     if (activeGmXhr) {
       return hardenReturnedPromise(new _Promise((resolve) => {
+        let settled = false;
+        let xhrHandle = null;
+        let onExtAbort = null;
+        const finish = (out) => {
+          if (settled) return;
+          settled = true;
+          if (extSignal && onExtAbort && typeof extSignal.removeEventListener === 'function') {
+            try {
+              extSignal.removeEventListener('abort', onExtAbort);
+            } catch (_e) {}
+          }
+          resolve(shadowThenableOnResolvedValue(out));
+        };
+        if (extSignal && typeof extSignal.addEventListener === 'function') {
+          onExtAbort = () => {
+            if (xhrHandle && typeof xhrHandle.abort === 'function') {
+              try {
+                xhrHandle.abort();
+              } catch (_e) {}
+            }
+            finish({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
+          };
+          extSignal.addEventListener('abort', onExtAbort, { once: true });
+        }
         try {
-          activeGmXhr({
+          xhrHandle = activeGmXhr({
             method,
             url: targetUrl,
             headers,
@@ -554,25 +602,25 @@ function createRemoteHostTransport({
               const status = Number(resp && resp.status) || 0;
               const parsed = parseSafeJsonObject(String((resp && resp.responseText) || ''));
               if (status < 200 || status >= 300) {
-                resolve(shadowThenableOnResolvedValue({
+                finish({
                   ok: false,
                   status,
                   reason: (parsed && parsed.reason) || `ERR_REMOTE_BRIDGE_HTTP_${status}`,
                   data: parsed,
-                }));
+                });
                 return;
               }
-              resolve(shadowThenableOnResolvedValue({ ok: true, status, reason: null, data: parsed || {} }));
+              finish({ ok: true, status, reason: null, data: parsed || {} });
             },
             onerror() {
-              resolve(shadowThenableOnResolvedValue({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
+              finish({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null });
             },
             ontimeout() {
-              resolve(shadowThenableOnResolvedValue({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_TIMEOUT', data: null }));
+              finish({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_TIMEOUT', data: null });
             },
           });
         } catch (_err) {
-          resolve(shadowThenableOnResolvedValue({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
+          finish({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null });
         }
       }));
     }
@@ -782,11 +830,55 @@ function createRemoteHostTransport({
     return res.data;
   }
 
+  async function listConfigBackups(pluginId, scopeId) {
+    if (!connected) {
+      return { ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    }
+    const res = await requestJson('POST', '/v1/config/backups', { pluginId, scopeId });
+    if (!res.ok || !res.data) {
+      return {
+        ok: false,
+        scopeId: String(scopeId || ''),
+        backups: [],
+        reason: res.reason || 'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED',
+      };
+    }
+    return res.data;
+  }
+
+  async function restoreConfigBackup(pluginId, scopeId, opts = {}) {
+    if (!connected) {
+      return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', currentSha256: null, snapshot: null };
+    }
+    const payload = { pluginId, scopeId };
+    if (opts && typeof opts === 'object') {
+      if (typeof opts.backupFileName === 'string' && opts.backupFileName) {
+        payload.backupFileName = opts.backupFileName;
+      }
+      if (Object.prototype.hasOwnProperty.call(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
+        payload.expectedSha256 = opts.expectedSha256;
+      }
+    }
+    const res = await requestJson('POST', '/v1/config/restore', payload);
+    if (!res.ok || !res.data) {
+      return {
+        ok: false,
+        reason: res.reason || 'ERR_REMOTE_CONFIG_BACKUP_RESTORE_FAILED',
+        currentSha256: null,
+        snapshot: null,
+      };
+    }
+    return res.data;
+  }
+
   async function netFetch(pluginId, url, init = {}) {
     if (!connected) {
       return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
     }
     const safeInit = init && typeof init === 'object' ? init : {};
+    if (safeInit.signal && safeInit.signal.aborted) {
+      return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
+    }
     const reqBody = {
       pluginId,
       url: String(url || ''),
@@ -798,9 +890,13 @@ function createRemoteHostTransport({
     if (safeInit.secretHeaders && typeof safeInit.secretHeaders === 'object' && !Array.isArray(safeInit.secretHeaders)) {
       reqBody.secretHeaders = safeInit.secretHeaders;
     }
-    const res = await requestJson('POST', '/v1/net/fetch', reqBody);
+    const res = await requestJson('POST', '/v1/net/fetch', reqBody, null, { signal: safeInit.signal });
     if (!res.ok || !res.data) {
-      return { ok: false, reason: res.reason || 'ERR_REMOTE_NET_REQUEST_FAILED' };
+      return {
+        ok: false,
+        reason: res.reason || 'ERR_REMOTE_NET_REQUEST_FAILED',
+        ...(res.aborted ? { aborted: true } : {}),
+      };
     }
     return res.data;
   }
@@ -872,6 +968,8 @@ function createRemoteHostTransport({
     writeConfigScope,
     refreshConfigScope,
     invokeConfigAction,
+    listConfigBackups,
+    restoreConfigBackup,
     netFetch,
     secretsSet,
     secretsGet,

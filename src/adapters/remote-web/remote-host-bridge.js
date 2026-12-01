@@ -702,6 +702,72 @@ function createRemoteHostBridge({
     });
   }
 
+  function listConfigBackups(pluginId, scopeId) {
+    if (remoteTransport && typeof remoteTransport.listConfigBackups === 'function' && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => remoteTransport.listConfigBackups(pluginId, scopeId),
+        undefined,
+        () => ({ ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED' })
+      );
+    }
+    return makeResolvedPromise({
+      ok: false,
+      scopeId: String(scopeId || ''),
+      backups: [],
+      reason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
+    });
+  }
+
+  function restoreConfigBackup(pluginId, scopeId, opts = {}) {
+    if (remoteTransport && typeof remoteTransport.restoreConfigBackup === 'function' && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => remoteTransport.restoreConfigBackup(pluginId, scopeId, opts),
+        undefined,
+        () => ({ ok: false, reason: 'ERR_REMOTE_CONFIG_BACKUP_RESTORE_FAILED', currentSha256: null, snapshot: null })
+      );
+    }
+    return makeResolvedPromise({
+      ok: false,
+      reason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
+      currentSha256: null,
+      snapshot: null,
+    });
+  }
+
+  function writeClipboardText(text) {
+    const clean = typeof text === 'string' ? text : String(text || '');
+    const navClip = win && win.navigator && win.navigator.clipboard;
+    if (!navClip || typeof navClip.writeText !== 'function') {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' });
+    }
+    return invokePromiseSafe(
+      () => navClip.writeText(clean),
+      () => ({ ok: true, reason: null }),
+      () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+    );
+  }
+
+  function openExternal(rawUrl) {
+    let parsed;
+    try {
+      parsed = new URL(typeof rawUrl === 'string' ? rawUrl.trim() : '');
+    } catch (_uErr) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+    }
+    if (!win || typeof win.open !== 'function') {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+    }
+    try {
+      win.open(parsed.href, '_blank', 'noopener,noreferrer');
+      return makeResolvedPromise({ ok: true, reason: null });
+    } catch (_err) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+    }
+  }
+
   function bindNetPlugin(pluginId, spec = {}) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return false;
     const httpsHosts = Array.isArray(spec && spec.httpsHosts) ? spec.httpsHosts.slice() : [];
@@ -1108,10 +1174,42 @@ function createRemoteHostBridge({
       ? Math.min(30000, Math.max(500, Number(init.timeoutMs)))
       : 15000;
     const initialBody = typeof init.body === 'string' ? init.body : undefined;
+    const extSignal = init && init.signal && typeof init.signal === 'object' ? init.signal : null;
+    if (extSignal && extSignal.aborted) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+    }
     return hardenReturnedPromise(new _Promise((resolve) => {
+      let settled = false;
+      let activeXhr = null;
+      let onExtAbort = null;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        if (extSignal && onExtAbort && typeof extSignal.removeEventListener === 'function') {
+          try {
+            extSignal.removeEventListener('abort', onExtAbort);
+          } catch (_e) {}
+        }
+        resolve(shadowThenableOnResolvedValue(val));
+      };
+      if (extSignal && typeof extSignal.addEventListener === 'function') {
+        onExtAbort = () => {
+          if (activeXhr && typeof activeXhr.abort === 'function') {
+            try {
+              activeXhr.abort();
+            } catch (_e) {}
+          }
+          finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+        };
+        extSignal.addEventListener('abort', onExtAbort, { once: true });
+      }
       const sendHop = (hop, curUrl, curMethod, curHeaders, curBody) => {
+        if (settled || (extSignal && extSignal.aborted)) {
+          finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+          return;
+        }
         try {
-          xhrFn({
+          activeXhr = xhrFn({
             method: curMethod,
             url: curUrl,
             headers: curHeaders,
@@ -1124,14 +1222,14 @@ function createRemoteHostBridge({
               const loc = extractResponseHeaderValue(resp?.responseHeaders, 'location');
               if (REDIRECT_STATUS_CODES.has(status) && loc) {
                 if (hop >= MAX_HTTPS_REDIRECTS) {
-                  resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_TOO_MANY_REDIRECTS' }));
+                  finish({ ok: false, reason: 'ERR_NET_TOO_MANY_REDIRECTS' });
                   return;
                 }
                 let nextUrl;
                 try {
                   nextUrl = new URL(loc, curUrl).toString();
                 } catch (_uErr) {
-                  resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
+                  finish({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' });
                   return;
                 }
                 const nextMethod = status === 301 || status === 302 || status === 303 ? 'GET' : curMethod;
@@ -1143,7 +1241,7 @@ function createRemoteHostBridge({
                   allowLoopback: false,
                 });
                 if (!nextCheck.ok) {
-                  resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${nextCheck.reason}` }));
+                  finish({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${nextCheck.reason}` });
                   return;
                 }
                 const sameOrigin = new URL(nextCheck.url).origin === new URL(curUrl).origin;
@@ -1153,17 +1251,17 @@ function createRemoteHostBridge({
                 sendHop(hop + 1, nextCheck.url, nextMethod, nextHeaders, nextBody);
                 return;
               }
-              handleNetXhrLoad(resp, curUrl, curHeaders, injectedNamesSet, init, effectiveHttpsHosts, resolve);
+              handleNetXhrLoad(resp, curUrl, curHeaders, injectedNamesSet, init, effectiveHttpsHosts, finish);
             },
             onerror() {
-              resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
+              finish({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' });
             },
             ontimeout() {
-              resolve(shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_NET_TIMEOUT' }));
+              finish({ ok: false, reason: 'ERR_NET_TIMEOUT' });
             },
           });
         } catch (err) {
-          resolve(shadowThenableOnResolvedValue({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err?.message || String(err)}` }));
+          finish({ ok: false, reason: `ERR_REMOTE_NET_REQUEST_FAILED:${err?.message || String(err)}` });
         }
       };
       sendHop(0, plan.url, plan.method, finalHeaders, initialBody);
@@ -1263,6 +1361,10 @@ function createRemoteHostBridge({
     writeConfigScope,
     refreshConfigScope,
     invokeConfigAction,
+    listConfigBackups,
+    restoreConfigBackup,
+    writeClipboardText,
+    openExternal,
     getRemoteBridgeStatus,
     netFetch,
     secretsSet,

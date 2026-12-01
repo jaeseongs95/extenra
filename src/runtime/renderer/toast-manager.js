@@ -146,6 +146,29 @@ const TOAST_CSS = `
 .ag-toast-btn:hover {
   background: var(--ag-surface-hover, rgba(255, 255, 255, 0.11));
 }
+.ag-dialog-details {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--ag-text-muted, #94a3b8);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ag-dialog-code {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09));
+  background: var(--ag-input-bg, rgba(9, 12, 18, 0.78));
+  color: var(--ag-text, #f1f5f9);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 @media (prefers-reduced-motion: reduce) {
   .ag-toast { animation: none; }
   .ag-toast-close, .ag-toast-btn { transition: none; }
@@ -391,6 +414,30 @@ function createToastAndDialogManager(
         body.appendChild(msg);
       }
 
+      if (mode === 'confirm' && opts.details !== undefined && opts.details !== null) {
+        const detailItems = Array.isArray(opts.details) ? opts.details : [String(opts.details)];
+        const filtered = detailItems.map((d) => String(d || '').trim()).filter(Boolean);
+        if (filtered.length > 0) {
+          const list = doc.createElement('ul');
+          list.className = 'ag-dialog-details';
+          for (let i = 0; i < filtered.length; i += 1) {
+            const li = doc.createElement('li');
+            li.textContent = filtered[i];
+            list.appendChild(li);
+          }
+          body.appendChild(list);
+        }
+      }
+
+      if (mode === 'confirm' && typeof opts.codeBlock === 'string' && opts.codeBlock) {
+        const pre = doc.createElement('pre');
+        pre.className = 'ag-dialog-code';
+        const code = doc.createElement('code');
+        code.textContent = opts.codeBlock;
+        pre.appendChild(code);
+        body.appendChild(pre);
+      }
+
       let inputEl = null;
       if (mode === 'prompt') {
         inputEl = doc.createElement('input');
@@ -424,7 +471,13 @@ function createToastAndDialogManager(
       confirmBtn.type = 'button';
       confirmBtn.className = 'ag-btn';
       confirmBtn.setAttribute('data-ag-dialog-confirm', '1');
-      confirmBtn.setAttribute('data-variant', opts.destructive ? 'danger' : 'primary');
+      const confirmVariant =
+        opts.destructive || opts.variant === 'danger'
+          ? 'danger'
+          : opts.variant === 'warning'
+            ? 'warning'
+            : 'primary';
+      confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = String(opts.confirmLabel || 'OK');
       confirmBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;

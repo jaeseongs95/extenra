@@ -112,6 +112,19 @@ function compactScopeActionsForShim(actions) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function isDefaultScopeDisplayPath(entry) {
+  if (typeof entry.displayPath !== 'string' || !entry.displayPath.startsWith('~/')) return false;
+  const suffix = entry.displayPath.slice(1);
+  if (entry.kind === 'file' && typeof entry.path === 'string') {
+    return entry.path.replace(/\\/g, '/').endsWith(suffix);
+  }
+  if (entry.kind === 'plugin-files' && typeof entry.rootDir === 'string' && typeof entry.fileName === 'string') {
+    const marker = `/<plugin>/${entry.fileName}`;
+    return suffix.endsWith(marker) && entry.rootDir.replace(/\\/g, '/').endsWith(suffix.slice(0, suffix.length - marker.length));
+  }
+  return false;
+}
+
 function compactConfigScopesForShim(scopes) {
   if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes)) return {};
   const out = {};
@@ -122,6 +135,7 @@ function compactConfigScopesForShim(scopes) {
     if (entry.maxPlugins === 128) delete entry.maxPlugins;
     if (entry.maxBackups === 10) delete entry.maxBackups;
     if (entry.ancestorSymlinkDepth === 2) delete entry.ancestorSymlinkDepth;
+    if (isDefaultScopeDisplayPath(entry)) delete entry.displayPath;
     if (entry.scopeActions) {
       const compactActions = compactScopeActionsForShim(entry.scopeActions);
       if (compactActions) entry.scopeActions = compactActions;
@@ -240,12 +254,12 @@ function addSuffixCandidatesForValue(val, sufCounts) {
   for (const delim of ['.', ':', '-', '/', '\\']) {
     let pos = val.indexOf(delim);
     while (pos >= 0) {
-      if (pos > 0) record(val.slice(pos), 7);
-      record(val.slice(pos + 1), 10);
+      if (pos > 0) record(val.slice(pos), 6);
+      record(val.slice(pos + 1), 9);
       pos = val.indexOf(delim, pos + 1);
     }
   }
-  record(val, 10);
+  record(val, 9);
 }
 
 function collectSuffixCandidates(chunks) {
@@ -303,8 +317,8 @@ function buildSuffixRepMap(sufLiterals, bestSfx, xVar) {
 }
 
 function hoistCommonSuffixes(state) {
-  for (let xPass = 0; xPass < 5; xPass += 1) {
-    const xVar = xPass === 0 ? '_X' : `_X${xPass}`;
+  for (let xPass = 0; xPass < 8; xPass += 1) {
+    const xVar = xPass === 0 ? 'x' : `x${xPass}`;
     const chunks = [...state.strBindings, ...state.arrBindings, ...state.objBindings, state.expr];
     const { sufCounts, sufLiterals } = collectSuffixCandidates(chunks);
     const bestSfx = findBestSuffix(sufCounts, xVar);
@@ -314,6 +328,25 @@ function hoistCommonSuffixes(state) {
     applyRepMapToTargets(state, sfxRepMap);
     state.strBindings.unshift(`${xVar}=${serializeSafeInlineJson(bestSfx)}`);
   }
+}
+
+function compactSafeSingleQuotes(text) {
+  const tokenRe = /"(?:\\.|[^"\\])*"/g;
+  let out = '';
+  let lastIdx = 0;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    const lit = m[0];
+    const end = m.index + lit.length;
+    if (text[end] === ':' || !lit.includes('\\"')) continue;
+    const inner = lit.slice(1, -1);
+    if (inner.includes("'")) continue;
+    const unescaped = inner.replace(/\\"/g, '"');
+    if (/[\\<>\n\r\u2028\u2029]/.test(unescaped)) continue;
+    out += `${text.slice(lastIdx, m.index)}'${unescaped}'`;
+    lastIdx = end;
+  }
+  return lastIdx === 0 ? text : out + text.slice(lastIdx);
 }
 
 function unquoteSafeObjectKeys(text) {
@@ -353,7 +386,7 @@ function serializeDeduplicatedConfigJs(obj) {
   let idx = 0;
   for (const [literal, count] of counts.entries()) {
     if (count < 2) continue;
-    const varName = `_A${idx}`;
+    const varName = `a${idx}`;
     idx += 1;
     arrBindings.push(`${varName}=${literal}`);
     expr = expr.split(literal).join(varName);
@@ -361,7 +394,7 @@ function serializeDeduplicatedConfigJs(obj) {
 
   // 1b. Deduplicate repeated surface-chrome trailing fragments (e.g. shared exclude* + safeInsets across uiSurfaces)
   const objBindings = [];
-  const chromeRe = /"excludeLeftSelectors":_A\d+,"excludeRightSelectors":_A\d+,"excludeBottomSelectors":_A\d+,"safeInsets":\{"top":\d+\}/g;
+  const chromeRe = /"excludeLeftSelectors":a\d+,"excludeRightSelectors":a\d+,"excludeBottomSelectors":a\d+,"safeInsets":\{"top":\d+\}/g;
   const chromeCounts = new Map();
   while ((m = chromeRe.exec(expr)) !== null) {
     chromeCounts.set(m[0], (chromeCounts.get(m[0]) || 0) + 1);
@@ -369,14 +402,14 @@ function serializeDeduplicatedConfigJs(obj) {
   let cIdx = 0;
   for (const [frag, count] of chromeCounts.entries()) {
     if (count < 2) continue;
-    const varName = `_C${cIdx}`;
+    const varName = `c${cIdx}`;
     cIdx += 1;
     objBindings.push(`${varName}={${frag}}`);
     expr = expr.split(frag).join(`...${varName}`);
   }
   const rawRecFrag = '"allowRawRecovery":true';
   if (expr.split(rawRecFrag).length - 1 >= 3) {
-    const varName = `_C${cIdx}`;
+    const varName = `c${cIdx}`;
     cIdx += 1;
     objBindings.push(`${varName}={${rawRecFrag}}`);
     expr = expr.split(rawRecFrag).join(`...${varName}`);
@@ -384,7 +417,7 @@ function serializeDeduplicatedConfigJs(obj) {
 
   // 2. Deduplicate up to 3 shared base directory prefixes repeated across path values (e.g. long Windows/Linux CI paths)
   for (let pass = 0; pass < 3; pass += 1) {
-    const varName = pass === 0 ? '_B' : `_B${pass}`;
+    const varName = pass === 0 ? '_B' : `b${pass}`;
     const minCount = pass === 0 ? 3 : 2;
     const minSavings = pass === 0 ? 40 : 12;
     const dirPrefixCounts = new Map();
@@ -457,7 +490,7 @@ function serializeDeduplicatedConfigJs(obj) {
   let sIdx = 0;
   for (const [literal, count] of valCounts.entries()) {
     if (count < 2) continue;
-    const varName = `_S${sIdx}`;
+    const varName = `s${sIdx}`;
     const bindingOverhead = sIdx === 0 ? 8 + varName.length : 2 + varName.length;
     const savings = count * literal.length - (literal.length + bindingOverhead + count * varName.length);
     if (savings < 4) continue;
@@ -475,9 +508,9 @@ function serializeDeduplicatedConfigJs(obj) {
     expr = replaceStringValueLiterals(expr, strRepMap);
   }
 
-  // 4. Hoist up to 6 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
-  for (let pPass = 0; pPass < 6; pPass += 1) {
-    const pVar = pPass === 0 ? '_P' : `_P${pPass}`;
+  // 4. Hoist up to 8 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
+  for (let pPass = 0; pPass < 8; pPass += 1) {
+    const pVar = pPass === 0 ? 'p' : `p${pPass}`;
     const prefCounts = new Map();
     const allTargets = [...strBindings, ...arrBindings, ...objBindings, expr];
     const prefLiterals = new Set();
@@ -540,10 +573,16 @@ function serializeDeduplicatedConfigJs(obj) {
   hoistCommonSuffixes(suffixState);
   expr = suffixState.expr;
 
-  for (let i = 0; i < objBindings.length; i += 1) {
-    objBindings[i] = unquoteSafeObjectKeys(objBindings[i]);
+  for (let i = 0; i < strBindings.length; i += 1) {
+    strBindings[i] = compactSafeSingleQuotes(strBindings[i]);
   }
-  expr = unquoteSafeObjectKeys(expr);
+  for (let i = 0; i < arrBindings.length; i += 1) {
+    arrBindings[i] = compactSafeSingleQuotes(arrBindings[i]);
+  }
+  for (let i = 0; i < objBindings.length; i += 1) {
+    objBindings[i] = unquoteSafeObjectKeys(compactSafeSingleQuotes(objBindings[i]));
+  }
+  expr = unquoteSafeObjectKeys(compactSafeSingleQuotes(expr));
 
   const defs = [];
   const merged = [...baseDefs, ...strBindings, ...arrBindings, ...objBindings];
@@ -658,7 +697,7 @@ function buildHostLoaderScriptSource(
     : serializeSafeInlineJson(path.resolve(runtimeEntryDir || path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime')));
 
   return `'use strict';
-// Auto-generated thin v${hostCfg.hostVersion} entry shim (${profile.patchMarker},${buildSha8}).
+// Auto-generated thin v${hostCfg.hostVersion} entry shim.
 const path=require('node:path');
 ${cfgPrefix}const H=${cfgExpr};
 const RUNTIME_DIR=${runtimeLookupExpr};

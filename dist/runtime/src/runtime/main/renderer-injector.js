@@ -16,6 +16,7 @@ const crypto = require('node:crypto');
 const { ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared/constants');
 const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { readVerifiedRendererScript } = require('./trust-verifier');
+const { deriveScopeDisplayPath } = require('./config-bridge');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -47,6 +48,8 @@ function createRendererInjector({
   kernelBundleSource,
   originResolver,
   profile = {},
+  configScopes: hostConfigScopes = {},
+  hostVersion = '3.5.0',
   worldId = ISOLATED_WORLD_ID,
   strictTrustPolicy = true,
   rendererExecTimeoutMs = 10000,
@@ -200,6 +203,7 @@ function createRendererInjector({
     const kernelConfig = {
       docGenId: state.docGenId,
       hostProfileId: profile.id || null,
+      hostVersion,
       claimNonce: nonce || null,
       hostToken,
       hostLocale: persistedHostLocale,
@@ -351,11 +355,26 @@ function createRendererInjector({
             : null;
         const hasConfigBridge = Boolean(configSpec && verified.effectiveTrustLevel === 'trusted');
         const configScopes = hasConfigBridge
-          ? configSpec.scopes.map((s) => ({
-              scopeId: s.scopeId,
-              access: s.access,
-              maxBytes: s.maxBytes,
-            }))
+          ? configSpec.scopes.map((s) => {
+              const hostSpec =
+                hostConfigScopes &&
+                typeof hostConfigScopes === 'object' &&
+                Object.prototype.hasOwnProperty.call(hostConfigScopes, s.scopeId)
+                  ? hostConfigScopes[s.scopeId]
+                  : null;
+              return {
+                scopeId: s.scopeId,
+                access: s.access,
+                maxBytes: s.maxBytes,
+                displayPath: hostSpec ? deriveScopeDisplayPath(hostSpec) : null,
+                supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
+                supportsBackups: Boolean(hostSpec && hostSpec.backupDir && hostSpec.access === 'rw' && s.access === 'rw'),
+                actions:
+                  hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
+                    ? Object.keys(hostSpec.scopeActions)
+                    : [],
+              };
+            })
           : [];
 
         const netSpec =

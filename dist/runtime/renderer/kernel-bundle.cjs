@@ -30,6 +30,7 @@ const ALLOWED_UI_NODE_TYPES = Object.freeze([
   'textarea',
   'select',
   'segmented',
+  'tabs',
   'slider',
   'progress',
   'list',
@@ -172,7 +173,13 @@ function validateUiTree(tree) {
       const r = validateUiCondition(node.disabledWhen);
       if (!r.ok) errors.push(`${pathLabel}.disabledWhen: ${r.reason}`);
     }
-    if (node.type === 'select' || node.type === 'segmented') {
+    if (node.tooltip !== undefined && typeof node.tooltip !== 'string') {
+      errors.push(`${pathLabel}.tooltip: must be a string`);
+    }
+    if (node.error !== undefined && node.error !== null && typeof node.error !== 'string') {
+      errors.push(`${pathLabel}.error: must be a string or null`);
+    }
+    if (node.type === 'select' || node.type === 'segmented' || node.type === 'tabs') {
       if (!Array.isArray(node.options)) {
         errors.push(`${pathLabel}: ${node.type} node requires options array`);
       }
@@ -3783,19 +3790,27 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       });
     }
 
-    if (requestedZone === 'anchor' && anchorEl) {
+    if (requestedZone === 'anchor') {
       let rect = null;
-      try {
-        rect = anchorEl.getBoundingClientRect();
-      } catch (_e) {}
-      if (rect && Number.isFinite(Number(rect.left)) && Number.isFinite(Number(rect.top))) {
+      if (anchorEl) {
+        try {
+          rect = anchorEl.getBoundingClientRect();
+        } catch (_e) {}
+      } else if (spec.anchorRect && typeof spec.anchorRect === 'object') {
+        rect = spec.anchorRect;
+      }
+      if (
+        rect &&
+        Number.isFinite(Number(rect.left)) &&
+        Number.isFinite(Number(rect.top))
+      ) {
         const anchorRect = {
           left: Number(rect.left),
           top: Number(rect.top),
           width: Math.max(0, Number(rect.width) || 0),
           height: Math.max(0, Number(rect.height) || 0),
-          right: Number.isFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (Number(rect.width) || 0),
-          bottom: Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (Number(rect.height) || 0),
+          right: Number.isFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (Math.max(0, Number(rect.width) || 0)),
+          bottom: Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (Math.max(0, Number(rect.height) || 0)),
         };
         const pos = computeAnchoredPosition({
           anchorRect,
@@ -4446,11 +4461,28 @@ module.exports = {
 'use strict';
 
 /**
- * Throttled DOM Region Observer with automatic per-plugin disposal.
+ * Throttled DOM Region & Mutation Batch Observer with automatic per-plugin disposal.
  */
 
-function createRegionObserver(doc, win) {
+const { isElementInsideIgnored } = require('./ignore-guard');
+
+function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
   const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
+
+  function trackHandle(pluginId, handle) {
+    let set = observersByPlugin.get(pluginId);
+    if (!set) {
+      set = new Set();
+      observersByPlugin.set(pluginId, set);
+    }
+    set.add(handle);
+    return handle;
+  }
+
+  function untrackHandle(pluginId, handle) {
+    const ownerSet = observersByPlugin.get(pluginId);
+    if (ownerSet) ownerSet.delete(handle);
+  }
 
   function observeRegion(pluginId, selector, callback, { debounceMs = 50 } = {}) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
@@ -4491,7 +4523,7 @@ function createRegionObserver(doc, win) {
       } catch (_e) {}
     }
 
-    const handle = {
+    const handle = Object.freeze({
       disconnect() {
         disconnected = true;
         lastMatch = null;
@@ -4501,29 +4533,146 @@ function createRegionObserver(doc, win) {
             mo.disconnect();
           } catch (_e) {}
         }
-        const ownerSet = observersByPlugin.get(pluginId);
-        if (ownerSet) ownerSet.delete(handle);
+        untrackHandle(pluginId, handle);
       },
+    });
+
+    return trackHandle(pluginId, handle);
+  }
+
+  function observeMutations(
+    pluginId,
+    targetOrSelector,
+    callback,
+    {
+      childList = true,
+      subtree = true,
+      attributes = false,
+      attributeFilter = null,
+      characterData = false,
+      debounceMs = 16,
+      ignoreHostOwned = true,
+    } = {}
+  ) {
+    if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    let targetEl = null;
+    if (typeof targetOrSelector === 'string') {
+      try {
+        targetEl = doc && typeof doc.querySelector === 'function' ? doc.querySelector(targetOrSelector) : null;
+      } catch (_e) {}
+    } else if (targetOrSelector && typeof targetOrSelector === 'object') {
+      targetEl = targetOrSelector;
+    } else if (doc) {
+      targetEl = doc.body || doc.documentElement || null;
+    }
+
+    let disconnected = false;
+    let paused = false;
+    let timer = null;
+    let pending = [];
+
+    const flush = () => {
+      timer = null;
+      if (disconnected || paused || pending.length === 0) {
+        pending = [];
+        return;
+      }
+      const batch = pending;
+      pending = [];
+      try {
+        callback(batch);
+      } catch (_e) {}
     };
 
-    let set = observersByPlugin.get(pluginId);
-    if (!set) {
-      set = new Set();
-      observersByPlugin.set(pluginId, set);
+    const filterBatch = (records) => {
+      if (!ignoreHostOwned) return Array.isArray(records) ? records.slice() : [];
+      const out = [];
+      for (let i = 0; i < (records ? records.length : 0); i += 1) {
+        const rec = records[i];
+        const t = rec && rec.target;
+        if (t && isElementInsideIgnored(t, { extraNoTranslateAttributes })) {
+          continue;
+        }
+        out.push(rec);
+      }
+      return out;
+    };
+
+    let mo = null;
+    if (typeof MutationObs === 'function' && targetEl) {
+      mo = new MutationObs((records) => {
+        if (disconnected || paused) return;
+        const filtered = filterBatch(records);
+        if (filtered.length === 0) return;
+        for (let i = 0; i < filtered.length; i += 1) pending.push(filtered[i]);
+        if (debounceMs <= 0) {
+          flush();
+          return;
+        }
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(flush, debounceMs);
+      });
+      const obsOpts = {
+        childList: Boolean(childList),
+        subtree: Boolean(subtree),
+        attributes: Boolean(attributes),
+        characterData: Boolean(characterData),
+        ...(Array.isArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
+      };
+      try {
+        mo.observe(targetEl, obsOpts);
+      } catch (_e) {}
     }
-    set.add(handle);
-    return handle;
+
+    const handle = Object.freeze({
+      takeRecords() {
+        return mo && typeof mo.takeRecords === 'function' ? mo.takeRecords() : [];
+      },
+      pauseWhile(fn) {
+        if (typeof fn !== 'function') return undefined;
+        paused = true;
+        try {
+          return fn();
+        } finally {
+          if (mo && typeof mo.takeRecords === 'function') {
+            try {
+              mo.takeRecords();
+            } catch (_e) {}
+          }
+          pending = [];
+          paused = false;
+        }
+      },
+      disconnect() {
+        disconnected = true;
+        pending = [];
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (mo && typeof mo.disconnect === 'function') {
+          try {
+            mo.disconnect();
+          } catch (_e) {}
+        }
+        untrackHandle(pluginId, handle);
+      },
+    });
+
+    return trackHandle(pluginId, handle);
   }
 
   function disposePluginObservers(pluginId) {
     const set = observersByPlugin.get(pluginId);
     if (!set) return;
-    for (const h of set) h.disconnect();
+    for (const h of Array.from(set)) h.disconnect();
     observersByPlugin.delete(pluginId);
   }
 
   return Object.freeze({
     observeRegion,
+    observeMutations,
     disposePluginObservers,
   });
 }
@@ -4710,8 +4859,10 @@ function detectModeFromComputedBackground(doc, win) {
 const DARK_TOKENS = _ObjectFreeze({
   '--ag-bg': '#0d1117',
   '--ag-surface': '#161b24',
+  '--ag-surface-alt': '#11161f',
   '--ag-surface-elevated': 'rgba(255, 255, 255, 0.04)',
   '--ag-surface-hover': 'rgba(255, 255, 255, 0.08)',
+  '--ag-hover-bg': 'rgba(255, 255, 255, 0.08)',
   '--ag-input-bg': 'rgba(9, 12, 18, 0.78)',
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
   '--ag-border-strong': 'rgba(255, 255, 255, 0.16)',
@@ -4719,6 +4870,7 @@ const DARK_TOKENS = _ObjectFreeze({
   '--ag-text-muted': '#94a3b8',
   '--ag-accent': '#38bdf8',
   '--ag-accent-fg': '#082f49',
+  '--ag-accent-subtle': 'rgba(56, 189, 248, 0.14)',
   '--ag-primary': '#2563eb',
   '--ag-primary-hover': '#3b82f6',
   '--ag-primary-fg': '#ffffff',
@@ -4726,8 +4878,11 @@ const DARK_TOKENS = _ObjectFreeze({
   '--ag-scrollbar-thumb': 'rgba(148, 163, 184, 0.28)',
   '--ag-scrollbar-thumb-hover': 'rgba(148, 163, 184, 0.46)',
   '--ag-danger': '#ef4444',
+  '--ag-danger-subtle': 'rgba(239, 68, 68, 0.14)',
   '--ag-success': '#4ade80',
+  '--ag-success-subtle': 'rgba(74, 222, 128, 0.14)',
   '--ag-warning': '#fbbf24',
+  '--ag-warning-subtle': 'rgba(251, 191, 36, 0.14)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 20px 48px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.06)',
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
@@ -4736,8 +4891,10 @@ const DARK_TOKENS = _ObjectFreeze({
 const LIGHT_TOKENS = Object.freeze({
   '--ag-bg': '#ffffff',
   '--ag-surface': '#f8fafc',
+  '--ag-surface-alt': '#f1f5f9',
   '--ag-surface-elevated': '#ffffff',
   '--ag-surface-hover': 'rgba(15, 23, 42, 0.05)',
+  '--ag-hover-bg': 'rgba(15, 23, 42, 0.06)',
   '--ag-input-bg': '#ffffff',
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
   '--ag-border-strong': 'rgba(15, 23, 42, 0.2)',
@@ -4745,6 +4902,7 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-text-muted': '#475569',
   '--ag-accent': '#0284c7',
   '--ag-accent-fg': '#ffffff',
+  '--ag-accent-subtle': 'rgba(2, 132, 199, 0.12)',
   '--ag-primary': '#2563eb',
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
@@ -4752,8 +4910,11 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-scrollbar-thumb': 'rgba(100, 116, 139, 0.3)',
   '--ag-scrollbar-thumb-hover': 'rgba(100, 116, 139, 0.5)',
   '--ag-danger': '#dc2626',
+  '--ag-danger-subtle': 'rgba(220, 38, 38, 0.1)',
   '--ag-success': '#16a34a',
+  '--ag-success-subtle': 'rgba(22, 163, 74, 0.1)',
   '--ag-warning': '#d97706',
+  '--ag-warning-subtle': 'rgba(217, 119, 6, 0.1)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 16px 40px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06)',
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
@@ -4954,10 +5115,43 @@ function createThemeAndI18n(doc, win, opts = {}) {
     });
   }
 
+  function getLanguage() {
+    const loc = _String(getLocale() || 'en').toLowerCase();
+    const short = loc.split('-')[0];
+    return short || 'en';
+  }
+
+  function createTranslator(bundles = {}) {
+    const safeBundles = bundles && typeof bundles === 'object' ? bundles : {};
+    return (key, params = null) => {
+      const k = _String(key || '');
+      if (!k) return '';
+      const lang = getLanguage();
+      const fullLoc = _String(getLocale() || 'en').toLowerCase();
+      const langDict =
+        (safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
+        (safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+      const enDict = safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
+      const tpl =
+        (langDict && Object.prototype.hasOwnProperty.call(langDict, k) && typeof langDict[k] === 'string'
+          ? langDict[k]
+          : null) ||
+        (enDict && Object.prototype.hasOwnProperty.call(enDict, k) && typeof enDict[k] === 'string'
+          ? enDict[k]
+          : k);
+      return translate(tpl, params);
+    };
+  }
+
   function createI18nHandle(registerDisposer) {
     return _ObjectFreeze({
       getLocale,
+      getLanguage,
+      setLocale(nextLocale, setOpts) {
+        return setLocale(nextLocale, setOpts);
+      },
       t: translate,
+      createTranslator,
       onDidChange(cb) {
         return onLocaleDidChange(cb, registerDisposer);
       },
@@ -5458,6 +5652,45 @@ const SCHEMA_UI_CSS = `
   opacity: 0.45;
   cursor: not-allowed;
 }
+.ag-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09));
+  padding-bottom: 6px;
+}
+.ag-tab-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ag-text-muted, #94a3b8);
+  border-radius: 7px;
+  min-height: 30px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.ag-tab-btn:hover:not(:disabled):not([aria-selected="true"]) {
+  color: var(--ag-text, #f1f5f9);
+  background: var(--ag-surface-hover, rgba(255, 255, 255, 0.08));
+}
+.ag-tab-btn[aria-selected="true"] {
+  background: var(--ag-accent-subtle, rgba(56, 189, 248, 0.14));
+  color: var(--ag-accent, #38bdf8);
+  border-color: rgba(56, 189, 248, 0.28);
+  font-weight: 600;
+}
+.ag-field-error {
+  font-size: 11.5px;
+  color: var(--ag-danger, #ef4444);
+  line-height: 1.4;
+}
 .ag-progress {
   appearance: none;
   -webkit-appearance: none;
@@ -5476,6 +5709,9 @@ const SCHEMA_UI_CSS = `
   background: var(--ag-primary-hover, #3b82f6);
   border-radius: 999px;
 }
+.ag-progress[data-variant="success"]::-webkit-progress-value { background: var(--ag-success, #4ade80); }
+.ag-progress[data-variant="warning"]::-webkit-progress-value { background: var(--ag-warning, #fbbf24); }
+.ag-progress[data-variant="danger"]::-webkit-progress-value { background: var(--ag-danger, #ef4444); }
 .ag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .ag-list-item {
   display: flex;
@@ -5486,6 +5722,34 @@ const SCHEMA_UI_CSS = `
   border-radius: 8px;
   border: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09));
   background: var(--ag-surface-elevated, rgba(255, 255, 255, 0.03));
+}
+.ag-list-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ag-list-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ag-list-title {
+  font-weight: 500;
+  color: var(--ag-text, #f1f5f9);
+}
+.ag-list-subtitle {
+  font-size: 11.5px;
+  color: var(--ag-text-muted, #94a3b8);
+  word-break: break-all;
+}
+.ag-list-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 @media (prefers-reduced-motion: reduce) {
   .ag-ui-close,
@@ -5563,13 +5827,18 @@ function createSchemaUiController(doc, containerEl, {
       if (typeof wrapperEl.setAttribute === 'function') wrapperEl.setAttribute('hidden', 'true');
       wrapperEl.hidden = true;
     }
+    if (typeof node.tooltip === 'string' && node.tooltip) {
+      if (typeof wrapperEl.setAttribute === 'function') wrapperEl.setAttribute('title', node.tooltip);
+    } else if (typeof wrapperEl.removeAttribute === 'function') {
+      wrapperEl.removeAttribute('title');
+    }
     if (controlEl && 'disabled' in controlEl) {
       controlEl.disabled = disabled;
     }
     if (
       controlEl &&
       typeof controlEl.getAttribute === 'function' &&
-      controlEl.getAttribute('data-ag-segmented') === '1'
+      (controlEl.getAttribute('data-ag-segmented') === '1' || controlEl.getAttribute('data-ag-tabs') === '1')
     ) {
       if (typeof controlEl.setAttribute === 'function') {
         controlEl.setAttribute('aria-disabled', disabled ? 'true' : 'false');
@@ -5584,7 +5853,7 @@ function createSchemaUiController(doc, containerEl, {
     }
   }
 
-  function renderSegmentedButtons(targetEl, optionsList, activeValue, fieldName) {
+  function renderOptionButtons(targetEl, optionsList, activeValue, fieldName, cfg) {
     while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
     const activeStr = activeValue !== undefined && activeValue !== null ? String(activeValue) : '';
     const opts = Array.isArray(optionsList) ? optionsList : [];
@@ -5594,9 +5863,10 @@ function createSchemaUiController(doc, containerEl, {
       const optLabel = String(o && typeof o === 'object' ? o.label || o.value : o);
       const btn = doc.createElement('button');
       btn.type = 'button';
-      btn.className = 'ag-segmented-btn';
-      btn.setAttribute('data-ag-segment-value', optVal);
-      btn.setAttribute('aria-pressed', activeStr === optVal ? 'true' : 'false');
+      btn.className = cfg.btnClass;
+      if (cfg.role) btn.setAttribute('role', cfg.role);
+      btn.setAttribute(cfg.valueAttr, optVal);
+      btn.setAttribute(cfg.activeAttr, activeStr === optVal ? 'true' : 'false');
       btn.textContent = optLabel;
       btn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
@@ -5605,13 +5875,41 @@ function createSchemaUiController(doc, containerEl, {
         for (let j = 0; j < kids.length; j += 1) {
           const kid = kids[j];
           if (kid && typeof kid.setAttribute === 'function') {
-            kid.setAttribute('aria-pressed', kid === btn ? 'true' : 'false');
+            kid.setAttribute(cfg.activeAttr, kid === btn ? 'true' : 'false');
           }
         }
         emitChange(fieldName, optVal);
       });
       targetEl.appendChild(btn);
     }
+  }
+
+  function appendListBadge(parentEl, b) {
+    if (b === null || b === undefined) return;
+    const badgeEl = doc.createElement('span');
+    badgeEl.className = 'ag-badge';
+    if (typeof b === 'object') {
+      if (b.variant) badgeEl.setAttribute('data-variant', String(b.variant));
+      badgeEl.textContent = String(b.label !== undefined ? b.label : b.text || '');
+    } else {
+      badgeEl.textContent = String(b);
+    }
+    if (badgeEl.textContent) parentEl.appendChild(badgeEl);
+  }
+
+  function appendListActionButton(parentEl, act, defaultPayload) {
+    if (!act || !act.actionId) return;
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ag-btn';
+    if (act.variant) btn.setAttribute('data-variant', String(act.variant));
+    if (act.disabled) btn.disabled = true;
+    btn.textContent = String(act.label || act.actionLabel || 'Open');
+    btn.addEventListener('click', (ev) => {
+      if (ev && ev.isTrusted === false) return;
+      emitAction(act.actionId, act.payload !== undefined ? act.payload : defaultPayload);
+    });
+    parentEl.appendChild(btn);
   }
 
   function populateListItems(listEl, rawItems) {
@@ -5621,21 +5919,64 @@ function createSchemaUiController(doc, containerEl, {
       const item = items[i];
       const li = doc.createElement('li');
       li.className = 'ag-list-item';
-      const textSpan = doc.createElement('span');
-      textSpan.textContent = String(item && typeof item === 'object' ? item.label || item.text || '' : item);
-      li.appendChild(textSpan);
-      if (item && typeof item === 'object' && item.actionId) {
-        const btn = doc.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ag-btn';
-        btn.textContent = String(item.actionLabel || 'Open');
-        btn.addEventListener('click', (ev) => {
-          if (ev && ev.isTrusted === false) return;
-          emitAction(item.actionId, item.payload !== undefined ? item.payload : item.id);
-        });
-        li.appendChild(btn);
+      const isObj = Boolean(item && typeof item === 'object');
+      const hasRichFields = Boolean(isObj && (item.subtitle || (Array.isArray(item.badges) && item.badges.length > 0)));
+      if (hasRichFields) {
+        const bodyEl = doc.createElement('div');
+        bodyEl.className = 'ag-list-body';
+        const headEl = doc.createElement('div');
+        headEl.className = 'ag-list-head';
+        const titleSpan = doc.createElement('span');
+        titleSpan.className = 'ag-list-title';
+        titleSpan.textContent = String(item.label || item.text || '');
+        headEl.appendChild(titleSpan);
+        if (Array.isArray(item.badges)) {
+          for (let b = 0; b < item.badges.length; b += 1) {
+            appendListBadge(headEl, item.badges[b]);
+          }
+        }
+        bodyEl.appendChild(headEl);
+        if (item.subtitle) {
+          const subEl = doc.createElement('span');
+          subEl.className = 'ag-list-subtitle';
+          subEl.textContent = String(item.subtitle);
+          bodyEl.appendChild(subEl);
+        }
+        li.appendChild(bodyEl);
+      } else {
+        const textSpan = doc.createElement('span');
+        textSpan.textContent = String(isObj ? item.label || item.text || '' : item);
+        li.appendChild(textSpan);
+      }
+
+      const actions = isObj && Array.isArray(item.actions) ? item.actions : null;
+      if (actions && actions.length > 0) {
+        const actionsWrap = doc.createElement('div');
+        actionsWrap.className = 'ag-list-actions';
+        for (let a = 0; a < actions.length; a += 1) {
+          appendListActionButton(actionsWrap, actions[a], item.id);
+        }
+        li.appendChild(actionsWrap);
+      } else if (isObj && item.actionId) {
+        appendListActionButton(li, { actionId: item.actionId, label: item.actionLabel || 'Open', payload: item.payload }, item.id);
       }
       listEl.appendChild(li);
+    }
+  }
+
+  function syncFieldErrorEl(wrapperEl, ref, errorMsg) {
+    const clean = typeof errorMsg === 'string' && errorMsg.trim() ? errorMsg.trim() : '';
+    if (clean) {
+      if (!ref.errorEl) {
+        ref.errorEl = doc.createElement('span');
+        ref.errorEl.className = 'ag-field-error';
+        ref.errorEl.setAttribute('role', 'alert');
+        wrapperEl.appendChild(ref.errorEl);
+      }
+      ref.errorEl.textContent = clean;
+    } else if (ref.errorEl && ref.errorEl.parentNode) {
+      ref.errorEl.parentNode.removeChild(ref.errorEl);
+      ref.errorEl = null;
     }
   }
 
@@ -5704,6 +6045,11 @@ function createSchemaUiController(doc, containerEl, {
         if (node.placeholder !== undefined && ref.controlEl) {
           ref.controlEl.setAttribute('placeholder', String(node.placeholder));
         }
+        if (ref.controlEl && node.type === 'input') {
+          if (node.inputMode) ref.controlEl.setAttribute('inputmode', String(node.inputMode));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('inputmode');
+        }
+        syncFieldErrorEl(ref.wrapperEl, ref, node.error);
         return true;
       }
       case 'select':
@@ -5726,13 +6072,18 @@ function createSchemaUiController(doc, containerEl, {
           if (val !== undefined && val !== null) ref.controlEl.value = String(val);
         }
         return true;
-      case 'segmented': {
+      case 'segmented':
+      case 'tabs': {
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl) {
+          const isTabs = node.type === 'tabs';
+          const btnCfg = isTabs
+            ? { btnClass: 'ag-tab-btn', valueAttr: 'data-ag-tab-value', activeAttr: 'aria-selected', role: 'tab' }
+            : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
           const opts = Array.isArray(node.options) ? node.options : [];
           const optSig = JSON.stringify(opts);
           if (ref.optSig !== optSig) {
-            renderSegmentedButtons(ref.controlEl, opts, val, node.field || node.id);
+            renderOptionButtons(ref.controlEl, opts, val, node.field || node.id, btnCfg);
             ref.optSig = optSig;
           } else {
             const activeStr = val !== undefined && val !== null ? String(val) : '';
@@ -5740,10 +6091,7 @@ function createSchemaUiController(doc, containerEl, {
             for (let i = 0; i < kids.length; i += 1) {
               const kid = kids[i];
               if (kid && typeof kid.getAttribute === 'function' && typeof kid.setAttribute === 'function') {
-                kid.setAttribute(
-                  'aria-pressed',
-                  kid.getAttribute('data-ag-segment-value') === activeStr ? 'true' : 'false'
-                );
+                kid.setAttribute(btnCfg.activeAttr, kid.getAttribute(btnCfg.valueAttr) === activeStr ? 'true' : 'false');
               }
             }
           }
@@ -5761,6 +6109,8 @@ function createSchemaUiController(doc, containerEl, {
         if (ref.controlEl) {
           ref.controlEl.value = Number.isFinite(Number(node.value)) ? Number(node.value) : 0;
           ref.controlEl.max = Number.isFinite(Number(node.max)) ? Number(node.max) : 100;
+          if (node.variant) ref.controlEl.setAttribute('data-variant', String(node.variant));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         }
         return true;
       case 'section':
@@ -5785,6 +6135,7 @@ function createSchemaUiController(doc, containerEl, {
     let wrapperEl = null;
     let controlEl = null;
     let labelEl = null;
+    let errorEl = null;
     let childrenMountEl = null;
     let optSig = null;
     const stateVal = node.field ? readStateField(currentState, node.field) : node.value;
@@ -5883,6 +6234,7 @@ function createSchemaUiController(doc, containerEl, {
         controlEl = doc.createElement('input');
         controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
         controlEl.className = 'ag-input';
+        if (node.inputMode) controlEl.setAttribute('inputmode', String(node.inputMode));
         if (node.placeholder) controlEl.setAttribute('placeholder', String(node.placeholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : '';
         controlEl.addEventListener('input', () => {
@@ -5897,6 +6249,13 @@ function createSchemaUiController(doc, containerEl, {
           }
         });
         wrapperEl.appendChild(controlEl);
+        if (typeof node.error === 'string' && node.error.trim()) {
+          errorEl = doc.createElement('span');
+          errorEl.className = 'ag-field-error';
+          errorEl.setAttribute('role', 'alert');
+          errorEl.textContent = node.error.trim();
+          wrapperEl.appendChild(errorEl);
+        }
         break;
       }
       case 'textarea': {
@@ -5910,6 +6269,13 @@ function createSchemaUiController(doc, containerEl, {
           emitChange(node.field || node.id, controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
+        if (typeof node.error === 'string' && node.error.trim()) {
+          errorEl = doc.createElement('span');
+          errorEl.className = 'ag-field-error';
+          errorEl.setAttribute('role', 'alert');
+          errorEl.textContent = node.error.trim();
+          wrapperEl.appendChild(errorEl);
+        }
         break;
       }
       case 'select': {
@@ -5933,16 +6299,23 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'segmented': {
+      case 'segmented':
+      case 'tabs': {
+        const isTabs = node.type === 'tabs';
         ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('div');
-        controlEl.className = 'ag-segmented';
-        controlEl.setAttribute('role', 'group');
-        controlEl.setAttribute('data-ag-segmented', '1');
+        controlEl.className = isTabs ? 'ag-tabs' : 'ag-segmented';
+        controlEl.setAttribute('role', isTabs ? 'tablist' : 'group');
+        controlEl.setAttribute(isTabs ? 'data-ag-tabs' : 'data-ag-segmented', '1');
         if (node.label) controlEl.setAttribute('aria-label', String(node.label));
         const opts = Array.isArray(node.options) ? node.options : [];
         optSig = JSON.stringify(opts);
-        renderSegmentedButtons(controlEl, opts, stateVal, node.field || node.id);
+        renderOptionButtons(controlEl, opts, stateVal, node.field || node.id, {
+          btnClass: isTabs ? 'ag-tab-btn' : 'ag-segmented-btn',
+          valueAttr: isTabs ? 'data-ag-tab-value' : 'data-ag-segment-value',
+          activeAttr: isTabs ? 'aria-selected' : 'aria-pressed',
+          role: isTabs ? 'tab' : null,
+        });
         wrapperEl.appendChild(controlEl);
         break;
       }
@@ -5964,6 +6337,7 @@ function createSchemaUiController(doc, containerEl, {
         ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('progress');
         controlEl.className = 'ag-progress';
+        if (node.variant) controlEl.setAttribute('data-variant', String(node.variant));
         controlEl.value = Number.isFinite(Number(node.value)) ? Number(node.value) : 0;
         controlEl.max = Number.isFinite(Number(node.max)) ? Number(node.max) : 100;
         wrapperEl.appendChild(controlEl);
@@ -5986,6 +6360,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl,
         controlEl,
         labelEl,
+        errorEl,
         childrenMountEl,
         optSig,
       });
@@ -6062,9 +6437,23 @@ function createSchemaUiController(doc, containerEl, {
   const rootEl = buildNodeElement(currentTree);
   containerEl.appendChild(rootEl);
 
+  let lastUpdateSignature = null;
+  try {
+    lastUpdateSignature = JSON.stringify({ tree: currentTree, state: currentState });
+  } catch (_e) {}
+
   function update(nextTree, nextState) {
+    const resolvedState = nextState && typeof nextState === 'object' ? { ...nextState } : currentState;
+    const resolvedTree = nextTree || currentTree;
+    let nextSignature = null;
+    try {
+      nextSignature = JSON.stringify({ tree: resolvedTree, state: resolvedState });
+    } catch (_e) {}
+    if (nextSignature !== null && nextSignature === lastUpdateSignature) {
+      return;
+    }
     if (nextState && typeof nextState === 'object') {
-      currentState = { ...nextState };
+      currentState = resolvedState;
     }
     if (nextTree) {
       const check = validateUiTree(nextTree);
@@ -6084,6 +6473,7 @@ function createSchemaUiController(doc, containerEl, {
     } else {
       syncVisibilityAndDisabled(currentTree);
     }
+    lastUpdateSignature = nextSignature;
   }
 
   function getState() {
@@ -6430,6 +6820,29 @@ const TOAST_CSS = `
 .ag-toast-btn:hover {
   background: var(--ag-surface-hover, rgba(255, 255, 255, 0.11));
 }
+.ag-dialog-details {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--ag-text-muted, #94a3b8);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ag-dialog-code {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09));
+  background: var(--ag-input-bg, rgba(9, 12, 18, 0.78));
+  color: var(--ag-text, #f1f5f9);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 @media (prefers-reduced-motion: reduce) {
   .ag-toast { animation: none; }
   .ag-toast-close, .ag-toast-btn { transition: none; }
@@ -6675,6 +7088,30 @@ function createToastAndDialogManager(
         body.appendChild(msg);
       }
 
+      if (mode === 'confirm' && opts.details !== undefined && opts.details !== null) {
+        const detailItems = Array.isArray(opts.details) ? opts.details : [String(opts.details)];
+        const filtered = detailItems.map((d) => String(d || '').trim()).filter(Boolean);
+        if (filtered.length > 0) {
+          const list = doc.createElement('ul');
+          list.className = 'ag-dialog-details';
+          for (let i = 0; i < filtered.length; i += 1) {
+            const li = doc.createElement('li');
+            li.textContent = filtered[i];
+            list.appendChild(li);
+          }
+          body.appendChild(list);
+        }
+      }
+
+      if (mode === 'confirm' && typeof opts.codeBlock === 'string' && opts.codeBlock) {
+        const pre = doc.createElement('pre');
+        pre.className = 'ag-dialog-code';
+        const code = doc.createElement('code');
+        code.textContent = opts.codeBlock;
+        pre.appendChild(code);
+        body.appendChild(pre);
+      }
+
       let inputEl = null;
       if (mode === 'prompt') {
         inputEl = doc.createElement('input');
@@ -6708,7 +7145,13 @@ function createToastAndDialogManager(
       confirmBtn.type = 'button';
       confirmBtn.className = 'ag-btn';
       confirmBtn.setAttribute('data-ag-dialog-confirm', '1');
-      confirmBtn.setAttribute('data-variant', opts.destructive ? 'danger' : 'primary');
+      const confirmVariant =
+        opts.destructive || opts.variant === 'danger'
+          ? 'danger'
+          : opts.variant === 'warning'
+            ? 'warning'
+            : 'primary';
+      confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = String(opts.confirmLabel || 'OK');
       confirmBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
@@ -6831,6 +7274,8 @@ const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _ReflectApply = Reflect.apply;
 
@@ -6891,11 +7336,35 @@ function copyArrayPlain(src) {
 
 function createServiceBus({ onServiceRegistryChange = null } = {}) {
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
+  const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>
 
   function notifyChange(serviceName, action) {
     if (typeof onServiceRegistryChange === 'function') {
       try {
         onServiceRegistryChange(serviceName, action);
+      } catch (_e) {}
+    }
+    const set = _MapGet(serviceListeners, serviceName);
+    if (!set) return;
+    const rec = _MapGet(services, serviceName) || null;
+    const listeners = [];
+    _SetForEach(set, (entry) => {
+      pushSafe(listeners, entry);
+    });
+    for (let i = 0; i < listeners.length; i += 1) {
+      const entry = listeners[i];
+      const available = !!(rec && isCallerAllowed(rec.providerPluginId, entry.callerPluginId, rec.allowedCallers));
+      if (!available && action === 'provide') continue;
+      try {
+        entry.cb(
+          _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              serviceName,
+              available,
+              action,
+            })
+          )
+        );
       } catch (_e) {}
     }
   }
@@ -6944,10 +7413,12 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       throw new _Error(`ERR_SERVICE_ALREADY_PROVIDED:${serviceName}`);
     }
 
-    // Runtime opts.allowedCallers may only narrow (never widen) manifest-declared allowedCallers
+    // Runtime opts.allowedCallers may only narrow (never widen) manifest-declared allowedCallers;
+    // visibility: 'host-only' narrows allowedCallers explicitly to [].
     const rawManifestCallers = getOwn(declaredEntry, 'allowedCallers');
     const manifestCallers = _ArrayIsArray(rawManifestCallers) ? copyArrayPlain(rawManifestCallers) : [];
-    const rawOptCallers = getOwn(opts, 'allowedCallers');
+    const optVisibility = getOwn(opts, 'visibility');
+    const rawOptCallers = optVisibility === 'host-only' ? [] : getOwn(opts, 'allowedCallers');
     let allowedCallers;
     if (declaredEntry) {
       if (_ArrayIsArray(rawOptCallers)) {
@@ -7070,6 +7541,84 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     return shadowThenableDeep(sanitizeBusPayload(ret));
   }
 
+  function onDidChange(callerPluginId, serviceName, cb) {
+    if (typeof serviceName !== 'string' || !serviceName) {
+      throw new _Error('ERR_INVALID_SERVICE_NAME');
+    }
+    if (typeof cb !== 'function') {
+      throw new _Error('ERR_INVALID_SERVICE_LISTENER');
+    }
+    let set = _MapGet(serviceListeners, serviceName);
+    if (!set) {
+      set = new _Set();
+      _MapSet(serviceListeners, serviceName, set);
+    }
+    const entry = { callerPluginId, cb };
+    _SetAdd(set, entry);
+    return () => {
+      const curSet = _MapGet(serviceListeners, serviceName);
+      if (!curSet) return;
+      _SetDelete(curSet, entry);
+      if (curSet.size === 0) {
+        _MapDelete(serviceListeners, serviceName);
+      }
+    };
+  }
+
+  function whenReady(callerPluginId, serviceName, opts) {
+    if (typeof serviceName !== 'string' || !serviceName) {
+      throw new _Error('ERR_INVALID_SERVICE_NAME');
+    }
+    if (has(callerPluginId, serviceName)) {
+      const p = new _Promise((resolve) => resolve(true));
+      return hardenReturnedPromise(p);
+    }
+    const rawSignal = getOwn(opts, 'signal');
+    if (rawSignal && rawSignal.aborted) {
+      const p = new _Promise((resolve) => resolve(false));
+      return hardenReturnedPromise(p);
+    }
+    const rawTimeout = Number(getOwn(opts, 'timeoutMs'));
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
+    const p = new _Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      let unsub = null;
+      const cleanup = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (typeof unsub === 'function') {
+          try {
+            unsub();
+          } catch (_e) {}
+          unsub = null;
+        }
+        if (rawSignal && typeof rawSignal.removeEventListener === 'function') {
+          try {
+            rawSignal.removeEventListener('abort', onAbort);
+          } catch (_e) {}
+        }
+      };
+      const finish = (ready) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(!!ready);
+      };
+      const onAbort = () => finish(false);
+      unsub = onDidChange(callerPluginId, serviceName, (ev) => {
+        if (ev && ev.available) finish(true);
+      });
+      if (rawSignal && typeof rawSignal.addEventListener === 'function') {
+        rawSignal.addEventListener('abort', onAbort, { once: true });
+      }
+      timer = setTimeout(() => finish(false), timeoutMs);
+    });
+    return hardenReturnedPromise(p);
+  }
+
   function getInternalService(serviceName) {
     return _MapGet(services, serviceName) || null;
   }
@@ -7085,6 +7634,20 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       _MapDelete(services, toRemove[i]);
       notifyChange(toRemove[i], 'dispose');
     }
+    const listenerTopics = [];
+    _MapForEach(serviceListeners, (set, svcName) => {
+      const dead = [];
+      _SetForEach(set, (entry) => {
+        if (entry.callerPluginId === pluginId) pushSafe(dead, entry);
+      });
+      for (let i = 0; i < dead.length; i += 1) {
+        _SetDelete(set, dead[i]);
+      }
+      if (set.size === 0) pushSafe(listenerTopics, svcName);
+    });
+    for (let i = 0; i < listenerTopics.length; i += 1) {
+      _MapDelete(serviceListeners, listenerTopics[i]);
+    }
   }
 
   return _ObjectFreeze({
@@ -7092,6 +7655,8 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     has,
     list,
     call,
+    onDidChange,
+    whenReady,
     getInternalService,
     disposePlugin,
   });
@@ -7599,6 +8164,70 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return resolvePersistenceMode();
       },
 
+      has(key) {
+        return runStorageOp(() => {
+          assertValidKey(key);
+          const rec = _MapGet(bucket.map, key);
+          if (!rec) return false;
+          if (rec.exp !== null && rec.exp <= _DateNow()) {
+            _MapDelete(bucket.map, key);
+            return persistBucketDurable(pluginId, bucket, false);
+          }
+          return true;
+        });
+      },
+
+      getQuota() {
+        return runStorageOp(() => {
+          const now = _DateNow();
+          const expired = [];
+          const liveObj = {};
+          let keyCount = 0;
+          _MapForEach(bucket.map, (rec, k) => {
+            if (rec.exp !== null && rec.exp <= now) {
+              expired[expired.length] = k;
+            } else {
+              liveObj[k] = rec;
+              keyCount += 1;
+            }
+          });
+          const serialized = _JSONStringify(liveObj) || '{}';
+          const usedBytes = serialized.length;
+          const remainingBytes = usedBytes >= maxBytes ? 0 : maxBytes - usedBytes;
+          const summary = { usedBytes, maxBytes, remainingBytes, keyCount };
+          if (expired.length > 0) {
+            for (let i = 0; i < expired.length; i += 1) {
+              _MapDelete(bucket.map, expired[i]);
+            }
+            return persistBucketDurable(pluginId, bucket, summary);
+          }
+          return summary;
+        });
+      },
+
+      compareAndSet(key, expectedValue, nextValue, opts = {}) {
+        return runStorageOp(() => {
+          assertValidKey(key);
+          const now = _DateNow();
+          const rec = _MapGet(bucket.map, key);
+          let currentLive = undefined;
+          if (rec) {
+            if (rec.exp !== null && rec.exp <= now) {
+              _MapDelete(bucket.map, key);
+            } else {
+              currentLive = sanitizeBusPayload(rec.v);
+            }
+          }
+          const cleanExpected = expectedValue === undefined ? undefined : sanitizeBusPayload(expectedValue);
+          const curJson = currentLive === undefined ? undefined : _JSONStringify(currentLive);
+          const expJson = cleanExpected === undefined ? undefined : _JSONStringify(cleanExpected);
+          if (curJson !== expJson) {
+            throw new _Error('ERR_STORAGE_CONFLICT');
+          }
+          return applyBatchWrite([[key, nextValue]], opts);
+        });
+      },
+
       onDidChange(cb) {
         assertActive();
         if (typeof cb !== 'function') throw new _Error('ERR_INVALID_STORAGE_LISTENER');
@@ -7626,6 +8255,314 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
 
 module.exports = {
   createStorageV3,
+};
+
+  },
+  "./security-redactor.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Primordial-safe Security Redactor for AddonContextV3 `ctx.security.redactText` (v3.5.0 — SOLID #0).
+ *
+ * Redacts Bearer/Basic credentials, sensitive HTTP header values, embedded URL
+ * userinfo (`https://user:pass@host`), sensitive URL query parameters (including
+ * encoded separators), JWT tokens, and common API token prefixes without ReDoS.
+ */
+
+const _String = String;
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _StringReplace = Function.prototype.call.bind(String.prototype.replace);
+
+const REDACTED_MARKER = '[REDACTED]';
+const MAX_REDACT_INPUT_CHARS = 65536;
+
+const BEARER_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,512}/gi;
+const HEADER_SECRET_RE = /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token)\s*:\s*[^\r\n]{1,512}/gi;
+const URL_CRED_RE = /\b(https?:\/\/)([^\s/@:?#]{1,128}):([^\s/@?#]{1,256})@/gi;
+const QUERY_SECRET_RE =
+  /([?&]|%3[fF]|%26)(api[_-]?key|token|access[_-]?token|refresh[_-]?token|secret|password|passwd|auth|key)(?:=|%3[dD])([^&#\s]{1,512})/gi;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/g;
+const KNOWN_TOKEN_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{12,128}|AIza[0-9A-Za-z_-]{20,64}|ghp_[A-Za-z0-9]{20,100}|xox[baprs]-[A-Za-z0-9-]{10,128})\b/g;
+
+function redactSensitiveText(input) {
+  if (input === null || input === undefined) return '';
+  let text = _String(input);
+  if (text.length > MAX_REDACT_INPUT_CHARS) {
+    text = _StringSlice(text, 0, MAX_REDACT_INPUT_CHARS);
+  }
+  text = _StringReplace(text, BEARER_BASIC_RE, (_m, scheme) => `${scheme} ${REDACTED_MARKER}`);
+  text = _StringReplace(text, HEADER_SECRET_RE, (_m, name) => `${name}: ${REDACTED_MARKER}`);
+  text = _StringReplace(text, URL_CRED_RE, (_m, proto) => `${proto}${REDACTED_MARKER}:${REDACTED_MARKER}@`);
+  text = _StringReplace(text, QUERY_SECRET_RE, (_m, sep, keyName) => `${sep}${keyName}=${REDACTED_MARKER}`);
+  text = _StringReplace(text, JWT_RE, REDACTED_MARKER);
+  text = _StringReplace(text, KNOWN_TOKEN_PREFIX_RE, REDACTED_MARKER);
+  return text;
+}
+
+module.exports = {
+  REDACTED_MARKER,
+  redactSensitiveText,
+};
+
+  },
+  "./browser-io.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Sandboxed Browser IO Helper for AddonContextV3 (`clipboard`, `files`, `env.openExternal`) (v3.5.0 — SOLID #0).
+ *
+ * - Encapsulates `navigator.clipboard`, `Blob`/`URL.createObjectURL` downloads, and
+ *   hidden `<input type="file">` reads inside the host kernel so plugins never touch
+ *   `document.body` or raw browser globals directly.
+ * - Primordial-safe & prototype-pollution resilient.
+ */
+
+const { makeResolvedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
+
+const _String = String;
+const _Number = Number;
+const _NumberIsFinite = Number.isFinite;
+const _MathMin = Math.min;
+const _MathMax = Math.max;
+const _ObjectFreeze = Object.freeze;
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringReplace = Function.prototype.call.bind(String.prototype.replace);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _URL = typeof URL === 'function' ? URL : null;
+
+const MAX_CLIPBOARD_BYTES = 262144;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const SAFE_FILENAME_CHARS_RE = /[^a-zA-Z0-9._-]+/g;
+
+function sanitizeDownloadFilename(rawName) {
+  const base = typeof rawName === 'string' ? _StringTrim(rawName) : '';
+  const cleaned = _StringReplace(base, SAFE_FILENAME_CHARS_RE, '_').replace(/^\.+/, '');
+  const capped = _StringSlice(cleaned || 'export.json', 0, 128);
+  return capped || 'export.json';
+}
+
+function estimateUtf8Length(str) {
+  try {
+    if (typeof TextEncoder === 'function') {
+      return new TextEncoder().encode(str).length;
+    }
+  } catch (_e) {}
+  return str.length * 2;
+}
+
+function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
+  function writeClipboardText(text) {
+    assertActive();
+    if (typeof text !== 'string') {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' });
+    }
+    if (estimateUtf8Length(text) > MAX_CLIPBOARD_BYTES) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_TEXT_TOO_LARGE' });
+    }
+    if (hostBridge && typeof hostBridge.writeClipboardText === 'function') {
+      return invokePromiseSafe(
+        () => hostBridge.writeClipboardText(text),
+        undefined,
+        () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+      );
+    }
+    const navClip = win && win.navigator && win.navigator.clipboard;
+    if (!navClip || typeof navClip.writeText !== 'function') {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' });
+    }
+    return invokePromiseSafe(
+      () => navClip.writeText(text),
+      () => ({ ok: true, reason: null }),
+      () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+    );
+  }
+
+  function openExternal(rawUrl) {
+    assertActive();
+    const UrlCtor = _URL || (win && win.URL) || null;
+    if (!UrlCtor) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+    }
+    let parsed;
+    try {
+      parsed = new UrlCtor(typeof rawUrl === 'string' ? _StringTrim(rawUrl) : '');
+    } catch (_err) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+    }
+    if (hostBridge && typeof hostBridge.openExternal === 'function') {
+      return invokePromiseSafe(
+        () => hostBridge.openExternal(parsed.href),
+        undefined,
+        () => ({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' })
+      );
+    }
+    if (!win || typeof win.open !== 'function') {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+    }
+    try {
+      win.open(parsed.href, '_blank', 'noopener,noreferrer');
+      return makeResolvedPromise({ ok: true, reason: null });
+    } catch (_e) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+    }
+  }
+
+  function exportText({ filename = 'export.json', content = '', mimeType = 'application/json;charset=utf-8' } = {}) {
+    assertActive();
+    if (typeof content !== 'string') {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_FILE_CONTENT' });
+    }
+    if (estimateUtf8Length(content) > MAX_FILE_BYTES) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_TOO_LARGE' });
+    }
+    const BlobCtor = (win && win.Blob) || (typeof Blob === 'function' ? Blob : null);
+    const UrlApi = (win && win.URL) || (typeof URL === 'function' ? URL : null);
+    if (!doc || typeof doc.createElement !== 'function' || !BlobCtor || !UrlApi || typeof UrlApi.createObjectURL !== 'function') {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' });
+    }
+    const safeName = sanitizeDownloadFilename(filename);
+    const safeMime = typeof mimeType === 'string' && mimeType.trim() ? mimeType.trim() : 'text/plain;charset=utf-8';
+    const blob = new BlobCtor([content], { type: safeMime });
+    const objUrl = UrlApi.createObjectURL(blob);
+    const anchor = doc.createElement('a');
+    anchor.setAttribute('href', objUrl);
+    anchor.setAttribute('download', safeName);
+    anchor.setAttribute('data-addon-host-ignore', 'true');
+    if (anchor.style) anchor.style.display = 'none';
+    const parent = doc.body || doc.documentElement;
+    try {
+      if (parent && typeof parent.appendChild === 'function') {
+        parent.appendChild(anchor);
+      }
+      if (typeof anchor.click === 'function') {
+        anchor.click();
+      }
+      return makeResolvedPromise({ ok: true, filename: safeName, reason: null });
+    } catch (_err) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_FAILED' });
+    } finally {
+      try {
+        if (anchor.parentNode && typeof anchor.parentNode.removeChild === 'function') {
+          anchor.parentNode.removeChild(anchor);
+        }
+      } catch (_rmErr) {}
+      try {
+        if (typeof UrlApi.revokeObjectURL === 'function') {
+          UrlApi.revokeObjectURL(objUrl);
+        }
+      } catch (_revErr) {}
+    }
+  }
+
+  function readFileAsText(file) {
+    if (file && typeof file.text === 'function') {
+      return file.text();
+    }
+    const FileReaderCtor = (win && win.FileReader) || (typeof FileReader === 'function' ? FileReader : null);
+    if (!FileReaderCtor) {
+      return _Promise.reject(new Error('ERR_FILE_READ_UNAVAILABLE'));
+    }
+    return new _Promise((resolve, reject) => {
+      const reader = new FileReaderCtor();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => reject(new Error('ERR_FILE_READ_FAILED'));
+      reader.readAsText(file);
+    });
+  }
+
+  function importText({ accept = '.json,application/json,text/plain', maxBytes = 262144 } = {}) {
+    assertActive();
+    if (!doc || typeof doc.createElement !== 'function') {
+      return makeResolvedPromise({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_UNAVAILABLE' });
+    }
+    const rawLimit = _Number(maxBytes);
+    const limit = _NumberIsFinite(rawLimit) && rawLimit > 0 ? _MathMin(MAX_FILE_BYTES, _MathMax(1024, rawLimit)) : 262144;
+    const input = doc.createElement('input');
+    input.type = 'file';
+    input.accept = typeof accept === 'string' && accept.trim() ? accept.trim() : '.json,application/json,text/plain';
+    input.setAttribute('data-addon-host-ignore', 'true');
+    if (input.style) input.style.display = 'none';
+    const parent = doc.body || doc.documentElement;
+
+    return hardenReturnedPromise(
+      new _Promise((resolve) => {
+        let settled = false;
+        const finish = (out) => {
+          if (settled) return;
+          settled = true;
+          try {
+            if (input.parentNode && typeof input.parentNode.removeChild === 'function') {
+              input.parentNode.removeChild(input);
+            }
+          } catch (_rmErr) {}
+          resolve(shadowThenableOnResolvedValue(out));
+        };
+
+        input.addEventListener('cancel', () => {
+          finish({ ok: false, cancelled: true, reason: 'ERR_FILE_IMPORT_CANCELLED' });
+        });
+
+        input.addEventListener('change', () => {
+          const file = input.files && input.files[0] ? input.files[0] : null;
+          if (!file) {
+            finish({ ok: false, cancelled: true, reason: 'ERR_FILE_IMPORT_CANCELLED' });
+            return;
+          }
+          const size = _NumberIsFinite(_Number(file.size)) ? _Number(file.size) : 0;
+          if (size > limit) {
+            finish({ ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' });
+            return;
+          }
+          invokePromiseSafe(
+            () => readFileAsText(file),
+            (text) => {
+              const safeText = typeof text === 'string' ? text : '';
+              if (estimateUtf8Length(safeText) > limit) {
+                return { ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' };
+              }
+              return {
+                ok: true,
+                cancelled: false,
+                name: typeof file.name === 'string' ? file.name : '',
+                size,
+                text: safeText,
+                reason: null,
+              };
+            },
+            () => ({ ok: false, cancelled: false, reason: 'ERR_FILE_READ_FAILED' })
+          ).then(finish);
+        });
+
+        try {
+          if (parent && typeof parent.appendChild === 'function') {
+            parent.appendChild(input);
+          }
+          if (typeof input.click === 'function') {
+            input.click();
+          } else {
+            finish({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_UNAVAILABLE' });
+          }
+        } catch (_clickErr) {
+          finish({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' });
+        }
+      })
+    );
+  }
+
+  return _ObjectFreeze({
+    writeClipboardText,
+    openExternal,
+    exportText,
+    importText,
+  });
+}
+
+module.exports = {
+  sanitizeDownloadFilename,
+  createBrowserIo,
 };
 
   },
@@ -7700,6 +8637,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
 const _ReflectApply = Reflect.apply;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -7926,8 +8864,32 @@ function createStatusItemRegistry(
       throw new _Error('ERR_INVALID_STATUS_ITEM_ID');
     }
     const id = _StringTrim(rawId);
+    const rawSurfaces = getOwn(spec, 'surfaces');
+    if (_ArrayIsArray(rawSurfaces) && rawSurfaces.length > 0) {
+      let allowedOnSurface = false;
+      for (let i = 0; i < rawSurfaces.length; i += 1) {
+        if (rawSurfaces[i] === surface) {
+          allowedOnSurface = true;
+          break;
+        }
+      }
+      if (!allowedOnSurface) {
+        return _ObjectFreeze({
+          id,
+          update() {},
+          dispose() {},
+        });
+      }
+    }
     const key = `${pluginId}:${id}`;
-    const rawLabel = getOwn(spec, 'label');
+    const rawGetLabel = getOwn(spec, 'getLabel');
+    let rawLabel = getOwn(spec, 'label');
+    if (typeof rawGetLabel === 'function') {
+      try {
+        const dyn = rawGetLabel();
+        if (typeof dyn === 'string' && _StringTrim(dyn)) rawLabel = dyn;
+      } catch (_e) {}
+    }
     const rawIcon = getOwn(spec, 'icon');
     const rawTooltip = getOwn(spec, 'tooltip');
     const rawBadge = getOwn(spec, 'badge');
@@ -7940,13 +8902,63 @@ function createStatusItemRegistry(
     record.pluginId = pluginId;
     record.id = id;
     record.label = _String(rawLabel || id);
+    record.getLabel = typeof rawGetLabel === 'function' ? rawGetLabel : null;
     record.icon = typeof rawIcon === 'string' ? rawIcon : '';
     record.tooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
     record.badge = rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : '';
     record.align = rawAlign === 'left' ? 'left' : 'right';
     record.priority = rawPriority !== undefined && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
     record.onClick = typeof rawOnClick === 'function' ? rawOnClick : null;
+    record.unsubLocale = null;
     _MapSet(itemsByKey, key, record);
+
+    const pushItemPatch = () => {
+      const del = _MapGet(delegatedByKey, key);
+      const delUpdateFn = getOwn(del, 'update');
+      const patchObj = {
+        label: record.label,
+        icon: record.icon,
+        tooltip: record.tooltip,
+        badge: record.badge,
+        priority: record.priority,
+      };
+      if (typeof delUpdateFn === 'function') {
+        try {
+          delUpdateFn(patchObj);
+          return;
+        } catch (_e) {}
+      }
+      const activeSvc = getDelegatedService();
+      const updateFn = getOwn(activeSvc, 'updateItem');
+      if (typeof updateFn === 'function') {
+        try {
+          const updateArgs = [];
+          defineSafeDataProp(updateArgs, 0, pluginId);
+          defineSafeDataProp(updateArgs, 1, id);
+          defineSafeDataProp(updateArgs, 2, patchObj);
+          _ReflectApply(updateFn, activeSvc, updateArgs);
+        } catch (_e) {}
+      } else {
+        renderFallbackItems();
+      }
+    };
+
+    if (record.getLabel && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+      try {
+        record.unsubLocale = themeAndI18n.onLocaleDidChange(() => {
+          if (!_MapHas(itemsByKey, key) || !record.getLabel) return;
+          try {
+            const next = record.getLabel();
+            if (typeof next === 'string' && _StringTrim(next) && next !== record.label) {
+              record.label = next;
+              pushItemPatch();
+            }
+          } catch (_e) {}
+        });
+      } catch (_e) {
+        record.unsubLocale = null;
+      }
+    }
 
     const svc = getDelegatedService();
     if (svc) {
@@ -7988,29 +9000,17 @@ function createStatusItemRegistry(
         if (pPriority !== undefined && _NumberIsFinite(_Number(pPriority))) {
           record.priority = _Number(pPriority);
         }
-        const activeSvc = getDelegatedService();
-        const updateFn = getOwn(activeSvc, 'updateItem');
-        if (typeof updateFn === 'function') {
-          try {
-            const updateArgs = [];
-            defineSafeDataProp(updateArgs, 0, pluginId);
-            defineSafeDataProp(updateArgs, 1, id);
-            defineSafeDataProp(updateArgs, 2, {
-              label: record.label,
-              icon: record.icon,
-              tooltip: record.tooltip,
-              badge: record.badge,
-              priority: record.priority,
-            });
-            _ReflectApply(updateFn, activeSvc, updateArgs);
-          } catch (_e) {}
-        } else {
-          renderFallbackItems();
-        }
+        pushItemPatch();
       },
       dispose() {
         if (!_MapHas(itemsByKey, key)) return;
         _MapDelete(itemsByKey, key);
+        if (typeof record.unsubLocale === 'function') {
+          try {
+            record.unsubLocale();
+          } catch (_e) {}
+          record.unsubLocale = null;
+        }
         const del = _MapGet(delegatedByKey, key);
         _MapDelete(delegatedByKey, key);
         const disposeFn = getOwn(del, 'dispose');
@@ -8072,7 +9072,14 @@ function createStatusItemRegistry(
     });
     for (let i = 0; i < toRemove.length; i += 1) {
       const key = toRemove[i];
+      const rec = _MapGet(itemsByKey, key);
       _MapDelete(itemsByKey, key);
+      if (rec && typeof rec.unsubLocale === 'function') {
+        try {
+          rec.unsubLocale();
+        } catch (_e) {}
+        rec.unsubLocale = null;
+      }
       const del = _MapGet(delegatedByKey, key);
       _MapDelete(delegatedByKey, key);
       const disposeFn = getOwn(del, 'dispose');
@@ -8532,7 +9539,7 @@ function reconcileGroupChildren(grp, desiredButtons) {
 function createSectionActionRegistry(
   doc,
   win,
-  { uiSectionTargets = {}, themeAndI18n = null, extraNoTranslateAttributes = [] } = {}
+  { uiSectionTargets = {}, themeAndI18n = null, extraNoTranslateAttributes = [], surface = 'desktop' } = {}
 ) {
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
   const items = new _Map(); // key (`${pluginId}:${id}`) -> record
@@ -8541,6 +9548,7 @@ function createSectionActionRegistry(
   let syncTimer = null;
   let styleEl = null;
   let unsubTheme = null;
+  let unsubLocale = null;
   let disposed = false;
 
   function ensureStyle() {
@@ -8835,6 +9843,33 @@ function createSectionActionRegistry(
     } catch (_e) {}
   }
 
+  if (themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+    try {
+      unsubLocale = themeAndI18n.onLocaleDidChange(() => {
+        if (disposed) return;
+        let changed = false;
+        for (const rec of _MapValues(items)) {
+          if (typeof rec.getLabel !== 'function') continue;
+          try {
+            const next = rec.getLabel();
+            if (typeof next === 'string' && next.trim() && next.trim() !== rec.label) {
+              rec.label = next.trim();
+              changed = true;
+            }
+          } catch (_e) {}
+        }
+        if (changed) syncDomNow();
+      });
+    } catch (_e) {
+      unsubLocale = null;
+    }
+  }
+
+  function hasTarget(targetId) {
+    if (typeof targetId !== 'string' || !targetId.trim()) return false;
+    return Object.prototype.hasOwnProperty.call(targetsConfig, targetId.trim());
+  }
+
   function registerSectionAction(pluginId, spec = {}) {
     if (!spec || typeof spec !== 'object') {
       throw new Error('ERR_INVALID_SECTION_ACTION_SPEC');
@@ -8847,7 +9882,22 @@ function createSectionActionRegistry(
     if (!target || !SAFE_TARGET_ID_RE.test(target)) {
       throw new Error('ERR_INVALID_SECTION_ACTION_TARGET');
     }
-    const label = typeof spec.label === 'string' && spec.label.trim() ? spec.label.trim() : '';
+    if (_ArrayIsArray(spec.surfaces) && spec.surfaces.length > 0 && !spec.surfaces.includes(surface)) {
+      return _ObjectFreeze({
+        id,
+        target,
+        update() {},
+        dispose() {},
+      });
+    }
+    const getLabelFn = typeof spec.getLabel === 'function' ? spec.getLabel : null;
+    let label = typeof spec.label === 'string' && spec.label.trim() ? spec.label.trim() : '';
+    if (getLabelFn) {
+      try {
+        const dyn = getLabelFn();
+        if (typeof dyn === 'string' && dyn.trim()) label = dyn.trim();
+      } catch (_e) {}
+    }
     if (!label) {
       throw new Error('ERR_INVALID_SECTION_ACTION_LABEL');
     }
@@ -8860,6 +9910,7 @@ function createSectionActionRegistry(
       id,
       target,
       label,
+      getLabel: getLabelFn,
       icon: typeof spec.icon === 'string' ? spec.icon : '',
       tooltip: typeof spec.tooltip === 'string' ? spec.tooltip : '',
       badge: spec.badge !== undefined && spec.badge !== null ? _String(spec.badge) : null,
@@ -8948,6 +9999,12 @@ function createSectionActionRegistry(
       } catch (_e) {}
       unsubTheme = null;
     }
+    if (typeof unsubLocale === 'function') {
+      try {
+        unsubLocale();
+      } catch (_e) {}
+      unsubLocale = null;
+    }
     items.clear();
     for (const target of _ArrayFrom(mountedGroups.keys())) {
       removeGroupForTarget(target);
@@ -8964,6 +10021,7 @@ function createSectionActionRegistry(
     registerSectionAction,
     listSectionActions,
     invokeSectionAction,
+    hasTarget,
     syncDomNow,
     disposePlugin,
     dispose,
@@ -9253,8 +10311,22 @@ module.exports = {
 
 const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
-const { makeResolvedPromise, safeResolveAndThen } = require('./promise-safe');
+const { evaluateNetRequest } = require('../../core/net-policy');
+const { redactSensitiveText } = require('./security-redactor');
+const { createBrowserIo } = require('./browser-io');
+const {
+  _Promise,
+  hardenReturnedPromise,
+  makeResolvedPromise,
+  makeRejectedPromise,
+  observeAsyncValue,
+  safeResolveAndThen,
+  shadowThenableOnResolvedValue,
+} = require('./promise-safe');
 
+const _String = String;
+const _DateNow = Date.now;
+const _JSONParse = JSON.parse;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
@@ -9262,6 +10334,8 @@ const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ReflectApply = Reflect.apply;
 const _ArrayIsArray = Array.isArray;
+const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _Set = Set;
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
@@ -9300,6 +10374,37 @@ function getOwn(obj, key) {
 // NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
 const v3EscapeStack = [];
 let v3OverlaySeq = 0;
+let v3NetReqSeq = 0;
+
+function attachNonEnumerableMethod(target, name, fn) {
+  const desc = _ObjectCreate(null);
+  desc.value = fn;
+  desc.enumerable = false;
+  desc.configurable = true;
+  desc.writable = true;
+  _ObjectDefineProperty(target, name, desc);
+}
+
+function decorateNetResponse(res) {
+  if (!res || typeof res !== 'object') return res;
+  const out = {};
+  const keys = _ObjectKeys(res);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    defineSafeDataProp(out, k, res[k]);
+  }
+  shadowThenableOnResolvedValue(out);
+  attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
+  attachNonEnumerableMethod(out, 'json', () => {
+    try {
+      const parsed = _JSONParse(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : ''));
+      return makeResolvedPromise(shadowThenableOnResolvedValue(parsed));
+    } catch (err) {
+      return makeRejectedPromise(err);
+    }
+  });
+  return out;
+}
 
 const MODAL_BACKDROP_STYLE_ATTR = 'data-addon-host-v3-backdrop';
 const MODAL_BACKDROP_CSS = `
@@ -9362,6 +10467,8 @@ function createAddonContextV3({
   win,
   pluginMeta,
   surface = 'desktop',
+  hostVersion = '3.5.0',
+  uiAnchors = {},
   hostBridge = null,
   extraNoTranslateAttributes = [],
   styleManager,
@@ -9386,12 +10493,17 @@ function createAddonContextV3({
   writeConfigScope,
   refreshConfigScope,
   invokeConfigAction,
+  listConfigBackups,
+  restoreConfigBackup,
   hasConfigBridge,
   frozenConfigScopes,
   hasSettingsBridge,
   getSettings,
   onSettingsChange,
   saveSettings,
+  onSecretsChange,
+  emitSecretsChange,
+  openHostBridgeDialog,
   assertActive,
   addDisposer,
   disposeSelf,
@@ -9489,6 +10601,24 @@ function createAddonContextV3({
     });
   }
 
+  const browserIo = createBrowserIo(doc, win, { hostBridge, assertActive });
+  const activeTimeouts = new _Set();
+  const activeIntervals = new _Set();
+  addDisposer(() => {
+    _SetForEach(activeTimeouts, (tid) => {
+      try {
+        clearTimeout(tid);
+      } catch (_e) {}
+    });
+    _SetClear(activeTimeouts);
+    _SetForEach(activeIntervals, (iid) => {
+      try {
+        clearInterval(iid);
+      } catch (_e) {}
+    });
+    _SetClear(activeIntervals);
+  });
+
   // Helper to mount a Tier-2 or Tier-3 overlay using Top Layer + PlacementEngine + non-removable attribution
   const activeOverlays = new _Set();
   addDisposer(() => {
@@ -9518,6 +10648,7 @@ function createAddonContextV3({
       el.setAttribute('data-addon-host-popover', '1');
     }
     el.setAttribute('data-addon-host-v3-overlay', kind);
+    el.setAttribute('data-ag-surface-mode', kind);
     el.setAttribute('data-addon-host-owner', pluginId);
     el.setAttribute('role', 'dialog');
     el.setAttribute('translate', 'no');
@@ -9556,6 +10687,7 @@ function createAddonContextV3({
     let escCleanup = null;
     let chromeCleanup = null;
     let titleLocaleCleanup = null;
+    const escapeHandlers = [];
     v3OverlaySeq += 1;
     const claimId = `v3:${pluginId}:${kind}:${v3OverlaySeq}`;
     const notifyPortalClaim = (active) => {
@@ -9702,6 +10834,17 @@ function createAddonContextV3({
         if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
         if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
         if (ev.isTrusted === false) return;
+        if (escapeHandlers.length > 0) {
+          const topHandler = escapeHandlers[escapeHandlers.length - 1];
+          escapeHandlers.length -= 1;
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+          try {
+            if (topHandler() !== false) return;
+          } catch (_e) {
+            return;
+          }
+        }
         if (typeof ev.preventDefault === 'function') ev.preventDefault();
         if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
         close();
@@ -9716,9 +10859,25 @@ function createAddonContextV3({
 
     return _ObjectFreeze({
       kind,
+      surfaceMode: kind,
       element: el,
       bodyEl: opts.tree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
       attributionBadge: badge,
+      pushEscapeHandler(fn) {
+        if (closed || typeof fn !== 'function') return () => {};
+        pushSafe(escapeHandlers, fn);
+        return () => {
+          for (let i = escapeHandlers.length - 1; i >= 0; i -= 1) {
+            if (escapeHandlers[i] === fn) {
+              for (let j = i; j < escapeHandlers.length - 1; j += 1) {
+                defineSafeDataProp(escapeHandlers, j, escapeHandlers[j + 1]);
+              }
+              escapeHandlers.length -= 1;
+              break;
+            }
+          }
+        };
+      },
       getPlacement: () => (tracker ? tracker.reposition() : null),
       reposition: () => (tracker ? tracker.reposition() : null),
       update(nextTree, nextState) {
@@ -9765,6 +10924,18 @@ function createAddonContextV3({
       } else if (typeof targetRoot.appendChild === 'function') {
         targetRoot.appendChild(tokenStyle);
       }
+      if (typeof themeAndI18n.createThemeHandle === 'function') {
+        try {
+          const th = themeAndI18n.createThemeHandle(addDisposer);
+          if (th && typeof th.onDidChange === 'function') {
+            th.onDidChange((snap) => {
+              try {
+                tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
+              } catch (_e) {}
+            });
+          }
+        } catch (_e) {}
+      }
     }
     return slotHandle;
   }
@@ -9777,9 +10948,26 @@ function createAddonContextV3({
     sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 3,
   });
 
+  const getRemoteBridgeStateFn = () => {
+    if (!supportsRemoteHostBridge) {
+      return _ObjectFreeze({ available: false, connected: false, baseUrl: null });
+    }
+    try {
+      const st = hostBridge.getRemoteBridgeStatus();
+      return _ObjectFreeze({
+        available: true,
+        connected: !!(st && st.connected === true),
+        baseUrl: st && typeof st.baseUrl === 'string' ? st.baseUrl : null,
+      });
+    } catch (_err) {
+      return _ObjectFreeze({ available: true, connected: false, baseUrl: null });
+    }
+  };
+
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
     surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
+    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.5.0',
     get layoutMode() {
       return detectLayoutMode(win);
     },
@@ -9796,9 +10984,37 @@ function createAddonContextV3({
         return getSecretsPersistenceMode();
       },
       hasConfigBridge: !!hasConfigBridge,
+      hasConfigBackups: !!(
+        hasConfigBridge &&
+        hostBridge &&
+        typeof hostBridge.listConfigBackups === 'function' &&
+        typeof hostBridge.restoreConfigBackup === 'function'
+      ),
       hasSettingsBridge: !!hasSettingsBridge,
       hasDocumentTransform,
     }),
+    getRemoteBridgeState() {
+      assertActive();
+      return getRemoteBridgeStateFn();
+    },
+    onRemoteBridgeChange(cb) {
+      assertActive();
+      if (typeof cb !== 'function') throw new Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
+      const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
+        cb(
+          _ObjectFreeze({
+            available: supportsRemoteHostBridge,
+            connected: !!(payload && payload.connected === true),
+            baseUrl: payload && typeof payload.baseUrl === 'string' ? payload.baseUrl : null,
+          })
+        );
+      });
+      addDisposer(unsub);
+      return unsub;
+    },
+    openExternal(url) {
+      return browserIo.openExternal(url);
+    },
   });
 
   const ui = _ObjectFreeze({
@@ -9844,6 +11060,21 @@ function createAddonContextV3({
       const handle = sectionActionRegistry.registerSectionAction(pluginId, spec);
       addDisposer(() => handle.dispose());
       return handle;
+    },
+    hasSectionTarget(targetId) {
+      assertActive();
+      return !!(
+        sectionActionRegistry &&
+        typeof sectionActionRegistry.hasTarget === 'function' &&
+        sectionActionRegistry.hasTarget(targetId)
+      );
+    },
+    openHostBridgeDialog() {
+      assertActive();
+      if (typeof openHostBridgeDialog === 'function') {
+        return openHostBridgeDialog();
+      }
+      return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
     },
     registerSettingsPage(spec) {
       assertActive();
@@ -9945,10 +11176,159 @@ function createAddonContextV3({
       }
       return _ReflectApply(serviceBus.call, undefined, callArgs);
     },
+    onDidChange(serviceName, cb) {
+      assertActive();
+      if (!serviceBus || typeof serviceBus.onDidChange !== 'function') {
+        return () => {};
+      }
+      const unsub = serviceBus.onDidChange(pluginId, serviceName, cb);
+      addDisposer(unsub);
+      return unsub;
+    },
+    whenReady(serviceName, opts) {
+      assertActive();
+      if (!serviceBus || typeof serviceBus.whenReady !== 'function') {
+        return makeResolvedPromise(serviceBus ? serviceBus.has(pluginId, serviceName) : false);
+      }
+      return serviceBus.whenReady(pluginId, serviceName, opts);
+    },
   });
 
   const lifecycle = _ObjectFreeze({
     signal: abortController ? abortController.signal : null,
+    get isVisible() {
+      return !!(doc ? !doc.hidden : true);
+    },
+    onVisibilityChange(cb) {
+      assertActive();
+      if (typeof cb !== 'function') throw new Error('ERR_INVALID_VISIBILITY_LISTENER');
+      let lastVisible = doc ? !doc.hidden : true;
+      const emit = (reason) => {
+        const nextVisible = doc ? !doc.hidden : true;
+        if (nextVisible === lastVisible && reason === 'visibilitychange') return;
+        lastVisible = nextVisible;
+        cb(_ObjectFreeze({ visible: nextVisible, reason }));
+      };
+      const cleanups = [];
+      if (doc && typeof doc.addEventListener === 'function') {
+        pushSafe(cleanups, addManagedListener(doc, 'visibilitychange', () => emit('visibilitychange')));
+      }
+      if (win && typeof win.addEventListener === 'function') {
+        pushSafe(cleanups, addManagedListener(win, 'focus', () => emit('focus')));
+        pushSafe(cleanups, addManagedListener(win, 'blur', () => emit('blur')));
+      }
+      return () => {
+        for (let i = 0; i < cleanups.length; i += 1) {
+          try {
+            cleanups[i]();
+          } catch (_e) {}
+        }
+      };
+    },
+    whenDomReady() {
+      assertActive();
+      if (!doc || doc.readyState !== 'loading') {
+        return makeResolvedPromise(true);
+      }
+      return hardenReturnedPromise(
+        new _Promise((resolve) => {
+          let settled = false;
+          let removeReady = null;
+          let onAbort = null;
+          const finish = (ready) => {
+            if (settled) return;
+            settled = true;
+            if (removeReady) {
+              try {
+                removeReady();
+              } catch (_e) {}
+              removeReady = null;
+            }
+            if (abortController && abortController.signal && onAbort && typeof abortController.signal.removeEventListener === 'function') {
+              try {
+                abortController.signal.removeEventListener('abort', onAbort);
+              } catch (_e) {}
+            }
+            resolve(!!ready);
+          };
+          onAbort = () => finish(false);
+          if (abortController && abortController.signal && typeof abortController.signal.addEventListener === 'function') {
+            abortController.signal.addEventListener('abort', onAbort, { once: true });
+          }
+          if (typeof doc.addEventListener === 'function') {
+            removeReady = addManagedListener(doc, 'DOMContentLoaded', () => finish(true), { once: true });
+          } else {
+            finish(true);
+          }
+        })
+      );
+    },
+    setTimeout(fn, delayMs) {
+      assertActive();
+      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = setTimeout(() => {
+        _SetDelete(activeTimeouts, id);
+        runSafe(fn);
+      }, delayMs);
+      _SetAdd(activeTimeouts, id);
+      return id;
+    },
+    clearTimeout(id) {
+      _SetDelete(activeTimeouts, id);
+      clearTimeout(id);
+    },
+    setInterval(fn, intervalMs) {
+      assertActive();
+      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = setInterval(() => {
+        runSafe(fn);
+      }, intervalMs);
+      _SetAdd(activeIntervals, id);
+      return id;
+    },
+    clearInterval(id) {
+      _SetDelete(activeIntervals, id);
+      clearInterval(id);
+    },
+    createDisposableStore() {
+      assertActive();
+      const entries = [];
+      let storeDisposed = false;
+      const disposeStore = () => {
+        if (storeDisposed) return;
+        storeDisposed = true;
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const d = entries[i];
+          try {
+            if (typeof d === 'function') d();
+            else if (d && typeof d.dispose === 'function') d.dispose();
+            else if (d && typeof d.unregister === 'function') d.unregister();
+          } catch (_e) {}
+        }
+        entries.length = 0;
+      };
+      addDisposer(disposeStore);
+      return _ObjectFreeze({
+        get isDisposed() {
+          return storeDisposed;
+        },
+        add(disposable) {
+          if (storeDisposed) {
+            try {
+              if (typeof disposable === 'function') disposable();
+              else if (disposable && typeof disposable.dispose === 'function') disposable.dispose();
+              else if (disposable && typeof disposable.unregister === 'function') disposable.unregister();
+            } catch (_e) {}
+            return disposable;
+          }
+          if (disposable && (typeof disposable === 'function' || typeof disposable.dispose === 'function' || typeof disposable.unregister === 'function')) {
+            pushSafe(entries, disposable);
+          }
+          return disposable;
+        },
+        dispose: disposeStore,
+      });
+    },
     onDispose(fn) {
       assertActive();
       addDisposer(fn);
@@ -9956,6 +11336,28 @@ function createAddonContextV3({
     addManagedListener,
     runSafe,
     dispose: disposeSelf,
+  });
+
+  const clipboard = _ObjectFreeze({
+    writeText(text) {
+      return browserIo.writeClipboardText(text);
+    },
+  });
+
+  const files = _ObjectFreeze({
+    exportText(opts) {
+      return browserIo.exportText(opts);
+    },
+    importText(opts) {
+      return browserIo.importText(opts);
+    },
+  });
+
+  const security = _ObjectFreeze({
+    redactText(text) {
+      assertActive();
+      return redactSensitiveText(text);
+    },
   });
 
   const ctx = {};
@@ -9969,33 +11371,102 @@ function createAddonContextV3({
   defineSafeReadOnlyProp(ctx, 'events', events);
   defineSafeReadOnlyProp(ctx, 'services', services);
   defineSafeReadOnlyProp(ctx, 'lifecycle', lifecycle);
+  defineSafeReadOnlyProp(ctx, 'clipboard', clipboard);
+  defineSafeReadOnlyProp(ctx, 'files', files);
+  defineSafeReadOnlyProp(ctx, 'security', security);
 
   // Capability-gated namespaces: strictly omitted when not declared/permitted/supported.
   // BLK-02: defineSafeReadOnlyProp uses a null-prototype descriptor so neither
   // Object.prototype.<prop> setters nor Object.prototype.get/set can hijack or crash World 998.
   if (hasNetCapability) {
+    const baseNetHttps = _ArrayIsArray(netHttpsHosts) ? netHttpsHosts : [];
+    const baseNetLoopback = _ArrayIsArray(netLocalLoopback) ? netLocalLoopback : [];
     defineSafeReadOnlyProp(
       ctx,
       'net',
       _ObjectFreeze({
+        canFetch(url) {
+          assertActive();
+          const allowLoopbackNow = !!(hasDesktopLoopback || (hasRemoteLoopbackViaBridge && isRemoteHostBridgeConnected()));
+          const check = evaluateNetRequest(
+            url,
+            { method: 'GET' },
+            {
+              httpsHosts: baseNetHttps,
+              localLoopback: baseNetLoopback,
+              allowLoopback: allowLoopbackNow,
+              forbiddenHosts: [],
+            }
+          );
+          return _ObjectFreeze({
+            allowed: !!check.ok,
+            channel: check.channel || null,
+            reason: check.ok ? null : check.reason || null,
+            requiresUserApproval: !!(!check.ok && netUserApprovedHttps),
+          });
+        },
         fetch(url, init = {}) {
           assertActive();
           const rawInit = init && typeof init === 'object' ? init : {};
-          if (!hasSecretsCapability) {
-            const reqSecretHeaders = rawInit.secretHeaders;
-            if (reqSecretHeaders !== undefined && reqSecretHeaders !== null) {
-              return makeResolvedPromise({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
-            }
-            const cleanInit = {};
-            const keys = _ObjectKeys(rawInit);
-            for (let i = 0; i < keys.length; i += 1) {
-              const k = keys[i];
-              if (k === 'secretHeaders') continue;
-              cleanInit[k] = rawInit[k];
-            }
-            return makeResolvedPromise(hostBridge.netFetch(pluginId, url, cleanInit));
+          const reqSignal = rawInit.signal && typeof rawInit.signal === 'object' ? rawInit.signal : null;
+          if (reqSignal && reqSignal.aborted) {
+            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
           }
-          return makeResolvedPromise(hostBridge.netFetch(pluginId, url, rawInit));
+          if (!hasSecretsCapability && rawInit.secretHeaders !== undefined && rawInit.secretHeaders !== null) {
+            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+          }
+          v3NetReqSeq += 1;
+          const requestId = `${pluginId}:${v3NetReqSeq}:${_DateNow()}`;
+          const cleanInit = {};
+          const keys = _ObjectKeys(rawInit);
+          for (let i = 0; i < keys.length; i += 1) {
+            const k = keys[i];
+            if (!hasSecretsCapability && k === 'secretHeaders') continue;
+            cleanInit[k] = rawInit[k];
+          }
+          cleanInit.requestId = requestId;
+          if (!reqSignal) {
+            return safeResolveAndThen(hostBridge.netFetch(pluginId, url, cleanInit), decorateNetResponse);
+          }
+          return hardenReturnedPromise(
+            new _Promise((resolve, reject) => {
+              let settled = false;
+              const cleanup = () => {
+                if (typeof reqSignal.removeEventListener === 'function') {
+                  try {
+                    reqSignal.removeEventListener('abort', onAbort);
+                  } catch (_e) {}
+                }
+              };
+              const finish = (val) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(decorateNetResponse(val));
+              };
+              const onAbort = () => {
+                if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
+                  try {
+                    observeAsyncValue(hostBridge.abortNetFetch(requestId), undefined, () => undefined);
+                  } catch (_e) {}
+                }
+                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+              };
+              if (typeof reqSignal.addEventListener === 'function') {
+                reqSignal.addEventListener('abort', onAbort, { once: true });
+              }
+              observeAsyncValue(
+                hostBridge.netFetch(pluginId, url, cleanInit),
+                (val) => finish(val),
+                (err) => {
+                  if (settled) return;
+                  settled = true;
+                  cleanup();
+                  reject(err);
+                }
+              );
+            })
+          );
         },
       })
     );
@@ -10005,17 +11476,26 @@ function createAddonContextV3({
     const secretsApi = {};
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
-      return makeResolvedPromise(hostBridge.secretsSet(pluginId, key, value));
+      return safeResolveAndThen(hostBridge.secretsSet(pluginId, key, value), (res) => {
+        if (res && res.ok === true && typeof emitSecretsChange === 'function') {
+          emitSecretsChange('set', typeof res.key === 'string' ? res.key : _String(key || ''));
+        }
+        return res;
+      });
     });
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => Boolean(res && res.ok && res.exists));
+      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => !!(res && res.ok && res.exists));
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) =>
-        Boolean(res && res.ok && res.deleted)
-      );
+      return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) => {
+        const deleted = !!(res && res.ok && res.deleted);
+        if (deleted && typeof emitSecretsChange === 'function') {
+          emitSecretsChange('delete', _String(key || ''));
+        }
+        return deleted;
+      });
     });
     defineSafeReadOnlyProp(secretsApi, 'keys', function keys() {
       assertActive();
@@ -10027,6 +11507,12 @@ function createAddonContextV3({
       assertActive();
       return getSecretsPersistenceMode();
     });
+    if (typeof onSecretsChange === 'function') {
+      defineSafeReadOnlyProp(secretsApi, 'onDidChange', function onDidChange(cb) {
+        assertActive();
+        return onSecretsChange(cb);
+      });
+    }
     if (secretsAllowRead) {
       defineSafeReadOnlyProp(secretsApi, 'get', function get(key) {
         assertActive();
@@ -10039,13 +11525,58 @@ function createAddonContextV3({
   }
 
   if (hasDomCapability) {
+    const noTranslateParts = [
+      '[data-addon-host-ignore]',
+      '[data-addon-host-owner]',
+      '[data-addon-host-slot]',
+      '[data-addon-host-no-translate="true"]',
+      '[translate="no"]',
+    ];
+    if (_ArrayIsArray(extraNoTranslateAttributes)) {
+      for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+        const attr = extraNoTranslateAttributes[i];
+        if (typeof attr === 'string' && _StringTrim(attr)) {
+          noTranslateParts[noTranslateParts.length] = `[${_StringTrim(attr)}="true"]`;
+        }
+      }
+    }
+    const noTranslateSelector = _ArrayJoin(noTranslateParts, ', ');
     defineSafeReadOnlyProp(
       ctx,
       'dom',
       _ObjectFreeze({
+        getNoTranslateSelector() {
+          assertActive();
+          return noTranslateSelector;
+        },
         observeRegion(selector, callback, opts) {
           assertActive();
           return regionObserver.observeRegion(pluginId, selector, callback, opts);
+        },
+        observeMutations(targetOrSelector, callback, opts) {
+          assertActive();
+          return regionObserver && typeof regionObserver.observeMutations === 'function'
+            ? regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts)
+            : { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
+        },
+        queryAnchor(anchorKey) {
+          assertActive();
+          if (typeof anchorKey !== 'string' || !anchorKey || !uiAnchors || !doc || typeof doc.querySelector !== 'function') {
+            return null;
+          }
+          const sels = getOwn(uiAnchors, anchorKey);
+          if (!_ArrayIsArray(sels)) return null;
+          for (let i = 0; i < sels.length; i += 1) {
+            try {
+              const el = doc.querySelector(sels[i]);
+              if (el) return el;
+            } catch (_e) {}
+          }
+          return null;
+        },
+        listAnchors() {
+          assertActive();
+          return uiAnchors && typeof uiAnchors === 'object' ? _ObjectFreeze(_ObjectKeys(uiAnchors)) : _ObjectFreeze([]);
         },
         isElementInsideIgnored(nodeOrEvent, opts) {
           return isElementInsideIgnored(nodeOrEvent, opts);
@@ -10089,6 +11620,22 @@ function createAddonContextV3({
               invokeAction(scopeId, actionId, payload) {
                 assertActive();
                 return invokeConfigAction(scopeId, actionId, payload);
+              },
+            }
+          : {}),
+        ...(typeof listConfigBackups === 'function'
+          ? {
+              listBackups(scopeId) {
+                assertActive();
+                return listConfigBackups(scopeId);
+              },
+            }
+          : {}),
+        ...(typeof restoreConfigBackup === 'function'
+          ? {
+              restoreBackup(scopeId, opts) {
+                assertActive();
+                return restoreConfigBackup(scopeId, opts);
               },
             }
           : {}),
@@ -10297,6 +11844,8 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'writeConfigScope',
   'refreshConfigScope',
   'invokeConfigAction',
+  'listConfigBackups',
+  'restoreConfigBackup',
   'getHostAdminState',
   'setRemoteAddonPreference',
   'setHostLocale',
@@ -10306,6 +11855,9 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'rebuildRemoteBundle',
   'getRemoteBridgeStatus',
   'netFetch',
+  'abortNetFetch',
+  'writeClipboardText',
+  'openExternal',
   'secretsSet',
   'secretsGet',
   'secretsHas',
@@ -10347,6 +11899,8 @@ function wrapHostBridgePort(candidate) {
   const fnWriteConfigScope = typeof candidate.writeConfigScope === 'function' ? candidate.writeConfigScope : null;
   const fnRefreshConfigScope = typeof candidate.refreshConfigScope === 'function' ? candidate.refreshConfigScope : null;
   const fnInvokeConfigAction = typeof candidate.invokeConfigAction === 'function' ? candidate.invokeConfigAction : null;
+  const fnListConfigBackups = typeof candidate.listConfigBackups === 'function' ? candidate.listConfigBackups : null;
+  const fnRestoreConfigBackup = typeof candidate.restoreConfigBackup === 'function' ? candidate.restoreConfigBackup : null;
   const fnGetHostAdminState = typeof candidate.getHostAdminState === 'function' ? candidate.getHostAdminState : null;
   const fnSetRemoteAddonPreference =
     typeof candidate.setRemoteAddonPreference === 'function' ? candidate.setRemoteAddonPreference : null;
@@ -10362,6 +11916,9 @@ function wrapHostBridgePort(candidate) {
   const fnGetRemoteBridgeStatus =
     typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
   const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
+  const fnAbortNetFetch = typeof candidate.abortNetFetch === 'function' ? candidate.abortNetFetch : null;
+  const fnWriteClipboardText = typeof candidate.writeClipboardText === 'function' ? candidate.writeClipboardText : null;
+  const fnOpenExternal = typeof candidate.openExternal === 'function' ? candidate.openExternal : null;
   const fnSecretsSet = typeof candidate.secretsSet === 'function' ? candidate.secretsSet : null;
   const fnSecretsGet = typeof candidate.secretsGet === 'function' ? candidate.secretsGet : null;
   const fnSecretsHas = typeof candidate.secretsHas === 'function' ? candidate.secretsHas : null;
@@ -10409,6 +11966,16 @@ function wrapHostBridgePort(candidate) {
       return _ReflectApply(fnInvokeConfigAction, candidate, [pluginId, scopeId, actionId, payload]);
     };
   }
+  if (fnListConfigBackups) {
+    wrapped.listConfigBackups = function listConfigBackups(pluginId, scopeId) {
+      return _ReflectApply(fnListConfigBackups, candidate, [pluginId, scopeId]);
+    };
+  }
+  if (fnRestoreConfigBackup) {
+    wrapped.restoreConfigBackup = function restoreConfigBackup(pluginId, scopeId, opts) {
+      return _ReflectApply(fnRestoreConfigBackup, candidate, [pluginId, scopeId, opts]);
+    };
+  }
   if (fnGetHostAdminState) {
     wrapped.getHostAdminState = function getHostAdminState() {
       return _ReflectApply(fnGetHostAdminState, candidate, []);
@@ -10452,6 +12019,21 @@ function wrapHostBridgePort(candidate) {
   if (fnNetFetch) {
     wrapped.netFetch = function netFetch(pluginId, url, init) {
       return _ReflectApply(fnNetFetch, candidate, [pluginId, url, init]);
+    };
+  }
+  if (fnAbortNetFetch) {
+    wrapped.abortNetFetch = function abortNetFetch(requestId) {
+      return _ReflectApply(fnAbortNetFetch, candidate, [requestId]);
+    };
+  }
+  if (fnWriteClipboardText) {
+    wrapped.writeClipboardText = function writeClipboardText(text) {
+      return _ReflectApply(fnWriteClipboardText, candidate, [text]);
+    };
+  }
+  if (fnOpenExternal) {
+    wrapped.openExternal = function openExternal(url) {
+      return _ReflectApply(fnOpenExternal, candidate, [url]);
     };
   }
   if (fnSecretsSet) {
@@ -13141,6 +14723,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', pluginMeta.pluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
+    safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', 'inline-settings');
 
     while (pluginShadowRoot.firstChild) {
       safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
@@ -13224,6 +14807,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     const handle = Object.freeze({
       kind: 'inline-settings',
+      surfaceMode: 'inline-settings',
       element: pluginPaneHostElement,
       bodyEl,
       attributionBadge: badge,
@@ -13763,10 +15347,25 @@ function createHostSettingsUi(doc, win, opts = {}) {
     mountedLang = null;
   }
 
+  function openHostBridgeSection() {
+    if (disposed) return false;
+    const opened = openPanel();
+    if (!opened || !shadowRoot) return false;
+    try {
+      const bridgeEl =
+        typeof shadowRoot.querySelector === 'function' ? shadowRoot.querySelector('.ah-bridge-card') : null;
+      if (bridgeEl && typeof bridgeEl.scrollIntoView === 'function') {
+        bridgeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    } catch (_e) {}
+    return true;
+  }
+
   return Object.freeze({
     start,
     ensureMount,
     openPanel,
+    openHostBridgeSection,
     closePanel,
     closePluginPane,
     refresh,
@@ -13882,6 +15481,8 @@ const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
 const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
 const _MathRound = Math.round;
 const _DateNow = Date.now;
@@ -14031,14 +15632,41 @@ function sanitizeJsonPayload(value, seen = new _WeakSet()) {
   }
 }
 
+function parseCommandShortcut(shortcut) {
+  if (typeof shortcut !== 'string') return null;
+  const trimmed = _StringTrim(shortcut);
+  if (!trimmed) return null;
+  const parts = _StringSplit(trimmed, '+');
+  let ctrl = false;
+  let shift = false;
+  let alt = false;
+  let meta = false;
+  let key = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    const token = _StringToLowerCase(_StringTrim(parts[i]));
+    if (!token) continue;
+    if (token === 'ctrl' || token === 'control') ctrl = true;
+    else if (token === 'shift') shift = true;
+    else if (token === 'alt' || token === 'option') alt = true;
+    else if (token === 'meta' || token === 'cmd' || token === 'command') meta = true;
+    else if (token === 'mod') ctrl = true;
+    else key = token;
+  }
+  if (!key || (!ctrl && !alt && !meta)) return null;
+  return _ObjectFreeze({ ctrl, shift, alt, meta, key });
+}
+
 function createRendererKernel(doc = globalThis.document, win = globalThis.window || globalThis) {
   let booted = false;
   let docGenId = 0;
   let hostProfileId = null;
+  let hostVersion = '3.5.0';
   let hostSurface = 'desktop';
   let hostToken = null;
   let hostBridge = null;
   let extraNoTranslateAttributes = [];
+  let uiAnchors = {};
+  let hostBridgeDialogOpener = null;
   let styleManager = null;
   let slotManager = null;
   let surfaceGeometry = null;
@@ -14064,6 +15692,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   const pluginSettingsAllowed = new _Set(); // pluginId (trusted + settingsBridge declared)
   const pluginSettingsSnapshots = new _Map(); // pluginId -> frozen snapshot
   const pluginSettingsListeners = new _Map(); // pluginId -> Set<Function>
+  const pluginSecretsListeners = new _Map(); // pluginId -> Set<Function>
   const pluginConfigScopes = new _Map(); // pluginId -> Map<scopeId, { scopeId, access, maxBytes }>
   const pluginV3Contexts = new _Map(); // pluginId -> AddonContextV3
   const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (S-1 CSP-safe two-phase execution)
@@ -14118,9 +15747,13 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     docGenId = _Number(cfg.docGenId) || 1;
     hostProfileId = typeof cfg.hostProfileId === 'string' && cfg.hostProfileId ? cfg.hostProfileId : null;
+    if (typeof cfg.hostVersion === 'string' && cfg.hostVersion) {
+      hostVersion = cfg.hostVersion;
+    }
     extraNoTranslateAttributes = _ArrayIsArray(cfg.extraNoTranslateAttributes)
       ? _ArraySlice(cfg.extraNoTranslateAttributes)
       : [];
+    uiAnchors = cfg.uiAnchors && typeof cfg.uiAnchors === 'object' ? cfg.uiAnchors : {};
 
     // v2.3.0 HostBridgePort: accept direct cfg.hostBridge injection (e.g. Remote Web adapter)
     // OR T-A Option A1 single-claim Electron preload bootstrap (`claim(nonce)`).
@@ -14182,7 +15815,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       surfaceGeometry,
       onPortalClaimChange,
     });
-    regionObserver = createRegionObserver(doc, win);
+    regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
     settingsTabs = createSettingsTabCoordinator();
     themeAndI18n = createThemeAndI18n(doc, win, {
       initialLocale: typeof cfg.hostLocale === 'string' ? cfg.hostLocale : null,
@@ -14219,6 +15852,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       uiSectionTargets: cfg.uiSectionTargets || {},
       themeAndI18n,
       extraNoTranslateAttributes,
+      surface: hostSurface,
     });
     settingsPageCoordinator = createSettingsPageCoordinator({
       settingsTabs,
@@ -14246,6 +15880,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         themeAndI18n,
       });
       hostSettingsUi.start();
+      if (typeof hostSettingsUi.openHostBridgeSection === 'function') {
+        hostBridgeDialogOpener = () => hostSettingsUi.openHostBridgeSection();
+      }
     }
     const hasUiGridMerges = applyUiGridMerges(doc, cfg.uiGridMerges);
     booted = true;
@@ -14330,6 +15967,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         _SetClear(settingsSubs);
         _MapDelete(pluginSettingsListeners, pluginId);
       }
+      const secretsSubs = _MapGet(pluginSecretsListeners, pluginId);
+      if (secretsSubs) {
+        _SetClear(secretsSubs);
+        _MapDelete(pluginSecretsListeners, pluginId);
+      }
       return true;
     } finally {
       _SetDelete(disposingPlugins, pluginId);
@@ -14357,11 +15999,24 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (!s || typeof s.scopeId !== 'string' || !s.scopeId) continue;
         const access = s.access === 'rw' ? 'rw' : 'ro';
         const maxBytes = _NumberIsFinite(s.maxBytes) ? s.maxBytes : 262144;
-        const frozenEntry = _ObjectFreeze({
+        const scopeSpec = {
           scopeId: s.scopeId,
           access,
           maxBytes,
-        });
+        };
+        if (typeof s.displayPath === 'string' && s.displayPath) {
+          scopeSpec.displayPath = s.displayPath;
+        }
+        if (typeof s.supportsRefresh === 'boolean') {
+          scopeSpec.supportsRefresh = s.supportsRefresh;
+        }
+        if (typeof s.supportsBackups === 'boolean') {
+          scopeSpec.supportsBackups = s.supportsBackups;
+        }
+        if (_ArrayIsArray(s.actions)) {
+          scopeSpec.actions = deepFreezeClone(s.actions);
+        }
+        const frozenEntry = _ObjectFreeze(scopeSpec);
         _MapSet(scopeMap, s.scopeId, frozenEntry);
         _ArrayPush(declaredConfigScopes, frozenEntry);
       }
@@ -14399,6 +16054,16 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (disposed) throw new _Error(`ERR_PLUGIN_HANDLE_DISPOSED:${pluginId}`);
     };
 
+    const resolveActionLabel = (a) => {
+      if (a && typeof a.getLabel === 'function') {
+        try {
+          const dyn = a.getLabel();
+          if (typeof dyn === 'string' && dyn) return dyn;
+        } catch (_e) {}
+      }
+      return a ? a.label : '';
+    };
+
     const registerCommand = (actionId, spec = {}) => {
       assertActive();
       if (!actionId || typeof actionId !== 'string') throw new _Error('ERR_INVALID_ACTION_ID');
@@ -14411,16 +16076,59 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         pluginId,
         actionId,
         label: _String(spec.label || actionId),
+        getLabel: typeof spec.getLabel === 'function' ? spec.getLabel : null,
         run: typeof spec.run === 'function' ? spec.run : null,
       };
       _MapSet(map, actionId, entry);
+      let unbindShortcut = null;
+      const combo = parseCommandShortcut(spec.shortcut);
+      if (combo && win && typeof win.addEventListener === 'function') {
+        const onKey = (ev) => {
+          if (disposed || !ev || ev.isTrusted === false || ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) {
+            return;
+          }
+          const k = typeof ev.key === 'string' ? _StringToLowerCase(ev.key) : '';
+          if (k !== combo.key) return;
+          if (!!ev.ctrlKey !== combo.ctrl || !!ev.shiftKey !== combo.shift || !!ev.altKey !== combo.alt || !!ev.metaKey !== combo.meta) {
+            return;
+          }
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof entry.run === 'function') {
+            try {
+              entry.run();
+            } catch (err) {
+              reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+            }
+          }
+        };
+        win.addEventListener('keydown', onKey, false);
+        unbindShortcut = () => {
+          if (typeof win.removeEventListener === 'function') {
+            try {
+              win.removeEventListener('keydown', onKey, false);
+            } catch (_e) {}
+          }
+        };
+        addPluginDisposer(pluginId, unbindShortcut);
+      }
+      const cleanup = () => {
+        if (_MapGet(map, actionId) === entry) {
+          _MapDelete(map, actionId);
+        }
+        if (typeof unbindShortcut === 'function') {
+          unbindShortcut();
+          unbindShortcut = null;
+        }
+      };
       return _ObjectFreeze({
-        unregister() {
-          _MapDelete(map, actionId);
+        update(patch = {}) {
+          if (disposed || !patch || typeof patch !== 'object') return;
+          if (typeof patch.label === 'string' && patch.label) entry.label = _String(patch.label);
+          if (patch.getLabel !== undefined) entry.getLabel = typeof patch.getLabel === 'function' ? patch.getLabel : null;
+          if (typeof patch.run === 'function') entry.run = patch.run;
         },
-        dispose() {
-          _MapDelete(map, actionId);
-        },
+        unregister: cleanup,
+        dispose: cleanup,
       });
     };
 
@@ -14433,7 +16141,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           if (effectiveTrustLevel !== 'trusted' && ownerTrust === 'trusted' && a.pluginId !== pluginId) {
             return;
           }
-          _ArrayPush(out, { pluginId: a.pluginId, actionId: a.actionId, label: a.label });
+          _ArrayPush(out, { pluginId: a.pluginId, actionId: a.actionId, label: resolveActionLabel(a) });
         });
       });
       return out;
@@ -14631,6 +16339,136 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       });
     };
 
+    const listConfigBackups = (scopeId) => {
+      assertActive();
+      if (!hasConfigBridge) {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+      }
+      if (typeof scopeId !== 'string' || !scopeId) {
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+      }
+      const boundScopes = _MapGet(pluginConfigScopes, pluginId);
+      const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
+      if (!scopeEntry) {
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+      }
+      if (scopeEntry.access !== 'rw') {
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
+      }
+      if (!hostBridge || typeof hostBridge.listConfigBackups !== 'function') {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BACKUPS_UNAVAILABLE'));
+      }
+      return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
+        if (res && typeof res === 'object') {
+          return deepFreezeClone(res);
+        }
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            scopeId,
+            backups: [],
+            reason: 'ERR_CONFIG_BACKUP_LIST_FAILED',
+          })
+        );
+      });
+    };
+
+    const restoreConfigBackup = (scopeId, opts = {}) => {
+      assertActive();
+      if (!hasConfigBridge) {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+      }
+      if (typeof scopeId !== 'string' || !scopeId) {
+        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
+      }
+      const boundScopes = _MapGet(pluginConfigScopes, pluginId);
+      const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
+      if (!scopeEntry) {
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+      }
+      if (scopeEntry.access !== 'rw') {
+        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
+      }
+      if (!hostBridge || typeof hostBridge.restoreConfigBackup !== 'function') {
+        return makeRejectedPromise(new _Error('ERR_CONFIG_BACKUPS_UNAVAILABLE'));
+      }
+      const forwardOpts = {};
+      if (opts && typeof opts === 'object') {
+        if (typeof opts.backupFileName === 'string' && _StringTrim(opts.backupFileName)) {
+          forwardOpts.backupFileName = _StringTrim(opts.backupFileName);
+        }
+        if (_ObjectHasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
+          if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
+            return makeRejectedPromise(new _Error('ERR_INVALID_EXPECTED_SHA256'));
+          }
+          forwardOpts.expectedSha256 = opts.expectedSha256;
+        }
+      }
+      return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
+        if (res && typeof res === 'object') {
+          return deepFreezeClone(res);
+        }
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_CONFIG_BACKUP_RESTORE_FAILED',
+            currentSha256: null,
+            snapshot: null,
+          })
+        );
+      });
+    };
+
+    const onSecretsChangeFn = (callback) => {
+      assertActive();
+      if (typeof callback !== 'function') {
+        throw new _Error('ERR_INVALID_SECRETS_LISTENER');
+      }
+      let subs = _MapGet(pluginSecretsListeners, pluginId);
+      if (!subs) {
+        subs = new _Set();
+        _MapSet(pluginSecretsListeners, pluginId, subs);
+      }
+      _SetAdd(subs, callback);
+      const unsub = () => {
+        _SetDelete(subs, callback);
+      };
+      addPluginDisposer(pluginId, unsub);
+      return unsub;
+    };
+
+    const emitSecretsChangeFn = (action, key) => {
+      const subs = _MapGet(pluginSecretsListeners, pluginId);
+      if (!subs || _SetSize(subs) === 0) return;
+      const ev = _ObjectFreeze(shadowThenableOnResolvedValue({ action, key }));
+      const cbs = [];
+      _SetForEach(subs, (cb) => {
+        _ArrayPush(cbs, cb);
+      });
+      for (let i = 0; i < cbs.length; i += 1) {
+        try {
+          cbs[i](ev);
+        } catch (err) {
+          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+        }
+      }
+    };
+
+    const openHostBridgeDialogFn = () => {
+      assertActive();
+      if (typeof hostBridgeDialogOpener !== 'function') {
+        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
+      }
+      try {
+        const opened = hostBridgeDialogOpener();
+        return opened === false
+          ? { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' }
+          : { ok: true, reason: null };
+      } catch (_e) {
+        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_FAILED' };
+      }
+    };
+
     const addManagedListenerFn = (target, type, listener, opts) => {
       assertActive();
       if (!target || typeof target.addEventListener !== 'function') {
@@ -14754,6 +16592,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       win,
       pluginMeta,
       surface: hostSurface,
+      hostVersion,
+      uiAnchors,
       hostBridge,
       extraNoTranslateAttributes,
       styleManager,
@@ -14778,12 +16618,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       writeConfigScope,
       refreshConfigScope,
       invokeConfigAction,
+      listConfigBackups,
+      restoreConfigBackup,
       hasConfigBridge,
       frozenConfigScopes,
       hasSettingsBridge,
       getSettings: getSettingsFn,
       onSettingsChange: onSettingsChangeFn,
       saveSettings: saveSettingsFn,
+      onSecretsChange: onSecretsChangeFn,
+      emitSecretsChange: emitSecretsChangeFn,
+      openHostBridgeDialog: openHostBridgeDialogFn,
       assertActive,
       addDisposer: (fn) => addPluginDisposer(pluginId, fn),
       disposeSelf: disposeSelfFn,
@@ -14973,7 +16818,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         _ArrayPush(out, {
           pluginId: a.pluginId,
           actionId: a.actionId,
-          label: a.label,
+          label: typeof a.getLabel === 'function' ? _String(a.getLabel() || a.label) : a.label,
           runnable: typeof a.run === 'function',
         });
       });
@@ -15078,6 +16923,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     },
     listHostActions,
     invokeHostAction,
+    setHostBridgeDialogOpener(fn, token) {
+      assertHostToken(token);
+      hostBridgeDialogOpener = typeof fn === 'function' ? fn : null;
+      return true;
+    },
     getSurfaceBounds: (surfaceIdOrOpts) => (surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null),
     getActiveSurface: () => (surfaceGeometry ? surfaceGeometry.getActiveSurface() : null),
     listSurfaces: () => (surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze(['viewport'])),

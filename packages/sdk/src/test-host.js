@@ -227,6 +227,13 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
     removeEventListener(type, fn) {
       if (docListeners.has(type)) docListeners.get(type).delete(fn);
     },
+    dispatchEvent(ev) {
+      const set = docListeners.get(ev && ev.type);
+      if (set) {
+        for (const fn of Array.from(set)) fn(ev);
+      }
+      return true;
+    },
     querySelector(sel) {
       return doc.body.querySelector(sel);
     },
@@ -274,11 +281,16 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
 
 function createTestHost({
   surface = 'desktop',
+  hostVersion = '3.5.0',
   viewport = { width: 1280, height: 800 },
   locale = 'en',
   themeMode = 'dark',
   remoteBridgeConnected = false,
+  uiAnchors = {},
   uiSectionTargets = {},
+  onOpenHostBridgeDialog = null,
+  onClipboardWrite = null,
+  onOpenExternal = null,
   netHandler = null,
   configScopes = {},
   onConfigScopeRefresh = null,
@@ -291,9 +303,11 @@ function createTestHost({
   const kernel = createRendererKernel(doc, win);
   const hostToken = 'sdk-test-host-token-0123456789abcdef';
   const scopeStore = new Map(Object.entries(configScopes || {}));
+  const backupStore = new Map(); // scopeId -> Array<{ fileName, sizeBytes, modifiedAt, data }>
   const settingsStore = new Map(Object.entries(initialSettings || {}));
   const secretsBindings = new Map(); // pluginId -> { maxKeys, maxBytes, allowRead }
   const secretsStore = new Map(); // pluginId -> Map<key, value>
+  const abortedNetRequests = new Set();
   const defaultPersistence =
     effectiveSurface === 'remote-web' ? (hasLiveRemoteBridge ? 'remote-bridge' : 'session-memory') : 'os-encrypted';
 
@@ -327,8 +341,21 @@ function createTestHost({
     writeConfigScope: async (pid, scopeId, rawJson) => {
       const data = JSON.parse(rawJson);
       const prev = scopeStore.get(scopeId);
-      scopeStore.set(scopeId, { ...(prev && typeof prev === 'object' ? prev : {}), data, sha256: 'updated-sha' });
-      const baseRes = { ok: true, currentSha256: 'updated-sha', snapshot: { data } };
+      let backupFileName = null;
+      if (prev && prev.data !== undefined) {
+        const list = backupStore.get(scopeId) || [];
+        backupFileName = `scope.${Date.now()}.${list.length + 1}.bak`;
+        const serializedPrev = JSON.stringify(prev.data, null, 2);
+        list.unshift({
+          fileName: backupFileName,
+          sizeBytes: serializedPrev.length,
+          modifiedAt: new Date().toISOString(),
+          data: JSON.parse(serializedPrev),
+        });
+        backupStore.set(scopeId, list.slice(0, 10));
+      }
+      scopeStore.set(scopeId, { ...(prev && typeof prev === 'object' ? prev : {}), data, sha256: `sha-${Date.now()}` });
+      const baseRes = { ok: true, backupFileName, currentSha256: scopeStore.get(scopeId).sha256, snapshot: { data } };
       if (typeof onConfigScopeRefresh === 'function') {
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'write' });
         if (rr && typeof rr === 'object' && typeof rr.hostRefreshed === 'boolean') {
@@ -348,6 +375,42 @@ function createTestHost({
         };
       }
       return baseRes;
+    },
+    listConfigBackups: async (_pid, scopeId) => {
+      const list = backupStore.get(scopeId) || [];
+      return {
+        ok: true,
+        scopeId,
+        backups: list.map((b) => ({ fileName: b.fileName, sizeBytes: b.sizeBytes, modifiedAt: b.modifiedAt })),
+        reason: null,
+      };
+    },
+    restoreConfigBackup: async (pid, scopeId, opts = {}) => {
+      const list = backupStore.get(scopeId) || [];
+      if (list.length === 0) {
+        return { ok: false, reason: 'ERR_CONFIG_NO_BACKUPS_AVAILABLE', currentSha256: null, snapshot: null };
+      }
+      const chosen =
+        opts && opts.backupFileName
+          ? list.find((b) => b.fileName === opts.backupFileName)
+          : list[0];
+      if (!chosen) {
+        return { ok: false, reason: 'ERR_CONFIG_BACKUP_NOT_FOUND', currentSha256: null, snapshot: null };
+      }
+      const writeRes = await hostBridge.writeConfigScope(pid, scopeId, JSON.stringify(chosen.data));
+      return { ...writeRes, restoredFrom: chosen.fileName };
+    },
+    writeClipboardText: (text) =>
+      typeof onClipboardWrite === 'function'
+        ? Promise.resolve(onClipboardWrite(text))
+        : Promise.resolve({ ok: true, reason: null }),
+    openExternal: (url) =>
+      typeof onOpenExternal === 'function'
+        ? Promise.resolve(onOpenExternal(url))
+        : Promise.resolve({ ok: true, reason: null }),
+    abortNetFetch: (requestId) => {
+      if (requestId) abortedNetRequests.add(requestId);
+      return Promise.resolve({ ok: true, aborted: true });
     },
     refreshConfigScope: async (pid, scopeId) => {
       if (typeof onConfigScopeRefresh === 'function') {
@@ -459,11 +522,16 @@ function createTestHost({
   kernel.boot({
     docGenId: 1,
     hostToken,
+    hostVersion,
     hostProfileId: hostBridge.profileId,
     surface: effectiveSurface,
     hostBridge,
+    uiAnchors,
     uiSectionTargets,
   });
+  if (typeof onOpenHostBridgeDialog === 'function') {
+    kernel.setHostBridgeDialogOpener(onOpenHostBridgeDialog, hostToken);
+  }
 
   async function mountPlugin(manifest, setupFn) {
     const pluginId = manifest.pluginId;

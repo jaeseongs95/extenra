@@ -219,19 +219,27 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       });
     }
 
-    if (requestedZone === 'anchor' && anchorEl) {
+    if (requestedZone === 'anchor') {
       let rect = null;
-      try {
-        rect = anchorEl.getBoundingClientRect();
-      } catch (_e) {}
-      if (rect && Number.isFinite(Number(rect.left)) && Number.isFinite(Number(rect.top))) {
+      if (anchorEl) {
+        try {
+          rect = anchorEl.getBoundingClientRect();
+        } catch (_e) {}
+      } else if (spec.anchorRect && typeof spec.anchorRect === 'object') {
+        rect = spec.anchorRect;
+      }
+      if (
+        rect &&
+        Number.isFinite(Number(rect.left)) &&
+        Number.isFinite(Number(rect.top))
+      ) {
         const anchorRect = {
           left: Number(rect.left),
           top: Number(rect.top),
           width: Math.max(0, Number(rect.width) || 0),
           height: Math.max(0, Number(rect.height) || 0),
-          right: Number.isFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (Number(rect.width) || 0),
-          bottom: Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (Number(rect.height) || 0),
+          right: Number.isFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (Math.max(0, Number(rect.width) || 0)),
+          bottom: Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (Math.max(0, Number(rect.height) || 0)),
         };
         const pos = computeAnchoredPosition({
           anchorRect,

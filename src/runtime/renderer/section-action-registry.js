@@ -429,7 +429,7 @@ function reconcileGroupChildren(grp, desiredButtons) {
 function createSectionActionRegistry(
   doc,
   win,
-  { uiSectionTargets = {}, themeAndI18n = null, extraNoTranslateAttributes = [] } = {}
+  { uiSectionTargets = {}, themeAndI18n = null, extraNoTranslateAttributes = [], surface = 'desktop' } = {}
 ) {
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
   const items = new _Map(); // key (`${pluginId}:${id}`) -> record
@@ -438,6 +438,7 @@ function createSectionActionRegistry(
   let syncTimer = null;
   let styleEl = null;
   let unsubTheme = null;
+  let unsubLocale = null;
   let disposed = false;
 
   function ensureStyle() {
@@ -732,6 +733,33 @@ function createSectionActionRegistry(
     } catch (_e) {}
   }
 
+  if (themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+    try {
+      unsubLocale = themeAndI18n.onLocaleDidChange(() => {
+        if (disposed) return;
+        let changed = false;
+        for (const rec of _MapValues(items)) {
+          if (typeof rec.getLabel !== 'function') continue;
+          try {
+            const next = rec.getLabel();
+            if (typeof next === 'string' && next.trim() && next.trim() !== rec.label) {
+              rec.label = next.trim();
+              changed = true;
+            }
+          } catch (_e) {}
+        }
+        if (changed) syncDomNow();
+      });
+    } catch (_e) {
+      unsubLocale = null;
+    }
+  }
+
+  function hasTarget(targetId) {
+    if (typeof targetId !== 'string' || !targetId.trim()) return false;
+    return Object.prototype.hasOwnProperty.call(targetsConfig, targetId.trim());
+  }
+
   function registerSectionAction(pluginId, spec = {}) {
     if (!spec || typeof spec !== 'object') {
       throw new Error('ERR_INVALID_SECTION_ACTION_SPEC');
@@ -744,7 +772,22 @@ function createSectionActionRegistry(
     if (!target || !SAFE_TARGET_ID_RE.test(target)) {
       throw new Error('ERR_INVALID_SECTION_ACTION_TARGET');
     }
-    const label = typeof spec.label === 'string' && spec.label.trim() ? spec.label.trim() : '';
+    if (_ArrayIsArray(spec.surfaces) && spec.surfaces.length > 0 && !spec.surfaces.includes(surface)) {
+      return _ObjectFreeze({
+        id,
+        target,
+        update() {},
+        dispose() {},
+      });
+    }
+    const getLabelFn = typeof spec.getLabel === 'function' ? spec.getLabel : null;
+    let label = typeof spec.label === 'string' && spec.label.trim() ? spec.label.trim() : '';
+    if (getLabelFn) {
+      try {
+        const dyn = getLabelFn();
+        if (typeof dyn === 'string' && dyn.trim()) label = dyn.trim();
+      } catch (_e) {}
+    }
     if (!label) {
       throw new Error('ERR_INVALID_SECTION_ACTION_LABEL');
     }
@@ -757,6 +800,7 @@ function createSectionActionRegistry(
       id,
       target,
       label,
+      getLabel: getLabelFn,
       icon: typeof spec.icon === 'string' ? spec.icon : '',
       tooltip: typeof spec.tooltip === 'string' ? spec.tooltip : '',
       badge: spec.badge !== undefined && spec.badge !== null ? _String(spec.badge) : null,
@@ -845,6 +889,12 @@ function createSectionActionRegistry(
       } catch (_e) {}
       unsubTheme = null;
     }
+    if (typeof unsubLocale === 'function') {
+      try {
+        unsubLocale();
+      } catch (_e) {}
+      unsubLocale = null;
+    }
     items.clear();
     for (const target of _ArrayFrom(mountedGroups.keys())) {
       removeGroupForTarget(target);
@@ -861,6 +911,7 @@ function createSectionActionRegistry(
     registerSectionAction,
     listSectionActions,
     invokeSectionAction,
+    hasTarget,
     syncDomNow,
     disposePlugin,
     dispose,

@@ -42,6 +42,8 @@ const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _ReflectApply = Reflect.apply;
 
@@ -102,11 +104,35 @@ function copyArrayPlain(src) {
 
 function createServiceBus({ onServiceRegistryChange = null } = {}) {
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
+  const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>
 
   function notifyChange(serviceName, action) {
     if (typeof onServiceRegistryChange === 'function') {
       try {
         onServiceRegistryChange(serviceName, action);
+      } catch (_e) {}
+    }
+    const set = _MapGet(serviceListeners, serviceName);
+    if (!set) return;
+    const rec = _MapGet(services, serviceName) || null;
+    const listeners = [];
+    _SetForEach(set, (entry) => {
+      pushSafe(listeners, entry);
+    });
+    for (let i = 0; i < listeners.length; i += 1) {
+      const entry = listeners[i];
+      const available = !!(rec && isCallerAllowed(rec.providerPluginId, entry.callerPluginId, rec.allowedCallers));
+      if (!available && action === 'provide') continue;
+      try {
+        entry.cb(
+          _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              serviceName,
+              available,
+              action,
+            })
+          )
+        );
       } catch (_e) {}
     }
   }
@@ -155,10 +181,12 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       throw new _Error(`ERR_SERVICE_ALREADY_PROVIDED:${serviceName}`);
     }
 
-    // Runtime opts.allowedCallers may only narrow (never widen) manifest-declared allowedCallers
+    // Runtime opts.allowedCallers may only narrow (never widen) manifest-declared allowedCallers;
+    // visibility: 'host-only' narrows allowedCallers explicitly to [].
     const rawManifestCallers = getOwn(declaredEntry, 'allowedCallers');
     const manifestCallers = _ArrayIsArray(rawManifestCallers) ? copyArrayPlain(rawManifestCallers) : [];
-    const rawOptCallers = getOwn(opts, 'allowedCallers');
+    const optVisibility = getOwn(opts, 'visibility');
+    const rawOptCallers = optVisibility === 'host-only' ? [] : getOwn(opts, 'allowedCallers');
     let allowedCallers;
     if (declaredEntry) {
       if (_ArrayIsArray(rawOptCallers)) {
@@ -281,6 +309,84 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     return shadowThenableDeep(sanitizeBusPayload(ret));
   }
 
+  function onDidChange(callerPluginId, serviceName, cb) {
+    if (typeof serviceName !== 'string' || !serviceName) {
+      throw new _Error('ERR_INVALID_SERVICE_NAME');
+    }
+    if (typeof cb !== 'function') {
+      throw new _Error('ERR_INVALID_SERVICE_LISTENER');
+    }
+    let set = _MapGet(serviceListeners, serviceName);
+    if (!set) {
+      set = new _Set();
+      _MapSet(serviceListeners, serviceName, set);
+    }
+    const entry = { callerPluginId, cb };
+    _SetAdd(set, entry);
+    return () => {
+      const curSet = _MapGet(serviceListeners, serviceName);
+      if (!curSet) return;
+      _SetDelete(curSet, entry);
+      if (curSet.size === 0) {
+        _MapDelete(serviceListeners, serviceName);
+      }
+    };
+  }
+
+  function whenReady(callerPluginId, serviceName, opts) {
+    if (typeof serviceName !== 'string' || !serviceName) {
+      throw new _Error('ERR_INVALID_SERVICE_NAME');
+    }
+    if (has(callerPluginId, serviceName)) {
+      const p = new _Promise((resolve) => resolve(true));
+      return hardenReturnedPromise(p);
+    }
+    const rawSignal = getOwn(opts, 'signal');
+    if (rawSignal && rawSignal.aborted) {
+      const p = new _Promise((resolve) => resolve(false));
+      return hardenReturnedPromise(p);
+    }
+    const rawTimeout = Number(getOwn(opts, 'timeoutMs'));
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
+    const p = new _Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      let unsub = null;
+      const cleanup = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (typeof unsub === 'function') {
+          try {
+            unsub();
+          } catch (_e) {}
+          unsub = null;
+        }
+        if (rawSignal && typeof rawSignal.removeEventListener === 'function') {
+          try {
+            rawSignal.removeEventListener('abort', onAbort);
+          } catch (_e) {}
+        }
+      };
+      const finish = (ready) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(!!ready);
+      };
+      const onAbort = () => finish(false);
+      unsub = onDidChange(callerPluginId, serviceName, (ev) => {
+        if (ev && ev.available) finish(true);
+      });
+      if (rawSignal && typeof rawSignal.addEventListener === 'function') {
+        rawSignal.addEventListener('abort', onAbort, { once: true });
+      }
+      timer = setTimeout(() => finish(false), timeoutMs);
+    });
+    return hardenReturnedPromise(p);
+  }
+
   function getInternalService(serviceName) {
     return _MapGet(services, serviceName) || null;
   }
@@ -296,6 +402,20 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       _MapDelete(services, toRemove[i]);
       notifyChange(toRemove[i], 'dispose');
     }
+    const listenerTopics = [];
+    _MapForEach(serviceListeners, (set, svcName) => {
+      const dead = [];
+      _SetForEach(set, (entry) => {
+        if (entry.callerPluginId === pluginId) pushSafe(dead, entry);
+      });
+      for (let i = 0; i < dead.length; i += 1) {
+        _SetDelete(set, dead[i]);
+      }
+      if (set.size === 0) pushSafe(listenerTopics, svcName);
+    });
+    for (let i = 0; i < listenerTopics.length; i += 1) {
+      _MapDelete(serviceListeners, listenerTopics[i]);
+    }
   }
 
   return _ObjectFreeze({
@@ -303,6 +423,8 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     has,
     list,
     call,
+    onDidChange,
+    whenReady,
     getInternalService,
     disposePlugin,
   });

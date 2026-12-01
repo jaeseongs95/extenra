@@ -68,6 +68,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
 const _ReflectApply = Reflect.apply;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -294,8 +295,32 @@ function createStatusItemRegistry(
       throw new _Error('ERR_INVALID_STATUS_ITEM_ID');
     }
     const id = _StringTrim(rawId);
+    const rawSurfaces = getOwn(spec, 'surfaces');
+    if (_ArrayIsArray(rawSurfaces) && rawSurfaces.length > 0) {
+      let allowedOnSurface = false;
+      for (let i = 0; i < rawSurfaces.length; i += 1) {
+        if (rawSurfaces[i] === surface) {
+          allowedOnSurface = true;
+          break;
+        }
+      }
+      if (!allowedOnSurface) {
+        return _ObjectFreeze({
+          id,
+          update() {},
+          dispose() {},
+        });
+      }
+    }
     const key = `${pluginId}:${id}`;
-    const rawLabel = getOwn(spec, 'label');
+    const rawGetLabel = getOwn(spec, 'getLabel');
+    let rawLabel = getOwn(spec, 'label');
+    if (typeof rawGetLabel === 'function') {
+      try {
+        const dyn = rawGetLabel();
+        if (typeof dyn === 'string' && _StringTrim(dyn)) rawLabel = dyn;
+      } catch (_e) {}
+    }
     const rawIcon = getOwn(spec, 'icon');
     const rawTooltip = getOwn(spec, 'tooltip');
     const rawBadge = getOwn(spec, 'badge');
@@ -308,13 +333,63 @@ function createStatusItemRegistry(
     record.pluginId = pluginId;
     record.id = id;
     record.label = _String(rawLabel || id);
+    record.getLabel = typeof rawGetLabel === 'function' ? rawGetLabel : null;
     record.icon = typeof rawIcon === 'string' ? rawIcon : '';
     record.tooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
     record.badge = rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : '';
     record.align = rawAlign === 'left' ? 'left' : 'right';
     record.priority = rawPriority !== undefined && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
     record.onClick = typeof rawOnClick === 'function' ? rawOnClick : null;
+    record.unsubLocale = null;
     _MapSet(itemsByKey, key, record);
+
+    const pushItemPatch = () => {
+      const del = _MapGet(delegatedByKey, key);
+      const delUpdateFn = getOwn(del, 'update');
+      const patchObj = {
+        label: record.label,
+        icon: record.icon,
+        tooltip: record.tooltip,
+        badge: record.badge,
+        priority: record.priority,
+      };
+      if (typeof delUpdateFn === 'function') {
+        try {
+          delUpdateFn(patchObj);
+          return;
+        } catch (_e) {}
+      }
+      const activeSvc = getDelegatedService();
+      const updateFn = getOwn(activeSvc, 'updateItem');
+      if (typeof updateFn === 'function') {
+        try {
+          const updateArgs = [];
+          defineSafeDataProp(updateArgs, 0, pluginId);
+          defineSafeDataProp(updateArgs, 1, id);
+          defineSafeDataProp(updateArgs, 2, patchObj);
+          _ReflectApply(updateFn, activeSvc, updateArgs);
+        } catch (_e) {}
+      } else {
+        renderFallbackItems();
+      }
+    };
+
+    if (record.getLabel && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+      try {
+        record.unsubLocale = themeAndI18n.onLocaleDidChange(() => {
+          if (!_MapHas(itemsByKey, key) || !record.getLabel) return;
+          try {
+            const next = record.getLabel();
+            if (typeof next === 'string' && _StringTrim(next) && next !== record.label) {
+              record.label = next;
+              pushItemPatch();
+            }
+          } catch (_e) {}
+        });
+      } catch (_e) {
+        record.unsubLocale = null;
+      }
+    }
 
     const svc = getDelegatedService();
     if (svc) {
@@ -356,29 +431,17 @@ function createStatusItemRegistry(
         if (pPriority !== undefined && _NumberIsFinite(_Number(pPriority))) {
           record.priority = _Number(pPriority);
         }
-        const activeSvc = getDelegatedService();
-        const updateFn = getOwn(activeSvc, 'updateItem');
-        if (typeof updateFn === 'function') {
-          try {
-            const updateArgs = [];
-            defineSafeDataProp(updateArgs, 0, pluginId);
-            defineSafeDataProp(updateArgs, 1, id);
-            defineSafeDataProp(updateArgs, 2, {
-              label: record.label,
-              icon: record.icon,
-              tooltip: record.tooltip,
-              badge: record.badge,
-              priority: record.priority,
-            });
-            _ReflectApply(updateFn, activeSvc, updateArgs);
-          } catch (_e) {}
-        } else {
-          renderFallbackItems();
-        }
+        pushItemPatch();
       },
       dispose() {
         if (!_MapHas(itemsByKey, key)) return;
         _MapDelete(itemsByKey, key);
+        if (typeof record.unsubLocale === 'function') {
+          try {
+            record.unsubLocale();
+          } catch (_e) {}
+          record.unsubLocale = null;
+        }
         const del = _MapGet(delegatedByKey, key);
         _MapDelete(delegatedByKey, key);
         const disposeFn = getOwn(del, 'dispose');
@@ -440,7 +503,14 @@ function createStatusItemRegistry(
     });
     for (let i = 0; i < toRemove.length; i += 1) {
       const key = toRemove[i];
+      const rec = _MapGet(itemsByKey, key);
       _MapDelete(itemsByKey, key);
+      if (rec && typeof rec.unsubLocale === 'function') {
+        try {
+          rec.unsubLocale();
+        } catch (_e) {}
+        rec.unsubLocale = null;
+      }
       const del = _MapGet(delegatedByKey, key);
       _MapDelete(delegatedByKey, key);
       const disposeFn = getOwn(del, 'dispose');
