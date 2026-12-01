@@ -18,7 +18,11 @@
  */
 
 const { evaluateNetRequest, isPublicFqdnHost, normalizeHostName } = require('../../core/net-policy');
-const { detectChromeLocalStorage, createChromeLocalStorageAdapter } = require('./remote-host-transport');
+const {
+  hasDangerousProtoKey,
+  createMemoryStorageFallback,
+  resolveBrowserStorage,
+} = require('./remote-host-transport');
 const {
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
@@ -43,7 +47,6 @@ const MIN_SETTINGS_BYTES = 1024;
 const MAX_SETTINGS_BYTES = 262144;
 const MAX_RECORDED_ERRORS = 200;
 const MAX_USER_ALLOWED_HTTPS_HOSTS = 16;
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 const SECRET_PATTERNS = Object.freeze([
@@ -70,30 +73,6 @@ function utf8ByteLength(str) {
     return Buffer.byteLength(s, 'utf8');
   }
   return unescape(encodeURIComponent(s)).length;
-}
-
-function hasDangerousProtoKey(value) {
-  if (!value || typeof value !== 'object') return false;
-  const stack = [value];
-  const seen = new Set();
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
-    seen.add(cur);
-    if (Array.isArray(cur)) {
-      for (let i = 0; i < cur.length; i += 1) {
-        if (cur[i] && typeof cur[i] === 'object') stack.push(cur[i]);
-      }
-    } else {
-      const keys = Object.keys(cur);
-      for (let i = 0; i < keys.length; i += 1) {
-        if (DANGEROUS_KEYS.has(keys[i])) return true;
-        const v = cur[keys[i]];
-        if (v && typeof v === 'object') stack.push(v);
-      }
-    }
-  }
-  return false;
 }
 
 function parseSafeJsonObject(rawJson) {
@@ -140,167 +119,6 @@ function clampMaxBytes(raw) {
   return raw;
 }
 
-function createMemoryStorageFallback() {
-  const map = new Map();
-  return {
-    getItem(k) {
-      return map.has(k) ? map.get(k) : null;
-    },
-    setItem(k, v) {
-      map.set(String(k), String(v));
-    },
-    removeItem(k) {
-      map.delete(String(k));
-    },
-  };
-}
-
-function detectSyncGmApi(win, capturedGm = null) {
-  const getFn =
-    (capturedGm && typeof capturedGm.GM_getValue === 'function' && capturedGm.GM_getValue) ||
-    (win && typeof win.GM_getValue === 'function' && win.GM_getValue) ||
-    (typeof globalThis !== 'undefined' && typeof globalThis.GM_getValue === 'function' && globalThis.GM_getValue) ||
-    (typeof GM_getValue === 'function' ? GM_getValue : null);
-  const setFn =
-    (capturedGm && typeof capturedGm.GM_setValue === 'function' && capturedGm.GM_setValue) ||
-    (win && typeof win.GM_setValue === 'function' && win.GM_setValue) ||
-    (typeof globalThis !== 'undefined' && typeof globalThis.GM_setValue === 'function' && globalThis.GM_setValue) ||
-    (typeof GM_setValue === 'function' ? GM_setValue : null);
-  const delFn =
-    (capturedGm && typeof capturedGm.GM_deleteValue === 'function' && capturedGm.GM_deleteValue) ||
-    (win && typeof win.GM_deleteValue === 'function' && win.GM_deleteValue) ||
-    (typeof globalThis !== 'undefined' && typeof globalThis.GM_deleteValue === 'function' && globalThis.GM_deleteValue) ||
-    (typeof GM_deleteValue === 'function' ? GM_deleteValue : null);
-
-  if (typeof getFn === 'function' && typeof setFn === 'function') {
-    return { getFn, setFn, delFn };
-  }
-  return null;
-}
-
-function detectAsyncGmApi(win, capturedGm = null) {
-  const gmObj =
-    (capturedGm && capturedGm.GM && typeof capturedGm.GM === 'object' && capturedGm.GM) ||
-    (win && win.GM && typeof win.GM === 'object' && win.GM) ||
-    (typeof globalThis !== 'undefined' && globalThis.GM && typeof globalThis.GM === 'object' && globalThis.GM) ||
-    (typeof GM !== 'undefined' && GM && typeof GM === 'object' ? GM : null);
-  if (gmObj && typeof gmObj.getValue === 'function' && typeof gmObj.setValue === 'function') {
-    return gmObj;
-  }
-  return null;
-}
-
-function createGmSyncStorageAdapter({ getFn, setFn, delFn }) {
-  return {
-    getItem(k) {
-      const val = getFn(String(k), null);
-      if (val === undefined || val === null) return null;
-      return typeof val === 'string' ? val : String(val);
-    },
-    setItem(k, v) {
-      setFn(String(k), String(v));
-    },
-    removeItem(k) {
-      if (typeof delFn === 'function') {
-        delFn(String(k));
-      } else {
-        setFn(String(k), null);
-      }
-    },
-  };
-}
-
-function createGmAsyncStorageAdapter(gmObj) {
-  const cache = new Map();
-  return {
-    async hydrateKey(k) {
-      const key = String(k);
-      try {
-        const val = await gmObj.getValue(key, null);
-        if (val === undefined || val === null) {
-          cache.delete(key);
-          return null;
-        }
-        const strVal = typeof val === 'string' ? val : String(val);
-        cache.set(key, strVal);
-        return strVal;
-      } catch (_err) {
-        return null;
-      }
-    },
-    getItem(k) {
-      const key = String(k);
-      return cache.has(key) ? cache.get(key) : null;
-    },
-    setItem(k, v) {
-      const key = String(k);
-      const val = String(v);
-      cache.set(key, val);
-      try {
-        const ret = gmObj.setValue(key, val);
-        if (ret && typeof ret.catch === 'function') {
-          ret.catch(() => {});
-        }
-      } catch (_err) {
-        // Keep in-memory cache coherent if async write rejects.
-      }
-    },
-    removeItem(k) {
-      const key = String(k);
-      cache.delete(key);
-      try {
-        const ret =
-          typeof gmObj.deleteValue === 'function' ? gmObj.deleteValue(key) : gmObj.setValue(key, null);
-        if (ret && typeof ret.catch === 'function') {
-          ret.catch(() => {});
-        }
-      } catch (_err) {
-        // Best-effort async delete.
-      }
-    },
-  };
-}
-
-function resolveStorage(storage, win, { allowLocalStorage = true, capturedGm = null } = {}) {
-  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
-    return { store: storage, kind: 'injected' };
-  }
-  try {
-    const syncGm = detectSyncGmApi(win, capturedGm);
-    if (syncGm) {
-      return { store: createGmSyncStorageAdapter(syncGm), kind: 'gm-sync' };
-    }
-  } catch (_err) {
-    // Fall through if GM_* probe fails.
-  }
-  try {
-    const asyncGm = detectAsyncGmApi(win, capturedGm);
-    if (asyncGm) {
-      return { store: createGmAsyncStorageAdapter(asyncGm), kind: 'gm-async' };
-    }
-  } catch (_err) {
-    // Fall through if GM.* probe fails.
-  }
-  try {
-    const chromeArea = detectChromeLocalStorage(win);
-    if (chromeArea) {
-      return { store: createChromeLocalStorageAdapter(chromeArea), kind: 'chrome-storage-local' };
-    }
-  } catch (_err) {
-    // Fall through if chrome.storage.local probe fails.
-  }
-  if (allowLocalStorage) {
-    try {
-      if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
-        return { store: win.localStorage, kind: 'localStorage' };
-      }
-    } catch (_err) {
-      // Storage access may be restricted by browser privacy settings; fall back explicitly.
-    }
-  }
-  return { store: createMemoryStorageFallback(), kind: 'memory-ephemeral' };
-}
-
 function createRemoteHostBridge({
   doc = null,
   win = null,
@@ -319,7 +137,7 @@ function createRemoteHostBridge({
   onError = null,
   onPortalClaimsChanged = null,
 } = {}) {
-  const resolved = resolveStorage(storage, win, { allowLocalStorage: true, capturedGm });
+  const resolved = resolveBrowserStorage(storage, win, { allowLocalStorage: true, capturedGm });
   const store = resolved.store;
   const storageKind = resolved.kind;
   // SEC-03: Security policy allowlists (user-allowed-https-hosts) MUST NEVER be stored in
