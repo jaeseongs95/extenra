@@ -11464,7 +11464,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.3';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.4';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -15202,7 +15202,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.3';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.4';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
