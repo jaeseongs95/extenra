@@ -700,6 +700,7 @@ const DRAWER_CSS = `
   gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
 }
 .rah-title {
   font-size: 14px;
@@ -779,6 +780,8 @@ const DRAWER_CSS = `
   overflow-x: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
+  flex-shrink: 0;
+  min-height: 48px;
 }
 .rah-tabs::-webkit-scrollbar {
   display: none;
@@ -805,6 +808,8 @@ const DRAWER_CSS = `
   padding: 10px 12px;
   overflow-y: auto;
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
   flex-direction: column;
   gap: 8px;
   -webkit-overflow-scrolling: touch;

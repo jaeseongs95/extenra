@@ -1197,9 +1197,7 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(async () => {
         const rt = globalThis.__addonHostRemoteRuntime;
-        const boot = await rt.bootRemoteWebHost();
-        if (!boot.ok) throw new Error('BOOT_FAILED:' + boot.reason);
-        const reg = rt.registerAddon({
+        rt.registerAddon({
           pluginMeta: {
             schemaVersion: 2,
             pluginId: 'mobile-statusbar-demo',
@@ -1218,9 +1216,41 @@ app.whenReady().then(async () => {
               card.textContent = 'Host Bridge: Connected · Cache 82% · Quota OK';
               root.appendChild(card);
             }
+            for (const act of ['settings', 'quota', 'refresh', 'compact', 'update']) {
+              addonHost.registerAction('sb-' + act, { label: 'Statusbar: ' + act, run() {} });
+            }
           },
         });
-        if (reg && reg.promise) await reg.promise;
+        rt.registerAddon({
+          pluginMeta: {
+            schemaVersion: 2,
+            pluginId: 'mobile-mcp-demo',
+            displayName: 'Antigravity MCP Manager',
+            version: '4.6.4',
+            trustLevel: 'restricted',
+            capabilities: ['renderer'],
+          },
+          run(addonHost) {
+            addonHost.registerAction('mcp-open', { label: 'MCP: Settings', run() {} });
+            addonHost.registerAction('mcp-sync', { label: 'MCP: Sync', run() {} });
+          },
+        });
+        rt.registerAddon({
+          pluginMeta: {
+            schemaVersion: 2,
+            pluginId: 'mobile-translator-demo',
+            displayName: 'Antigravity KO Translator',
+            version: '3.4.3',
+            trustLevel: 'restricted',
+            capabilities: ['renderer'],
+          },
+          run(addonHost) {
+            addonHost.registerAction('ko-toggle', { label: 'Translator: Toggle', run() {} });
+            addonHost.registerAction('ko-settings', { label: 'Translator: Settings', run() {} });
+          },
+        });
+        const boot = await rt.bootRemoteWebHost();
+        if (!boot.ok) throw new Error('BOOT_FAILED:' + boot.reason);
       })()\`,
     }]);
     await new Promise((r) => setTimeout(r, 80));
@@ -1238,11 +1268,19 @@ app.whenReady().then(async () => {
     const composerFocused = await win.webContents.executeJavaScript('document.activeElement && document.activeElement.id === "chat-input"');
     await saveShot(win, shotDir, 'mobile-closed.png');
 
-    // 2. Open drawer state
+    // 2. Open drawer state under 3-addon overflow: header & tabs must NEVER collapse to 0px
     await clickShadowTrusted(win, 998, '.rah-pill', 0);
-    const panelRectOpen = await evalInClosedDrawerShadow(win, 'function(){ const r = this.querySelector("#rah-drawer-panel").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, width: r.width, height: r.height }; }');
+    const panelRectOpen = await evalInClosedDrawerShadow(win, 'function(){ const r = this.querySelector("#rah-drawer-panel").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; }');
+    const headerRectOpen = await evalInClosedDrawerShadow(win, 'function(){ const r = this.querySelector(".rah-header").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, width: r.width, height: r.height }; }');
+    const tabsRectOpen = await evalInClosedDrawerShadow(win, 'function(){ const r = this.querySelector(".rah-tabs").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, width: r.width, height: r.height }; }');
+    const bridgeTabRectOpen = await evalInClosedDrawerShadow(win, 'function(){ const el = this.querySelectorAll(".rah-tab")[3]; const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width, height: r.height }; }');
     const sbRectOpen = await win.webContents.executeJavaScript(sbQuery);
     await saveShot(win, shotDir, 'mobile-drawer-open.png');
+
+    // Switch to Host Bridge tab and confirm pairing input is visible
+    await clickShadowTrusted(win, 998, '.rah-tab', 3);
+    const bridgeInputRect = await evalInClosedDrawerShadow(win, 'function(){ const el = this.querySelector("[data-rah-bridge-pairing-input]"); const r = el ? el.getBoundingClientRect() : { width: 0, height: 0 }; return { width: r.width, height: r.height }; }');
+    await saveShot(win, shotDir, 'mobile-bridge-tab.png');
 
     // 3. Pin to top + tap backdrop to dismiss drawer
     await clickShadowTrusted(win, 998, '[data-rah-dock-pin-toggle="1"]', 0);
@@ -1262,6 +1300,10 @@ app.whenReady().then(async () => {
       sbRectClosed,
       composerFocused,
       panelRectOpen,
+      headerRectOpen,
+      tabsRectOpen,
+      bridgeTabRectOpen,
+      bridgeInputRect,
       sbRectOpen,
       drawerHiddenAfterBackdrop,
       sbRectPinned,
@@ -1303,6 +1345,13 @@ app.whenReady().then(async () => {
       assert.equal(out.sbRectClosed.height, 0, 'Stowed fallback statusbar must take 0px while drawer is closed');
       assert.equal(out.composerFocused, true, 'Composer textarea underneath transparent .rah-shell must remain directly clickable');
       assert.ok(out.panelRectOpen.width >= 360, `Mobile drawer width must span viewport, got ${out.panelRectOpen.width}`);
+      assert.ok(out.headerRectOpen.height >= 44, `Drawer header must not collapse under addon overflow, got ${out.headerRectOpen.height}`);
+      assert.ok(out.tabsRectOpen.height >= 44, `Tab strip (.rah-tabs) must not collapse under 3-addon overflow, got ${out.tabsRectOpen.height}`);
+      assert.ok(
+        out.bridgeTabRectOpen.height >= 44 && out.bridgeTabRectOpen.width >= 50 && out.bridgeTabRectOpen.right <= out.panelRectOpen.right + 2,
+        `Host Bridge tab must remain visible inside drawer bounds (${JSON.stringify(out.bridgeTabRectOpen)} vs panel right ${out.panelRectOpen.right})`
+      );
+      assert.ok(out.bridgeInputRect.height >= 24 && out.bridgeInputRect.width >= 100, 'Host Bridge pairing code input must render cleanly when tab is selected');
       assert.ok(out.sbRectOpen.width >= 300 && out.sbRectOpen.height > 0, 'Statusbar must expand cleanly at full width inside open drawer');
       assert.equal(out.drawerHiddenAfterBackdrop, true, 'Tapping outside backdrop must dismiss bottom-sheet drawer');
       assert.equal(out.dockModePinned, 'pinned');
