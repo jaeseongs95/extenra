@@ -131,7 +131,7 @@ function emptyUpdateState() {
 }
 
 function createUpdateManager({
-  hostVersion = '3.7.2',
+  hostVersion = '3.7.3',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,

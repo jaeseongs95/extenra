@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.7.3](RELEASE_NOTES_v3.7.3.md) | 2026-12-01 | Cross-process plugin synchronization lock, atomic host runtime rollback, and fallback initial `data/` copy parity |
 | [v3.7.2](RELEASE_NOTES_v3.7.2.md) | 2026-12-01 | Security hardening across plugin self-updates, Main-Process trust approval, checksum integrity, file exports, CI workflows, and SDK checks |
 | [v3.7.1](RELEASE_NOTES_v3.7.1.md) | 2026-12-01 | Windows-resilient atomic directory swap and retryable cleanup for plugin & host updates |
 | [v3.7.0](RELEASE_NOTES_v3.7.0.md) | 2026-12-01 | Trusted-asset host self-updater, plugin auto-updates, `ctx.updates` API, and strict GitHub install verification |

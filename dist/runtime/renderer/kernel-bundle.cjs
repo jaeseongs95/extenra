@@ -11464,7 +11464,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.2';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.3';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -12746,6 +12746,10 @@ const COPY_PAIRS = Object.freeze({
     'Blocked: repository conflicts with the source already bound to this pluginId.',
     '차단됨: 기존 플러그인에 바인딩된 GitHub 저장소와 일치하지 않습니다.',
   ],
+  errPluginSyncLockBusy: [
+    'Another installation or update for this plugin is currently in progress. Please try again shortly.',
+    '이 플러그인에 대한 다른 설치 또는 업데이트 작업이 진행 중입니다. 잠시 후 다시 시도하세요.',
+  ],
   errUpdatePermissionExpansion: [
     'Blocked automatic update: manifest requests expanded permissions that require manual host installation review.',
     '자동 업데이트 차단됨: 새 버전이 추가 권한을 요청하여 호스트의 수동 검토가 필요합니다.',
@@ -13866,6 +13870,8 @@ function resolveActionErrorReason(reason, t) {
       return t.errPluginAlreadyInstalled;
     case 'ERR_PLUGIN_SOURCE_CONFLICT':
       return t.errPluginSourceConflict;
+    case 'ERR_PLUGIN_SYNC_LOCK_BUSY':
+      return t.errPluginSyncLockBusy;
     case 'ERR_UPDATE_PERMISSION_EXPANSION_REQUIRES_USER':
       return t.errUpdatePermissionExpansion;
     case 'ERR_UNTRUSTED_ASSET_SOURCE':
@@ -15183,7 +15189,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.2';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.3';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

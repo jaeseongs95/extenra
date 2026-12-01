@@ -116,7 +116,7 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.7.2',
+    hostVersion: currentHostVersion || '3.7.3',
     fetchJson,
   });
 
@@ -420,6 +420,7 @@ async function applyHostUpdate({
   httpsModule = null,
   fetchJson = null,
   fetchBuffer = null,
+  fsPromises = fs.promises,
   recordDiag = () => {},
 } = {}) {
   const effectiveLoaderPath = loaderScriptPath || (hostDataDir ? path.join(hostDataDir, 'addon-host-loader.js') : null);
@@ -445,7 +446,7 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.7.2',
+    hostVersion: currentHostVersion || '3.7.3',
     fetchJson,
     fetchBuffer,
   });
@@ -532,7 +533,10 @@ async function applyHostUpdate({
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-self-upd-'));
   let targetRuntimeDir = null;
+  let stageTmp = null;
+  let runtimeBackupDir = null;
   let createdNewRuntime = false;
+  let replacedExistingRuntime = false;
   let prevLoaderContent = null;
   let loaderSwapped = false;
 
@@ -585,18 +589,34 @@ async function applyHostUpdate({
     }
 
     if (!existingRuntimeStat || !verifyDistRuntimeTreeIntegrity(targetRuntimeDir).ok) {
-      const stageTmp = path.join(effectiveRuntimeBase, `.stage.${treeCheck.buildSha8}.${crypto.randomBytes(4).toString('hex')}`);
+      stageTmp = path.join(effectiveRuntimeBase, `.stage.${treeCheck.buildSha8}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`);
       copyTreeNoSymlink(extractedRuntimeDir, stageTmp);
       const stagedCheck = verifyDistRuntimeTreeIntegrity(stageTmp);
       if (!stagedCheck.ok) {
-        await removePathWithRetries(stageTmp, { maxRetries: 6, retryDelayMs: 50 });
         return { ok: false, reason: stagedCheck.reason };
       }
       if (existingRuntimeStat) {
-        await removePathWithRetries(targetRuntimeDir, { maxRetries: 8, retryDelayMs: 60 });
+        runtimeBackupDir = path.join(
+          effectiveRuntimeBase,
+          `.bak.${treeCheck.buildSha8}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
+        );
+        await renamePathWithRetries(targetRuntimeDir, runtimeBackupDir, { fsPromises });
+        try {
+          await renamePathWithRetries(stageTmp, targetRuntimeDir, { fsPromises });
+          stageTmp = null;
+          replacedExistingRuntime = true;
+        } catch (swapErr) {
+          try {
+            await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir, { fsPromises });
+            runtimeBackupDir = null;
+          } catch (_rbErr) {}
+          throw swapErr;
+        }
+      } else {
+        await renamePathWithRetries(stageTmp, targetRuntimeDir, { fsPromises });
+        stageTmp = null;
+        createdNewRuntime = true;
       }
-      await renamePathWithRetries(stageTmp, targetRuntimeDir);
-      createdNewRuntime = true;
     }
 
     prevLoaderContent = fs.readFileSync(effectiveLoaderPath, 'utf8');
@@ -605,8 +625,16 @@ async function applyHostUpdate({
       nextBuildSha8: treeCheck.buildSha8,
     });
     if (!patchRes.ok) {
-      if (createdNewRuntime && targetRuntimeDir) {
-        await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
+      if (replacedExistingRuntime && runtimeBackupDir && targetRuntimeDir) {
+        try {
+          await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
+        } catch (_rmErr) {}
+        try {
+          await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir, { fsPromises });
+          runtimeBackupDir = null;
+        } catch (_rbErr) {}
+      } else if (createdNewRuntime && targetRuntimeDir) {
+        await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
       }
       return { ok: false, reason: patchRes.reason };
     }
@@ -615,6 +643,13 @@ async function applyHostUpdate({
     writeAtomicUtf8File(backupLoaderPath, prevLoaderContent);
     writeAtomicUtf8File(effectiveLoaderPath, patchRes.source);
     loaderSwapped = true;
+
+    if (runtimeBackupDir) {
+      try {
+        await removePathWithRetries(runtimeBackupDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
+      } catch (_bakRmErr) {}
+      runtimeBackupDir = null;
+    }
 
     recordDiag('info', 'HOST_SELF_UPDATED', `${currentHostVersion || 'unknown'} -> ${targetVersion} (buildSha8=${treeCheck.buildSha8}, ${verifiedTier})`);
 
@@ -643,15 +678,28 @@ async function applyHostUpdate({
         writeAtomicUtf8File(effectiveLoaderPath, prevLoaderContent);
       } catch (_rbErr) {}
     }
-    if (createdNewRuntime && targetRuntimeDir) {
+    if (replacedExistingRuntime && runtimeBackupDir && targetRuntimeDir) {
       try {
-        await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
+        await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
+      } catch (_rmPartialErr) {}
+      try {
+        await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir, { fsPromises });
+        runtimeBackupDir = null;
+      } catch (_rbDirErr) {}
+    } else if (createdNewRuntime && targetRuntimeDir) {
+      try {
+        await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
       } catch (_rmErr) {}
     }
     return { ok: false, reason: (err && err.message) || 'ERR_HOST_SELF_UPDATE_FAILED' };
   } finally {
+    if (stageTmp) {
+      try {
+        await removePathWithRetries(stageTmp, { fsPromises, maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
+      } catch (_stageCleanupErr) {}
+    }
     try {
-      await removePathWithRetries(tmpRoot, { maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
+      await removePathWithRetries(tmpRoot, { fsPromises, maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
     } catch (_cleanupErr) {}
   }
 }

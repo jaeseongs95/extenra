@@ -1728,6 +1728,7 @@ test('TC-V372-UI-02: resolveActionErrorReason maps every known error code in bot
     ['ERR_TRUST_MAIN_HOOK_SHA_REQUIRED', 'Main Hook bundle digest changed', '메인 훅 번들이 변경되어'],
     ['ERR_PLUGIN_ALREADY_INSTALLED', 'already installed', '이미 설치된 플러그인입니다'],
     ['ERR_PLUGIN_SOURCE_CONFLICT', 'conflicts with the source already bound', '바인딩된 GitHub 저장소와 일치하지 않습니다'],
+    ['ERR_PLUGIN_SYNC_LOCK_BUSY', 'Another installation or update', '다른 설치 또는 업데이트 작업'],
     ['ERR_UPDATE_PERMISSION_EXPANSION_REQUIRES_USER', 'expanded permissions', '추가 권한을 요청하여'],
     ['ERR_UNTRUSTED_ASSET_SOURCE', 'Trusted Asset Sources allowlist', '신뢰 가능한 자산 소스 허용 목록에 없는'],
     ['ERR_UNTRUSTED_HOST_SOURCE', 'trusted Extenra source', 'Extenra 호스트 신뢰 소스와 일치하지 않습니다'],

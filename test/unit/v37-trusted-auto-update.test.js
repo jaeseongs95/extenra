@@ -1320,7 +1320,13 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
       initialDelayMs: 5,
     });
     schedMgr.startScheduler();
-    await new Promise((r) => setTimeout(r, 80));
+    const schedDeadline = Date.now() + 3000;
+    while (
+      schedMgr.getPluginSelfUpdateStatus('sched-a').currentVersion !== '1.1.0' &&
+      Date.now() < schedDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     schedMgr.dispose();
     assert.equal(schedMgr.getPluginSelfUpdateStatus('sched-a').currentVersion, '1.1.0');
     assert.equal(mgr.bindPluginSource('bad!', 'jaeseongs95/x').reason, 'ERR_INVALID_PLUGIN_ID');
