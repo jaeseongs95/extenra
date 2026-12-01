@@ -2153,8 +2153,24 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
     });
     assert.equal(patchFailRes.ok, false);
     assert.equal(patchFailRes.reason, 'ERR_LOADER_SHIM_PATCH_FAILED');
-    // Newly created runtime dir must have been cleaned up on rollback
-    assert.equal(fs.existsSync(path.join(badLoaderHostDir, 'runtime', sha8_390)), false);
+    // Pre-existing runtime dir must be restored intact via atomic rollback (no .stage/.bak leaks)
+    assert.equal(fs.readFileSync(path.join(badLoaderHostDir, 'runtime', sha8_390, 'stale.txt'), 'utf8'), 'corrupt');
+    const badEntries = fs.readdirSync(path.join(badLoaderHostDir, 'runtime'));
+    assert.equal(badEntries.some((n) => n.startsWith('.stage.') || n.startsWith('.bak.')), false);
+
+    // Fresh runtime dir (non-existent before update) is removed on loader patch rollback
+    const freshBadLoaderHostDir = path.join(root, 'fresh-bad-loader-host');
+    fs.mkdirSync(path.join(freshBadLoaderHostDir, 'runtime'), { recursive: true });
+    fs.writeFileSync(path.join(freshBadLoaderHostDir, 'addon-host-loader.js'), '// unpatchable shim\n', 'utf8');
+    const freshPatchFail = await applyHostUpdate({
+      currentHostVersion: '3.8.3',
+      hostDataDir: freshBadLoaderHostDir,
+      fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v3.9.0', assets: [] } }),
+      fetchBuffer: async () => ({ ok: true, status: 200, buffer: rtTar390 }),
+    });
+    assert.equal(freshPatchFail.ok, false);
+    assert.equal(freshPatchFail.reason, 'ERR_LOADER_SHIM_PATCH_FAILED');
+    assert.equal(fs.existsSync(path.join(freshBadLoaderHostDir, 'runtime', sha8_390)), false);
 
     // Backup write failure (addon-host-loader.prev.js is a directory) triggers catch rollback & removes staged runtime
     const rbHostDir = path.join(root, 'rb-host');

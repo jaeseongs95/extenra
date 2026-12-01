@@ -558,6 +558,87 @@ const DEFAULT_RENAME_RETRY_DELAYS_MS = Object.freeze([40, 80, 150, 250, 400]);
 const DEFAULT_BOTTOM_UP_RETRY_DELAYS_MS = Object.freeze([40, 80, 140, 220, 320]);
 const STAGE_TEMP_MARKER = '.extenra-stage.';
 const BACKUP_TEMP_MARKER = '.extenra-bak.';
+const SYNC_LOCK_MARKER = '.extenra-sync.lock';
+const DEFAULT_SYNC_LOCK_STALE_MS = 60000;
+const DEFAULT_TEMP_DIR_STALE_AGE_MS = 5 * 60 * 1000;
+const activeSyncTempPaths = new Set();
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function acquirePluginSyncLock(
+  parentDir,
+  baseName,
+  { fsSync = fs, staleMs = DEFAULT_SYNC_LOCK_STALE_MS, isPidAliveFn = isPidAlive, nowFn = Date.now } = {}
+) {
+  const resolvedParent = path.resolve(parentDir);
+  const lockPath = path.join(resolvedParent, `.${baseName}${SYNC_LOCK_MARKER}`);
+  fsSync.mkdirSync(resolvedParent, { recursive: true });
+  const preStat = lstatWithFsSync(fsSync, lockPath);
+  if (preStat && (preStat.isSymbolicLink() || !preStat.isFile())) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
+  const token = crypto.randomBytes(8).toString('hex');
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: nowFn() });
+    try {
+      fsSync.writeFileSync(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+      return { lockPath, token, fsSync };
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      const st = lstatWithFsSync(fsSync, lockPath);
+      if (!st) continue;
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+      }
+      let lockPid = null;
+      let acquiredAt = Number(st.mtimeMs) || 0;
+      try {
+        const parsed = parseSafeJson(fsSync.readFileSync(lockPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          if (Number.isInteger(parsed.pid)) lockPid = parsed.pid;
+          if (typeof parsed.acquiredAt === 'number' && Number.isFinite(parsed.acquiredAt)) {
+            acquiredAt = parsed.acquiredAt;
+          }
+        }
+      } catch (_readErr) {}
+      const pidDead = Number.isInteger(lockPid) && lockPid > 0 ? !isPidAliveFn(lockPid) : false;
+      const expired = nowFn() - acquiredAt > staleMs;
+      if (!pidDead && !expired) {
+        throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
+      }
+      if (attempt === 0) {
+        try {
+          fsSync.unlinkSync(lockPath);
+        } catch (_unlinkErr) {}
+        continue;
+      }
+      throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
+    }
+  }
+  throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
+}
+
+function releasePluginSyncLock(handle) {
+  if (!handle || !handle.lockPath) return;
+  const fsSync = handle.fsSync || fs;
+  try {
+    const st = lstatWithFsSync(fsSync, handle.lockPath);
+    if (!st || st.isSymbolicLink() || !st.isFile()) return;
+    const parsed = parseSafeJson(fsSync.readFileSync(handle.lockPath, 'utf8'));
+    if (parsed && parsed.token === handle.token) {
+      fsSync.unlinkSync(handle.lockPath);
+    }
+  } catch (_err) {}
+}
 
 function isTransientFsLockError(err) {
   return isTransientLockError(err) || Boolean(err && typeof err.code === 'string' && EXTRA_TRANSIENT_FS_CODES.has(err.code));
@@ -782,8 +863,12 @@ async function pruneStaleEntriesNoSymlink(stagedDir, targetDir, { fsPromises = f
 }
 
 async function syncInPlacePreservingData(stagedDir, targetPluginDir, { fsPromises = fs.promises, fsSync = fs } = {}) {
+  const existingDataStat = lstatWithFsSync(fsSync, path.join(targetPluginDir, 'data'));
+  if (existingDataStat && existingDataStat.isSymbolicLink()) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
   // Copy new files before pruning stale entries so an interrupted prune cannot leave the plugin empty.
-  copyDirectoryContentsNoSymlink(stagedDir, targetPluginDir, fsSync, new Set(['data']));
+  copyDirectoryContentsNoSymlink(stagedDir, targetPluginDir, fsSync, existingDataStat ? new Set(['data']) : null);
   await pruneStaleEntriesNoSymlink(stagedDir, targetPluginDir, {
     fsPromises,
     fsSync,
@@ -804,20 +889,46 @@ async function neutralizeBackupManifests(backupDir, fsPromises = fs.promises) {
   }
 }
 
-async function sweepStalePluginTempDirs(parentDir, baseName, fsPromises = fs.promises) {
+async function sweepStalePluginTempDirs(parentDir, baseName, optsOrFsPromises = {}) {
+  const isLegacyFsPromises = Boolean(optsOrFsPromises && typeof optsOrFsPromises.readdir === 'function');
+  const opts = isLegacyFsPromises ? { fsPromises: optsOrFsPromises } : (optsOrFsPromises || {});
+  const fsPromises = opts.fsPromises || fs.promises;
+  const lockHeld = Boolean(opts.lockHeld);
+  const staleAgeMs = Number.isFinite(Number(opts.staleAgeMs)) ? Number(opts.staleAgeMs) : DEFAULT_TEMP_DIR_STALE_AGE_MS;
+  const isPidAliveFn = typeof opts.isPidAliveFn === 'function' ? opts.isPidAliveFn : isPidAlive;
+  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+
+  const resolvedParent = path.resolve(parentDir);
   const stagePrefix = `.${baseName}${STAGE_TEMP_MARKER}`;
   const backupPrefix = `.${baseName}${BACKUP_TEMP_MARKER}`;
   let siblings;
   try {
-    siblings = await fsPromises.readdir(parentDir);
+    siblings = await fsPromises.readdir(resolvedParent);
   } catch (_readErr) {
     return;
   }
   for (let i = 0; i < siblings.length; i += 1) {
     const name = siblings[i];
-    if (!name.startsWith(stagePrefix) && !name.startsWith(backupPrefix)) continue;
+    let prefix = null;
+    if (name.startsWith(stagePrefix)) prefix = stagePrefix;
+    else if (name.startsWith(backupPrefix)) prefix = backupPrefix;
+    if (!prefix) continue;
+
+    const fullPath = path.join(resolvedParent, name);
+    if (activeSyncTempPaths.has(fullPath)) continue;
     try {
-      await removePathWithRetries(path.join(parentDir, name), {
+      const st = await lstatSafeAsync(fsPromises, fullPath);
+      if (!st) continue;
+      const suffix = name.slice(prefix.length);
+      const pidMatch = /^(\d+)\./.exec(suffix);
+      if (pidMatch) {
+        const ownerPid = Number(pidMatch[1]);
+        if (ownerPid > 0 && isPidAliveFn(ownerPid)) continue;
+      } else {
+        const ageMs = Math.max(0, nowFn() - (Number(st.mtimeMs) || 0));
+        if (!lockHeld && ageMs < staleAgeMs) continue;
+      }
+      await removePathWithRetries(fullPath, {
         fsPromises,
         maxRetries: 3,
         retryDelayMs: 30,
@@ -844,60 +955,77 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
   const parentDir = path.dirname(path.resolve(targetPluginDir));
   const baseName = path.basename(path.resolve(targetPluginDir));
   fsSync.mkdirSync(parentDir, { recursive: true });
-  await sweepStalePluginTempDirs(parentDir, baseName, fsPromises);
-
+  const lockHandle = opts.lockHeld ? null : acquirePluginSyncLock(parentDir, baseName, { fsSync });
   const token = `${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
   const stageDir = path.join(parentDir, `.${baseName}${STAGE_TEMP_MARKER}${token}`);
   const backupDir = path.join(parentDir, `.${baseName}${BACKUP_TEMP_MARKER}${token}`);
+  activeSyncTempPaths.add(stageDir);
+  activeSyncTempPaths.add(backupDir);
 
-  if (!existingTargetStat) {
-    copyDirectoryContentsNoSymlink(stagedDir, stageDir, fsSync);
+  try {
+    await sweepStalePluginTempDirs(parentDir, baseName, { fsPromises, lockHeld: true });
+
+    if (!existingTargetStat) {
+      try {
+        copyDirectoryContentsNoSymlink(stagedDir, stageDir, fsSync);
+        await renamePathWithRetries(stageDir, targetPluginDir, { fsPromises });
+        return { mode: 'fresh-atomic', backupCleaned: true };
+      } catch (err) {
+        try {
+          await removePathWithRetries(stageDir, { fsPromises });
+        } catch (_cleanupErr) {}
+        throw err;
+      }
+    }
+
     try {
-      await renamePathWithRetries(stageDir, targetPluginDir, { fsPromises });
-      return { mode: 'fresh-atomic', backupCleaned: true };
+      copyDirectoryContentsNoSymlink(stagedDir, stageDir, fsSync);
+    } catch (copyErr) {
+      try {
+        await removePathWithRetries(stageDir, { fsPromises });
+      } catch (_cleanupErr) {}
+      throw copyErr;
+    }
+
+    try {
+      copyDataSubtreeToStage(targetPluginDir, stageDir, fsSync);
+      await renamePathWithRetries(targetPluginDir, backupDir, { fsPromises, retryDelaysMs: [40, 80, 120, 200] });
     } catch (err) {
       try {
         await removePathWithRetries(stageDir, { fsPromises });
       } catch (_cleanupErr) {}
+      if (isTransientFsLockError(err)) {
+        await syncInPlacePreservingData(stagedDir, targetPluginDir, { fsPromises, fsSync });
+        return { mode: 'in-place-fallback', backupCleaned: true };
+      }
       throw err;
     }
-  }
 
-  copyDirectoryContentsNoSymlink(stagedDir, stageDir, fsSync);
-  try {
-    copyDataSubtreeToStage(targetPluginDir, stageDir, fsSync);
-    await renamePathWithRetries(targetPluginDir, backupDir, { fsPromises, retryDelaysMs: [40, 80, 120, 200] });
-  } catch (err) {
     try {
-      await removePathWithRetries(stageDir, { fsPromises });
-    } catch (_cleanupErr) {}
-    if (isTransientFsLockError(err)) {
-      await syncInPlacePreservingData(stagedDir, targetPluginDir, { fsPromises, fsSync });
-      return { mode: 'in-place-fallback', backupCleaned: true };
+      await renamePathWithRetries(stageDir, targetPluginDir, { fsPromises });
+    } catch (swapErr) {
+      try {
+        await renamePathWithRetries(backupDir, targetPluginDir, { fsPromises });
+      } catch (_rollbackErr) {}
+      try {
+        await removePathWithRetries(stageDir, { fsPromises });
+      } catch (_cleanupErr) {}
+      throw swapErr;
     }
-    throw err;
-  }
 
-  try {
-    await renamePathWithRetries(stageDir, targetPluginDir, { fsPromises });
-  } catch (swapErr) {
+    let backupCleaned = true;
     try {
-      await renamePathWithRetries(backupDir, targetPluginDir, { fsPromises });
-    } catch (_rollbackErr) {}
-    try {
-      await removePathWithRetries(stageDir, { fsPromises });
-    } catch (_cleanupErr) {}
-    throw swapErr;
+      await removePathWithRetries(backupDir, { fsPromises });
+    } catch (_backupErr) {
+      backupCleaned = false;
+      await neutralizeBackupManifests(backupDir, fsPromises);
+    }
+    return { mode: 'atomic-swap', backupCleaned };
+  } finally {
+    activeSyncTempPaths.delete(stageDir);
+    activeSyncTempPaths.delete(backupDir);
+    releasePluginSyncLock(lockHandle);
   }
-
-  let backupCleaned = true;
-  try {
-    await removePathWithRetries(backupDir, { fsPromises });
-  } catch (_backupErr) {
-    backupCleaned = false;
-    await neutralizeBackupManifests(backupDir, fsPromises);
-  }
-  return { mode: 'atomic-swap', backupCleaned };
 }
 
 function writeAtomicUtf8File(filePath, content, opts = {}) {
@@ -920,7 +1048,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
   }
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.7.2', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.7.3', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1149,7 +1277,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.7.2',
+  hostVersion = '3.7.3',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
@@ -1531,38 +1659,53 @@ async function installAddonFromGitHub({
     }
 
     const targetPluginDir = path.join(pluginsRootDir, pluginId);
+    let syncLock = null;
     try {
-      await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir);
-      assertPathTreeNoSymlink(pluginsRootDir, targetPluginDir);
-    } catch (err) {
-      return { ok: false, reason: (err && err.message) || 'ERR_PLUGIN_INSTALL_COPY_FAILED', pluginId };
+      syncLock = acquirePluginSyncLock(pluginsRootDir, pluginId);
+    } catch (lockErr) {
+      return {
+        ok: false,
+        reason: (lockErr && lockErr.message) || 'ERR_PLUGIN_SYNC_LOCK_BUSY',
+        pluginId,
+      };
     }
 
-    fs.mkdirSync(addonsDir, { recursive: true });
-    const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
-    const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
-    if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId };
-    }
+    try {
+      try {
+        await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
+        assertPathTreeNoSymlink(pluginsRootDir, targetPluginDir);
+      } catch (err) {
+        return { ok: false, reason: (err && err.message) || 'ERR_PLUGIN_INSTALL_COPY_FAILED', pluginId };
+      }
 
-    for (let i = 0; i < existingEntries.length; i += 1) {
-      const existing = existingEntries[i];
-      if (
-        existing &&
-        existing.manifest &&
-        existing.manifest.pluginId === pluginId &&
-        path.resolve(existing.source) !== path.resolve(targetManifestPath)
-      ) {
-        const dupRel = path.relative(path.resolve(addonsDir), path.resolve(existing.source));
-        if (dupRel && !dupRel.startsWith('..') && !path.isAbsolute(dupRel) && !dupRel.includes(path.sep)) {
-          try {
-            if (lstatSafeNoFollow(existing.source)) fs.unlinkSync(existing.source);
-          } catch (_rmErr) {}
+      fs.mkdirSync(addonsDir, { recursive: true });
+      const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
+      const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
+      if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
+        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId };
+      }
+
+      for (let i = 0; i < existingEntries.length; i += 1) {
+        const existing = existingEntries[i];
+        if (
+          existing &&
+          existing.manifest &&
+          existing.manifest.pluginId === pluginId &&
+          path.resolve(existing.source) !== path.resolve(targetManifestPath)
+        ) {
+          const dupRel = path.relative(path.resolve(addonsDir), path.resolve(existing.source));
+          if (dupRel && !dupRel.startsWith('..') && !path.isAbsolute(dupRel) && !dupRel.includes(path.sep)) {
+            try {
+              if (lstatSafeNoFollow(existing.source)) fs.unlinkSync(existing.source);
+            } catch (_rmErr) {}
+          }
         }
       }
-    }
 
-    writeAtomicUtf8File(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n');
+      writeAtomicUtf8File(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    } finally {
+      releasePluginSyncLock(syncLock);
+    }
 
     let liveRendererSha256 = null;
     if (entry.rendererScript) {
@@ -1594,7 +1737,7 @@ async function installAddonFromGitHub({
       liveRendererSha256,
       mainHookBundleSha256,
       manifestFileName: foundManifest.fileName,
-      manifestPath: targetManifestPath,
+      manifestPath: path.join(addonsDir, `${pluginId}.json`),
       pluginDir: targetPluginDir,
       verifiedTier,
       signatureVerified: Boolean(releaseVerify.signatureVerified),
@@ -1631,5 +1774,10 @@ module.exports = {
   removePathWithRetries,
   renamePathWithRetries,
   syncPluginDirectoryPreservingData,
+  syncInPlacePreservingData,
+  sweepStalePluginTempDirs,
+  isPidAlive,
+  acquirePluginSyncLock,
+  releasePluginSyncLock,
   detectManifestPermissionExpansion,
 };
