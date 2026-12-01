@@ -2,7 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
 
+const pkgVersion = require('../../package.json').version;
+const { checkHostUpdate, applyHostUpdate } = require('../../src/runtime/main/host-self-updater');
 const { createTestHost } = require('../../packages/sdk/src');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 
@@ -743,5 +749,89 @@ test('TC-V374-SCROLL-04: native DOM primordial scrollTop/getBoundingClientRect, 
     assert.equal(hs.ensureMount(), true);
   } finally {
     hs.dispose();
+  }
+});
+
+test('TC-V374-VERSION-FALLBACK-01: host-self-updater and host-settings-ui fall back to package version when version fields are omitted', async () => {
+  const userAgents = [];
+  const httpsModule = {
+    request(options, cb) {
+      userAgents.push(options && options.headers ? options.headers['User-Agent'] || '' : '');
+      const req = new EventEmitter();
+      req.destroy = () => {};
+      req.end = () => {
+        queueMicrotask(() => {
+          const res = new EventEmitter();
+          res.statusCode = 404;
+          res.headers = {};
+          res.resume = () => {};
+          cb(res);
+          queueMicrotask(() => res.emit('end'));
+        });
+      };
+      return req;
+    },
+  };
+  const trustedSourcesPolicy = {
+    schemaVersion: 1,
+    trustedOwners: ['jaeseongs95'],
+    trustedRepos: [],
+    hostSource: { owner: 'jaeseongs95', repo: 'extenra' },
+    allowPrerelease: false,
+  };
+
+  const checkRes = await checkHostUpdate({ trustedSourcesPolicy, httpsModule });
+  assert.equal(checkRes.ok, false);
+  assert.ok(userAgents.length >= 1 && userAgents[0].includes(pkgVersion));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v374-ver-'));
+  try {
+    const loaderScriptPath = path.join(tmpDir, 'addon-host-loader.js');
+    const runtimeBaseDir = path.join(tmpDir, 'runtime');
+    fs.mkdirSync(runtimeBaseDir, { recursive: true });
+    fs.writeFileSync(loaderScriptPath, '// loader\n', 'utf8');
+
+    const applyRes = await applyHostUpdate({
+      runtimeBaseDir,
+      loaderScriptPath,
+      trustedSourcesPolicy,
+      httpsModule,
+    });
+    assert.equal(applyRes.ok, false);
+    assert.ok(userAgents.length >= 2 && userAgents[1].includes(pkgVersion));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Host UI version display fallbacks: updates.host.currentVersion -> default package version
+  let currentHostState = {
+    ok: true,
+    host: {},
+    summary: { totalCount: 0, desktopActiveCount: 0, remoteEligibleCount: 0, remoteEnabledCount: 0 },
+    remoteBundle: { built: false, needsRebuild: true, buildCommand: 'addon-host --build-remote' },
+    updates: { host: { currentVersion: '3.7.1' } },
+    addons: [],
+  };
+  const harness = createLayoutHarness({
+    lang: 'en',
+    hostBridge: {
+      getHostAdminState: async () => currentHostState,
+      checkHostUpdates: async () => ({ ok: true, state: currentHostState }),
+    },
+  });
+  try {
+    const shadow = await harness.open();
+    const cardA = findByAttr(shadow, 'data-ah-section', 'host-updates');
+    assert.ok(cardA && cardA.textContent.includes('v3.7.1'));
+
+    currentHostState = {
+      ...currentHostState,
+      updates: { host: {} },
+    };
+    await harness.hs.refresh();
+    const cardB = findByAttr(shadow, 'data-ah-section', 'host-updates');
+    assert.ok(cardB && cardB.textContent.includes(`v${pkgVersion}`));
+  } finally {
+    harness.hs.dispose();
   }
 });
