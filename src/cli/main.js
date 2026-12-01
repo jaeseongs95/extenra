@@ -193,6 +193,7 @@ function createCliApp({
       '  --validate <manifest.json>             Validate an AddonManifest (v1 or v2) file',
       '  --register <manifest.json>             Validate & atomically register a manifest',
       '  --unregister <pluginId>                Unregister a plugin manifest',
+      '  --install-github <url> [--ref <ref>]   Install & register an Extenra-compatible plugin from GitHub',
       '  --install [--replace-legacy] [--refresh-orig] Install single shared host bootstrap hook',
       '  --upgrade [--replace-legacy] [--refresh-orig] Upgrade host bootstrap from prior version',
       '  --reconcile [--handoff] [--relaunch]   Idempotently restore host after native app auto-update',
@@ -291,6 +292,29 @@ function createCliApp({
       const out = unregisterAddonManifestFromCtx(ctx, args[unregIdx + 1]);
       process.stdout.write(JSON.stringify(out, null, 2) + '\n');
       if (!out.ok) process.exitCode = 1;
+      return out;
+    }
+
+    const ghIdx = args.indexOf('--install-github');
+    if (ghIdx !== -1) {
+      const repoUrl = args[ghIdx + 1];
+      if (!repoUrl || repoUrl.startsWith('-')) {
+        const out = { ok: false, reason: 'ERR_MISSING_GITHUB_URL' };
+        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+        process.exitCode = 1;
+        return out;
+      }
+      if (typeof store.installFromGitHub !== 'function') {
+        const out = { ok: false, reason: 'ERR_GITHUB_INSTALL_UNSUPPORTED' };
+        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+        process.exitCode = 1;
+        return out;
+      }
+      const refIdx = args.indexOf('--ref');
+      const refVal = refIdx !== -1 && args[refIdx + 1] && !args[refIdx + 1].startsWith('-') ? args[refIdx + 1] : null;
+      const out = await store.installFromGitHub(ctx, repoUrl, { ref: refVal, hostVersion });
+      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+      if (!out || !out.ok) process.exitCode = 1;
       return out;
     }
 

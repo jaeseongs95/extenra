@@ -23,6 +23,7 @@ node bin/addon-host.js [options] <command>
 | `--validate <manifest.json>` | No | Validate an `AddonManifest` (v1, v2, or v3) file against schema and policy rules |
 | `--register <manifest.json>` | Yes | Validate and atomically register a plugin manifest in `addons.d/` |
 | `--unregister <pluginId>` | Yes | Remove a registered plugin manifest from `addons.d/` |
+| `--install-github <url> [--ref <ref>]` | Yes | Download, validate, and register an Extenra-compatible repository from GitHub |
 | `--install [--replace-legacy] [--refresh-orig]` | Yes | Stage runtime artifacts and install the shared desktop host bootstrap hook |
 | `--upgrade [--replace-legacy] [--refresh-orig]` | Yes | Upgrade staged runtime artifacts and loader shim from an earlier version |
 | `--reconcile [--handoff] [--relaunch]` | Yes | Idempotently restore host bootstrap after a native desktop app update |

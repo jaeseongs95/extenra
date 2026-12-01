@@ -37,6 +37,9 @@ const IPC_HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE = 'addon-host:v3:host-admin-configu
 const IPC_HOST_ADMIN_ROTATE_REMOTE_TOKEN = 'addon-host:v3:host-admin-rotate-remote-token';
 const IPC_HOST_ADMIN_COPY_REMOTE_PAIRING_CODE = 'addon-host:v3:host-admin-copy-remote-pairing-code';
 const IPC_HOST_ADMIN_REBUILD_REMOTE_BUNDLE = 'addon-host:v3:host-admin-rebuild-remote-bundle';
+const IPC_HOST_ADMIN_APPROVE_ADDON = 'addon-host:v3:host-admin-approve-addon';
+const IPC_HOST_ADMIN_REVOKE_ADDON = 'addon-host:v3:host-admin-revoke-addon';
+const IPC_HOST_ADMIN_INSTALL_GITHUB = 'addon-host:v3:host-admin-install-github';
 const IPC_NET_FETCH = 'addon-host:v3:net-fetch';
 const IPC_NET_FETCH_ABORT = 'addon-host:v3:net-fetch-abort';
 const IPC_CLIPBOARD_WRITE = 'addon-host:v3:clipboard-write';
@@ -191,6 +194,34 @@ try {
         },
         rebuildRemoteBundle() {
           return ipcRenderer.invoke(IPC_HOST_ADMIN_REBUILD_REMOTE_BUNDLE, { docGenId });
+        },
+        approveAddonTrust(pluginId, opts) {
+          const safeOpts = opts && typeof opts === 'object' ? opts : {};
+          const payload = {
+            docGenId,
+            pluginId: String(pluginId || ''),
+          };
+          if (typeof safeOpts.expectedRendererSha256 === 'string' && safeOpts.expectedRendererSha256) {
+            payload.expectedRendererSha256 = safeOpts.expectedRendererSha256;
+          }
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_APPROVE_ADDON, payload);
+        },
+        revokeAddonTrust(pluginId) {
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_REVOKE_ADDON, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+          });
+        },
+        installAddonFromGitHub(repoUrl, opts) {
+          const safeOpts = opts && typeof opts === 'object' ? opts : {};
+          const payload = {
+            docGenId,
+            repoUrl: String(repoUrl || ''),
+          };
+          if (typeof safeOpts.ref === 'string' && safeOpts.ref) {
+            payload.ref = safeOpts.ref;
+          }
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_INSTALL_GITHUB, payload);
         },
         netFetch(pluginId, url, init) {
           const safeInit = init && typeof init === 'object' ? init : {};

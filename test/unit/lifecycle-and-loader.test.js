@@ -1320,11 +1320,19 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
     const wc = createMockWebContents({ id: 24, session: deps.defaultSession, ctx: env.ctx });
     controller.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 280));
+    for (let w = 0; w < 100 && env.win.__AFTER_HANG_RAN__ !== true; w += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
 
     // Trigger async managed listener under poisoned Promise.prototype
     env.win.__POISON_TARGET__.emit();
-    await new Promise((r) => setTimeout(r, 40));
+    for (let w = 0; w < 50; w += 1) {
+      const errs = vm.runInContext('globalThis.__addonHostKernel.getErrors()', env.ctx);
+      if (errs.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_LISTENER_ERR'))) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
 
     const b = env.win.__TC024_CSS_BLOCKED__;
     assert.equal(b.ownerSibling, 'ERR_FORBIDDEN_CSS_SELECTOR');
