@@ -618,6 +618,22 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     });
     sch.update(tTree, { mode: 'x' });
 
+    // mountCanvas idempotency: repeated calls on same slot do not duplicate <style data-addon-host-tokens="1">
+    const canvasSlot1 = ctx.ui.mountCanvas('active-composer');
+    const canvasSlot2 = ctx.ui.mountCanvas('active-composer');
+    const cRoot = canvasSlot2.shadowRoot || (typeof canvasSlot2.getRootNode === 'function' ? canvasSlot2.getRootNode() : null);
+    assert.ok(cRoot);
+    const tokenStyles = (cRoot.children || []).filter((el) => el.getAttribute && el.getAttribute('data-addon-host-tokens') === '1');
+    assert.equal(tokenStyles.length, 1);
+    assert.ok(canvasSlot1);
+    assert.ok(typeof tokenStyles[0].textContent === 'string' && tokenStyles[0].textContent.includes('--ag-'));
+    // Theme media change updates that single token style cleanly
+    const lightMql = host.win.matchMedia?.('(prefers-color-scheme: light)');
+    if (lightMql && typeof lightMql._trigger === 'function') {
+      lightMql._trigger(true);
+      assert.equal((cRoot.children || []).filter((el) => el.getAttribute && el.getAttribute('data-addon-host-tokens') === '1').length, 1);
+    }
+
     // toast confirm with details, codeBlock, variant via ctx.ui.confirm
     const confirmP = ctx.ui.confirm({
       title: 'Danger',

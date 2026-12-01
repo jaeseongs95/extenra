@@ -119,6 +119,12 @@ function createMockElement(tagName, ownerDocument) {
       if (mode !== 'closed') shadowRoot = sr;
       return sr;
     },
+    getRootNode() {
+      let cur = el;
+      while (cur && cur.parentNode) cur = cur.parentNode;
+      if (cur && cur.tagName === '#shadow-root') return cur;
+      return cur === ownerDocument.body || cur === ownerDocument.head || cur === ownerDocument.documentElement ? ownerDocument : cur;
+    },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type).add(fn);

@@ -43,6 +43,9 @@ const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _WeakMap = WeakMap;
+const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
+const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
 
 // BLK-02: Null-prototype descriptor avoids both Object.prototype.<prop> setter theft
 // AND Object.prototype.get/set descriptor collision throws in shared World 998.
@@ -610,6 +613,8 @@ function createAddonContextV3({
     return styleEl;
   }
 
+  const canvasTokenStyles = new _WeakMap();
+
   function mountCanvas(slotId, opts = {}) {
     assertActive();
     const canvasOpts = { ...opts, shadow: true };
@@ -618,25 +623,38 @@ function createAddonContextV3({
       (slotHandle && slotHandle.shadowRoot) ||
       (slotHandle && typeof slotHandle.getRootNode === 'function' ? slotHandle.getRootNode() : null);
     if (targetRoot && targetRoot !== doc && themeAndI18n) {
-      const tokenStyle = doc.createElement('style');
-      tokenStyle.setAttribute('data-addon-host-tokens', '1');
-      tokenStyle.textContent = themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode);
-      if (typeof targetRoot.insertBefore === 'function' && targetRoot.firstChild) {
-        targetRoot.insertBefore(tokenStyle, targetRoot.firstChild);
-      } else if (typeof targetRoot.appendChild === 'function') {
-        targetRoot.appendChild(tokenStyle);
-      }
-      if (typeof themeAndI18n.createThemeHandle === 'function') {
-        try {
-          const th = themeAndI18n.createThemeHandle(addDisposer);
-          if (th && typeof th.onDidChange === 'function') {
-            th.onDidChange((snap) => {
-              try {
-                tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
-              } catch (_e) {}
-            });
-          }
-        } catch (_e) {}
+      const modeNow = themeAndI18n.getSnapshot().mode;
+      const existingTokenStyle = _WeakMapGet(canvasTokenStyles, targetRoot);
+      const isAttached = Boolean(
+        existingTokenStyle &&
+          (existingTokenStyle.parentNode === targetRoot ||
+            (existingTokenStyle.parentNode === undefined &&
+              (typeof targetRoot.contains !== 'function' || targetRoot.contains(existingTokenStyle))))
+      );
+      if (isAttached) {
+        existingTokenStyle.textContent = themeAndI18n.buildTokenCss(modeNow);
+      } else {
+        const tokenStyle = doc.createElement('style');
+        tokenStyle.setAttribute('data-addon-host-tokens', '1');
+        tokenStyle.textContent = themeAndI18n.buildTokenCss(modeNow);
+        if (typeof targetRoot.insertBefore === 'function' && targetRoot.firstChild) {
+          targetRoot.insertBefore(tokenStyle, targetRoot.firstChild);
+        } else if (typeof targetRoot.appendChild === 'function') {
+          targetRoot.appendChild(tokenStyle);
+        }
+        _WeakMapSet(canvasTokenStyles, targetRoot, tokenStyle);
+        if (typeof themeAndI18n.createThemeHandle === 'function') {
+          try {
+            const th = themeAndI18n.createThemeHandle(addDisposer);
+            if (th && typeof th.onDidChange === 'function') {
+              th.onDidChange((snap) => {
+                try {
+                  tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
+                } catch (_e) {}
+              });
+            }
+          } catch (_e) {}
+        }
       }
     }
     return slotHandle;
