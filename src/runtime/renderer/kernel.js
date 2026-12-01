@@ -81,6 +81,8 @@ const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
 const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
 const _MathRound = Math.round;
 const _DateNow = Date.now;
@@ -230,14 +232,41 @@ function sanitizeJsonPayload(value, seen = new _WeakSet()) {
   }
 }
 
+function parseCommandShortcut(shortcut) {
+  if (typeof shortcut !== 'string') return null;
+  const trimmed = _StringTrim(shortcut);
+  if (!trimmed) return null;
+  const parts = _StringSplit(trimmed, '+');
+  let ctrl = false;
+  let shift = false;
+  let alt = false;
+  let meta = false;
+  let key = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    const token = _StringToLowerCase(_StringTrim(parts[i]));
+    if (!token) continue;
+    if (token === 'ctrl' || token === 'control') ctrl = true;
+    else if (token === 'shift') shift = true;
+    else if (token === 'alt' || token === 'option') alt = true;
+    else if (token === 'meta' || token === 'cmd' || token === 'command') meta = true;
+    else if (token === 'mod') ctrl = true;
+    else key = token;
+  }
+  if (!key || (!ctrl && !alt && !meta)) return null;
+  return _ObjectFreeze({ ctrl, shift, alt, meta, key });
+}
+
 function createRendererKernel(doc = globalThis.document, win = globalThis.window || globalThis) {
   let booted = false;
   let docGenId = 0;
   let hostProfileId = null;
+  let hostVersion = '3.5.0';
   let hostSurface = 'desktop';
   let hostToken = null;
   let hostBridge = null;
   let extraNoTranslateAttributes = [];
+  let uiAnchors = {};
+  let hostBridgeDialogOpener = null;
   let styleManager = null;
   let slotManager = null;
   let surfaceGeometry = null;
@@ -263,6 +292,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   const pluginSettingsAllowed = new _Set(); // pluginId (trusted + settingsBridge declared)
   const pluginSettingsSnapshots = new _Map(); // pluginId -> frozen snapshot
   const pluginSettingsListeners = new _Map(); // pluginId -> Set<Function>
+  const pluginSecretsListeners = new _Map(); // pluginId -> Set<Function>
   const pluginConfigScopes = new _Map(); // pluginId -> Map<scopeId, { scopeId, access, maxBytes }>
   const pluginV3Contexts = new _Map(); // pluginId -> AddonContextV3
   const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (S-1 CSP-safe two-phase execution)
@@ -317,9 +347,13 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     docGenId = _Number(cfg.docGenId) || 1;
     hostProfileId = typeof cfg.hostProfileId === 'string' && cfg.hostProfileId ? cfg.hostProfileId : null;
+    if (typeof cfg.hostVersion === 'string' && cfg.hostVersion) {
+      hostVersion = cfg.hostVersion;
+    }
     extraNoTranslateAttributes = _ArrayIsArray(cfg.extraNoTranslateAttributes)
       ? _ArraySlice(cfg.extraNoTranslateAttributes)
       : [];
+    uiAnchors = cfg.uiAnchors && typeof cfg.uiAnchors === 'object' ? cfg.uiAnchors : {};
 
     // v2.3.0 HostBridgePort: accept direct cfg.hostBridge injection (e.g. Remote Web adapter)
     // OR T-A Option A1 single-claim Electron preload bootstrap (`claim(nonce)`).
@@ -381,7 +415,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       surfaceGeometry,
       onPortalClaimChange,
     });
-    regionObserver = createRegionObserver(doc, win);
+    regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
     settingsTabs = createSettingsTabCoordinator();
     themeAndI18n = createThemeAndI18n(doc, win, {
       initialLocale: typeof cfg.hostLocale === 'string' ? cfg.hostLocale : null,
@@ -418,6 +452,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       uiSectionTargets: cfg.uiSectionTargets || {},
       themeAndI18n,
       extraNoTranslateAttributes,
+      surface: hostSurface,
     });
     settingsPageCoordinator = createSettingsPageCoordinator({
       settingsTabs,
@@ -445,6 +480,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         themeAndI18n,
       });
       hostSettingsUi.start();
+      if (typeof hostSettingsUi.openHostBridgeSection === 'function') {
+        hostBridgeDialogOpener = () => hostSettingsUi.openHostBridgeSection();
+      }
     }
     const hasUiGridMerges = applyUiGridMerges(doc, cfg.uiGridMerges);
     booted = true;
@@ -529,6 +567,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         _SetClear(settingsSubs);
         _MapDelete(pluginSettingsListeners, pluginId);
       }
+      const secretsSubs = _MapGet(pluginSecretsListeners, pluginId);
+      if (secretsSubs) {
+        _SetClear(secretsSubs);
+        _MapDelete(pluginSecretsListeners, pluginId);
+      }
       return true;
     } finally {
       _SetDelete(disposingPlugins, pluginId);
@@ -556,11 +599,24 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (!s || typeof s.scopeId !== 'string' || !s.scopeId) continue;
         const access = s.access === 'rw' ? 'rw' : 'ro';
         const maxBytes = _NumberIsFinite(s.maxBytes) ? s.maxBytes : 262144;
-        const frozenEntry = _ObjectFreeze({
+        const scopeSpec = {
           scopeId: s.scopeId,
           access,
           maxBytes,
-        });
+        };
+        if (typeof s.displayPath === 'string' && s.displayPath) {
+          scopeSpec.displayPath = s.displayPath;
+        }
+        if (typeof s.supportsRefresh === 'boolean') {
+          scopeSpec.supportsRefresh = s.supportsRefresh;
+        }
+        if (typeof s.supportsBackups === 'boolean') {
+          scopeSpec.supportsBackups = s.supportsBackups;
+        }
+        if (_ArrayIsArray(s.actions)) {
+          scopeSpec.actions = deepFreezeClone(s.actions);
+        }
+        const frozenEntry = _ObjectFreeze(scopeSpec);
         _MapSet(scopeMap, s.scopeId, frozenEntry);
         _ArrayPush(declaredConfigScopes, frozenEntry);
       }
@@ -598,6 +654,16 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (disposed) throw new _Error(`ERR_PLUGIN_HANDLE_DISPOSED:${pluginId}`);
     };
 
+    const resolveActionLabel = (a) => {
+      if (a && typeof a.getLabel === 'function') {
+        try {
+          const dyn = a.getLabel();
+          if (typeof dyn === 'string' && dyn) return dyn;
+        } catch (_e) {}
+      }
+      return a ? a.label : '';
+    };
+
     const registerCommand = (actionId, spec = {}) => {
       assertActive();
       if (!actionId || typeof actionId !== 'string') throw new _Error('ERR_INVALID_ACTION_ID');
@@ -610,16 +676,59 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         pluginId,
         actionId,
         label: _String(spec.label || actionId),
+        getLabel: typeof spec.getLabel === 'function' ? spec.getLabel : null,
         run: typeof spec.run === 'function' ? spec.run : null,
       };
       _MapSet(map, actionId, entry);
+      let unbindShortcut = null;
+      const combo = parseCommandShortcut(spec.shortcut);
+      if (combo && win && typeof win.addEventListener === 'function') {
+        const onKey = (ev) => {
+          if (disposed || !ev || ev.isTrusted === false || ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) {
+            return;
+          }
+          const k = typeof ev.key === 'string' ? _StringToLowerCase(ev.key) : '';
+          if (k !== combo.key) return;
+          if (!!ev.ctrlKey !== combo.ctrl || !!ev.shiftKey !== combo.shift || !!ev.altKey !== combo.alt || !!ev.metaKey !== combo.meta) {
+            return;
+          }
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof entry.run === 'function') {
+            try {
+              entry.run();
+            } catch (err) {
+              reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+            }
+          }
+        };
+        win.addEventListener('keydown', onKey, false);
+        unbindShortcut = () => {
+          if (typeof win.removeEventListener === 'function') {
+            try {
+              win.removeEventListener('keydown', onKey, false);
+            } catch (_e) {}
+          }
+        };
+        addPluginDisposer(pluginId, unbindShortcut);
+      }
+      const cleanup = () => {
+        if (_MapGet(map, actionId) === entry) {
+          _MapDelete(map, actionId);
+        }
+        if (typeof unbindShortcut === 'function') {
+          unbindShortcut();
+          unbindShortcut = null;
+        }
+      };
       return _ObjectFreeze({
-        unregister() {
-          _MapDelete(map, actionId);
+        update(patch = {}) {
+          if (disposed || !patch || typeof patch !== 'object') return;
+          if (typeof patch.label === 'string' && patch.label) entry.label = _String(patch.label);
+          if (patch.getLabel !== undefined) entry.getLabel = typeof patch.getLabel === 'function' ? patch.getLabel : null;
+          if (typeof patch.run === 'function') entry.run = patch.run;
         },
-        dispose() {
-          _MapDelete(map, actionId);
-        },
+        unregister: cleanup,
+        dispose: cleanup,
       });
     };
 
@@ -632,7 +741,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           if (effectiveTrustLevel !== 'trusted' && ownerTrust === 'trusted' && a.pluginId !== pluginId) {
             return;
           }
-          _ArrayPush(out, { pluginId: a.pluginId, actionId: a.actionId, label: a.label });
+          _ArrayPush(out, { pluginId: a.pluginId, actionId: a.actionId, label: resolveActionLabel(a) });
         });
       });
       return out;
@@ -830,6 +939,126 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       });
     };
 
+    const resolveRwConfigBridgeScope = (scopeId, bridgeMethod, unavailableErr) => {
+      assertActive();
+      if (!hasConfigBridge) {
+        return { err: makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED')) };
+      }
+      if (typeof scopeId !== 'string' || !scopeId) {
+        return { err: makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID')) };
+      }
+      const boundScopes = _MapGet(pluginConfigScopes, pluginId);
+      const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
+      if (!scopeEntry) {
+        return { err: makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`)) };
+      }
+      if (scopeEntry.access !== 'rw') {
+        return { err: makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`)) };
+      }
+      if (!hostBridge || typeof hostBridge[bridgeMethod] !== 'function') {
+        return { err: makeRejectedPromise(new _Error(unavailableErr)) };
+      }
+      return { err: null };
+    };
+
+    const listConfigBackups = (scopeId) => {
+      const guard = resolveRwConfigBridgeScope(scopeId, 'listConfigBackups', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
+      if (guard.err) return guard.err;
+      return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
+        if (res && typeof res === 'object') {
+          return deepFreezeClone(res);
+        }
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            scopeId,
+            backups: [],
+            reason: 'ERR_CONFIG_BACKUP_LIST_FAILED',
+          })
+        );
+      });
+    };
+
+    const restoreConfigBackup = (scopeId, opts = {}) => {
+      const guard = resolveRwConfigBridgeScope(scopeId, 'restoreConfigBackup', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
+      if (guard.err) return guard.err;
+      const forwardOpts = {};
+      if (opts && typeof opts === 'object') {
+        if (typeof opts.backupFileName === 'string' && _StringTrim(opts.backupFileName)) {
+          forwardOpts.backupFileName = _StringTrim(opts.backupFileName);
+        }
+        if (_ObjectHasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
+          if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
+            return makeRejectedPromise(new _Error('ERR_INVALID_EXPECTED_SHA256'));
+          }
+          forwardOpts.expectedSha256 = opts.expectedSha256;
+        }
+      }
+      return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
+        if (res && typeof res === 'object') {
+          return deepFreezeClone(res);
+        }
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_CONFIG_BACKUP_RESTORE_FAILED',
+            currentSha256: null,
+            snapshot: null,
+          })
+        );
+      });
+    };
+
+    const onSecretsChangeFn = (callback) => {
+      assertActive();
+      if (typeof callback !== 'function') {
+        throw new _Error('ERR_INVALID_SECRETS_LISTENER');
+      }
+      let subs = _MapGet(pluginSecretsListeners, pluginId);
+      if (!subs) {
+        subs = new _Set();
+        _MapSet(pluginSecretsListeners, pluginId, subs);
+      }
+      _SetAdd(subs, callback);
+      const unsub = () => {
+        _SetDelete(subs, callback);
+      };
+      addPluginDisposer(pluginId, unsub);
+      return unsub;
+    };
+
+    const emitSecretsChangeFn = (action, key) => {
+      const subs = _MapGet(pluginSecretsListeners, pluginId);
+      if (!subs || _SetSize(subs) === 0) return;
+      const ev = _ObjectFreeze(shadowThenableOnResolvedValue({ action, key }));
+      const cbs = [];
+      _SetForEach(subs, (cb) => {
+        _ArrayPush(cbs, cb);
+      });
+      for (let i = 0; i < cbs.length; i += 1) {
+        try {
+          cbs[i](ev);
+        } catch (err) {
+          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+        }
+      }
+    };
+
+    const openHostBridgeDialogFn = () => {
+      assertActive();
+      if (typeof hostBridgeDialogOpener !== 'function') {
+        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
+      }
+      try {
+        const opened = hostBridgeDialogOpener();
+        return opened === false
+          ? { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' }
+          : { ok: true, reason: null };
+      } catch (_e) {
+        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_FAILED' };
+      }
+    };
+
     const addManagedListenerFn = (target, type, listener, opts) => {
       assertActive();
       if (!target || typeof target.addEventListener !== 'function') {
@@ -953,6 +1182,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       win,
       pluginMeta,
       surface: hostSurface,
+      hostVersion,
+      uiAnchors,
       hostBridge,
       extraNoTranslateAttributes,
       styleManager,
@@ -977,12 +1208,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       writeConfigScope,
       refreshConfigScope,
       invokeConfigAction,
+      listConfigBackups,
+      restoreConfigBackup,
       hasConfigBridge,
       frozenConfigScopes,
       hasSettingsBridge,
       getSettings: getSettingsFn,
       onSettingsChange: onSettingsChangeFn,
       saveSettings: saveSettingsFn,
+      onSecretsChange: onSecretsChangeFn,
+      emitSecretsChange: emitSecretsChangeFn,
+      openHostBridgeDialog: openHostBridgeDialogFn,
       assertActive,
       addDisposer: (fn) => addPluginDisposer(pluginId, fn),
       disposeSelf: disposeSelfFn,
@@ -1172,7 +1408,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         _ArrayPush(out, {
           pluginId: a.pluginId,
           actionId: a.actionId,
-          label: a.label,
+          label: typeof a.getLabel === 'function' ? _String(a.getLabel() || a.label) : a.label,
           runnable: typeof a.run === 'function',
         });
       });
@@ -1277,6 +1513,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     },
     listHostActions,
     invokeHostAction,
+    setHostBridgeDialogOpener(fn, token) {
+      assertHostToken(token);
+      hostBridgeDialogOpener = typeof fn === 'function' ? fn : null;
+      return true;
+    },
     getSurfaceBounds: (surfaceIdOrOpts) => (surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null),
     getActiveSurface: () => (surfaceGeometry ? surfaceGeometry.getActiveSurface() : null),
     listSurfaces: () => (surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze(['viewport'])),

@@ -28,6 +28,8 @@ const IPC_CONFIG_READ = 'addon-host:v2:config-read';
 const IPC_CONFIG_WRITE = 'addon-host:v2:config-write';
 const IPC_CONFIG_REFRESH = 'addon-host:v2:config-refresh';
 const IPC_CONFIG_ACTION = 'addon-host:v2:config-action';
+const IPC_CONFIG_LIST_BACKUPS = 'addon-host:v3:config-list-backups';
+const IPC_CONFIG_RESTORE_BACKUP = 'addon-host:v3:config-restore-backup';
 const IPC_HOST_ADMIN_STATE = 'addon-host:v2:host-admin-state';
 const IPC_HOST_ADMIN_SET_REMOTE_PREF = 'addon-host:v2:host-admin-set-remote-pref';
 const IPC_HOST_ADMIN_SET_HOST_LOCALE = 'addon-host:v3:host-admin-set-host-locale';
@@ -36,6 +38,9 @@ const IPC_HOST_ADMIN_ROTATE_REMOTE_TOKEN = 'addon-host:v3:host-admin-rotate-remo
 const IPC_HOST_ADMIN_COPY_REMOTE_PAIRING_CODE = 'addon-host:v3:host-admin-copy-remote-pairing-code';
 const IPC_HOST_ADMIN_REBUILD_REMOTE_BUNDLE = 'addon-host:v3:host-admin-rebuild-remote-bundle';
 const IPC_NET_FETCH = 'addon-host:v3:net-fetch';
+const IPC_NET_FETCH_ABORT = 'addon-host:v3:net-fetch-abort';
+const IPC_CLIPBOARD_WRITE = 'addon-host:v3:clipboard-write';
+const IPC_OPEN_EXTERNAL = 'addon-host:v3:open-external';
 const IPC_SECRETS_SET = 'addon-host:v3:secrets-set';
 const IPC_SECRETS_GET = 'addon-host:v3:secrets-get';
 const IPC_SECRETS_HAS = 'addon-host:v3:secrets-has';
@@ -133,6 +138,28 @@ try {
             payload: actionPayload && typeof actionPayload === 'object' ? actionPayload : {},
           });
         },
+        listConfigBackups(pluginId, scopeId) {
+          return ipcRenderer.invoke(IPC_CONFIG_LIST_BACKUPS, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            scopeId: String(scopeId || ''),
+          });
+        },
+        restoreConfigBackup(pluginId, scopeId, opts) {
+          const safeOpts = opts && typeof opts === 'object' ? opts : {};
+          const payload = {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            scopeId: String(scopeId || ''),
+          };
+          if (typeof safeOpts.backupFileName === 'string' && safeOpts.backupFileName) {
+            payload.backupFileName = safeOpts.backupFileName;
+          }
+          if (Object.prototype.hasOwnProperty.call(safeOpts, 'expectedSha256') && safeOpts.expectedSha256 !== undefined) {
+            payload.expectedSha256 = safeOpts.expectedSha256;
+          }
+          return ipcRenderer.invoke(IPC_CONFIG_RESTORE_BACKUP, payload);
+        },
         getHostAdminState() {
           return ipcRenderer.invoke(IPC_HOST_ADMIN_STATE, { docGenId });
         },
@@ -176,10 +203,31 @@ try {
             body: typeof safeInit.body === 'string' ? safeInit.body : null,
             timeoutMs: Number.isFinite(Number(safeInit.timeoutMs)) ? Number(safeInit.timeoutMs) : undefined,
           };
+          if (typeof safeInit.requestId === 'string' && safeInit.requestId) {
+            payload.requestId = safeInit.requestId;
+          }
           if (safeInit.secretHeaders && typeof safeInit.secretHeaders === 'object' && !Array.isArray(safeInit.secretHeaders)) {
             payload.secretHeaders = safeInit.secretHeaders;
           }
           return ipcRenderer.invoke(IPC_NET_FETCH, payload);
+        },
+        abortNetFetch(requestId) {
+          return ipcRenderer.invoke(IPC_NET_FETCH_ABORT, {
+            docGenId,
+            requestId: String(requestId || ''),
+          });
+        },
+        writeClipboardText(text) {
+          return ipcRenderer.invoke(IPC_CLIPBOARD_WRITE, {
+            docGenId,
+            text: typeof text === 'string' ? text : String(text || ''),
+          });
+        },
+        openExternal(url) {
+          return ipcRenderer.invoke(IPC_OPEN_EXTERNAL, {
+            docGenId,
+            url: String(url || ''),
+          });
         },
         secretsSet(pluginId, key, value) {
           return ipcRenderer.invoke(IPC_SECRETS_SET, {

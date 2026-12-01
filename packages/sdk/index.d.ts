@@ -27,6 +27,7 @@ export type UiNodeType =
   | 'textarea'
   | 'select'
   | 'segmented'
+  | 'tabs'
   | 'slider'
   | 'progress'
   | 'list';
@@ -40,6 +41,9 @@ export interface UiNode {
   field?: string;
   value?: unknown;
   placeholder?: string;
+  tooltip?: string;
+  error?: string | null;
+  inputMode?: string;
   variant?: 'default' | 'primary' | 'success' | 'warning' | 'danger';
   tone?: 'default' | 'muted';
   level?: 1 | 2 | 3 | 4 | 5 | 6;
@@ -52,7 +56,26 @@ export interface UiNode {
   submitActionId?: string;
   payload?: unknown;
   options?: Array<string | { value: string; label?: string }>;
-  items?: Array<string | { id?: string; label?: string; text?: string; actionId?: string; actionLabel?: string; payload?: unknown }>;
+  items?: Array<
+    | string
+    | {
+        id?: string;
+        label?: string;
+        text?: string;
+        subtitle?: string;
+        badges?: Array<string | { label: string; variant?: 'default' | 'success' | 'warning' | 'danger' }>;
+        actions?: Array<{
+          actionId: string;
+          label?: string;
+          variant?: 'default' | 'primary' | 'danger';
+          disabled?: boolean;
+          payload?: unknown;
+        }>;
+        actionId?: string;
+        actionLabel?: string;
+        payload?: unknown;
+      }
+  >;
   disabled?: boolean;
   visibleWhen?: UiCondition;
   disabledWhen?: UiCondition;
@@ -62,6 +85,7 @@ export interface UiNode {
 export interface PlacementSpec {
   zone?: 'anchor' | 'surface-center' | 'corner' | 'sheet' | 'drawer';
   anchorEl?: Element | null;
+  anchorRect?: { left: number; top: number; width: number; height: number; right?: number; bottom?: number } | null;
   anchorKey?: string;
   prefer?: 'top' | 'bottom' | 'left' | 'right' | 'top-start' | 'top-center' | 'top-end' | 'bottom-start' | 'bottom-center' | 'bottom-end';
   corner?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
@@ -91,10 +115,12 @@ export interface OverlayOptions {
 }
 
 export interface OverlayHandle {
-  readonly kind: 'popup' | 'modal' | 'panel';
+  readonly kind: 'popup' | 'modal' | 'panel' | 'inline-settings';
+  readonly surfaceMode?: 'popup' | 'modal' | 'panel' | 'inline-settings';
   readonly element: Element;
   readonly bodyEl: Element | null;
   readonly attributionBadge: Element;
+  pushEscapeHandler?(fn: () => boolean | void): () => void;
   getPlacement(): Record<string, unknown> | null;
   reposition(): Record<string, unknown> | null;
   update(nextTree?: UiNode, nextState?: Record<string, unknown>): void;
@@ -116,7 +142,9 @@ export interface StatusItemClickEvent {
 
 export interface StatusItemSpec {
   id: string;
-  label: string;
+  label?: string;
+  getLabel?: () => string;
+  surfaces?: SurfaceKind[];
   icon?: string;
   tooltip?: string;
   badge?: string | null;
@@ -145,7 +173,9 @@ export interface SectionActionClickEvent {
 export interface SectionActionSpec {
   id: string;
   target: string;
-  label: string;
+  label?: string;
+  getLabel?: () => string;
+  surfaces?: SurfaceKind[];
   icon?: string;
   tooltip?: string;
   badge?: string | null;
@@ -195,6 +225,21 @@ export interface NetFetchResponse {
   url?: string;
   channel?: 'https' | 'localLoopback';
   reason?: string;
+  aborted?: boolean;
+  text?(): Promise<string>;
+  json?(): Promise<unknown>;
+}
+
+export interface RemoteBridgeState {
+  readonly available: boolean;
+  readonly connected: boolean;
+  readonly baseUrl: string | null;
+}
+
+export interface DisposableStore {
+  readonly isDisposed: boolean;
+  add<T extends (() => void) | { dispose(): void } | { unregister(): void }>(disposable: T): T;
+  dispose(): void;
 }
 
 export interface AddonContextV3 {
@@ -208,6 +253,7 @@ export interface AddonContextV3 {
   };
   readonly env: {
     readonly surface: SurfaceKind;
+    readonly hostVersion: string;
     readonly layoutMode: LayoutMode;
     readonly capabilities: {
       readonly hasLocalLoopback: boolean;
@@ -216,9 +262,13 @@ export interface AddonContextV3 {
       readonly hasSecrets: boolean;
       readonly secretsPersistence: SecretsPersistenceMode;
       readonly hasConfigBridge: boolean;
+      readonly hasConfigBackups?: boolean;
       readonly hasSettingsBridge: boolean;
       readonly hasDocumentTransform: boolean;
     };
+    getRemoteBridgeState(): RemoteBridgeState;
+    onRemoteBridgeChange(cb: (state: RemoteBridgeState) => void): () => void;
+    openExternal(url: string): Promise<{ ok: boolean; reason: string | null }>;
   };
   readonly theme: {
     getMode(): 'dark' | 'light';
@@ -228,18 +278,39 @@ export interface AddonContextV3 {
   };
   readonly i18n: {
     getLocale(): string;
+    getLanguage(): string;
+    setLocale(locale: string, opts?: { persist?: boolean }): string;
     t(key: string, dictOrParams?: Record<string, unknown>, params?: Record<string, unknown>): string;
+    createTranslator(bundles: Record<string, Record<string, string>>): (key: string, params?: Record<string, unknown>) => string;
     onDidChange(cb: (locale: string) => void): () => void;
   };
   readonly ui: {
     showToast(opts: string | { message: string; title?: string; variant?: 'info' | 'success' | 'warning' | 'error'; durationMs?: number; action?: { label: string; onClick: () => void } }): { readonly id: string; dismiss(): void };
-    confirm(opts: string | { title?: string; message: string; confirmLabel?: string; cancelLabel?: string; destructive?: boolean }): Promise<boolean>;
+    confirm(
+      opts:
+        | string
+        | {
+            title?: string;
+            message: string;
+            details?: string | string[];
+            codeBlock?: string;
+            variant?: 'default' | 'warning' | 'danger';
+            confirmLabel?: string;
+            cancelLabel?: string;
+            destructive?: boolean;
+          }
+    ): Promise<boolean>;
     prompt(opts: string | { title?: string; message: string; defaultValue?: string; placeholder?: string; inputType?: 'text' | 'password'; confirmLabel?: string; cancelLabel?: string }): Promise<string | null>;
-    registerCommand(commandId: string, spec: { label?: string; run: (...args: unknown[]) => unknown }): { unregister(): void; dispose(): void };
+    registerCommand(
+      commandId: string,
+      spec: { label?: string; getLabel?: () => string; shortcut?: string; run: (...args: unknown[]) => unknown }
+    ): { update(patch: { label?: string; getLabel?: () => string; run?: (...args: unknown[]) => unknown }): void; unregister(): void; dispose(): void };
     listCommands(): Array<{ pluginId: string; actionId: string; label: string }>;
     invokeCommand(targetPluginId: string, commandId: string, ...args: unknown[]): unknown;
     registerStatusItem(spec: StatusItemSpec): StatusItemHandle;
     registerSectionAction(spec: SectionActionSpec): SectionActionHandle;
+    hasSectionTarget(targetId: string): boolean;
+    openHostBridgeDialog(): { ok: boolean; reason: string | null };
     registerSettingsPage(spec: SettingsPageSpec): { readonly id: string; open(): OverlayHandle | null; update(nextSchema?: UiNode, nextState?: Record<string, unknown>): void; dispose(): void };
     openPopup(opts: OverlayOptions): OverlayHandle;
     openModal(opts: OverlayOptions): OverlayHandle;
@@ -255,6 +326,9 @@ export interface AddonContextV3 {
   readonly storage: {
     get<T = unknown>(key: string): Promise<T | undefined>;
     getAll(): Promise<Record<string, unknown>>;
+    has(key: string): Promise<boolean>;
+    getQuota(): Promise<{ usedBytes: number; maxBytes: number; remainingBytes: number; keyCount: number }>;
+    compareAndSet(key: string, expectedValue: unknown, nextValue: unknown, opts?: { ttlMs?: number }): Promise<boolean>;
     set(key: string, value: unknown, opts?: { ttlMs?: number }): Promise<boolean>;
     setMany(entries: Record<string, unknown>, opts?: { ttlMs?: number }): Promise<boolean>;
     delete(key: string): Promise<boolean>;
@@ -269,19 +343,44 @@ export interface AddonContextV3 {
     emit(topic: string, payload?: unknown): number;
   };
   readonly services: {
-    provide(serviceName: string, impl: Record<string, (...args: unknown[]) => unknown>, opts?: { allowedCallers?: string[] }): { readonly name: string; dispose(): void };
+    provide(
+      serviceName: string,
+      impl: Record<string, (...args: unknown[]) => unknown>,
+      opts?: { allowedCallers?: string[]; visibility?: 'host-only' }
+    ): { readonly name: string; dispose(): void };
     has(serviceName: string): boolean;
     list(): ReadonlyArray<{ readonly name: string; readonly providerPluginId: string; readonly methods: readonly string[] }>;
     call<T = unknown>(serviceName: string, methodName: string, ...args: unknown[]): T;
+    onDidChange(serviceName: string, cb: (ev: { serviceName: string; available: boolean; action: 'provide' | 'dispose' }) => void): () => void;
+    whenReady(serviceName: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<boolean>;
   };
   readonly lifecycle: {
     readonly signal: AbortSignal | null;
+    readonly isVisible: boolean;
+    onVisibilityChange(cb: (ev: { visible: boolean; reason: string }) => void): () => void;
+    whenDomReady(): Promise<boolean>;
+    setTimeout(fn: () => void, delayMs?: number): unknown;
+    clearTimeout(id: unknown): void;
+    setInterval(fn: () => void, intervalMs?: number): unknown;
+    clearInterval(id: unknown): void;
+    createDisposableStore(): DisposableStore;
     onDispose(fn: () => void): void;
     addManagedListener(target: EventTarget, type: string, listener: (ev: Event) => void, opts?: boolean | AddEventListenerOptions): () => void;
     runSafe<T>(fn: () => T): T | undefined;
     dispose(): void;
   };
+  readonly clipboard: {
+    writeText(text: string): Promise<{ ok: boolean; reason: string | null }>;
+  };
+  readonly files: {
+    exportText(opts: { filename?: string; content: string; mimeType?: string }): Promise<{ ok: boolean; filename?: string; reason: string | null }>;
+    importText(opts?: { accept?: string; maxBytes?: number }): Promise<{ ok: boolean; cancelled?: boolean; name?: string; size?: number; text?: string; reason: string | null }>;
+  };
+  readonly security: {
+    redactText(text: string): string;
+  };
   readonly net?: {
+    canFetch(url: string): { readonly allowed: boolean; readonly channel: string | null; readonly reason: string | null; readonly requiresUserApproval: boolean };
     fetch(
       url: string,
       init?: {
@@ -290,6 +389,7 @@ export interface AddonContextV3 {
         secretHeaders?: Record<string, string | NetSecretHeaderSpec>;
         body?: string;
         timeoutMs?: number;
+        signal?: AbortSignal;
       }
     ): Promise<NetFetchResponse>;
   };
@@ -299,17 +399,34 @@ export interface AddonContextV3 {
     delete(key: string): Promise<boolean>;
     keys(): Promise<string[]>;
     getPersistenceMode(): SecretsPersistenceMode;
+    onDidChange(cb: (ev: { action: 'set' | 'delete'; key: string }) => void): () => void;
     /** Exposed ONLY when manifest declares `permissions.secrets.allowRead: true`. */
     get?(key: string): Promise<string | undefined>;
   };
   readonly dom?: {
+    getNoTranslateSelector(): string;
     observeRegion(selector: string, callback: (records: unknown[]) => void, opts?: Record<string, unknown>): { disconnect(): void };
+    observeMutations(
+      targetOrSelector: Element | string | null,
+      callback: (records: unknown[]) => void,
+      opts?: { childList?: boolean; subtree?: boolean; attributes?: boolean; attributeFilter?: string[]; characterData?: boolean; debounceMs?: number; ignoreHostOwned?: boolean }
+    ): { takeRecords(): unknown[]; pauseWhile<T>(fn: () => T): T; disconnect(): void };
+    queryAnchor(anchorKey: string): Element | null;
+    listAnchors(): readonly string[];
     isElementInsideIgnored(nodeOrEvent: unknown, opts?: { ignoreElements?: Element[] }): boolean;
     mountSlot(slotId: string, opts?: Record<string, unknown>): Record<string, unknown>;
     unmountSlot(slotId: string): boolean;
   };
   readonly configBridge?: {
-    readonly scopes: ReadonlyArray<{ readonly scopeId: string; readonly access: 'ro' | 'rw'; readonly maxBytes: number }>;
+    readonly scopes: ReadonlyArray<{
+      readonly scopeId: string;
+      readonly access: 'ro' | 'rw';
+      readonly maxBytes: number;
+      readonly displayPath?: string | null;
+      readonly supportsRefresh?: boolean;
+      readonly supportsBackups?: boolean;
+      readonly actions?: readonly string[];
+    }>;
     read(scopeId: string): Promise<Record<string, unknown>>;
     write(
       scopeId: string,
@@ -324,6 +441,13 @@ export interface AddonContextV3 {
       actionId: string,
       payload?: Record<string, unknown>
     ): Promise<Record<string, unknown> & { ok: boolean; scopeId?: string; actionId?: string; reason?: string | null }>;
+    listBackups?(
+      scopeId: string
+    ): Promise<{ ok: boolean; scopeId: string; backups: Array<{ fileName: string; sizeBytes: number; modifiedAt: string }>; reason: string | null }>;
+    restoreBackup?(
+      scopeId: string,
+      opts?: { backupFileName?: string | null; expectedSha256?: string | null }
+    ): Promise<Record<string, unknown> & { restoredFrom?: string }>;
   };
   readonly settingsBridge?: {
     get(): Record<string, unknown> | null;
@@ -388,11 +512,16 @@ export function h(type: UiNodeType, props?: Omit<UiNode, 'type' | 'children'>, c
 
 export interface TestHostOptions {
   surface?: SurfaceKind;
+  hostVersion?: string;
   viewport?: { width: number; height: number };
   locale?: string;
   themeMode?: 'dark' | 'light';
   remoteBridgeConnected?: boolean;
+  uiAnchors?: Record<string, string[]>;
   uiSectionTargets?: Record<string, { rootSelectors?: string[]; headingTexts?: string[]; containerSelectors?: string[]; insertPosition?: 'before-first-child' | 'append' | 'prepend' }>;
+  onOpenHostBridgeDialog?: () => boolean;
+  onClipboardWrite?: (text: string) => { ok: boolean; reason: string | null } | Promise<{ ok: boolean; reason: string | null }>;
+  onOpenExternal?: (url: string) => { ok: boolean; reason: string | null } | Promise<{ ok: boolean; reason: string | null }>;
   netHandler?: (pluginId: string, url: string, init?: Record<string, unknown>) => Promise<NetFetchResponse> | NetFetchResponse;
   configScopes?: Record<string, { data: Record<string, unknown>; sha256?: string; hostRefreshed?: boolean; hostRefreshReason?: string | null }>;
   onConfigScopeRefresh?: (

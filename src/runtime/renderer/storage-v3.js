@@ -356,6 +356,70 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return resolvePersistenceMode();
       },
 
+      has(key) {
+        return runStorageOp(() => {
+          assertValidKey(key);
+          const rec = _MapGet(bucket.map, key);
+          if (!rec) return false;
+          if (rec.exp !== null && rec.exp <= _DateNow()) {
+            _MapDelete(bucket.map, key);
+            return persistBucketDurable(pluginId, bucket, false);
+          }
+          return true;
+        });
+      },
+
+      getQuota() {
+        return runStorageOp(() => {
+          const now = _DateNow();
+          const expired = [];
+          const liveObj = {};
+          let keyCount = 0;
+          _MapForEach(bucket.map, (rec, k) => {
+            if (rec.exp !== null && rec.exp <= now) {
+              expired[expired.length] = k;
+            } else {
+              liveObj[k] = rec;
+              keyCount += 1;
+            }
+          });
+          const serialized = _JSONStringify(liveObj) || '{}';
+          const usedBytes = serialized.length;
+          const remainingBytes = usedBytes >= maxBytes ? 0 : maxBytes - usedBytes;
+          const summary = { usedBytes, maxBytes, remainingBytes, keyCount };
+          if (expired.length > 0) {
+            for (let i = 0; i < expired.length; i += 1) {
+              _MapDelete(bucket.map, expired[i]);
+            }
+            return persistBucketDurable(pluginId, bucket, summary);
+          }
+          return summary;
+        });
+      },
+
+      compareAndSet(key, expectedValue, nextValue, opts = {}) {
+        return runStorageOp(() => {
+          assertValidKey(key);
+          const now = _DateNow();
+          const rec = _MapGet(bucket.map, key);
+          let currentLive = undefined;
+          if (rec) {
+            if (rec.exp !== null && rec.exp <= now) {
+              _MapDelete(bucket.map, key);
+            } else {
+              currentLive = sanitizeBusPayload(rec.v);
+            }
+          }
+          const cleanExpected = expectedValue === undefined ? undefined : sanitizeBusPayload(expectedValue);
+          const curJson = currentLive === undefined ? undefined : _JSONStringify(currentLive);
+          const expJson = cleanExpected === undefined ? undefined : _JSONStringify(cleanExpected);
+          if (curJson !== expJson) {
+            throw new _Error('ERR_STORAGE_CONFLICT');
+          }
+          return applyBatchWrite([[key, nextValue]], opts);
+        });
+      },
+
       onDidChange(cb) {
         assertActive();
         if (typeof cb !== 'function') throw new _Error('ERR_INVALID_STORAGE_LISTENER');

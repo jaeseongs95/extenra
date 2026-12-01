@@ -741,6 +741,44 @@ function createRemoteBridgeServer({
       return;
     }
 
+    if (pathname === '/v1/config/backups') {
+      const checked = verifyConfigBridgeRoute(res, payload, 'listBackupsForPlugin', allowedCorsOrigin, (reason) => ({
+        ok: false,
+        scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '',
+        backups: [],
+        reason,
+      }));
+      if (!checked) return;
+      const result = configBridge.listBackupsForPlugin(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
+      writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      return;
+    }
+
+    if (pathname === '/v1/config/restore') {
+      const checked = verifyConfigBridgeRoute(res, payload, 'restoreBackupForPlugin', allowedCorsOrigin, (reason) => ({
+        ok: false,
+        reason,
+        currentSha256: null,
+        snapshot: null,
+      }));
+      if (!checked) return;
+      const restoreOpts = {};
+      if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
+        restoreOpts.backupFileName = payload.backupFileName.trim();
+      }
+      if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+        restoreOpts.expectedSha256 = payload.expectedSha256;
+      }
+      const result = await configBridge.restoreBackupForPlugin(
+        checked.verified.pluginId,
+        checked.verified.configBinding,
+        checked.scopeId,
+        restoreOpts
+      );
+      writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      return;
+    }
+
     if (pathname === '/v1/net/fetch') {
       if (!netFetchBroker || typeof netFetchBroker.fetchForPlugin !== 'function') {
         writeJsonResponse(res, 503, { ok: false, reason: 'ERR_NET_BROKER_UNAVAILABLE' }, allowedCorsOrigin);

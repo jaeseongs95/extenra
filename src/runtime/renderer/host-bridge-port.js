@@ -29,6 +29,8 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'writeConfigScope',
   'refreshConfigScope',
   'invokeConfigAction',
+  'listConfigBackups',
+  'restoreConfigBackup',
   'getHostAdminState',
   'setRemoteAddonPreference',
   'setHostLocale',
@@ -38,6 +40,9 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'rebuildRemoteBundle',
   'getRemoteBridgeStatus',
   'netFetch',
+  'abortNetFetch',
+  'writeClipboardText',
+  'openExternal',
   'secretsSet',
   'secretsGet',
   'secretsHas',
@@ -79,6 +84,8 @@ function wrapHostBridgePort(candidate) {
   const fnWriteConfigScope = typeof candidate.writeConfigScope === 'function' ? candidate.writeConfigScope : null;
   const fnRefreshConfigScope = typeof candidate.refreshConfigScope === 'function' ? candidate.refreshConfigScope : null;
   const fnInvokeConfigAction = typeof candidate.invokeConfigAction === 'function' ? candidate.invokeConfigAction : null;
+  const fnListConfigBackups = typeof candidate.listConfigBackups === 'function' ? candidate.listConfigBackups : null;
+  const fnRestoreConfigBackup = typeof candidate.restoreConfigBackup === 'function' ? candidate.restoreConfigBackup : null;
   const fnGetHostAdminState = typeof candidate.getHostAdminState === 'function' ? candidate.getHostAdminState : null;
   const fnSetRemoteAddonPreference =
     typeof candidate.setRemoteAddonPreference === 'function' ? candidate.setRemoteAddonPreference : null;
@@ -94,6 +101,9 @@ function wrapHostBridgePort(candidate) {
   const fnGetRemoteBridgeStatus =
     typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
   const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
+  const fnAbortNetFetch = typeof candidate.abortNetFetch === 'function' ? candidate.abortNetFetch : null;
+  const fnWriteClipboardText = typeof candidate.writeClipboardText === 'function' ? candidate.writeClipboardText : null;
+  const fnOpenExternal = typeof candidate.openExternal === 'function' ? candidate.openExternal : null;
   const fnSecretsSet = typeof candidate.secretsSet === 'function' ? candidate.secretsSet : null;
   const fnSecretsGet = typeof candidate.secretsGet === 'function' ? candidate.secretsGet : null;
   const fnSecretsHas = typeof candidate.secretsHas === 'function' ? candidate.secretsHas : null;
@@ -141,6 +151,16 @@ function wrapHostBridgePort(candidate) {
       return _ReflectApply(fnInvokeConfigAction, candidate, [pluginId, scopeId, actionId, payload]);
     };
   }
+  if (fnListConfigBackups) {
+    wrapped.listConfigBackups = function listConfigBackups(pluginId, scopeId) {
+      return _ReflectApply(fnListConfigBackups, candidate, [pluginId, scopeId]);
+    };
+  }
+  if (fnRestoreConfigBackup) {
+    wrapped.restoreConfigBackup = function restoreConfigBackup(pluginId, scopeId, opts) {
+      return _ReflectApply(fnRestoreConfigBackup, candidate, [pluginId, scopeId, opts]);
+    };
+  }
   if (fnGetHostAdminState) {
     wrapped.getHostAdminState = function getHostAdminState() {
       return _ReflectApply(fnGetHostAdminState, candidate, []);
@@ -184,6 +204,21 @@ function wrapHostBridgePort(candidate) {
   if (fnNetFetch) {
     wrapped.netFetch = function netFetch(pluginId, url, init) {
       return _ReflectApply(fnNetFetch, candidate, [pluginId, url, init]);
+    };
+  }
+  if (fnAbortNetFetch) {
+    wrapped.abortNetFetch = function abortNetFetch(requestId) {
+      return _ReflectApply(fnAbortNetFetch, candidate, [requestId]);
+    };
+  }
+  if (fnWriteClipboardText) {
+    wrapped.writeClipboardText = function writeClipboardText(text) {
+      return _ReflectApply(fnWriteClipboardText, candidate, [text]);
+    };
+  }
+  if (fnOpenExternal) {
+    wrapped.openExternal = function openExternal(url) {
+      return _ReflectApply(fnOpenExternal, candidate, [url]);
     };
   }
   if (fnSecretsSet) {

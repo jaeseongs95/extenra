@@ -313,6 +313,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     kernelBundleSource: readKernelSource,
     originResolver,
     profile,
+    configScopes: cfg.configScopes || {},
+    hostVersion: cfg.hostVersion || '3.5.0',
     worldId,
     strictTrustPolicy,
     rendererExecTimeoutMs: cfg.rendererExecTimeoutMs || 10000,
@@ -487,6 +489,29 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
+      ipcMain.handle(IPC_CHANNELS.CONFIG_LIST_BACKUPS, (ev, payload) => {
+        const ctx = resolveConfigIpcContext(ev, payload);
+        if (!ctx.ok) {
+          return { ok: false, scopeId: ctx.scopeId, backups: [], reason: ctx.reason };
+        }
+        return configBridge.listBackupsForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
+      });
+
+      ipcMain.handle(IPC_CHANNELS.CONFIG_RESTORE_BACKUP, (ev, payload) => {
+        const ctx = resolveConfigIpcContext(ev, payload);
+        if (!ctx.ok) {
+          return { ok: false, reason: ctx.reason, currentSha256: null, snapshot: null };
+        }
+        const restoreOpts = {};
+        if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
+          restoreOpts.backupFileName = payload.backupFileName.trim();
+        }
+        if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+          restoreOpts.expectedSha256 = payload.expectedSha256;
+        }
+        return configBridge.restoreBackupForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, restoreOpts);
+      });
+
       ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_STATE, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) {
@@ -587,8 +612,70 @@ function createHostRuntimeController(cfg, deps = {}) {
             secretHeaders: payload.secretHeaders,
             body: payload.body,
             timeoutMs: payload.timeoutMs,
+            requestId: payload.requestId,
           }
         );
+      });
+
+      function verifyClaimedIpcPayload(ev, payload, extraFailure = {}) {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, error: { ok: false, reason: 'ERR_INVALID_PAYLOAD', ...extraFailure } };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, error: { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', ...extraFailure } };
+        }
+        return { ok: true, check };
+      }
+
+      ipcMain.handle(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
+        const verified = verifyClaimedIpcPayload(ev, payload, { aborted: false });
+        if (!verified.ok) return verified.error;
+        const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+        if (!requestId) {
+          return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
+        }
+        return { ok: true, aborted: netFetchBroker.abortRequest(requestId) };
+      });
+
+      ipcMain.handle(IPC_CHANNELS.CLIPBOARD_WRITE, (ev, payload) => {
+        const verified = verifyClaimedIpcPayload(ev, payload);
+        if (!verified.ok) return verified.error;
+        if (typeof payload.text !== 'string' || Buffer.byteLength(payload.text, 'utf8') > 262144) {
+          return { ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' };
+        }
+        if (typeof writeClipboardText !== 'function') {
+          return { ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' };
+        }
+        try {
+          writeClipboardText(payload.text);
+          return { ok: true, reason: null };
+        } catch (_err) {
+          return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
+        }
+      });
+
+      ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (ev, payload) => {
+        const verified = verifyClaimedIpcPayload(ev, payload);
+        if (!verified.ok) return verified.error;
+        let parsed;
+        try {
+          parsed = new URL(typeof payload.url === 'string' ? payload.url.trim() : '');
+        } catch (_uErr) {
+          return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
+        }
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+          return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
+        }
+        if (typeof openExternalUrl !== 'function') {
+          return { ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' };
+        }
+        try {
+          await Promise.resolve(openExternalUrl(parsed.href));
+          return { ok: true, reason: null };
+        } catch (_err) {
+          return { ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' };
+        }
       });
 
       ipcMain.handle(IPC_CHANNELS.SECRETS_SET, (ev, payload) => {

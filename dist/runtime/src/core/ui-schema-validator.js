@@ -25,6 +25,7 @@ const ALLOWED_UI_NODE_TYPES = Object.freeze([
   'textarea',
   'select',
   'segmented',
+  'tabs',
   'slider',
   'progress',
   'list',
@@ -167,7 +168,13 @@ function validateUiTree(tree) {
       const r = validateUiCondition(node.disabledWhen);
       if (!r.ok) errors.push(`${pathLabel}.disabledWhen: ${r.reason}`);
     }
-    if (node.type === 'select' || node.type === 'segmented') {
+    if (node.tooltip !== undefined && typeof node.tooltip !== 'string') {
+      errors.push(`${pathLabel}.tooltip: must be a string`);
+    }
+    if (node.error !== undefined && node.error !== null && typeof node.error !== 'string') {
+      errors.push(`${pathLabel}.error: must be a string or null`);
+    }
+    if (node.type === 'select' || node.type === 'segmented' || node.type === 'tabs') {
       if (!Array.isArray(node.options)) {
         errors.push(`${pathLabel}: ${node.type} node requires options array`);
       }

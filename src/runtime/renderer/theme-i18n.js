@@ -93,8 +93,10 @@ function detectModeFromComputedBackground(doc, win) {
 const DARK_TOKENS = _ObjectFreeze({
   '--ag-bg': '#0d1117',
   '--ag-surface': '#161b24',
+  '--ag-surface-alt': '#11161f',
   '--ag-surface-elevated': 'rgba(255, 255, 255, 0.04)',
   '--ag-surface-hover': 'rgba(255, 255, 255, 0.08)',
+  '--ag-hover-bg': 'rgba(255, 255, 255, 0.08)',
   '--ag-input-bg': 'rgba(9, 12, 18, 0.78)',
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
   '--ag-border-strong': 'rgba(255, 255, 255, 0.16)',
@@ -102,6 +104,7 @@ const DARK_TOKENS = _ObjectFreeze({
   '--ag-text-muted': '#94a3b8',
   '--ag-accent': '#38bdf8',
   '--ag-accent-fg': '#082f49',
+  '--ag-accent-subtle': 'rgba(56, 189, 248, 0.14)',
   '--ag-primary': '#2563eb',
   '--ag-primary-hover': '#3b82f6',
   '--ag-primary-fg': '#ffffff',
@@ -109,8 +112,11 @@ const DARK_TOKENS = _ObjectFreeze({
   '--ag-scrollbar-thumb': 'rgba(148, 163, 184, 0.28)',
   '--ag-scrollbar-thumb-hover': 'rgba(148, 163, 184, 0.46)',
   '--ag-danger': '#ef4444',
+  '--ag-danger-subtle': 'rgba(239, 68, 68, 0.14)',
   '--ag-success': '#4ade80',
+  '--ag-success-subtle': 'rgba(74, 222, 128, 0.14)',
   '--ag-warning': '#fbbf24',
+  '--ag-warning-subtle': 'rgba(251, 191, 36, 0.14)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 20px 48px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.06)',
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
@@ -119,8 +125,10 @@ const DARK_TOKENS = _ObjectFreeze({
 const LIGHT_TOKENS = Object.freeze({
   '--ag-bg': '#ffffff',
   '--ag-surface': '#f8fafc',
+  '--ag-surface-alt': '#f1f5f9',
   '--ag-surface-elevated': '#ffffff',
   '--ag-surface-hover': 'rgba(15, 23, 42, 0.05)',
+  '--ag-hover-bg': 'rgba(15, 23, 42, 0.06)',
   '--ag-input-bg': '#ffffff',
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
   '--ag-border-strong': 'rgba(15, 23, 42, 0.2)',
@@ -128,6 +136,7 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-text-muted': '#475569',
   '--ag-accent': '#0284c7',
   '--ag-accent-fg': '#ffffff',
+  '--ag-accent-subtle': 'rgba(2, 132, 199, 0.12)',
   '--ag-primary': '#2563eb',
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
@@ -135,8 +144,11 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-scrollbar-thumb': 'rgba(100, 116, 139, 0.3)',
   '--ag-scrollbar-thumb-hover': 'rgba(100, 116, 139, 0.5)',
   '--ag-danger': '#dc2626',
+  '--ag-danger-subtle': 'rgba(220, 38, 38, 0.1)',
   '--ag-success': '#16a34a',
+  '--ag-success-subtle': 'rgba(22, 163, 74, 0.1)',
   '--ag-warning': '#d97706',
+  '--ag-warning-subtle': 'rgba(217, 119, 6, 0.1)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 16px 40px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06)',
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
@@ -337,10 +349,43 @@ function createThemeAndI18n(doc, win, opts = {}) {
     });
   }
 
+  function getLanguage() {
+    const loc = _String(getLocale() || 'en').toLowerCase();
+    const short = loc.split('-')[0];
+    return short || 'en';
+  }
+
+  function createTranslator(bundles = {}) {
+    const safeBundles = bundles && typeof bundles === 'object' ? bundles : {};
+    return (key, params = null) => {
+      const k = _String(key || '');
+      if (!k) return '';
+      const lang = getLanguage();
+      const fullLoc = _String(getLocale() || 'en').toLowerCase();
+      const langDict =
+        (safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
+        (safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+      const enDict = safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
+      const tpl =
+        (langDict && Object.prototype.hasOwnProperty.call(langDict, k) && typeof langDict[k] === 'string'
+          ? langDict[k]
+          : null) ||
+        (enDict && Object.prototype.hasOwnProperty.call(enDict, k) && typeof enDict[k] === 'string'
+          ? enDict[k]
+          : k);
+      return translate(tpl, params);
+    };
+  }
+
   function createI18nHandle(registerDisposer) {
     return _ObjectFreeze({
       getLocale,
+      getLanguage,
+      setLocale(nextLocale, setOpts) {
+        return setLocale(nextLocale, setOpts);
+      },
       t: translate,
+      createTranslator,
       onDidChange(cb) {
         return onLocaleDidChange(cb, registerDisposer);
       },

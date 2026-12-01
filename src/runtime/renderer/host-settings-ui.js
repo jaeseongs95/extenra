@@ -2632,6 +2632,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', pluginMeta.pluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
+    safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', 'inline-settings');
 
     while (pluginShadowRoot.firstChild) {
       safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
@@ -2715,6 +2716,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     const handle = Object.freeze({
       kind: 'inline-settings',
+      surfaceMode: 'inline-settings',
       element: pluginPaneHostElement,
       bodyEl,
       attributionBadge: badge,
@@ -3254,10 +3256,25 @@ function createHostSettingsUi(doc, win, opts = {}) {
     mountedLang = null;
   }
 
+  function openHostBridgeSection() {
+    if (disposed) return false;
+    const opened = openPanel();
+    if (!opened || !shadowRoot) return false;
+    try {
+      const bridgeEl =
+        typeof shadowRoot.querySelector === 'function' ? shadowRoot.querySelector('.ah-bridge-card') : null;
+      if (bridgeEl && typeof bridgeEl.scrollIntoView === 'function') {
+        bridgeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    } catch (_e) {}
+    return true;
+  }
+
   return Object.freeze({
     start,
     ensureMount,
     openPanel,
+    openHostBridgeSection,
     closePanel,
     closePluginPane,
     refresh,

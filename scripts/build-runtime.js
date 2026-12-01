@@ -109,6 +109,8 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
     { id: './service-bus.js', abs: path.join(rendererDir, 'service-bus.js') },
     { id: './event-bus.js', abs: path.join(rendererDir, 'event-bus.js') },
     { id: './storage-v3.js', abs: path.join(rendererDir, 'storage-v3.js') },
+    { id: './security-redactor.js', abs: path.join(rendererDir, 'security-redactor.js') },
+    { id: './browser-io.js', abs: path.join(rendererDir, 'browser-io.js') },
     { id: './status-item-registry.js', abs: path.join(rendererDir, 'status-item-registry.js') },
     { id: './section-action-registry.js', abs: path.join(rendererDir, 'section-action-registry.js') },
     { id: './settings-page-coordinator.js', abs: path.join(rendererDir, 'settings-page-coordinator.js') },
