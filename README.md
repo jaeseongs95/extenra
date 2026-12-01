@@ -123,7 +123,8 @@ Browse the full [Documentation Index](docs/guide.md) organized by task:
 | [Architecture Overview](docs/ARCHITECTURE.md) | Explanation | Hexagonal ports-and-adapters layout, staged runtime, and design trade-offs |
 | [Security Model & Trust Boundaries](docs/security-model.md) | Explanation | Isolation layers, trust pinning, network egress controls, and safe deployment |
 | [Security Policy](SECURITY.md) | Policy | Supported versions and private vulnerability reporting |
-| [Releases](https://github.com/jaeseongs95/extenra/releases) | Changelog | Published versions, checksums, and release notes |
+| [Release Notes Archive](docs/releases/README.md) | Reference | Versioned bilingual release history archived under `docs/releases/` |
+| [Releases](https://github.com/jaeseongs95/extenra/releases) | Downloads | Published release archives, checksums, and GitHub release pages |
 
 ## Development
 

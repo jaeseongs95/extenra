@@ -1,6 +1,4 @@
-# Extenra v3.7.0
-
-Release Date: 2026-12-01
+# Extenra v3.7.0 (2026-12-01)
 
 Trusted-asset-only self-updates for the Extenra host runtime, verified auto-updates and source binding for installed plugins, and a self-scoped `ctx.updates` framework API across CLI, Desktop UI, and `@extenra/sdk`.
 

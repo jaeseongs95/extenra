@@ -123,7 +123,8 @@ Extenra는 일반 UI 확장과 특권 호스트 기능 사이의 경계를 엄�
 | [아키텍처 개요](docs/ARCHITECTURE.ko.md) | 설명 | 헥사고날 포트·어댑터 구조, 스테이징 런타임 및 설계 트레이드오프 |
 | [보안 모델 및 신뢰 경계](docs/security-model.ko.md) | 설명 | 격리 계층, 신뢰 피닝, 네트워크 송신 통제 및 안전 배포 지침 |
 | [보안 정책](SECURITY.ko.md) | 정책 | 지원 버전 및 비공개 취약점 제보 절차 |
-| [릴리즈](https://github.com/jaeseongs95/extenra/releases) | 변경 이력 | 발행된 버전, 체크섬 및 릴리즈 노트 |
+| [릴리즈 노트 아카이브](docs/releases/README.ko.md) | 레퍼런스 | `docs/releases/`에 정리된 버전별 이중언어 릴리즈 변경 이력 |
+| [릴리즈](https://github.com/jaeseongs95/extenra/releases) | 다운로드 | 발행된 버전 아카이브, 체크섬 및 GitHub 릴리즈 페이지 |
 
 ## 개발
 
