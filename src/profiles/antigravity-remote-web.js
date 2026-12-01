@@ -11,6 +11,11 @@
 
 const path = require('node:path');
 const {
+  SHARED_UI_GRID_MERGES,
+  SHARED_UI_SECTION_TARGETS,
+  SHARED_FORBIDDEN_NET_HOSTS,
+  buildAntigravityUiAnchors,
+  buildAntigravityUiSurfaces,
   resolveAntigravityPaths,
   resolveAntigravityConfigScopes,
 } = require('./antigravity');
@@ -43,152 +48,11 @@ function resolveAntigravityRemoteWebPaths(env = process.env) {
   };
 }
 
-const REMOTE_WEB_UI_ANCHORS = Object.freeze({
-  sidebar: Object.freeze([
-    '[data-testid="sidebar-split"] > :first-child',
-    '[data-testid="conversation-list-sidebar"]',
-    '[data-testid="sidebar"]',
-    '[data-testid="left-sidebar"]',
-    '[data-remote-addon-host-slot-host="sidebar"]',
-  ]),
-  'overview-pane': Object.freeze([
-    '[data-testid="overview-panel"]',
-    '[data-testid="overview-panel-host"]',
-    '[data-testid="right-sidebar"]',
-    '[data-remote-addon-host-slot-host="overview-pane"]',
-  ]),
-  'status-bar': Object.freeze([
-    '[data-testid="layout-status-bar"]',
-    '[data-testid="status-bar"]',
-    '[data-testid="app-status-bar"]',
-    '[data-remote-addon-host-slot-host="status-bar"]',
-  ]),
-  'settings-pane': Object.freeze([
-    '.settings-modal-container',
-    '[data-testid="settings-panel"]',
-    '[data-remote-addon-host-slot-host="settings-pane"]',
-  ]),
-  'automation-page': Object.freeze([
-    '[data-testid="sidecars-view"]',
-    '[data-testid="automation-view"]',
-    '[data-remote-addon-host-slot-host="automation-page"]',
-  ]),
-  'customizations-page': Object.freeze([
-    '[data-testid="customizations-view"]',
-    '[data-testid="customizations-installed"]',
-    '[data-testid="customizations-marketplace"]',
-    '[data-remote-addon-host-slot-host="customizations-page"]',
-  ]),
-  'modal-root': Object.freeze(['body']),
-});
-
-const REMOTE_WEB_UI_SURFACES = Object.freeze({
-  'settings-pane': Object.freeze({
-    priority: 100,
-    selectors: Object.freeze([
-      '.settings-modal-container',
-      '[data-testid="settings-panel"]',
-      '[role="dialog"]:not([data-addon-host-modal-dialog])',
-    ]),
-    safeInsets: Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 }),
-  }),
-  'customizations-page': Object.freeze({
-    priority: 80,
-    selectors: Object.freeze(['[data-testid="customizations-view"]']),
-    excludeLeftSelectors: Object.freeze([
-      '[data-testid="sidebar-split"] > :first-child',
-      '[data-testid="conversation-list-sidebar"]',
-      '[data-testid="sidebar"]',
-      '[data-testid="left-sidebar"]',
-      'aside',
-      'nav',
-    ]),
-    excludeRightSelectors: Object.freeze([
-      '[data-testid="overview-panel"]',
-      '[data-testid="overview-panel-host"]',
-      '[data-testid="right-sidebar"]',
-    ]),
-    excludeBottomSelectors: Object.freeze([
-      '[data-testid="layout-status-bar"]',
-      '[data-testid="status-bar"]',
-      '[data-testid="app-status-bar"]',
-    ]),
-    safeInsets: Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 }),
-  }),
-  'automation-page': Object.freeze({
-    priority: 75,
-    selectors: Object.freeze(['[data-testid="sidecars-view"]', '[data-testid="automation-view"]']),
-    excludeLeftSelectors: Object.freeze([
-      '[data-testid="sidebar-split"] > :first-child',
-      '[data-testid="conversation-list-sidebar"]',
-      '[data-testid="sidebar"]',
-      '[data-testid="left-sidebar"]',
-      'aside',
-      'nav',
-    ]),
-    excludeRightSelectors: Object.freeze([
-      '[data-testid="overview-panel"]',
-      '[data-testid="overview-panel-host"]',
-      '[data-testid="right-sidebar"]',
-    ]),
-    excludeBottomSelectors: Object.freeze([
-      '[data-testid="layout-status-bar"]',
-      '[data-testid="status-bar"]',
-      '[data-testid="app-status-bar"]',
-    ]),
-    safeInsets: Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 }),
-  }),
-  workspace: Object.freeze({
-    priority: 50,
-    selectors: Object.freeze(['[data-testid="conversation-view"]', '[data-testid="workspace-main"]', 'main', '[role="main"]']),
-    excludeLeftSelectors: Object.freeze([
-      '[data-testid="sidebar-split"] > :first-child',
-      '[data-testid="conversation-list-sidebar"]',
-      '[data-testid="sidebar"]',
-      '[data-testid="left-sidebar"]',
-      'aside',
-      'nav',
-    ]),
-    excludeRightSelectors: Object.freeze([
-      '[data-testid="overview-panel"]',
-      '[data-testid="overview-panel-host"]',
-      '[data-testid="right-sidebar"]',
-    ]),
-    excludeBottomSelectors: Object.freeze([
-      '[data-testid="layout-status-bar"]',
-      '[data-testid="status-bar"]',
-      '[data-testid="app-status-bar"]',
-    ]),
-    safeInsets: Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 }),
-  }),
-});
-
-const REMOTE_WEB_UI_GRID_MERGES = Object.freeze([
-  Object.freeze({
-    section: '[data-testid="customizations-installed-plugins"]',
-    secondary: '[data-testid="cloud-app-cards"]',
-    wrapperSelector: 'div',
-    gridSelector: 'div.grid',
-  }),
-]);
-
-const REMOTE_WEB_UI_SECTION_TARGETS = Object.freeze({
-  'customizations.mcp-servers.header': Object.freeze({
-    excludeAncestorSelectors: Object.freeze([
-      '[data-testid="conversation-view"]',
-      '[data-testid="conversation-list-sidebar"]',
-    ]),
-    headingTexts: Object.freeze(['MCP Servers', 'MCP 서버']),
-    requireSiblingActions: true,
-  }),
-});
-
-const REMOTE_WEB_FORBIDDEN_NET_HOSTS = Object.freeze([
-  'antigravity.google.com',
-  'accounts.google.com',
-  'oauth2.googleapis.com',
-  'myaccount.google.com',
-]);
+const REMOTE_WEB_UI_ANCHORS = buildAntigravityUiAnchors({ includeRemoteSlotFallback: true });
+const REMOTE_WEB_UI_SURFACES = buildAntigravityUiSurfaces(0);
+const REMOTE_WEB_UI_GRID_MERGES = SHARED_UI_GRID_MERGES;
+const REMOTE_WEB_UI_SECTION_TARGETS = SHARED_UI_SECTION_TARGETS;
+const REMOTE_WEB_FORBIDDEN_NET_HOSTS = SHARED_FORBIDDEN_NET_HOSTS;
 
 const ANTIGRAVITY_REMOTE_WEB_PROFILE = Object.freeze({
   id: REMOTE_WEB_PROFILE_ID,

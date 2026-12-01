@@ -162,10 +162,7 @@ function decodeIdentEscapesForUrlCheck(css) {
   return out;
 }
 
-function validateCssSyntaxBalanced(cssText) {
-  const s = preprocessCssInput(cssText);
-  // F11: Enforce full W3C CSS Syntax L3 LIFO block stack (`{}`, `()`, `[]`) and reject unquoted CDO/CDC (`<!--`/`-->`)
-  const stack = [];
+function scanCssUnquotedStream(s, onUnquoted, onUnclosedStringError = null) {
   let quote = null;
   let inComment = false;
   for (let i = 0; i < s.length; i++) {
@@ -180,20 +177,14 @@ function validateCssSyntaxBalanced(cssText) {
     }
     if (quote) {
       if (ch === '\\') {
-        if (i + 1 >= s.length) return false;
+        if (onUnclosedStringError && i + 1 >= s.length) return onUnclosedStringError();
         i++;
         continue;
       }
-      if (ch === '\n') {
-        return false; // unescaped newline/CR/FF inside CSS string (CSS Syntax L3 bad-string token bypass)
+      if (onUnclosedStringError && ch === '\n') {
+        return onUnclosedStringError();
       }
       if (ch === quote) quote = null;
-      continue;
-    }
-    // F6: Respect unquoted backslash escapes (reject trailing EOF `\` or unquoted `\<newline>`)
-    if (ch === '\\') {
-      if (i + 1 >= s.length || next === '\n') return false;
-      i++;
       continue;
     }
     if (ch === '/' && next === '*') {
@@ -205,18 +196,42 @@ function validateCssSyntaxBalanced(cssText) {
       quote = ch;
       continue;
     }
-    if ((ch === '<' && s.slice(i, i + 4) === '<!--') || (ch === '-' && s.slice(i, i + 3) === '-->')) {
-      return false;
-    }
-    if (ch === '{') stack.push('}');
-    else if (ch === '(') stack.push(')');
-    else if (ch === '[') stack.push(']');
-    else if (ch === '}' || ch === ')' || ch === ']') {
-      if (stack.length === 0 || stack[stack.length - 1] !== ch) return false;
-      stack.pop();
+    const step = onUnquoted(s, i, ch, next);
+    if (step === false) return { aborted: true, quote, inComment };
+    if (typeof step === 'number' && step > 0) {
+      i += step;
     }
   }
-  return !quote && !inComment && stack.length === 0;
+  return { aborted: false, quote, inComment };
+}
+
+function validateCssSyntaxBalanced(cssText) {
+  const s = preprocessCssInput(cssText);
+  // F11: Enforce full W3C CSS Syntax L3 LIFO block stack (`{}`, `()`, `[]`) and reject unquoted CDO/CDC (`<!--`/`-->`)
+  const stack = [];
+  const res = scanCssUnquotedStream(
+    s,
+    (str, i, ch, next) => {
+      // F6: Respect unquoted backslash escapes (reject trailing EOF `\` or unquoted `\<newline>`)
+      if (ch === '\\') {
+        if (i + 1 >= str.length || next === '\n') return false;
+        return 1;
+      }
+      if ((ch === '<' && str.slice(i, i + 4) === '<!--') || (ch === '-' && str.slice(i, i + 3) === '-->')) {
+        return false;
+      }
+      if (ch === '{') stack.push('}');
+      else if (ch === '(') stack.push(')');
+      else if (ch === '[') stack.push(']');
+      else if (ch === '}' || ch === ')' || ch === ']') {
+        if (stack.length === 0 || stack[stack.length - 1] !== ch) return false;
+        stack.pop();
+      }
+      return 0;
+    },
+    () => ({ aborted: true, quote: null, inComment: false })
+  );
+  return !res.aborted && !res.quote && !res.inComment && stack.length === 0;
 }
 
 const DANGEROUS_UNQUOTED_ESCAPED_CHARS = new Set([
@@ -246,52 +261,22 @@ function hasDangerousUnquotedEscape(cssText) {
   // that decode to syntax/delimiter/control characters.
   const s = preprocessCssInput(cssText);
   if (!s.includes('\\')) return false;
-  let quote = null;
-  let inComment = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    const next = s[i + 1];
-    if (inComment) {
-      if (ch === '*' && next === '/') {
-        inComment = false;
-        i++;
-      }
-      continue;
+  const res = scanCssUnquotedStream(s, (str, i, ch, next) => {
+    if (ch !== '\\') return 0;
+    const hexMatch = str.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
+    if (hexMatch) {
+      const cp = Number.parseInt(hexMatch[1], 16);
+      if (!Number.isFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return false;
+      const decodedCh = String.fromCodePoint(cp);
+      if (DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(decodedCh)) return false;
+      return hexMatch[0].length;
     }
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
+    if (i + 1 >= str.length || next === '\n' || DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(next)) {
+      return false;
     }
-    if (ch === '/' && next === '*') {
-      inComment = true;
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '\\') {
-      const hexMatch = s.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
-      if (hexMatch) {
-        const cp = Number.parseInt(hexMatch[1], 16);
-        if (!Number.isFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return true;
-        const decodedCh = String.fromCodePoint(cp);
-        if (DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(decodedCh)) return true;
-        i += hexMatch[0].length;
-        continue;
-      }
-      if (i + 1 >= s.length || next === '\n' || DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(next)) {
-        return true;
-      }
-      i++;
-    }
-  }
-  return false;
+    return 1;
+  });
+  return res.aborted;
 }
 
 function hasInvalidUnquotedUrlToken(str) {

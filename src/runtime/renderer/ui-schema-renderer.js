@@ -609,6 +609,44 @@ function createSchemaUiController(doc, containerEl, {
     }
   }
 
+  function populateListItems(listEl, rawItems) {
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+    const items = Array.isArray(rawItems) ? rawItems : [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const li = doc.createElement('li');
+      li.className = 'ag-list-item';
+      const textSpan = doc.createElement('span');
+      textSpan.textContent = String(item && typeof item === 'object' ? item.label || item.text || '' : item);
+      li.appendChild(textSpan);
+      if (item && typeof item === 'object' && item.actionId) {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ag-btn';
+        btn.textContent = String(item.actionLabel || 'Open');
+        btn.addEventListener('click', (ev) => {
+          if (ev && ev.isTrusted === false) return;
+          emitAction(item.actionId, item.payload !== undefined ? item.payload : item.id);
+        });
+        li.appendChild(btn);
+      }
+      listEl.appendChild(li);
+    }
+  }
+
+  function createFieldContainer(tagName, labelText) {
+    const wrapperEl = doc.createElement(tagName);
+    wrapperEl.className = 'ag-field';
+    let labelEl = null;
+    if (labelText) {
+      labelEl = doc.createElement('span');
+      labelEl.className = 'ag-field-label';
+      labelEl.textContent = String(labelText);
+      wrapperEl.appendChild(labelEl);
+    }
+    return { wrapperEl, labelEl };
+  }
+
   function syncVisibilityAndDisabled(node) {
     if (!node || typeof node !== 'object') return;
     if (node.id && elementsById.has(node.id)) {
@@ -728,28 +766,7 @@ function createSchemaUiController(doc, containerEl, {
       case 'list': {
         const listSig = JSON.stringify(node.items || []);
         if (ref.optSig !== listSig && ref.wrapperEl) {
-          while (ref.wrapperEl.firstChild) ref.wrapperEl.removeChild(ref.wrapperEl.firstChild);
-          const items = Array.isArray(node.items) ? node.items : [];
-          for (let i = 0; i < items.length; i += 1) {
-            const item = items[i];
-            const li = doc.createElement('li');
-            li.className = 'ag-list-item';
-            const textSpan = doc.createElement('span');
-            textSpan.textContent = String(item && typeof item === 'object' ? item.label || item.text || '' : item);
-            li.appendChild(textSpan);
-            if (item && typeof item === 'object' && item.actionId) {
-              const btn = doc.createElement('button');
-              btn.type = 'button';
-              btn.className = 'ag-btn';
-              btn.textContent = String(item.actionLabel || 'Open');
-              btn.addEventListener('click', (ev) => {
-                if (ev && ev.isTrusted === false) return;
-                emitAction(item.actionId, item.payload !== undefined ? item.payload : item.id);
-              });
-              li.appendChild(btn);
-            }
-            ref.wrapperEl.appendChild(li);
-          }
+          populateListItems(ref.wrapperEl, node.items);
           ref.optSig = listSig;
         }
         return true;
@@ -857,14 +874,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'input': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
         controlEl.className = 'ag-input';
@@ -885,14 +895,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'textarea': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
         if (Number.isInteger(node.rows) && node.rows > 0) controlEl.setAttribute('rows', String(node.rows));
@@ -905,14 +908,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'select': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('select');
         controlEl.className = 'ag-select';
         const opts = Array.isArray(node.options) ? node.options : [];
@@ -933,14 +929,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'segmented': {
-        wrapperEl = doc.createElement('div');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('div');
         controlEl.className = 'ag-segmented';
         controlEl.setAttribute('role', 'group');
@@ -953,14 +942,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'slider': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
         if (node.min !== undefined) controlEl.setAttribute('min', String(node.min));
@@ -974,14 +956,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'progress': {
-        wrapperEl = doc.createElement('div');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('progress');
         controlEl.className = 'ag-progress';
         controlEl.value = Number.isFinite(Number(node.value)) ? Number(node.value) : 0;
@@ -992,27 +967,7 @@ function createSchemaUiController(doc, containerEl, {
       case 'list': {
         wrapperEl = doc.createElement('ul');
         wrapperEl.className = 'ag-list';
-        const items = Array.isArray(node.items) ? node.items : [];
-        for (let i = 0; i < items.length; i += 1) {
-          const item = items[i];
-          const li = doc.createElement('li');
-          li.className = 'ag-list-item';
-          const textSpan = doc.createElement('span');
-          textSpan.textContent = String(item && typeof item === 'object' ? item.label || item.text || '' : item);
-          li.appendChild(textSpan);
-          if (item && typeof item === 'object' && item.actionId) {
-            const btn = doc.createElement('button');
-            btn.type = 'button';
-            btn.className = 'ag-btn';
-            btn.textContent = String(item.actionLabel || 'Open');
-            btn.addEventListener('click', (ev) => {
-              if (ev && ev.isTrusted === false) return;
-              emitAction(item.actionId, item.payload !== undefined ? item.payload : item.id);
-            });
-            li.appendChild(btn);
-          }
-          wrapperEl.appendChild(li);
-        }
+        populateListItems(wrapperEl, node.items);
         break;
       }
       default:

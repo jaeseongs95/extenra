@@ -22,6 +22,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
+const { syncSleepMs, isTransientLockError, normalizePathKey, sha256Hex } = require('./settings-bridge');
 const { invokePostWriteRpc, invokeLoopbackConnectRpcJson } = require('./config-post-write-rpc');
 const { normalizeScopeActionSpec, executeScopeAction } = require('./config-scope-actions');
 
@@ -33,28 +34,43 @@ const MAX_MAX_PLUGINS = 256;
 const DEFAULT_MAX_BACKUPS = 10;
 const DEFAULT_ANCESTOR_SYMLINK_DEPTH = 2;
 const DEFAULT_STALE_LOCK_MS = 30000;
-const TRANSIENT_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const WRITE_RENAME_RETRY_DELAYS_MS = Object.freeze([30, 60, 120, 240]);
 const ADVISORY_LOCK_RETRY_DELAYS_MS = Object.freeze([20, 40, 80, 120, 160]);
 
-function syncSleepMs(delayMs) {
-  const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
-  if (ms <= 0) return;
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch (_err) {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {}
-  }
+function makeParseResult(ok, status, { data = null, rawText = null, sha256 = null, reason = null } = {}) {
+  return { ok, status, data, rawText, sha256, reason };
 }
 
-function isTransientLockError(err) {
-  return Boolean(err && typeof err.code === 'string' && TRANSIENT_LOCK_CODES.has(err.code));
+function makeFileScopeSnapshot(
+  scopeId,
+  updatedAt,
+  { ok = false, status = 'error', data = null, rawText = null, sha256 = null, reason = null } = {}
+) {
+  return { ok, scopeId, kind: 'file', status, data, rawText, sha256, reason, updatedAt };
 }
 
-function normalizePathKey(p) {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+function makePluginFilesScopeSnapshot(
+  scopeId,
+  updatedAt,
+  { ok = false, status = 'error', items = [], truncated = false, reason = null } = {}
+) {
+  return { ok, scopeId, kind: 'plugin-files', status, items, truncated, reason, updatedAt };
+}
+
+function makePluginFileItem(
+  pluginId,
+  { status = 'error', data = null, rawText = null, sha256 = null, reason = null } = {}
+) {
+  return { pluginId, status, data, rawText, sha256, reason };
+}
+
+function makeWriteFailureResult(reason, currentSnap = null) {
+  return {
+    ok: false,
+    reason,
+    currentSha256: currentSnap ? currentSnap.sha256 : null,
+    snapshot: currentSnap || null,
+  };
 }
 
 function clampMaxBytes(raw, ceiling = MAX_MAX_BYTES) {
@@ -63,10 +79,6 @@ function clampMaxBytes(raw, ceiling = MAX_MAX_BYTES) {
   if (raw < MIN_MAX_BYTES) return MIN_MAX_BYTES;
   if (raw > maxAllowed) return maxAllowed;
   return raw;
-}
-
-function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
 function buildReservedSet(reservedFilePaths, fsImpl = fs) {
@@ -174,112 +186,40 @@ function parseJsonObjectWithRecovery(buf, { allowRawRecovery = true } = {}) {
     parsed = parseSafeJson(rawText);
   } catch (err) {
     if (err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY') {
-      return {
-        ok: false,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256,
-        reason: 'ERR_CONFIG_UNSAFE_PROTO_KEY',
-      };
+      return makeParseResult(false, 'error', { sha256, reason: 'ERR_CONFIG_UNSAFE_PROTO_KEY' });
     }
     if (allowRawRecovery) {
-      return {
-        ok: true,
-        status: 'corrupt',
-        data: null,
-        rawText,
-        sha256,
-        reason: 'ERR_CONFIG_INVALID_JSON',
-      };
+      return makeParseResult(true, 'corrupt', { rawText, sha256, reason: 'ERR_CONFIG_INVALID_JSON' });
     }
-    return {
-      ok: false,
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256,
-      reason: 'ERR_CONFIG_INVALID_JSON',
-    };
+    return makeParseResult(false, 'error', { sha256, reason: 'ERR_CONFIG_INVALID_JSON' });
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     if (allowRawRecovery) {
-      return {
-        ok: true,
-        status: 'corrupt',
-        data: null,
-        rawText,
-        sha256,
-        reason: 'ERR_CONFIG_MUST_BE_OBJECT',
-      };
+      return makeParseResult(true, 'corrupt', { rawText, sha256, reason: 'ERR_CONFIG_MUST_BE_OBJECT' });
     }
-    return {
-      ok: false,
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256,
-      reason: 'ERR_CONFIG_MUST_BE_OBJECT',
-    };
+    return makeParseResult(false, 'error', { sha256, reason: 'ERR_CONFIG_MUST_BE_OBJECT' });
   }
 
-  return {
-    ok: true,
-    status: 'ok',
-    data: parsed,
-    rawText: null,
-    sha256,
-    reason: null,
-  };
+  return makeParseResult(true, 'ok', { data: parsed, sha256 });
 }
 
 function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl = fs } = {}) {
   const updatedAt = new Date().toISOString();
   const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
   if (!targetPath) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_SCOPE_PATH_MISSING',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SCOPE_PATH_MISSING' });
   }
 
   const resolvedTarget = path.resolve(targetPath);
   const resolvedParent = path.dirname(resolvedTarget);
   const ancestorCheck = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
   if (!ancestorCheck.ok) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: ancestorCheck.reason,
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: ancestorCheck.reason });
   }
 
   if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget))) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_RESERVED_PATH',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH' });
   }
 
   let lstat;
@@ -287,56 +227,16 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
     lstat = fsImpl.lstatSync(resolvedTarget);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return {
-        ok: true,
-        scopeId,
-        kind: 'file',
-        status: 'missing',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: null,
-        updatedAt,
-      };
+      return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'missing' });
     }
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_STAT_FAILED',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED' });
   }
 
   if (lstat.isSymbolicLink()) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' });
   }
   if (!lstat.isFile()) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_NOT_REGULAR_FILE',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_NOT_REGULAR_FILE' });
   }
 
   let realParent;
@@ -345,89 +245,29 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
     realParent = fsImpl.realpathSync(resolvedParent);
     realTarget = fsImpl.realpathSync(resolvedTarget);
   } catch (_err) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_REALPATH_FAILED',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_FAILED' });
   }
 
   if (path.dirname(realTarget) !== realParent) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_REALPATH_ESCAPE',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_ESCAPE' });
   }
   if (reservedKeys && reservedKeys.has(normalizePathKey(realTarget))) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: 'ERR_CONFIG_RESERVED_PATH',
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH' });
   }
 
   const readRes = readRegularFileBounded(realTarget, effectiveMaxBytes, fsImpl);
   if (!readRes.ok) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'file',
-      status: 'error',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: readRes.reason,
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: readRes.reason });
   }
   if (readRes.status === 'missing') {
-    return {
-      ok: true,
-      scopeId,
-      kind: 'file',
-      status: 'missing',
-      data: null,
-      rawText: null,
-      sha256: null,
-      reason: null,
-      updatedAt,
-    };
+    return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'missing' });
   }
 
   const parsed = parseJsonObjectWithRecovery(readRes.buf, {
     allowRawRecovery: hostScope.allowRawRecovery !== false,
   });
 
-  return {
-    ok: parsed.ok,
-    scopeId,
-    kind: 'file',
-    status: parsed.status,
-    data: parsed.data,
-    rawText: parsed.rawText,
-    sha256: parsed.sha256,
-    reason: parsed.reason,
-    updatedAt,
-  };
+  return makeFileScopeSnapshot(scopeId, updatedAt, parsed);
 }
 
 function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl = fs } = {}) {
@@ -440,16 +280,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
       : DEFAULT_MAX_PLUGINS;
 
   if (!rootDir || !fileName || fileName.includes('/') || fileName.includes('\\') || fileName === '.' || fileName === '..') {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'plugin-files',
-      status: 'error',
-      items: [],
-      truncated: false,
-      reason: 'ERR_CONFIG_SCOPE_INVALID',
-      updatedAt,
-    };
+    return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SCOPE_INVALID' });
   }
 
   const resolvedRoot = path.resolve(rootDir);
@@ -458,84 +289,30 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     rootStat = fsImpl.lstatSync(resolvedRoot);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return {
-        ok: true,
-        scopeId,
-        kind: 'plugin-files',
-        status: 'missing',
-        items: [],
-        truncated: false,
-        reason: null,
-        updatedAt,
-      };
+      return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'missing' });
     }
-    return {
-      ok: false,
-      scopeId,
-      kind: 'plugin-files',
-      status: 'error',
-      items: [],
-      truncated: false,
-      reason: 'ERR_CONFIG_STAT_FAILED',
-      updatedAt,
-    };
+    return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED' });
   }
 
   if (rootStat.isSymbolicLink()) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'plugin-files',
-      status: 'error',
-      items: [],
-      truncated: false,
-      reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN',
-      updatedAt,
-    };
+    return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' });
   }
   if (!rootStat.isDirectory()) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'plugin-files',
-      status: 'error',
-      items: [],
-      truncated: false,
-      reason: 'ERR_CONFIG_NOT_DIRECTORY',
-      updatedAt,
-    };
+    return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_NOT_DIRECTORY' });
   }
 
   let realRoot;
   try {
     realRoot = fsImpl.realpathSync(resolvedRoot);
   } catch (_err) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'plugin-files',
-      status: 'error',
-      items: [],
-      truncated: false,
-      reason: 'ERR_CONFIG_REALPATH_FAILED',
-      updatedAt,
-    };
+    return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_FAILED' });
   }
 
   let names;
   try {
     names = fsImpl.readdirSync(realRoot).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   } catch (_err) {
-    return {
-      ok: false,
-      scopeId,
-      kind: 'plugin-files',
-      status: 'error',
-      items: [],
-      truncated: false,
-      reason: 'ERR_CONFIG_READ_FAILED',
-      updatedAt,
-    };
+    return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_READ_FAILED' });
   }
 
   const items = [];
@@ -551,14 +328,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
       continue;
     }
     if (dirStat.isSymbolicLink()) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' }));
       continue;
     }
     if (!dirStat.isDirectory()) continue;
@@ -576,27 +346,13 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
       continue;
     }
     if (path.dirname(realPluginDir) !== realRoot) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_REALPATH_ESCAPE',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_REALPATH_ESCAPE' }));
       continue;
     }
 
     const candidateFile = path.join(realPluginDir, fileName);
     if (reservedKeys && reservedKeys.has(normalizePathKey(candidateFile))) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_RESERVED_PATH',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
       continue;
     }
 
@@ -605,37 +361,16 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
       fileLstat = fsImpl.lstatSync(candidateFile);
     } catch (err) {
       if (err && err.code === 'ENOENT') continue;
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_STAT_FAILED',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_STAT_FAILED' }));
       continue;
     }
 
     if (fileLstat.isSymbolicLink()) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' }));
       continue;
     }
     if (!fileLstat.isFile()) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_NOT_REGULAR_FILE',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_NOT_REGULAR_FILE' }));
       continue;
     }
 
@@ -643,38 +378,17 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     try {
       realFile = fsImpl.realpathSync(candidateFile);
     } catch (_err) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_REALPATH_FAILED',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_REALPATH_FAILED' }));
       continue;
     }
     if (path.dirname(realFile) !== realPluginDir) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_REALPATH_ESCAPE',
-      });
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_REALPATH_ESCAPE' }));
       continue;
     }
 
     const readRes = readRegularFileBounded(realFile, effectiveMaxBytes, fsImpl);
     if (!readRes.ok) {
-      items.push({
-        pluginId: name,
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: readRes.reason,
-      });
+      items.push(makePluginFileItem(name, { reason: readRes.reason }));
       continue;
     }
     if (readRes.status === 'missing') continue;
@@ -682,26 +396,10 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     const parsed = parseJsonObjectWithRecovery(readRes.buf, {
       allowRawRecovery: hostScope.allowRawRecovery !== false,
     });
-    items.push({
-      pluginId: name,
-      status: parsed.status,
-      data: parsed.data,
-      rawText: parsed.rawText,
-      sha256: parsed.sha256,
-      reason: parsed.reason,
-    });
+    items.push(makePluginFileItem(name, parsed));
   }
 
-  return {
-    ok: true,
-    scopeId,
-    kind: 'plugin-files',
-    status: 'ok',
-    items,
-    truncated,
-    reason: null,
-    updatedAt,
-  };
+  return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'ok', items, truncated });
 }
 
 function acquireAdvisoryLock(lockPath, { staleLockMs = DEFAULT_STALE_LOCK_MS, fsImpl = fs } = {}) {
@@ -851,15 +549,9 @@ function writePrivateBackup(
 
 function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
   const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
-  if (!targetPath) {
-    return { ok: false, reason: 'ERR_CONFIG_SCOPE_PATH_MISSING', currentSha256: null, snapshot: null };
-  }
-  if (typeof rawJson !== 'string') {
-    return { ok: false, reason: 'ERR_CONFIG_INVALID_JSON', currentSha256: null, snapshot: null };
-  }
-  if (Buffer.byteLength(rawJson, 'utf8') > effectiveMaxBytes) {
-    return { ok: false, reason: 'ERR_CONFIG_FILE_TOO_LARGE', currentSha256: null, snapshot: null };
-  }
+  if (!targetPath) return makeWriteFailureResult('ERR_CONFIG_SCOPE_PATH_MISSING');
+  if (typeof rawJson !== 'string') return makeWriteFailureResult('ERR_CONFIG_INVALID_JSON');
+  if (Buffer.byteLength(rawJson, 'utf8') > effectiveMaxBytes) return makeWriteFailureResult('ERR_CONFIG_FILE_TOO_LARGE');
 
   let parsed;
   try {
@@ -867,59 +559,51 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
   } catch (err) {
     const code =
       err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? 'ERR_CONFIG_UNSAFE_PROTO_KEY' : 'ERR_CONFIG_INVALID_JSON';
-    return { ok: false, reason: code, currentSha256: null, snapshot: null };
+    return makeWriteFailureResult(code);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, reason: 'ERR_CONFIG_MUST_BE_OBJECT', currentSha256: null, snapshot: null };
+    return makeWriteFailureResult('ERR_CONFIG_MUST_BE_OBJECT');
   }
 
   const formatted = JSON.stringify(parsed, null, 2) + '\n';
   const formattedBuf = Buffer.from(formatted, 'utf8');
-  if (formattedBuf.length > effectiveMaxBytes) {
-    return { ok: false, reason: 'ERR_CONFIG_FILE_TOO_LARGE', currentSha256: null, snapshot: null };
-  }
+  if (formattedBuf.length > effectiveMaxBytes) return makeWriteFailureResult('ERR_CONFIG_FILE_TOO_LARGE');
 
   const resolvedTarget = path.resolve(targetPath);
   const resolvedParent = path.dirname(resolvedTarget);
   const baseName = path.basename(resolvedTarget);
 
   if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget))) {
-    return { ok: false, reason: 'ERR_CONFIG_RESERVED_PATH', currentSha256: null, snapshot: null };
+    return makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH');
   }
 
   const preAncestor = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
-  if (!preAncestor.ok) {
-    return { ok: false, reason: preAncestor.reason, currentSha256: null, snapshot: null };
-  }
+  if (!preAncestor.ok) return makeWriteFailureResult(preAncestor.reason);
 
   try {
     fsImpl.mkdirSync(resolvedParent, { recursive: true });
   } catch (_mkErr) {
-    return { ok: false, reason: 'ERR_CONFIG_WRITE_FAILED', currentSha256: null, snapshot: null };
+    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED');
   }
 
   const postAncestor = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
-  if (!postAncestor.ok) {
-    return { ok: false, reason: postAncestor.reason, currentSha256: null, snapshot: null };
-  }
+  if (!postAncestor.ok) return makeWriteFailureResult(postAncestor.reason);
 
   let realParent;
   try {
     realParent = fsImpl.realpathSync(resolvedParent);
   } catch (_rpErr) {
-    return { ok: false, reason: 'ERR_CONFIG_REALPATH_FAILED', currentSha256: null, snapshot: null };
+    return makeWriteFailureResult('ERR_CONFIG_REALPATH_FAILED');
   }
 
   const finalTarget = path.join(realParent, baseName);
   if (reservedKeys && reservedKeys.has(normalizePathKey(finalTarget))) {
-    return { ok: false, reason: 'ERR_CONFIG_RESERVED_PATH', currentSha256: null, snapshot: null };
+    return makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH');
   }
 
   const lockPath = path.join(realParent, `.${baseName}.addon-host.lock`);
   const lock = acquireAdvisoryLock(lockPath, { staleLockMs: hostScope.staleLockMs, fsImpl });
-  if (!lock.ok) {
-    return { ok: false, reason: lock.reason, currentSha256: null, snapshot: null };
-  }
+  if (!lock.ok) return makeWriteFailureResult(lock.reason);
 
   const tmpPath = path.join(realParent, `.${baseName}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`);
   let currentSnap = null;
@@ -927,12 +611,7 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
     // Re-read current state strictly inside the advisory lock for CAS & symlink enforcement
     currentSnap = readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
     if (currentSnap.status === 'error') {
-      return {
-        ok: false,
-        reason: currentSnap.reason || 'ERR_CONFIG_READ_FAILED',
-        currentSha256: currentSnap.sha256,
-        snapshot: currentSnap,
-      };
+      return makeWriteFailureResult(currentSnap.reason || 'ERR_CONFIG_READ_FAILED', currentSnap);
     }
 
     const hasExpected =
@@ -943,20 +622,10 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
     if (hasExpected) {
       const expected = opts.expectedSha256;
       if (expected !== null && typeof expected !== 'string') {
-        return {
-          ok: false,
-          reason: 'ERR_INVALID_EXPECTED_SHA256',
-          currentSha256: currentSnap.sha256,
-          snapshot: currentSnap,
-        };
+        return makeWriteFailureResult('ERR_INVALID_EXPECTED_SHA256', currentSnap);
       }
       if (currentSnap.sha256 !== expected) {
-        return {
-          ok: false,
-          reason: 'ERR_CONFIG_CAS_CONFLICT',
-          currentSha256: currentSnap.sha256,
-          snapshot: currentSnap,
-        };
+        return makeWriteFailureResult('ERR_CONFIG_CAS_CONFLICT', currentSnap);
       }
     }
 
@@ -971,12 +640,7 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
       hostScope.ancestorSymlinkDepth
     );
     if (!backupRes.ok) {
-      return {
-        ok: false,
-        reason: backupRes.reason || 'ERR_CONFIG_BACKUP_FAILED',
-        currentSha256: currentSnap.sha256,
-        snapshot: currentSnap,
-      };
+      return makeWriteFailureResult(backupRes.reason || 'ERR_CONFIG_BACKUP_FAILED', currentSnap);
     }
 
     // Atomic temp-file write + fsync + retryable rename
@@ -1019,25 +683,10 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
       reason: null,
       backupFileName: backupRes.backupFileName,
       currentSha256: newSha,
-      snapshot: {
-        ok: true,
-        scopeId,
-        kind: 'file',
-        status: 'ok',
-        data: parsed,
-        rawText: null,
-        sha256: newSha,
-        reason: null,
-        updatedAt,
-      },
+      snapshot: makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'ok', data: parsed, sha256: newSha }),
     };
   } catch (_writeErr) {
-    return {
-      ok: false,
-      reason: 'ERR_CONFIG_WRITE_FAILED',
-      currentSha256: currentSnap ? currentSnap.sha256 : null,
-      snapshot: currentSnap || null,
-    };
+    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
   } finally {
     try {
       if (fsImpl.existsSync(tmpPath)) {

@@ -1954,10 +1954,7 @@ function decodeIdentEscapesForUrlCheck(css) {
   return out;
 }
 
-function validateCssSyntaxBalanced(cssText) {
-  const s = preprocessCssInput(cssText);
-  // F11: Enforce full W3C CSS Syntax L3 LIFO block stack (`{}`, `()`, `[]`) and reject unquoted CDO/CDC (`<!--`/`-->`)
-  const stack = [];
+function scanCssUnquotedStream(s, onUnquoted, onUnclosedStringError = null) {
   let quote = null;
   let inComment = false;
   for (let i = 0; i < s.length; i++) {
@@ -1972,20 +1969,14 @@ function validateCssSyntaxBalanced(cssText) {
     }
     if (quote) {
       if (ch === '\\') {
-        if (i + 1 >= s.length) return false;
+        if (onUnclosedStringError && i + 1 >= s.length) return onUnclosedStringError();
         i++;
         continue;
       }
-      if (ch === '\n') {
-        return false; // unescaped newline/CR/FF inside CSS string (CSS Syntax L3 bad-string token bypass)
+      if (onUnclosedStringError && ch === '\n') {
+        return onUnclosedStringError();
       }
       if (ch === quote) quote = null;
-      continue;
-    }
-    // F6: Respect unquoted backslash escapes (reject trailing EOF `\` or unquoted `\<newline>`)
-    if (ch === '\\') {
-      if (i + 1 >= s.length || next === '\n') return false;
-      i++;
       continue;
     }
     if (ch === '/' && next === '*') {
@@ -1997,18 +1988,42 @@ function validateCssSyntaxBalanced(cssText) {
       quote = ch;
       continue;
     }
-    if ((ch === '<' && s.slice(i, i + 4) === '<!--') || (ch === '-' && s.slice(i, i + 3) === '-->')) {
-      return false;
-    }
-    if (ch === '{') stack.push('}');
-    else if (ch === '(') stack.push(')');
-    else if (ch === '[') stack.push(']');
-    else if (ch === '}' || ch === ')' || ch === ']') {
-      if (stack.length === 0 || stack[stack.length - 1] !== ch) return false;
-      stack.pop();
+    const step = onUnquoted(s, i, ch, next);
+    if (step === false) return { aborted: true, quote, inComment };
+    if (typeof step === 'number' && step > 0) {
+      i += step;
     }
   }
-  return !quote && !inComment && stack.length === 0;
+  return { aborted: false, quote, inComment };
+}
+
+function validateCssSyntaxBalanced(cssText) {
+  const s = preprocessCssInput(cssText);
+  // F11: Enforce full W3C CSS Syntax L3 LIFO block stack (`{}`, `()`, `[]`) and reject unquoted CDO/CDC (`<!--`/`-->`)
+  const stack = [];
+  const res = scanCssUnquotedStream(
+    s,
+    (str, i, ch, next) => {
+      // F6: Respect unquoted backslash escapes (reject trailing EOF `\` or unquoted `\<newline>`)
+      if (ch === '\\') {
+        if (i + 1 >= str.length || next === '\n') return false;
+        return 1;
+      }
+      if ((ch === '<' && str.slice(i, i + 4) === '<!--') || (ch === '-' && str.slice(i, i + 3) === '-->')) {
+        return false;
+      }
+      if (ch === '{') stack.push('}');
+      else if (ch === '(') stack.push(')');
+      else if (ch === '[') stack.push(']');
+      else if (ch === '}' || ch === ')' || ch === ']') {
+        if (stack.length === 0 || stack[stack.length - 1] !== ch) return false;
+        stack.pop();
+      }
+      return 0;
+    },
+    () => ({ aborted: true, quote: null, inComment: false })
+  );
+  return !res.aborted && !res.quote && !res.inComment && stack.length === 0;
 }
 
 const DANGEROUS_UNQUOTED_ESCAPED_CHARS = new Set([
@@ -2038,52 +2053,22 @@ function hasDangerousUnquotedEscape(cssText) {
   // that decode to syntax/delimiter/control characters.
   const s = preprocessCssInput(cssText);
   if (!s.includes('\\')) return false;
-  let quote = null;
-  let inComment = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    const next = s[i + 1];
-    if (inComment) {
-      if (ch === '*' && next === '/') {
-        inComment = false;
-        i++;
-      }
-      continue;
+  const res = scanCssUnquotedStream(s, (str, i, ch, next) => {
+    if (ch !== '\\') return 0;
+    const hexMatch = str.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
+    if (hexMatch) {
+      const cp = Number.parseInt(hexMatch[1], 16);
+      if (!Number.isFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return false;
+      const decodedCh = String.fromCodePoint(cp);
+      if (DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(decodedCh)) return false;
+      return hexMatch[0].length;
     }
-    if (quote) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
+    if (i + 1 >= str.length || next === '\n' || DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(next)) {
+      return false;
     }
-    if (ch === '/' && next === '*') {
-      inComment = true;
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '\\') {
-      const hexMatch = s.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
-      if (hexMatch) {
-        const cp = Number.parseInt(hexMatch[1], 16);
-        if (!Number.isFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return true;
-        const decodedCh = String.fromCodePoint(cp);
-        if (DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(decodedCh)) return true;
-        i += hexMatch[0].length;
-        continue;
-      }
-      if (i + 1 >= s.length || next === '\n' || DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(next)) {
-        return true;
-      }
-      i++;
-    }
-  }
-  return false;
+    return 1;
+  });
+  return res.aborted;
 }
 
 function hasInvalidUnquotedUrlToken(str) {
@@ -5629,6 +5614,44 @@ function createSchemaUiController(doc, containerEl, {
     }
   }
 
+  function populateListItems(listEl, rawItems) {
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+    const items = Array.isArray(rawItems) ? rawItems : [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const li = doc.createElement('li');
+      li.className = 'ag-list-item';
+      const textSpan = doc.createElement('span');
+      textSpan.textContent = String(item && typeof item === 'object' ? item.label || item.text || '' : item);
+      li.appendChild(textSpan);
+      if (item && typeof item === 'object' && item.actionId) {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ag-btn';
+        btn.textContent = String(item.actionLabel || 'Open');
+        btn.addEventListener('click', (ev) => {
+          if (ev && ev.isTrusted === false) return;
+          emitAction(item.actionId, item.payload !== undefined ? item.payload : item.id);
+        });
+        li.appendChild(btn);
+      }
+      listEl.appendChild(li);
+    }
+  }
+
+  function createFieldContainer(tagName, labelText) {
+    const wrapperEl = doc.createElement(tagName);
+    wrapperEl.className = 'ag-field';
+    let labelEl = null;
+    if (labelText) {
+      labelEl = doc.createElement('span');
+      labelEl.className = 'ag-field-label';
+      labelEl.textContent = String(labelText);
+      wrapperEl.appendChild(labelEl);
+    }
+    return { wrapperEl, labelEl };
+  }
+
   function syncVisibilityAndDisabled(node) {
     if (!node || typeof node !== 'object') return;
     if (node.id && elementsById.has(node.id)) {
@@ -5748,28 +5771,7 @@ function createSchemaUiController(doc, containerEl, {
       case 'list': {
         const listSig = JSON.stringify(node.items || []);
         if (ref.optSig !== listSig && ref.wrapperEl) {
-          while (ref.wrapperEl.firstChild) ref.wrapperEl.removeChild(ref.wrapperEl.firstChild);
-          const items = Array.isArray(node.items) ? node.items : [];
-          for (let i = 0; i < items.length; i += 1) {
-            const item = items[i];
-            const li = doc.createElement('li');
-            li.className = 'ag-list-item';
-            const textSpan = doc.createElement('span');
-            textSpan.textContent = String(item && typeof item === 'object' ? item.label || item.text || '' : item);
-            li.appendChild(textSpan);
-            if (item && typeof item === 'object' && item.actionId) {
-              const btn = doc.createElement('button');
-              btn.type = 'button';
-              btn.className = 'ag-btn';
-              btn.textContent = String(item.actionLabel || 'Open');
-              btn.addEventListener('click', (ev) => {
-                if (ev && ev.isTrusted === false) return;
-                emitAction(item.actionId, item.payload !== undefined ? item.payload : item.id);
-              });
-              li.appendChild(btn);
-            }
-            ref.wrapperEl.appendChild(li);
-          }
+          populateListItems(ref.wrapperEl, node.items);
           ref.optSig = listSig;
         }
         return true;
@@ -5877,14 +5879,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'input': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
         controlEl.className = 'ag-input';
@@ -5905,14 +5900,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'textarea': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
         if (Number.isInteger(node.rows) && node.rows > 0) controlEl.setAttribute('rows', String(node.rows));
@@ -5925,14 +5913,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'select': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('select');
         controlEl.className = 'ag-select';
         const opts = Array.isArray(node.options) ? node.options : [];
@@ -5953,14 +5934,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'segmented': {
-        wrapperEl = doc.createElement('div');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('div');
         controlEl.className = 'ag-segmented';
         controlEl.setAttribute('role', 'group');
@@ -5973,14 +5947,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'slider': {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
         if (node.min !== undefined) controlEl.setAttribute('min', String(node.min));
@@ -5994,14 +5961,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case 'progress': {
-        wrapperEl = doc.createElement('div');
-        wrapperEl.className = 'ag-field';
-        if (node.label) {
-          labelEl = doc.createElement('span');
-          labelEl.className = 'ag-field-label';
-          labelEl.textContent = String(node.label);
-          wrapperEl.appendChild(labelEl);
-        }
+        ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('progress');
         controlEl.className = 'ag-progress';
         controlEl.value = Number.isFinite(Number(node.value)) ? Number(node.value) : 0;
@@ -6012,27 +5972,7 @@ function createSchemaUiController(doc, containerEl, {
       case 'list': {
         wrapperEl = doc.createElement('ul');
         wrapperEl.className = 'ag-list';
-        const items = Array.isArray(node.items) ? node.items : [];
-        for (let i = 0; i < items.length; i += 1) {
-          const item = items[i];
-          const li = doc.createElement('li');
-          li.className = 'ag-list-item';
-          const textSpan = doc.createElement('span');
-          textSpan.textContent = String(item && typeof item === 'object' ? item.label || item.text || '' : item);
-          li.appendChild(textSpan);
-          if (item && typeof item === 'object' && item.actionId) {
-            const btn = doc.createElement('button');
-            btn.type = 'button';
-            btn.className = 'ag-btn';
-            btn.textContent = String(item.actionLabel || 'Open');
-            btn.addEventListener('click', (ev) => {
-              if (ev && ev.isTrusted === false) return;
-              emitAction(item.actionId, item.payload !== undefined ? item.payload : item.id);
-            });
-            li.appendChild(btn);
-          }
-          wrapperEl.appendChild(li);
-        }
+        populateListItems(wrapperEl, node.items);
         break;
       }
       default:
@@ -10592,6 +10532,7 @@ const _uncurry = Function.prototype.bind.bind(Function.prototype.call);
 const _callCaptured = _uncurry(Function.prototype.call);
 const _getOwnPropDesc = Object.getOwnPropertyDescriptor;
 const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
 
 function uncurryMethod(proto, prop) {
   if (!proto) return null;
@@ -10715,181 +10656,140 @@ const DEFAULT_SETTINGS_UI_CONFIG = Object.freeze({
   ]),
 });
 
-const COPY = Object.freeze({
-  en: Object.freeze({
-    title: 'Addon Manager',
-    subtitle: 'Manage addons running on the native addon host and choose which ones appear on Remote Web.',
-    refresh: 'Refresh',
-    refreshing: 'Refreshing...',
-    hostLabel: 'Host',
-    buildLabel: 'Build',
-    summaryDesktop: 'Running on Desktop',
-    summaryDesktopSub: 'Registered',
-    summaryRemote: 'Shown on Remote Web',
-    summaryRemoteSub: 'Remote-compatible',
-    summaryBundle: 'Remote Web Bundle',
-    bundleUpToDate: 'Up to date',
-    bundleNeedsRebuild: 'Rebuild needed',
-    bundleNotBuilt: 'Not built yet',
-    sectionAddons: 'Installed Native Host Addons',
-    emptyTitle: 'No addons registered yet',
-    emptyBody: 'Register an AddonManifest.v3 / v2 plugin with the host CLI to manage it here.',
-    openSettings: 'Settings',
-    sectionPluginPages: 'Plugin Settings Pages',
-    statusActive: 'Running',
-    statusDisabled: 'Disabled',
-    statusRejected: 'Blocked',
-    statusFailed: 'Failed',
-    statusPending: 'Pending',
-    trustApproved: 'Trusted',
-    trustUnapproved: 'Approval required',
-    trustRestricted: 'Restricted',
-    capRenderer: 'Renderer',
-    capMainHook: 'Main Hook',
-    capSettings: 'Settings',
-    capConfig: 'Config',
-    remoteToggleLabel: 'Show on Remote Web',
-    remoteToggleOn: 'Included',
-    remoteToggleOff: 'Hidden',
-    remoteReasonDesktopOnly: 'Desktop only',
-    remoteReasonConfigBridge: 'Local config bridge only',
-    remoteReasonDisabledConfig: 'Disabled in config',
-    remoteReasonTrustRequired: 'Trust approval required',
-    remoteReasonUnsupported: 'Not supported on Remote Web',
-    remoteReasonUnconfigured: 'Remote Web unavailable',
-    syncTitleUpToDate: 'Remote Web bundle is synchronized',
-    syncTitleNeedsRebuild: 'Remote Web bundle needs rebuild',
-    syncTitleNotBuilt: 'Remote Web bundle has not been built yet',
-    syncDescUpToDate: 'Your Remote Web settings match the latest bundle. For zero-PC access from any network (LTE/5G/other devices), install each addon’s public HTTPS .user.js release, or copy this single .user.js file via cloud drive/messenger once.',
-    syncDescNeedsRebuild: 'Visibility preferences are saved. Run the command below to rebuild the portable Remote Web Userscript, @require host library, and secondary extension.',
-    syncDescNotBuilt: 'Run the command below to generate the portable Remote Web Userscript, @require host library, and secondary browser extension.',
-    copyCommand: 'Copy command',
-    rebuildNow: 'Rebuild Bundle Now',
-    rebuilding: 'Rebuilding...',
-    rebuildSuccess: 'Rebuilt Remote Web bundle.',
-    rebuildError: 'Failed to rebuild Remote Web bundle.',
-    bridgeTitle: 'Remote Host Bridge',
-    bridgeDesc: 'Enable a single authenticated bridge on this desktop host so Remote Web connects ONCE via Pairing Code and runs all plugins (settings, config, local sidecars) without per-plugin URL/token setup.',
-    bridgeToggleLabel: 'Enable Bridge Server',
-    bridgeStatusRunning: 'Running',
-    bridgeStatusStopped: 'Stopped',
-    bridgePortLabel: 'Port',
-    bridgeBindLabel: 'Bind Address',
-    bridgeBindLocal: 'Local PC only (127.0.0.1)',
-    bridgeBindAll: 'LAN / Reverse Proxy (0.0.0.0)',
-    bridgePublicUrlLabel: 'Public HTTPS URL (optional, for tunnel/proxy)',
-    bridgePublicUrlPlaceholder: 'https://host-bridge.example.com',
-    bridgeSave: 'Save Bridge Settings',
-    bridgeSaving: 'Saving...',
-    bridgeSaved: 'Saved Remote Host Bridge settings.',
-    bridgeSaveError: 'Failed to update Remote Host Bridge.',
-    bridgePairingLabel: '1-Line Pairing Code (paste in Remote Web -> Addons -> Host Bridge)',
-    bridgeCopyPairing: 'Copy Pairing Code',
-    bridgeRotateToken: 'Rotate Token',
-    bridgeTokenRotated: 'Rotated Remote Host Bridge token. Re-pair Remote Web.',
-    copyServeCommand: 'Copy same-Wi-Fi QR command',
-    copyExtensionPath: 'Copy extension path',
-    copyUserscriptPath: 'Copy userscript path',
-    copyBookmarklet: 'Copy bookmarklet',
-    userscriptGuide: 'Universal setup (works anywhere): Install public HTTPS addon .user.js releases (auto-updating, multi-addon coexistence), OR transfer the built .user.js file once via cloud/messenger and import it in Userscripts (iOS/iPadOS Safari) or Violentmonkey/Tampermonkey (Android Firefox / Desktop). Once imported, no PC or LAN is needed. (Optional: same-Wi-Fi QR helper only works on the same local network with firewall open; desktop Chrome/Edge fallback: chrome://extensions.)',
-    extensionGuide: 'Browser setup: Open chrome://extensions (Edge supported) -> Enable Developer mode -> Load unpacked -> select the copied folder path. After future rebuilds, click Reload on the extension card.',
-    copied: 'Copied',
-    copyFailed: 'Copy failed',
-    loadError: 'Failed to load addon host status.',
-    saveError: 'Failed to save Remote Web preference.',
-    loading: 'Loading addon status...',
-    remotePrefsSaved: 'Saved Remote Web preference.',
-    langSwitchAria: 'Addon Manager language',
-    langKo: '한국어',
-    langEn: 'EN',
-  }),
-  ko: Object.freeze({
-    title: '애드온 관리',
-    subtitle: '네이티브 애드온 호스트에서 실행 중인 플러그인 현황과 원격 웹(Remote Web) 표시 여부를 관리합니다.',
-    refresh: '새로고침',
-    refreshing: '불러오는 중...',
-    hostLabel: '호스트',
-    buildLabel: '빌드',
-    summaryDesktop: '데스크톱 실행 중',
-    summaryDesktopSub: '전체 등록',
-    summaryRemote: '원격 웹 표시',
-    summaryRemoteSub: '원격 지원',
-    summaryBundle: '원격 웹 번들',
-    bundleUpToDate: '최신 상태',
-    bundleNeedsRebuild: '재빌드 필요',
-    bundleNotBuilt: '미빌드',
-    sectionAddons: '네이티브 호스트 애드온 목록',
-    emptyTitle: '등록된 애드온이 없습니다',
-    emptyBody: '호스트 CLI로 AddonManifest.v3 / v2 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
-    openSettings: '설정',
-    sectionPluginPages: '플러그인 설정 페이지',
-    statusActive: '실행 중',
-    statusDisabled: '비활성',
-    statusRejected: '차단됨',
-    statusFailed: '오류',
-    statusPending: '대기 중',
-    trustApproved: '신뢰 승인됨',
-    trustUnapproved: '승인 필요',
-    trustRestricted: '제한 모드',
-    capRenderer: '렌더러 UI',
-    capMainHook: '메인 훅',
-    capSettings: '설정 브리지',
-    capConfig: '구성 브리지',
-    remoteToggleLabel: '원격 웹 표시',
-    remoteToggleOn: '표시함',
-    remoteToggleOff: '숨김',
-    remoteReasonDesktopOnly: '데스크톱 전용',
-    remoteReasonConfigBridge: '로컬 설정 브리지 전용',
-    remoteReasonDisabledConfig: '앱 설정에서 꺼짐',
-    remoteReasonTrustRequired: '신뢰 승인 필요',
-    remoteReasonUnsupported: '원격 웹 미지원',
-    remoteReasonUnconfigured: '원격 프로필 미구성',
-    syncTitleUpToDate: '원격 웹 번들이 최신 상태입니다',
-    syncTitleNeedsRebuild: '원격 웹 번들 재빌드가 필요합니다',
-    syncTitleNotBuilt: '원격 웹 번들이 아직 생성되지 않았습니다',
-    syncDescUpToDate: '현재 선택한 원격 웹 표시 설정이 최신 번들과 일치합니다. 외부 네트워크(LTE/5G·타 기기)에서 PC 없이 쓰려면 각 애드온의 공개 HTTPS .user.js 릴리스를 1클릭 설치하거나, 빌드된 .user.js 파일 1개를 클라우드·메신저로 옮겨 한 번만 가져오세요.',
-    syncDescNeedsRebuild: '변경된 원격 웹 표시 설정은 즉시 저장되었습니다. 아래 명령으로 휴대용 Remote Web Userscript, @require 호스트 라이브러리 및 보조 확장을 재빌드하세요.',
-    syncDescNotBuilt: '아래 명령을 실행하면 선택한 애드온이 포함된 휴대용 Remote Web Userscript, @require 호스트 라이브러리 및 보조 브라우저 확장을 생성합니다.',
-    copyCommand: '명령 복사',
-    rebuildNow: '지금 원격 번들 빌드',
-    rebuilding: '빌드 중...',
-    rebuildSuccess: '원격 웹 번들을 최신 상태로 다시 빌드했습니다.',
-    rebuildError: '원격 웹 번들 빌드에 실패했습니다.',
-    bridgeTitle: '원격 호스트 브리지 (통합 원격 연결)',
-    bridgeDesc: '네이티브 호스트에서 인증된 단일 브리지 서버를 열면, 원격 웹의 Addons → Host Bridge 탭에서 페어링 코드 한 번만 연결해 모든 플러그인(설정·구성·로컬 사이드카)을 개별 URL/토큰 입력 없이 바로 사용할 수 있습니다.',
-    bridgeToggleLabel: '원격 브리지 서버 켜기',
-    bridgeStatusRunning: '실행 중',
-    bridgeStatusStopped: '중지됨',
-    bridgePortLabel: '포트',
-    bridgeBindLabel: '바인드 주소',
-    bridgeBindLocal: '이 PC 전용 (127.0.0.1)',
-    bridgeBindAll: 'LAN / 터널·프록시 허용 (0.0.0.0)',
-    bridgePublicUrlLabel: '외부 공개 HTTPS 주소 (선택 · Cloudflare Tunnel/프록시 사용 시)',
-    bridgePublicUrlPlaceholder: 'https://host-bridge.example.com',
-    bridgeSave: '브리지 설정 저장',
-    bridgeSaving: '저장 중...',
-    bridgeSaved: '원격 호스트 브리지 설정을 저장했습니다.',
-    bridgeSaveError: '원격 호스트 브리지 설정 저장에 실패했습니다.',
-    bridgePairingLabel: '페어링 코드 (원격 웹 Addons → Host Bridge 탭에 붙여넣기)',
-    bridgeCopyPairing: '페어링 코드 복사',
-    bridgeRotateToken: '토큰 재발급',
-    bridgeTokenRotated: '원격 호스트 브리지 토큰을 재발급했습니다. 원격 웹을 다시 페어링하세요.',
-    copyServeCommand: '같은 Wi-Fi QR 복사 명령',
-    copyExtensionPath: '확장 경로 복사',
-    copyUserscriptPath: 'Userscript 경로 복사',
-    copyBookmarklet: '북마클릿 복사',
-    userscriptGuide: '범용 설치(어디서나 동작): 공개 HTTPS 애드온 .user.js(다중 애드온 자동 공존·자동 업데이트)를 설치하거나, 빌드된 .user.js 파일 1개를 클라우드/메신저로 옮겨 iOS Safari(Userscripts)·Android Firefox/데스크톱(Violentmonkey/Tampermonkey)에 한 번만 가져오세요. 설치 후에는 PC나 사설 IP가 필요 없습니다. (보조: 같은 Wi-Fi QR 명령은 동일 네트워크·방화벽 개방 시에만 동작 / 데스크톱 Chrome·Edge: chrome://extensions.)',
-    extensionGuide: '브라우저 적용: chrome://extensions 열기(Edge 동일) → 개발자 모드 켜기 → 압축해제된 확장 프로그램 로드 → 복사한 확장 폴더 선택. 재빌드 후에는 확장 카드의 새로고침(↻)만 누르면 됩니다.',
-    copied: '복사됨',
-    copyFailed: '복사 실패',
-    loadError: '애드온 호스트 상태를 불러오지 못했습니다.',
-    saveError: '원격 웹 표시 설정 저장에 실패했습니다.',
-    loading: '애드온 상태를 불러오는 중...',
-    remotePrefsSaved: '원격 웹 표시 설정을 저장했습니다.',
-    langSwitchAria: '애드온 관리 언어',
-    langKo: '한국어',
-    langEn: 'EN',
-  }),
+const COPY_PAIRS = Object.freeze({
+  title: ['Addon Manager', '애드온 관리'],
+  subtitle: [
+    'Manage addons running on the native addon host and choose which ones appear on Remote Web.',
+    '네이티브 애드온 호스트에서 실행 중인 플러그인 현황과 원격 웹(Remote Web) 표시 여부를 관리합니다.',
+  ],
+  refresh: ['Refresh', '새로고침'],
+  refreshing: ['Refreshing...', '불러오는 중...'],
+  hostLabel: ['Host', '호스트'],
+  buildLabel: ['Build', '빌드'],
+  summaryDesktop: ['Running on Desktop', '데스크톱 실행 중'],
+  summaryDesktopSub: ['Registered', '전체 등록'],
+  summaryRemote: ['Shown on Remote Web', '원격 웹 표시'],
+  summaryRemoteSub: ['Remote-compatible', '원격 지원'],
+  summaryBundle: ['Remote Web Bundle', '원격 웹 번들'],
+  bundleUpToDate: ['Up to date', '최신 상태'],
+  bundleNeedsRebuild: ['Rebuild needed', '재빌드 필요'],
+  bundleNotBuilt: ['Not built yet', '미빌드'],
+  sectionAddons: ['Installed Native Host Addons', '네이티브 호스트 애드온 목록'],
+  emptyTitle: ['No addons registered yet', '등록된 애드온이 없습니다'],
+  emptyBody: [
+    'Register an AddonManifest.v3 / v2 plugin with the host CLI to manage it here.',
+    '호스트 CLI로 AddonManifest.v3 / v2 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
+  ],
+  openSettings: ['Settings', '설정'],
+  sectionPluginPages: ['Plugin Settings Pages', '플러그인 설정 페이지'],
+  statusActive: ['Running', '실행 중'],
+  statusDisabled: ['Disabled', '비활성'],
+  statusRejected: ['Blocked', '차단됨'],
+  statusFailed: ['Failed', '오류'],
+  statusPending: ['Pending', '대기 중'],
+  trustApproved: ['Trusted', '신뢰 승인됨'],
+  trustUnapproved: ['Approval required', '승인 필요'],
+  trustRestricted: ['Restricted', '제한 모드'],
+  capRenderer: ['Renderer', '렌더러 UI'],
+  capMainHook: ['Main Hook', '메인 훅'],
+  capSettings: ['Settings', '설정 브리지'],
+  capConfig: ['Config', '구성 브리지'],
+  remoteToggleLabel: ['Show on Remote Web', '원격 웹 표시'],
+  remoteToggleOn: ['Included', '표시함'],
+  remoteToggleOff: ['Hidden', '숨김'],
+  remoteReasonDesktopOnly: ['Desktop only', '데스크톱 전용'],
+  remoteReasonConfigBridge: ['Local config bridge only', '로컬 설정 브리지 전용'],
+  remoteReasonDisabledConfig: ['Disabled in config', '앱 설정에서 꺼짐'],
+  remoteReasonTrustRequired: ['Trust approval required', '신뢰 승인 필요'],
+  remoteReasonUnsupported: ['Not supported on Remote Web', '원격 웹 미지원'],
+  remoteReasonUnconfigured: ['Remote Web unavailable', '원격 프로필 미구성'],
+  syncTitleUpToDate: ['Remote Web bundle is synchronized', '원격 웹 번들이 최신 상태입니다'],
+  syncTitleNeedsRebuild: ['Remote Web bundle needs rebuild', '원격 웹 번들 재빌드가 필요합니다'],
+  syncTitleNotBuilt: ['Remote Web bundle has not been built yet', '원격 웹 번들이 아직 생성되지 않았습니다'],
+  syncDescUpToDate: [
+    'Your Remote Web settings match the latest bundle. For zero-PC access from any network (LTE/5G/other devices), install each addon’s public HTTPS .user.js release, or copy this single .user.js file via cloud drive/messenger once.',
+    '현재 선택한 원격 웹 표시 설정이 최신 번들과 일치합니다. 외부 네트워크(LTE/5G·타 기기)에서 PC 없이 쓰려면 각 애드온의 공개 HTTPS .user.js 릴리스를 1클릭 설치하거나, 빌드된 .user.js 파일 1개를 클라우드·메신저로 옮겨 한 번만 가져오세요.',
+  ],
+  syncDescNeedsRebuild: [
+    'Visibility preferences are saved. Run the command below to rebuild the portable Remote Web Userscript, @require host library, and secondary extension.',
+    '변경된 원격 웹 표시 설정은 즉시 저장되었습니다. 아래 명령으로 휴대용 Remote Web Userscript, @require 호스트 라이브러리 및 보조 확장을 재빌드하세요.',
+  ],
+  syncDescNotBuilt: [
+    'Run the command below to generate the portable Remote Web Userscript, @require host library, and secondary browser extension.',
+    '아래 명령을 실행하면 선택한 애드온이 포함된 휴대용 Remote Web Userscript, @require 호스트 라이브러리 및 보조 브라우저 확장을 생성합니다.',
+  ],
+  copyCommand: ['Copy command', '명령 복사'],
+  rebuildNow: ['Rebuild Bundle Now', '지금 원격 번들 빌드'],
+  rebuilding: ['Rebuilding...', '빌드 중...'],
+  rebuildSuccess: ['Rebuilt Remote Web bundle.', '원격 웹 번들을 최신 상태로 다시 빌드했습니다.'],
+  rebuildError: ['Failed to rebuild Remote Web bundle.', '원격 웹 번들 빌드에 실패했습니다.'],
+  bridgeTitle: ['Remote Host Bridge', '원격 호스트 브리지 (통합 원격 연결)'],
+  bridgeDesc: [
+    'Enable a single authenticated bridge on this desktop host so Remote Web connects ONCE via Pairing Code and runs all plugins (settings, config, local sidecars) without per-plugin URL/token setup.',
+    '네이티브 호스트에서 인증된 단일 브리지 서버를 열면, 원격 웹의 Addons → Host Bridge 탭에서 페어링 코드 한 번만 연결해 모든 플러그인(설정·구성·로컬 사이드카)을 개별 URL/토큰 입력 없이 바로 사용할 수 있습니다.',
+  ],
+  bridgeToggleLabel: ['Enable Bridge Server', '원격 브리지 서버 켜기'],
+  bridgeStatusRunning: ['Running', '실행 중'],
+  bridgeStatusStopped: ['Stopped', '중지됨'],
+  bridgePortLabel: ['Port', '포트'],
+  bridgeBindLabel: ['Bind Address', '바인드 주소'],
+  bridgeBindLocal: ['Local PC only (127.0.0.1)', '이 PC 전용 (127.0.0.1)'],
+  bridgeBindAll: ['LAN / Reverse Proxy (0.0.0.0)', 'LAN / 터널·프록시 허용 (0.0.0.0)'],
+  bridgePublicUrlLabel: [
+    'Public HTTPS URL (optional, for tunnel/proxy)',
+    '외부 공개 HTTPS 주소 (선택 · Cloudflare Tunnel/프록시 사용 시)',
+  ],
+  bridgePublicUrlPlaceholder: ['https://host-bridge.example.com', 'https://host-bridge.example.com'],
+  bridgeSave: ['Save Bridge Settings', '브리지 설정 저장'],
+  bridgeSaving: ['Saving...', '저장 중...'],
+  bridgeSaved: ['Saved Remote Host Bridge settings.', '원격 호스트 브리지 설정을 저장했습니다.'],
+  bridgeSaveError: ['Failed to update Remote Host Bridge.', '원격 호스트 브리지 설정 저장에 실패했습니다.'],
+  bridgePairingLabel: [
+    '1-Line Pairing Code (paste in Remote Web -> Addons -> Host Bridge)',
+    '페어링 코드 (원격 웹 Addons → Host Bridge 탭에 붙여넣기)',
+  ],
+  bridgeCopyPairing: ['Copy Pairing Code', '페어링 코드 복사'],
+  bridgeRotateToken: ['Rotate Token', '토큰 재발급'],
+  bridgeTokenRotated: [
+    'Rotated Remote Host Bridge token. Re-pair Remote Web.',
+    '원격 호스트 브리지 토큰을 재발급했습니다. 원격 웹을 다시 페어링하세요.',
+  ],
+  copyServeCommand: ['Copy same-Wi-Fi QR command', '같은 Wi-Fi QR 복사 명령'],
+  copyExtensionPath: ['Copy extension path', '확장 경로 복사'],
+  copyUserscriptPath: ['Copy userscript path', 'Userscript 경로 복사'],
+  copyBookmarklet: ['Copy bookmarklet', '북마클릿 복사'],
+  userscriptGuide: [
+    'Universal setup (works anywhere): Install public HTTPS addon .user.js releases (auto-updating, multi-addon coexistence), OR transfer the built .user.js file once via cloud/messenger and import it in Userscripts (iOS/iPadOS Safari) or Violentmonkey/Tampermonkey (Android Firefox / Desktop). Once imported, no PC or LAN is needed. (Optional: same-Wi-Fi QR helper only works on the same local network with firewall open; desktop Chrome/Edge fallback: chrome://extensions.)',
+    '범용 설치(어디서나 동작): 공개 HTTPS 애드온 .user.js(다중 애드온 자동 공존·자동 업데이트)를 설치하거나, 빌드된 .user.js 파일 1개를 클라우드/메신저로 옮겨 iOS Safari(Userscripts)·Android Firefox/데스크톱(Violentmonkey/Tampermonkey)에 한 번만 가져오세요. 설치 후에는 PC나 사설 IP가 필요 없습니다. (보조: 같은 Wi-Fi QR 명령은 동일 네트워크·방화벽 개방 시에만 동작 / 데스크톱 Chrome·Edge: chrome://extensions.)',
+  ],
+  extensionGuide: [
+    'Browser setup: Open chrome://extensions (Edge supported) -> Enable Developer mode -> Load unpacked -> select the copied folder path. After future rebuilds, click Reload on the extension card.',
+    '브라우저 적용: chrome://extensions 열기(Edge 동일) → 개발자 모드 켜기 → 압축해제된 확장 프로그램 로드 → 복사한 확장 폴더 선택. 재빌드 후에는 확장 카드의 새로고침(↻)만 누르면 됩니다.',
+  ],
+  copied: ['Copied', '복사됨'],
+  copyFailed: ['Copy failed', '복사 실패'],
+  loadError: ['Failed to load addon host status.', '애드온 호스트 상태를 불러오지 못했습니다.'],
+  saveError: ['Failed to save Remote Web preference.', '원격 웹 표시 설정 저장에 실패했습니다.'],
+  loading: ['Loading addon status...', '애드온 상태를 불러오는 중...'],
+  remotePrefsSaved: ['Saved Remote Web preference.', '원격 웹 표시 설정을 저장했습니다.'],
+  langSwitchAria: ['Addon Manager language', '애드온 관리 언어'],
+  langKo: ['한국어', '한국어'],
+  langEn: ['EN', 'EN'],
+});
+
+function buildLocaleCopy(index) {
+  const out = {};
+  const keys = _ObjectKeys(COPY_PAIRS);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    out[k] = COPY_PAIRS[k][index];
+  }
+  return _ObjectFreeze(out);
+}
+
+const COPY = _ObjectFreeze({
+  en: buildLocaleCopy(0),
+  ko: buildLocaleCopy(1),
 });
 
 const PANEL_CSS = `
