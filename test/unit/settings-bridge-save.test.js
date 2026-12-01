@@ -52,27 +52,40 @@ test('writeSettingsFileSnapshot enforces path confinement, reserved files, symli
     const bigPayload = JSON.stringify({ pad: 'x'.repeat(1200) });
     assert.equal(writeSettingsFileSnapshot(dir, spec, bigPayload).reason, 'ERR_SETTINGS_FILE_TOO_LARGE');
 
-    // 5. Reject symlink target
+    // 5a. Reject NTFS junction / directory symlink unconditionally (works without elevation on Windows)
+    const outsideDir = path.join(dir, 'outside-dir');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'secret.json'), '{"secret":true}\n', 'utf8');
+    const junctionPath = path.join(dir, 'junction_settings.json');
+    fs.symlinkSync(outsideDir, junctionPath, process.platform === 'win32' ? 'junction' : 'dir');
+    const juncRes = writeSettingsFileSnapshot(dir, { fileName: 'junction_settings.json', maxBytes: 1024 }, '{"a":1}');
+    assert.equal(juncRes.ok, false);
+    assert.equal(juncRes.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
+    assert.equal(fs.readFileSync(path.join(outsideDir, 'secret.json'), 'utf8'), '{"secret":true}\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('writeSettingsFileSnapshot rejects file symlink (explicit skip on unprivileged Windows EPERM)', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-save-sym-'));
+  try {
     const outsidePath = path.join(dir, 'outside-target.json');
     fs.writeFileSync(outsidePath, '{"protected":true}\n', 'utf8');
     const symlinkPath = path.join(dir, 'symlink_settings.json');
-    let symlinkCreated = false;
     try {
       fs.symlinkSync(outsidePath, symlinkPath);
-      symlinkCreated = true;
     } catch (err) {
       if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
-        t.diagnostic(`Symlink write test skipped due to OS privilege (${err.code})`);
-      } else {
-        throw err;
+        t.skip(`File symlink creation skipped due to OS privilege (${err.code})`);
+        return;
       }
+      throw err;
     }
-    if (symlinkCreated) {
-      const symRes = writeSettingsFileSnapshot(dir, { fileName: 'symlink_settings.json', maxBytes: 1024 }, '{"a":1}');
-      assert.equal(symRes.ok, false);
-      assert.equal(symRes.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
-      assert.equal(fs.readFileSync(outsidePath, 'utf8'), '{"protected":true}\n');
-    }
+    const symRes = writeSettingsFileSnapshot(dir, { fileName: 'symlink_settings.json', maxBytes: 1024 }, '{"a":1}');
+    assert.equal(symRes.ok, false);
+    assert.equal(symRes.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
+    assert.equal(fs.readFileSync(outsidePath, 'utf8'), '{"protected":true}\n');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

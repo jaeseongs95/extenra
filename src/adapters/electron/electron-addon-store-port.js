@@ -234,6 +234,12 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
         const resolvedTrustedPath =
           trustedSourcesPath ||
           (hostDataDir ? path.join(hostDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
+        const cliUpdMgr = createCliUpdateManager(ctx, {
+          hostVersion,
+          strictTrustPolicy,
+          trustedSourcesPath: resolvedTrustedPath,
+          trustedSourcesPolicy,
+        });
         const res = await installAddonFromGitHub({
           repoUrl,
           ref,
@@ -244,6 +250,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           strictTrustPolicy,
           trustedSourcesPath: resolvedTrustedPath,
           trustedSourcesPolicy,
+          existingPluginSources: cliUpdMgr.getPluginSources().plugins,
           fsPort: activeFsPort,
           httpsModule,
           fetchJson,
@@ -251,12 +258,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           loadRawManifests: loadRawManifestsFromDir,
         });
         if (res && res.ok && res.pluginId) {
-          createCliUpdateManager(ctx, {
-            hostVersion,
-            strictTrustPolicy,
-            trustedSourcesPath: resolvedTrustedPath,
-            trustedSourcesPolicy,
-          }).recordPluginSource(res.pluginId, res);
+          cliUpdMgr.recordPluginSource(res.pluginId, res);
         }
         return res;
       } finally {

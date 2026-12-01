@@ -15,7 +15,7 @@ const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-re
 const { validateSafeCssText } = require('./style-manager');
 const { evaluateNetRequest } = require('../../core/net-policy');
 const { redactSensitiveText } = require('./security-redactor');
-const { createBrowserIo } = require('./browser-io');
+const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -1083,7 +1083,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.1';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.2';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -1158,6 +1158,19 @@ function createAddonContextV3({
     },
     requestUpdate() {
       assertActive();
+      if (isDesktopSurface && !hasActiveUserGesture(win)) {
+        return makeResolvedPromise(
+          _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              applied: false,
+              pluginId,
+              reason: 'ERR_UPDATE_USER_GESTURE_REQUIRED',
+            })
+          )
+        );
+      }
       if (isDesktopSurface && hostBridge && typeof hostBridge.requestPluginUpdate === 'function') {
         return safeResolveAndThen(hostBridge.requestPluginUpdate(pluginId), (res) => {
           if (res && typeof res === 'object') {

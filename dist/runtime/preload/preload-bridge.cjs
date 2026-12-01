@@ -212,6 +212,9 @@ try {
           if (typeof safeOpts.expectedRendererSha256 === 'string' && safeOpts.expectedRendererSha256) {
             payload.expectedRendererSha256 = safeOpts.expectedRendererSha256;
           }
+          if (typeof safeOpts.expectedMainHookBundleSha256 === 'string' && safeOpts.expectedMainHookBundleSha256) {
+            payload.expectedMainHookBundleSha256 = safeOpts.expectedMainHookBundleSha256;
+          }
           return ipcRenderer.invoke(IPC_HOST_ADMIN_APPROVE_ADDON, payload);
         },
         revokeAddonTrust(pluginId) {

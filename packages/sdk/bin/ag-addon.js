@@ -281,6 +281,33 @@ function isNonValueIdentPosition(parent, parentKey) {
   return false;
 }
 
+function isForbiddenSinkName(name) {
+  return (
+    FORBIDDEN_CALL_NAMES.has(name) ||
+    FORBIDDEN_WORKER_NAMES.has(name) ||
+    FORBIDDEN_DOM_PROPS.has(name) ||
+    FORBIDDEN_DOC_METHODS.has(name) ||
+    name === 'constructor'
+  );
+}
+
+function checkAstObjectPattern(node, violations) {
+  if (!Array.isArray(node.properties)) return;
+  for (let i = 0; i < node.properties.length; i += 1) {
+    const prop = node.properties[i];
+    if (!prop || prop.type !== 'Property') continue;
+    let keyName = null;
+    if (!prop.computed && prop.key && prop.key.type === 'Identifier') {
+      keyName = prop.key.name;
+    } else if (prop.key) {
+      keyName = evalStaticStringNode(prop.key);
+    }
+    if (keyName && isForbiddenSinkName(keyName)) {
+      violations.push(`Forbidden destructuring dynamic code sink: ${keyName}`);
+    }
+  }
+}
+
 function scanWithAcornAst(acorn, source) {
   let ast;
   try {
@@ -299,7 +326,9 @@ function scanWithAcornAst(acorn, source) {
       for (let i = 0; i < node.length; i += 1) visit(node[i], parent, parentKey);
       return;
     }
-    if (node.type === 'Identifier' && !isNonValueIdentPosition(parent, parentKey)) {
+    if (node.type === 'ObjectPattern') {
+      checkAstObjectPattern(node, violations);
+    } else if (node.type === 'Identifier' && !isNonValueIdentPosition(parent, parentKey)) {
       if (FORBIDDEN_CALL_NAMES.has(node.name) || FORBIDDEN_WORKER_NAMES.has(node.name)) {
         violations.push(`Forbidden dynamic code reference: ${node.name}`);
       }
@@ -668,6 +697,33 @@ function checkFallbackDomCall(name, tokens, callOpenIdx, violations) {
   }
 }
 
+function isInDestructuringObjectPattern(tokens, idx) {
+  let depth = 0;
+  let openBraceIdx = -1;
+  for (let k = idx - 1; k >= 0; k -= 1) {
+    const t = tokens[k];
+    if (!t || t.type !== 'punct') continue;
+    if (t.value === '}') depth += 1;
+    else if (t.value === '{') {
+      if (depth === 0) {
+        openBraceIdx = k;
+        break;
+      }
+      depth -= 1;
+    }
+  }
+  if (openBraceIdx === -1) return false;
+  const closeIdx = findMatchingClose(tokens, openBraceIdx, '{', '}');
+  if (closeIdx !== -1 && tokens[closeIdx + 1] && tokens[closeIdx + 1].value === '=') {
+    return true;
+  }
+  const prevOpen = openBraceIdx > 0 ? tokens[openBraceIdx - 1] : null;
+  if (prevOpen && prevOpen.type === 'ident' && (prevOpen.value === 'const' || prevOpen.value === 'let' || prevOpen.value === 'var')) {
+    return true;
+  }
+  return false;
+}
+
 function checkFallbackIdent(tokens, i, violations) {
   const tok = tokens[i];
   const prev = i > 0 ? tokens[i - 1] : null;
@@ -682,7 +738,9 @@ function checkFallbackIdent(tokens, i, violations) {
       violations.push(`Forbidden document.${member.value} sink`);
     }
   }
-  const isObjDefKey = Boolean(next && next.value === ':' && prev && (prev.value === '{' || prev.value === ','));
+  const isObjDefKey =
+    Boolean(next && next.value === ':' && prev && (prev.value === '{' || prev.value === ',')) &&
+    !isInDestructuringObjectPattern(tokens, i);
   if ((FORBIDDEN_CALL_NAMES.has(tok.value) || FORBIDDEN_WORKER_NAMES.has(tok.value)) && !isObjDefKey) {
     violations.push(`Forbidden dynamic code sink: ${tok.value}`);
   }
@@ -690,9 +748,14 @@ function checkFallbackIdent(tokens, i, violations) {
     violations.push('Forbidden dynamic import() sink');
   }
   if (TIMER_CALL_NAMES.has(tok.value) && callOpenIdx !== -1) {
-    const firstArg = tokens[callOpenIdx + 1];
-    if (firstArg && firstArg.type === 'string') {
-      violations.push(`Forbidden string timer sink: ${tok.value}`);
+    const argRanges = extractCallArgRanges(tokens, callOpenIdx);
+    if (argRanges.length > 0) {
+      const [aStart, aEnd] = argRanges[0];
+      const staticFirst = evalFallbackStaticRange(tokens, aStart, aEnd);
+      const hasTemplatePart = tokens.slice(aStart, aEnd).some((t) => t && t.type === 'string' && t.templatePart);
+      if (staticFirst !== null || hasTemplatePart) {
+        violations.push(`Forbidden string timer sink: ${tok.value}`);
+      }
     }
   }
   if (callOpenIdx !== -1) {
@@ -963,12 +1026,18 @@ function cmdBuildOrPack(targetDir, mode = 'build') {
 }
 
 function runSdkCli(argv = process.argv.slice(2)) {
-  const [cmd, arg1, arg2] = argv;
+  const [cmd, ...rest] = argv;
+  const positional = rest[0] === '--' ? rest.slice(1) : rest;
+  const arg1 = positional[0];
+  const arg2 = positional[1];
   if (!cmd || cmd === '--help' || cmd === '-h') {
     return {
       ok: true,
       usage: 'ag-addon <init|check|dev|build|pack> [dir] [pluginId]',
     };
+  }
+  if (typeof arg1 === 'string' && arg1.startsWith('-')) {
+    return { ok: false, errors: [`Unsafe option-like directory argument: ${arg1}`] };
   }
   if (cmd === 'init') return cmdInit(arg1 || '.', arg2 || 'my-addon');
   if (cmd === 'check') return cmdCheck(arg1 || '.');

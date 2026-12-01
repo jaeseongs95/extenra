@@ -40,6 +40,7 @@ const {
 const DEFAULT_PLUGIN_SOURCES_FILENAME = 'plugin-sources.json';
 const DEFAULT_UPDATE_STATE_FILENAME = 'update-state.json';
 const DEFAULT_PLUGIN_CHECK_COOLDOWN_MS = 15000;
+const DEFAULT_PLUGIN_REQUEST_COOLDOWN_MS = 30000;
 const MAX_JSON_STORE_BYTES = 512 * 1024;
 
 function readSafeJsonStore(filePath, emptyFactory) {
@@ -130,7 +131,7 @@ function emptyUpdateState() {
 }
 
 function createUpdateManager({
-  hostVersion = '3.7.1',
+  hostVersion = '3.7.2',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,
@@ -154,6 +155,7 @@ function createUpdateManager({
   disableScheduler = false,
   initialDelayMs = 15000,
   pluginCheckCooldownMs = DEFAULT_PLUGIN_CHECK_COOLDOWN_MS,
+  pluginRequestCooldownMs = DEFAULT_PLUGIN_REQUEST_COOLDOWN_MS,
 } = {}) {
   const effectiveHostDataDir = hostDataDir || (addonsDir ? path.dirname(path.resolve(addonsDir)) : null);
   const effectiveTrustedSourcesPath =
@@ -182,8 +184,9 @@ function createUpdateManager({
 
   let checkingInFlight = null;
   let hostUpdateBusy = false;
-  let pluginUpdateBusy = false;
+  const pluginUpdateBusyIds = new Set();
   const lastPluginCheckAt = new Map();
+  const lastPluginRequestAt = new Map();
   let startupTimer = null;
   let intervalTimer = null;
   let disposed = false;
@@ -506,7 +509,7 @@ function createUpdateManager({
       lastCheckedAt: stateCache.lastCheckedAt,
       checking: Boolean(checkingInFlight),
       hostUpdateBusy,
-      pluginUpdateBusy,
+      pluginUpdateBusy: pluginUpdateBusyIds.size > 0,
     };
   }
 
@@ -649,15 +652,18 @@ function createUpdateManager({
     }
   }
 
-  async function applyPluginSelfUpdate(pluginId, { ref = null, allowDowngrade = false } = {}) {
+  async function applyPluginSelfUpdate(
+    pluginId,
+    { ref = null, allowDowngrade = false, disallowPermissionExpansionFrom = null } = {}
+  ) {
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
       return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId, state: getCachedState() };
     }
-    if (pluginUpdateBusy) {
+    if (pluginUpdateBusyIds.has(pluginId)) {
       return { ok: false, reason: 'ERR_PLUGIN_UPDATE_BUSY', pluginId, state: getCachedState() };
     }
-    pluginUpdateBusy = true;
+    pluginUpdateBusyIds.add(pluginId);
     try {
       const manifestsById = readAllRegisteredManifests();
       const currentManifest = manifestsById.get(pluginId);
@@ -686,6 +692,8 @@ function createUpdateManager({
         expectedPluginId: pluginId,
         minVersionExclusive: currentManifest.version || null,
         allowDowngrade,
+        existingPluginSources: getPluginSources().plugins,
+        disallowPermissionExpansionFrom,
         fsPort,
         httpsModule,
         fetchJson,
@@ -739,7 +747,7 @@ function createUpdateManager({
         state: getCachedState(),
       };
     } finally {
-      pluginUpdateBusy = false;
+      pluginUpdateBusyIds.delete(pluginId);
     }
   }
 
@@ -793,7 +801,64 @@ function createUpdateManager({
   }
 
   async function requestPluginSelfUpdate(pluginId) {
-    const res = await applyPluginSelfUpdate(pluginId);
+    const idCheck = validatePluginId(pluginId);
+    if (!idCheck.ok) {
+      return { ok: false, supported: true, applied: false, pluginId, reason: 'ERR_INVALID_PLUGIN_ID' };
+    }
+    const nowMs = Date.now();
+    const prevReqAt = lastPluginRequestAt.get(pluginId) || 0;
+    if (prevReqAt > 0 && nowMs - prevReqAt < pluginRequestCooldownMs) {
+      return {
+        ok: false,
+        supported: true,
+        applied: false,
+        pluginId,
+        reason: 'ERR_UPDATE_REQUEST_RATE_LIMITED',
+      };
+    }
+    if (pluginUpdateBusyIds.has(pluginId)) {
+      return { ok: false, supported: true, applied: false, pluginId, reason: 'ERR_PLUGIN_UPDATE_BUSY' };
+    }
+    const tsRes = getTrustedSources();
+    if (!tsRes.ok || !tsRes.policy) {
+      return {
+        ok: false,
+        supported: true,
+        applied: false,
+        pluginId,
+        reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED',
+      };
+    }
+    const au = tsRes.policy.autoUpdate || {};
+    if (au.enabled === false) {
+      return {
+        ok: false,
+        supported: true,
+        applied: false,
+        requiresHostApproval: true,
+        pluginId,
+        reason: 'ERR_AUTO_UPDATE_DISABLED_BY_POLICY',
+      };
+    }
+    const currentManifest = readAllRegisteredManifests().get(pluginId);
+    if (!currentManifest) {
+      return { ok: false, supported: true, applied: false, pluginId, reason: 'ERR_MANIFEST_NOT_REGISTERED' };
+    }
+    if (currentManifest.trustLevel === 'restricted' && !au.autoApplyRestrictedPlugins) {
+      return {
+        ok: false,
+        supported: true,
+        applied: false,
+        requiresHostApproval: true,
+        pluginId,
+        reason: 'ERR_SELF_UPDATE_POLICY_DISABLED',
+      };
+    }
+    lastPluginRequestAt.set(pluginId, nowMs);
+
+    const res = await applyPluginSelfUpdate(pluginId, {
+      disallowPermissionExpansionFrom: currentManifest,
+    });
     return {
       ok: Boolean(res && res.ok),
       supported: true,
@@ -801,6 +866,8 @@ function createUpdateManager({
       pluginId,
       version: res && res.version ? res.version : null,
       requiresTrustApproval: Boolean(res && res.requiresTrustApproval),
+      requiresHostApproval: Boolean(res && res.requiresHostApproval),
+      expandedPermissions: Array.isArray(res && res.expandedPermissions) ? res.expandedPermissions : undefined,
       liveRendererSha256: (res && res.liveRendererSha256) || null,
       verifiedTier: (res && res.verifiedTier) || null,
       signatureVerified: Boolean(res && res.signatureVerified),
@@ -829,7 +896,7 @@ function createUpdateManager({
         const [pId, pInfo] = pluginEntries[i];
         const m = manifestsById.get(pId);
         if (pInfo && pInfo.updateAvailable && m && m.trustLevel === 'restricted') {
-          await applyPluginSelfUpdate(pId);
+          await applyPluginSelfUpdate(pId, { disallowPermissionExpansionFrom: m });
         }
       }
     }
