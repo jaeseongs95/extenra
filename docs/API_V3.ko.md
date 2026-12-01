@@ -8,9 +8,9 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 
 | 계층 | 소유 경계 | 주요 API | 권장 용도 |
 | --- | --- | --- | --- |
-| **Tier 1 (Zero-DOM 시맨틱 표면)** | 호스트 100% | `ui.showToast`, `ui.confirm`, `ui.prompt`, `ui.registerCommand`, `ui.registerStatusItem`, `ui.registerSettingsPage` | Desktop 및 Remote Web 공통 알림, 확인/입력 다이얼로그, 상태바 항목, 설정 페이지 |
-| **Tier 2 (호스트 배치 오버레이 + 선언형 JSON 스키마)** | 호스트가 좌표·플립/시프트·모바일 바텀시트·Top Layer·`Addon: <displayName>` 배지 소유 | `ui.openPopup`, `ui.openModal`, `ui.openPanel` (`PlacementSpec`, 16종 폐쇄형 프리미티브, 정적 `visibleWhen` / `disabledWhen`, `handle.update(nextTree)`) | 직접 DOM 배치 코드를 작성하지 않는 팝업, 빠른 설정 패널, 폼, 드로어 |
-| **Tier 3 (통제된 탈출구)** | 호스트가 Shadow DOM 격리 및 `--ag-*` 토큰 소유, 플러그인이 내부 DOM 소유 | `ui.mountCanvas`, `ui.createStyleElementSafe`, `dom.*` (`trusted` 전용 `document-transform`) | 커스텀 캔버스 UI 또는 호스트 문서 변환 |
+| **Tier 1 (Zero-DOM 시맨틱 표면)** | 호스트 100% | `ui.showToast`, `ui.confirm` (`details`, `codeBlock`, `variant`), `ui.prompt`, `ui.registerCommand` (`getLabel`, `shortcut`, `update()`), `ui.registerStatusItem` 및 `ui.registerSectionAction` (`surfaces`, `getLabel`, `hasSectionTarget`), `ui.registerSettingsPage` (`inline-settings`), `ui.openHostBridgeDialog` | Desktop 및 Remote Web 공통 알림, 확인/입력 다이얼로그, 상태바 항목, 섹션 액션, 설정 페이지 |
+| **Tier 2 (호스트 배치 오버레이 + 선언형 JSON 스키마)** | 호스트가 좌표·플립/시프트·모바일 바텀시트·Top Layer·`handle.surfaceMode`·`Addon: <displayName>` 배지 소유 | `ui.openPopup`, `ui.openModal`, `ui.openPanel` (`PlacementSpec` `anchorRect`, `tabs` 포함 18종 폐쇄형 프리미티브, `tooltip`/`error`/`inputMode`, `subtitle`/`badges`/`actions[]` 리치 `list` 항목, 정적 `visibleWhen` / `disabledWhen`, 동일 상태 시 건너뛰는 `handle.update(nextTree)`) | 직접 DOM 배치 코드를 작성하지 않는 팝업, 빠른 설정 패널, 폼, 드로어 |
+| **Tier 3 (통제된 탈출구)** | 호스트가 Shadow DOM 격리 및 `--ag-*` 토큰 소유, 플러그인이 내부 DOM 소유 | `ui.mountCanvas` (멱등 라이브 토큰 CSS 동기화), `ui.createStyleElementSafe`, `dom.*` (`trusted` 전용 `document-transform`) | 커스텀 캔버스 UI 또는 호스트 문서 변환 |
 
 ## 2. `AddonContextV3` 네임스페이스
 
@@ -20,41 +20,51 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 | --- | --- |
 | `apiVersion` | 상수 `3` |
 | `meta` | 동결된 플러그인 메타데이터(`pluginId`, `displayName`, `version`, `trustLevel`) |
-| `env` | 활성 `surface`(`desktop` \| `remote-web`), `layoutMode` 및 기능 플래그(원시 `hostProfileId` 비노출) |
-| `theme` | 호스트 테마 모드 및 `--ag-*` 디자인 토큰 |
-| `i18n` | 호스트 언어 상태 및 변경 구독 |
-| `ui` | `permissions.ui`에 따라 허용된 Tier 1/2/3 UI 표면 |
-| `storage` | 호스트 영구 저장 플러그인 전용 KV 저장소(`get`, `getAll`, `set`, `setMany`, `delete`, `keys`, `clear`, `getPersistenceMode`, `onDidChange`) — 데스크톱에서는 `HOST_DATA_DIR/plugin-storage/<pluginId>.json`(랜덤 포트 재시작 면역), 원격 웹에서는 격리된 확장·유저스크립트 저장소에 저장 |
+| `env` | 활성 `surface`(`desktop` \| `remote-web`), `hostVersion`, `layoutMode`, 기능 플래그(`hasRemoteHostBridge`, `hasConfigBackups` 등; 원시 `hostProfileId` 비노출), `getRemoteBridgeState()`, `onRemoteBridgeChange()`, `openExternal(url)` (`https:` 전용·userinfo 차단) |
+| `theme` | 호스트 테마 모드, `--ag-*` 디자인 토큰(`--ag-accent-subtle`, `--ag-success-subtle`, `--ag-warning-subtle`, `--ag-danger-subtle`, `--ag-hover-bg`, `--ag-surface-alt` 포함) 및 `onDidChange` |
+| `i18n` | 호스트 로케일 상태, 정규화된 `getLanguage()`, `createTranslator(bundles)` 및 변경 구독 |
+| `ui` | `permissions.ui`에 따라 허용된 Tier 1/2/3 UI 표면(`ui.openHostBridgeDialog()`, `ui.hasSectionTarget()` 포함) |
+| `storage` | 호스트 영구 저장 플러그인 전용 KV 저장소(`get`, `getAll`, `has`, `getQuota`, `compareAndSet`, `set`, `setMany`, `delete`, `keys`, `clear`, `getPersistenceMode`, `onDidChange`) — 데스크톱에서는 `HOST_DATA_DIR/plugin-storage/<pluginId>.json`(랜덤 포트 재시작 면역), 원격 웹에서는 격리된 확장·유저스크립트 저장소에 저장 |
 | `events` | 정제된 플러그인 간 pub/sub 버스(`host:*` 발행은 호스트 런타임 전용 예약) |
-| `services` | 기본 거부 `allowedCallers`와 페이로드 정제가 적용된 플러그인 간 RPC(`<pluginId>.<name>`) |
-| `lifecycle` | `AbortSignal` 및 `onDispose(fn)` 정리 콜백 등록 |
+| `services` | 기본 거부 `allowedCallers`, `visibility: 'host-only'`, `onDidChange`, `whenReady` 및 페이로드 정제가 적용된 플러그인 간 RPC(`<pluginId>.<name>`) |
+| `lifecycle` | `signal`(`AbortSignal`), `isVisible`, `onVisibilityChange`, `whenDomReady`, 자동 정리 타이머(`setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`), `createDisposableStore` 및 `onDispose(fn)` |
+| `clipboard` | 권한 검증이 적용된 클립보드 쓰기 도우미(`writeText(text)`) |
+| `files` | DOM 우회 없는 텍스트 파일 내보내기·가져오기 도우미(`exportText(opts)`, `importText(opts)`) |
+| `security` | 공통 토큰·자격 증명 마스킹 도우미(`redactText(text)`) |
 
 ### 권한 게이팅 네임스페이스
 
 아래 네임스페이스는 매니페스트 선언, 신뢰 정책 승인, 활성 표면 지원 조건을 모두 충족하지 않으면 `undefined`입니다:
 
-#### `ctx.net.fetch(url, init?)`
+#### `ctx.net` (`canFetch`, `fetch`)
+- **`canFetch(url)`**: 브로커 호출 없이 선언된 URL 허용 정책에 대해 `{ allowed, channel, reason, requiresUserApproval }`를 반환하는 동기 사전 검사 메서드입니다.
+- **`fetch(url, init?)`**: `init.signal`(`AbortSignal`)을 통한 실시간 요청 취소를 지원하며(취소 시 `{ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }` 반환), 비열거 `.text()` / `.json()` 응답 도우미를 제공합니다.
 - **`permissions.net.httpsHosts`** (Desktop 및 Remote Web):
   - 공개 HTTPS FQDN만 허용합니다(`253`자 이하; 원시 IP, `localhost`, 내부 접미사, 금지된 인증 출처 차단).
   - `credentials: 'omit'`, 수동 리다이렉트 검증(최대 3홉, 매 홉 허용 목록 재검증 및 교차 출처 민감 헤더 제거), Desktop 메인 프로세스 사전 DNS 조회(사설/루프백/링크로컬/IMDS 주소 차단 및 조회 IP + TLS SNI 고정 연결)를 강제합니다.
 - **`permissions.net.localLoopback`** (Desktop `trusted` 전용 또는 인증된 Remote Host Bridge 경유 Remote Web):
   - 명시적 정수 포트(`1024..65535`) 또는 프로필 명명 타깃만 허용하며 `127.0.0.1`로 정규화하고 리다이렉트를 허용하지 않습니다.
 
+#### `ctx.secrets`
+`permissions.secrets`를 선언한 `trusted` 플러그인에 제공되며 `set`, `has`, `delete`, `keys`, `getPersistenceMode`, `onDidChange(cb)` 및 선택적 `get`(`allowRead: true` 선언 시)을 제공합니다.
+
 #### `ctx.configBridge`
-`permissions.configBridge.scopes`를 선언한 `trusted` 플러그인에 제공됩니다(Desktop IPC 또는 인증된 Remote Host Bridge):
+`permissions.configBridge.scopes`를 선언한 `trusted` 플러그인에 제공되며(Desktop IPC 또는 인증된 Remote Host Bridge), 스코프 선언 메타데이터(`displayPath`, `supportsRefresh`, `supportsBackups`, `actions`)와 형제 `plugin.json` 메타데이터(`item.meta`)를 함께 제공합니다:
 
 | 메서드 | 권한 | 동작 |
 | --- | :---: | --- |
-| `read(scopeId)` | `ro` \| `rw` | 지정된 호스트 설정 스코프 및 CAS `sha256` 메타데이터 조회 |
+| `read(scopeId)` | `ro` \| `rw` | 지정된 호스트 설정 스코프 및 CAS `sha256`·`displayPath` 메타데이터 조회 |
 | `write(scopeId, data, opts?)` | `rw` | CAS 동시성 제어·백업 순환을 적용한 원자적 JSON 저장 및 선택적 `postWriteRpc` 호스트 갱신(`hostRefreshed`, `hostRefreshReason` 반환) |
 | `refresh(scopeId)` | `ro` \| `rw` | `postWriteRpc`가 선언된 스코프의 수동·재시도 호스트 갱신 RPC 호출 |
 | `invokeAction(scopeId, actionId, payload?)` | 액션별 `ro` \| `rw` | 프로필에 선언된 메인 프로세스 스코프 액션 실행(예: `antigravity:mcp-config`의 `get-states`, `start-oauth`, `complete-oauth`, `disconnect-oauth`) — 권한 교집합과 민감 정보 마스킹 투영 강제 |
+| `listBackups(scopeId)` | `ro` \| `rw` | 선언된 설정 스코프의 순환 백업 목록 조회 |
+| `restoreBackup(scopeId, opts?)` | `rw` | CAS `expectedSha256` 검증 및 선택적 호스트 갱신을 포함해 지정(또는 최신) 백업 복원 |
 
 #### `ctx.settingsBridge`
 `settingsBridge`를 선언한 `trusted` 플러그인에 제공되며, 깊은 동결 설정 스냅샷과 원자적 호스트 파일 저장(`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, `save(data)` / `saveSettings(data)`)을 제공합니다.
 
 #### `ctx.dom`
-매니페스트로 게이팅되는 DOM 도우미(`observeRegion`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`)입니다.
+매니페스트로 게이팅되는 DOM 도우미(`getNoTranslateSelector`, `observeRegion`, `pauseWhile`/`takeRecords`/`ignoreHostOwned`를 지원하는 `observeMutations`, `queryAnchor`, `listAnchors`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`)입니다.
 
 ## 3. 개발자 SDK (`@extenra/sdk`)
 
@@ -62,6 +72,6 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 
 - 전체 TypeScript 타입 정의(`packages/sdk/index.d.ts`)
 - `defineAddon()` 및 `h()` 선언형 UI 트리 빌더
-- `createTestHost({ surface: 'desktop' | 'remote-web', remoteBridgeConnected?, onConfigScopeRefresh?, onConfigScopeAction? })` 패리티 테스트 하네스
+- `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` 패리티 테스트 하네스
 - `extenra-addon` / `ag-addon` CLI(`init`, `check`, `dev`, `build`, `pack`) — 상세 명세는 [CLI 및 설정 레퍼런스](cli-reference.ko.md) 참고
 - 재사용 가능한 GitHub Actions 워크플로 템플릿(`packages/sdk/templates/addon-release.yml`)
