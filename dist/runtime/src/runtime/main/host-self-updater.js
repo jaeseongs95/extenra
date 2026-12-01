@@ -420,6 +420,7 @@ async function applyHostUpdate({
   httpsModule = null,
   fetchJson = null,
   fetchBuffer = null,
+  fsPromises = fs.promises,
   recordDiag = () => {},
 } = {}) {
   const effectiveLoaderPath = loaderScriptPath || (hostDataDir ? path.join(hostDataDir, 'addon-host-loader.js') : null);
@@ -599,20 +600,20 @@ async function applyHostUpdate({
           effectiveRuntimeBase,
           `.bak.${treeCheck.buildSha8}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
         );
-        await renamePathWithRetries(targetRuntimeDir, runtimeBackupDir);
+        await renamePathWithRetries(targetRuntimeDir, runtimeBackupDir, { fsPromises });
         try {
-          await renamePathWithRetries(stageTmp, targetRuntimeDir);
+          await renamePathWithRetries(stageTmp, targetRuntimeDir, { fsPromises });
           stageTmp = null;
           replacedExistingRuntime = true;
         } catch (swapErr) {
           try {
-            await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir);
+            await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir, { fsPromises });
             runtimeBackupDir = null;
           } catch (_rbErr) {}
           throw swapErr;
         }
       } else {
-        await renamePathWithRetries(stageTmp, targetRuntimeDir);
+        await renamePathWithRetries(stageTmp, targetRuntimeDir, { fsPromises });
         stageTmp = null;
         createdNewRuntime = true;
       }
@@ -626,14 +627,14 @@ async function applyHostUpdate({
     if (!patchRes.ok) {
       if (replacedExistingRuntime && runtimeBackupDir && targetRuntimeDir) {
         try {
-          await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
+          await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
         } catch (_rmErr) {}
         try {
-          await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir);
+          await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir, { fsPromises });
           runtimeBackupDir = null;
         } catch (_rbErr) {}
       } else if (createdNewRuntime && targetRuntimeDir) {
-        await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
+        await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
       }
       return { ok: false, reason: patchRes.reason };
     }
@@ -645,7 +646,7 @@ async function applyHostUpdate({
 
     if (runtimeBackupDir) {
       try {
-        await removePathWithRetries(runtimeBackupDir, { maxRetries: 6, retryDelayMs: 50 });
+        await removePathWithRetries(runtimeBackupDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
       } catch (_bakRmErr) {}
       runtimeBackupDir = null;
     }
@@ -679,26 +680,26 @@ async function applyHostUpdate({
     }
     if (replacedExistingRuntime && runtimeBackupDir && targetRuntimeDir) {
       try {
-        await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
+        await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
       } catch (_rmPartialErr) {}
       try {
-        await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir);
+        await renamePathWithRetries(runtimeBackupDir, targetRuntimeDir, { fsPromises });
         runtimeBackupDir = null;
       } catch (_rbDirErr) {}
     } else if (createdNewRuntime && targetRuntimeDir) {
       try {
-        await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
+        await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
       } catch (_rmErr) {}
     }
     return { ok: false, reason: (err && err.message) || 'ERR_HOST_SELF_UPDATE_FAILED' };
   } finally {
     if (stageTmp) {
       try {
-        await removePathWithRetries(stageTmp, { maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
+        await removePathWithRetries(stageTmp, { fsPromises, maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
       } catch (_stageCleanupErr) {}
     }
     try {
-      await removePathWithRetries(tmpRoot, { maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
+      await removePathWithRetries(tmpRoot, { fsPromises, maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
     } catch (_cleanupErr) {}
   }
 }

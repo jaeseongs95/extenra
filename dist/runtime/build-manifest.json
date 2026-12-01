@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "1a9fabc6",
-  "buildSha256": "1a9fabc6a6adf14af2d7131d5d553de2e700d81a0dee5d268ceee0c13c257987",
+  "buildSha8": "367a3bd1",
+  "buildSha256": "367a3bd1d2ec8253a7597aa118723623578538cf670e5fea81f93faf96bf8bb4",
   "fileCount": 45,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -32,7 +32,7 @@
     "src/runtime/main/github-addon-installer.js": "5cb3b9206408ae2d4b954cbe5732a751a8b9e76bef4e90e27f8577b201d1df1f",
     "src/runtime/main/host-admin-service.js": "a0350c2b36e99480c1b38376f1c2a37ecd67ff5e6884aaffb04a438882cc503a",
     "src/runtime/main/host-origin-resolver.js": "faed20a13ba9d26139743b9e79a0bbdf5c9e80c2103f81ee9e7b2a693fd0ad44",
-    "src/runtime/main/host-self-updater.js": "d8f325aa827b8dd0613917a1776fd9790006ccbb83ace86fb223f6254ac206f7",
+    "src/runtime/main/host-self-updater.js": "ebbd65fb2762b28acd932fb09522f3214e10b9a0f9cc7c5acc4f2331787ca49c",
     "src/runtime/main/init-main.js": "8b48ab3d742456379d8fca65a872285355a771ab860ae3ff24b03f8e416d3df6",
     "src/runtime/main/main-hook-runner.js": "7aaa3ea2b8cf3664592eed241b1521e7fbffa1a49d7bc35ff3f298cb4a4a9682",
     "src/runtime/main/net-fetch-broker.js": "8e8d880cd05c93dcf33c371d196a190d8729e1d2be970581367622eaa099c531",

@@ -160,6 +160,84 @@ test('TC-V373-LOCK-01: isPidAlive, acquirePluginSyncLock, releasePluginSyncLock 
       () => acquirePluginSyncLock(root, 'sym-plugin'),
       /ERR_SYMLINK_NOT_ALLOWED/
     );
+
+    // 6. Non-EEXIST write failure rethrows directly; vanished lock race retries; double stale EEXIST fails closed; racing symlink throws
+    assert.throws(
+      () =>
+        acquirePluginSyncLock(root, 'eacces-plugin', {
+          fsSync: {
+            mkdirSync() {},
+            lstatSync() {
+              throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+            },
+            writeFileSync() {
+              throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+            },
+          },
+        }),
+      /EACCES/
+    );
+
+    let raceWriteCalls = 0;
+    const raceHandle = acquirePluginSyncLock(root, 'race-vanish-plugin', {
+      fsSync: {
+        ...fs,
+        lstatSync(p) {
+          if (raceWriteCalls === 1 && String(p).endsWith('.extenra-sync.lock')) {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          }
+          return fs.lstatSync(p);
+        },
+        writeFileSync(p, data, opts) {
+          raceWriteCalls += 1;
+          if (raceWriteCalls === 1) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+          return fs.writeFileSync(p, data, opts);
+        },
+      },
+    });
+    assert.equal(raceWriteCalls, 2);
+    releasePluginSyncLock(raceHandle);
+
+    assert.throws(
+      () =>
+        acquirePluginSyncLock(root, 'double-eexist-plugin', {
+          isPidAliveFn: () => false,
+          fsSync: {
+            mkdirSync() {},
+            lstatSync(p) {
+              if (!String(p).endsWith('.extenra-sync.lock')) return fs.lstatSync(p);
+              return { isSymbolicLink: () => false, isFile: () => true, mtimeMs: 0 };
+            },
+            readFileSync() {
+              return JSON.stringify({ pid: 99999999, token: 't', acquiredAt: 0 });
+            },
+            unlinkSync() {},
+            writeFileSync() {
+              throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+            },
+          },
+        }),
+      /ERR_PLUGIN_SYNC_LOCK_BUSY/
+    );
+
+    let symRaceChecks = 0;
+    assert.throws(
+      () =>
+        acquirePluginSyncLock(root, 'race-sym-plugin', {
+          fsSync: {
+            mkdirSync() {},
+            lstatSync() {
+              symRaceChecks += 1;
+              if (symRaceChecks === 1) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+              return { isSymbolicLink: () => true, isFile: () => false };
+            },
+            writeFileSync() {
+              throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+            },
+          },
+        }),
+      /ERR_SYMLINK_NOT_ALLOWED/
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
@@ -203,6 +281,24 @@ test('TC-V373-SWEEP-01: sweepStalePluginTempDirs preserves live-PID/fresh dirs a
     assert.equal(fs.existsSync(liveStage), true);
     assert.equal(fs.existsSync(liveBak), true);
     assert.equal(fs.existsSync(freshLegacy), false);
+
+    // Missing parentDir returns cleanly; legacy 3rd-arg fs.promises form sweeps expired non-PID dirs; non-matching siblings stay
+    await sweepStalePluginTempDirs(path.join(root, 'missing-plugins-parent'), 'demo-addon');
+    const unrelatedDir = path.join(pluginsDir, 'other-dir');
+    const agedNonPid = path.join(pluginsDir, '.demo-addon.extenra-bak.old-unpid');
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    fs.mkdirSync(agedNonPid, { recursive: true });
+    await sweepStalePluginTempDirs(pluginsDir, 'demo-addon', fs.promises);
+    assert.equal(fs.existsSync(agedNonPid), true);
+    assert.equal(fs.existsSync(unrelatedDir), true);
+    await sweepStalePluginTempDirs(pluginsDir, 'demo-addon', {
+      lockHeld: false,
+      staleAgeMs: 1000,
+      nowFn: () => Date.now() + 600000,
+      isPidAliveFn: (pid) => pid === process.pid,
+    });
+    assert.equal(fs.existsSync(agedNonPid), false);
+    assert.equal(fs.existsSync(unrelatedDir), true);
 
     // Sync lock contention rejects concurrent syncPluginDirectoryPreservingData & installAddonFromGitHub without touching data/
     const targetPlugin = path.join(pluginsDir, 'busy-plugin');
@@ -382,6 +478,39 @@ test('TC-V373-HOST-ATOM-01: applyHostUpdate cleans stageTmp on staged validation
     assert.equal(fs.readFileSync(path.join(preRt3, 'stale.txt'), 'utf8'), 'catch-restore-me');
     assert.equal(
       fs.readdirSync(path.join(hostDir3, 'runtime')).some((n) => n.startsWith('.stage.') || n.startsWith('.bak.')),
+      false
+    );
+
+    // 4. swapErr rollback (2nd rename stageTmp -> targetRuntimeDir fails) restores pre-existing runtimeBackupDir and cleans stageTmp in finally
+    const hostDir4 = path.join(root, 'host-swap-err');
+    const { tarBuf: tar394, buildSha8: sha394 } = buildFakeRuntimeArchive({ version: '3.9.4' });
+    writeValidLoaderShim(hostDir4, { hostVersion: '3.7.2', buildSha8: '11223344' });
+    const preRt4 = path.join(hostDir4, 'runtime', sha394);
+    fs.mkdirSync(preRt4, { recursive: true });
+    fs.writeFileSync(path.join(preRt4, 'stale.txt'), 'swap-err-restore', 'utf8');
+
+    let renameCount4 = 0;
+    const swapErrRes = await applyHostUpdate({
+      currentHostVersion: '3.7.2',
+      hostDataDir: hostDir4,
+      fsPromises: {
+        ...fs.promises,
+        rename: async (src, dst) => {
+          renameCount4 += 1;
+          if (renameCount4 === 2) {
+            throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+          }
+          return fs.promises.rename(src, dst);
+        },
+      },
+      fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v3.9.4', assets: [] } }),
+      fetchBuffer: async () => ({ ok: true, status: 200, buffer: tar394 }),
+    });
+    assert.equal(swapErrRes.ok, false);
+    assert.equal(swapErrRes.reason, 'EXDEV');
+    assert.equal(fs.readFileSync(path.join(preRt4, 'stale.txt'), 'utf8'), 'swap-err-restore');
+    assert.equal(
+      fs.readdirSync(path.join(hostDir4, 'runtime')).some((n) => n.startsWith('.stage.') || n.startsWith('.bak.')),
       false
     );
   } finally {
