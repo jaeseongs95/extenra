@@ -1218,6 +1218,107 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     const badTreeManifest = buildValidFakeRuntimeDir(path.join(root, 'bad-tree'));
     fs.unlinkSync(path.join(badTreeManifest.rtDir, 'preload', 'preload-bridge.cjs'));
     assert.ok(verifyDistRuntimeTreeIntegrity(badTreeManifest.rtDir).reason.startsWith('ERR_RUNTIME_FILE_MISSING:'));
+
+    // Host self-updater extra failure branches (root hash mismatch, missing paths, codeload fallback, version mismatch)
+    const rootBad = buildValidFakeRuntimeDir(path.join(root, 'bad-root-sha'));
+    const bmPath = path.join(rootBad.rtDir, 'build-manifest.json');
+    const bmJson = JSON.parse(fs.readFileSync(bmPath, 'utf8'));
+    bmJson.buildSha256 = '0'.repeat(64);
+    bmJson.buildSha8 = '00000000';
+    fs.writeFileSync(bmPath, JSON.stringify(bmJson), 'utf8');
+    assert.equal(verifyDistRuntimeTreeIntegrity(rootBad.rtDir).reason, 'ERR_RUNTIME_INTEGRITY_MISMATCH');
+
+    assert.equal((await applyHostUpdate({ currentHostVersion: '3.7.0' })).reason, 'ERR_HOST_PATHS_UNCONFIGURED');
+    assert.equal(
+      evaluateTrustedSource({ owner: 'evil', repo: 'extenra', isHost: true }, createDefaultTrustedSourcesPolicy()).reason,
+      'ERR_UNTRUSTED_HOST_SOURCE'
+    );
+    assert.equal(
+      (await checkHostUpdate({
+        currentHostVersion: '3.7.0',
+        trustedSourcesPolicy: { hostSource: { owner: 'jaeseongs95', repo: 'extenra' } },
+        fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v3.6.0', assets: [] } }),
+      })).updateAvailable,
+      false
+    );
+
+    const wrongPkgTar = buildDeterministicTarGz([
+      { name: 'x/package.json', content: JSON.stringify({ name: 'extenra', version: '9.9.9' }) },
+    ]);
+    assert.equal(
+      (await applyHostUpdate({
+        currentHostVersion: '3.6.0',
+        hostDataDir: root,
+        fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v3.8.0', assets: [] } }),
+        fetchBuffer: async () => ({ ok: true, status: 200, buffer: wrongPkgTar }),
+      })).reason,
+      'ERR_HOST_PACKAGE_VERSION_MISMATCH'
+    );
+
+    // packRuntimeRelease validation error & trusted-asset-verifier extra branches
+    assert.throws(() => packRuntimeRelease({ outDir: '' }), /ERR_MISSING_OUT_DIR/);
+    const bigPolicy = path.join(root, 'big-trusted.json');
+    fs.writeFileSync(bigPolicy, 'x'.repeat(270 * 1024), 'utf8');
+    assert.equal(loadTrustedSourcesPolicy(bigPolicy).reason, 'ERR_TRUSTED_SOURCES_CORRUPTED');
+    assert.equal(updateTrustedSourcesPolicy(null, {}).reason, 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED');
+    assert.equal(updateTrustedSourcesPolicy(tsPath, []).reason, 'ERR_INVALID_PAYLOAD');
+    assert.equal(
+      verifyDownloadedAssetIntegrity({
+        assetName: 'missing.tar.gz',
+        buffer: Buffer.from('abc'),
+        checksumsMap: new Map([['other.tar.gz', 'a'.repeat(64)]]),
+        requireInChecksums: true,
+      }).reason,
+      'ERR_ASSET_CHECKSUM_MISSING'
+    );
+
+    // Concurrent check & scheduler tick with autoApplyRestrictedPlugins
+    const plugAutoPath = path.join(root, 'sched-plug');
+    fs.mkdirSync(path.join(plugAutoPath, 'addons.d'), { recursive: true });
+    fs.mkdirSync(path.join(plugAutoPath, 'plugins', 'sched-a'), { recursive: true });
+    const schedManifest = {
+      schemaVersion: 3,
+      pluginId: 'sched-a',
+      displayName: 'Sched A',
+      version: '1.0.0',
+      trustLevel: 'restricted',
+      capabilities: ['renderer'],
+      entry: { rendererScript: 'renderer.js' },
+      update: { github: 'jaeseongs95/sched-a' },
+    };
+    fs.writeFileSync(path.join(plugAutoPath, 'addons.d', 'sched-a.json'), JSON.stringify(schedManifest), 'utf8');
+    fs.writeFileSync(path.join(plugAutoPath, 'plugins', 'sched-a', 'renderer.js'), 'export default () => 1;', 'utf8');
+    const schedTarV2 = buildDeterministicTarGz([
+      { name: 's/addon-manifest.json', content: JSON.stringify({ ...schedManifest, version: '1.1.0' }) },
+      { name: 's/renderer.js', content: 'export default () => 2;' },
+    ]);
+    const schedMgr = createUpdateManager({
+      hostVersion: '3.7.0',
+      buildSha8: 'b3700001',
+      hostDataDir: plugAutoPath,
+      addonsDir: path.join(plugAutoPath, 'addons.d'),
+      pluginsRootDir: path.join(plugAutoPath, 'plugins'),
+      profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
+      trustedSourcesPolicy: {
+        trustedOwners: ['jaeseongs95'],
+        autoUpdate: { enabled: true, checkIntervalHours: 1, autoApplyHost: false, autoApplyRestrictedPlugins: true },
+      },
+      fetchJson: async (u) => {
+        if (u.includes('/extenra/releases/latest')) {
+          return { ok: true, status: 200, data: { tag_name: 'v3.7.0', assets: [] } };
+        }
+        return { ok: true, status: 200, data: { tag_name: 'v1.1.0', assets: [] } };
+      },
+      fetchBuffer: async () => ({ ok: true, status: 200, buffer: schedTarV2 }),
+      initialDelayMs: 5,
+    });
+    schedMgr.startScheduler();
+    await new Promise((r) => setTimeout(r, 80));
+    schedMgr.dispose();
+    assert.equal(schedMgr.getPluginSelfUpdateStatus('sched-a').currentVersion, '1.1.0');
+    assert.equal(mgr.bindPluginSource('bad!', 'jaeseongs95/x').reason, 'ERR_INVALID_PLUGIN_ID');
+    assert.equal(mgr.bindPluginSource('unbound-p', 'not-a-url').reason, 'ERR_INVALID_GITHUB_URL');
+    assert.equal(mgr.bindPluginSource('no-such-plugin', 'jaeseongs95/x').reason, 'ERR_MANIFEST_NOT_REGISTERED');
     mgr.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
