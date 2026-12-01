@@ -19,7 +19,6 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 const crypto = require('node:crypto');
 const { parseSemver, compareSemver } = require('../../core/manifest-validator');
 const { parseSafeJson } = require('../shared/safe-json');
@@ -321,33 +320,69 @@ function copyTreeNoSymlink(srcDir, dstDir) {
   }
 }
 
+function replaceJsKeyValue(line, keyName, nextValue) {
+  for (const keyToken of [`${keyName}:`, `"${keyName}":`, `'${keyName}':`]) {
+    const idx = line.indexOf(keyToken);
+    if (idx === -1) continue;
+    const afterColon = idx + keyToken.length;
+    const quote = line[afterColon];
+    if (quote !== '"' && quote !== "'") continue;
+    const end = line.indexOf(quote, afterColon + 1);
+    if (end !== -1) {
+      return `${line.slice(0, afterColon + 1)}${nextValue}${line.slice(end)}`;
+    }
+  }
+  return line;
+}
+
+function replaceRuntimeDirSegment(line, nextBuildSha8) {
+  if (!line.includes('RUNTIME_DIR')) return line;
+  const markers = ['runtime/', 'runtime\\'];
+  for (let m = 0; m < markers.length; m += 1) {
+    const marker = markers[m];
+    const idx = line.lastIndexOf(marker);
+    if (idx === -1) continue;
+    const segStart = idx + marker.length;
+    const rest = line.slice(segStart);
+    const quoteIdx = rest.search(/["']/);
+    if (quoteIdx <= 0) continue;
+    const oldSeg = rest.slice(0, quoteIdx);
+    if (oldSeg === 'dev' || /^[a-f0-9]{8}$/.test(oldSeg)) {
+      return `${line.slice(0, segStart)}${nextBuildSha8}${line.slice(segStart + quoteIdx)}`;
+    }
+  }
+  return line;
+}
+
 function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSha8 } = {}) {
   if (typeof shimSource !== 'string' || !shimSource.trim()) {
     return { ok: false, reason: 'ERR_LOADER_SHIM_MISSING', source: null };
   }
-  if (typeof nextVersion !== 'string' || !parseSemver(nextVersion) || typeof nextBuildSha8 !== 'string' || !/^[a-f0-9]{8}$/.test(nextBuildSha8)) {
+  if (
+    typeof nextVersion !== 'string' ||
+    !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(nextVersion) ||
+    !parseSemver(nextVersion) ||
+    typeof nextBuildSha8 !== 'string' ||
+    !/^[a-f0-9]{8}$/.test(nextBuildSha8)
+  ) {
     return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
-  let updated = shimSource;
-  updated = updated.replace(/^(\/\/\s*Auto-generated thin v)([^\s]+)(\s+entry shim\.)/m, `$1${nextVersion}$3`);
-  updated = updated.replace(/(["']?hostVersion["']?\s*:\s*["'])[^"']+(["'])/, `$1${nextVersion}$2`);
-  updated = updated.replace(/(["']?buildSha8["']?\s*:\s*["'])[^"']+(["'])/g, `$1${nextBuildSha8}$2`);
-  updated = updated.replace(
-    /(const\s+RUNTIME_DIR\s*=\s*path\.resolve\(__dirname\s*,\s*["']\.?\/?runtime\/)(?:[a-f0-9]{8}|dev)(["']\))/,
-    `$1${nextBuildSha8}$2`
-  );
-  updated = updated.replace(/(const\s+RUNTIME_DIR\s*=\s*["'][^"']*?[\\/]+runtime[\\/]+)(?:[a-f0-9]{8}|dev)(["'])/, `$1${nextBuildSha8}$2`);
-
-  if (!updated.includes(nextVersion) || !updated.includes(nextBuildSha8)) {
-    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
+  const lines = shimSource.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i];
+    if (line.startsWith('// Auto-generated thin v') && line.endsWith('entry shim.')) {
+      line = `// Auto-generated thin v${nextVersion} entry shim.`;
+    }
+    line = replaceJsKeyValue(line, 'hostVersion', nextVersion);
+    line = replaceJsKeyValue(line, 'buildSha8', nextBuildSha8);
+    line = replaceRuntimeDirSegment(line, nextBuildSha8);
+    lines[i] = line;
   }
 
-  try {
-    // Syntax-check generated CJS shim without executing it
-    new vm.Script(updated, { filename: 'addon-host-loader.js' });
-  } catch (_syntaxErr) {
-    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_SYNTAX', source: null };
+  const updated = lines.join('\n');
+  if (!updated.includes(nextVersion) || !updated.includes(nextBuildSha8) || !updated.includes('module.exports=')) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
   return { ok: true, reason: null, source: updated };

@@ -1181,6 +1181,43 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     const hostApplyRes = await mgr.applyHostUpdate();
     assert.equal(hostApplyRes.ok, true);
     assert.equal(hostApplyRes.state.host.restartRequired, true);
+
+    // Concurrency, invalid IDs, scheduled tick & hostAdminService methods
+    assert.equal(mgr.recordPluginSource('bad id!', {}).reason, 'ERR_INVALID_PLUGIN_ID');
+    assert.equal(mgr.recordPluginSource('unbound-p', {}).reason, 'ERR_INVALID_GITHUB_URL');
+    assert.equal((await mgr.applyPluginUpdate('unbound-p')).reason, 'ERR_UPDATE_SOURCE_UNBOUND');
+    assert.equal((await mgr.applyPluginUpdate('not-registered')).reason, 'ERR_MANIFEST_NOT_REGISTERED');
+    assert.equal((await mgr.checkPluginSelfUpdate('bad id!')).reason, 'ERR_INVALID_PLUGIN_ID');
+    assert.equal(mgr.getPluginSelfUpdateStatus('bad id!').reason, 'ERR_INVALID_PLUGIN_ID');
+
+    const svc = createHostAdminService({
+      hostVersion: '3.7.0',
+      buildSha8: 'b3700001',
+      profile: { id: 'antigravity-desktop', supportedCapabilities: ['renderer'] },
+      addonsDir,
+      pluginsRootDir,
+      updateManager: mgr,
+      loadRawManifests: () => [],
+      readCurrentPolicy: () => ({ schemaVersion: 1, approved: {} }),
+      planDesktopAddons: () => ({ active: [], disabled: [], rejected: [] }),
+    });
+    assert.equal((await svc.checkUpdates({ target: 'plugins' })).ok, true);
+    assert.equal((await svc.updateTrustedSources({ addOwner: 'extra-owner' })).ok, true);
+    assert.equal((await svc.bindPluginUpdateSource('unbound-p', 'extra-owner/unbound')).ok, true);
+    assert.equal((await svc.applyHostUpdate({ ref: null })).ok, true);
+
+    // Additional trusted-asset-verifier & host-self-updater branches
+    assert.equal(parseSha256SumsText(`${'a'.repeat(64)}  ./sub/file.js\n# comment\nbadline\n`).get('file.js'), 'a'.repeat(64));
+    assert.equal(verifyGitHubReleaseMetadata(null, {}).reason, 'ERR_UNTRUSTED_NO_RELEASE');
+    const missingHostCheck = await checkHostUpdate({
+      currentHostVersion: '3.7.0',
+      trustedSourcesPolicy: { ...createDefaultTrustedSourcesPolicy(), hostSource: { owner: 'jaeseongs95', repo: 'extenra' } },
+      fetchJson: async () => ({ ok: false, status: 500, reason: 'ERR_GITHUB_API_FAILED' }),
+    });
+    assert.equal(missingHostCheck.ok, false);
+    const badTreeManifest = buildValidFakeRuntimeDir(path.join(root, 'bad-tree'));
+    fs.unlinkSync(path.join(badTreeManifest.rtDir, 'preload', 'preload-bridge.cjs'));
+    assert.ok(verifyDistRuntimeTreeIntegrity(badTreeManifest.rtDir).reason.startsWith('ERR_RUNTIME_FILE_MISSING:'));
     mgr.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

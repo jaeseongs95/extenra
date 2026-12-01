@@ -74,7 +74,16 @@ function isValidGitHubOwner(owner) {
 
 function parseRepoSlug(rawSlug) {
   if (typeof rawSlug !== 'string') return null;
-  const trimmed = rawSlug.trim().replace(/^https:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  let trimmed = rawSlug.trim();
+  if (trimmed.toLowerCase().startsWith('https://github.com/')) {
+    trimmed = trimmed.slice('https://github.com/'.length);
+  }
+  while (trimmed.endsWith('/')) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  if (trimmed.toLowerCase().endsWith('.git')) {
+    trimmed = trimmed.slice(0, -4);
+  }
   const parts = trimmed.split('/');
   if (parts.length !== 2) return null;
   const [owner, repo] = parts;
@@ -538,13 +547,16 @@ function parseSha256SumsText(text) {
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
-    if (!line || line.startsWith('#')) continue;
-    const match = /^([a-f0-9]{64})[ \t]+\*?(.+)$/i.exec(line);
-    if (!match) continue;
-    const hex = match[1].toLowerCase();
-    const rawName = match[2].trim();
+    if (!line || line.startsWith('#') || line.length <= 65) continue;
+    const hex = line.slice(0, 64).toLowerCase();
+    if (!SHA256_HEX_RE.test(hex)) continue;
+    const sepChar = line[64];
+    if (sepChar !== ' ' && sepChar !== '\t') continue;
+    let rawName = line.slice(64).trimStart();
+    if (rawName.startsWith('*')) rawName = rawName.slice(1).trimStart();
+    rawName = rawName.trim();
     if (!rawName || rawName.includes('..') || rawName.includes('\\') || rawName.startsWith('/')) continue;
-    const cleanName = rawName.replace(/^\.\//, '');
+    const cleanName = rawName.startsWith('./') ? rawName.slice(2) : rawName;
     if (!cleanName || cleanName.includes('/')) {
       const base = path.posix.basename(cleanName);
       if (base && !WINDOWS_RESERVED_NAME_RE.test(base) && !map.has(base)) {
