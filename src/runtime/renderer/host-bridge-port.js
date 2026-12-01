@@ -38,6 +38,9 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'rotateRemoteBridgeToken',
   'copyRemotePairingCode',
   'rebuildRemoteBundle',
+  'approveAddonTrust',
+  'revokeAddonTrust',
+  'installAddonFromGitHub',
   'getRemoteBridgeStatus',
   'netFetch',
   'abortNetFetch',
@@ -98,6 +101,12 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.copyRemotePairingCode === 'function' ? candidate.copyRemotePairingCode : null;
   const fnRebuildRemoteBundle =
     typeof candidate.rebuildRemoteBundle === 'function' ? candidate.rebuildRemoteBundle : null;
+  const fnApproveAddonTrust =
+    typeof candidate.approveAddonTrust === 'function' ? candidate.approveAddonTrust : null;
+  const fnRevokeAddonTrust =
+    typeof candidate.revokeAddonTrust === 'function' ? candidate.revokeAddonTrust : null;
+  const fnInstallAddonFromGitHub =
+    typeof candidate.installAddonFromGitHub === 'function' ? candidate.installAddonFromGitHub : null;
   const fnGetRemoteBridgeStatus =
     typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
   const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
@@ -194,6 +203,21 @@ function wrapHostBridgePort(candidate) {
   if (fnRebuildRemoteBundle) {
     wrapped.rebuildRemoteBundle = function rebuildRemoteBundle() {
       return _ReflectApply(fnRebuildRemoteBundle, candidate, []);
+    };
+  }
+  if (fnApproveAddonTrust) {
+    wrapped.approveAddonTrust = function approveAddonTrust(pluginId, opts) {
+      return _ReflectApply(fnApproveAddonTrust, candidate, [pluginId, opts]);
+    };
+  }
+  if (fnRevokeAddonTrust) {
+    wrapped.revokeAddonTrust = function revokeAddonTrust(pluginId) {
+      return _ReflectApply(fnRevokeAddonTrust, candidate, [pluginId]);
+    };
+  }
+  if (fnInstallAddonFromGitHub) {
+    wrapped.installAddonFromGitHub = function installAddonFromGitHub(repoUrl, opts) {
+      return _ReflectApply(fnInstallAddonFromGitHub, candidate, [repoUrl, opts]);
     };
   }
   if (fnGetRemoteBridgeStatus) {

@@ -287,11 +287,12 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.1.0',
+    hostVersion: cfg.hostVersion || '3.6.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir: cfg.addonsDir,
     pluginsRootDir: cfg.pluginsRootDir,
+    trustPolicyPath: cfg.trustPolicyPath || null,
     remotePrefsPath: cfg.remotePrefsPath || null,
     hostPrefsPath,
     remoteDistDir: cfg.remoteDistDir || null,
@@ -302,6 +303,22 @@ function createHostRuntimeController(cfg, deps = {}) {
     planDesktopAddons: planCurrentAddons,
     readCurrentPolicy,
     getLifecycleStates: () => Object.fromEntries(lifecycleStates.entries()),
+    onPolicyOrAddonsChanged: async () => {
+      try {
+        await runMainHookReconcile();
+      } catch (err) {
+        recordDiag('warn', 'POLICY_RECONCILE_MAIN_HOOK_ERR', err && err.message ? err.message : String(err));
+      }
+      if (rendererInjectorRef && typeof rendererInjectorRef.reconcileAllWindows === 'function') {
+        try {
+          await rendererInjectorRef.reconcileAllWindows();
+        } catch (err) {
+          recordDiag('warn', 'POLICY_RECONCILE_RENDERER_ERR', err && err.message ? err.message : String(err));
+        }
+      }
+    },
+    githubInstaller: deps.githubInstaller || null,
+    httpsModule: deps.httpsModule || null,
     remoteBridgeServer,
     runBuildRemote: deps.runBuildRemote || null,
     writeClipboardText,
@@ -314,7 +331,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     originResolver,
     profile,
     configScopes: cfg.configScopes || {},
-    hostVersion: cfg.hostVersion || '3.5.0',
+    hostVersion: cfg.hostVersion || '3.6.0',
     worldId,
     strictTrustPolicy,
     rendererExecTimeoutMs: cfg.rendererExecTimeoutMs || 10000,
@@ -582,6 +599,44 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
         }
         return hostAdminService.rebuildRemoteBundle();
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.approveAddonTrust(payload.pluginId, {
+          expectedRendererSha256:
+            typeof payload.expectedRendererSha256 === 'string' ? payload.expectedRendererSha256 : undefined,
+        });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_REVOKE_ADDON, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.revokeAddonTrust(payload.pluginId);
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_INSTALL_GITHUB, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.installAddonFromGitHub(payload.repoUrl, {
+          ref: typeof payload.ref === 'string' ? payload.ref : null,
+        });
       });
 
       ipcMain.handle(IPC_CHANNELS.NET_FETCH, (ev, payload) => {
@@ -892,6 +947,9 @@ function createHostRuntimeController(cfg, deps = {}) {
     getHostLocale: () => hostAdminService.getHostLocale(),
     setHostLocale: (locale) => hostAdminService.setHostLocale(locale),
     setRemoteAddonPreference: (pluginId, enabled) => hostAdminService.setRemoteAddonPreference(pluginId, enabled),
+    approveAddonTrust: (pluginId, opts) => hostAdminService.approveAddonTrust(pluginId, opts),
+    revokeAddonTrust: (pluginId) => hostAdminService.revokeAddonTrust(pluginId),
+    installAddonFromGitHub: (repoUrl, opts) => hostAdminService.installAddonFromGitHub(repoUrl, opts),
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {
       disposed = true;

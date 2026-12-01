@@ -846,9 +846,20 @@ ${verified.source}
     };
   }
 
+  function reconcileAllWindows() {
+    const tasks = [];
+    for (const contents of webContentsByWcId.values()) {
+      if (!contents) continue;
+      if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) continue;
+      tasks.push(scheduleSync(contents));
+    }
+    return Promise.allSettled(tasks);
+  }
+
   return Object.freeze({
     attachWebContents,
     scheduleSync,
+    reconcileAllWindows,
     pushSettingsUpdate,
     pushHostLocaleUpdate,
     getTrustedSettingsBinding,

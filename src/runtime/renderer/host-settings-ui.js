@@ -266,6 +266,57 @@ const COPY_PAIRS = Object.freeze({
   langSwitchAria: ['Addon Manager language', '애드온 관리 언어'],
   langKo: ['한국어', '한국어'],
   langEn: ['EN', 'EN'],
+  approveTrust: ['Approve Trust', '신뢰 승인'],
+  approvingTrust: ['Approving...', '승인 중...'],
+  confirmApproveTrust: ['Confirm & Activate', '승인 확정 및 실행'],
+  cancel: ['Cancel', '취소'],
+  revokeTrust: ['Revoke', '승인 해제'],
+  revokingTrust: ['Revoking...', '해제 중...'],
+  confirmRevokeTrust: ['Confirm Revoke', '해제 확정'],
+  trustConfirmTitleNew: [
+    'Review SHA-256 digest and confirm approval to activate immediately:',
+    '이 신뢰 애드온의 SHA-256 무결성을 확인한 뒤 승인 확정을 눌러 즉시 실행하세요:',
+  ],
+  trustConfirmTitleChanged: [
+    'Bundle updated since last approval — review new SHA-256 to activate:',
+    '이전 승인 이후 번들이 변경되었습니다 — 새 SHA-256을 확인한 뒤 재승인하세요:',
+  ],
+  trustConfirmShaLabel: ['Bundle SHA-256', '번들 SHA-256'],
+  trustApprovedSuccess: ['Approved and activated addon.', '애드온 신뢰 승인을 완료하고 즉시 활성화했습니다.'],
+  trustApproveError: ['Failed to approve addon trust.', '애드온 신뢰 승인에 실패했습니다.'],
+  trustRevokedSuccess: ['Revoked addon trust approval.', '애드온 신뢰 승인을 해제했습니다.'],
+  trustRevokeError: ['Failed to revoke addon trust.', '애드온 신뢰 승인 해제에 실패했습니다.'],
+  githubInstallTitle: ['Install Addon from GitHub', 'GitHub 주소로 애드온 설치'],
+  githubInstallDesc: [
+    'Enter an Extenra-compatible GitHub repository URL to validate its manifest and install automatically.',
+    'Extenra 호환 매니페스트(addon-manifest*.json)가 있는 GitHub 저장소 주소를 입력하면 자동으로 검증·설치합니다.',
+  ],
+  githubInstallPlaceholder: ['https://github.com/owner/repo', 'https://github.com/owner/repo'],
+  githubInstallBtn: ['Install', '설치'],
+  githubInstalling: ['Installing...', '설치 중...'],
+  githubInstallEmpty: ['Enter a GitHub repository URL.', 'GitHub 저장소 주소를 입력하세요.'],
+  githubInstallSuccessActive: ['Installed and activated addon.', 'GitHub에서 애드온을 설치하고 즉시 활성화했습니다.'],
+  githubInstallSuccessNeedsTrust: [
+    'Installed addon. Review SHA-256 below and click Confirm & Activate to run it.',
+    'GitHub에서 애드온을 설치했습니다. 아래 SHA-256을 확인한 뒤 승인 확정을 눌러 실행하세요.',
+  ],
+  githubInstallError: ['Failed to install addon from GitHub.', 'GitHub에서 애드온을 설치하지 못했습니다.'],
+  errInvalidGithubUrl: ['Invalid GitHub repository URL.', '올바른 GitHub 저장소 주소가 아닙니다.'],
+  errNotExtenraPlugin: [
+    'Repository does not contain a valid Extenra manifest.',
+    '저장소에 유효한 Extenra 매니페스트(addon-manifest*.json)가 없습니다.',
+  ],
+  errPrebuiltMissing: [
+    'Prebuilt addon bundle is missing from repository and release assets.',
+    '저장소와 릴리즈 에셋에 빌드된 애드온 번들이 없습니다.',
+  ],
+  errGithubNotFound: ['GitHub repository or tag was not found.', 'GitHub 저장소 또는 태그를 찾을 수 없습니다.'],
+  errHostVersionOld: ['Installed Extenra host version is older than required.', '현재 Extenra 호스트 버전이 요구 버전보다 낮습니다.'],
+  errSlotConflict: ['Addon UI slot conflicts with an installed addon.', '설치된 다른 애드온과 UI 슬롯이 충돌합니다.'],
+  errTrustShaChanged: [
+    'Bundle digest changed on disk before confirmation — refreshed latest digest.',
+    '승인 확인 중 디스크 번들이 변경되어 최신 해시로 다시 불러왔습니다.',
+  ],
 });
 
 function buildLocaleCopy(index) {
@@ -510,6 +561,85 @@ const PANEL_CSS = `
   border-color: rgba(56, 189, 248, 0.5);
 }
 
+.ah-btn-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-fg);
+}
+
+.ah-btn-warn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.22);
+}
+
+.ah-btn-danger {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err-fg);
+}
+
+.ah-btn-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.ah-install-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+}
+
+.ah-install-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ah-install-row .ah-input {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.ah-trust-confirm {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+}
+
+.ah-trust-confirm--revoke {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+}
+
+.ah-trust-confirm-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ah-trust-sha {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-secondary);
+  word-break: break-all;
+  user-select: all;
+}
+
+.ah-trust-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .ah-summary-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -601,9 +731,10 @@ const PANEL_CSS = `
 
 .ah-addon-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px 16px;
   padding: 14px 16px;
   border-radius: 12px;
   background: var(--card-bg);
@@ -621,7 +752,7 @@ const PANEL_CSS = `
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 280px;
 }
 
 .ah-addon-top {
@@ -1084,6 +1215,27 @@ function applyShieldAttributes(el, extraNoTranslateAttributes, setAttrFn) {
   }
 }
 
+function resolveActionErrorReason(reason, t) {
+  switch (reason) {
+    case 'ERR_INVALID_GITHUB_URL':
+      return t.errInvalidGithubUrl;
+    case 'ERR_GITHUB_NOT_EXTENRA_PLUGIN':
+      return t.errNotExtenraPlugin;
+    case 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING':
+      return t.errPrebuiltMissing;
+    case 'ERR_GITHUB_REPO_NOT_FOUND':
+      return t.errGithubNotFound;
+    case 'ERR_HOST_VERSION_TOO_OLD':
+      return t.errHostVersionOld;
+    case 'ERR_SLOT_CONFLICT':
+      return t.errSlotConflict;
+    case 'ERR_TRUST_SHA_CHANGED':
+      return t.errTrustShaChanged;
+    default:
+      return reason || null;
+  }
+}
+
 function resolveRemoteReasonLabel(reason, t) {
   switch (reason) {
     case 'ERR_UNSUPPORTED_HOST_CAPABILITY':
@@ -1223,6 +1375,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
   let flashMessage = null;
   let flashTimer = null;
   let pendingToggleIds = new Set();
+  let pendingTrustIds = new Set();
+  let confirmTrustPluginId = null;
+  let confirmRevokePluginId = null;
+  let githubRepoInput = '';
+  let githubInstallBusy = false;
   let bridgeBusy = false;
   let rebuildBusy = false;
   let bridgeDraft = null;
@@ -1982,11 +2139,229 @@ function createHostSettingsUi(doc, win, opts = {}) {
     );
   }
 
+  function handleApproveAddon(addon, t) {
+    if (typeof hostBridge?.approveAddonTrust !== 'function' || pendingTrustIds.has(addon.pluginId)) {
+      return makeResolvedPromise(undefined);
+    }
+    pendingTrustIds.add(addon.pluginId);
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      pendingTrustIds.delete(addon.pluginId);
+      if (!disposed && isOpen) renderPanel();
+    };
+    const opts = addon.liveRendererSha256 ? { expectedRendererSha256: addon.liveRendererSha256 } : undefined;
+    return invokePromiseSafe(
+      () => hostBridge.approveAddonTrust(addon.pluginId, opts),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true) {
+          confirmTrustPluginId = null;
+          confirmRevokePluginId = null;
+          flashMessage = t.trustApprovedSuccess;
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.trustApproveError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.trustApproveError, err?.message);
+        finish();
+      }
+    );
+  }
+
+  function handleRevokeAddon(addon, t) {
+    if (typeof hostBridge?.revokeAddonTrust !== 'function' || pendingTrustIds.has(addon.pluginId)) {
+      return makeResolvedPromise(undefined);
+    }
+    pendingTrustIds.add(addon.pluginId);
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      pendingTrustIds.delete(addon.pluginId);
+      if (!disposed && isOpen) renderPanel();
+    };
+    return invokePromiseSafe(
+      () => hostBridge.revokeAddonTrust(addon.pluginId),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true) {
+          confirmRevokePluginId = null;
+          confirmTrustPluginId = null;
+          flashMessage = t.trustRevokedSuccess;
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.trustRevokeError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.trustRevokeError, err?.message);
+        finish();
+      }
+    );
+  }
+
+  function handleInstallFromGitHub(t) {
+    if (typeof hostBridge?.installAddonFromGitHub !== 'function' || githubInstallBusy) {
+      return makeResolvedPromise(undefined);
+    }
+    const cleanUrl = String(githubRepoInput || '').trim();
+    if (!cleanUrl) {
+      lastError = t.githubInstallEmpty;
+      renderPanel();
+      return makeResolvedPromise(undefined);
+    }
+    githubInstallBusy = true;
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      githubInstallBusy = false;
+      if (!disposed && isOpen) renderPanel();
+    };
+    return invokePromiseSafe(
+      () => hostBridge.installAddonFromGitHub(cleanUrl),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true) {
+          githubRepoInput = '';
+          if (res.requiresTrustApproval && res.pluginId) {
+            confirmTrustPluginId = res.pluginId;
+            confirmRevokePluginId = null;
+            flashMessage = t.githubInstallSuccessNeedsTrust;
+          } else {
+            flashMessage = t.githubInstallSuccessActive;
+          }
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.githubInstallError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.githubInstallError, err?.message);
+        finish();
+      }
+    );
+  }
+
   function createEl(tag, className, text) {
     const el = safeCreateElement(tag);
     if (className) el.className = className;
     if (text !== undefined && text !== null) el.textContent = String(text);
     return el;
+  }
+
+  function appendGitHubInstallCard(root, t) {
+    if (typeof hostBridge?.installAddonFromGitHub !== 'function') return;
+    const card = createEl('div', 'ah-install-card');
+    safeSetAttribute(card, 'data-ah-section', 'github-install');
+    safeAppendChild(card, createEl('h3', 'ah-sync-title', t.githubInstallTitle));
+    safeAppendChild(card, createEl('p', 'ah-sync-desc', t.githubInstallDesc));
+    const row = createEl('div', 'ah-install-row');
+    const urlInput = safeCreateElement('input');
+    urlInput.className = 'ah-input';
+    urlInput.type = 'url';
+    urlInput.value = githubRepoInput;
+    urlInput.disabled = githubInstallBusy;
+    safeSetAttribute(urlInput, 'placeholder', t.githubInstallPlaceholder);
+    safeSetAttribute(urlInput, 'aria-label', t.githubInstallTitle);
+    safeSetAttribute(urlInput, 'data-ah-github-url', '1');
+    onTrusted(urlInput, 'input', () => {
+      githubRepoInput = urlInput.value;
+    });
+    onTrusted(urlInput, 'keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Enter') {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        githubRepoInput = urlInput.value;
+        void handleInstallFromGitHub(t);
+      }
+    });
+    safeAppendChild(row, urlInput);
+    const installBtn = createEl(
+      'button',
+      'ah-btn ah-btn-primary',
+      githubInstallBusy ? t.githubInstalling : t.githubInstallBtn
+    );
+    safeSetAttribute(installBtn, 'type', 'button');
+    safeSetAttribute(installBtn, 'data-ah-github-install-btn', '1');
+    if (githubInstallBusy) safeSetAttribute(installBtn, 'aria-busy', 'true');
+    installBtn.disabled = githubInstallBusy;
+    onTrusted(installBtn, 'click', () => {
+      githubRepoInput = urlInput.value;
+      void handleInstallFromGitHub(t);
+    });
+    safeAppendChild(row, installBtn);
+    safeAppendChild(card, row);
+    safeAppendChild(root, card);
+  }
+
+  function buildTrustReviewStrip(addon, t) {
+    const isTrustPending = pendingTrustIds.has(addon.pluginId);
+    const box = createEl('div', 'ah-trust-confirm');
+    safeSetAttribute(box, 'data-ah-trust-confirm', addon.pluginId);
+    const titleText = addon.approvedRendererSha256 ? t.trustConfirmTitleChanged : t.trustConfirmTitleNew;
+    safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', titleText));
+    if (addon.liveRendererSha256) {
+      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererSha256}`));
+    }
+    const actionsRow = createEl('div', 'ah-trust-confirm-actions');
+    const confirmBtn = createEl(
+      'button',
+      'ah-btn ah-btn-warn',
+      isTrustPending ? t.approvingTrust : t.confirmApproveTrust
+    );
+    safeSetAttribute(confirmBtn, 'type', 'button');
+    safeSetAttribute(confirmBtn, 'data-ah-approve-confirm', addon.pluginId);
+    confirmBtn.disabled = isTrustPending;
+    onTrusted(confirmBtn, 'click', () => {
+      void handleApproveAddon(addon, t);
+    });
+    safeAppendChild(actionsRow, confirmBtn);
+    const cancelBtn = createEl('button', 'ah-btn', t.cancel);
+    safeSetAttribute(cancelBtn, 'type', 'button');
+    safeSetAttribute(cancelBtn, 'data-ah-approve-cancel', addon.pluginId);
+    cancelBtn.disabled = isTrustPending;
+    onTrusted(cancelBtn, 'click', () => {
+      confirmTrustPluginId = null;
+      renderPanel();
+    });
+    safeAppendChild(actionsRow, cancelBtn);
+    safeAppendChild(box, actionsRow);
+    return box;
+  }
+
+  function buildRevokeReviewStrip(addon, t) {
+    const isTrustPending = pendingTrustIds.has(addon.pluginId);
+    const box = createEl('div', 'ah-trust-confirm ah-trust-confirm--revoke');
+    safeSetAttribute(box, 'data-ah-revoke-confirm-box', addon.pluginId);
+    const actionsRow = createEl('div', 'ah-trust-confirm-actions');
+    const confirmBtn = createEl(
+      'button',
+      'ah-btn ah-btn-danger',
+      isTrustPending ? t.revokingTrust : t.confirmRevokeTrust
+    );
+    safeSetAttribute(confirmBtn, 'type', 'button');
+    safeSetAttribute(confirmBtn, 'data-ah-revoke-confirm', addon.pluginId);
+    confirmBtn.disabled = isTrustPending;
+    onTrusted(confirmBtn, 'click', () => {
+      void handleRevokeAddon(addon, t);
+    });
+    safeAppendChild(actionsRow, confirmBtn);
+    const cancelBtn = createEl('button', 'ah-btn', t.cancel);
+    safeSetAttribute(cancelBtn, 'type', 'button');
+    safeSetAttribute(cancelBtn, 'data-ah-revoke-cancel', addon.pluginId);
+    cancelBtn.disabled = isTrustPending;
+    onTrusted(cancelBtn, 'click', () => {
+      confirmRevokePluginId = null;
+      renderPanel();
+    });
+    safeAppendChild(actionsRow, cancelBtn);
+    safeAppendChild(box, actionsRow);
+    return box;
   }
 
   function createBadge(text, variant, withDot = false) {
@@ -2146,6 +2521,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     const renderedPageKeys = new Set();
 
+    appendGitHubInstallCard(root, t);
+
     safeAppendChild(root, createEl('h3', 'ah-section-title', t.sectionAddons));
     const addons = Array.isArray(lastState.addons) ? lastState.addons : [];
     if (addons.length === 0) {
@@ -2198,25 +2575,62 @@ function createHostSettingsUi(doc, win, opts = {}) {
         safeAppendChild(main, badges);
         safeAppendChild(card, main);
 
-        // Right control: Plugin Settings Page button(s) + Remote Web visibility toggle
+        // Right control: Plugin Settings Page button(s) + Trust Approve/Revoke + Remote Web visibility toggle
         const ctrl = createEl('div', 'ah-addon-control');
         const pluginPages = pagesByPlugin.get(addon.pluginId) || [];
-        if (pluginPages.length > 0 && settingsPageCoordinator && typeof settingsPageCoordinator.openSettingsPage === 'function') {
+        const canApprove =
+          addon.trustLevel === 'trusted' &&
+          addon.trustApproved === false &&
+          typeof hostBridge?.approveAddonTrust === 'function';
+        const canRevoke =
+          addon.trustLevel === 'trusted' &&
+          addon.trustApproved === true &&
+          typeof hostBridge?.revokeAddonTrust === 'function';
+        const hasSettingsBtns =
+          pluginPages.length > 0 && settingsPageCoordinator && typeof settingsPageCoordinator.openSettingsPage === 'function';
+        if (hasSettingsBtns || canApprove || canRevoke) {
           const actionRow = createEl('div', 'ah-addon-actions');
-          for (let j = 0; j < pluginPages.length; j += 1) {
-            const page = pluginPages[j];
-            const pageKey = `${addon.pluginId}:${page.id}`;
-            renderedPageKeys.add(pageKey);
-            const btnLabel = pluginPages.length === 1 ? t.openSettings : page.title;
-            const openBtn = createEl('button', 'ah-btn ah-btn-primary', btnLabel);
-            safeSetAttribute(openBtn, 'type', 'button');
-            safeSetAttribute(openBtn, 'title', page.title);
-            safeSetAttribute(openBtn, 'aria-label', page.title);
-            safeSetAttribute(openBtn, 'data-ah-settings-page', pageKey);
-            onTrusted(openBtn, 'click', () => {
-              settingsPageCoordinator.openSettingsPage(addon.pluginId, page.id);
+          if (hasSettingsBtns) {
+            for (let j = 0; j < pluginPages.length; j += 1) {
+              const page = pluginPages[j];
+              const pageKey = `${addon.pluginId}:${page.id}`;
+              renderedPageKeys.add(pageKey);
+              const btnLabel = pluginPages.length === 1 ? t.openSettings : page.title;
+              const openBtn = createEl('button', 'ah-btn ah-btn-primary', btnLabel);
+              safeSetAttribute(openBtn, 'type', 'button');
+              safeSetAttribute(openBtn, 'title', page.title);
+              safeSetAttribute(openBtn, 'aria-label', page.title);
+              safeSetAttribute(openBtn, 'data-ah-settings-page', pageKey);
+              onTrusted(openBtn, 'click', () => {
+                settingsPageCoordinator.openSettingsPage(addon.pluginId, page.id);
+              });
+              safeAppendChild(actionRow, openBtn);
+            }
+          }
+          if (canApprove) {
+            const isTrustPending = pendingTrustIds.has(addon.pluginId);
+            const appBtn = createEl('button', 'ah-btn ah-btn-warn', isTrustPending ? t.approvingTrust : t.approveTrust);
+            safeSetAttribute(appBtn, 'type', 'button');
+            safeSetAttribute(appBtn, 'data-ah-approve-trust', addon.pluginId);
+            appBtn.disabled = isTrustPending;
+            onTrusted(appBtn, 'click', () => {
+              confirmTrustPluginId = confirmTrustPluginId === addon.pluginId ? null : addon.pluginId;
+              confirmRevokePluginId = null;
+              renderPanel();
             });
-            safeAppendChild(actionRow, openBtn);
+            safeAppendChild(actionRow, appBtn);
+          } else if (canRevoke) {
+            const isTrustPending = pendingTrustIds.has(addon.pluginId);
+            const revBtn = createEl('button', 'ah-btn', isTrustPending ? t.revokingTrust : t.revokeTrust);
+            safeSetAttribute(revBtn, 'type', 'button');
+            safeSetAttribute(revBtn, 'data-ah-revoke-trust', addon.pluginId);
+            revBtn.disabled = isTrustPending;
+            onTrusted(revBtn, 'click', () => {
+              confirmRevokePluginId = confirmRevokePluginId === addon.pluginId ? null : addon.pluginId;
+              confirmTrustPluginId = null;
+              renderPanel();
+            });
+            safeAppendChild(actionRow, revBtn);
           }
           safeAppendChild(ctrl, actionRow);
         }
@@ -2250,6 +2664,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
           : resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
         safeAppendChild(ctrl, createEl('div', 'ah-toggle-hint', hintText));
         safeAppendChild(card, ctrl);
+
+        if (addon.trustLevel === 'trusted' && addon.trustApproved === false && confirmTrustPluginId === addon.pluginId) {
+          safeAppendChild(card, buildTrustReviewStrip(addon, t));
+        } else if (addon.trustLevel === 'trusted' && addon.trustApproved === true && confirmRevokePluginId === addon.pluginId) {
+          safeAppendChild(card, buildRevokeReviewStrip(addon, t));
+        }
 
         safeAppendChild(list, card);
       }

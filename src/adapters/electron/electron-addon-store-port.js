@@ -26,6 +26,7 @@ const {
   loadRawManifestsFromDir,
   collectExecutableAddons,
 } = require('./host-loader-builder');
+const { installAddonFromGitHub } = require('../../runtime/main/github-addon-installer');
 
 function isDirectChildOfDir(dirPath, candidatePath) {
   const resolvedDir = path.resolve(dirPath);
@@ -174,6 +175,43 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
         }
         return { ok: true, removed: true, removedCount: toDelete.size, pluginId };
+      } finally {
+        releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+      }
+    },
+
+    async installFromGitHub(
+      ctx,
+      repoUrl,
+      {
+        ref = null,
+        hostVersion = pkg.version,
+        strictTrustPolicy = true,
+        httpsModule = null,
+        fetchJson = null,
+        fetchBuffer = null,
+      } = {}
+    ) {
+      const { activeProfile, paths } = ctx;
+      const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
+      if (!lockRes.ok) {
+        return { ok: false, reason: lockRes.code, error: lockRes.error };
+      }
+      try {
+        return await installAddonFromGitHub({
+          repoUrl,
+          ref,
+          addonsDir: paths.ADDONS_DIR,
+          pluginsRootDir: paths.PLUGINS_ROOT_DIR,
+          profile: activeProfile || {},
+          hostVersion,
+          strictTrustPolicy,
+          fsPort: activeFsPort,
+          httpsModule,
+          fetchJson,
+          fetchBuffer,
+          loadRawManifests: loadRawManifestsFromDir,
+        });
       } finally {
         releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
       }

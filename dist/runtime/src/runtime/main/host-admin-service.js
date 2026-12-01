@@ -20,7 +20,13 @@ const { parseSafeJson } = require('../shared/safe-json');
 const { BOOKMARKLET_MAX_RUNNABLE_CHARS } = require('../shared/constants');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
-const { readVerifiedRendererScript, sha256Hex } = require('./trust-verifier');
+const {
+  readVerifiedRendererScript,
+  sha256Hex,
+  loadTrustPolicyFile,
+  snapshotPluginBundleInMemory,
+} = require('./trust-verifier');
+const { installAddonFromGitHub: defaultInstallAddonFromGitHub } = require('./github-addon-installer');
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const MAX_REMOTE_PREFS_BYTES = 65536;
@@ -712,11 +718,12 @@ function isOfflineConfigBridgeManifest(manifest, remoteProfileId) {
 }
 
 function createHostAdminService({
-  hostVersion = '3.1.0',
+  hostVersion = '3.6.0',
   buildSha8 = 'dev',
   profile = {},
   addonsDir = null,
   pluginsRootDir = null,
+  trustPolicyPath = null,
   remotePrefsPath = null,
   hostPrefsPath = null,
   remoteDistDir = null,
@@ -733,11 +740,17 @@ function createHostAdminService({
   planDesktopAddons = () => ({ active: [], disabled: [], rejected: [] }),
   readCurrentPolicy = () => ({ schemaVersion: 1, approved: {} }),
   getLifecycleStates = () => ({}),
+  onPolicyOrAddonsChanged = null,
+  githubInstaller = null,
+  httpsModule = null,
   remoteBridgeServer = null,
   runBuildRemote = null,
   writeClipboardText = null,
   recordDiag = () => {},
 } = {}) {
+  const effectiveTrustPolicyPath =
+    trustPolicyPath ||
+    (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), 'trust-policy.json') : null);
   const effectiveRemotePrefsPath =
     remotePrefsPath ||
     (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_REMOTE_PREFS_FILENAME) : null);
@@ -827,9 +840,13 @@ function createHostAdminService({
       let trustRejectReason = null;
       let liveRendererSha256 = null;
       const candidateAddon = desktopActive || remoteActiveById.get(pluginId) || null;
-      const rendererScript = candidateAddon && candidateAddon.resolvedEntries ? candidateAddon.resolvedEntries.rendererScript : null;
+      const rendererScript =
+        (candidateAddon && candidateAddon.resolvedEntries ? candidateAddon.resolvedEntries.rendererScript : null) ||
+        (pluginsRootDir && activeManifest && activeManifest.entry && activeManifest.entry.rendererScript
+          ? path.resolve(pluginsRootDir, pluginId, activeManifest.entry.rendererScript)
+          : null);
       if (trustLevel === 'trusted') {
-        if (rendererScript && fs.existsSync(rendererScript)) {
+        if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
           const verified = readVerifiedRendererScript(rendererScript, activeManifest, policy, {
             strictTrustPolicy,
           });
@@ -840,7 +857,7 @@ function createHostAdminService({
           trustApproved = Boolean(policy && policy.approved && policy.approved[pluginId]);
           if (!trustApproved) trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
         }
-      } else if (rendererScript && fs.existsSync(rendererScript)) {
+      } else if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
         try {
           liveRendererSha256 = sha256Hex(fs.readFileSync(rendererScript));
         } catch (_hashErr) {
@@ -894,6 +911,8 @@ function createHostAdminService({
         });
       }
 
+      const approvedEntry =
+        policy && policy.approved && typeof policy.approved[pluginId] === 'object' ? policy.approved[pluginId] : null;
       addons.push({
         pluginId,
         displayName,
@@ -901,6 +920,11 @@ function createHostAdminService({
         loadOrder,
         trustLevel,
         trustApproved,
+        trustRejectReason,
+        liveRendererSha256,
+        approvedRendererSha256: (approvedEntry && approvedEntry.rendererSha256) || null,
+        approvedVersion: (approvedEntry && approvedEntry.version) || null,
+        hasMainHook: Boolean(activeManifest.entry && activeManifest.entry.mainHookScript),
         capabilities,
         hasSettingsBridge,
         hasConfigBridge,
@@ -1262,6 +1286,226 @@ function createHostAdminService({
     return { ok: true, reason: null, pluginId: cleanId, approvals: norm };
   }
 
+  function findRegisteredManifestForPlugin(cleanId) {
+    if (addonsDir) {
+      const candidatePath = path.join(addonsDir, `${cleanId}.json`);
+      if (isRegularNonSymlinkFile(candidatePath)) {
+        try {
+          const parsed = parseSafeJson(fs.readFileSync(candidatePath, 'utf8'));
+          if (parsed && parsed.pluginId === cleanId) return parsed;
+        } catch (_err) {
+          return { __invalidJson: true };
+        }
+      }
+    }
+    const rawEntries = loadRawManifests(addonsDir) || [];
+    for (let i = 0; i < rawEntries.length; i += 1) {
+      const m = rawEntries[i] && rawEntries[i].manifest;
+      if (m && m.pluginId === cleanId) return m;
+    }
+    return null;
+  }
+
+  async function notifyPolicyOrAddonsChanged() {
+    if (typeof onPolicyOrAddonsChanged !== 'function') return false;
+    try {
+      await onPolicyOrAddonsChanged();
+      return true;
+    } catch (err) {
+      recordDiag('warn', 'POLICY_CHANGE_NOTIFY_ERR', err && err.message ? err.message : String(err));
+      return false;
+    }
+  }
+
+  async function approveAddonTrust(pluginId, opts = {}) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
+      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', state: getState() };
+    }
+    const cleanId = pluginId.trim();
+    if (!effectiveTrustPolicyPath) {
+      return { ok: false, reason: 'ERR_TRUST_POLICY_PATH_UNCONFIGURED', state: getState() };
+    }
+
+    const activeManifest = findRegisteredManifestForPlugin(cleanId);
+    if (!activeManifest) {
+      return { ok: false, reason: 'ERR_MANIFEST_NOT_REGISTERED', pluginId: cleanId, state: getState() };
+    }
+    if (activeManifest.__invalidJson) {
+      return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON', pluginId: cleanId, state: getState() };
+    }
+    if (!pluginsRootDir || !isRegularNonSymlinkDir(pluginsRootDir)) {
+      return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId: cleanId, state: getState() };
+    }
+
+    const pluginRoot = path.join(pluginsRootDir, cleanId);
+    if (!isRegularNonSymlinkDir(pluginRoot)) {
+      return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId: cleanId, state: getState() };
+    }
+    let realPluginsRoot;
+    let realPluginRoot;
+    try {
+      realPluginsRoot = fs.realpathSync(pluginsRootDir);
+      realPluginRoot = fs.realpathSync(pluginRoot);
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId: cleanId, state: getState() };
+    }
+    const relPlugin = path.relative(realPluginsRoot, realPluginRoot);
+    if (!relPlugin || relPlugin.startsWith('..') || path.isAbsolute(relPlugin) || relPlugin.includes(path.sep)) {
+      return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPE', pluginId: cleanId, state: getState() };
+    }
+
+    const entry = activeManifest.entry && typeof activeManifest.entry === 'object' ? activeManifest.entry : {};
+    let rendererSha256 = null;
+    if (entry.rendererScript) {
+      const rendererPath = resolveSafeChildPath(realPluginRoot, String(entry.rendererScript).replace(/^\.\//, ''));
+      if (!rendererPath || !isRegularNonSymlinkFile(rendererPath)) {
+        return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: getState() };
+      }
+      let realRendererPath;
+      try {
+        realRendererPath = fs.realpathSync(rendererPath);
+      } catch (_err) {
+        return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: getState() };
+      }
+      const relRenderer = path.relative(realPluginRoot, realRendererPath);
+      if (!relRenderer || relRenderer.startsWith('..') || path.isAbsolute(relRenderer)) {
+        return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId: cleanId, state: getState() };
+      }
+      rendererSha256 = sha256Hex(fs.readFileSync(realRendererPath));
+    }
+
+    const expectedSha = opts && typeof opts.expectedRendererSha256 === 'string' ? opts.expectedRendererSha256.trim() : '';
+    if (expectedSha && expectedSha !== rendererSha256) {
+      return {
+        ok: false,
+        reason: 'ERR_TRUST_SHA_CHANGED',
+        pluginId: cleanId,
+        liveRendererSha256: rendererSha256,
+        state: getState(),
+      };
+    }
+
+    let mainHookBundleSha256 = null;
+    if (entry.mainHookScript) {
+      try {
+        mainHookBundleSha256 = snapshotPluginBundleInMemory(realPluginRoot).bundleSha256;
+      } catch (err) {
+        return {
+          ok: false,
+          reason: 'ERR_MAIN_HOOK_SNAPSHOT_FAILED',
+          error: err && err.message ? err.message : String(err),
+          state: getState(),
+        };
+      }
+    }
+
+    const loaded = loadTrustPolicyFile(effectiveTrustPolicyPath);
+    if (!loaded.ok) {
+      return { ok: false, reason: loaded.reason, error: loaded.error, state: getState() };
+    }
+    const policy = loaded.policy || { schemaVersion: 1, approved: {} };
+    const record = {
+      pluginId: cleanId,
+      version: activeManifest.version || '0.0.0',
+      rendererSha256,
+      mainHookBundleSha256,
+      approvedAt: new Date().toISOString(),
+    };
+    const nextPolicy = {
+      schemaVersion: 1,
+      approved: {
+        ...(policy.approved || {}),
+        [cleanId]: record,
+      },
+    };
+    const writeRes = writeJsonFileAtomic(effectiveTrustPolicyPath, nextPolicy, {
+      maxBytes: 512 * 1024,
+      tmpPrefix: 'trust-policy',
+      errPrefix: 'ERR_TRUST_POLICY',
+    });
+    if (!writeRes.ok) {
+      return { ok: false, reason: writeRes.reason, state: getState() };
+    }
+
+    const activatedLive = await notifyPolicyOrAddonsChanged();
+    return {
+      ok: true,
+      reason: null,
+      pluginId: cleanId,
+      record,
+      activatedLive,
+      state: getState(),
+    };
+  }
+
+  async function revokeAddonTrust(pluginId) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
+      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', state: getState() };
+    }
+    const cleanId = pluginId.trim();
+    if (!effectiveTrustPolicyPath) {
+      return { ok: false, reason: 'ERR_TRUST_POLICY_PATH_UNCONFIGURED', state: getState() };
+    }
+    const loaded = loadTrustPolicyFile(effectiveTrustPolicyPath);
+    if (!loaded.ok) {
+      return { ok: false, reason: loaded.reason, error: loaded.error, state: getState() };
+    }
+    const policy = loaded.policy || { schemaVersion: 1, approved: {} };
+    const existed = Object.prototype.hasOwnProperty.call(policy.approved || {}, cleanId);
+    if (existed) {
+      const nextApproved = { ...(policy.approved || {}) };
+      delete nextApproved[cleanId];
+      const writeRes = writeJsonFileAtomic(
+        effectiveTrustPolicyPath,
+        { schemaVersion: 1, approved: nextApproved },
+        { maxBytes: 512 * 1024, tmpPrefix: 'trust-policy', errPrefix: 'ERR_TRUST_POLICY' }
+      );
+      if (!writeRes.ok) {
+        return { ok: false, reason: writeRes.reason, state: getState() };
+      }
+    }
+    await notifyPolicyOrAddonsChanged();
+    return { ok: true, reason: null, pluginId: cleanId, revoked: existed, state: getState() };
+  }
+
+  let githubInstallInFlight = null;
+  async function installAddonFromGitHub(repoUrl, opts = {}) {
+    if (githubInstallInFlight) {
+      return { ok: false, reason: 'ERR_GITHUB_INSTALL_BUSY', state: getState() };
+    }
+    const installerFn = typeof githubInstaller === 'function' ? githubInstaller : defaultInstallAddonFromGitHub;
+    githubInstallInFlight = (async () => {
+      try {
+        const res = await installerFn({
+          repoUrl,
+          ref: opts && typeof opts.ref === 'string' ? opts.ref : null,
+          addonsDir,
+          pluginsRootDir,
+          profile,
+          hostVersion,
+          strictTrustPolicy,
+          fsPort,
+          httpsModule,
+          loadRawManifests,
+          recordDiag,
+        });
+        if (res && res.ok && res.trustLevel !== 'trusted') {
+          await notifyPolicyOrAddonsChanged();
+        }
+        return { ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }), state: getState() };
+      } catch (err) {
+        return {
+          ok: false,
+          reason: (err && err.message) || 'ERR_GITHUB_INSTALL_FAILED',
+          state: getState(),
+        };
+      } finally {
+        githubInstallInFlight = null;
+      }
+    })();
+    return githubInstallInFlight;
+  }
+
   return Object.freeze({
     getState,
     getHostLocale,
@@ -1273,6 +1517,9 @@ function createHostAdminService({
     rotateRemoteBridgeToken,
     copyRemotePairingCode,
     rebuildRemoteBundle,
+    approveAddonTrust,
+    revokeAddonTrust,
+    installAddonFromGitHub,
     getRemotePrefsPath: () => effectiveRemotePrefsPath,
     getHostPrefsPath: () => effectiveHostPrefsPath,
   });
