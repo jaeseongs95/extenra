@@ -963,6 +963,7 @@ test('TC-V380-SETTINGS-01: native Settings host hides floating pill, injects Set
     ],
   });
   assert.equal(boot.ok, true);
+  boot.controller.setHostLocale('ko');
 
   const shadowRoot = boot.controller.drawerUi.shadowRoot;
   const pillBtn = shadowRoot.querySelector('.rah-pill');
