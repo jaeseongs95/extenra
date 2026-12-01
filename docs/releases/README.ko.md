@@ -6,6 +6,7 @@
 
 | 버전 | 배포일 | 핵심 요약 |
 | --- | --- | --- |
+| [v3.7.1](RELEASE_NOTES_v3.7.1.md) | 2026-12-01 | Windows 파일 시스템 잠금(`ENOTEMPTY`/`EBUSY`)에 대응하는 원자적 플러그인 디렉터리 교체 및 재시도 정리 |
 | [v3.7.0](RELEASE_NOTES_v3.7.0.md) | 2026-12-01 | 신뢰 자산 검증 기반 호스트 자체 업데이터, 플러그인 자동 업데이트, `ctx.updates` API 및 엄격 GitHub 설치 검증 |
 | [v3.6.0](RELEASE_NOTES_v3.6.0.md) | 2026-12-01 | 데스크톱 애드온 관리 화면 내 신뢰 승인·해제 UI 및 의존성 없는 GitHub 저장소 설치 기능 |
 | [v3.5.0](RELEASE_NOTES_v3.5.0.md) | 2026-12-01 | `AddonContextV3` API 확장(`configBridge` 백업, `AbortSignal`, 호스트 브리지 상태, 공통 유틸리티) |

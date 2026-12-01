@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.7.1](RELEASE_NOTES_v3.7.1.md) | 2026-12-01 | Windows-resilient atomic directory swap and retryable cleanup for plugin & host updates |
 | [v3.7.0](RELEASE_NOTES_v3.7.0.md) | 2026-12-01 | Trusted-asset host self-updater, plugin auto-updates, `ctx.updates` API, and strict GitHub install verification |
 | [v3.6.0](RELEASE_NOTES_v3.6.0.md) | 2026-12-01 | In-screen trust approval/revocation UI and zero-dependency GitHub repository addon installer |
 | [v3.5.0](RELEASE_NOTES_v3.5.0.md) | 2026-12-01 | Expanded `AddonContextV3` APIs (`configBridge` backups, `AbortSignal`, host-bridge state, utilities) |
