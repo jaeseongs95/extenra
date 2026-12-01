@@ -268,12 +268,19 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
     ]);
     const builtRenderer = Buffer.from('module.exports = function mount() {};\n', 'utf8');
 
+    const testAcmePolicy = {
+      trustedOwners: ['acme'],
+      requireImmutableRelease: false,
+      allowUnverifiedBranchTarball: true,
+    };
+
     const resTrusted = await installAddonFromGitHub({
       repoUrl: 'https://github.com/acme/gh-trusted-repo',
       addonsDir,
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
       hostVersion: '3.6.0',
+      trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async (url) => {
         if (url.endsWith('/releases/latest')) {
           return {
@@ -319,6 +326,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
       hostVersion: '3.6.0',
+      trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async () => ({
         ok: true,
         status: 200,
@@ -355,6 +363,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
       hostVersion: '3.6.0',
+      trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async (url) => {
         if (url.endsWith('/releases/latest')) return { ok: false, status: 404, reason: 'ERR_GITHUB_REPO_NOT_FOUND', data: null };
         return { ok: true, status: 200, data: { default_branch: 'develop' } };
@@ -374,6 +383,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       repoUrl: 'acme/not-extenra@main',
       addonsDir,
       pluginsRootDir,
+      trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async () => ({ ok: false, status: 404, data: null }),
       fetchBuffer: async () => ({ ok: true, status: 200, buffer: nonExtenraTar }),
     });
@@ -385,6 +395,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       addonsDir,
       pluginsRootDir,
       hostVersion: '3.6.0',
+      trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async () => ({ ok: false, status: 404, data: null }),
       fetchBuffer: async () => ({ ok: true, status: 200, buffer: missingBundleTar }),
     });
@@ -406,6 +417,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
       hostVersion: '3.6.0',
+      trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async () => ({ ok: false, status: 404, data: null }),
       fetchBuffer: async () => ({ ok: true, status: 200, buffer: tarJunc }),
     });
@@ -863,6 +875,7 @@ test('TC-V36-CLI-01: CLI --install-github delegates to AddonStorePort.installFro
       {
         ref: 'v1.0.0',
         hostVersion: '3.6.0',
+        trustedSourcesPolicy: { trustedOwners: ['acme'] },
         fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v1.0.0', assets: [] } }),
         fetchBuffer: async () => ({ ok: true, status: 200, buffer: tar }),
       }

@@ -31,6 +31,10 @@ Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifes
 | `clipboard` | Capability-checked clipboard write helper (`writeText(text)`) |
 | `files` | Clean browser text file export/import helpers (`exportText(opts)`, `importText(opts)`) |
 | `security` | Shared token/credential text redaction helper (`redactText(text)`) |
+| `updates` | Self-scoped update status & verification API (`getStatus()`, `check()`, `requestUpdate()`, `onStatusChange(cb)`); on Desktop delegates to trusted-source verification & staging, on Remote Web returns `supported: false` (`ERR_UPDATE_DESKTOP_ONLY`) |
+
+### `AddonManifest.v3` Optional Update Metadata
+Plugins may optionally declare a top-level `update` object (`{ github: "owner/repo", assetName?: "bundle.tar.gz", checksumAsset?: "SHA256SUMS.txt", channel?: "stable" | "prerelease" }`) in `AddonManifest.v3` so the host can resolve a repository source prior to explicit user binding (subject to `trusted-sources.json`).
 
 ### Capability-Gated Namespaces
 

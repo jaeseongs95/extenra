@@ -293,6 +293,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   const pluginSettingsSnapshots = new _Map(); // pluginId -> frozen snapshot
   const pluginSettingsListeners = new _Map(); // pluginId -> Set<Function>
   const pluginSecretsListeners = new _Map(); // pluginId -> Set<Function>
+  const pluginUpdateListeners = new _Map(); // pluginId -> Set<Function>
   const pluginConfigScopes = new _Map(); // pluginId -> Map<scopeId, { scopeId, access, maxBytes }>
   const pluginV3Contexts = new _Map(); // pluginId -> AddonContextV3
   const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (S-1 CSP-safe two-phase execution)
@@ -571,6 +572,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (secretsSubs) {
         _SetClear(secretsSubs);
         _MapDelete(pluginSecretsListeners, pluginId);
+      }
+      const updateSubs = _MapGet(pluginUpdateListeners, pluginId);
+      if (updateSubs) {
+        _SetClear(updateSubs);
+        _MapDelete(pluginUpdateListeners, pluginId);
       }
       return true;
     } finally {
@@ -1044,6 +1050,24 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
     };
 
+    const onUpdateStatusChangeFn = (callback) => {
+      assertActive();
+      if (typeof callback !== 'function') {
+        throw new _Error('ERR_INVALID_UPDATE_LISTENER');
+      }
+      let subs = _MapGet(pluginUpdateListeners, pluginId);
+      if (!subs) {
+        subs = new _Set();
+        _MapSet(pluginUpdateListeners, pluginId, subs);
+      }
+      _SetAdd(subs, callback);
+      const unsub = () => {
+        _SetDelete(subs, callback);
+      };
+      addPluginDisposer(pluginId, unsub);
+      return unsub;
+    };
+
     const openHostBridgeDialogFn = () => {
       assertActive();
       if (typeof hostBridgeDialogOpener !== 'function') {
@@ -1218,6 +1242,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       saveSettings: saveSettingsFn,
       onSecretsChange: onSecretsChangeFn,
       emitSecretsChange: emitSecretsChangeFn,
+      onUpdateStatusChange: onUpdateStatusChangeFn,
       openHostBridgeDialog: openHostBridgeDialogFn,
       assertActive,
       addDisposer: (fn) => addPluginDisposer(pluginId, fn),
@@ -1440,6 +1465,53 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
   }
 
+  function pushUpdateStatus(payload, token) {
+    assertHostToken(token);
+    if (!booted) return 0;
+    const rawState = payload && typeof payload === 'object' && payload.state && typeof payload.state === 'object'
+      ? payload.state
+      : {};
+    const hostInfo = rawState.host && typeof rawState.host === 'object' ? rawState.host : null;
+    const pluginsMap = rawState.plugins && typeof rawState.plugins === 'object' ? rawState.plugins : {};
+    let delivered = 0;
+
+    _MapForEach(pluginUpdateListeners, (subs, pid) => {
+      if (!subs || _SetSize(subs) === 0) return;
+      const selfPluginInfo = _ObjectHasOwn(pluginsMap, pid) ? pluginsMap[pid] : null;
+      const ev = deepFreezeClone({
+        kind: payload && typeof payload.kind === 'string' ? payload.kind : 'updates-checked',
+        pluginId: pid,
+        plugin: selfPluginInfo || null,
+        host: hostInfo
+          ? {
+              currentVersion: hostInfo.currentVersion || hostVersion,
+              latestVersion: hostInfo.latestVersion || hostVersion,
+              updateAvailable: Boolean(hostInfo.updateAvailable),
+              restartRequired: Boolean(hostInfo.restartRequired),
+              stagedVersion: hostInfo.stagedVersion || null,
+            }
+          : null,
+      });
+      const cbs = [];
+      _SetForEach(subs, (cb) => {
+        _ArrayPush(cbs, cb);
+      });
+      for (let i = 0; i < cbs.length; i += 1) {
+        delivered += 1;
+        try {
+          const ret = cbs[i](ev);
+          observeAsyncValue(ret, undefined, (err) => {
+            reportPluginError(pid, err && err.message ? err.message : _String(err));
+            return undefined;
+          });
+        } catch (err) {
+          reportPluginError(pid, err && err.message ? err.message : _String(err));
+        }
+      }
+    });
+    return delivered;
+  }
+
   function emitHostEvent(topic, payload, token) {
     assertHostToken(token);
     if (!booted || !eventBus || typeof eventBus.emit !== 'function') {
@@ -1457,6 +1529,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     createPluginHandle,
     stagePluginHandle,
     pushPluginSettings,
+    pushUpdateStatus,
     emitHostEvent,
     consumeStagedHandle,
     runStagedPlugin,

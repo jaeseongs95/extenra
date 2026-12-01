@@ -41,6 +41,14 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'approveAddonTrust',
   'revokeAddonTrust',
   'installAddonFromGitHub',
+  'checkHostUpdates',
+  'applyHostUpdate',
+  'applyPluginUpdate',
+  'bindPluginUpdateSource',
+  'updateTrustedSources',
+  'getPluginUpdateStatus',
+  'checkPluginUpdate',
+  'requestPluginUpdate',
   'getRemoteBridgeStatus',
   'netFetch',
   'abortNetFetch',
@@ -107,6 +115,22 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.revokeAddonTrust === 'function' ? candidate.revokeAddonTrust : null;
   const fnInstallAddonFromGitHub =
     typeof candidate.installAddonFromGitHub === 'function' ? candidate.installAddonFromGitHub : null;
+  const fnCheckHostUpdates =
+    typeof candidate.checkHostUpdates === 'function' ? candidate.checkHostUpdates : null;
+  const fnApplyHostUpdate =
+    typeof candidate.applyHostUpdate === 'function' ? candidate.applyHostUpdate : null;
+  const fnApplyPluginUpdate =
+    typeof candidate.applyPluginUpdate === 'function' ? candidate.applyPluginUpdate : null;
+  const fnBindPluginUpdateSource =
+    typeof candidate.bindPluginUpdateSource === 'function' ? candidate.bindPluginUpdateSource : null;
+  const fnUpdateTrustedSources =
+    typeof candidate.updateTrustedSources === 'function' ? candidate.updateTrustedSources : null;
+  const fnGetPluginUpdateStatus =
+    typeof candidate.getPluginUpdateStatus === 'function' ? candidate.getPluginUpdateStatus : null;
+  const fnCheckPluginUpdate =
+    typeof candidate.checkPluginUpdate === 'function' ? candidate.checkPluginUpdate : null;
+  const fnRequestPluginUpdate =
+    typeof candidate.requestPluginUpdate === 'function' ? candidate.requestPluginUpdate : null;
   const fnGetRemoteBridgeStatus =
     typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
   const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
@@ -218,6 +242,46 @@ function wrapHostBridgePort(candidate) {
   if (fnInstallAddonFromGitHub) {
     wrapped.installAddonFromGitHub = function installAddonFromGitHub(repoUrl, opts) {
       return _ReflectApply(fnInstallAddonFromGitHub, candidate, [repoUrl, opts]);
+    };
+  }
+  if (fnCheckHostUpdates) {
+    wrapped.checkHostUpdates = function checkHostUpdates(opts) {
+      return _ReflectApply(fnCheckHostUpdates, candidate, [opts]);
+    };
+  }
+  if (fnApplyHostUpdate) {
+    wrapped.applyHostUpdate = function applyHostUpdate(opts) {
+      return _ReflectApply(fnApplyHostUpdate, candidate, [opts]);
+    };
+  }
+  if (fnApplyPluginUpdate) {
+    wrapped.applyPluginUpdate = function applyPluginUpdate(pluginId, opts) {
+      return _ReflectApply(fnApplyPluginUpdate, candidate, [pluginId, opts]);
+    };
+  }
+  if (fnBindPluginUpdateSource) {
+    wrapped.bindPluginUpdateSource = function bindPluginUpdateSource(pluginId, repoUrl) {
+      return _ReflectApply(fnBindPluginUpdateSource, candidate, [pluginId, repoUrl]);
+    };
+  }
+  if (fnUpdateTrustedSources) {
+    wrapped.updateTrustedSources = function updateTrustedSources(patch) {
+      return _ReflectApply(fnUpdateTrustedSources, candidate, [patch]);
+    };
+  }
+  if (fnGetPluginUpdateStatus) {
+    wrapped.getPluginUpdateStatus = function getPluginUpdateStatus(pluginId) {
+      return _ReflectApply(fnGetPluginUpdateStatus, candidate, [pluginId]);
+    };
+  }
+  if (fnCheckPluginUpdate) {
+    wrapped.checkPluginUpdate = function checkPluginUpdate(pluginId) {
+      return _ReflectApply(fnCheckPluginUpdate, candidate, [pluginId]);
+    };
+  }
+  if (fnRequestPluginUpdate) {
+    wrapped.requestPluginUpdate = function requestPluginUpdate(pluginId) {
+      return _ReflectApply(fnRequestPluginUpdate, candidate, [pluginId]);
     };
   }
   if (fnGetRemoteBridgeStatus) {

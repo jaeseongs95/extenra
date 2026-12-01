@@ -25,6 +25,9 @@ const hostLoaderBuilder = require('./adapters/electron/host-loader-builder');
 const antigravityProfile = require('./profiles/antigravity');
 const antigravityRemoteWebProfile = require('./profiles/antigravity-remote-web');
 const remoteWebAdapter = require('./adapters/remote-web');
+const trustedAssetVerifier = require('./runtime/main/trusted-asset-verifier');
+const hostSelfUpdater = require('./runtime/main/host-self-updater');
+const updateManager = require('./runtime/main/update-manager');
 const cliFactory = require('./cli/main');
 
 // NB3: Lazy default CLI app factory (zero side effects or eager instantiation at module import time)
@@ -67,6 +70,9 @@ module.exports = {
   ...antigravityProfile,
   ...antigravityRemoteWebProfile,
   ...remoteWebAdapter,
+  ...trustedAssetVerifier,
+  ...hostSelfUpdater,
+  ...updateManager,
   ...cliFactory,
   getDefaultCliApp,
   loadHostProfileFromFile: (...args) => getDefaultCliApp().loadHostProfileFromFile(...args),

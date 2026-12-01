@@ -302,6 +302,8 @@ function createTestHost({
   onConfigScopeRefresh = null,
   onConfigScopeAction = null,
   initialSettings = {},
+  updateState = {},
+  onPluginUpdateRequest = null,
 } = {}) {
   const effectiveSurface = surface === 'remote-web' ? 'remote-web' : 'desktop';
   const hasLiveRemoteBridge = effectiveSurface === 'remote-web' && remoteBridgeConnected === true;
@@ -311,6 +313,8 @@ function createTestHost({
   const scopeStore = new Map(Object.entries(configScopes || {}));
   const backupStore = new Map(); // scopeId -> Array<{ fileName, sizeBytes, modifiedAt, data }>
   const settingsStore = new Map(Object.entries(initialSettings || {}));
+  const pluginUpdatesStore = new Map(Object.entries(updateState || {}));
+  const pluginVersions = new Map();
   const secretsBindings = new Map(); // pluginId -> { maxKeys, maxBytes, allowRead }
   const secretsStore = new Map(); // pluginId -> Map<key, value>
   const abortedNetRequests = new Set();
@@ -523,6 +527,53 @@ function createTestHost({
       }
       return Promise.resolve({ ok: false, reason: 'ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED' });
     },
+    ...(effectiveSurface === 'desktop'
+      ? {
+          getPluginUpdateStatus: (pid) => {
+            const curVer = pluginVersions.get(pid) || null;
+            const rec = pluginUpdatesStore.get(pid) || {};
+            return Promise.resolve({
+              ok: true,
+              supported: true,
+              pluginId: pid,
+              currentVersion: rec.currentVersion || curVer,
+              latestVersion: rec.latestVersion || curVer,
+              updateAvailable: Boolean(rec.updateAvailable),
+              releaseTag: rec.releaseTag || null,
+              releaseUrl: rec.releaseUrl || null,
+              publishedAt: rec.publishedAt || null,
+              source: rec.source || null,
+              trustedSource: rec.trustedSource !== false,
+              reason: rec.reason || null,
+              checkedAt: rec.checkedAt || null,
+              pendingTrustApproval: Boolean(rec.pendingTrustApproval),
+              host: rec.host || {
+                currentVersion: hostVersion,
+                latestVersion: hostVersion,
+                updateAvailable: false,
+                restartRequired: false,
+                stagedVersion: null,
+              },
+            });
+          },
+          checkPluginUpdate: (pid) => hostBridge.getPluginUpdateStatus(pid),
+          requestPluginUpdate: async (pid) => {
+            if (typeof onPluginUpdateRequest === 'function') {
+              const res = await onPluginUpdateRequest(pid);
+              return { ok: true, supported: true, applied: false, pluginId: pid, ...(res || {}) };
+            }
+            const cur = pluginUpdatesStore.get(pid) || {};
+            return {
+              ok: Boolean(cur.updateAvailable),
+              supported: true,
+              applied: Boolean(cur.updateAvailable),
+              pluginId: pid,
+              version: cur.latestVersion || pluginVersions.get(pid) || null,
+              reason: cur.updateAvailable ? null : 'ERR_ALREADY_UP_TO_DATE',
+            };
+          },
+        }
+      : {}),
   };
 
   kernel.boot({
@@ -541,6 +592,7 @@ function createTestHost({
 
   async function mountPlugin(manifest, setupFn) {
     const pluginId = manifest.pluginId;
+    pluginVersions.set(pluginId, manifest.version || '1.0.0');
     const isTrusted = manifest.trustLevel === 'trusted';
     const cbScopes =
       (manifest.permissions && manifest.permissions.configBridge && manifest.permissions.configBridge.scopes) ||
@@ -594,6 +646,15 @@ function createTestHost({
     getSectionActions: () => kernel.listSectionActions(),
     invokeSectionAction: (pluginId, actionId, clickEv) => kernel.invokeSectionAction(pluginId, actionId, clickEv, hostToken),
     getSettingsPages: () => kernel.listSettingsPages(),
+    emitUpdateStatus(pluginId, status = {}) {
+      const next = {
+        ...(pluginUpdatesStore.get(pluginId) || {}),
+        ...(status || {}),
+        pluginId,
+      };
+      pluginUpdatesStore.set(pluginId, next);
+      kernel.pushUpdateStatus({ kind: 'plugin-update-status', state: { plugins: { [pluginId]: next } } }, hostToken);
+    },
   });
 }
 

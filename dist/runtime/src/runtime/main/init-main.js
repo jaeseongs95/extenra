@@ -28,6 +28,12 @@ const { createNetFetchBroker } = require('./net-fetch-broker');
 const { DEFAULT_SECRETS_VAULT_FILENAME, createSecretsVault } = require('./secrets-vault');
 const { createPluginStorageStore } = require('./plugin-storage-store');
 const { DEFAULT_REMOTE_BRIDGE_FILENAME, createRemoteBridgeServer } = require('./remote-bridge-server');
+const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('./trusted-asset-verifier');
+const {
+  DEFAULT_PLUGIN_SOURCES_FILENAME,
+  DEFAULT_UPDATE_STATE_FILENAME,
+  createUpdateManager,
+} = require('./update-manager');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { isPluginEnabledInConfig } = require('../../adapters/electron/config-reader');
@@ -174,8 +180,20 @@ function createHostRuntimeController(cfg, deps = {}) {
   const hostPrefsPath =
     cfg.hostPrefsPath ||
     (settingsDataDir ? path.join(settingsDataDir, DEFAULT_HOST_PREFS_FILENAME) : null);
+  const trustedSourcesPath =
+    cfg.trustedSourcesPath ||
+    (settingsDataDir ? path.join(settingsDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
+  const pluginSourcesPath =
+    cfg.pluginSourcesPath ||
+    (settingsDataDir ? path.join(settingsDataDir, DEFAULT_PLUGIN_SOURCES_FILENAME) : null);
+  const updateStatePath =
+    cfg.updateStatePath ||
+    (settingsDataDir ? path.join(settingsDataDir, DEFAULT_UPDATE_STATE_FILENAME) : null);
   const reservedHostFiles = [
     cfg.trustPolicyPath,
+    trustedSourcesPath,
+    pluginSourcesPath,
+    updateStatePath,
     cfg.configJsonPath,
     remoteBridgeConfigPath,
     secretsVaultPath,
@@ -197,6 +215,53 @@ function createHostRuntimeController(cfg, deps = {}) {
   });
 
   let rendererInjectorRef = null;
+
+  const triggerPolicyOrAddonsChanged = async () => {
+    try {
+      await runMainHookReconcile();
+    } catch (err) {
+      recordDiag('warn', 'POLICY_RECONCILE_MAIN_HOOK_ERR', err && err.message ? err.message : String(err));
+    }
+    if (rendererInjectorRef && typeof rendererInjectorRef.reconcileAllWindows === 'function') {
+      try {
+        await rendererInjectorRef.reconcileAllWindows();
+      } catch (err) {
+        recordDiag('warn', 'POLICY_RECONCILE_RENDERER_ERR', err && err.message ? err.message : String(err));
+      }
+    }
+  };
+
+  const updateManager = createUpdateManager({
+    hostVersion: cfg.hostVersion || '3.7.0',
+    buildSha8: cfg.buildSha8 || 'dev',
+    hostDataDir: settingsDataDir,
+    trustedSourcesPath,
+    pluginSourcesPath,
+    updateStatePath,
+    loaderScriptPath: cfg.loaderScriptPath || (settingsDataDir ? path.join(settingsDataDir, 'addon-host-loader.js') : null),
+    runtimeBaseDir: cfg.runtimeBaseDir || (settingsDataDir ? path.join(settingsDataDir, 'runtime') : null),
+    addonsDir: cfg.addonsDir,
+    pluginsRootDir: cfg.pluginsRootDir,
+    profile,
+    strictTrustPolicy,
+    fsPort,
+    loadRawManifests: loadRawManifestsFromDir,
+    onPolicyOrAddonsChanged: triggerPolicyOrAddonsChanged,
+    onUpdateAvailable: (payload) => {
+      if (rendererInjectorRef && typeof rendererInjectorRef.pushUpdateStatus === 'function') {
+        Promise.resolve(rendererInjectorRef.pushUpdateStatus(payload)).catch(() => {});
+      }
+    },
+    trustedSourcesPolicy: deps.trustedSourcesPolicy || null,
+    httpsModule: deps.httpsModule || null,
+    fetchJson: deps.fetchJson || null,
+    fetchBuffer: deps.fetchBuffer || null,
+    recordDiag,
+    disableScheduler: Boolean(deps.disableUpdateScheduler),
+    initialDelayMs: typeof deps.updateSchedulerInitialDelayMs === 'number' ? deps.updateSchedulerInitialDelayMs : 15000,
+    pluginCheckCooldownMs: typeof deps.pluginCheckCooldownMs === 'number' ? deps.pluginCheckCooldownMs : undefined,
+  });
+
   const settingsBridge = createSettingsBridge({
     settingsDataDir,
     reservedFilePaths: reservedHostFiles,
@@ -287,12 +352,14 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.6.0',
+    hostVersion: cfg.hostVersion || '3.7.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir: cfg.addonsDir,
     pluginsRootDir: cfg.pluginsRootDir,
     trustPolicyPath: cfg.trustPolicyPath || null,
+    trustedSourcesPath,
+    updateManager,
     remotePrefsPath: cfg.remotePrefsPath || null,
     hostPrefsPath,
     remoteDistDir: cfg.remoteDistDir || null,
@@ -303,20 +370,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     planDesktopAddons: planCurrentAddons,
     readCurrentPolicy,
     getLifecycleStates: () => Object.fromEntries(lifecycleStates.entries()),
-    onPolicyOrAddonsChanged: async () => {
-      try {
-        await runMainHookReconcile();
-      } catch (err) {
-        recordDiag('warn', 'POLICY_RECONCILE_MAIN_HOOK_ERR', err && err.message ? err.message : String(err));
-      }
-      if (rendererInjectorRef && typeof rendererInjectorRef.reconcileAllWindows === 'function') {
-        try {
-          await rendererInjectorRef.reconcileAllWindows();
-        } catch (err) {
-          recordDiag('warn', 'POLICY_RECONCILE_RENDERER_ERR', err && err.message ? err.message : String(err));
-        }
-      }
-    },
+    onPolicyOrAddonsChanged: triggerPolicyOrAddonsChanged,
     githubInstaller: deps.githubInstaller || null,
     httpsModule: deps.httpsModule || null,
     remoteBridgeServer,
@@ -639,6 +693,109 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_CHECK_UPDATES, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.checkUpdates({
+          target: typeof payload.target === 'string' ? payload.target : 'all',
+          pluginId: typeof payload.pluginId === 'string' ? payload.pluginId : null,
+        });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_APPLY_HOST_UPDATE, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.applyHostUpdate({
+          ref: typeof payload.ref === 'string' ? payload.ref : null,
+        });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_APPLY_PLUGIN_UPDATE, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.applyPluginUpdate(payload.pluginId, {
+          ref: typeof payload.ref === 'string' ? payload.ref : null,
+        });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_BIND_PLUGIN_SOURCE, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.bindPluginUpdateSource(payload.pluginId, payload.repoUrl);
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_UPDATE_TRUSTED_SOURCES, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
+        }
+        return hostAdminService.updateTrustedSources(payload.patch || {});
+      });
+
+      function resolveActivePluginForUpdateIpc(ev, payload) {
+        if (!payload || typeof payload !== 'object') {
+          return { ok: false, error: { ok: false, supported: true, reason: 'ERR_INVALID_PAYLOAD' } };
+        }
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, error: { ok: false, supported: true, reason: check.reason || 'ERR_INVALID_PAYLOAD' } };
+        }
+        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId.trim() : '';
+        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+        if (!pluginId || wcId === null || !rendererInjector.isPluginActiveInWindow(wcId, pluginId)) {
+          return { ok: false, error: { ok: false, supported: true, reason: 'ERR_PLUGIN_UPDATES_NOT_BOUND' } };
+        }
+        const adminState = hostAdminService.getState();
+        const addonRec = Array.isArray(adminState.addons) ? adminState.addons.find((a) => a.pluginId === pluginId) : null;
+        const pendingTrustApproval = Boolean(addonRec && addonRec.trustLevel === 'trusted' && addonRec.trustApproved === false);
+        return { ok: true, pluginId, pendingTrustApproval };
+      }
+
+      ipcMain.handle(IPC_CHANNELS.PLUGIN_UPDATES_STATUS, (ev, payload) => {
+        const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+        if (!resolved.ok) return resolved.error;
+        return updateManager.getPluginSelfUpdateStatus(resolved.pluginId, {
+          pendingTrustApproval: resolved.pendingTrustApproval,
+        });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.PLUGIN_UPDATES_CHECK, (ev, payload) => {
+        const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+        if (!resolved.ok) return resolved.error;
+        return updateManager.checkPluginSelfUpdate(resolved.pluginId, {
+          pendingTrustApproval: resolved.pendingTrustApproval,
+        });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST, (ev, payload) => {
+        const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+        if (!resolved.ok) return resolved.error;
+        return updateManager.requestPluginSelfUpdate(resolved.pluginId);
+      });
+
       ipcMain.handle(IPC_CHANNELS.NET_FETCH, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
@@ -907,9 +1064,11 @@ function createHostRuntimeController(cfg, deps = {}) {
         remoteBridgeServer.startIfEnabled().catch((err) => {
           recordDiag('warn', 'REMOTE_BRIDGE_AUTOSTART_ERR', err && err.message ? err.message : String(err));
         });
+        updateManager.startScheduler();
       });
       app.on('will-quit', () => {
         disposed = true;
+        updateManager.dispose();
         Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
           recordDiag('warn', 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
         });
@@ -950,9 +1109,16 @@ function createHostRuntimeController(cfg, deps = {}) {
     approveAddonTrust: (pluginId, opts) => hostAdminService.approveAddonTrust(pluginId, opts),
     revokeAddonTrust: (pluginId) => hostAdminService.revokeAddonTrust(pluginId),
     installAddonFromGitHub: (repoUrl, opts) => hostAdminService.installAddonFromGitHub(repoUrl, opts),
+    getUpdateStatus: () => updateManager.getCachedState(),
+    checkUpdates: (opts) => hostAdminService.checkUpdates(opts),
+    applyHostUpdate: (opts) => hostAdminService.applyHostUpdate(opts),
+    applyPluginUpdate: (pluginId, opts) => hostAdminService.applyPluginUpdate(pluginId, opts),
+    bindPluginUpdateSource: (pluginId, repoUrl) => hostAdminService.bindPluginUpdateSource(pluginId, repoUrl),
+    updateTrustedSources: (patch) => hostAdminService.updateTrustedSources(patch),
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {
       disposed = true;
+      updateManager.dispose();
       const bridgeDone = Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
         recordDiag('warn', 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
       });

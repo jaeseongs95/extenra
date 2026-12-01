@@ -194,6 +194,15 @@ function createCliApp({
       '  --register <manifest.json>             Validate & atomically register a manifest',
       '  --unregister <pluginId>                Unregister a plugin manifest',
       '  --install-github <url> [--ref <ref>]   Install & register an Extenra-compatible plugin from GitHub',
+      '  update check [--host | --plugins]      Check verified host & plugin updates against trusted sources',
+      '  update host [--ref <tag>]              Stage verified host runtime update to latest/tag release',
+      '  update plugin <pluginId> [--ref <tag>] Update a bound plugin from its verified release',
+      '  update bind <pluginId> <githubUrl>     Bind a plugin to a trusted GitHub repository source',
+      '  trust-source list                      Inspect trusted-sources.json allowlist & auto-update settings',
+      '  trust-source add-owner <owner>         Add a trusted GitHub owner/org',
+      '  trust-source remove-owner <owner>      Remove a trusted GitHub owner/org',
+      '  trust-source add-repo <owner/repo> [--pubkey <pemFile>] [--require-sig] [--plugin-ids <a,b>]',
+      '  trust-source remove-repo <owner/repo>  Remove a trusted GitHub repository entry',
       '  --install [--replace-legacy] [--refresh-orig] Install single shared host bootstrap hook',
       '  --upgrade [--replace-legacy] [--refresh-orig] Upgrade host bootstrap from prior version',
       '  --reconcile [--handoff] [--relaunch]   Idempotently restore host after native app auto-update',
@@ -235,6 +244,122 @@ function createCliApp({
 
     // R7-F1: Resolve opaque host context strictly ONCE per CLI invocation
     const ctx = resolveContext(overrides, effectiveProfile);
+
+    function readFlagVal(flag) {
+      const idx = args.indexOf(flag);
+      return idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('-') ? args[idx + 1] : null;
+    }
+
+    async function handleUpdateSubcommand() {
+      const sub = args[1];
+      const refVal = readFlagVal('--ref');
+      const allowDowngrade = args.includes('--allow-downgrade');
+      let out;
+      if (sub === 'check') {
+        if (typeof store.checkUpdates !== 'function') {
+          out = { ok: false, reason: 'ERR_UPDATE_CHECK_UNSUPPORTED' };
+        } else {
+          const target = args.includes('--host') ? 'host' : args.includes('--plugins') ? 'plugins' : 'all';
+          out = await store.checkUpdates(ctx, { hostVersion, target, pluginId: readFlagVal('--plugin') });
+        }
+      } else if (sub === 'host') {
+        if (typeof lifecycle.updateHost !== 'function') {
+          out = { ok: false, reason: 'ERR_HOST_UPDATE_UNSUPPORTED' };
+        } else {
+          out = await lifecycle.updateHost(ctx, { ref: refVal, allowDowngrade, hostVersion });
+        }
+      } else if (sub === 'plugin') {
+        const pluginId = args[2];
+        if (!pluginId || pluginId.startsWith('-')) {
+          out = { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+        } else if (typeof store.updatePlugin !== 'function') {
+          out = { ok: false, reason: 'ERR_PLUGIN_UPDATE_UNSUPPORTED' };
+        } else {
+          out = await store.updatePlugin(ctx, pluginId, { ref: refVal, allowDowngrade, hostVersion });
+        }
+      } else if (sub === 'bind') {
+        const pluginId = args[2];
+        const repoUrl = args[3];
+        if (!pluginId || !repoUrl || pluginId.startsWith('-') || repoUrl.startsWith('-')) {
+          out = { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
+        } else if (typeof store.bindPluginSource !== 'function') {
+          out = { ok: false, reason: 'ERR_UPDATE_BIND_UNSUPPORTED' };
+        } else {
+          out = store.bindPluginSource(ctx, pluginId, repoUrl, { hostVersion });
+        }
+      } else {
+        throw new Error(`Unsupported update subcommand: ${String(sub || '')}`);
+      }
+      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+      if (!out || !out.ok) process.exitCode = 1;
+      return out;
+    }
+
+    function handleTrustSourceSubcommand() {
+      if (typeof store.manageTrustedSources !== 'function') {
+        const out = { ok: false, reason: 'ERR_TRUSTED_SOURCES_UNSUPPORTED' };
+        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+        process.exitCode = 1;
+        return out;
+      }
+      const sub = args[1];
+      let out;
+      if (sub === 'list') {
+        out = store.manageTrustedSources(ctx, null, { hostVersion });
+      } else if (sub === 'add-owner' || sub === 'remove-owner') {
+        const owner = args[2];
+        if (!owner || owner.startsWith('-')) {
+          out = { ok: false, reason: 'ERR_INVALID_GITHUB_OWNER' };
+        } else {
+          out = store.manageTrustedSources(
+            ctx,
+            sub === 'add-owner' ? { addOwner: owner } : { removeOwner: owner },
+            { hostVersion }
+          );
+        }
+      } else if (sub === 'add-repo') {
+        const repo = args[2];
+        if (!repo || repo.startsWith('-')) {
+          out = { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
+        } else {
+          const pubkeyPath = readFlagVal('--pubkey');
+          const publicKeyPem = pubkeyPath ? fs.readFileSync(path.resolve(pubkeyPath), 'utf8') : null;
+          const idsRaw = readFlagVal('--plugin-ids');
+          const allowedPluginIds = idsRaw ? idsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+          out = store.manageTrustedSources(
+            ctx,
+            {
+              addRepo: {
+                repo,
+                ...(publicKeyPem ? { publicKeyPem } : {}),
+                requireSignature: args.includes('--require-sig'),
+                allowedPluginIds,
+              },
+            },
+            { hostVersion }
+          );
+        }
+      } else if (sub === 'remove-repo') {
+        const repo = args[2];
+        out =
+          !repo || repo.startsWith('-')
+            ? { ok: false, reason: 'ERR_INVALID_GITHUB_URL' }
+            : store.manageTrustedSources(ctx, { removeRepo: repo }, { hostVersion });
+      } else {
+        throw new Error(`Unsupported trust-source subcommand: ${String(sub || '')}`);
+      }
+      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+      if (!out || !out.ok) process.exitCode = 1;
+      return out;
+    }
+
+    if (args[0] === 'update') {
+      return handleUpdateSubcommand();
+    }
+
+    if (args[0] === 'trust-source') {
+      return handleTrustSourceSubcommand();
+    }
 
     if (args[0] === 'trust') {
       if (!trust) {

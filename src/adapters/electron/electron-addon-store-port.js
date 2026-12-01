@@ -27,6 +27,8 @@ const {
   collectExecutableAddons,
 } = require('./host-loader-builder');
 const { installAddonFromGitHub } = require('../../runtime/main/github-addon-installer');
+const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('../../runtime/main/trusted-asset-verifier');
+const { createUpdateManager } = require('../../runtime/main/update-manager');
 
 function isDirectChildOfDir(dirPath, candidatePath) {
   const resolvedDir = path.resolve(dirPath);
@@ -37,6 +39,33 @@ function isDirectChildOfDir(dirPath, candidatePath) {
 
 function createElectronAddonStorePort({ fsPort = null } = {}) {
   const activeFsPort = fsPort || createNodeFileSystemPort();
+
+  function createCliUpdateManager(ctx, opts = {}) {
+    const { activeProfile, paths } = ctx;
+    const hostDataDir =
+      paths.HOST_DATA_DIR || (paths.ADDONS_DIR ? path.dirname(path.resolve(paths.ADDONS_DIR)) : null);
+    const trustedSourcesPath =
+      opts.trustedSourcesPath ||
+      (hostDataDir ? path.join(hostDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
+    return createUpdateManager({
+      hostVersion: opts.hostVersion || pkg.version,
+      hostDataDir,
+      trustedSourcesPath,
+      loaderScriptPath: paths.LOADER_SCRIPT_PATH || null,
+      runtimeBaseDir: paths.RUNTIME_DIR || (hostDataDir ? path.join(hostDataDir, 'runtime') : null),
+      addonsDir: paths.ADDONS_DIR,
+      pluginsRootDir: paths.PLUGINS_ROOT_DIR,
+      profile: activeProfile || {},
+      strictTrustPolicy: opts.strictTrustPolicy !== false,
+      fsPort: activeFsPort,
+      loadRawManifests: loadRawManifestsFromDir,
+      trustedSourcesPolicy: opts.trustedSourcesPolicy || null,
+      httpsModule: opts.httpsModule || null,
+      fetchJson: opts.fetchJson || null,
+      fetchBuffer: opts.fetchBuffer || null,
+      disableScheduler: true,
+    });
+  }
 
   return Object.freeze({
     planAddons(ctx, { checkFilesExist = true, hostVersion = pkg.version, strictTrustPolicy = true } = {}) {
@@ -187,6 +216,8 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
         ref = null,
         hostVersion = pkg.version,
         strictTrustPolicy = true,
+        trustedSourcesPath = null,
+        trustedSourcesPolicy = null,
         httpsModule = null,
         fetchJson = null,
         fetchBuffer = null,
@@ -198,7 +229,12 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
         return { ok: false, reason: lockRes.code, error: lockRes.error };
       }
       try {
-        return await installAddonFromGitHub({
+        const hostDataDir =
+          paths.HOST_DATA_DIR || (paths.ADDONS_DIR ? path.dirname(path.resolve(paths.ADDONS_DIR)) : null);
+        const resolvedTrustedPath =
+          trustedSourcesPath ||
+          (hostDataDir ? path.join(hostDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
+        const res = await installAddonFromGitHub({
           repoUrl,
           ref,
           addonsDir: paths.ADDONS_DIR,
@@ -206,15 +242,64 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           profile: activeProfile || {},
           hostVersion,
           strictTrustPolicy,
+          trustedSourcesPath: resolvedTrustedPath,
+          trustedSourcesPolicy,
           fsPort: activeFsPort,
           httpsModule,
           fetchJson,
           fetchBuffer,
           loadRawManifests: loadRawManifestsFromDir,
         });
+        if (res && res.ok && res.pluginId) {
+          createCliUpdateManager(ctx, {
+            hostVersion,
+            strictTrustPolicy,
+            trustedSourcesPath: resolvedTrustedPath,
+            trustedSourcesPolicy,
+          }).recordPluginSource(res.pluginId, res);
+        }
+        return res;
       } finally {
         releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
       }
+    },
+
+    async checkUpdates(ctx, opts = {}) {
+      const mgr = createCliUpdateManager(ctx, opts);
+      return mgr.checkAllUpdates({
+        target: opts.target || 'all',
+        pluginId: opts.pluginId || null,
+      });
+    },
+
+    async updatePlugin(ctx, pluginId, opts = {}) {
+      const { paths } = ctx;
+      const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
+      if (!lockRes.ok) {
+        return { ok: false, reason: lockRes.code, error: lockRes.error };
+      }
+      try {
+        const mgr = createCliUpdateManager(ctx, opts);
+        return await mgr.applyPluginUpdate(pluginId, {
+          ref: opts.ref || null,
+          allowDowngrade: Boolean(opts.allowDowngrade),
+        });
+      } finally {
+        releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+      }
+    },
+
+    bindPluginSource(ctx, pluginId, repoUrl, opts = {}) {
+      const mgr = createCliUpdateManager(ctx, opts);
+      return mgr.bindPluginSource(pluginId, repoUrl);
+    },
+
+    manageTrustedSources(ctx, patch = null, opts = {}) {
+      const mgr = createCliUpdateManager(ctx, opts);
+      if (!patch) {
+        return mgr.getTrustedSources();
+      }
+      return mgr.updateTrustedSources(patch);
     },
   });
 }

@@ -1,0 +1,900 @@
+'use strict';
+
+/**
+ * Unified Host & Plugin Update Manager (Extenra v3.7.0).
+ *
+ * - Zero external dependencies (Node built-ins + Extenra core/runtime modules).
+ * - Strictly vendor-neutral (SOLID #0).
+ * - Manages `plugin-sources.json` (source pinning) & `update-state.json` (cached state).
+ * - Enforces `trusted-sources.json` verification on all host & plugin checks/applies.
+ * - Exposes self-scoped `getPluginSelfUpdateStatus`, `checkPluginSelfUpdate` (rate-limited),
+ *   and `requestPluginSelfUpdate` for `AddonContextV3.updates`.
+ * - Runs a non-blocking, disposable background update scheduler.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
+const { parseSafeJson } = require('../shared/safe-json');
+const {
+  DEFAULT_TRUSTED_SOURCES_FILENAME,
+  loadTrustedSourcesPolicy,
+  updateTrustedSourcesPolicy,
+  normalizeTrustedSourcesPolicy,
+  evaluateTrustedSource,
+  verifyGitHubReleaseMetadata,
+} = require('./trusted-asset-verifier');
+const {
+  parseGitHubRepoUrl,
+  createGitHubFetchers,
+  installAddonFromGitHub,
+  lstatSafeNoFollow,
+  writeAtomicUtf8File,
+} = require('./github-addon-installer');
+const {
+  normalizeTagToSemver,
+  checkHostUpdate,
+  applyHostUpdate,
+} = require('./host-self-updater');
+
+const DEFAULT_PLUGIN_SOURCES_FILENAME = 'plugin-sources.json';
+const DEFAULT_UPDATE_STATE_FILENAME = 'update-state.json';
+const DEFAULT_PLUGIN_CHECK_COOLDOWN_MS = 15000;
+const MAX_JSON_STORE_BYTES = 512 * 1024;
+
+function readSafeJsonStore(filePath, emptyFactory) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { ok: true, missing: true, data: emptyFactory() };
+  }
+  let st;
+  try {
+    st = lstatSafeNoFollow(filePath);
+  } catch (err) {
+    return { ok: false, reason: 'ERR_STORE_READ_FAILED', error: err && err.message ? err.message : String(err), data: emptyFactory() };
+  }
+  if (!st) {
+    return { ok: true, missing: true, data: emptyFactory() };
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_JSON_STORE_BYTES) {
+    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+  }
+  try {
+    const parsed = parseSafeJson(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'ERR_STORE_CORRUPTED', data: emptyFactory() };
+    }
+    return { ok: true, missing: false, data: parsed };
+  } catch (err) {
+    return { ok: false, reason: 'ERR_STORE_CORRUPTED', error: err && err.message ? err.message : String(err), data: emptyFactory() };
+  }
+}
+
+function readRegisteredManifestsFallback(addonsDir) {
+  const out = [];
+  if (!addonsDir || typeof addonsDir !== 'string') return out;
+  let dirStat;
+  try {
+    dirStat = lstatSafeNoFollow(addonsDir);
+  } catch (_err) {
+    return out;
+  }
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return out;
+  const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
+  for (let i = 0; i < files.length; i += 1) {
+    const full = path.join(addonsDir, files[i]);
+    const st = lstatSafeNoFollow(full);
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    try {
+      const manifest = parseSafeJson(fs.readFileSync(full, 'utf8'));
+      if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
+        out.push({ source: full, manifest });
+      }
+    } catch (_err) {}
+  }
+  return out;
+}
+
+function normalizePluginSourceEntry(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.owner !== 'string' || typeof raw.repo !== 'string') return null;
+  const parsed = parseGitHubRepoUrl(`${raw.owner}/${raw.repo}`);
+  if (!parsed.ok) return null;
+  return {
+    owner: parsed.owner,
+    repo: parsed.repo,
+    url: parsed.repoUrl,
+    ref: typeof raw.ref === 'string' && raw.ref ? raw.ref : null,
+    releaseTag: typeof raw.releaseTag === 'string' && raw.releaseTag ? raw.releaseTag : null,
+    version: typeof raw.version === 'string' && raw.version ? raw.version : null,
+    assetSha256: typeof raw.assetSha256 === 'string' && raw.assetSha256 ? raw.assetSha256 : null,
+    verifiedTier: typeof raw.verifiedTier === 'string' && raw.verifiedTier ? raw.verifiedTier : null,
+    signatureVerified: Boolean(raw.signatureVerified),
+    installedAt: typeof raw.installedAt === 'string' ? raw.installedAt : null,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+    boundBy: typeof raw.boundBy === 'string' && raw.boundBy ? raw.boundBy : 'installed',
+  };
+}
+
+function emptyPluginSources() {
+  return { schemaVersion: 1, plugins: {} };
+}
+
+function emptyUpdateState() {
+  return {
+    schemaVersion: 1,
+    lastCheckedAt: null,
+    host: null,
+    plugins: {},
+    pendingHostRestart: null,
+  };
+}
+
+function createUpdateManager({
+  hostVersion = '3.7.0',
+  buildSha8 = 'dev',
+  hostDataDir = null,
+  trustedSourcesPath = null,
+  pluginSourcesPath = null,
+  updateStatePath = null,
+  loaderScriptPath = null,
+  runtimeBaseDir = null,
+  addonsDir = null,
+  pluginsRootDir = null,
+  profile = {},
+  strictTrustPolicy = true,
+  fsPort = null,
+  loadRawManifests = null,
+  onPolicyOrAddonsChanged = null,
+  onUpdateAvailable = null,
+  trustedSourcesPolicy = null,
+  httpsModule = null,
+  fetchJson = null,
+  fetchBuffer = null,
+  recordDiag = () => {},
+  disableScheduler = false,
+  initialDelayMs = 15000,
+  pluginCheckCooldownMs = DEFAULT_PLUGIN_CHECK_COOLDOWN_MS,
+} = {}) {
+  const effectiveHostDataDir = hostDataDir || (addonsDir ? path.dirname(path.resolve(addonsDir)) : null);
+  const effectiveTrustedSourcesPath =
+    trustedSourcesPath || (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
+  const effectivePluginSourcesPath =
+    pluginSourcesPath || (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_PLUGIN_SOURCES_FILENAME) : null);
+  const effectiveUpdateStatePath =
+    updateStatePath || (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_UPDATE_STATE_FILENAME) : null);
+  const effectiveLoaderPath =
+    loaderScriptPath || (effectiveHostDataDir ? path.join(effectiveHostDataDir, 'addon-host-loader.js') : null);
+  const effectiveRuntimeBase =
+    runtimeBaseDir || (effectiveHostDataDir ? path.join(effectiveHostDataDir, 'runtime') : null);
+
+  let inMemoryPolicy = trustedSourcesPolicy ? normalizeTrustedSourcesPolicy(trustedSourcesPolicy) : null;
+  let stateCache = (() => {
+    const res = readSafeJsonStore(effectiveUpdateStatePath, emptyUpdateState);
+    if (!res.ok || !res.data) return emptyUpdateState();
+    return {
+      schemaVersion: 1,
+      lastCheckedAt: typeof res.data.lastCheckedAt === 'string' ? res.data.lastCheckedAt : null,
+      host: res.data.host && typeof res.data.host === 'object' ? res.data.host : null,
+      plugins: res.data.plugins && typeof res.data.plugins === 'object' && !Array.isArray(res.data.plugins) ? res.data.plugins : {},
+      pendingHostRestart: res.data.pendingHostRestart && typeof res.data.pendingHostRestart === 'object' ? res.data.pendingHostRestart : null,
+    };
+  })();
+
+  let checkingInFlight = null;
+  let hostUpdateBusy = false;
+  let pluginUpdateBusy = false;
+  const lastPluginCheckAt = new Map();
+  let startupTimer = null;
+  let intervalTimer = null;
+  let disposed = false;
+
+  function persistUpdateState() {
+    if (!effectiveUpdateStatePath) return false;
+    try {
+      writeAtomicUtf8File(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n');
+      return true;
+    } catch (err) {
+      recordDiag('warn', 'UPDATE_STATE_WRITE_ERR', err && err.message ? err.message : String(err));
+      return false;
+    }
+  }
+
+  function getTrustedSources() {
+    if (inMemoryPolicy && !effectiveTrustedSourcesPath) {
+      return { ok: true, missing: false, path: null, reason: null, error: null, policy: inMemoryPolicy };
+    }
+    const loaded = loadTrustedSourcesPolicy(effectiveTrustedSourcesPath);
+    if (inMemoryPolicy && loaded.missing) {
+      return { ok: true, missing: true, path: effectiveTrustedSourcesPath, reason: null, error: null, policy: inMemoryPolicy };
+    }
+    return loaded;
+  }
+
+  function updateTrustedSources(patch = {}) {
+    if (inMemoryPolicy && !effectiveTrustedSourcesPath) {
+      return { ok: false, reason: 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED', policy: inMemoryPolicy };
+    }
+    const res = updateTrustedSourcesPolicy(effectiveTrustedSourcesPath, patch);
+    if (res.ok && res.policy) {
+      inMemoryPolicy = null;
+      recordDiag('info', 'TRUSTED_SOURCES_UPDATED', `owners=${res.policy.trustedOwners.length}, repos=${res.policy.trustedRepos.length}`);
+    }
+    return res;
+  }
+
+  function getPluginSources() {
+    const res = readSafeJsonStore(effectivePluginSourcesPath, emptyPluginSources);
+    const plugins = {};
+    if (res.ok && res.data && res.data.plugins && typeof res.data.plugins === 'object') {
+      for (const [id, rec] of Object.entries(res.data.plugins)) {
+        const norm = normalizePluginSourceEntry(rec);
+        if (norm) plugins[id] = norm;
+      }
+    }
+    return {
+      ok: res.ok,
+      reason: res.reason || null,
+      path: effectivePluginSourcesPath,
+      plugins,
+    };
+  }
+
+  function readAllRegisteredManifests() {
+    const reader = typeof loadRawManifests === 'function' ? loadRawManifests : readRegisteredManifestsFallback;
+    const raw = reader(addonsDir) || [];
+    const byId = new Map();
+    for (let i = 0; i < raw.length; i += 1) {
+      const m = raw[i] && raw[i].manifest;
+      if (m && typeof m.pluginId === 'string' && !byId.has(m.pluginId)) {
+        byId.set(m.pluginId, m);
+      }
+    }
+    return byId;
+  }
+
+  function savePluginSourcesMap(pluginsMap) {
+    if (!effectivePluginSourcesPath) return { ok: false, reason: 'ERR_PLUGIN_SOURCES_PATH_UNCONFIGURED' };
+    writeAtomicUtf8File(
+      effectivePluginSourcesPath,
+      JSON.stringify({ schemaVersion: 1, plugins: pluginsMap }, null, 2) + '\n'
+    );
+    return { ok: true, reason: null };
+  }
+
+  function recordPluginSource(pluginId, installResult = {}) {
+    const idCheck = validatePluginId(pluginId);
+    if (!idCheck.ok) return { ok: false, reason: idCheck.reason };
+    const src = installResult && installResult.source ? installResult.source : null;
+    if (!src || !src.owner || !src.repo) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
+
+    const loaded = getPluginSources();
+    const existing = loaded.plugins[pluginId] || null;
+    const nowIso = new Date().toISOString();
+    const nextEntry = normalizePluginSourceEntry({
+      owner: src.owner,
+      repo: src.repo,
+      ref: src.ref || null,
+      releaseTag: installResult.releaseTag || null,
+      version: installResult.version || (existing && existing.version) || null,
+      assetSha256: installResult.assetSha256 || null,
+      verifiedTier: installResult.verifiedTier || null,
+      signatureVerified: Boolean(installResult.signatureVerified),
+      installedAt: (existing && existing.installedAt) || nowIso,
+      updatedAt: nowIso,
+      boundBy: installResult.boundBy || (existing && existing.boundBy) || 'installed',
+    });
+    if (!nextEntry) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
+
+    const nextMap = { ...loaded.plugins, [pluginId]: nextEntry };
+    const saved = savePluginSourcesMap(nextMap);
+    return saved.ok ? { ok: true, reason: null, pluginId, entry: nextEntry } : saved;
+  }
+
+  function resolveEffectivePluginSource(pluginId, manifest = null, pluginSourcesMap = null) {
+    const sourcesMap = pluginSourcesMap || getPluginSources().plugins;
+    const pinned = sourcesMap[pluginId] || null;
+    if (pinned) {
+      return {
+        owner: pinned.owner,
+        repo: pinned.repo,
+        url: pinned.url,
+        boundBy: pinned.boundBy || 'installed',
+        channel: manifest && manifest.update && manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+        assetName: manifest && manifest.update && manifest.update.assetName ? manifest.update.assetName : null,
+        checksumAsset: manifest && manifest.update && manifest.update.checksumAsset ? manifest.update.checksumAsset : null,
+      };
+    }
+    const manifestGithub = manifest && manifest.update && typeof manifest.update.github === 'string'
+      ? manifest.update.github
+      : null;
+    if (manifestGithub) {
+      const parsed = parseGitHubRepoUrl(manifestGithub);
+      if (parsed.ok) {
+        return {
+          owner: parsed.owner,
+          repo: parsed.repo,
+          url: parsed.repoUrl,
+          boundBy: 'manifest',
+          channel: manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+          assetName: manifest.update.assetName || null,
+          checksumAsset: manifest.update.checksumAsset || null,
+        };
+      }
+    }
+    return null;
+  }
+
+  function bindPluginSource(pluginId, repoUrl) {
+    const idCheck = validatePluginId(pluginId);
+    if (!idCheck.ok) return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId };
+
+    const parsed = parseGitHubRepoUrl(repoUrl);
+    if (!parsed.ok) return { ok: false, reason: parsed.reason, pluginId };
+
+    const tsRes = getTrustedSources();
+    if (!tsRes.ok || !tsRes.policy) {
+      return { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', pluginId };
+    }
+    const evalRes = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo, pluginId }, tsRes.policy);
+    if (!evalRes.ok) {
+      return { ok: false, reason: evalRes.reason, pluginId };
+    }
+
+    const manifestsById = readAllRegisteredManifests();
+    const manifest = manifestsById.get(pluginId);
+    if (!manifest) {
+      return { ok: false, reason: 'ERR_MANIFEST_NOT_REGISTERED', pluginId };
+    }
+
+    const rec = recordPluginSource(pluginId, {
+      version: manifest.version || null,
+      boundBy: 'user',
+      source: {
+        owner: parsed.owner,
+        repo: parsed.repo,
+        ref: parsed.ref || null,
+      },
+    });
+    if (!rec.ok) return rec;
+    return {
+      ok: true,
+      reason: null,
+      pluginId,
+      source: rec.entry,
+    };
+  }
+
+  async function checkSinglePluginUpdate(pluginId, { manifest, policy, pluginSourcesMap }) {
+    const checkedAt = new Date().toISOString();
+    const currentVersion = manifest && typeof manifest.version === 'string' ? manifest.version : '0.0.0';
+    const src = resolveEffectivePluginSource(pluginId, manifest, pluginSourcesMap);
+    if (!src) {
+      return {
+        ok: true,
+        pluginId,
+        currentVersion,
+        latestVersion: currentVersion,
+        updateAvailable: false,
+        releaseTag: null,
+        releaseUrl: null,
+        publishedAt: null,
+        source: null,
+        boundBy: null,
+        trustedSource: false,
+        reason: 'NO_UPDATE_SOURCE',
+        checkedAt,
+      };
+    }
+
+    const sourceEval = evaluateTrustedSource({ owner: src.owner, repo: src.repo, pluginId }, policy);
+    if (!sourceEval.ok) {
+      return {
+        ok: false,
+        pluginId,
+        currentVersion,
+        latestVersion: currentVersion,
+        updateAvailable: false,
+        releaseTag: null,
+        releaseUrl: null,
+        publishedAt: null,
+        source: `${src.owner}/${src.repo}`,
+        boundBy: src.boundBy,
+        trustedSource: false,
+        reason: sourceEval.reason,
+        checkedAt,
+      };
+    }
+
+    const { fetchJsonFn } = createGitHubFetchers({ httpsModule, hostVersion, fetchJson });
+    const latestUrl = `https://api.github.com/repos/${src.owner}/${src.repo}/releases/latest`;
+    const res = await fetchJsonFn(latestUrl);
+    if (!res || !res.ok || !res.data) {
+      return {
+        ok: false,
+        pluginId,
+        currentVersion,
+        latestVersion: currentVersion,
+        updateAvailable: false,
+        releaseTag: null,
+        releaseUrl: null,
+        publishedAt: null,
+        source: `${src.owner}/${src.repo}`,
+        boundBy: src.boundBy,
+        trustedSource: true,
+        reason: (res && res.reason) || 'ERR_UNTRUSTED_NO_RELEASE',
+        checkedAt,
+      };
+    }
+
+    const relMeta = verifyGitHubReleaseMetadata(res.data, policy, { channel: src.channel || 'stable' });
+    if (!relMeta.ok) {
+      return {
+        ok: false,
+        pluginId,
+        currentVersion,
+        latestVersion: currentVersion,
+        updateAvailable: false,
+        releaseTag: null,
+        releaseUrl: null,
+        publishedAt: null,
+        source: `${src.owner}/${src.repo}`,
+        boundBy: src.boundBy,
+        trustedSource: true,
+        reason: relMeta.reason,
+        checkedAt,
+      };
+    }
+
+    const latestVersion = normalizeTagToSemver(relMeta.tagName);
+    const cmp = latestVersion ? compareSemver(latestVersion, currentVersion) : null;
+    const updateAvailable = cmp !== null && cmp > 0;
+
+    return {
+      ok: true,
+      pluginId,
+      currentVersion,
+      latestVersion: latestVersion || currentVersion,
+      updateAvailable,
+      releaseTag: relMeta.tagName,
+      releaseUrl: relMeta.releaseUrl,
+      publishedAt: relMeta.publishedAt,
+      source: `${src.owner}/${src.repo}`,
+      boundBy: src.boundBy,
+      trustedSource: true,
+      requiresSignature: Boolean(sourceEval.requireSignature),
+      reason: latestVersion ? null : 'ERR_PLUGIN_RELEASE_INVALID_VERSION',
+      checkedAt,
+    };
+  }
+
+  function buildHostSummary() {
+    const cached = stateCache.host;
+    const staged = stateCache.pendingHostRestart;
+    return {
+      currentVersion: hostVersion,
+      buildSha8,
+      latestVersion: (cached && cached.latestVersion) || hostVersion,
+      updateAvailable: Boolean(cached && cached.updateAvailable && !(staged && staged.version === cached.latestVersion)),
+      releaseTag: (cached && cached.releaseTag) || null,
+      releaseUrl: (cached && cached.releaseUrl) || null,
+      publishedAt: (cached && cached.publishedAt) || null,
+      source: (cached && cached.source) || null,
+      trustedSource: cached ? Boolean(cached.trustedSource) : true,
+      requiresSignature: Boolean(cached && cached.requiresSignature),
+      hasRuntimeArchiveAsset: Boolean(cached && cached.hasRuntimeArchiveAsset),
+      hasChecksumAsset: Boolean(cached && cached.hasChecksumAsset),
+      hasSignatureAsset: Boolean(cached && cached.hasSignatureAsset),
+      reason: (cached && cached.reason) || null,
+      checkedAt: (cached && cached.checkedAt) || null,
+      restartRequired: Boolean(staged),
+      stagedVersion: staged ? staged.version : null,
+      stagedBuildSha8: staged ? staged.buildSha8 : null,
+    };
+  }
+
+  function getCachedState() {
+    const tsRes = getTrustedSources();
+    const psRes = getPluginSources();
+    return {
+      trustedSources: tsRes.ok ? tsRes.policy : null,
+      trustedSourcesOk: Boolean(tsRes.ok),
+      trustedSourcesReason: tsRes.reason || null,
+      host: buildHostSummary(),
+      plugins: { ...stateCache.plugins },
+      pluginSources: psRes.plugins,
+      pendingHostRestart: stateCache.pendingHostRestart ? { ...stateCache.pendingHostRestart } : null,
+      lastCheckedAt: stateCache.lastCheckedAt,
+      checking: Boolean(checkingInFlight),
+      hostUpdateBusy,
+      pluginUpdateBusy,
+    };
+  }
+
+  function emitUpdateNotification(payload) {
+    if (typeof onUpdateAvailable !== 'function') return;
+    try {
+      onUpdateAvailable(payload);
+    } catch (err) {
+      recordDiag('warn', 'UPDATE_NOTIFY_CALLBACK_ERR', err && err.message ? err.message : String(err));
+    }
+  }
+
+  async function checkAllUpdates({ target = 'all', pluginId = null } = {}) {
+    if (checkingInFlight) {
+      return checkingInFlight;
+    }
+    checkingInFlight = (async () => {
+      try {
+        const tsRes = getTrustedSources();
+        if (!tsRes.ok || !tsRes.policy) {
+          return { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', state: getCachedState() };
+        }
+        const policy = tsRes.policy;
+        const nowIso = new Date().toISOString();
+        const prevHostAvail = Boolean(stateCache.host && stateCache.host.updateAvailable);
+        let newlyAvailable = false;
+
+        if (target === 'all' || target === 'host') {
+          const hostRes = await checkHostUpdate({
+            currentHostVersion: hostVersion,
+            trustedSourcesPath: effectiveTrustedSourcesPath,
+            trustedSourcesPolicy: policy,
+            httpsModule,
+            fetchJson,
+          });
+          stateCache.host = hostRes;
+          if (hostRes.ok && hostRes.updateAvailable && !prevHostAvail) {
+            newlyAvailable = true;
+          }
+        }
+
+        if (target === 'all' || target === 'plugins') {
+          const manifestsById = readAllRegisteredManifests();
+          const pluginSourcesMap = getPluginSources().plugins;
+          const targetIds = pluginId ? (manifestsById.has(pluginId) ? [pluginId] : []) : Array.from(manifestsById.keys());
+
+          if (!pluginId) {
+            for (const existingId of Object.keys(stateCache.plugins)) {
+              if (!manifestsById.has(existingId)) {
+                delete stateCache.plugins[existingId];
+              }
+            }
+          }
+
+          for (let i = 0; i < targetIds.length; i += 1) {
+            const id = targetIds[i];
+            const prevPluginAvail = Boolean(stateCache.plugins[id] && stateCache.plugins[id].updateAvailable);
+            const pRes = await checkSinglePluginUpdate(id, {
+              manifest: manifestsById.get(id),
+              policy,
+              pluginSourcesMap,
+            });
+            stateCache.plugins[id] = pRes;
+            lastPluginCheckAt.set(id, Date.now());
+            if (pRes.ok && pRes.updateAvailable && !prevPluginAvail) {
+              newlyAvailable = true;
+            }
+          }
+        }
+
+        stateCache.lastCheckedAt = nowIso;
+        persistUpdateState();
+
+        const snapshot = getCachedState();
+        if (newlyAvailable) {
+          emitUpdateNotification({ kind: 'updates-checked', state: snapshot });
+        }
+        return { ok: true, reason: null, ...snapshot };
+      } catch (err) {
+        const reason = (err && err.message) || 'ERR_UPDATE_CHECK_FAILED';
+        recordDiag('warn', 'UPDATE_CHECK_ERR', reason);
+        return { ok: false, reason, state: getCachedState() };
+      } finally {
+        checkingInFlight = null;
+      }
+    })();
+    return checkingInFlight;
+  }
+
+  async function applyHostSelfUpdate({ ref = null, allowDowngrade = false } = {}) {
+    if (hostUpdateBusy) {
+      return { ok: false, reason: 'ERR_HOST_UPDATE_BUSY', state: getCachedState() };
+    }
+    hostUpdateBusy = true;
+    try {
+      const tsRes = getTrustedSources();
+      if (!tsRes.ok || !tsRes.policy) {
+        return { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', state: getCachedState() };
+      }
+      const res = await applyHostUpdate({
+        currentHostVersion: hostVersion,
+        hostDataDir: effectiveHostDataDir,
+        loaderScriptPath: effectiveLoaderPath,
+        runtimeBaseDir: effectiveRuntimeBase,
+        ref,
+        allowDowngrade,
+        trustedSourcesPath: effectiveTrustedSourcesPath,
+        trustedSourcesPolicy: tsRes.policy,
+        httpsModule,
+        fetchJson,
+        fetchBuffer,
+        recordDiag,
+      });
+      if (res && res.ok && res.applied) {
+        stateCache.pendingHostRestart = {
+          version: res.version,
+          buildSha8: res.buildSha8,
+          releaseTag: res.releaseTag || null,
+          releaseUrl: res.releaseUrl || null,
+          verifiedTier: res.verifiedTier || null,
+          signatureVerified: Boolean(res.signatureVerified),
+          stagedAt: new Date().toISOString(),
+        };
+        stateCache.host = {
+          ...(stateCache.host || {}),
+          ok: true,
+          currentVersion: hostVersion,
+          latestVersion: res.version,
+          updateAvailable: false,
+          restartRequired: true,
+          stagedVersion: res.version,
+          stagedBuildSha8: res.buildSha8,
+        };
+        persistUpdateState();
+        emitUpdateNotification({ kind: 'host-update-staged', result: res, state: getCachedState() });
+      }
+      return { ...res, state: getCachedState() };
+    } finally {
+      hostUpdateBusy = false;
+    }
+  }
+
+  async function applyPluginSelfUpdate(pluginId, { ref = null, allowDowngrade = false } = {}) {
+    const idCheck = validatePluginId(pluginId);
+    if (!idCheck.ok) {
+      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId, state: getCachedState() };
+    }
+    if (pluginUpdateBusy) {
+      return { ok: false, reason: 'ERR_PLUGIN_UPDATE_BUSY', pluginId, state: getCachedState() };
+    }
+    pluginUpdateBusy = true;
+    try {
+      const manifestsById = readAllRegisteredManifests();
+      const currentManifest = manifestsById.get(pluginId);
+      if (!currentManifest) {
+        return { ok: false, reason: 'ERR_MANIFEST_NOT_REGISTERED', pluginId, state: getCachedState() };
+      }
+      const effectiveSource = resolveEffectivePluginSource(pluginId, currentManifest);
+      if (!effectiveSource) {
+        return { ok: false, reason: 'ERR_UPDATE_SOURCE_UNBOUND', pluginId, state: getCachedState() };
+      }
+      const tsRes = getTrustedSources();
+      if (!tsRes.ok || !tsRes.policy) {
+        return { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', pluginId, state: getCachedState() };
+      }
+
+      const installRes = await installAddonFromGitHub({
+        repoUrl: `${effectiveSource.owner}/${effectiveSource.repo}`,
+        ref,
+        addonsDir,
+        pluginsRootDir,
+        profile,
+        hostVersion,
+        strictTrustPolicy,
+        trustedSourcesPath: effectiveTrustedSourcesPath,
+        trustedSourcesPolicy: tsRes.policy,
+        expectedPluginId: pluginId,
+        minVersionExclusive: currentManifest.version || null,
+        allowDowngrade,
+        fsPort,
+        httpsModule,
+        fetchJson,
+        fetchBuffer,
+        loadRawManifests,
+        recordDiag,
+      });
+
+      if (!installRes || !installRes.ok) {
+        return {
+          ...(installRes || { ok: false, reason: 'ERR_PLUGIN_UPDATE_FAILED', pluginId }),
+          state: getCachedState(),
+        };
+      }
+
+      recordPluginSource(pluginId, {
+        ...installRes,
+        boundBy: effectiveSource.boundBy || 'installed',
+      });
+      stateCache.plugins[pluginId] = {
+        ok: true,
+        pluginId,
+        currentVersion: installRes.version,
+        latestVersion: installRes.version,
+        updateAvailable: false,
+        releaseTag: installRes.releaseTag || null,
+        releaseUrl: installRes.releaseUrl || null,
+        source: `${effectiveSource.owner}/${effectiveSource.repo}`,
+        boundBy: effectiveSource.boundBy || 'installed',
+        trustedSource: true,
+        verifiedTier: installRes.verifiedTier || null,
+        signatureVerified: Boolean(installRes.signatureVerified),
+        reason: null,
+        checkedAt: new Date().toISOString(),
+      };
+      persistUpdateState();
+
+      if (typeof onPolicyOrAddonsChanged === 'function') {
+        try {
+          await onPolicyOrAddonsChanged();
+        } catch (cbErr) {
+          recordDiag('warn', 'PLUGIN_UPDATE_RECONCILE_ERR', cbErr && cbErr.message ? cbErr.message : String(cbErr));
+        }
+      }
+
+      emitUpdateNotification({ kind: 'plugin-updated', pluginId, result: installRes, state: getCachedState() });
+
+      return {
+        ...installRes,
+        applied: true,
+        state: getCachedState(),
+      };
+    } finally {
+      pluginUpdateBusy = false;
+    }
+  }
+
+  function getPluginSelfUpdateStatus(pluginId, { pendingTrustApproval = false } = {}) {
+    const idCheck = validatePluginId(pluginId);
+    if (!idCheck.ok) {
+      return { ok: false, supported: true, reason: 'ERR_INVALID_PLUGIN_ID' };
+    }
+    const manifestsById = readAllRegisteredManifests();
+    const manifest = manifestsById.get(pluginId);
+    const cachedPlugin = stateCache.plugins[pluginId] || null;
+    const effectiveSource = manifest ? resolveEffectivePluginSource(pluginId, manifest) : null;
+    const hostSummary = buildHostSummary();
+
+    return {
+      ok: true,
+      supported: true,
+      pluginId,
+      currentVersion: (manifest && manifest.version) || (cachedPlugin && cachedPlugin.currentVersion) || null,
+      latestVersion: (cachedPlugin && cachedPlugin.latestVersion) || (manifest && manifest.version) || null,
+      updateAvailable: Boolean(cachedPlugin && cachedPlugin.updateAvailable),
+      releaseTag: (cachedPlugin && cachedPlugin.releaseTag) || null,
+      releaseUrl: (cachedPlugin && cachedPlugin.releaseUrl) || null,
+      publishedAt: (cachedPlugin && cachedPlugin.publishedAt) || null,
+      source: (cachedPlugin && cachedPlugin.source) || (effectiveSource ? `${effectiveSource.owner}/${effectiveSource.repo}` : null),
+      trustedSource: cachedPlugin ? Boolean(cachedPlugin.trustedSource) : Boolean(effectiveSource),
+      reason: (cachedPlugin && cachedPlugin.reason) || null,
+      checkedAt: (cachedPlugin && cachedPlugin.checkedAt) || null,
+      pendingTrustApproval: Boolean(pendingTrustApproval),
+      host: {
+        currentVersion: hostSummary.currentVersion,
+        latestVersion: hostSummary.latestVersion,
+        updateAvailable: hostSummary.updateAvailable,
+        restartRequired: hostSummary.restartRequired,
+        stagedVersion: hostSummary.stagedVersion,
+      },
+    };
+  }
+
+  async function checkPluginSelfUpdate(pluginId, { pendingTrustApproval = false } = {}) {
+    const idCheck = validatePluginId(pluginId);
+    if (!idCheck.ok) {
+      return { ok: false, supported: true, reason: 'ERR_INVALID_PLUGIN_ID' };
+    }
+    const lastTs = lastPluginCheckAt.get(pluginId) || 0;
+    if (lastTs > 0 && Date.now() - lastTs < pluginCheckCooldownMs && stateCache.plugins[pluginId]) {
+      return getPluginSelfUpdateStatus(pluginId, { pendingTrustApproval });
+    }
+    await checkAllUpdates({ target: 'plugins', pluginId });
+    return getPluginSelfUpdateStatus(pluginId, { pendingTrustApproval });
+  }
+
+  async function requestPluginSelfUpdate(pluginId) {
+    const res = await applyPluginSelfUpdate(pluginId);
+    return {
+      ok: Boolean(res && res.ok),
+      supported: true,
+      applied: Boolean(res && res.applied),
+      pluginId,
+      version: res && res.version ? res.version : null,
+      requiresTrustApproval: Boolean(res && res.requiresTrustApproval),
+      liveRendererSha256: (res && res.liveRendererSha256) || null,
+      verifiedTier: (res && res.verifiedTier) || null,
+      signatureVerified: Boolean(res && res.signatureVerified),
+      reason: (res && res.reason) || null,
+    };
+  }
+
+  async function runScheduledTick() {
+    if (disposed) return;
+    const tsRes = getTrustedSources();
+    if (!tsRes.ok || !tsRes.policy) return;
+    const au = tsRes.policy.autoUpdate || {};
+    if (!au.enabled) return;
+
+    const checkRes = await checkAllUpdates({ target: 'all' });
+    if (disposed || !checkRes || !checkRes.ok) return;
+
+    if (au.autoApplyHost && checkRes.host && checkRes.host.updateAvailable && !stateCache.pendingHostRestart) {
+      await applyHostSelfUpdate();
+    }
+    if (au.autoApplyRestrictedPlugins) {
+      const manifestsById = readAllRegisteredManifests();
+      const pluginEntries = Object.entries(checkRes.plugins || {});
+      for (let i = 0; i < pluginEntries.length; i += 1) {
+        if (disposed) break;
+        const [pId, pInfo] = pluginEntries[i];
+        const m = manifestsById.get(pId);
+        if (pInfo && pInfo.updateAvailable && m && m.trustLevel === 'restricted') {
+          await applyPluginSelfUpdate(pId);
+        }
+      }
+    }
+  }
+
+  function startScheduler() {
+    if (disposed || disableScheduler) return;
+    if (startupTimer || intervalTimer) return;
+    const tsRes = getTrustedSources();
+    const au = tsRes.ok && tsRes.policy ? tsRes.policy.autoUpdate : null;
+    if (!au || !au.enabled || !au.checkIntervalHours || au.checkIntervalHours <= 0) {
+      return;
+    }
+
+    const intervalMs = Math.max(60 * 1000, Math.round(au.checkIntervalHours * 3600 * 1000));
+    startupTimer = setTimeout(() => {
+      startupTimer = null;
+      void runScheduledTick().catch(() => {});
+    }, Math.max(0, initialDelayMs));
+    if (startupTimer && typeof startupTimer.unref === 'function') {
+      startupTimer.unref();
+    }
+
+    intervalTimer = setInterval(() => {
+      void runScheduledTick().catch(() => {});
+    }, intervalMs);
+    if (intervalTimer && typeof intervalTimer.unref === 'function') {
+      intervalTimer.unref();
+    }
+  }
+
+  function dispose() {
+    disposed = true;
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+    }
+    if (intervalTimer) {
+      clearInterval(intervalTimer);
+      intervalTimer = null;
+    }
+  }
+
+  return Object.freeze({
+    getTrustedSources,
+    updateTrustedSources,
+    getPluginSources,
+    recordPluginSource,
+    resolveEffectivePluginSource,
+    bindPluginSource,
+    getCachedState,
+    checkAllUpdates,
+    applyHostUpdate: applyHostSelfUpdate,
+    applyPluginUpdate: applyPluginSelfUpdate,
+    getPluginSelfUpdateStatus,
+    checkPluginSelfUpdate,
+    requestPluginSelfUpdate,
+    startScheduler,
+    dispose,
+  });
+}
+
+module.exports = {
+  DEFAULT_PLUGIN_SOURCES_FILENAME,
+  DEFAULT_UPDATE_STATE_FILENAME,
+  DEFAULT_PLUGIN_CHECK_COOLDOWN_MS,
+  createUpdateManager,
+};

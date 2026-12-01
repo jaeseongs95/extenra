@@ -23,7 +23,16 @@ node bin/addon-host.js [options] <command>
 | `--validate <manifest.json>` | 아니오 | `AddonManifest` (v1/v2/v3) 스키마·경로·정책 검증 |
 | `--register <manifest.json>` | 예 | 매니페스트 검증 후 `addons.d/`에 원자적 등록 |
 | `--unregister <pluginId>` | 예 | `addons.d/`에서 플러그인 매니페스트 등록 해제 |
-| `--install-github <url> [--ref <ref>]` | 예 | GitHub 저장소에서 Extenra 호환 플러그인을 다운로드·검증 후 자동 설치 및 등록 |
+| `--install-github <url> [--ref <ref>]` | 예 | `trusted-sources.json` 및 릴리즈 체크섬/서명 검증 후 GitHub 저장소에서 Extenra 호환 플러그인 설치·등록 |
+| `update check [--host \| --plugins]` | 예 | 신뢰 GitHub Release 기준으로 Extenra 호스트 및 소스 연결 플러그인 업데이트 확인 및 `update-state.json` 갱신 |
+| `update host [--ref <tag>]` | 예 | 검증된 Extenra 런타임 릴리즈를 `runtime/<sha8>/`에 스테이징하고 `addon-host-loader.js` 원자적 교체 |
+| `update plugin <pluginId> [--ref <tag>]` | 예 | 불변 GitHub Release에서 소스 연결된 플러그인 업데이트(`data/` 보존, `trusted` 신뢰 게이트 유지) |
+| `update bind <pluginId> <url>` | 예 | 등록된 플러그인에 신뢰 GitHub 저장소 소스를 `plugin-sources.json`으로 연결 |
+| `trust-source list` | 아니오 | `trusted-sources.json` 허용 목록, 호스트 소스, 자동 업데이트 설정 조회 |
+| `trust-source add-owner <owner>` | 예 | `trusted-sources.json`에 GitHub 소유자/조직 추가 |
+| `trust-source remove-owner <owner>` | 예 | `trusted-sources.json`에서 GitHub 소유자/조직 제거 |
+| `trust-source add-repo <owner/repo> [opts]` | 예 | 저장소 항목 추가(`--pubkey <pem>`, `--require-sig`, `--plugin-ids <a,b>`) |
+| `trust-source remove-repo <owner/repo>` | 예 | `trusted-sources.json`에서 저장소 항목 제거 |
 | `--install [--replace-legacy] [--refresh-orig]` | 예 | 스테이징 런타임 배치 및 공유 데스크톱 부트스트랩 훅 설치 |
 | `--upgrade [--replace-legacy] [--refresh-orig]` | 예 | 이전 버전에서 스테이징 런타임 및 로더 심 업그레이드 |
 | `--reconcile [--handoff] [--relaunch]` | 예 | 네이티브 앱 자동 업데이트 이후 호스트 부트스트랩 멱등 복구 |
@@ -83,6 +92,9 @@ node packages/sdk/bin/ag-addon.js <command> [dir] [pluginId]
 | --- | --- | --- |
 | `addons.d/<pluginId>.json` | 호스트 CLI | 등록된 플러그인 매니페스트 |
 | `trust-policy.json` | 호스트 CLI | `trusted` 플러그인의 SHA-256 신뢰 핀 목록 |
+| `trusted-sources.json` | 호스트 CLI / 관리 UI | 신뢰할 수 있는 GitHub 소유자/저장소, 선택적 Ed25519 공개키 및 자동 업데이트 정책 |
+| `plugin-sources.json` | 호스트 CLI / 관리 UI | 설치된 플러그인별 연결된 GitHub 소스 및 검증 메타데이터 |
+| `update-state.json` | 메인 프로세스(예약 파일) | 호스트·플러그인 업데이트 상태 캐시 및 호스트 재시작 안내 배너 |
 | `runtime/<buildSha8>/` | 호스트 CLI | 불변 콘텐츠 주소 기반 스테이징 런타임 파일 |
 | `addon-host-loader.js` | 호스트 CLI | 활성 스테이징 런타임을 가리키는 경량 데스크톱 부트스트랩 심 |
 | `backups/` | 호스트 CLI | 원본 `.orig` 호스트 번들 및 보관 메타데이터 |
@@ -100,6 +112,10 @@ node packages/sdk/bin/ag-addon.js <command> [dir] [pluginId]
 | `ERR_LEGACY_CONFLICT` | 데스크톱 생명주기 | `--replace-legacy` 없이 비관리 레거시 패치 감지됨 |
 | `ERR_TRUST_APPROVAL_REQUIRED` | 신뢰 정책 | `trusted` 플러그인에 일치하는 SHA-256 핀이 없음 |
 | `ERR_TRUST_POLICY_READ_FAILED` | 신뢰 정책 | `trust-policy.json` 손상 또는 읽기 실패 |
+| `ERR_UNTRUSTED_ASSET_SOURCE` | 신뢰 업데이트 | 저장소 소유자/이름이 `trusted-sources.json`에 허용되지 않음 |
+| `ERR_UNTRUSTED_NO_RELEASE` | 신뢰 업데이트 | 엄격 정책에서 비초안 불변 GitHub Release가 필요함 |
+| `ERR_ASSET_SIGNATURE_INVALID` | 신뢰 업데이트 | 분리된 Ed25519 서명이 핀닝된 공개키 검증에 실패함 |
+| `ERR_UPDATE_DOWNGRADE_BLOCKED` | 신뢰 업데이트 | 후보 버전이 현재 설치된 SemVer와 같거나 낮음 |
 | `ERR_ORIGIN_NOT_ALLOWED` | 원격 웹 | 현재 페이지 출처가 프로필 HTTPS 허용 목록에 없음 |
 | `ERR_REMOTE_HOST_NOT_CONNECTED` | 원격 브리지 | 데스크톱 브리지 API 호출에 활성 Remote Host Bridge 페어링 필요 |
 | `ERR_RESERVED_HOST_EVENT_TOPIC` | 이벤트 버스 | 비호스트 플러그인이 예약된 `host:*` 네임스페이스 발행 시도 |

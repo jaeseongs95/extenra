@@ -31,6 +31,10 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 | `clipboard` | 권한 검증이 적용된 클립보드 쓰기 도우미(`writeText(text)`) |
 | `files` | DOM 우회 없는 텍스트 파일 내보내기·가져오기 도우미(`exportText(opts)`, `importText(opts)`) |
 | `security` | 공통 토큰·자격 증명 마스킹 도우미(`redactText(text)`) |
+| `updates` | 자기 자신 전용 업데이트 상태·검증 API(`getStatus()`, `check()`, `requestUpdate()`, `onStatusChange(cb)`); Desktop에서는 신뢰 소스 검증·스테이징을 수행하며 Remote Web에서는 `supported: false` (`ERR_UPDATE_DESKTOP_ONLY`) 반환 |
+
+### `AddonManifest.v3` 선택적 업데이트 메타데이터
+플러그인은 사용자가 별도로 소스를 연결하기 전에도 호스트가 신뢰 소스를 조회할 수 있도록 최상위 `update` 필드(`{ github: "owner/repo", assetName?: "bundle.tar.gz", checksumAsset?: "SHA256SUMS.txt", channel?: "stable" | "prerelease" }`)를 선택적으로 선언할 수 있습니다(`trusted-sources.json` 정책 적용).
 
 ### 권한 게이팅 네임스페이스
 

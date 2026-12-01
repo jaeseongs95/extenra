@@ -208,6 +208,7 @@ function createAddonContextV3({
   saveSettings,
   onSecretsChange,
   emitSecretsChange,
+  onUpdateStatusChange,
   openHostBridgeDialog,
   assertActive,
   addDisposer,
@@ -1080,6 +1081,123 @@ function createAddonContextV3({
     },
   });
 
+  const isDesktopSurface = surface === 'desktop';
+  const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.0';
+  const updates = _ObjectFreeze({
+    getStatus() {
+      assertActive();
+      if (isDesktopSurface && hostBridge && typeof hostBridge.getPluginUpdateStatus === 'function') {
+        return safeResolveAndThen(hostBridge.getPluginUpdateStatus(pluginId), (res) => {
+          if (res && typeof res === 'object') {
+            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+          }
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              pluginId,
+              currentVersion: pluginVersion,
+              latestVersion: pluginVersion,
+              updateAvailable: false,
+              reason: 'ERR_UPDATE_STATUS_FAILED',
+            })
+          );
+        });
+      }
+      return makeResolvedPromise(
+        _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: true,
+            supported: false,
+            pluginId,
+            currentVersion: pluginVersion,
+            latestVersion: pluginVersion,
+            updateAvailable: false,
+            reason: 'ERR_UPDATE_DESKTOP_ONLY',
+            host: _ObjectFreeze({
+              currentVersion: effectiveHostVersion,
+              latestVersion: effectiveHostVersion,
+              updateAvailable: false,
+              restartRequired: false,
+              stagedVersion: null,
+            }),
+          })
+        )
+      );
+    },
+    check() {
+      assertActive();
+      if (isDesktopSurface && hostBridge && typeof hostBridge.checkPluginUpdate === 'function') {
+        return safeResolveAndThen(hostBridge.checkPluginUpdate(pluginId), (res) => {
+          if (res && typeof res === 'object') {
+            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+          }
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              pluginId,
+              updateAvailable: false,
+              reason: 'ERR_UPDATE_CHECK_FAILED',
+            })
+          );
+        });
+      }
+      return makeResolvedPromise(
+        _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            supported: false,
+            pluginId,
+            updateAvailable: false,
+            reason: 'ERR_UPDATE_DESKTOP_ONLY',
+          })
+        )
+      );
+    },
+    requestUpdate() {
+      assertActive();
+      if (isDesktopSurface && hostBridge && typeof hostBridge.requestPluginUpdate === 'function') {
+        return safeResolveAndThen(hostBridge.requestPluginUpdate(pluginId), (res) => {
+          if (res && typeof res === 'object') {
+            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+          }
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              applied: false,
+              pluginId,
+              reason: 'ERR_PLUGIN_UPDATE_FAILED',
+            })
+          );
+        });
+      }
+      return makeResolvedPromise(
+        _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            supported: false,
+            applied: false,
+            pluginId,
+            reason: 'ERR_UPDATE_DESKTOP_ONLY',
+          })
+        )
+      );
+    },
+    onStatusChange(callback) {
+      assertActive();
+      if (typeof callback !== 'function') {
+        throw new Error('ERR_INVALID_UPDATE_LISTENER');
+      }
+      if (typeof onUpdateStatusChange === 'function') {
+        return onUpdateStatusChange(callback);
+      }
+      return () => {};
+    },
+  });
+
   const ctx = {};
   defineSafeReadOnlyProp(ctx, 'apiVersion', 3);
   defineSafeReadOnlyProp(ctx, 'meta', meta);
@@ -1094,6 +1212,7 @@ function createAddonContextV3({
   defineSafeReadOnlyProp(ctx, 'clipboard', clipboard);
   defineSafeReadOnlyProp(ctx, 'files', files);
   defineSafeReadOnlyProp(ctx, 'security', security);
+  defineSafeReadOnlyProp(ctx, 'updates', updates);
 
   // Capability-gated namespaces: strictly omitted when not declared/permitted/supported.
   // BLK-02: defineSafeReadOnlyProp uses a null-prototype descriptor so neither

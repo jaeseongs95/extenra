@@ -10506,6 +10506,7 @@ function createAddonContextV3({
   saveSettings,
   onSecretsChange,
   emitSecretsChange,
+  onUpdateStatusChange,
   openHostBridgeDialog,
   assertActive,
   addDisposer,
@@ -11378,6 +11379,123 @@ function createAddonContextV3({
     },
   });
 
+  const isDesktopSurface = surface === 'desktop';
+  const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.0';
+  const updates = _ObjectFreeze({
+    getStatus() {
+      assertActive();
+      if (isDesktopSurface && hostBridge && typeof hostBridge.getPluginUpdateStatus === 'function') {
+        return safeResolveAndThen(hostBridge.getPluginUpdateStatus(pluginId), (res) => {
+          if (res && typeof res === 'object') {
+            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+          }
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              pluginId,
+              currentVersion: pluginVersion,
+              latestVersion: pluginVersion,
+              updateAvailable: false,
+              reason: 'ERR_UPDATE_STATUS_FAILED',
+            })
+          );
+        });
+      }
+      return makeResolvedPromise(
+        _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: true,
+            supported: false,
+            pluginId,
+            currentVersion: pluginVersion,
+            latestVersion: pluginVersion,
+            updateAvailable: false,
+            reason: 'ERR_UPDATE_DESKTOP_ONLY',
+            host: _ObjectFreeze({
+              currentVersion: effectiveHostVersion,
+              latestVersion: effectiveHostVersion,
+              updateAvailable: false,
+              restartRequired: false,
+              stagedVersion: null,
+            }),
+          })
+        )
+      );
+    },
+    check() {
+      assertActive();
+      if (isDesktopSurface && hostBridge && typeof hostBridge.checkPluginUpdate === 'function') {
+        return safeResolveAndThen(hostBridge.checkPluginUpdate(pluginId), (res) => {
+          if (res && typeof res === 'object') {
+            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+          }
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              pluginId,
+              updateAvailable: false,
+              reason: 'ERR_UPDATE_CHECK_FAILED',
+            })
+          );
+        });
+      }
+      return makeResolvedPromise(
+        _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            supported: false,
+            pluginId,
+            updateAvailable: false,
+            reason: 'ERR_UPDATE_DESKTOP_ONLY',
+          })
+        )
+      );
+    },
+    requestUpdate() {
+      assertActive();
+      if (isDesktopSurface && hostBridge && typeof hostBridge.requestPluginUpdate === 'function') {
+        return safeResolveAndThen(hostBridge.requestPluginUpdate(pluginId), (res) => {
+          if (res && typeof res === 'object') {
+            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+          }
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              applied: false,
+              pluginId,
+              reason: 'ERR_PLUGIN_UPDATE_FAILED',
+            })
+          );
+        });
+      }
+      return makeResolvedPromise(
+        _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            supported: false,
+            applied: false,
+            pluginId,
+            reason: 'ERR_UPDATE_DESKTOP_ONLY',
+          })
+        )
+      );
+    },
+    onStatusChange(callback) {
+      assertActive();
+      if (typeof callback !== 'function') {
+        throw new Error('ERR_INVALID_UPDATE_LISTENER');
+      }
+      if (typeof onUpdateStatusChange === 'function') {
+        return onUpdateStatusChange(callback);
+      }
+      return () => {};
+    },
+  });
+
   const ctx = {};
   defineSafeReadOnlyProp(ctx, 'apiVersion', 3);
   defineSafeReadOnlyProp(ctx, 'meta', meta);
@@ -11392,6 +11510,7 @@ function createAddonContextV3({
   defineSafeReadOnlyProp(ctx, 'clipboard', clipboard);
   defineSafeReadOnlyProp(ctx, 'files', files);
   defineSafeReadOnlyProp(ctx, 'security', security);
+  defineSafeReadOnlyProp(ctx, 'updates', updates);
 
   // Capability-gated namespaces: strictly omitted when not declared/permitted/supported.
   // BLK-02: defineSafeReadOnlyProp uses a null-prototype descriptor so neither
@@ -11874,6 +11993,14 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'approveAddonTrust',
   'revokeAddonTrust',
   'installAddonFromGitHub',
+  'checkHostUpdates',
+  'applyHostUpdate',
+  'applyPluginUpdate',
+  'bindPluginUpdateSource',
+  'updateTrustedSources',
+  'getPluginUpdateStatus',
+  'checkPluginUpdate',
+  'requestPluginUpdate',
   'getRemoteBridgeStatus',
   'netFetch',
   'abortNetFetch',
@@ -11940,6 +12067,22 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.revokeAddonTrust === 'function' ? candidate.revokeAddonTrust : null;
   const fnInstallAddonFromGitHub =
     typeof candidate.installAddonFromGitHub === 'function' ? candidate.installAddonFromGitHub : null;
+  const fnCheckHostUpdates =
+    typeof candidate.checkHostUpdates === 'function' ? candidate.checkHostUpdates : null;
+  const fnApplyHostUpdate =
+    typeof candidate.applyHostUpdate === 'function' ? candidate.applyHostUpdate : null;
+  const fnApplyPluginUpdate =
+    typeof candidate.applyPluginUpdate === 'function' ? candidate.applyPluginUpdate : null;
+  const fnBindPluginUpdateSource =
+    typeof candidate.bindPluginUpdateSource === 'function' ? candidate.bindPluginUpdateSource : null;
+  const fnUpdateTrustedSources =
+    typeof candidate.updateTrustedSources === 'function' ? candidate.updateTrustedSources : null;
+  const fnGetPluginUpdateStatus =
+    typeof candidate.getPluginUpdateStatus === 'function' ? candidate.getPluginUpdateStatus : null;
+  const fnCheckPluginUpdate =
+    typeof candidate.checkPluginUpdate === 'function' ? candidate.checkPluginUpdate : null;
+  const fnRequestPluginUpdate =
+    typeof candidate.requestPluginUpdate === 'function' ? candidate.requestPluginUpdate : null;
   const fnGetRemoteBridgeStatus =
     typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
   const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
@@ -12051,6 +12194,46 @@ function wrapHostBridgePort(candidate) {
   if (fnInstallAddonFromGitHub) {
     wrapped.installAddonFromGitHub = function installAddonFromGitHub(repoUrl, opts) {
       return _ReflectApply(fnInstallAddonFromGitHub, candidate, [repoUrl, opts]);
+    };
+  }
+  if (fnCheckHostUpdates) {
+    wrapped.checkHostUpdates = function checkHostUpdates(opts) {
+      return _ReflectApply(fnCheckHostUpdates, candidate, [opts]);
+    };
+  }
+  if (fnApplyHostUpdate) {
+    wrapped.applyHostUpdate = function applyHostUpdate(opts) {
+      return _ReflectApply(fnApplyHostUpdate, candidate, [opts]);
+    };
+  }
+  if (fnApplyPluginUpdate) {
+    wrapped.applyPluginUpdate = function applyPluginUpdate(pluginId, opts) {
+      return _ReflectApply(fnApplyPluginUpdate, candidate, [pluginId, opts]);
+    };
+  }
+  if (fnBindPluginUpdateSource) {
+    wrapped.bindPluginUpdateSource = function bindPluginUpdateSource(pluginId, repoUrl) {
+      return _ReflectApply(fnBindPluginUpdateSource, candidate, [pluginId, repoUrl]);
+    };
+  }
+  if (fnUpdateTrustedSources) {
+    wrapped.updateTrustedSources = function updateTrustedSources(patch) {
+      return _ReflectApply(fnUpdateTrustedSources, candidate, [patch]);
+    };
+  }
+  if (fnGetPluginUpdateStatus) {
+    wrapped.getPluginUpdateStatus = function getPluginUpdateStatus(pluginId) {
+      return _ReflectApply(fnGetPluginUpdateStatus, candidate, [pluginId]);
+    };
+  }
+  if (fnCheckPluginUpdate) {
+    wrapped.checkPluginUpdate = function checkPluginUpdate(pluginId) {
+      return _ReflectApply(fnCheckPluginUpdate, candidate, [pluginId]);
+    };
+  }
+  if (fnRequestPluginUpdate) {
+    wrapped.requestPluginUpdate = function requestPluginUpdate(pluginId) {
+      return _ReflectApply(fnRequestPluginUpdate, candidate, [pluginId]);
     };
   }
   if (fnGetRemoteBridgeStatus) {
@@ -12450,6 +12633,122 @@ const COPY_PAIRS = Object.freeze({
     'Bundle digest changed on disk before confirmation — refreshed latest digest.',
     '승인 확인 중 디스크 번들이 변경되어 최신 해시로 다시 불러왔습니다.',
   ],
+  errUntrustedSource: [
+    'Blocked: repository is not in your Trusted Asset Sources allowlist.',
+    '차단됨: 신뢰 가능한 자산 소스 허용 목록에 없는 GitHub 저장소입니다.',
+  ],
+  errUntrustedHostSource: [
+    'Blocked: host update source does not match trusted Extenra source.',
+    '차단됨: Extenra 호스트 신뢰 소스와 일치하지 않습니다.',
+  ],
+  errUntrustedNoRelease: [
+    'Blocked: repository has no immutable published GitHub Release.',
+    '차단됨: 게시된 정식 GitHub Release가 없어 설치·업데이트할 수 없습니다.',
+  ],
+  errUntrustedDraft: [
+    'Blocked: draft GitHub Releases cannot be installed or updated.',
+    '차단됨: Draft(임시) GitHub Release는 사용할 수 없습니다.',
+  ],
+  errUntrustedPrerelease: [
+    'Blocked: prerelease updates are disabled in Trusted Asset Sources policy.',
+    '차단됨: 신뢰 소스 정책에서 사전 릴리즈(Prerelease)가 비활성화되어 있습니다.',
+  ],
+  errAssetDigestMismatch: [
+    'Blocked: downloaded asset SHA-256 digest does not match GitHub release digest.',
+    '차단됨: 다운로드한 자산의 SHA-256 해시가 릴리즈 다이제스트와 일치하지 않습니다.',
+  ],
+  errAssetChecksumMismatch: [
+    'Blocked: downloaded asset checksum does not match SHA256SUMS.',
+    '차단됨: 다운로드한 자산이 SHA256SUMS.txt 체크섬과 일치하지 않습니다.',
+  ],
+  errAssetChecksumMissing: [
+    'Blocked: required release checksum entry is missing.',
+    '차단됨: 필수 체크섬(SHA256SUMS.txt) 항목이 누락되었습니다.',
+  ],
+  errAssetSigMissing: [
+    'Blocked: required Ed25519 release signature (.sig) is missing.',
+    '차단됨: 필수 Ed25519 릴리즈 서명(.sig) 파일이 없습니다.',
+  ],
+  errAssetSigInvalid: [
+    'Blocked: Ed25519 release signature verification failed.',
+    '차단됨: Ed25519 릴리즈 서명 검증에 실패했습니다.',
+  ],
+  errPublicKeyMissing: [
+    'Blocked: Ed25519 public key is missing for signed release verification.',
+    '차단됨: 서명 검증에 필요한 Ed25519 공개 키가 설정되지 않았습니다.',
+  ],
+  errInvalidPublicKey: [
+    'Invalid Ed25519 public key PEM format.',
+    '올바른 Ed25519 공개 키(PEM) 형식이 아닙니다.',
+  ],
+  errManifestIntegrity: [
+    'Blocked: plugin bundle SHA-256 does not match manifest integrity pin.',
+    '차단됨: 플러그인 번들 SHA-256이 매니페스트 무결성 해시와 일치하지 않습니다.',
+  ],
+  errRuntimeIntegrity: [
+    'Blocked: staged Extenra runtime bundle failed integrity verification.',
+    '차단됨: Extenra 런타임 번들 무결성 검증에 실패했습니다.',
+  ],
+  errUpdateDowngrade: [
+    'Update skipped: target version is not newer than currently installed version.',
+    '업데이트 차단됨: 현재 설치된 버전보다 높지 않은 버전(동일 또는 다운그레이드)입니다.',
+  ],
+  errUpdatePluginIdMismatch: [
+    'Blocked: release manifest pluginId does not match target plugin.',
+    '차단됨: 릴리즈 매니페스트의 pluginId가 대상 플러그인과 일치하지 않습니다.',
+  ],
+  errUpdateSourceUnbound: [
+    'No trusted GitHub repository is linked to this plugin yet.',
+    '이 플러그인에 연결된 신뢰 GitHub 저장소가 아직 없습니다.',
+  ],
+  errInvalidGithubOwner: ['Invalid GitHub owner or organization name.', '올바른 GitHub 소유자/조직 이름이 아닙니다.'],
+  updateCardTitle: ['Extenra Framework Updates', 'Extenra 프레임워크 자동 업데이트'],
+  checkUpdatesBtn: ['Check for Updates', '업데이트 확인'],
+  checkingUpdatesBtn: ['Checking...', '확인 중...'],
+  updateHostBtn: ['Update Extenra', 'Extenra 업데이트'],
+  updatingHostBtn: ['Updating Extenra...', '업데이트 적용 중...'],
+  autoUpdateToggle: ['Automatic background check', '백그라운드 자동 확인'],
+  hostUpToDateLabel: ['Up to date', '최신 버전'],
+  hostUpdateAvailLabel: ['Update available', '업데이트 가능'],
+  hostRestartBannerPrefix: [
+    'Restart the host app once to activate staged Extenra',
+    'Extenra 새 버전 적용 준비 완료 — 호스트 앱을 1회 재시작하면 활성화됩니다:',
+  ],
+  lastCheckedPrefix: ['Last checked', '마지막 확인'],
+  neverChecked: ['Never checked', '미확인'],
+  updatesCheckedFlash: ['Checked trusted Extenra & plugin updates.', '신뢰 소스를 기준으로 Extenra 및 플러그인 업데이트를 확인했습니다.'],
+  updatesCheckError: ['Failed to check for updates.', '업데이트 확인에 실패했습니다.'],
+  hostUpdateSuccess: ['Staged Extenra update. Restart the host app to apply.', 'Extenra 업데이트를 안전하게 스테이징했습니다. 호스트 앱 재시작 후 적용됩니다.'],
+  hostUpdateError: ['Failed to update Extenra.', 'Extenra 자체 업데이트에 실패했습니다.'],
+  trustedSourcesToggle: ['Trusted Asset Sources', '신뢰 가능한 자산 소스 관리'],
+  trustedSourcesDesc: [
+    'New installs and updates only accept immutable GitHub Releases from allowlisted owners/repos with SHA-256 (and optional Ed25519) verification.',
+    '신규 설치와 업데이트 모두 아래 허용 목록의 GitHub 정식 릴리즈 + SHA-256(선택적 Ed25519 서명) 검증을 통과한 자산만 허용합니다.',
+  ],
+  trustedOwnersLabel: ['Trusted GitHub Owners', '신뢰 GitHub 소유자'],
+  trustedReposLabel: ['Pinned Repositories', '핀 고정 저장소 (Ed25519 서명 지원)'],
+  addOwnerPlaceholder: ['GitHub owner (e.g. jaeseongs95)', 'GitHub 소유자 (예: jaeseongs95)'],
+  addOwnerBtn: ['Add Owner', '소유자 추가'],
+  addRepoPlaceholder: ['owner/repo', 'owner/repo'],
+  addRepoPemPlaceholder: ['Optional Ed25519 public key PEM', '선택: Ed25519 공개 키 (PEM)'],
+  addRepoBtn: ['Add Repo', '저장소 추가'],
+  removeSourceBtn: ['Remove', '제거'],
+  trustedSourcesSaved: ['Updated Trusted Asset Sources policy.', '신뢰 가능한 자산 소스 정책을 저장했습니다.'],
+  trustedSourcesError: ['Failed to update Trusted Asset Sources policy.', '신뢰 소스 정책 업데이트에 실패했습니다.'],
+  updateAddonBtn: ['Update', '업데이트'],
+  updatingAddonBtn: ['Updating...', '업데이트 중...'],
+  bindSourceBtn: ['Link GitHub', '소스 연결'],
+  bindSourceSaveBtn: ['Bind Source', '연결 저장'],
+  bindSourcePlaceholder: ['owner/repo or https://github.com/owner/repo', 'owner/repo 또는 GitHub 주소'],
+  boundSourcePrefix: ['Source', '소스'],
+  pluginUpdateSuccess: ['Updated and activated plugin.', '플러그인을 신뢰 검증 후 최신 버전으로 업데이트했습니다.'],
+  pluginUpdateNeedsTrust: [
+    'Updated plugin files. Review new SHA-256 below and click Confirm & Activate.',
+    '플러그인 파일을 업데이트했습니다. 아래 새 SHA-256을 확인한 뒤 승인 확정을 눌러 실행하세요.',
+  ],
+  pluginUpdateError: ['Failed to update plugin.', '플러그인 업데이트에 실패했습니다.'],
+  sourceBoundSuccess: ['Linked trusted update source for plugin.', '플러그인의 신뢰 업데이트 소스를 연결했습니다.'],
+  sourceBindError: ['Failed to link update source.', '업데이트 소스 연결에 실패했습니다.'],
 });
 
 function buildLocaleCopy(index) {
@@ -13193,6 +13492,84 @@ const PANEL_CSS = `
   color: var(--text-secondary);
 }
 
+.ah-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+}
+
+.ah-update-card--avail {
+  border-color: var(--ok-border);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.ah-update-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.ah-trusted-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--card-border);
+}
+
+.ah-source-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ah-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--chip-bg);
+  color: var(--chip-fg);
+  border: 1px solid var(--card-border);
+}
+
+.ah-source-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.ah-source-chip-remove:hover {
+  color: var(--err-fg);
+}
+
+.ah-bind-strip {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.42);
+  border: 1px solid var(--card-border);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ah-btn,
   .ah-lang-btn,
@@ -13364,6 +13741,43 @@ function resolveActionErrorReason(reason, t) {
       return t.errSlotConflict;
     case 'ERR_TRUST_SHA_CHANGED':
       return t.errTrustShaChanged;
+    case 'ERR_UNTRUSTED_ASSET_SOURCE':
+      return t.errUntrustedSource;
+    case 'ERR_UNTRUSTED_HOST_SOURCE':
+      return t.errUntrustedHostSource;
+    case 'ERR_UNTRUSTED_NO_RELEASE':
+      return t.errUntrustedNoRelease;
+    case 'ERR_UNTRUSTED_DRAFT_RELEASE':
+      return t.errUntrustedDraft;
+    case 'ERR_UNTRUSTED_PRERELEASE':
+      return t.errUntrustedPrerelease;
+    case 'ERR_ASSET_DIGEST_MISMATCH':
+      return t.errAssetDigestMismatch;
+    case 'ERR_ASSET_CHECKSUM_MISMATCH':
+      return t.errAssetChecksumMismatch;
+    case 'ERR_ASSET_CHECKSUM_MISSING':
+      return t.errAssetChecksumMissing;
+    case 'ERR_ASSET_SIGNATURE_MISSING':
+      return t.errAssetSigMissing;
+    case 'ERR_ASSET_SIGNATURE_INVALID':
+      return t.errAssetSigInvalid;
+    case 'ERR_TRUSTED_PUBLIC_KEY_MISSING':
+      return t.errPublicKeyMissing;
+    case 'ERR_INVALID_ED25519_PUBLIC_KEY':
+      return t.errInvalidPublicKey;
+    case 'ERR_MANIFEST_INTEGRITY_MISMATCH':
+      return t.errManifestIntegrity;
+    case 'ERR_RUNTIME_INTEGRITY_MISMATCH':
+      return t.errRuntimeIntegrity;
+    case 'ERR_UPDATE_DOWNGRADE_BLOCKED':
+    case 'ERR_ALREADY_UP_TO_DATE':
+      return t.errUpdateDowngrade;
+    case 'ERR_UPDATE_PLUGIN_ID_MISMATCH':
+      return t.errUpdatePluginIdMismatch;
+    case 'ERR_UPDATE_SOURCE_UNBOUND':
+      return t.errUpdateSourceUnbound;
+    case 'ERR_INVALID_GITHUB_OWNER':
+      return t.errInvalidGithubOwner;
     default:
       return reason || null;
   }
@@ -13513,6 +13927,17 @@ function createHostSettingsUi(doc, win, opts = {}) {
   let confirmRevokePluginId = null;
   let githubRepoInput = '';
   let githubInstallBusy = false;
+  let updateCheckBusy = false;
+  let hostUpdateBusy = false;
+  let pendingPluginUpdateIds = new Set();
+  let trustedSourcesOpen = false;
+  let trustedOwnerInput = '';
+  let trustedRepoInput = '';
+  let trustedRepoPemInput = '';
+  let trustedSourcesBusy = false;
+  let bindSourcePluginId = null;
+  let bindSourceInput = '';
+  let bindSourceBusy = false;
   let bridgeBusy = false;
   let rebuildBusy = false;
   let bridgeDraft = null;
@@ -14380,11 +14805,449 @@ function createHostSettingsUi(doc, win, opts = {}) {
     );
   }
 
+  function handleCheckUpdates(t) {
+    if (typeof hostBridge?.checkHostUpdates !== 'function' || updateCheckBusy) {
+      return makeResolvedPromise(undefined);
+    }
+    updateCheckBusy = true;
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      updateCheckBusy = false;
+      if (!disposed && isOpen) renderPanel();
+    };
+    return invokePromiseSafe(
+      () => hostBridge.checkHostUpdates({ target: 'all' }),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true) {
+          flashMessage = t.updatesCheckedFlash;
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.updatesCheckError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.updatesCheckError, err?.message);
+        finish();
+      }
+    );
+  }
+
+  function handleApplyHostUpdate(t) {
+    if (typeof hostBridge?.applyHostUpdate !== 'function' || hostUpdateBusy) {
+      return makeResolvedPromise(undefined);
+    }
+    hostUpdateBusy = true;
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      hostUpdateBusy = false;
+      if (!disposed && isOpen) renderPanel();
+    };
+    return invokePromiseSafe(
+      () => hostBridge.applyHostUpdate(),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true && res.applied) {
+          flashMessage = formatErrDetail(t.hostUpdateSuccess, res.version ? `v${res.version}` : null);
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.hostUpdateError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.hostUpdateError, err?.message);
+        finish();
+      }
+    );
+  }
+
+  function handleApplyPluginUpdate(addon, t) {
+    if (typeof hostBridge?.applyPluginUpdate !== 'function' || pendingPluginUpdateIds.has(addon.pluginId)) {
+      return makeResolvedPromise(undefined);
+    }
+    pendingPluginUpdateIds.add(addon.pluginId);
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      pendingPluginUpdateIds.delete(addon.pluginId);
+      if (!disposed && isOpen) renderPanel();
+    };
+    return invokePromiseSafe(
+      () => hostBridge.applyPluginUpdate(addon.pluginId),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true) {
+          if (res.requiresTrustApproval) {
+            confirmTrustPluginId = addon.pluginId;
+            confirmRevokePluginId = null;
+            flashMessage = t.pluginUpdateNeedsTrust;
+          } else {
+            flashMessage = formatErrDetail(t.pluginUpdateSuccess, res.version ? `v${res.version}` : null);
+          }
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.pluginUpdateError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.pluginUpdateError, err?.message);
+        finish();
+      }
+    );
+  }
+
+  function handleUpdateTrustedSources(patch, t, { clearOwner = false, clearRepo = false } = {}) {
+    if (typeof hostBridge?.updateTrustedSources !== 'function' || trustedSourcesBusy) {
+      return makeResolvedPromise(undefined);
+    }
+    trustedSourcesBusy = true;
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      trustedSourcesBusy = false;
+      if (!disposed && isOpen) renderPanel();
+    };
+    return invokePromiseSafe(
+      () => hostBridge.updateTrustedSources(patch),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true) {
+          if (clearOwner) trustedOwnerInput = '';
+          if (clearRepo) {
+            trustedRepoInput = '';
+            trustedRepoPemInput = '';
+          }
+          flashMessage = t.trustedSourcesSaved;
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.trustedSourcesError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.trustedSourcesError, err?.message);
+        finish();
+      }
+    );
+  }
+
+  function handleBindPluginSource(addon, t) {
+    if (typeof hostBridge?.bindPluginUpdateSource !== 'function' || bindSourceBusy) {
+      return makeResolvedPromise(undefined);
+    }
+    const cleanRepo = String(bindSourceInput || '').trim();
+    if (!cleanRepo) {
+      lastError = t.githubInstallEmpty;
+      renderPanel();
+      return makeResolvedPromise(undefined);
+    }
+    bindSourceBusy = true;
+    lastError = null;
+    renderPanel();
+    const finish = () => {
+      bindSourceBusy = false;
+      if (!disposed && isOpen) renderPanel();
+    };
+    return invokePromiseSafe(
+      () => hostBridge.bindPluginUpdateSource(addon.pluginId, cleanRepo),
+      (res) => {
+        if (res?.state) lastState = res.state;
+        if (res?.ok === true) {
+          bindSourcePluginId = null;
+          bindSourceInput = '';
+          flashMessage = t.sourceBoundSuccess;
+          clearFlashLater();
+        } else {
+          lastError = formatErrDetail(t.sourceBindError, resolveActionErrorReason(res?.reason, t));
+        }
+        finish();
+      },
+      (err) => {
+        lastError = formatErrDetail(t.sourceBindError, err?.message);
+        finish();
+      }
+    );
+  }
+
   function createEl(tag, className, text) {
     const el = safeCreateElement(tag);
     if (className) el.className = className;
     if (text !== undefined && text !== null) el.textContent = String(text);
     return el;
+  }
+
+  function appendHostUpdateCard(root, t) {
+    const upd = lastState && lastState.updates && typeof lastState.updates === 'object' ? lastState.updates : null;
+    if (!upd && typeof hostBridge?.checkHostUpdates !== 'function') return;
+    const hostUpd = upd && upd.host && typeof upd.host === 'object' ? upd.host : {};
+    const ts = upd && upd.trustedSources && typeof upd.trustedSources === 'object' ? upd.trustedSources : null;
+    const autoEnabled = ts && ts.autoUpdate ? Boolean(ts.autoUpdate.enabled) : true;
+    const staged = upd && upd.pendingHostRestart ? upd.pendingHostRestart : null;
+    const hasAvail = Boolean(hostUpd.updateAvailable);
+
+    const card = createEl('div', hasAvail ? 'ah-update-card ah-update-card--avail' : 'ah-update-card');
+    safeSetAttribute(card, 'data-ah-section', 'host-updates');
+
+    const head = createEl('div', 'ah-sync-head');
+    const titleWrap = createEl('div', 'ah-addon-top');
+    safeAppendChild(titleWrap, createEl('h3', 'ah-sync-title', t.updateCardTitle));
+    if (staged) {
+      safeAppendChild(titleWrap, createBadge(`v${staged.version}`, 'ok', true));
+    } else if (hasAvail) {
+      safeAppendChild(titleWrap, createBadge(`${t.hostUpdateAvailLabel}: v${hostUpd.latestVersion}`, 'ok', true));
+    } else {
+      safeAppendChild(titleWrap, createBadge(t.hostUpToDateLabel, 'neutral'));
+    }
+    safeAppendChild(head, titleWrap);
+
+    const controls = createEl('div', 'ah-addon-actions');
+    if (typeof hostBridge?.updateTrustedSources === 'function') {
+      const autoLabel = createEl('span', 'ah-toggle-label', t.autoUpdateToggle);
+      safeAppendChild(controls, autoLabel);
+      const autoSwitch = createEl('button', 'ah-switch');
+      safeSetAttribute(autoSwitch, 'type', 'button');
+      safeSetAttribute(autoSwitch, 'role', 'switch');
+      safeSetAttribute(autoSwitch, 'aria-label', t.autoUpdateToggle);
+      safeSetAttribute(autoSwitch, 'aria-checked', autoEnabled ? 'true' : 'false');
+      safeSetAttribute(autoSwitch, 'data-ah-auto-update-toggle', '1');
+      autoSwitch.disabled = trustedSourcesBusy;
+      safeAppendChild(autoSwitch, createEl('span', 'ah-switch-thumb'));
+      onTrusted(autoSwitch, 'click', () => {
+        void handleUpdateTrustedSources({ autoUpdate: { enabled: !autoEnabled } }, t);
+      });
+      safeAppendChild(controls, autoSwitch);
+    }
+
+    if (typeof hostBridge?.checkHostUpdates === 'function') {
+      const checkBtn = createEl('button', 'ah-btn', updateCheckBusy ? t.checkingUpdatesBtn : t.checkUpdatesBtn);
+      safeSetAttribute(checkBtn, 'type', 'button');
+      safeSetAttribute(checkBtn, 'data-ah-check-updates', '1');
+      checkBtn.disabled = updateCheckBusy;
+      onTrusted(checkBtn, 'click', () => {
+        void handleCheckUpdates(t);
+      });
+      safeAppendChild(controls, checkBtn);
+    }
+
+    if (hasAvail && typeof hostBridge?.applyHostUpdate === 'function') {
+      const applyBtn = createEl(
+        'button',
+        'ah-btn ah-btn-primary',
+        hostUpdateBusy ? t.updatingHostBtn : `${t.updateHostBtn} v${hostUpd.latestVersion}`
+      );
+      safeSetAttribute(applyBtn, 'type', 'button');
+      safeSetAttribute(applyBtn, 'data-ah-apply-host-update', '1');
+      applyBtn.disabled = hostUpdateBusy;
+      onTrusted(applyBtn, 'click', () => {
+        void handleApplyHostUpdate(t);
+      });
+      safeAppendChild(controls, applyBtn);
+    }
+
+    safeAppendChild(head, controls);
+    safeAppendChild(card, head);
+
+    const metaRow = createEl('div', 'ah-update-meta');
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.0';
+    safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
+    if (hostUpd.source) {
+      safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
+    }
+    const checkedLabel = upd && upd.lastCheckedAt ? `${t.lastCheckedPrefix}: ${upd.lastCheckedAt}` : `${t.lastCheckedPrefix}: ${t.neverChecked}`;
+    safeAppendChild(metaRow, createEl('span', null, `· ${checkedLabel}`));
+    safeAppendChild(card, metaRow);
+
+    if (staged) {
+      const restartBanner = createEl('div', 'ah-banner ah-banner--ok', `${t.hostRestartBannerPrefix} v${staged.version} (${staged.buildSha8})`);
+      safeSetAttribute(restartBanner, 'data-ah-restart-required', '1');
+      safeAppendChild(card, restartBanner);
+    }
+
+    safeAppendChild(root, card);
+  }
+
+  function appendTrustedSourcesSection(card, t) {
+    const upd = lastState && lastState.updates && typeof lastState.updates === 'object' ? lastState.updates : null;
+    const ts = upd && upd.trustedSources && typeof upd.trustedSources === 'object' ? upd.trustedSources : null;
+    if (!ts && typeof hostBridge?.updateTrustedSources !== 'function') return;
+
+    const headRow = createEl('div', 'ah-addon-actions');
+    const toggleBtn = createEl('button', 'ah-btn', t.trustedSourcesToggle);
+    safeSetAttribute(toggleBtn, 'type', 'button');
+    safeSetAttribute(toggleBtn, 'data-ah-trusted-sources-toggle', '1');
+    safeSetAttribute(toggleBtn, 'aria-expanded', trustedSourcesOpen ? 'true' : 'false');
+    onTrusted(toggleBtn, 'click', () => {
+      trustedSourcesOpen = !trustedSourcesOpen;
+      renderPanel();
+    });
+    safeAppendChild(headRow, toggleBtn);
+    safeAppendChild(card, headRow);
+
+    if (!trustedSourcesOpen) return;
+
+    const panel = createEl('div', 'ah-trusted-sources');
+    safeSetAttribute(panel, 'data-ah-trusted-sources-panel', '1');
+    safeAppendChild(panel, createEl('p', 'ah-sync-desc', t.trustedSourcesDesc));
+
+    const owners = ts && Array.isArray(ts.trustedOwners) ? ts.trustedOwners : [];
+    safeAppendChild(panel, createEl('div', 'ah-field-label', t.trustedOwnersLabel));
+    const ownerChips = createEl('div', 'ah-source-chips');
+    for (let i = 0; i < owners.length; i += 1) {
+      const ownerName = owners[i];
+      const chip = createEl('span', 'ah-source-chip');
+      safeAppendChild(chip, safeCreateTextNode(ownerName));
+      if (typeof hostBridge?.updateTrustedSources === 'function') {
+        const rm = createEl('button', 'ah-source-chip-remove', '×');
+        safeSetAttribute(rm, 'type', 'button');
+        safeSetAttribute(rm, 'aria-label', `${t.removeSourceBtn} ${ownerName}`);
+        safeSetAttribute(rm, 'data-ah-remove-owner', ownerName);
+        rm.disabled = trustedSourcesBusy;
+        onTrusted(rm, 'click', () => {
+          void handleUpdateTrustedSources({ removeOwner: ownerName }, t);
+        });
+        safeAppendChild(chip, rm);
+      }
+      safeAppendChild(ownerChips, chip);
+    }
+    safeAppendChild(panel, ownerChips);
+
+    if (typeof hostBridge?.updateTrustedSources === 'function') {
+      const addOwnerRow = createEl('div', 'ah-install-row');
+      const ownerInput = safeCreateElement('input');
+      ownerInput.className = 'ah-input';
+      ownerInput.type = 'text';
+      ownerInput.value = trustedOwnerInput;
+      ownerInput.disabled = trustedSourcesBusy;
+      safeSetAttribute(ownerInput, 'placeholder', t.addOwnerPlaceholder);
+      safeSetAttribute(ownerInput, 'data-ah-add-owner-input', '1');
+      onTrusted(ownerInput, 'input', () => {
+        trustedOwnerInput = ownerInput.value;
+      });
+      safeAppendChild(addOwnerRow, ownerInput);
+      const addOwnerBtn = createEl('button', 'ah-btn', t.addOwnerBtn);
+      safeSetAttribute(addOwnerBtn, 'type', 'button');
+      safeSetAttribute(addOwnerBtn, 'data-ah-add-owner-btn', '1');
+      addOwnerBtn.disabled = trustedSourcesBusy;
+      onTrusted(addOwnerBtn, 'click', () => {
+        const val = String(ownerInput.value || '').trim();
+        if (!val) return;
+        void handleUpdateTrustedSources({ addOwner: val }, t, { clearOwner: true });
+      });
+      safeAppendChild(addOwnerRow, addOwnerBtn);
+      safeAppendChild(panel, addOwnerRow);
+    }
+
+    const repos = ts && Array.isArray(ts.trustedRepos) ? ts.trustedRepos : [];
+    safeAppendChild(panel, createEl('div', 'ah-field-label', t.trustedReposLabel));
+    const repoChips = createEl('div', 'ah-source-chips');
+    for (let i = 0; i < repos.length; i += 1) {
+      const rec = repos[i];
+      if (!rec || !rec.repo) continue;
+      const chip = createEl('span', 'ah-source-chip');
+      const label = rec.publicKeyPem ? `${rec.repo} [Ed25519]` : rec.repo;
+      safeAppendChild(chip, safeCreateTextNode(label));
+      if (typeof hostBridge?.updateTrustedSources === 'function') {
+        const rm = createEl('button', 'ah-source-chip-remove', '×');
+        safeSetAttribute(rm, 'type', 'button');
+        safeSetAttribute(rm, 'aria-label', `${t.removeSourceBtn} ${rec.repo}`);
+        safeSetAttribute(rm, 'data-ah-remove-repo', rec.repo);
+        rm.disabled = trustedSourcesBusy;
+        onTrusted(rm, 'click', () => {
+          void handleUpdateTrustedSources({ removeRepo: rec.repo }, t);
+        });
+        safeAppendChild(chip, rm);
+      }
+      safeAppendChild(repoChips, chip);
+    }
+    safeAppendChild(panel, repoChips);
+
+    if (typeof hostBridge?.updateTrustedSources === 'function') {
+      const addRepoRow = createEl('div', 'ah-install-row');
+      const repoInput = safeCreateElement('input');
+      repoInput.className = 'ah-input';
+      repoInput.type = 'text';
+      repoInput.value = trustedRepoInput;
+      repoInput.disabled = trustedSourcesBusy;
+      safeSetAttribute(repoInput, 'placeholder', t.addRepoPlaceholder);
+      safeSetAttribute(repoInput, 'data-ah-add-repo-input', '1');
+      onTrusted(repoInput, 'input', () => {
+        trustedRepoInput = repoInput.value;
+      });
+      safeAppendChild(addRepoRow, repoInput);
+
+      const pemInput = safeCreateElement('input');
+      pemInput.className = 'ah-input';
+      pemInput.type = 'text';
+      pemInput.value = trustedRepoPemInput;
+      pemInput.disabled = trustedSourcesBusy;
+      safeSetAttribute(pemInput, 'placeholder', t.addRepoPemPlaceholder);
+      safeSetAttribute(pemInput, 'data-ah-add-repo-pem', '1');
+      onTrusted(pemInput, 'input', () => {
+        trustedRepoPemInput = pemInput.value;
+      });
+      safeAppendChild(addRepoRow, pemInput);
+
+      const addRepoBtn = createEl('button', 'ah-btn', t.addRepoBtn);
+      safeSetAttribute(addRepoBtn, 'type', 'button');
+      safeSetAttribute(addRepoBtn, 'data-ah-add-repo-btn', '1');
+      addRepoBtn.disabled = trustedSourcesBusy;
+      onTrusted(addRepoBtn, 'click', () => {
+        const slug = String(repoInput.value || '').trim();
+        if (!slug) return;
+        const pem = String(pemInput.value || '').trim();
+        void handleUpdateTrustedSources(
+          { addRepo: pem ? { repo: slug, publicKeyPem: pem, requireSignature: true } : { repo: slug } },
+          t,
+          { clearRepo: true }
+        );
+      });
+      safeAppendChild(addRepoRow, addRepoBtn);
+      safeAppendChild(panel, addRepoRow);
+    }
+
+    safeAppendChild(card, panel);
+  }
+
+  function buildBindSourceStrip(addon, t) {
+    const box = createEl('div', 'ah-bind-strip');
+    safeSetAttribute(box, 'data-ah-bind-strip', addon.pluginId);
+    const input = safeCreateElement('input');
+    input.className = 'ah-input';
+    input.type = 'text';
+    input.value = bindSourceInput;
+    input.disabled = bindSourceBusy;
+    safeSetAttribute(input, 'placeholder', t.bindSourcePlaceholder);
+    safeSetAttribute(input, 'data-ah-bind-input', addon.pluginId);
+    onTrusted(input, 'input', () => {
+      bindSourceInput = input.value;
+    });
+    safeAppendChild(box, input);
+
+    const saveBtn = createEl('button', 'ah-btn ah-btn-primary', t.bindSourceSaveBtn);
+    safeSetAttribute(saveBtn, 'type', 'button');
+    safeSetAttribute(saveBtn, 'data-ah-bind-save', addon.pluginId);
+    saveBtn.disabled = bindSourceBusy;
+    onTrusted(saveBtn, 'click', () => {
+      bindSourceInput = input.value;
+      void handleBindPluginSource(addon, t);
+    });
+    safeAppendChild(box, saveBtn);
+
+    const cancelBtn = createEl('button', 'ah-btn', t.cancel);
+    safeSetAttribute(cancelBtn, 'type', 'button');
+    safeSetAttribute(cancelBtn, 'data-ah-bind-cancel', addon.pluginId);
+    cancelBtn.disabled = bindSourceBusy;
+    onTrusted(cancelBtn, 'click', () => {
+      bindSourcePluginId = null;
+      renderPanel();
+    });
+    safeAppendChild(box, cancelBtn);
+    return box;
   }
 
   function appendGitHubInstallCard(root, t) {
@@ -14429,6 +15292,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     });
     safeAppendChild(row, installBtn);
     safeAppendChild(card, row);
+    appendTrustedSourcesSection(card, t);
     safeAppendChild(root, card);
   }
 
@@ -14654,6 +15518,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     const renderedPageKeys = new Set();
 
+    appendHostUpdateCard(root, t);
     appendGitHubInstallCard(root, t);
 
     safeAppendChild(root, createEl('h3', 'ah-section-title', t.sectionAddons));
@@ -14705,12 +15570,23 @@ function createHostSettingsUi(doc, win, opts = {}) {
         if (caps.includes('mainHook')) safeAppendChild(badges, createBadge(t.capMainHook, 'neutral'));
         if (addon.hasSettingsBridge) safeAppendChild(badges, createBadge(t.capSettings, 'neutral'));
         if (addon.hasConfigBridge) safeAppendChild(badges, createBadge(t.capConfig, 'neutral'));
+        if (addon.updateSource) {
+          safeAppendChild(badges, createBadge(`${t.boundSourcePrefix}: ${addon.updateSource}`, 'neutral'));
+        }
+        if (addon.updateAvailable && addon.latestVersion) {
+          safeAppendChild(badges, createBadge(`${t.hostUpdateAvailLabel} v${addon.latestVersion}`, 'ok', true));
+        }
         safeAppendChild(main, badges);
         safeAppendChild(card, main);
 
-        // Right control: Plugin Settings Page button(s) + Trust Approve/Revoke + Remote Web visibility toggle
+        // Right control: Plugin Settings Page button(s) + Update + Trust Approve/Revoke + Remote Web visibility toggle
         const ctrl = createEl('div', 'ah-addon-control');
         const pluginPages = pagesByPlugin.get(addon.pluginId) || [];
+        const canUpdateAddon =
+          Boolean(addon.updateAvailable && addon.updateTrustedSource) &&
+          typeof hostBridge?.applyPluginUpdate === 'function';
+        const canBindSource =
+          !addon.updateSource && typeof hostBridge?.bindPluginUpdateSource === 'function';
         const canApprove =
           addon.trustLevel === 'trusted' &&
           addon.trustApproved === false &&
@@ -14721,7 +15597,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
           typeof hostBridge?.revokeAddonTrust === 'function';
         const hasSettingsBtns =
           pluginPages.length > 0 && settingsPageCoordinator && typeof settingsPageCoordinator.openSettingsPage === 'function';
-        if (hasSettingsBtns || canApprove || canRevoke) {
+        if (hasSettingsBtns || canUpdateAddon || canBindSource || canApprove || canRevoke) {
           const actionRow = createEl('div', 'ah-addon-actions');
           if (hasSettingsBtns) {
             for (let j = 0; j < pluginPages.length; j += 1) {
@@ -14739,6 +15615,31 @@ function createHostSettingsUi(doc, win, opts = {}) {
               });
               safeAppendChild(actionRow, openBtn);
             }
+          }
+          if (canUpdateAddon) {
+            const isUpdating = pendingPluginUpdateIds.has(addon.pluginId);
+            const updBtn = createEl(
+              'button',
+              'ah-btn ah-btn-primary',
+              isUpdating ? t.updatingAddonBtn : `v${addon.latestVersion} ${t.updateAddonBtn}`
+            );
+            safeSetAttribute(updBtn, 'type', 'button');
+            safeSetAttribute(updBtn, 'data-ah-update-plugin', addon.pluginId);
+            updBtn.disabled = isUpdating;
+            onTrusted(updBtn, 'click', () => {
+              void handleApplyPluginUpdate(addon, t);
+            });
+            safeAppendChild(actionRow, updBtn);
+          } else if (canBindSource) {
+            const bindBtn = createEl('button', 'ah-btn', t.bindSourceBtn);
+            safeSetAttribute(bindBtn, 'type', 'button');
+            safeSetAttribute(bindBtn, 'data-ah-bind-source', addon.pluginId);
+            onTrusted(bindBtn, 'click', () => {
+              bindSourcePluginId = bindSourcePluginId === addon.pluginId ? null : addon.pluginId;
+              bindSourceInput = '';
+              renderPanel();
+            });
+            safeAppendChild(actionRow, bindBtn);
           }
           if (canApprove) {
             const isTrustPending = pendingTrustIds.has(addon.pluginId);
@@ -14797,6 +15698,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
           : resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
         safeAppendChild(ctrl, createEl('div', 'ah-toggle-hint', hintText));
         safeAppendChild(card, ctrl);
+
+        if (bindSourcePluginId === addon.pluginId) {
+          safeAppendChild(card, buildBindSourceStrip(addon, t));
+        }
 
         if (addon.trustLevel === 'trusted' && addon.trustApproved === false && confirmTrustPluginId === addon.pluginId) {
           safeAppendChild(card, buildTrustReviewStrip(addon, t));
@@ -16155,6 +17060,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   const pluginSettingsSnapshots = new _Map(); // pluginId -> frozen snapshot
   const pluginSettingsListeners = new _Map(); // pluginId -> Set<Function>
   const pluginSecretsListeners = new _Map(); // pluginId -> Set<Function>
+  const pluginUpdateListeners = new _Map(); // pluginId -> Set<Function>
   const pluginConfigScopes = new _Map(); // pluginId -> Map<scopeId, { scopeId, access, maxBytes }>
   const pluginV3Contexts = new _Map(); // pluginId -> AddonContextV3
   const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (S-1 CSP-safe two-phase execution)
@@ -16433,6 +17339,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (secretsSubs) {
         _SetClear(secretsSubs);
         _MapDelete(pluginSecretsListeners, pluginId);
+      }
+      const updateSubs = _MapGet(pluginUpdateListeners, pluginId);
+      if (updateSubs) {
+        _SetClear(updateSubs);
+        _MapDelete(pluginUpdateListeners, pluginId);
       }
       return true;
     } finally {
@@ -16906,6 +17817,24 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
     };
 
+    const onUpdateStatusChangeFn = (callback) => {
+      assertActive();
+      if (typeof callback !== 'function') {
+        throw new _Error('ERR_INVALID_UPDATE_LISTENER');
+      }
+      let subs = _MapGet(pluginUpdateListeners, pluginId);
+      if (!subs) {
+        subs = new _Set();
+        _MapSet(pluginUpdateListeners, pluginId, subs);
+      }
+      _SetAdd(subs, callback);
+      const unsub = () => {
+        _SetDelete(subs, callback);
+      };
+      addPluginDisposer(pluginId, unsub);
+      return unsub;
+    };
+
     const openHostBridgeDialogFn = () => {
       assertActive();
       if (typeof hostBridgeDialogOpener !== 'function') {
@@ -17080,6 +18009,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       saveSettings: saveSettingsFn,
       onSecretsChange: onSecretsChangeFn,
       emitSecretsChange: emitSecretsChangeFn,
+      onUpdateStatusChange: onUpdateStatusChangeFn,
       openHostBridgeDialog: openHostBridgeDialogFn,
       assertActive,
       addDisposer: (fn) => addPluginDisposer(pluginId, fn),
@@ -17302,6 +18232,53 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
   }
 
+  function pushUpdateStatus(payload, token) {
+    assertHostToken(token);
+    if (!booted) return 0;
+    const rawState = payload && typeof payload === 'object' && payload.state && typeof payload.state === 'object'
+      ? payload.state
+      : {};
+    const hostInfo = rawState.host && typeof rawState.host === 'object' ? rawState.host : null;
+    const pluginsMap = rawState.plugins && typeof rawState.plugins === 'object' ? rawState.plugins : {};
+    let delivered = 0;
+
+    _MapForEach(pluginUpdateListeners, (subs, pid) => {
+      if (!subs || _SetSize(subs) === 0) return;
+      const selfPluginInfo = _ObjectHasOwn(pluginsMap, pid) ? pluginsMap[pid] : null;
+      const ev = deepFreezeClone({
+        kind: payload && typeof payload.kind === 'string' ? payload.kind : 'updates-checked',
+        pluginId: pid,
+        plugin: selfPluginInfo || null,
+        host: hostInfo
+          ? {
+              currentVersion: hostInfo.currentVersion || hostVersion,
+              latestVersion: hostInfo.latestVersion || hostVersion,
+              updateAvailable: Boolean(hostInfo.updateAvailable),
+              restartRequired: Boolean(hostInfo.restartRequired),
+              stagedVersion: hostInfo.stagedVersion || null,
+            }
+          : null,
+      });
+      const cbs = [];
+      _SetForEach(subs, (cb) => {
+        _ArrayPush(cbs, cb);
+      });
+      for (let i = 0; i < cbs.length; i += 1) {
+        delivered += 1;
+        try {
+          const ret = cbs[i](ev);
+          observeAsyncValue(ret, undefined, (err) => {
+            reportPluginError(pid, err && err.message ? err.message : _String(err));
+            return undefined;
+          });
+        } catch (err) {
+          reportPluginError(pid, err && err.message ? err.message : _String(err));
+        }
+      }
+    });
+    return delivered;
+  }
+
   function emitHostEvent(topic, payload, token) {
     assertHostToken(token);
     if (!booted || !eventBus || typeof eventBus.emit !== 'function') {
@@ -17319,6 +18296,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     createPluginHandle,
     stagePluginHandle,
     pushPluginSettings,
+    pushUpdateStatus,
     emitHostEvent,
     consumeStagedHandle,
     runStagedPlugin,

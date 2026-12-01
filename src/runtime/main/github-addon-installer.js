@@ -20,11 +20,19 @@ const path = require('node:path');
 const https = require('node:https');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
-const { validateAddonManifest, validatePluginId } = require('../../core/manifest-validator');
+const { validateAddonManifest, validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { detectSlotConflicts } = require('../../core/slot-registry');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { parseSafeJson } = require('../shared/safe-json');
 const { sha256Hex, snapshotPluginBundleInMemory } = require('./trust-verifier');
+const {
+  loadTrustedSourcesPolicy,
+  evaluateTrustedSource,
+  verifyGitHubReleaseMetadata,
+  verifyReleaseChecksumsAndSignature,
+  verifyDownloadedAssetIntegrity,
+  normalizeTrustedSourcesPolicy,
+} = require('./trusted-asset-verifier');
 
 function readManifestsInDir(addonsDir) {
   const out = [];
@@ -607,65 +615,7 @@ function writeAtomicUtf8File(filePath, content) {
   }
 }
 
-async function resolveGitHubSourceRefAndAssets(parsed, { fetchJsonFn, hostVersion, httpsModule }) {
-  if (parsed.ref) {
-    let releaseAssets = [];
-    const tagApiUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/releases/tags/${encodeURIComponent(parsed.ref)}`;
-    const tagRes = await fetchJsonFn(tagApiUrl, { hostVersion, httpsModule });
-    if (tagRes && tagRes.ok && tagRes.data && Array.isArray(tagRes.data.assets)) {
-      releaseAssets = tagRes.data.assets;
-    }
-    return { ok: true, ref: parsed.ref, releaseAssets };
-  }
-
-  const latestUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/releases/latest`;
-  const latestRes = await fetchJsonFn(latestUrl, { hostVersion, httpsModule });
-  if (latestRes && latestRes.ok && latestRes.data && typeof latestRes.data.tag_name === 'string' && latestRes.data.tag_name.trim()) {
-    return {
-      ok: true,
-      ref: latestRes.data.tag_name.trim(),
-      releaseAssets: Array.isArray(latestRes.data.assets) ? latestRes.data.assets : [],
-    };
-  }
-  if (latestRes && !latestRes.ok && latestRes.status && latestRes.status !== 404) {
-    return { ok: false, reason: latestRes.reason || 'ERR_GITHUB_API_FAILED' };
-  }
-
-  const repoMetaUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}`;
-  const repoRes = await fetchJsonFn(repoMetaUrl, { hostVersion, httpsModule });
-  if (!repoRes || !repoRes.ok || !repoRes.data) {
-    return { ok: false, reason: (repoRes && repoRes.reason) || 'ERR_GITHUB_REPO_NOT_FOUND' };
-  }
-  const branch = typeof repoRes.data.default_branch === 'string' && repoRes.data.default_branch.trim()
-    ? repoRes.data.default_branch.trim()
-    : 'main';
-  return { ok: true, ref: branch, releaseAssets: [] };
-}
-
-async function installAddonFromGitHub({
-  repoUrl,
-  ref = null,
-  addonsDir,
-  pluginsRootDir,
-  profile = {},
-  hostVersion = '3.6.0',
-  strictTrustPolicy = true,
-  fsPort = null,
-  httpsModule = null,
-  fetchJson = null,
-  fetchBuffer = null,
-  loadRawManifests = null,
-  recordDiag = () => {},
-} = {}) {
-  const parsed = parseGitHubRepoUrl(repoUrl, ref);
-  if (!parsed.ok) {
-    return { ok: false, reason: parsed.reason };
-  }
-  if (!addonsDir || !pluginsRootDir) {
-    return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
-  }
-
-  const activeFsPort = fsPort || createNodeFileSystemPort();
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.7.0', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -696,10 +646,152 @@ async function installAddonFromGitHub({
             maxBytes: DEFAULT_MAX_DOWNLOAD_BYTES,
           });
 
+  return { activeHttps, fetchJsonFn, fetchBufferFn };
+}
+
+function findMatchingArchiveAsset(parsed, releaseAssets, tagName, preferredAssetName = null) {
+  const list = Array.isArray(releaseAssets) ? releaseAssets : [];
+  if (preferredAssetName) {
+    const exact = list.find(
+      (a) => a && a.name === preferredAssetName && typeof a.browser_download_url === 'string' && a.name.endsWith('.tar.gz')
+    );
+    if (exact) return exact;
+  }
+  const cleanTag = String(tagName || '');
+  const preferredNames = [
+    `${parsed.repo}-${cleanTag}.tar.gz`,
+    `${parsed.repo}.tar.gz`,
+    `${parsed.repo}-${cleanTag.replace(/^v/i, '')}.tar.gz`,
+  ];
+  for (let i = 0; i < preferredNames.length; i += 1) {
+    const hit = list.find(
+      (a) => a && a.name === preferredNames[i] && typeof a.browser_download_url === 'string'
+    );
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function resolveGitHubSourceRefAndAssets(parsed, { fetchJsonFn, policy = {} }) {
+  const requireRelease = policy.requireImmutableRelease !== false && !policy.allowUnverifiedBranchTarball;
+
+  if (parsed.ref) {
+    const tagApiUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/releases/tags/${encodeURIComponent(parsed.ref)}`;
+    const tagRes = await fetchJsonFn(tagApiUrl);
+    if (tagRes && tagRes.ok && tagRes.data) {
+      const metaCheck = verifyGitHubReleaseMetadata(tagRes.data, policy);
+      if (!metaCheck.ok) {
+        return { ok: false, reason: metaCheck.reason };
+      }
+      return {
+        ok: true,
+        ref: metaCheck.tagName,
+        isRelease: true,
+        releaseData: tagRes.data,
+        releaseUrl: metaCheck.releaseUrl,
+        publishedAt: metaCheck.publishedAt,
+        releaseAssets: metaCheck.assets,
+      };
+    }
+    if (requireRelease) {
+      if (tagRes && !tagRes.ok && tagRes.status && tagRes.status !== 404) {
+        return { ok: false, reason: tagRes.reason || 'ERR_GITHUB_API_FAILED' };
+      }
+      return { ok: false, reason: 'ERR_UNTRUSTED_NO_RELEASE' };
+    }
+    return { ok: true, ref: parsed.ref, isRelease: false, releaseData: null, releaseUrl: null, publishedAt: null, releaseAssets: [] };
+  }
+
+  const latestUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/releases/latest`;
+  const latestRes = await fetchJsonFn(latestUrl);
+  if (latestRes && latestRes.ok && latestRes.data) {
+    const metaCheck = verifyGitHubReleaseMetadata(latestRes.data, policy);
+    if (!metaCheck.ok) {
+      return { ok: false, reason: metaCheck.reason };
+    }
+    return {
+      ok: true,
+      ref: metaCheck.tagName,
+      isRelease: true,
+      releaseData: latestRes.data,
+      releaseUrl: metaCheck.releaseUrl,
+      publishedAt: metaCheck.publishedAt,
+      releaseAssets: metaCheck.assets,
+    };
+  }
+  if (latestRes && !latestRes.ok && latestRes.status && latestRes.status !== 404) {
+    return { ok: false, reason: latestRes.reason || 'ERR_GITHUB_API_FAILED' };
+  }
+  if (requireRelease) {
+    return { ok: false, reason: 'ERR_UNTRUSTED_NO_RELEASE' };
+  }
+
+  const repoMetaUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}`;
+  const repoRes = await fetchJsonFn(repoMetaUrl);
+  if (!repoRes || !repoRes.ok || !repoRes.data) {
+    return { ok: false, reason: (repoRes && repoRes.reason) || 'ERR_GITHUB_REPO_NOT_FOUND' };
+  }
+  const branch = typeof repoRes.data.default_branch === 'string' && repoRes.data.default_branch.trim()
+    ? repoRes.data.default_branch.trim()
+    : 'main';
+  return { ok: true, ref: branch, isRelease: false, releaseData: null, releaseUrl: null, publishedAt: null, releaseAssets: [] };
+}
+
+async function installAddonFromGitHub({
+  repoUrl,
+  ref = null,
+  addonsDir,
+  pluginsRootDir,
+  profile = {},
+  hostVersion = '3.7.0',
+  strictTrustPolicy = true,
+  trustedSourcesPath = null,
+  trustedSourcesPolicy = null,
+  expectedPluginId = null,
+  minVersionExclusive = null,
+  allowDowngrade = false,
+  fsPort = null,
+  httpsModule = null,
+  fetchJson = null,
+  fetchBuffer = null,
+  loadRawManifests = null,
+  recordDiag = () => {},
+} = {}) {
+  const parsed = parseGitHubRepoUrl(repoUrl, ref);
+  if (!parsed.ok) {
+    return { ok: false, reason: parsed.reason };
+  }
+  if (!addonsDir || !pluginsRootDir) {
+    return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
+  }
+
+  let activePolicy;
+  if (trustedSourcesPolicy) {
+    try {
+      activePolicy = normalizeTrustedSourcesPolicy(trustedSourcesPolicy);
+    } catch (err) {
+      return { ok: false, reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_CORRUPTED' };
+    }
+  } else {
+    const loadedPolicy = loadTrustedSourcesPolicy(trustedSourcesPath);
+    if (!loadedPolicy.ok || !loadedPolicy.policy) {
+      return { ok: false, reason: loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED' };
+    }
+    activePolicy = loadedPolicy.policy;
+  }
+
+  const sourceEval = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo }, activePolicy);
+  if (!sourceEval.ok) {
+    recordDiag('warn', 'GITHUB_UNTRUSTED_SOURCE_BLOCKED', `${parsed.owner}/${parsed.repo}: ${sourceEval.reason}`);
+    return { ok: false, reason: sourceEval.reason, source: { owner: parsed.owner, repo: parsed.repo, url: parsed.repoUrl } };
+  }
+
+  const activeFsPort = fsPort || createNodeFileSystemPort();
+  const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({ httpsModule, hostVersion, fetchJson, fetchBuffer });
+
   const resolvedRefInfo = await resolveGitHubSourceRefAndAssets(parsed, {
     fetchJsonFn,
-    hostVersion,
-    httpsModule: activeHttps,
+    policy: activePolicy,
   });
   if (!resolvedRefInfo.ok) {
     return { ok: false, reason: resolvedRefInfo.reason };
@@ -710,17 +802,78 @@ async function installAddonFromGitHub({
     return { ok: false, reason: 'ERR_INVALID_GITHUB_REF' };
   }
 
-  const tarballUrl = `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${resolvedRef.split('/').map(encodeURIComponent).join('/')}`;
-  const archiveRes = await fetchBufferFn(tarballUrl, { hostVersion, httpsModule: activeHttps });
-  if (!archiveRes || !archiveRes.ok || !archiveRes.buffer) {
-    return { ok: false, reason: (archiveRes && archiveRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
+  const releaseVerify = await verifyReleaseChecksumsAndSignature({
+    releaseAssets: resolvedRefInfo.releaseAssets,
+    sourceRule: sourceEval,
+    policy: activePolicy,
+    fetchBufferFn,
+  });
+  if (!releaseVerify.ok) {
+    return { ok: false, reason: releaseVerify.reason };
+  }
+
+  const archiveAsset = findMatchingArchiveAsset(parsed, resolvedRefInfo.releaseAssets, resolvedRef);
+  let archiveBuffer = null;
+  let archiveSha256 = null;
+  let verifiedTier = releaseVerify.verifiedTier;
+
+  if (archiveAsset) {
+    const assetArchiveRes = await fetchBufferFn(archiveAsset.browser_download_url);
+    if (!assetArchiveRes || !assetArchiveRes.ok || !assetArchiveRes.buffer) {
+      return { ok: false, reason: (assetArchiveRes && assetArchiveRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
+    }
+    const integrityRes = verifyDownloadedAssetIntegrity({
+      assetName: archiveAsset.name,
+      buffer: assetArchiveRes.buffer,
+      releaseAsset: archiveAsset,
+      checksumsMap: releaseVerify.checksumsMap,
+      requireInChecksums: Boolean(sourceEval.requireSignature),
+    });
+    if (!integrityRes.ok) {
+      return { ok: false, reason: integrityRes.reason };
+    }
+    archiveBuffer = assetArchiveRes.buffer;
+    archiveSha256 = integrityRes.sha256;
+    if (integrityRes.verifiedByDigest && verifiedTier === 'trusted-release-tag') {
+      verifiedTier = 'release-digest-verified';
+    }
+  } else {
+    const codeloadCandidates = [`${parsed.repo}-${resolvedRef}.tar.gz`, `${resolvedRef}.tar.gz`];
+    const hasCodeloadChecksum = Boolean(
+      releaseVerify.checksumsMap && codeloadCandidates.some((name) => releaseVerify.checksumsMap.has(name))
+    );
+    if (sourceEval.requireSignature && !hasCodeloadChecksum) {
+      return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
+    }
+    const tarballUrl = `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${resolvedRef.split('/').map(encodeURIComponent).join('/')}`;
+    const archiveRes = await fetchBufferFn(tarballUrl);
+    if (!archiveRes || !archiveRes.ok || !archiveRes.buffer) {
+      return { ok: false, reason: (archiveRes && archiveRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
+    }
+    const matchedName = codeloadCandidates.find((name) => releaseVerify.checksumsMap && releaseVerify.checksumsMap.has(name));
+    if (matchedName) {
+      const integrityRes = verifyDownloadedAssetIntegrity({
+        assetName: matchedName,
+        buffer: archiveRes.buffer,
+        releaseAsset: null,
+        checksumsMap: releaseVerify.checksumsMap,
+        requireInChecksums: true,
+      });
+      if (!integrityRes.ok) {
+        return { ok: false, reason: integrityRes.reason };
+      }
+      archiveSha256 = integrityRes.sha256;
+    } else {
+      archiveSha256 = sha256Hex(archiveRes.buffer);
+    }
+    archiveBuffer = archiveRes.buffer;
   }
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-gh-'));
   try {
     const extractDir = path.join(tmpRoot, 'extracted');
     try {
-      extractTarGzSafe(archiveRes.buffer, extractDir);
+      extractTarGzSafe(archiveBuffer, extractDir);
     } catch (err) {
       return { ok: false, reason: (err && err.message) || 'ERR_ARCHIVE_EXTRACT_FAILED' };
     }
@@ -743,6 +896,14 @@ async function installAddonFromGitHub({
     }
     const pluginId = manifest.pluginId.trim();
 
+    if (expectedPluginId && pluginId !== expectedPluginId) {
+      return { ok: false, reason: 'ERR_UPDATE_PLUGIN_ID_MISMATCH', pluginId, expectedPluginId };
+    }
+    const scopedEval = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo, pluginId }, activePolicy);
+    if (!scopedEval.ok) {
+      return { ok: false, reason: scopedEval.reason, pluginId };
+    }
+
     const preCheck = validateAddonManifest(manifest, {
       pluginsRootDir: path.join(tmpRoot, 'plugins'),
       checkFilesExist: false,
@@ -758,6 +919,19 @@ async function installAddonFromGitHub({
       return { ok: false, reason: preCheck.reason, pluginId, errors: preCheck.errors };
     }
 
+    if (minVersionExclusive && !allowDowngrade) {
+      const cmp = compareSemver(preCheck.manifest.version, minVersionExclusive);
+      if (cmp === null || cmp <= 0) {
+        return {
+          ok: false,
+          reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED',
+          pluginId,
+          currentVersion: minVersionExclusive,
+          candidateVersion: preCheck.manifest.version,
+        };
+      }
+    }
+
     const entry = preCheck.manifest.entry || {};
     if (entry.rendererScript) {
       const targetRendererPath = resolveContainedRelativeFile(extractDir, entry.rendererScript);
@@ -767,15 +941,36 @@ async function installAddonFromGitHub({
       const existingRenderer = lstatSafeNoFollow(targetRendererPath);
       if (!existingRenderer || !existingRenderer.isFile()) {
         const expectedBase = path.basename(targetRendererPath);
-        const matchingAsset = (resolvedRefInfo.releaseAssets || []).find(
-          (a) => a && a.name === expectedBase && typeof a.browser_download_url === 'string'
-        );
+        const preferredName =
+          preCheck.manifest.update && preCheck.manifest.update.assetName
+            ? preCheck.manifest.update.assetName
+            : expectedBase;
+        const matchingAsset =
+          (resolvedRefInfo.releaseAssets || []).find(
+            (a) => a && a.name === preferredName && typeof a.browser_download_url === 'string'
+          ) ||
+          (resolvedRefInfo.releaseAssets || []).find(
+            (a) => a && a.name === expectedBase && typeof a.browser_download_url === 'string'
+          );
         if (matchingAsset) {
-          const assetRes = await fetchBufferFn(matchingAsset.browser_download_url, {
-            hostVersion,
-            httpsModule: activeHttps,
-          });
+          const assetRes = await fetchBufferFn(matchingAsset.browser_download_url);
           if (assetRes && assetRes.ok && assetRes.buffer && assetRes.buffer.length > 0) {
+            const rendererAssetIntegrity = verifyDownloadedAssetIntegrity({
+              assetName: matchingAsset.name,
+              buffer: assetRes.buffer,
+              releaseAsset: matchingAsset,
+              checksumsMap: releaseVerify.checksumsMap,
+              requireInChecksums: Boolean(sourceEval.requireSignature),
+            });
+            if (!rendererAssetIntegrity.ok) {
+              return { ok: false, reason: rendererAssetIntegrity.reason, pluginId };
+            }
+            if (rendererAssetIntegrity.verifiedByDigest && verifiedTier === 'trusted-release-tag') {
+              verifiedTier = 'release-digest-verified';
+            }
+            if (rendererAssetIntegrity.verifiedByChecksums && !releaseVerify.signatureVerified) {
+              verifiedTier = 'release-checksum-verified';
+            }
             fs.mkdirSync(path.dirname(targetRendererPath), { recursive: true });
             assertPathTreeNoSymlink(extractDir, targetRendererPath);
             fs.writeFileSync(targetRendererPath, assetRes.buffer);
@@ -803,6 +998,28 @@ async function installAddonFromGitHub({
           pluginId,
           missingEntry: entry.mainHookScript,
         };
+      }
+    }
+
+    const declaredRendererSha =
+      preCheck.manifest.integrity && typeof preCheck.manifest.integrity.rendererSha256 === 'string'
+        ? preCheck.manifest.integrity.rendererSha256
+        : null;
+    if (declaredRendererSha && entry.rendererScript) {
+      const rPath = resolveContainedRelativeFile(extractDir, entry.rendererScript);
+      const actualRSha = rPath ? sha256Hex(fs.readFileSync(rPath)) : null;
+      if (actualRSha !== declaredRendererSha) {
+        return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+      }
+    }
+    const declaredMainSha =
+      preCheck.manifest.integrity && typeof preCheck.manifest.integrity.mainHookBundleSha256 === 'string'
+        ? preCheck.manifest.integrity.mainHookBundleSha256
+        : null;
+    if (declaredMainSha && entry.mainHookScript) {
+      const actualMSha = snapshotPluginBundleInMemory(extractDir).bundleSha256;
+      if (actualMSha !== declaredMainSha) {
+        return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
       }
     }
 
@@ -898,7 +1115,7 @@ async function installAddonFromGitHub({
       }
     }
 
-    recordDiag('info', 'GITHUB_ADDON_INSTALLED', `${pluginId}@${fullCheck.manifest.version} from ${parsed.owner}/${parsed.repo}@${resolvedRef}`);
+    recordDiag('info', 'GITHUB_ADDON_INSTALLED', `${pluginId}@${fullCheck.manifest.version} from ${parsed.owner}/${parsed.repo}@${resolvedRef} (${verifiedTier})`);
 
     return {
       ok: true,
@@ -913,6 +1130,11 @@ async function installAddonFromGitHub({
       manifestFileName: foundManifest.fileName,
       manifestPath: targetManifestPath,
       pluginDir: targetPluginDir,
+      verifiedTier,
+      signatureVerified: Boolean(releaseVerify.signatureVerified),
+      assetSha256: archiveSha256,
+      releaseTag: resolvedRefInfo.isRelease ? resolvedRef : null,
+      releaseUrl: resolvedRefInfo.releaseUrl || null,
       source: {
         owner: parsed.owner,
         repo: parsed.repo,
@@ -933,6 +1155,10 @@ module.exports = {
   parseGitHubRepoUrl,
   validateAllowedGitHubUrl,
   requestGitHubUrl,
+  createGitHubFetchers,
   extractTarGzSafe,
   installAddonFromGitHub,
+  lstatSafeNoFollow,
+  assertPathTreeNoSymlink,
+  writeAtomicUtf8File,
 };
