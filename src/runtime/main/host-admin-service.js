@@ -27,6 +27,8 @@ const {
   snapshotPluginBundleInMemory,
 } = require('./trust-verifier');
 const { installAddonFromGitHub: defaultInstallAddonFromGitHub } = require('./github-addon-installer');
+const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('./trusted-asset-verifier');
+const { createUpdateManager } = require('./update-manager');
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const MAX_REMOTE_PREFS_BYTES = 65536;
@@ -743,26 +745,50 @@ function createHostAdminService({
   onPolicyOrAddonsChanged = null,
   githubInstaller = null,
   httpsModule = null,
+  trustedSourcesPath = null,
+  updateManager = null,
   remoteBridgeServer = null,
   runBuildRemote = null,
   writeClipboardText = null,
   recordDiag = () => {},
 } = {}) {
+  const effectiveHostDataDir = addonsDir ? path.dirname(path.resolve(addonsDir)) : null;
   const effectiveTrustPolicyPath =
     trustPolicyPath ||
-    (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), 'trust-policy.json') : null);
+    (effectiveHostDataDir ? path.join(effectiveHostDataDir, 'trust-policy.json') : null);
+  const effectiveTrustedSourcesPath =
+    trustedSourcesPath ||
+    (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
   const effectiveRemotePrefsPath =
     remotePrefsPath ||
-    (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_REMOTE_PREFS_FILENAME) : null);
+    (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_REMOTE_PREFS_FILENAME) : null);
   const effectiveHostPrefsPath =
     hostPrefsPath ||
-    (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_HOST_PREFS_FILENAME) : null);
+    (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_HOST_PREFS_FILENAME) : null);
   const effectiveRemoteDistDir =
     remoteDistDir ||
-    (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), 'remote-dist') : null);
+    (effectiveHostDataDir ? path.join(effectiveHostDataDir, 'remote-dist') : null);
   const effectiveHostCliMetaPath =
     hostCliMetaPath ||
-    (addonsDir ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_HOST_CLI_META_FILENAME) : null);
+    (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_HOST_CLI_META_FILENAME) : null);
+  const activeUpdateManager =
+    updateManager ||
+    createUpdateManager({
+      hostVersion,
+      buildSha8,
+      hostDataDir: effectiveHostDataDir,
+      trustedSourcesPath: effectiveTrustedSourcesPath,
+      addonsDir,
+      pluginsRootDir,
+      profile,
+      strictTrustPolicy,
+      fsPort,
+      loadRawManifests,
+      onPolicyOrAddonsChanged,
+      httpsModule,
+      recordDiag,
+      disableScheduler: true,
+    });
   const effectiveRemoteProfileId =
     typeof profile.remoteProfileId === 'string' && profile.remoteProfileId.trim()
       ? profile.remoteProfileId.trim()
@@ -806,6 +832,9 @@ function createHostAdminService({
     const seenIds = new Set();
     const addons = [];
     const liveRemoteSnapshotById = new Map();
+    const updatesState = activeUpdateManager.getCachedState();
+    const cachedPluginsMap = updatesState && updatesState.plugins ? updatesState.plugins : {};
+    const pluginSourcesMap = updatesState && updatesState.pluginSources ? updatesState.pluginSources : {};
 
     for (const entry of rawEntries) {
       const manifest = entry && entry.manifest && typeof entry.manifest === 'object' ? entry.manifest : null;
@@ -913,6 +942,11 @@ function createHostAdminService({
 
       const approvedEntry =
         policy && policy.approved && typeof policy.approved[pluginId] === 'object' ? policy.approved[pluginId] : null;
+      const boundSource = pluginSourcesMap[pluginId] || null;
+      const manifestUpdateGithub =
+        activeManifest.update && typeof activeManifest.update.github === 'string' ? activeManifest.update.github : null;
+      const updateSourceSlug = boundSource ? `${boundSource.owner}/${boundSource.repo}` : manifestUpdateGithub;
+      const cachedPluginUpdate = cachedPluginsMap[pluginId] || null;
       addons.push({
         pluginId,
         displayName,
@@ -935,6 +969,14 @@ function createHostAdminService({
         remoteEnabled,
         remoteToggleable: remoteEligible,
         remoteBlockedReason,
+        updateSource: updateSourceSlug,
+        updateBoundBy: boundSource ? boundSource.boundBy || 'installed' : manifestUpdateGithub ? 'manifest' : null,
+        updateAvailable: Boolean(cachedPluginUpdate && cachedPluginUpdate.updateAvailable),
+        latestVersion: (cachedPluginUpdate && cachedPluginUpdate.latestVersion) || version,
+        latestReleaseTag: (cachedPluginUpdate && cachedPluginUpdate.releaseTag) || null,
+        latestReleaseUrl: (cachedPluginUpdate && cachedPluginUpdate.releaseUrl) || null,
+        updateTrustedSource: cachedPluginUpdate ? Boolean(cachedPluginUpdate.trustedSource) : Boolean(updateSourceSlug),
+        updateReason: (cachedPluginUpdate && cachedPluginUpdate.reason) || null,
       });
     }
 
@@ -1032,6 +1074,7 @@ function createHostAdminService({
         updatedAt: remotePrefs.updatedAt,
         error: remotePrefs.error,
       },
+      updates: updatesState,
     };
   }
 
@@ -1484,13 +1527,17 @@ function createHostAdminService({
           profile,
           hostVersion,
           strictTrustPolicy,
+          trustedSourcesPath: effectiveTrustedSourcesPath,
           fsPort,
           httpsModule,
           loadRawManifests,
           recordDiag,
         });
-        if (res && res.ok && res.trustLevel !== 'trusted') {
-          await notifyPolicyOrAddonsChanged();
+        if (res && res.ok) {
+          activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: 'installed' });
+          if (res.trustLevel !== 'trusted') {
+            await notifyPolicyOrAddonsChanged();
+          }
         }
         return { ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }), state: getState() };
       } catch (err) {
@@ -1504,6 +1551,31 @@ function createHostAdminService({
       }
     })();
     return githubInstallInFlight;
+  }
+
+  async function checkUpdates(opts = {}) {
+    const res = await activeUpdateManager.checkAllUpdates(opts || {});
+    return { ...res, state: getState() };
+  }
+
+  async function applyHostSelfUpdate(opts = {}) {
+    const res = await activeUpdateManager.applyHostUpdate(opts || {});
+    return { ...res, state: getState() };
+  }
+
+  async function applyPluginSelfUpdate(pluginId, opts = {}) {
+    const res = await activeUpdateManager.applyPluginUpdate(pluginId, opts || {});
+    return { ...res, state: getState() };
+  }
+
+  function bindPluginUpdateSource(pluginId, repoUrl) {
+    const res = activeUpdateManager.bindPluginSource(pluginId, repoUrl);
+    return { ...res, state: getState() };
+  }
+
+  function updateTrustedSources(patch = {}) {
+    const res = activeUpdateManager.updateTrustedSources(patch || {});
+    return { ...res, state: getState() };
   }
 
   return Object.freeze({
@@ -1520,6 +1592,11 @@ function createHostAdminService({
     approveAddonTrust,
     revokeAddonTrust,
     installAddonFromGitHub,
+    checkUpdates,
+    applyHostUpdate: applyHostSelfUpdate,
+    applyPluginUpdate: applyPluginSelfUpdate,
+    bindPluginUpdateSource,
+    updateTrustedSources,
     getRemotePrefsPath: () => effectiveRemotePrefsPath,
     getHostPrefsPath: () => effectiveHostPrefsPath,
   });

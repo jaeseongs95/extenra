@@ -242,6 +242,59 @@ export interface DisposableStore {
   dispose(): void;
 }
 
+export interface AddonManifestUpdateSpec {
+  github: string;
+  assetName?: string;
+  checksumAsset?: string;
+  channel?: 'stable' | 'prerelease';
+}
+
+export interface HostUpdateSummary {
+  readonly currentVersion: string;
+  readonly latestVersion: string;
+  readonly updateAvailable: boolean;
+  readonly restartRequired: boolean;
+  readonly stagedVersion: string | null;
+}
+
+export interface PluginUpdateStatus {
+  readonly ok: boolean;
+  readonly supported: boolean;
+  readonly pluginId: string;
+  readonly currentVersion: string | null;
+  readonly latestVersion: string | null;
+  readonly updateAvailable: boolean;
+  readonly releaseTag: string | null;
+  readonly releaseUrl: string | null;
+  readonly publishedAt: string | null;
+  readonly source: string | null;
+  readonly trustedSource: boolean;
+  readonly reason: string | null;
+  readonly checkedAt: string | null;
+  readonly pendingTrustApproval?: boolean;
+  readonly host?: HostUpdateSummary;
+}
+
+export interface PluginUpdateRequestResult {
+  readonly ok: boolean;
+  readonly supported: boolean;
+  readonly applied: boolean;
+  readonly pluginId: string;
+  readonly version?: string | null;
+  readonly requiresTrustApproval?: boolean;
+  readonly liveRendererSha256?: string | null;
+  readonly verifiedTier?: string | null;
+  readonly signatureVerified?: boolean;
+  readonly reason: string | null;
+}
+
+export interface AddonUpdatesApi {
+  getStatus(): Promise<PluginUpdateStatus>;
+  check(): Promise<PluginUpdateStatus>;
+  requestUpdate(): Promise<PluginUpdateRequestResult>;
+  onStatusChange(cb: (status: PluginUpdateStatus) => void): () => void;
+}
+
 export interface AddonContextV3 {
   readonly apiVersion: 3;
   readonly meta: {
@@ -379,6 +432,7 @@ export interface AddonContextV3 {
   readonly security: {
     redactText(text: string): string;
   };
+  readonly updates: AddonUpdatesApi;
   readonly net?: {
     canFetch(url: string): { readonly allowed: boolean; readonly channel: string | null; readonly reason: string | null; readonly requiresUserApproval: boolean };
     fetch(
@@ -497,6 +551,7 @@ export interface AddonManifestV3 {
     };
   };
   settingsBridge?: { fileName: string; maxBytes?: number };
+  update?: AddonManifestUpdateSpec;
   uiSlots?: Array<Record<string, unknown>>;
   isolation?: Record<string, unknown>;
   loadOrder?: number;
@@ -535,6 +590,8 @@ export interface TestHostOptions {
     meta: { pluginId: string }
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   initialSettings?: Record<string, Record<string, unknown>>;
+  updateState?: Record<string, Partial<PluginUpdateStatus>>;
+  onPluginUpdateRequest?: (pluginId: string) => Partial<PluginUpdateRequestResult> | Promise<Partial<PluginUpdateRequestResult>>;
 }
 
 export interface TestHostHandle {
@@ -550,6 +607,7 @@ export interface TestHostHandle {
   getSectionActions(): readonly Record<string, unknown>[];
   invokeSectionAction(pluginId: string, actionId: string, clickEv?: Partial<SectionActionClickEvent>): { ok: boolean; reason: string | null };
   getSettingsPages(): readonly Record<string, unknown>[];
+  emitUpdateStatus(pluginId: string, status: Partial<PluginUpdateStatus>): void;
 }
 
 export function createTestHost(opts?: TestHostOptions): TestHostHandle;

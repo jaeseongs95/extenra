@@ -23,7 +23,16 @@ node bin/addon-host.js [options] <command>
 | `--validate <manifest.json>` | No | Validate an `AddonManifest` (v1, v2, or v3) file against schema and policy rules |
 | `--register <manifest.json>` | Yes | Validate and atomically register a plugin manifest in `addons.d/` |
 | `--unregister <pluginId>` | Yes | Remove a registered plugin manifest from `addons.d/` |
-| `--install-github <url> [--ref <ref>]` | Yes | Download, validate, and register an Extenra-compatible repository from GitHub |
+| `--install-github <url> [--ref <ref>]` | Yes | Download, verify against `trusted-sources.json` & release checksums/signatures, and register an Extenra-compatible repository |
+| `update check [--host \| --plugins]` | Yes | Check Extenra host & bound plugin updates against trusted GitHub Releases and refresh `update-state.json` |
+| `update host [--ref <tag>]` | Yes | Stage a verified Extenra runtime release into `runtime/<sha8>/` and atomically swap `addon-host-loader.js` |
+| `update plugin <pluginId> [--ref <tag>]` | Yes | Update a source-bound plugin from an immutable GitHub Release (preserves `data/`, never drops trust gates) |
+| `update bind <pluginId> <url>` | Yes | Bind a registered plugin to a trusted GitHub repository source in `plugin-sources.json` |
+| `trust-source list` | No | Inspect `trusted-sources.json` allowlist, host source, and auto-update preferences |
+| `trust-source add-owner <owner>` | Yes | Add a GitHub owner/org to `trusted-sources.json` |
+| `trust-source remove-owner <owner>` | Yes | Remove a GitHub owner/org from `trusted-sources.json` |
+| `trust-source add-repo <owner/repo> [opts]` | Yes | Add a repository entry (`--pubkey <pem>`, `--require-sig`, `--plugin-ids <a,b>`) |
+| `trust-source remove-repo <owner/repo>` | Yes | Remove a repository entry from `trusted-sources.json` |
 | `--install [--replace-legacy] [--refresh-orig]` | Yes | Stage runtime artifacts and install the shared desktop host bootstrap hook |
 | `--upgrade [--replace-legacy] [--refresh-orig]` | Yes | Upgrade staged runtime artifacts and loader shim from an earlier version |
 | `--reconcile [--handoff] [--relaunch]` | Yes | Idempotently restore host bootstrap after a native desktop app update |
@@ -83,6 +92,9 @@ Under the active host profile data directory (for the default Antigravity profil
 | --- | --- | --- |
 | `addons.d/<pluginId>.json` | Host CLI | Registered plugin manifests |
 | `trust-policy.json` | Host CLI | Approved SHA-256 digest pins for `trusted` plugins |
+| `trusted-sources.json` | Host CLI / Admin UI | Trusted GitHub owners/repos, optional Ed25519 public keys, and auto-update policy |
+| `plugin-sources.json` | Host CLI / Admin UI | Bound GitHub source & verified metadata per installed plugin |
+| `update-state.json` | Host Main Process (reserved) | Cached host & plugin update status and staged host restart banner |
 | `runtime/<buildSha8>/` | Host CLI | Immutable content-addressed staged runtime files |
 | `addon-host-loader.js` | Host CLI | Thin desktop bootstrap shim pointing to the active staged runtime |
 | `backups/` | Host CLI | Stored `.orig` host bundles and retention metadata |
@@ -100,6 +112,10 @@ Under the active host profile data directory (for the default Antigravity profil
 | `ERR_LEGACY_CONFLICT` | Desktop Lifecycle | Legacy unmanaged host patches detected without `--replace-legacy` |
 | `ERR_TRUST_APPROVAL_REQUIRED` | Trust Policy | A `trusted` plugin has no matching SHA-256 pin in `trust-policy.json` |
 | `ERR_TRUST_POLICY_READ_FAILED` | Trust Policy | `trust-policy.json` is corrupt or unreadable |
+| `ERR_UNTRUSTED_ASSET_SOURCE` | Trusted Updates | Repository owner/repo is not permitted by `trusted-sources.json` |
+| `ERR_UNTRUSTED_NO_RELEASE` | Trusted Updates | Strict release policy requires a published non-draft immutable GitHub Release |
+| `ERR_ASSET_SIGNATURE_INVALID` | Trusted Updates | Detached Ed25519 signature failed verification against the pinned public key |
+| `ERR_UPDATE_DOWNGRADE_BLOCKED` | Trusted Updates | Candidate version is equal to or older than the currently installed SemVer |
 | `ERR_ORIGIN_NOT_ALLOWED` | Remote Web | Current page origin is not on the profile HTTPS allowlist |
 | `ERR_REMOTE_HOST_NOT_CONNECTED` | Remote Bridge | Requested desktop-bridged API requires an active Remote Host Bridge pairing |
 | `ERR_RESERVED_HOST_EVENT_TOPIC` | Event Bus | Non-host plugin attempted to emit on the reserved `host:*` namespace |

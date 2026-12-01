@@ -668,6 +668,42 @@ ${verified.source}
     return Promise.allSettled(tasks);
   }
 
+  function pushUpdateStatus(payload) {
+    if (!payload || typeof payload !== 'object') return Promise.resolve([]);
+    const tasks = [];
+    for (const [wcId, contents] of webContentsByWcId.entries()) {
+      if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) continue;
+      if (!kernelGenByWcId.has(wcId)) continue;
+      tasks.push(
+        enqueue(wcId, async () => {
+          if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return;
+          const genId = kernelGenByWcId.get(wcId);
+          const hostToken = hostTokensByWcId.get(wcId);
+          const latest = originResolver.getState(wcId);
+          if (!genId || !hostToken || !latest || latest.docGenId !== genId) return;
+          const curUrl = typeof contents.getURL === 'function' ? contents.getURL() : latest.pinnedUrl;
+          if (!originResolver.isAllowedUrl(curUrl)) return;
+          try {
+            await execInWorld(
+              contents,
+              `globalThis.__addonHostKernel && globalThis.__addonHostKernel.pushUpdateStatus && globalThis.__addonHostKernel.pushUpdateStatus(${serializeSafeInlineJson(payload)}, ${JSON.stringify(hostToken)})`,
+              'update-status-push'
+            );
+          } catch (err) {
+            recordDiag('warn', 'UPDATE_STATUS_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+          }
+        })
+      );
+    }
+    return Promise.allSettled(tasks);
+  }
+
+  function isPluginActiveInWindow(wcId, pluginId) {
+    if (typeof pluginId !== 'string' || !pluginId) return false;
+    const set = injectedPluginsByWcId.get(wcId);
+    return Boolean(set && set.has(pluginId));
+  }
+
   function scheduleSync(contents) {
     if (!contents || typeof contents.id !== 'number') return Promise.resolve();
     if (!originResolver.isSessionAllowed(contents)) return Promise.resolve();
@@ -862,6 +898,8 @@ ${verified.source}
     reconcileAllWindows,
     pushSettingsUpdate,
     pushHostLocaleUpdate,
+    pushUpdateStatus,
+    isPluginActiveInWindow,
     getTrustedSettingsBinding,
     getTrustedConfigBinding,
     getTrustedSecretsBinding,

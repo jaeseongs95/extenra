@@ -40,6 +40,14 @@ const IPC_HOST_ADMIN_REBUILD_REMOTE_BUNDLE = 'addon-host:v3:host-admin-rebuild-r
 const IPC_HOST_ADMIN_APPROVE_ADDON = 'addon-host:v3:host-admin-approve-addon';
 const IPC_HOST_ADMIN_REVOKE_ADDON = 'addon-host:v3:host-admin-revoke-addon';
 const IPC_HOST_ADMIN_INSTALL_GITHUB = 'addon-host:v3:host-admin-install-github';
+const IPC_HOST_ADMIN_CHECK_UPDATES = 'addon-host:v3:host-admin-check-updates';
+const IPC_HOST_ADMIN_APPLY_HOST_UPDATE = 'addon-host:v3:host-admin-apply-host-update';
+const IPC_HOST_ADMIN_APPLY_PLUGIN_UPDATE = 'addon-host:v3:host-admin-apply-plugin-update';
+const IPC_HOST_ADMIN_BIND_PLUGIN_SOURCE = 'addon-host:v3:host-admin-bind-plugin-source';
+const IPC_HOST_ADMIN_UPDATE_TRUSTED_SOURCES = 'addon-host:v3:host-admin-update-trusted-sources';
+const IPC_PLUGIN_UPDATES_STATUS = 'addon-host:v3:plugin-updates-status';
+const IPC_PLUGIN_UPDATES_CHECK = 'addon-host:v3:plugin-updates-check';
+const IPC_PLUGIN_UPDATES_REQUEST = 'addon-host:v3:plugin-updates-request';
 const IPC_NET_FETCH = 'addon-host:v3:net-fetch';
 const IPC_NET_FETCH_ABORT = 'addon-host:v3:net-fetch-abort';
 const IPC_CLIPBOARD_WRITE = 'addon-host:v3:clipboard-write';
@@ -222,6 +230,59 @@ try {
             payload.ref = safeOpts.ref;
           }
           return ipcRenderer.invoke(IPC_HOST_ADMIN_INSTALL_GITHUB, payload);
+        },
+        checkHostUpdates(opts) {
+          const safeOpts = opts && typeof opts === 'object' ? opts : {};
+          const payload = { docGenId };
+          if (typeof safeOpts.target === 'string' && safeOpts.target) payload.target = safeOpts.target;
+          if (typeof safeOpts.pluginId === 'string' && safeOpts.pluginId) payload.pluginId = safeOpts.pluginId;
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_CHECK_UPDATES, payload);
+        },
+        applyHostUpdate(opts) {
+          const safeOpts = opts && typeof opts === 'object' ? opts : {};
+          const payload = { docGenId };
+          if (typeof safeOpts.ref === 'string' && safeOpts.ref) payload.ref = safeOpts.ref;
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_APPLY_HOST_UPDATE, payload);
+        },
+        applyPluginUpdate(pluginId, opts) {
+          const safeOpts = opts && typeof opts === 'object' ? opts : {};
+          const payload = {
+            docGenId,
+            pluginId: String(pluginId || ''),
+          };
+          if (typeof safeOpts.ref === 'string' && safeOpts.ref) payload.ref = safeOpts.ref;
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_APPLY_PLUGIN_UPDATE, payload);
+        },
+        bindPluginUpdateSource(pluginId, repoUrl) {
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_BIND_PLUGIN_SOURCE, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            repoUrl: String(repoUrl || ''),
+          });
+        },
+        updateTrustedSources(patch) {
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_UPDATE_TRUSTED_SOURCES, {
+            docGenId,
+            patch: patch && typeof patch === 'object' ? patch : {},
+          });
+        },
+        getPluginUpdateStatus(pluginId) {
+          return ipcRenderer.invoke(IPC_PLUGIN_UPDATES_STATUS, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+          });
+        },
+        checkPluginUpdate(pluginId) {
+          return ipcRenderer.invoke(IPC_PLUGIN_UPDATES_CHECK, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+          });
+        },
+        requestPluginUpdate(pluginId) {
+          return ipcRenderer.invoke(IPC_PLUGIN_UPDATES_REQUEST, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+          });
         },
         netFetch(pluginId, url, init) {
           const safeInit = init && typeof init === 'object' ? init : {};

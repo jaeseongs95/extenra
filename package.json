@@ -1,6 +1,6 @@
 {
   "name": "extenra",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "description": "Extenra — Vendor-independent API-First native desktop & remote web addon host framework (AddonManifest v1/v2/v3, 3-Tier AddonContextV3, dual-key net.fetch, zero-dependency staged runtime, Shadow DOM isolation, SHA-256 trust pinning).",
   "license": "MIT",
   "main": "src/index.js",
@@ -16,6 +16,7 @@
     "check:remote": "node scripts/build-remote.js --no-addons --check",
     "build:hub": "node scripts/build-hub.js",
     "check:hub": "node scripts/build-hub.js --check",
+    "pack:runtime": "node scripts/pack-runtime-release.js",
     "check:solid": "node scripts/check-solid-zero.js",
     "test": "node --test \"test/unit/**/*.test.js\" \"test/e2e/electron-real-runtime.test.js\"",
     "test:coverage": "node -e \"require('fs').mkdirSync('coverage',{recursive:true})\" && node --test --test-concurrency=2 --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/**\" --test-coverage-include=\"packages/sdk/src/**\" --test-coverage-include=\"packages/sdk/bin/**\" --test-coverage-include=\"scripts/**\" --test-coverage-exclude=\"node_modules/**\" --test-coverage-exclude=\"test/**\" --test-coverage-exclude=\"dist/**\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"test/unit/**/*.test.js\" \"test/e2e/electron-real-runtime.test.js\" \"test/e2e/v23-remote-web-chromium.test.js\" \"test/e2e/v30-api-first-chromium.test.js\"",

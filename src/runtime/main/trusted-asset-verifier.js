@@ -1,0 +1,764 @@
+'use strict';
+
+/**
+ * Trusted Asset Policy & Cryptographic Verification Engine (Extenra v3.7.0).
+ *
+ * - Zero external dependencies (Node built-ins only; passes dist/runtime AST gate).
+ * - Enforces fail-closed trusted source allowlists (`trusted-sources.json`) for BOTH
+ *   new GitHub addon installs and host/plugin auto-updates.
+ * - Verifies immutable GitHub Releases (rejects drafts, unapproved prereleases, and
+ *   mutable branch tarballs by default), GitHub asset SHA-256 digests, `SHA256SUMS.txt`
+ *   manifests, and optional detached Ed25519 signatures.
+ * - Windows FS safety: `lstatSafeNoFollow` everywhere, rejects symlinks/junctions,
+ *   uses atomic `writeFileSync(0o600)` + `renameSync`.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { parseSafeJson } = require('../shared/safe-json');
+const { sha256Hex } = require('./trust-verifier');
+
+const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
+const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
+const DEFAULT_HOST_UPDATE_REPO = 'extenra';
+const DEFAULT_TRUSTED_OWNERS = Object.freeze(['jaeseongs95']);
+
+const MAX_TRUSTED_SOURCES_BYTES = 256 * 1024;
+const MAX_CHECKSUM_ASSET_BYTES = 512 * 1024;
+const MAX_SIG_ASSET_BYTES = 16 * 1024;
+const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+const CHECKSUM_ASSET_EXACT_NAMES = new Set([
+  'sha256sums.txt',
+  'sha256sums',
+  'checksums.sha256',
+  'checksums.txt',
+]);
+
+function lstatSafeNoFollow(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function writeAtomicUtf8(filePath, content, prefix = 'trusted-sources') {
+  const dir = path.dirname(path.resolve(filePath));
+  fs.mkdirSync(dir, { recursive: true });
+  const existing = lstatSafeNoFollow(filePath);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new Error('ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK');
+  }
+  const tmpPath = path.join(dir, `.${prefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (lstatSafeNoFollow(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch (_cleanupErr) {}
+    throw err;
+  }
+}
+
+function isValidGitHubOwner(owner) {
+  return typeof owner === 'string' && GITHUB_OWNER_RE.test(owner.trim());
+}
+
+function parseRepoSlug(rawSlug) {
+  if (typeof rawSlug !== 'string') return null;
+  const trimmed = rawSlug.trim().replace(/^https:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const parts = trimmed.split('/');
+  if (parts.length !== 2) return null;
+  const [owner, repo] = parts;
+  if (!isValidGitHubOwner(owner) || !GITHUB_REPO_RE.test(repo) || repo === '.' || repo === '..') {
+    return null;
+  }
+  return { owner, repo, slug: `${owner}/${repo}` };
+}
+
+function parseEd25519PublicKey(pem) {
+  if (pem === null || pem === undefined || pem === '') {
+    return { ok: true, keyObj: null, normalizedPem: null };
+  }
+  if (typeof pem !== 'string' || pem.length > 4096) {
+    return { ok: false, reason: 'ERR_INVALID_ED25519_PUBLIC_KEY' };
+  }
+  const normalizedPem = pem.replace(/\r\n/g, '\n').trim();
+  try {
+    const keyObj = crypto.createPublicKey(normalizedPem);
+    if (!keyObj || keyObj.asymmetricKeyType !== 'ed25519') {
+      return { ok: false, reason: 'ERR_INVALID_ED25519_PUBLIC_KEY' };
+    }
+    return { ok: true, keyObj, normalizedPem };
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_INVALID_ED25519_PUBLIC_KEY' };
+  }
+}
+
+function clampCheckIntervalHours(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return 6;
+  return Math.min(168, Math.round(n * 100) / 100);
+}
+
+function createDefaultTrustedSourcesPolicy() {
+  return {
+    schemaVersion: 1,
+    mode: 'strict',
+    allowPrerelease: false,
+    requireImmutableRelease: true,
+    requireSignedRelease: false,
+    allowUnverifiedBranchTarball: false,
+    autoUpdate: {
+      enabled: true,
+      checkIntervalHours: 6,
+      autoApplyHost: false,
+      autoApplyRestrictedPlugins: false,
+    },
+    hostSource: {
+      owner: DEFAULT_HOST_UPDATE_OWNER,
+      repo: DEFAULT_HOST_UPDATE_REPO,
+      publicKeyPem: null,
+      requireSignature: false,
+    },
+    trustedOwners: DEFAULT_TRUSTED_OWNERS.slice(),
+    trustedRepos: [],
+  };
+}
+
+function normalizeTrustedRepoEntry(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const parsed = typeof raw.repo === 'string'
+    ? parseRepoSlug(raw.repo)
+    : typeof raw.owner === 'string' && typeof raw.name === 'string'
+      ? parseRepoSlug(`${raw.owner}/${raw.name}`)
+      : null;
+  if (!parsed) return null;
+
+  let publicKeyPem = null;
+  if (typeof raw.publicKeyPem === 'string' && raw.publicKeyPem.trim()) {
+    const keyCheck = parseEd25519PublicKey(raw.publicKeyPem);
+    if (!keyCheck.ok) {
+      throw new Error(keyCheck.reason);
+    }
+    publicKeyPem = keyCheck.normalizedPem;
+  }
+
+  const allowedPluginIds = [];
+  if (Array.isArray(raw.allowedPluginIds)) {
+    const seenIds = new Set();
+    for (let i = 0; i < raw.allowedPluginIds.length; i += 1) {
+      const id = typeof raw.allowedPluginIds[i] === 'string' ? raw.allowedPluginIds[i].trim() : '';
+      if (id && PLUGIN_ID_RE.test(id) && !seenIds.has(id)) {
+        seenIds.add(id);
+        allowedPluginIds.push(id);
+      }
+    }
+  }
+
+  return {
+    repo: parsed.slug,
+    owner: parsed.owner,
+    name: parsed.repo,
+    publicKeyPem,
+    requireSignature: Boolean(raw.requireSignature),
+    allowedPluginIds,
+  };
+}
+
+function normalizeTrustedSourcesPolicy(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
+  }
+  const defaults = createDefaultTrustedSourcesPolicy();
+  const autoRaw = raw.autoUpdate && typeof raw.autoUpdate === 'object' && !Array.isArray(raw.autoUpdate) ? raw.autoUpdate : {};
+  const hostRaw = raw.hostSource && typeof raw.hostSource === 'object' && !Array.isArray(raw.hostSource) ? raw.hostSource : {};
+
+  let hostOwner = defaults.hostSource.owner;
+  let hostRepo = defaults.hostSource.repo;
+  if (typeof hostRaw.owner === 'string' && typeof hostRaw.repo === 'string') {
+    const parsedHost = parseRepoSlug(`${hostRaw.owner}/${hostRaw.repo}`);
+    if (!parsedHost) {
+      throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
+    }
+    hostOwner = parsedHost.owner;
+    hostRepo = parsedHost.repo;
+  }
+
+  let hostKeyPem = null;
+  if (typeof hostRaw.publicKeyPem === 'string' && hostRaw.publicKeyPem.trim()) {
+    const keyRes = parseEd25519PublicKey(hostRaw.publicKeyPem);
+    if (!keyRes.ok) {
+      throw new Error(keyRes.reason);
+    }
+    hostKeyPem = keyRes.normalizedPem;
+  }
+
+  const trustedOwners = [];
+  const seenOwners = new Set();
+  const ownersSrc = Array.isArray(raw.trustedOwners) ? raw.trustedOwners : defaults.trustedOwners;
+  for (let i = 0; i < ownersSrc.length; i += 1) {
+    const o = typeof ownersSrc[i] === 'string' ? ownersSrc[i].trim() : '';
+    if (!o) continue;
+    if (!isValidGitHubOwner(o)) {
+      throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
+    }
+    const lower = o.toLowerCase();
+    if (!seenOwners.has(lower)) {
+      seenOwners.add(lower);
+      trustedOwners.push(o);
+    }
+  }
+
+  const trustedRepos = [];
+  const seenRepos = new Set();
+  if (Array.isArray(raw.trustedRepos)) {
+    for (let i = 0; i < raw.trustedRepos.length; i += 1) {
+      const normalized = normalizeTrustedRepoEntry(raw.trustedRepos[i]);
+      if (!normalized) {
+        throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
+      }
+      const lowerSlug = normalized.repo.toLowerCase();
+      if (!seenRepos.has(lowerSlug)) {
+        seenRepos.add(lowerSlug);
+        trustedRepos.push(normalized);
+      }
+    }
+  }
+
+  return {
+    schemaVersion: 1,
+    mode: raw.mode === 'permissive' ? 'permissive' : 'strict',
+    allowPrerelease: Boolean(raw.allowPrerelease),
+    requireImmutableRelease: raw.requireImmutableRelease !== false,
+    requireSignedRelease: Boolean(raw.requireSignedRelease),
+    allowUnverifiedBranchTarball: Boolean(raw.allowUnverifiedBranchTarball),
+    autoUpdate: {
+      enabled: autoRaw.enabled !== false,
+      checkIntervalHours: clampCheckIntervalHours(
+        autoRaw.checkIntervalHours !== undefined ? autoRaw.checkIntervalHours : defaults.autoUpdate.checkIntervalHours
+      ),
+      autoApplyHost: Boolean(autoRaw.autoApplyHost),
+      autoApplyRestrictedPlugins: Boolean(autoRaw.autoApplyRestrictedPlugins),
+    },
+    hostSource: {
+      owner: hostOwner,
+      repo: hostRepo,
+      publicKeyPem: hostKeyPem,
+      requireSignature: Boolean(hostRaw.requireSignature),
+    },
+    trustedOwners,
+    trustedRepos,
+  };
+}
+
+function loadTrustedSourcesPolicy(policyPath) {
+  if (!policyPath || typeof policyPath !== 'string') {
+    return {
+      ok: true,
+      missing: true,
+      path: null,
+      reason: null,
+      error: null,
+      policy: createDefaultTrustedSourcesPolicy(),
+    };
+  }
+  let lstat;
+  try {
+    lstat = lstatSafeNoFollow(policyPath);
+  } catch (err) {
+    return {
+      ok: false,
+      missing: false,
+      path: policyPath,
+      reason: 'ERR_TRUSTED_SOURCES_READ_FAILED',
+      error: err && err.message ? err.message : String(err),
+      policy: null,
+    };
+  }
+  if (!lstat) {
+    return {
+      ok: true,
+      missing: true,
+      path: policyPath,
+      reason: null,
+      error: null,
+      policy: createDefaultTrustedSourcesPolicy(),
+    };
+  }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    return {
+      ok: false,
+      missing: false,
+      path: policyPath,
+      reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      error: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      policy: null,
+    };
+  }
+  if (lstat.size > MAX_TRUSTED_SOURCES_BYTES) {
+    return {
+      ok: false,
+      missing: false,
+      path: policyPath,
+      reason: 'ERR_TRUSTED_SOURCES_CORRUPTED',
+      error: 'ERR_TRUSTED_SOURCES_TOO_LARGE',
+      policy: null,
+    };
+  }
+  try {
+    const parsed = parseSafeJson(fs.readFileSync(policyPath, 'utf8'));
+    const normalized = normalizeTrustedSourcesPolicy(parsed);
+    return {
+      ok: true,
+      missing: false,
+      path: policyPath,
+      reason: null,
+      error: null,
+      policy: normalized,
+    };
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    const reason =
+      msg === 'ERR_INVALID_ED25519_PUBLIC_KEY' || msg === 'ERR_TRUSTED_SOURCES_CORRUPTED'
+        ? msg
+        : 'ERR_TRUSTED_SOURCES_READ_FAILED';
+    return {
+      ok: false,
+      missing: false,
+      path: policyPath,
+      reason,
+      error: msg,
+      policy: null,
+    };
+  }
+}
+
+function saveTrustedSourcesPolicyAtomic(policyPath, policy) {
+  if (!policyPath || typeof policyPath !== 'string') {
+    return { ok: false, reason: 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED', policy: null };
+  }
+  let normalized;
+  try {
+    normalized = normalizeTrustedSourcesPolicy(policy);
+  } catch (err) {
+    return { ok: false, reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_CORRUPTED', policy: null };
+  }
+  try {
+    writeAtomicUtf8(policyPath, JSON.stringify(normalized, null, 2) + '\n', 'trusted-sources');
+    return { ok: true, reason: null, policy: normalized };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_WRITE_FAILED',
+      policy: null,
+    };
+  }
+}
+
+function applyPolicyPatchFields(next, patch) {
+  if (typeof patch.addOwner === 'string' && patch.addOwner.trim()) {
+    const owner = patch.addOwner.trim();
+    if (!isValidGitHubOwner(owner)) return { ok: false, reason: 'ERR_INVALID_GITHUB_OWNER' };
+    if (!next.trustedOwners.some((o) => o.toLowerCase() === owner.toLowerCase())) {
+      next.trustedOwners.push(owner);
+    }
+  }
+  if (typeof patch.removeOwner === 'string' && patch.removeOwner.trim()) {
+    const target = patch.removeOwner.trim().toLowerCase();
+    next.trustedOwners = next.trustedOwners.filter((o) => o.toLowerCase() !== target);
+  }
+  if (patch.addRepo) {
+    const entry = typeof patch.addRepo === 'string' ? { repo: patch.addRepo } : patch.addRepo;
+    let normalized;
+    try {
+      normalized = normalizeTrustedRepoEntry(entry);
+    } catch (err) {
+      return { ok: false, reason: (err && err.message) || 'ERR_INVALID_ED25519_PUBLIC_KEY' };
+    }
+    if (!normalized) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
+    next.trustedRepos = next.trustedRepos.filter((r) => r.repo.toLowerCase() !== normalized.repo.toLowerCase());
+    next.trustedRepos.push(normalized);
+  }
+  if (typeof patch.removeRepo === 'string' && patch.removeRepo.trim()) {
+    const parsed = parseRepoSlug(patch.removeRepo);
+    const target = (parsed ? parsed.slug : patch.removeRepo.trim()).toLowerCase();
+    next.trustedRepos = next.trustedRepos.filter((r) => r.repo.toLowerCase() !== target);
+  }
+  if (patch.autoUpdate && typeof patch.autoUpdate === 'object' && !Array.isArray(patch.autoUpdate)) {
+    const au = patch.autoUpdate;
+    if (au.enabled !== undefined) next.autoUpdate.enabled = Boolean(au.enabled);
+    if (au.checkIntervalHours !== undefined) next.autoUpdate.checkIntervalHours = clampCheckIntervalHours(au.checkIntervalHours);
+    if (au.autoApplyHost !== undefined) next.autoUpdate.autoApplyHost = Boolean(au.autoApplyHost);
+    if (au.autoApplyRestrictedPlugins !== undefined) {
+      next.autoUpdate.autoApplyRestrictedPlugins = Boolean(au.autoApplyRestrictedPlugins);
+    }
+  }
+  if (patch.allowPrerelease !== undefined) next.allowPrerelease = Boolean(patch.allowPrerelease);
+  if (patch.requireImmutableRelease !== undefined) next.requireImmutableRelease = Boolean(patch.requireImmutableRelease);
+  if (patch.requireSignedRelease !== undefined) next.requireSignedRelease = Boolean(patch.requireSignedRelease);
+  if (patch.allowUnverifiedBranchTarball !== undefined) {
+    next.allowUnverifiedBranchTarball = Boolean(patch.allowUnverifiedBranchTarball);
+  }
+  if (patch.hostSource && typeof patch.hostSource === 'object' && !Array.isArray(patch.hostSource)) {
+    if (patch.hostSource.publicKeyPem !== undefined) {
+      const keyCheck = parseEd25519PublicKey(patch.hostSource.publicKeyPem);
+      if (!keyCheck.ok) return { ok: false, reason: keyCheck.reason };
+      next.hostSource.publicKeyPem = keyCheck.normalizedPem;
+    }
+    if (patch.hostSource.requireSignature !== undefined) {
+      next.hostSource.requireSignature = Boolean(patch.hostSource.requireSignature);
+    }
+  }
+  return { ok: true, reason: null };
+}
+
+function updateTrustedSourcesPolicy(policyPath, patch = {}) {
+  const loaded = loadTrustedSourcesPolicy(policyPath);
+  if (!loaded.ok || !loaded.policy) {
+    return { ok: false, reason: loaded.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', policy: null };
+  }
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, reason: 'ERR_INVALID_PAYLOAD', policy: loaded.policy };
+  }
+  const next = JSON.parse(JSON.stringify(loaded.policy));
+  const patched = applyPolicyPatchFields(next, patch);
+  if (!patched.ok) {
+    return { ok: false, reason: patched.reason, policy: loaded.policy };
+  }
+  return saveTrustedSourcesPolicyAtomic(policyPath, next);
+}
+
+function evaluateTrustedSource({ owner, repo, pluginId = null, isHost = false } = {}, policy = null) {
+  if (!policy || typeof policy !== 'object') {
+    return { ok: false, reason: 'ERR_TRUSTED_SOURCES_UNCONFIGURED' };
+  }
+  const cleanOwner = typeof owner === 'string' ? owner.trim() : '';
+  const cleanRepo = typeof repo === 'string' ? repo.trim() : '';
+  if (!cleanOwner || !cleanRepo) {
+    return { ok: false, reason: 'ERR_UNTRUSTED_ASSET_SOURCE' };
+  }
+  const lowerOwner = cleanOwner.toLowerCase();
+  const lowerSlug = `${lowerOwner}/${cleanRepo.toLowerCase()}`;
+
+  if (isHost) {
+    const hs = policy.hostSource || {};
+    const expectedSlug = `${String(hs.owner || '').toLowerCase()}/${String(hs.repo || '').toLowerCase()}`;
+    if (lowerSlug !== expectedSlug) {
+      return { ok: false, reason: 'ERR_UNTRUSTED_HOST_SOURCE' };
+    }
+    return {
+      ok: true,
+      reason: null,
+      ruleKind: 'hostSource',
+      matchedRule: hs,
+      publicKeyPem: hs.publicKeyPem || null,
+      requireSignature: Boolean(policy.requireSignedRelease || hs.requireSignature || hs.publicKeyPem),
+    };
+  }
+
+  const repos = Array.isArray(policy.trustedRepos) ? policy.trustedRepos : [];
+  for (let i = 0; i < repos.length; i += 1) {
+    const rec = repos[i];
+    if (rec && typeof rec.repo === 'string' && rec.repo.toLowerCase() === lowerSlug) {
+      if (
+        pluginId &&
+        Array.isArray(rec.allowedPluginIds) &&
+        rec.allowedPluginIds.length > 0 &&
+        !rec.allowedPluginIds.includes(pluginId)
+      ) {
+        return { ok: false, reason: 'ERR_TRUSTED_SOURCE_PLUGIN_ID_MISMATCH' };
+      }
+      return {
+        ok: true,
+        reason: null,
+        ruleKind: 'trustedRepo',
+        matchedRule: rec,
+        publicKeyPem: rec.publicKeyPem || null,
+        requireSignature: Boolean(policy.requireSignedRelease || rec.requireSignature || rec.publicKeyPem),
+      };
+    }
+  }
+
+  const owners = Array.isArray(policy.trustedOwners) ? policy.trustedOwners : [];
+  if (owners.some((o) => typeof o === 'string' && o.toLowerCase() === lowerOwner)) {
+    return {
+      ok: true,
+      reason: null,
+      ruleKind: 'trustedOwner',
+      matchedRule: { owner: cleanOwner },
+      publicKeyPem: null,
+      requireSignature: Boolean(policy.requireSignedRelease),
+    };
+  }
+
+  return { ok: false, reason: 'ERR_UNTRUSTED_ASSET_SOURCE' };
+}
+
+function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = 'stable' } = {}) {
+  if (!releaseData || typeof releaseData !== 'object' || typeof releaseData.tag_name !== 'string' || !releaseData.tag_name.trim()) {
+    return { ok: false, reason: 'ERR_UNTRUSTED_NO_RELEASE' };
+  }
+  if (releaseData.draft === true) {
+    return { ok: false, reason: 'ERR_UNTRUSTED_DRAFT_RELEASE' };
+  }
+  const isPrereleaseFlag = Boolean(releaseData.prerelease);
+  if (isPrereleaseFlag && !(policy && policy.allowPrerelease)) {
+    return { ok: false, reason: 'ERR_UNTRUSTED_PRERELEASE' };
+  }
+  return {
+    ok: true,
+    reason: null,
+    tagName: releaseData.tag_name.trim(),
+    prerelease: isPrereleaseFlag,
+    releaseUrl: typeof releaseData.html_url === 'string' ? releaseData.html_url : null,
+    publishedAt: typeof releaseData.published_at === 'string' ? releaseData.published_at : null,
+    assets: Array.isArray(releaseData.assets) ? releaseData.assets : [],
+  };
+}
+
+function isChecksumAssetName(name) {
+  if (typeof name !== 'string') return false;
+  const lower = name.trim().toLowerCase();
+  if (CHECKSUM_ASSET_EXACT_NAMES.has(lower)) return true;
+  return lower.endsWith('.sha256.txt') || lower.endsWith('-sha256.txt');
+}
+
+function parseSha256SumsText(text) {
+  const map = new Map();
+  if (typeof text !== 'string' || !text.trim()) return map;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([a-f0-9]{64})[ \t]+\*?(.+)$/i.exec(line);
+    if (!match) continue;
+    const hex = match[1].toLowerCase();
+    const rawName = match[2].trim();
+    if (!rawName || rawName.includes('..') || rawName.includes('\\') || rawName.startsWith('/')) continue;
+    const cleanName = rawName.replace(/^\.\//, '');
+    if (!cleanName || cleanName.includes('/')) {
+      const base = path.posix.basename(cleanName);
+      if (base && !WINDOWS_RESERVED_NAME_RE.test(base) && !map.has(base)) {
+        map.set(base, hex);
+      }
+      continue;
+    }
+    if (!WINDOWS_RESERVED_NAME_RE.test(cleanName)) {
+      map.set(cleanName, hex);
+    }
+  }
+  return map;
+}
+
+function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
+  if (!Buffer.isBuffer(payloadBuf) || !Buffer.isBuffer(signatureBuf) || !publicKeyPem) {
+    return false;
+  }
+  const keyCheck = parseEd25519PublicKey(publicKeyPem);
+  if (!keyCheck.ok || !keyCheck.keyObj) return false;
+
+  let sigBytes = signatureBuf;
+  if (signatureBuf.length !== 64) {
+    const asText = signatureBuf.toString('utf8').trim();
+    if (!/^[A-Za-z0-9+/=]+$/.test(asText)) return false;
+    sigBytes = Buffer.from(asText, 'base64');
+  }
+  if (sigBytes.length !== 64) return false;
+
+  try {
+    return crypto.verify(null, payloadBuf, keyCheck.keyObj, sigBytes);
+  } catch (_err) {
+    return false;
+  }
+}
+
+function findChecksumAndSigAssets(releaseAssets, preferredChecksumName = null) {
+  const list = Array.isArray(releaseAssets) ? releaseAssets : [];
+  let checksumAsset = null;
+  if (preferredChecksumName) {
+    checksumAsset = list.find(
+      (a) => a && a.name === preferredChecksumName && typeof a.browser_download_url === 'string'
+    ) || null;
+  }
+  if (!checksumAsset) {
+    checksumAsset = list.find(
+      (a) => a && typeof a.name === 'string' && isChecksumAssetName(a.name) && typeof a.browser_download_url === 'string'
+    ) || null;
+  }
+  if (!checksumAsset) {
+    return { checksumAsset: null, sigAsset: null };
+  }
+  const exactSig = `${checksumAsset.name}.sig`;
+  const sigAsset =
+    list.find((a) => a && a.name === exactSig && typeof a.browser_download_url === 'string') ||
+    list.find(
+      (a) =>
+        a &&
+        typeof a.name === 'string' &&
+        (a.name.toLowerCase() === 'sha256sums.sig' || a.name.toLowerCase() === 'sha256sums.txt.sig') &&
+        typeof a.browser_download_url === 'string'
+    ) ||
+    null;
+  return { checksumAsset, sigAsset };
+}
+
+function checkGitHubAssetDigest(buffer, releaseAsset) {
+  const actualSha256 = sha256Hex(buffer);
+  const rawDigest = releaseAsset && typeof releaseAsset.digest === 'string' ? releaseAsset.digest.trim().toLowerCase() : '';
+  if (!rawDigest.startsWith('sha256:')) {
+    return { ok: true, checked: false, sha256: actualSha256 };
+  }
+  const expected = rawDigest.slice('sha256:'.length);
+  if (!SHA256_HEX_RE.test(expected) || expected !== actualSha256) {
+    return { ok: false, reason: 'ERR_ASSET_DIGEST_MISMATCH', sha256: actualSha256, expectedSha256: expected };
+  }
+  return { ok: true, checked: true, sha256: actualSha256 };
+}
+
+async function verifyReleaseChecksumsAndSignature({
+  releaseAssets = [],
+  sourceRule = {},
+  policy = {},
+  preferredChecksumName = null,
+  fetchBufferFn,
+} = {}) {
+  const needsSignature = Boolean(
+    (policy && policy.requireSignedRelease) ||
+    (sourceRule && sourceRule.requireSignature) ||
+    (sourceRule && sourceRule.publicKeyPem)
+  );
+  const { checksumAsset, sigAsset } = findChecksumAndSigAssets(releaseAssets, preferredChecksumName);
+
+  if (needsSignature) {
+    if (!sourceRule || !sourceRule.publicKeyPem) {
+      return { ok: false, reason: 'ERR_TRUSTED_PUBLIC_KEY_MISSING' };
+    }
+    if (!checksumAsset || !sigAsset) {
+      return { ok: false, reason: 'ERR_ASSET_SIGNATURE_MISSING' };
+    }
+  }
+
+  if (!checksumAsset) {
+    return {
+      ok: true,
+      checksumsMap: null,
+      checksumAssetName: null,
+      signatureVerified: false,
+      verifiedTier: 'trusted-release-tag',
+    };
+  }
+
+  const csRes = await fetchBufferFn(checksumAsset.browser_download_url);
+  if (!csRes || !csRes.ok || !Buffer.isBuffer(csRes.buffer) || csRes.buffer.length > MAX_CHECKSUM_ASSET_BYTES) {
+    return { ok: false, reason: (csRes && csRes.reason) || 'ERR_ASSET_CHECKSUM_MISSING' };
+  }
+
+  const csDigestCheck = checkGitHubAssetDigest(csRes.buffer, checksumAsset);
+  if (!csDigestCheck.ok) {
+    return { ok: false, reason: csDigestCheck.reason };
+  }
+
+  const checksumsMap = parseSha256SumsText(csRes.buffer.toString('utf8'));
+  let signatureVerified = false;
+  if (sigAsset && sourceRule && sourceRule.publicKeyPem) {
+    const sigRes = await fetchBufferFn(sigAsset.browser_download_url);
+    if (!sigRes || !sigRes.ok || !Buffer.isBuffer(sigRes.buffer) || sigRes.buffer.length > MAX_SIG_ASSET_BYTES) {
+      return { ok: false, reason: 'ERR_ASSET_SIGNATURE_MISSING' };
+    }
+    if (!verifyEd25519Signature(csRes.buffer, sigRes.buffer, sourceRule.publicKeyPem)) {
+      return { ok: false, reason: 'ERR_ASSET_SIGNATURE_INVALID' };
+    }
+    signatureVerified = true;
+  } else if (needsSignature) {
+    return { ok: false, reason: 'ERR_ASSET_SIGNATURE_MISSING' };
+  }
+
+  let verifiedTier = checksumsMap.size > 0 ? 'release-checksum-verified' : 'trusted-release-tag';
+  if (signatureVerified) {
+    verifiedTier = 'ed25519-signed';
+  }
+
+  return {
+    ok: true,
+    checksumsMap,
+    checksumAssetName: checksumAsset.name,
+    signatureVerified,
+    verifiedTier,
+  };
+}
+
+function verifyDownloadedAssetIntegrity({
+  assetName,
+  buffer,
+  releaseAsset = null,
+  checksumsMap = null,
+  requireInChecksums = false,
+} = {}) {
+  if (!Buffer.isBuffer(buffer)) {
+    return { ok: false, reason: 'ERR_ASSET_EMPTY' };
+  }
+  const digestRes = checkGitHubAssetDigest(buffer, releaseAsset);
+  if (!digestRes.ok) {
+    return digestRes;
+  }
+  let verifiedByChecksums = false;
+  if (checksumsMap && checksumsMap.size > 0) {
+    if (checksumsMap.has(assetName)) {
+      const expected = checksumsMap.get(assetName);
+      if (expected !== digestRes.sha256) {
+        return {
+          ok: false,
+          reason: 'ERR_ASSET_CHECKSUM_MISMATCH',
+          sha256: digestRes.sha256,
+          expectedSha256: expected,
+        };
+      }
+      verifiedByChecksums = true;
+    } else if (requireInChecksums) {
+      return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING', sha256: digestRes.sha256 };
+    }
+  } else if (requireInChecksums) {
+    return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING', sha256: digestRes.sha256 };
+  }
+
+  return {
+    ok: true,
+    reason: null,
+    sha256: digestRes.sha256,
+    verifiedByDigest: digestRes.checked,
+    verifiedByChecksums,
+  };
+}
+
+module.exports = {
+  DEFAULT_TRUSTED_SOURCES_FILENAME,
+  DEFAULT_HOST_UPDATE_OWNER,
+  DEFAULT_HOST_UPDATE_REPO,
+  DEFAULT_TRUSTED_OWNERS,
+  isValidGitHubOwner,
+  parseRepoSlug,
+  parseEd25519PublicKey,
+  createDefaultTrustedSourcesPolicy,
+  normalizeTrustedSourcesPolicy,
+  loadTrustedSourcesPolicy,
+  saveTrustedSourcesPolicyAtomic,
+  updateTrustedSourcesPolicy,
+  evaluateTrustedSource,
+  verifyGitHubReleaseMetadata,
+  isChecksumAssetName,
+  parseSha256SumsText,
+  verifyEd25519Signature,
+  findChecksumAndSigAssets,
+  checkGitHubAssetDigest,
+  verifyReleaseChecksumsAndSignature,
+  verifyDownloadedAssetIntegrity,
+};

@@ -144,6 +144,15 @@ function normalizeManifestToV2(manifest) {
 
   const normalizedSlots = rawSlots.map((s) => normalizeSlotToV2(s, sourceSchemaVersion));
   const normalizedPermissions = sourceSchemaVersion === 3 ? normalizePermissionsV3(manifest, rawConfigBridge) : null;
+  const rawUpdate =
+    sourceSchemaVersion === 3 && manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)
+      ? {
+          github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
+          assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
+          checksumAsset: typeof manifest.update.checksumAsset === 'string' ? manifest.update.checksumAsset.trim() : null,
+          channel: manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+        }
+      : null;
 
   return {
     ...manifest,
@@ -161,6 +170,7 @@ function normalizeManifestToV2(manifest) {
     settingsBridge: rawSettingsBridge,
     configBridge: rawConfigBridge && rawConfigBridge.scopes.length > 0 ? rawConfigBridge : null,
     ...(normalizedPermissions ? { permissions: normalizedPermissions } : {}),
+    ...(sourceSchemaVersion === 3 ? { update: rawUpdate } : {}),
     integrity:
       manifest.integrity && typeof manifest.integrity === 'object'
         ? {

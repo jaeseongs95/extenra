@@ -31,6 +31,7 @@ const {
   runDetachedHandoffReconcile,
   launchHostWithReconcile,
 } = require('./update-reconciler');
+const { createUpdateManager } = require('../../runtime/main/update-manager');
 
 const DIST_RUNTIME_DIR = path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime');
 const DEFAULT_CLI_ENTRY_PATH = path.resolve(__dirname, '..', '..', '..', 'bin', 'addon-host.js');
@@ -497,6 +498,52 @@ function createElectronHostLifecyclePort({
 
     upgradeHost(ctx, opts = {}) {
       return stageAndApply(ctx, 'upgrade', opts);
+    },
+
+    async updateHost(
+      ctx,
+      {
+        ref = null,
+        allowDowngrade = false,
+        hostVersion = pkg.version,
+        trustedSourcesPath = null,
+        trustedSourcesPolicy = null,
+        httpsModule = null,
+        fetchJson = null,
+        fetchBuffer = null,
+      } = {}
+    ) {
+      const { activeProfile, paths } = ctx;
+      const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
+      if (!lockRes.ok) {
+        return { ok: false, reason: lockRes.code, error: lockRes.error };
+      }
+      try {
+        const hostDataDir =
+          paths.HOST_DATA_DIR ||
+          (paths.LOADER_SCRIPT_PATH ? path.dirname(path.resolve(paths.LOADER_SCRIPT_PATH)) : null);
+        const mgr = createUpdateManager({
+          hostVersion,
+          hostDataDir,
+          trustedSourcesPath,
+          loaderScriptPath: paths.LOADER_SCRIPT_PATH,
+          runtimeBaseDir: paths.RUNTIME_DIR || (hostDataDir ? path.join(hostDataDir, 'runtime') : null),
+          addonsDir: paths.ADDONS_DIR,
+          pluginsRootDir: paths.PLUGINS_ROOT_DIR,
+          profile: activeProfile || {},
+          trustedSourcesPolicy,
+          httpsModule,
+          fetchJson,
+          fetchBuffer,
+          disableScheduler: true,
+        });
+        return await mgr.applyHostUpdate({
+          ref,
+          allowDowngrade: Boolean(allowDowngrade),
+        });
+      } finally {
+        releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+      }
     },
 
     rollbackHost(ctx, { force = false } = {}) {

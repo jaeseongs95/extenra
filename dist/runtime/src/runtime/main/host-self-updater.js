@@ -1,0 +1,626 @@
+'use strict';
+
+/**
+ * Extenra Host Self-Updater (Extenra v3.7.0).
+ *
+ * - Zero external dependencies (Node built-ins + Extenra core/runtime modules).
+ * - Strictly vendor-neutral (SOLID #0).
+ * - Checks & applies verified Extenra releases:
+ *   1. Validates host source against `trusted-sources.json` (`hostSource`).
+ *   2. Verifies immutable non-draft GitHub release metadata, optional Ed25519 signature +
+ *      `SHA256SUMS.txt` + GitHub `asset.digest`, and strict SemVer anti-downgrade.
+ *   3. Extracts safely via `extractTarGzSafe` and re-hashes EVERY file in
+ *      `build-manifest.json` + root `buildSha256` before staging.
+ *   4. Stages immutably into `<runtimeBaseDir>/<newBuildSha8>/`, writes `.prev.js`
+ *      rollback backup, and atomically swaps `addon-host-loader.js` with full compensation
+ *      rollback on error (never kills a running Electron process).
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const { parseSemver, compareSemver } = require('../../core/manifest-validator');
+const { parseSafeJson } = require('../shared/safe-json');
+const { sha256Hex } = require('./trust-verifier');
+const {
+  loadTrustedSourcesPolicy,
+  normalizeTrustedSourcesPolicy,
+  evaluateTrustedSource,
+  verifyGitHubReleaseMetadata,
+  verifyReleaseChecksumsAndSignature,
+  verifyDownloadedAssetIntegrity,
+} = require('./trusted-asset-verifier');
+const {
+  createGitHubFetchers,
+  extractTarGzSafe,
+  lstatSafeNoFollow,
+  writeAtomicUtf8File,
+} = require('./github-addon-installer');
+
+const REQUIRED_RUNTIME_FILES = Object.freeze([
+  'build-manifest.json',
+  'main/init-main.js',
+  'preload/preload-bridge.cjs',
+  'renderer/kernel-bundle.cjs',
+]);
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+function normalizeTagToSemver(rawTag) {
+  if (typeof rawTag !== 'string') return null;
+  const clean = rawTag.trim().replace(/^[vV]/, '');
+  if (!clean) return null;
+  return parseSemver(clean) ? clean : null;
+}
+
+function resolveHostSourceOrError(policy) {
+  const hs = policy && policy.hostSource ? policy.hostSource : null;
+  if (!hs || !hs.owner || !hs.repo) {
+    return { ok: false, reason: 'ERR_TRUSTED_HOST_SOURCE_UNCONFIGURED' };
+  }
+  const sourceEval = evaluateTrustedSource({ owner: hs.owner, repo: hs.repo, isHost: true }, policy);
+  if (!sourceEval.ok) {
+    return { ok: false, reason: sourceEval.reason };
+  }
+  return { ok: true, hostSource: hs, sourceEval };
+}
+
+function summarizeReleaseAssets(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  const hasRuntimeArchiveAsset = list.some(
+    (a) => a && typeof a.name === 'string' && /^extenra(?:-runtime)?(?:-[\w.-]+)?\.tar\.gz$/i.test(a.name)
+  );
+  const hasChecksumAsset = list.some(
+    (a) =>
+      a &&
+      typeof a.name === 'string' &&
+      /^(?:sha256sums(?:\.txt)?|checksums\.(?:sha256|txt))$/i.test(a.name)
+  );
+  const hasSignatureAsset = list.some(
+    (a) => a && typeof a.name === 'string' && /\.sig$/i.test(a.name)
+  );
+  return { hasRuntimeArchiveAsset, hasChecksumAsset, hasSignatureAsset };
+}
+
+function loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy) {
+  if (trustedSourcesPolicy) {
+    try {
+      return { ok: true, policy: normalizeTrustedSourcesPolicy(trustedSourcesPolicy) };
+    } catch (err) {
+      return { ok: false, reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_CORRUPTED', policy: null };
+    }
+  }
+  return loadTrustedSourcesPolicy(trustedSourcesPath);
+}
+
+async function checkHostUpdate({
+  currentHostVersion,
+  trustedSourcesPath = null,
+  trustedSourcesPolicy = null,
+  httpsModule = null,
+  fetchJson = null,
+} = {}) {
+  const checkedAt = new Date().toISOString();
+  const loadedPolicy = loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy);
+  if (!loadedPolicy.ok || !loadedPolicy.policy) {
+    return { ok: false, reason: loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', checkedAt };
+  }
+  const policy = loadedPolicy.policy;
+  const hostCheck = resolveHostSourceOrError(policy);
+  if (!hostCheck.ok) {
+    return { ok: false, reason: hostCheck.reason, checkedAt };
+  }
+  const { hostSource, sourceEval } = hostCheck;
+  const { fetchJsonFn } = createGitHubFetchers({
+    httpsModule,
+    hostVersion: currentHostVersion || '3.7.0',
+    fetchJson,
+  });
+
+  const latestUrl = `https://api.github.com/repos/${hostSource.owner}/${hostSource.repo}/releases/latest`;
+  const res = await fetchJsonFn(latestUrl);
+  if (!res || !res.ok || !res.data) {
+    return {
+      ok: false,
+      reason: (res && res.reason) || 'ERR_GITHUB_API_FAILED',
+      currentVersion: currentHostVersion || null,
+      source: `${hostSource.owner}/${hostSource.repo}`,
+      checkedAt,
+    };
+  }
+
+  const relMeta = verifyGitHubReleaseMetadata(res.data, policy);
+  if (!relMeta.ok) {
+    return {
+      ok: false,
+      reason: relMeta.reason,
+      currentVersion: currentHostVersion || null,
+      source: `${hostSource.owner}/${hostSource.repo}`,
+      checkedAt,
+    };
+  }
+
+  const latestVersion = normalizeTagToSemver(relMeta.tagName);
+  if (!latestVersion) {
+    return {
+      ok: false,
+      reason: 'ERR_HOST_RELEASE_INVALID_VERSION',
+      currentVersion: currentHostVersion || null,
+      releaseTag: relMeta.tagName,
+      checkedAt,
+    };
+  }
+
+  const cmp = currentHostVersion ? compareSemver(latestVersion, currentHostVersion) : 1;
+  if (cmp === null) {
+    return {
+      ok: false,
+      reason: 'ERR_INVALID_HOST_VERSION',
+      currentVersion: currentHostVersion || null,
+      latestVersion,
+      checkedAt,
+    };
+  }
+
+  const assetFlags = summarizeReleaseAssets(relMeta.assets);
+  const updateAvailable = cmp > 0;
+
+  return {
+    ok: true,
+    reason: null,
+    currentVersion: currentHostVersion,
+    latestVersion,
+    updateAvailable,
+    releaseTag: relMeta.tagName,
+    releaseUrl: relMeta.releaseUrl,
+    publishedAt: relMeta.publishedAt,
+    prerelease: relMeta.prerelease,
+    source: `${hostSource.owner}/${hostSource.repo}`,
+    trustedSource: true,
+    requiresSignature: Boolean(sourceEval.requireSignature),
+    ...assetFlags,
+    checkedAt,
+  };
+}
+
+function verifyDistRuntimeTreeIntegrity(runtimeDir) {
+  if (!runtimeDir || typeof runtimeDir !== 'string') {
+    return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
+  }
+  const dirStat = lstatSafeNoFollow(runtimeDir);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
+  }
+  const realRuntimeDir = fs.realpathSync(runtimeDir);
+  const manifestPath = path.join(realRuntimeDir, 'build-manifest.json');
+  const manifestStat = lstatSafeNoFollow(manifestPath);
+  if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+    return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_MISSING' };
+  }
+
+  let buildManifest;
+  try {
+    buildManifest = parseSafeJson(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
+  }
+  if (
+    !buildManifest ||
+    typeof buildManifest !== 'object' ||
+    Array.isArray(buildManifest) ||
+    typeof buildManifest.buildSha8 !== 'string' ||
+    !/^[a-f0-9]{8}$/.test(buildManifest.buildSha8) ||
+    typeof buildManifest.buildSha256 !== 'string' ||
+    !SHA256_HEX_RE.test(buildManifest.buildSha256) ||
+    !buildManifest.files ||
+    typeof buildManifest.files !== 'object' ||
+    Array.isArray(buildManifest.files)
+  ) {
+    return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
+  }
+
+  for (let i = 0; i < REQUIRED_RUNTIME_FILES.length; i += 1) {
+    const reqRel = REQUIRED_RUNTIME_FILES[i];
+    const reqFull = path.join(realRuntimeDir, ...reqRel.split('/'));
+    const st = lstatSafeNoFollow(reqFull);
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
+      return { ok: false, reason: `ERR_RUNTIME_FILE_MISSING:${reqRel}` };
+    }
+    if (reqRel !== 'build-manifest.json' && !Object.prototype.hasOwnProperty.call(buildManifest.files, reqRel)) {
+      return { ok: false, reason: `ERR_RUNTIME_FILE_UNLISTED:${reqRel}` };
+    }
+  }
+
+  const keys = Object.keys(buildManifest.files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+
+  const hasher = crypto.createHash('sha256');
+  for (let i = 0; i < keys.length; i += 1) {
+    const rel = keys[i];
+    const expectedHash = buildManifest.files[rel];
+    if (
+      typeof rel !== 'string' ||
+      !rel ||
+      rel.includes('\\') ||
+      rel.includes('..') ||
+      rel.startsWith('/') ||
+      typeof expectedHash !== 'string' ||
+      !SHA256_HEX_RE.test(expectedHash)
+    ) {
+      return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
+    }
+    const full = path.join(realRuntimeDir, ...rel.split('/'));
+    const checkRel = path.relative(realRuntimeDir, path.resolve(full));
+    if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+    const st = lstatSafeNoFollow(full);
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+    const actualHash = sha256Hex(fs.readFileSync(full));
+    if (actualHash !== expectedHash) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH', file: rel };
+    }
+    hasher.update(`${rel}\0${actualHash}\n`, 'utf8');
+  }
+
+  const computedRootSha256 = hasher.digest('hex');
+  if (
+    computedRootSha256 !== buildManifest.buildSha256 ||
+    computedRootSha256.slice(0, 8) !== buildManifest.buildSha8
+  ) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+
+  return {
+    ok: true,
+    reason: null,
+    buildSha8: buildManifest.buildSha8,
+    buildSha256: buildManifest.buildSha256,
+    fileCount: keys.length,
+  };
+}
+
+function locateExtractedRuntimeDir(extractDir) {
+  const candidates = [
+    path.join(extractDir, 'dist', 'runtime'),
+    path.join(extractDir, 'runtime'),
+    extractDir,
+  ];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const bm = path.join(candidates[i], 'build-manifest.json');
+    const st = lstatSafeNoFollow(bm);
+    if (st && st.isFile() && !st.isSymbolicLink()) {
+      return candidates[i];
+    }
+  }
+  return null;
+}
+
+function copyTreeNoSymlink(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (let i = 0; i < entries.length; i += 1) {
+    const ent = entries[i];
+    const s = path.join(srcDir, ent.name);
+    const d = path.join(dstDir, ent.name);
+    const st = lstatSafeNoFollow(s);
+    if (!st || st.isSymbolicLink()) {
+      throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+    }
+    if (st.isDirectory()) {
+      copyTreeNoSymlink(s, d);
+    } else if (st.isFile()) {
+      fs.copyFileSync(s, d);
+    }
+  }
+}
+
+function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSha8 } = {}) {
+  if (typeof shimSource !== 'string' || !shimSource.trim()) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_MISSING', source: null };
+  }
+  if (typeof nextVersion !== 'string' || !parseSemver(nextVersion) || typeof nextBuildSha8 !== 'string' || !/^[a-f0-9]{8}$/.test(nextBuildSha8)) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
+  }
+
+  let updated = shimSource;
+  updated = updated.replace(/^(\/\/\s*Auto-generated thin v)([^\s]+)(\s+entry shim\.)/m, `$1${nextVersion}$3`);
+  updated = updated.replace(/(["']?hostVersion["']?\s*:\s*["'])[^"']+(["'])/, `$1${nextVersion}$2`);
+  updated = updated.replace(/(["']?buildSha8["']?\s*:\s*["'])[^"']+(["'])/g, `$1${nextBuildSha8}$2`);
+  updated = updated.replace(
+    /(const\s+RUNTIME_DIR\s*=\s*path\.resolve\(__dirname\s*,\s*["']\.?\/?runtime\/)(?:[a-f0-9]{8}|dev)(["']\))/,
+    `$1${nextBuildSha8}$2`
+  );
+  updated = updated.replace(/(const\s+RUNTIME_DIR\s*=\s*["'][^"']*?[\\/]+runtime[\\/]+)(?:[a-f0-9]{8}|dev)(["'])/, `$1${nextBuildSha8}$2`);
+
+  if (!updated.includes(nextVersion) || !updated.includes(nextBuildSha8)) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
+  }
+
+  try {
+    // Syntax-check generated CJS shim without executing it
+    new vm.Script(updated, { filename: 'addon-host-loader.js' });
+  } catch (_syntaxErr) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_SYNTAX', source: null };
+  }
+
+  return { ok: true, reason: null, source: updated };
+}
+
+function findHostRuntimeArchiveAsset(releaseAssets, targetVersion, releaseTag) {
+  const list = Array.isArray(releaseAssets) ? releaseAssets : [];
+  const candidates = [
+    `extenra-runtime-v${targetVersion}.tar.gz`,
+    `extenra-runtime-${targetVersion}.tar.gz`,
+    `extenra-runtime-${releaseTag}.tar.gz`,
+    'extenra-runtime.tar.gz',
+    `extenra-v${targetVersion}.tar.gz`,
+  ];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const hit = list.find((a) => a && a.name === candidates[i] && typeof a.browser_download_url === 'string');
+    if (hit) return hit;
+  }
+  return list.find(
+    (a) => a && typeof a.name === 'string' && /^extenra(?:-runtime)?(?:-[\w.-]+)?\.tar\.gz$/i.test(a.name) && typeof a.browser_download_url === 'string'
+  ) || null;
+}
+
+async function applyHostUpdate({
+  currentHostVersion,
+  hostDataDir = null,
+  loaderScriptPath = null,
+  runtimeBaseDir = null,
+  ref = null,
+  allowDowngrade = false,
+  trustedSourcesPath = null,
+  trustedSourcesPolicy = null,
+  httpsModule = null,
+  fetchJson = null,
+  fetchBuffer = null,
+  recordDiag = () => {},
+} = {}) {
+  const effectiveLoaderPath = loaderScriptPath || (hostDataDir ? path.join(hostDataDir, 'addon-host-loader.js') : null);
+  const effectiveRuntimeBase = runtimeBaseDir || (hostDataDir ? path.join(hostDataDir, 'runtime') : null);
+  if (!effectiveLoaderPath || !effectiveRuntimeBase) {
+    return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
+  }
+
+  const loaderStat = lstatSafeNoFollow(effectiveLoaderPath);
+  if (!loaderStat || loaderStat.isSymbolicLink() || !loaderStat.isFile()) {
+    return { ok: false, reason: 'ERR_HOST_NOT_INSTALLED' };
+  }
+
+  const loadedPolicy = loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy);
+  if (!loadedPolicy.ok || !loadedPolicy.policy) {
+    return { ok: false, reason: loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED' };
+  }
+  const policy = loadedPolicy.policy;
+  const hostCheck = resolveHostSourceOrError(policy);
+  if (!hostCheck.ok) {
+    return { ok: false, reason: hostCheck.reason };
+  }
+  const { hostSource, sourceEval } = hostCheck;
+  const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
+    httpsModule,
+    hostVersion: currentHostVersion || '3.7.0',
+    fetchJson,
+    fetchBuffer,
+  });
+
+  const apiUrl = ref
+    ? `https://api.github.com/repos/${hostSource.owner}/${hostSource.repo}/releases/tags/${encodeURIComponent(String(ref).trim())}`
+    : `https://api.github.com/repos/${hostSource.owner}/${hostSource.repo}/releases/latest`;
+  const relRes = await fetchJsonFn(apiUrl);
+  if (!relRes || !relRes.ok || !relRes.data) {
+    return { ok: false, reason: (relRes && relRes.reason) || 'ERR_GITHUB_API_FAILED' };
+  }
+
+  const relMeta = verifyGitHubReleaseMetadata(relRes.data, policy);
+  if (!relMeta.ok) {
+    return { ok: false, reason: relMeta.reason };
+  }
+  const targetVersion = normalizeTagToSemver(relMeta.tagName);
+  if (!targetVersion) {
+    return { ok: false, reason: 'ERR_HOST_RELEASE_INVALID_VERSION', releaseTag: relMeta.tagName };
+  }
+
+  if (!allowDowngrade && currentHostVersion) {
+    const cmp = compareSemver(targetVersion, currentHostVersion);
+    if (cmp === null || cmp <= 0) {
+      return {
+        ok: false,
+        reason: cmp === 0 ? 'ERR_ALREADY_UP_TO_DATE' : 'ERR_UPDATE_DOWNGRADE_BLOCKED',
+        currentVersion: currentHostVersion,
+        candidateVersion: targetVersion,
+      };
+    }
+  }
+
+  const releaseVerify = await verifyReleaseChecksumsAndSignature({
+    releaseAssets: relMeta.assets,
+    sourceRule: sourceEval,
+    policy,
+    fetchBufferFn,
+  });
+  if (!releaseVerify.ok) {
+    return { ok: false, reason: releaseVerify.reason };
+  }
+
+  const archiveAsset = findHostRuntimeArchiveAsset(relMeta.assets, targetVersion, relMeta.tagName);
+  let archiveBuffer = null;
+  let archiveSha256 = null;
+  let verifiedTier = releaseVerify.verifiedTier;
+
+  if (archiveAsset) {
+    const dlRes = await fetchBufferFn(archiveAsset.browser_download_url);
+    if (!dlRes || !dlRes.ok || !dlRes.buffer) {
+      return { ok: false, reason: (dlRes && dlRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
+    }
+    const integrity = verifyDownloadedAssetIntegrity({
+      assetName: archiveAsset.name,
+      buffer: dlRes.buffer,
+      releaseAsset: archiveAsset,
+      checksumsMap: releaseVerify.checksumsMap,
+      requireInChecksums: Boolean(sourceEval.requireSignature || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)),
+    });
+    if (!integrity.ok) {
+      return { ok: false, reason: integrity.reason };
+    }
+    archiveBuffer = dlRes.buffer;
+    archiveSha256 = integrity.sha256;
+    if (integrity.verifiedByDigest && verifiedTier === 'trusted-release-tag') {
+      verifiedTier = 'release-digest-verified';
+    }
+  } else {
+    if (sourceEval.requireSignature) {
+      return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
+    }
+    const tarballUrl = `https://codeload.github.com/${hostSource.owner}/${hostSource.repo}/tar.gz/${encodeURIComponent(relMeta.tagName)}`;
+    const dlRes = await fetchBufferFn(tarballUrl);
+    if (!dlRes || !dlRes.ok || !dlRes.buffer) {
+      return { ok: false, reason: (dlRes && dlRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
+    }
+    archiveBuffer = dlRes.buffer;
+    archiveSha256 = sha256Hex(archiveBuffer);
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-self-upd-'));
+  let targetRuntimeDir = null;
+  let createdNewRuntime = false;
+  let prevLoaderContent = null;
+  let loaderSwapped = false;
+
+  try {
+    const extractDir = path.join(tmpRoot, 'extracted');
+    try {
+      extractTarGzSafe(archiveBuffer, extractDir);
+    } catch (err) {
+      return { ok: false, reason: (err && err.message) || 'ERR_ARCHIVE_EXTRACT_FAILED' };
+    }
+
+    const pkgPath = path.join(extractDir, 'package.json');
+    const pkgStat = lstatSafeNoFollow(pkgPath);
+    if (pkgStat && pkgStat.isFile() && !pkgStat.isSymbolicLink()) {
+      try {
+        const extractedPkg = parseSafeJson(fs.readFileSync(pkgPath, 'utf8'));
+        if (extractedPkg && typeof extractedPkg.version === 'string' && extractedPkg.version.trim() !== targetVersion) {
+          return {
+            ok: false,
+            reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH',
+            expectedVersion: targetVersion,
+            foundVersion: extractedPkg.version,
+          };
+        }
+      } catch (_pkgErr) {
+        return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
+      }
+    }
+
+    const extractedRuntimeDir = locateExtractedRuntimeDir(extractDir);
+    if (!extractedRuntimeDir) {
+      return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
+    }
+
+    const treeCheck = verifyDistRuntimeTreeIntegrity(extractedRuntimeDir);
+    if (!treeCheck.ok) {
+      return { ok: false, reason: treeCheck.reason };
+    }
+
+    fs.mkdirSync(effectiveRuntimeBase, { recursive: true });
+    const baseStat = lstatSafeNoFollow(effectiveRuntimeBase);
+    if (!baseStat || baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+      return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
+    }
+
+    targetRuntimeDir = path.join(effectiveRuntimeBase, treeCheck.buildSha8);
+    const existingRuntimeStat = lstatSafeNoFollow(targetRuntimeDir);
+    if (existingRuntimeStat && existingRuntimeStat.isSymbolicLink()) {
+      return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
+    }
+
+    if (!existingRuntimeStat || !verifyDistRuntimeTreeIntegrity(targetRuntimeDir).ok) {
+      const stageTmp = path.join(effectiveRuntimeBase, `.stage.${treeCheck.buildSha8}.${crypto.randomBytes(4).toString('hex')}`);
+      copyTreeNoSymlink(extractedRuntimeDir, stageTmp);
+      const stagedCheck = verifyDistRuntimeTreeIntegrity(stageTmp);
+      if (!stagedCheck.ok) {
+        fs.rmSync(stageTmp, { recursive: true, force: true });
+        return { ok: false, reason: stagedCheck.reason };
+      }
+      if (existingRuntimeStat) {
+        fs.rmSync(targetRuntimeDir, { recursive: true, force: true });
+      }
+      fs.renameSync(stageTmp, targetRuntimeDir);
+      createdNewRuntime = true;
+    }
+
+    prevLoaderContent = fs.readFileSync(effectiveLoaderPath, 'utf8');
+    const patchRes = patchLoaderShimVersionAndRuntime(prevLoaderContent, {
+      nextVersion: targetVersion,
+      nextBuildSha8: treeCheck.buildSha8,
+    });
+    if (!patchRes.ok) {
+      if (createdNewRuntime && targetRuntimeDir) {
+        fs.rmSync(targetRuntimeDir, { recursive: true, force: true });
+      }
+      return { ok: false, reason: patchRes.reason };
+    }
+
+    const backupLoaderPath = path.join(path.dirname(effectiveLoaderPath), 'addon-host-loader.prev.js');
+    writeAtomicUtf8File(backupLoaderPath, prevLoaderContent);
+    writeAtomicUtf8File(effectiveLoaderPath, patchRes.source);
+    loaderSwapped = true;
+
+    recordDiag('info', 'HOST_SELF_UPDATED', `${currentHostVersion || 'unknown'} -> ${targetVersion} (buildSha8=${treeCheck.buildSha8}, ${verifiedTier})`);
+
+    return {
+      ok: true,
+      applied: true,
+      restartRequired: true,
+      reason: null,
+      previousVersion: currentHostVersion || null,
+      version: targetVersion,
+      buildSha8: treeCheck.buildSha8,
+      buildSha256: treeCheck.buildSha256,
+      fileCount: treeCheck.fileCount,
+      runtimeDir: targetRuntimeDir,
+      loaderScriptPath: effectiveLoaderPath,
+      backupLoaderPath,
+      verifiedTier,
+      signatureVerified: Boolean(releaseVerify.signatureVerified),
+      assetSha256: archiveSha256,
+      releaseTag: relMeta.tagName,
+      releaseUrl: relMeta.releaseUrl,
+    };
+  } catch (err) {
+    if (loaderSwapped && prevLoaderContent !== null) {
+      try {
+        writeAtomicUtf8File(effectiveLoaderPath, prevLoaderContent);
+      } catch (_rbErr) {}
+    }
+    if (createdNewRuntime && targetRuntimeDir) {
+      try {
+        fs.rmSync(targetRuntimeDir, { recursive: true, force: true });
+      } catch (_rmErr) {}
+    }
+    return { ok: false, reason: (err && err.message) || 'ERR_HOST_SELF_UPDATE_FAILED' };
+  } finally {
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch (_cleanupErr) {}
+  }
+}
+
+module.exports = {
+  REQUIRED_RUNTIME_FILES,
+  normalizeTagToSemver,
+  checkHostUpdate,
+  verifyDistRuntimeTreeIntegrity,
+  patchLoaderShimVersionAndRuntime,
+  applyHostUpdate,
+};
