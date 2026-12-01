@@ -322,6 +322,8 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
 
     const resUpgrade = await installAddonFromGitHub({
       repoUrl: 'acme/gh-trusted-repo@v1.2.0',
+      expectedPluginId: 'gh-trusted-addon',
+      allowDowngrade: true,
       addonsDir,
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
@@ -389,7 +391,8 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
     });
     assert.equal(resNotExt.reason, 'ERR_GITHUB_NOT_EXTENRA_PLUGIN');
 
-    const missingBundleTar = buildTarGz([{ name: 'r/addon-manifest.json', content: JSON.stringify(trustedManifest) }]);
+    const missingBundleManifest = { ...trustedManifest, pluginId: 'gh-missing-bundle-addon' };
+    const missingBundleTar = buildTarGz([{ name: 'r/addon-manifest.json', content: JSON.stringify(missingBundleManifest) }]);
     const resMissing = await installAddonFromGitHub({
       repoUrl: 'acme/missing-bundle@main',
       addonsDir,

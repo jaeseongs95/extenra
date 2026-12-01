@@ -232,7 +232,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.7.1',
+    hostVersion: cfg.hostVersion || '3.7.2',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -352,7 +352,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.7.1',
+    hostVersion: cfg.hostVersion || '3.7.2',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir: cfg.addonsDir,
@@ -666,6 +666,11 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.approveAddonTrust(payload.pluginId, {
           expectedRendererSha256:
             typeof payload.expectedRendererSha256 === 'string' ? payload.expectedRendererSha256 : undefined,
+          expectedMainHookBundleSha256:
+            typeof payload.expectedMainHookBundleSha256 === 'string'
+              ? payload.expectedMainHookBundleSha256
+              : undefined,
+          requireExpectedHashes: true,
         });
       });
 

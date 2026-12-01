@@ -167,26 +167,33 @@ test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, sy
     assert.equal(resSnap.status, 'error');
     assert.equal(resSnap.reason, 'ERR_SETTINGS_RESERVED_PATH');
 
-    // Symlink rejection (when filesystem supports symlinks without elevated rights)
+    // Symlink/junction rejection (NTFS junction runs unconditionally on Windows without elevation)
+    const outsideDir = path.join(tmpDir, 'outside_dir');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'secret.json'), '{"secret":true}', 'utf8');
+    const juncPath = path.join(tmpDir, 'junc_settings.json');
+    fs.symlinkSync(outsideDir, juncPath, process.platform === 'win32' ? 'junction' : 'dir');
+    const juncSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'junc_settings.json' });
+    assert.equal(juncSnap.status, 'error');
+    assert.equal(juncSnap.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
+    assert.equal(juncSnap.data, null);
+
+    // Optional file symlink test with explicit skip if OS denies symlink privilege
     const outsideFile = path.join(tmpDir, 'outside_target.txt');
     const symPath = path.join(tmpDir, 'sym_settings.json');
     fs.writeFileSync(outsideFile, '{"ok":true}', 'utf8');
-    let symlinkCreated = false;
     try {
       fs.symlinkSync(outsideFile, symPath);
-      symlinkCreated = true;
-    } catch (err) {
-      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
-        t.diagnostic(`Symlink read test skipped due to OS privilege (${err.code})`);
-      } else {
-        throw err;
-      }
-    }
-    if (symlinkCreated) {
       const symSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'sym_settings.json' });
       assert.equal(symSnap.status, 'error');
       assert.equal(symSnap.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
       assert.equal(symSnap.data, null);
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        t.diagnostic(`File symlink read check skipped (${err.code}); junction check asserted above`);
+      } else {
+        throw err;
+      }
     }
 
     // Bridge lifecycle: SHA-256 deduplication, monotonic revision, watcher open/close

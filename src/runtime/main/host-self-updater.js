@@ -116,7 +116,7 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.7.1',
+    hostVersion: currentHostVersion || '3.7.2',
     fetchJson,
   });
 
@@ -445,7 +445,7 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.7.1',
+    hostVersion: currentHostVersion || '3.7.2',
     fetchJson,
     fetchBuffer,
   });
@@ -492,30 +492,33 @@ async function applyHostUpdate({
   const archiveAsset = findHostRuntimeArchiveAsset(relMeta.assets, targetVersion, relMeta.tagName);
   let archiveBuffer = null;
   let archiveSha256 = null;
-  let verifiedTier = releaseVerify.verifiedTier;
+  let verifiedTier = 'trusted-release-tag';
 
   if (archiveAsset) {
     const dlRes = await fetchBufferFn(archiveAsset.browser_download_url);
     if (!dlRes || !dlRes.ok || !dlRes.buffer) {
       return { ok: false, reason: (dlRes && dlRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
     }
+    const hasPublishedChecksums = Boolean(releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0);
     const integrity = verifyDownloadedAssetIntegrity({
       assetName: archiveAsset.name,
       buffer: dlRes.buffer,
       releaseAsset: archiveAsset,
       checksumsMap: releaseVerify.checksumsMap,
-      requireInChecksums: Boolean(sourceEval.requireSignature || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)),
+      requireInChecksums: Boolean(sourceEval.requireSignature || hasPublishedChecksums),
     });
     if (!integrity.ok) {
       return { ok: false, reason: integrity.reason };
     }
     archiveBuffer = dlRes.buffer;
     archiveSha256 = integrity.sha256;
-    if (integrity.verifiedByDigest && verifiedTier === 'trusted-release-tag') {
+    if (integrity.verifiedByChecksums) {
+      verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
+    } else if (integrity.verifiedByDigest) {
       verifiedTier = 'release-digest-verified';
     }
   } else {
-    if (sourceEval.requireSignature) {
+    if (sourceEval.requireSignature || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)) {
       return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
     }
     const tarballUrl = `https://codeload.github.com/${hostSource.owner}/${hostSource.repo}/tar.gz/${encodeURIComponent(relMeta.tagName)}`;

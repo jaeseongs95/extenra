@@ -19,6 +19,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
@@ -26,8 +28,11 @@ jobs:
         env:
           ADDON_DIR: ${{ inputs.addon-dir }}
         run: |
-          npx --yes @extenra/sdk@3.3.14 check "$ADDON_DIR"
-          npx --yes @extenra/sdk@3.3.14 pack "$ADDON_DIR"
+          case "$ADDON_DIR" in
+            -*|*..* ) echo "Invalid addon-dir input" >&2; exit 1 ;;
+          esac
+          npx --yes @extenra/sdk@3.7.2 check -- "$ADDON_DIR"
+          npx --yes @extenra/sdk@3.7.2 pack -- "$ADDON_DIR"
       - name: Upload packed addon artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

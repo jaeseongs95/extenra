@@ -389,7 +389,7 @@ test('TC-V37-INSTALL-01: installAddonFromGitHub blocks untrusted sources, branch
     assert.equal(spoofRes.reason, 'ERR_UPDATE_PLUGIN_ID_MISMATCH');
 
     // manifest.integrity mismatch blocked
-    const badIntegManifest = { ...manifestV2, integrity: { rendererSha256: '0'.repeat(64) } };
+    const badIntegManifest = { ...manifestV2, pluginId: 'bad-integ-plugin', integrity: { rendererSha256: '0'.repeat(64) } };
     const badIntegTar = buildDeterministicTarGz([
       { name: 'r/addon-manifest.json', content: JSON.stringify(badIntegManifest) },
       { name: 'r/renderer.js', content: rendererSrc },

@@ -8333,12 +8333,81 @@ const _URL = typeof URL === 'function' ? URL : null;
 const MAX_CLIPBOARD_BYTES = 262144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const SAFE_FILENAME_CHARS_RE = /[^a-zA-Z0-9._-]+/g;
+const WINDOWS_RESERVED_EXPORT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const ALLOWED_EXPORT_EXTENSIONS = new Set(['.json', '.txt', '.md', '.csv', '.log', '.yaml', '.yml', '.toml', '.ini', '.conf']);
+const ALLOWED_EXPORT_MIME_BASES = new Set([
+  'application/json',
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'application/yaml',
+  'application/x-yaml',
+  'text/yaml',
+  'application/toml',
+]);
+const _ReflectApply = typeof Reflect === 'function' && Reflect.apply ? Reflect.apply : (fn, self, args) => fn.apply(self, args);
+const _GetOwnPropDesc = Object.getOwnPropertyDescriptor;
+const _NavigatorProto = typeof Navigator === 'function' ? Navigator.prototype : null;
+const _UserActivationProto = typeof UserActivation === 'function' ? UserActivation.prototype : null;
+const _NavigatorUserActivationGet =
+  _NavigatorProto && _GetOwnPropDesc(_NavigatorProto, 'userActivation') ? _GetOwnPropDesc(_NavigatorProto, 'userActivation').get : null;
+const _UserActivationIsActiveGet =
+  _UserActivationProto && _GetOwnPropDesc(_UserActivationProto, 'isActive') ? _GetOwnPropDesc(_UserActivationProto, 'isActive').get : null;
+
+function hasActiveUserGesture(win) {
+  const nav = win && win.navigator;
+  if (!nav || typeof nav !== 'object') return true;
+  if (!('userActivation' in nav)) return true;
+  try {
+    const ua =
+      _NavigatorUserActivationGet && typeof Navigator === 'function' && nav instanceof Navigator
+        ? _ReflectApply(_NavigatorUserActivationGet, nav, [])
+        : nav.userActivation;
+    if (!ua || typeof ua !== 'object') return false;
+    if (_UserActivationIsActiveGet && typeof UserActivation === 'function' && ua instanceof UserActivation) {
+      return _ReflectApply(_UserActivationIsActiveGet, ua, []) === true;
+    }
+    return ua.isActive === true;
+  } catch (_uaErr) {
+    return false;
+  }
+}
 
 function sanitizeDownloadFilename(rawName) {
   const base = typeof rawName === 'string' ? _StringTrim(rawName) : '';
   const cleaned = _StringReplace(base, SAFE_FILENAME_CHARS_RE, '_').replace(/^\.+/, '');
   const capped = _StringSlice(cleaned || 'export.json', 0, 128);
   return capped || 'export.json';
+}
+
+function validateSafeExportFilename(rawName) {
+  const safeName = sanitizeDownloadFilename(rawName);
+  if (WINDOWS_RESERVED_EXPORT_RE.test(safeName)) {
+    return { ok: false, reason: 'ERR_UNSAFE_EXPORT_FILENAME' };
+  }
+  const dotIdx = safeName.lastIndexOf('.');
+  if (dotIdx <= 0) {
+    const withDefaultExt = _StringSlice(`${safeName}.txt`, 0, 128);
+    return { ok: true, filename: withDefaultExt };
+  }
+  const ext = safeName.slice(dotIdx).toLowerCase();
+  if (!ALLOWED_EXPORT_EXTENSIONS.has(ext)) {
+    return { ok: false, reason: 'ERR_UNSAFE_EXPORT_FILENAME' };
+  }
+  return { ok: true, filename: safeName };
+}
+
+function validateSafeExportMime(rawMime) {
+  const trimmed = typeof rawMime === 'string' ? _StringTrim(rawMime) : '';
+  if (!trimmed) {
+    return { ok: true, mimeType: 'text/plain;charset=utf-8' };
+  }
+  const semiIdx = trimmed.indexOf(';');
+  const base = (semiIdx >= 0 ? trimmed.slice(0, semiIdx) : trimmed).trim().toLowerCase();
+  if (!ALLOWED_EXPORT_MIME_BASES.has(base)) {
+    return { ok: false, reason: 'ERR_UNSAFE_EXPORT_MIME' };
+  }
+  return { ok: true, mimeType: `${base};charset=utf-8` };
 }
 
 function estimateUtf8Length(str) {
@@ -8418,13 +8487,24 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     if (estimateUtf8Length(content) > MAX_FILE_BYTES) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_TOO_LARGE' });
     }
+    if (!hasActiveUserGesture(win)) {
+      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED' });
+    }
     const BlobCtor = (win && win.Blob) || (typeof Blob === 'function' ? Blob : null);
     const UrlApi = (win && win.URL) || (typeof URL === 'function' ? URL : null);
     if (!doc || typeof doc.createElement !== 'function' || !BlobCtor || !UrlApi || typeof UrlApi.createObjectURL !== 'function') {
       return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' });
     }
-    const safeName = sanitizeDownloadFilename(filename);
-    const safeMime = typeof mimeType === 'string' && mimeType.trim() ? mimeType.trim() : 'text/plain;charset=utf-8';
+    const nameCheck = validateSafeExportFilename(filename);
+    if (!nameCheck.ok) {
+      return makeResolvedPromise({ ok: false, reason: nameCheck.reason });
+    }
+    const mimeCheck = validateSafeExportMime(mimeType);
+    if (!mimeCheck.ok) {
+      return makeResolvedPromise({ ok: false, reason: mimeCheck.reason });
+    }
+    const safeName = nameCheck.filename;
+    const safeMime = mimeCheck.mimeType;
     const blob = new BlobCtor([content], { type: safeMime });
     const objUrl = UrlApi.createObjectURL(blob);
     const anchor = doc.createElement('a');
@@ -8562,6 +8642,9 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
 
 module.exports = {
   sanitizeDownloadFilename,
+  validateSafeExportFilename,
+  validateSafeExportMime,
+  hasActiveUserGesture,
   createBrowserIo,
 };
 
@@ -10313,7 +10396,7 @@ const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-re
 const { validateSafeCssText } = require('./style-manager');
 const { evaluateNetRequest } = require('../../core/net-policy');
 const { redactSensitiveText } = require('./security-redactor');
-const { createBrowserIo } = require('./browser-io');
+const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -11381,7 +11464,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.1';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.2';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -11456,6 +11539,19 @@ function createAddonContextV3({
     },
     requestUpdate() {
       assertActive();
+      if (isDesktopSurface && !hasActiveUserGesture(win)) {
+        return makeResolvedPromise(
+          _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              supported: true,
+              applied: false,
+              pluginId,
+              reason: 'ERR_UPDATE_USER_GESTURE_REQUIRED',
+            })
+          )
+        );
+      }
       if (isDesktopSurface && hostBridge && typeof hostBridge.requestPluginUpdate === 'function') {
         return safeResolveAndThen(hostBridge.requestPluginUpdate(pluginId), (res) => {
           if (res && typeof res === 'object') {
@@ -12598,6 +12694,11 @@ const COPY_PAIRS = Object.freeze({
     '이전 승인 이후 번들이 변경되었습니다 — 새 SHA-256을 확인한 뒤 재승인하세요:',
   ],
   trustConfirmShaLabel: ['Bundle SHA-256', '번들 SHA-256'],
+  trustConfirmMainHookShaLabel: ['Main Hook Bundle SHA-256', '메인 훅 번들 SHA-256'],
+  trustConfirmMainHookWarning: [
+    'This addon includes a Main Process Node.js hook (`mainHookScript`). Verify both digests carefully before confirming.',
+    '이 애드온에는 메인 프로세스 Node.js 훅(`mainHookScript`)이 포함되어 있습니다. 두 무결성 해시를 모두 확인한 뒤 승인하세요.',
+  ],
   trustApprovedSuccess: ['Approved and activated addon.', '애드온 신뢰 승인을 완료하고 즉시 활성화했습니다.'],
   trustApproveError: ['Failed to approve addon trust.', '애드온 신뢰 승인에 실패했습니다.'],
   trustRevokedSuccess: ['Revoked addon trust approval.', '애드온 신뢰 승인을 해제했습니다.'],
@@ -12632,6 +12733,22 @@ const COPY_PAIRS = Object.freeze({
   errTrustShaChanged: [
     'Bundle digest changed on disk before confirmation — refreshed latest digest.',
     '승인 확인 중 디스크 번들이 변경되어 최신 해시로 다시 불러왔습니다.',
+  ],
+  errTrustMainHookShaChanged: [
+    'Main Hook bundle digest changed on disk before confirmation — refreshed latest digest.',
+    '승인 확인 중 메인 훅 번들이 변경되어 최신 해시로 다시 불러왔습니다.',
+  ],
+  errPluginAlreadyInstalled: [
+    'Plugin is already installed. Use Update plugin instead of new repository install.',
+    '이미 설치된 플러그인입니다. 신규 설치 대신 해당 애드온의 업데이트 버튼을 사용하세요.',
+  ],
+  errPluginSourceConflict: [
+    'Blocked: repository conflicts with the source already bound to this pluginId.',
+    '차단됨: 기존 플러그인에 바인딩된 GitHub 저장소와 일치하지 않습니다.',
+  ],
+  errUpdatePermissionExpansion: [
+    'Blocked automatic update: manifest requests expanded permissions that require manual host installation review.',
+    '자동 업데이트 차단됨: 새 버전이 추가 권한을 요청하여 호스트의 수동 검토가 필요합니다.',
   ],
   errUntrustedSource: [
     'Blocked: repository is not in your Trusted Asset Sources allowlist.',
@@ -13740,7 +13857,17 @@ function resolveActionErrorReason(reason, t) {
     case 'ERR_SLOT_CONFLICT':
       return t.errSlotConflict;
     case 'ERR_TRUST_SHA_CHANGED':
+    case 'ERR_TRUST_RENDERER_SHA_REQUIRED':
       return t.errTrustShaChanged;
+    case 'ERR_TRUST_MAIN_HOOK_SHA_CHANGED':
+    case 'ERR_TRUST_MAIN_HOOK_SHA_REQUIRED':
+      return t.errTrustMainHookShaChanged;
+    case 'ERR_PLUGIN_ALREADY_INSTALLED':
+      return t.errPluginAlreadyInstalled;
+    case 'ERR_PLUGIN_SOURCE_CONFLICT':
+      return t.errPluginSourceConflict;
+    case 'ERR_UPDATE_PERMISSION_EXPANSION_REQUIRES_USER':
+      return t.errUpdatePermissionExpansion;
     case 'ERR_UNTRUSTED_ASSET_SOURCE':
       return t.errUntrustedSource;
     case 'ERR_UNTRUSTED_HOST_SOURCE':
@@ -14708,7 +14835,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       pendingTrustIds.delete(addon.pluginId);
       if (!disposed && isOpen) renderPanel();
     };
-    const opts = addon.liveRendererSha256 ? { expectedRendererSha256: addon.liveRendererSha256 } : undefined;
+    const approveOpts = {};
+    if (addon.liveRendererSha256) approveOpts.expectedRendererSha256 = addon.liveRendererSha256;
+    if (addon.liveMainHookBundleSha256) approveOpts.expectedMainHookBundleSha256 = addon.liveMainHookBundleSha256;
+    const opts = Object.keys(approveOpts).length > 0 ? approveOpts : undefined;
     return invokePromiseSafe(
       () => hostBridge.approveAddonTrust(addon.pluginId, opts),
       (res) => {
@@ -15053,7 +15183,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.1';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.2';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -15300,10 +15430,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const isTrustPending = pendingTrustIds.has(addon.pluginId);
     const box = createEl('div', 'ah-trust-confirm');
     safeSetAttribute(box, 'data-ah-trust-confirm', addon.pluginId);
-    const titleText = addon.approvedRendererSha256 ? t.trustConfirmTitleChanged : t.trustConfirmTitleNew;
+    const titleText =
+      addon.approvedRendererSha256 || addon.approvedMainHookBundleSha256
+        ? t.trustConfirmTitleChanged
+        : t.trustConfirmTitleNew;
     safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', titleText));
     if (addon.liveRendererSha256) {
       safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererSha256}`));
+    }
+    if (addon.liveMainHookBundleSha256) {
+      safeAppendChild(
+        box,
+        createEl('div', 'ah-trust-sha', `${t.trustConfirmMainHookShaLabel}: ${addon.liveMainHookBundleSha256}`)
+      );
+    }
+    if (addon.hasMainHook || addon.liveMainHookBundleSha256) {
+      safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', t.trustConfirmMainHookWarning));
     }
     const actionsRow = createEl('div', 'ah-trust-confirm-actions');
     const confirmBtn = createEl(

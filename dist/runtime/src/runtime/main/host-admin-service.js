@@ -26,7 +26,7 @@ const {
   loadTrustPolicyFile,
   snapshotPluginBundleInMemory,
 } = require('./trust-verifier');
-const { installAddonFromGitHub: defaultInstallAddonFromGitHub } = require('./github-addon-installer');
+const { installAddonFromGitHub: defaultInstallAddonFromGitHub, lstatSafeNoFollow } = require('./github-addon-installer');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('./trusted-asset-verifier');
 const { createUpdateManager } = require('./update-manager');
 
@@ -135,11 +135,11 @@ function readHostCliMetaFile(metaPath) {
   if (!metaPath || typeof metaPath !== 'string') {
     return empty;
   }
-  if (!fs.existsSync(metaPath)) {
-    return empty;
-  }
   try {
-    const lstat = fs.lstatSync(metaPath);
+    const lstat = lstatSafeNoFollow(metaPath);
+    if (!lstat) {
+      return empty;
+    }
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
     }
@@ -276,11 +276,11 @@ function readRemotePreferencesFile(prefsPath) {
   if (!prefsPath || typeof prefsPath !== 'string') {
     return empty;
   }
-  if (!fs.existsSync(prefsPath)) {
-    return empty;
-  }
   try {
-    const lstat = fs.lstatSync(prefsPath);
+    const lstat = lstatSafeNoFollow(prefsPath);
+    if (!lstat) {
+      return empty;
+    }
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK' };
     }
@@ -339,11 +339,9 @@ function writeJsonFileAtomic(filePath, nextData, { maxBytes, tmpPrefix, errPrefi
   const dir = path.dirname(absPath);
   fs.mkdirSync(dir, { recursive: true });
 
-  if (fs.existsSync(absPath)) {
-    const lstat = fs.lstatSync(absPath);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { ok: false, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
-    }
+  const existingStat = lstatSafeNoFollow(absPath);
+  if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
+    return { ok: false, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
   }
 
   const serialized = JSON.stringify(nextData, null, 2) + '\n';
@@ -372,7 +370,7 @@ function writeJsonFileAtomic(filePath, nextData, { maxBytes, tmpPrefix, errPrefi
     return { ok: true, reason: null };
   } catch (err) {
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      if (lstatSafeNoFollow(tmpPath)) fs.unlinkSync(tmpPath);
     } catch (_cleanupErr) {}
     return { ok: false, reason: err && err.message ? err.message : `${errPrefix}_WRITE_FAILED` };
   }
@@ -451,11 +449,11 @@ function readHostPreferencesFile(prefsPath, { forbiddenHosts = [] } = {}) {
   if (!prefsPath || typeof prefsPath !== 'string') {
     return empty;
   }
-  if (!fs.existsSync(prefsPath)) {
-    return empty;
-  }
   try {
-    const lstat = fs.lstatSync(prefsPath);
+    const lstat = lstatSafeNoFollow(prefsPath);
+    if (!lstat) {
+      return empty;
+    }
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK' };
     }
@@ -548,11 +546,13 @@ function readRemoteBundleStatus(remoteDistDir) {
     bookmarkletMaxChars: BOOKMARKLET_MAX_RUNNABLE_CHARS,
     bookmarkletText: null,
   };
-  if (!remoteDistDir || !fs.existsSync(remoteDistDir)) {
+  const remoteDistStat = remoteDistDir ? lstatSafeNoFollow(remoteDistDir) : null;
+  if (!remoteDistStat || remoteDistStat.isSymbolicLink() || !remoteDistStat.isDirectory()) {
     return empty;
   }
   const manifestPath = path.join(remoteDistDir, 'build-manifest.json');
-  if (!fs.existsSync(manifestPath)) {
+  const manifestStat = lstatSafeNoFollow(manifestPath);
+  if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
     return empty;
   }
   try {
@@ -638,11 +638,11 @@ function readRemoteBundleStatus(remoteDistDir) {
     let bookmarkletRunnable = false;
     let bookmarkletChars = null;
     let bookmarkletText = null;
-    if (fs.existsSync(bookmarkletPath)) {
-      const stat = fs.lstatSync(bookmarkletPath);
-      if (stat.isFile() && !stat.isSymbolicLink() && stat.size > 0) {
-        if (stat.size > BOOKMARKLET_MAX_RUNNABLE_CHARS) {
-          bookmarkletChars = stat.size;
+    const bookmarkletStat = lstatSafeNoFollow(bookmarkletPath);
+    if (bookmarkletStat) {
+      if (bookmarkletStat.isFile() && !bookmarkletStat.isSymbolicLink() && bookmarkletStat.size > 0) {
+        if (bookmarkletStat.size > BOOKMARKLET_MAX_RUNNABLE_CHARS) {
+          bookmarkletChars = bookmarkletStat.size;
         } else {
           const trimmed = fs.readFileSync(bookmarkletPath, 'utf8').trim();
           bookmarkletChars = trimmed.length;
@@ -865,9 +865,28 @@ function createHostAdminService({
           activeManifest.configBridge.scopes.length > 0
       );
 
+      const approvedEntry =
+        policy && policy.approved && typeof policy.approved[pluginId] === 'object' ? policy.approved[pluginId] : null;
       let trustApproved = null;
       let trustRejectReason = null;
       let liveRendererSha256 = null;
+      let liveMainHookBundleSha256 = null;
+      const hasMainHookEntry = Boolean(activeManifest.entry && activeManifest.entry.mainHookScript);
+      if (hasMainHookEntry && pluginsRootDir && isRegularNonSymlinkDir(pluginsRootDir)) {
+        const mhRoot = path.join(pluginsRootDir, pluginId);
+        if (isRegularNonSymlinkDir(mhRoot)) {
+          try {
+            const realPluginsRoot = fs.realpathSync(pluginsRootDir);
+            const realMhRoot = fs.realpathSync(mhRoot);
+            const relMh = path.relative(realPluginsRoot, realMhRoot);
+            if (relMh && !relMh.startsWith('..') && !path.isAbsolute(relMh) && !relMh.includes(path.sep)) {
+              liveMainHookBundleSha256 = snapshotPluginBundleInMemory(realMhRoot).bundleSha256;
+            }
+          } catch (_mhErr) {
+            liveMainHookBundleSha256 = null;
+          }
+        }
+      }
       const candidateAddon = desktopActive || remoteActiveById.get(pluginId) || null;
       const rendererScript =
         (candidateAddon && candidateAddon.resolvedEntries ? candidateAddon.resolvedEntries.rendererScript : null) ||
@@ -885,6 +904,15 @@ function createHostAdminService({
         } else {
           trustApproved = Boolean(policy && policy.approved && policy.approved[pluginId]);
           if (!trustApproved) trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
+        }
+        if (trustApproved && hasMainHookEntry) {
+          if (!liveMainHookBundleSha256) {
+            trustApproved = false;
+            trustRejectReason = 'ERR_MAIN_HOOK_SNAPSHOT_FAILED';
+          } else if (!approvedEntry || approvedEntry.mainHookBundleSha256 !== liveMainHookBundleSha256) {
+            trustApproved = false;
+            trustRejectReason = 'ERR_TRUST_MAIN_HOOK_SHA_MISMATCH';
+          }
         }
       } else if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
         try {
@@ -940,8 +968,6 @@ function createHostAdminService({
         });
       }
 
-      const approvedEntry =
-        policy && policy.approved && typeof policy.approved[pluginId] === 'object' ? policy.approved[pluginId] : null;
       const boundSource = pluginSourcesMap[pluginId] || null;
       const manifestUpdateGithub =
         activeManifest.update && typeof activeManifest.update.github === 'string' ? activeManifest.update.github : null;
@@ -957,8 +983,10 @@ function createHostAdminService({
         trustRejectReason,
         liveRendererSha256,
         approvedRendererSha256: (approvedEntry && approvedEntry.rendererSha256) || null,
+        liveMainHookBundleSha256,
+        approvedMainHookBundleSha256: (approvedEntry && approvedEntry.mainHookBundleSha256) || null,
         approvedVersion: (approvedEntry && approvedEntry.version) || null,
-        hasMainHook: Boolean(activeManifest.entry && activeManifest.entry.mainHookScript),
+        hasMainHook: hasMainHookEntry,
         capabilities,
         hasSettingsBridge,
         hasConfigBridge,
@@ -1417,7 +1445,17 @@ function createHostAdminService({
       rendererSha256 = sha256Hex(fs.readFileSync(realRendererPath));
     }
 
+    const requireExpectedHashes = Boolean(opts && opts.requireExpectedHashes);
     const expectedSha = opts && typeof opts.expectedRendererSha256 === 'string' ? opts.expectedRendererSha256.trim() : '';
+    if (requireExpectedHashes && entry.rendererScript && !expectedSha) {
+      return {
+        ok: false,
+        reason: 'ERR_TRUST_RENDERER_SHA_REQUIRED',
+        pluginId: cleanId,
+        liveRendererSha256: rendererSha256,
+        state: getState(),
+      };
+    }
     if (expectedSha && expectedSha !== rendererSha256) {
       return {
         ok: false,
@@ -1437,6 +1475,26 @@ function createHostAdminService({
           ok: false,
           reason: 'ERR_MAIN_HOOK_SNAPSHOT_FAILED',
           error: err && err.message ? err.message : String(err),
+          state: getState(),
+        };
+      }
+      const expectedMainHookSha =
+        opts && typeof opts.expectedMainHookBundleSha256 === 'string' ? opts.expectedMainHookBundleSha256.trim() : '';
+      if (requireExpectedHashes && !expectedMainHookSha) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_MAIN_HOOK_SHA_REQUIRED',
+          pluginId: cleanId,
+          liveMainHookBundleSha256: mainHookBundleSha256,
+          state: getState(),
+        };
+      }
+      if (expectedMainHookSha && expectedMainHookSha !== mainHookBundleSha256) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_MAIN_HOOK_SHA_CHANGED',
+          pluginId: cleanId,
+          liveMainHookBundleSha256: mainHookBundleSha256,
           state: getState(),
         };
       }
@@ -1528,6 +1586,7 @@ function createHostAdminService({
           hostVersion,
           strictTrustPolicy,
           trustedSourcesPath: effectiveTrustedSourcesPath,
+          existingPluginSources: activeUpdateManager.getPluginSources().plugins,
           fsPort,
           httpsModule,
           loadRawManifests,

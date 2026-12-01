@@ -920,7 +920,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
   }
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.7.1', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.7.2', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1042,19 +1042,122 @@ async function resolveGitHubSourceRefAndAssets(parsed, { fetchJsonFn, policy = {
   return { ok: true, ref: branch, isRelease: false, releaseData: null, releaseUrl: null, publishedAt: null, releaseAssets: [] };
 }
 
+function toStringSet(arr) {
+  const out = new Set();
+  if (!Array.isArray(arr)) return out;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (typeof arr[i] === 'string' && arr[i].trim()) {
+      out.add(arr[i].trim());
+    }
+  }
+  return out;
+}
+
+function collectAddedEntries(prevArr, nextArr, prefix, details) {
+  const prev = toStringSet(prevArr);
+  const next = toStringSet(nextArr);
+  for (const val of next) {
+    if (!prev.has(val)) {
+      details.push(`${prefix}:${val}`);
+    }
+  }
+}
+
+function collectConfigBridgeExpansions(prevCb, nextCb, details) {
+  const prevScopes = new Map();
+  if (prevCb && Array.isArray(prevCb.scopes)) {
+    for (const s of prevCb.scopes) {
+      if (s && typeof s.id === 'string') prevScopes.set(s.id, s.mode === 'rw' ? 'rw' : 'ro');
+    }
+  }
+  if (nextCb && Array.isArray(nextCb.scopes)) {
+    for (const s of nextCb.scopes) {
+      if (!s || typeof s.id !== 'string') continue;
+      if (!prevScopes.has(s.id)) {
+        details.push(`configBridge.scope:${s.id}`);
+      } else if (prevScopes.get(s.id) !== 'rw' && s.mode === 'rw') {
+        details.push(`configBridge.scopeRw:${s.id}`);
+      }
+    }
+  }
+  const prevActionIds = new Set(
+    (prevCb && Array.isArray(prevCb.actions) ? prevCb.actions : []).map((a) => (a && typeof a.id === 'string' ? a.id : '')).filter(Boolean)
+  );
+  const nextActions = nextCb && Array.isArray(nextCb.actions) ? nextCb.actions : [];
+  for (const a of nextActions) {
+    if (a && typeof a.id === 'string' && !prevActionIds.has(a.id)) {
+      details.push(`configBridge.action:${a.id}`);
+    }
+  }
+}
+
+function detectManifestPermissionExpansion(currentManifest, nextManifest) {
+  const cur = currentManifest && typeof currentManifest === 'object' ? currentManifest : {};
+  const next = nextManifest && typeof nextManifest === 'object' ? nextManifest : {};
+  const details = [];
+
+  if (cur.trustLevel !== 'trusted' && next.trustLevel === 'trusted') {
+    details.push('trustLevel:trusted');
+  }
+  const curMain = cur.entry && typeof cur.entry.mainHookScript === 'string' ? cur.entry.mainHookScript.trim() : '';
+  const nextMain = next.entry && typeof next.entry.mainHookScript === 'string' ? next.entry.mainHookScript.trim() : '';
+  if (!curMain && nextMain) {
+    details.push('entry.mainHookScript');
+  }
+
+  collectAddedEntries(cur.capabilities, next.capabilities, 'capability', details);
+  const curProfiles = (cur.compatibility && cur.compatibility.hostProfiles) || (cur.compatibility && cur.compatibility.hostProfile ? [cur.compatibility.hostProfile] : []);
+  const nextProfiles = (next.compatibility && next.compatibility.hostProfiles) || (next.compatibility && next.compatibility.hostProfile ? [next.compatibility.hostProfile] : []);
+  collectAddedEntries(curProfiles, nextProfiles, 'hostProfile', details);
+
+  const curNet = (cur.permissions && cur.permissions.net) || cur.net || {};
+  const nextNet = (next.permissions && next.permissions.net) || next.net || {};
+  if (!curNet.allowLoopback && nextNet.allowLoopback) details.push('net.allowLoopback');
+  if (!curNet.allowUserApprovedHttps && nextNet.allowUserApprovedHttps) details.push('net.allowUserApprovedHttps');
+  collectAddedEntries(curNet.httpsHosts, nextNet.httpsHosts, 'net.httpsHosts', details);
+  collectAddedEntries(curNet.localLoopback, nextNet.localLoopback, 'net.localLoopback', details);
+  collectAddedEntries(curNet.namedLoopbackTargets, nextNet.namedLoopbackTargets, 'net.namedLoopbackTargets', details);
+
+  const curSb = cur.settingsBridge || null;
+  const nextSb = next.settingsBridge || null;
+  if (nextSb && nextSb.fileName && (!curSb || curSb.fileName !== nextSb.fileName)) {
+    details.push(`settingsBridge:${nextSb.fileName}`);
+  }
+  if (nextSb && nextSb.writable === true && !(curSb && curSb.writable === true)) {
+    details.push('settingsBridge.writable');
+  }
+
+  collectConfigBridgeExpansions(cur.configBridge, next.configBridge, details);
+
+  const curSec = cur.secrets || cur.secretsBinding || {};
+  const nextSec = next.secrets || next.secretsBinding || {};
+  collectAddedEntries(curSec.keys || curSec.allowedKeys, nextSec.keys || nextSec.allowedKeys, 'secrets.key', details);
+  collectAddedEntries(curSec.secretHeaders ? Object.keys(curSec.secretHeaders) : [], nextSec.secretHeaders ? Object.keys(nextSec.secretHeaders) : [], 'secrets.header', details);
+
+  const curBus = cur.serviceBus || {};
+  const nextBus = next.serviceBus || {};
+  collectAddedEntries(curBus.provides, nextBus.provides, 'serviceBus.provides', details);
+  collectAddedEntries(curBus.consumes, nextBus.consumes, 'serviceBus.consumes', details);
+  collectAddedEntries(curBus.allowedCallers, nextBus.allowedCallers, 'serviceBus.allowedCallers', details);
+
+  return { expanded: details.length > 0, details };
+}
+
 async function installAddonFromGitHub({
   repoUrl,
   ref = null,
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.7.1',
+  hostVersion = '3.7.2',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
   expectedPluginId = null,
   minVersionExclusive = null,
   allowDowngrade = false,
+  existingPluginSources = null,
+  disallowPermissionExpansionFrom = null,
   fsPort = null,
   httpsModule = null,
   fetchJson = null,
@@ -1118,9 +1221,10 @@ async function installAddonFromGitHub({
   }
 
   const archiveAsset = findMatchingArchiveAsset(parsed, resolvedRefInfo.releaseAssets, resolvedRef);
+  const hasPublishedChecksums = Boolean(releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0);
   let archiveBuffer = null;
   let archiveSha256 = null;
-  let verifiedTier = releaseVerify.verifiedTier;
+  let verifiedTier = resolvedRefInfo.isRelease ? 'trusted-release-tag' : 'branch-tarball';
 
   if (archiveAsset) {
     const assetArchiveRes = await fetchBufferFn(archiveAsset.browser_download_url);
@@ -1132,22 +1236,22 @@ async function installAddonFromGitHub({
       buffer: assetArchiveRes.buffer,
       releaseAsset: archiveAsset,
       checksumsMap: releaseVerify.checksumsMap,
-      requireInChecksums: Boolean(sourceEval.requireSignature),
+      requireInChecksums: Boolean(sourceEval.requireSignature || hasPublishedChecksums),
     });
     if (!integrityRes.ok) {
       return { ok: false, reason: integrityRes.reason };
     }
     archiveBuffer = assetArchiveRes.buffer;
     archiveSha256 = integrityRes.sha256;
-    if (integrityRes.verifiedByDigest && verifiedTier === 'trusted-release-tag') {
+    if (integrityRes.verifiedByChecksums) {
+      verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
+    } else if (integrityRes.verifiedByDigest) {
       verifiedTier = 'release-digest-verified';
     }
   } else {
     const codeloadCandidates = [`${parsed.repo}-${resolvedRef}.tar.gz`, `${resolvedRef}.tar.gz`];
-    const hasCodeloadChecksum = Boolean(
-      releaseVerify.checksumsMap && codeloadCandidates.some((name) => releaseVerify.checksumsMap.has(name))
-    );
-    if (sourceEval.requireSignature && !hasCodeloadChecksum) {
+    const matchedName = codeloadCandidates.find((name) => releaseVerify.checksumsMap && releaseVerify.checksumsMap.has(name));
+    if ((sourceEval.requireSignature || hasPublishedChecksums) && !matchedName) {
       return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
     }
     const tarballUrl = `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${resolvedRef.split('/').map(encodeURIComponent).join('/')}`;
@@ -1155,7 +1259,6 @@ async function installAddonFromGitHub({
     if (!archiveRes || !archiveRes.ok || !archiveRes.buffer) {
       return { ok: false, reason: (archiveRes && archiveRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
     }
-    const matchedName = codeloadCandidates.find((name) => releaseVerify.checksumsMap && releaseVerify.checksumsMap.has(name));
     if (matchedName) {
       const integrityRes = verifyDownloadedAssetIntegrity({
         assetName: matchedName,
@@ -1168,6 +1271,7 @@ async function installAddonFromGitHub({
         return { ok: false, reason: integrityRes.reason };
       }
       archiveSha256 = integrityRes.sha256;
+      verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
     } else {
       archiveSha256 = sha256Hex(archiveRes.buffer);
     }
@@ -1224,15 +1328,75 @@ async function installAddonFromGitHub({
       return { ok: false, reason: preCheck.reason, pluginId, errors: preCheck.errors };
     }
 
-    if (minVersionExclusive && !allowDowngrade) {
-      const cmp = compareSemver(preCheck.manifest.version, minVersionExclusive);
+    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
+    const existingEntries = readManifests(addonsDir);
+    const existingManifestEntry = existingEntries.find(
+      (e) => e && e.manifest && typeof e.manifest.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId
+    );
+    const sourcesMap =
+      existingPluginSources && typeof existingPluginSources === 'object'
+        ? (existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
+            ? existingPluginSources.plugins
+            : existingPluginSources)
+        : null;
+    const boundSource =
+      sourcesMap && Object.prototype.hasOwnProperty.call(sourcesMap, pluginId)
+        ? sourcesMap[pluginId] || null
+        : null;
+    if (boundSource && boundSource.owner && boundSource.repo) {
+      const expectedSlug = `${boundSource.owner}/${boundSource.repo}`.toLowerCase();
+      const incomingSlug = `${parsed.owner}/${parsed.repo}`.toLowerCase();
+      if (expectedSlug !== incomingSlug) {
+        return {
+          ok: false,
+          reason: 'ERR_PLUGIN_SOURCE_CONFLICT',
+          pluginId,
+          existingSource: `${boundSource.owner}/${boundSource.repo}`,
+        };
+      }
+    }
+    const existingDirStat = lstatSafeNoFollow(path.join(pluginsRootDir, pluginId));
+    if (existingDirStat && (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory())) {
+      return { ok: false, reason: 'ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK', pluginId };
+    }
+    if (!expectedPluginId) {
+      if (existingManifestEntry || existingDirStat) {
+        return {
+          ok: false,
+          reason: 'ERR_PLUGIN_ALREADY_INSTALLED',
+          pluginId,
+          existingVersion: (existingManifestEntry && existingManifestEntry.manifest && existingManifestEntry.manifest.version) || null,
+        };
+      }
+    }
+
+    const effectiveMinVersion =
+      minVersionExclusive ||
+      (expectedPluginId && existingManifestEntry && existingManifestEntry.manifest && existingManifestEntry.manifest.version
+        ? existingManifestEntry.manifest.version
+        : null);
+    if (effectiveMinVersion && !allowDowngrade) {
+      const cmp = compareSemver(preCheck.manifest.version, effectiveMinVersion);
       if (cmp === null || cmp <= 0) {
         return {
           ok: false,
           reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED',
           pluginId,
-          currentVersion: minVersionExclusive,
+          currentVersion: effectiveMinVersion,
           candidateVersion: preCheck.manifest.version,
+        };
+      }
+    }
+
+    if (disallowPermissionExpansionFrom) {
+      const permCheck = detectManifestPermissionExpansion(disallowPermissionExpansionFrom, preCheck.manifest);
+      if (permCheck.expanded) {
+        return {
+          ok: false,
+          reason: 'ERR_UPDATE_PERMISSION_EXPANSION_REQUIRES_USER',
+          requiresHostApproval: true,
+          pluginId,
+          expandedPermissions: permCheck.details,
         };
       }
     }
@@ -1265,16 +1429,15 @@ async function installAddonFromGitHub({
               buffer: assetRes.buffer,
               releaseAsset: matchingAsset,
               checksumsMap: releaseVerify.checksumsMap,
-              requireInChecksums: Boolean(sourceEval.requireSignature),
+              requireInChecksums: Boolean(sourceEval.requireSignature || hasPublishedChecksums),
             });
             if (!rendererAssetIntegrity.ok) {
               return { ok: false, reason: rendererAssetIntegrity.reason, pluginId };
             }
             if (rendererAssetIntegrity.verifiedByDigest && verifiedTier === 'trusted-release-tag') {
               verifiedTier = 'release-digest-verified';
-            }
-            if (rendererAssetIntegrity.verifiedByChecksums && !releaseVerify.signatureVerified) {
-              verifiedTier = 'release-checksum-verified';
+            } else if (rendererAssetIntegrity.verifiedByChecksums && verifiedTier === 'trusted-release-tag') {
+              verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
             }
             fs.mkdirSync(path.dirname(targetRendererPath), { recursive: true });
             assertPathTreeNoSymlink(extractDir, targetRendererPath);
@@ -1348,8 +1511,6 @@ async function installAddonFromGitHub({
       return { ok: false, reason: fullCheck.reason, pluginId, errors: fullCheck.errors };
     }
 
-    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
-    const existingEntries = readManifests(addonsDir);
     const otherManifests = existingEntries
       .map((e) => e && e.manifest)
       .filter((m) => m && typeof m.pluginId === 'string' && m.pluginId !== pluginId);
@@ -1470,4 +1631,5 @@ module.exports = {
   removePathWithRetries,
   renamePathWithRetries,
   syncPluginDirectoryPreservingData,
+  detectManifestPermissionExpansion,
 };

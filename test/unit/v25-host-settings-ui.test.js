@@ -24,6 +24,7 @@ const { createElectronHostLifecyclePort } = require('../../src/adapters/electron
 const { createHostSettingsUi, NAV_ATTR, PANE_ATTR } = require('../../src/runtime/renderer/host-settings-ui');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { loadRawManifestsFromDir, buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
+const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
 const { planAddonExecution } = require('../../src/core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 const { collectRemoteWebAddons } = require('../../src/adapters/remote-web/addon-collector');
@@ -397,7 +398,7 @@ function setupFixtureEnv() {
       schemaVersion: 1,
       approved: {
         'ko-translator': { rendererSha256: sha256(p1Src) },
-        'desktop-hook-only': { mainHookBundleSha256: sha256(p3Src) },
+        'desktop-hook-only': { mainHookBundleSha256: snapshotPluginBundleInMemory(p3Dir).bundleSha256 },
       },
     }),
     'utf8'
