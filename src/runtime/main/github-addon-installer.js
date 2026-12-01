@@ -598,7 +598,7 @@ async function lstatSafeAsync(fsPromises, targetPath) {
 async function unlinkEntryWithRetries(fsPromises, targetPath, stat, retryDelaysMs) {
   if (stat && stat.isFile() && !stat.isSymbolicLink() && typeof fsPromises.chmod === 'function') {
     try {
-      await fsPromises.chmod(targetPath, 0o666);
+      await fsPromises.chmod(targetPath, 0o600);
     } catch (_chmodErr) {}
   }
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
@@ -730,7 +730,7 @@ function copyDirectoryContentsNoSymlink(srcDir, dstDir, fsSync = fs, skipNames =
           fsSync.rmSync(dPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
         } else if (typeof fsSync.chmodSync === 'function') {
           try {
-            fsSync.chmodSync(dPath, 0o666);
+            fsSync.chmodSync(dPath, 0o600);
           } catch (_chmodErr) {}
         }
       }
