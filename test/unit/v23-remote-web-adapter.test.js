@@ -217,9 +217,15 @@ test('TC-RW-002: ANTIGRAVITY_REMOTE_WEB_PROFILE satisfies core HostProfile contr
   assert.equal(ANTIGRAVITY_REMOTE_WEB_PROFILE.id, 'antigravity-remote-web');
   assert.deepEqual(ANTIGRAVITY_REMOTE_WEB_PROFILE.compatibleHostProfiles, ['antigravity-desktop']);
   assert.deepEqual(ANTIGRAVITY_REMOTE_WEB_PROFILE.supportedCapabilities, ['renderer']);
-  assert.deepEqual(ANTIGRAVITY_REMOTE_WEB_PROFILE.allowedOrigins, ['https://antigravity.google.com']);
+  assert.deepEqual(ANTIGRAVITY_REMOTE_WEB_PROFILE.allowedOrigins, [
+    'https://antigravity.google.com',
+    'https://antigravity.static.usercontent.goog',
+  ]);
 
   const browserProfile = toBrowserRemoteWebProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE);
+  const minimalBrowserProfile = toBrowserRemoteWebProfile({ id: 'minimal-rw', allowedOrigins: ['https://example.test'] });
+  assert.deepEqual(minimalBrowserProfile.delegatedIframeSelectors, []);
+  assert.equal(minimalBrowserProfile.settingsUi, null);
   const serialized = JSON.stringify(browserProfile);
   assert.equal(typeof serialized, 'string');
   assert.equal('resolvePaths' in browserProfile, false);

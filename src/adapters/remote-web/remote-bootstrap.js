@@ -385,6 +385,9 @@ const DRAWER_COPY = Object.freeze({
     dockTitle: 'Status & Widgets',
     pinToBottom: 'Pin to Bottom',
     dockInDrawer: 'Dock in Drawer',
+    showPill: 'Show Floating Button',
+    hidePill: 'Hide Floating Button',
+    floatingBtnLabel: 'Floating Button',
   }),
   ko: Object.freeze({
     pillLabel: 'Addons',
@@ -398,6 +401,9 @@ const DRAWER_COPY = Object.freeze({
     dockTitle: '상태바 · 위젯',
     pinToBottom: '하단 고정',
     dockInDrawer: '드로어에 넣기',
+    showPill: '플로팅 버튼 표시',
+    hidePill: '플로팅 버튼 숨김',
+    floatingBtnLabel: '플로팅 버튼',
   }),
 });
 
@@ -507,6 +513,20 @@ function hasMountedFallbackSlots(dockEl) {
   return false;
 }
 
+function hasDelegatedWorkspaceIframe(doc, selectors) {
+  if (!doc || typeof doc.querySelector !== 'function' || !Array.isArray(selectors) || selectors.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < selectors.length; i += 1) {
+    const sel = typeof selectors[i] === 'string' ? selectors[i].trim() : '';
+    if (!sel) continue;
+    try {
+      if (doc.querySelector(sel)) return true;
+    } catch (_selErr) {}
+  }
+  return false;
+}
+
 function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null, bottomPx = null } = {}) {
   if (!dockEl) return 'drawer';
   const effectiveMode = mode === 'pinned' || !drawerHostEl ? 'pinned' : 'drawer';
@@ -608,6 +628,19 @@ const DRAWER_CSS = `
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   touch-action: none;
   user-select: none;
+}
+.rah-pill[hidden] {
+  display: none;
+}
+.rah-pill-vis-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
 }
 .rah-pill:hover,
 .rah-pill:focus-visible,
@@ -1781,6 +1814,44 @@ function createHostDrawerUi({
   shadowRoot.appendChild(backdropEl);
   shadowRoot.appendChild(shell);
 
+  const settingsUi =
+    profile && profile.settingsUi && typeof profile.settingsUi === 'object' ? profile.settingsUi : null;
+  const delegatedIframeSelectors = Array.isArray(profile && profile.delegatedIframeSelectors)
+    ? profile.delegatedIframeSelectors
+    : [];
+  const pillVisKey = `${prefBase}:show-floating-pill`;
+  const savedPillVisRaw = readUiPref(win, pillVisKey);
+  let floatingPillPref = savedPillVisRaw === '1' || savedPillVisRaw === '0' ? savedPillVisRaw : null;
+  let hasDetectedNativeSettingsHost = false;
+  let injectedSettingsNavWrap = null;
+  let injectedSettingsNavBtn = null;
+  let injectedSettingsNavLabelEl = null;
+  let injectedSettingsNavBadgeEl = null;
+
+  let pillVisRow = null;
+  let pillVisTitleEl = null;
+  let pillVisBtn = null;
+  if (settingsUi) {
+    pillVisRow = createElementSafe(doc, 'div', { class: 'rah-pill-vis-row', 'data-rah-pill-vis-row': '1' });
+    pillVisTitleEl = createElementSafe(doc, 'span', { class: 'rah-dock-title' }, DRAWER_COPY.en.floatingBtnLabel);
+    pillVisBtn = createElementSafe(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: 'rah-btn rah-dock-pin-btn',
+        'data-rah-pill-vis-toggle': '1',
+      },
+      DRAWER_COPY.en.showPill
+    );
+    pillVisRow.appendChild(pillVisTitleEl);
+    pillVisRow.appendChild(pillVisBtn);
+    const addonsPaneRef = paneRefs.get('addons');
+    if (addonsPaneRef && typeof addonsPaneRef.paneEl.insertBefore === 'function') {
+      addonsPaneRef.paneEl.insertBefore(pillVisRow, addonsPaneRef.primaryItems);
+    }
+  }
+
   let customBottomPx = null;
   const savedBottomRaw = readUiPref(win, pillBottomKey);
   if (savedBottomRaw !== null) {
@@ -1838,6 +1909,195 @@ function createHostDrawerUi({
       dockTray.removeAttribute('hidden');
     } else {
       dockTray.setAttribute('hidden', 'true');
+    }
+  }
+
+  function detectNativeSettingsHost() {
+    if (!settingsUi || !settingsUi.entryHostSelector || !doc || typeof doc.querySelector !== 'function') {
+      return false;
+    }
+    try {
+      if (doc.querySelector(settingsUi.entryHostSelector)) {
+        hasDetectedNativeSettingsHost = true;
+        return true;
+      }
+    } catch (_selErr) {}
+    return false;
+  }
+
+  function isPillHiddenNow() {
+    if (floatingPillPref === '1') return false;
+    if (floatingPillPref === '0') return true;
+    return hasDetectedNativeSettingsHost || detectNativeSettingsHost();
+  }
+
+  function syncPillVisibility() {
+    const shouldHide = isPillHiddenNow();
+    const currentlyHidden = Boolean(typeof pillBtn.hasAttribute === 'function' && pillBtn.hasAttribute('hidden'));
+    if (shouldHide && !currentlyHidden) {
+      pillBtn.setAttribute('hidden', 'true');
+    } else if (!shouldHide && currentlyHidden) {
+      pillBtn.removeAttribute('hidden');
+    }
+    return !shouldHide;
+  }
+
+  function syncPillToggleButton(activeLoc) {
+    if (!pillVisBtn) return;
+    const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
+    if (pillVisTitleEl) setTextSafe(pillVisTitleEl, copy.floatingBtnLabel);
+    setTextSafe(pillVisBtn, isPillHiddenNow() ? copy.showPill : copy.hidePill);
+  }
+
+  function pickSettingsNavTemplate(sidebar) {
+    if (!settingsUi || !settingsUi.navItemSelector || !sidebar || typeof sidebar.querySelectorAll !== 'function') {
+      return null;
+    }
+    let candidates = [];
+    try {
+      candidates = Array.from(sidebar.querySelectorAll(settingsUi.navItemSelector) || []);
+    } catch (_selErr) {
+      return null;
+    }
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+    // Prefer a sibling nav item (index 1 is normally unselected when General is open).
+    return candidates[1] || candidates[0];
+  }
+
+  function syncSettingsNavEntry(activeLoc, activeCount, totalCount) {
+    if (!settingsUi || !doc || typeof doc.querySelector !== 'function') return false;
+    let dialog = null;
+    if (settingsUi.dialogSelector) {
+      try {
+        dialog = doc.querySelector(settingsUi.dialogSelector);
+      } catch (_selErr) {}
+    }
+    let sidebar = null;
+    if (dialog && settingsUi.sidebarSelector && typeof dialog.querySelector === 'function') {
+      try {
+        sidebar = dialog.querySelector(settingsUi.sidebarSelector);
+      } catch (_selErr) {}
+    }
+    if (!sidebar && settingsUi.sidebarSelector) {
+      try {
+        sidebar = doc.querySelector(settingsUi.sidebarSelector);
+      } catch (_selErr) {}
+    }
+    if (!sidebar) return false;
+    hasDetectedNativeSettingsHost = true;
+
+    const existingBtn =
+      typeof sidebar.querySelector === 'function' ? sidebar.querySelector('[data-rah-settings-nav="1"]') : null;
+    if (!existingBtn) {
+      const templateBtn = pickSettingsNavTemplate(sidebar);
+      const navClass =
+        templateBtn && typeof templateBtn.className === 'string' && templateBtn.className.trim()
+          ? templateBtn.className.trim()
+          : '';
+      const navBtn = createElementSafe(doc, 'button', {
+        type: 'button',
+        class: navClass,
+        'data-rah-settings-nav': '1',
+        'data-addon-host-ignore': 'true',
+        'data-addon-host-no-translate': 'true',
+        translate: 'no',
+      });
+      if (navBtn.style) {
+        navBtn.style.display = 'flex';
+        navBtn.style.alignItems = 'center';
+        navBtn.style.justifyContent = 'space-between';
+        navBtn.style.gap = '6px';
+        if (!navClass) {
+          navBtn.style.width = '100%';
+          navBtn.style.padding = '6px 8px';
+          navBtn.style.borderRadius = '8px';
+          navBtn.style.border = 'none';
+          navBtn.style.background = 'transparent';
+          navBtn.style.color = 'inherit';
+          navBtn.style.cursor = 'pointer';
+          navBtn.style.textAlign = 'left';
+        }
+      }
+      const labelSpan = createElementSafe(doc, 'span', { 'data-rah-settings-nav-label': '1' }, '');
+      const badgeSpan = createElementSafe(doc, 'span', { 'data-rah-settings-nav-badge': '1' }, '');
+      if (badgeSpan.style) {
+        badgeSpan.style.fontSize = '11px';
+        badgeSpan.style.opacity = '0.75';
+        badgeSpan.style.padding = '1px 6px';
+        badgeSpan.style.borderRadius = '999px';
+        badgeSpan.style.background = 'rgba(121, 192, 255, 0.16)';
+      }
+      navBtn.appendChild(labelSpan);
+      navBtn.appendChild(badgeSpan);
+      navBtn.addEventListener('click', (ev) => {
+        if (ev && ev.isTrusted === false) return;
+        setOpen(true);
+      });
+
+      const templateParent = templateBtn ? templateBtn.parentElement : null;
+      const listContainer =
+        templateParent && templateParent.parentElement && typeof templateParent.parentElement.appendChild === 'function'
+          ? templateParent.parentElement
+          : sidebar;
+      let nodeToAppend = navBtn;
+      if (listContainer !== sidebar && templateParent && typeof templateParent.className === 'string' && templateParent.className.trim()) {
+        const wrapDiv = createElementSafe(doc, 'div', {
+          class: templateParent.className.trim(),
+          'data-rah-settings-nav-wrap': '1',
+          'data-addon-host-ignore': 'true',
+          'data-addon-host-no-translate': 'true',
+          translate: 'no',
+        });
+        wrapDiv.appendChild(navBtn);
+        nodeToAppend = wrapDiv;
+      }
+      if (typeof listContainer.appendChild === 'function') {
+        listContainer.appendChild(nodeToAppend);
+      }
+      injectedSettingsNavWrap = nodeToAppend;
+      injectedSettingsNavBtn = navBtn;
+      injectedSettingsNavLabelEl = labelSpan;
+      injectedSettingsNavBadgeEl = badgeSpan;
+    } else if (!injectedSettingsNavLabelEl && typeof existingBtn.querySelector === 'function') {
+      injectedSettingsNavBtn = existingBtn;
+      injectedSettingsNavLabelEl = existingBtn.querySelector('[data-rah-settings-nav-label="1"]');
+      injectedSettingsNavBadgeEl = existingBtn.querySelector('[data-rah-settings-nav-badge="1"]');
+    }
+
+    const localizedNavLabel =
+      (settingsUi.navLabel && (settingsUi.navLabel[activeLoc] || settingsUi.navLabel.en)) || 'Addon Manager';
+    if (injectedSettingsNavLabelEl) setTextSafe(injectedSettingsNavLabelEl, localizedNavLabel);
+    if (injectedSettingsNavBadgeEl) setTextSafe(injectedSettingsNavBadgeEl, `${activeCount}/${totalCount}`);
+    return true;
+  }
+
+  function syncDelegatedVisibility() {
+    if (delegatedIframeSelectors.length === 0) return false;
+    const delegated = hasDelegatedWorkspaceIframe(doc, delegatedIframeSelectors);
+    if (delegated && isOpen) {
+      setOpen(false);
+    }
+    hostEl.hidden = delegated;
+    if (hostEl.style) {
+      hostEl.style.display = delegated ? 'none' : '';
+    }
+    if (fallbackDockEl) {
+      fallbackDockEl.hidden = delegated;
+      if (fallbackDockEl.style) {
+        fallbackDockEl.style.display = delegated ? 'none' : '';
+      }
+    }
+    return delegated;
+  }
+
+  function restoreCloseFocus() {
+    if (typeof pillBtn.hasAttribute === 'function' && !pillBtn.hasAttribute('hidden') && typeof pillBtn.focus === 'function') {
+      pillBtn.focus();
+      return;
+    }
+    if (injectedSettingsNavBtn && injectedSettingsNavBtn.isConnected !== false && typeof injectedSettingsNavBtn.focus === 'function') {
+      injectedSettingsNavBtn.focus();
     }
   }
 
@@ -1910,13 +2170,22 @@ function createHostDrawerUi({
   backdropEl.addEventListener('click', (ev) => {
     if (ev && ev.isTrusted === false) return;
     setOpen(false);
-    if (typeof pillBtn.focus === 'function') pillBtn.focus();
+    restoreCloseFocus();
   });
   closeBtn.addEventListener('click', (ev) => {
     if (ev && ev.isTrusted === false) return;
     setOpen(false);
-    if (typeof pillBtn.focus === 'function') pillBtn.focus();
+    restoreCloseFocus();
   });
+  if (pillVisBtn) {
+    pillVisBtn.addEventListener('click', (ev) => {
+      if (ev && ev.isTrusted === false) return;
+      const currentlyHidden = isPillHiddenNow();
+      floatingPillPref = currentlyHidden ? '1' : '0';
+      writeUiPref(win, pillVisKey, floatingPillPref);
+      render();
+    });
+  }
   dockPinBtn.addEventListener('click', (ev) => {
     if (ev && ev.isTrusted === false || !fallbackDockEl) return;
     dockMode = applyFallbackDockMode(fallbackDockEl, dockMode === 'drawer' ? 'pinned' : 'drawer', {
@@ -1932,7 +2201,7 @@ function createHostDrawerUi({
   const onKeyDown = (ev) => {
     if (isOpen && ev && ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && ev.isTrusted !== false) {
       setOpen(false);
-      if (typeof pillBtn.focus === 'function') pillBtn.focus();
+      restoreCloseFocus();
     }
   };
   const onResize = () => {
@@ -1977,6 +2246,7 @@ function createHostDrawerUi({
     setTextSafe(closeBtn, copy.close);
     setTextSafe(dockTitleEl, copy.dockTitle);
     setTextSafe(dockPinBtn, dockMode === 'pinned' ? copy.dockInDrawer : copy.pinToBottom);
+    syncPillToggleButton(activeLoc);
 
     for (let i = 0; i < langButtons.length; i += 1) {
       langButtons[i].el.setAttribute('aria-pressed', langButtons[i].code === activeLoc ? 'true' : 'false');
@@ -2025,7 +2295,62 @@ function createHostDrawerUi({
       if (bridgePane.emptyEl) bridgePane.emptyEl.setAttribute('hidden', 'true');
     }
     syncDrawerShellSummary(shadowRoot, hostEl);
+    syncSettingsNavEntry(activeLoc, activeCount, state.addons.length);
+    syncPillVisibility();
+    syncDelegatedVisibility();
     if (!isOpen) refreshAutoClearance();
+  }
+
+  let domSyncTimer = null;
+  let domObserver = null;
+  function scheduleDomChromeSync() {
+    if (domSyncTimer) return;
+    const setTimerFn = win && typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+    domSyncTimer = setTimerFn(() => {
+      domSyncTimer = null;
+      const delegated = syncDelegatedVisibility();
+      if (!delegated) {
+        const st = getState();
+        const rawLoc = typeof getHostLocale === 'function' ? String(getHostLocale() || 'en').toLowerCase() : 'en';
+        const activeLoc = rawLoc === 'ko' || rawLoc.startsWith('ko-') ? 'ko' : 'en';
+        const activeCount = st.addons.filter((a) => a.status === 'active').length;
+        syncSettingsNavEntry(activeLoc, activeCount, st.addons.length);
+        syncPillVisibility();
+        syncPillToggleButton(activeLoc);
+      }
+    }, 80);
+  }
+
+  function isHostChromeMutation(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    for (let i = 0; i < mutations.length; i += 1) {
+      const m = mutations[i];
+      const t = m && m.target;
+      const inOwn =
+        t &&
+        (t === hostEl ||
+          t === fallbackDockEl ||
+          t === injectedSettingsNavWrap ||
+          (typeof hostEl.contains === 'function' && hostEl.contains(t)) ||
+          (fallbackDockEl && typeof fallbackDockEl.contains === 'function' && fallbackDockEl.contains(t)) ||
+          (injectedSettingsNavWrap && typeof injectedSettingsNavWrap.contains === 'function' && injectedSettingsNavWrap.contains(t)));
+      if (!inOwn) return false;
+    }
+    return true;
+  }
+
+  const MutationObsCtor = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+  if ((settingsUi || delegatedIframeSelectors.length > 0) && typeof MutationObsCtor === 'function' && (doc.body || doc.documentElement)) {
+    try {
+      domObserver = new MutationObsCtor((mutations) => {
+        if (!isHostChromeMutation(mutations)) {
+          scheduleDomChromeSync();
+        }
+      });
+      domObserver.observe(doc.body || doc.documentElement, { childList: true, subtree: true });
+    } catch (_obsErr) {
+      domObserver = null;
+    }
   }
 
   render();
@@ -2042,6 +2367,24 @@ function createHostDrawerUi({
     },
     render,
     dispose() {
+      if (domSyncTimer) {
+        const clearTimerFn = win && typeof win.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+        clearTimerFn(domSyncTimer);
+        domSyncTimer = null;
+      }
+      if (domObserver && typeof domObserver.disconnect === 'function') {
+        try {
+          domObserver.disconnect();
+        } catch (_discErr) {}
+        domObserver = null;
+      }
+      if (injectedSettingsNavWrap && injectedSettingsNavWrap.parentNode && typeof injectedSettingsNavWrap.parentNode.removeChild === 'function') {
+        injectedSettingsNavWrap.parentNode.removeChild(injectedSettingsNavWrap);
+      }
+      injectedSettingsNavWrap = null;
+      injectedSettingsNavBtn = null;
+      injectedSettingsNavLabelEl = null;
+      injectedSettingsNavBadgeEl = null;
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('keydown', onKeyDown);
         win.removeEventListener('pointermove', onPointerMove);
@@ -2272,6 +2615,18 @@ async function bootRemoteWebHost({
     // SEC-02 / W6-02: Block ALL duplicate boot re-entry while an active controller exists (regardless of docGenId)
     // and never re-expose the privileged controller handle.
     return { ok: true, alreadyBooted: true, controller: null };
+  }
+
+  const delegatedIframeSelectors = Array.isArray(profile.delegatedIframeSelectors)
+    ? profile.delegatedIframeSelectors
+    : [];
+  if (hasDelegatedWorkspaceIframe(doc, delegatedIframeSelectors)) {
+    return shadowThenableOnResolvedValue({
+      ok: true,
+      alreadyBooted: false,
+      delegatedToIframe: true,
+      controller: null,
+    });
   }
 
   const queuedRegistered = getRegisteredAddons(win);
@@ -2801,6 +3156,7 @@ module.exports = {
   detectBottomComposerClearance,
   applyFallbackDockMode,
   hasMountedFallbackSlots,
+  hasDelegatedWorkspaceIframe,
   registerAddon,
   getRegisteredAddons,
   bootRemoteWebHost,

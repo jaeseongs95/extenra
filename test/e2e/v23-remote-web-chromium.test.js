@@ -1378,3 +1378,240 @@ app.whenReady().then(async () => {
     }
   }
 );
+
+test(
+  'TC-V380-SETTINGS-E2E (Real Chromium 390x844): inline composer mount, hidden floating pill when Settings chrome exists, Settings sidebar Addon Manager entry opens sheet',
+  { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
+  () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v380-settings-e2e-'));
+    try {
+      const runnerPath = path.join(tmpDir, 'chromium-v380-settings-runner.cjs');
+      fs.writeFileSync(
+        runnerPath,
+        `'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow } = require('electron');
+const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require(${JSON.stringify(path.resolve(__dirname, '../../src/profiles/antigravity-remote-web'))});
+const { buildHostLibrarySource } = require(${JSON.stringify(path.resolve(__dirname, '../../scripts/build-remote'))});
+
+app.commandLine.appendSwitch('no-sandbox');
+app.commandLine.appendSwitch('disable-gpu');
+app.commandLine.appendSwitch('disable-dev-shm-usage');
+
+${CLICK_SHADOW_TRUSTED_HELPER}
+
+function startWorkspaceWithSettingsServer() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((_req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': [
+          "require-trusted-types-for 'script'; report-uri /_/csp",
+          "script-src 'nonce-v380Mob' 'unsafe-inline'; object-src 'none'; base-uri 'self'",
+          "script-src 'nonce-v380Mob' 'strict-dynamic' https:; object-src 'none'",
+        ],
+      });
+      res.end([
+        '<!doctype html><html lang="ko"><head><meta name="viewport" content="width=device-width,initial-scale=1">',
+        '<style>',
+        '*{box-sizing:border-box}html,body{margin:0;padding:0;height:100%;background:#121316;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif}',
+        'header{position:fixed;top:0;left:0;right:0;height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:#181a1f;border-bottom:1px solid #262930;font-weight:600;z-index:10}',
+        'main{padding:68px 16px 150px;font-size:14px;line-height:1.6}',
+        '.msg{padding:12px 14px;border-radius:12px;background:#1c1f26;margin-bottom:12px}',
+        '[data-testid="agent-input-box"]{position:fixed;left:8px;right:8px;bottom:8px;min-height:96px;background:#1b1e24;border:1px solid #303540;border-radius:16px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;z-index:20}',
+        '[data-lexical-editor="true"]{min-height:42px;color:#f3f4f6;font-size:14px;outline:none}',
+        '.composer-foot{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#9ca3af}',
+        '.settings-modal-container{position:fixed;inset:48px 12px 120px;background:#181a1f;border:1px solid #303540;border-radius:16px;display:none;z-index:1000;overflow:hidden}',
+        '.settings-modal-container.open{display:flex;flex-direction:column}',
+        '[data-testid="settings-sidebar"]{padding:10px;border-bottom:1px solid #262930;display:flex;flex-direction:column;gap:6px}',
+        '.nav-row{display:block;width:100%}',
+        '.nav-btn{width:100%;padding:8px 10px;border-radius:8px;border:none;background:transparent;color:#e5e7eb;text-align:left;cursor:pointer;font-size:13px}',
+        '</style>',
+        '<script nonce="v380Mob">window["ppConfig"]={productName:"GoogleAntigravity",sealIsEnforced:true,deleteIsEnforced:true};</script>',
+        '</head><body>',
+        '<header><span>Remote Chat</span><button id="open-settings" data-testid="settings-button" type="button">⚙ Settings</button></header>',
+        '<main><div class="msg">Workspace iframe &amp; inline composer layout test.</div></main>',
+        '<div id="settings-dialog" role="dialog" class="settings-modal-container">',
+        '  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid #262930"><strong>Settings</strong><button id="close-settings" type="button">✕</button></div>',
+        '  <div data-testid="settings-sidebar"><div>',
+        '    <div class="nav-row"><button type="button" data-testid="settings-nav-item-general" class="nav-btn">General</button></div>',
+        '    <div class="nav-row"><button type="button" data-testid="settings-nav-item-appearance" class="nav-btn">Appearance</button></div>',
+        '  </div></div>',
+        '</div>',
+        '<div data-testid="agent-input-box">',
+        '  <div role="combobox" contenteditable="true" data-lexical-editor="true" aria-label="Message input"></div>',
+        '  <div class="composer-foot"><span>+ Gemini Model</span><span>Send</span></div>',
+        '</div>',
+        '<script nonce="v380Mob">',
+        'document.getElementById("open-settings").addEventListener("click", () => { document.getElementById("settings-dialog").classList.add("open"); });',
+        'document.getElementById("close-settings").addEventListener("click", () => { document.getElementById("settings-dialog").classList.remove("open"); });',
+        '</script>',
+        '</body></html>'
+      ].join(''));
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      resolve({ srv, origin: 'http://127.0.0.1:' + addr.port });
+    });
+  });
+}
+
+async function saveShot(win, shotDir, fileName) {
+  if (!shotDir) return;
+  fs.mkdirSync(shotDir, { recursive: true });
+  const img = await win.webContents.capturePage();
+  fs.writeFileSync(path.join(shotDir, fileName), img.toPNG());
+}
+
+app.whenReady().then(async () => {
+  const target = await startWorkspaceWithSettingsServer();
+  const shotDir = process.env.EXTENRA_V380_SHOT_DIR || '';
+  const win = new BrowserWindow({
+    show: false,
+    width: 390,
+    height: 844,
+    useContentSize: true,
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  const consoleErrors = [];
+  win.webContents.on('console-message', (_ev, level, message) => {
+    if (level >= 2) consoleErrors.push(String(message));
+  });
+  try {
+    await win.loadURL(target.origin + '/web/2.36.0/?iframe=true');
+    if (shotDir) {
+      win.showInactive();
+      win.webContents.focus();
+      await new Promise((r) => setTimeout(r, 140));
+    } else {
+      await ensureInputReady(win);
+    }
+
+    const hostLibCode = buildHostLibrarySource({
+      profile: { ...ANTIGRAVITY_REMOTE_WEB_PROFILE, allowedOrigins: [target.origin], locale: 'ko' },
+      allowLoopbackHttp: true,
+    });
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: hostLibCode }]);
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(async () => {
+        const rt = globalThis.__addonHostRemoteRuntime;
+        rt.registerAddon({
+          pluginMeta: {
+            schemaVersion: 2,
+            pluginId: 'inline-sb-e2e',
+            displayName: 'Inline Statusbar',
+            version: '1.0.0',
+            trustLevel: 'restricted',
+            capabilities: ['renderer'],
+            uiSlots: [{ slot: 'status-bar', slotId: 'inline-sb-e2e.root', anchor: 'active-composer', shadow: false }],
+          },
+          run(addonHost) {
+            const root = addonHost.mountSlot('inline-sb-e2e.root');
+            if (root) {
+              const bar = document.createElement('div');
+              bar.id = 'inline-sb-card';
+              bar.style.cssText = 'padding:6px 10px;border-radius:8px;background:#111827;border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;font-size:11px;display:flex;justify-content:space-between;width:100%';
+              bar.textContent = '컨텍스트 31% · 캐시 98%';
+              root.appendChild(bar);
+            }
+          },
+        });
+        await rt.bootRemoteWebHost({ packedAddons: [] });
+      })();\`,
+    }]);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const initialDom = await win.webContents.executeJavaScript(\`(() => {
+      const composer = document.querySelector('[data-testid="agent-input-box"]');
+      const inlineCard = document.getElementById('inline-sb-card');
+      const dock = document.getElementById('remote-addon-host-slot-dock');
+      const settingsBtn = document.querySelector('[data-testid="settings-button"]');
+      const sRect = settingsBtn ? settingsBtn.getBoundingClientRect() : null;
+      return {
+        mountedInsideComposer: Boolean(composer && inlineCard && composer.contains(inlineCard)),
+        mountedInDock: Boolean(dock && inlineCard && dock.contains(inlineCard)),
+        settingsBtnCenter: sRect ? { x: Math.round(sRect.left + sRect.width / 2), y: Math.round(sRect.top + sRect.height / 2) } : null,
+      };
+    })()\`);
+    const pillInitial = await evalInClosedDrawerShadow(win, 'function(){ const pill = this.querySelector(".rah-pill"); return { pillHidden: Boolean(pill && pill.hasAttribute("hidden")), pillDisplayNone: Boolean(pill && getComputedStyle(pill).display === "none") }; }');
+    const initialState = { ...initialDom, ...pillInitial };
+    await saveShot(win, shotDir, 'inline-composer.png');
+
+    // Open Settings modal with real trusted pointer click
+    const sc = initialState.settingsBtnCenter;
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: sc.x, y: sc.y });
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: sc.x, y: sc.y, button: 'left', clickCount: 1 });
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: sc.x, y: sc.y, button: 'left', clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 160));
+
+    const navInfo = await win.webContents.executeJavaScript(\`(() => {
+      const sidebar = document.querySelector('[data-testid="settings-sidebar"]');
+      const navBtn = sidebar ? sidebar.querySelector('[data-rah-settings-nav="1"]') : null;
+      const rect = navBtn ? navBtn.getBoundingClientRect() : null;
+      return {
+        injected: Boolean(navBtn),
+        label: navBtn ? navBtn.textContent : '',
+        center: rect ? { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) } : null,
+      };
+    })()\`);
+    await saveShot(win, shotDir, 'settings-nav-entry.png');
+
+    // Click injected Addon Manager nav item inside Settings sidebar
+    if (navInfo.center) {
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: navInfo.center.x, y: navInfo.center.y });
+      win.webContents.sendInputEvent({ type: 'mouseDown', x: navInfo.center.x, y: navInfo.center.y, button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', x: navInfo.center.x, y: navInfo.center.y, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 160));
+    }
+
+    const drawerOpenedFromSettings = await evalInClosedDrawerShadow(win, 'function(){ const shell = this.querySelector(".rah-shell"); const panel = this.querySelector("#rah-drawer-panel"); const rect = panel ? panel.getBoundingClientRect() : null; return { dataOpen: shell ? shell.getAttribute("data-open") : null, panelVisible: Boolean(rect && rect.width >= 300 && rect.height >= 120) }; }');
+    await saveShot(win, shotDir, 'addon-manager-from-settings.png');
+
+    process.stdout.write(JSON.stringify({
+      consoleErrors,
+      initialState,
+      navInfo,
+      drawerOpenedFromSettings,
+    }) + '\\n');
+    win.destroy();
+    target.srv.close();
+    app.exit(0);
+  } catch (err) {
+    if (consoleErrors.length) process.stderr.write('CONSOLE_ERRORS:' + JSON.stringify(consoleErrors) + '\\n');
+    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    target.srv.close();
+    app.exit(1);
+  }
+});
+`,
+        'utf8'
+      );
+
+      const env = { ...process.env };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const args = [runnerPath];
+      if (process.platform === 'linux') {
+        args.unshift('--no-sandbox', '--disable-gpu');
+      }
+      const rawOut = execFileSync(ELECTRON_BIN, args, {
+        env,
+        encoding: 'utf8',
+        timeout: 45000,
+      });
+      const out = JSON.parse(rawOut.trim().split(/\r?\n/).pop());
+      assert.deepEqual(out.consoleErrors, [], `Expected 0 CSP/console errors, got: ${JSON.stringify(out.consoleErrors)}`);
+      assert.equal(out.initialState.mountedInsideComposer, true, 'Statusbar must mount inline inside [data-testid="agent-input-box"]');
+      assert.equal(out.initialState.mountedInDock, false, 'Statusbar must not fall back to .rah-dock when [data-testid="agent-input-box"] exists');
+      assert.equal(out.initialState.pillHidden, true, 'Floating .rah-pill must hide when native Settings host is present');
+      assert.equal(out.initialState.pillDisplayNone, true);
+      assert.equal(out.navInfo.injected, true, 'Settings sidebar must receive [data-rah-settings-nav="1"]');
+      assert.match(out.navInfo.label, /애드온 관리/);
+      assert.equal(out.drawerOpenedFromSettings.dataOpen, 'true', 'Clicking Settings nav entry must open Addon Manager sheet');
+      assert.equal(out.drawerOpenedFromSettings.panelVisible, true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+);

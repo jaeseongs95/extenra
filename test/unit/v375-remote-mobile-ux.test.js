@@ -6,11 +6,16 @@ const assert = require('node:assert/strict');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { createRegionObserver, isNodeInsideEditable } = require('../../src/runtime/renderer/region-observer');
 const {
+  ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  toBrowserRemoteWebProfile,
+} = require('../../src/profiles/antigravity-remote-web');
+const {
   DRAWER_HOST_ID,
   SLOT_DOCK_ID,
   detectBottomComposerClearance,
   applyFallbackDockMode,
   hasMountedFallbackSlots,
+  hasDelegatedWorkspaceIframe,
   bootRemoteWebHost,
 } = require('../../src/adapters/remote-web/remote-bootstrap');
 
@@ -117,6 +122,7 @@ function makeRemoteUiHarness({
         if (idx !== -1) {
           childNodes.splice(idx, 1);
           child.parentNode = null;
+          child.isConnected = false;
         }
         return child;
       },
@@ -175,14 +181,42 @@ function makeRemoteUiHarness({
           .filter(Boolean);
         const matchOne = (node, p) => {
           if (!node || node.nodeType !== 1) return false;
-          const attrM = p.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
-          if (attrM) {
-            const val = node.getAttribute(attrM[1]);
-            return val !== null && (attrM[2] === undefined || val === attrM[2]);
+          let rest = String(p || '').trim();
+          if (!rest) return false;
+          const tagM = rest.match(/^([a-zA-Z0-9_-]+)(.*)$/);
+          if (tagM) {
+            if (node.tagName.toLowerCase() !== tagM[1].toLowerCase()) return false;
+            rest = tagM[2];
           }
-          if (p.startsWith('.')) return String(node.className || '').split(/\s+/).includes(p.slice(1));
-          if (p.startsWith('#')) return node.getAttribute('id') === p.slice(1);
-          return node.tagName.toLowerCase() === p.toLowerCase();
+          while (rest.length > 0) {
+            if (rest.startsWith('[')) {
+              const closeIdx = rest.indexOf(']');
+              if (closeIdx === -1) return false;
+              const expr = rest.slice(1, closeIdx);
+              rest = rest.slice(closeIdx + 1);
+              const opM = expr.match(/^([^\^=\]]+)(?:(\^?=)"([^"]*)")?$/);
+              if (!opM) return false;
+              const val = node.getAttribute(opM[1]);
+              if (val === null) return false;
+              if (opM[2] === '=' && val !== opM[3]) return false;
+              if (opM[2] === '^=' && !val.startsWith(opM[3])) return false;
+            } else if (rest.startsWith('.')) {
+              const clsM = rest.slice(1).match(/^([^\.\[#]+)/);
+              if (!clsM) return false;
+              const cls = clsM[1];
+              rest = rest.slice(1 + cls.length);
+              if (!String(node.className || '').split(/\s+/).includes(cls)) return false;
+            } else if (rest.startsWith('#')) {
+              const idM = rest.slice(1).match(/^([^\.\[#]+)/);
+              if (!idM) return false;
+              const id = idM[1];
+              rest = rest.slice(1 + id.length);
+              if (node.getAttribute('id') !== id) return false;
+            } else {
+              return false;
+            }
+          }
+          return true;
         };
         const walk = (n) => {
           for (const c of n.childNodes || []) {
@@ -817,4 +851,208 @@ test('TC-V375-IME-01: observeMutations filters editable subtrees and defers call
   assert.equal(rawBatches[0].length, 1);
   doc.dispatchEvent({ type: 'compositionend' });
   rawHandle.disconnect();
+});
+
+test('TC-V380-IFRAME-01: hasDelegatedWorkspaceIframe suppresses outer duplicate shell at boot and dynamically via MutationObserver', async () => {
+  const { doc, win } = makeRemoteUiHarness({ href: 'https://antigravity.google.com/r/session-1' });
+  const profile = toBrowserRemoteWebProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE);
+
+  assert.equal(hasDelegatedWorkspaceIframe(null, profile.delegatedIframeSelectors), false);
+  assert.equal(hasDelegatedWorkspaceIframe(doc, []), false);
+  assert.equal(hasDelegatedWorkspaceIframe(doc, ['   ', '[invalid']), false);
+
+  // 1. Delegated iframe present at boot -> early no-op delegation return
+  const preIframe = doc.createElement('iframe');
+  preIframe.setAttribute('src', 'https://antigravity.static.usercontent.goog/web/2.36.0/?iframe=true');
+  doc.body.appendChild(preIframe);
+  assert.equal(hasDelegatedWorkspaceIframe(doc, profile.delegatedIframeSelectors), true);
+
+  const preBoot = await bootRemoteWebHost({
+    win,
+    doc,
+    kernel: createRendererKernel(),
+    profile,
+    packedAddons: [],
+  });
+  assert.equal(preBoot.ok, true);
+  assert.equal(preBoot.delegatedToIframe, true);
+  assert.equal(preBoot.controller, null);
+  assert.equal(doc.getElementById(DRAWER_HOST_ID), null);
+
+  // 2. Dynamic iframe mount after boot -> hides outer drawer + dock and closes open drawer
+  doc.body.removeChild(preIframe);
+  let mutCb = null;
+  let disconnectedCount = 0;
+  win.MutationObserver = class MockChromeObserver {
+    constructor(cb) {
+      mutCb = cb;
+    }
+    observe() {}
+    disconnect() {
+      disconnectedCount += 1;
+    }
+  };
+
+  const outerBoot = await bootRemoteWebHost({
+    win,
+    doc,
+    kernel: createRendererKernel(),
+    profile,
+    packedAddons: [],
+  });
+  assert.equal(outerBoot.ok, true);
+  assert.ok(mutCb, 'MutationObserver registered for chrome/delegation sync');
+  const hostEl = doc.getElementById(DRAWER_HOST_ID);
+  const dockEl = doc.getElementById(SLOT_DOCK_ID);
+  assert.ok(hostEl && dockEl);
+
+  // Open drawer, trigger own-chrome mutation (ignored) vs body mutation with newly mounted iframe
+  outerBoot.controller.drawerUi.setOpen(true);
+  mutCb([{ target: hostEl }]);
+  doc.body.appendChild(preIframe);
+  mutCb([{ target: doc.body }]);
+
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(hostEl.hidden, true);
+  assert.equal(hostEl.style.display, 'none');
+  assert.equal(dockEl.hidden, true);
+  const outerShell = outerBoot.controller.drawerUi.shadowRoot.querySelector('.rah-shell');
+  assert.equal(outerShell.getAttribute('data-open'), 'false');
+
+  // Trigger another mutation right before dispose() so pending domSyncTimer clearTimeout is covered
+  mutCb([{ target: doc.body }]);
+  outerBoot.controller.dispose();
+  assert.equal(disconnectedCount, 1);
+});
+
+test('TC-V380-SETTINGS-01: native Settings host hides floating pill, injects Settings sidebar Addon Manager nav item, restores focus, and toggles visibility pref', async () => {
+  const { doc, win } = makeRemoteUiHarness({ href: 'https://antigravity.static.usercontent.goog/web/2.36.0/?iframe=true' });
+  const baseProfile = toBrowserRemoteWebProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE);
+
+  // Native settings button signals Settings chrome exists -> floating pill defaults hidden
+  const nativeSettingsBtn = doc.createElement('button');
+  nativeSettingsBtn.setAttribute('data-testid', 'settings-button');
+  doc.body.appendChild(nativeSettingsBtn);
+
+  let mutCb = null;
+  win.MutationObserver = class MockSettingsObserver {
+    constructor(cb) {
+      mutCb = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+
+  const boot = await bootRemoteWebHost({
+    win,
+    doc,
+    kernel: createRendererKernel(),
+    profile: { ...baseProfile, locale: 'ko' },
+    packedAddons: [
+      {
+        pluginMeta: {
+          schemaVersion: 2,
+          pluginId: 'demo-addon',
+          displayName: 'Demo Addon',
+          version: '1.0.0',
+          trustLevel: 'restricted',
+          capabilities: ['renderer'],
+        },
+        run() {},
+      },
+    ],
+  });
+  assert.equal(boot.ok, true);
+
+  const shadowRoot = boot.controller.drawerUi.shadowRoot;
+  const pillBtn = shadowRoot.querySelector('.rah-pill');
+  const pillToggleBtn = shadowRoot.querySelector('[data-rah-pill-vis-toggle="1"]');
+  assert.ok(pillBtn && pillToggleBtn);
+  assert.equal(pillBtn.hasAttribute('hidden'), true, 'Floating pill hides when Settings host is detected');
+  assert.equal(pillToggleBtn.textContent, '플로팅 버튼 표시');
+
+  // Inject Settings modal & sidebar after boot
+  const dialog = doc.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  dialog.className = 'settings-modal-container';
+  const sidebar = doc.createElement('div');
+  sidebar.setAttribute('data-testid', 'settings-sidebar');
+  const navList = doc.createElement('div');
+  const wrap1 = doc.createElement('div');
+  wrap1.className = 'relative mx-2';
+  const nav1 = doc.createElement('button');
+  nav1.setAttribute('data-testid', 'settings-nav-item-general');
+  nav1.className = 'w-full rounded-lg px-2';
+  wrap1.appendChild(nav1);
+  const wrap2 = doc.createElement('div');
+  wrap2.className = 'relative mx-2';
+  const nav2 = doc.createElement('button');
+  nav2.setAttribute('data-testid', 'settings-nav-item-appearance');
+  nav2.className = 'w-full rounded-lg px-2 text-muted';
+  wrap2.appendChild(nav2);
+  navList.appendChild(wrap1);
+  navList.appendChild(wrap2);
+  sidebar.appendChild(navList);
+  dialog.appendChild(sidebar);
+  doc.body.appendChild(dialog);
+
+  mutCb([{ target: doc.body }]);
+  await new Promise((r) => setTimeout(r, 120));
+
+  const injectedBtn = sidebar.querySelector('[data-rah-settings-nav="1"]');
+  const injectedLabel = sidebar.querySelector('[data-rah-settings-nav-label="1"]');
+  const injectedBadge = sidebar.querySelector('[data-rah-settings-nav-badge="1"]');
+  assert.ok(injectedBtn, 'Settings sidebar Addon Manager nav button must be injected');
+  assert.equal(injectedBtn.className, 'w-full rounded-lg px-2 text-muted');
+  assert.equal(injectedLabel.textContent, '애드온 관리');
+  assert.equal(injectedBadge.textContent, '1/1');
+
+  const shell = shadowRoot.querySelector('.rah-shell');
+  // Untrusted click is ignored; trusted click opens drawer; Escape returns focus to injectedBtn
+  injectedBtn.click({ isTrusted: false });
+  assert.equal(shell.getAttribute('data-open'), 'false');
+  injectedBtn.click({ isTrusted: true });
+  assert.equal(shell.getAttribute('data-open'), 'true');
+  win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(shell.getAttribute('data-open'), 'false');
+  assert.equal(injectedBtn.focusedCount, 1);
+
+  // User enables floating pill manually, re-render reuses existingBtn, Escape focuses pillBtn now
+  pillToggleBtn.click({ isTrusted: true });
+  assert.equal(pillBtn.hasAttribute('hidden'), false);
+  assert.equal(pillToggleBtn.textContent, '플로팅 버튼 숨김');
+  boot.controller.drawerUi.setOpen(true);
+  win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(pillBtn.focusedCount >= 1, true);
+
+  // Switch back to hidden
+  pillToggleBtn.click({ isTrusted: true });
+  assert.equal(pillBtn.hasAttribute('hidden'), true);
+
+  boot.controller.dispose();
+  assert.equal(sidebar.querySelector('[data-rah-settings-nav="1"]'), null, 'dispose() must remove injected Settings nav entry');
+
+  // Second harness: Settings sidebar without template buttons uses inline fallback styling + existing node reuse + English copy
+  const h2 = makeRemoteUiHarness({ href: 'https://antigravity.google.com/remote' });
+  const sidebarOnly = h2.doc.createElement('div');
+  sidebarOnly.setAttribute('data-testid', 'settings-sidebar');
+  h2.doc.body.appendChild(sidebarOnly);
+  const b2 = await bootRemoteWebHost({
+    win: h2.win,
+    doc: h2.doc,
+    kernel: createRendererKernel(),
+    profile: { ...baseProfile, locale: 'en' },
+    packedAddons: [],
+  });
+  try {
+    const btnFallback = sidebarOnly.querySelector('[data-rah-settings-nav="1"]');
+    assert.ok(btnFallback);
+    assert.equal(btnFallback.style.cursor, 'pointer');
+    b2.controller.setHostLocale('en');
+    assert.equal(sidebarOnly.querySelector('[data-rah-settings-nav-label="1"]').textContent, 'Addon Manager');
+    b2.controller.drawerUi.render();
+    assert.equal(sidebarOnly.querySelectorAll('[data-rah-settings-nav="1"]').length, 1);
+  } finally {
+    b2.controller.dispose();
+  }
 });

@@ -254,12 +254,12 @@ function addSuffixCandidatesForValue(val, sufCounts) {
   for (const delim of ['.', ':', '-', '/', '\\']) {
     let pos = val.indexOf(delim);
     while (pos >= 0) {
-      if (pos > 0) record(val.slice(pos), 6);
-      record(val.slice(pos + 1), 9);
+      if (pos > 0) record(val.slice(pos), 5);
+      record(val.slice(pos + 1), 8);
       pos = val.indexOf(delim, pos + 1);
     }
   }
-  record(val, 9);
+  record(val, 8);
 }
 
 function collectSuffixCandidates(chunks) {
@@ -267,11 +267,11 @@ function collectSuffixCandidates(chunks) {
   const sufLiterals = new Set();
   for (const chunk of chunks) {
     for (const lit of scanStringValueLiterals(chunk)) {
-      if (lit.length < 10) continue;
+      if (lit.length < 8) continue;
       sufLiterals.add(lit);
       try {
         const val = JSON.parse(lit);
-        if (typeof val === 'string' && val.length >= 8) {
+        if (typeof val === 'string' && val.length >= 6) {
           addSuffixCandidatesForValue(val, sufCounts);
         }
       } catch (_e) {
@@ -294,7 +294,7 @@ function findBestSuffix(sufCounts, xVar) {
       bestSfx = sfx;
     }
   }
-  return bestSavings >= 2 ? bestSfx : null;
+  return bestSavings >= 1 ? bestSfx : null;
 }
 
 function buildSuffixRepMap(sufLiterals, bestSfx, xVar) {
@@ -317,7 +317,7 @@ function buildSuffixRepMap(sufLiterals, bestSfx, xVar) {
 }
 
 function hoistCommonSuffixes(state) {
-  for (let xPass = 0; xPass < 8; xPass += 1) {
+  for (let xPass = 0; xPass < 12; xPass += 1) {
     const xVar = xPass === 0 ? 'x' : `x${xPass}`;
     const chunks = [...state.strBindings, ...state.arrBindings, ...state.objBindings, state.expr];
     const { sufCounts, sufLiterals } = collectSuffixCandidates(chunks);
@@ -493,7 +493,7 @@ function serializeDeduplicatedConfigJs(obj) {
     const varName = `s${sIdx}`;
     const bindingOverhead = sIdx === 0 ? 8 + varName.length : 2 + varName.length;
     const savings = count * literal.length - (literal.length + bindingOverhead + count * varName.length);
-    if (savings < 4) continue;
+    if (savings < 1) continue;
     sIdx += 1;
     strBindings.push(`${varName}=${literal}`);
     strRepMap.set(literal, varName);
@@ -508,24 +508,38 @@ function serializeDeduplicatedConfigJs(obj) {
     expr = replaceStringValueLiterals(expr, strRepMap);
   }
 
-  // 4. Hoist up to 8 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
-  for (let pPass = 0; pPass < 8; pPass += 1) {
+  // 4. Hoist up to 12 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
+  for (let pPass = 0; pPass < 12; pPass += 1) {
     const pVar = pPass === 0 ? 'p' : `p${pPass}`;
     const prefCounts = new Map();
     const allTargets = [...strBindings, ...arrBindings, ...objBindings, expr];
     const prefLiterals = new Set();
     for (const chunk of allTargets) {
       for (const lit of scanStringValueLiterals(chunk)) {
-        if (lit.length < 12) continue;
+        if (lit.length < 9) continue;
         prefLiterals.add(lit);
         try {
           const val = JSON.parse(lit);
-          if (typeof val !== 'string' || val.length < 10) continue;
-          for (const delim of ['="', ':', '/', '-']) {
-            const pos = val.indexOf(delim);
-            if (pos >= 5 && pos + delim.length < val.length - 2) {
-              const pfx = val.slice(0, pos + delim.length);
-              prefCounts.set(pfx, (prefCounts.get(pfx) || 0) + 1);
+          if (typeof val !== 'string' || val.length < 7) continue;
+          const seenPfx = new Set();
+          for (const delim of ['="', ':', '/', '-', '.']) {
+            let pos = val.indexOf(delim);
+            while (pos >= 0) {
+              if (delim !== '-' && pos >= 5 && pos < val.length - 2) {
+                const head = val.slice(0, pos);
+                if (!seenPfx.has(head)) {
+                  seenPfx.add(head);
+                  prefCounts.set(head, (prefCounts.get(head) || 0) + 1);
+                }
+              }
+              if (pos >= 5 && pos + delim.length < val.length - 2) {
+                const pfx = val.slice(0, pos + delim.length);
+                if (!seenPfx.has(pfx)) {
+                  seenPfx.add(pfx);
+                  prefCounts.set(pfx, (prefCounts.get(pfx) || 0) + 1);
+                }
+              }
+              pos = val.indexOf(delim, pos + 1);
             }
           }
         } catch (_e) {}
@@ -542,7 +556,7 @@ function serializeDeduplicatedConfigJs(obj) {
         bestValPfx = pfx;
       }
     }
-    if (!bestValPfx || bestValPfxSavings < 6) break;
+    if (!bestValPfx || bestValPfxSavings < 3) break;
     const pfxRepMap = new Map();
     for (const lit of prefLiterals) {
       try {
@@ -580,9 +594,9 @@ function serializeDeduplicatedConfigJs(obj) {
     arrBindings[i] = compactSafeSingleQuotes(arrBindings[i]);
   }
   for (let i = 0; i < objBindings.length; i += 1) {
-    objBindings[i] = unquoteSafeObjectKeys(compactSafeSingleQuotes(objBindings[i]));
+    objBindings[i] = compactSafeSingleQuotes(unquoteSafeObjectKeys(objBindings[i]));
   }
-  expr = unquoteSafeObjectKeys(compactSafeSingleQuotes(expr));
+  expr = compactSafeSingleQuotes(unquoteSafeObjectKeys(expr));
 
   const defs = [];
   const merged = [...baseDefs, ...strBindings, ...arrBindings, ...objBindings];
@@ -695,13 +709,14 @@ function buildHostLoaderScriptSource(
   const runtimeLookupExpr = relRuntimeDir
     ? `path.resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
     : serializeSafeInlineJson(path.resolve(runtimeEntryDir || path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime')));
+  const pathLine = relRuntimeDir ? "const path=require('node:path');\n" : '';
+  const rtRequireExpr = relRuntimeDir ? "path.join(RUNTIME_DIR,'main/init-main.js')" : "RUNTIME_DIR+'/main/init-main.js'";
 
   return `'use strict';
 // Auto-generated thin v${hostCfg.hostVersion} entry shim.
-const path=require('node:path');
-${cfgPrefix}const H=${cfgExpr};
+${pathLine}${cfgPrefix}const H=${cfgExpr};
 const RUNTIME_DIR=${runtimeLookupExpr};
-const rt=require(path.join(RUNTIME_DIR,'main','init-main.js'));
+const rt=require(${rtRequireExpr});
 module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>rt.initMain(a,H,d),createHostRuntimeController:d=>rt.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};
 `;
 }
