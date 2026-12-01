@@ -34,6 +34,7 @@ To route `ctx.settingsBridge`, `ctx.configBridge`, and trusted `localLoopback` `
    - **Cloudflare Tunnel**: `cloudflared tunnel --url http://127.0.0.1:19384`
    - **Tailscale Funnel**: `tailscale funnel 19384`
 3. Copy the 1-line Pairing Code (`ag-bridge-v1:...`) and paste it once into the Remote Web Drawer **Host Bridge** tab (tab index 3).
+4. **Mobile Userscript Auto-Update**: Click **Copy Auto-Update Install URL** in the same Remote Host Bridge card and open it once in your mobile browser (e.g., Violentmonkey on Android Firefox). The bridge serves `.meta.js` and `.user.js` over HTTPS with a dedicated read-only bundle token and dynamically injects `@updateURL`, `@downloadURL`, and a monotonic `@version` backed by the built bundle timestamp so rebuilds auto-update without re-transferring files.
 
 ## Architecture & SOLID Boundaries
 

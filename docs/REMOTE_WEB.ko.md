@@ -34,6 +34,7 @@
    - **Cloudflare Tunnel**: `cloudflared tunnel --url http://127.0.0.1:19384`
    - **Tailscale Funnel**: `tailscale funnel 19384`
 3. 1줄 페어링 코드(`ag-bridge-v1:...`)를 복사해 원격 웹 드로어 **Host Bridge** 탭(인덱스 3)에 한 번만 붙여 넣습니다.
+4. **모바일 유저스크립트 자동 업데이트**: 같은 원격 호스트 브리지 카드에서 **모바일 자동 업데이트 URL 복사**를 눌러 모바일 브라우저(Android Firefox의 Violentmonkey 등) 주소창에 한 번만 열어 설치하세요. 브리지가 API 토큰과 분리된 읽기 전용 번들 토큰 경로로 `.meta.js`와 `.user.js`를 제공하며, 빌드 파일 타임스탬프 기반 `@version`과 `@updateURL` · `@downloadURL`을 자동 주입하므로 이후 PC에서 번들을 재빌드할 때마다 파일을 다시 옮기지 않아도 자동 업데이트됩니다.
 
 ## 아키텍처 및 SOLID 경계
 

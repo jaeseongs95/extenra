@@ -29,6 +29,7 @@ const IPC_CHANNELS = Object.freeze({
   HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE: 'addon-host:v3:host-admin-configure-remote-bridge',
   HOST_ADMIN_ROTATE_REMOTE_TOKEN: 'addon-host:v3:host-admin-rotate-remote-token',
   HOST_ADMIN_COPY_REMOTE_PAIRING_CODE: 'addon-host:v3:host-admin-copy-remote-pairing-code',
+  HOST_ADMIN_COPY_REMOTE_BUNDLE_URL: 'addon-host:v3:host-admin-copy-remote-bundle-url',
   HOST_ADMIN_REBUILD_REMOTE_BUNDLE: 'addon-host:v3:host-admin-rebuild-remote-bundle',
   HOST_ADMIN_APPROVE_ADDON: 'addon-host:v3:host-admin-approve-addon',
   HOST_ADMIN_REVOKE_ADDON: 'addon-host:v3:host-admin-revoke-addon',

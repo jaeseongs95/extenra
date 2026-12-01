@@ -1138,7 +1138,7 @@ function createHostAdminService({
     };
   }
 
-  function copyRemotePairingCode() {
+  function copyRemoteStatusSecretToClipboard(fieldName, missingReason, diagEvent) {
     if (!remoteBridgeServer || typeof remoteBridgeServer.getStatus !== 'function') {
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_UNAVAILABLE' };
     }
@@ -1146,17 +1146,33 @@ function createHostAdminService({
       return { ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' };
     }
     const fullStatus = remoteBridgeServer.getStatus({ includeSecrets: true });
-    const pairingCode = fullStatus && typeof fullStatus.pairingCode === 'string' ? fullStatus.pairingCode : '';
-    if (!pairingCode) {
-      return { ok: false, reason: 'ERR_REMOTE_PAIRING_CODE_UNAVAILABLE' };
+    const value = fullStatus && typeof fullStatus[fieldName] === 'string' ? fullStatus[fieldName] : '';
+    if (!value) {
+      return { ok: false, reason: missingReason };
     }
     try {
-      writeClipboardText(pairingCode);
+      writeClipboardText(value);
       return { ok: true, reason: null };
     } catch (err) {
-      recordDiag('warn', 'REMOTE_PAIRING_COPY_ERR', err && err.message ? err.message : String(err));
+      recordDiag('warn', diagEvent, err && err.message ? err.message : String(err));
       return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
     }
+  }
+
+  function copyRemotePairingCode() {
+    return copyRemoteStatusSecretToClipboard(
+      'pairingCode',
+      'ERR_REMOTE_PAIRING_CODE_UNAVAILABLE',
+      'REMOTE_PAIRING_COPY_ERR'
+    );
+  }
+
+  function copyRemoteBundleUpdateUrl() {
+    return copyRemoteStatusSecretToClipboard(
+      'bundleUpdateUrl',
+      'ERR_REMOTE_BUNDLE_URL_UNAVAILABLE',
+      'REMOTE_BUNDLE_URL_COPY_ERR'
+    );
   }
 
   function execBuildRemoteCli() {
@@ -1647,6 +1663,7 @@ function createHostAdminService({
     configureRemoteBridge,
     rotateRemoteBridgeToken,
     copyRemotePairingCode,
+    copyRemoteBundleUpdateUrl,
     rebuildRemoteBundle,
     approveAddonTrust,
     revokeAddonTrust,

@@ -251,6 +251,11 @@ const COPY_PAIRS = Object.freeze({
     '페어링 코드 (원격 웹 Addons → Host Bridge 탭에 붙여넣기)',
   ],
   bridgeCopyPairing: ['Copy Pairing Code', '페어링 코드 복사'],
+  bridgeCopyBundleUrl: ['Copy Auto-Update Install URL', '모바일 자동 업데이트 URL 복사'],
+  bridgeBundleHint: [
+    'Open the auto-update URL once in your mobile browser (Violentmonkey/Tampermonkey) so updates install automatically whenever this PC rebuilds the bundle.',
+    '모바일 브라우저(Violentmonkey 등) 주소창에 자동 업데이트 URL을 1회 열어 설치하면 PC 번들이 갱신될 때 자동으로 업데이트됩니다.',
+  ],
   bridgeRotateToken: ['Rotate Token', '토큰 재발급'],
   bridgeTokenRotated: [
     'Rotated Remote Host Bridge token. Re-pair Remote Web.',
@@ -2301,13 +2306,13 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return ok;
   }
 
-  function handleCopyPairingCode(triggerBtn, t) {
-    if (!hostBridge || typeof hostBridge.copyRemotePairingCode !== 'function') {
+  function handleCopyBridgeSecret(triggerBtn, methodName, t) {
+    if (!hostBridge || typeof hostBridge[methodName] !== 'function') {
       flashCopyButton(triggerBtn, false, t);
       return makeResolvedPromise(false);
     }
     return invokePromiseSafe(
-      () => hostBridge.copyRemotePairingCode(),
+      () => hostBridge[methodName](),
       (res) => {
         const ok = Boolean(res && res.ok === true);
         flashCopyButton(triggerBtn, ok, t);
@@ -3760,9 +3765,19 @@ function createHostSettingsUi(doc, win, opts = {}) {
         safeSetAttribute(copyPairBtn, 'type', 'button');
         safeSetAttribute(copyPairBtn, 'data-ah-bridge-copy-pairing', '1');
         onTrusted(copyPairBtn, 'click', () => {
-          void handleCopyPairingCode(copyPairBtn, t);
+          void handleCopyBridgeSecret(copyPairBtn, 'copyRemotePairingCode', t);
         });
         safeAppendChild(bridgeActions, copyPairBtn);
+      }
+
+      if (rb.hasBundleUpdateUrl === true && typeof hostBridge.copyRemoteBundleUpdateUrl === 'function') {
+        const copyBundleUrlBtn = createEl('button', 'ah-btn ah-btn-primary', t.bridgeCopyBundleUrl);
+        safeSetAttribute(copyBundleUrlBtn, 'type', 'button');
+        safeSetAttribute(copyBundleUrlBtn, 'data-ah-bridge-copy-bundle-url', '1');
+        onTrusted(copyBundleUrlBtn, 'click', () => {
+          void handleCopyBridgeSecret(copyBundleUrlBtn, 'copyRemoteBundleUpdateUrl', t);
+        });
+        safeAppendChild(bridgeActions, copyBundleUrlBtn);
       }
 
       if (typeof hostBridge.rotateRemoteBridgeToken === 'function') {
@@ -3780,6 +3795,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (rb.connectUrl) {
         const maskedHint = `${t.bridgePairingLabel}: ${rb.connectUrl}${rb.tokenHint ? ` · token ${rb.tokenHint}` : ''}`;
         safeAppendChild(bridgeCard, createEl('p', 'ah-install-guide', maskedHint));
+      }
+      if (rb.hasBundleUpdateUrl === true) {
+        safeAppendChild(bridgeCard, createEl('p', 'ah-install-guide', t.bridgeBundleHint));
       }
 
       safeAppendChild(root, bridgeCard);

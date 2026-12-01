@@ -37,6 +37,7 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'configureRemoteBridge',
   'rotateRemoteBridgeToken',
   'copyRemotePairingCode',
+  'copyRemoteBundleUpdateUrl',
   'rebuildRemoteBundle',
   'approveAddonTrust',
   'revokeAddonTrust',
@@ -107,6 +108,8 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.rotateRemoteBridgeToken === 'function' ? candidate.rotateRemoteBridgeToken : null;
   const fnCopyRemotePairingCode =
     typeof candidate.copyRemotePairingCode === 'function' ? candidate.copyRemotePairingCode : null;
+  const fnCopyRemoteBundleUpdateUrl =
+    typeof candidate.copyRemoteBundleUpdateUrl === 'function' ? candidate.copyRemoteBundleUpdateUrl : null;
   const fnRebuildRemoteBundle =
     typeof candidate.rebuildRemoteBundle === 'function' ? candidate.rebuildRemoteBundle : null;
   const fnApproveAddonTrust =
@@ -222,6 +225,11 @@ function wrapHostBridgePort(candidate) {
   if (fnCopyRemotePairingCode) {
     wrapped.copyRemotePairingCode = function copyRemotePairingCode() {
       return _ReflectApply(fnCopyRemotePairingCode, candidate, []);
+    };
+  }
+  if (fnCopyRemoteBundleUpdateUrl) {
+    wrapped.copyRemoteBundleUpdateUrl = function copyRemoteBundleUpdateUrl() {
+      return _ReflectApply(fnCopyRemoteBundleUpdateUrl, candidate, []);
     };
   }
   if (fnRebuildRemoteBundle) {

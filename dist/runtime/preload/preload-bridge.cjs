@@ -36,6 +36,7 @@ const IPC_HOST_ADMIN_SET_HOST_LOCALE = 'addon-host:v3:host-admin-set-host-locale
 const IPC_HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE = 'addon-host:v3:host-admin-configure-remote-bridge';
 const IPC_HOST_ADMIN_ROTATE_REMOTE_TOKEN = 'addon-host:v3:host-admin-rotate-remote-token';
 const IPC_HOST_ADMIN_COPY_REMOTE_PAIRING_CODE = 'addon-host:v3:host-admin-copy-remote-pairing-code';
+const IPC_HOST_ADMIN_COPY_REMOTE_BUNDLE_URL = 'addon-host:v3:host-admin-copy-remote-bundle-url';
 const IPC_HOST_ADMIN_REBUILD_REMOTE_BUNDLE = 'addon-host:v3:host-admin-rebuild-remote-bundle';
 const IPC_HOST_ADMIN_APPROVE_ADDON = 'addon-host:v3:host-admin-approve-addon';
 const IPC_HOST_ADMIN_REVOKE_ADDON = 'addon-host:v3:host-admin-revoke-addon';
@@ -199,6 +200,9 @@ try {
         },
         copyRemotePairingCode() {
           return ipcRenderer.invoke(IPC_HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, { docGenId });
+        },
+        copyRemoteBundleUpdateUrl() {
+          return ipcRenderer.invoke(IPC_HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, { docGenId });
         },
         rebuildRemoteBundle() {
           return ipcRenderer.invoke(IPC_HOST_ADMIN_REBUILD_REMOTE_BUNDLE, { docGenId });
