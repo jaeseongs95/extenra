@@ -12449,6 +12449,12 @@ function uncurryProtoGetter(proto, prop) {
   return desc && typeof desc.get === 'function' ? _uncurry(desc.get) : null;
 }
 
+function uncurryProtoSetter(proto, prop) {
+  if (!proto) return null;
+  const desc = _getOwnPropDesc(proto, prop);
+  return desc && typeof desc.set === 'function' ? _uncurry(desc.set) : null;
+}
+
 function captureDomPrimordials(scope) {
   const g = scope && typeof scope === 'object' ? scope : null;
   const EventCtor = g && typeof g.Event === 'function' ? g.Event : null;
@@ -12478,6 +12484,11 @@ function captureDomPrimordials(scope) {
     setAttribute: uncurryMethod(elementProto, 'setAttribute'),
     getAttribute: uncurryMethod(elementProto, 'getAttribute'),
     removeAttribute: uncurryMethod(elementProto, 'removeAttribute'),
+    getBoundingClientRect: uncurryMethod(elementProto, 'getBoundingClientRect'),
+    scrollTopGet: uncurryProtoGetter(elementProto, 'scrollTop'),
+    scrollTopSet: uncurryProtoSetter(elementProto, 'scrollTop'),
+    scrollLeftGet: uncurryProtoGetter(elementProto, 'scrollLeft'),
+    scrollLeftSet: uncurryProtoSetter(elementProto, 'scrollLeft'),
     eventTypeGet: uncurryProtoGetter(eventProto, 'type'),
     eventIsTrustedGet: uncurryProtoGetter(eventProto, 'isTrusted'),
     eventCurrentTargetGet: uncurryProtoGetter(eventProto, 'currentTarget'),
@@ -14043,6 +14054,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
   let unsubLocale = null;
   let paneHostElement = null;
   let shadowRoot = null;
+  let panelStyleEl = null;
+  let panelRootEl = null;
   let pluginPaneHostElement = null;
   let pluginShadowRoot = null;
   let activePluginPageKey = null;
@@ -15518,21 +15531,176 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return badge;
   }
 
+  function readScrollOffset(el, axis) {
+    if (!el) return 0;
+    try {
+      const getter = domPrims.hasNativeDom
+        ? axis === 'scrollTop'
+          ? domPrims.scrollTopGet
+          : domPrims.scrollLeftGet
+        : null;
+      const val = getter ? getter(el) : el[axis];
+      return Number.isFinite(val) && val > 0 ? val : 0;
+    } catch (_err) {
+      return 0;
+    }
+  }
+
+  function writeScrollOffset(el, axis, value) {
+    if (!el) return;
+    const clamped = Number.isFinite(value) && value > 0 ? value : 0;
+    try {
+      const setter = domPrims.hasNativeDom
+        ? axis === 'scrollTop'
+          ? domPrims.scrollTopSet
+          : domPrims.scrollLeftSet
+        : null;
+      if (setter) setter(el, clamped);
+      else el[axis] = clamped;
+    } catch (_err) {}
+  }
+
+  function readElementRect(el) {
+    if (!el) return null;
+    try {
+      let rect = null;
+      if (domPrims.hasNativeDom && domPrims.getBoundingClientRect) {
+        rect = domPrims.getBoundingClientRect(el);
+      } else if (typeof el.getBoundingClientRect === 'function') {
+        rect = el.getBoundingClientRect();
+      }
+      return rect && Number.isFinite(rect.top) ? rect : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function collectScrollSnapshots() {
+    const ancestors = [];
+    let cur = mountedContentPane;
+    for (let i = 0; i < 4 && cur && cur !== doc?.body && cur !== doc?.documentElement; i += 1) {
+      const top = readScrollOffset(cur, 'scrollTop');
+      const left = readScrollOffset(cur, 'scrollLeft');
+      if (top > 0 || left > 0) {
+        ancestors.push({ el: cur, top, left });
+      }
+      cur = cur.parentElement;
+    }
+    return {
+      rootTop: readScrollOffset(panelRootEl, 'scrollTop'),
+      rootLeft: readScrollOffset(panelRootEl, 'scrollLeft'),
+      ancestors,
+    };
+  }
+
+  function collectAnchorNodes(rootEl, out) {
+    if (!rootEl || !rootEl.children) return;
+    const children = rootEl.children;
+    for (let i = 0; i < children.length; i += 1) {
+      const ch = children[i];
+      const pluginId = safeGetAttribute(ch, 'data-plugin-id');
+      if (pluginId) {
+        out.push({ el: ch, attr: 'data-plugin-id', val: pluginId });
+        continue;
+      }
+      const section = safeGetAttribute(ch, 'data-ah-section');
+      if (section) {
+        out.push({ el: ch, attr: 'data-ah-section', val: section });
+        continue;
+      }
+      if (ch.className === 'ah-addon-list') {
+        collectAnchorNodes(ch, out);
+      }
+    }
+  }
+
+  function captureVisibleAnchor(rootEl, scrollContainer) {
+    const containerRect = readElementRect(scrollContainer);
+    if (!containerRect || !rootEl) return null;
+    const nodes = [];
+    collectAnchorNodes(rootEl, nodes);
+    for (let i = 0; i < nodes.length; i += 1) {
+      const item = nodes[i];
+      const rect = readElementRect(item.el);
+      if (!rect) continue;
+      const bottom = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + 1;
+      if (bottom > containerRect.top) {
+        return {
+          scrollContainer,
+          attr: item.attr,
+          val: item.val,
+          prevRelTop: rect.top - containerRect.top,
+        };
+      }
+    }
+    return null;
+  }
+
+  function compensateAnchorShift(rootEl, anchor) {
+    const nextContainerRect = readElementRect(anchor.scrollContainer);
+    if (!nextContainerRect) return;
+    const nodes = [];
+    collectAnchorNodes(rootEl, nodes);
+    for (let i = 0; i < nodes.length; i += 1) {
+      const item = nodes[i];
+      if (item.attr !== anchor.attr || item.val !== anchor.val) continue;
+      const nextRect = readElementRect(item.el);
+      if (!nextRect) return;
+      const delta = nextRect.top - nextContainerRect.top - anchor.prevRelTop;
+      if (Math.abs(delta) >= 1) {
+        const curTop = readScrollOffset(anchor.scrollContainer, 'scrollTop');
+        writeScrollOffset(anchor.scrollContainer, 'scrollTop', curTop + delta);
+      }
+      return;
+    }
+  }
+
+  function ensurePanelContainers() {
+    if (panelStyleEl && panelRootEl && panelStyleEl.parentNode === shadowRoot && panelRootEl.parentNode === shadowRoot) {
+      return panelRootEl;
+    }
+    while (shadowRoot.firstChild) {
+      safeRemoveChild(shadowRoot, shadowRoot.firstChild);
+    }
+    panelStyleEl = safeCreateElement('style');
+    panelStyleEl.textContent = PANEL_CSS;
+    safeAppendChild(shadowRoot, panelStyleEl);
+    panelRootEl = createEl('div', 'ah-root');
+    safeAppendChild(shadowRoot, panelRootEl);
+    return panelRootEl;
+  }
+
   function renderPanel() {
     if (!shadowRoot) return;
     const lang = getLanguage();
     const t = COPY[lang] || COPY.en;
 
-    while (shadowRoot.firstChild) {
-      safeRemoveChild(shadowRoot, shadowRoot.firstChild);
+    const scrollSnap = collectScrollSnapshots();
+    const anchorContainer =
+      scrollSnap.rootTop > 0
+        ? panelRootEl
+        : scrollSnap.ancestors.length > 0 && scrollSnap.ancestors[0].top > 0
+          ? scrollSnap.ancestors[0].el
+          : null;
+    const visibleAnchor = anchorContainer ? captureVisibleAnchor(panelRootEl, anchorContainer) : null;
+
+    const root = ensurePanelContainers();
+    while (root.firstChild) {
+      safeRemoveChild(root, root.firstChild);
     }
 
-    const styleEl = safeCreateElement('style');
-    styleEl.textContent = PANEL_CSS;
-    safeAppendChild(shadowRoot, styleEl);
-
-    const root = createEl('div', 'ah-root');
-    safeAppendChild(shadowRoot, root);
+    const restoreScrollState = (allowAnchor) => {
+      writeScrollOffset(root, 'scrollTop', scrollSnap.rootTop);
+      writeScrollOffset(root, 'scrollLeft', scrollSnap.rootLeft);
+      for (let i = 0; i < scrollSnap.ancestors.length; i += 1) {
+        const anc = scrollSnap.ancestors[i];
+        writeScrollOffset(anc.el, 'scrollTop', anc.top);
+        writeScrollOffset(anc.el, 'scrollLeft', anc.left);
+      }
+      if (allowAnchor && visibleAnchor) {
+        compensateAnchorShift(root, visibleAnchor);
+      }
+    };
 
     // 1. Header
     const header = createEl('div', 'ah-header');
@@ -15593,6 +15761,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     if (!lastState) {
       safeAppendChild(root, createEl('div', 'ah-empty', isLoading ? t.loading : t.loadError));
+      restoreScrollState(false);
       return;
     }
 
@@ -16150,6 +16319,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
 
     safeAppendChild(root, syncCard);
+    restoreScrollState(true);
   }
 
   function refresh() {
@@ -16600,6 +16770,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     navInactiveColor = '';
     paneHostElement = null;
     shadowRoot = null;
+    panelStyleEl = null;
+    panelRootEl = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
     mountedListParent = null;
@@ -16853,6 +17025,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     navInactiveColor = '';
     paneHostElement = null;
     shadowRoot = null;
+    panelStyleEl = null;
+    panelRootEl = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
     mountedListParent = null;
