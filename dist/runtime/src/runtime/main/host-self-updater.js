@@ -36,6 +36,8 @@ const {
   extractTarGzSafe,
   lstatSafeNoFollow,
   writeAtomicUtf8File,
+  removePathWithRetries,
+  renamePathWithRetries,
 } = require('./github-addon-installer');
 
 const REQUIRED_RUNTIME_FILES = Object.freeze([
@@ -114,7 +116,7 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.7.0',
+    hostVersion: currentHostVersion || '3.7.1',
     fetchJson,
   });
 
@@ -443,7 +445,7 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.7.0',
+    hostVersion: currentHostVersion || '3.7.1',
     fetchJson,
     fetchBuffer,
   });
@@ -584,13 +586,13 @@ async function applyHostUpdate({
       copyTreeNoSymlink(extractedRuntimeDir, stageTmp);
       const stagedCheck = verifyDistRuntimeTreeIntegrity(stageTmp);
       if (!stagedCheck.ok) {
-        fs.rmSync(stageTmp, { recursive: true, force: true });
+        await removePathWithRetries(stageTmp, { maxRetries: 6, retryDelayMs: 50 });
         return { ok: false, reason: stagedCheck.reason };
       }
       if (existingRuntimeStat) {
-        fs.rmSync(targetRuntimeDir, { recursive: true, force: true });
+        await removePathWithRetries(targetRuntimeDir, { maxRetries: 8, retryDelayMs: 60 });
       }
-      fs.renameSync(stageTmp, targetRuntimeDir);
+      await renamePathWithRetries(stageTmp, targetRuntimeDir);
       createdNewRuntime = true;
     }
 
@@ -601,7 +603,7 @@ async function applyHostUpdate({
     });
     if (!patchRes.ok) {
       if (createdNewRuntime && targetRuntimeDir) {
-        fs.rmSync(targetRuntimeDir, { recursive: true, force: true });
+        await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
       }
       return { ok: false, reason: patchRes.reason };
     }
@@ -640,13 +642,13 @@ async function applyHostUpdate({
     }
     if (createdNewRuntime && targetRuntimeDir) {
       try {
-        fs.rmSync(targetRuntimeDir, { recursive: true, force: true });
+        await removePathWithRetries(targetRuntimeDir, { maxRetries: 6, retryDelayMs: 50 });
       } catch (_rmErr) {}
     }
     return { ok: false, reason: (err && err.message) || 'ERR_HOST_SELF_UPDATE_FAILED' };
   } finally {
     try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      await removePathWithRetries(tmpRoot, { maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
     } catch (_cleanupErr) {}
   }
 }

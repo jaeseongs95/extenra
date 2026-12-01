@@ -21,7 +21,14 @@ const {
   verifyReleaseChecksumsAndSignature,
   verifyDownloadedAssetIntegrity,
 } = require('../../src/runtime/main/trusted-asset-verifier');
-const { installAddonFromGitHub } = require('../../src/runtime/main/github-addon-installer');
+const {
+  installAddonFromGitHub,
+  isTransientFsLockError,
+  removePathWithRetries,
+  renamePathWithRetries,
+  syncPluginDirectoryPreservingData,
+  writeAtomicUtf8File,
+} = require('../../src/runtime/main/github-addon-installer');
 const {
   checkHostUpdate,
   verifyDistRuntimeTreeIntegrity,
@@ -1322,5 +1329,273 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     mgr.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('v3.7.1 directory sync & Windows FS lock resilience (ENOTEMPTY / EBUSY / rollback / junction safety)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v371-fs-'));
+  const makeTransientErr = (code) => Object.assign(new Error(`${code}: simulated lock`), { code });
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+  try {
+    assert.equal(isTransientFsLockError(makeTransientErr('ENOTEMPTY')), true);
+    assert.equal(isTransientFsLockError(makeTransientErr('EBUSY')), true);
+    assert.equal(isTransientFsLockError(makeTransientErr('EPERM')), true);
+    assert.equal(isTransientFsLockError(makeTransientErr('EACCES')), true);
+    assert.equal(isTransientFsLockError(makeTransientErr('EMFILE')), true);
+    assert.equal(isTransientFsLockError(makeTransientErr('ENOENT')), false);
+
+    // 1. removePathWithRetries recovers from ENOTEMPTY on rm + clears read-only + skips junction target
+    const rmCaseDir = path.join(root, 'rm-case');
+    const externalTarget = path.join(root, 'external-untouched');
+    fs.mkdirSync(externalTarget, { recursive: true });
+    fs.writeFileSync(path.join(externalTarget, 'keep.txt'), 'safe', 'utf8');
+    fs.mkdirSync(path.join(rmCaseDir, '.github', 'workflows'), { recursive: true });
+    const roFile = path.join(rmCaseDir, '.github', 'workflows', 'ci.yml');
+    fs.writeFileSync(roFile, 'name: ci\n', 'utf8');
+    fs.chmodSync(roFile, 0o444);
+    const linkInside = path.join(rmCaseDir, '.github', 'ext-link');
+    fs.symlinkSync(externalTarget, linkInside, linkType);
+
+    let rmCalls = 0;
+    let rmdirEnoteRemaining = 1;
+    const fakeRmFsPromises = {
+      lstat: (p) => fs.promises.lstat(p),
+      readdir: (p) => fs.promises.readdir(p),
+      chmod: (p, m) => fs.promises.chmod(p, m),
+      unlink: (p) => fs.promises.unlink(p),
+      rmdir: async (p) => {
+        if (rmdirEnoteRemaining > 0 && path.basename(p) === '.github') {
+          rmdirEnoteRemaining -= 1;
+          throw makeTransientErr('ENOTEMPTY');
+        }
+        return fs.promises.rmdir(p);
+      },
+      rm: async () => {
+        rmCalls += 1;
+        throw makeTransientErr('ENOTEMPTY');
+      },
+    };
+    await removePathWithRetries(path.join(rmCaseDir, '.github'), {
+      fsPromises: fakeRmFsPromises,
+      maxRetries: 1,
+      retryDelayMs: 5,
+      bottomUpDelaysMs: [5, 5],
+    });
+    assert.equal(rmCalls, 1);
+    assert.equal(fs.existsSync(path.join(rmCaseDir, '.github')), false);
+    assert.equal(fs.readFileSync(path.join(externalTarget, 'keep.txt'), 'utf8'), 'safe');
+
+    // Symlink/junction passed directly to removePathWithRetries only unlinks the link
+    const directLink = path.join(root, 'direct-junction');
+    fs.symlinkSync(externalTarget, directLink, linkType);
+    await removePathWithRetries(directLink);
+    assert.equal(fs.existsSync(directLink), false);
+    assert.equal(fs.readFileSync(path.join(externalTarget, 'keep.txt'), 'utf8'), 'safe');
+
+    // Non-transient error in rm rethrows without falling through
+    await assert.rejects(
+      () =>
+        removePathWithRetries(rmCaseDir, {
+          fsPromises: {
+            lstat: (p) => fs.promises.lstat(p),
+            rm: async () => {
+              throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
+            },
+          },
+        }),
+      (err) => err && err.code === 'EINVAL'
+    );
+
+    // 2. renamePathWithRetries retries transient EBUSY and fails fast on EINVAL
+    const renSrc = path.join(root, 'ren-src.txt');
+    const renDst = path.join(root, 'ren-dst.txt');
+    fs.writeFileSync(renSrc, 'hello', 'utf8');
+    let renameAttempts = 0;
+    await renamePathWithRetries(renSrc, renDst, {
+      fsPromises: {
+        rename: async (s, d) => {
+          renameAttempts += 1;
+          if (renameAttempts < 3) throw makeTransientErr('EBUSY');
+          return fs.promises.rename(s, d);
+        },
+      },
+      retryDelaysMs: [5, 5, 5],
+    });
+    assert.equal(renameAttempts, 3);
+    assert.equal(fs.readFileSync(renDst, 'utf8'), 'hello');
+    await assert.rejects(
+      () =>
+        renamePathWithRetries(renDst, path.join(root, 'never.txt'), {
+          fsPromises: {
+            rename: async () => {
+              throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+            },
+          },
+          retryDelaysMs: [5],
+        }),
+      (err) => err && err.code === 'EXDEV'
+    );
+
+    // 3. writeAtomicUtf8File retries transient EBUSY rename
+    let syncRenameCount = 0;
+    const atomicTarget = path.join(root, 'atomic-manifest.json');
+    writeAtomicUtf8File(atomicTarget, '{"ok":true}\n', {
+      fsSync: {
+        ...fs,
+        renameSync: (s, d) => {
+          syncRenameCount += 1;
+          if (syncRenameCount < 2) throw makeTransientErr('EBUSY');
+          return fs.renameSync(s, d);
+        },
+      },
+    });
+    assert.equal(syncRenameCount, 2);
+    assert.equal(fs.readFileSync(atomicTarget, 'utf8'), '{"ok":true}\n');
+
+    // 4. syncPluginDirectoryPreservingData happy-path atomic swap + stale temp sweep + preserves data/
+    const pluginsParent = path.join(root, 'plugins');
+    const targetPlugin = path.join(pluginsParent, 'ko-thought-translator');
+    fs.mkdirSync(path.join(targetPlugin, '.github', 'workflows'), { recursive: true });
+    fs.mkdirSync(path.join(targetPlugin, 'node_modules', 'pkg'), { recursive: true });
+    fs.mkdirSync(path.join(targetPlugin, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(targetPlugin, '.github', 'workflows', 'ci.yml'), 'old', 'utf8');
+    fs.writeFileSync(path.join(targetPlugin, 'node_modules', 'pkg', 'index.js'), 'old', 'utf8');
+    fs.writeFileSync(path.join(targetPlugin, 'data', 'user-config.json'), '{"lang":"ko"}', 'utf8');
+    fs.writeFileSync(path.join(targetPlugin, 'index.js'), 'v330', 'utf8');
+
+    // Plant stale leftover temp dirs from a simulated crash
+    const staleStage = path.join(pluginsParent, '.ko-thought-translator.extenra-stage.old');
+    const staleBak = path.join(pluginsParent, '.ko-thought-translator.extenra-bak.old');
+    fs.mkdirSync(staleStage, { recursive: true });
+    fs.mkdirSync(staleBak, { recursive: true });
+
+    const stagedV340 = path.join(root, 'staged-v340');
+    fs.mkdirSync(path.join(stagedV340, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(stagedV340, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(stagedV340, 'dist', 'renderer.js'), 'v340', 'utf8');
+    fs.writeFileSync(path.join(stagedV340, 'data', 'default.json'), '{"should":"be-overridden"}', 'utf8');
+    fs.writeFileSync(path.join(stagedV340, 'addon-manifest.v3.json'), '{"version":"3.4.0"}', 'utf8');
+
+    const swapRes = await syncPluginDirectoryPreservingData(stagedV340, targetPlugin);
+    assert.equal(swapRes.mode, 'atomic-swap');
+    assert.equal(swapRes.backupCleaned, true);
+    assert.equal(fs.existsSync(staleStage), false);
+    assert.equal(fs.existsSync(staleBak), false);
+    assert.equal(fs.existsSync(path.join(targetPlugin, '.github')), false);
+    assert.equal(fs.existsSync(path.join(targetPlugin, 'node_modules')), false);
+    assert.equal(fs.existsSync(path.join(targetPlugin, 'index.js')), false);
+    assert.equal(fs.readFileSync(path.join(targetPlugin, 'dist', 'renderer.js'), 'utf8'), 'v340');
+    assert.equal(fs.readFileSync(path.join(targetPlugin, 'data', 'user-config.json'), 'utf8'), '{"lang":"ko"}');
+
+    // 5. Rollback on second rename failure restores original plugin completely
+    const stagedV350 = path.join(root, 'staged-v350');
+    fs.mkdirSync(stagedV350, { recursive: true });
+    fs.writeFileSync(path.join(stagedV350, 'index.js'), 'v350', 'utf8');
+    let secondRenameSeen = 0;
+    await assert.rejects(
+      () =>
+        syncPluginDirectoryPreservingData(stagedV350, targetPlugin, {
+          fsPromises: {
+            ...fs.promises,
+            rename: async (s, d) => {
+              secondRenameSeen += 1;
+              if (secondRenameSeen === 2) {
+                throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+              }
+              return fs.promises.rename(s, d);
+            },
+          },
+        }),
+      (err) => err && err.code === 'EXDEV'
+    );
+    assert.equal(fs.readFileSync(path.join(targetPlugin, 'dist', 'renderer.js'), 'utf8'), 'v340');
+    assert.equal(fs.readFileSync(path.join(targetPlugin, 'data', 'user-config.json'), 'utf8'), '{"lang":"ko"}');
+
+    // 6. Windows directory-lock fallback: rename(target -> backup) throws EPERM; in-place copy-first + prune ENOTEMPTY retry succeeds
+    const lockPlugin = path.join(pluginsParent, 'locked-plugin');
+    fs.mkdirSync(path.join(lockPlugin, '.github', 'workflows'), { recursive: true });
+    fs.mkdirSync(path.join(lockPlugin, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(lockPlugin, 'data'), { recursive: true });
+    const roOldDist = path.join(lockPlugin, 'dist', 'renderer.js');
+    fs.writeFileSync(roOldDist, 'old-renderer', 'utf8');
+    fs.chmodSync(roOldDist, 0o444);
+    fs.writeFileSync(path.join(lockPlugin, '.github', 'workflows', 'release.yml'), 'old-ci', 'utf8');
+    fs.writeFileSync(path.join(lockPlugin, 'data', 'prefs.json'), '{"keep":1}', 'utf8');
+
+    let rmDotGithubAttempts = 0;
+    const fallbackRes = await syncPluginDirectoryPreservingData(stagedV340, lockPlugin, {
+      fsPromises: {
+        ...fs.promises,
+        rename: async () => {
+          throw makeTransientErr('EPERM');
+        },
+        rm: async (p, o) => {
+          if (path.basename(p) === '.github') {
+            rmDotGithubAttempts += 1;
+            if (rmDotGithubAttempts < 2) throw makeTransientErr('ENOTEMPTY');
+          }
+          return fs.promises.rm(p, o);
+        },
+      },
+    });
+    assert.equal(fallbackRes.mode, 'in-place-fallback');
+    assert.ok(rmDotGithubAttempts >= 1);
+    assert.equal(fs.existsSync(path.join(lockPlugin, '.github')), false);
+    assert.equal(fs.readFileSync(path.join(lockPlugin, 'dist', 'renderer.js'), 'utf8'), 'v340');
+    assert.equal(fs.readFileSync(path.join(lockPlugin, 'data', 'prefs.json'), 'utf8'), '{"keep":1}');
+
+    // 7. Backup cleanup failure after successful swap neutralizes backup manifests and succeeds
+    const bakFailPlugin = path.join(pluginsParent, 'bak-fail-plugin');
+    fs.mkdirSync(bakFailPlugin, { recursive: true });
+    fs.writeFileSync(path.join(bakFailPlugin, 'plugin.json'), '{"id":"bak-fail"}', 'utf8');
+    fs.writeFileSync(path.join(bakFailPlugin, 'addon-manifest.v3.json'), '{"version":"1.0.0"}', 'utf8');
+    let capturedBackupDir = null;
+    const bakFailRes = await syncPluginDirectoryPreservingData(stagedV340, bakFailPlugin, {
+      fsPromises: {
+        ...fs.promises,
+        rename: async (s, d) => {
+          if (d.includes('.extenra-bak.')) capturedBackupDir = d;
+          return fs.promises.rename(s, d);
+        },
+        rm: async (p, o) => {
+          if (p.includes('.extenra-bak.')) throw makeTransientErr('EBUSY');
+          return fs.promises.rm(p, o);
+        },
+        rmdir: async (p) => {
+          if (p.includes('.extenra-bak.')) throw makeTransientErr('EBUSY');
+          return fs.promises.rmdir(p);
+        },
+      },
+    });
+    assert.equal(bakFailRes.mode, 'atomic-swap');
+    assert.equal(bakFailRes.backupCleaned, false);
+    assert.ok(capturedBackupDir && fs.existsSync(capturedBackupDir));
+    assert.equal(fs.existsSync(path.join(capturedBackupDir, 'plugin.json')), false);
+    assert.equal(fs.existsSync(path.join(capturedBackupDir, 'addon-manifest.v3.json')), false);
+
+    // 8. Fresh atomic install + symlink/junction rejection
+    const freshPlugin = path.join(pluginsParent, 'fresh-plugin');
+    const freshRes = await syncPluginDirectoryPreservingData(stagedV340, freshPlugin);
+    assert.equal(freshRes.mode, 'fresh-atomic');
+    assert.equal(fs.readFileSync(path.join(freshPlugin, 'dist', 'renderer.js'), 'utf8'), 'v340');
+
+    const juncPlugin = path.join(pluginsParent, 'junc-plugin');
+    fs.symlinkSync(externalTarget, juncPlugin, linkType);
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(stagedV340, juncPlugin),
+      /ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/
+    );
+
+    const juncDataPlugin = path.join(pluginsParent, 'junc-data-plugin');
+    fs.mkdirSync(juncDataPlugin, { recursive: true });
+    fs.symlinkSync(externalTarget, path.join(juncDataPlugin, 'data'), linkType);
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(stagedV340, juncDataPlugin),
+      /ERR_SYMLINK_NOT_ALLOWED/
+    );
+    assert.equal(fs.readFileSync(path.join(externalTarget, 'keep.txt'), 'utf8'), 'safe');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
