@@ -901,6 +901,24 @@ function createRemoteHostTransport({
     return res.data;
   }
 
+  async function resolveNetPort(pluginId, target) {
+    if (!connected) return { ok: false, target: String(target || ''), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    const res = await requestJson('POST', '/v1/net/port-resolve', { pluginId, target });
+    if (!res.ok || !res.data) {
+      return { ok: false, target: String(target || ''), reason: res.reason || 'ERR_REMOTE_PORT_RESOLVE_FAILED' };
+    }
+    return res.data;
+  }
+
+  async function listNetPorts(pluginId) {
+    if (!connected) return { ok: false, ports: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    const res = await requestJson('POST', '/v1/net/port-list', { pluginId });
+    if (!res.ok || !res.data) {
+      return { ok: false, ports: [], reason: res.reason || 'ERR_REMOTE_PORT_LIST_FAILED' };
+    }
+    return res.data;
+  }
+
   async function secretsSet(pluginId, key, value) {
     if (!connected) return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
     const res = await requestJson('POST', '/v1/secrets/set', { pluginId, key, value });
@@ -971,6 +989,8 @@ function createRemoteHostTransport({
     listConfigBackups,
     restoreConfigBackup,
     netFetch,
+    resolveNetPort,
+    listNetPorts,
     secretsSet,
     secretsGet,
     secretsHas,

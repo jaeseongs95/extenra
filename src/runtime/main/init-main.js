@@ -25,6 +25,13 @@ const { DEFAULT_HOST_PREFS_FILENAME, createHostAdminService } = require('./host-
 const { createRendererInjector } = require('./renderer-injector');
 const { createUpdateSurvivalHook } = require('./update-survival-hook');
 const { createNetFetchBroker } = require('./net-fetch-broker');
+const { createLoopbackPortAllocator } = require('./loopback-port-allocator');
+const {
+  PORT_ALLOCATIONS_FILENAME,
+  PORT_HEADER_TARGET,
+  PORT_HEADER_LEASE_ID,
+  PORT_HEADER_LEASE_TOKEN,
+} = require('../../core/port-allocation-policy');
 const { DEFAULT_SECRETS_VAULT_FILENAME, createSecretsVault } = require('./secrets-vault');
 const { createPluginStorageStore } = require('./plugin-storage-store');
 const { DEFAULT_REMOTE_BRIDGE_FILENAME, createRemoteBridgeServer } = require('./remote-bridge-server');
@@ -161,16 +168,37 @@ function createHostRuntimeController(cfg, deps = {}) {
     recordDiag,
   });
 
+  const settingsDataDir =
+    cfg.settingsDataDir || (cfg.addonsDir ? path.dirname(path.resolve(cfg.addonsDir)) : null);
+  let remoteBridgeServerRef = null;
+  const portAllocator = createLoopbackPortAllocator({
+    hostDataDir: settingsDataDir,
+    namedLoopbackTargets:
+      profile.namedLoopbackTargets && typeof profile.namedLoopbackTargets === 'object'
+        ? profile.namedLoopbackTargets
+        : {},
+    getExtraDeniedPorts: () => {
+      const extra = [];
+      if (remoteBridgeServerRef && typeof remoteBridgeServerRef.getStatus === 'function') {
+        const st = remoteBridgeServerRef.getStatus();
+        if (st && Number.isInteger(st.port)) extra.push(st.port);
+        if (st && Number.isInteger(st.listeningPort)) extra.push(st.listeningPort);
+      }
+      return extra;
+    },
+    probePortFn: deps.probeLoopbackPort,
+    recordDiag,
+  });
+
   const mainHookRunner = createMainHookRunner({
     pluginsRootDir: cfg.pluginsRootDir,
     strictTrustPolicy,
     mainHookTimeoutMs: cfg.mainHookTimeoutMs || 5000,
     recordDiag,
     lifecycleStates,
+    portAllocator,
   });
 
-  const settingsDataDir =
-    cfg.settingsDataDir || (cfg.addonsDir ? path.dirname(path.resolve(cfg.addonsDir)) : null);
   const remoteBridgeConfigPath =
     cfg.remoteBridgeConfigPath ||
     (settingsDataDir ? path.join(settingsDataDir, DEFAULT_REMOTE_BRIDGE_FILENAME) : null);
@@ -200,6 +228,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     hostPrefsPath,
     cfg.remotePrefsPath || (settingsDataDir ? path.join(settingsDataDir, 'remote-preferences.json') : null),
     settingsDataDir ? path.join(settingsDataDir, 'host-cli.json') : null,
+    settingsDataDir ? path.join(settingsDataDir, PORT_ALLOCATIONS_FILENAME) : null,
   ].filter(Boolean);
 
   const secretsVault = createSecretsVault({
@@ -232,7 +261,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.8.4',
+    hostVersion: cfg.hostVersion || '3.9.0',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -300,6 +329,16 @@ function createHostRuntimeController(cfg, deps = {}) {
         : {},
     // SEC-07: Dynamic loopback ports and user-approved HTTPS hosts are read strictly
     // from host-owned host-preferences.json (never from plugin-writable settingsBridge).
+    resolveNamedLoopbackTargets: (binding) => portAllocator.getNamedTargetPortMapForPlugin(binding),
+    resolveLoopbackLeaseHeaders: (binding, port) => {
+      const lease = portAllocator.resolveLeaseForPort(binding, port);
+      if (!lease) return null;
+      return {
+        [PORT_HEADER_TARGET]: lease.target,
+        [PORT_HEADER_LEASE_ID]: lease.leaseId,
+        [PORT_HEADER_LEASE_TOKEN]: lease.leaseToken,
+      };
+    },
     resolveDynamicLoopbackPorts: (binding) => {
       if (!binding || !binding.allowLoopback || typeof binding.pluginId !== 'string') return [];
       const declared = Array.isArray(binding.localLoopback) ? binding.localLoopback : [];
@@ -341,10 +380,12 @@ function createHostRuntimeController(cfg, deps = {}) {
     settingsBridge,
     configBridge,
     netFetchBroker,
+    portAllocator,
     secretsVault,
     httpModule: deps.bridgeHttpModule,
     recordDiag,
   });
+  remoteBridgeServerRef = remoteBridgeServer;
 
   let writeClipboardText = null;
   if (typeof deps.writeClipboardText === 'function') {
@@ -354,7 +395,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.8.4',
+    hostVersion: cfg.hostVersion || '3.9.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir: cfg.addonsDir,
@@ -865,6 +906,52 @@ function createHostRuntimeController(cfg, deps = {}) {
         return { ok: true, aborted: netFetchBroker.abortRequest(requestId) };
       });
 
+      function resolveVerifiedLoopbackNetContext(ev, payload, extraFailure = {}) {
+        const verified = verifyClaimedIpcPayload(ev, payload, extraFailure);
+        if (!verified.ok) return verified;
+        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+        if (!pluginId) {
+          return { ok: false, error: { ok: false, reason: 'ERR_INVALID_PAYLOAD', ...extraFailure } };
+        }
+        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+        const binding = wcId !== null ? rendererInjector.getPluginNetBinding(wcId, pluginId) : null;
+        if (!binding) {
+          return { ok: false, error: { ok: false, reason: 'ERR_NET_NOT_DECLARED', ...extraFailure } };
+        }
+        if (binding.allowLoopback !== true) {
+          return { ok: false, error: { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED', ...extraFailure } };
+        }
+        return { ok: true, binding };
+      }
+
+      ipcMain.handle(IPC_CHANNELS.NET_PORT_RESOLVE, (ev, payload) => {
+        const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
+        if (!ctx.ok) return ctx.error;
+        return portAllocator.resolveForPlugin(ctx.binding, payload.target, { includeToken: false });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.NET_PORT_ALLOCATE, (ev, payload) => {
+        const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
+        if (!ctx.ok) return ctx.error;
+        const opts = payload.options && typeof payload.options === 'object' ? payload.options : {};
+        return portAllocator.allocateForPlugin(ctx.binding, payload.target, {
+          forceRotate: Boolean(payload.forceRotate || opts.forceRotate),
+          includeToken: false,
+        });
+      });
+
+      ipcMain.handle(IPC_CHANNELS.NET_PORT_RELEASE, (ev, payload) => {
+        const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { released: false });
+        if (!ctx.ok) return ctx.error;
+        return portAllocator.releaseForPlugin(ctx.binding, payload.target);
+      });
+
+      ipcMain.handle(IPC_CHANNELS.NET_PORT_LIST, (ev, payload) => {
+        const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { ports: [] });
+        if (!ctx.ok) return ctx.error;
+        return portAllocator.listForPlugin(ctx.binding, { includeToken: false });
+      });
+
       ipcMain.handle(IPC_CHANNELS.CLIPBOARD_WRITE, (ev, payload) => {
         const verified = verifyClaimedIpcPayload(ev, payload);
         if (!verified.ok) return verified.error;
@@ -1042,9 +1129,16 @@ function createHostRuntimeController(cfg, deps = {}) {
   let disposed = false;
   let initialMainHookReconcileScheduled = false;
 
-  function runMainHookReconcile() {
+  async function runMainHookReconcile() {
     initialMainHookReconcileScheduled = true;
-    return mainHookRunner.reconcile(planCurrentAddons().active, readCurrentPolicy());
+    const active = planCurrentAddons().active;
+    const policy = readCurrentPolicy();
+    try {
+      await portAllocator.reconcileActiveAddons(active, policy, { strictTrustPolicy });
+    } catch (err) {
+      recordDiag('warn', 'PORT_ALLOC_RECONCILE_ERR', err && err.message ? err.message : String(err));
+    }
+    return mainHookRunner.reconcile(active, policy);
   }
 
   function start() {
@@ -1090,9 +1184,13 @@ function createHostRuntimeController(cfg, deps = {}) {
         updateSurvivalHook.dispose();
         settingsBridge.dispose();
         portalArbiter.dispose();
-        Promise.resolve(mainHookRunner.disposeAll()).catch((err) => {
-          recordDiag('warn', 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
-        });
+        Promise.resolve(mainHookRunner.disposeAll())
+          .catch((err) => {
+            recordDiag('warn', 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
+          })
+          .finally(() => {
+            portAllocator.dispose();
+          });
       });
     }
 
@@ -1113,6 +1211,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     getConfigBridgeStatus: () => configBridge.getStatus(),
     getSecretsVaultStatus: () => secretsVault.getStatus(),
     getPluginStorageStatus: () => pluginStorageStore.getStatus(),
+    getPortAllocatorStatus: () => portAllocator.getStatus(),
     getRemoteBridgeStatus: (opts) => remoteBridgeServer.getStatus(opts),
     configureRemoteBridge: (patch) => hostAdminService.configureRemoteBridge(patch),
     rotateRemoteBridgeToken: () => hostAdminService.rotateRemoteBridgeToken(),
@@ -1142,7 +1241,10 @@ function createHostRuntimeController(cfg, deps = {}) {
       settingsBridge.dispose();
       portalArbiter.dispose();
       const hooksDone = Promise.resolve(mainHookRunner.disposeAll());
-      return Promise.all([bridgeDone, hooksDone]).then(([, hookResult]) => hookResult);
+      return Promise.all([bridgeDone, hooksDone]).then(([, hookResult]) => {
+        portAllocator.dispose();
+        return hookResult;
+      });
     },
   });
 

@@ -42,13 +42,14 @@ function createMainHookRunner({
   pluginsRootDir,
   strictTrustPolicy = true,
   mainHookTimeoutMs = 5000,
+  portAllocator = null,
   recordDiag = () => {},
   lifecycleStates = new Map(),
 } = {}) {
   const activeHooks = new Map(); // pluginId -> { dispose, disposers, disposed, state }
   let opChain = Promise.resolve();
 
-  function createLeastPrivilegeBroker(pluginId, record) {
+  function createLeastPrivilegeBroker(pluginId, record, netBinding = null) {
     const assertNotDisposed = () => {
       if (record.disposed) {
         throw new Error(`ERR_MAIN_HOOK_BROKER_DISPOSED:${pluginId}`);
@@ -59,7 +60,7 @@ function createMainHookRunner({
         throw new Error(`ERR_MAIN_HOOK_BROKER_DISPOSED:${pluginId}`);
       }
     };
-    return Object.freeze({
+    const brokerObj = {
       pluginId,
       log(level, message) {
         assertNotDisposed();
@@ -72,7 +73,31 @@ function createMainHookRunner({
       isDisposed() {
         return Boolean(record.disposed || record.disposing);
       },
-    });
+    };
+    if (portAllocator && netBinding) {
+      brokerObj.ports = Object.freeze({
+        allocate(target, opts) {
+          assertNotDisposed();
+          return portAllocator.allocateForPlugin(netBinding, target, {
+            ...(opts && typeof opts === 'object' ? opts : {}),
+            includeToken: true,
+          });
+        },
+        resolve(target) {
+          assertNotDisposed();
+          return portAllocator.resolveForPlugin(netBinding, target, { includeToken: true });
+        },
+        release(target) {
+          assertNotDisposed();
+          return portAllocator.releaseForPlugin(netBinding, target);
+        },
+        list() {
+          assertNotDisposed();
+          return portAllocator.listForPlugin(netBinding, { includeToken: true });
+        },
+      });
+    }
+    return Object.freeze(brokerObj);
   }
 
   async function disposePluginHook(pluginId) {
@@ -94,6 +119,11 @@ function createMainHookRunner({
     }
     rec.disposed = true;
     activeHooks.delete(pluginId);
+    if (portAllocator && typeof portAllocator.releaseAllForPlugin === 'function') {
+      try {
+        await portAllocator.releaseAllForPlugin(pluginId);
+      } catch (_relErr) {}
+    }
     lifecycleStates.set(pluginId, LIFECYCLE_STATES.DISPOSED);
   }
 
@@ -115,7 +145,24 @@ function createMainHookRunner({
     }
 
     const record = { dispose: null, disposers: [], disposed: false };
-    const broker = createLeastPrivilegeBroker(pluginId, record);
+    const netPerm =
+      addon.manifest &&
+      addon.manifest.permissions &&
+      typeof addon.manifest.permissions === 'object' &&
+      addon.manifest.permissions.net &&
+      typeof addon.manifest.permissions.net === 'object'
+        ? addon.manifest.permissions.net
+        : null;
+    const localLoopback = netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
+    const isTrusted = loaded.effectiveTrustLevel
+      ? loaded.effectiveTrustLevel === 'trusted'
+      : Boolean(addon.manifest && addon.manifest.trustLevel === 'trusted');
+    const netBinding = {
+      pluginId,
+      allowLoopback: Boolean(isTrusted && localLoopback.length > 0),
+      localLoopback,
+    };
+    const broker = createLeastPrivilegeBroker(pluginId, record, netBinding);
     const exp = loaded.exports;
     const hookFn =
       typeof exp === 'function'

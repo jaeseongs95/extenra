@@ -53,6 +53,10 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'getRemoteBridgeStatus',
   'netFetch',
   'abortNetFetch',
+  'resolveNetPort',
+  'allocateNetPort',
+  'releaseNetPort',
+  'listNetPorts',
   'writeClipboardText',
   'openExternal',
   'secretsSet',
@@ -138,6 +142,10 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
   const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
   const fnAbortNetFetch = typeof candidate.abortNetFetch === 'function' ? candidate.abortNetFetch : null;
+  const fnResolveNetPort = typeof candidate.resolveNetPort === 'function' ? candidate.resolveNetPort : null;
+  const fnAllocateNetPort = typeof candidate.allocateNetPort === 'function' ? candidate.allocateNetPort : null;
+  const fnReleaseNetPort = typeof candidate.releaseNetPort === 'function' ? candidate.releaseNetPort : null;
+  const fnListNetPorts = typeof candidate.listNetPorts === 'function' ? candidate.listNetPorts : null;
   const fnWriteClipboardText = typeof candidate.writeClipboardText === 'function' ? candidate.writeClipboardText : null;
   const fnOpenExternal = typeof candidate.openExternal === 'function' ? candidate.openExternal : null;
   const fnSecretsSet = typeof candidate.secretsSet === 'function' ? candidate.secretsSet : null;
@@ -305,6 +313,26 @@ function wrapHostBridgePort(candidate) {
   if (fnAbortNetFetch) {
     wrapped.abortNetFetch = function abortNetFetch(requestId) {
       return _ReflectApply(fnAbortNetFetch, candidate, [requestId]);
+    };
+  }
+  if (fnResolveNetPort) {
+    wrapped.resolveNetPort = function resolveNetPort(pluginId, target) {
+      return _ReflectApply(fnResolveNetPort, candidate, [pluginId, target]);
+    };
+  }
+  if (fnAllocateNetPort) {
+    wrapped.allocateNetPort = function allocateNetPort(pluginId, target, opts) {
+      return _ReflectApply(fnAllocateNetPort, candidate, [pluginId, target, opts]);
+    };
+  }
+  if (fnReleaseNetPort) {
+    wrapped.releaseNetPort = function releaseNetPort(pluginId, target) {
+      return _ReflectApply(fnReleaseNetPort, candidate, [pluginId, target]);
+    };
+  }
+  if (fnListNetPorts) {
+    wrapped.listNetPorts = function listNetPorts(pluginId) {
+      return _ReflectApply(fnListNetPorts, candidate, [pluginId]);
     };
   }
   if (fnWriteClipboardText) {

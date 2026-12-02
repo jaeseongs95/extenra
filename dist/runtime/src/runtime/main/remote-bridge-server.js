@@ -510,6 +510,7 @@ function createRemoteBridgeServer({
   settingsBridge = null,
   configBridge = null,
   netFetchBroker = null,
+  portAllocator = null,
   secretsVault = null,
   httpModule = http,
   recordDiag = () => {},
@@ -1054,6 +1055,35 @@ function createRemoteBridgeServer({
         body: payload.body,
         timeoutMs: payload.timeoutMs,
       });
+      writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      return;
+    }
+
+    if (pathname === '/v1/net/port-resolve' || pathname === '/v1/net/port-list') {
+      if (!portAllocator) {
+        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }, allowedCorsOrigin);
+        return;
+      }
+      const verified = resolveVerifiedPlugin(payload.pluginId);
+      if (!verified.ok) {
+        writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
+        return;
+      }
+      if (!verified.netBinding || verified.netBinding.allowLoopback !== true) {
+        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }, allowedCorsOrigin);
+        return;
+      }
+      if (pathname === '/v1/net/port-list') {
+        const result = await portAllocator.listForPlugin(verified.netBinding, { includeToken: false });
+        writeJsonResponse(res, 200, result, allowedCorsOrigin);
+        return;
+      }
+      const target = typeof payload.target === 'string' ? payload.target.trim() : '';
+      if (!target) {
+        writeJsonResponse(res, 400, { ok: false, reason: 'ERR_PORT_TARGET_INVALID' }, allowedCorsOrigin);
+        return;
+      }
+      const result = await portAllocator.resolveForPlugin(verified.netBinding, target, { includeToken: false });
       writeJsonResponse(res, 200, result, allowedCorsOrigin);
       return;
     }
