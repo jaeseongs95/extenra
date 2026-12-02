@@ -940,3 +940,166 @@ test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignm
   assert.equal(acquireExclusiveLockDetailed('').ok, false);
   assert.throws(() => writeAtomicSync('CON', 'x'), /ERR_ATOMIC_WRITE_UNSAFE_PATH/);
 });
+
+test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/missing remote netBridge, freezePortResult edges, & AST/fallback boundaries', async (t) => {
+  const tmpDir = makeTmp('extenra-v392-edge12-');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const eaccesFs = {
+    lstatSync() {
+      const e = new Error('EACCES');
+      e.code = 'EACCES';
+      throw e;
+    },
+    realpathSync: fs.realpathSync,
+    readFileSync: fs.readFileSync,
+    mkdirSync: fs.mkdirSync,
+    writeFileSync: fs.writeFileSync,
+    renameSync: fs.renameSync,
+    unlinkSync: fs.unlinkSync,
+  };
+
+  // 1. settings-bridge.js: stat error fails closed with transient EACCES classification
+  const sbReadErr = readSettingsFileSnapshot(tmpDir, { fileName: 'cfg.json', maxBytes: 4096 }, { fsImpl: eaccesFs });
+  assert.equal(sbReadErr.status, 'error');
+  assert.equal(sbReadErr.reason, 'ERR_SETTINGS_STAT_FAILED');
+  assert.equal(sbReadErr.transient, true);
+  const sbWriteErr = writeSettingsFileSnapshot(tmpDir, { fileName: 'cfg.json', maxBytes: 4096 }, '{"a":1}', { fsImpl: eaccesFs });
+  assert.equal(sbWriteErr.ok, false);
+  assert.equal(sbWriteErr.reason, 'ERR_SETTINGS_STAT_FAILED');
+
+  // 2. config-bridge.js: lstat EACCES & unsafe backupDir fail closed
+  const cfgPath = path.join(tmpDir, 'app.json');
+  fs.writeFileSync(cfgPath, '{"a":1}', 'utf8');
+  const cfgStatFail = createConfigBridge({
+    configScopes: {
+      'test:stat': { kind: 'file', access: 'rw', path: cfgPath, maxBytes: 4096 },
+      'test:badbak': { kind: 'file', access: 'rw', path: cfgPath, backupDir: '\\\\127.0.0.1\\share\\bak', maxBytes: 4096 },
+    },
+    fsImpl: eaccesFs,
+  });
+  const cfgBinding = {
+    pluginId: 'cfg-stat',
+    scopes: [
+      { scopeId: 'test:stat', access: 'rw' },
+      { scopeId: 'test:badbak', access: 'rw' },
+    ],
+  };
+  assert.equal(cfgStatFail.readScopeForPlugin('cfg-stat', cfgBinding, 'test:stat').reason, 'ERR_CONFIG_STAT_FAILED');
+  assert.equal(cfgStatFail.writeScopeForPlugin('cfg-stat', cfgBinding, 'test:badbak', '{"a":2}').reason, 'ERR_CONFIG_UNSAFE_PATH');
+
+  // 3. remote-bootstrap.js: missing transport methods & disposed bridge fail closed for resolveNetPort/listNetPorts
+  const fakeWin = {
+    location: { origin: 'https://antigravity.google.com', href: 'https://antigravity.google.com/' },
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout,
+    clearTimeout,
+  };
+  const fakeDoc = makeFakeRemoteDoc(fakeWin);
+  fakeWin.document = fakeDoc;
+  let unavailCtx = null;
+  let capturedSwappableBridge = null;
+  const rawKernel = createRendererKernel();
+  const kernel = {
+    ...rawKernel,
+    boot(bootOpts) {
+      if (bootOpts && bootOpts.hostBridge) {
+        capturedSwappableBridge = bootOpts.hostBridge;
+      }
+      return rawKernel.boot(bootOpts);
+    },
+  };
+  const bootUnavail = await bootRemoteWebHost({
+    doc: fakeDoc,
+    win: fakeWin,
+    kernel,
+    mountDrawer: false,
+    profile: {
+      id: 'remote-v392-unavail',
+      remoteProfileId: 'remote-v392-unavail',
+      patchMarker: 'REMOTE_V392_U',
+      allowedOrigins: ['https://antigravity.google.com'],
+      supportedCapabilities: ['renderer', 'net'],
+      hostVersion: '3.9.2',
+      drawersDefaultClosed: true,
+    },
+    remoteTransport: {
+      isConnected: () => true,
+      getStatus: () => ({ connected: true, configured: true, activePlugins: ['remote-unavail'] }),
+    },
+    packedAddons: [
+      {
+        pluginMeta: {
+          pluginId: 'remote-unavail',
+          displayName: 'Remote Unavail',
+          version: '1.0.0',
+          apiVersion: 3,
+          sourceSchemaVersion: 3,
+          trustLevel: 'trusted',
+          permissions: { net: { httpsHosts: [], localLoopback: ['sidecar'], externalDynamic: false } },
+        },
+        run(ctx) {
+          unavailCtx = ctx;
+        },
+      },
+    ],
+  });
+  assert.equal(bootUnavail.ok, true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal((await unavailCtx.net.resolvePort('sidecar')).reason, 'ERR_REMOTE_HOST_NOT_CONNECTED');
+  assert.equal((await unavailCtx.net.listPorts()).reason, 'ERR_REMOTE_HOST_NOT_CONNECTED');
+  bootUnavail.controller.dispose();
+  assert.throws(() => unavailCtx.net.resolvePort('sidecar'), /ERR_PLUGIN_HANDLE_DISPOSED/);
+  assert.equal((await capturedSwappableBridge.resolveNetPort('remote-unavail', 'sidecar')).reason, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal((await capturedSwappableBridge.listNetPorts('remote-unavail')).reason, 'ERR_REMOTE_HOST_DISPOSED');
+
+  // 4. context-v3.js: freezePortResult handles null result & null entries in ports[]
+  const ctxEdge = createAddonContextV3({
+    pluginMeta: {
+      pluginId: 'edge-freeze',
+      displayName: 'Edge Freeze',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['net'],
+      permissions: { net: { localLoopback: ['sidecar'] } },
+    },
+    surface: 'desktop',
+    storageV3: { createPluginStorage: () => ({ get: () => null, set() {}, remove() {}, clear() {} }) },
+    themeAndI18n: { createThemeHandle: () => ({}), createI18nHandle: () => ({}) },
+    assertActive() {},
+    addDisposer() {},
+    disposeSelf() {},
+    runSafe: (fn) => fn(),
+    addManagedListener() {},
+    hostBridge: {
+      docGenId: 1,
+      profileId: 'antigravity',
+      netFetch: () => Promise.resolve({ ok: true, status: 200, bodyText: '' }),
+      resolveNetPort: () => Promise.resolve(null),
+      listNetPorts: () => Promise.resolve({ ok: true, ports: [null, { ok: true, target: 'sidecar', port: 48100 }], reason: null }),
+    },
+    doc: fakeDoc,
+    win: fakeWin,
+  });
+  const nullPortRes = await ctxEdge.net.resolvePort('sidecar');
+  assert.equal(nullPortRes.ok, false);
+  assert.equal(nullPortRes.reason, 'ERR_PORT_LEASE_UNAVAILABLE');
+  assert.equal(Object.hasOwn(nullPortRes, 'then'), true);
+  assert.equal(nullPortRes.then, undefined);
+  const mixedListRes = await ctxEdge.net.listPorts();
+  assert.equal(mixedListRes.ok, true);
+  assert.equal(mixedListRes.ports[0], null);
+  assert.equal(Object.isFrozen(mixedListRes.ports[1]), true);
+
+  // 5. packages/sdk/bin/ag-addon.js: block-closing const folding, nested Reflect destructuring, & non-document CallExpression.write
+  const noSemiDangerous = 'function f() { const k = "ev" + "al" } globalThis[k]("1")';
+  assert.equal(scanUnsafeSinksAst(noSemiDangerous).ok, false);
+  assert.equal(scanUnsafeSinksAst(noSemiDangerous, { forceFallback: true }).ok, false);
+
+  const nestedReflect = 'const { a: { get: rg } } = Reflect; rg(globalThis, "eval")';
+  assert.equal(scanUnsafeSinksAst(nestedReflect, { forceFallback: true }).ok, false);
+
+  const benignCallDoc = 'getDoc().write("ok")';
+  assert.equal(scanUnsafeSinksAst(benignCallDoc).ok, true);
+  assert.equal(scanUnsafeSinksAst(benignCallDoc, { forceFallback: true }).ok, true);
+});
