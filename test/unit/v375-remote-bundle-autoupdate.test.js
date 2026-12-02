@@ -206,14 +206,58 @@ test('TC-V375-AUTOUPD-02: bridge serves GET/HEAD /bundle/<bundleToken> with toke
       assert.match(scriptRes.body, /@version\s+3\.7\.4\.1796126000/);
       assert.ok(scriptRes.body.includes('REMOTE_BODY_V1'));
 
-      // 2. HEAD works without body and extension origin (moz-extension:) is accepted without ACAO
+      // 2. HEAD & GET & OPTIONS work for browser extension origins with exact ACAO reflection (no wildcard)
+      const mozOrigin = 'moz-extension://11112222-3333-4444-5555-666677778888';
       const headRes = await httpRequestRaw(secrets.bundleMetaUrl, {
         method: 'HEAD',
-        headers: { Origin: 'moz-extension://11112222-3333-4444-5555-666677778888' },
+        headers: { Origin: mozOrigin },
       });
       assert.equal(headRes.status, 200);
       assert.equal(headRes.body, '');
-      assert.equal(headRes.headers['access-control-allow-origin'], undefined);
+      assert.equal(headRes.headers['access-control-allow-origin'], mozOrigin);
+      assert.equal(headRes.headers.vary, 'Origin, Access-Control-Request-Private-Network');
+
+      // Edge Android Violentmonkey extension:// preflight OPTIONS + GET with cache-busting headers
+      const edgeExtOrigin = 'extension://eeagobfjdenkkddmbclomhibb';
+      const optRes = await httpRequestRaw(secrets.bundleMetaUrl, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: edgeExtOrigin,
+          'Access-Control-Request-Method': 'GET',
+          'Access-Control-Request-Headers': 'accept, cache-control, pragma',
+          'Access-Control-Request-Private-Network': 'true',
+        },
+      });
+      assert.equal(optRes.status, 204);
+      assert.equal(optRes.headers['access-control-allow-origin'], edgeExtOrigin);
+      assert.equal(optRes.headers['access-control-allow-methods'], 'GET, HEAD, OPTIONS');
+      assert.match(optRes.headers['access-control-allow-headers'], /Cache-Control/i);
+      assert.equal(optRes.headers['access-control-allow-private-network'], 'true');
+
+      const edgeGetRes = await httpRequestRaw(secrets.bundleMetaUrl, {
+        headers: { Origin: edgeExtOrigin, Accept: 'text/x-userscript-meta, */*', 'Cache-Control': 'no-cache' },
+      });
+      assert.equal(edgeGetRes.status, 200);
+      assert.equal(edgeGetRes.headers['access-control-allow-origin'], edgeExtOrigin);
+
+      const allowedWebGetRes = await httpRequestRaw(secrets.bundleMetaUrl, {
+        headers: { Origin: 'https://allowed.example.test' },
+      });
+      assert.equal(allowedWebGetRes.status, 200);
+      assert.equal(allowedWebGetRes.headers['access-control-allow-origin'], 'https://allowed.example.test');
+
+      // OPTIONS with wrong bundleToken fails closed with 404
+      const badOptTokRes = await httpRequestRaw(
+        `http://127.0.0.1:${started.port}/bundle/${'f'.repeat(64)}/${bundle.metaFile}`,
+        { method: 'OPTIONS', headers: { Origin: edgeExtOrigin } }
+      );
+      assert.equal(badOptTokRes.status, 404);
+
+      // Disallowed / malformed / null origins rejected with 403 on both OPTIONS and GET
+      for (const badOrig of ['null', 'extension://bad origin', 'https://attacker.example.com']) {
+        const rejOpt = await httpRequestRaw(secrets.bundleMetaUrl, { method: 'OPTIONS', headers: { Origin: badOrig } });
+        assert.equal(rejOpt.status, 403);
+      }
 
       // 3. Rebuilding bundle bumps mtime -> monotonic @version bump automatically
       makeFakeBundleDir(remoteDistDir, { version: '3.7.4', body: 'console.log("REMOTE_BODY_V2");\n' });
