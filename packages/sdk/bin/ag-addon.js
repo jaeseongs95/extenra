@@ -302,11 +302,6 @@ function extractMemberPropertyCandidates(node, constMap = null) {
   return [];
 }
 
-function extractMemberPropertyName(node, constMap = null) {
-  const cands = extractMemberPropertyCandidates(node, constMap);
-  return cands.length > 0 ? cands[0] : null;
-}
-
 function isDocumentNode(node, constMap = null) {
   if (!node || typeof node !== 'object') return false;
   if (node.type === 'Identifier' && node.name === 'document') return true;
@@ -367,11 +362,6 @@ function getCalleeMethodCandidates(callee, constMap = null) {
   if (effective.type === 'Identifier') return [effective.name];
   if (effective.type === 'MemberExpression') return extractMemberPropertyCandidates(effective, constMap);
   return [];
-}
-
-function getCalleeMethodName(callee, constMap = null) {
-  const cands = getCalleeMethodCandidates(callee, constMap);
-  return cands.length > 0 ? cands[0] : null;
 }
 
 function checkAstDomCallArgs(methodName, args, violations, constMap = null) {

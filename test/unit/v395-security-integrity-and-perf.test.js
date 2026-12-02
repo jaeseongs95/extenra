@@ -33,6 +33,7 @@ const { createElectronTrustPolicyPort } = require('../../src/adapters/electron/t
 const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
 const {
   isAllowedExternalNodePath,
+  verifyAsarReadyForPatch,
   readReconcileState,
   writeReconcileState,
 } = require('../../src/adapters/electron/update-reconciler');
@@ -577,6 +578,48 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
       ).reason,
       'ERR_RENDERER_SYMLINK_ESCAPE'
     );
+    assert.equal(
+      port.approvePlugin(
+        { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: '\\\\127.0.0.1\\share\\plugins', TRUST_POLICY_PATH: trustPolicyPath } },
+        'real-plug',
+        { pluginId: 'real-plug', entry: {} }
+      ).reason,
+      'ERR_PLUGIN_ROOT_UNSAFE_PATH'
+    );
+    const juncScriptDir = path.join(realPlug, 'junc-sub');
+    fs.symlinkSync(outsideDir, juncScriptDir, LINK_DIR_TYPE);
+    assert.equal(
+      port.approvePlugin(
+        { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+        'real-plug',
+        { pluginId: 'real-plug', entry: { rendererScript: 'junc-sub/renderer.js' } }
+      ).reason,
+      'ERR_RENDERER_SYMLINK_ESCAPE'
+    );
+    const dirPlugAsFile = path.join(pluginsRootDir, 'file-plug');
+    fs.writeFileSync(dirPlugAsFile, 'not-a-dir', 'utf8');
+    assert.equal(
+      port.approvePlugin(
+        { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+        'file-plug',
+        { pluginId: 'file-plug', entry: {} }
+      ).reason,
+      'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN'
+    );
+    try {
+      const linkRenderer = path.join(realPlug, 'link-renderer.js');
+      fs.symlinkSync(path.join(outsideDir, 'renderer.js'), linkRenderer, 'file');
+      assert.equal(
+        port.approvePlugin(
+          { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+          'real-plug',
+          { pluginId: 'real-plug', entry: { rendererScript: 'link-renderer.js' } }
+        ).reason,
+        'ERR_RENDERER_SYMLINK_ESCAPE'
+      );
+    } catch (err) {
+      if (!err || err.code !== 'EPERM') throw err;
+    }
 
     assert.throws(() => snapshotPluginBundleInMemory(juncPlug), /ERR_BUNDLE_SYMLINK_ESCAPE/);
     assert.throws(() => snapshotPluginBundleInMemory('\\\\127.0.0.1\\share\\evil-plug'), /ERR_BUNDLE_UNSAFE_PATH/);
@@ -588,7 +631,7 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
 // ============================================================================
 // TC-V395-06: update-reconciler & config-reader fs-safety enforcement
 // ============================================================================
-test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangling symlinks and prevent pre-mkdirSync writes', () => {
+test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangling symlinks and prevent pre-mkdirSync writes', async () => {
   const root = makeTmp('extenra-v395-rec-');
   try {
     const extTarget = path.join(root, 'external-bin');
@@ -612,6 +655,8 @@ test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangli
 
     const unsafeRead = readReconcileState(path.join(juncDir, 'state.json'));
     assert.deepEqual(unsafeRead.failedBySha256, {});
+    assert.equal(verifyAsarReadyForPatch(path.join(juncDir, 'app.asar')).reason, 'WAITING_FOR_ASAR_READABLE');
+    assert.equal(verifyAsarReadyForPatch('\\\\127.0.0.1\\share\\app.asar').reason, 'WAITING_FOR_ASAR_READABLE');
 
     // config-reader.js: junction, UNC, dangling symlink -> fail-closed false; real ENOENT -> true
     const realCfg = path.join(extTarget, 'config.json');
@@ -986,10 +1031,14 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
     const prevAllocDisk = fs.readFileSync(path.join(root, 'port-allocations.json'), 'utf8');
     const prevLeaseDisk = fs.readFileSync(path.join(root, 'port-leases', 'plug-a.json'), 'utf8');
 
-    // 2. EACCES failure when writing port-leases/<id>.json AFTER port-allocations.json succeeded -> compensating disk rollback!
+    // 2. EACCES failure when writing 2nd/3rd port-leases/<id>.json AFTER port-allocations.json and earlier leases succeeded -> compensating disk rollback!
+    fs.mkdirSync(path.join(pluginsDir, 'plug-z'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsDir, 'plug-z', 'index.js'), '/* z */\n', 'utf8');
+    fs.mkdirSync(path.join(pluginsDir, 'plug-c'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsDir, 'plug-c', 'index.js'), '/* c */\n', 'utf8');
     const origRenameSync = fs.renameSync;
     fs.renameSync = function failLeaseRename(src, dst) {
-      if (String(dst).includes('plug-a.json')) {
+      if (String(dst).includes('plug-z.json')) {
         const err = new Error('EACCES: permission denied');
         err.code = 'EACCES';
         throw err;
@@ -998,23 +1047,34 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
     };
     let recFail;
     try {
-      fs.mkdirSync(path.join(pluginsDir, 'plug-b'), { recursive: true });
-      fs.writeFileSync(path.join(pluginsDir, 'plug-b', 'index.js'), '/* b */\n', 'utf8');
       recFail = await allocator.reconcileActiveAddons(
         [
           ...addons,
           {
-            pluginId: 'plug-b',
+            pluginId: 'plug-c',
             manifest: {
               schemaVersion: 3,
-              pluginId: 'plug-b',
+              pluginId: 'plug-c',
+              version: '1.0.0',
+              trustLevel: 'trusted',
+              capabilities: ['renderer'],
+              entry: { rendererScript: 'index.js' },
+              permissions: { net: { localLoopback: ['events'] } },
+            },
+            resolvedEntries: { rendererScript: path.join(pluginsDir, 'plug-c', 'index.js') },
+          },
+          {
+            pluginId: 'plug-z',
+            manifest: {
+              schemaVersion: 3,
+              pluginId: 'plug-z',
               version: '1.0.0',
               trustLevel: 'trusted',
               capabilities: ['renderer'],
               entry: { rendererScript: 'index.js' },
               permissions: { net: { localLoopback: ['ui'] } },
             },
-            resolvedEntries: { rendererScript: path.join(pluginsDir, 'plug-b', 'index.js') },
+            resolvedEntries: { rendererScript: path.join(pluginsDir, 'plug-z', 'index.js') },
           },
         ],
         { schemaVersion: 1, approved: {} },
@@ -1028,7 +1088,8 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
     assert.match(recFail.reason, /EACCES/);
     assert.equal(fs.readFileSync(path.join(root, 'port-allocations.json'), 'utf8'), prevAllocDisk);
     assert.equal(fs.readFileSync(path.join(root, 'port-leases', 'plug-a.json'), 'utf8'), prevLeaseDisk);
-    assert.equal(allocator.listForPlugin({ pluginId: 'plug-b', allowLoopback: true }).ports.length, 0);
+    assert.equal(fs.existsSync(path.join(root, 'port-leases', 'plug-c.json')), false, 'newly created plug-c lease must be unlinked on rollback');
+    assert.equal(allocator.listForPlugin({ pluginId: 'plug-z', allowLoopback: true }).ports.length, 0);
 
     // 3. Lightweight remoteBridgeServer.getReservedPorts avoids disk reads
     let readFileCalls = 0;
@@ -1105,15 +1166,21 @@ test('TC-V395-09: region-observer shares MutationObserver & bounds streaming buf
     removeEventListener() {},
   };
 
-  // 1. observeRegion shares ONE observer across multiple registrations & disconnects when last handle closes
+  // 1. observeRegion shares ONE observer across multiple registrations, cancels pending debounce on disconnect, rebinds when doc.body swaps, & disconnects when last handle closes
   const ro = createRegionObserver(doc, win);
-  const h1 = ro.observeRegion('p1', '.a', () => {}, { debounceMs: 5 });
-  const h2 = ro.observeRegion('p2', '.b', () => {}, { debounceMs: 5 });
+  const h1 = ro.observeRegion('p1', '.a', () => {}, { debounceMs: 50 });
+  const h2 = ro.observeRegion('p2', '.b', () => {}, { debounceMs: 50 });
   assert.equal(observerInstances.length, 1);
+  observerInstances[0].cb([]);
   h1.disconnect();
   assert.equal(observerInstances[0].disconnected, false);
-  h2.disconnect();
+  doc.body = createFakeEl('body');
+  const h3 = ro.observeRegion('p3', '.c', () => {}, { debounceMs: 50 });
+  assert.equal(observerInstances.length, 2);
   assert.equal(observerInstances[0].disconnected, true);
+  h2.disconnect();
+  h3.disconnect();
+  assert.equal(observerInstances[1].disconnected, true);
 
   // 2. observeMutations bounds pending array & forces flush within maxWaitMs during IME/streaming
   const batches = [];
@@ -1123,7 +1190,7 @@ test('TC-V395-09: region-observer shares MutationObserver & bounds streaming buf
     (recs) => batches.push(recs.length),
     { debounceMs: 25, maxPendingRecords: 5, maxWaitMs: 30, ignoreHostOwned: false, ignoreEditable: false }
   );
-  const mutMo = observerInstances[1];
+  const mutMo = observerInstances[observerInstances.length - 1];
   for (const fn of docListeners.get('compositionstart') || []) fn();
   mutMo.cb([{ target: body }, { target: body }, { target: body }]);
   mutMo.cb([{ target: body }, { target: body }, { target: body }, { target: body }]);
@@ -1250,15 +1317,33 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     assert.equal(r3.ok, false);
     assert.equal(r3.reason, 'ERR_TRUST_POLICY_NOT_APPROVED');
     assert.equal(planCalls, 2);
+
+    bridge.invalidatePluginCache();
+    await postPing();
+    assert.equal(planCalls, 3, 'explicit invalidatePluginCache must force reload');
     await bridge.dispose();
 
-    // 2. secrets-vault metadata cache
+    // 2. secrets-vault metadata cache, external invalidation, junction rejection & post-rename stat fallback
     let vaultReads = 0;
+    let failNextLstatAfterRename = false;
+    let justRenamedVault = false;
     const spyVaultFs = {
       ...fs,
       readFileSync(p, ...rest) {
         if (String(p).includes('secrets-vault.json')) vaultReads += 1;
         return fs.readFileSync(p, ...rest);
+      },
+      renameSync(src, dst) {
+        fs.renameSync(src, dst);
+        if (String(dst).includes('secrets-vault.json')) justRenamedVault = true;
+      },
+      lstatSync(p) {
+        if (failNextLstatAfterRename && justRenamedVault && String(p).endsWith('secrets-vault.json')) {
+          justRenamedVault = false;
+          failNextLstatAfterRename = false;
+          throw new Error('EIO');
+        }
+        return fs.lstatSync(p);
       },
     };
     const vaultPath = path.join(root, 'secrets-vault.json');
@@ -1278,6 +1363,37 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     assert.equal(vault.hasSecret('p1', binding, 'k1').exists, true);
     assert.deepEqual(vault.listSecretKeys('p1', binding).keys, ['k1']);
     assert.equal(vaultReads, readsAfterSet, 'cached vault metadata must skip readFileSync');
+
+    // External modification on disk -> cache miss & re-read
+    const diskVault = JSON.parse(fs.readFileSync(vaultPath, 'utf8'));
+    diskVault.plugins.p1.k1.enc = Buffer.from('val2-updated', 'utf8').toString('base64');
+    fs.writeFileSync(vaultPath, JSON.stringify(diskVault, null, 2) + '   \n', 'utf8');
+    assert.equal(vault.getSecret('p1', binding, 'k1').value, 'val2-updated');
+    assert.ok(vaultReads > readsAfterSet);
+
+    // Post-rename afterStat error clears cachedVault cleanly without failing setSecret
+    justRenamedVault = false;
+    failNextLstatAfterRename = true;
+    const postStatOk = vault.setSecret('p1', binding, 'k2', 'val3');
+    assert.equal(postStatOk.ok, true);
+    assert.equal(vault.getSecret('p1', binding, 'k2').value, 'val3');
+
+    // Vault inside junction directory fails closed with ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN
+    const vaultRealDir = path.join(root, 'vault-real');
+    const vaultJuncDir = path.join(root, 'vault-junc');
+    fs.mkdirSync(vaultRealDir, { recursive: true });
+    fs.symlinkSync(vaultRealDir, vaultJuncDir, LINK_DIR_TYPE);
+    const juncVault = createSecretsVault({
+      vaultPath: path.join(vaultJuncDir, 'secrets-vault.json'),
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8'),
+      },
+    });
+    const juncSet = juncVault.setSecret('p1', binding, 'k1', 'v');
+    assert.equal(juncSet.ok, false);
+    assert.equal(juncSet.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
   } finally {
     rmDirSafe(root);
   }
@@ -1295,6 +1411,7 @@ test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point c
     { label: 'reflect-alias-destruct', code: 'const R = Reflect; const { apply } = R; apply(fn, null, []);' },
     { label: 'reflect-string-key-destruct', code: 'const { "apply": a } = Reflect; a(fn, null, []);' },
     { label: 'reflect-computed-key-destruct', code: 'const k = "apply"; const { [k]: a } = Reflect; a(fn, null, []);' },
+    { label: 'reflect-nested-obj-alias', code: 'const { r: { apply } = Reflect } = { r: Reflect }; apply(fn, null, []);' },
   ];
 
   for (const tc of bypassCases) {
