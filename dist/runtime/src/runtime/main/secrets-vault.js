@@ -18,7 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
-const { isUnsafePlatformPath, hasUnsafeAncestorDirectory } = require('./fs-safety');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
 const {
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
@@ -64,12 +64,37 @@ function createEmptyVault() {
   };
 }
 
+function cloneEncryptedVaultData(data) {
+  const plugins = Object.create(null);
+  if (data && data.plugins && typeof data.plugins === 'object') {
+    for (const [pid, entries] of Object.entries(data.plugins)) {
+      if (!PLUGIN_ID_RE.test(pid) || !entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+      const cleanEntries = Object.create(null);
+      for (const [k, rec] of Object.entries(entries)) {
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.enc !== 'string' || !rec.enc) continue;
+        cleanEntries[k] = {
+          enc: rec.enc,
+          byteLen: Number.isInteger(rec.byteLen) && rec.byteLen >= 0 ? rec.byteLen : 0,
+          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
+        };
+      }
+      plugins[pid] = cleanEntries;
+    }
+  }
+  return {
+    schemaVersion: 1,
+    backend: 'electron-safeStorage',
+    plugins,
+  };
+}
+
 function createSecretsVault({
   vaultPath = null,
   safeStorage = null,
   fsImpl = fs,
   recordDiag = () => {},
 } = {}) {
+  let cachedVault = null;
   function isAvailable() {
     try {
       return Boolean(
@@ -104,33 +129,60 @@ function createSecretsVault({
   function readVaultFile() {
     const pathInfo = resolveConfinedVaultPath();
     if (!pathInfo.ok) {
+      cachedVault = null;
       return { ok: false, reason: pathInfo.reason, data: null };
     }
     const { resolvedDir, resolvedTarget } = pathInfo;
     try {
       if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+        cachedVault = null;
         return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
       }
     } catch (_ancErr) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
     }
     let lstat;
     try {
       lstat = fsImpl.lstatSync(resolvedTarget);
     } catch (err) {
+      cachedVault = null;
       if (err && err.code === 'ENOENT') {
         return { ok: true, exists: false, data: createEmptyVault() };
       }
       return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
     }
     if (lstat.isSymbolicLink()) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
     }
     if (!lstat.isFile()) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE', data: null };
     }
     if (lstat.size > MAX_VAULT_FILE_BYTES) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_TOO_LARGE', data: null };
+    }
+
+    const canCache =
+      Number.isFinite(lstat.mtimeMs) &&
+      Number.isFinite(lstat.size) &&
+      lstat.ino !== undefined;
+    if (
+      canCache &&
+      cachedVault &&
+      cachedVault.targetPath === resolvedTarget &&
+      cachedVault.ino === lstat.ino &&
+      cachedVault.size === lstat.size &&
+      cachedVault.mtimeMs === lstat.mtimeMs &&
+      cachedVault.ctimeMs === lstat.ctimeMs
+    ) {
+      return {
+        ok: true,
+        exists: true,
+        data: cloneEncryptedVaultData(cachedVault.data),
+      };
     }
 
     let realDir;
@@ -139,10 +191,12 @@ function createSecretsVault({
       realDir = fsImpl.realpathSync(resolvedDir);
       realTarget = fsImpl.realpathSync(resolvedTarget);
     } catch (_err) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED', data: null };
     }
     const rel = path.relative(realDir, realTarget);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realDir) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_ESCAPE', data: null };
     }
 
@@ -150,6 +204,7 @@ function createSecretsVault({
     try {
       raw = fsImpl.readFileSync(realTarget, 'utf8');
     } catch (err) {
+      cachedVault = null;
       if (err && err.code === 'ENOENT') {
         return { ok: true, exists: false, data: createEmptyVault() };
       }
@@ -160,6 +215,7 @@ function createSecretsVault({
     try {
       parsed = parseSafeJson(raw);
     } catch (err) {
+      cachedVault = null;
       const code =
         err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY'
           ? 'ERR_SECRETS_VAULT_UNSAFE_PROTO_KEY'
@@ -167,6 +223,7 @@ function createSecretsVault({
       return { ok: false, reason: code, data: null };
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.schemaVersion !== 1) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
     }
 
@@ -189,14 +246,26 @@ function createSecretsVault({
       }
     }
 
+    const resultData = {
+      schemaVersion: 1,
+      backend: 'electron-safeStorage',
+      plugins,
+    };
+    if (canCache) {
+      cachedVault = {
+        targetPath: resolvedTarget,
+        ino: lstat.ino,
+        size: lstat.size,
+        mtimeMs: lstat.mtimeMs,
+        ctimeMs: lstat.ctimeMs,
+        data: cloneEncryptedVaultData(resultData),
+      };
+    }
+
     return {
       ok: true,
       exists: true,
-      data: {
-        schemaVersion: 1,
-        backend: 'electron-safeStorage',
-        plugins,
-      },
+      data: resultData,
     };
   }
 
@@ -233,13 +302,21 @@ function createSecretsVault({
 
     try {
       if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+        cachedVault = null;
         return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
       }
-      fsImpl.mkdirSync(resolvedDir, { recursive: true });
+      fsImpl.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
       if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+        cachedVault = null;
         return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
+      }
+      if (typeof fsImpl.chmodSync === 'function') {
+        try {
+          fsImpl.chmodSync(resolvedDir, 0o700);
+        } catch (_dirChmodErr) {}
       }
     } catch (_err) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     }
 
@@ -294,12 +371,37 @@ function createSecretsVault({
           fsImpl.chmodSync(finalTarget, 0o600);
         }
       } catch (_chmodErr) {}
+      try {
+        const afterStat = lstatSafeNoFollow(resolvedTarget, fsImpl);
+        if (
+          afterStat &&
+          !afterStat.isSymbolicLink() &&
+          afterStat.isFile() &&
+          Number.isFinite(afterStat.mtimeMs) &&
+          Number.isFinite(afterStat.size) &&
+          afterStat.ino !== undefined
+        ) {
+          cachedVault = {
+            targetPath: resolvedTarget,
+            ino: afterStat.ino,
+            size: afterStat.size,
+            mtimeMs: afterStat.mtimeMs,
+            ctimeMs: afterStat.ctimeMs,
+            data: cloneEncryptedVaultData({ plugins: plainPlugins }),
+          };
+        } else {
+          cachedVault = null;
+        }
+      } catch (_stAfterErr) {
+        cachedVault = null;
+      }
       return { ok: true, reason: null };
     } catch (_err) {
+      cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     } finally {
       try {
-        if (fsImpl.existsSync(tmpPath)) {
+        if (lstatSafeNoFollow(tmpPath, fsImpl)) {
           fsImpl.unlinkSync(tmpPath);
         }
       } catch (_cleanupErr) {}

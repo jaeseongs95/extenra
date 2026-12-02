@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.9.5](RELEASE_NOTES_v3.9.5.md) | 2026-12-02 | Complete full-chain filesystem & isolated-world confinement, atomic storage/port rollback, main-process/renderer caching optimizations, and `@extenra/sdk` scanner/workflow parity |
 | [v3.9.4](RELEASE_NOTES_v3.9.4.md) | 2026-12-02 | Harden full-chain no-follow path confinement across main-process services/updaters, isolated-world fetch option cloning, port lease persistence rollback, and SDK scanner/test-host parity |
 | [v3.9.3](RELEASE_NOTES_v3.9.3.md) | 2026-12-02 | Isolate conversation DOM views from host settings and section-action observers to prevent unintended scans and DOM mutations during message loading |
 | [v3.9.2](RELEASE_NOTES_v3.9.2.md) | 2026-12-02 | Harden loopback port allocator integrity, Remote Web port routing, full-chain path confinement, isolated-world safety, compact Windows shims, and SDK scanner parity |

@@ -238,6 +238,35 @@ function createLoopbackPortAllocator({
     }
   }
 
+  function readExistingRegularUtf8(filePath) {
+    if (!filePath || isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) {
+      return { exists: false, raw: null };
+    }
+    try {
+      const st = lstatSafeNoFollow(filePath);
+      if (!st || st.isSymbolicLink() || !st.isFile()) {
+        return { exists: false, raw: null };
+      }
+      return { exists: true, raw: fs.readFileSync(filePath, 'utf8') };
+    } catch (_err) {
+      return { exists: false, raw: null };
+    }
+  }
+
+  function restorePersistedFileBestEffort(filePath, prevSnap, atomicOpts) {
+    try {
+      if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) return;
+      if (prevSnap && prevSnap.exists && typeof prevSnap.raw === 'string') {
+        writeAtomicUtf8FileSafe(filePath, prevSnap.raw, atomicOpts);
+      } else {
+        const curStat = lstatSafeNoFollow(filePath);
+        if (curStat && !curStat.isSymbolicLink() && curStat.isFile()) {
+          fs.unlinkSync(filePath);
+        }
+      }
+    } catch (_rollbackErr) {}
+  }
+
   function persistSnapshot({ clearAll = false } = {}) {
     if (!cleanHostDataDir || !allocationsFilePath || !portLeasesDir) return { ok: true, reason: null };
     if (isUnsafePlatformPath(allocationsFilePath) || hasUnsafeAncestorDirectory(allocationsFilePath)) {
@@ -297,6 +326,13 @@ function createLoopbackPortAllocator({
       }
     }
 
+    const allocWriteOpts = {
+      maxBytes: 256 * 1024,
+      tmpPrefix: 'port-alloc',
+      errPrefix: 'ERR_PORT_ALLOC',
+      chmodAfterRename: true,
+    };
+    const prevAllocSnap = readExistingRegularUtf8(allocationsFilePath);
     const publicPayload = {
       schemaVersion: 1,
       hostPid,
@@ -304,12 +340,7 @@ function createLoopbackPortAllocator({
       updatedAt,
       allocations: publicAllocations,
     };
-    const allocWrite = writeAtomicUtf8FileSafe(allocationsFilePath, JSON.stringify(publicPayload, null, 2) + '\n', {
-      maxBytes: 256 * 1024,
-      tmpPrefix: 'port-alloc',
-      errPrefix: 'ERR_PORT_ALLOC',
-      chmodAfterRename: true,
-    });
+    const allocWrite = writeAtomicUtf8FileSafe(allocationsFilePath, JSON.stringify(publicPayload, null, 2) + '\n', allocWriteOpts);
     if (!allocWrite || !allocWrite.ok) {
       return { ok: false, reason: (allocWrite && allocWrite.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED' };
     }
@@ -319,16 +350,33 @@ function createLoopbackPortAllocator({
       return { ok: true, reason: null };
     }
 
+    const leaseWriteOpts = {
+      maxBytes: 64 * 1024,
+      dirMode: 0o700,
+      tmpPrefix: 'port-lease',
+      errPrefix: 'ERR_PORT_LEASE',
+      chmodAfterRename: true,
+    };
+    const writtenLeases = [];
+    const failWithCompensation = (reason) => {
+      for (let i = writtenLeases.length - 1; i >= 0; i -= 1) {
+        const entry = writtenLeases[i];
+        restorePersistedFileBestEffort(entry.filePath, entry.prevSnap, leaseWriteOpts);
+      }
+      restorePersistedFileBestEffort(allocationsFilePath, prevAllocSnap, allocWriteOpts);
+      return { ok: false, reason };
+    };
+
     const activePluginIds = new Set(pluginBuckets.keys());
-    removeStaleLeaseFiles(activePluginIds);
     for (const [pluginId, targets] of pluginBuckets.entries()) {
       if (!isValidPortPluginId(pluginId)) {
-        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+        return failWithCompensation('ERR_INVALID_PLUGIN_ID');
       }
       const pluginFilePath = path.join(portLeasesDir, `${pluginId}.json`);
       if (path.dirname(path.resolve(pluginFilePath)) !== path.resolve(portLeasesDir)) {
-        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+        return failWithCompensation('ERR_INVALID_PLUGIN_ID');
       }
+      const prevLeaseSnap = readExistingRegularUtf8(pluginFilePath);
       const leasePayload = {
         schemaVersion: 1,
         hostPid,
@@ -337,21 +385,21 @@ function createLoopbackPortAllocator({
         updatedAt,
         targets,
       };
-      const leaseWrite = writeAtomicUtf8FileSafe(pluginFilePath, JSON.stringify(leasePayload, null, 2) + '\n', {
-        maxBytes: 64 * 1024,
-        dirMode: 0o700,
-        tmpPrefix: 'port-lease',
-        errPrefix: 'ERR_PORT_LEASE',
-        chmodAfterRename: true,
-      });
+      const leaseWrite = writeAtomicUtf8FileSafe(pluginFilePath, JSON.stringify(leasePayload, null, 2) + '\n', leaseWriteOpts);
       if (!leaseWrite || !leaseWrite.ok) {
-        return { ok: false, reason: (leaseWrite && leaseWrite.reason) || 'ERR_PORT_LEASE_WRITE_FAILED' };
+        return failWithCompensation((leaseWrite && leaseWrite.reason) || 'ERR_PORT_LEASE_WRITE_FAILED');
       }
+      writtenLeases.push({ filePath: pluginFilePath, prevSnap: prevLeaseSnap });
     }
+    removeStaleLeaseFiles(activePluginIds);
     return { ok: true, reason: null };
   }
 
-  async function allocateUnsafe(pluginBinding, targetName, { forceRotate = false, includeToken = false } = {}) {
+  async function allocateUnsafe(
+    pluginBinding,
+    targetName,
+    { forceRotate = false, includeToken = false, deferPersist = false } = {}
+  ) {
     if (disposed) {
       return { ok: false, reason: 'ERR_PORT_ALLOCATOR_DISPOSED' };
     }
@@ -412,16 +460,15 @@ function createLoopbackPortAllocator({
     if (existing && forceRotate) {
       lastRotateAtByKey.set(key, nowMs);
     }
-    const persisted = persistSnapshot();
-    if (!persisted || !persisted.ok) {
-      if (prevLease) leasesByKey.set(key, prevLease);
-      else leasesByKey.delete(key);
-      if (hadPrevRotate) lastRotateAtByKey.set(key, prevRotateAt);
-      else lastRotateAtByKey.delete(key);
-      try {
-        persistSnapshot();
-      } catch (_rollbackPersistErr) {}
-      return { ok: false, reason: (persisted && persisted.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED' };
+    if (!deferPersist) {
+      const persisted = persistSnapshot();
+      if (!persisted || !persisted.ok) {
+        if (prevLease) leasesByKey.set(key, prevLease);
+        else leasesByKey.delete(key);
+        if (hadPrevRotate) lastRotateAtByKey.set(key, prevRotateAt);
+        else lastRotateAtByKey.delete(key);
+        return { ok: false, reason: (persisted && persisted.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED' };
+      }
     }
     recordDiag(
       'info',
@@ -674,19 +721,18 @@ function createLoopbackPortAllocator({
       for (const item of wantedBindings) {
         const key = makeLeaseKey(item.binding.pluginId, item.target);
         if (!leasesByKey.has(key)) {
-          const allocRes = await allocateUnsafe(item.binding, item.target, { forceRotate: false, includeToken: false });
+          const allocRes = await allocateUnsafe(item.binding, item.target, {
+            forceRotate: false,
+            includeToken: false,
+            deferPersist: true,
+          });
           if (!allocRes || !allocRes.ok) {
-            if (
-              disposed ||
-              (allocRes &&
-                typeof allocRes.reason === 'string' &&
-                (allocRes.reason.startsWith('ERR_PORT_ALLOC_') || allocRes.reason.startsWith('ERR_PORT_LEASE_')))
-            ) {
+            if (disposed) {
               restoreReconcileState();
               return {
                 ok: false,
                 leaseCount: leasesByKey.size,
-                reason: (allocRes && allocRes.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED',
+                reason: (allocRes && allocRes.reason) || 'ERR_PORT_ALLOCATOR_DISPOSED',
               };
             }
           } else {

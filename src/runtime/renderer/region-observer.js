@@ -34,6 +34,42 @@ function isNodeInsideEditable(node) {
 
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
   const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
+  const sharedRegionEntries = new Set();
+  let sharedRegionObserver = null;
+  let sharedRegionTarget = null;
+
+  function ensureSharedRegionObserver() {
+    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const root = doc && (doc.body || doc.documentElement);
+    if (typeof MutationObs !== 'function' || !root) return;
+    if (sharedRegionObserver && sharedRegionTarget === root) return;
+    if (sharedRegionObserver && typeof sharedRegionObserver.disconnect === 'function') {
+      try {
+        sharedRegionObserver.disconnect();
+      } catch (_e) {}
+    }
+    sharedRegionTarget = root;
+    sharedRegionObserver = new MutationObs(() => {
+      for (const entry of Array.from(sharedRegionEntries)) {
+        entry.scheduleCheck();
+      }
+    });
+    try {
+      sharedRegionObserver.observe(root, { childList: true, subtree: true });
+    } catch (_e) {}
+  }
+
+  function releaseSharedRegionObserverIfIdle() {
+    if (sharedRegionEntries.size === 0 && sharedRegionObserver) {
+      if (typeof sharedRegionObserver.disconnect === 'function') {
+        try {
+          sharedRegionObserver.disconnect();
+        } catch (_e) {}
+      }
+      sharedRegionObserver = null;
+      sharedRegionTarget = null;
+    }
+  }
 
   function trackHandle(pluginId, handle) {
     let set = observersByPlugin.get(pluginId);
@@ -52,12 +88,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
   function observeRegion(pluginId, selector, callback, { debounceMs = 50 } = {}) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
     let timer = null;
     let disconnected = false;
     let lastMatch = null;
 
     const checkNow = () => {
+      timer = null;
       if (disconnected) return;
       let el = null;
       try {
@@ -77,28 +113,26 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
     checkNow();
 
-    let mo = null;
-    if (typeof MutationObs === 'function' && (doc.body || doc.documentElement)) {
-      mo = new MutationObs(() => {
+    const entry = {
+      scheduleCheck() {
         if (disconnected) return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(checkNow, debounceMs);
-      });
-      try {
-        mo.observe(doc.body || doc.documentElement, { childList: true, subtree: true });
-      } catch (_e) {}
-    }
+      },
+    };
+    sharedRegionEntries.add(entry);
+    ensureSharedRegionObserver();
 
     const handle = Object.freeze({
       disconnect() {
         disconnected = true;
         lastMatch = null;
-        if (timer) clearTimeout(timer);
-        if (mo && typeof mo.disconnect === 'function') {
-          try {
-            mo.disconnect();
-          } catch (_e) {}
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
         }
+        sharedRegionEntries.delete(entry);
+        releaseSharedRegionObserverIfIdle();
         untrackHandle(pluginId, handle);
       },
     });
@@ -117,6 +151,8 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       attributeFilter = null,
       characterData = false,
       debounceMs = 16,
+      maxPendingRecords = 1000,
+      maxWaitMs = null,
       ignoreHostOwned = true,
       ignoreEditable = true,
       deferDuringComposition = true,
@@ -124,6 +160,16 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   ) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
     const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const effectiveMaxPending =
+      Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
+        ? Math.floor(Number(maxPendingRecords))
+        : 1000;
+    const effectiveMaxWaitMs =
+      maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0
+        ? Math.floor(Number(maxWaitMs))
+        : debounceMs > 0
+          ? Math.max(debounceMs * 4, 250)
+          : 250;
     let targetEl = null;
     if (typeof targetOrSelector === 'string') {
       try {
@@ -139,15 +185,27 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     let paused = false;
     let composing = false;
     let timer = null;
+    let maxWaitTimer = null;
     let pending = [];
 
-    const flush = () => {
-      timer = null;
+    const clearTimers = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (maxWaitTimer) {
+        clearTimeout(maxWaitTimer);
+        maxWaitTimer = null;
+      }
+    };
+
+    const flush = (force = false) => {
+      clearTimers();
       if (disconnected || paused || pending.length === 0) {
         pending = [];
         return;
       }
-      if (composing) {
+      if (composing && !force) {
         return;
       }
       const batch = pending;
@@ -155,6 +213,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       try {
         callback(batch);
       } catch (_e) {}
+    };
+
+    const scheduleMaxWait = (force = false) => {
+      if (!maxWaitTimer) {
+        maxWaitTimer = setTimeout(() => flush(force), effectiveMaxWaitMs);
+      }
     };
 
     const filterBatch = (records) => {
@@ -183,7 +247,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       if (!composing) return;
       composing = false;
       if (!disconnected && !paused && pending.length > 0) {
-        flush();
+        flush(false);
       }
     };
     let compositionListenersAttached = false;
@@ -201,14 +265,20 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         if (disconnected || paused) return;
         const filtered = filterBatch(records);
         if (filtered.length === 0) return;
-        for (let i = 0; i < filtered.length; i += 1) pending.push(filtered[i]);
-        if (composing) return;
-        if (debounceMs <= 0) {
-          flush();
+        for (let i = 0; i < filtered.length && pending.length < effectiveMaxPending; i += 1) {
+          pending.push(filtered[i]);
+        }
+        if (composing) {
+          scheduleMaxWait(true);
+          return;
+        }
+        if (debounceMs <= 0 || pending.length >= effectiveMaxPending) {
+          flush(false);
           return;
         }
         if (timer) clearTimeout(timer);
-        timer = setTimeout(flush, debounceMs);
+        timer = setTimeout(() => flush(false), debounceMs);
+        scheduleMaxWait(false);
       });
       const obsOpts = {
         childList: Boolean(childList),
@@ -237,6 +307,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
               mo.takeRecords();
             } catch (_e) {}
           }
+          clearTimers();
           pending = [];
           paused = false;
         }
@@ -245,10 +316,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         disconnected = true;
         composing = false;
         pending = [];
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
+        clearTimers();
         if (compositionListenersAttached && typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('compositionstart', onCompositionStart, true);
           doc.removeEventListener('compositionend', onCompositionDone, true);

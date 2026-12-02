@@ -61,7 +61,7 @@ function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-function buildReservedSet(settingsDataDir, reservedFilePaths) {
+function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs) {
   const out = new Set();
   const candidates = Array.isArray(reservedFilePaths) ? reservedFilePaths.slice() : [];
   if (settingsDataDir) {
@@ -79,8 +79,8 @@ function buildReservedSet(settingsDataDir, reservedFilePaths) {
     const resolved = path.resolve(candidate);
     out.add(normalizePathKey(resolved));
     try {
-      if (lstatSafeNoFollow(resolved)) {
-        out.add(normalizePathKey(fs.realpathSync(resolved)));
+      if (lstatSafeNoFollow(resolved, fsImpl)) {
+        out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
       }
     } catch (_err) {}
   }
@@ -120,7 +120,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     };
   }
 
-  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths);
+  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
   if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
     return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_PATH', updatedAt };
   }
@@ -281,7 +281,7 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
     return { ok: false, reason: 'ERR_SETTINGS_PATH_ESCAPE', sha256: null };
   }
 
-  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths);
+  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
   if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
     return { ok: false, reason: 'ERR_SETTINGS_RESERVED_PATH', sha256: null };
   }
@@ -295,9 +295,14 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
   }
 
   try {
-    fsImpl.mkdirSync(resolvedBase, { recursive: true });
+    fsImpl.mkdirSync(resolvedBase, { recursive: true, mode: 0o700 });
     if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
       return { ok: false, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', sha256: null };
+    }
+    if (typeof fsImpl.chmodSync === 'function') {
+      try {
+        fsImpl.chmodSync(resolvedBase, 0o700);
+      } catch (_dirChmodErr) {}
     }
   } catch (_err) {
     return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };

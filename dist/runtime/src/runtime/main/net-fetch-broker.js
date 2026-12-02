@@ -35,6 +35,7 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const MAX_TIMEOUT_MS = 30000;
 const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
 function createNetFetchBroker({
@@ -45,6 +46,7 @@ function createNetFetchBroker({
   resolveDynamicLoopbackPorts = null,
   resolveDynamicHttpsHosts = null,
   resolvePluginSecret = null,
+  maxRequestBodyBytes = MAX_REQUEST_BODY_BYTES,
   lookupFn = null,
   httpModule = http,
   httpsModule = https,
@@ -296,6 +298,15 @@ function createNetFetchBroker({
     const injectedSecretHeaderLowerNames = new Set();
     let secretsInjected = false;
 
+    const effectiveMaxRequestBodyBytes =
+      Number.isInteger(maxRequestBodyBytes) && maxRequestBodyBytes > 0
+        ? Math.min(maxRequestBodyBytes, MAX_REQUEST_BODY_BYTES)
+        : MAX_REQUEST_BODY_BYTES;
+    let currentBody = typeof init.body === 'string' ? init.body : null;
+    if (currentBody !== null && Buffer.byteLength(currentBody, 'utf8') > effectiveMaxRequestBodyBytes) {
+      return { ok: false, reason: 'ERR_NET_REQUEST_BODY_TOO_LARGE' };
+    }
+
     const requestId = typeof init.requestId === 'string' && init.requestId ? init.requestId.slice(0, 128) : null;
     const reqAbortController = typeof AbortController === 'function' ? new AbortController() : null;
     const externalSignal = init.signal && typeof init.signal === 'object' ? init.signal : null;
@@ -317,7 +328,6 @@ function createNetFetchBroker({
 
     let currentUrl = rawUrl;
     let currentMethod = init.method || 'GET';
-    let currentBody = typeof init.body === 'string' ? init.body : null;
     let currentHeaders = init.headers && typeof init.headers === 'object' ? { ...init.headers } : {};
     let redirectsUsed = 0;
     let initialChannel = null;
@@ -469,5 +479,6 @@ module.exports = {
   MAX_TIMEOUT_MS,
   DEFAULT_MAX_RESPONSE_BYTES,
   MAX_RESPONSE_BYTES,
+  MAX_REQUEST_BODY_BYTES,
   createNetFetchBroker,
 };

@@ -611,14 +611,19 @@ test('TC-COV95-R02: theme-i18n covers locale normalization, RGB/className/matchM
   };
   assert.equal(ti.getSnapshot().mode, 'dark');
   bgModeVal = 'not-a-color';
+  for (const fn of mqListeners) fn();
   assert.equal(ti.getSnapshot().mode, 'dark');
   bgModeVal = 'rgba(255, 255, 255, 0.02)';
+  for (const fn of mqListeners) fn();
   assert.equal(ti.getSnapshot().mode, 'dark');
   bgModeVal = 'rgb(245, 245, 245)';
+  for (const fn of mqListeners) fn();
   assert.equal(ti.getSnapshot().mode, 'light');
   bgModeVal = 'rgb(12, 14, 18)';
+  for (const fn of mqListeners) fn();
   assert.equal(ti.getSnapshot().mode, 'dark');
   bgModeVal = 'THROW';
+  for (const fn of mqListeners) fn();
   assert.equal(ti.getSnapshot().mode, 'dark');
 
   // Media query change event: unchanged mode (early return) then changed mode (notifies listeners + isolates throw)

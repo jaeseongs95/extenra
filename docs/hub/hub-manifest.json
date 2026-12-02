@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "hostVersion": "3.9.4",
+  "hostVersion": "3.9.5",
   "releaseBaseUrl": "https://github.com/jaeseongs95/extenra/releases/latest/download",
   "safariRequiresCuratedBundle": true,
   "channels": {

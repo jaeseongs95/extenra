@@ -35,10 +35,17 @@ function trimTrailingDotsAndSpaces(value) {
 function isWindowsReservedDeviceSegment(rawSeg) {
   const seg = trimTrailingDotsAndSpaces(rawSeg);
   if (!seg) return false;
-  const dotIdx = seg.indexOf('.');
-  const baseRaw = dotIdx === -1 ? seg : seg.slice(0, dotIdx);
+  const colonIdx = seg.indexOf(':');
+  const beforeColon = colonIdx === -1 ? seg : seg.slice(0, colonIdx);
+  const dotIdx = beforeColon.indexOf('.');
+  const baseRaw = dotIdx === -1 ? beforeColon : beforeColon.slice(0, dotIdx);
   const base = trimTrailingDotsAndSpaces(baseRaw);
   return WINDOWS_RESERVED_BASE_RE.test(base);
+}
+
+function hasDisallowedColon(trimmed) {
+  const rest = trimmed.replace(/^[A-Za-z]:(?=[\\/])/, '');
+  return rest.includes(':');
 }
 
 function hasWindowsReservedDeviceSegment(trimmed) {
@@ -62,6 +69,9 @@ function isUnsafePlatformPath(rawPath) {
     return true;
   }
   if (WINDOWS_DRIVE_RELATIVE_RE.test(trimmed)) {
+    return true;
+  }
+  if (hasDisallowedColon(trimmed)) {
     return true;
   }
   if (path.win32.normalize(trimmed).startsWith('\\\\')) {

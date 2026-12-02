@@ -194,8 +194,12 @@ function createHostRuntimeController(cfg, deps = {}) {
         ? profile.namedLoopbackTargets
         : {},
     getExtraDeniedPorts: () => {
+      if (!remoteBridgeServerRef) return [];
+      if (typeof remoteBridgeServerRef.getReservedPorts === 'function') {
+        return remoteBridgeServerRef.getReservedPorts();
+      }
       const extra = [];
-      if (remoteBridgeServerRef && typeof remoteBridgeServerRef.getStatus === 'function') {
+      if (typeof remoteBridgeServerRef.getStatus === 'function') {
         const st = remoteBridgeServerRef.getStatus();
         if (st && Number.isInteger(st.port)) extra.push(st.port);
         if (st && Number.isInteger(st.listeningPort)) extra.push(st.listeningPort);
@@ -262,6 +266,9 @@ function createHostRuntimeController(cfg, deps = {}) {
   let rendererInjectorRef = null;
 
   const triggerPolicyOrAddonsChanged = async () => {
+    if (remoteBridgeServerRef && typeof remoteBridgeServerRef.invalidatePluginCache === 'function') {
+      remoteBridgeServerRef.invalidatePluginCache();
+    }
     try {
       await runMainHookReconcile();
     } catch (err) {
@@ -277,7 +284,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.9.4',
+    hostVersion: cfg.hostVersion || '3.9.5',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -387,6 +394,9 @@ function createHostRuntimeController(cfg, deps = {}) {
     buildSha8: cfg.buildSha8 || 'dev',
     profileId: profile.id || null,
     remoteDistDir,
+    addonsDir,
+    trustPolicyPath,
+    configJsonPath: cfg.configJsonPath || null,
     allowedOrigins: Array.isArray(profile.remoteAllowedOrigins) ? profile.remoteAllowedOrigins : [],
     allowLoopbackOrigin: Boolean(cfg.allowLoopbackBridgeOrigin),
     strictTrustPolicy,
@@ -410,7 +420,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.9.4',
+    hostVersion: cfg.hostVersion || '3.9.5',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir,
@@ -886,6 +896,8 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, reason: 'ERR_NET_NOT_DECLARED' };
         }
         const secretsBinding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
+        const rawReqId = typeof payload.requestId === 'string' && payload.requestId ? payload.requestId : null;
+        const scopedRequestId = wcId !== null && rawReqId ? `${wcId}:${rawReqId}` : rawReqId || undefined;
         return netFetchBroker.fetchForPlugin(
           { ...binding, secretsBinding },
           url,
@@ -895,7 +907,7 @@ function createHostRuntimeController(cfg, deps = {}) {
             secretHeaders: payload.secretHeaders,
             body: payload.body,
             timeoutMs: payload.timeoutMs,
-            requestId: payload.requestId,
+            requestId: scopedRequestId,
           }
         );
       });
@@ -914,11 +926,12 @@ function createHostRuntimeController(cfg, deps = {}) {
       ipcMain.handle(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
         const verified = verifyClaimedIpcPayload(ev, payload, { aborted: false });
         if (!verified.ok) return verified.error;
+        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
         const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-        if (!requestId) {
+        if (wcId === null || !requestId) {
           return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
         }
-        return { ok: true, aborted: netFetchBroker.abortRequest(requestId) };
+        return { ok: true, aborted: netFetchBroker.abortRequest(`${wcId}:${requestId}`) };
       });
 
       function resolveVerifiedLoopbackNetContext(ev, payload, extraFailure = {}) {

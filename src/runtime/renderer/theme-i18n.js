@@ -10,6 +10,7 @@
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _DateNow = Date.now;
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
@@ -178,6 +179,16 @@ function createThemeAndI18n(doc, win, opts = {}) {
   const listeners = new _Set();
   const localeListeners = new _Set();
   const onPersistLocale = opts && typeof opts.onPersistLocale === 'function' ? opts.onPersistLocale : null;
+  const computedCacheTtlMs =
+    opts &&
+    typeof opts.computedCacheTtlMs === 'number' &&
+    _NumberIsFinite(opts.computedCacheTtlMs) &&
+    opts.computedCacheTtlMs >= 0
+      ? opts.computedCacheTtlMs
+      : 250;
+  let cachedBgMode = null;
+  let cachedBgAt = 0;
+  let bgCacheDirty = true;
   const initialLocale = normalizeHostLocale(opts && opts.initialLocale);
   const storedLocalLocale = readStoredHostLocale(win);
   let overrideLocale = initialLocale || storedLocalLocale;
@@ -201,7 +212,16 @@ function createThemeAndI18n(doc, win, opts = {}) {
         if (/\blight\b/i.test(docEl.className) && !/\bdark\b/i.test(docEl.className)) return 'light';
         if (/\bdark\b/i.test(docEl.className)) return 'dark';
       }
-      const bgMode = detectModeFromComputedBackground(doc, win);
+      const now = _DateNow();
+      let bgMode;
+      if (!bgCacheDirty && computedCacheTtlMs > 0 && now - cachedBgAt < computedCacheTtlMs) {
+        bgMode = cachedBgMode;
+      } else {
+        bgMode = detectModeFromComputedBackground(doc, win);
+        cachedBgMode = bgMode;
+        cachedBgAt = now;
+        bgCacheDirty = false;
+      }
       if (bgMode) return bgMode;
       if (win && typeof win.matchMedia === 'function') {
         const mq = win.matchMedia('(prefers-color-scheme: light)');
@@ -213,11 +233,13 @@ function createThemeAndI18n(doc, win, opts = {}) {
 
   let currentMode = detectMode();
   let mediaQuery = null;
+  let themeObserver = null;
   const handleMediaChange = () => {
+    bgCacheDirty = true;
     const next = detectMode();
     if (next === currentMode) return;
     currentMode = next;
-    const snap = getSnapshot();
+    const snap = next === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
     _SetForEach(listeners, (cb) => {
       try {
         cb(snap);
@@ -230,6 +252,27 @@ function createThemeAndI18n(doc, win, opts = {}) {
       mediaQuery = win.matchMedia('(prefers-color-scheme: light)');
       if (mediaQuery && typeof mediaQuery.addEventListener === 'function') {
         mediaQuery.addEventListener('change', handleMediaChange);
+      }
+    }
+  } catch (_e) {}
+
+  try {
+    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MutationObs === 'function' && doc) {
+      themeObserver = new MutationObs(() => handleMediaChange());
+      const obsOpts = {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+      };
+      if (doc.documentElement) {
+        try {
+          themeObserver.observe(doc.documentElement, obsOpts);
+        } catch (_e) {}
+      }
+      if (doc.body && doc.body !== doc.documentElement) {
+        try {
+          themeObserver.observe(doc.body, obsOpts);
+        } catch (_e) {}
       }
     }
   } catch (_e) {}
@@ -395,6 +438,12 @@ function createThemeAndI18n(doc, win, opts = {}) {
   function dispose() {
     _SetClear(listeners);
     _SetClear(localeListeners);
+    if (themeObserver && typeof themeObserver.disconnect === 'function') {
+      try {
+        themeObserver.disconnect();
+      } catch (_e) {}
+      themeObserver = null;
+    }
     try {
       if (mediaQuery && typeof mediaQuery.removeEventListener === 'function') {
         mediaQuery.removeEventListener('change', handleMediaChange);
