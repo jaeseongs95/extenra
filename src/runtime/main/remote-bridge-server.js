@@ -44,6 +44,7 @@ const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$/i;
 const BUNDLE_ROUTE_RE = /^\/bundle\/([^\s/]{32,256})\/([a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js)$/i;
+const EXTENSION_ORIGIN_RE = /^(?:chrome-extension|extension|moz-extension|safari-web-extension):\/\/[a-z0-9][a-z0-9._-]{0,127}$/i;
 
 function generateBridgeToken() {
   return crypto.randomBytes(32).toString('hex');
@@ -732,15 +733,36 @@ function createRemoteBridgeServer({
     writeJsonResponse(res, 200, result, allowedCorsOrigin);
   }
 
-  function handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin) {
-    if (hasOriginHeader) {
-      const originLower = rawOrigin.trim().toLowerCase();
-      if ((originLower.startsWith('http://') || originLower.startsWith('https://')) && !isOriginAllowed(rawOrigin)) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_ORIGIN_FORBIDDEN' });
-        return;
-      }
+  function resolveBundleCorsOrigin(rawOrigin) {
+    if (typeof rawOrigin !== 'string') return null;
+    const trimmed = rawOrigin.trim();
+    if (!trimmed) return null;
+    if (EXTENSION_ORIGIN_RE.test(trimmed)) return trimmed;
+    if (isOriginAllowed(trimmed)) return normalizeOrigin(trimmed);
+    return null;
+  }
+
+  function applyBundleCorsHeaders(headers, bundleCorsOrigin, req, { preflight = false } = {}) {
+    if (!bundleCorsOrigin) return;
+    headers['Access-Control-Allow-Origin'] = bundleCorsOrigin;
+    headers.Vary = 'Origin, Access-Control-Request-Private-Network';
+    if (!preflight) return;
+    headers['Access-Control-Allow-Methods'] = 'GET, HEAD, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Accept, Cache-Control, Pragma, If-Modified-Since, If-None-Match';
+    headers['Access-Control-Max-Age'] = '600';
+    const reqPna = req && req.headers ? req.headers['access-control-request-private-network'] : null;
+    if (typeof reqPna === 'string' && reqPna.trim().toLowerCase() === 'true') {
+      headers['Access-Control-Allow-Private-Network'] = 'true';
     }
-    if (method !== 'GET' && method !== 'HEAD') {
+  }
+
+  function handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin) {
+    const bundleCorsOrigin = hasOriginHeader ? resolveBundleCorsOrigin(rawOrigin) : null;
+    if (hasOriginHeader && !bundleCorsOrigin) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_ORIGIN_FORBIDDEN' });
+      return;
+    }
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
       writeJsonResponse(res, 405, { ok: false, reason: 'ERR_REMOTE_BRIDGE_METHOD_NOT_ALLOWED' });
       return;
     }
@@ -753,6 +775,17 @@ function createRemoteBridgeServer({
     const desc = resolveRemoteBundleDescriptor(remoteDistDir);
     if (!desc.ok || (requestedFile !== desc.userscriptFile && requestedFile !== desc.metaFile)) {
       writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' });
+      return;
+    }
+    if (method === 'OPTIONS') {
+      const optHeaders = {
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      };
+      applyBundleCorsHeaders(optHeaders, bundleCorsOrigin, req, { preflight: true });
+      res.writeHead(204, optHeaders);
+      res.end();
       return;
     }
     const activePort = listeningPort !== null ? listeningPort : config.port;
@@ -778,13 +811,15 @@ function createRemoteBridgeServer({
       return;
     }
     const body = requestedFile === desc.metaFile ? rewritten.metaSource : rewritten.userscriptSource;
-    res.writeHead(200, {
+    const okHeaders = {
       'Content-Type': 'text/javascript; charset=utf-8',
       'Content-Length': String(Buffer.byteLength(body, 'utf8')),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
-    });
+    };
+    applyBundleCorsHeaders(okHeaders, bundleCorsOrigin, req, { preflight: false });
+    res.writeHead(200, okHeaders);
     res.end(method === 'HEAD' ? undefined : body);
   }
 
