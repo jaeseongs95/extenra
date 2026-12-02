@@ -1309,6 +1309,7 @@ test('TC-V380-MOBILE-POLISH-02: mobile Settings nav fallback branches (append ta
     kernel: createRendererKernel(),
     profile: {
       ...profile,
+      locale: 'ko',
       settingsUi: {
         ...profile.settingsUi,
         excludeNavItemSelector: '',
@@ -1317,6 +1318,7 @@ test('TC-V380-MOBILE-POLISH-02: mobile Settings nav fallback branches (append ta
     packedAddons: [],
   });
   try {
+    b2.controller.setHostLocale('ko');
     assert.equal(existingLabel.textContent, '애드온 관리');
     assert.equal(existingBadge.textContent, '0/0');
   } finally {
