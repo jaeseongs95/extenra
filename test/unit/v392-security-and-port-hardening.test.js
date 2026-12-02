@@ -630,21 +630,25 @@ test('TC-V392-07 (REMOTE-WORLD998-SHIM): bootRemoteWebHost port routing, externa
   }
   assert.equal(observed.world998Ok, true);
 
-  // 3. 120 / 150 / 180-char Windows HOST_DATA_DIR thin shims strictly < 4096B & default sibling path derivation works
+  // 3. 120 / 150 / 180-char OS-native HOST_DATA_DIR thin shims strictly < 4096B & default sibling path derivation works
+  const nativePrefix =
+    process.platform === 'win32'
+      ? 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\'
+      : '/home/runner/work/extenra/extenra/tmp/';
   for (const len of [120, 150, 180]) {
-    const longWinBase = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\' + 'z'.repeat(len - 40);
+    const longBase = nativePrefix + 'z'.repeat(Math.max(8, len - nativePrefix.length));
     const shim = buildHostLoaderScriptSource(
       {
-        LOADER_SCRIPT_PATH: `${longWinBase}\\addon-host-loader.js`,
-        ADDONS_DIR: `${longWinBase}\\addons.d`,
-        PLUGINS_ROOT_DIR: `${longWinBase}\\plugins`,
-        CONFIG_JSON_PATH: `${longWinBase}\\config.json`,
-        TRUST_POLICY_PATH: `${longWinBase}\\trust-policy.json`,
-        REMOTE_PREFS_PATH: `${longWinBase}\\remote-preferences.json`,
-        REMOTE_DIST_DIR: `${longWinBase}\\remote-dist`,
+        LOADER_SCRIPT_PATH: path.join(longBase, 'addon-host-loader.js'),
+        ADDONS_DIR: path.join(longBase, 'addons.d'),
+        PLUGINS_ROOT_DIR: path.join(longBase, 'plugins'),
+        CONFIG_JSON_PATH: path.join(longBase, 'config.json'),
+        TRUST_POLICY_PATH: path.join(longBase, 'trust-policy.json'),
+        REMOTE_PREFS_PATH: path.join(longBase, 'remote-preferences.json'),
+        REMOTE_DIST_DIR: path.join(longBase, 'remote-dist'),
       },
       ANTIGRAVITY_HOST_PROFILE,
-      { hostVersion: '3.9.2', buildSha8: 'abcd1234', runtimeEntryDir: `${longWinBase}\\runtime\\abcd1234` }
+      { hostVersion: '3.9.2', buildSha8: 'abcd1234', runtimeEntryDir: path.join(longBase, 'runtime', 'abcd1234') }
     );
     assert.equal(Buffer.byteLength(shim, 'utf8') < 4096, true, `len=${len} shim was ${Buffer.byteLength(shim, 'utf8')}B`);
   }
