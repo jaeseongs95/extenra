@@ -906,3 +906,37 @@ test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaini
     assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
   }
 });
+
+test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignment destructuring, & Reflect.apply chaining parity', () => {
+  const astReassignVectors = [
+    'let k = "div"; k = "ev" + "al"; globalThis[k]("1");',
+  ];
+  for (const code of astReassignVectors) {
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
+  }
+
+  const dangerousVectors = [
+    'let rg; ({ get: rg } = Reflect); rg(globalThis, "eval");',
+    'Reflect.apply(Reflect.apply, document.createElement, [document, ["script"]]);',
+    'Reflect.apply(Function.prototype.call, document.createElement, [document, "script"]);',
+    'Reflect.apply(Reflect.apply, (0), [document.createElement, document, ["script"]]);',
+    'Reflect.apply(document.createElement, document, (["script"]));',
+  ];
+  for (const code of dangerousVectors) {
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
+  }
+
+  const benignVectors = [
+    'let s = "div"; s = obj.prop; const x = 1;',
+    'const { nested: { a } } = otherObj;',
+    'Reflect.apply((1 + 2), null, []);',
+  ];
+  for (const code of benignVectors) {
+    assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
+  }
+
+  assert.equal(acquireExclusiveLockDetailed('').ok, false);
+  assert.throws(() => writeAtomicSync('CON', 'x'), /ERR_ATOMIC_WRITE_UNSAFE_PATH/);
+});
