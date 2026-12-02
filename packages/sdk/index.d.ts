@@ -627,6 +627,13 @@ export interface TestHostOptions {
     meta: { pluginId: string }
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   initialSettings?: Record<string, Record<string, unknown>>;
+  initialPortAllocations?: Record<
+    string,
+    Record<
+      string,
+      number | { port: number; preferredPort?: number | null; fallbackUsed?: boolean; leaseId?: string }
+    >
+  >;
   updateState?: Record<string, Partial<PluginUpdateStatus>>;
   onPluginUpdateRequest?: (pluginId: string) => Partial<PluginUpdateRequestResult> | Promise<Partial<PluginUpdateRequestResult>>;
 }

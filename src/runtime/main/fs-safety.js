@@ -16,6 +16,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|\\\?)/;
+const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:[ .]*\..*)?$/i;
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
 const MAX_ANCESTOR_HOPS = 256;
@@ -25,7 +27,25 @@ function isUnsafePlatformPath(rawPath) {
   if (rawPath.includes('\0')) return true;
   const trimmed = rawPath.trim();
   if (!trimmed) return true;
-  return UNSAFE_PLATFORM_PATH_PREFIX_RE.test(rawPath) || UNSAFE_PLATFORM_PATH_PREFIX_RE.test(trimmed);
+  if (UNSAFE_PLATFORM_PATH_PREFIX_RE.test(rawPath) || UNSAFE_PLATFORM_PATH_PREFIX_RE.test(trimmed)) {
+    return true;
+  }
+  if (WINDOWS_DRIVE_RELATIVE_RE.test(trimmed)) {
+    return true;
+  }
+  if (path.win32.normalize(trimmed).startsWith('\\\\')) {
+    return true;
+  }
+  const segments = trimmed.split(/[\\/]+/);
+  for (let i = 0; i < segments.length; i += 1) {
+    let seg = segments[i];
+    if (i === 0) seg = seg.replace(/^[A-Za-z]:/, '');
+    seg = seg.replace(/[. ]+$/, '');
+    if (seg && WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function lstatSafeNoFollow(targetPath, fsImpl = fs) {
@@ -76,6 +96,7 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     fsImpl = fs,
     maxBytes = null,
     mode = 0o600,
+    dirMode = null,
     tmpPrefix = 'atomic',
     errPrefix = 'ERR_ATOMIC_FILE',
     retryCount = 4,
@@ -106,9 +127,14 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
 
   const absPath = path.resolve(filePath);
   const dir = path.dirname(absPath);
-  fsImpl.mkdirSync(dir, { recursive: true });
+  fsImpl.mkdirSync(dir, dirMode ? { recursive: true, mode: dirMode } : { recursive: true });
   if (hasUnsafeAncestorDirectory(absPath, { fsImpl })) {
     return failAtomicWrite(symlinkCode, throwOnError);
+  }
+  if (dirMode && typeof fsImpl.chmodSync === 'function') {
+    try {
+      fsImpl.chmodSync(dir, dirMode);
+    } catch (_dirChmodErr) {}
   }
 
   const existingStat = lstatSafeNoFollow(absPath, fsImpl);

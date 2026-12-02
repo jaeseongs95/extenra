@@ -362,11 +362,15 @@ test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation 
   assert.equal(typeof resolvedLease.leaseToken, 'string');
   assert.equal(allocator.resolveLeaseForPort(bindingA, 59999), null);
 
-  // reconcileActiveAddons prunes removed plugin & keeps active trusted plugins
+  // reconcileActiveAddons prunes removed plugin & keeps active trusted plugins (verified on disk)
+  const betaScriptPath = path.join(tmpDir, 'beta-renderer.js');
+  const betaScriptSrc = '// verified plugin beta renderer\n';
+  fs.writeFileSync(betaScriptPath, betaScriptSrc, 'utf8');
   const rec = await allocator.reconcileActiveAddons(
     [
       {
         pluginId: 'plugin-beta',
+        resolvedEntries: { rendererScript: betaScriptPath },
         manifest: {
           trustLevel: 'trusted',
           permissions: { net: { localLoopback: ['worker-c'] } },
@@ -380,7 +384,7 @@ test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation 
         },
       },
     ],
-    { approved: { 'plugin-beta': { trustLevel: 'trusted' } } },
+    { approved: { 'plugin-beta': { trustLevel: 'trusted', rendererSha256: sha256Hex(betaScriptSrc) } } },
     { strictTrustPolicy: true }
   );
   assert.equal(rec.ok, true);
@@ -399,7 +403,7 @@ test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation 
   assert.equal(afterDispose.reason, 'ERR_PORT_ALLOCATOR_DISPOSED');
 });
 
-test('TC-V390-ALLOC-FS: allocator refuses junction/symlinked port-leases directory via fs-safety', async (t) => {
+test('TC-V390-ALLOC-FS: allocator refuses junction/symlinked port-leases directory via fs-safety & rolls back memory', async (t) => {
   const tmpDir = makeTmp('extenra-v390-junc-');
   const outsideDir = makeTmp('extenra-v390-out-');
   t.after(() => {
@@ -414,13 +418,12 @@ test('TC-V390-ALLOC-FS: allocator refuses junction/symlinked port-leases directo
     hostDataDir: tmpDir,
     namedLoopbackTargets: { 'antigravity-sidecar': 46123 },
   });
-  const res = await allocator.allocateForPlugin(
-    { pluginId: 'junc-plugin', allowLoopback: true, localLoopback: ['antigravity-sidecar'] },
-    'antigravity-sidecar'
-  );
-  assert.equal(res.ok, true);
-  // Write must NOT escape into outsideDir through the junction
-  assert.equal(fs.existsSync(path.join(outsideDir, 'junc-plugin.json')), false);
+  const juncBinding = { pluginId: 'junc-plugin', allowLoopback: true, localLoopback: ['antigravity-sidecar'] };
+  const res = await allocator.allocateForPlugin(juncBinding, 'antigravity-sidecar');
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK');
+  assert.equal(allocator.peekForPlugin(juncBinding, 'antigravity-sidecar').ok, false);
+  assert.deepEqual(fs.readdirSync(outsideDir), []);
   allocator.dispose();
 });
 

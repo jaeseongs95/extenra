@@ -24,6 +24,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
 const { syncSleepMs, isTransientLockError, normalizePathKey, sha256Hex } = require('./settings-bridge');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
 const { invokePostWriteRpc, invokeLoopbackConnectRpcJson } = require('./config-post-write-rpc');
 const { normalizeScopeActionSpec, executeScopeAction } = require('./config-scope-actions');
 
@@ -130,11 +131,11 @@ function buildReservedSet(reservedFilePaths, fsImpl = fs) {
   const out = new Set();
   const candidates = Array.isArray(reservedFilePaths) ? reservedFilePaths : [];
   for (const candidate of candidates) {
-    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
     const resolved = path.resolve(candidate);
     out.add(normalizePathKey(resolved));
     try {
-      if (fsImpl.existsSync(resolved)) {
+      if (lstatSafeNoFollow(resolved, fsImpl)) {
         out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
       }
     } catch (_err) {}
@@ -142,29 +143,38 @@ function buildReservedSet(reservedFilePaths, fsImpl = fs) {
   return out;
 }
 
-function checkAncestorSymlinks(targetPath, depth, fsImpl = fs) {
-  const maxDepth = Number.isInteger(depth) && depth >= 0 ? Math.min(depth, 16) : DEFAULT_ANCESTOR_SYMLINK_DEPTH;
+function checkAncestorSymlinks(targetPath, _depth, fsImpl = fs) {
+  if (isUnsafePlatformPath(targetPath)) {
+    return { ok: false, reason: 'ERR_CONFIG_UNSAFE_PATH' };
+  }
+  try {
+    if (!hasUnsafeAncestorDirectory(targetPath, { fsImpl })) {
+      return { ok: true, reason: null };
+    }
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_CONFIG_STAT_FAILED' };
+  }
   let current = path.dirname(path.resolve(targetPath));
-  for (let i = 0; i < maxDepth; i += 1) {
+  for (let i = 0; i < 256; i += 1) {
     if (!current) break;
     const parent = path.dirname(current);
     try {
-      const st = fsImpl.lstatSync(current);
-      if (st.isSymbolicLink()) {
-        return { ok: false, reason: 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' };
+      const st = lstatSafeNoFollow(current, fsImpl);
+      if (st) {
+        if (st.isSymbolicLink()) {
+          return { ok: false, reason: 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' };
+        }
+        if (!st.isDirectory()) {
+          return { ok: false, reason: 'ERR_CONFIG_NOT_DIRECTORY' };
+        }
       }
-      if (!st.isDirectory()) {
-        return { ok: false, reason: 'ERR_CONFIG_NOT_DIRECTORY' };
-      }
-    } catch (err) {
-      if (!err || err.code !== 'ENOENT') {
-        return { ok: false, reason: 'ERR_CONFIG_STAT_FAILED' };
-      }
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_CONFIG_STAT_FAILED' };
     }
     if (parent === current) break;
     current = parent;
   }
-  return { ok: true, reason: null };
+  return { ok: false, reason: 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' };
 }
 
 function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
@@ -255,6 +265,9 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
   const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
   if (!targetPath) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SCOPE_PATH_MISSING', displayPath });
+  }
+  if (isUnsafePlatformPath(targetPath)) {
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_UNSAFE_PATH', displayPath });
   }
 
   const resolvedTarget = path.resolve(targetPath);
@@ -359,18 +372,18 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
       ? Math.min(hostScope.maxPlugins, MAX_MAX_PLUGINS)
       : DEFAULT_MAX_PLUGINS;
 
-  if (!rootDir || !isSafeSingleFileName(fileName)) {
+  if (!rootDir || !isSafeSingleFileName(fileName) || isUnsafePlatformPath(rootDir) || isUnsafePlatformPath(fileName)) {
     return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SCOPE_INVALID', displayPath });
   }
 
   const resolvedRoot = path.resolve(rootDir);
   let rootStat;
   try {
-    rootStat = fsImpl.lstatSync(resolvedRoot);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
+    rootStat = lstatSafeNoFollow(resolvedRoot, fsImpl);
+    if (!rootStat) {
       return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'missing', displayPath });
     }
+  } catch (_err) {
     return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
   }
 
@@ -379,6 +392,11 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
   }
   if (!rootStat.isDirectory()) {
     return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_NOT_DIRECTORY', displayPath });
+  }
+
+  const rootAncestorCheck = checkAncestorSymlinks(resolvedRoot, null, fsImpl);
+  if (!rootAncestorCheck.ok) {
+    return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: rootAncestorCheck.reason, displayPath });
   }
 
   let realRoot;
@@ -631,6 +649,10 @@ function writePrivateBackup(
 function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
   const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
   if (!targetPath) return makeWriteFailureResult('ERR_CONFIG_SCOPE_PATH_MISSING');
+  if (isUnsafePlatformPath(targetPath)) return makeWriteFailureResult('ERR_CONFIG_UNSAFE_PATH');
+  if (hostScope.backupDir && typeof hostScope.backupDir === 'string' && isUnsafePlatformPath(hostScope.backupDir)) {
+    return makeWriteFailureResult('ERR_CONFIG_UNSAFE_PATH');
+  }
   if (typeof rawJson !== 'string') return makeWriteFailureResult('ERR_CONFIG_INVALID_JSON');
   if (Buffer.byteLength(rawJson, 'utf8') > effectiveMaxBytes) return makeWriteFailureResult('ERR_CONFIG_FILE_TOO_LARGE');
 
@@ -771,7 +793,7 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
     return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
   } finally {
     try {
-      if (fsImpl.existsSync(tmpPath)) {
+      if (lstatSafeNoFollow(tmpPath, fsImpl)) {
         fsImpl.unlinkSync(tmpPath);
       }
     } catch (_tmpCleanupErr) {}

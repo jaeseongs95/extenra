@@ -264,6 +264,24 @@ function createSwappableBridgePort(kernelState) {
         ? p.netFetch(pluginId, url, init)
         : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
     },
+    resolveNetPort(pluginId, target) {
+      const p = activePort();
+      if (!p) {
+        return makeResolvedPromise({ ok: false, target: String(target || ''), reason: 'ERR_REMOTE_HOST_DISPOSED' });
+      }
+      return typeof p.resolveNetPort === 'function'
+        ? p.resolveNetPort(pluginId, target)
+        : makeResolvedPromise({ ok: false, target: String(target || ''), reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' });
+    },
+    listNetPorts(pluginId) {
+      const p = activePort();
+      if (!p) {
+        return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
+      }
+      return typeof p.listNetPorts === 'function'
+        ? p.listNetPorts(pluginId)
+        : makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' });
+    },
     secretsSet(pluginId, key, value) {
       const p = activePort();
       return p && typeof p.secretsSet === 'function'

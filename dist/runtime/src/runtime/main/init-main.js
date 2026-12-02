@@ -44,10 +44,20 @@ const {
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { isPluginEnabledInConfig } = require('../../adapters/electron/config-reader');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
 
 function loadRawManifestsFromDir(addonsDir) {
   const entries = [];
-  if (!addonsDir || !fs.existsSync(addonsDir)) return entries;
+  if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) {
+    return entries;
+  }
+  try {
+    if (hasUnsafeAncestorDirectory(addonsDir)) return entries;
+    const dirStat = lstatSafeNoFollow(addonsDir);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return entries;
+  } catch (_dirErr) {
+    return entries;
+  }
   let names = [];
   try {
     names = fs.readdirSync(addonsDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -58,8 +68,8 @@ function loadRawManifestsFromDir(addonsDir) {
     if (!name.endsWith('.json')) continue;
     const full = path.join(addonsDir, name);
     try {
-      const stat = fs.statSync(full);
-      if (!stat.isFile()) continue;
+      const stat = lstatSafeNoFollow(full);
+      if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
       const manifest = parseSafeJson(fs.readFileSync(full, 'utf8'));
       entries.push({ source: full, manifest });
     } catch (err) {
@@ -116,14 +126,21 @@ function createHostRuntimeController(cfg, deps = {}) {
     return '';
   }
 
+  const settingsDataDir =
+    cfg.settingsDataDir || (cfg.addonsDir ? path.dirname(path.resolve(cfg.addonsDir)) : null);
+  const addonsDir = cfg.addonsDir || (settingsDataDir ? path.join(settingsDataDir, 'addons.d') : null);
+  const trustPolicyPath = cfg.trustPolicyPath || (settingsDataDir ? path.join(settingsDataDir, 'trust-policy.json') : null);
+  const remotePrefsPath = cfg.remotePrefsPath || (settingsDataDir ? path.join(settingsDataDir, 'remote-preferences.json') : null);
+  const remoteDistDir = cfg.remoteDistDir || (settingsDataDir ? path.join(settingsDataDir, 'remote-dist') : null);
+
   function readCurrentPolicy() {
-    const res = loadTrustPolicyFile(cfg.trustPolicyPath);
+    const res = loadTrustPolicyFile(trustPolicyPath);
     if (!res.ok) recordDiag('warn', res.reason, res.error || '');
     return res.policy;
   }
 
   function planCurrentAddons() {
-    const rawEntries = loadRawManifestsFromDir(cfg.addonsDir);
+    const rawEntries = loadRawManifestsFromDir(addonsDir);
     return planAddonExecution(rawEntries, {
       pluginsRootDir: cfg.pluginsRootDir,
       checkFilesExist: true,
@@ -146,7 +163,7 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   const updateSurvivalHook = createUpdateSurvivalHook({
     updateSurvival: profile.updateSurvival || null,
-    hostDataDir: cfg.settingsDataDir || (cfg.addonsDir ? path.dirname(path.resolve(cfg.addonsDir)) : null),
+    hostDataDir: settingsDataDir,
     platform: deps.platform || process.platform,
     moduleApi: deps.moduleApi,
     spawnFn: deps.spawnFn,
@@ -168,11 +185,10 @@ function createHostRuntimeController(cfg, deps = {}) {
     recordDiag,
   });
 
-  const settingsDataDir =
-    cfg.settingsDataDir || (cfg.addonsDir ? path.dirname(path.resolve(cfg.addonsDir)) : null);
   let remoteBridgeServerRef = null;
   const portAllocator = createLoopbackPortAllocator({
     hostDataDir: settingsDataDir,
+    pluginsRootDir: cfg.pluginsRootDir || null,
     namedLoopbackTargets:
       profile.namedLoopbackTargets && typeof profile.namedLoopbackTargets === 'object'
         ? profile.namedLoopbackTargets
@@ -218,7 +234,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     cfg.updateStatePath ||
     (settingsDataDir ? path.join(settingsDataDir, DEFAULT_UPDATE_STATE_FILENAME) : null);
   const reservedHostFiles = [
-    cfg.trustPolicyPath,
+    trustPolicyPath,
     trustedSourcesPath,
     pluginSourcesPath,
     updateStatePath,
@@ -226,7 +242,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     remoteBridgeConfigPath,
     secretsVaultPath,
     hostPrefsPath,
-    cfg.remotePrefsPath || (settingsDataDir ? path.join(settingsDataDir, 'remote-preferences.json') : null),
+    remotePrefsPath,
     settingsDataDir ? path.join(settingsDataDir, 'host-cli.json') : null,
     settingsDataDir ? path.join(settingsDataDir, PORT_ALLOCATIONS_FILENAME) : null,
   ].filter(Boolean);
@@ -261,7 +277,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.9.1',
+    hostVersion: cfg.hostVersion || '3.9.2',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -269,7 +285,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     updateStatePath,
     loaderScriptPath: cfg.loaderScriptPath || (settingsDataDir ? path.join(settingsDataDir, 'addon-host-loader.js') : null),
     runtimeBaseDir: cfg.runtimeBaseDir || (settingsDataDir ? path.join(settingsDataDir, 'runtime') : null),
-    addonsDir: cfg.addonsDir,
+    addonsDir,
     pluginsRootDir: cfg.pluginsRootDir,
     profile,
     strictTrustPolicy,
@@ -370,8 +386,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     hostVersion: cfg.hostVersion || '3.3.1',
     buildSha8: cfg.buildSha8 || 'dev',
     profileId: profile.id || null,
-    remoteDistDir:
-      cfg.remoteDistDir || (settingsDataDir ? path.join(settingsDataDir, 'remote-dist') : null),
+    remoteDistDir,
     allowedOrigins: Array.isArray(profile.remoteAllowedOrigins) ? profile.remoteAllowedOrigins : [],
     allowLoopbackOrigin: Boolean(cfg.allowLoopbackBridgeOrigin),
     strictTrustPolicy,
@@ -395,17 +410,17 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.9.1',
+    hostVersion: cfg.hostVersion || '3.9.2',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
-    addonsDir: cfg.addonsDir,
+    addonsDir,
     pluginsRootDir: cfg.pluginsRootDir,
-    trustPolicyPath: cfg.trustPolicyPath || null,
+    trustPolicyPath,
     trustedSourcesPath,
     updateManager,
-    remotePrefsPath: cfg.remotePrefsPath || null,
+    remotePrefsPath,
     hostPrefsPath,
-    remoteDistDir: cfg.remoteDistDir || null,
+    remoteDistDir,
     strictTrustPolicy,
     fsPort,
     isEnabledInDesktopConfig: (pluginId) => isPluginEnabledInConfig(cfg.configJsonPath, pluginId),

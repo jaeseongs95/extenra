@@ -17,6 +17,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
 const { isReservedSettingsFileName } = require('../../core/manifest-validator');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
 
 const DEFAULT_MAX_BYTES = 65536;
 const MIN_MAX_BYTES = 1024;
@@ -74,11 +75,11 @@ function buildReservedSet(settingsDataDir, reservedFilePaths) {
     );
   }
   for (const candidate of candidates) {
-    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
     const resolved = path.resolve(candidate);
     out.add(normalizePathKey(resolved));
     try {
-      if (fs.existsSync(resolved)) {
+      if (lstatSafeNoFollow(resolved)) {
         out.add(normalizePathKey(fs.realpathSync(resolved)));
       }
     } catch (_err) {}
@@ -91,10 +92,10 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
   const maxBytes = clampMaxBytes(spec && spec.maxBytes);
 
-  if (!settingsDataDir || typeof settingsDataDir !== 'string') {
+  if (!settingsDataDir || typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
     return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE', updatedAt };
   }
-  if (!fileName || isReservedSettingsFileName(fileName)) {
+  if (!fileName || isReservedSettingsFileName(fileName) || isUnsafePlatformPath(fileName)) {
     return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE', updatedAt };
   }
 
@@ -102,6 +103,21 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   const resolvedTarget = path.resolve(resolvedBase, fileName);
   if (path.dirname(resolvedTarget) !== resolvedBase) {
     return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_PATH_ESCAPE', updatedAt };
+  }
+
+  try {
+    if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+      return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt };
+    }
+  } catch (err) {
+    return {
+      status: 'error',
+      data: null,
+      sha256: null,
+      reason: 'ERR_SETTINGS_STAT_FAILED',
+      transient: isTransientLockError(err),
+      updatedAt,
+    };
   }
 
   const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths);
@@ -228,10 +244,10 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
   const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
   const maxBytes = clampMaxBytes(spec && spec.maxBytes);
 
-  if (!settingsDataDir || typeof settingsDataDir !== 'string') {
+  if (!settingsDataDir || typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
     return { ok: false, reason: 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE', sha256: null };
   }
-  if (!fileName || isReservedSettingsFileName(fileName)) {
+  if (!fileName || isReservedSettingsFileName(fileName) || isUnsafePlatformPath(fileName)) {
     return { ok: false, reason: 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE', sha256: null };
   }
   if (typeof rawJson !== 'string') {
@@ -271,7 +287,18 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
   }
 
   try {
+    if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+      return { ok: false, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', sha256: null };
+    }
+  } catch (_ancErr) {
+    return { ok: false, reason: 'ERR_SETTINGS_STAT_FAILED', sha256: null };
+  }
+
+  try {
     fsImpl.mkdirSync(resolvedBase, { recursive: true });
+    if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+      return { ok: false, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', sha256: null };
+    }
   } catch (_err) {
     return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
   }
@@ -341,7 +368,7 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
     return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
   } finally {
     try {
-      if (fsImpl.existsSync(tmpPath)) {
+      if (lstatSafeNoFollow(tmpPath, fsImpl)) {
         fsImpl.unlinkSync(tmpPath);
       }
     } catch (_cleanupErr) {}

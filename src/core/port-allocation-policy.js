@@ -46,9 +46,21 @@ const PORT_HEADER_LEASE_TOKEN = 'X-Addon-Host-Lease-Token';
 
 const FORBIDDEN_TARGET_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
+const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
 function isValidPortNumber(port) {
   return typeof port === 'number' && Number.isInteger(port) && port >= MIN_ALLOCATABLE_PORT && port <= MAX_ALLOCATABLE_PORT;
+}
+
+function isValidPortPluginId(pluginId) {
+  if (typeof pluginId !== 'string') return false;
+  const trimmed = pluginId.trim();
+  if (!trimmed || trimmed.includes('..') || FORBIDDEN_TARGET_NAMES.has(trimmed)) {
+    return false;
+  }
+  if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(trimmed)) return false;
+  return PORT_PLUGIN_ID_RE.test(trimmed);
 }
 
 function isValidPortTargetName(name) {
@@ -79,8 +91,14 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
   if (!pluginId) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
   }
+  if (pluginId.includes('..') || pluginId.includes('/') || pluginId.includes('\\') || FORBIDDEN_TARGET_NAMES.has(pluginId)) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+  }
   if (pluginBinding.allowLoopback !== true) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' };
+  }
+  if (!isValidPortPluginId(pluginId)) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
   if (!isValidPortTargetName(targetName)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_INVALID' };
@@ -126,6 +144,7 @@ module.exports = {
   PORT_HEADER_LEASE_ID,
   PORT_HEADER_LEASE_TOKEN,
   isValidPortNumber,
+  isValidPortPluginId,
   isValidPortTargetName,
   isPortDenied,
   authorizePluginPortTarget,
