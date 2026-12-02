@@ -559,6 +559,14 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
       ).reason,
       'ERR_MANIFEST_UNSAFE_PATH'
     );
+    fs.writeFileSync(path.join(addonsDir, 'huge-manifest.json'), 'x'.repeat(513 * 1024), 'utf8');
+    assert.equal(
+      port.approvePlugin(
+        { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+        'huge-manifest'
+      ).reason,
+      'ERR_MANIFEST_UNSAFE_PATH'
+    );
     try {
       const symManifest = path.join(addonsDir, 'sym-manifest.json');
       fs.symlinkSync(path.join(outsideDir, 'renderer.js'), symManifest, 'file');

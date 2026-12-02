@@ -32,19 +32,29 @@ const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_MANIFEST_BYTES = 512 * 1024;
 
-function statNoFollowResult(targetPath) {
-  try {
-    return { ok: true, stat: lstatSafeNoFollow(targetPath) };
-  } catch (_err) {
-    return { ok: false, stat: null };
+function resolveSafeNoFollowEntry(targetPath, expectedKind) {
+  if (
+    typeof targetPath !== 'string' ||
+    !targetPath ||
+    isUnsafePlatformPath(targetPath) ||
+    hasUnsafeAncestorDirectory(targetPath)
+  ) {
+    return { ok: false, code: 'UNSAFE' };
   }
-}
-
-function realpathResult(targetPath) {
+  let stat;
   try {
-    return { ok: true, realPath: fs.realpathSync(targetPath) };
+    stat = lstatSafeNoFollow(targetPath);
   } catch (_err) {
-    return { ok: false, realPath: null };
+    return { ok: false, code: 'UNSAFE' };
+  }
+  if (!stat) return { ok: false, code: 'MISSING' };
+  if (stat.isSymbolicLink()) return { ok: false, code: 'SYMLINK' };
+  if (expectedKind === 'dir' && !stat.isDirectory()) return { ok: false, code: 'NOT_DIR' };
+  if (expectedKind === 'file' && !stat.isFile()) return { ok: false, code: 'NOT_FILE' };
+  try {
+    return { ok: true, stat, realPath: fs.realpathSync(targetPath) };
+  } catch (_err) {
+    return { ok: false, code: 'MISSING' };
   }
 }
 
@@ -88,29 +98,30 @@ function createElectronTrustPolicyPort() {
       const { trustPolicyPath, lockPath, pluginsRootDir, addonsDir } = resolveTrustPolicyPaths(ctx);
       let activeManifest = manifest;
       if (!activeManifest && addonsDir) {
-        if (typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir) || hasUnsafeAncestorDirectory(addonsDir)) {
-          return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
+        const addonsDirEntry = resolveSafeNoFollowEntry(addonsDir, 'dir');
+        if (!addonsDirEntry.ok) {
+          return {
+            ok: false,
+            reason: addonsDirEntry.code === 'MISSING' ? 'ERR_MANIFEST_NOT_REGISTERED' : 'ERR_MANIFEST_UNSAFE_PATH',
+            pluginId,
+          };
         }
-        const addonsDirRes = statNoFollowResult(addonsDir);
-        if (!addonsDirRes.ok || (addonsDirRes.stat && (addonsDirRes.stat.isSymbolicLink() || !addonsDirRes.stat.isDirectory()))) {
-          return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
+        const manifestEntry = resolveSafeNoFollowEntry(path.join(addonsDirEntry.realPath, `${pluginId}.json`), 'file');
+        if (!manifestEntry.ok) {
+          return {
+            ok: false,
+            reason: manifestEntry.code === 'MISSING' ? 'ERR_MANIFEST_NOT_REGISTERED' : 'ERR_MANIFEST_UNSAFE_PATH',
+            pluginId,
+          };
         }
-        const manifestFile = path.join(addonsDir, `${pluginId}.json`);
-        if (isUnsafePlatformPath(manifestFile) || hasUnsafeAncestorDirectory(manifestFile)) {
-          return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
-        }
-        const manifestStatRes = statNoFollowResult(manifestFile);
-        if (!manifestStatRes.ok) {
-          return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
-        }
-        if (!manifestStatRes.stat) {
-          return { ok: false, reason: 'ERR_MANIFEST_NOT_REGISTERED', pluginId };
-        }
-        if (manifestStatRes.stat.isSymbolicLink() || !manifestStatRes.stat.isFile() || manifestStatRes.stat.size > MAX_MANIFEST_BYTES) {
+        if (
+          manifestEntry.stat.size > MAX_MANIFEST_BYTES ||
+          isOutsideRealDir(addonsDirEntry.realPath, manifestEntry.realPath)
+        ) {
           return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
         }
         try {
-          activeManifest = parseSafeJson(fs.readFileSync(manifestFile, 'utf8'));
+          activeManifest = parseSafeJson(fs.readFileSync(manifestEntry.realPath, 'utf8'));
         } catch (_err) {
           return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON', pluginId };
         }
@@ -119,42 +130,23 @@ function createElectronTrustPolicyPort() {
         return { ok: false, reason: 'ERR_MANIFEST_PLUGIN_ID_MISMATCH', pluginId };
       }
 
-      if (
-        !pluginsRootDir ||
-        typeof pluginsRootDir !== 'string' ||
-        isUnsafePlatformPath(pluginsRootDir) ||
-        hasUnsafeAncestorDirectory(pluginsRootDir)
-      ) {
-        return { ok: false, reason: 'ERR_PLUGIN_ROOT_UNSAFE_PATH', pluginId };
-      }
-      const pluginsRootStatRes = statNoFollowResult(pluginsRootDir);
-      if (!pluginsRootStatRes.ok || !pluginsRootStatRes.stat || pluginsRootStatRes.stat.isSymbolicLink() || !pluginsRootStatRes.stat.isDirectory()) {
-        return { ok: false, reason: 'ERR_PLUGIN_ROOT_UNSAFE_PATH', pluginId };
-      }
-      const realPluginsRootRes = realpathResult(pluginsRootDir);
-      if (!realPluginsRootRes.ok) {
+      const pluginsRootEntry = resolveSafeNoFollowEntry(pluginsRootDir, 'dir');
+      if (!pluginsRootEntry.ok) {
         return { ok: false, reason: 'ERR_PLUGIN_ROOT_UNSAFE_PATH', pluginId };
       }
 
       const pluginRoot = path.join(pluginsRootDir, pluginId);
-      if (isUnsafePlatformPath(pluginRoot) || hasUnsafeAncestorDirectory(pluginRoot)) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_UNSAFE_PATH', pluginId };
+      const pluginRootEntry = resolveSafeNoFollowEntry(pluginRoot, 'dir');
+      if (!pluginRootEntry.ok) {
+        let reason = 'ERR_PLUGIN_DIR_UNSAFE_PATH';
+        if (pluginRootEntry.code === 'MISSING') {
+          reason = 'ERR_PLUGIN_DIR_NOT_FOUND';
+        } else if (pluginRootEntry.code === 'SYMLINK' || pluginRootEntry.code === 'NOT_DIR') {
+          reason = 'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN';
+        }
+        return { ok: false, reason, pluginId };
       }
-      const pluginRootStatRes = statNoFollowResult(pluginRoot);
-      if (!pluginRootStatRes.ok) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_UNSAFE_PATH', pluginId };
-      }
-      if (!pluginRootStatRes.stat) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId };
-      }
-      if (pluginRootStatRes.stat.isSymbolicLink() || !pluginRootStatRes.stat.isDirectory()) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN', pluginId };
-      }
-      const realPluginRootRes = realpathResult(pluginRoot);
-      if (!realPluginRootRes.ok) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId };
-      }
-      if (isOutsideRealDir(realPluginsRootRes.realPath, realPluginRootRes.realPath)) {
+      if (isOutsideRealDir(pluginsRootEntry.realPath, pluginRootEntry.realPath)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE', pluginId };
       }
 
@@ -166,31 +158,23 @@ function createElectronTrustPolicyPort() {
         if (typeof entry.rendererScript !== 'string' || isUnsafePlatformPath(entry.rendererScript)) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        const rendererPath = path.resolve(realPluginRootRes.realPath, entry.rendererScript);
-        if (isUnsafePlatformPath(rendererPath) || hasUnsafeAncestorDirectory(rendererPath)) {
+        const rendererEntry = resolveSafeNoFollowEntry(
+          path.resolve(pluginRootEntry.realPath, entry.rendererScript),
+          'file'
+        );
+        if (!rendererEntry.ok) {
+          let reason = 'ERR_RENDERER_SYMLINK_ESCAPE';
+          if (rendererEntry.code === 'MISSING') {
+            reason = 'ERR_RENDERER_SCRIPT_NOT_FOUND';
+          } else if (rendererEntry.code === 'NOT_FILE') {
+            reason = 'ERR_RENDERER_SCRIPT_NOT_FILE';
+          }
+          return { ok: false, reason, pluginId };
+        }
+        if (isOutsideRealDir(pluginRootEntry.realPath, rendererEntry.realPath)) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        const rStatRes = statNoFollowResult(rendererPath);
-        if (!rStatRes.ok) {
-          return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
-        }
-        if (!rStatRes.stat) {
-          return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId };
-        }
-        if (rStatRes.stat.isSymbolicLink()) {
-          return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
-        }
-        if (!rStatRes.stat.isFile()) {
-          return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE', pluginId };
-        }
-        const realRendererRes = realpathResult(rendererPath);
-        if (!realRendererRes.ok) {
-          return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId };
-        }
-        if (isOutsideRealDir(realPluginRootRes.realPath, realRendererRes.realPath)) {
-          return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
-        }
-        rendererSha256 = sha256Hex(fs.readFileSync(realRendererRes.realPath));
+        rendererSha256 = sha256Hex(fs.readFileSync(rendererEntry.realPath));
       }
 
       if (entry.mainHookScript) {
