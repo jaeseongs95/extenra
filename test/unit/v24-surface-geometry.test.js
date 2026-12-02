@@ -558,13 +558,14 @@ test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pur
   const longWinBase = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\addon-host-v2-tc008-long-ci-runner-dir-999999';
   const winShim = buildHostLoaderScriptSource(
     {
+      LOADER_SCRIPT_PATH: `${longWinBase}\\addon-host-loader.js`,
       ADDONS_DIR: `${longWinBase}\\addons.d`,
       PLUGINS_ROOT_DIR: `${longWinBase}\\plugins`,
       CONFIG_JSON_PATH: `${longWinBase}\\config.json`,
       TRUST_POLICY_PATH: `${longWinBase}\\trust-policy.json`,
     },
     ANTIGRAVITY_HOST_PROFILE,
-    { hostVersion: '2.5.3', buildSha8: 'testsha8' }
+    { hostVersion: '2.5.3', buildSha8: 'testsha8', runtimeEntryDir: `${longWinBase}\\runtime\\testsha8` }
   );
   assert.equal(winShim.length < 4096, true, `Windows long-path shim exceeded 4096B: ${winShim.length}`);
   assert.match(winShim, /const _B = /);

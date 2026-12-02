@@ -1048,7 +1048,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
   }
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.8.1', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.8.2', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1170,20 +1170,22 @@ async function resolveGitHubSourceRefAndAssets(parsed, { fetchJsonFn, policy = {
   return { ok: true, ref: branch, isRelease: false, releaseData: null, releaseUrl: null, publishedAt: null, releaseAssets: [] };
 }
 
-function toStringSet(arr) {
+function toNormalizedEntrySet(arr, { lowerCase = false } = {}) {
   const out = new Set();
   if (!Array.isArray(arr)) return out;
   for (let i = 0; i < arr.length; i += 1) {
-    if (typeof arr[i] === 'string' && arr[i].trim()) {
-      out.add(arr[i].trim());
-    }
+    const raw = arr[i];
+    let val = '';
+    if (typeof raw === 'string') val = raw.trim();
+    else if (typeof raw === 'number' && Number.isFinite(raw)) val = String(raw);
+    if (val) out.add(lowerCase ? val.toLowerCase() : val);
   }
   return out;
 }
 
-function collectAddedEntries(prevArr, nextArr, prefix, details) {
-  const prev = toStringSet(prevArr);
-  const next = toStringSet(nextArr);
+function collectAddedEntries(prevArr, nextArr, prefix, details, opts = {}) {
+  const prev = toNormalizedEntrySet(prevArr, opts);
+  const next = toNormalizedEntrySet(nextArr, opts);
   for (const val of next) {
     if (!prev.has(val)) {
       details.push(`${prefix}:${val}`);
@@ -1195,16 +1197,27 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
   const prevScopes = new Map();
   if (prevCb && Array.isArray(prevCb.scopes)) {
     for (const s of prevCb.scopes) {
-      if (s && typeof s.id === 'string') prevScopes.set(s.id, s.mode === 'rw' ? 'rw' : 'ro');
+      if (!s || typeof s !== 'object') continue;
+      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : typeof s.id === 'string' ? s.id : '';
+      if (!scopeKey) continue;
+      const isRw = s.access === 'rw' || s.mode === 'rw';
+      const maxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
+      prevScopes.set(scopeKey, { mode: isRw ? 'rw' : 'ro', maxBytes });
     }
   }
   if (nextCb && Array.isArray(nextCb.scopes)) {
     for (const s of nextCb.scopes) {
-      if (!s || typeof s.id !== 'string') continue;
-      if (!prevScopes.has(s.id)) {
-        details.push(`configBridge.scope:${s.id}`);
-      } else if (prevScopes.get(s.id) !== 'rw' && s.mode === 'rw') {
-        details.push(`configBridge.scopeRw:${s.id}`);
+      if (!s || typeof s !== 'object') continue;
+      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : typeof s.id === 'string' ? s.id : '';
+      if (!scopeKey) continue;
+      const prev = prevScopes.get(scopeKey);
+      const isRw = s.access === 'rw' || s.mode === 'rw';
+      const nextMaxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
+      if (!prev) {
+        details.push(`configBridge.scope:${scopeKey}`);
+      } else {
+        if (prev.mode !== 'rw' && isRw) details.push(`configBridge.scopeRw:${scopeKey}`);
+        if (nextMaxBytes > prev.maxBytes) details.push(`configBridge.scopeMaxBytes:${scopeKey}`);
       }
     }
   }
@@ -1219,55 +1232,153 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
   }
 }
 
+function collectServiceExpansions(curPerms, nextPerms, cur, next, details) {
+  const isLegacyBus = !nextPerms.services && Boolean(next.serviceBus);
+  const svcPrefix = isLegacyBus ? 'serviceBus' : 'services';
+  const curSvc = (curPerms.services && typeof curPerms.services === 'object' ? curPerms.services : null) || cur.serviceBus || {};
+  const nextSvc = (nextPerms.services && typeof nextPerms.services === 'object' ? nextPerms.services : null) || next.serviceBus || {};
+  const curProvides = Array.isArray(curSvc.provide) ? curSvc.provide : Array.isArray(curSvc.provides) ? curSvc.provides : [];
+  const nextProvides = Array.isArray(nextSvc.provide) ? nextSvc.provide : Array.isArray(nextSvc.provides) ? nextSvc.provides : [];
+  const prevProvideMap = new Map();
+  for (const p of curProvides) {
+    if (typeof p === 'string' && p.trim()) prevProvideMap.set(p.trim(), new Set());
+    else if (p && typeof p === 'object' && typeof p.name === 'string' && p.name.trim()) {
+      prevProvideMap.set(p.name.trim(), toNormalizedEntrySet(p.allowedCallers));
+    }
+  }
+  for (const p of nextProvides) {
+    const pName = typeof p === 'string' ? p.trim() : p && typeof p === 'object' && typeof p.name === 'string' ? p.name.trim() : '';
+    if (!pName) continue;
+    if (!prevProvideMap.has(pName)) {
+      details.push(`${svcPrefix}.${isLegacyBus ? 'provides' : 'provide'}:${pName}`);
+    } else if (p && typeof p === 'object') {
+      const prevCallers = prevProvideMap.get(pName);
+      for (const caller of toNormalizedEntrySet(p.allowedCallers)) {
+        if (!prevCallers.has(caller)) details.push(`${svcPrefix}.provide.caller:${pName}:${caller}`);
+      }
+    }
+  }
+  collectAddedEntries(curSvc.consume || curSvc.consumes, nextSvc.consume || nextSvc.consumes, `${svcPrefix}.${isLegacyBus ? 'consumes' : 'consume'}`, details);
+  collectAddedEntries(curSvc.allowedCallers, nextSvc.allowedCallers, `${svcPrefix}.allowedCallers`, details);
+}
+
+function collectUiAndSlotExpansions(curPerms, nextPerms, cur, next, details) {
+  const curUi = curPerms.ui && typeof curPerms.ui === 'object' ? curPerms.ui : {};
+  const nextUi = nextPerms.ui && typeof nextPerms.ui === 'object' ? nextPerms.ui : {};
+  for (const flag of ['toasts', 'dialogs', 'overlays', 'commands', 'statusItems', 'sectionActions', 'settingsPages', 'canvas']) {
+    if (curUi[flag] === false && nextUi[flag] !== false) details.push(`permissions.ui.${flag}`);
+  }
+  const curSlots = Array.isArray(cur.uiSlots) ? cur.uiSlots : [];
+  const nextSlots = Array.isArray(next.uiSlots) ? next.uiSlots : [];
+  const prevSlotMap = new Map();
+  for (const s of curSlots) {
+    if (s && typeof s === 'object' && typeof s.slotId === 'string') {
+      prevSlotMap.set(`${s.slot || ''}:${s.slotId}`, s);
+    }
+  }
+  for (const s of nextSlots) {
+    if (!s || typeof s !== 'object' || typeof s.slotId !== 'string') continue;
+    const key = `${s.slot || ''}:${s.slotId}`;
+    const prevSlot = prevSlotMap.get(key);
+    if (!prevSlot) {
+      details.push(`uiSlots:${key}`);
+      if (s.slot === 'document-transform') details.push('uiSlots.document-transform');
+    } else {
+      if (prevSlot.shadow !== false && s.shadow === false) details.push(`uiSlots.shadowFalse:${s.slotId}`);
+      if (!prevSlot.exclusive && s.exclusive === true) details.push(`uiSlots.exclusive:${s.slotId}`);
+    }
+  }
+  const curIso = cur.isolation && typeof cur.isolation === 'object' ? cur.isolation : {};
+  const nextIso = next.isolation && typeof next.isolation === 'object' ? next.isolation : {};
+  if (curIso.noTranslate !== false && nextIso.noTranslate === false) details.push('isolation.noTranslate:false');
+  if (curIso.respectsNoTranslate !== false && nextIso.respectsNoTranslate === false) details.push('isolation.respectsNoTranslate:false');
+}
+
+function collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, details) {
+  const curSb = cur.settingsBridge || null;
+  const nextSb = next.settingsBridge || null;
+  if (nextSb && nextSb.fileName && (!curSb || curSb.fileName !== nextSb.fileName)) details.push(`settingsBridge:${nextSb.fileName}`);
+  if (nextSb && nextSb.writable === true && !(curSb && curSb.writable === true)) details.push('settingsBridge.writable');
+  const curSbBytes = curSb && Number.isInteger(curSb.maxBytes) ? curSb.maxBytes : 65536;
+  const nextSbBytes = nextSb && Number.isInteger(nextSb.maxBytes) ? nextSb.maxBytes : 65536;
+  if (nextSb && nextSbBytes > curSbBytes) details.push('settingsBridge.maxBytes');
+
+  const curCb = cur.configBridge || curPerms.configBridge || null;
+  const nextCb = next.configBridge || nextPerms.configBridge || null;
+  collectConfigBridgeExpansions(curCb, nextCb, details);
+
+  const curSec = curPerms.secrets || cur.secrets || cur.secretsBinding || null;
+  const nextSec = nextPerms.secrets || next.secrets || next.secretsBinding || null;
+  if (!curSec && nextSec && typeof nextSec === 'object' && !Array.isArray(nextSec)) details.push('permissions.secrets');
+  if (nextSec && typeof nextSec === 'object') {
+    const cs = curSec || {};
+    if (nextSec.allowRead === true && cs.allowRead !== true) details.push('secrets.allowRead');
+    const cKeys = Number.isInteger(cs.maxKeys) ? cs.maxKeys : 32;
+    const nKeys = Number.isInteger(nextSec.maxKeys) ? nextSec.maxKeys : 32;
+    if (nKeys > cKeys) details.push('secrets.maxKeys');
+    const cBytes = Number.isInteger(cs.maxBytes) ? cs.maxBytes : 32768;
+    const nBytes = Number.isInteger(nextSec.maxBytes) ? nextSec.maxBytes : 32768;
+    if (nBytes > cBytes) details.push('secrets.maxBytes');
+    collectAddedEntries(cs.keys || cs.allowedKeys, nextSec.keys || nextSec.allowedKeys, 'secrets.key', details);
+    collectAddedEntries(cs.secretHeaders ? Object.keys(cs.secretHeaders) : [], nextSec.secretHeaders ? Object.keys(nextSec.secretHeaders) : [], 'secrets.header', details);
+  }
+}
+
+function collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, details) {
+  const curDom = curPerms.dom && typeof curPerms.dom === 'object' ? curPerms.dom : {};
+  const nextDom = nextPerms.dom && typeof nextPerms.dom === 'object' ? nextPerms.dom : {};
+  if (!curDom.documentTransform && nextDom.documentTransform === true) details.push('dom.documentTransform');
+  collectAddedEntries(curDom.anchors, nextDom.anchors, 'dom.anchors', details);
+
+  const curEv = curPerms.events && typeof curPerms.events === 'object' ? curPerms.events : {};
+  const nextEv = nextPerms.events && typeof nextPerms.events === 'object' ? nextPerms.events : {};
+  collectAddedEntries(curEv.subscribe, nextEv.subscribe, 'events.subscribe', details);
+  collectAddedEntries(curEv.emit, nextEv.emit, 'events.emit', details);
+
+  const curSt = curPerms.storage && typeof curPerms.storage === 'object' ? curPerms.storage : {};
+  const nextSt = nextPerms.storage && typeof nextPerms.storage === 'object' ? nextPerms.storage : {};
+  const cStBytes = Number.isInteger(curSt.maxBytes) ? curSt.maxBytes : 65536;
+  const nStBytes = Number.isInteger(nextSt.maxBytes) ? nextSt.maxBytes : 65536;
+  if (nStBytes > cStBytes) details.push('storage.maxBytes');
+  const cNs = typeof curSt.namespace === 'string' && curSt.namespace ? curSt.namespace : cur.pluginId || '';
+  const nNs = typeof nextSt.namespace === 'string' && nextSt.namespace ? nextSt.namespace : next.pluginId || '';
+  if (nNs !== cNs) details.push('storage.namespace');
+}
+
 function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   const cur = currentManifest && typeof currentManifest === 'object' ? currentManifest : {};
   const next = nextManifest && typeof nextManifest === 'object' ? nextManifest : {};
+  const curPerms = cur.permissions && typeof cur.permissions === 'object' ? cur.permissions : {};
+  const nextPerms = next.permissions && typeof next.permissions === 'object' ? next.permissions : {};
   const details = [];
 
-  if (cur.trustLevel !== 'trusted' && next.trustLevel === 'trusted') {
-    details.push('trustLevel:trusted');
-  }
+  if (cur.trustLevel !== 'trusted' && next.trustLevel === 'trusted') details.push('trustLevel:trusted');
   const curMain = cur.entry && typeof cur.entry.mainHookScript === 'string' ? cur.entry.mainHookScript.trim() : '';
   const nextMain = next.entry && typeof next.entry.mainHookScript === 'string' ? next.entry.mainHookScript.trim() : '';
-  if (!curMain && nextMain) {
-    details.push('entry.mainHookScript');
-  }
+  if (!curMain && nextMain) details.push('entry.mainHookScript');
 
   collectAddedEntries(cur.capabilities, next.capabilities, 'capability', details);
   const curProfiles = (cur.compatibility && cur.compatibility.hostProfiles) || (cur.compatibility && cur.compatibility.hostProfile ? [cur.compatibility.hostProfile] : []);
   const nextProfiles = (next.compatibility && next.compatibility.hostProfiles) || (next.compatibility && next.compatibility.hostProfile ? [next.compatibility.hostProfile] : []);
   collectAddedEntries(curProfiles, nextProfiles, 'hostProfile', details);
 
-  const curNet = (cur.permissions && cur.permissions.net) || cur.net || {};
-  const nextNet = (next.permissions && next.permissions.net) || next.net || {};
+  const curNet = curPerms.net || cur.net || {};
+  const nextNet = nextPerms.net || next.net || {};
   if (!curNet.allowLoopback && nextNet.allowLoopback) details.push('net.allowLoopback');
-  if (!curNet.allowUserApprovedHttps && nextNet.allowUserApprovedHttps) details.push('net.allowUserApprovedHttps');
-  collectAddedEntries(curNet.httpsHosts, nextNet.httpsHosts, 'net.httpsHosts', details);
+  const curHasUserApproved = curNet.userApprovedHttps === true || curNet.allowUserApprovedHttps === true;
+  if (!curHasUserApproved && nextNet.userApprovedHttps === true) {
+    details.push('net.userApprovedHttps');
+  } else if (!curHasUserApproved && nextNet.allowUserApprovedHttps === true) {
+    details.push('net.allowUserApprovedHttps');
+  }
+  collectAddedEntries(curNet.httpsHosts, nextNet.httpsHosts, 'net.httpsHosts', details, { lowerCase: true });
   collectAddedEntries(curNet.localLoopback, nextNet.localLoopback, 'net.localLoopback', details);
   collectAddedEntries(curNet.namedLoopbackTargets, nextNet.namedLoopbackTargets, 'net.namedLoopbackTargets', details);
 
-  const curSb = cur.settingsBridge || null;
-  const nextSb = next.settingsBridge || null;
-  if (nextSb && nextSb.fileName && (!curSb || curSb.fileName !== nextSb.fileName)) {
-    details.push(`settingsBridge:${nextSb.fileName}`);
-  }
-  if (nextSb && nextSb.writable === true && !(curSb && curSb.writable === true)) {
-    details.push('settingsBridge.writable');
-  }
-
-  collectConfigBridgeExpansions(cur.configBridge, next.configBridge, details);
-
-  const curSec = cur.secrets || cur.secretsBinding || {};
-  const nextSec = next.secrets || next.secretsBinding || {};
-  collectAddedEntries(curSec.keys || curSec.allowedKeys, nextSec.keys || nextSec.allowedKeys, 'secrets.key', details);
-  collectAddedEntries(curSec.secretHeaders ? Object.keys(curSec.secretHeaders) : [], nextSec.secretHeaders ? Object.keys(nextSec.secretHeaders) : [], 'secrets.header', details);
-
-  const curBus = cur.serviceBus || {};
-  const nextBus = next.serviceBus || {};
-  collectAddedEntries(curBus.provides, nextBus.provides, 'serviceBus.provides', details);
-  collectAddedEntries(curBus.consumes, nextBus.consumes, 'serviceBus.consumes', details);
-  collectAddedEntries(curBus.allowedCallers, nextBus.allowedCallers, 'serviceBus.allowedCallers', details);
-
+  collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, details);
+  collectServiceExpansions(curPerms, nextPerms, cur, next, details);
+  collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, details);
+  collectUiAndSlotExpansions(curPerms, nextPerms, cur, next, details);
   return { expanded: details.length > 0, details };
 }
 
@@ -1277,7 +1388,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.8.1',
+  hostVersion = '3.8.2',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
@@ -1456,39 +1567,37 @@ async function installAddonFromGitHub({
       return { ok: false, reason: preCheck.reason, pluginId, errors: preCheck.errors };
     }
 
-    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
-    const existingEntries = readManifests(addonsDir);
-    const existingManifestEntry = existingEntries.find(
-      (e) => e && e.manifest && typeof e.manifest.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId
-    );
-    const sourcesMap =
-      existingPluginSources && typeof existingPluginSources === 'object'
-        ? (existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
-            ? existingPluginSources.plugins
-            : existingPluginSources)
-        : null;
-    const boundSource =
-      sourcesMap && Object.prototype.hasOwnProperty.call(sourcesMap, pluginId)
-        ? sourcesMap[pluginId] || null
-        : null;
-    if (boundSource && boundSource.owner && boundSource.repo) {
-      const expectedSlug = `${boundSource.owner}/${boundSource.repo}`.toLowerCase();
-      const incomingSlug = `${parsed.owner}/${parsed.repo}`.toLowerCase();
-      if (expectedSlug !== incomingSlug) {
-        return {
-          ok: false,
-          reason: 'ERR_PLUGIN_SOURCE_CONFLICT',
-          pluginId,
-          existingSource: `${boundSource.owner}/${boundSource.repo}`,
-        };
+    const checkInstallCollisionAndDowngrade = (entries) => {
+      const existingManifestEntry = entries.find(
+        (e) => e && e.manifest && typeof e.manifest.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId
+      );
+      const sourcesMap =
+        existingPluginSources && typeof existingPluginSources === 'object'
+          ? (existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
+              ? existingPluginSources.plugins
+              : existingPluginSources)
+          : null;
+      const boundSource =
+        sourcesMap && Object.prototype.hasOwnProperty.call(sourcesMap, pluginId)
+          ? sourcesMap[pluginId] || null
+          : null;
+      if (boundSource && boundSource.owner && boundSource.repo) {
+        const expectedSlug = `${boundSource.owner}/${boundSource.repo}`.toLowerCase();
+        const incomingSlug = `${parsed.owner}/${parsed.repo}`.toLowerCase();
+        if (expectedSlug !== incomingSlug) {
+          return {
+            ok: false,
+            reason: 'ERR_PLUGIN_SOURCE_CONFLICT',
+            pluginId,
+            existingSource: `${boundSource.owner}/${boundSource.repo}`,
+          };
+        }
       }
-    }
-    const existingDirStat = lstatSafeNoFollow(path.join(pluginsRootDir, pluginId));
-    if (existingDirStat && (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory())) {
-      return { ok: false, reason: 'ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK', pluginId };
-    }
-    if (!expectedPluginId) {
-      if (existingManifestEntry || existingDirStat) {
+      const existingDirStat = lstatSafeNoFollow(path.join(pluginsRootDir, pluginId));
+      if (existingDirStat && (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory())) {
+        return { ok: false, reason: 'ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK', pluginId };
+      }
+      if (!expectedPluginId && (existingManifestEntry || existingDirStat)) {
         return {
           ok: false,
           reason: 'ERR_PLUGIN_ALREADY_INSTALLED',
@@ -1496,25 +1605,30 @@ async function installAddonFromGitHub({
           existingVersion: (existingManifestEntry && existingManifestEntry.manifest && existingManifestEntry.manifest.version) || null,
         };
       }
-    }
-
-    const effectiveMinVersion =
-      minVersionExclusive ||
-      (expectedPluginId && existingManifestEntry && existingManifestEntry.manifest && existingManifestEntry.manifest.version
-        ? existingManifestEntry.manifest.version
-        : null);
-    if (effectiveMinVersion && !allowDowngrade) {
-      const cmp = compareSemver(preCheck.manifest.version, effectiveMinVersion);
-      if (cmp === null || cmp <= 0) {
-        return {
-          ok: false,
-          reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED',
-          pluginId,
-          currentVersion: effectiveMinVersion,
-          candidateVersion: preCheck.manifest.version,
-        };
+      const effectiveMinVersion =
+        minVersionExclusive ||
+        (expectedPluginId && existingManifestEntry && existingManifestEntry.manifest && existingManifestEntry.manifest.version
+          ? existingManifestEntry.manifest.version
+          : null);
+      if (effectiveMinVersion && !allowDowngrade) {
+        const cmp = compareSemver(preCheck.manifest.version, effectiveMinVersion);
+        if (cmp === null || cmp <= 0) {
+          return {
+            ok: false,
+            reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED',
+            pluginId,
+            currentVersion: effectiveMinVersion,
+            candidateVersion: preCheck.manifest.version,
+          };
+        }
       }
-    }
+      return null;
+    };
+
+    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
+    const existingEntries = readManifests(addonsDir);
+    const preCollisionErr = checkInstallCollisionAndDowngrade(existingEntries);
+    if (preCollisionErr) return preCollisionErr;
 
     if (disallowPermissionExpansionFrom) {
       const permCheck = detectManifestPermissionExpansion(disallowPermissionExpansionFrom, preCheck.manifest);
@@ -1671,6 +1785,9 @@ async function installAddonFromGitHub({
     }
 
     try {
+      const lockedEntries = readManifests(addonsDir);
+      const lockedCollisionErr = checkInstallCollisionAndDowngrade(lockedEntries);
+      if (lockedCollisionErr) return lockedCollisionErr;
       try {
         await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
         assertPathTreeNoSymlink(pluginsRootDir, targetPluginDir);
@@ -1685,8 +1802,8 @@ async function installAddonFromGitHub({
         return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId };
       }
 
-      for (let i = 0; i < existingEntries.length; i += 1) {
-        const existing = existingEntries[i];
+      for (let i = 0; i < lockedEntries.length; i += 1) {
+        const existing = lockedEntries[i];
         if (
           existing &&
           existing.manifest &&

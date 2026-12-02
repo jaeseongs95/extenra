@@ -190,16 +190,25 @@ function defaultBridgeConfig() {
   };
 }
 
+function lstatSafeNoFollow(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 function readRemoteBridgeConfigFile(configPath) {
   const fallback = defaultBridgeConfig();
   if (!configPath || typeof configPath !== 'string') {
     return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
   }
-  if (!fs.existsSync(configPath)) {
-    return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
-  }
   try {
-    const lstat = fs.lstatSync(configPath);
+    const lstat = lstatSafeNoFollow(configPath);
+    if (!lstat) {
+      return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
+    }
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       return {
         ok: false,
@@ -414,11 +423,9 @@ function writeRemoteBridgeConfigFileAtomic(configPath, data) {
   const absPath = path.resolve(configPath);
   const dir = path.dirname(absPath);
   fs.mkdirSync(dir, { recursive: true });
-  if (fs.existsSync(absPath)) {
-    const lstat = fs.lstatSync(absPath);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
-    }
+  const existingLstat = lstatSafeNoFollow(absPath);
+  if (existingLstat && (existingLstat.isSymbolicLink() || !existingLstat.isFile())) {
+    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
   }
   const serialized = JSON.stringify(data, null, 2) + '\n';
   if (Buffer.byteLength(serialized, 'utf8') > MAX_CONFIG_BYTES) {
@@ -447,7 +454,7 @@ function writeRemoteBridgeConfigFileAtomic(configPath, data) {
     return { ok: true, reason: null };
   } catch (err) {
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      if (lstatSafeNoFollow(tmpPath)) fs.unlinkSync(tmpPath);
     } catch (_cleanupErr) {}
     return { ok: false, reason: err && err.message ? err.message : 'ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED' };
   }
@@ -590,7 +597,15 @@ function createRemoteBridgeServer({
     }
     const manifest = addon.manifest || {};
     const rendererScript = addon.resolvedEntries ? addon.resolvedEntries.rendererScript : null;
-    if (!rendererScript || !fs.existsSync(rendererScript)) {
+    let rendererStat = null;
+    if (rendererScript) {
+      try {
+        rendererStat = lstatSafeNoFollow(rendererScript);
+      } catch (_stErr) {
+        rendererStat = null;
+      }
+    }
+    if (!rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile()) {
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_RENDERER_MISSING' };
     }
     const policy = readCurrentPolicy();

@@ -581,8 +581,15 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
 
     // Thin shim smoke check
     const shimSrc = buildHostLoaderScriptSource(
-      { ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRoot, CONFIG_JSON_PATH: configPath, TRUST_POLICY_PATH: trustPath },
-      ANTIGRAVITY_HOST_PROFILE
+      {
+        LOADER_SCRIPT_PATH: path.join(dir, 'addon-host-loader.js'),
+        ADDONS_DIR: addonsDir,
+        PLUGINS_ROOT_DIR: pluginsRoot,
+        CONFIG_JSON_PATH: configPath,
+        TRUST_POLICY_PATH: trustPath,
+      },
+      ANTIGRAVITY_HOST_PROFILE,
+      { runtimeEntryDir: path.join(dir, 'runtime', 'testsha8') }
     );
     assert.match(shimSrc, /initMain/);
     assert.equal(shimSrc.length < 4096, true, 'v2.0.0 loader must be a thin shim, not a 1100-line monolith');

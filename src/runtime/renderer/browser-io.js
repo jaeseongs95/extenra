@@ -16,27 +16,73 @@ const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _MathMin = Math.min;
 const _MathMax = Math.max;
+const _ObjectCreate = Object.create;
+const _ObjectAssign = Object.assign;
 const _ObjectFreeze = Object.freeze;
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringReplace = Function.prototype.call.bind(String.prototype.replace);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringFromCharCode = String.fromCharCode;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
 const _URL = typeof URL === 'function' ? URL : null;
 
 const MAX_CLIPBOARD_BYTES = 262144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const SAFE_FILENAME_CHARS_RE = /[^a-zA-Z0-9._-]+/g;
-const WINDOWS_RESERVED_EXPORT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const ALLOWED_EXPORT_EXTENSIONS = new Set(['.json', '.txt', '.md', '.csv', '.log', '.yaml', '.yml', '.toml', '.ini', '.conf']);
-const ALLOWED_EXPORT_MIME_BASES = new Set([
-  'application/json',
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-  'application/yaml',
-  'application/x-yaml',
-  'text/yaml',
-  'application/toml',
-]);
+const WINDOWS_RESERVED_EXPORT_MAP = _ObjectFreeze(
+  _ObjectAssign(_ObjectCreate(null), {
+    con: true,
+    prn: true,
+    aux: true,
+    nul: true,
+    com1: true,
+    com2: true,
+    com3: true,
+    com4: true,
+    com5: true,
+    com6: true,
+    com7: true,
+    com8: true,
+    com9: true,
+    lpt1: true,
+    lpt2: true,
+    lpt3: true,
+    lpt4: true,
+    lpt5: true,
+    lpt6: true,
+    lpt7: true,
+    lpt8: true,
+    lpt9: true,
+  })
+);
+const ALLOWED_EXPORT_EXTENSIONS_MAP = _ObjectFreeze(
+  _ObjectAssign(_ObjectCreate(null), {
+    '.json': true,
+    '.txt': true,
+    '.md': true,
+    '.csv': true,
+    '.log': true,
+    '.yaml': true,
+    '.yml': true,
+    '.toml': true,
+    '.ini': true,
+    '.conf': true,
+  })
+);
+const ALLOWED_EXPORT_MIME_MAP = _ObjectFreeze(
+  _ObjectAssign(_ObjectCreate(null), {
+    'application/json': true,
+    'text/plain': true,
+    'text/markdown': true,
+    'text/csv': true,
+    'application/yaml': true,
+    'application/x-yaml': true,
+    'text/yaml': true,
+    'application/toml': true,
+  })
+);
 const _ReflectApply = typeof Reflect === 'function' && Reflect.apply ? Reflect.apply : (fn, self, args) => fn.apply(self, args);
 const _GetOwnPropDesc = Object.getOwnPropertyDescriptor;
 const _NavigatorProto = typeof Navigator === 'function' ? Navigator.prototype : null;
@@ -46,17 +92,47 @@ const _NavigatorUserActivationGet =
 const _UserActivationIsActiveGet =
   _UserActivationProto && _GetOwnPropDesc(_UserActivationProto, 'isActive') ? _GetOwnPropDesc(_UserActivationProto, 'isActive').get : null;
 
+function toLowerAsciiSafe(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = _StringCharCodeAt(str, i);
+    out += code >= 65 && code <= 90 ? _StringFromCharCode(code + 32) : _StringSlice(str, i, i + 1);
+  }
+  return out;
+}
+
+function isAllowedFilenameChar(code) {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 46 || // .
+    code === 95 || // _
+    code === 45 // -
+  );
+}
+
+function isWindowsReservedExportName(name) {
+  const dotIdx = _StringIndexOf(name, '.');
+  const stem = dotIdx >= 0 ? _StringSlice(name, 0, dotIdx) : name;
+  return Boolean(stem && _ObjectHasOwn(WINDOWS_RESERVED_EXPORT_MAP, toLowerAsciiSafe(stem)));
+}
+
 function hasActiveUserGesture(win) {
   const nav = win && win.navigator;
   if (!nav || typeof nav !== 'object') return true;
   if (!('userActivation' in nav)) return true;
   try {
-    const ua =
-      _NavigatorUserActivationGet && typeof Navigator === 'function' && nav instanceof Navigator
-        ? _ReflectApply(_NavigatorUserActivationGet, nav, [])
-        : nav.userActivation;
+    let ua;
+    if (_NavigatorUserActivationGet) {
+      if (!_NavigatorProto || !_ObjectIsPrototypeOf(_NavigatorProto, nav)) return false;
+      ua = _ReflectApply(_NavigatorUserActivationGet, nav, []);
+    } else {
+      ua = nav.userActivation;
+    }
     if (!ua || typeof ua !== 'object') return false;
-    if (_UserActivationIsActiveGet && typeof UserActivation === 'function' && ua instanceof UserActivation) {
+    if (_UserActivationIsActiveGet) {
+      if (!_UserActivationProto || !_ObjectIsPrototypeOf(_UserActivationProto, ua)) return false;
       return _ReflectApply(_UserActivationIsActiveGet, ua, []) === true;
     }
     return ua.isActive === true;
@@ -67,23 +143,39 @@ function hasActiveUserGesture(win) {
 
 function sanitizeDownloadFilename(rawName) {
   const base = typeof rawName === 'string' ? _StringTrim(rawName) : '';
-  const cleaned = _StringReplace(base, SAFE_FILENAME_CHARS_RE, '_').replace(/^\.+/, '');
-  const capped = _StringSlice(cleaned || 'export.json', 0, 128);
+  let cleaned = '';
+  let lastWasSafe = true;
+  for (let i = 0; i < base.length; i += 1) {
+    const code = _StringCharCodeAt(base, i);
+    if (isAllowedFilenameChar(code)) {
+      cleaned += _StringSlice(base, i, i + 1);
+      lastWasSafe = true;
+    } else if (lastWasSafe || i === 0) {
+      cleaned += '_';
+      lastWasSafe = false;
+    }
+  }
+  let startIdx = 0;
+  while (startIdx < cleaned.length && _StringCharCodeAt(cleaned, startIdx) === 46) {
+    startIdx += 1;
+  }
+  const stripped = startIdx > 0 ? _StringSlice(cleaned, startIdx, cleaned.length) : cleaned;
+  const capped = _StringSlice(stripped || 'export.json', 0, 128);
   return capped || 'export.json';
 }
 
 function validateSafeExportFilename(rawName) {
   const safeName = sanitizeDownloadFilename(rawName);
-  if (WINDOWS_RESERVED_EXPORT_RE.test(safeName)) {
+  if (isWindowsReservedExportName(safeName)) {
     return { ok: false, reason: 'ERR_UNSAFE_EXPORT_FILENAME' };
   }
-  const dotIdx = safeName.lastIndexOf('.');
+  const dotIdx = _StringLastIndexOf(safeName, '.');
   if (dotIdx <= 0) {
     const withDefaultExt = _StringSlice(`${safeName}.txt`, 0, 128);
     return { ok: true, filename: withDefaultExt };
   }
-  const ext = safeName.slice(dotIdx).toLowerCase();
-  if (!ALLOWED_EXPORT_EXTENSIONS.has(ext)) {
+  const ext = toLowerAsciiSafe(_StringSlice(safeName, dotIdx, safeName.length));
+  if (!_ObjectHasOwn(ALLOWED_EXPORT_EXTENSIONS_MAP, ext)) {
     return { ok: false, reason: 'ERR_UNSAFE_EXPORT_FILENAME' };
   }
   return { ok: true, filename: safeName };
@@ -94,9 +186,10 @@ function validateSafeExportMime(rawMime) {
   if (!trimmed) {
     return { ok: true, mimeType: 'text/plain;charset=utf-8' };
   }
-  const semiIdx = trimmed.indexOf(';');
-  const base = (semiIdx >= 0 ? trimmed.slice(0, semiIdx) : trimmed).trim().toLowerCase();
-  if (!ALLOWED_EXPORT_MIME_BASES.has(base)) {
+  const semiIdx = _StringIndexOf(trimmed, ';');
+  const rawBase = semiIdx >= 0 ? _StringSlice(trimmed, 0, semiIdx) : trimmed;
+  const base = toLowerAsciiSafe(_StringTrim(rawBase));
+  if (!_ObjectHasOwn(ALLOWED_EXPORT_MIME_MAP, base)) {
     return { ok: false, reason: 'ERR_UNSAFE_EXPORT_MIME' };
   }
   return { ok: true, mimeType: `${base};charset=utf-8` };

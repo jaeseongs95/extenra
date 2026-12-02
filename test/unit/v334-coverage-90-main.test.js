@@ -1117,7 +1117,8 @@ test('TC-COV90-M04: trust-verifier, secrets-vault, and settings-bridge edge & fa
     assert.equal(loadTrustPolicyFile(arrPol).reason, 'ERR_TRUST_POLICY_CORRUPTED');
     const dirPol = path.join(tmpDir, 'dir-pol');
     fs.mkdirSync(dirPol, { recursive: true });
-    assert.equal(loadTrustPolicyFile(dirPol).reason, 'ERR_TRUST_POLICY_READ_FAILED');
+    assert.equal(loadTrustPolicyFile(dirPol).reason, 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE');
+    assert.equal(loadTrustPolicyFile(`${arrPol}\0bad`).reason, 'ERR_TRUST_POLICY_READ_FAILED');
 
     // 2. readVerifiedRendererScript integrity mismatch & read failure
     const pDir = path.join(tmpDir, 'plugin-tv');

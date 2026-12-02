@@ -701,13 +701,14 @@ test('TC-V25-005: Consumer addonHost handle never exposes host admin methods; lo
   const longWinBase = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\addon-host-v2-tc008-long-ci-runner-dir-999999';
   const longShim = buildHostLoaderScriptSource(
     {
+      LOADER_SCRIPT_PATH: `${longWinBase}\\addon-host-loader.js`,
       ADDONS_DIR: `${longWinBase}\\addons.d`,
       PLUGINS_ROOT_DIR: `${longWinBase}\\plugins`,
       CONFIG_JSON_PATH: `${longWinBase}\\config.json`,
       TRUST_POLICY_PATH: `${longWinBase}\\trust-policy.json`,
     },
     ANTIGRAVITY_HOST_PROFILE,
-    { hostVersion: '2.5.0', buildSha8: 'testsha8' }
+    { hostVersion: '2.5.0', buildSha8: 'testsha8', runtimeEntryDir: `${longWinBase}\\runtime\\testsha8` }
   );
   assert.equal(longShim.length < 4096, true, `Long-path shim exceeded 4096 bytes: ${longShim.length}`);
   assert.match(longShim, /const _B = /);
