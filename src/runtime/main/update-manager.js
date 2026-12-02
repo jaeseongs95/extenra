@@ -157,7 +157,7 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
 }
 
 function createUpdateManager({
-  hostVersion = '3.8.2',
+  hostVersion = '3.8.3',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,

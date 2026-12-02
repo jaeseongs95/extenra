@@ -55,6 +55,21 @@ function lstatSafeNoFollow(targetPath) {
   }
 }
 
+function hasUnsafeAncestorDirectory(targetPath, maxDepth = 2) {
+  let current = path.dirname(path.resolve(targetPath));
+  for (let i = 0; i < maxDepth; i += 1) {
+    if (!current) break;
+    const st = lstatSafeNoFollow(current);
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+      return true;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return false;
+}
+
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -68,6 +83,9 @@ function loadTrustPolicyFile(trustPolicyPath) {
     return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
   }
   try {
+    if (hasUnsafeAncestorDirectory(trustPolicyPath)) {
+      return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
+    }
     const st = lstatSafeNoFollow(trustPolicyPath);
     if (!st) {
       return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };

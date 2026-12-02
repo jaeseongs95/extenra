@@ -1048,7 +1048,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
   }
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.8.2', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.8.3', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1286,12 +1286,24 @@ function collectUiAndSlotExpansions(curPerms, nextPerms, cur, next, details) {
     } else {
       if (prevSlot.shadow !== false && s.shadow === false) details.push(`uiSlots.shadowFalse:${s.slotId}`);
       if (!prevSlot.exclusive && s.exclusive === true) details.push(`uiSlots.exclusive:${s.slotId}`);
+      if ((prevSlot.scope || 'addon-owned-slot') !== (s.scope || 'addon-owned-slot')) {
+        details.push(`uiSlots.scope:${s.slotId}:${s.scope || 'addon-owned-slot'}`);
+      }
+      if ((prevSlot.anchor || '') !== (s.anchor || '')) {
+        details.push(`uiSlots.anchor:${s.slotId}:${s.anchor || ''}`);
+      }
     }
   }
   const curIso = cur.isolation && typeof cur.isolation === 'object' ? cur.isolation : {};
   const nextIso = next.isolation && typeof next.isolation === 'object' ? next.isolation : {};
   if (curIso.noTranslate !== false && nextIso.noTranslate === false) details.push('isolation.noTranslate:false');
   if (curIso.respectsNoTranslate !== false && nextIso.respectsNoTranslate === false) details.push('isolation.respectsNoTranslate:false');
+  const curIsoNs = typeof curIso.storageNamespace === 'string' ? curIso.storageNamespace.trim() : '';
+  const nextIsoNs = typeof nextIso.storageNamespace === 'string' ? nextIso.storageNamespace.trim() : '';
+  if (curIsoNs !== nextIsoNs && nextIsoNs) details.push(`isolation.storageNamespace:${nextIsoNs}`);
+  const curIpc = typeof curIso.ipcChannelPrefix === 'string' ? curIso.ipcChannelPrefix.trim() : '';
+  const nextIpc = typeof nextIso.ipcChannelPrefix === 'string' ? nextIso.ipcChannelPrefix.trim() : '';
+  if (curIpc !== nextIpc && (nextIpc || curIpc)) details.push(`isolation.ipcChannelPrefix:${nextIpc}`);
 }
 
 function collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, details) {
@@ -1340,8 +1352,18 @@ function collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, deta
   const cStBytes = Number.isInteger(curSt.maxBytes) ? curSt.maxBytes : 65536;
   const nStBytes = Number.isInteger(nextSt.maxBytes) ? nextSt.maxBytes : 65536;
   if (nStBytes > cStBytes) details.push('storage.maxBytes');
-  const cNs = typeof curSt.namespace === 'string' && curSt.namespace ? curSt.namespace : cur.pluginId || '';
-  const nNs = typeof nextSt.namespace === 'string' && nextSt.namespace ? nextSt.namespace : next.pluginId || '';
+  const curIso = cur.isolation && typeof cur.isolation === 'object' ? cur.isolation : {};
+  const nextIso = next.isolation && typeof next.isolation === 'object' ? next.isolation : {};
+  const cNs =
+    (typeof curSt.namespace === 'string' && curSt.namespace) ||
+    (typeof curIso.storageNamespace === 'string' && curIso.storageNamespace) ||
+    cur.pluginId ||
+    '';
+  const nNs =
+    (typeof nextSt.namespace === 'string' && nextSt.namespace) ||
+    (typeof nextIso.storageNamespace === 'string' && nextIso.storageNamespace) ||
+    next.pluginId ||
+    '';
   if (nNs !== cNs) details.push('storage.namespace');
 }
 
@@ -1353,14 +1375,31 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   const details = [];
 
   if (cur.trustLevel !== 'trusted' && next.trustLevel === 'trusted') details.push('trustLevel:trusted');
+  const curRenderer = cur.entry && typeof cur.entry.rendererScript === 'string' ? cur.entry.rendererScript.trim() : '';
+  const nextRenderer = next.entry && typeof next.entry.rendererScript === 'string' ? next.entry.rendererScript.trim() : '';
+  if (!curRenderer && nextRenderer) details.push('entry.rendererScript');
   const curMain = cur.entry && typeof cur.entry.mainHookScript === 'string' ? cur.entry.mainHookScript.trim() : '';
   const nextMain = next.entry && typeof next.entry.mainHookScript === 'string' ? next.entry.mainHookScript.trim() : '';
   if (!curMain && nextMain) details.push('entry.mainHookScript');
 
   collectAddedEntries(cur.capabilities, next.capabilities, 'capability', details);
-  const curProfiles = (cur.compatibility && cur.compatibility.hostProfiles) || (cur.compatibility && cur.compatibility.hostProfile ? [cur.compatibility.hostProfile] : []);
-  const nextProfiles = (next.compatibility && next.compatibility.hostProfiles) || (next.compatibility && next.compatibility.hostProfile ? [next.compatibility.hostProfile] : []);
+  const curCompat = cur.compatibility && typeof cur.compatibility === 'object' ? cur.compatibility : {};
+  const nextCompat = next.compatibility && typeof next.compatibility === 'object' ? next.compatibility : {};
+  const curProfiles = curCompat.hostProfiles || (curCompat.hostProfile ? [curCompat.hostProfile] : []);
+  const nextProfiles = nextCompat.hostProfiles || (nextCompat.hostProfile ? [nextCompat.hostProfile] : []);
   collectAddedEntries(curProfiles, nextProfiles, 'hostProfile', details);
+  if (Array.isArray(curProfiles) && curProfiles.length > 0 && (!Array.isArray(nextProfiles) || nextProfiles.length === 0)) {
+    details.push('compatibility.hostProfiles:unrestricted');
+  }
+  const ALL_SURFACES = ['desktop', 'remote-web'];
+  const curSurfaces = Array.isArray(curCompat.surfaces) && curCompat.surfaces.length > 0 ? curCompat.surfaces : ALL_SURFACES;
+  const nextSurfaces = Array.isArray(nextCompat.surfaces) && nextCompat.surfaces.length > 0 ? nextCompat.surfaces : ALL_SURFACES;
+  collectAddedEntries(curSurfaces, nextSurfaces, 'compatibility.surfaces', details);
+  const curExcl = toNormalizedEntrySet(curCompat.excludeHostProfiles);
+  const nextExcl = toNormalizedEntrySet(nextCompat.excludeHostProfiles);
+  for (const excluded of curExcl) {
+    if (!nextExcl.has(excluded)) details.push(`compatibility.excludeHostProfiles.removed:${excluded}`);
+  }
 
   const curNet = curPerms.net || cur.net || {};
   const nextNet = nextPerms.net || next.net || {};
@@ -1388,7 +1427,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.8.2',
+  hostVersion = '3.8.3',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,

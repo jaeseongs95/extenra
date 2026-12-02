@@ -199,12 +199,36 @@ function lstatSafeNoFollow(targetPath) {
   }
 }
 
+function hasUnsafeAncestorDirectory(targetPath, maxDepth = 2) {
+  let current = path.dirname(path.resolve(targetPath));
+  for (let i = 0; i < maxDepth; i += 1) {
+    if (!current) break;
+    const st = lstatSafeNoFollow(current);
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+      return true;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return false;
+}
+
 function readRemoteBridgeConfigFile(configPath) {
   const fallback = defaultBridgeConfig();
   if (!configPath || typeof configPath !== 'string') {
     return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
   }
   try {
+    if (hasUnsafeAncestorDirectory(configPath)) {
+      return {
+        ok: false,
+        exists: true,
+        config: fallback,
+        needsBundleTokenPersist: false,
+        error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
+      };
+    }
     const lstat = lstatSafeNoFollow(configPath);
     if (!lstat) {
       return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
@@ -421,6 +445,9 @@ function writeRemoteBridgeConfigFileAtomic(configPath, data) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_PATH_MISSING' };
   }
   const absPath = path.resolve(configPath);
+  if (hasUnsafeAncestorDirectory(absPath)) {
+    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
+  }
   const dir = path.dirname(absPath);
   fs.mkdirSync(dir, { recursive: true });
   const existingLstat = lstatSafeNoFollow(absPath);

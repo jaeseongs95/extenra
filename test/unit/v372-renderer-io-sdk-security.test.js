@@ -485,11 +485,11 @@ test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists
     const readerRes = await bio.importText();
     assert.deepEqual(readerRes, { ok: true, cancelled: false, name: 'bin.txt', size: 3, text: '', reason: null });
 
-    // 7. estimateUtf8Length fallback when TextEncoder is absent
+    // 7. estimateUtf8Length primordial calculation when TextEncoder is absent
     const SavedTextEncoder = globalThis.TextEncoder;
     globalThis.TextEncoder = undefined;
     try {
-      const noEncRes = await bio.writeClipboardText('a'.repeat(200000)); // 200000 * 2 > 262144
+      const noEncRes = await bio.writeClipboardText('한'.repeat(100000)); // 100000 * 3 = 300000 > 262144
       assert.equal(noEncRes.reason, 'ERR_CLIPBOARD_TEXT_TOO_LARGE');
     } finally {
       globalThis.TextEncoder = SavedTextEncoder;
