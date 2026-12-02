@@ -14,7 +14,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { parseSafeJson } = require('../shared/safe-json');
 const { BOOKMARKLET_MAX_RUNNABLE_CHARS } = require('../shared/constants');
@@ -26,7 +25,13 @@ const {
   loadTrustPolicyFile,
   snapshotPluginBundleInMemory,
 } = require('./trust-verifier');
-const { installAddonFromGitHub: defaultInstallAddonFromGitHub, lstatSafeNoFollow } = require('./github-addon-installer');
+const { installAddonFromGitHub: defaultInstallAddonFromGitHub } = require('./github-addon-installer');
+const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  writeAtomicUtf8FileSafe,
+} = require('./fs-safety');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('./trusted-asset-verifier');
 const { createUpdateManager } = require('./update-manager');
 
@@ -135,7 +140,13 @@ function readHostCliMetaFile(metaPath) {
   if (!metaPath || typeof metaPath !== 'string') {
     return empty;
   }
+  if (isUnsafePlatformPath(metaPath)) {
+    return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
+  }
   try {
+    if (hasUnsafeAncestorDirectory(metaPath)) {
+      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
+    }
     const lstat = lstatSafeNoFollow(metaPath);
     if (!lstat) {
       return empty;
@@ -153,7 +164,7 @@ function readHostCliMetaFile(metaPath) {
     const rawCli = typeof parsed.cliEntryPath === 'string' ? parsed.cliEntryPath.trim() : '';
     const rawNode = typeof parsed.nodeExecPath === 'string' ? parsed.nodeExecPath.trim() : '';
     const updatedAt = typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null;
-    if (!isSafeShellQuotedPath(rawCli)) {
+    if (!isSafeShellQuotedPath(rawCli) || isUnsafePlatformPath(rawCli)) {
       return { ...empty, ok: false, exists: true, updatedAt, error: 'ERR_HOST_CLI_ENTRY_INVALID' };
     }
     const resolvedCli = path.resolve(rawCli);
@@ -276,7 +287,13 @@ function readRemotePreferencesFile(prefsPath) {
   if (!prefsPath || typeof prefsPath !== 'string') {
     return empty;
   }
+  if (isUnsafePlatformPath(prefsPath)) {
+    return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK' };
+  }
   try {
+    if (hasUnsafeAncestorDirectory(prefsPath)) {
+      return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK' };
+    }
     const lstat = lstatSafeNoFollow(prefsPath);
     if (!lstat) {
       return empty;
@@ -335,45 +352,13 @@ function writeJsonFileAtomic(filePath, nextData, { maxBytes, tmpPrefix, errPrefi
   if (!filePath || typeof filePath !== 'string') {
     return { ok: false, reason: `${errPrefix}_PATH_MISSING` };
   }
-  const absPath = path.resolve(filePath);
-  const dir = path.dirname(absPath);
-  fs.mkdirSync(dir, { recursive: true });
-
-  const existingStat = lstatSafeNoFollow(absPath);
-  if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
-    return { ok: false, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
-  }
-
   const serialized = JSON.stringify(nextData, null, 2) + '\n';
-  if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
-    return { ok: false, reason: `${errPrefix}_TOO_LARGE` };
-  }
-
-  const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  const tmpPath = path.join(dir, tmpName);
-  try {
-    fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      try {
-        fs.renameSync(tmpPath, absPath);
-        lastErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (!err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EACCES')) {
-          throw err;
-        }
-      }
-    }
-    if (lastErr) throw lastErr;
-    return { ok: true, reason: null };
-  } catch (err) {
-    try {
-      if (lstatSafeNoFollow(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch (_cleanupErr) {}
-    return { ok: false, reason: err && err.message ? err.message : `${errPrefix}_WRITE_FAILED` };
-  }
+  return writeAtomicUtf8FileSafe(filePath, serialized, {
+    maxBytes,
+    tmpPrefix,
+    errPrefix,
+    errCodeWriteFailed: `${errPrefix}_WRITE_FAILED`,
+  });
 }
 
 function writeRemotePreferencesFileAtomic(prefsPath, nextData) {
@@ -449,7 +434,13 @@ function readHostPreferencesFile(prefsPath, { forbiddenHosts = [] } = {}) {
   if (!prefsPath || typeof prefsPath !== 'string') {
     return empty;
   }
+  if (isUnsafePlatformPath(prefsPath)) {
+    return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK' };
+  }
   try {
+    if (hasUnsafeAncestorDirectory(prefsPath)) {
+      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK' };
+    }
     const lstat = lstatSafeNoFollow(prefsPath);
     if (!lstat) {
       return empty;
@@ -546,7 +537,10 @@ function readRemoteBundleStatus(remoteDistDir) {
     bookmarkletMaxChars: BOOKMARKLET_MAX_RUNNABLE_CHARS,
     bookmarkletText: null,
   };
-  const remoteDistStat = remoteDistDir ? lstatSafeNoFollow(remoteDistDir) : null;
+  if (!remoteDistDir || isUnsafePlatformPath(remoteDistDir) || hasUnsafeAncestorDirectory(remoteDistDir)) {
+    return empty;
+  }
+  const remoteDistStat = lstatSafeNoFollow(remoteDistDir);
   if (!remoteDistStat || remoteDistStat.isSymbolicLink() || !remoteDistStat.isDirectory()) {
     return empty;
   }

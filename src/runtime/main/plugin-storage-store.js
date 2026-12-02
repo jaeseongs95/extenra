@@ -18,12 +18,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { DANGEROUS_KEYS: FORBIDDEN_KEYS, parseSafeJson: parseSharedSafeJson } = require('../shared/safe-json');
+const { isUnsafePlatformPath, lstatSafeNoFollow, hasUnsafeAncestorDirectory } = require('./fs-safety');
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const MIN_STORAGE_MAX_BYTES = 1024;
 const MAX_STORAGE_MAX_BYTES = 262144;
 const DEFAULT_STORAGE_MAX_BYTES = 65536;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function clampMaxBytes(raw) {
   const n = Number(raw);
@@ -32,12 +33,7 @@ function clampMaxBytes(raw) {
 }
 
 function lstatOrNull(fsImpl, targetPath) {
-  try {
-    return fsImpl.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
-  }
+  return lstatSafeNoFollow(targetPath, fsImpl);
 }
 
 function isInsideDir(baseReal, targetReal) {
@@ -46,27 +42,14 @@ function isInsideDir(baseReal, targetReal) {
 }
 
 function parseSafeJson(rawText) {
-  const stack = [];
-  const parsed = JSON.parse(rawText, (key, value) => {
-    if (FORBIDDEN_KEYS.has(key)) {
+  try {
+    return parseSharedSafeJson(rawText);
+  } catch (err) {
+    if (err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY') {
       throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY');
     }
-    return value;
-  });
-  stack.push(parsed);
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== 'object') continue;
-    const keys = Object.keys(cur);
-    for (let i = 0; i < keys.length; i += 1) {
-      if (FORBIDDEN_KEYS.has(keys[i])) {
-        throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY');
-      }
-      const child = cur[keys[i]];
-      if (child && typeof child === 'object') stack.push(child);
-    }
+    throw err;
   }
-  return parsed;
 }
 
 function isTransientRenameError(err) {
@@ -75,7 +58,13 @@ function isTransientRenameError(err) {
 }
 
 function ensureSafeStorageDir(storageDir, fsImpl) {
+  if (isUnsafePlatformPath(storageDir)) {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+  }
   const resolved = path.resolve(storageDir);
+  if (hasUnsafeAncestorDirectory(resolved, { fsImpl })) {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+  }
   const existing = lstatOrNull(fsImpl, resolved);
   if (existing) {
     if (existing.isSymbolicLink() || !existing.isDirectory()) {
@@ -83,6 +72,9 @@ function ensureSafeStorageDir(storageDir, fsImpl) {
     }
   } else {
     fsImpl.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+    if (hasUnsafeAncestorDirectory(resolved, { fsImpl })) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
   }
   const realDir = fsImpl.realpathSync(resolved);
   return { ok: true, reason: null, realDir };

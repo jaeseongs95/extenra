@@ -25,6 +25,12 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
 const { readVerifiedRendererScript } = require('./trust-verifier');
+const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  writeAtomicUtf8FileSafe,
+} = require('./fs-safety');
 
 const DEFAULT_REMOTE_BRIDGE_FILENAME = 'remote-bridge.json';
 const DEFAULT_REMOTE_BRIDGE_PORT = 19384;
@@ -190,34 +196,19 @@ function defaultBridgeConfig() {
   };
 }
 
-function lstatSafeNoFollow(targetPath) {
-  try {
-    return fs.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
-  }
-}
-
-function hasUnsafeAncestorDirectory(targetPath, maxDepth = 2) {
-  let current = path.dirname(path.resolve(targetPath));
-  for (let i = 0; i < maxDepth; i += 1) {
-    if (!current) break;
-    const st = lstatSafeNoFollow(current);
-    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
-      return true;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  return false;
-}
-
 function readRemoteBridgeConfigFile(configPath) {
   const fallback = defaultBridgeConfig();
   if (!configPath || typeof configPath !== 'string') {
     return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
+  }
+  if (isUnsafePlatformPath(configPath)) {
+    return {
+      ok: false,
+      exists: true,
+      config: fallback,
+      needsBundleTokenPersist: false,
+      error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
+    };
   }
   try {
     if (hasUnsafeAncestorDirectory(configPath)) {
@@ -310,15 +301,21 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
   if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim()) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED' };
   }
-  const absDir = path.resolve(remoteDistDir);
+  if (isUnsafePlatformPath(remoteDistDir)) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
+  }
   try {
-    const dirStat = fs.lstatSync(absDir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    if (hasUnsafeAncestorDirectory(remoteDistDir)) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
+    }
+    const absDir = path.resolve(remoteDistDir);
+    const dirStat = lstatSafeNoFollow(absDir);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
     }
     const manifestPath = path.join(absDir, 'build-manifest.json');
-    const manStat = fs.lstatSync(manifestPath);
-    if (manStat.isSymbolicLink() || !manStat.isFile() || manStat.size <= 0 || manStat.size > MAX_BUNDLE_MANIFEST_BYTES) {
+    const manStat = lstatSafeNoFollow(manifestPath);
+    if (!manStat || manStat.isSymbolicLink() || !manStat.isFile() || manStat.size <= 0 || manStat.size > MAX_BUNDLE_MANIFEST_BYTES) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
     }
     const parsed = parseSafeJson(fs.readFileSync(manifestPath, 'utf8'));
@@ -338,8 +335,8 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILENAME_INVALID' };
     }
     const userscriptPath = path.join(absDir, userscriptFile);
-    const scriptStat = fs.lstatSync(userscriptPath);
-    if (scriptStat.isSymbolicLink() || !scriptStat.isFile() || scriptStat.size <= 0 || scriptStat.size > MAX_BUNDLE_FILE_BYTES) {
+    const scriptStat = lstatSafeNoFollow(userscriptPath);
+    if (!scriptStat || scriptStat.isSymbolicLink() || !scriptStat.isFile() || scriptStat.size <= 0 || scriptStat.size > MAX_BUNDLE_FILE_BYTES) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
     }
     const mtimeMs = Number.isFinite(scriptStat.mtimeMs) ? scriptStat.mtimeMs : 1000;
@@ -441,50 +438,15 @@ function rewriteUserscriptForAutoUpdate(
 }
 
 function writeRemoteBridgeConfigFileAtomic(configPath, data) {
-  if (!configPath || typeof configPath !== 'string') {
-    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_PATH_MISSING' };
-  }
-  const absPath = path.resolve(configPath);
-  if (hasUnsafeAncestorDirectory(absPath)) {
-    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
-  }
-  const dir = path.dirname(absPath);
-  fs.mkdirSync(dir, { recursive: true });
-  const existingLstat = lstatSafeNoFollow(absPath);
-  if (existingLstat && (existingLstat.isSymbolicLink() || !existingLstat.isFile())) {
-    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
-  }
-  const serialized = JSON.stringify(data, null, 2) + '\n';
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_CONFIG_BYTES) {
-    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE' };
-  }
-  const tmpPath = path.join(dir, `.remote-bridge.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  try {
-    fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      try {
-        fs.renameSync(tmpPath, absPath);
-        lastErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (!err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EACCES')) {
-          throw err;
-        }
-      }
-    }
-    if (lastErr) throw lastErr;
-    try {
-      fs.chmodSync(absPath, 0o600);
-    } catch (_chmodErr) {}
-    return { ok: true, reason: null };
-  } catch (err) {
-    try {
-      if (lstatSafeNoFollow(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch (_cleanupErr) {}
-    return { ok: false, reason: err && err.message ? err.message : 'ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED' };
-  }
+  return writeAtomicUtf8FileSafe(configPath, JSON.stringify(data, null, 2) + '\n', {
+    maxBytes: MAX_CONFIG_BYTES,
+    tmpPrefix: 'remote-bridge',
+    chmodAfterRename: true,
+    errCodePathMissing: 'ERR_REMOTE_BRIDGE_CONFIG_PATH_MISSING',
+    errCodeSymlink: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
+    errCodeTooLarge: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE',
+    errCodeWriteFailed: 'ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED',
+  });
 }
 
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {

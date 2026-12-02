@@ -17,6 +17,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
+const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  writeAtomicUtf8FileSafe,
+} = require('./fs-safety');
 const { sha256Hex } = require('./trust-verifier');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
@@ -40,32 +46,13 @@ const CHECKSUM_ASSET_EXACT_NAMES = new Set([
   'checksums.txt',
 ]);
 
-function lstatSafeNoFollow(targetPath) {
-  try {
-    return fs.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
-  }
-}
-
 function writeAtomicUtf8(filePath, content, prefix = 'trusted-sources') {
-  const dir = path.dirname(path.resolve(filePath));
-  fs.mkdirSync(dir, { recursive: true });
-  const existing = lstatSafeNoFollow(filePath);
-  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    throw new Error('ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK');
-  }
-  const tmpPath = path.join(dir, `.${prefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  try {
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      if (lstatSafeNoFollow(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch (_cleanupErr) {}
-    throw err;
-  }
+  writeAtomicUtf8FileSafe(filePath, content, {
+    tmpPrefix: prefix,
+    errCodeSymlink: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+    retryCount: 1,
+    throwOnError: true,
+  });
 }
 
 function isValidGitHubOwner(owner) {
@@ -280,8 +267,28 @@ function loadTrustedSourcesPolicy(policyPath) {
       policy: createDefaultTrustedSourcesPolicy(),
     };
   }
+  if (isUnsafePlatformPath(policyPath)) {
+    return {
+      ok: false,
+      missing: false,
+      path: policyPath,
+      reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      error: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      policy: null,
+    };
+  }
   let lstat;
   try {
+    if (hasUnsafeAncestorDirectory(policyPath)) {
+      return {
+        ok: false,
+        missing: false,
+        path: policyPath,
+        reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+        error: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+        policy: null,
+      };
+    }
     lstat = lstatSafeNoFollow(policyPath);
   } catch (err) {
     return {

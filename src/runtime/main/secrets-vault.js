@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory } = require('./fs-safety');
 const {
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
@@ -87,7 +88,11 @@ function createSecretsVault({
     if (!vaultPath || typeof vaultPath !== 'string' || !vaultPath.trim()) {
       return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_UNAVAILABLE' };
     }
-    const resolvedTarget = path.resolve(vaultPath.trim());
+    const rawTrimmed = vaultPath.trim();
+    if (isUnsafePlatformPath(vaultPath) || isUnsafePlatformPath(rawTrimmed)) {
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_INVALID_PATH' };
+    }
+    const resolvedTarget = path.resolve(rawTrimmed);
     const resolvedDir = path.dirname(resolvedTarget);
     const fileName = path.basename(resolvedTarget);
     if (!fileName || fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) {
@@ -102,6 +107,13 @@ function createSecretsVault({
       return { ok: false, reason: pathInfo.reason, data: null };
     }
     const { resolvedDir, resolvedTarget } = pathInfo;
+    try {
+      if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
+      }
+    } catch (_ancErr) {
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
+    }
     let lstat;
     try {
       lstat = fsImpl.lstatSync(resolvedTarget);
@@ -220,7 +232,13 @@ function createSecretsVault({
     }
 
     try {
+      if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
+      }
       fsImpl.mkdirSync(resolvedDir, { recursive: true });
+      if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
+      }
     } catch (_err) {
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     }

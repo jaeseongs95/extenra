@@ -1,0 +1,159 @@
+'use strict';
+
+/**
+ * Shared Main-Process Filesystem Safety Helpers (v3.8.4 — SOLID #0).
+ *
+ * - Rejects UNC paths, mixed-slash UNC paths (e.g. `\/host/share`, `/\host/share`),
+ *   Win32 device namespace paths (`\\?\`, `\\.\`, `//?/`, `//./`, `\??\`), and NUL bytes
+ *   BEFORE any `path.resolve()` or `fs.*` syscall.
+ * - Walks ALL ancestor directories to filesystem root (`maxDepth` removed; capped at 256
+ *   safety bound) without `fs.existsSync`, rejecting symlinks/NTFS junctions and non-directories.
+ * - Provides one canonical atomic UTF-8 file writer for all main-process configuration and store writers.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|\\\?)/;
+const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
+const MAX_ANCESTOR_HOPS = 256;
+
+function isUnsafePlatformPath(rawPath) {
+  if (typeof rawPath !== 'string') return true;
+  if (rawPath.includes('\0')) return true;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return true;
+  return UNSAFE_PLATFORM_PATH_PREFIX_RE.test(rawPath) || UNSAFE_PLATFORM_PATH_PREFIX_RE.test(trimmed);
+}
+
+function lstatSafeNoFollow(targetPath, fsImpl = fs) {
+  if (isUnsafePlatformPath(targetPath)) {
+    throw new Error('ERR_UNSAFE_PLATFORM_PATH');
+  }
+  try {
+    return fsImpl.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function hasUnsafeAncestorDirectory(targetPath, { fsImpl = fs, platform = process.platform } = {}) {
+  if (isUnsafePlatformPath(targetPath)) {
+    return true;
+  }
+  const abs = path.resolve(targetPath);
+  if (isUnsafePlatformPath(abs)) {
+    return true;
+  }
+  let current = path.dirname(abs);
+  for (let i = 0; i < MAX_ANCESTOR_HOPS; i += 1) {
+    if (!current) break;
+    if (!(platform === 'darwin' && DARWIN_SYSTEM_SYMLINK_DIRS.has(current))) {
+      const st = lstatSafeNoFollow(current, fsImpl);
+      if (st && (st.isSymbolicLink() || (typeof st.isDirectory === 'function' && !st.isDirectory()))) {
+        return true;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return false;
+}
+
+function failAtomicWrite(code, throwOnError) {
+  if (throwOnError) {
+    throw new Error(code);
+  }
+  return { ok: false, reason: code };
+}
+
+function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
+  const {
+    fsImpl = fs,
+    maxBytes = null,
+    mode = 0o600,
+    tmpPrefix = 'atomic',
+    errPrefix = 'ERR_ATOMIC_FILE',
+    retryCount = 4,
+    chmodAfterRename = false,
+    errCodeSymlink = null,
+    errCodeTooLarge = null,
+    errCodePathMissing = null,
+    errCodeWriteFailed = null,
+    throwOnError = false,
+  } = opts;
+
+  const missingCode = errCodePathMissing || `${errPrefix}_PATH_MISSING`;
+  const symlinkCode = errCodeSymlink || `${errPrefix}_NON_REGULAR_OR_SYMLINK`;
+  const tooLargeCode = errCodeTooLarge || `${errPrefix}_TOO_LARGE`;
+  const writeFailedCode = errCodeWriteFailed || `${errPrefix}_WRITE_FAILED`;
+
+  if (!filePath || typeof filePath !== 'string' || !filePath.trim()) {
+    return failAtomicWrite(missingCode, throwOnError);
+  }
+  if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath, { fsImpl })) {
+    return failAtomicWrite(symlinkCode, throwOnError);
+  }
+
+  const text = typeof content === 'string' ? content : String(content ?? '');
+  if (typeof maxBytes === 'number' && maxBytes > 0 && Buffer.byteLength(text, 'utf8') > maxBytes) {
+    return failAtomicWrite(tooLargeCode, throwOnError);
+  }
+
+  const absPath = path.resolve(filePath);
+  const dir = path.dirname(absPath);
+  fsImpl.mkdirSync(dir, { recursive: true });
+  if (hasUnsafeAncestorDirectory(absPath, { fsImpl })) {
+    return failAtomicWrite(symlinkCode, throwOnError);
+  }
+
+  const existingStat = lstatSafeNoFollow(absPath, fsImpl);
+  if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
+    return failAtomicWrite(symlinkCode, throwOnError);
+  }
+
+  const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
+  const maxAttempts = Math.max(1, Number.isInteger(retryCount) ? retryCount : 1);
+
+  try {
+    fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode });
+    let lastErr = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        fsImpl.renameSync(tmpPath, absPath);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!err || !TRANSIENT_RENAME_CODES.has(err.code)) {
+          throw err;
+        }
+      }
+    }
+    if (lastErr) throw lastErr;
+    if (chmodAfterRename && typeof fsImpl.chmodSync === 'function') {
+      try {
+        fsImpl.chmodSync(absPath, mode);
+      } catch (_chmodErr) {}
+    }
+    return { ok: true, reason: null };
+  } catch (err) {
+    try {
+      if (lstatSafeNoFollow(tmpPath, fsImpl)) fsImpl.unlinkSync(tmpPath);
+    } catch (_cleanupErr) {}
+    if (throwOnError) throw err;
+    return { ok: false, reason: err && err.message ? err.message : writeFailedCode };
+  }
+}
+
+module.exports = {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  writeAtomicUtf8FileSafe,
+};

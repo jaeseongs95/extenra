@@ -25,10 +25,14 @@ const {
   verifyGitHubReleaseMetadata,
 } = require('./trusted-asset-verifier');
 const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+} = require('./fs-safety');
+const {
   parseGitHubRepoUrl,
   createGitHubFetchers,
   installAddonFromGitHub,
-  lstatSafeNoFollow,
   writeAtomicUtf8File,
 } = require('./github-addon-installer');
 const {
@@ -47,8 +51,14 @@ function readSafeJsonStore(filePath, emptyFactory) {
   if (!filePath || typeof filePath !== 'string') {
     return { ok: true, missing: true, data: emptyFactory() };
   }
+  if (isUnsafePlatformPath(filePath)) {
+    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+  }
   let st;
   try {
+    if (hasUnsafeAncestorDirectory(filePath)) {
+      return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+    }
     st = lstatSafeNoFollow(filePath);
   } catch (err) {
     return { ok: false, reason: 'ERR_STORE_READ_FAILED', error: err && err.message ? err.message : String(err), data: emptyFactory() };
@@ -72,9 +82,10 @@ function readSafeJsonStore(filePath, emptyFactory) {
 
 function readRegisteredManifestsFallback(addonsDir) {
   const out = [];
-  if (!addonsDir || typeof addonsDir !== 'string') return out;
+  if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) return out;
   let dirStat;
   try {
+    if (hasUnsafeAncestorDirectory(addonsDir)) return out;
     dirStat = lstatSafeNoFollow(addonsDir);
   } catch (_err) {
     return out;
@@ -157,7 +168,7 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
 }
 
 function createUpdateManager({
-  hostVersion = '3.8.3',
+  hostVersion = '3.8.4',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,

@@ -37,6 +37,8 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
   const services = perms.services && typeof perms.services === 'object' ? perms.services : {};
   const net = perms.net && typeof perms.net === 'object' ? perms.net : null;
   const dom = perms.dom && typeof perms.dom === 'object' ? perms.dom : null;
+  const rawIso = manifest && manifest.isolation && typeof manifest.isolation === 'object' ? manifest.isolation : {};
+  const fallbackIsoNs = typeof rawIso.storageNamespace === 'string' ? rawIso.storageNamespace.trim() : '';
 
   return {
     ui: {
@@ -54,7 +56,7 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
         Number.isInteger(storage.maxBytes) && storage.maxBytes >= 1024 && storage.maxBytes <= 262144
           ? storage.maxBytes
           : 65536,
-      namespace: typeof storage.namespace === 'string' && storage.namespace ? storage.namespace : manifest.pluginId,
+      namespace: (typeof storage.namespace === 'string' && storage.namespace) || fallbackIsoNs || manifest.pluginId,
     },
     secrets: secrets
       ? {
