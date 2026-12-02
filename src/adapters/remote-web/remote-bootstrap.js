@@ -1911,6 +1911,10 @@ function createHostDrawerUi({
   const delegatedIframeSelectors = Array.isArray(profile && profile.delegatedIframeSelectors)
     ? profile.delegatedIframeSelectors
     : [];
+  const conversationExcludeSelectors =
+    profile && profile.uiAnchors && Array.isArray(profile.uiAnchors['conversation-view'])
+      ? profile.uiAnchors['conversation-view'].filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+      : [];
   const pillVisKey = `${prefBase}:show-floating-pill`;
   const savedPillVisRaw = readUiPref(win, pillVisKey);
   let floatingPillPref = savedPillVisRaw === '1' || savedPillVisRaw === '0' ? savedPillVisRaw : null;
@@ -2491,6 +2495,39 @@ function createHostDrawerUi({
     }, 80);
   }
 
+  function matchConvSelectorFallback(el, sel) {
+    const lb = sel.indexOf('[');
+    const rb = lb >= 0 ? sel.indexOf(']', lb + 1) : -1;
+    if (lb < 0 || rb < 0) return String(el.tagName || '').toLowerCase() === sel.toLowerCase();
+    const eq = sel.indexOf('=', lb + 1);
+    const isSuffix = eq > lb + 1 && sel[eq - 1] === '$';
+    const attr = sel.slice(lb + 1, isSuffix ? eq - 1 : eq > 0 ? eq : rb).trim();
+    const val = typeof el.getAttribute === 'function' ? el.getAttribute(attr) : null;
+    if (val === null || val === undefined) return false;
+    if (eq < 0) return true;
+    let raw = sel.slice(eq + 1, rb).trim();
+    if (raw.length >= 2 && raw[0] === '"' && raw[raw.length - 1] === '"') raw = raw.slice(1, -1);
+    return isSuffix ? String(val).endsWith(raw) : val === raw;
+  }
+
+  function isInsideConversationExclude(node) {
+    if (!node || conversationExcludeSelectors.length === 0) return false;
+    let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
+    for (let hops = 0; cur && cur.nodeType === 1 && hops < 128; hops += 1) {
+      for (const sel of conversationExcludeSelectors) {
+        if (typeof cur.matches === 'function') {
+          try {
+            if (cur.matches(sel)) return true;
+          } catch (_e) {}
+        } else if (matchConvSelectorFallback(cur, sel)) {
+          return true;
+        }
+      }
+      cur = cur.parentElement || cur.parentNode;
+    }
+    return false;
+  }
+
   function isHostChromeMutation(mutations) {
     if (!Array.isArray(mutations) || mutations.length === 0) return false;
     for (let i = 0; i < mutations.length; i += 1) {
@@ -2504,7 +2541,7 @@ function createHostDrawerUi({
           (typeof hostEl.contains === 'function' && hostEl.contains(t)) ||
           (fallbackDockEl && typeof fallbackDockEl.contains === 'function' && fallbackDockEl.contains(t)) ||
           (injectedSettingsNavWrap && typeof injectedSettingsNavWrap.contains === 'function' && injectedSettingsNavWrap.contains(t)));
-      if (!inOwn) return false;
+      if (!inOwn && !isInsideConversationExclude(t)) return false;
     }
     return true;
   }

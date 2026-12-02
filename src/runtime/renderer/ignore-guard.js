@@ -65,7 +65,52 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
   return isNodeIgnored(nodeOrEvent, extraNoTranslateAttributes, ignoreElements);
 }
 
+const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*)")?\]$/;
+
+function matchesDomSelector(el, sel, getAttr = null) {
+  if (!el || el.nodeType !== 1 || typeof sel !== 'string') return false;
+  const trimmed = sel.trim();
+  if (!trimmed) return false;
+  if (typeof el.matches === 'function') {
+    try {
+      return Boolean(el.matches(trimmed));
+    } catch (_e) {}
+  }
+  const attrMatch = SIMPLE_ATTR_SELECTOR_RE.exec(trimmed);
+  if (attrMatch) {
+    if (attrMatch[1] && String(el.tagName || '').toLowerCase() !== attrMatch[1].toLowerCase()) {
+      return false;
+    }
+    const val =
+      typeof getAttr === 'function'
+        ? getAttr(el, attrMatch[2])
+        : typeof el.getAttribute === 'function'
+          ? el.getAttribute(attrMatch[2])
+          : null;
+    if (val === null || val === undefined) return false;
+    if (attrMatch[3] === '$=') return String(val).endsWith(attrMatch[4]);
+    return attrMatch[3] === undefined || val === attrMatch[4];
+  }
+  return String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
+}
+
+function isInsideSelectorList(node, selectors, { getAttr = null, maxHops = 128 } = {}) {
+  if (!node || !Array.isArray(selectors) || selectors.length === 0) return false;
+  let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
+  let hops = 0;
+  while (cur && cur.nodeType === 1 && hops < maxHops) {
+    hops += 1;
+    for (let i = 0; i < selectors.length; i += 1) {
+      if (matchesDomSelector(cur, selectors[i], getAttr)) return true;
+    }
+    cur = cur.parentElement || cur.parentNode;
+  }
+  return false;
+}
+
 module.exports = {
   isNodeIgnored,
   isElementInsideIgnored,
+  matchesDomSelector,
+  isInsideSelectorList,
 };
