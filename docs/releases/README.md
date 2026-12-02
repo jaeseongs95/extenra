@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.9.3](RELEASE_NOTES_v3.9.3.md) | 2026-12-02 | Isolate conversation DOM views from host settings and section-action observers to prevent unintended scans and DOM mutations during message loading |
 | [v3.9.2](RELEASE_NOTES_v3.9.2.md) | 2026-12-02 | Harden loopback port allocator integrity, Remote Web port routing, full-chain path confinement, isolated-world safety, compact Windows shims, and SDK scanner parity |
 | [v3.9.1](RELEASE_NOTES_v3.9.1.md) | 2026-12-02 | Enable CORS reflection and `OPTIONS` preflight handling for browser extension auto-update checks on Remote Host Bridge bundles |
 | [v3.9.0](RELEASE_NOTES_v3.9.0.md) | 2026-12-02 | Host-owned Dynamic Loopback Port Allocation Layer, `ctx.net` & `broker.ports` APIs, lease-bound header authentication, read-only Remote Web port resolution, and `@extenra/sdk` parity |

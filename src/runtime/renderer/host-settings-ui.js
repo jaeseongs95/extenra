@@ -13,6 +13,7 @@
 
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
+const { isInsideSelectorList } = require('./ignore-guard');
 
 // Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
 // using pre-uncurried bound functions so mutating Function.prototype.call, Symbol.hasInstance,
@@ -1622,6 +1623,18 @@ function createHostSettingsUi(doc, win, opts = {}) {
   const themeAndI18n = opts.themeAndI18n || null;
   const settingsUiCfg = opts.settingsUi && typeof opts.settingsUi === 'object' ? opts.settingsUi : DEFAULT_SETTINGS_UI_CONFIG;
   const extraNoTranslateAttributes = Array.isArray(opts.extraNoTranslateAttributes) ? opts.extraNoTranslateAttributes : [];
+  const excludeSelectorSet = new Set();
+  for (const list of [opts.excludeAncestorSelectors, settingsUiCfg.excludeAncestorSelectors]) {
+    if (!Array.isArray(list)) continue;
+    for (let i = 0; i < list.length; i += 1) {
+      if (typeof list[i] === 'string' && list[i].trim()) {
+        excludeSelectorSet.add(list[i].trim());
+      }
+    }
+  }
+  const excludeSelectors = Array.from(excludeSelectorSet);
+  const isInsideExcludedAncestor = (node) =>
+    isInsideSelectorList(node, excludeSelectors, { getAttr: safeGetAttribute });
   const anchorGroups =
     Array.isArray(settingsUiCfg.anchorGroups) && settingsUiCfg.anchorGroups.length > 0
       ? settingsUiCfg.anchorGroups
@@ -1779,6 +1792,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (groupIdx === -1) continue;
       if (el.getAttribute && safeGetAttribute(el, NAV_ATTR) === 'true') continue;
       if (el.closest && el.closest(`[${PANE_ATTR}="true"]`)) continue;
+      if (isInsideExcludedAncestor(el)) continue;
       // Keep only the innermost matching node so outer wrappers don't shadow actual clickable items
       let hasMatchingChild = false;
       if (el.children && el.children.length > 0 && typeof el.querySelectorAll === 'function') {
@@ -2795,7 +2809,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.2';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.3';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -4458,6 +4472,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function subtreeHasAnchorCandidate(node) {
     if (!node || node.nodeType !== 1) return false;
+    if (isInsideExcludedAncestor(node)) return false;
     if (
       typeof node.getAttribute === 'function' &&
       (safeGetAttribute(node, NAV_ATTR) === 'true' || safeGetAttribute(node, 'data-addon-host-ignore') === 'true')
@@ -4489,12 +4504,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
     for (let i = 0; i < mutations.length; i += 1) {
       const m = mutations[i];
       if (!m) return true;
+      if (m.target && isInsideExcludedAncestor(m.target)) continue;
       if (m.target && m.target.nodeType === 1 && m.target.children && m.target.children.length <= 2) {
         if (matchAnchorGroupIndex(m.target.textContent) !== -1) return true;
       }
       const added = m.addedNodes;
       if (added && added.length > 0) {
         for (let j = 0; j < added.length; j += 1) {
+          if (isInsideExcludedAncestor(added[j])) continue;
           if (subtreeHasAnchorCandidate(added[j])) return true;
         }
       }

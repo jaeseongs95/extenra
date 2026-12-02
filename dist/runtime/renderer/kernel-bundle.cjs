@@ -1790,9 +1790,54 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
   return isNodeIgnored(nodeOrEvent, extraNoTranslateAttributes, ignoreElements);
 }
 
+const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*)")?\]$/;
+
+function matchesDomSelector(el, sel, getAttr = null) {
+  if (!el || el.nodeType !== 1 || typeof sel !== 'string') return false;
+  const trimmed = sel.trim();
+  if (!trimmed) return false;
+  if (typeof el.matches === 'function') {
+    try {
+      return Boolean(el.matches(trimmed));
+    } catch (_e) {}
+  }
+  const attrMatch = SIMPLE_ATTR_SELECTOR_RE.exec(trimmed);
+  if (attrMatch) {
+    if (attrMatch[1] && String(el.tagName || '').toLowerCase() !== attrMatch[1].toLowerCase()) {
+      return false;
+    }
+    const val =
+      typeof getAttr === 'function'
+        ? getAttr(el, attrMatch[2])
+        : typeof el.getAttribute === 'function'
+          ? el.getAttribute(attrMatch[2])
+          : null;
+    if (val === null || val === undefined) return false;
+    if (attrMatch[3] === '$=') return String(val).endsWith(attrMatch[4]);
+    return attrMatch[3] === undefined || val === attrMatch[4];
+  }
+  return String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
+}
+
+function isInsideSelectorList(node, selectors, { getAttr = null, maxHops = 128 } = {}) {
+  if (!node || !Array.isArray(selectors) || selectors.length === 0) return false;
+  let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
+  let hops = 0;
+  while (cur && cur.nodeType === 1 && hops < maxHops) {
+    hops += 1;
+    for (let i = 0; i < selectors.length; i += 1) {
+      if (matchesDomSelector(cur, selectors[i], getAttr)) return true;
+    }
+    cur = cur.parentElement || cur.parentNode;
+  }
+  return false;
+}
+
 module.exports = {
   isNodeIgnored,
   isElementInsideIgnored,
+  matchesDomSelector,
+  isInsideSelectorList,
 };
 
   },
@@ -9697,6 +9742,8 @@ module.exports = {
  * - Enforces `ev.isTrusted !== false` on user clicks.
  */
 
+const { isInsideSelectorList } = require('./ignore-guard');
+
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ArrayIsArray = Array.isArray;
@@ -9832,45 +9879,17 @@ function stripCountSuffix(txt) {
   return txt.slice(0, digitsEnd);
 }
 
-function matchesSimpleSelector(el, sel) {
-  if (!el || el.nodeType !== 1 || typeof sel !== 'string') return false;
-  const trimmed = sel.trim();
-  if (!trimmed) return false;
-  if (typeof el.matches === 'function') {
-    try {
-      return Boolean(el.matches(trimmed));
-    } catch (_e) {}
-  }
-  const attrMatch = trimmed.match(/^([a-zA-Z0-9_-]+)?\[([^=\]]+)(?:="([^"]*)")?\]$/);
-  if (attrMatch) {
-    if (attrMatch[1] && _String(el.tagName || '').toLowerCase() !== attrMatch[1].toLowerCase()) return false;
-    const val = typeof el.getAttribute === 'function' ? el.getAttribute(attrMatch[2]) : null;
-    return val !== null && (attrMatch[3] === undefined || val === attrMatch[3]);
-  }
-  return _String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
-}
-
-function buildExcludeList(excludeSelectors) {
-  const allExcludes = ['[data-addon-host-ignore]', `[${SECTION_GROUP_ATTR}]`, ...DEFAULT_EXCLUDE_ANCESTORS];
-  if (_ArrayIsArray(excludeSelectors)) {
-    for (let i = 0; i < excludeSelectors.length; i += 1) {
-      if (typeof excludeSelectors[i] === 'string' && excludeSelectors[i].trim()) {
-        allExcludes.push(excludeSelectors[i].trim());
+function buildExcludeList(excludeSelectors, defaultExcludes = []) {
+  const seen = new _Set(['[data-addon-host-ignore]', `[${SECTION_GROUP_ATTR}]`, ...DEFAULT_EXCLUDE_ANCESTORS]);
+  for (const list of [defaultExcludes, excludeSelectors]) {
+    if (!_ArrayIsArray(list)) continue;
+    for (let i = 0; i < list.length; i += 1) {
+      if (typeof list[i] === 'string' && list[i].trim()) {
+        seen.add(list[i].trim());
       }
     }
   }
-  return allExcludes;
-}
-
-function isInsideExcludedAncestorList(el, allExcludes) {
-  let cur = el;
-  while (cur && cur.nodeType === 1) {
-    for (let i = 0; i < allExcludes.length; i += 1) {
-      if (matchesSimpleSelector(cur, allExcludes[i])) return true;
-    }
-    cur = cur.parentElement || cur.parentNode;
-  }
-  return false;
+  return _ArrayFrom(seen);
 }
 
 function matchesHeadingText(rawText, headingSet, allowCountSuffix) {
@@ -9970,7 +9989,7 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
   };
 }
 
-function resolveTargetMountPoint(doc, targetConfig) {
+function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelectors = []) {
   if (!doc || !targetConfig || typeof targetConfig !== 'object') return null;
   const rootSelectors = _ArrayIsArray(targetConfig.rootSelectors) ? targetConfig.rootSelectors : [];
   let root = null;
@@ -10027,7 +10046,7 @@ function resolveTargetMountPoint(doc, targetConfig) {
       ? targetConfig.labelSelectors.filter((s) => typeof s === 'string' && s.trim()).join(', ')
       : DEFAULT_LABEL_SELECTORS;
   const allowCountSuffix = targetConfig.allowCountSuffix !== false;
-  const allExcludes = buildExcludeList(targetConfig.excludeAncestorSelectors);
+  const allExcludes = buildExcludeList(targetConfig.excludeAncestorSelectors, defaultExcludeAncestorSelectors);
 
   let candidates = [];
   try {
@@ -10041,7 +10060,7 @@ function resolveTargetMountPoint(doc, targetConfig) {
     const el = candidates[i];
     if (!el) continue;
     if (!matchesHeadingText(el.textContent, headingSet, allowCountSuffix)) continue;
-    if (isInsideExcludedAncestorList(el, allExcludes)) continue;
+    if (isInsideSelectorList(el, allExcludes)) continue;
     matched.push(el);
   }
   if (matched.length === 0) return null;
@@ -10115,9 +10134,16 @@ function reconcileGroupChildren(grp, desiredButtons) {
 function createSectionActionRegistry(
   doc,
   win,
-  { uiSectionTargets = {}, themeAndI18n = null, extraNoTranslateAttributes = [], surface = 'desktop' } = {}
+  {
+    uiSectionTargets = {},
+    defaultExcludeAncestorSelectors = [],
+    themeAndI18n = null,
+    extraNoTranslateAttributes = [],
+    surface = 'desktop',
+  } = {}
 ) {
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
+  const baseExcludeSelectors = _ArrayIsArray(defaultExcludeAncestorSelectors) ? defaultExcludeAncestorSelectors : [];
   const items = new _Map(); // key (`${pluginId}:${id}`) -> record
   const mountedGroups = new _Map(); // target -> wrapperEl
   let observer = null;
@@ -10186,8 +10212,8 @@ function createSectionActionRegistry(
       const grp = _MapGet(mountedGroups, target);
       if (isMountedGroupLive(grp)) continue;
       const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
-      const excludes = buildExcludeList(cfg && cfg.excludeAncestorSelectors);
-      if (!isInsideExcludedAncestorList(targetNode, excludes)) return false;
+      const excludes = buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors);
+      if (!isInsideSelectorList(targetNode, excludes)) return false;
     }
     return true;
   }
@@ -10359,7 +10385,7 @@ function createSectionActionRegistry(
         let grp = _MapGet(mountedGroups, target);
         if (!isMountedGroupLive(grp)) {
           const targetCfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
-          const mount = resolveTargetMountPoint(doc, targetCfg);
+          const mount = resolveTargetMountPoint(doc, targetCfg, baseExcludeSelectors);
           if (!mount || !mount.container) {
             removeGroupForTarget(target);
             continue;
@@ -11993,7 +12019,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.2';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.3';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -13052,6 +13078,7 @@ module.exports = {
 
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
+const { isInsideSelectorList } = require('./ignore-guard');
 
 // Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
 // using pre-uncurried bound functions so mutating Function.prototype.call, Symbol.hasInstance,
@@ -14661,6 +14688,18 @@ function createHostSettingsUi(doc, win, opts = {}) {
   const themeAndI18n = opts.themeAndI18n || null;
   const settingsUiCfg = opts.settingsUi && typeof opts.settingsUi === 'object' ? opts.settingsUi : DEFAULT_SETTINGS_UI_CONFIG;
   const extraNoTranslateAttributes = Array.isArray(opts.extraNoTranslateAttributes) ? opts.extraNoTranslateAttributes : [];
+  const excludeSelectorSet = new Set();
+  for (const list of [opts.excludeAncestorSelectors, settingsUiCfg.excludeAncestorSelectors]) {
+    if (!Array.isArray(list)) continue;
+    for (let i = 0; i < list.length; i += 1) {
+      if (typeof list[i] === 'string' && list[i].trim()) {
+        excludeSelectorSet.add(list[i].trim());
+      }
+    }
+  }
+  const excludeSelectors = Array.from(excludeSelectorSet);
+  const isInsideExcludedAncestor = (node) =>
+    isInsideSelectorList(node, excludeSelectors, { getAttr: safeGetAttribute });
   const anchorGroups =
     Array.isArray(settingsUiCfg.anchorGroups) && settingsUiCfg.anchorGroups.length > 0
       ? settingsUiCfg.anchorGroups
@@ -14818,6 +14857,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (groupIdx === -1) continue;
       if (el.getAttribute && safeGetAttribute(el, NAV_ATTR) === 'true') continue;
       if (el.closest && el.closest(`[${PANE_ATTR}="true"]`)) continue;
+      if (isInsideExcludedAncestor(el)) continue;
       // Keep only the innermost matching node so outer wrappers don't shadow actual clickable items
       let hasMatchingChild = false;
       if (el.children && el.children.length > 0 && typeof el.querySelectorAll === 'function') {
@@ -15834,7 +15874,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.2';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.3';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -17497,6 +17537,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function subtreeHasAnchorCandidate(node) {
     if (!node || node.nodeType !== 1) return false;
+    if (isInsideExcludedAncestor(node)) return false;
     if (
       typeof node.getAttribute === 'function' &&
       (safeGetAttribute(node, NAV_ATTR) === 'true' || safeGetAttribute(node, 'data-addon-host-ignore') === 'true')
@@ -17528,12 +17569,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
     for (let i = 0; i < mutations.length; i += 1) {
       const m = mutations[i];
       if (!m) return true;
+      if (m.target && isInsideExcludedAncestor(m.target)) continue;
       if (m.target && m.target.nodeType === 1 && m.target.children && m.target.children.length <= 2) {
         if (matchAnchorGroupIndex(m.target.textContent) !== -1) return true;
       }
       const added = m.addedNodes;
       if (added && added.length > 0) {
         for (let j = 0; j < added.length; j += 1) {
+          if (isInsideExcludedAncestor(added[j])) continue;
           if (subtreeHasAnchorCandidate(added[j])) return true;
         }
       }
@@ -18183,8 +18226,13 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       extraNoTranslateAttributes,
       surface: hostSurface,
     });
+    const conversationExcludeSelectors =
+      cfg.uiAnchors && _ArrayIsArray(cfg.uiAnchors['conversation-view'])
+        ? cfg.uiAnchors['conversation-view']
+        : [];
     sectionActionRegistry = createSectionActionRegistry(doc, win, {
       uiSectionTargets: cfg.uiSectionTargets || {},
+      defaultExcludeAncestorSelectors: conversationExcludeSelectors,
       themeAndI18n,
       extraNoTranslateAttributes,
       surface: hostSurface,
@@ -18210,6 +18258,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostSettingsUi = createHostSettingsUi(doc, win, {
         hostBridge,
         settingsUi: cfg.settingsUi,
+        excludeAncestorSelectors: conversationExcludeSelectors,
         extraNoTranslateAttributes,
         settingsPageCoordinator,
         themeAndI18n,

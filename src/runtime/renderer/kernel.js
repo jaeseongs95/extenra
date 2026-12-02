@@ -449,8 +449,13 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       extraNoTranslateAttributes,
       surface: hostSurface,
     });
+    const conversationExcludeSelectors =
+      cfg.uiAnchors && _ArrayIsArray(cfg.uiAnchors['conversation-view'])
+        ? cfg.uiAnchors['conversation-view']
+        : [];
     sectionActionRegistry = createSectionActionRegistry(doc, win, {
       uiSectionTargets: cfg.uiSectionTargets || {},
+      defaultExcludeAncestorSelectors: conversationExcludeSelectors,
       themeAndI18n,
       extraNoTranslateAttributes,
       surface: hostSurface,
@@ -476,6 +481,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostSettingsUi = createHostSettingsUi(doc, win, {
         hostBridge,
         settingsUi: cfg.settingsUi,
+        excludeAncestorSelectors: conversationExcludeSelectors,
         extraNoTranslateAttributes,
         settingsPageCoordinator,
         themeAndI18n,
