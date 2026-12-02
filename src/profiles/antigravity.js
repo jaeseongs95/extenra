@@ -225,6 +225,7 @@ const SHARED_UI_SECTION_TARGETS = Object.freeze({
 
 const SHARED_FORBIDDEN_NET_HOSTS = Object.freeze([
   'antigravity.google.com',
+  'antigravity.static.usercontent.goog',
   'accounts.google.com',
   'oauth2.googleapis.com',
   'myaccount.google.com',
@@ -283,7 +284,10 @@ const ANTIGRAVITY_HOST_PROFILE = Object.freeze({
   supportedCapabilities: Object.freeze(['renderer', 'mainHook']),
   remoteProfileId: 'antigravity-remote-web',
   remoteSupportedCapabilities: Object.freeze(['renderer']),
-  remoteAllowedOrigins: Object.freeze(['https://antigravity.google.com']),
+  remoteAllowedOrigins: Object.freeze([
+    'https://antigravity.google.com',
+    'https://antigravity.static.usercontent.goog',
+  ]),
   settingsUi: Object.freeze({
     navId: 'addon-manager',
     navLabel: Object.freeze({

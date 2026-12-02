@@ -149,10 +149,22 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const anchorEl = resolveAnchorElement(spec);
     const bounds = getSurfaceRect(spec, anchorEl);
     const vw = bounds.viewport.width;
-    const vh = bounds.viewport.height;
+    const rawVh = bounds.viewport.height;
+    const vvHeight =
+      win && win.visualViewport && Number.isFinite(Number(win.visualViewport.height)) && Number(win.visualViewport.height) > 0
+        ? Number(win.visualViewport.height)
+        : 0;
+    const effectiveVh = vvHeight > 0 && rawVh > 0 ? Math.min(rawVh, vvHeight) : vvHeight || rawVh;
+    const boundedBottom =
+      bounds.bottom > 0 && effectiveVh > 0 ? Math.min(bounds.bottom, effectiveVh) : effectiveVh || bounds.bottom;
+    const safeBottom =
+      effectiveVh > 0 && boundedBottom - bounds.top < Math.min(180, effectiveVh * 0.35)
+        ? effectiveVh
+        : boundedBottom;
+    const surfaceSpanH = Math.max(120, Math.floor(safeBottom - bounds.top - margin * 2));
 
     const maxW = Math.max(200, Math.min(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
-    const maxH = Math.max(120, Math.min(toFiniteNumber(spec.maxHeight, vh - margin * 2), vh - margin * 2));
+    const maxH = Math.max(120, Math.min(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
     const explicitW = Number.isFinite(Number(spec.width)) && Number(spec.width) > 0 ? Number(spec.width) : null;
     const explicitH = Number.isFinite(Number(spec.height)) && Number(spec.height) > 0 ? Number(spec.height) : null;
     const boxWidth = Math.min(maxW, Math.max(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
@@ -172,7 +184,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         top: null,
         width: vw,
         maxWidth: vw,
-        maxHeight: Math.round(vh * 0.85),
+        maxHeight: Math.max(120, Math.round(effectiveVh * 0.85)),
         flipped: false,
         shifted: false,
       });
@@ -268,15 +280,20 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     }
 
     // Default: surface-center
-    const centerLeft = clamp(bounds.centerX - boxWidth / 2, bounds.left + margin, bounds.right - margin - boxWidth);
-    const centerTop = clamp(bounds.centerY - boxHeight / 2, bounds.top + margin, bounds.bottom - margin - boxHeight);
+    const minLeft = Math.max(margin, Math.min(bounds.left + margin, Math.max(margin, vw - margin - boxWidth)));
+    const maxLeft = Math.max(minLeft, Math.min(bounds.right, vw) - margin - boxWidth);
+    const centerLeft = clamp(bounds.centerX - boxWidth / 2, minLeft, maxLeft);
+    const effectiveCenterY = bounds.top + (safeBottom - bounds.top) / 2;
+    const centerTop = Math.round(
+      clamp(effectiveCenterY - boxHeight / 2, bounds.top + margin, Math.max(bounds.top + margin, safeBottom - margin - boxHeight))
+    );
     return Object.freeze({
       zone: 'surface-center',
       requestedZone,
       autoMobileSheet: false,
       surfaceId: bounds.surfaceId,
       left: Math.round(centerLeft),
-      top: Math.round(centerTop),
+      top: centerTop,
       width: explicitW ? Math.round(boxWidth) : undefined,
       maxWidth: Math.round(maxW),
       maxHeight: Math.round(maxH),
@@ -311,6 +328,9 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
       el.style.maxWidth = `${placement.maxWidth}px`;
       el.style.maxHeight = `${placement.maxHeight}px`;
+    }
+    if (typeof el.style.setProperty === 'function') {
+      el.style.setProperty('--ag-overlay-max-height', `${placement.maxHeight}px`);
     }
     return placement;
   }
@@ -351,6 +371,11 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     if (win && typeof win.addEventListener === 'function') {
       win.addEventListener('resize', sync);
       win.addEventListener('scroll', sync, true);
+    }
+    if (win && win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
+      try {
+        win.visualViewport.addEventListener('resize', sync);
+      } catch (_e) {}
     }
 
     const RO = (win && win.ResizeObserver) || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
@@ -402,6 +427,11 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           try {
             win.removeEventListener('resize', sync);
             win.removeEventListener('scroll', sync, true);
+          } catch (_e) {}
+        }
+        if (win && win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
+          try {
+            win.visualViewport.removeEventListener('resize', sync);
           } catch (_e) {}
         }
       },

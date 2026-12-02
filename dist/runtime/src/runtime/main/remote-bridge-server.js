@@ -32,8 +32,12 @@ const DEFAULT_REMOTE_BRIDGE_BIND_HOST = '127.0.0.1';
 const ALLOWED_BIND_HOSTS = Object.freeze(['127.0.0.1', '0.0.0.0']);
 const MAX_CONFIG_BYTES = 32768;
 const MAX_BODY_BYTES = 512 * 1024;
+const MAX_BUNDLE_MANIFEST_BYTES = 256 * 1024;
+const MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024;
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$/i;
+const BUNDLE_ROUTE_RE = /^\/bundle\/([^\s/]{32,256})\/([a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js)$/i;
 
 function generateBridgeToken() {
   return crypto.randomBytes(32).toString('hex');
@@ -166,6 +170,12 @@ function constantTimeTokenMatch(expectedToken, providedToken) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function isValidBridgeTokenString(rawToken) {
+  if (typeof rawToken !== 'string') return false;
+  const trimmed = rawToken.trim();
+  return trimmed.length >= 32 && trimmed.length <= 256 && !/\s/.test(trimmed);
+}
+
 function defaultBridgeConfig() {
   return {
     schemaVersion: 1,
@@ -174,6 +184,7 @@ function defaultBridgeConfig() {
     port: DEFAULT_REMOTE_BRIDGE_PORT,
     publicUrl: '',
     token: generateBridgeToken(),
+    bundleToken: generateBridgeToken(),
     allowedOrigins: [],
     updatedAt: null,
   };
@@ -182,34 +193,52 @@ function defaultBridgeConfig() {
 function readRemoteBridgeConfigFile(configPath) {
   const fallback = defaultBridgeConfig();
   if (!configPath || typeof configPath !== 'string') {
-    return { ok: true, exists: false, config: fallback, error: null };
+    return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
   }
   if (!fs.existsSync(configPath)) {
-    return { ok: true, exists: false, config: fallback, error: null };
+    return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
   }
   try {
     const lstat = fs.lstatSync(configPath);
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { ok: false, exists: true, config: fallback, error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
+      return {
+        ok: false,
+        exists: true,
+        config: fallback,
+        needsBundleTokenPersist: false,
+        error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
+      };
     }
     if (lstat.size > MAX_CONFIG_BYTES) {
-      return { ok: false, exists: true, config: fallback, error: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE' };
+      return {
+        ok: false,
+        exists: true,
+        config: fallback,
+        needsBundleTokenPersist: false,
+        error: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE',
+      };
     }
     const parsed = parseSafeJson(fs.readFileSync(configPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, exists: true, config: fallback, error: 'ERR_REMOTE_BRIDGE_CONFIG_INVALID_ROOT' };
+      return {
+        ok: false,
+        exists: true,
+        config: fallback,
+        needsBundleTokenPersist: false,
+        error: 'ERR_REMOTE_BRIDGE_CONFIG_INVALID_ROOT',
+      };
     }
     const bindHost = normalizeBindHost(parsed.bindHost) || DEFAULT_REMOTE_BRIDGE_BIND_HOST;
     const port = normalizePort(parsed.port, { allowZero: true });
     const pubCheck = normalizePublicUrl(parsed.publicUrl);
-    const token =
-      typeof parsed.token === 'string' && parsed.token.trim().length >= 32 && parsed.token.trim().length <= 256
-        ? parsed.token.trim()
-        : generateBridgeToken();
+    const token = isValidBridgeTokenString(parsed.token) ? parsed.token.trim() : generateBridgeToken();
+    const hasSavedBundleToken = isValidBridgeTokenString(parsed.bundleToken);
+    const bundleToken = hasSavedBundleToken ? parsed.bundleToken.trim() : generateBridgeToken();
     const allowedOrigins = normalizeAllowedOrigins(parsed.allowedOrigins);
     return {
       ok: true,
       exists: true,
+      needsBundleTokenPersist: !hasSavedBundleToken,
       config: {
         schemaVersion: 1,
         enabled: parsed.enabled === true,
@@ -217,6 +246,7 @@ function readRemoteBridgeConfigFile(configPath) {
         port: port !== null ? port : DEFAULT_REMOTE_BRIDGE_PORT,
         publicUrl: pubCheck.ok ? pubCheck.value : '',
         token,
+        bundleToken,
         allowedOrigins,
         updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
       },
@@ -226,10 +256,155 @@ function readRemoteBridgeConfigFile(configPath) {
     return {
       ok: false,
       exists: true,
+      needsBundleTokenPersist: false,
       config: fallback,
       error: err && err.message ? err.message : String(err),
     };
   }
+}
+
+function isSafeBundleFilename(name) {
+  return (
+    typeof name === 'string' &&
+    SAFE_BUNDLE_FILENAME_RE.test(name) &&
+    !name.includes('..') &&
+    !name.includes('/') &&
+    !name.includes('\\')
+  );
+}
+
+function resolveRemoteBundleDescriptor(remoteDistDir) {
+  if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim()) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED' };
+  }
+  const absDir = path.resolve(remoteDistDir);
+  try {
+    const dirStat = fs.lstatSync(absDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
+    }
+    const manifestPath = path.join(absDir, 'build-manifest.json');
+    const manStat = fs.lstatSync(manifestPath);
+    if (manStat.isSymbolicLink() || !manStat.isFile() || manStat.size <= 0 || manStat.size > MAX_BUNDLE_MANIFEST_BYTES) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+    }
+    const parsed = parseSafeJson(fs.readFileSync(manifestPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+    }
+    const fileKeys = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
+    const userscriptFile =
+      parsed.userscript && typeof parsed.userscript.file === 'string'
+        ? parsed.userscript.file
+        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.user.js')) || null;
+    const metaFile =
+      parsed.userscript && typeof parsed.userscript.metaFile === 'string'
+        ? parsed.userscript.metaFile
+        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.meta.js')) || null;
+    if (!isSafeBundleFilename(userscriptFile) || !isSafeBundleFilename(metaFile)) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILENAME_INVALID' };
+    }
+    const userscriptPath = path.join(absDir, userscriptFile);
+    const scriptStat = fs.lstatSync(userscriptPath);
+    if (scriptStat.isSymbolicLink() || !scriptStat.isFile() || scriptStat.size <= 0 || scriptStat.size > MAX_BUNDLE_FILE_BYTES) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
+    }
+    const mtimeMs = Number.isFinite(scriptStat.mtimeMs) ? scriptStat.mtimeMs : 1000;
+    return {
+      ok: true,
+      userscriptFile,
+      metaFile,
+      userscriptPath,
+      mtimeSec: Math.max(1, Math.floor(mtimeMs / 1000)),
+    };
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' };
+  }
+}
+
+function stripFourthNumericSegment(rawVer) {
+  const clean = typeof rawVer === 'string' ? rawVer.trim() : '';
+  if (!clean || /[\s\r\n]/.test(clean)) return '1.0.0';
+  const parts = clean.split('.');
+  if (parts.length >= 4 && /^\d+$/.test(parts[parts.length - 1])) {
+    return parts.slice(0, -1).join('.') || '1.0.0';
+  }
+  return clean;
+}
+
+function parseUserscriptDirective(line) {
+  if (typeof line !== 'string' || !line.startsWith('//')) return null;
+  const rest = line.slice(2).trimStart();
+  if (!rest.startsWith('@')) return null;
+  let splitIdx = 1;
+  while (splitIdx < rest.length && rest[splitIdx] !== ' ' && rest[splitIdx] !== '\t') {
+    splitIdx += 1;
+  }
+  return {
+    tag: rest.slice(1, splitIdx).toLowerCase(),
+    value: rest.slice(splitIdx).trim(),
+  };
+}
+
+function rewriteUserscriptForAutoUpdate(
+  rawSource,
+  { baseUrl, bundleToken, userscriptFile, metaFile, buildEpochSec } = {}
+) {
+  if (typeof rawSource !== 'string' || !rawSource) return null;
+  const urlCheck = normalizePublicUrl(baseUrl);
+  if (!urlCheck.ok || !urlCheck.value) return null;
+  if (!isValidBridgeTokenString(bundleToken)) return null;
+  if (!isSafeBundleFilename(userscriptFile) || !isSafeBundleFilename(metaFile)) return null;
+
+  const cleanBaseUrl = urlCheck.value;
+  const cleanToken = bundleToken.trim();
+  if (cleanBaseUrl.includes('\n') || cleanBaseUrl.includes('\r') || cleanToken.includes('\n') || cleanToken.includes('\r')) {
+    return null;
+  }
+
+  const normalized = rawSource.replaceAll('\r\n', '\n');
+  const startMarker = '// ==UserScript==\n';
+  const endMarker = '\n// ==/UserScript==';
+  const startIdx = normalized.indexOf(startMarker);
+  if (startIdx !== 0) return null;
+  const endIdx = normalized.indexOf(endMarker, startIdx + startMarker.length);
+  if (endIdx === -1) return null;
+
+  const headerBody = normalized.slice(startMarker.length, endIdx);
+  const bodyAfterHeader = normalized.slice(endIdx + endMarker.length);
+  const epoch = Math.max(1, Math.floor(Number.isFinite(Number(buildEpochSec)) ? Number(buildEpochSec) : 1));
+  const rawLines = headerBody.split('\n');
+  let nextVersion = null;
+  const filteredLines = [];
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const directive = parseUserscriptDirective(line);
+    if (directive && directive.tag === 'version') {
+      const baseVer = stripFourthNumericSegment(directive.value);
+      nextVersion = `${baseVer}.${epoch}`;
+      filteredLines.push(`// @version      ${nextVersion}`);
+      continue;
+    }
+    if (directive && (directive.tag === 'updateurl' || directive.tag === 'downloadurl')) {
+      continue;
+    }
+    filteredLines.push(line);
+  }
+
+  if (!nextVersion) {
+    nextVersion = `1.0.0.${epoch}`;
+    filteredLines.push(`// @version      ${nextVersion}`);
+  }
+  filteredLines.push(`// @updateURL    ${cleanBaseUrl}/bundle/${cleanToken}/${metaFile}`);
+  filteredLines.push(`// @downloadURL  ${cleanBaseUrl}/bundle/${cleanToken}/${userscriptFile}`);
+
+  const headerText = `${startMarker}${filteredLines.join('\n')}${endMarker}`;
+  return {
+    version: nextVersion,
+    metaSource: `${headerText}\n`,
+    userscriptSource: `${headerText}${bodyAfterHeader}`,
+  };
 }
 
 function writeRemoteBridgeConfigFileAtomic(configPath, data) {
@@ -330,6 +505,7 @@ function createRemoteBridgeServer({
   hostVersion = '3.1.1',
   buildSha8 = 'dev',
   profileId = null,
+  remoteDistDir = null,
   allowedOrigins = [],
   allowLoopbackOrigin = false,
   strictTrustPolicy = true,
@@ -348,6 +524,7 @@ function createRemoteBridgeServer({
     recordDiag('warn', 'REMOTE_BRIDGE_CONFIG_READ_ERR', initialLoaded.error || '');
   }
   let config = initialLoaded.config;
+  let needsBundleTokenPersist = Boolean(initialLoaded.needsBundleTokenPersist && configPath);
   let server = null;
   let listeningPort = null;
   let listeningHost = null;
@@ -550,9 +727,81 @@ function createRemoteBridgeServer({
     writeJsonResponse(res, 200, result, allowedCorsOrigin);
   }
 
+  function handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin) {
+    if (hasOriginHeader) {
+      const originLower = rawOrigin.trim().toLowerCase();
+      if ((originLower.startsWith('http://') || originLower.startsWith('https://')) && !isOriginAllowed(rawOrigin)) {
+        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_ORIGIN_FORBIDDEN' });
+        return;
+      }
+    }
+    if (method !== 'GET' && method !== 'HEAD') {
+      writeJsonResponse(res, 405, { ok: false, reason: 'ERR_REMOTE_BRIDGE_METHOD_NOT_ALLOWED' });
+      return;
+    }
+    const routeMatch = pathname.match(BUNDLE_ROUTE_RE);
+    if (!routeMatch || !constantTimeTokenMatch(config.bundleToken, routeMatch[1])) {
+      writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BRIDGE_NOT_FOUND' });
+      return;
+    }
+    const requestedFile = routeMatch[2];
+    const desc = resolveRemoteBundleDescriptor(remoteDistDir);
+    if (!desc.ok || (requestedFile !== desc.userscriptFile && requestedFile !== desc.metaFile)) {
+      writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' });
+      return;
+    }
+    const activePort = listeningPort !== null ? listeningPort : config.port;
+    const baseUrl = config.publicUrl || (activePort ? `http://127.0.0.1:${activePort}` : '');
+    let rewritten = null;
+    try {
+      const stat = fs.lstatSync(desc.userscriptPath);
+      if (!stat.isSymbolicLink() && stat.isFile() && stat.size > 0 && stat.size <= MAX_BUNDLE_FILE_BYTES) {
+        const rawSource = fs.readFileSync(desc.userscriptPath, 'utf8');
+        rewritten = rewriteUserscriptForAutoUpdate(rawSource, {
+          baseUrl,
+          bundleToken: config.bundleToken,
+          userscriptFile: desc.userscriptFile,
+          metaFile: desc.metaFile,
+          buildEpochSec: desc.mtimeSec,
+        });
+      }
+    } catch (_readErr) {
+      rewritten = null;
+    }
+    if (!rewritten) {
+      writeJsonResponse(res, 500, { ok: false, reason: 'ERR_REMOTE_BUNDLE_INVALID' });
+      return;
+    }
+    const body = requestedFile === desc.metaFile ? rewritten.metaSource : rewritten.userscriptSource;
+    res.writeHead(200, {
+      'Content-Type': 'text/javascript; charset=utf-8',
+      'Content-Length': String(Buffer.byteLength(body, 'utf8')),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    });
+    res.end(method === 'HEAD' ? undefined : body);
+  }
+
   async function handleRequest(req, res) {
     const rawOrigin = req && req.headers ? req.headers.origin : null;
     const hasOriginHeader = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
+    const method = String((req && req.method) || 'GET').toUpperCase();
+
+    let pathname = '/';
+    try {
+      const parsedUrl = new URL(String((req && req.url) || '/'), 'http://127.0.0.1');
+      pathname = parsedUrl.pathname;
+    } catch (_err) {
+      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_REMOTE_BRIDGE_BAD_URL' });
+      return;
+    }
+
+    if (pathname.startsWith('/bundle/')) {
+      handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin);
+      return;
+    }
+
     const allowedCorsOrigin = hasOriginHeader && isOriginAllowed(rawOrigin) ? normalizeOrigin(rawOrigin) : null;
 
     if (hasOriginHeader && !allowedCorsOrigin) {
@@ -560,7 +809,6 @@ function createRemoteBridgeServer({
       return;
     }
 
-    const method = String((req && req.method) || 'GET').toUpperCase();
     if (method === 'OPTIONS') {
       const headers = {
         'Cache-Control': 'no-store',
@@ -588,15 +836,6 @@ function createRemoteBridgeServer({
     const providedToken = authHeader.startsWith(bearerPrefix) ? authHeader.slice(bearerPrefix.length).trim() : '';
     if (!constantTimeTokenMatch(config.token, providedToken)) {
       writeJsonResponse(res, 401, { ok: false, reason: 'ERR_REMOTE_BRIDGE_UNAUTHORIZED' }, allowedCorsOrigin);
-      return;
-    }
-
-    let pathname = '/';
-    try {
-      const parsedUrl = new URL(String((req && req.url) || '/'), 'http://127.0.0.1');
-      pathname = parsedUrl.pathname;
-    } catch (_err) {
-      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_REMOTE_BRIDGE_BAD_URL' }, allowedCorsOrigin);
       return;
     }
 
@@ -930,6 +1169,10 @@ function createRemoteBridgeServer({
         if (typeof nextServer.unref === 'function') {
           nextServer.unref();
         }
+        if (needsBundleTokenPersist) {
+          needsBundleTokenPersist = false;
+          persistConfig({ ...config });
+        }
         resolve({ ok: true, port: listeningPort, bindHost: listeningHost });
       });
     });
@@ -997,6 +1240,7 @@ function createRemoteBridgeServer({
       port: nextPort,
       publicUrl: pubCheck.value,
       token: config.token || generateBridgeToken(),
+      bundleToken: config.bundleToken || generateBridgeToken(),
       allowedOrigins: nextAllowedOrigins,
       updatedAt: new Date().toISOString(),
     };
@@ -1029,23 +1273,30 @@ function createRemoteBridgeServer({
     const nextCfg = {
       ...config,
       token: generateBridgeToken(),
+      bundleToken: generateBridgeToken(),
       updatedAt: new Date().toISOString(),
     };
     const saveRes = persistConfig(nextCfg);
     if (!saveRes.ok) {
       return { ok: false, reason: saveRes.reason, status: getStatus({ includeSecrets: true }) };
     }
+    needsBundleTokenPersist = false;
     return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+  }
+
+  function formatTokenHint(rawTok) {
+    return typeof rawTok === 'string' && rawTok.length >= 12 ? `${rawTok.slice(0, 6)}...${rawTok.slice(-4)}` : null;
   }
 
   function getStatus({ includeSecrets = false } = {}) {
     const activePort = listeningPort !== null ? listeningPort : config.port;
     const localUrl = activePort ? `http://127.0.0.1:${activePort}` : null;
     const connectUrl = config.publicUrl || localUrl || '';
-    const tokenHint =
-      typeof config.token === 'string' && config.token.length >= 12
-        ? `${config.token.slice(0, 6)}...${config.token.slice(-4)}`
-        : null;
+    const tokenHint = formatTokenHint(config.token);
+    const bundleTokenHint = formatTokenHint(config.bundleToken);
+    const bundleDesc = resolveRemoteBundleDescriptor(remoteDistDir);
+    const hasBundleToken = isValidBridgeTokenString(config.bundleToken);
+    const hasBundleUpdateUrl = Boolean(connectUrl && bundleDesc.ok && hasBundleToken);
     const base = {
       enabled: Boolean(config.enabled),
       running: Boolean(server && listeningPort !== null),
@@ -1057,6 +1308,10 @@ function createRemoteBridgeServer({
       connectUrl,
       allowedOrigins: getEffectiveAllowedOrigins(),
       tokenHint,
+      bundleAvailable: Boolean(bundleDesc.ok),
+      bundleFileName: bundleDesc.ok ? bundleDesc.userscriptFile : null,
+      bundleTokenHint,
+      hasBundleUpdateUrl,
       hasPairingCode: Boolean(connectUrl && typeof config.token === 'string' && config.token.length >= 32),
       updatedAt: config.updatedAt,
       error: lastError,
@@ -1065,6 +1320,13 @@ function createRemoteBridgeServer({
       return {
         ...base,
         token: config.token,
+        bundleToken: config.bundleToken,
+        bundleUpdateUrl: hasBundleUpdateUrl
+          ? `${connectUrl}/bundle/${config.bundleToken}/${bundleDesc.userscriptFile}`
+          : null,
+        bundleMetaUrl: hasBundleUpdateUrl
+          ? `${connectUrl}/bundle/${config.bundleToken}/${bundleDesc.metaFile}`
+          : null,
         pairingCode: connectUrl ? encodePairingCode({ url: connectUrl, token: config.token }) : null,
       };
     }
@@ -1099,5 +1361,7 @@ module.exports = {
   decodePairingCode,
   readRemoteBridgeConfigFile,
   writeRemoteBridgeConfigFileAtomic,
+  resolveRemoteBundleDescriptor,
+  rewriteUserscriptForAutoUpdate,
   createRemoteBridgeServer,
 };

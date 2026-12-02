@@ -372,6 +372,276 @@ function releaseMountedPlugins(docEl, pluginIds) {
   writeMountedPlugins(docEl, set);
 }
 
+const DRAWER_COPY = Object.freeze({
+  en: Object.freeze({
+    pillLabel: 'Addons',
+    profilePrefix: 'profile',
+    tabs: Object.freeze({
+      addons: 'Addons',
+      settings: 'Settings Tabs',
+      errors: 'Diagnostics',
+      bridge: 'Host Bridge',
+    }),
+    empty: Object.freeze({
+      addons: 'No addons packed in this remote bundle. Install modular addon Userscripts or run addon-host --build-remote.',
+      settings: 'No plugin settings tabs registered.',
+      errors: 'No runtime errors recorded.',
+    }),
+    close: 'Close',
+    dockTitle: 'Status & Widgets',
+    pinToBottom: 'Pin to Bottom',
+    dockInDrawer: 'Dock in Drawer',
+    showPill: 'Show Floating Button',
+    hidePill: 'Hide Floating Button',
+    floatingBtnLabel: 'Floating Button',
+    status: Object.freeze({
+      active: 'active',
+      failed: 'failed',
+      disabled: 'disabled',
+    }),
+    skippedPrefix: 'skipped',
+    openTab: 'Open',
+    netConsent: Object.freeze({
+      title: 'Allowed HTTPS Hosts (User Consent)',
+      empty: 'No user-approved HTTPS hosts yet (default-deny).',
+      approve: 'Approve',
+      revokePrefix: 'Revoke',
+    }),
+    bridge: Object.freeze({
+      title: 'Native Host Bridge',
+      connected: 'Connected',
+      disconnected: 'Disconnected',
+      hostPrefix: 'host',
+      hint: 'Paste the Pairing Code from Desktop Settings -> Addon Manager -> Remote Host Bridge. All plugins automatically share this single authenticated connection.',
+      pairingLabel: 'Pairing Code (Recommended)',
+      connect: 'Connect',
+      manualSummary: 'Manual URL & Token',
+      urlPlaceholder: 'http://127.0.0.1:19384 or https://...',
+      tokenPlaceholder: 'Bearer token (64 hex chars)',
+      connectManual: 'Connect Manually',
+      testConnection: 'Test Connection',
+      disconnect: 'Disconnect',
+    }),
+  }),
+  ko: Object.freeze({
+    pillLabel: 'Addons',
+    profilePrefix: '프로필',
+    tabs: Object.freeze({
+      addons: '애드온',
+      settings: '설정 탭',
+      errors: '진단',
+      bridge: '호스트 브리지',
+    }),
+    empty: Object.freeze({
+      addons: '원격 번들에 포함된 애드온이 없습니다. 모듈형 애드온 유저스크립트를 설치하거나 addon-host --build-remote를 실행하세요.',
+      settings: '등록된 플러그인 설정 탭이 없습니다.',
+      errors: '기록된 런타임 오류가 없습니다.',
+    }),
+    close: '닫기',
+    dockTitle: '상태바 · 위젯',
+    pinToBottom: '하단 고정',
+    dockInDrawer: '드로어에 넣기',
+    showPill: '플로팅 버튼 표시',
+    hidePill: '플로팅 버튼 숨김',
+    floatingBtnLabel: '플로팅 버튼',
+    status: Object.freeze({
+      active: '활성',
+      failed: '실패',
+      disabled: '비활성',
+    }),
+    skippedPrefix: '생략됨',
+    openTab: '열기',
+    netConsent: Object.freeze({
+      title: '허용된 HTTPS 호스트 (사용자 동의)',
+      empty: '사용자 승인된 HTTPS 호스트가 아직 없습니다 (기본 차단).',
+      approve: '승인',
+      revokePrefix: '허용 해제',
+    }),
+    bridge: Object.freeze({
+      title: '네이티브 호스트 브리지',
+      connected: '연결됨',
+      disconnected: '연결 안 됨',
+      hostPrefix: '호스트',
+      hint: '데스크톱 설정 → 애드온 관리 → 원격 호스트 브리지에서 페어링 코드를 복사해 붙여넣으세요. 모든 플러그인이 이 단일 인증 연결을 공유합니다.',
+      pairingLabel: '페어링 코드 (권장)',
+      connect: '연결',
+      manualSummary: '수동 URL 및 토큰',
+      urlPlaceholder: 'http://127.0.0.1:19384 또는 https://...',
+      tokenPlaceholder: 'Bearer 토큰 (64자리 16진수)',
+      connectManual: '수동 연결',
+      testConnection: '연결 테스트',
+      disconnect: '연결 해제',
+    }),
+  }),
+});
+
+const FALLBACK_COMPOSER_SELECTORS = Object.freeze([
+  'textarea',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[contenteditable="plaintext-only"]',
+  '[role="textbox"]',
+]);
+
+function readUiPref(win, key) {
+  try {
+    const ls = win && win.localStorage;
+    return ls && typeof ls.getItem === 'function' ? ls.getItem(key) : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function writeUiPref(win, key, val) {
+  try {
+    const ls = win && win.localStorage;
+    if (ls && typeof ls.setItem === 'function') {
+      ls.setItem(key, String(val));
+    }
+  } catch (_err) {}
+}
+
+function readElementRectSafe(el) {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  try {
+    const r = el.getBoundingClientRect();
+    if (!r || !Number.isFinite(r.top) || !Number.isFinite(r.bottom) || !Number.isFinite(r.height)) {
+      return null;
+    }
+    return r;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function detectBottomComposerClearance(doc, win, composerSelectors = []) {
+  const vw = win && Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 1024;
+  const vh = win && Number.isFinite(win.innerHeight) && win.innerHeight > 0 ? win.innerHeight : 768;
+  const isMobile = vw <= 640;
+  const defaultBottom = isMobile ? 128 : 20;
+  if (!doc || typeof doc.querySelectorAll !== 'function') return defaultBottom;
+
+  const selectors = [];
+  if (Array.isArray(composerSelectors)) {
+    for (let i = 0; i < composerSelectors.length; i += 1) {
+      if (typeof composerSelectors[i] === 'string' && composerSelectors[i].trim()) {
+        selectors.push(composerSelectors[i].trim());
+      }
+    }
+  }
+  for (let i = 0; i < FALLBACK_COMPOSER_SELECTORS.length; i += 1) {
+    selectors.push(FALLBACK_COMPOSER_SELECTORS[i]);
+  }
+
+  let highestComposerTop = null;
+  for (let i = 0; i < selectors.length; i += 1) {
+    let list;
+    try {
+      list = doc.querySelectorAll(selectors[i]);
+    } catch (_selErr) {
+      continue;
+    }
+    if (!list || !list.length) continue;
+    for (let j = 0; j < list.length; j += 1) {
+      const el = list[j];
+      const rect = readElementRectSafe(el);
+      if (!rect || rect.height < 20 || rect.bottom < vh - 220 || rect.top <= vh * 0.4) {
+        continue;
+      }
+      let box = rect;
+      let cur = el.parentElement;
+      for (let depth = 0; depth < 3 && cur && cur !== doc.body && cur !== doc.documentElement; depth += 1) {
+        const pRect = readElementRectSafe(cur);
+        if (!pRect || pRect.height > 220 || pRect.bottom < rect.bottom - 4) break;
+        box = pRect;
+        cur = cur.parentElement;
+      }
+      if (!isMobile && Number.isFinite(box.right) && box.right <= vw - 180) {
+        continue;
+      }
+      if (highestComposerTop === null || box.top < highestComposerTop) {
+        highestComposerTop = box.top;
+      }
+    }
+  }
+
+  if (highestComposerTop === null) return defaultBottom;
+  return Math.max(88, Math.min(220, Math.ceil(vh - highestComposerTop) + 14));
+}
+
+function hasMountedFallbackSlots(dockEl) {
+  if (!dockEl || !dockEl.children) return false;
+  for (let i = 0; i < dockEl.children.length; i += 1) {
+    const slotHost = dockEl.children[i];
+    if (!slotHost) continue;
+    const hasElChildren = Boolean(slotHost.children && slotHost.children.length > 0);
+    const hasNodes = Boolean(slotHost.childNodes && slotHost.childNodes.length > 0);
+    if (hasElChildren || hasNodes) return true;
+  }
+  return false;
+}
+
+function hasDelegatedWorkspaceIframe(doc, selectors) {
+  if (!doc || typeof doc.querySelector !== 'function' || !Array.isArray(selectors) || selectors.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < selectors.length; i += 1) {
+    const sel = typeof selectors[i] === 'string' ? selectors[i].trim() : '';
+    if (!sel) continue;
+    try {
+      if (doc.querySelector(sel)) return true;
+    } catch (_selErr) {}
+  }
+  return false;
+}
+
+function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null, bottomPx = null } = {}) {
+  if (!dockEl) return 'drawer';
+  const effectiveMode = mode === 'pinned' || !drawerHostEl ? 'pinned' : 'drawer';
+  if (typeof dockEl.setAttribute === 'function') {
+    dockEl.setAttribute('data-rah-dock-mode', effectiveMode);
+  }
+  if (effectiveMode === 'drawer') {
+    if (typeof dockEl.setAttribute === 'function') {
+      dockEl.setAttribute('slot', 'rah-slot-dock');
+    }
+    dockEl.style.position = 'static';
+    dockEl.style.left = '';
+    dockEl.style.right = '';
+    dockEl.style.top = '';
+    dockEl.style.bottom = '';
+    dockEl.style.margin = '';
+    dockEl.style.zIndex = '';
+    dockEl.style.width = '100%';
+    dockEl.style.maxWidth = '100%';
+    dockEl.style.pointerEvents = 'auto';
+    if (dockEl.parentNode !== drawerHostEl && typeof drawerHostEl.appendChild === 'function') {
+      drawerHostEl.appendChild(dockEl);
+    }
+    return 'drawer';
+  }
+  if (typeof dockEl.removeAttribute === 'function') {
+    dockEl.removeAttribute('slot');
+  }
+  dockEl.style.position = 'fixed';
+  dockEl.style.top = 'auto';
+  dockEl.style.left = '12px';
+  dockEl.style.right = '12px';
+  dockEl.style.bottom = Number.isFinite(bottomPx)
+    ? `${Math.max(12, Math.round(bottomPx))}px`
+    : 'max(124px, calc(116px + env(safe-area-inset-bottom, 0px)))';
+  dockEl.style.margin = '0 auto';
+  dockEl.style.width = 'auto';
+  dockEl.style.maxWidth = 'min(640px, calc(100vw - 24px))';
+  dockEl.style.zIndex = '2147482900';
+  dockEl.style.pointerEvents = 'none';
+  const bodyTarget = doc && (doc.body || doc.documentElement);
+  if (bodyTarget && dockEl.parentNode !== bodyTarget && typeof bodyTarget.appendChild === 'function') {
+    bodyTarget.appendChild(dockEl);
+  }
+  return 'pinned';
+}
+
 const DRAWER_CSS = `
 :host {
   all: initial;
@@ -384,20 +654,35 @@ const DRAWER_CSS = `
 *, *::before, *::after {
   box-sizing: border-box;
 }
+.rah-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  z-index: 2147482999;
+}
+.rah-backdrop[hidden] {
+  display: none;
+}
 .rah-shell {
   position: fixed;
   right: max(12px, env(safe-area-inset-right, 0px));
-  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  bottom: var(--rah-pill-bottom, max(20px, env(safe-area-inset-bottom, 0px)));
   z-index: 2147483000;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
+  pointer-events: none;
 }
 .rah-pill {
+  pointer-events: auto;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(18, 22, 30, 0.94);
+  background: rgba(18, 22, 30, 0.80);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   color: #e6edf3;
   border-radius: 999px;
   min-height: 44px;
@@ -408,12 +693,29 @@ const DRAWER_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-  touch-action: manipulation;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  touch-action: none;
+  user-select: none;
 }
-.rah-pill:hover {
-  background: rgba(28, 34, 46, 0.98);
+.rah-pill[hidden] {
+  display: none;
+}
+.rah-pill-vis-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
+.rah-pill:hover,
+.rah-pill:focus-visible,
+.rah-pill[aria-expanded="true"] {
+  background: rgba(18, 22, 30, 0.96);
   border-color: rgba(130, 180, 255, 0.45);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
 }
 .rah-pill:focus-visible,
 .rah-btn:focus-visible,
@@ -444,8 +746,9 @@ const DRAWER_CSS = `
   color: #ffa198;
 }
 .rah-drawer {
+  pointer-events: auto;
   width: min(380px, calc(100vw - 24px));
-  max-height: min(500px, calc(100dvh - 88px));
+  max-height: min(560px, calc(100dvh - 88px));
   background: rgba(15, 19, 26, 0.98);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 14px;
@@ -457,6 +760,48 @@ const DRAWER_CSS = `
 .rah-drawer[hidden] {
   display: none;
 }
+.rah-sheet-handle {
+  display: none;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  margin: 8px auto 0;
+  flex-shrink: 0;
+}
+.rah-dock-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  flex-shrink: 0;
+}
+.rah-dock-tray[hidden] {
+  display: none;
+}
+.rah-dock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rah-dock-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #8b949e;
+}
+.rah-dock-pin-btn {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 999px;
+}
+.rah-dock-slot-wrap {
+  width: 100%;
+  min-width: 0;
+}
 .rah-header {
   display: flex;
   align-items: center;
@@ -464,6 +809,7 @@ const DRAWER_CSS = `
   gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
 }
 .rah-title {
   font-size: 14px;
@@ -541,6 +887,13 @@ const DRAWER_CSS = `
   padding: 4px 12px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  flex-shrink: 0;
+  min-height: 48px;
+}
+.rah-tabs::-webkit-scrollbar {
+  display: none;
 }
 .rah-tab {
   appearance: none;
@@ -564,6 +917,8 @@ const DRAWER_CSS = `
   padding: 10px 12px;
   overflow-y: auto;
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
   flex-direction: column;
   gap: 8px;
   -webkit-overflow-scrolling: touch;
@@ -701,17 +1056,35 @@ const DRAWER_CSS = `
   .rah-shell {
     left: max(12px, env(safe-area-inset-left, 0px));
     right: max(12px, env(safe-area-inset-right, 0px));
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    bottom: var(--rah-pill-bottom, max(128px, calc(120px + env(safe-area-inset-bottom, 0px))));
     align-items: stretch;
+  }
+  .rah-shell[data-open="true"] {
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
   }
   .rah-drawer {
     width: 100%;
     max-width: none;
-    max-height: 70dvh;
-    border-radius: 16px 16px 12px 12px;
+    max-height: 76dvh;
+    border-radius: 18px 18px 14px 14px;
+  }
+  .rah-sheet-handle {
+    display: block;
+  }
+  .rah-tabs {
+    gap: 2px;
+    padding: 4px 10px 0;
+  }
+  .rah-tab {
+    flex: 1 1 auto;
+    text-align: center;
+    padding: 8px 6px;
+    font-size: 11.5px;
   }
   .rah-pill {
     align-self: flex-end;
+    padding: 8px 12px;
+    gap: 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -746,15 +1119,9 @@ function mountFallbackSlotDock(doc, noTranslateAttrs) {
     'data-addon-host-ignore': 'true',
     'data-addon-host-no-translate': 'true',
   });
-  dock.style.position = 'fixed';
-  dock.style.left = '12px';
-  dock.style.bottom = '12px';
-  dock.style.zIndex = '2147482900';
   dock.style.display = 'flex';
   dock.style.flexDirection = 'column';
   dock.style.gap = '6px';
-  dock.style.maxWidth = 'calc(100vw - 180px)';
-  dock.style.pointerEvents = 'none';
 
   for (let i = 0; i < noTranslateAttrs.length; i += 1) {
     const attr = String(noTranslateAttrs[i] || '').trim();
@@ -772,7 +1139,7 @@ function mountFallbackSlotDock(doc, noTranslateAttrs) {
     dock.appendChild(slotHost);
   }
 
-  parent.appendChild(dock);
+  applyFallbackDockMode(dock, 'pinned', { doc });
   return dock;
 }
 
@@ -900,7 +1267,10 @@ function syncDrawerShellSummary(shadowRoot, hostEl = null) {
   }
 }
 
-function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, netConsent = null) {
+function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, netConsent = null, copy = DRAWER_COPY.en) {
+  const statusCopy = (copy && copy.status) || DRAWER_COPY.en.status;
+  const skippedPrefix = (copy && copy.skippedPrefix) || 'skipped';
+  const netCopy = (copy && copy.netConsent) || DRAWER_COPY.en.netConsent;
   clearChildrenSafe(container);
   const actionsByPlugin = new Map();
   for (let i = 0; i < hostActions.length; i += 1) {
@@ -919,13 +1289,13 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
         doc,
         'span',
         { class: item.status === 'active' ? 'rah-status-ok' : 'rah-status-err' },
-        item.status
+        statusCopy[item.status] || item.status
       )
     );
     card.appendChild(row);
     const subText = item.error
       ? `${item.pluginId} · ${item.trustLevel} · ${item.error}`
-      : `${item.pluginId} · ${item.trustLevel}${item.skippedCapabilities.length ? ` · skipped: ${item.skippedCapabilities.join(',')}` : ''}`;
+      : `${item.pluginId} · ${item.trustLevel}${item.skippedCapabilities.length ? ` · ${skippedPrefix}: ${item.skippedCapabilities.join(',')}` : ''}`;
     card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta' }, subText));
 
     const pluginActs = actionsByPlugin.get(item.pluginId) || [];
@@ -969,7 +1339,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
         class: 'rah-net-box',
         'data-rah-net-consent-plugin': item.pluginId,
       });
-      netBox.appendChild(createElementSafe(doc, 'div', { class: 'rah-net-title' }, 'Allowed HTTPS Hosts (User Consent)'));
+      netBox.appendChild(createElementSafe(doc, 'div', { class: 'rah-net-title' }, netCopy.title));
       const approvedHosts = netConsent.listHosts(item.pluginId);
       if (approvedHosts.length > 0) {
         const chips = createElementSafe(doc, 'div', { class: 'rah-net-chips' });
@@ -983,7 +1353,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
             {
               type: 'button',
               class: 'rah-net-chip-del',
-              'aria-label': `Revoke ${hostName}`,
+              'aria-label': `${netCopy.revokePrefix} ${hostName}`,
               'data-rah-net-remove-host': hostName,
             },
             '×'
@@ -999,7 +1369,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
         netBox.appendChild(chips);
       } else {
         netBox.appendChild(
-          createElementSafe(doc, 'div', { class: 'rah-meta' }, 'No user-approved HTTPS hosts yet (default-deny).')
+          createElementSafe(doc, 'div', { class: 'rah-meta' }, netCopy.empty)
         );
       }
 
@@ -1019,7 +1389,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
           class: 'rah-btn',
           'data-rah-net-add': item.pluginId,
         },
-        'Approve'
+        netCopy.approve
       );
       const errLine = createElementSafe(doc, 'div', { class: 'rah-net-err', hidden: 'true' });
       addBtn.addEventListener('click', (ev) => {
@@ -1047,7 +1417,8 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
   }
 }
 
-function renderSettingsTabCardList(doc, container, settingsTabs, onSelectSettingsTab, onSelectedOk, onSelectedFail) {
+function renderSettingsTabCardList(doc, container, settingsTabs, onSelectSettingsTab, onSelectedOk, onSelectedFail, copy = DRAWER_COPY.en) {
+  const openLabel = (copy && copy.openTab) || 'Open';
   clearChildrenSafe(container);
   for (let i = 0; i < settingsTabs.length; i += 1) {
     const tab = settingsTabs[i];
@@ -1065,7 +1436,7 @@ function renderSettingsTabCardList(doc, container, settingsTabs, onSelectSetting
     const row = createElementSafe(doc, 'div', { class: 'rah-card-row' });
     row.appendChild(createElementSafe(doc, 'strong', { class: 'rah-tab-label' }, tab.label || tab.tabId));
     row.appendChild(
-      createElementSafe(doc, 'span', { class: canSelect ? 'rah-open-pill' : 'rah-meta' }, canSelect ? 'Open' : tab.pluginId)
+      createElementSafe(doc, 'span', { class: canSelect ? 'rah-open-pill' : 'rah-meta' }, canSelect ? openLabel : tab.pluginId)
     );
     card.appendChild(row);
     card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta' }, `${tab.pluginId} · ${tab.tabId}`));
@@ -1129,13 +1500,14 @@ function runBridgePingCall(testBtn, controls, onUpdated) {
   invokePromiseSafe(() => controls.ping(), finishPing, finishPing);
 }
 
-function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated) {
+function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated, copy = DRAWER_COPY.en) {
+  const bCopy = (copy && copy.bridge) || DRAWER_COPY.en.bridge;
   clearChildrenSafe(container);
   const st = bridgeStatus && typeof bridgeStatus === 'object' ? bridgeStatus : { configured: false, connected: false };
   const card = createElementSafe(doc, 'div', { class: 'rah-card', 'data-rah-bridge-card': '1' });
 
   const head = createElementSafe(doc, 'div', { class: 'rah-card-row' });
-  head.appendChild(createElementSafe(doc, 'strong', null, 'Native Host Bridge'));
+  head.appendChild(createElementSafe(doc, 'strong', null, bCopy.title));
   head.appendChild(
     createElementSafe(
       doc,
@@ -1144,13 +1516,13 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         class: st.connected ? 'rah-status-ok' : 'rah-meta',
         'data-rah-bridge-status': st.connected ? 'connected' : 'disconnected',
       },
-      st.connected ? 'Connected' : 'Disconnected'
+      st.connected ? bCopy.connected : bCopy.disconnected
     )
   );
   card.appendChild(head);
 
   if (st.connected && st.baseUrl) {
-    const infoText = `${st.baseUrl}${st.hostVersion ? ` · host v${st.hostVersion}` : ''}${st.buildSha8 ? ` (${st.buildSha8})` : ''}`;
+    const infoText = `${st.baseUrl}${st.hostVersion ? ` · ${bCopy.hostPrefix} v${st.hostVersion}` : ''}${st.buildSha8 ? ` (${st.buildSha8})` : ''}`;
     card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta', 'data-rah-bridge-url': st.baseUrl }, infoText));
   } else {
     card.appendChild(
@@ -1158,7 +1530,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         doc,
         'div',
         { class: 'rah-meta' },
-        'Paste the Pairing Code from Desktop Settings -> Addon Manager -> Remote Host Bridge. All plugins automatically share this single authenticated connection.'
+        bCopy.hint
       )
     );
   }
@@ -1170,7 +1542,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
   }, st.lastError || '');
 
   if (controls && typeof controls.connect === 'function') {
-    const pairLabel = createElementSafe(doc, 'div', { class: 'rah-net-title' }, 'Pairing Code (Recommended)');
+    const pairLabel = createElementSafe(doc, 'div', { class: 'rah-net-title' }, bCopy.pairingLabel);
     card.appendChild(pairLabel);
 
     const pairRow = createElementSafe(doc, 'div', { class: 'rah-net-form' });
@@ -1189,7 +1561,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         class: 'rah-btn',
         'data-rah-bridge-connect': '1',
       },
-      'Connect'
+      bCopy.connect
     );
     connectBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
@@ -1206,11 +1578,11 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
     card.appendChild(pairRow);
 
     const manualBox = createElementSafe(doc, 'details', { class: 'rah-net-box' });
-    manualBox.appendChild(createElementSafe(doc, 'summary', { class: 'rah-net-title' }, 'Manual URL & Token'));
+    manualBox.appendChild(createElementSafe(doc, 'summary', { class: 'rah-net-title' }, bCopy.manualSummary));
     const urlInput = createElementSafe(doc, 'input', {
       type: 'url',
       class: 'rah-net-input',
-      placeholder: 'http://127.0.0.1:19384 or https://...',
+      placeholder: bCopy.urlPlaceholder,
       'aria-label': 'Native Host Bridge URL',
       'data-rah-bridge-url-input': '1',
       value: st.baseUrl || '',
@@ -1218,7 +1590,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
     const tokInput = createElementSafe(doc, 'input', {
       type: 'password',
       class: 'rah-net-input',
-      placeholder: 'Bearer token (64 hex chars)',
+      placeholder: bCopy.tokenPlaceholder,
       'aria-label': 'Native Host Bridge Token',
       'data-rah-bridge-token-input': '1',
     });
@@ -1230,7 +1602,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         class: 'rah-btn',
         'data-rah-bridge-manual-connect': '1',
       },
-      'Connect Manually'
+      bCopy.connectManual
     );
     manualBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
@@ -1250,7 +1622,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
           doc,
           'button',
           { type: 'button', class: 'rah-btn rah-action-btn', 'data-rah-bridge-test': '1' },
-          'Test Connection'
+          bCopy.testConnection
         );
         testBtn.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
@@ -1263,7 +1635,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
           doc,
           'button',
           { type: 'button', class: 'rah-btn rah-action-btn', 'data-rah-bridge-disconnect': '1' },
-          'Disconnect'
+          bCopy.disconnect
         );
         discBtn.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
@@ -1291,6 +1663,8 @@ function createHostDrawerUi({
   onSetHostLocale = null,
   netConsent = null,
   remoteBridgeControls = null,
+  fallbackDockEl = null,
+  storageNamespace = null,
   shadowMode = 'open',
 }) {
   const noTranslateAttrs = Array.isArray(profile.extraNoTranslateAttributes) ? profile.extraNoTranslateAttributes : [];
@@ -1305,8 +1679,34 @@ function createHostDrawerUi({
   styleEl.textContent = DRAWER_CSS;
   shadowRoot.appendChild(styleEl);
 
+  const prefBase = storageNamespace || (profile && profile.storageNamespace) || `remote-addon-host:${profile.id}`;
+  const dockModeKey = `${prefBase}:dock-mode`;
+  const pillBottomKey = `${prefBase}:pill-bottom`;
+
+  const composerSelectors =
+    profile && profile.uiAnchors && Array.isArray(profile.uiAnchors['active-composer'])
+      ? profile.uiAnchors['active-composer']
+      : [];
+
+  const savedDockMode = readUiPref(win, dockModeKey);
+  let dockMode = savedDockMode === 'pinned' ? 'pinned' : 'drawer';
+  if (fallbackDockEl) {
+    dockMode = applyFallbackDockMode(fallbackDockEl, dockMode, {
+      drawerHostEl: hostEl,
+      doc,
+      bottomPx: detectBottomComposerClearance(doc, win, composerSelectors),
+    });
+  }
+
+  const backdropEl = createElementSafe(doc, 'div', {
+    class: 'rah-backdrop',
+    'data-rah-backdrop': '1',
+    hidden: 'true',
+  });
+
   const shell = createElementSafe(doc, 'div', {
     class: 'rah-shell',
+    'data-open': 'false',
     'data-rah-primary-active': '0',
     'data-rah-primary-total': '0',
     'data-rah-primary-errors': '0',
@@ -1319,6 +1719,12 @@ function createHostDrawerUi({
     'aria-label': `${profile.displayName || profile.id} Control Panel`,
     hidden: 'true',
   });
+
+  const sheetHandle = createElementSafe(doc, 'div', {
+    class: 'rah-sheet-handle',
+    'aria-hidden': 'true',
+  });
+  drawer.appendChild(sheetHandle);
 
   const header = createElementSafe(doc, 'div', { class: 'rah-header' });
   const titleWrap = createElementSafe(doc, 'div');
@@ -1368,11 +1774,35 @@ function createHostDrawerUi({
     doc,
     'button',
     { type: 'button', class: 'rah-btn', 'aria-label': 'Close remote addon host panel' },
-    'Close'
+    DRAWER_COPY.en.close
   );
   headerActions.appendChild(closeBtn);
   header.appendChild(titleWrap);
   header.appendChild(headerActions);
+
+  const dockTray = createElementSafe(doc, 'div', {
+    class: 'rah-dock-tray',
+    'data-rah-dock-tray': '1',
+    hidden: 'true',
+  });
+  const dockBar = createElementSafe(doc, 'div', { class: 'rah-dock-bar' });
+  const dockTitleEl = createElementSafe(doc, 'span', { class: 'rah-dock-title' }, DRAWER_COPY.en.dockTitle);
+  const dockPinBtn = createElementSafe(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'rah-btn rah-dock-pin-btn',
+      'data-rah-dock-pin-toggle': '1',
+    },
+    DRAWER_COPY.en.pinToBottom
+  );
+  dockBar.appendChild(dockTitleEl);
+  dockBar.appendChild(dockPinBtn);
+  const dockSlotWrap = createElementSafe(doc, 'div', { class: 'rah-dock-slot-wrap' });
+  dockSlotWrap.appendChild(createElementSafe(doc, 'slot', { name: 'rah-slot-dock' }));
+  dockTray.appendChild(dockBar);
+  dockTray.appendChild(dockSlotWrap);
 
   const tabsRow = createElementSafe(doc, 'div', { class: 'rah-tabs', role: 'tablist' });
   const bodyEl = createElementSafe(doc, 'div', { class: 'rah-body', role: 'tabpanel' });
@@ -1380,12 +1810,12 @@ function createHostDrawerUi({
   const paneDefs = [
     {
       id: 'addons',
-      label: 'Addons',
+      label: DRAWER_COPY.en.tabs.addons,
       emptyText: 'No addons packed in this remote bundle. Install modular addon Userscripts or run addon-host --build-remote.',
     },
-    { id: 'settings', label: 'Settings Tabs', emptyText: 'No plugin settings tabs registered.' },
-    { id: 'errors', label: 'Diagnostics', emptyText: 'No runtime errors recorded.' },
-    { id: 'bridge', label: 'Host Bridge', emptyText: '' },
+    { id: 'settings', label: DRAWER_COPY.en.tabs.settings, emptyText: 'No plugin settings tabs registered.' },
+    { id: 'errors', label: DRAWER_COPY.en.tabs.errors, emptyText: 'No runtime errors recorded.' },
+    { id: 'bridge', label: DRAWER_COPY.en.tabs.bridge, emptyText: '' },
   ];
 
   let activeTab = 'addons';
@@ -1403,6 +1833,7 @@ function createHostDrawerUi({
         type: 'button',
         class: 'rah-tab',
         role: 'tab',
+        'data-rah-tab': def.id,
         'aria-selected': def.id === activeTab ? 'true' : 'false',
       },
       def.label
@@ -1433,6 +1864,7 @@ function createHostDrawerUi({
   }
 
   drawer.appendChild(header);
+  drawer.appendChild(dockTray);
   drawer.appendChild(tabsRow);
   drawer.appendChild(bodyEl);
 
@@ -1443,7 +1875,7 @@ function createHostDrawerUi({
     'aria-controls': 'rah-drawer-panel',
   });
   const dotEl = createElementSafe(doc, 'span', { class: 'rah-dot', 'data-rah-dot': '1', 'aria-hidden': 'true' });
-  const labelEl = createElementSafe(doc, 'span', null, 'Addons');
+  const labelEl = createElementSafe(doc, 'span', null, DRAWER_COPY.en.pillLabel);
   const countBadge = createElementSafe(doc, 'span', { class: 'rah-badge', 'data-rah-count-badge': '1' }, '0/0');
   const errBadge = createElementSafe(doc, 'span', { class: 'rah-badge err', 'data-rah-err-badge': '1', hidden: 'true' }, '0 err');
   pillBtn.appendChild(dotEl);
@@ -1453,41 +1885,486 @@ function createHostDrawerUi({
 
   shell.appendChild(drawer);
   shell.appendChild(pillBtn);
+  shadowRoot.appendChild(backdropEl);
   shadowRoot.appendChild(shell);
 
-  function setOpen(nextOpen) {
-    isOpen = Boolean(nextOpen);
-    pillBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    if (isOpen) {
-      drawer.removeAttribute('hidden');
-      render();
-    } else {
-      drawer.setAttribute('hidden', 'true');
+  const settingsUi =
+    profile && profile.settingsUi && typeof profile.settingsUi === 'object' ? profile.settingsUi : null;
+  const delegatedIframeSelectors = Array.isArray(profile && profile.delegatedIframeSelectors)
+    ? profile.delegatedIframeSelectors
+    : [];
+  const pillVisKey = `${prefBase}:show-floating-pill`;
+  const savedPillVisRaw = readUiPref(win, pillVisKey);
+  let floatingPillPref = savedPillVisRaw === '1' || savedPillVisRaw === '0' ? savedPillVisRaw : null;
+  let hasDetectedNativeSettingsHost = false;
+  let injectedSettingsNavWrap = null;
+  let injectedSettingsNavBtn = null;
+  let injectedSettingsNavLabelEl = null;
+  let injectedSettingsNavBadgeEl = null;
+
+  let pillVisRow = null;
+  let pillVisTitleEl = null;
+  let pillVisBtn = null;
+  if (settingsUi) {
+    pillVisRow = createElementSafe(doc, 'div', { class: 'rah-pill-vis-row', 'data-rah-pill-vis-row': '1' });
+    pillVisTitleEl = createElementSafe(doc, 'span', { class: 'rah-dock-title' }, DRAWER_COPY.en.floatingBtnLabel);
+    pillVisBtn = createElementSafe(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: 'rah-btn rah-dock-pin-btn',
+        'data-rah-pill-vis-toggle': '1',
+      },
+      DRAWER_COPY.en.showPill
+    );
+    pillVisRow.appendChild(pillVisTitleEl);
+    pillVisRow.appendChild(pillVisBtn);
+    const addonsPaneRef = paneRefs.get('addons');
+    if (addonsPaneRef && typeof addonsPaneRef.paneEl.insertBefore === 'function') {
+      addonsPaneRef.paneEl.insertBefore(pillVisRow, addonsPaneRef.primaryItems);
     }
   }
 
+  let customBottomPx = null;
+  const savedBottomRaw = readUiPref(win, pillBottomKey);
+  if (savedBottomRaw !== null) {
+    const parsedBottom = Number(savedBottomRaw);
+    if (Number.isFinite(parsedBottom) && parsedBottom >= 16) {
+      customBottomPx = parsedBottom;
+    }
+  }
+  let currentBottomPx = customBottomPx !== null ? customBottomPx : detectBottomComposerClearance(doc, win, composerSelectors);
+
+  function applyPillBottom(px) {
+    const vh = win && Number.isFinite(win.innerHeight) && win.innerHeight > 0 ? win.innerHeight : 768;
+    const clamped = Math.max(16, Math.min(Math.max(16, vh - 120), Math.round(px)));
+    currentBottomPx = clamped;
+    if (shell.style && typeof shell.style.setProperty === 'function') {
+      shell.style.setProperty('--rah-pill-bottom', `${clamped}px`);
+    }
+    return clamped;
+  }
+
+  function syncPinnedDockBottom(baseClearance) {
+    if (!fallbackDockEl || dockMode !== 'pinned' || !fallbackDockEl.style) return;
+    const nextBottom = `${Math.max(12, Math.round(baseClearance))}px`;
+    if (fallbackDockEl.style.bottom !== nextBottom) {
+      fallbackDockEl.style.bottom = nextBottom;
+    }
+  }
+
+  function measurePinnedDockExtraClearance() {
+    if (!fallbackDockEl || dockMode !== 'pinned' || !hasMountedFallbackSlots(fallbackDockEl)) {
+      return 0;
+    }
+    const r = readElementRectSafe(fallbackDockEl);
+    return r && r.height > 0 ? Math.ceil(r.height) + 8 : 0;
+  }
+
+  function refreshAutoClearance() {
+    const baseClearance = detectBottomComposerClearance(doc, win, composerSelectors);
+    syncPinnedDockBottom(baseClearance);
+    if (customBottomPx !== null) {
+      applyPillBottom(customBottomPx);
+      return;
+    }
+    applyPillBottom(baseClearance + measurePinnedDockExtraClearance());
+  }
+
+  refreshAutoClearance();
+
+  function syncDockTrayVisibility() {
+    if (!fallbackDockEl) {
+      dockTray.setAttribute('hidden', 'true');
+      return;
+    }
+    if (hasMountedFallbackSlots(fallbackDockEl)) {
+      dockTray.removeAttribute('hidden');
+    } else {
+      dockTray.setAttribute('hidden', 'true');
+    }
+  }
+
+  function detectNativeSettingsHost() {
+    if (!settingsUi || !settingsUi.entryHostSelector || !doc || typeof doc.querySelector !== 'function') {
+      return false;
+    }
+    try {
+      if (doc.querySelector(settingsUi.entryHostSelector)) {
+        hasDetectedNativeSettingsHost = true;
+        return true;
+      }
+    } catch (_selErr) {}
+    return false;
+  }
+
+  function isPillHiddenNow() {
+    if (floatingPillPref === '1') return false;
+    if (floatingPillPref === '0') return true;
+    return hasDetectedNativeSettingsHost || detectNativeSettingsHost();
+  }
+
+  function syncPillVisibility() {
+    const shouldHide = isPillHiddenNow();
+    const currentlyHidden = Boolean(typeof pillBtn.hasAttribute === 'function' && pillBtn.hasAttribute('hidden'));
+    if (shouldHide && !currentlyHidden) {
+      pillBtn.setAttribute('hidden', 'true');
+    } else if (!shouldHide && currentlyHidden) {
+      pillBtn.removeAttribute('hidden');
+    }
+    return !shouldHide;
+  }
+
+  function syncPillToggleButton(activeLoc) {
+    if (!pillVisBtn) return;
+    const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
+    if (pillVisTitleEl) setTextSafe(pillVisTitleEl, copy.floatingBtnLabel);
+    setTextSafe(pillVisBtn, isPillHiddenNow() ? copy.showPill : copy.hidePill);
+  }
+
+  function queryFilteredNavItems(root) {
+    if (!settingsUi || !settingsUi.navItemSelector || !root || typeof root.querySelectorAll !== 'function') {
+      return [];
+    }
+    let raw = [];
+    try {
+      raw = Array.from(root.querySelectorAll(settingsUi.navItemSelector) || []);
+    } catch (_selErr) {
+      return [];
+    }
+    const excluded = new Set();
+    if (settingsUi.excludeNavItemSelector) {
+      try {
+        const exList = root.querySelectorAll(settingsUi.excludeNavItemSelector) || [];
+        for (let i = 0; i < exList.length; i += 1) excluded.add(exList[i]);
+      } catch (_exErr) {}
+    }
+    return raw.filter((el) => el && !excluded.has(el));
+  }
+
+  function pickSettingsNavTemplate(sidebar) {
+    const candidates = queryFilteredNavItems(sidebar);
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+    // Prefer a sibling nav item (index 1 is normally unselected when General is open).
+    return candidates[1] || candidates[0];
+  }
+
+  function extractTemplateParts(templateBtn) {
+    if (!templateBtn) return { spanClass: '', chevronSvg: null };
+    let spanClass = '';
+    const children = templateBtn.children || templateBtn.childNodes || [];
+    for (let i = 0; i < children.length; i += 1) {
+      const ch = children[i];
+      if (!ch || ch.nodeType !== 1) continue;
+      if (String(ch.tagName || '').toUpperCase() === 'SPAN' && typeof ch.className === 'string' && ch.className.trim()) {
+        spanClass = ch.className.trim();
+        break;
+      }
+    }
+    let chevronSvg = null;
+    if (typeof templateBtn.querySelector === 'function') {
+      try {
+        chevronSvg = templateBtn.querySelector('svg');
+      } catch (_qErr) {}
+    }
+    if (!chevronSvg) {
+      for (let i = 0; i < children.length; i += 1) {
+        const ch = children[i];
+        if (ch && ch.nodeType === 1 && String(ch.tagName || '').toUpperCase() === 'SVG') {
+          chevronSvg = ch;
+          break;
+        }
+      }
+    }
+    return { spanClass, chevronSvg };
+  }
+
+  function syncSettingsNavEntry(activeLoc, activeCount, totalCount) {
+    if (!settingsUi || !doc || typeof doc.querySelector !== 'function') return false;
+    let dialog = null;
+    if (settingsUi.dialogSelector) {
+      try {
+        dialog = doc.querySelector(settingsUi.dialogSelector);
+      } catch (_selErr) {}
+    }
+    let sidebar = null;
+    if (dialog && settingsUi.sidebarSelector && typeof dialog.querySelector === 'function') {
+      try {
+        sidebar = dialog.querySelector(settingsUi.sidebarSelector);
+      } catch (_selErr) {}
+    }
+    if (!sidebar && settingsUi.sidebarSelector) {
+      try {
+        sidebar = doc.querySelector(settingsUi.sidebarSelector);
+      } catch (_selErr) {}
+    }
+    let directTemplateBtn = null;
+    if (!sidebar && settingsUi.navItemSelector) {
+      const mobileItems = queryFilteredNavItems(dialog || doc);
+      if (mobileItems.length > 0) {
+        directTemplateBtn = mobileItems[mobileItems.length - 1];
+        sidebar = directTemplateBtn.parentElement || null;
+      }
+    }
+    if (!sidebar) return false;
+    hasDetectedNativeSettingsHost = true;
+
+    const existingBtn =
+      typeof sidebar.querySelector === 'function' ? sidebar.querySelector('[data-rah-settings-nav="1"]') : null;
+    if (!existingBtn) {
+      const templateBtn = directTemplateBtn || pickSettingsNavTemplate(sidebar);
+      const navClass =
+        templateBtn && typeof templateBtn.className === 'string' && templateBtn.className.trim()
+          ? templateBtn.className.trim()
+          : '';
+      const { spanClass, chevronSvg } = extractTemplateParts(templateBtn);
+      const navBtn = createElementSafe(doc, 'button', {
+        type: 'button',
+        class: navClass,
+        'data-rah-settings-nav': '1',
+        'data-addon-host-ignore': 'true',
+        'data-addon-host-no-translate': 'true',
+        translate: 'no',
+      });
+      if (navBtn.style) {
+        navBtn.style.display = 'flex';
+        navBtn.style.alignItems = 'center';
+        navBtn.style.justifyContent = 'space-between';
+        navBtn.style.gap = '6px';
+        if (!navClass) {
+          navBtn.style.width = '100%';
+          navBtn.style.padding = '6px 8px';
+          navBtn.style.borderRadius = '8px';
+          navBtn.style.border = 'none';
+          navBtn.style.background = 'transparent';
+          navBtn.style.color = 'inherit';
+          navBtn.style.cursor = 'pointer';
+          navBtn.style.textAlign = 'left';
+        }
+      }
+      const labelSpan = createElementSafe(
+        doc,
+        'span',
+        { ...(spanClass ? { class: spanClass } : {}), 'data-rah-settings-nav-label': '1' },
+        ''
+      );
+      const badgeSpan = createElementSafe(doc, 'span', { 'data-rah-settings-nav-badge': '1' }, '');
+      if (badgeSpan.style) {
+        badgeSpan.style.fontSize = '11px';
+        badgeSpan.style.opacity = '0.75';
+        badgeSpan.style.padding = '1px 6px';
+        badgeSpan.style.borderRadius = '999px';
+        badgeSpan.style.background = 'rgba(121, 192, 255, 0.16)';
+      }
+      navBtn.appendChild(labelSpan);
+      navBtn.appendChild(badgeSpan);
+      if (chevronSvg && typeof chevronSvg.cloneNode === 'function') {
+        try {
+          const chevronClone = chevronSvg.cloneNode(true);
+          if (chevronClone) navBtn.appendChild(chevronClone);
+        } catch (_cloneErr) {}
+      }
+      navBtn.addEventListener('click', (ev) => {
+        if (ev && ev.isTrusted === false) return;
+        setOpen(true);
+      });
+
+      const templateParent = templateBtn ? templateBtn.parentElement : null;
+      let outerInserted = navBtn;
+      if (directTemplateBtn && templateParent === sidebar) {
+        if (directTemplateBtn.nextSibling && typeof sidebar.insertBefore === 'function') {
+          sidebar.insertBefore(navBtn, directTemplateBtn.nextSibling);
+        } else if (typeof sidebar.appendChild === 'function') {
+          sidebar.appendChild(navBtn);
+        }
+      } else {
+        const listContainer =
+          templateParent && templateParent.parentElement && typeof templateParent.parentElement.appendChild === 'function'
+            ? templateParent.parentElement
+            : sidebar;
+        let nodeToAppend = navBtn;
+        if (listContainer !== sidebar && templateParent && typeof templateParent.className === 'string' && templateParent.className.trim()) {
+          const wrapDiv = createElementSafe(doc, 'div', {
+            class: templateParent.className.trim(),
+            'data-rah-settings-nav-wrap': '1',
+            'data-addon-host-ignore': 'true',
+            'data-addon-host-no-translate': 'true',
+            translate: 'no',
+          });
+          wrapDiv.appendChild(navBtn);
+          nodeToAppend = wrapDiv;
+        }
+        if (typeof listContainer.appendChild === 'function') {
+          listContainer.appendChild(nodeToAppend);
+        }
+        outerInserted = nodeToAppend;
+      }
+      injectedSettingsNavWrap = outerInserted;
+      injectedSettingsNavBtn = navBtn;
+      injectedSettingsNavLabelEl = labelSpan;
+      injectedSettingsNavBadgeEl = badgeSpan;
+    } else if (!injectedSettingsNavLabelEl && typeof existingBtn.querySelector === 'function') {
+      injectedSettingsNavBtn = existingBtn;
+      injectedSettingsNavLabelEl = existingBtn.querySelector('[data-rah-settings-nav-label="1"]');
+      injectedSettingsNavBadgeEl = existingBtn.querySelector('[data-rah-settings-nav-badge="1"]');
+    }
+
+    const localizedNavLabel =
+      (settingsUi.navLabel && (settingsUi.navLabel[activeLoc] || settingsUi.navLabel.en)) || 'Addon Manager';
+    if (injectedSettingsNavLabelEl) setTextSafe(injectedSettingsNavLabelEl, localizedNavLabel);
+    if (injectedSettingsNavBadgeEl) setTextSafe(injectedSettingsNavBadgeEl, `${activeCount}/${totalCount}`);
+    return true;
+  }
+
+  function syncDelegatedVisibility() {
+    if (delegatedIframeSelectors.length === 0) return false;
+    const delegated = hasDelegatedWorkspaceIframe(doc, delegatedIframeSelectors);
+    if (delegated && isOpen) {
+      setOpen(false);
+    }
+    hostEl.hidden = delegated;
+    if (hostEl.style) {
+      hostEl.style.display = delegated ? 'none' : '';
+    }
+    if (fallbackDockEl) {
+      fallbackDockEl.hidden = delegated;
+      if (fallbackDockEl.style) {
+        fallbackDockEl.style.display = delegated ? 'none' : '';
+      }
+    }
+    return delegated;
+  }
+
+  function restoreCloseFocus() {
+    if (typeof pillBtn.hasAttribute === 'function' && !pillBtn.hasAttribute('hidden') && typeof pillBtn.focus === 'function') {
+      pillBtn.focus();
+      return;
+    }
+    if (injectedSettingsNavBtn && injectedSettingsNavBtn.isConnected !== false && typeof injectedSettingsNavBtn.focus === 'function') {
+      injectedSettingsNavBtn.focus();
+    }
+  }
+
+  function setOpen(nextOpen) {
+    isOpen = Boolean(nextOpen);
+    shell.setAttribute('data-open', isOpen ? 'true' : 'false');
+    pillBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    if (isOpen) {
+      backdropEl.removeAttribute('hidden');
+      drawer.removeAttribute('hidden');
+      render();
+    } else {
+      backdropEl.setAttribute('hidden', 'true');
+      drawer.setAttribute('hidden', 'true');
+      refreshAutoClearance();
+    }
+  }
+
+  let dragState = null;
+  let suppressNextPillClick = false;
+
+  const onPillPointerDown = (ev) => {
+    if (!ev || ev.isTrusted === false || !Number.isFinite(ev.clientY)) return;
+    dragState = {
+      startY: ev.clientY,
+      startBottom: currentBottomPx,
+      moved: false,
+    };
+    if (typeof pillBtn.setPointerCapture === 'function' && Number.isFinite(ev.pointerId)) {
+      try {
+        pillBtn.setPointerCapture(ev.pointerId);
+      } catch (_capErr) {}
+    }
+  };
+  const onPointerMove = (ev) => {
+    if (!dragState || !ev || ev.isTrusted === false || !Number.isFinite(ev.clientY)) return;
+    const dy = dragState.startY - ev.clientY;
+    if (!dragState.moved && Math.abs(dy) > 8) {
+      dragState.moved = true;
+    }
+    if (dragState.moved) {
+      applyPillBottom(dragState.startBottom + dy);
+    }
+  };
+  const onPointerUp = (ev) => {
+    if (!dragState || (ev && ev.isTrusted === false)) return;
+    if (dragState.moved) {
+      customBottomPx = currentBottomPx;
+      writeUiPref(win, pillBottomKey, customBottomPx);
+      suppressNextPillClick = true;
+    }
+    dragState = null;
+  };
+  const onPointerCancel = () => {
+    if (dragState && dragState.moved) {
+      applyPillBottom(dragState.startBottom);
+    }
+    dragState = null;
+  };
+
+  pillBtn.addEventListener('pointerdown', onPillPointerDown);
   pillBtn.addEventListener('click', (ev) => {
     if (ev && ev.isTrusted === false) return;
+    if (suppressNextPillClick) {
+      suppressNextPillClick = false;
+      return;
+    }
     setOpen(!isOpen);
+  });
+  backdropEl.addEventListener('click', (ev) => {
+    if (ev && ev.isTrusted === false) return;
+    setOpen(false);
+    restoreCloseFocus();
   });
   closeBtn.addEventListener('click', (ev) => {
     if (ev && ev.isTrusted === false) return;
     setOpen(false);
-    if (typeof pillBtn.focus === 'function') pillBtn.focus();
+    restoreCloseFocus();
+  });
+  if (pillVisBtn) {
+    pillVisBtn.addEventListener('click', (ev) => {
+      if (ev && ev.isTrusted === false) return;
+      const currentlyHidden = isPillHiddenNow();
+      floatingPillPref = currentlyHidden ? '1' : '0';
+      writeUiPref(win, pillVisKey, floatingPillPref);
+      render();
+    });
+  }
+  dockPinBtn.addEventListener('click', (ev) => {
+    if (ev && ev.isTrusted === false || !fallbackDockEl) return;
+    dockMode = applyFallbackDockMode(fallbackDockEl, dockMode === 'drawer' ? 'pinned' : 'drawer', {
+      drawerHostEl: hostEl,
+      doc,
+      bottomPx: detectBottomComposerClearance(doc, win, composerSelectors),
+    });
+    writeUiPref(win, dockModeKey, dockMode);
+    render();
+    refreshAutoClearance();
   });
 
   const onKeyDown = (ev) => {
-    if (isOpen && ev && ev.key === 'Escape' && ev.isTrusted !== false) {
+    if (isOpen && ev && ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && ev.isTrusted !== false) {
       setOpen(false);
-      if (typeof pillBtn.focus === 'function') pillBtn.focus();
+      restoreCloseFocus();
     }
+  };
+  const onResize = () => {
+    if (!isOpen) refreshAutoClearance();
   };
   if (win && typeof win.addEventListener === 'function') {
     win.addEventListener('keydown', onKeyDown);
+    win.addEventListener('pointermove', onPointerMove);
+    win.addEventListener('pointerup', onPointerUp);
+    win.addEventListener('pointercancel', onPointerCancel);
+    win.addEventListener('resize', onResize);
   }
 
   const onPeerSync = () => {
+    syncDockTrayVisibility();
     syncDrawerShellSummary(shadowRoot, hostEl);
+    if (!isOpen) refreshAutoClearance();
   };
   const onPeerClose = () => {
     setOpen(false);
@@ -1507,18 +2384,29 @@ function createHostDrawerUi({
     shell.setAttribute('data-rah-primary-total', String(state.addons.length));
     shell.setAttribute('data-rah-primary-errors', String(errorCount));
 
-    if (langButtons.length > 0 && typeof getHostLocale === 'function') {
-      const rawLoc = String(getHostLocale() || 'en').toLowerCase();
-      const activeLoc = rawLoc === 'ko' || rawLoc.startsWith('ko-') ? 'ko' : 'en';
-      for (let i = 0; i < langButtons.length; i += 1) {
-        langButtons[i].el.setAttribute('aria-pressed', langButtons[i].code === activeLoc ? 'true' : 'false');
-      }
+    const rawLoc = typeof getHostLocale === 'function' ? String(getHostLocale() || 'en').toLowerCase() : 'en';
+    const activeLoc = rawLoc === 'ko' || rawLoc.startsWith('ko-') ? 'ko' : 'en';
+    const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
+
+    setTextSafe(labelEl, copy.pillLabel);
+    setTextSafe(metaEl, `${copy.profilePrefix || 'profile'}: ${profile.id}`);
+    setTextSafe(closeBtn, copy.close);
+    setTextSafe(dockTitleEl, copy.dockTitle);
+    setTextSafe(dockPinBtn, dockMode === 'pinned' ? copy.dockInDrawer : copy.pinToBottom);
+    syncPillToggleButton(activeLoc);
+
+    for (let i = 0; i < langButtons.length; i += 1) {
+      langButtons[i].el.setAttribute('aria-pressed', langButtons[i].code === activeLoc ? 'true' : 'false');
     }
 
     for (const [id, btn] of tabButtons.entries()) {
+      setTextSafe(btn, copy.tabs[id] || id);
       btn.setAttribute('aria-selected', id === activeTab ? 'true' : 'false');
       const ref = paneRefs.get(id);
       if (ref) {
+        if (ref.emptyEl && copy.empty && copy.empty[id]) {
+          setTextSafe(ref.emptyEl, copy.empty[id]);
+        }
         if (id === activeTab) {
           ref.paneEl.removeAttribute('hidden');
         } else {
@@ -1526,6 +2414,8 @@ function createHostDrawerUi({
         }
       }
     }
+
+    syncDockTrayVisibility();
 
     const addonsPane = paneRefs.get('addons');
     const settingsPane = paneRefs.get('settings');
@@ -1539,7 +2429,8 @@ function createHostDrawerUi({
       Array.isArray(state.hostActions) ? state.hostActions : [],
       onInvokeHostAction,
       render,
-      netConsent
+      netConsent,
+      copy
     );
     renderSettingsTabCardList(
       doc,
@@ -1547,14 +2438,71 @@ function createHostDrawerUi({
       Array.isArray(state.settingsTabs) ? state.settingsTabs : [],
       onSelectSettingsTab,
       () => setOpen(false),
-      render
+      render,
+      copy
     );
     renderErrorCardList(doc, errorsPane.primaryItems, Array.isArray(state.errors) ? state.errors : []);
     if (bridgePane) {
-      renderHostBridgePane(doc, bridgePane.primaryItems, state.remoteBridge, remoteBridgeControls, render);
+      renderHostBridgePane(doc, bridgePane.primaryItems, state.remoteBridge, remoteBridgeControls, render, copy);
       if (bridgePane.emptyEl) bridgePane.emptyEl.setAttribute('hidden', 'true');
     }
     syncDrawerShellSummary(shadowRoot, hostEl);
+    syncSettingsNavEntry(activeLoc, activeCount, state.addons.length);
+    syncPillVisibility();
+    syncDelegatedVisibility();
+    if (!isOpen) refreshAutoClearance();
+  }
+
+  let domSyncTimer = null;
+  let domObserver = null;
+  function scheduleDomChromeSync() {
+    if (domSyncTimer) return;
+    const setTimerFn = win && typeof win.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout;
+    domSyncTimer = setTimerFn(() => {
+      domSyncTimer = null;
+      const delegated = syncDelegatedVisibility();
+      if (!delegated) {
+        const st = getState();
+        const rawLoc = typeof getHostLocale === 'function' ? String(getHostLocale() || 'en').toLowerCase() : 'en';
+        const activeLoc = rawLoc === 'ko' || rawLoc.startsWith('ko-') ? 'ko' : 'en';
+        const activeCount = st.addons.filter((a) => a.status === 'active').length;
+        syncSettingsNavEntry(activeLoc, activeCount, st.addons.length);
+        syncPillVisibility();
+        syncPillToggleButton(activeLoc);
+      }
+    }, 80);
+  }
+
+  function isHostChromeMutation(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    for (let i = 0; i < mutations.length; i += 1) {
+      const m = mutations[i];
+      const t = m && m.target;
+      const inOwn =
+        t &&
+        (t === hostEl ||
+          t === fallbackDockEl ||
+          t === injectedSettingsNavWrap ||
+          (typeof hostEl.contains === 'function' && hostEl.contains(t)) ||
+          (fallbackDockEl && typeof fallbackDockEl.contains === 'function' && fallbackDockEl.contains(t)) ||
+          (injectedSettingsNavWrap && typeof injectedSettingsNavWrap.contains === 'function' && injectedSettingsNavWrap.contains(t)));
+      if (!inOwn) return false;
+    }
+    return true;
+  }
+
+  const MutationObsCtor = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+  if ((settingsUi || delegatedIframeSelectors.length > 0) && typeof MutationObsCtor === 'function' && (doc.body || doc.documentElement)) {
+    try {
+      domObserver = new MutationObsCtor((mutations) => {
+        if (!isHostChromeMutation(mutations)) {
+          scheduleDomChromeSync();
+        }
+      });
+      domObserver.observe(doc.body || doc.documentElement, { childList: true, subtree: true });
+    } catch (_obsErr) {
+      domObserver = null;
+    }
   }
 
   render();
@@ -1571,8 +2519,30 @@ function createHostDrawerUi({
     },
     render,
     dispose() {
+      if (domSyncTimer) {
+        const clearTimerFn = win && typeof win.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout;
+        clearTimerFn(domSyncTimer);
+        domSyncTimer = null;
+      }
+      if (domObserver && typeof domObserver.disconnect === 'function') {
+        try {
+          domObserver.disconnect();
+        } catch (_discErr) {}
+        domObserver = null;
+      }
+      if (injectedSettingsNavWrap && injectedSettingsNavWrap.parentNode && typeof injectedSettingsNavWrap.parentNode.removeChild === 'function') {
+        injectedSettingsNavWrap.parentNode.removeChild(injectedSettingsNavWrap);
+      }
+      injectedSettingsNavWrap = null;
+      injectedSettingsNavBtn = null;
+      injectedSettingsNavLabelEl = null;
+      injectedSettingsNavBadgeEl = null;
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('keydown', onKeyDown);
+        win.removeEventListener('pointermove', onPointerMove);
+        win.removeEventListener('pointerup', onPointerUp);
+        win.removeEventListener('pointercancel', onPointerCancel);
+        win.removeEventListener('resize', onResize);
       }
       if (typeof hostEl.removeEventListener === 'function') {
         hostEl.removeEventListener('extenra:peer-drawer-sync', onPeerSync);
@@ -1797,6 +2767,18 @@ async function bootRemoteWebHost({
     // SEC-02 / W6-02: Block ALL duplicate boot re-entry while an active controller exists (regardless of docGenId)
     // and never re-expose the privileged controller handle.
     return { ok: true, alreadyBooted: true, controller: null };
+  }
+
+  const delegatedIframeSelectors = Array.isArray(profile.delegatedIframeSelectors)
+    ? profile.delegatedIframeSelectors
+    : [];
+  if (hasDelegatedWorkspaceIframe(doc, delegatedIframeSelectors)) {
+    return shadowThenableOnResolvedValue({
+      ok: true,
+      alreadyBooted: false,
+      delegatedToIframe: true,
+      controller: null,
+    });
   }
 
   const queuedRegistered = getRegisteredAddons(win);
@@ -2043,6 +3025,8 @@ async function bootRemoteWebHost({
         doc,
         win,
         profile,
+        fallbackDockEl,
+        storageNamespace,
         shadowMode: drawerShadowMode,
         ...drawerCallbacks,
       });
@@ -2321,6 +3305,10 @@ module.exports = {
   SLOT_DOCK_ID,
   ACTIVE_HOST_ATTR,
   MOUNTED_PLUGINS_ATTR,
+  detectBottomComposerClearance,
+  applyFallbackDockMode,
+  hasMountedFallbackSlots,
+  hasDelegatedWorkspaceIframe,
   registerAddon,
   getRegisteredAddons,
   bootRemoteWebHost,

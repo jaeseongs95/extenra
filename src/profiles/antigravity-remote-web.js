@@ -21,7 +21,23 @@ const {
 } = require('./antigravity');
 
 const REMOTE_WEB_PROFILE_ID = 'antigravity-remote-web';
-const DEFAULT_ALLOWED_ORIGINS = Object.freeze(['https://antigravity.google.com']);
+const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
+  'https://antigravity.google.com',
+  'https://antigravity.static.usercontent.goog',
+]);
+const DEFAULT_DELEGATED_IFRAME_SELECTORS = Object.freeze([
+  'iframe[src^="https://antigravity.static.usercontent.goog/"]',
+]);
+const DEFAULT_REMOTE_SETTINGS_UI = Object.freeze({
+  navId: 'addon-manager',
+  navLabel: Object.freeze({ en: 'Addon Manager', ko: '애드온 관리' }),
+  dialogSelector: 'div[role="dialog"].settings-modal-container, [data-testid="settings-panel"]',
+  sidebarSelector: '[data-testid="settings-sidebar"]',
+  navItemSelector: 'button[data-testid^="settings-nav-item-"]',
+  excludeNavItemSelector: 'button[data-testid="settings-nav-item-Account"]',
+  entryHostSelector:
+    '[data-testid="settings-button"], [data-testid="sidebar-split"], [data-testid="settings-sidebar"], div[role="dialog"].settings-modal-container, [data-sidebar-scroll-container="true"], button[data-testid^="settings-nav-item-"]',
+});
 const DEFAULT_EXCLUDED_URL_PROTOCOLS = Object.freeze([
   'data:',
   'about:',
@@ -60,6 +76,8 @@ const ANTIGRAVITY_REMOTE_WEB_PROFILE = Object.freeze({
   compatibleHostProfiles: Object.freeze(['antigravity-desktop']),
   supportedCapabilities: Object.freeze(['renderer']),
   allowedOrigins: DEFAULT_ALLOWED_ORIGINS,
+  delegatedIframeSelectors: DEFAULT_DELEGATED_IFRAME_SELECTORS,
+  settingsUi: DEFAULT_REMOTE_SETTINGS_UI,
   excludedUrlProtocols: DEFAULT_EXCLUDED_URL_PROTOCOLS,
   trustedTypesPolicyName: DEFAULT_TRUSTED_TYPES_POLICY_NAME,
   storageNamespace: DEFAULT_STORAGE_NAMESPACE,
@@ -91,6 +109,24 @@ function toBrowserRemoteWebProfile(profile = ANTIGRAVITY_REMOTE_WEB_PROFILE) {
     allowedOrigins: Object.freeze(
       Array.isArray(profile.allowedOrigins) ? profile.allowedOrigins.slice() : []
     ),
+    delegatedIframeSelectors: Object.freeze(
+      Array.isArray(profile.delegatedIframeSelectors) ? profile.delegatedIframeSelectors.slice() : []
+    ),
+    settingsUi:
+      profile.settingsUi && typeof profile.settingsUi === 'object'
+        ? Object.freeze({
+            navId: String(profile.settingsUi.navId || 'addon-manager'),
+            navLabel: Object.freeze({
+              en: String((profile.settingsUi.navLabel && profile.settingsUi.navLabel.en) || 'Addon Manager'),
+              ko: String((profile.settingsUi.navLabel && profile.settingsUi.navLabel.ko) || '애드온 관리'),
+            }),
+            dialogSelector: String(profile.settingsUi.dialogSelector || ''),
+            sidebarSelector: String(profile.settingsUi.sidebarSelector || ''),
+            navItemSelector: String(profile.settingsUi.navItemSelector || ''),
+            excludeNavItemSelector: String(profile.settingsUi.excludeNavItemSelector || ''),
+            entryHostSelector: String(profile.settingsUi.entryHostSelector || ''),
+          })
+        : null,
     excludedUrlProtocols: Object.freeze(
       Array.isArray(profile.excludedUrlProtocols) ? profile.excludedUrlProtocols.slice() : []
     ),

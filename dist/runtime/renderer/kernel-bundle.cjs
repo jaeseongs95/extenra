@@ -3720,10 +3720,22 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const anchorEl = resolveAnchorElement(spec);
     const bounds = getSurfaceRect(spec, anchorEl);
     const vw = bounds.viewport.width;
-    const vh = bounds.viewport.height;
+    const rawVh = bounds.viewport.height;
+    const vvHeight =
+      win && win.visualViewport && Number.isFinite(Number(win.visualViewport.height)) && Number(win.visualViewport.height) > 0
+        ? Number(win.visualViewport.height)
+        : 0;
+    const effectiveVh = vvHeight > 0 && rawVh > 0 ? Math.min(rawVh, vvHeight) : vvHeight || rawVh;
+    const boundedBottom =
+      bounds.bottom > 0 && effectiveVh > 0 ? Math.min(bounds.bottom, effectiveVh) : effectiveVh || bounds.bottom;
+    const safeBottom =
+      effectiveVh > 0 && boundedBottom - bounds.top < Math.min(180, effectiveVh * 0.35)
+        ? effectiveVh
+        : boundedBottom;
+    const surfaceSpanH = Math.max(120, Math.floor(safeBottom - bounds.top - margin * 2));
 
     const maxW = Math.max(200, Math.min(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
-    const maxH = Math.max(120, Math.min(toFiniteNumber(spec.maxHeight, vh - margin * 2), vh - margin * 2));
+    const maxH = Math.max(120, Math.min(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
     const explicitW = Number.isFinite(Number(spec.width)) && Number(spec.width) > 0 ? Number(spec.width) : null;
     const explicitH = Number.isFinite(Number(spec.height)) && Number(spec.height) > 0 ? Number(spec.height) : null;
     const boxWidth = Math.min(maxW, Math.max(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
@@ -3743,7 +3755,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         top: null,
         width: vw,
         maxWidth: vw,
-        maxHeight: Math.round(vh * 0.85),
+        maxHeight: Math.max(120, Math.round(effectiveVh * 0.85)),
         flipped: false,
         shifted: false,
       });
@@ -3839,15 +3851,20 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     }
 
     // Default: surface-center
-    const centerLeft = clamp(bounds.centerX - boxWidth / 2, bounds.left + margin, bounds.right - margin - boxWidth);
-    const centerTop = clamp(bounds.centerY - boxHeight / 2, bounds.top + margin, bounds.bottom - margin - boxHeight);
+    const minLeft = Math.max(margin, Math.min(bounds.left + margin, Math.max(margin, vw - margin - boxWidth)));
+    const maxLeft = Math.max(minLeft, Math.min(bounds.right, vw) - margin - boxWidth);
+    const centerLeft = clamp(bounds.centerX - boxWidth / 2, minLeft, maxLeft);
+    const effectiveCenterY = bounds.top + (safeBottom - bounds.top) / 2;
+    const centerTop = Math.round(
+      clamp(effectiveCenterY - boxHeight / 2, bounds.top + margin, Math.max(bounds.top + margin, safeBottom - margin - boxHeight))
+    );
     return Object.freeze({
       zone: 'surface-center',
       requestedZone,
       autoMobileSheet: false,
       surfaceId: bounds.surfaceId,
       left: Math.round(centerLeft),
-      top: Math.round(centerTop),
+      top: centerTop,
       width: explicitW ? Math.round(boxWidth) : undefined,
       maxWidth: Math.round(maxW),
       maxHeight: Math.round(maxH),
@@ -3882,6 +3899,9 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
       el.style.maxWidth = `${placement.maxWidth}px`;
       el.style.maxHeight = `${placement.maxHeight}px`;
+    }
+    if (typeof el.style.setProperty === 'function') {
+      el.style.setProperty('--ag-overlay-max-height', `${placement.maxHeight}px`);
     }
     return placement;
   }
@@ -3922,6 +3942,11 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     if (win && typeof win.addEventListener === 'function') {
       win.addEventListener('resize', sync);
       win.addEventListener('scroll', sync, true);
+    }
+    if (win && win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
+      try {
+        win.visualViewport.addEventListener('resize', sync);
+      } catch (_e) {}
     }
 
     const RO = (win && win.ResizeObserver) || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
@@ -3973,6 +3998,11 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           try {
             win.removeEventListener('resize', sync);
             win.removeEventListener('scroll', sync, true);
+          } catch (_e) {}
+        }
+        if (win && win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
+          try {
+            win.visualViewport.removeEventListener('resize', sync);
           } catch (_e) {}
         }
       },
@@ -4237,6 +4267,7 @@ function createModalPortal(
       dlg.style.height = 'fit-content';
       dlg.style.maxWidth = 'calc(100vw - 24px)';
       dlg.style.maxHeight = 'calc(100vh - 56px)';
+      dlg.style.maxHeight = 'calc(100dvh - 56px - env(safe-area-inset-bottom, 0px))';
       dlg.style.zIndex = String(2147483000 + stack.length + 1);
     }
 
@@ -4466,6 +4497,32 @@ module.exports = {
 
 const { isElementInsideIgnored } = require('./ignore-guard');
 
+function isEditableElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'TEXTAREA' || tag === 'INPUT') return true;
+  if (el.isContentEditable === true) return true;
+  if (typeof el.getAttribute === 'function') {
+    const ce = el.getAttribute('contenteditable');
+    if (ce !== null) {
+      const norm = String(ce).trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+    }
+  }
+  return false;
+}
+
+function isNodeInsideEditable(node) {
+  let cur = node;
+  let guard = 0;
+  while (cur && guard < 128) {
+    guard += 1;
+    if (isEditableElement(cur)) return true;
+    cur = cur.parentNode || cur.host || null;
+  }
+  return false;
+}
+
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
   const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
 
@@ -4552,6 +4609,8 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       characterData = false,
       debounceMs = 16,
       ignoreHostOwned = true,
+      ignoreEditable = true,
+      deferDuringComposition = true,
     } = {}
   ) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
@@ -4569,6 +4628,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
     let disconnected = false;
     let paused = false;
+    let composing = false;
     let timer = null;
     let pending = [];
 
@@ -4576,6 +4636,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       timer = null;
       if (disconnected || paused || pending.length === 0) {
         pending = [];
+        return;
+      }
+      if (composing) {
         return;
       }
       const batch = pending;
@@ -4586,18 +4649,42 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     };
 
     const filterBatch = (records) => {
-      if (!ignoreHostOwned) return Array.isArray(records) ? records.slice() : [];
+      if (!ignoreHostOwned && !ignoreEditable) {
+        return Array.isArray(records) ? records.slice() : [];
+      }
       const out = [];
       for (let i = 0; i < (records ? records.length : 0); i += 1) {
         const rec = records[i];
         const t = rec && rec.target;
-        if (t && isElementInsideIgnored(t, { extraNoTranslateAttributes })) {
+        if (ignoreHostOwned && t && isElementInsideIgnored(t, { extraNoTranslateAttributes })) {
+          continue;
+        }
+        if (ignoreEditable && t && isNodeInsideEditable(t)) {
           continue;
         }
         out.push(rec);
       }
       return out;
     };
+
+    const onCompositionStart = () => {
+      composing = true;
+    };
+    const onCompositionDone = () => {
+      if (!composing) return;
+      composing = false;
+      if (!disconnected && !paused && pending.length > 0) {
+        flush();
+      }
+    };
+    let compositionListenersAttached = false;
+    if (deferDuringComposition && doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('compositionstart', onCompositionStart, true);
+      doc.addEventListener('compositionend', onCompositionDone, true);
+      doc.addEventListener('compositioncancel', onCompositionDone, true);
+      doc.addEventListener('blur', onCompositionDone, true);
+      compositionListenersAttached = true;
+    }
 
     let mo = null;
     if (typeof MutationObs === 'function' && targetEl) {
@@ -4606,6 +4693,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         const filtered = filterBatch(records);
         if (filtered.length === 0) return;
         for (let i = 0; i < filtered.length; i += 1) pending.push(filtered[i]);
+        if (composing) return;
         if (debounceMs <= 0) {
           flush();
           return;
@@ -4646,10 +4734,18 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       },
       disconnect() {
         disconnected = true;
+        composing = false;
         pending = [];
         if (timer) {
           clearTimeout(timer);
           timer = null;
+        }
+        if (compositionListenersAttached && typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('compositionstart', onCompositionStart, true);
+          doc.removeEventListener('compositionend', onCompositionDone, true);
+          doc.removeEventListener('compositioncancel', onCompositionDone, true);
+          doc.removeEventListener('blur', onCompositionDone, true);
+          compositionListenersAttached = false;
         }
         if (mo && typeof mo.disconnect === 'function') {
           try {
@@ -4678,6 +4774,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 }
 
 module.exports = {
+  isNodeInsideEditable,
   createRegionObserver,
 };
 
@@ -5222,6 +5319,7 @@ const SCHEMA_UI_CSS = `
   display: flex;
   flex-direction: column;
   max-height: inherit;
+  max-height: var(--ag-overlay-max-height, inherit);
   min-height: 0;
   width: 100%;
 }
@@ -5244,19 +5342,20 @@ const SCHEMA_UI_CSS = `
   overflow: hidden;
   width: 100%;
   max-height: inherit;
+  max-height: var(--ag-overlay-max-height, inherit);
   min-height: 0;
 }
 .ag-ui-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding: 13px 16px;
   border-bottom: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09));
   background: var(--ag-surface-elevated, rgba(255, 255, 255, 0.03));
   flex: 0 0 auto;
 }
-.ag-ui-header-meta { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ag-ui-header-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; flex: 1 1 auto; }
 .ag-ui-header-actions {
   display: inline-flex;
   align-items: center;
@@ -5308,6 +5407,7 @@ const SCHEMA_UI_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
 }
 .ag-ui-attribution {
   display: inline-flex;
@@ -5319,7 +5419,11 @@ const SCHEMA_UI_CSS = `
   background: rgba(148, 163, 184, 0.12);
   color: var(--ag-text-muted, #94a3b8);
   border: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09));
-  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
 }
 .ag-ui-close {
   appearance: none;
@@ -5349,7 +5453,7 @@ const SCHEMA_UI_CSS = `
   outline-offset: 2px;
 }
 .ag-ui-body {
-  padding: 16px;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
   flex: 1 1 auto; min-height: 0;
   display: flex;
@@ -11464,7 +11568,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.7.4';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.8.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -12085,6 +12189,7 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'configureRemoteBridge',
   'rotateRemoteBridgeToken',
   'copyRemotePairingCode',
+  'copyRemoteBundleUpdateUrl',
   'rebuildRemoteBundle',
   'approveAddonTrust',
   'revokeAddonTrust',
@@ -12155,6 +12260,8 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.rotateRemoteBridgeToken === 'function' ? candidate.rotateRemoteBridgeToken : null;
   const fnCopyRemotePairingCode =
     typeof candidate.copyRemotePairingCode === 'function' ? candidate.copyRemotePairingCode : null;
+  const fnCopyRemoteBundleUpdateUrl =
+    typeof candidate.copyRemoteBundleUpdateUrl === 'function' ? candidate.copyRemoteBundleUpdateUrl : null;
   const fnRebuildRemoteBundle =
     typeof candidate.rebuildRemoteBundle === 'function' ? candidate.rebuildRemoteBundle : null;
   const fnApproveAddonTrust =
@@ -12270,6 +12377,11 @@ function wrapHostBridgePort(candidate) {
   if (fnCopyRemotePairingCode) {
     wrapped.copyRemotePairingCode = function copyRemotePairingCode() {
       return _ReflectApply(fnCopyRemotePairingCode, candidate, []);
+    };
+  }
+  if (fnCopyRemoteBundleUpdateUrl) {
+    wrapped.copyRemoteBundleUpdateUrl = function copyRemoteBundleUpdateUrl() {
+      return _ReflectApply(fnCopyRemoteBundleUpdateUrl, candidate, []);
     };
   }
   if (fnRebuildRemoteBundle) {
@@ -12663,6 +12775,11 @@ const COPY_PAIRS = Object.freeze({
     '페어링 코드 (원격 웹 Addons → Host Bridge 탭에 붙여넣기)',
   ],
   bridgeCopyPairing: ['Copy Pairing Code', '페어링 코드 복사'],
+  bridgeCopyBundleUrl: ['Copy Auto-Update Install URL', '모바일 자동 업데이트 URL 복사'],
+  bridgeBundleHint: [
+    'Open the auto-update URL once in your mobile browser (Violentmonkey/Tampermonkey) so updates install automatically whenever this PC rebuilds the bundle.',
+    '모바일 브라우저(Violentmonkey 등) 주소창에 자동 업데이트 URL을 1회 열어 설치하면 PC 번들이 갱신될 때 자동으로 업데이트됩니다.',
+  ],
   bridgeRotateToken: ['Rotate Token', '토큰 재발급'],
   bridgeTokenRotated: [
     'Rotated Remote Host Bridge token. Re-pair Remote Web.',
@@ -14713,13 +14830,13 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return ok;
   }
 
-  function handleCopyPairingCode(triggerBtn, t) {
-    if (!hostBridge || typeof hostBridge.copyRemotePairingCode !== 'function') {
+  function handleCopyBridgeSecret(triggerBtn, methodName, t) {
+    if (!hostBridge || typeof hostBridge[methodName] !== 'function') {
       flashCopyButton(triggerBtn, false, t);
       return makeResolvedPromise(false);
     }
     return invokePromiseSafe(
-      () => hostBridge.copyRemotePairingCode(),
+      () => hostBridge[methodName](),
       (res) => {
         const ok = Boolean(res && res.ok === true);
         flashCopyButton(triggerBtn, ok, t);
@@ -15202,7 +15319,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.7.4';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.8.0';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -16172,9 +16289,19 @@ function createHostSettingsUi(doc, win, opts = {}) {
         safeSetAttribute(copyPairBtn, 'type', 'button');
         safeSetAttribute(copyPairBtn, 'data-ah-bridge-copy-pairing', '1');
         onTrusted(copyPairBtn, 'click', () => {
-          void handleCopyPairingCode(copyPairBtn, t);
+          void handleCopyBridgeSecret(copyPairBtn, 'copyRemotePairingCode', t);
         });
         safeAppendChild(bridgeActions, copyPairBtn);
+      }
+
+      if (rb.hasBundleUpdateUrl === true && typeof hostBridge.copyRemoteBundleUpdateUrl === 'function') {
+        const copyBundleUrlBtn = createEl('button', 'ah-btn ah-btn-primary', t.bridgeCopyBundleUrl);
+        safeSetAttribute(copyBundleUrlBtn, 'type', 'button');
+        safeSetAttribute(copyBundleUrlBtn, 'data-ah-bridge-copy-bundle-url', '1');
+        onTrusted(copyBundleUrlBtn, 'click', () => {
+          void handleCopyBridgeSecret(copyBundleUrlBtn, 'copyRemoteBundleUpdateUrl', t);
+        });
+        safeAppendChild(bridgeActions, copyBundleUrlBtn);
       }
 
       if (typeof hostBridge.rotateRemoteBridgeToken === 'function') {
@@ -16192,6 +16319,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (rb.connectUrl) {
         const maskedHint = `${t.bridgePairingLabel}: ${rb.connectUrl}${rb.tokenHint ? ` · token ${rb.tokenHint}` : ''}`;
         safeAppendChild(bridgeCard, createEl('p', 'ah-install-guide', maskedHint));
+      }
+      if (rb.hasBundleUpdateUrl === true) {
+        safeAppendChild(bridgeCard, createEl('p', 'ah-install-guide', t.bridgeBundleHint));
       }
 
       safeAppendChild(root, bridgeCard);

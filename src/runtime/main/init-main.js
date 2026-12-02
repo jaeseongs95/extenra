@@ -232,7 +232,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.7.4',
+    hostVersion: cfg.hostVersion || '3.8.0',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -331,6 +331,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     hostVersion: cfg.hostVersion || '3.3.1',
     buildSha8: cfg.buildSha8 || 'dev',
     profileId: profile.id || null,
+    remoteDistDir:
+      cfg.remoteDistDir || (settingsDataDir ? path.join(settingsDataDir, 'remote-dist') : null),
     allowedOrigins: Array.isArray(profile.remoteAllowedOrigins) ? profile.remoteAllowedOrigins : [],
     allowLoopbackOrigin: Boolean(cfg.allowLoopbackBridgeOrigin),
     strictTrustPolicy,
@@ -352,7 +354,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.7.4',
+    hostVersion: cfg.hostVersion || '3.8.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir: cfg.addonsDir,
@@ -645,6 +647,14 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
         }
         return hostAdminService.copyRemotePairingCode();
+      });
+
+      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, (ev, payload) => {
+        const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
+        if (!check.ok) {
+          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
+        }
+        return hostAdminService.copyRemoteBundleUpdateUrl();
       });
 
       ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, (ev, payload) => {
@@ -1106,6 +1116,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     getRemoteBridgeStatus: (opts) => remoteBridgeServer.getStatus(opts),
     configureRemoteBridge: (patch) => hostAdminService.configureRemoteBridge(patch),
     rotateRemoteBridgeToken: () => hostAdminService.rotateRemoteBridgeToken(),
+    copyRemoteBundleUpdateUrl: () => hostAdminService.copyRemoteBundleUpdateUrl(),
     rebuildRemoteBundle: () => hostAdminService.rebuildRemoteBundle(),
     getHostAdminState: () => hostAdminService.getState(),
     getHostLocale: () => hostAdminService.getHostLocale(),

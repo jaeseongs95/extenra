@@ -240,6 +240,7 @@ function createModalPortal(
       dlg.style.height = 'fit-content';
       dlg.style.maxWidth = 'calc(100vw - 24px)';
       dlg.style.maxHeight = 'calc(100vh - 56px)';
+      dlg.style.maxHeight = 'calc(100dvh - 56px - env(safe-area-inset-bottom, 0px))';
       dlg.style.zIndex = String(2147483000 + stack.length + 1);
     }
 

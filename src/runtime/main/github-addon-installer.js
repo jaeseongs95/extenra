@@ -1048,7 +1048,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
   }
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.7.4', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.8.0', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1277,7 +1277,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.7.4',
+  hostVersion = '3.8.0',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
