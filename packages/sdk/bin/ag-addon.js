@@ -621,6 +621,71 @@ function collectAstConstStrings(ast) {
   return constMap;
 }
 
+function markAllNestedObjectPatterns(pattern, reflectPatterns, depth = 0) {
+  if (!pattern || typeof pattern !== 'object' || depth > 16) return;
+  if (pattern.type === 'ObjectPattern') {
+    reflectPatterns.add(pattern);
+    if (Array.isArray(pattern.properties)) {
+      for (let i = 0; i < pattern.properties.length; i += 1) {
+        const prop = pattern.properties[i];
+        if (prop && prop.type === 'Property') {
+          markAllNestedObjectPatterns(prop.value, reflectPatterns, depth + 1);
+        }
+      }
+    }
+  } else if (pattern.type === 'ArrayPattern' && Array.isArray(pattern.elements)) {
+    for (let i = 0; i < pattern.elements.length; i += 1) {
+      markAllNestedObjectPatterns(pattern.elements[i], reflectPatterns, depth + 1);
+    }
+  } else if (pattern.type === 'AssignmentPattern') {
+    markAllNestedObjectPatterns(pattern.left, reflectPatterns, depth + 1);
+  }
+}
+
+function extractPatternPropKey(prop, constMap = null) {
+  if (!prop || prop.type !== 'Property') return null;
+  if (!prop.computed && prop.key && prop.key.type === 'Identifier') {
+    return prop.key.name;
+  }
+  if (prop.key) {
+    return evalStaticStringNode(prop.key, constMap);
+  }
+  return null;
+}
+
+function markReflectPatterns(lhs, rhs, constMap, reflectPatterns, depth = 0) {
+  if (!lhs || !rhs || depth > 16) return;
+  const effRhs = unwrapEffectiveCallee(rhs);
+  if (isReflectNode(effRhs, constMap)) {
+    markAllNestedObjectPatterns(lhs, reflectPatterns, depth);
+    return;
+  }
+  if (lhs.type === 'AssignmentPattern') {
+    markReflectPatterns(lhs.left, effRhs, constMap, reflectPatterns, depth + 1);
+    return;
+  }
+  if (lhs.type === 'ObjectPattern' && effRhs && effRhs.type === 'ObjectExpression' && Array.isArray(lhs.properties) && Array.isArray(effRhs.properties)) {
+    for (let i = 0; i < lhs.properties.length; i += 1) {
+      const lp = lhs.properties[i];
+      const lKey = extractPatternPropKey(lp, constMap);
+      if (!lKey) continue;
+      for (let j = effRhs.properties.length - 1; j >= 0; j -= 1) {
+        const rp = effRhs.properties[j];
+        const rKey = extractPatternPropKey(rp, constMap);
+        if (rKey === lKey) {
+          markReflectPatterns(lp.value, rp.value, constMap, reflectPatterns, depth + 1);
+          break;
+        }
+      }
+    }
+  } else if (lhs.type === 'ArrayPattern' && effRhs && effRhs.type === 'ArrayExpression' && Array.isArray(lhs.elements) && Array.isArray(effRhs.elements)) {
+    const len = Math.min(lhs.elements.length, effRhs.elements.length);
+    for (let i = 0; i < len; i += 1) {
+      markReflectPatterns(lhs.elements[i], effRhs.elements[i], constMap, reflectPatterns, depth + 1);
+    }
+  }
+}
+
 function scanWithAcornAst(acorn, source) {
   let ast;
   try {
@@ -641,10 +706,12 @@ function scanWithAcornAst(acorn, source) {
       for (let i = 0; i < node.length; i += 1) visit(node[i], parent, parentKey);
       return;
     }
-    if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'ObjectPattern' && isReflectNode(node.init, constMap)) {
-      reflectPatterns.add(node.id);
-    } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'ObjectPattern' && isReflectNode(node.right, constMap)) {
-      reflectPatterns.add(node.left);
+    if (node.type === 'VariableDeclarator' && node.id && node.init) {
+      markReflectPatterns(node.id, node.init, constMap, reflectPatterns);
+    } else if (node.type === 'AssignmentExpression' && node.left && node.right) {
+      markReflectPatterns(node.left, node.right, constMap, reflectPatterns);
+    } else if (node.type === 'AssignmentPattern' && node.left && node.right) {
+      markReflectPatterns(node.left, node.right, constMap, reflectPatterns);
     }
     if (node.type === 'ObjectPattern') {
       checkAstObjectPattern(node, violations, { isReflectTarget: reflectPatterns.has(node), constMap });
@@ -1046,44 +1113,70 @@ function evalFallbackStaticRange(tokens, startIdx, endIdx, constMap = null, dept
   return hasStr ? cur : null;
 }
 
+const FALLBACK_NON_ASSIGN_PREFIX_KW = new Set([
+  'const',
+  'let',
+  'var',
+  'return',
+  'throw',
+  'case',
+  'yield',
+  'await',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'of',
+  'new',
+]);
+
+function findFallbackAssignExprEnd(tokens, startIdx) {
+  let exprEnd = startIdx;
+  let depth = 0;
+  while (exprEnd < tokens.length) {
+    const et = tokens[exprEnd];
+    if (et.type === 'punct') {
+      if (et.value === '(' || et.value === '[' || et.value === '{' || et.value === '${') depth += 1;
+      else if (et.value === ')' || et.value === ']' || et.value === '}') {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (depth === 0 && (et.value === ';' || et.value === ',')) {
+        break;
+      }
+    }
+    exprEnd += 1;
+  }
+  return exprEnd;
+}
+
 function collectFallbackConstStrings(tokens) {
   const constMap = new Map();
-  for (let i = 0; i < tokens.length; i += 1) {
+  for (let i = 0; i + 2 < tokens.length; i += 1) {
     const t = tokens[i];
-    if (t.type !== 'ident' || (t.value !== 'const' && t.value !== 'let' && t.value !== 'var')) {
+    if (t.type !== 'ident' || FALLBACK_NON_ASSIGN_PREFIX_KW.has(t.value)) continue;
+    const eqTok = tokens[i + 1];
+    if (!eqTok || eqTok.type !== 'punct' || eqTok.value !== '=') continue;
+    const rhsFirst = tokens[i + 2];
+    if (rhsFirst && rhsFirst.type === 'punct' && (rhsFirst.value === '=' || rhsFirst.value === '>')) continue;
+    const prevTok = i > 0 ? tokens[i - 1] : null;
+    if (
+      prevTok &&
+      prevTok.type === 'punct' &&
+      (prevTok.value === '.' ||
+        prevTok.value === '?.' ||
+        prevTok.value === '=' ||
+        prevTok.value === '!' ||
+        prevTok.value === '<' ||
+        prevTok.value === '>')
+    ) {
       continue;
     }
-    let cur = i + 1;
-    while (cur + 2 < tokens.length) {
-      if (tokens[cur].type !== 'ident' || !tokens[cur + 1] || tokens[cur + 1].value !== '=') break;
-      const varName = tokens[cur].value;
-      const exprStart = cur + 2;
-      let exprEnd = exprStart;
-      let depth = 0;
-      let foundEnd = false;
-      while (exprEnd < tokens.length) {
-        const et = tokens[exprEnd];
-        if (et.type === 'punct') {
-          if (et.value === '(' || et.value === '[' || et.value === '{' || et.value === '${') depth += 1;
-          else if (et.value === ')' || et.value === ']' || et.value === '}') {
-            if (depth === 0) {
-              foundEnd = true;
-              break;
-            }
-            depth -= 1;
-          } else if (depth === 0 && (et.value === ';' || et.value === ',')) {
-            foundEnd = true;
-            break;
-          }
-        }
-        exprEnd += 1;
-      }
-      const val = evalFallbackStaticRange(tokens, exprStart, exprEnd, constMap);
-      if (typeof val === 'string') {
-        constMap.set(varName, val);
-      }
-      if (!foundEnd || !tokens[exprEnd] || tokens[exprEnd].value !== ',') break;
-      cur = exprEnd + 1;
+    const exprEnd = findFallbackAssignExprEnd(tokens, i + 2);
+    const val = evalFallbackStaticRange(tokens, i + 2, exprEnd, constMap);
+    if (typeof val === 'string') {
+      constMap.set(t.value, val);
+    } else {
+      constMap.delete(t.value);
     }
   }
   return constMap;
@@ -1365,31 +1458,40 @@ function checkFallbackTaggedTemplate(targetName, tokens, endIdx, violations, con
   checkFallbackDomArgRanges(targetName, tokens, [effectiveRange, effectiveRange], violations, constMap);
 }
 
-function isFallbackReflectDestructuring(tokens, idx) {
+function isFallbackReflectDestructuring(tokens, idx, constMap = null) {
   const openBrace = findEnclosingOpenDelimiter(tokens, idx, '{', '}');
   if (openBrace === -1) return false;
-  let topBrace = openBrace;
+  let box = { openIdx: openBrace, openCh: '{', closeCh: '}' };
   for (let hop = 0; hop < 8; hop += 1) {
-    const closeBrace = findMatchingClose(tokens, topBrace, '{', '}');
-    if (closeBrace === -1) return false;
-    const eqTok = tokens[closeBrace + 1];
+    const closeIdx = findMatchingClose(tokens, box.openIdx, box.openCh, box.closeCh);
+    if (closeIdx === -1) return false;
+    const eqTok = tokens[closeIdx + 1];
     if (eqTok && eqTok.type === 'punct' && eqTok.value === '=') {
-      let rhsEnd = closeBrace + 2;
+      let rhsEnd = closeIdx + 2;
       let depth = 0;
       while (rhsEnd < tokens.length) {
         const rt = tokens[rhsEnd];
         if (rt.type === 'punct') {
           if (rt.value === '(' || rt.value === '[' || rt.value === '{' || rt.value === '${') depth += 1;
-          else if ((rt.value === ')' || rt.value === ']' || rt.value === '}') && depth > 0) depth -= 1;
+          else if (depth > 0 && (rt.value === ')' || rt.value === ']' || rt.value === '}')) depth -= 1;
           else if (depth === 0 && (rt.value === ';' || rt.value === ',' || rt.value === ')')) break;
         }
         rhsEnd += 1;
       }
-      return extractFallbackTargetName(tokens, [closeBrace + 2, rhsEnd]) === 'Reflect';
+      if (extractFallbackTargetName(tokens, [closeIdx + 2, rhsEnd], constMap) === 'Reflect') {
+        return true;
+      }
+      for (let k = closeIdx + 2; k < rhsEnd; k += 1) {
+        const rt = tokens[k];
+        if (rt && rt.type === 'ident' && rt.value === 'Reflect' && !(tokens[k + 1] && tokens[k + 1].value === ':')) {
+          return true;
+        }
+      }
+      return false;
     }
-    const parentBox = findEnclosingContainer(tokens, topBrace);
-    if (!parentBox || parentBox.openCh !== '{') break;
-    topBrace = parentBox.openIdx;
+    const parentBox = findEnclosingContainer(tokens, box.openIdx);
+    if (!parentBox || (parentBox.openCh !== '{' && parentBox.openCh !== '[')) break;
+    box = parentBox;
   }
   return false;
 }
@@ -1539,7 +1641,7 @@ function checkFallbackIdent(tokens, i, violations, constMap = null) {
   if (isDestructKey) {
     if (isForbiddenSinkName(tok.value)) {
       violations.push(`Forbidden destructuring dynamic code sink: ${tok.value}`);
-    } else if (REFLECT_DANGEROUS_METHODS.has(tok.value) && isFallbackReflectDestructuring(tokens, i)) {
+    } else if (REFLECT_DANGEROUS_METHODS.has(tok.value) && isFallbackReflectDestructuring(tokens, i, constMap)) {
       violations.push(`Forbidden Reflect destructuring sink: ${tok.value}`);
     }
   }
@@ -1628,7 +1730,7 @@ function checkFallbackStringDestructKey(tokens, i, violations) {
   if (isInDestructuringObjectPattern(tokens, i)) {
     if (isForbiddenSinkName(tok.value)) {
       violations.push(`Forbidden destructuring dynamic code sink: ${tok.value}`);
-    } else if (REFLECT_DANGEROUS_METHODS.has(tok.value) && isFallbackReflectDestructuring(tokens, i)) {
+    } else if (REFLECT_DANGEROUS_METHODS.has(tok.value) && isFallbackReflectDestructuring(tokens, i, constMap)) {
       violations.push(`Forbidden Reflect destructuring sink: ${tok.value}`);
     }
   }

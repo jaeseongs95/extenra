@@ -330,15 +330,33 @@ function createTestHost({
     for (const [pid, targets] of Object.entries(initialPortAllocations)) {
       if (!targets || typeof targets !== 'object') continue;
       for (const [target, rawVal] of Object.entries(targets)) {
-        const port = typeof rawVal === 'number' ? rawVal : rawVal && Number(rawVal.port);
+        const isObj = Boolean(rawVal && typeof rawVal === 'object');
+        const port = typeof rawVal === 'number' ? rawVal : isObj ? Number(rawVal.port) : Number.NaN;
         if (!isValidPortNumber(port)) continue;
+        let preferredPort = port;
+        if (isObj && Object.prototype.hasOwnProperty.call(rawVal, 'preferredPort')) {
+          if (rawVal.preferredPort === null) {
+            preferredPort = null;
+          } else if (isValidPortNumber(Number(rawVal.preferredPort))) {
+            preferredPort = Number(rawVal.preferredPort);
+          }
+        }
+        const fallbackUsed =
+          isObj && Object.prototype.hasOwnProperty.call(rawVal, 'fallbackUsed') && typeof rawVal.fallbackUsed === 'boolean'
+            ? rawVal.fallbackUsed
+            : preferredPort !== null && preferredPort !== port;
+        const rawLeaseId =
+          isObj && typeof rawVal.leaseId === 'string' && rawVal.leaseId.trim()
+            ? rawVal.leaseId.trim().slice(0, 128)
+            : '';
+        const leaseId = rawLeaseId || `test-lease-${pid}-${target}`;
         portLeaseStore.set(`${pid}\0${target}`, {
           pluginId: pid,
           target,
           port,
-          leaseId: `test-lease-${pid}-${target}`,
-          preferredPort: port,
-          fallbackUsed: false,
+          leaseId,
+          preferredPort,
+          fallbackUsed,
           allocatedAt: new Date().toISOString(),
           hostPid: process.pid,
         });

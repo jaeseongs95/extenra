@@ -507,9 +507,16 @@ function resolveSafeChildPath(rootDir, relPosix) {
 }
 
 function isRegularNonSymlinkFile(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim() || isUnsafePlatformPath(filePath)) {
+    return false;
+  }
   try {
-    const st = fs.lstatSync(filePath);
-    return st.isFile() && !st.isSymbolicLink();
+    const resolved = path.resolve(filePath.trim());
+    if (hasUnsafeAncestorDirectory(resolved)) {
+      return false;
+    }
+    const st = lstatSafeNoFollow(resolved);
+    return Boolean(st && st.isFile() && !st.isSymbolicLink());
   } catch (_err) {
     return false;
   }
@@ -1181,18 +1188,27 @@ function createHostAdminService({
 
   function execBuildRemoteCli() {
     const cliMeta = effectiveHostCliMetaPath ? readHostCliMetaFile(effectiveHostCliMetaPath) : null;
+    const rawExplicitCli = typeof cliEntryPath === 'string' ? cliEntryPath.trim() : '';
     const explicitCli =
-      isSafeShellQuotedPath(cliEntryPath) && isRegularNonSymlinkFile(path.resolve(cliEntryPath.trim()))
-        ? path.resolve(cliEntryPath.trim())
+      isSafeShellQuotedPath(rawExplicitCli) &&
+      !isUnsafePlatformPath(rawExplicitCli) &&
+      isRegularNonSymlinkFile(rawExplicitCli)
+        ? path.resolve(rawExplicitCli)
         : null;
     const resolvedCli = explicitCli || (cliMeta && cliMeta.ok && cliMeta.cliEntryPath ? cliMeta.cliEntryPath : null);
     const args = effectiveRemoteDistDir ? ['--build-remote', '--out-dir', effectiveRemoteDistDir] : ['--build-remote'];
 
-    if (resolvedCli && isRegularNonSymlinkFile(resolvedCli)) {
+    if (resolvedCli && !isUnsafePlatformPath(resolvedCli) && isRegularNonSymlinkFile(resolvedCli)) {
       const nodeBin =
-        cliMeta && cliMeta.ok && cliMeta.nodeExecPath && isRegularNonSymlinkFile(cliMeta.nodeExecPath)
-          ? cliMeta.nodeExecPath
-          : !process.versions || !process.versions.electron
+        cliMeta &&
+        cliMeta.ok &&
+        cliMeta.nodeExecPath &&
+        !isUnsafePlatformPath(cliMeta.nodeExecPath) &&
+        isRegularNonSymlinkFile(cliMeta.nodeExecPath)
+          ? path.resolve(cliMeta.nodeExecPath)
+          : (!process.versions || !process.versions.electron) &&
+              !isUnsafePlatformPath(process.execPath) &&
+              isRegularNonSymlinkFile(process.execPath)
             ? process.execPath
             : 'node';
       return new Promise((resolve) => {
