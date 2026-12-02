@@ -44,6 +44,16 @@ const ALLOWED_BUNDLE_EXTS = new Set(['.js', '.cjs', '.json']);
 const MAX_BUNDLE_FILES = 256;
 const MAX_BUNDLE_DIRS = 256;
 const MAX_BUNDLE_TOTAL_BYTES = 8 * 1024 * 1024;
+const MAX_TRUST_POLICY_BYTES = 512 * 1024;
+
+function lstatSafeNoFollow(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -54,10 +64,20 @@ function toPosixPath(rel) {
 }
 
 function loadTrustPolicyFile(trustPolicyPath) {
-  if (!trustPolicyPath || !fs.existsSync(trustPolicyPath)) {
+  if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
     return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
   }
   try {
+    const st = lstatSafeNoFollow(trustPolicyPath);
+    if (!st) {
+      return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
+    }
+    if (st.size > MAX_TRUST_POLICY_BYTES) {
+      return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 1, approved: {} } };
+    }
     const raw = fs.readFileSync(trustPolicyPath, 'utf8');
     const parsed = parseSafeJson(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {

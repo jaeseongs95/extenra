@@ -157,7 +157,7 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
 }
 
 function createUpdateManager({
-  hostVersion = '3.8.1',
+  hostVersion = '3.8.2',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,
@@ -908,7 +908,18 @@ function createUpdateManager({
     if (!currentManifest) {
       return { ok: false, supported: true, applied: false, pluginId, reason: 'ERR_MANIFEST_NOT_REGISTERED' };
     }
-    if (currentManifest.trustLevel === 'restricted' && !au.autoApplyRestrictedPlugins) {
+    const effectiveTrust = currentManifest.trustLevel === 'trusted' ? 'trusted' : 'restricted';
+    if (effectiveTrust === 'trusted') {
+      return {
+        ok: false,
+        supported: true,
+        applied: false,
+        requiresHostApproval: true,
+        pluginId,
+        reason: 'ERR_TRUSTED_PLUGIN_REQUIRES_HOST_APPROVAL',
+      };
+    }
+    if (!au.autoApplyRestrictedPlugins) {
       return {
         ok: false,
         supported: true,

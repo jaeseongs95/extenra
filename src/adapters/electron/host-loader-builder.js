@@ -288,7 +288,7 @@ function findBestSuffix(sufCounts, xVar) {
   for (const [sfx, count] of sufCounts.entries()) {
     if (count < 2) continue;
     const encLen = serializeSafeInlineJson(sfx).length - 2;
-    const savings = count * (encLen - (xVar.length + 1)) - (encLen + xVar.length + 6);
+    const savings = count * (encLen - (xVar.length + 1)) - (encLen + xVar.length + 4);
     if (savings > bestSavings) {
       bestSavings = savings;
       bestSfx = sfx;
@@ -316,15 +316,28 @@ function buildSuffixRepMap(sufLiterals, bestSfx, xVar) {
   return sfxRepMap;
 }
 
-function hoistCommonSuffixes(state) {
+const SHORT_SHIM_VARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOQRSTUVWXYZ_';
+function createShortVarAllocator() {
+  let idx = 0;
+  const peek = () => (idx < SHORT_SHIM_VARS.length ? SHORT_SHIM_VARS[idx] : `v${idx - SHORT_SHIM_VARS.length}`);
+  const next = () => {
+    const v = peek();
+    idx += 1;
+    return v;
+  };
+  return { peek, next };
+}
+
+function hoistCommonSuffixes(state, vars = createShortVarAllocator()) {
   for (let xPass = 0; xPass < 12; xPass += 1) {
-    const xVar = xPass === 0 ? 'x' : `x${xPass}`;
+    const xVar = vars.peek();
     const chunks = [...state.strBindings, ...state.arrBindings, ...state.objBindings, state.expr];
     const { sufCounts, sufLiterals } = collectSuffixCandidates(chunks);
     const bestSfx = findBestSuffix(sufCounts, xVar);
     if (!bestSfx) break;
     const sfxRepMap = buildSuffixRepMap(sufLiterals, bestSfx, xVar);
     if (sfxRepMap.size < 2) break;
+    vars.next();
     applyRepMapToTargets(state, sfxRepMap);
     state.strBindings.unshift(`${xVar}=${serializeSafeInlineJson(bestSfx)}`);
   }
@@ -370,6 +383,7 @@ function unquoteSafeObjectKeys(text) {
 
 function serializeDeduplicatedConfigJs(obj) {
   const raw = serializeSafeInlineJson(obj);
+  const vars = createShortVarAllocator();
   const arrBindings = [];
   const baseDefs = [];
   let expr = raw;
@@ -383,41 +397,36 @@ function serializeDeduplicatedConfigJs(obj) {
       counts.set(m[0], (counts.get(m[0]) || 0) + 1);
     }
   }
-  let idx = 0;
   for (const [literal, count] of counts.entries()) {
     if (count < 2) continue;
-    const varName = `a${idx}`;
-    idx += 1;
+    const varName = vars.next();
     arrBindings.push(`${varName}=${literal}`);
     expr = expr.split(literal).join(varName);
   }
 
   // 1b. Deduplicate repeated surface-chrome trailing fragments (e.g. shared exclude* + safeInsets across uiSurfaces)
   const objBindings = [];
-  const chromeRe = /"excludeLeftSelectors":a\d+,"excludeRightSelectors":a\d+,"excludeBottomSelectors":a\d+,"safeInsets":\{"top":\d+\}/g;
+  const chromeRe = /"excludeLeftSelectors":[A-Za-z_]\w*,"excludeRightSelectors":[A-Za-z_]\w*,"excludeBottomSelectors":[A-Za-z_]\w*,"safeInsets":\{"top":\d+\}/g;
   const chromeCounts = new Map();
   while ((m = chromeRe.exec(expr)) !== null) {
     chromeCounts.set(m[0], (chromeCounts.get(m[0]) || 0) + 1);
   }
-  let cIdx = 0;
   for (const [frag, count] of chromeCounts.entries()) {
     if (count < 2) continue;
-    const varName = `c${cIdx}`;
-    cIdx += 1;
+    const varName = vars.next();
     objBindings.push(`${varName}={${frag}}`);
     expr = expr.split(frag).join(`...${varName}`);
   }
   const rawRecFrag = '"allowRawRecovery":true';
   if (expr.split(rawRecFrag).length - 1 >= 3) {
-    const varName = `c${cIdx}`;
-    cIdx += 1;
+    const varName = vars.next();
     objBindings.push(`${varName}={${rawRecFrag}}`);
     expr = expr.split(rawRecFrag).join(`...${varName}`);
   }
 
   // 2. Deduplicate up to 3 shared base directory prefixes repeated across path values (e.g. long Windows/Linux CI paths)
   for (let pass = 0; pass < 3; pass += 1) {
-    const varName = pass === 0 ? '_B' : `b${pass}`;
+    const varName = pass === 0 ? '_B' : vars.peek();
     const minCount = pass === 0 ? 3 : 2;
     const minSavings = pass === 0 ? 40 : 12;
     const dirPrefixCounts = new Map();
@@ -435,6 +444,10 @@ function serializeDeduplicatedConfigJs(obj) {
           while (cut >= minCut && depth < 3) {
             const dirPrefix = val.slice(0, cut);
             dirPrefixCounts.set(dirPrefix, (dirPrefixCounts.get(dirPrefix) || 0) + 1);
+            if (pass > 0 && cut + 1 < val.length) {
+              const dirPrefixWithSep = val.slice(0, cut + 1);
+              dirPrefixCounts.set(dirPrefixWithSep, (dirPrefixCounts.get(dirPrefixWithSep) || 0) + 1);
+            }
             cut = val.lastIndexOf(sep, cut - 1);
             depth += 1;
           }
@@ -445,7 +458,8 @@ function serializeDeduplicatedConfigJs(obj) {
     let bestSavings = 0;
     for (const [prefix, count] of dirPrefixCounts.entries()) {
       if (count < minCount) continue;
-      const savings = count * prefix.length - (prefix.length + 14);
+      const encLen = serializeSafeInlineJson(prefix).length - 2;
+      const savings = count * encLen - (encLen + 14);
       if (savings > bestSavings) {
         bestSavings = savings;
         bestPrefix = prefix;
@@ -465,8 +479,10 @@ function serializeDeduplicatedConfigJs(obj) {
       } catch (_e) {}
     }
     if (repMap.size < minCount) break;
+    if (pass > 0) vars.next();
     expr = replaceStringValueLiterals(expr, repMap);
-    if (pass > 0 && expr.includes(`_B+${varName}`) && !expr.includes(`:${varName}`) && !expr.includes(`,${varName}`)) {
+    const bareRefRe = new RegExp(`(?:^|[:,\\[])${varName}(?![A-Za-z0-9_$])`);
+    if (pass > 0 && expr.includes(`_B+${varName}`) && !bareRefRe.test(expr)) {
       baseDefs.push(`${varName}=_B+${serializeSafeInlineJson(bestPrefix)}`);
       expr = expr.split(`_B+${varName}`).join(varName);
     } else if (pass === 0) {
@@ -487,14 +503,13 @@ function serializeDeduplicatedConfigJs(obj) {
   }
   const strBindings = [];
   const strRepMap = new Map();
-  let sIdx = 0;
   for (const [literal, count] of valCounts.entries()) {
     if (count < 2) continue;
-    const varName = `s${sIdx}`;
-    const bindingOverhead = sIdx === 0 ? 8 + varName.length : 2 + varName.length;
+    const varName = vars.peek();
+    const bindingOverhead = strBindings.length === 0 ? 8 + varName.length : 2 + varName.length;
     const savings = count * literal.length - (literal.length + bindingOverhead + count * varName.length);
     if (savings < 1) continue;
-    sIdx += 1;
+    vars.next();
     strBindings.push(`${varName}=${literal}`);
     strRepMap.set(literal, varName);
   }
@@ -510,7 +525,7 @@ function serializeDeduplicatedConfigJs(obj) {
 
   // 4. Hoist up to 12 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
   for (let pPass = 0; pPass < 12; pPass += 1) {
-    const pVar = pPass === 0 ? 'p' : `p${pPass}`;
+    const pVar = vars.peek();
     const prefCounts = new Map();
     const allTargets = [...strBindings, ...arrBindings, ...objBindings, expr];
     const prefLiterals = new Set();
@@ -522,7 +537,7 @@ function serializeDeduplicatedConfigJs(obj) {
           const val = JSON.parse(lit);
           if (typeof val !== 'string' || val.length < 7) continue;
           const seenPfx = new Set();
-          for (const delim of ['="', ':', '/', '-', '.']) {
+          for (const delim of ['="', ':', '/', '\\', '-', '.']) {
             let pos = val.indexOf(delim);
             while (pos >= 0) {
               if (delim !== '-' && pos >= 5 && pos < val.length - 2) {
@@ -550,13 +565,13 @@ function serializeDeduplicatedConfigJs(obj) {
     for (const [pfx, count] of prefCounts.entries()) {
       if (count < 2) continue;
       const encLen = serializeSafeInlineJson(pfx).length - 2;
-      const savings = count * (encLen - (pVar.length + 1)) - (encLen + 10);
+      const savings = count * (encLen - (pVar.length + 1)) - (encLen + pVar.length + 4);
       if (savings > bestValPfxSavings) {
         bestValPfxSavings = savings;
         bestValPfx = pfx;
       }
     }
-    if (!bestValPfx || bestValPfxSavings < 3) break;
+    if (!bestValPfx || bestValPfxSavings < 5) break;
     const pfxRepMap = new Map();
     for (const lit of prefLiterals) {
       try {
@@ -568,6 +583,7 @@ function serializeDeduplicatedConfigJs(obj) {
       } catch (_e) {}
     }
     if (pfxRepMap.size >= 2) {
+      vars.next();
       for (let i = 0; i < strBindings.length; i += 1) {
         strBindings[i] = replaceStringValueLiterals(strBindings[i], pfxRepMap);
       }
@@ -579,12 +595,14 @@ function serializeDeduplicatedConfigJs(obj) {
       }
       expr = replaceStringValueLiterals(expr, pfxRepMap);
       strBindings.unshift(`${pVar}=${serializeSafeInlineJson(bestValPfx)}`);
+    } else {
+      break;
     }
   }
 
   // 5. Hoist high-frequency common string suffixes across remaining non-key string values
   const suffixState = { strBindings, arrBindings, objBindings, expr };
-  hoistCommonSuffixes(suffixState);
+  hoistCommonSuffixes(suffixState, vars);
   expr = suffixState.expr;
 
   for (let i = 0; i < strBindings.length; i += 1) {
