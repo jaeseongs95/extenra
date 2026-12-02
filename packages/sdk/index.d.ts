@@ -230,6 +230,39 @@ export interface NetFetchResponse {
   json?(): Promise<unknown>;
 }
 
+export interface NetPortLease {
+  readonly ok: boolean;
+  readonly pluginId?: string;
+  readonly target?: string;
+  readonly host?: '127.0.0.1';
+  readonly port?: number;
+  readonly origin?: string;
+  readonly leaseId?: string;
+  readonly preferredPort?: number | null;
+  readonly fallbackUsed?: boolean;
+  readonly allocatedAt?: string;
+  readonly hostPid?: number | null;
+  readonly reason: string | null;
+}
+
+export interface NetPortAllocateOptions {
+  forceRotate?: boolean;
+}
+
+export interface NetPortReleaseResult {
+  readonly ok: boolean;
+  readonly pluginId?: string;
+  readonly target?: string;
+  readonly released: boolean;
+  readonly reason: string | null;
+}
+
+export interface NetPortListResult {
+  readonly ok: boolean;
+  readonly ports: readonly NetPortLease[];
+  readonly reason: string | null;
+}
+
 export interface RemoteBridgeState {
   readonly available: boolean;
   readonly connected: boolean;
@@ -446,6 +479,10 @@ export interface AddonContextV3 {
         signal?: AbortSignal;
       }
     ): Promise<NetFetchResponse>;
+    resolvePort(target: string): Promise<NetPortLease>;
+    allocatePort(target: string, options?: NetPortAllocateOptions): Promise<NetPortLease>;
+    releasePort(target: string): Promise<NetPortReleaseResult>;
+    listPorts(): Promise<NetPortListResult>;
   };
   readonly secrets?: {
     set(key: string, value: string): Promise<{ ok: boolean; key?: string; persistence?: SecretsPersistenceMode; updatedAt?: string; reason?: string | null }>;

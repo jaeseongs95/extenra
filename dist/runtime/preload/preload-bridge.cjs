@@ -51,6 +51,10 @@ const IPC_PLUGIN_UPDATES_CHECK = 'addon-host:v3:plugin-updates-check';
 const IPC_PLUGIN_UPDATES_REQUEST = 'addon-host:v3:plugin-updates-request';
 const IPC_NET_FETCH = 'addon-host:v3:net-fetch';
 const IPC_NET_FETCH_ABORT = 'addon-host:v3:net-fetch-abort';
+const IPC_NET_PORT_RESOLVE = 'addon-host:v3:net-port-resolve';
+const IPC_NET_PORT_ALLOCATE = 'addon-host:v3:net-port-allocate';
+const IPC_NET_PORT_RELEASE = 'addon-host:v3:net-port-release';
+const IPC_NET_PORT_LIST = 'addon-host:v3:net-port-list';
 const IPC_CLIPBOARD_WRITE = 'addon-host:v3:clipboard-write';
 const IPC_OPEN_EXTERNAL = 'addon-host:v3:open-external';
 const IPC_SECRETS_SET = 'addon-host:v3:secrets-set';
@@ -314,6 +318,35 @@ try {
           return ipcRenderer.invoke(IPC_NET_FETCH_ABORT, {
             docGenId,
             requestId: String(requestId || ''),
+          });
+        },
+        resolveNetPort(pluginId, target) {
+          return ipcRenderer.invoke(IPC_NET_PORT_RESOLVE, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            target: String(target || ''),
+          });
+        },
+        allocateNetPort(pluginId, target, opts) {
+          const safeOpts = opts && typeof opts === 'object' ? opts : {};
+          return ipcRenderer.invoke(IPC_NET_PORT_ALLOCATE, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            target: String(target || ''),
+            forceRotate: Boolean(safeOpts.forceRotate),
+          });
+        },
+        releaseNetPort(pluginId, target) {
+          return ipcRenderer.invoke(IPC_NET_PORT_RELEASE, {
+            docGenId,
+            pluginId: String(pluginId || ''),
+            target: String(target || ''),
+          });
+        },
+        listNetPorts(pluginId) {
+          return ipcRenderer.invoke(IPC_NET_PORT_LIST, {
+            docGenId,
+            pluginId: String(pluginId || ''),
           });
         },
         writeClipboardText(text) {

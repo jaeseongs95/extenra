@@ -1263,6 +1263,41 @@ function createRemoteHostBridge({
     }));
   }
 
+  function resolveNetPort(pluginId, target) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+      return makeResolvedPromise({ ok: false, target: String(target || ''), reason: 'ERR_INVALID_PLUGIN_ID' });
+    }
+    const binding = allowedNet.get(pluginId);
+    const cleanTarget = typeof target === 'string' ? target.trim() : '';
+    if (!binding || !Array.isArray(binding.localLoopback) || binding.localLoopback.length === 0) {
+      return makeResolvedPromise({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' });
+    }
+    if (!cleanTarget) {
+      return makeResolvedPromise({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' });
+    }
+    if (!binding.localLoopback.includes(cleanTarget)) {
+      return makeResolvedPromise({ ok: false, target: cleanTarget, reason: 'ERR_PORT_TARGET_NOT_DECLARED' });
+    }
+    if (!remoteTransport || typeof remoteTransport.resolveNetPort !== 'function' || !isRemoteTransportConnected()) {
+      return makeResolvedPromise({ ok: false, target: cleanTarget, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+    }
+    return makeResolvedPromise(remoteTransport.resolveNetPort(pluginId, cleanTarget));
+  }
+
+  function listNetPorts(pluginId) {
+    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+      return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_INVALID_PLUGIN_ID' });
+    }
+    const binding = allowedNet.get(pluginId);
+    if (!binding || !Array.isArray(binding.localLoopback) || binding.localLoopback.length === 0) {
+      return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_PORT_ALLOC_NOT_DECLARED' });
+    }
+    if (!remoteTransport || typeof remoteTransport.listNetPorts !== 'function' || !isRemoteTransportConnected()) {
+      return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+    }
+    return makeResolvedPromise(remoteTransport.listNetPorts(pluginId));
+  }
+
   function pluginStorageKey(pluginId) {
     return `${storageNamespace}:plugin-storage:${pluginId}`;
   }
@@ -1362,6 +1397,8 @@ function createRemoteHostBridge({
     openExternal,
     getRemoteBridgeStatus,
     netFetch,
+    resolveNetPort,
+    listNetPorts,
     secretsSet,
     secretsGet,
     secretsHas,

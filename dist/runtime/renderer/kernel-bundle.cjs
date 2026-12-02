@@ -11957,7 +11957,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.8.4';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -12193,6 +12193,68 @@ function createAddonContextV3({
               );
             })
           );
+        },
+        resolvePort(target) {
+          assertActive();
+          const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
+          if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+          }
+          if (!cleanTarget) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+          }
+          if (!hostBridge || typeof hostBridge.resolveNetPort !== 'function') {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+          }
+          return safeResolveAndThen(hostBridge.resolveNetPort(pluginId, cleanTarget), (res) => res);
+        },
+        allocatePort(target, options = {}) {
+          assertActive();
+          const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
+          if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+          }
+          if (!hasDesktopLoopback) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+          }
+          if (!cleanTarget) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+          }
+          if (!hostBridge || typeof hostBridge.allocateNetPort !== 'function') {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+          }
+          const rawOpts = options && typeof options === 'object' ? options : {};
+          return safeResolveAndThen(
+            hostBridge.allocateNetPort(pluginId, cleanTarget, { forceRotate: !!rawOpts.forceRotate }),
+            (res) => res
+          );
+        },
+        releasePort(target) {
+          assertActive();
+          const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
+          if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+          }
+          if (!hasDesktopLoopback) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+          }
+          if (!cleanTarget) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: '', released: false, reason: 'ERR_PORT_TARGET_INVALID' }));
+          }
+          if (!hostBridge || typeof hostBridge.releaseNetPort !== 'function') {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+          }
+          return safeResolveAndThen(hostBridge.releaseNetPort(pluginId, cleanTarget), (res) => res);
+        },
+        listPorts() {
+          assertActive();
+          if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+          }
+          if (!hostBridge || typeof hostBridge.listNetPorts !== 'function') {
+            return makeResolvedPromise(_ObjectFreeze({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+          }
+          return safeResolveAndThen(hostBridge.listNetPorts(pluginId), (res) => res);
         },
       })
     );
@@ -12594,6 +12656,10 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'getRemoteBridgeStatus',
   'netFetch',
   'abortNetFetch',
+  'resolveNetPort',
+  'allocateNetPort',
+  'releaseNetPort',
+  'listNetPorts',
   'writeClipboardText',
   'openExternal',
   'secretsSet',
@@ -12679,6 +12745,10 @@ function wrapHostBridgePort(candidate) {
     typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
   const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
   const fnAbortNetFetch = typeof candidate.abortNetFetch === 'function' ? candidate.abortNetFetch : null;
+  const fnResolveNetPort = typeof candidate.resolveNetPort === 'function' ? candidate.resolveNetPort : null;
+  const fnAllocateNetPort = typeof candidate.allocateNetPort === 'function' ? candidate.allocateNetPort : null;
+  const fnReleaseNetPort = typeof candidate.releaseNetPort === 'function' ? candidate.releaseNetPort : null;
+  const fnListNetPorts = typeof candidate.listNetPorts === 'function' ? candidate.listNetPorts : null;
   const fnWriteClipboardText = typeof candidate.writeClipboardText === 'function' ? candidate.writeClipboardText : null;
   const fnOpenExternal = typeof candidate.openExternal === 'function' ? candidate.openExternal : null;
   const fnSecretsSet = typeof candidate.secretsSet === 'function' ? candidate.secretsSet : null;
@@ -12846,6 +12916,26 @@ function wrapHostBridgePort(candidate) {
   if (fnAbortNetFetch) {
     wrapped.abortNetFetch = function abortNetFetch(requestId) {
       return _ReflectApply(fnAbortNetFetch, candidate, [requestId]);
+    };
+  }
+  if (fnResolveNetPort) {
+    wrapped.resolveNetPort = function resolveNetPort(pluginId, target) {
+      return _ReflectApply(fnResolveNetPort, candidate, [pluginId, target]);
+    };
+  }
+  if (fnAllocateNetPort) {
+    wrapped.allocateNetPort = function allocateNetPort(pluginId, target, opts) {
+      return _ReflectApply(fnAllocateNetPort, candidate, [pluginId, target, opts]);
+    };
+  }
+  if (fnReleaseNetPort) {
+    wrapped.releaseNetPort = function releaseNetPort(pluginId, target) {
+      return _ReflectApply(fnReleaseNetPort, candidate, [pluginId, target]);
+    };
+  }
+  if (fnListNetPorts) {
+    wrapped.listNetPorts = function listNetPorts(pluginId) {
+      return _ReflectApply(fnListNetPorts, candidate, [pluginId]);
     };
   }
   if (fnWriteClipboardText) {
@@ -15708,7 +15798,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.8.4';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.0';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

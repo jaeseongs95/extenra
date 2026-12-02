@@ -40,6 +40,8 @@ const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 function createNetFetchBroker({
   forbiddenHosts = [],
   namedLoopbackTargets = {},
+  resolveNamedLoopbackTargets = null,
+  resolveLoopbackLeaseHeaders = null,
   resolveDynamicLoopbackPorts = null,
   resolveDynamicHttpsHosts = null,
   resolvePluginSecret = null,
@@ -55,7 +57,7 @@ function createNetFetchBroker({
 
   const activeControllers = new Map(); // requestId -> AbortController
 
-  async function executeSingleHop(plan, { body, timeoutMs, maxResponseBytes, pluginId = null, abortSignal = null }) {
+  async function executeSingleHop(plan, { body, timeoutMs, maxResponseBytes, pluginId = null, leaseHeaders = null, abortSignal = null }) {
     if (abortSignal && abortSignal.aborted) {
       return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
     }
@@ -100,6 +102,13 @@ function createNetFetchBroker({
       reqHeaders['X-Addon-Host-Broker'] = '1';
       if (typeof pluginId === 'string' && pluginId.trim()) {
         reqHeaders['X-Addon-Host-Plugin'] = pluginId.trim();
+      }
+      if (leaseHeaders && typeof leaseHeaders === 'object') {
+        for (const [hk, hv] of Object.entries(leaseHeaders)) {
+          if (typeof hv === 'string' && hv) {
+            reqHeaders[hk] = hv;
+          }
+        }
       }
     }
 
@@ -264,10 +273,20 @@ function createNetFetchBroker({
     const effectiveHttpsHosts =
       dynamicHttpsHosts.length > 0 ? Array.from(new Set([...baseHttpsHosts, ...dynamicHttpsHosts])) : baseHttpsHosts;
 
+    let effectiveNamedTargets = namedLoopbackTargets;
+    if (pluginBinding.allowLoopback && typeof resolveNamedLoopbackTargets === 'function') {
+      try {
+        const resolvedMap = resolveNamedLoopbackTargets(pluginBinding);
+        if (resolvedMap && typeof resolvedMap === 'object' && !Array.isArray(resolvedMap)) {
+          effectiveNamedTargets = { ...namedLoopbackTargets, ...resolvedMap };
+        }
+      } catch (_dynMapErr) {}
+    }
+
     const policy = {
       httpsHosts: effectiveHttpsHosts,
       localLoopback: Array.isArray(pluginBinding.localLoopback) ? pluginBinding.localLoopback : [],
-      namedLoopbackPorts: namedLoopbackTargets,
+      namedLoopbackPorts: effectiveNamedTargets,
       dynamicLoopbackPorts,
       forbiddenHosts,
       allowLoopback: Boolean(pluginBinding.allowLoopback),
@@ -342,11 +361,21 @@ function createNetFetchBroker({
           }
         }
 
+        let leaseHeaders = null;
+        if (plan.channel === 'localLoopback' && typeof resolveLoopbackLeaseHeaders === 'function') {
+          try {
+            leaseHeaders = resolveLoopbackLeaseHeaders(pluginBinding, plan.port);
+          } catch (_leaseErr) {
+            leaseHeaders = null;
+          }
+        }
+
         const hop = await executeSingleHop(plan, {
           body: currentBody,
           timeoutMs,
           maxResponseBytes,
           pluginId: typeof pluginBinding.pluginId === 'string' ? pluginBinding.pluginId : null,
+          leaseHeaders,
           abortSignal: activeSignal,
         });
         if (!hop.ok) {

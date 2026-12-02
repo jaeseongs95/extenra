@@ -15,6 +15,11 @@ const {
   validateSecretValue,
   resolveSecretHeaders,
 } = require(path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'secrets-policy'));
+const {
+  authorizePluginPortTarget,
+  isValidPortNumber,
+  sanitizePublicLeaseView,
+} = require(path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'port-allocation-policy'));
 
 function createMockElement(tagName, ownerDocument) {
   const attrs = new Map();
@@ -302,6 +307,7 @@ function createTestHost({
   onConfigScopeRefresh = null,
   onConfigScopeAction = null,
   initialSettings = {},
+  initialPortAllocations = {},
   updateState = {},
   onPluginUpdateRequest = null,
 } = {}) {
@@ -317,6 +323,28 @@ function createTestHost({
   const pluginVersions = new Map();
   const secretsBindings = new Map(); // pluginId -> { maxKeys, maxBytes, allowRead }
   const secretsStore = new Map(); // pluginId -> Map<key, value>
+  const netBindings = new Map(); // pluginId -> { pluginId, allowLoopback, localLoopback }
+  const portLeaseStore = new Map(); // `${pluginId}\0${target}` -> lease
+  let mockPortSeq = 49152;
+  if (initialPortAllocations && typeof initialPortAllocations === 'object') {
+    for (const [pid, targets] of Object.entries(initialPortAllocations)) {
+      if (!targets || typeof targets !== 'object') continue;
+      for (const [target, rawVal] of Object.entries(targets)) {
+        const port = typeof rawVal === 'number' ? rawVal : rawVal && Number(rawVal.port);
+        if (!isValidPortNumber(port)) continue;
+        portLeaseStore.set(`${pid}\0${target}`, {
+          pluginId: pid,
+          target,
+          port,
+          leaseId: `test-lease-${pid}-${target}`,
+          preferredPort: port,
+          fallbackUsed: false,
+          allocatedAt: new Date().toISOString(),
+          hostPid: process.pid,
+        });
+      }
+    }
+  }
   const abortedNetRequests = new Set();
   const defaultPersistence =
     effectiveSurface === 'remote-web' ? (hasLiveRemoteBridge ? 'remote-bridge' : 'session-memory') : 'os-encrypted';
@@ -527,6 +555,86 @@ function createTestHost({
       }
       return Promise.resolve({ ok: false, reason: 'ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED' });
     },
+    resolveNetPort: (pid, target) => {
+      const binding = netBindings.get(pid);
+      const auth = authorizePluginPortTarget(binding, target);
+      if (!auth.ok) return Promise.resolve({ ok: false, target: String(target || ''), reason: auth.reason });
+      if (effectiveSurface === 'remote-web' && !hasLiveRemoteBridge) {
+        return Promise.resolve({ ok: false, target: auth.target, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+      }
+      const key = `${auth.pluginId}\0${auth.target}`;
+      let lease = portLeaseStore.get(key);
+      if (!lease) {
+        if (effectiveSurface === 'remote-web') {
+          return Promise.resolve({ ok: false, target: auth.target, reason: 'ERR_PORT_LEASE_NOT_FOUND' });
+        }
+        const port = mockPortSeq++;
+        lease = {
+          pluginId: auth.pluginId,
+          target: auth.target,
+          port,
+          leaseId: `test-lease-${port}`,
+          preferredPort: null,
+          fallbackUsed: false,
+          allocatedAt: new Date().toISOString(),
+          hostPid: process.pid,
+        };
+        portLeaseStore.set(key, lease);
+      }
+      return Promise.resolve(sanitizePublicLeaseView(lease));
+    },
+    allocateNetPort: (pid, target, opts = {}) => {
+      if (effectiveSurface === 'remote-web') {
+        return Promise.resolve({ ok: false, target: String(target || ''), reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' });
+      }
+      const binding = netBindings.get(pid);
+      const auth = authorizePluginPortTarget(binding, target);
+      if (!auth.ok) return Promise.resolve({ ok: false, target: String(target || ''), reason: auth.reason });
+      const key = `${auth.pluginId}\0${auth.target}`;
+      let lease = portLeaseStore.get(key);
+      if (!lease || (opts && opts.forceRotate)) {
+        const port = mockPortSeq++;
+        lease = {
+          pluginId: auth.pluginId,
+          target: auth.target,
+          port,
+          leaseId: `test-lease-${port}`,
+          preferredPort: lease ? lease.preferredPort : null,
+          fallbackUsed: Boolean(lease && lease.preferredPort && lease.preferredPort !== port),
+          allocatedAt: new Date().toISOString(),
+          hostPid: process.pid,
+        };
+        portLeaseStore.set(key, lease);
+      }
+      return Promise.resolve(sanitizePublicLeaseView(lease));
+    },
+    releaseNetPort: (pid, target) => {
+      if (effectiveSurface === 'remote-web') {
+        return Promise.resolve({ ok: false, target: String(target || ''), released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' });
+      }
+      const binding = netBindings.get(pid);
+      const auth = authorizePluginPortTarget(binding, target);
+      if (!auth.ok) return Promise.resolve({ ok: false, target: String(target || ''), released: false, reason: auth.reason });
+      const released = portLeaseStore.delete(`${auth.pluginId}\0${auth.target}`);
+      return Promise.resolve({ ok: true, pluginId: auth.pluginId, target: auth.target, released, reason: null });
+    },
+    listNetPorts: (pid) => {
+      const binding = netBindings.get(pid);
+      if (!binding || binding.allowLoopback !== true) {
+        return Promise.resolve({ ok: false, ports: Object.freeze([]), reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' });
+      }
+      if (effectiveSurface === 'remote-web' && !hasLiveRemoteBridge) {
+        return Promise.resolve({ ok: false, ports: Object.freeze([]), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+      }
+      const ports = [];
+      for (const lease of portLeaseStore.values()) {
+        if (lease.pluginId === pid) {
+          ports.push(sanitizePublicLeaseView(lease));
+        }
+      }
+      ports.sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
+      return Promise.resolve({ ok: true, ports: Object.freeze(ports), reason: null });
+    },
     ...(effectiveSurface === 'desktop'
       ? {
           getPluginUpdateStatus: (pid) => {
@@ -621,6 +729,13 @@ function createTestHost({
         allowRead: secretsPerm.allowRead === true,
       });
     }
+    const netPerm = manifest.permissions && manifest.permissions.net ? manifest.permissions.net : null;
+    const declaredLoopback = isTrusted && netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
+    netBindings.set(pluginId, {
+      pluginId,
+      allowLoopback: isTrusted && declaredLoopback.length > 0,
+      localLoopback: declaredLoopback,
+    });
     const initialSnap = settingsStore.has(pluginId) ? settingsStore.get(pluginId) : null;
     const ctx = kernel.createPluginHandle(pluginMeta, hostToken, initialSnap);
     if (typeof setupFn === 'function') {
