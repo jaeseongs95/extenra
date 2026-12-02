@@ -247,6 +247,38 @@ function checkAstDomCallArgs(methodName, args, violations) {
   }
 }
 
+function checkIndirectTargetName(target, violations, labelPrefix = 'indirect') {
+  if (!target) return;
+  if (FORBIDDEN_CALL_NAMES.has(target) || FORBIDDEN_WORKER_NAMES.has(target)) {
+    violations.push(`Forbidden ${labelPrefix} dynamic code sink: ${target}`);
+  }
+  if (FORBIDDEN_DOC_METHODS.has(target)) {
+    violations.push(`Forbidden ${labelPrefix} document.${target} sink`);
+  }
+}
+
+function extractAstArrayArgs(arrNode, depth = 0) {
+  if (!arrNode || arrNode.type !== 'ArrayExpression' || !Array.isArray(arrNode.elements) || depth > 8) return [];
+  const out = [];
+  for (let i = 0; i < arrNode.elements.length; i += 1) {
+    const el = arrNode.elements[i];
+    if (el && el.type === 'SpreadElement' && el.argument && el.argument.type === 'ArrayExpression') {
+      const spreadItems = extractAstArrayArgs(el.argument, depth + 1);
+      for (let j = 0; j < spreadItems.length; j += 1) out.push(spreadItems[j]);
+    } else {
+      out.push(el);
+    }
+  }
+  return out;
+}
+
+function checkAstResolvedCall(targetName, args, violations, labelPrefix = 'indirect') {
+  if (!targetName) return;
+  checkIndirectTargetName(targetName, violations, labelPrefix);
+  checkAstTimerArgs(targetName, args, violations);
+  checkAstDomCallArgs(targetName, args, violations);
+}
+
 function checkAstTimerArgs(methodName, args, violations) {
   if (!methodName || !TIMER_CALL_NAMES.has(methodName) || !Array.isArray(args) || args.length === 0) return;
   const firstArg = args[0];
@@ -255,36 +287,51 @@ function checkAstTimerArgs(methodName, args, violations) {
   }
 }
 
+function checkAstChainedMetaCall(metaOp, targetNode, rawArgs, violations, labelPrefix) {
+  if (metaOp !== 'call' && metaOp !== 'apply' && metaOp !== 'bind') return;
+  const chainedTarget = getCalleeMethodName(targetNode);
+  const chainedArgs = metaOp === 'apply' ? extractAstArrayArgs(rawArgs[1]) : rawArgs.slice(1);
+  checkAstResolvedCall(chainedTarget, chainedArgs, violations, labelPrefix);
+}
+
 function checkAstIndirectCall(callee, args, violations) {
   const effective = unwrapEffectiveCallee(callee);
   if (!effective || effective.type !== 'MemberExpression') return;
   const prop = extractMemberPropertyName(effective);
-  if (prop === 'call' || prop === 'bind') {
-    const target = getCalleeMethodName(effective.object);
-    const forwardedArgs = Array.isArray(args) ? args.slice(1) : [];
-    checkAstTimerArgs(target, forwardedArgs, violations);
-    checkAstDomCallArgs(target, forwardedArgs, violations);
+  const obj = unwrapEffectiveCallee(effective.object);
+  if (obj && obj.type === 'Identifier' && obj.name === 'Reflect') {
+    if (prop === 'apply') {
+      const target = Array.isArray(args) && args[0] ? getCalleeMethodName(args[0]) : null;
+      const arrArgs = Array.isArray(args) ? extractAstArrayArgs(args[2]) : [];
+      if (target === 'call' || target === 'apply' || target === 'bind') {
+        const directTarget = args[1] ? getCalleeMethodName(args[1]) : null;
+        if (directTarget) {
+          checkAstChainedMetaCall(target, args[1], arrArgs, violations, 'Reflect.apply');
+        } else {
+          const innerTarget = getCalleeMethodName(arrArgs[0]);
+          const innerArgs = target === 'apply' ? extractAstArrayArgs(arrArgs[2]) : arrArgs.slice(2);
+          checkAstResolvedCall(innerTarget, innerArgs, violations, 'Reflect.apply');
+        }
+      } else {
+        checkAstResolvedCall(target, arrArgs, violations, 'Reflect.apply');
+      }
+    } else if (prop === 'get' || prop === 'set') {
+      const keyName = Array.isArray(args) ? evalStaticStringNode(args[1]) : null;
+      if (keyName && isForbiddenSinkName(keyName)) {
+        violations.push(`Forbidden Reflect.${prop} dynamic code sink: ${keyName}`);
+      }
+    }
     return;
   }
-  if (prop === 'apply') {
-    const obj = unwrapEffectiveCallee(effective.object);
-    if (obj && obj.type === 'Identifier' && obj.name === 'Reflect') {
-      const target = Array.isArray(args) && args[0] ? getCalleeMethodName(args[0]) : null;
-      if (target && (FORBIDDEN_CALL_NAMES.has(target) || FORBIDDEN_WORKER_NAMES.has(target))) {
-        violations.push(`Forbidden Reflect.apply dynamic code sink: ${target}`);
-      }
-      const arrNode = Array.isArray(args) ? args[2] : null;
-      const arrArgs = arrNode && arrNode.type === 'ArrayExpression' ? arrNode.elements : [];
-      checkAstTimerArgs(target, arrArgs, violations);
-      checkAstDomCallArgs(target, arrArgs, violations);
-      return;
-    }
-    const target = getCalleeMethodName(effective.object);
-    const arrNode = Array.isArray(args) ? args[1] : null;
-    const arrArgs = arrNode && arrNode.type === 'ArrayExpression' ? arrNode.elements : [];
-    checkAstTimerArgs(target, arrArgs, violations);
-    checkAstDomCallArgs(target, arrArgs, violations);
+  if (prop !== 'call' && prop !== 'apply' && prop !== 'bind') return;
+  const target = getCalleeMethodName(effective.object);
+  const safeArgs = Array.isArray(args) ? args : [];
+  const forwardedArgs = prop === 'apply' ? extractAstArrayArgs(safeArgs[1]) : safeArgs.slice(1);
+  if (target === 'call' || target === 'apply' || target === 'bind') {
+    checkAstChainedMetaCall(target, safeArgs[0], forwardedArgs, violations, 'chained indirect');
+    return;
   }
+  checkAstResolvedCall(target, forwardedArgs, violations);
 }
 
 function checkAstCallNode(node, violations) {
@@ -300,6 +347,14 @@ function checkAstCallNode(node, violations) {
     violations.push(wasSequence ? `Forbidden indirect dynamic code sink: ${callee.name}` : `Forbidden dynamic code sink: ${callee.name}`);
   } else if (callee.type === 'MemberExpression' && extractMemberPropertyName(callee) === 'constructor') {
     violations.push('Forbidden constructor() dynamic code sink');
+  } else if (callee.type === 'CallExpression') {
+    const innerCallee = unwrapEffectiveCallee(callee.callee);
+    if (innerCallee && innerCallee.type === 'MemberExpression' && extractMemberPropertyName(innerCallee) === 'bind') {
+      const boundTarget = getCalleeMethodName(innerCallee.object);
+      const boundArgs = Array.isArray(callee.arguments) ? callee.arguments.slice(1) : [];
+      const outerArgs = Array.isArray(node.arguments) ? node.arguments : [];
+      checkAstResolvedCall(boundTarget, boundArgs.concat(outerArgs), violations, 'delayed bind');
+    }
   }
   const methodName = getCalleeMethodName(callee);
   checkAstTimerArgs(methodName, node.arguments, violations);
@@ -325,6 +380,8 @@ function isForbiddenSinkName(name) {
     TIMER_CALL_NAMES.has(name) ||
     name === 'createElement' ||
     name === 'createElementNS' ||
+    name === 'setAttribute' ||
+    name === 'setAttributeNS' ||
     name === 'constructor'
   );
 }
@@ -343,6 +400,31 @@ function checkAstObjectPattern(node, violations) {
     if (keyName && isForbiddenSinkName(keyName)) {
       violations.push(`Forbidden destructuring dynamic code sink: ${keyName}`);
     }
+  }
+}
+
+function checkAstTaggedTemplate(node, violations) {
+  const tag = unwrapEffectiveCallee(node.tag);
+  const tagName = getCalleeMethodName(tag);
+  if (tag && tag.type === 'MemberExpression' && extractMemberPropertyName(tag) === 'constructor') {
+    violations.push('Forbidden tagged template constructor sink');
+    return;
+  }
+  if (!tagName) return;
+  checkIndirectTargetName(tagName, violations, 'tagged template');
+  if (TIMER_CALL_NAMES.has(tagName)) {
+    violations.push(`Forbidden string timer sink: ${tagName}`);
+  }
+  const quasi = node.quasi;
+  const rawFirst =
+    quasi && Array.isArray(quasi.quasis) && quasi.quasis[0] && quasi.quasis[0].value
+      ? String(quasi.quasis[0].value.cooked || quasi.quasis[0].value.raw || '')
+      : '';
+  const staticFull = quasi ? evalStaticStringNode(quasi) : null;
+  const argStr = staticFull !== null ? staticFull : rawFirst;
+  if (argStr) {
+    const synthNode = { type: 'Literal', value: argStr };
+    checkAstDomCallArgs(tagName, [synthNode, synthNode], violations);
   }
 }
 
@@ -375,10 +457,7 @@ function scanWithAcornAst(acorn, source) {
     } else if (node.type === 'CallExpression' || node.type === 'NewExpression') {
       checkAstCallNode(node, violations);
     } else if (node.type === 'TaggedTemplateExpression') {
-      const tag = node.tag;
-      if (tag && tag.type === 'MemberExpression' && extractMemberPropertyName(tag) === 'constructor') {
-        violations.push('Forbidden tagged template constructor sink');
-      }
+      checkAstTaggedTemplate(node, violations);
     } else if (node.type === 'ImportExpression') {
       violations.push('Forbidden dynamic import() sink');
     }
@@ -753,8 +832,8 @@ function checkFallbackTimerCall(name, tokens, callOpenIdx, violations) {
   checkFallbackTimerArgRanges(name, tokens, extractCallArgRanges(tokens, callOpenIdx), violations);
 }
 
-function extractFallbackArrayArgRanges(tokens, range) {
-  if (!range || range[0] >= range[1]) return [];
+function extractFallbackArrayArgRanges(tokens, range, depth = 0) {
+  if (!range || range[0] >= range[1] || depth > 8) return [];
   let start = range[0];
   while (start < range[1] && tokens[start] && tokens[start].type === 'punct' && tokens[start].value === '(') {
     start += 1;
@@ -763,22 +842,56 @@ function extractFallbackArrayArgRanges(tokens, range) {
   if (!openTok || openTok.type !== 'punct' || openTok.value !== '[') return [];
   const closeIdx = findMatchingClose(tokens, start, '[', ']');
   if (closeIdx === -1 || closeIdx >= range[1]) return [];
-  const out = [];
+  const rawItems = [];
   let itemStart = start + 1;
-  let depth = 0;
+  let braceDepth = 0;
   for (let k = start + 1; k < closeIdx; k += 1) {
     if (tokens[k].type === 'punct') {
       const v = tokens[k].value;
-      if (v === '(' || v === '[' || v === '{' || v === '${') depth += 1;
-      else if (v === ')' || v === ']' || v === '}') depth -= 1;
-      else if (v === ',' && depth === 0) {
-        out.push([itemStart, k]);
+      if (v === '(' || v === '[' || v === '{' || v === '${') braceDepth += 1;
+      else if (v === ')' || v === ']' || v === '}') braceDepth -= 1;
+      else if (v === ',' && braceDepth === 0) {
+        rawItems.push([itemStart, k]);
         itemStart = k + 1;
       }
     }
   }
-  if (itemStart < closeIdx) out.push([itemStart, closeIdx]);
+  if (itemStart < closeIdx) rawItems.push([itemStart, closeIdx]);
+  const out = [];
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const [rStart, rEnd] = rawItems[i];
+    if (
+      rStart + 3 < rEnd &&
+      tokens[rStart].value === '.' &&
+      tokens[rStart + 1].value === '.' &&
+      tokens[rStart + 2].value === '.' &&
+      tokens[rStart + 3].value === '['
+    ) {
+      const nested = extractFallbackArrayArgRanges(tokens, [rStart + 3, rEnd], depth + 1);
+      for (let j = 0; j < nested.length; j += 1) out.push(nested[j]);
+    } else {
+      out.push([rStart, rEnd]);
+    }
+  }
   return out;
+}
+
+function extractFallbackTargetName(tokens, range) {
+  if (!range || range[0] >= range[1]) return null;
+  for (let k = range[1] - 1; k >= range[0]; k -= 1) {
+    const tok = tokens[k];
+    if (!tok) continue;
+    if (tok.type === 'punct' && tok.value === ']') {
+      const openIdx = findEnclosingOpenDelimiter(tokens, k, '[', ']');
+      if (openIdx >= range[0]) {
+        return evalFallbackStaticRange(tokens, openIdx + 1, k);
+      }
+    }
+    if (tok.type === 'ident') {
+      return tok.value;
+    }
+  }
+  return null;
 }
 
 function extractFallbackMemberMethod(tokens, idx) {
@@ -791,14 +904,31 @@ function extractFallbackMemberMethod(tokens, idx) {
   if ((tok.value === '.' || tok.value === '?.') && tokens[cur + 1] && tokens[cur + 1].type === 'ident') {
     return { method: tokens[cur + 1].value, endIdx: cur + 1 };
   }
-  if (tok.value === '[') {
-    const closeIdx = findMatchingClose(tokens, cur, '[', ']');
+  const bracketIdx =
+    tok.value === '?.' && tokens[cur + 1] && tokens[cur + 1].value === '[' ? cur + 1 : tok.value === '[' ? cur : -1;
+  if (bracketIdx !== -1) {
+    const closeIdx = findMatchingClose(tokens, bracketIdx, '[', ']');
     if (closeIdx !== -1) {
-      const method = evalFallbackStaticRange(tokens, cur + 1, closeIdx);
+      const method = evalFallbackStaticRange(tokens, bracketIdx + 1, closeIdx);
       if (method) return { method, endIdx: closeIdx };
     }
   }
   return null;
+}
+
+function checkFallbackResolvedArgs(targetName, tokens, args, violations, labelPrefix = 'indirect') {
+  if (!targetName) return;
+  checkIndirectTargetName(targetName, violations, labelPrefix);
+  checkFallbackTimerArgRanges(targetName, tokens, args, violations);
+  checkFallbackDomArgRanges(targetName, tokens, args, violations);
+}
+
+function checkFallbackChainedMetaCall(metaOp, targetRange, forwardedRanges, tokens, violations, labelPrefix) {
+  if (metaOp !== 'call' && metaOp !== 'apply' && metaOp !== 'bind') return;
+  const chainedTarget = extractFallbackTargetName(tokens, targetRange);
+  const chainedArgs =
+    metaOp === 'apply' ? extractFallbackArrayArgRanges(tokens, forwardedRanges[1]) : forwardedRanges.slice(1);
+  checkFallbackResolvedArgs(chainedTarget, tokens, chainedArgs, violations, labelPrefix);
 }
 
 function checkFallbackIndirectCall(targetName, tokens, idx, violations) {
@@ -810,8 +940,30 @@ function checkFallbackIndirectCall(targetName, tokens, idx, violations) {
   const argRanges = extractCallArgRanges(tokens, openIdx);
   const forwarded =
     member.method === 'apply' ? extractFallbackArrayArgRanges(tokens, argRanges[1]) : argRanges.slice(1);
-  checkFallbackTimerArgRanges(targetName, tokens, forwarded, violations);
-  checkFallbackDomArgRanges(targetName, tokens, forwarded, violations);
+  if (targetName === 'call' || targetName === 'apply' || targetName === 'bind') {
+    checkFallbackChainedMetaCall(targetName, argRanges[0], forwarded, tokens, violations, 'chained indirect');
+  } else {
+    checkFallbackResolvedArgs(targetName, tokens, forwarded, violations);
+  }
+  if (member.method === 'bind') {
+    const closeBindIdx = findMatchingClose(tokens, openIdx, '(', ')');
+    const nextOpenIdx = closeBindIdx !== -1 ? getCallOpenIndex(tokens, closeBindIdx) : -1;
+    if (nextOpenIdx !== -1) {
+      const outerRanges = extractCallArgRanges(tokens, nextOpenIdx);
+      checkFallbackResolvedArgs(targetName, tokens, forwarded.concat(outerRanges), violations, 'delayed bind');
+    }
+  }
+}
+
+function checkFallbackTaggedTemplate(targetName, tokens, endIdx, violations) {
+  if (!targetName) return;
+  const nextTok = tokens[endIdx + 1];
+  if (!nextTok || nextTok.type !== 'string' || !nextTok.templatePart) return;
+  checkIndirectTargetName(targetName, violations, 'tagged template');
+  if (TIMER_CALL_NAMES.has(targetName)) {
+    violations.push(`Forbidden string timer sink: ${targetName}`);
+  }
+  checkFallbackDomArgRanges(targetName, tokens, [[endIdx + 1, endIdx + 2]], violations);
 }
 
 function findEnclosingOpenDelimiter(tokens, startIdx, openCh, closeCh) {
@@ -869,7 +1021,7 @@ function isInFunctionParamList(tokens, openBraceIdx) {
 
 function isInDestructuringObjectPattern(tokens, idx) {
   let cur = idx;
-  for (let hop = 0; hop < 8; hop += 1) {
+  for (let hop = 0; hop < 128; hop += 1) {
     const box =
       hop === 0
         ? (() => {
@@ -930,26 +1082,34 @@ function checkFallbackIdent(tokens, i, violations) {
   if (callOpenIdx !== -1) {
     checkFallbackDomCall(tok.value, tokens, callOpenIdx, violations);
   }
+  checkFallbackTaggedTemplate(tok.value, tokens, i, violations);
   checkFallbackIndirectCall(tok.value, tokens, i, violations);
   if (tok.value === 'Reflect') {
     const reflectMethod = extractFallbackMemberMethod(tokens, i);
-    if (reflectMethod && reflectMethod.method === 'apply') {
-      const rOpen = getCallOpenIndex(tokens, reflectMethod.endIdx);
-      if (rOpen !== -1) {
-        const argRanges = extractCallArgRanges(tokens, rOpen);
-        const r0 = argRanges[0];
-        let targetName = null;
-        if (r0) {
-          for (let k = r0[1] - 1; k >= r0[0]; k -= 1) {
-            if (tokens[k] && tokens[k].type === 'ident') {
-              targetName = tokens[k].value;
-              break;
-            }
-          }
-        }
+    const rOpen = reflectMethod ? getCallOpenIndex(tokens, reflectMethod.endIdx) : -1;
+    if (reflectMethod && rOpen !== -1) {
+      const argRanges = extractCallArgRanges(tokens, rOpen);
+      if (reflectMethod.method === 'apply') {
+        const targetName = extractFallbackTargetName(tokens, argRanges[0]);
         const forwarded = extractFallbackArrayArgRanges(tokens, argRanges[2]);
-        checkFallbackTimerArgRanges(targetName, tokens, forwarded, violations);
-        checkFallbackDomArgRanges(targetName, tokens, forwarded, violations);
+        if (targetName === 'call' || targetName === 'apply' || targetName === 'bind') {
+          const directTarget = extractFallbackTargetName(tokens, argRanges[1]);
+          if (directTarget) {
+            checkFallbackChainedMetaCall(targetName, argRanges[1], forwarded, tokens, violations, 'Reflect.apply');
+          } else {
+            const innerTarget = extractFallbackTargetName(tokens, forwarded[0]);
+            const innerArgs =
+              targetName === 'apply' ? extractFallbackArrayArgRanges(tokens, forwarded[2]) : forwarded.slice(2);
+            checkFallbackResolvedArgs(innerTarget, tokens, innerArgs, violations, 'Reflect.apply');
+          }
+        } else {
+          checkFallbackResolvedArgs(targetName, tokens, forwarded, violations, 'Reflect.apply');
+        }
+      } else if (reflectMethod.method === 'get' || reflectMethod.method === 'set') {
+        const keyName = argRanges[1] ? evalFallbackStaticRange(tokens, argRanges[1][0], argRanges[1][1]) : null;
+        if (keyName && isForbiddenSinkName(keyName)) {
+          violations.push(`Forbidden Reflect.${reflectMethod.method} dynamic code sink: ${keyName}`);
+        }
       }
     }
   }
@@ -976,6 +1136,17 @@ function checkFallbackComputed(tokens, i, violations) {
   if (closeIdx === -1) return;
   const combined = evalFallbackStaticRange(tokens, i + 1, closeIdx);
   if (typeof combined !== 'string') return;
+  const afterClose = tokens[closeIdx + 1];
+  if (
+    prev &&
+    (prev.value === '{' || prev.value === ',') &&
+    afterClose &&
+    afterClose.value === ':' &&
+    isForbiddenSinkName(combined) &&
+    isInDestructuringObjectPattern(tokens, i)
+  ) {
+    violations.push(`Forbidden destructuring dynamic code sink: ${combined}`);
+  }
   const callOpenIdx = getCallOpenIndex(tokens, closeIdx);
   if (FORBIDDEN_DOM_PROPS.has(combined)) {
     violations.push(`Forbidden computed DOM HTML sink: ${combined}`);
@@ -990,6 +1161,7 @@ function checkFallbackComputed(tokens, i, violations) {
       checkFallbackTimerCall(combined, tokens, callOpenIdx, violations);
       checkFallbackDomCall(combined, tokens, callOpenIdx, violations);
     }
+    checkFallbackTaggedTemplate(combined, tokens, closeIdx, violations);
     checkFallbackIndirectCall(combined, tokens, closeIdx, violations);
   }
 }

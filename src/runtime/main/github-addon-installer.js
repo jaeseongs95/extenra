@@ -27,6 +27,12 @@ const { parseSafeJson } = require('../shared/safe-json');
 const { syncSleepMs, isTransientLockError } = require('./settings-bridge');
 const { sha256Hex, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  writeAtomicUtf8FileSafe,
+} = require('./fs-safety');
+const {
   loadTrustedSourcesPolicy,
   evaluateTrustedSource,
   verifyGitHubReleaseMetadata,
@@ -37,7 +43,8 @@ const {
 
 function readManifestsInDir(addonsDir) {
   const out = [];
-  if (!addonsDir) return out;
+  if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) return out;
+  if (hasUnsafeAncestorDirectory(addonsDir)) return out;
   const dirStat = lstatSafeNoFollow(addonsDir);
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return out;
   const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
@@ -376,15 +383,6 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
     return { skip: true, relPath: null };
   }
   return { skip: false, relPath: rel, segments };
-}
-
-function lstatSafeNoFollow(targetPath) {
-  try {
-    return fs.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
-  }
 }
 
 function assertPathTreeNoSymlink(baseDir, candidatePath) {
@@ -774,12 +772,7 @@ async function renamePathWithRetries(
 }
 
 function lstatWithFsSync(fsSync, targetPath) {
-  try {
-    return fsSync.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
-  }
+  return lstatSafeNoFollow(targetPath, fsSync);
 }
 
 function copyDirectoryContentsNoSymlink(srcDir, dstDir, fsSync = fs, skipNames = null) {
@@ -1030,25 +1023,16 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
 
 function writeAtomicUtf8File(filePath, content, opts = {}) {
   const fsSync = (opts && opts.fsSync) || fs;
-  const dir = path.dirname(path.resolve(filePath));
-  fsSync.mkdirSync(dir, { recursive: true });
-  const existing = lstatWithFsSync(fsSync, filePath);
-  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    throw new Error('ERR_MANIFEST_NON_REGULAR_OR_SYMLINK');
-  }
-  const tmpPath = path.join(dir, `.gh-manifest.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  try {
-    fsSync.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-    retrySyncOnTransientLock(() => fsSync.renameSync(tmpPath, filePath));
-  } catch (err) {
-    try {
-      if (lstatWithFsSync(fsSync, tmpPath)) fsSync.unlinkSync(tmpPath);
-    } catch (_cleanupErr) {}
-    throw err;
-  }
+  writeAtomicUtf8FileSafe(filePath, content, {
+    fsImpl: fsSync,
+    tmpPrefix: 'gh-manifest',
+    errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
+    retryCount: 4,
+    throwOnError: true,
+  });
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.8.3', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.8.4', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1414,6 +1398,12 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   collectAddedEntries(curNet.localLoopback, nextNet.localLoopback, 'net.localLoopback', details);
   collectAddedEntries(curNet.namedLoopbackTargets, nextNet.namedLoopbackTargets, 'net.namedLoopbackTargets', details);
 
+  const curUpdate = cur.update && typeof cur.update === 'object' ? cur.update : {};
+  const nextUpdate = next.update && typeof next.update === 'object' ? next.update : {};
+  const curChannel = curUpdate.channel === 'prerelease' ? 'prerelease' : 'stable';
+  const nextChannel = nextUpdate.channel === 'prerelease' ? 'prerelease' : 'stable';
+  if (curChannel !== 'prerelease' && nextChannel === 'prerelease') details.push('update.channel:prerelease');
+
   collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, details);
   collectServiceExpansions(curPerms, nextPerms, cur, next, details);
   collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, details);
@@ -1427,7 +1417,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.8.3',
+  hostVersion = '3.8.4',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,

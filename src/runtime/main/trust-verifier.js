@@ -26,6 +26,7 @@ const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
 const { parseSafeJson } = require('../shared/safe-json');
+const { isUnsafePlatformPath, lstatSafeNoFollow, hasUnsafeAncestorDirectory } = require('./fs-safety');
 
 const SAFE_MAIN_HOOK_BUILTINS = Object.freeze({
   path: require('node:path'),
@@ -46,30 +47,6 @@ const MAX_BUNDLE_DIRS = 256;
 const MAX_BUNDLE_TOTAL_BYTES = 8 * 1024 * 1024;
 const MAX_TRUST_POLICY_BYTES = 512 * 1024;
 
-function lstatSafeNoFollow(targetPath) {
-  try {
-    return fs.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
-  }
-}
-
-function hasUnsafeAncestorDirectory(targetPath, maxDepth = 2) {
-  let current = path.dirname(path.resolve(targetPath));
-  for (let i = 0; i < maxDepth; i += 1) {
-    if (!current) break;
-    const st = lstatSafeNoFollow(current);
-    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
-      return true;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  return false;
-}
-
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -81,6 +58,14 @@ function toPosixPath(rel) {
 function loadTrustPolicyFile(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
     return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+  }
+  if (isUnsafePlatformPath(trustPolicyPath)) {
+    return {
+      ok: false,
+      reason: 'ERR_TRUST_POLICY_READ_FAILED',
+      error: 'ERR_UNSAFE_PLATFORM_PATH',
+      policy: { schemaVersion: 1, approved: {} },
+    };
   }
   try {
     if (hasUnsafeAncestorDirectory(trustPolicyPath)) {
@@ -263,10 +248,19 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
 }
 
 function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustPolicy = true } = {}) {
+  if (!scriptPath || typeof scriptPath !== 'string' || isUnsafePlatformPath(scriptPath)) {
+    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
+  }
   let buf;
   try {
-    const st = fs.statSync(scriptPath);
-    if (!st.isFile()) {
+    if (hasUnsafeAncestorDirectory(scriptPath)) {
+      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
+    }
+    const st = lstatSafeNoFollow(scriptPath);
+    if (!st) {
+      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: 'ENOENT' };
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
       return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
     }
     if (st.size > MAX_BUNDLE_TOTAL_BYTES) {

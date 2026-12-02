@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.8.4](RELEASE_NOTES_v3.8.4.md) | 2026-12-02 | Shared main-process path safety & atomic persistence consolidation, expanded live-browser I/O isolation, update normalization/channel checks, and SDK static verification parity |
 | [v3.8.3](RELEASE_NOTES_v3.8.3.md) | 2026-12-02 | Strengthened live-browser runtime isolation for file exports/gestures, broader manifest upgrade boundary checks, ancestor config path verification, and expanded SDK static checks |
 | [v3.8.2](RELEASE_NOTES_v3.8.2.md) | 2026-12-02 | Defense-in-depth hardening for trusted plugin updates, broadened permission checks, hardened renderer I/O, regular-file/lock guards, SDK static checks, and compact Windows thin shims |
 | [v3.8.1](RELEASE_NOTES_v3.8.1.md) | 2026-12-02 | Clear stale pending host-restart banners and updateAvailable flags automatically once activated or superseded by CLI upgrade |

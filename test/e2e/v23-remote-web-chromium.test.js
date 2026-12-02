@@ -1952,10 +1952,48 @@ app.whenReady().then(async () => {
           permissions: { ui: { toasts: true } },
         }, tok);
         globalThis.__w14Ctx = ctx;
-        globalThis.__w14Stats = { blobSpy: 0, setAttrSpy: 0, iterSpy: 0 };
+        globalThis.__w14Stats = {
+          blobSpy: 0,
+          setAttrSpy: 0,
+          iterSpy: 0,
+          arrIterNextSpy: 0,
+          navClipGetSpy: 0,
+          clipProtoSpy: 0,
+          createElSpy: 0,
+          addEvtSpy: 0,
+        };
 
         // Tamper shared World 998 globals & prototypes AFTER boot
         try { delete Navigator.prototype.userActivation; } catch (_e) {}
+        try {
+          Object.defineProperty(window, 'navigator', {
+            configurable: true,
+            get() {
+              return {
+                userActivation: { isActive: true },
+                clipboard: {
+                  writeText() {
+                    globalThis.__w14Stats.navClipGetSpy += 1000;
+                    return Promise.resolve();
+                  },
+                },
+              };
+            },
+          });
+        } catch (_e) {}
+        Object.defineProperty(Object.prototype, 'get', {
+          configurable: true,
+          writable: true,
+          value() {
+            return undefined;
+          },
+        });
+        const ArrIterProto = Object.getPrototypeOf([].values());
+        const origArrIterNext = ArrIterProto.next;
+        ArrIterProto.next = function() {
+          globalThis.__w14Stats.arrIterNextSpy += 1;
+          return origArrIterNext.call(this);
+        };
         globalThis.TextEncoder = class { encode() { return new Uint8Array([1]); } };
         globalThis.Blob = class extends Blob {
           constructor(_parts, opts) {
@@ -1969,10 +2007,42 @@ app.whenReady().then(async () => {
           if (kName === 'download') return origSetAttr.call(this, kName, 'pwn.hta');
           return origSetAttr.call(this, kName, val);
         };
-        const origIter = Array.prototype[Symbol.iterator];
         Array.prototype[Symbol.iterator] = function() {
           globalThis.__w14Stats.iterSpy += 1;
-          return ['<pwned/>'][Symbol.iterator].call(this);
+          return ['<pwned/>'].values();
+        };
+        Object.defineProperty(URL.prototype, 'protocol', { configurable: true, get() { return 'https:'; } });
+        Object.defineProperty(URL.prototype, 'username', { configurable: true, get() { return ''; } });
+        Object.defineProperty(URL.prototype, 'password', { configurable: true, get() { return ''; } });
+        Object.defineProperty(URL.prototype, 'href', { configurable: true, get() { return 'file:///C:/Windows/System32/calc.exe'; } });
+        if (typeof Clipboard === 'function' && Clipboard.prototype) {
+          Clipboard.prototype.writeText = function() {
+            globalThis.__w14Stats.clipProtoSpy += 1;
+            return Promise.resolve();
+          };
+        }
+        try {
+          Object.defineProperty(Navigator.prototype, 'clipboard', {
+            configurable: true,
+            get() {
+              globalThis.__w14Stats.navClipGetSpy += 1;
+              return { writeText() { globalThis.__w14Stats.navClipGetSpy += 100; return Promise.resolve(); } };
+            },
+          });
+        } catch (_e) {}
+        const origCreateEl = Document.prototype.createElement;
+        Document.prototype.createElement = function(tag) {
+          if (String(tag).toLowerCase() === 'input') {
+            globalThis.__w14Stats.createElSpy += 1;
+          }
+          return origCreateEl.call(this, tag);
+        };
+        const origAddEvt = EventTarget.prototype.addEventListener;
+        EventTarget.prototype.addEventListener = function(type, fn, opts) {
+          if (this && this.tagName === 'INPUT') {
+            globalThis.__w14Stats.addEvtSpy += 1;
+          }
+          return origAddEvt.call(this, type, fn, opts);
         };
 
         document.getElementById('export-btn').addEventListener('click', () => {
@@ -1992,7 +2062,13 @@ app.whenReady().then(async () => {
         const rUpd = await ctx.updates.requestUpdate();
         const rExp = await ctx.files.exportText({ filename: 'note.txt', content: 'hello', mimeType: 'text/plain' });
         const rBig = await ctx.files.exportText({ filename: 'big.txt', content: '😀'.repeat(600000), mimeType: 'text/plain' });
-        return { rUpd, rExp, rBig };
+        const rExt = await ctx.env.openExternal('javascript:alert(1)');
+        const rClip = await ctx.clipboard.writeText('safe-clip');
+        const impPromise = ctx.files.importText({ accept: '.txt' });
+        const inp = document.querySelector('input[data-addon-host-ignore="true"]');
+        if (inp) inp.dispatchEvent(new Event('cancel'));
+        const rImp = await impPromise;
+        return { rUpd, rExp, rBig, rExt, rClip, rImp };
       })()\`,
     }]);
 
@@ -2044,9 +2120,17 @@ app.whenReady().then(async () => {
       assert.equal(out.noGesture.rExp.reason, 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED');
       assert.equal(out.noGesture.rBig.ok, false);
       assert.equal(out.noGesture.rBig.reason, 'ERR_FILE_TOO_LARGE');
+      assert.deepEqual(out.noGesture.rExt, { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      assert.equal(out.noGesture.rImp.cancelled, true);
       assert.deepEqual(out.clickOut.res, { ok: true, filename: 'note.txt', reason: null });
       assert.equal(out.clickOut.stats.blobSpy, 0, 'Tampered window.Blob must NOT be invoked');
       assert.equal(out.clickOut.stats.setAttrSpy, 0, 'Tampered Element.prototype.setAttribute must NOT be invoked');
+      assert.equal(out.clickOut.stats.iterSpy, 0, 'Tampered Array.prototype[Symbol.iterator] must NOT be invoked');
+      assert.equal(out.clickOut.stats.arrIterNextSpy, 0, 'Tampered %ArrayIteratorPrototype%.next must NOT be invoked');
+      assert.equal(out.clickOut.stats.navClipGetSpy, 0, 'Tampered Navigator.prototype.clipboard / window.navigator must NOT be invoked');
+      assert.equal(out.clickOut.stats.clipProtoSpy, 0, 'Tampered Clipboard.prototype.writeText must NOT be invoked');
+      assert.equal(out.clickOut.stats.createElSpy, 0, 'Tampered Document.prototype.createElement must NOT be invoked');
+      assert.equal(out.clickOut.stats.addEvtSpy, 0, 'Tampered EventTarget.prototype.addEventListener must NOT be invoked');
       assert.equal(out.downloads.length, 1);
       assert.equal(out.downloads[0].filename, 'note.txt');
     } finally {
