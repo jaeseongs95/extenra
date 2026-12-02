@@ -309,8 +309,10 @@ test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on wri
   assert.equal(quotaPruned.keyCount, 2);
 
   await store.set('ttlKey', 'temp', { ttlMs: 15 });
+  await store.set('ttlKeySibling', 'temp-sib', { ttlMs: 15 });
   await new Promise((r) => setTimeout(r, 45));
   assert.equal(await store.has('ttlKey'), false);
+  assert.equal(await store.has('ttlKeySibling'), false);
   await store.set('ttlKey3', 'temp3', { ttlMs: 15 });
   await new Promise((r) => setTimeout(r, 45));
   assert.equal(await store.compareAndSet('ttlKey3', undefined, 'fresh'), true);
@@ -674,6 +676,8 @@ test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangli
     assert.equal(isPluginEnabledInConfig(path.join(juncDir, 'config.json'), 'p1'), false);
     assert.equal(isPluginEnabledInConfig('\\\\127.0.0.1\\share\\config.json', 'p1'), false);
     assert.equal(isPluginEnabledInConfig(path.join(extTarget, 'missing-config.json'), 'p1'), true);
+    fs.writeFileSync(path.join(extTarget, 'bad-config.json'), '{broken', 'utf8');
+    assert.equal(isPluginEnabledInConfig(path.join(extTarget, 'bad-config.json'), 'p1'), false);
 
     const danglingPath = path.join(root, 'dangling-config.json');
     let symlinkCreated = false;
@@ -1445,6 +1449,45 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     const juncSet = juncVault.setSecret('p1', binding, 'k1', 'v');
     assert.equal(juncSet.ok, false);
     assert.equal(juncSet.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+
+    const dirAsVault = path.join(root, 'vault-is-dir');
+    fs.mkdirSync(dirAsVault, { recursive: true });
+    const dirVault = createSecretsVault({
+      vaultPath: dirAsVault,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8'),
+      },
+    });
+    assert.equal(dirVault.getSecret('p1', binding, 'k1').reason, 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE');
+
+    const unsafeCfgBridge = createRemoteBridgeServer({
+      configPath: path.join(root, 'remote-bridge-unsafe.json'),
+      configJsonPath: '\\\\127.0.0.1\\share\\cfg.json',
+      addonsDir,
+      trustPolicyPath,
+      strictTrustPolicy: true,
+      planCurrentAddons: () => ({ active: [], disabled: [], rejected: [] }),
+      readCurrentPolicy: () => ({ schemaVersion: 1, approved: {} }),
+      settingsBridge: { readSnapshotForPlugin: () => ({ status: 'ok', data: {} }) },
+    });
+    const freePort2 = await new Promise((resolve) => {
+      const s = require('node:http').createServer();
+      s.listen(0, '127.0.0.1', () => {
+        const p = s.address().port;
+        s.close(() => resolve(p));
+      });
+    });
+    const uncCfgRes = await unsafeCfgBridge.configure({ enabled: true, port: freePort2, bindHost: '127.0.0.1' });
+    const uncAuth = `Bearer ${unsafeCfgBridge.getStatus({ includeSecrets: true }).token}`;
+    const uncPing = await fetch(`http://127.0.0.1:${uncCfgRes.status.listeningPort}/v1/settings/read`, {
+      method: 'POST',
+      headers: { Authorization: uncAuth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'cached-plug' }),
+    }).then((r) => r.json());
+    assert.equal(uncPing.ok, false);
+    await unsafeCfgBridge.dispose();
   } finally {
     rmDirSafe(root);
   }
