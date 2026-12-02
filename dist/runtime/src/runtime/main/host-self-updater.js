@@ -116,7 +116,7 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.9.1',
+    hostVersion: currentHostVersion || '3.9.2',
     fetchJson,
   });
 
@@ -446,7 +446,7 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.9.1',
+    hostVersion: currentHostVersion || '3.9.2',
     fetchJson,
     fetchBuffer,
   });

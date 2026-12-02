@@ -135,6 +135,7 @@ function compactConfigScopesForShim(scopes) {
     if (entry.maxPlugins === 128) delete entry.maxPlugins;
     if (entry.maxBackups === 10) delete entry.maxBackups;
     if (entry.ancestorSymlinkDepth === 2) delete entry.ancestorSymlinkDepth;
+    if (entry.allowRawRecovery === true) delete entry.allowRawRecovery;
     if (isDefaultScopeDisplayPath(entry)) delete entry.displayPath;
     if (entry.scopeActions) {
       const compactActions = compactScopeActionsForShim(entry.scopeActions);
@@ -417,12 +418,6 @@ function serializeDeduplicatedConfigJs(obj) {
     objBindings.push(`${varName}={${frag}}`);
     expr = expr.split(frag).join(`...${varName}`);
   }
-  const rawRecFrag = '"allowRawRecovery":true';
-  if (expr.split(rawRecFrag).length - 1 >= 3) {
-    const varName = vars.next();
-    objBindings.push(`${varName}={${rawRecFrag}}`);
-    expr = expr.split(rawRecFrag).join(`...${varName}`);
-  }
 
   // 2. Deduplicate up to 3 shared base directory prefixes repeated across path values (e.g. long Windows/Linux CI paths)
   for (let pass = 0; pass < 3; pass += 1) {
@@ -659,6 +654,18 @@ function buildHostLoaderScriptSource(
       ? profile.isolatedWorldId
       : 998;
 
+  const settingsDataDir =
+    paths.HOST_DATA_DIR || loaderDir || (paths.ADDONS_DIR ? path.dirname(path.resolve(paths.ADDONS_DIR)) : null);
+  const resolvedTrustPolicyPath =
+    paths.TRUST_POLICY_PATH || (loaderDir ? path.join(loaderDir, 'trust-policy.json') : null);
+  const isDefaultSibling = (candidate, relName) =>
+    Boolean(
+      candidate &&
+        settingsDataDir &&
+        typeof candidate === 'string' &&
+        path.resolve(candidate) === path.resolve(settingsDataDir, relName)
+    );
+
   const hostCfg = {
     hostVersion,
     buildSha8,
@@ -666,12 +673,13 @@ function buildHostLoaderScriptSource(
     ...(effectiveMainHookTimeout !== 5000 ? { mainHookTimeoutMs: effectiveMainHookTimeout } : {}),
     ...(effectiveRendererTimeout !== 10000 ? { rendererExecTimeoutMs: effectiveRendererTimeout } : {}),
     ...(effectiveWorldId !== 998 ? { isolatedWorldId: effectiveWorldId } : {}),
-    addonsDir: paths.ADDONS_DIR,
-    settingsDataDir: paths.HOST_DATA_DIR || loaderDir || (paths.ADDONS_DIR ? path.dirname(path.resolve(paths.ADDONS_DIR)) : null),
+    ...(!isDefaultSibling(paths.ADDONS_DIR, 'addons.d') ? { addonsDir: paths.ADDONS_DIR } : {}),
+    settingsDataDir,
     pluginsRootDir: paths.PLUGINS_ROOT_DIR,
     configJsonPath: paths.CONFIG_JSON_PATH || null,
-    trustPolicyPath:
-      paths.TRUST_POLICY_PATH || (loaderDir ? path.join(loaderDir, 'trust-policy.json') : null),
+    ...(!isDefaultSibling(resolvedTrustPolicyPath, 'trust-policy.json')
+      ? { trustPolicyPath: resolvedTrustPolicyPath }
+      : {}),
     ...(paths.REMOTE_PREFS_PATH ? { remotePrefsPath: paths.REMOTE_PREFS_PATH } : {}),
     ...(paths.REMOTE_DIST_DIR ? { remoteDistDir: paths.REMOTE_DIST_DIR } : {}),
     configScopes: compactConfigScopesForShim(resolvedConfigScopes),
@@ -689,7 +697,7 @@ function buildHostLoaderScriptSource(
         ? { remoteAllowedOrigins: profile.remoteAllowedOrigins }
         : {}),
       patchMarker: profile.patchMarker,
-      windowOrigin: profile.windowOrigin || null,
+      ...(profile.windowOrigin ? { windowOrigin: profile.windowOrigin } : {}),
       ...(profile.strictWindowOrigin ? { strictWindowOrigin: true } : {}),
       ...(profile.defaultSessionOnly === false ? { defaultSessionOnly: false } : {}),
       ...(Array.isArray(profile.allowedUrlProtocols) && !arraysEqualStrings(profile.allowedUrlProtocols, DEFAULT_ALLOWED_PROTOCOLS)
@@ -699,7 +707,9 @@ function buildHostLoaderScriptSource(
         ? { allowedUrlHosts: profile.allowedUrlHosts }
         : {}),
       ...(profile.excludedUrlProtocols ? { excludedUrlProtocols: profile.excludedUrlProtocols } : {}),
-      extraNoTranslateAttributes: profile.extraNoTranslateAttributes || [],
+      ...(Array.isArray(profile.extraNoTranslateAttributes) && profile.extraNoTranslateAttributes.length > 0
+        ? { extraNoTranslateAttributes: profile.extraNoTranslateAttributes }
+        : {}),
       uiAnchors: profile.uiAnchors || {},
       ...(profile.uiSurfaces && Object.keys(profile.uiSurfaces).length > 0
         ? { uiSurfaces: compactUiSurfacesForShim(profile.uiSurfaces, profile.uiAnchors) }

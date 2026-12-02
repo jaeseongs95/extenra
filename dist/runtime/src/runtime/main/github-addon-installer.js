@@ -934,6 +934,13 @@ async function sweepStalePluginTempDirs(parentDir, baseName, optsOrFsPromises = 
 async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opts = {}) {
   const fsPromises = opts.fsPromises || fs.promises;
   const fsSync = opts.fsSync || fs;
+  if (
+    isUnsafePlatformPath(stagedDir) ||
+    isUnsafePlatformPath(targetPluginDir) ||
+    hasUnsafeAncestorDirectory(targetPluginDir, { fsImpl: fsSync })
+  ) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
   const existingTargetStat = lstatWithFsSync(fsSync, targetPluginDir);
   if (existingTargetStat) {
     if (existingTargetStat.isSymbolicLink() || !existingTargetStat.isDirectory()) {
@@ -948,6 +955,9 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
   const parentDir = path.dirname(path.resolve(targetPluginDir));
   const baseName = path.basename(path.resolve(targetPluginDir));
   fsSync.mkdirSync(parentDir, { recursive: true });
+  if (hasUnsafeAncestorDirectory(targetPluginDir, { fsImpl: fsSync })) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
   const lockHandle = opts.lockHeld ? null : acquirePluginSyncLock(parentDir, baseName, { fsSync });
   const token = `${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
   const stageDir = path.join(parentDir, `.${baseName}${STAGE_TEMP_MARKER}${token}`);
@@ -1032,7 +1042,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
   });
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.9.1', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '3.9.2', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1417,7 +1427,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.9.1',
+  hostVersion = '3.9.2',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
@@ -1439,6 +1449,22 @@ async function installAddonFromGitHub({
   }
   if (!addonsDir || !pluginsRootDir) {
     return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
+  }
+  if (
+    isUnsafePlatformPath(addonsDir) ||
+    isUnsafePlatformPath(pluginsRootDir) ||
+    hasUnsafeAncestorDirectory(addonsDir) ||
+    hasUnsafeAncestorDirectory(pluginsRootDir)
+  ) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
+  }
+  const preRootStat = lstatSafeNoFollow(pluginsRootDir);
+  if (preRootStat && (preRootStat.isSymbolicLink() || !preRootStat.isDirectory())) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
+  }
+  const preAddonsStat = lstatSafeNoFollow(addonsDir);
+  if (preAddonsStat && (preAddonsStat.isSymbolicLink() || !preAddonsStat.isDirectory())) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
   }
 
   let activePolicy;
@@ -1795,9 +1821,12 @@ async function installAddonFromGitHub({
       };
     }
 
+    if (isUnsafePlatformPath(pluginsRootDir) || hasUnsafeAncestorDirectory(pluginsRootDir)) {
+      return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
+    }
     fs.mkdirSync(pluginsRootDir, { recursive: true });
     const pluginsRootStat = lstatSafeNoFollow(pluginsRootDir);
-    if (!pluginsRootStat || pluginsRootStat.isSymbolicLink() || !pluginsRootStat.isDirectory()) {
+    if (!pluginsRootStat || pluginsRootStat.isSymbolicLink() || !pluginsRootStat.isDirectory() || hasUnsafeAncestorDirectory(pluginsRootDir)) {
       return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
     }
 
@@ -1824,7 +1853,14 @@ async function installAddonFromGitHub({
         return { ok: false, reason: (err && err.message) || 'ERR_PLUGIN_INSTALL_COPY_FAILED', pluginId };
       }
 
+      if (isUnsafePlatformPath(addonsDir) || hasUnsafeAncestorDirectory(addonsDir)) {
+        return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
+      }
       fs.mkdirSync(addonsDir, { recursive: true });
+      const addonsDirStat = lstatSafeNoFollow(addonsDir);
+      if (!addonsDirStat || addonsDirStat.isSymbolicLink() || !addonsDirStat.isDirectory() || hasUnsafeAncestorDirectory(addonsDir)) {
+        return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
+      }
       const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
       const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
       if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {

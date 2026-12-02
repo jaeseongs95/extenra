@@ -320,6 +320,7 @@ function createNetFetchBroker({
     let currentBody = typeof init.body === 'string' ? init.body : null;
     let currentHeaders = init.headers && typeof init.headers === 'object' ? { ...init.headers } : {};
     let redirectsUsed = 0;
+    let initialChannel = null;
 
     try {
       while (true) {
@@ -329,6 +330,11 @@ function createNetFetchBroker({
         let plan = evaluateNetRequest(currentUrl, { method: currentMethod, headers: currentHeaders }, policy);
         if (!plan.ok) {
           return { ok: false, reason: plan.reason };
+        }
+        if (redirectsUsed === 0) {
+          initialChannel = plan.channel;
+        } else if (plan.channel !== initialChannel) {
+          return { ok: false, status: 0, reason: 'ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN' };
         }
 
         // Resolve & inject secretHeaders ONLY AFTER URL allowlist passes on hop 0
@@ -362,7 +368,7 @@ function createNetFetchBroker({
         }
 
         let leaseHeaders = null;
-        if (plan.channel === 'localLoopback' && typeof resolveLoopbackLeaseHeaders === 'function') {
+        if (redirectsUsed === 0 && plan.channel === 'localLoopback' && typeof resolveLoopbackLeaseHeaders === 'function') {
           try {
             leaseHeaders = resolveLoopbackLeaseHeaders(pluginBinding, plan.port);
           } catch (_leaseErr) {

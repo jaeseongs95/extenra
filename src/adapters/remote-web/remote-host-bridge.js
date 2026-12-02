@@ -1272,6 +1272,9 @@ function createRemoteHostBridge({
     if (!binding || !Array.isArray(binding.localLoopback) || binding.localLoopback.length === 0) {
       return makeResolvedPromise({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' });
     }
+    if (binding.externalDynamic === true) {
+      return makeResolvedPromise({ ok: false, target: cleanTarget, reason: 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN' });
+    }
     if (!cleanTarget) {
       return makeResolvedPromise({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' });
     }
@@ -1291,6 +1294,9 @@ function createRemoteHostBridge({
     const binding = allowedNet.get(pluginId);
     if (!binding || !Array.isArray(binding.localLoopback) || binding.localLoopback.length === 0) {
       return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_PORT_ALLOC_NOT_DECLARED' });
+    }
+    if (binding.externalDynamic === true) {
+      return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN' });
     }
     if (!remoteTransport || typeof remoteTransport.listNetPorts !== 'function' || !isRemoteTransportConnected()) {
       return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });

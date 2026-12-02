@@ -9,29 +9,45 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const lockfile = require('proper-lockfile');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('../runtime/main/fs-safety');
 
 const activeLockReleases = new Map();
 
 function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
-  if (!lockPath) return { ok: false, code: 'ERR_LOCK_PATH_MISSING', error: 'Missing lockPath' };
+  if (!lockPath || typeof lockPath !== 'string') {
+    return { ok: false, code: 'ERR_LOCK_PATH_MISSING', error: 'Missing lockPath' };
+  }
   const effectiveStaleMs = Math.max(Number(staleMs) || 60000, 2000);
   try {
+    if (isUnsafePlatformPath(lockPath)) {
+      throw new Error('ERR_UNSAFE_PLATFORM_PATH');
+    }
+    if (hasUnsafeAncestorDirectory(lockPath)) {
+      return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Unsafe lock ancestor symlink or non-directory' };
+    }
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-    if (fs.existsSync(lockPath)) {
-      try {
-        const st = fs.lstatSync(lockPath);
-        if (st.isFile()) {
-          if (Date.now() - st.mtimeMs <= effectiveStaleMs) {
-            return { ok: false, code: 'LOCK_BUSY', error: 'Active legacy file lock present' };
-          }
-          fs.unlinkSync(lockPath);
+    if (hasUnsafeAncestorDirectory(lockPath)) {
+      return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Unsafe lock ancestor symlink or non-directory' };
+    }
+    const st = lstatSafeNoFollow(lockPath);
+    if (st) {
+      if (st.isSymbolicLink()) {
+        return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Symlink lockPath forbidden' };
+      }
+      if (st.isFile()) {
+        if (Date.now() - st.mtimeMs <= effectiveStaleMs) {
+          return { ok: false, code: 'LOCK_BUSY', error: 'Active legacy file lock present' };
         }
-      } catch (staleErr) {
-        if (!staleErr || staleErr.code !== 'ENOENT') throw staleErr;
+        fs.unlinkSync(lockPath);
       }
     }
     const sentinelPath = `${lockPath}.target`;
-    if (!fs.existsSync(sentinelPath)) {
+    const sentinelStat = lstatSafeNoFollow(sentinelPath);
+    if (sentinelStat) {
+      if (sentinelStat.isSymbolicLink() || !sentinelStat.isFile()) {
+        return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Symlink or non-file sentinel forbidden' };
+      }
+    } else {
       fs.writeFileSync(sentinelPath, '', { encoding: 'utf8', mode: 0o600 });
     }
     const release = lockfile.lockSync(sentinelPath, {
@@ -72,7 +88,17 @@ function releaseExclusiveLock(lockPath, token) {
 }
 
 function writeAtomicSync(targetPath, data, { isBinary = false } = {}) {
+  if (!targetPath || typeof targetPath !== 'string' || isUnsafePlatformPath(targetPath) || hasUnsafeAncestorDirectory(targetPath)) {
+    throw new Error('ERR_ATOMIC_WRITE_UNSAFE_PATH');
+  }
+  const existingTarget = lstatSafeNoFollow(targetPath);
+  if (existingTarget && (existingTarget.isSymbolicLink() || !existingTarget.isFile())) {
+    throw new Error('ERR_ATOMIC_WRITE_SYMLINK_REJECTED');
+  }
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  if (hasUnsafeAncestorDirectory(targetPath)) {
+    throw new Error('ERR_ATOMIC_WRITE_UNSAFE_PATH');
+  }
   const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
   try {
     if (isBinary) {
@@ -82,11 +108,11 @@ function writeAtomicSync(targetPath, data, { isBinary = false } = {}) {
     }
     fs.renameSync(tmpPath, targetPath);
   } finally {
-    if (fs.existsSync(tmpPath)) {
-      try {
+    try {
+      if (lstatSafeNoFollow(tmpPath)) {
         fs.unlinkSync(tmpPath);
-      } catch (_err) {}
-    }
+      }
+    } catch (_err) {}
   }
 }
 

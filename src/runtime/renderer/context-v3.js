@@ -111,6 +111,42 @@ function decorateNetResponse(res) {
   return out;
 }
 
+function freezePortResult(res) {
+  if (!res || typeof res !== 'object') {
+    const fallback = { ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' };
+    shadowThenableOnResolvedValue(fallback);
+    return _ObjectFreeze(fallback);
+  }
+  const out = {};
+  const keys = _ObjectKeys(res);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const v = res[k];
+    if (k === 'ports' && _ArrayIsArray(v)) {
+      const clonedPorts = [];
+      for (let j = 0; j < v.length; j += 1) {
+        const item = v[j];
+        if (item && typeof item === 'object') {
+          const itemCopy = {};
+          const itemKeys = _ObjectKeys(item);
+          for (let m = 0; m < itemKeys.length; m += 1) {
+            defineSafeDataProp(itemCopy, itemKeys[m], item[itemKeys[m]]);
+          }
+          shadowThenableOnResolvedValue(itemCopy);
+          defineSafeDataProp(clonedPorts, clonedPorts.length, _ObjectFreeze(itemCopy));
+        } else {
+          defineSafeDataProp(clonedPorts, clonedPorts.length, item);
+        }
+      }
+      defineSafeDataProp(out, 'ports', _ObjectFreeze(clonedPorts));
+    } else {
+      defineSafeDataProp(out, k, v);
+    }
+  }
+  shadowThenableOnResolvedValue(out);
+  return _ObjectFreeze(out);
+}
+
 const MODAL_BACKDROP_STYLE_ATTR = 'data-addon-host-v3-backdrop';
 const MODAL_BACKDROP_CSS = `
 dialog[data-addon-host-v3-overlay="modal"]::backdrop,
@@ -1083,7 +1119,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.1';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.2';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -1324,63 +1360,63 @@ function createAddonContextV3({
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
           }
           if (!hostBridge || typeof hostBridge.resolveNetPort !== 'function') {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
           }
-          return safeResolveAndThen(hostBridge.resolveNetPort(pluginId, cleanTarget), (res) => res);
+          return safeResolveAndThen(hostBridge.resolveNetPort(pluginId, cleanTarget), (res) => freezePortResult(res));
         },
         allocatePort(target, options = {}) {
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
           }
           if (!hasDesktopLoopback) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
           }
           if (!hostBridge || typeof hostBridge.allocateNetPort !== 'function') {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
           }
           const rawOpts = options && typeof options === 'object' ? options : {};
           return safeResolveAndThen(
-            hostBridge.allocateNetPort(pluginId, cleanTarget, { forceRotate: !!rawOpts.forceRotate }),
-            (res) => res
+            hostBridge.allocateNetPort(pluginId, cleanTarget, { forceRotate: getOwn(rawOpts, 'forceRotate') === true }),
+            (res) => freezePortResult(res)
           );
         },
         releasePort(target) {
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
           }
           if (!hasDesktopLoopback) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: '', released: false, reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: '', released: false, reason: 'ERR_PORT_TARGET_INVALID' }));
           }
           if (!hostBridge || typeof hostBridge.releaseNetPort !== 'function') {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
           }
-          return safeResolveAndThen(hostBridge.releaseNetPort(pluginId, cleanTarget), (res) => res);
+          return safeResolveAndThen(hostBridge.releaseNetPort(pluginId, cleanTarget), (res) => freezePortResult(res));
         },
         listPorts() {
           assertActive();
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
           }
           if (!hostBridge || typeof hostBridge.listNetPorts !== 'function') {
-            return makeResolvedPromise(_ObjectFreeze({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(freezePortResult({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
           }
-          return safeResolveAndThen(hostBridge.listNetPorts(pluginId), (res) => res);
+          return safeResolveAndThen(hostBridge.listNetPorts(pluginId), (res) => freezePortResult(res));
         },
       })
     );

@@ -169,18 +169,25 @@ function readHostCliMetaFile(metaPath) {
     }
     const resolvedCli = path.resolve(rawCli);
     try {
-      if (!fs.statSync(resolvedCli).isFile()) {
+      if (hasUnsafeAncestorDirectory(resolvedCli)) {
+        return { ...empty, ok: false, exists: true, updatedAt, error: 'ERR_HOST_CLI_ENTRY_INVALID' };
+      }
+      const cliStat = lstatSafeNoFollow(resolvedCli);
+      if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile()) {
         return { ...empty, ok: true, exists: true, updatedAt, error: 'ERR_HOST_CLI_ENTRY_MISSING' };
       }
     } catch (_statErr) {
       return { ...empty, ok: true, exists: true, updatedAt, error: 'ERR_HOST_CLI_ENTRY_MISSING' };
     }
     let resolvedNode = null;
-    if (isSafeShellQuotedPath(rawNode)) {
+    if (isSafeShellQuotedPath(rawNode) && !isUnsafePlatformPath(rawNode)) {
       const candidateNode = path.resolve(rawNode);
       try {
-        if (fs.statSync(candidateNode).isFile()) {
-          resolvedNode = candidateNode;
+        if (!hasUnsafeAncestorDirectory(candidateNode)) {
+          const nodeStat = lstatSafeNoFollow(candidateNode);
+          if (nodeStat && !nodeStat.isSymbolicLink() && nodeStat.isFile()) {
+            resolvedNode = candidateNode;
+          }
         }
       } catch (_nodeStatErr) {
         resolvedNode = null;
@@ -233,11 +240,14 @@ function resolveCliSubcommand({
   }
 
   let candidateCli = null;
-  if (isSafeShellQuotedPath(cliEntryPath)) {
+  if (isSafeShellQuotedPath(cliEntryPath) && !isUnsafePlatformPath(cliEntryPath.trim())) {
     const resolvedExplicit = path.resolve(cliEntryPath.trim());
     try {
-      if (fs.statSync(resolvedExplicit).isFile()) {
-        candidateCli = resolvedExplicit;
+      if (!hasUnsafeAncestorDirectory(resolvedExplicit)) {
+        const cliStat = lstatSafeNoFollow(resolvedExplicit);
+        if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) {
+          candidateCli = resolvedExplicit;
+        }
       }
     } catch (_err) {
       candidateCli = null;

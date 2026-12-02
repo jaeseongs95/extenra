@@ -31,8 +31,8 @@ jobs:
           case "$ADDON_DIR" in
             -*|*..* ) echo "Invalid addon-dir input" >&2; exit 1 ;;
           esac
-          npx --yes @extenra/sdk@3.9.1 check -- "$ADDON_DIR"
-          npx --yes @extenra/sdk@3.9.1 pack -- "$ADDON_DIR"
+          npx --yes @extenra/sdk@3.9.2 check -- "$ADDON_DIR"
+          npx --yes @extenra/sdk@3.9.2 pack -- "$ADDON_DIR"
       - name: Upload packed addon artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
