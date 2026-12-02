@@ -24,8 +24,20 @@ const {
 } = require('../../core/update-survival-port');
 const { writeAtomicSync } = require('../fs-lock-atomic');
 const { readAsarArchive, verifyAllAsarIntegrity, sha256Hex } = require('./asar-patcher');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  writeAtomicUtf8FileSafe,
+} = require('../../runtime/main/fs-safety');
+const { parseSafeJson } = require('../../runtime/shared/safe-json');
+
+const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
 
 function safeRealpath(targetPath) {
+  if (isUnsafePlatformPath(targetPath)) {
+    return path.resolve(String(targetPath || ''));
+  }
   try {
     const fn = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
     return fn(targetPath);
@@ -87,11 +99,18 @@ function isAllowedExternalNodePath(
   { appExecutablePath = null, asarPath = null, platform = process.platform, checkExists = true } = {}
 ) {
   if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false;
+  if (isUnsafePlatformPath(candidatePath)) return false;
   if (!path.isAbsolute(candidatePath)) return false;
   if (!isNodeBinaryBasename(candidatePath, platform)) return false;
+  try {
+    if (hasUnsafeAncestorDirectory(candidatePath, { platform })) return false;
+  } catch (_ancErr) {
+    return false;
+  }
   if (checkExists) {
     try {
-      if (!fs.statSync(candidatePath).isFile()) return false;
+      const st = lstatSafeNoFollow(candidatePath);
+      if (!st || st.isSymbolicLink() || !st.isFile()) return false;
     } catch (_err) {
       return false;
     }
@@ -155,20 +174,33 @@ function resolveReconcileStatePath(paths) {
 }
 
 function readReconcileState(statePath) {
-  if (!statePath || !fs.existsSync(statePath)) {
+  if (!statePath || typeof statePath !== 'string' || isUnsafePlatformPath(statePath)) {
     return normalizeReconcileState(null);
   }
   try {
-    return normalizeReconcileState(JSON.parse(fs.readFileSync(statePath, 'utf8')));
+    if (hasUnsafeAncestorDirectory(statePath)) {
+      return normalizeReconcileState(null);
+    }
+    const st = lstatSafeNoFollow(statePath);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_RECONCILE_STATE_BYTES) {
+      return normalizeReconcileState(null);
+    }
+    return normalizeReconcileState(parseSafeJson(fs.readFileSync(statePath, 'utf8')));
   } catch (_err) {
     return normalizeReconcileState(null);
   }
 }
 
 function writeReconcileState(statePath, state) {
-  if (!statePath) return;
-  fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  writeAtomicSync(statePath, JSON.stringify(normalizeReconcileState(state), null, 2) + '\n');
+  if (!statePath || typeof statePath !== 'string') return;
+  writeAtomicUtf8FileSafe(statePath, JSON.stringify(normalizeReconcileState(state), null, 2) + '\n', {
+    maxBytes: MAX_RECONCILE_STATE_BYTES,
+    mode: 0o600,
+    dirMode: 0o700,
+    tmpPrefix: 'reconcile-state',
+    errPrefix: 'ERR_RECONCILE_STATE',
+    throwOnError: true,
+  });
 }
 
 function extractFailureReason(installResult) {
@@ -265,16 +297,22 @@ function sleepMs(ms) {
 }
 
 function probeAsarReady(asarPath, prevAsarSha = null) {
-  if (!asarPath || !fs.existsSync(asarPath)) {
+  if (!asarPath || typeof asarPath !== 'string' || isUnsafePlatformPath(asarPath)) {
     return { ready: false, reason: 'ASAR_MISSING' };
   }
   let st;
   try {
-    st = fs.statSync(asarPath);
+    if (hasUnsafeAncestorDirectory(asarPath)) {
+      return { ready: false, reason: 'ASAR_STAT_FAILED' };
+    }
+    st = lstatSafeNoFollow(asarPath);
   } catch (_err) {
     return { ready: false, reason: 'ASAR_STAT_FAILED' };
   }
-  if (!st.isFile() || st.size <= 0) {
+  if (!st) {
+    return { ready: false, reason: 'ASAR_MISSING' };
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) {
     return { ready: false, reason: 'ASAR_EMPTY' };
   }
   return { ready: true, size: st.size, mtimeMs: st.mtimeMs, prevAsarSha };
@@ -309,8 +347,12 @@ function verifyAsarReadyForPatch(asarPath, prevBundleSha = null, { ctx = null, l
 
 function isHandoffCancelled(ackFilePath) {
   if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return false;
+  const cancelPath = `${ackFilePath}.cancel`;
+  if (isUnsafePlatformPath(cancelPath)) return false;
   try {
-    return fs.existsSync(`${ackFilePath}.cancel`);
+    if (hasUnsafeAncestorDirectory(cancelPath)) return false;
+    const st = lstatSafeNoFollow(cancelPath);
+    return Boolean(st && !st.isSymbolicLink() && st.isFile());
   } catch (_err) {
     return false;
   }
@@ -319,8 +361,11 @@ function isHandoffCancelled(ackFilePath) {
 function cleanupHandoffSignals(ackFilePath) {
   if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return;
   for (const p of [ackFilePath, `${ackFilePath}.cancel`]) {
+    if (isUnsafePlatformPath(p)) continue;
     try {
-      if (fs.existsSync(p)) fs.unlinkSync(p);
+      if (hasUnsafeAncestorDirectory(p)) continue;
+      const st = lstatSafeNoFollow(p);
+      if (st && !st.isSymbolicLink() && st.isFile()) fs.unlinkSync(p);
     } catch (_err) {}
   }
 }
@@ -394,7 +439,14 @@ async function runDetachedHandoffReconcile(
   // 1. Emit startup ACK immediately so Layer-1 parent knows this detached helper is alive.
   if (typeof ackFilePath === 'string' && ackFilePath.trim()) {
     try {
-      writeAtomicSync(ackFilePath, `READY:${process.pid}\n`);
+      writeAtomicUtf8FileSafe(ackFilePath, `READY:${process.pid}\n`, {
+        maxBytes: 4096,
+        mode: 0o600,
+        dirMode: 0o700,
+        tmpPrefix: 'handoff-ack',
+        errPrefix: 'ERR_HANDOFF_ACK',
+        throwOnError: true,
+      });
     } catch (_ackErr) {}
   }
 

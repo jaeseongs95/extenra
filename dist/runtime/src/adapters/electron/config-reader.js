@@ -6,12 +6,21 @@
  */
 
 const fs = require('node:fs');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('../../runtime/main/fs-safety');
+const { parseSafeJson } = require('../../runtime/shared/safe-json');
+
+const MAX_CONFIG_JSON_BYTES = 2 * 1024 * 1024;
 
 function isPluginEnabledInConfig(configJsonPath, pluginId) {
   if (!pluginId || typeof pluginId !== 'string') return false;
+  if (!configJsonPath) return true;
+  if (typeof configJsonPath !== 'string' || isUnsafePlatformPath(configJsonPath)) return false;
   try {
-    if (!configJsonPath || !fs.existsSync(configJsonPath)) return true;
-    const parsed = JSON.parse(fs.readFileSync(configJsonPath, 'utf8'));
+    if (hasUnsafeAncestorDirectory(configJsonPath)) return false;
+    const st = lstatSafeNoFollow(configJsonPath);
+    if (!st) return true; // Only genuine ENOENT defaults to enabled
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_CONFIG_JSON_BYTES) return false;
+    const parsed = parseSafeJson(fs.readFileSync(configJsonPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
     const plugins = parsed.plugins;
     const entry =
@@ -21,7 +30,7 @@ function isPluginEnabledInConfig(configJsonPath, pluginId) {
     if (entry && typeof entry === 'object' && entry.enabled === false) return false;
     return true;
   } catch (_err) {
-    // Fail-closed when an existing config.json is corrupted.
+    // Fail-closed when an existing config.json is corrupted or unsafe.
     return false;
   }
 }

@@ -71,9 +71,32 @@ function pushSafe(arr, value) {
   defineSafeDataProp(arr, arr.length, value);
 }
 
+function arrayIncludesSafe(arr, target) {
+  if (!arr || typeof arr.length !== 'number') return false;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (_ObjectHasOwn(arr, i) && arr[i] === target) return true;
+  }
+  return false;
+}
+
 function getOwn(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function cloneAndFreezeSecretsResult(res) {
+  const out = {};
+  if (res && typeof res === 'object') {
+    const keys = _ObjectKeys(res);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      defineSafeDataProp(out, k, getOwn(res, k));
+    }
+  } else {
+    defineSafeDataProp(out, 'ok', false);
+  }
+  shadowThenableOnResolvedValue(out);
+  return _ObjectFreeze(out);
 }
 
 // NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
@@ -559,9 +582,9 @@ function createAddonContextV3({
       const onPointerDown = (ev) => {
         if (closed) return;
         const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
-        if (path.includes(el)) return;
+        if (arrayIncludesSafe(path, el)) return;
         const anchor = placementSpec.anchorEl;
-        if (anchor && (path.includes(anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
+        if (anchor && (arrayIncludesSafe(path, anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
           return;
         }
         close();
@@ -1119,7 +1142,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.4';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.5';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -1429,20 +1452,24 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsSet(pluginId, key, value), (res) => {
-        if (res && res.ok === true && typeof emitSecretsChange === 'function') {
-          emitSecretsChange('set', typeof res.key === 'string' ? res.key : _String(key || ''));
+        const resOk = Boolean(res && getOwn(res, 'ok') === true);
+        if (resOk && typeof emitSecretsChange === 'function') {
+          const resKey = getOwn(res, 'key');
+          emitSecretsChange('set', typeof resKey === 'string' ? resKey : _String(key || ''));
         }
-        return res;
+        return cloneAndFreezeSecretsResult(res);
       });
     });
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => !!(res && res.ok && res.exists));
+      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) =>
+        Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
+      );
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) => {
-        const deleted = !!(res && res.ok && res.deleted);
+        const deleted = Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
         if (deleted && typeof emitSecretsChange === 'function') {
           emitSecretsChange('delete', _String(key || ''));
         }
@@ -1451,9 +1478,19 @@ function createAddonContextV3({
     });
     defineSafeReadOnlyProp(secretsApi, 'keys', function keys() {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsList(pluginId), (res) =>
-        res && res.ok && _ArrayIsArray(res.keys) ? res.keys.slice() : []
-      );
+      return safeResolveAndThen(hostBridge.secretsList(pluginId), (res) => {
+        const rawKeys = res && getOwn(res, 'ok') ? getOwn(res, 'keys') : null;
+        const out = [];
+        if (_ArrayIsArray(rawKeys)) {
+          for (let i = 0; i < rawKeys.length; i += 1) {
+            if (_ObjectHasOwn(rawKeys, i)) {
+              pushSafe(out, rawKeys[i]);
+            }
+          }
+        }
+        shadowThenableOnResolvedValue(out);
+        return _ObjectFreeze(out);
+      });
     });
     defineSafeReadOnlyProp(secretsApi, 'getPersistenceMode', function getPersistenceMode() {
       assertActive();
@@ -1469,7 +1506,7 @@ function createAddonContextV3({
       defineSafeReadOnlyProp(secretsApi, 'get', function get(key) {
         assertActive();
         return safeResolveAndThen(hostBridge.secretsGet(pluginId, key), (res) =>
-          res && res.ok && res.exists ? res.value : undefined
+          res && getOwn(res, 'ok') && getOwn(res, 'exists') ? getOwn(res, 'value') : undefined
         );
       });
     }
@@ -1486,9 +1523,9 @@ function createAddonContextV3({
     ];
     if (_ArrayIsArray(extraNoTranslateAttributes)) {
       for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
-        const attr = extraNoTranslateAttributes[i];
+        const attr = _ObjectHasOwn(extraNoTranslateAttributes, i) ? extraNoTranslateAttributes[i] : undefined;
         if (typeof attr === 'string' && _StringTrim(attr)) {
-          noTranslateParts[noTranslateParts.length] = `[${_StringTrim(attr)}="true"]`;
+          pushSafe(noTranslateParts, `[${_StringTrim(attr)}="true"]`);
         }
       }
     }

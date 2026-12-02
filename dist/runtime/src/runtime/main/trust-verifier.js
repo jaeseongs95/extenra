@@ -103,6 +103,19 @@ function loadTrustPolicyFile(trustPolicyPath) {
  * Tracks `visitedDirs` to prevent symlink/junction directory cycle DoS (D-05 / SEC-07).
  */
 function snapshotPluginBundleInMemory(pluginRootDir) {
+  if (typeof pluginRootDir !== 'string' || !pluginRootDir.trim() || isUnsafePlatformPath(pluginRootDir)) {
+    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+  }
+  if (hasUnsafeAncestorDirectory(pluginRootDir)) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:ancestor');
+  }
+  const rootStat = lstatSafeNoFollow(pluginRootDir);
+  if (!rootStat) {
+    throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:root');
+  }
   const realRoot = fs.realpathSync(pluginRootDir);
   const files = new Map(); // posixRel -> { buf, sha256, realPath }
   const visitedDirs = new Set([realRoot]);

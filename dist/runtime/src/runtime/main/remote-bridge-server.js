@@ -503,6 +503,9 @@ function createRemoteBridgeServer({
   buildSha8 = 'dev',
   profileId = null,
   remoteDistDir = null,
+  addonsDir = null,
+  trustPolicyPath = null,
+  configJsonPath = null,
   allowedOrigins = [],
   allowLoopbackOrigin = false,
   strictTrustPolicy = true,
@@ -528,6 +531,24 @@ function createRemoteBridgeServer({
   let listeningHost = null;
   let lastError = null;
   let disposed = false;
+  const verifiedPluginCache = new Map();
+
+  function statSignature(filePath) {
+    if (!filePath || typeof filePath !== 'string') return 'NONE';
+    if (isUnsafePlatformPath(filePath)) return null;
+    try {
+      const st = lstatSafeNoFollow(filePath);
+      if (!st) return 'ENOENT';
+      if (st.isSymbolicLink()) return null;
+      return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function invalidatePluginCache() {
+    verifiedPluginCache.clear();
+  }
 
   function getEffectiveAllowedOrigins() {
     const merged = new Set(baseAllowedOrigins);
@@ -580,10 +601,38 @@ function createRemoteBridgeServer({
       return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
     }
     const cleanId = pluginId.trim();
+    const canUseCache = Boolean(addonsDir && trustPolicyPath);
+    if (canUseCache) {
+      const cached = verifiedPluginCache.get(cleanId);
+      if (cached) {
+        const curAddonsDirSig = statSignature(addonsDir);
+        const curManifestSig = statSignature(cached.manifestPath);
+        const curConfigSig = statSignature(configJsonPath);
+        const curPolicySig = statSignature(trustPolicyPath);
+        const curRendererSig = statSignature(cached.rendererPath);
+        if (
+          curAddonsDirSig &&
+          curManifestSig &&
+          curConfigSig &&
+          curPolicySig &&
+          curRendererSig &&
+          curAddonsDirSig === cached.addonDirSig &&
+          curManifestSig === cached.manifestSig &&
+          curConfigSig === cached.configSig &&
+          curPolicySig === cached.policySig &&
+          curRendererSig === cached.rendererSig
+        ) {
+          return cached.result;
+        }
+        verifiedPluginCache.delete(cleanId);
+      }
+    }
+
     const plan = planCurrentAddons();
     const activeList = Array.isArray(plan && plan.active) ? plan.active : [];
     const addon = activeList.find((a) => a && a.pluginId === cleanId) || null;
     if (!addon) {
+      verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_PLUGIN_NOT_ACTIVE' };
     }
     const manifest = addon.manifest || {};
@@ -597,11 +646,13 @@ function createRemoteBridgeServer({
       }
     }
     if (!rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile()) {
+      verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_RENDERER_MISSING' };
     }
     const policy = readCurrentPolicy();
     const verified = readVerifiedRendererScript(rendererScript, manifest, policy, { strictTrustPolicy });
     if (!verified.ok) {
+      verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: verified.reason || 'ERR_TRUST_POLICY_NOT_APPROVED' };
     }
     const isTrusted = verified.effectiveTrustLevel === 'trusted';
@@ -665,7 +716,7 @@ function createRemoteBridgeServer({
         }
       : null;
 
-    return {
+    const verifiedResult = {
       ok: true,
       pluginId: cleanId,
       trustLevel: verified.effectiveTrustLevel,
@@ -674,6 +725,27 @@ function createRemoteBridgeServer({
       secretsBinding,
       netBinding,
     };
+    if (canUseCache) {
+      const manifestPath = addon.source || path.join(addonsDir, `${cleanId}.json`);
+      const addonDirSig = statSignature(addonsDir);
+      const manifestSig = statSignature(manifestPath);
+      const configSig = statSignature(configJsonPath);
+      const policySig = statSignature(trustPolicyPath);
+      const rendererSig = statSignature(rendererScript);
+      if (addonDirSig && manifestSig && configSig && policySig && rendererSig) {
+        verifiedPluginCache.set(cleanId, {
+          addonDirSig,
+          manifestPath,
+          manifestSig,
+          configSig,
+          policySig,
+          rendererPath: rendererScript,
+          rendererSig,
+          result: verifiedResult,
+        });
+      }
+    }
+    return verifiedResult;
   }
 
   function verifyConfigBridgeRoute(res, payload, methodName, allowedCorsOrigin, failShape) {
@@ -1402,8 +1474,16 @@ function createRemoteBridgeServer({
     return base;
   }
 
+  function getReservedPorts() {
+    const out = [];
+    if (Number.isInteger(config.port)) out.push(config.port);
+    if (Number.isInteger(listeningPort) && !out.includes(listeningPort)) out.push(listeningPort);
+    return out;
+  }
+
   function dispose() {
     disposed = true;
+    verifiedPluginCache.clear();
     return stop();
   }
 
@@ -1414,6 +1494,8 @@ function createRemoteBridgeServer({
     configure,
     rotateToken,
     getStatus,
+    getReservedPorts,
+    invalidatePluginCache,
     dispose,
   });
 }

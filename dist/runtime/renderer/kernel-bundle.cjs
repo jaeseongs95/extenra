@@ -4570,6 +4570,42 @@ function isNodeInsideEditable(node) {
 
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
   const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
+  const sharedRegionEntries = new Set();
+  let sharedRegionObserver = null;
+  let sharedRegionTarget = null;
+
+  function ensureSharedRegionObserver() {
+    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const root = doc && (doc.body || doc.documentElement);
+    if (typeof MutationObs !== 'function' || !root) return;
+    if (sharedRegionObserver && sharedRegionTarget === root) return;
+    if (sharedRegionObserver && typeof sharedRegionObserver.disconnect === 'function') {
+      try {
+        sharedRegionObserver.disconnect();
+      } catch (_e) {}
+    }
+    sharedRegionTarget = root;
+    sharedRegionObserver = new MutationObs(() => {
+      for (const entry of Array.from(sharedRegionEntries)) {
+        entry.scheduleCheck();
+      }
+    });
+    try {
+      sharedRegionObserver.observe(root, { childList: true, subtree: true });
+    } catch (_e) {}
+  }
+
+  function releaseSharedRegionObserverIfIdle() {
+    if (sharedRegionEntries.size === 0 && sharedRegionObserver) {
+      if (typeof sharedRegionObserver.disconnect === 'function') {
+        try {
+          sharedRegionObserver.disconnect();
+        } catch (_e) {}
+      }
+      sharedRegionObserver = null;
+      sharedRegionTarget = null;
+    }
+  }
 
   function trackHandle(pluginId, handle) {
     let set = observersByPlugin.get(pluginId);
@@ -4588,12 +4624,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
   function observeRegion(pluginId, selector, callback, { debounceMs = 50 } = {}) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
     let timer = null;
     let disconnected = false;
     let lastMatch = null;
 
     const checkNow = () => {
+      timer = null;
       if (disconnected) return;
       let el = null;
       try {
@@ -4613,28 +4649,26 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
     checkNow();
 
-    let mo = null;
-    if (typeof MutationObs === 'function' && (doc.body || doc.documentElement)) {
-      mo = new MutationObs(() => {
+    const entry = {
+      scheduleCheck() {
         if (disconnected) return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(checkNow, debounceMs);
-      });
-      try {
-        mo.observe(doc.body || doc.documentElement, { childList: true, subtree: true });
-      } catch (_e) {}
-    }
+      },
+    };
+    sharedRegionEntries.add(entry);
+    ensureSharedRegionObserver();
 
     const handle = Object.freeze({
       disconnect() {
         disconnected = true;
         lastMatch = null;
-        if (timer) clearTimeout(timer);
-        if (mo && typeof mo.disconnect === 'function') {
-          try {
-            mo.disconnect();
-          } catch (_e) {}
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
         }
+        sharedRegionEntries.delete(entry);
+        releaseSharedRegionObserverIfIdle();
         untrackHandle(pluginId, handle);
       },
     });
@@ -4653,6 +4687,8 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       attributeFilter = null,
       characterData = false,
       debounceMs = 16,
+      maxPendingRecords = 1000,
+      maxWaitMs = null,
       ignoreHostOwned = true,
       ignoreEditable = true,
       deferDuringComposition = true,
@@ -4660,6 +4696,16 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   ) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
     const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const effectiveMaxPending =
+      Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
+        ? Math.floor(Number(maxPendingRecords))
+        : 1000;
+    const effectiveMaxWaitMs =
+      maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0
+        ? Math.floor(Number(maxWaitMs))
+        : debounceMs > 0
+          ? Math.max(debounceMs * 4, 250)
+          : 250;
     let targetEl = null;
     if (typeof targetOrSelector === 'string') {
       try {
@@ -4675,15 +4721,27 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     let paused = false;
     let composing = false;
     let timer = null;
+    let maxWaitTimer = null;
     let pending = [];
 
-    const flush = () => {
-      timer = null;
+    const clearTimers = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (maxWaitTimer) {
+        clearTimeout(maxWaitTimer);
+        maxWaitTimer = null;
+      }
+    };
+
+    const flush = (force = false) => {
+      clearTimers();
       if (disconnected || paused || pending.length === 0) {
         pending = [];
         return;
       }
-      if (composing) {
+      if (composing && !force) {
         return;
       }
       const batch = pending;
@@ -4691,6 +4749,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       try {
         callback(batch);
       } catch (_e) {}
+    };
+
+    const scheduleMaxWait = (force = false) => {
+      if (!maxWaitTimer) {
+        maxWaitTimer = setTimeout(() => flush(force), effectiveMaxWaitMs);
+      }
     };
 
     const filterBatch = (records) => {
@@ -4719,7 +4783,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       if (!composing) return;
       composing = false;
       if (!disconnected && !paused && pending.length > 0) {
-        flush();
+        flush(false);
       }
     };
     let compositionListenersAttached = false;
@@ -4737,14 +4801,20 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         if (disconnected || paused) return;
         const filtered = filterBatch(records);
         if (filtered.length === 0) return;
-        for (let i = 0; i < filtered.length; i += 1) pending.push(filtered[i]);
-        if (composing) return;
-        if (debounceMs <= 0) {
-          flush();
+        for (let i = 0; i < filtered.length && pending.length < effectiveMaxPending; i += 1) {
+          pending.push(filtered[i]);
+        }
+        if (composing) {
+          scheduleMaxWait(true);
+          return;
+        }
+        if (debounceMs <= 0 || pending.length >= effectiveMaxPending) {
+          flush(false);
           return;
         }
         if (timer) clearTimeout(timer);
-        timer = setTimeout(flush, debounceMs);
+        timer = setTimeout(() => flush(false), debounceMs);
+        scheduleMaxWait(false);
       });
       const obsOpts = {
         childList: Boolean(childList),
@@ -4773,6 +4843,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
               mo.takeRecords();
             } catch (_e) {}
           }
+          clearTimers();
           pending = [];
           paused = false;
         }
@@ -4781,10 +4852,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         disconnected = true;
         composing = false;
         pending = [];
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
+        clearTimers();
         if (compositionListenersAttached && typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('compositionstart', onCompositionStart, true);
           doc.removeEventListener('compositionend', onCompositionDone, true);
@@ -4918,6 +4986,7 @@ module.exports = {
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _DateNow = Date.now;
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
@@ -5086,6 +5155,16 @@ function createThemeAndI18n(doc, win, opts = {}) {
   const listeners = new _Set();
   const localeListeners = new _Set();
   const onPersistLocale = opts && typeof opts.onPersistLocale === 'function' ? opts.onPersistLocale : null;
+  const computedCacheTtlMs =
+    opts &&
+    typeof opts.computedCacheTtlMs === 'number' &&
+    _NumberIsFinite(opts.computedCacheTtlMs) &&
+    opts.computedCacheTtlMs >= 0
+      ? opts.computedCacheTtlMs
+      : 250;
+  let cachedBgMode = null;
+  let cachedBgAt = 0;
+  let bgCacheDirty = true;
   const initialLocale = normalizeHostLocale(opts && opts.initialLocale);
   const storedLocalLocale = readStoredHostLocale(win);
   let overrideLocale = initialLocale || storedLocalLocale;
@@ -5109,7 +5188,16 @@ function createThemeAndI18n(doc, win, opts = {}) {
         if (/\blight\b/i.test(docEl.className) && !/\bdark\b/i.test(docEl.className)) return 'light';
         if (/\bdark\b/i.test(docEl.className)) return 'dark';
       }
-      const bgMode = detectModeFromComputedBackground(doc, win);
+      const now = _DateNow();
+      let bgMode;
+      if (!bgCacheDirty && computedCacheTtlMs > 0 && now - cachedBgAt < computedCacheTtlMs) {
+        bgMode = cachedBgMode;
+      } else {
+        bgMode = detectModeFromComputedBackground(doc, win);
+        cachedBgMode = bgMode;
+        cachedBgAt = now;
+        bgCacheDirty = false;
+      }
       if (bgMode) return bgMode;
       if (win && typeof win.matchMedia === 'function') {
         const mq = win.matchMedia('(prefers-color-scheme: light)');
@@ -5121,11 +5209,13 @@ function createThemeAndI18n(doc, win, opts = {}) {
 
   let currentMode = detectMode();
   let mediaQuery = null;
+  let themeObserver = null;
   const handleMediaChange = () => {
+    bgCacheDirty = true;
     const next = detectMode();
     if (next === currentMode) return;
     currentMode = next;
-    const snap = getSnapshot();
+    const snap = next === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
     _SetForEach(listeners, (cb) => {
       try {
         cb(snap);
@@ -5138,6 +5228,27 @@ function createThemeAndI18n(doc, win, opts = {}) {
       mediaQuery = win.matchMedia('(prefers-color-scheme: light)');
       if (mediaQuery && typeof mediaQuery.addEventListener === 'function') {
         mediaQuery.addEventListener('change', handleMediaChange);
+      }
+    }
+  } catch (_e) {}
+
+  try {
+    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MutationObs === 'function' && doc) {
+      themeObserver = new MutationObs(() => handleMediaChange());
+      const obsOpts = {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+      };
+      if (doc.documentElement) {
+        try {
+          themeObserver.observe(doc.documentElement, obsOpts);
+        } catch (_e) {}
+      }
+      if (doc.body && doc.body !== doc.documentElement) {
+        try {
+          themeObserver.observe(doc.body, obsOpts);
+        } catch (_e) {}
       }
     }
   } catch (_e) {}
@@ -5303,6 +5414,12 @@ function createThemeAndI18n(doc, win, opts = {}) {
   function dispose() {
     _SetClear(listeners);
     _SetClear(localeListeners);
+    if (themeObserver && typeof themeObserver.disconnect === 'function') {
+      try {
+        themeObserver.disconnect();
+      } catch (_e) {}
+      themeObserver = null;
+    }
     try {
       if (mediaQuery && typeof mediaQuery.removeEventListener === 'function') {
         mediaQuery.removeEventListener('change', handleMediaChange);
@@ -7970,11 +8087,14 @@ module.exports = {
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
-const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
 
 const _ObjectFreeze = Object.freeze;
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectEntries = Object.entries;
 const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _DateNow = Date.now;
 const _Number = Number;
@@ -7982,6 +8102,9 @@ const _NumberIsFinite = Number.isFinite;
 const _Error = Error;
 const _JSONStringify = JSON.stringify;
 const _JSONParse = JSON.parse;
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _TextEncoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(TextEncoder.prototype.encode) : null;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
@@ -7997,14 +8120,67 @@ const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
+function defineSafeDataProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
+
+function pushSafe(arr, value) {
+  defineSafeDataProp(arr, arr.length, value);
+}
+
+function getOwn(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function makeStorageRecord(v, exp) {
+  const rec = _ObjectCreate(null);
+  rec.v = v;
+  rec.exp = exp;
+  return rec;
+}
+
+function fallbackUtf8ByteLength(str) {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = _StringCharCodeAt(str, i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = _StringCharCodeAt(str, i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function utf8ByteLength(str) {
+  if (typeof str !== 'string' || str.length === 0) return 0;
+  return _TextEncoder && _TextEncoderEncode ? _TextEncoderEncode(_TextEncoder, str).length : fallbackUtf8ByteLength(str);
+}
+
 function serializeLiveBucketMap(map, now) {
-  const obj = {};
+  const obj = _ObjectCreate(null);
   const expired = [];
   _MapForEach(map, (rec, k) => {
     if (rec.exp !== null && rec.exp <= now) {
-      expired[expired.length] = k;
+      pushSafe(expired, k);
     } else {
-      obj[k] = rec;
+      obj[k] = makeStorageRecord(rec.v, rec.exp);
     }
   });
   for (let i = 0; i < expired.length; i += 1) {
@@ -8014,19 +8190,28 @@ function serializeLiveBucketMap(map, now) {
 }
 
 function buildProjectedStorageMap(map, patchEntries, now) {
-  const projected = {};
+  const projected = _ObjectCreate(null);
   const patchKeys = new _Set();
   for (let i = 0; i < patchEntries.length; i += 1) {
     _SetAdd(patchKeys, patchEntries[i].key);
   }
   _MapForEach(map, (rec, existingKey) => {
     if (_SetHas(patchKeys, existingKey) || (rec.exp !== null && rec.exp <= now)) return;
-    projected[existingKey] = rec;
+    projected[existingKey] = makeStorageRecord(rec.v, rec.exp);
   });
   for (let i = 0; i < patchEntries.length; i += 1) {
     const p = patchEntries[i];
-    projected[p.key] = { v: p.val, exp: p.exp };
+    projected[p.key] = makeStorageRecord(p.val, p.exp);
   }
+  return projected;
+}
+
+function buildProjectedMapExcludingKey(map, excludedKey, now) {
+  const projected = _ObjectCreate(null);
+  _MapForEach(map, (rec, existingKey) => {
+    if (existingKey === excludedKey || (rec.exp !== null && rec.exp <= now)) return;
+    projected[existingKey] = makeStorageRecord(rec.v, rec.exp);
+  });
   return projected;
 }
 
@@ -8035,9 +8220,9 @@ function collectLiveStorageKeys(map, now) {
   const expired = [];
   _MapForEach(map, (rec, k) => {
     if (rec.exp !== null && rec.exp <= now) {
-      expired[expired.length] = k;
+      pushSafe(expired, k);
     } else {
-      out[out.length] = k;
+      pushSafe(out, k);
     }
   });
   for (let i = 0; i < expired.length; i += 1) {
@@ -8054,8 +8239,9 @@ function populateMapFromObject(map, parsed) {
     const k = entries[i][0];
     const rec = entries[i][1];
     if (_SetHas(FORBIDDEN_KEYS, k) || !rec || typeof rec !== 'object' || _ArrayIsArray(rec)) continue;
-    if (typeof rec.exp === 'number' && rec.exp <= now) continue;
-    _MapSet(map, k, { v: sanitizeBusPayload(rec.v), exp: typeof rec.exp === 'number' ? rec.exp : null });
+    const rawExp = getOwn(rec, 'exp');
+    if (typeof rawExp === 'number' && rawExp <= now) continue;
+    _MapSet(map, k, makeStorageRecord(sanitizeBusPayload(getOwn(rec, 'v')), typeof rawExp === 'number' ? rawExp : null));
   }
 }
 
@@ -8114,7 +8300,13 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         } catch (_e) {}
       }
     }
-    bucket = { map, listeners: new _Set(), storageKey, hydratedFromHost: false };
+    bucket = {
+      map,
+      listeners: new _Set(),
+      storageKey,
+      hydratedFromHost: false,
+      queue: makeResolvedPromise(undefined),
+    };
     _MapSet(buckets, pluginId, bucket);
     return bucket;
   }
@@ -8131,40 +8323,67 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     return false;
   }
 
-  function persistBucketLocal(bucket) {
+  function persistRawJsonLocal(bucket, rawJson) {
     const store = resolveBackingStore();
     if (!store) return;
     try {
-      const obj = serializeLiveBucketMap(bucket.map, _DateNow());
-      store.setItem(bucket.storageKey, _JSONStringify(obj));
+      store.setItem(bucket.storageKey, rawJson);
     } catch (_e) {}
   }
 
-  function persistBucketDurable(pluginId, bucket, returnValue) {
+  function persistRawJsonDurable(pluginId, bucket, rawJson, returnValue) {
     const hb = activeHostBridge();
     if (hb && typeof hb.writePluginStorage === 'function') {
-      const obj = serializeLiveBucketMap(bucket.map, _DateNow());
-      const rawJson = _JSONStringify(obj);
       return safeResolveAndThen(hb.writePluginStorage(pluginId, rawJson), (res) => {
-        if (!res || res.ok !== true) {
-          throw new _Error((res && res.reason) || 'ERR_STORAGE_WRITE_FAILED');
+        if (!res || getOwn(res, 'ok') !== true) {
+          throw new _Error((res && getOwn(res, 'reason')) || 'ERR_STORAGE_WRITE_FAILED');
         }
         return returnValue;
       });
     }
-    persistBucketLocal(bucket);
+    persistRawJsonLocal(bucket, rawJson);
     return makeResolvedPromise(returnValue);
   }
 
+  function persistBucketDurable(pluginId, bucket, returnValue) {
+    const obj = serializeLiveBucketMap(bucket.map, _DateNow());
+    const rawJson = _JSONStringify(obj) || '{}';
+    return persistRawJsonDurable(pluginId, bucket, rawJson, returnValue);
+  }
+
+  function enqueueBucketOp(bucket, fn) {
+    const run = () => {
+      try {
+        return makeResolvedPromise(fn());
+      } catch (err) {
+        return makeRejectedPromise(err);
+      }
+    };
+    const nextP = safeResolveAndThen(bucket.queue, run, run);
+    bucket.queue = safeResolveAndThen(
+      nextP,
+      () => undefined,
+      () => undefined
+    );
+    return nextP;
+  }
+
+  function buildSafeChangeEvent(key, oldValue, newValue) {
+    const ev = {};
+    defineSafeDataProp(ev, 'key', key);
+    defineSafeDataProp(ev, 'oldValue', oldValue);
+    defineSafeDataProp(ev, 'newValue', newValue);
+    return _ObjectFreeze(ev);
+  }
+
   function emitChange(bucket, change) {
-    const frozen = _ObjectFreeze(change);
     const cbs = [];
     _SetForEach(bucket.listeners, (cb) => {
-      cbs[cbs.length] = cb;
+      pushSafe(cbs, cb);
     });
     for (let i = 0; i < cbs.length; i += 1) {
       try {
-        cbs[i](frozen);
+        cbs[i](change);
       } catch (_e) {}
     }
   }
@@ -8181,46 +8400,78 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       }
     }
 
+    function runSerializedWriteOp(fn) {
+      return enqueueBucketOp(bucket, () => {
+        assertActive();
+        return fn();
+      });
+    }
+
     function assertValidKey(key) {
       if (typeof key !== 'string' || !key || _SetHas(FORBIDDEN_KEYS, key)) {
         throw new _Error('ERR_INVALID_STORAGE_KEY');
       }
     }
 
-    function applyBatchWrite(rawEntries, opts = {}) {
-      const ttlMs = opts && _NumberIsFinite(_Number(opts.ttlMs)) && _Number(opts.ttlMs) > 0 ? _Number(opts.ttlMs) : null;
+    function pruneExpiredKeys(now) {
+      const expired = [];
+      _MapForEach(bucket.map, (rec, k) => {
+        if (rec.exp !== null && rec.exp <= now) {
+          pushSafe(expired, k);
+        }
+      });
+      for (let i = 0; i < expired.length; i += 1) {
+        _MapDelete(bucket.map, expired[i]);
+      }
+    }
+
+    function applyBatchWriteCore(rawEntries, opts = {}) {
+      const rawTtl = getOwn(opts, 'ttlMs');
+      const ttlMs = _NumberIsFinite(_Number(rawTtl)) && _Number(rawTtl) > 0 ? _Number(rawTtl) : null;
       const now = _DateNow();
       const exp = ttlMs ? now + ttlMs : null;
       const normalized = [];
       for (let i = 0; i < rawEntries.length; i += 1) {
-        const key = rawEntries[i][0];
+        const pair = rawEntries[i];
+        const key = pair[0];
         assertValidKey(key);
-        const cleanVal = sanitizeBusPayload(rawEntries[i][1]);
+        const cleanVal = sanitizeBusPayload(pair[1]);
         const serialized = _JSONStringify(cleanVal);
-        if (serialized && serialized.length > maxBytes) {
+        if (serialized && utf8ByteLength(serialized) > maxBytes) {
           throw new _Error('ERR_STORAGE_QUOTA_EXCEEDED');
         }
-        normalized[normalized.length] = { key, val: cleanVal, exp };
+        const entry = _ObjectCreate(null);
+        entry.key = key;
+        entry.val = cleanVal;
+        entry.exp = exp;
+        pushSafe(normalized, entry);
       }
       const projected = buildProjectedStorageMap(bucket.map, normalized, now);
-      const totalSerialized = _JSONStringify(projected);
-      if (totalSerialized && totalSerialized.length > maxBytes) {
+      const totalSerialized = _JSONStringify(projected) || '{}';
+      if (utf8ByteLength(totalSerialized) > maxBytes) {
         throw new _Error('ERR_STORAGE_QUOTA_EXCEEDED');
       }
+
       const changes = [];
       for (let i = 0; i < normalized.length; i += 1) {
         const item = normalized[i];
         const prevRec = _MapGet(bucket.map, item.key);
         const oldValue =
           prevRec && (prevRec.exp === null || prevRec.exp > now) ? sanitizeBusPayload(prevRec.v) : undefined;
-        _MapSet(bucket.map, item.key, { v: item.val, exp: item.exp });
-        changes[changes.length] = { key: item.key, oldValue, newValue: sanitizeBusPayload(item.val) };
+        pushSafe(changes, buildSafeChangeEvent(item.key, oldValue, sanitizeBusPayload(item.val)));
       }
-      const persistPromise = persistBucketDurable(pluginId, bucket, true);
-      for (let i = 0; i < changes.length; i += 1) {
-        emitChange(bucket, changes[i]);
-      }
-      return persistPromise;
+
+      return safeResolveAndThen(persistRawJsonDurable(pluginId, bucket, totalSerialized, true), () => {
+        pruneExpiredKeys(now);
+        for (let i = 0; i < normalized.length; i += 1) {
+          const item = normalized[i];
+          _MapSet(bucket.map, item.key, makeStorageRecord(item.val, item.exp));
+        }
+        for (let i = 0; i < changes.length; i += 1) {
+          emitChange(bucket, changes[i]);
+        }
+        return true;
+      });
     }
 
     return _ObjectFreeze({
@@ -8244,11 +8495,12 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           const expired = [];
           _MapForEach(bucket.map, (rec, k) => {
             if (rec.exp !== null && rec.exp <= now) {
-              expired[expired.length] = k;
+              pushSafe(expired, k);
             } else {
-              out[k] = sanitizeBusPayload(rec.v);
+              defineSafeDataProp(out, k, sanitizeBusPayload(rec.v));
             }
           });
+          shadowThenableOnResolvedValue(out);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
@@ -8260,51 +8512,67 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       },
 
       set(key, value, opts = {}) {
-        return runStorageOp(() => applyBatchWrite([[key, value]], opts));
+        return runSerializedWriteOp(() => applyBatchWriteCore([[key, value]], opts));
       },
 
       setMany(entriesObj, opts = {}) {
-        return runStorageOp(() => {
+        return runSerializedWriteOp(() => {
           if (!entriesObj || typeof entriesObj !== 'object' || _ArrayIsArray(entriesObj)) {
             throw new _Error('ERR_INVALID_STORAGE_ENTRIES');
           }
           const keys = _ObjectKeys(entriesObj);
           const pairs = [];
           for (let i = 0; i < keys.length; i += 1) {
-            pairs[pairs.length] = [keys[i], entriesObj[keys[i]]];
+            const pair = [];
+            pushSafe(pair, keys[i]);
+            pushSafe(pair, getOwn(entriesObj, keys[i]));
+            pushSafe(pairs, pair);
           }
-          return applyBatchWrite(pairs, opts);
+          return applyBatchWriteCore(pairs, opts);
         });
       },
 
       delete(key) {
-        return runStorageOp(() => {
+        return runSerializedWriteOp(() => {
           assertValidKey(key);
+          const now = _DateNow();
           const prev = _MapGet(bucket.map, key);
-          const existed = _MapDelete(bucket.map, key);
-          if (existed) {
-            const p = persistBucketDurable(pluginId, bucket, true);
-            emitChange(bucket, { key, oldValue: prev ? sanitizeBusPayload(prev.v) : undefined, newValue: undefined });
-            return p;
+          if (!prev) {
+            return false;
           }
-          return false;
+          const projected = buildProjectedMapExcludingKey(bucket.map, key, now);
+          const rawJson = _JSONStringify(projected) || '{}';
+          const change = buildSafeChangeEvent(
+            key,
+            prev.exp === null || prev.exp > now ? sanitizeBusPayload(prev.v) : undefined,
+            undefined
+          );
+          return safeResolveAndThen(persistRawJsonDurable(pluginId, bucket, rawJson, true), () => {
+            pruneExpiredKeys(now);
+            _MapDelete(bucket.map, key);
+            emitChange(bucket, change);
+            return true;
+          });
         });
       },
 
       keys() {
         return runStorageOp(() => {
           const { keys, pruned } = collectLiveStorageKeys(bucket.map, _DateNow());
+          shadowThenableOnResolvedValue(keys);
           if (pruned) return persistBucketDurable(pluginId, bucket, keys);
           return keys;
         });
       },
 
       clear() {
-        return runStorageOp(() => {
-          _MapClear(bucket.map);
-          const p = persistBucketDurable(pluginId, bucket, undefined);
-          emitChange(bucket, { key: '*', oldValue: undefined, newValue: undefined });
-          return p;
+        return runSerializedWriteOp(() => {
+          const change = buildSafeChangeEvent('*', undefined, undefined);
+          return safeResolveAndThen(persistRawJsonDurable(pluginId, bucket, '{}', undefined), () => {
+            _MapClear(bucket.map);
+            emitChange(bucket, change);
+            return undefined;
+          });
         });
       },
 
@@ -8330,20 +8598,25 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return runStorageOp(() => {
           const now = _DateNow();
           const expired = [];
-          const liveObj = {};
+          const liveObj = _ObjectCreate(null);
           let keyCount = 0;
           _MapForEach(bucket.map, (rec, k) => {
             if (rec.exp !== null && rec.exp <= now) {
-              expired[expired.length] = k;
+              pushSafe(expired, k);
             } else {
-              liveObj[k] = rec;
+              liveObj[k] = makeStorageRecord(rec.v, rec.exp);
               keyCount += 1;
             }
           });
           const serialized = _JSONStringify(liveObj) || '{}';
-          const usedBytes = serialized.length;
+          const usedBytes = utf8ByteLength(serialized);
           const remainingBytes = usedBytes >= maxBytes ? 0 : maxBytes - usedBytes;
-          const summary = { usedBytes, maxBytes, remainingBytes, keyCount };
+          const summary = {};
+          defineSafeDataProp(summary, 'usedBytes', usedBytes);
+          defineSafeDataProp(summary, 'maxBytes', maxBytes);
+          defineSafeDataProp(summary, 'remainingBytes', remainingBytes);
+          defineSafeDataProp(summary, 'keyCount', keyCount);
+          shadowThenableOnResolvedValue(summary);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
@@ -8355,7 +8628,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       },
 
       compareAndSet(key, expectedValue, nextValue, opts = {}) {
-        return runStorageOp(() => {
+        return runSerializedWriteOp(() => {
           assertValidKey(key);
           const now = _DateNow();
           const rec = _MapGet(bucket.map, key);
@@ -8373,7 +8646,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           if (curJson !== expJson) {
             throw new _Error('ERR_STORAGE_CONFLICT');
           }
-          return applyBatchWrite([[key, nextValue]], opts);
+          return applyBatchWriteCore([[key, nextValue]], opts);
         });
       },
 
@@ -9754,6 +10027,9 @@ const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
 const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
 const _MapValues = Function.prototype.call.bind(Map.prototype.values);
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
@@ -10196,33 +10472,45 @@ function createSectionActionRegistry(
   function isOwnedNode(node) {
     if (!node) return false;
     if (node === styleEl) return true;
-    for (const grp of _MapValues(mountedGroups)) {
+    let owned = false;
+    _MapForEach(mountedGroups, (grp) => {
+      if (owned) return;
       if (node === grp || (typeof grp.contains === 'function' && grp.contains(node))) {
-        return true;
+        owned = true;
       }
-    }
-    return false;
+    });
+    return owned;
   }
 
-  function isMutationIgnoredByTargets(targetNode) {
-    if (isOwnedNode(targetNode)) return true;
-    const activeTargets = new _Set();
-    for (const rec of _MapValues(items)) activeTargets.add(rec.target);
-    for (const target of activeTargets) {
+  function buildUnmountedExcludeLists() {
+    const seenTargets = new _Set();
+    const excludeLists = [];
+    _MapForEach(items, (rec) => {
+      const target = rec && rec.target;
+      if (!target || _SetHas(seenTargets, target)) return;
+      _SetAdd(seenTargets, target);
       const grp = _MapGet(mountedGroups, target);
-      if (isMountedGroupLive(grp)) continue;
+      if (isMountedGroupLive(grp)) return;
       const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
-      const excludes = buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors);
-      if (!isInsideSelectorList(targetNode, excludes)) return false;
+      excludeLists[excludeLists.length] = buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors);
+    });
+    return excludeLists;
+  }
+
+  function isMutationIgnoredWithPrecomputed(targetNode, unmountedExcludeLists) {
+    if (isOwnedNode(targetNode)) return true;
+    for (let j = 0; j < unmountedExcludeLists.length; j += 1) {
+      if (!isInsideSelectorList(targetNode, unmountedExcludeLists[j])) return false;
     }
     return true;
   }
 
   function isSelfOnlyMutations(mutations) {
     if (!_ArrayIsArray(mutations) || mutations.length === 0) return false;
+    const unmountedExcludeLists = buildUnmountedExcludeLists();
     for (let i = 0; i < mutations.length; i += 1) {
       const m = mutations[i];
-      if (!m || !m.target || !isMutationIgnoredByTargets(m.target)) return false;
+      if (!m || !m.target || !isMutationIgnoredWithPrecomputed(m.target, unmountedExcludeLists)) return false;
     }
     return true;
   }
@@ -10971,9 +11259,32 @@ function pushSafe(arr, value) {
   defineSafeDataProp(arr, arr.length, value);
 }
 
+function arrayIncludesSafe(arr, target) {
+  if (!arr || typeof arr.length !== 'number') return false;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (_ObjectHasOwn(arr, i) && arr[i] === target) return true;
+  }
+  return false;
+}
+
 function getOwn(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function cloneAndFreezeSecretsResult(res) {
+  const out = {};
+  if (res && typeof res === 'object') {
+    const keys = _ObjectKeys(res);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      defineSafeDataProp(out, k, getOwn(res, k));
+    }
+  } else {
+    defineSafeDataProp(out, 'ok', false);
+  }
+  shadowThenableOnResolvedValue(out);
+  return _ObjectFreeze(out);
 }
 
 // NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
@@ -11459,9 +11770,9 @@ function createAddonContextV3({
       const onPointerDown = (ev) => {
         if (closed) return;
         const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
-        if (path.includes(el)) return;
+        if (arrayIncludesSafe(path, el)) return;
         const anchor = placementSpec.anchorEl;
-        if (anchor && (path.includes(anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
+        if (anchor && (arrayIncludesSafe(path, anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
           return;
         }
         close();
@@ -12019,7 +12330,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.4';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.5';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -12329,20 +12640,24 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsSet(pluginId, key, value), (res) => {
-        if (res && res.ok === true && typeof emitSecretsChange === 'function') {
-          emitSecretsChange('set', typeof res.key === 'string' ? res.key : _String(key || ''));
+        const resOk = Boolean(res && getOwn(res, 'ok') === true);
+        if (resOk && typeof emitSecretsChange === 'function') {
+          const resKey = getOwn(res, 'key');
+          emitSecretsChange('set', typeof resKey === 'string' ? resKey : _String(key || ''));
         }
-        return res;
+        return cloneAndFreezeSecretsResult(res);
       });
     });
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) => !!(res && res.ok && res.exists));
+      return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) =>
+        Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
+      );
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) => {
-        const deleted = !!(res && res.ok && res.deleted);
+        const deleted = Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
         if (deleted && typeof emitSecretsChange === 'function') {
           emitSecretsChange('delete', _String(key || ''));
         }
@@ -12351,9 +12666,19 @@ function createAddonContextV3({
     });
     defineSafeReadOnlyProp(secretsApi, 'keys', function keys() {
       assertActive();
-      return safeResolveAndThen(hostBridge.secretsList(pluginId), (res) =>
-        res && res.ok && _ArrayIsArray(res.keys) ? res.keys.slice() : []
-      );
+      return safeResolveAndThen(hostBridge.secretsList(pluginId), (res) => {
+        const rawKeys = res && getOwn(res, 'ok') ? getOwn(res, 'keys') : null;
+        const out = [];
+        if (_ArrayIsArray(rawKeys)) {
+          for (let i = 0; i < rawKeys.length; i += 1) {
+            if (_ObjectHasOwn(rawKeys, i)) {
+              pushSafe(out, rawKeys[i]);
+            }
+          }
+        }
+        shadowThenableOnResolvedValue(out);
+        return _ObjectFreeze(out);
+      });
     });
     defineSafeReadOnlyProp(secretsApi, 'getPersistenceMode', function getPersistenceMode() {
       assertActive();
@@ -12369,7 +12694,7 @@ function createAddonContextV3({
       defineSafeReadOnlyProp(secretsApi, 'get', function get(key) {
         assertActive();
         return safeResolveAndThen(hostBridge.secretsGet(pluginId, key), (res) =>
-          res && res.ok && res.exists ? res.value : undefined
+          res && getOwn(res, 'ok') && getOwn(res, 'exists') ? getOwn(res, 'value') : undefined
         );
       });
     }
@@ -12386,9 +12711,9 @@ function createAddonContextV3({
     ];
     if (_ArrayIsArray(extraNoTranslateAttributes)) {
       for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
-        const attr = extraNoTranslateAttributes[i];
+        const attr = _ObjectHasOwn(extraNoTranslateAttributes, i) ? extraNoTranslateAttributes[i] : undefined;
         if (typeof attr === 'string' && _StringTrim(attr)) {
-          noTranslateParts[noTranslateParts.length] = `[${_StringTrim(attr)}="true"]`;
+          pushSafe(noTranslateParts, `[${_StringTrim(attr)}="true"]`);
         }
       }
     }
@@ -15876,7 +16201,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.4';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.5';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

@@ -23,6 +23,9 @@ const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
 const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
 const _MapValues = Function.prototype.call.bind(Map.prototype.values);
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
@@ -465,33 +468,45 @@ function createSectionActionRegistry(
   function isOwnedNode(node) {
     if (!node) return false;
     if (node === styleEl) return true;
-    for (const grp of _MapValues(mountedGroups)) {
+    let owned = false;
+    _MapForEach(mountedGroups, (grp) => {
+      if (owned) return;
       if (node === grp || (typeof grp.contains === 'function' && grp.contains(node))) {
-        return true;
+        owned = true;
       }
-    }
-    return false;
+    });
+    return owned;
   }
 
-  function isMutationIgnoredByTargets(targetNode) {
-    if (isOwnedNode(targetNode)) return true;
-    const activeTargets = new _Set();
-    for (const rec of _MapValues(items)) activeTargets.add(rec.target);
-    for (const target of activeTargets) {
+  function buildUnmountedExcludeLists() {
+    const seenTargets = new _Set();
+    const excludeLists = [];
+    _MapForEach(items, (rec) => {
+      const target = rec && rec.target;
+      if (!target || _SetHas(seenTargets, target)) return;
+      _SetAdd(seenTargets, target);
       const grp = _MapGet(mountedGroups, target);
-      if (isMountedGroupLive(grp)) continue;
+      if (isMountedGroupLive(grp)) return;
       const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
-      const excludes = buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors);
-      if (!isInsideSelectorList(targetNode, excludes)) return false;
+      excludeLists[excludeLists.length] = buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors);
+    });
+    return excludeLists;
+  }
+
+  function isMutationIgnoredWithPrecomputed(targetNode, unmountedExcludeLists) {
+    if (isOwnedNode(targetNode)) return true;
+    for (let j = 0; j < unmountedExcludeLists.length; j += 1) {
+      if (!isInsideSelectorList(targetNode, unmountedExcludeLists[j])) return false;
     }
     return true;
   }
 
   function isSelfOnlyMutations(mutations) {
     if (!_ArrayIsArray(mutations) || mutations.length === 0) return false;
+    const unmountedExcludeLists = buildUnmountedExcludeLists();
     for (let i = 0; i < mutations.length; i += 1) {
       const m = mutations[i];
-      if (!m || !m.target || !isMutationIgnoredByTargets(m.target)) return false;
+      if (!m || !m.target || !isMutationIgnoredWithPrecomputed(m.target, unmountedExcludeLists)) return false;
     }
     return true;
   }

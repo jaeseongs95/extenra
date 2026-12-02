@@ -684,7 +684,12 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
   if (!preAncestor.ok) return makeWriteFailureResult(preAncestor.reason);
 
   try {
-    fsImpl.mkdirSync(resolvedParent, { recursive: true });
+    fsImpl.mkdirSync(resolvedParent, { recursive: true, mode: 0o700 });
+    if (typeof fsImpl.chmodSync === 'function') {
+      try {
+        fsImpl.chmodSync(resolvedParent, 0o700);
+      } catch (_dirChmodErr) {}
+    }
   } catch (_mkErr) {
     return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED');
   }

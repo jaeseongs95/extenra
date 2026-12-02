@@ -110,8 +110,10 @@ function isCommandOnPath(
   }
 
   for (const dir of dirs) {
+    if (!dir || isUnsafePlatformPath(dir)) continue;
     for (const ext of exts) {
       const candidate = path.join(dir, ext ? `${commandName}${ext}` : commandName);
+      if (isUnsafePlatformPath(candidate)) continue;
       try {
         const st = fs.statSync(candidate);
         if (!st.isFile()) continue;
