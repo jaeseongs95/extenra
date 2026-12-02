@@ -1793,6 +1793,8 @@ app.whenReady().then(async () => {
         dialogTop: dRect ? dRect.top : -1,
         titleText: titleEl ? titleEl.textContent : '',
         titleWidth: tRect ? tRect.width : 0,
+        titleScrollWidth: titleEl ? titleEl.scrollWidth : 0,
+        titleClientWidth: titleEl ? titleEl.clientWidth : 0,
         saveBottom: sRect ? sRect.bottom : -1,
       };
     })()\`);
@@ -1862,7 +1864,10 @@ app.whenReady().then(async () => {
       assert.ok(out.modalCheck.dialogTop >= 48, `Modal top (${out.modalCheck.dialogTop}) must clear header`);
       assert.ok(out.modalCheck.dialogBottom >= 500 && out.modalCheck.dialogBottom <= 844 - 8, `Modal bottom (${out.modalCheck.dialogBottom}) must render full body cleanly inside viewport`);
       assert.equal(out.modalCheck.titleText, '한국어 번역 설정');
-      assert.ok(out.modalCheck.titleWidth >= 80, `Modal title width (${out.modalCheck.titleWidth}) must not squish to 1 char`);
+      assert.ok(
+        out.modalCheck.titleWidth >= 40 && out.modalCheck.titleScrollWidth <= out.modalCheck.titleClientWidth + 1,
+        `Modal title width (${out.modalCheck.titleWidth}) must not truncate (scroll=${out.modalCheck.titleScrollWidth}, client=${out.modalCheck.titleClientWidth})`
+      );
       assert.ok(out.modalCheck.saveBottom <= out.modalCheck.dialogBottom + 2 && out.modalCheck.saveBottom <= 844, `Footer save button (${out.modalCheck.saveBottom}) must remain inside modal`);
       assert.equal(out.sheetCheck.injectedInList, true);
       assert.equal(out.sheetCheck.injectedInFooter, false);
