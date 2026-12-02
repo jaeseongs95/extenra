@@ -369,6 +369,14 @@ test('TC-V393-03 (REMOTE-OBSERVER-ISOLATION): bootRemoteWebHost ignores conversa
 
   const browserProfile = {
     ...toBrowserRemoteWebProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE),
+    uiAnchors: {
+      ...(ANTIGRAVITY_REMOTE_WEB_PROFILE.uiAnchors || {}),
+      'conversation-view': [
+        ...(ANTIGRAVITY_REMOTE_WEB_PROFILE.uiAnchors['conversation-view'] || []),
+        'article',
+        '[data-conv-marker]',
+      ],
+    },
     drawersDefaultClosed: true,
   };
   const remote = await bootRemoteWebHost({
@@ -395,8 +403,29 @@ test('TC-V393-03 (REMOTE-OBSERVER-ISOLATION): bootRemoteWebHost ignores conversa
   convRoot.appendChild(convLeaf);
   fakeDoc.body.appendChild(convRoot);
 
+  const tabConvRoot = attachFakeParentProps(fakeDoc.createElement('div'));
+  tabConvRoot.setAttribute('data-testid', 'mobile-tab-conversation');
+  const articleConv = attachFakeParentProps(fakeDoc.createElement('article'));
+  const markerConv = attachFakeParentProps(fakeDoc.createElement('div'));
+  markerConv.setAttribute('data-conv-marker', '');
+  const nativeMatchesConv = attachFakeParentProps(fakeDoc.createElement('div'));
+  nativeMatchesConv.matches = (sel) => {
+    if (sel === 'article') throw new Error('BAD');
+    return sel === '[data-testid="conversation-view"]';
+  };
+  fakeDoc.body.appendChild(tabConvRoot);
+  fakeDoc.body.appendChild(articleConv);
+  fakeDoc.body.appendChild(markerConv);
+  fakeDoc.body.appendChild(nativeMatchesConv);
+
   const callsBeforeConvMutation = qsaOnSidebar;
-  drawerObserver.trigger([{ target: convLeaf, addedNodes: [] }]);
+  drawerObserver.trigger([
+    { target: convLeaf, addedNodes: [] },
+    { target: { nodeType: 3, parentNode: tabConvRoot }, addedNodes: [] },
+    { target: articleConv, addedNodes: [] },
+    { target: markerConv, addedNodes: [] },
+    { target: nativeMatchesConv, addedNodes: [] },
+  ]);
   await new Promise((r) => setTimeout(r, 110));
   assert.equal(qsaOnSidebar, callsBeforeConvMutation, 'conversation-view mutation must NOT schedule DOM chrome sync');
 
