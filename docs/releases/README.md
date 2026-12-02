@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.8.1](RELEASE_NOTES_v3.8.1.md) | 2026-12-02 | Clear stale pending host-restart banners and updateAvailable flags automatically once activated or superseded by CLI upgrade |
 | [v3.8.0](RELEASE_NOTES_v3.8.0.md) | 2026-12-02 | Mobile-first Remote Web UX, desktop & mobile native Settings entry, auto-updating Host Bridge bundle distribution, mobile modal viewport fit, and Korean drawer localization |
 | [v3.7.4](RELEASE_NOTES_v3.7.4.md) | 2026-12-01 | Preserve Desktop Addon Manager scroll position and viewport anchor alignment across trust actions and panel refreshes |
 | [v3.7.3](RELEASE_NOTES_v3.7.3.md) | 2026-12-01 | Cross-process plugin synchronization lock, atomic host runtime rollback, and fallback initial `data/` copy parity |

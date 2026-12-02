@@ -130,8 +130,34 @@ function emptyUpdateState() {
   };
 }
 
+function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildSha8) {
+  if (!staged || typeof staged !== 'object') return false;
+  const stagedVersion = typeof staged.version === 'string' ? staged.version.trim() : '';
+  const stagedSha = typeof staged.buildSha8 === 'string' ? staged.buildSha8.trim() : '';
+  if (!stagedVersion && !stagedSha) return true;
+
+  const curVer = typeof currentHostVersion === 'string' ? currentHostVersion.trim() : '';
+  const curSha = typeof currentBuildSha8 === 'string' ? currentBuildSha8.trim() : '';
+  const hasConcreteCurSha = Boolean(curSha && curSha !== 'dev');
+  if (stagedSha && hasConcreteCurSha && stagedSha === curSha) return true;
+
+  if (staged.allowDowngrade === true) {
+    const fromSha = typeof staged.fromBuildSha8 === 'string' ? staged.fromBuildSha8.trim() : '';
+    if (fromSha && hasConcreteCurSha) return fromSha !== curSha;
+    const fromVer = typeof staged.fromVersion === 'string' ? staged.fromVersion.trim() : '';
+    return Boolean(!fromSha && fromVer && curVer && compareSemver(curVer, fromVer) !== 0);
+  }
+
+  if (stagedVersion && curVer) {
+    const cmp = compareSemver(curVer, stagedVersion);
+    if (cmp > 0) return true;
+    if (cmp === 0) return !stagedSha || !hasConcreteCurSha;
+  }
+  return false;
+}
+
 function createUpdateManager({
-  hostVersion = '3.8.0',
+  hostVersion = '3.8.1',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,
@@ -201,6 +227,38 @@ function createUpdateManager({
       return false;
     }
   }
+
+  function reconcileStaleHostState() {
+    let changed = false;
+    if (stateCache.pendingHostRestart && isPendingHostRestartSatisfied(stateCache.pendingHostRestart, hostVersion, buildSha8)) {
+      stateCache.pendingHostRestart = null;
+      if (stateCache.host && typeof stateCache.host === 'object') {
+        delete stateCache.host.restartRequired;
+        delete stateCache.host.stagedVersion;
+        delete stateCache.host.stagedBuildSha8;
+      }
+      changed = true;
+    }
+    if (
+      stateCache.host &&
+      typeof stateCache.host === 'object' &&
+      typeof stateCache.host.latestVersion === 'string' &&
+      stateCache.host.latestVersion &&
+      hostVersion &&
+      compareSemver(hostVersion, stateCache.host.latestVersion) >= 0 &&
+      stateCache.host.updateAvailable === true
+    ) {
+      stateCache.host.updateAvailable = false;
+      stateCache.host.currentVersion = hostVersion;
+      changed = true;
+    }
+    if (changed) {
+      persistUpdateState();
+    }
+    return changed;
+  }
+
+  reconcileStaleHostState();
 
   function getTrustedSources() {
     if (inMemoryPolicy && !effectiveTrustedSourcesPath) {
@@ -581,6 +639,9 @@ function createUpdateManager({
         }
 
         stateCache.lastCheckedAt = nowIso;
+        if (target === 'all' || target === 'host') {
+          reconcileStaleHostState();
+        }
         persistUpdateState();
 
         const snapshot = getCachedState();
@@ -631,6 +692,9 @@ function createUpdateManager({
           releaseUrl: res.releaseUrl || null,
           verifiedTier: res.verifiedTier || null,
           signatureVerified: Boolean(res.signatureVerified),
+          allowDowngrade: Boolean(allowDowngrade),
+          fromVersion: hostVersion,
+          fromBuildSha8: buildSha8,
           stagedAt: new Date().toISOString(),
         };
         stateCache.host = {
@@ -963,5 +1027,6 @@ module.exports = {
   DEFAULT_PLUGIN_SOURCES_FILENAME,
   DEFAULT_UPDATE_STATE_FILENAME,
   DEFAULT_PLUGIN_CHECK_COOLDOWN_MS,
+  isPendingHostRestartSatisfied,
   createUpdateManager,
 };
