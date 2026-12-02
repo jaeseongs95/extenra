@@ -32,6 +32,27 @@ const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_MANIFEST_BYTES = 512 * 1024;
 
+function statNoFollowResult(targetPath) {
+  try {
+    return { ok: true, stat: lstatSafeNoFollow(targetPath) };
+  } catch (_err) {
+    return { ok: false, stat: null };
+  }
+}
+
+function realpathResult(targetPath) {
+  try {
+    return { ok: true, realPath: fs.realpathSync(targetPath) };
+  } catch (_err) {
+    return { ok: false, realPath: null };
+  }
+}
+
+function isOutsideRealDir(baseRealDir, targetRealPath) {
+  const rel = path.relative(baseRealDir, targetRealPath);
+  return !rel || rel.startsWith('..') || path.isAbsolute(rel);
+}
+
 function resolveTrustPolicyPaths(ctx) {
   const paths = (ctx && ctx.paths) || {};
   const hostDataDir =
@@ -70,28 +91,22 @@ function createElectronTrustPolicyPort() {
         if (typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir) || hasUnsafeAncestorDirectory(addonsDir)) {
           return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
         }
-        try {
-          const addonsDirStat = lstatSafeNoFollow(addonsDir);
-          if (addonsDirStat && (addonsDirStat.isSymbolicLink() || !addonsDirStat.isDirectory())) {
-            return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
-          }
-        } catch (_err) {
+        const addonsDirRes = statNoFollowResult(addonsDir);
+        if (!addonsDirRes.ok || (addonsDirRes.stat && (addonsDirRes.stat.isSymbolicLink() || !addonsDirRes.stat.isDirectory()))) {
           return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
         }
         const manifestFile = path.join(addonsDir, `${pluginId}.json`);
         if (isUnsafePlatformPath(manifestFile) || hasUnsafeAncestorDirectory(manifestFile)) {
           return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
         }
-        let mStat = null;
-        try {
-          mStat = lstatSafeNoFollow(manifestFile);
-        } catch (_err) {
+        const manifestStatRes = statNoFollowResult(manifestFile);
+        if (!manifestStatRes.ok) {
           return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
         }
-        if (!mStat) {
+        if (!manifestStatRes.stat) {
           return { ok: false, reason: 'ERR_MANIFEST_NOT_REGISTERED', pluginId };
         }
-        if (mStat.isSymbolicLink() || !mStat.isFile() || mStat.size > MAX_MANIFEST_BYTES) {
+        if (manifestStatRes.stat.isSymbolicLink() || !manifestStatRes.stat.isFile() || manifestStatRes.stat.size > MAX_MANIFEST_BYTES) {
           return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
         }
         try {
@@ -112,14 +127,12 @@ function createElectronTrustPolicyPort() {
       ) {
         return { ok: false, reason: 'ERR_PLUGIN_ROOT_UNSAFE_PATH', pluginId };
       }
-      let realPluginsRoot;
-      try {
-        const pluginsRootStat = lstatSafeNoFollow(pluginsRootDir);
-        if (!pluginsRootStat || pluginsRootStat.isSymbolicLink() || !pluginsRootStat.isDirectory()) {
-          return { ok: false, reason: 'ERR_PLUGIN_ROOT_UNSAFE_PATH', pluginId };
-        }
-        realPluginsRoot = fs.realpathSync(pluginsRootDir);
-      } catch (_err) {
+      const pluginsRootStatRes = statNoFollowResult(pluginsRootDir);
+      if (!pluginsRootStatRes.ok || !pluginsRootStatRes.stat || pluginsRootStatRes.stat.isSymbolicLink() || !pluginsRootStatRes.stat.isDirectory()) {
+        return { ok: false, reason: 'ERR_PLUGIN_ROOT_UNSAFE_PATH', pluginId };
+      }
+      const realPluginsRootRes = realpathResult(pluginsRootDir);
+      if (!realPluginsRootRes.ok) {
         return { ok: false, reason: 'ERR_PLUGIN_ROOT_UNSAFE_PATH', pluginId };
       }
 
@@ -127,26 +140,21 @@ function createElectronTrustPolicyPort() {
       if (isUnsafePlatformPath(pluginRoot) || hasUnsafeAncestorDirectory(pluginRoot)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_UNSAFE_PATH', pluginId };
       }
-      let pluginRootStat = null;
-      try {
-        pluginRootStat = lstatSafeNoFollow(pluginRoot);
-      } catch (_err) {
+      const pluginRootStatRes = statNoFollowResult(pluginRoot);
+      if (!pluginRootStatRes.ok) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_UNSAFE_PATH', pluginId };
       }
-      if (!pluginRootStat) {
+      if (!pluginRootStatRes.stat) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId };
       }
-      if (pluginRootStat.isSymbolicLink() || !pluginRootStat.isDirectory()) {
+      if (pluginRootStatRes.stat.isSymbolicLink() || !pluginRootStatRes.stat.isDirectory()) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN', pluginId };
       }
-      let realPluginRoot;
-      try {
-        realPluginRoot = fs.realpathSync(pluginRoot);
-      } catch (_err) {
+      const realPluginRootRes = realpathResult(pluginRoot);
+      if (!realPluginRootRes.ok) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId };
       }
-      const relRoot = path.relative(realPluginsRoot, realPluginRoot);
-      if (!relRoot || relRoot.startsWith('..') || path.isAbsolute(relRoot)) {
+      if (isOutsideRealDir(realPluginsRootRes.realPath, realPluginRootRes.realPath)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE', pluginId };
       }
 
@@ -158,36 +166,31 @@ function createElectronTrustPolicyPort() {
         if (typeof entry.rendererScript !== 'string' || isUnsafePlatformPath(entry.rendererScript)) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        const rendererPath = path.resolve(realPluginRoot, entry.rendererScript);
+        const rendererPath = path.resolve(realPluginRootRes.realPath, entry.rendererScript);
         if (isUnsafePlatformPath(rendererPath) || hasUnsafeAncestorDirectory(rendererPath)) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        let rStat = null;
-        try {
-          rStat = lstatSafeNoFollow(rendererPath);
-        } catch (_err) {
+        const rStatRes = statNoFollowResult(rendererPath);
+        if (!rStatRes.ok) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        if (!rStat) {
+        if (!rStatRes.stat) {
           return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId };
         }
-        if (rStat.isSymbolicLink()) {
+        if (rStatRes.stat.isSymbolicLink()) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        if (!rStat.isFile()) {
+        if (!rStatRes.stat.isFile()) {
           return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE', pluginId };
         }
-        let realRendererPath;
-        try {
-          realRendererPath = fs.realpathSync(rendererPath);
-        } catch (_err) {
+        const realRendererRes = realpathResult(rendererPath);
+        if (!realRendererRes.ok) {
           return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId };
         }
-        const rel = path.relative(realPluginRoot, realRendererPath);
-        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        if (isOutsideRealDir(realPluginRootRes.realPath, realRendererRes.realPath)) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        rendererSha256 = sha256Hex(fs.readFileSync(realRendererPath));
+        rendererSha256 = sha256Hex(fs.readFileSync(realRendererRes.realPath));
       }
 
       if (entry.mainHookScript) {

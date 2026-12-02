@@ -533,6 +533,46 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
     );
     assert.equal(unsafeAddonsDir.reason, 'ERR_MANIFEST_UNSAFE_PATH');
 
+    const fileAsAddonsDir = path.join(root, 'addons-file');
+    fs.writeFileSync(fileAsAddonsDir, 'not-a-dir', 'utf8');
+    assert.equal(
+      port.approvePlugin(
+        { paths: { HOST_DATA_DIR: root, ADDONS_DIR: fileAsAddonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+        'bad-json'
+      ).reason,
+      'ERR_MANIFEST_UNSAFE_PATH'
+    );
+    const juncAddonsDir = path.join(root, 'addons-junc');
+    fs.symlinkSync(addonsDir, juncAddonsDir, LINK_DIR_TYPE);
+    assert.equal(
+      port.approvePlugin(
+        { paths: { HOST_DATA_DIR: root, ADDONS_DIR: juncAddonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+        'bad-json'
+      ).reason,
+      'ERR_MANIFEST_UNSAFE_PATH'
+    );
+    fs.mkdirSync(path.join(addonsDir, 'dir-manifest.json'), { recursive: true });
+    assert.equal(
+      port.approvePlugin(
+        { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+        'dir-manifest'
+      ).reason,
+      'ERR_MANIFEST_UNSAFE_PATH'
+    );
+    try {
+      const symManifest = path.join(addonsDir, 'sym-manifest.json');
+      fs.symlinkSync(path.join(outsideDir, 'renderer.js'), symManifest, 'file');
+      assert.equal(
+        port.approvePlugin(
+          { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
+          'sym-manifest'
+        ).reason,
+        'ERR_MANIFEST_UNSAFE_PATH'
+      );
+    } catch (err) {
+      if (!err || err.code !== 'EPERM') throw err;
+    }
+
     fs.writeFileSync(path.join(addonsDir, 'bad-json.json'), '{not-json', 'utf8');
     const badJsonRes = port.approvePlugin(
       { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
