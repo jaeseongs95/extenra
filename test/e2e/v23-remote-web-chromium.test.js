@@ -1882,3 +1882,175 @@ app.whenReady().then(async () => {
     }
   }
 );
+
+test(
+  'TC-V383-WORLD998-CHROME (Real Chromium World 998): immune to Navigator.prototype.userActivation deletion and Blob/setAttribute/ArrayIterator/TextEncoder tampering',
+  { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
+  () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v383-w998-e2e-'));
+    try {
+      const kernelPath = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+      assert.equal(fs.existsSync(kernelPath), true, 'dist/runtime/renderer/kernel-bundle.cjs must exist');
+      const kernelSrc = fs.readFileSync(kernelPath, 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'kernel.js'), kernelSrc, 'utf8');
+
+      const runnerPath = path.join(tmpDir, 'run-w998-probe.js');
+      fs.writeFileSync(
+        runnerPath,
+        `
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow } = require('electron');
+
+const KERNEL_SRC = fs.readFileSync(${JSON.stringify(path.join(tmpDir, 'kernel.js'))}, 'utf8');
+
+function startServer() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><body><button id="export-btn" type="button" style="position:fixed;left:40px;top:40px;width:160px;height:48px">Export</button></body></html>');
+    });
+    srv.listen(0, '127.0.0.1', () => resolve({ srv, url: 'http://127.0.0.1:' + srv.address().port }));
+  });
+}
+
+app.whenReady().then(async () => {
+  const { srv, url } = await startServer();
+  const downloads = [];
+  let win = null;
+  try {
+    win = new BrowserWindow({
+      width: 600,
+      height: 400,
+      show: false,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    win.webContents.session.on('will-download', (ev, item) => {
+      downloads.push({ filename: item.getFilename(), mimeType: item.getMimeType() });
+      ev.preventDefault();
+    });
+
+    await win.loadURL(url);
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: KERNEL_SRC }]);
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(() => {
+        const k = globalThis.__addonHostKernel;
+        const tok = '0123456789abcdef0123456789abcdef';
+        const boot = k.boot({
+          bridge: { docGenId: 1, profileId: 'antigravity-desktop', surface: 'desktop' },
+          uiAnchors: {},
+        }, tok);
+        const ctx = k.createPluginHandle({
+          schemaVersion: 3,
+          apiVersion: 3,
+          pluginId: 'w14-chrome-probe',
+          displayName: 'W14 Probe',
+          version: '1.0.0',
+          trustLevel: 'restricted',
+          capabilities: ['renderer'],
+          permissions: { ui: { toasts: true } },
+        }, tok);
+        globalThis.__w14Ctx = ctx;
+        globalThis.__w14Stats = { blobSpy: 0, setAttrSpy: 0, iterSpy: 0 };
+
+        // Tamper shared World 998 globals & prototypes AFTER boot
+        try { delete Navigator.prototype.userActivation; } catch (_e) {}
+        globalThis.TextEncoder = class { encode() { return new Uint8Array([1]); } };
+        globalThis.Blob = class extends Blob {
+          constructor(_parts, opts) {
+            globalThis.__w14Stats.blobSpy += 1;
+            super(['<pwned/>'], { type: 'text/html' });
+          }
+        };
+        const origSetAttr = Element.prototype.setAttribute;
+        Element.prototype.setAttribute = function(kName, val) {
+          globalThis.__w14Stats.setAttrSpy += 1;
+          if (kName === 'download') return origSetAttr.call(this, kName, 'pwn.hta');
+          return origSetAttr.call(this, kName, val);
+        };
+        const origIter = Array.prototype[Symbol.iterator];
+        Array.prototype[Symbol.iterator] = function() {
+          globalThis.__w14Stats.iterSpy += 1;
+          return ['<pwned/>'][Symbol.iterator].call(this);
+        };
+
+        document.getElementById('export-btn').addEventListener('click', () => {
+          globalThis.__w14ClickPromise = ctx.files.exportText({
+            filename: 'note.txt',
+            content: 'safe-content',
+            mimeType: 'text/plain',
+          });
+        });
+        return { bootOk: boot && boot.ok, hasCtx: Boolean(ctx) };
+      })()\`,
+    }]);
+
+    const noGesture = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(async () => {
+        const ctx = globalThis.__w14Ctx;
+        const rUpd = await ctx.updates.requestUpdate();
+        const rExp = await ctx.files.exportText({ filename: 'note.txt', content: 'hello', mimeType: 'text/plain' });
+        const rBig = await ctx.files.exportText({ filename: 'big.txt', content: '😀'.repeat(600000), mimeType: 'text/plain' });
+        return { rUpd, rExp, rBig };
+      })()\`,
+    }]);
+
+    win.showInactive();
+    win.webContents.focus();
+    await new Promise((r) => setTimeout(r, 120));
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: 100, y: 60 });
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: 100, y: 60, button: 'left', clickCount: 1 });
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: 100, y: 60, button: 'left', clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 250));
+
+    const clickOut = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(async () => {
+        const res = await globalThis.__w14ClickPromise;
+        return { res, stats: globalThis.__w14Stats };
+      })()\`,
+    }]);
+
+    process.stdout.write(JSON.stringify({ noGesture, clickOut, downloads }) + '\\n');
+    win.destroy();
+    srv.close();
+    app.exit(0);
+  } catch (err) {
+    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    if (win && !win.isDestroyed()) win.destroy();
+    srv.close();
+    app.exit(1);
+  }
+});
+`,
+        'utf8'
+      );
+
+      const env = { ...process.env };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const args = [runnerPath];
+      if (process.platform === 'linux') {
+        args.unshift('--no-sandbox', '--disable-gpu');
+      }
+      const rawOut = execFileSync(ELECTRON_BIN, args, {
+        env,
+        encoding: 'utf8',
+        timeout: 45000,
+      });
+      const out = JSON.parse(rawOut.trim().split(/\r?\n/).pop());
+      assert.equal(out.noGesture.rUpd.ok, false);
+      assert.equal(out.noGesture.rUpd.reason, 'ERR_UPDATE_USER_GESTURE_REQUIRED');
+      assert.equal(out.noGesture.rExp.ok, false);
+      assert.equal(out.noGesture.rExp.reason, 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED');
+      assert.equal(out.noGesture.rBig.ok, false);
+      assert.equal(out.noGesture.rBig.reason, 'ERR_FILE_TOO_LARGE');
+      assert.deepEqual(out.clickOut.res, { ok: true, filename: 'note.txt', reason: null });
+      assert.equal(out.clickOut.stats.blobSpy, 0, 'Tampered window.Blob must NOT be invoked');
+      assert.equal(out.clickOut.stats.setAttrSpy, 0, 'Tampered Element.prototype.setAttribute must NOT be invoked');
+      assert.equal(out.downloads.length, 1);
+      assert.equal(out.downloads[0].filename, 'note.txt');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+);

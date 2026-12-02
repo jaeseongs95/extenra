@@ -85,12 +85,64 @@ const ALLOWED_EXPORT_MIME_MAP = _ObjectFreeze(
 );
 const _ReflectApply = typeof Reflect === 'function' && Reflect.apply ? Reflect.apply : (fn, self, args) => fn.apply(self, args);
 const _GetOwnPropDesc = Object.getOwnPropertyDescriptor;
+const _ObjectDefineProperty = Object.defineProperty;
+const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
+const _ArrayValues =
+  typeof Array === 'function' && Array.prototype && typeof Array.prototype.values === 'function'
+    ? Array.prototype.values
+    : null;
+const _WindowProto = typeof Window === 'function' ? Window.prototype : null;
+const _DocumentProto = typeof Document === 'function' ? Document.prototype : null;
+const _ElementProto = typeof Element === 'function' ? Element.prototype : null;
+const _NodeProto = typeof Node === 'function' ? Node.prototype : null;
+const _HTMLElementProto = typeof HTMLElement === 'function' ? HTMLElement.prototype : null;
 const _NavigatorProto = typeof Navigator === 'function' ? Navigator.prototype : null;
 const _UserActivationProto = typeof UserActivation === 'function' ? UserActivation.prototype : null;
+const _WindowNavigatorGet =
+  _WindowProto && _GetOwnPropDesc(_WindowProto, 'navigator') ? _GetOwnPropDesc(_WindowProto, 'navigator').get : null;
+const _WindowOpen =
+  _WindowProto && typeof _WindowProto.open === 'function' ? _WindowProto.open : typeof open === 'function' ? open : null;
+const _DocCreateElement =
+  _DocumentProto && typeof _DocumentProto.createElement === 'function' ? _DocumentProto.createElement : null;
+const _DocumentBodyGet =
+  _DocumentProto && _GetOwnPropDesc(_DocumentProto, 'body') ? _GetOwnPropDesc(_DocumentProto, 'body').get : null;
+const _DocumentElGet =
+  _DocumentProto && _GetOwnPropDesc(_DocumentProto, 'documentElement')
+    ? _GetOwnPropDesc(_DocumentProto, 'documentElement').get
+    : null;
+const _ElemSetAttribute =
+  _ElementProto && typeof _ElementProto.setAttribute === 'function' ? _ElementProto.setAttribute : null;
+const _NodeAppendChild =
+  _NodeProto && typeof _NodeProto.appendChild === 'function' ? _NodeProto.appendChild : null;
+const _NodeRemoveChild =
+  _NodeProto && typeof _NodeProto.removeChild === 'function' ? _NodeProto.removeChild : null;
+const _NodeParentNodeGet =
+  _NodeProto && _GetOwnPropDesc(_NodeProto, 'parentNode') ? _GetOwnPropDesc(_NodeProto, 'parentNode').get : null;
+const _HTMLElemClick =
+  _HTMLElementProto && typeof _HTMLElementProto.click === 'function' ? _HTMLElementProto.click : null;
 const _NavigatorUserActivationGet =
   _NavigatorProto && _GetOwnPropDesc(_NavigatorProto, 'userActivation') ? _GetOwnPropDesc(_NavigatorProto, 'userActivation').get : null;
 const _UserActivationIsActiveGet =
   _UserActivationProto && _GetOwnPropDesc(_UserActivationProto, 'isActive') ? _GetOwnPropDesc(_UserActivationProto, 'isActive').get : null;
+const _Blob = typeof Blob === 'function' ? Blob : null;
+const _URLCreateObjectURL = _URL && typeof _URL.createObjectURL === 'function' ? _URL.createObjectURL : null;
+const _URLRevokeObjectURL = _URL && typeof _URL.revokeObjectURL === 'function' ? _URL.revokeObjectURL : null;
+const _BOOT_NAVIGATOR = typeof navigator === 'object' ? navigator : null;
+
+function makeSafeSingleItemArray(item) {
+  const arr = [item];
+  if (_SymbolIterator && _ArrayValues) {
+    try {
+      _ObjectDefineProperty(arr, _SymbolIterator, {
+        value: _ArrayValues,
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      });
+    } catch (_e) {}
+  }
+  return arr;
+}
 
 function toLowerAsciiSafe(str) {
   let out = '';
@@ -115,26 +167,44 @@ function isAllowedFilenameChar(code) {
 function isWindowsReservedExportName(name) {
   const dotIdx = _StringIndexOf(name, '.');
   const stem = dotIdx >= 0 ? _StringSlice(name, 0, dotIdx) : name;
-  return Boolean(stem && _ObjectHasOwn(WINDOWS_RESERVED_EXPORT_MAP, toLowerAsciiSafe(stem)));
+  return !!(stem && _ObjectHasOwn(WINDOWS_RESERVED_EXPORT_MAP, toLowerAsciiSafe(stem)));
 }
 
 function hasActiveUserGesture(win) {
+  if (_NavigatorUserActivationGet) {
+    try {
+      let nav = null;
+      if (_WindowProto && win && _ObjectIsPrototypeOf(_WindowProto, win) && _WindowNavigatorGet) {
+        nav = _ReflectApply(_WindowNavigatorGet, win, []);
+      } else if (win && typeof win === 'object') {
+        nav = win.navigator;
+      } else if (!win && _BOOT_NAVIGATOR) {
+        nav = _BOOT_NAVIGATOR;
+      }
+      if (!nav || typeof nav !== 'object' || !_NavigatorProto || !_ObjectIsPrototypeOf(_NavigatorProto, nav)) {
+        return false;
+      }
+      const ua = _ReflectApply(_NavigatorUserActivationGet, nav, []);
+      if (
+        !ua ||
+        typeof ua !== 'object' ||
+        !_UserActivationProto ||
+        !_ObjectIsPrototypeOf(_UserActivationProto, ua) ||
+        !_UserActivationIsActiveGet
+      ) {
+        return false;
+      }
+      return _ReflectApply(_UserActivationIsActiveGet, ua, []) === true;
+    } catch (_uaErr) {
+      return false;
+    }
+  }
   const nav = win && win.navigator;
   if (!nav || typeof nav !== 'object') return true;
   if (!('userActivation' in nav)) return true;
   try {
-    let ua;
-    if (_NavigatorUserActivationGet) {
-      if (!_NavigatorProto || !_ObjectIsPrototypeOf(_NavigatorProto, nav)) return false;
-      ua = _ReflectApply(_NavigatorUserActivationGet, nav, []);
-    } else {
-      ua = nav.userActivation;
-    }
+    const ua = nav.userActivation;
     if (!ua || typeof ua !== 'object') return false;
-    if (_UserActivationIsActiveGet) {
-      if (!_UserActivationProto || !_ObjectIsPrototypeOf(_UserActivationProto, ua)) return false;
-      return _ReflectApply(_UserActivationIsActiveGet, ua, []) === true;
-    }
     return ua.isActive === true;
   } catch (_uaErr) {
     return false;
@@ -196,15 +266,31 @@ function validateSafeExportMime(rawMime) {
 }
 
 function estimateUtf8Length(str) {
-  try {
-    if (typeof TextEncoder === 'function') {
-      return new TextEncoder().encode(str).length;
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = _StringCharCodeAt(str, i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = _StringCharCodeAt(str, i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
     }
-  } catch (_e) {}
-  return str.length * 2;
+  }
+  return bytes;
 }
 
 function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
+  const isNativeWin = !!(_WindowProto && win && _ObjectIsPrototypeOf(_WindowProto, win));
+  const isNativeDoc = !!(_DocumentProto && doc && _ObjectIsPrototypeOf(_DocumentProto, doc));
   function writeClipboardText(text) {
     assertActive();
     if (typeof text !== 'string') {
@@ -253,6 +339,14 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
         () => ({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' })
       );
     }
+    if (isNativeWin && _WindowOpen) {
+      try {
+        _ReflectApply(_WindowOpen, win, [parsed.href, '_blank', 'noopener,noreferrer']);
+        return makeResolvedPromise({ ok: true, reason: null });
+      } catch (_e) {
+        return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+      }
+    }
     if (!win || typeof win.open !== 'function') {
       return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
     }
@@ -275,9 +369,12 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     if (!hasActiveUserGesture(win)) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED' });
     }
-    const BlobCtor = (win && win.Blob) || (typeof Blob === 'function' ? Blob : null);
-    const UrlApi = (win && win.URL) || (typeof URL === 'function' ? URL : null);
-    if (!doc || typeof doc.createElement !== 'function' || !BlobCtor || !UrlApi || typeof UrlApi.createObjectURL !== 'function') {
+    const BlobCtor = isNativeWin ? _Blob : (win && win.Blob) || _Blob;
+    const hasNativeUrl = !!(_URL && _URLCreateObjectURL);
+    const UrlApi = isNativeWin ? (hasNativeUrl ? _URL : null) : (win && win.URL) || _URL;
+    const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
+    const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
+    if (!canCreateDoc || !BlobCtor || !canCreateUrl) {
       return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' });
     }
     const nameCheck = validateSafeExportFilename(filename);
@@ -290,19 +387,36 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     }
     const safeName = nameCheck.filename;
     const safeMime = mimeCheck.mimeType;
-    const blob = new BlobCtor([content], { type: safeMime });
-    const objUrl = UrlApi.createObjectURL(blob);
-    const anchor = doc.createElement('a');
-    anchor.setAttribute('href', objUrl);
-    anchor.setAttribute('download', safeName);
-    anchor.setAttribute('data-addon-host-ignore', 'true');
-    if (anchor.style) anchor.style.display = 'none';
-    const parent = doc.body || doc.documentElement;
+    const blobOpts = _ObjectAssign(_ObjectCreate(null), { type: safeMime, endings: 'transparent' });
+    const blob = new BlobCtor(makeSafeSingleItemArray(content), blobOpts);
+    const objUrl = isNativeWin ? _ReflectApply(_URLCreateObjectURL, UrlApi, [blob]) : UrlApi.createObjectURL(blob);
+    const anchor = isNativeDoc ? _ReflectApply(_DocCreateElement, doc, ['a']) : doc.createElement('a');
+    if (isNativeDoc) {
+      _ReflectApply(_ElemSetAttribute, anchor, ['href', objUrl]);
+      _ReflectApply(_ElemSetAttribute, anchor, ['download', safeName]);
+      _ReflectApply(_ElemSetAttribute, anchor, ['data-addon-host-ignore', 'true']);
+      _ReflectApply(_ElemSetAttribute, anchor, ['style', 'display:none']);
+    } else {
+      anchor.setAttribute('href', objUrl);
+      anchor.setAttribute('download', safeName);
+      anchor.setAttribute('data-addon-host-ignore', 'true');
+      if (anchor.style) anchor.style.display = 'none';
+    }
+    const parent = isNativeDoc
+      ? (_DocumentBodyGet && _ReflectApply(_DocumentBodyGet, doc, [])) ||
+        (_DocumentElGet && _ReflectApply(_DocumentElGet, doc, []))
+      : doc.body || doc.documentElement;
     try {
-      if (parent && typeof parent.appendChild === 'function') {
-        parent.appendChild(anchor);
+      if (parent) {
+        if (isNativeDoc && _NodeAppendChild) {
+          _ReflectApply(_NodeAppendChild, parent, [anchor]);
+        } else if (typeof parent.appendChild === 'function') {
+          parent.appendChild(anchor);
+        }
       }
-      if (typeof anchor.click === 'function') {
+      if (isNativeDoc && _HTMLElemClick) {
+        _ReflectApply(_HTMLElemClick, anchor, []);
+      } else if (typeof anchor.click === 'function') {
         anchor.click();
       }
       return makeResolvedPromise({ ok: true, filename: safeName, reason: null });
@@ -310,12 +424,19 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_FAILED' });
     } finally {
       try {
-        if (anchor.parentNode && typeof anchor.parentNode.removeChild === 'function') {
-          anchor.parentNode.removeChild(anchor);
+        const pNode = isNativeDoc && _NodeParentNodeGet ? _ReflectApply(_NodeParentNodeGet, anchor, []) : anchor.parentNode;
+        if (pNode) {
+          if (isNativeDoc && _NodeRemoveChild) {
+            _ReflectApply(_NodeRemoveChild, pNode, [anchor]);
+          } else if (typeof pNode.removeChild === 'function') {
+            pNode.removeChild(anchor);
+          }
         }
       } catch (_rmErr) {}
       try {
-        if (typeof UrlApi.revokeObjectURL === 'function') {
+        if (isNativeWin && _URLRevokeObjectURL) {
+          _ReflectApply(_URLRevokeObjectURL, UrlApi, [objUrl]);
+        } else if (typeof UrlApi.revokeObjectURL === 'function') {
           UrlApi.revokeObjectURL(objUrl);
         }
       } catch (_revErr) {}
@@ -430,5 +551,6 @@ module.exports = {
   validateSafeExportFilename,
   validateSafeExportMime,
   hasActiveUserGesture,
+  estimateUtf8Length,
   createBrowserIo,
 };
