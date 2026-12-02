@@ -375,11 +375,17 @@ function releaseMountedPlugins(docEl, pluginIds) {
 const DRAWER_COPY = Object.freeze({
   en: Object.freeze({
     pillLabel: 'Addons',
+    profilePrefix: 'profile',
     tabs: Object.freeze({
       addons: 'Addons',
       settings: 'Settings Tabs',
       errors: 'Diagnostics',
       bridge: 'Host Bridge',
+    }),
+    empty: Object.freeze({
+      addons: 'No addons packed in this remote bundle. Install modular addon Userscripts or run addon-host --build-remote.',
+      settings: 'No plugin settings tabs registered.',
+      errors: 'No runtime errors recorded.',
     }),
     close: 'Close',
     dockTitle: 'Status & Widgets',
@@ -388,14 +394,48 @@ const DRAWER_COPY = Object.freeze({
     showPill: 'Show Floating Button',
     hidePill: 'Hide Floating Button',
     floatingBtnLabel: 'Floating Button',
+    status: Object.freeze({
+      active: 'active',
+      failed: 'failed',
+      disabled: 'disabled',
+    }),
+    skippedPrefix: 'skipped',
+    openTab: 'Open',
+    netConsent: Object.freeze({
+      title: 'Allowed HTTPS Hosts (User Consent)',
+      empty: 'No user-approved HTTPS hosts yet (default-deny).',
+      approve: 'Approve',
+      revokePrefix: 'Revoke',
+    }),
+    bridge: Object.freeze({
+      title: 'Native Host Bridge',
+      connected: 'Connected',
+      disconnected: 'Disconnected',
+      hostPrefix: 'host',
+      hint: 'Paste the Pairing Code from Desktop Settings -> Addon Manager -> Remote Host Bridge. All plugins automatically share this single authenticated connection.',
+      pairingLabel: 'Pairing Code (Recommended)',
+      connect: 'Connect',
+      manualSummary: 'Manual URL & Token',
+      urlPlaceholder: 'http://127.0.0.1:19384 or https://...',
+      tokenPlaceholder: 'Bearer token (64 hex chars)',
+      connectManual: 'Connect Manually',
+      testConnection: 'Test Connection',
+      disconnect: 'Disconnect',
+    }),
   }),
   ko: Object.freeze({
     pillLabel: 'Addons',
+    profilePrefix: '프로필',
     tabs: Object.freeze({
-      addons: 'Addons',
-      settings: 'Settings Tabs',
-      errors: 'Diagnostics',
-      bridge: 'Host Bridge',
+      addons: '애드온',
+      settings: '설정 탭',
+      errors: '진단',
+      bridge: '호스트 브리지',
+    }),
+    empty: Object.freeze({
+      addons: '원격 번들에 포함된 애드온이 없습니다. 모듈형 애드온 유저스크립트를 설치하거나 addon-host --build-remote를 실행하세요.',
+      settings: '등록된 플러그인 설정 탭이 없습니다.',
+      errors: '기록된 런타임 오류가 없습니다.',
     }),
     close: '닫기',
     dockTitle: '상태바 · 위젯',
@@ -404,6 +444,34 @@ const DRAWER_COPY = Object.freeze({
     showPill: '플로팅 버튼 표시',
     hidePill: '플로팅 버튼 숨김',
     floatingBtnLabel: '플로팅 버튼',
+    status: Object.freeze({
+      active: '활성',
+      failed: '실패',
+      disabled: '비활성',
+    }),
+    skippedPrefix: '생략됨',
+    openTab: '열기',
+    netConsent: Object.freeze({
+      title: '허용된 HTTPS 호스트 (사용자 동의)',
+      empty: '사용자 승인된 HTTPS 호스트가 아직 없습니다 (기본 차단).',
+      approve: '승인',
+      revokePrefix: '허용 해제',
+    }),
+    bridge: Object.freeze({
+      title: '네이티브 호스트 브리지',
+      connected: '연결됨',
+      disconnected: '연결 안 됨',
+      hostPrefix: '호스트',
+      hint: '데스크톱 설정 → 애드온 관리 → 원격 호스트 브리지에서 페어링 코드를 복사해 붙여넣으세요. 모든 플러그인이 이 단일 인증 연결을 공유합니다.',
+      pairingLabel: '페어링 코드 (권장)',
+      connect: '연결',
+      manualSummary: '수동 URL 및 토큰',
+      urlPlaceholder: 'http://127.0.0.1:19384 또는 https://...',
+      tokenPlaceholder: 'Bearer 토큰 (64자리 16진수)',
+      connectManual: '수동 연결',
+      testConnection: '연결 테스트',
+      disconnect: '연결 해제',
+    }),
   }),
 });
 
@@ -1199,7 +1267,10 @@ function syncDrawerShellSummary(shadowRoot, hostEl = null) {
   }
 }
 
-function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, netConsent = null) {
+function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, netConsent = null, copy = DRAWER_COPY.en) {
+  const statusCopy = (copy && copy.status) || DRAWER_COPY.en.status;
+  const skippedPrefix = (copy && copy.skippedPrefix) || 'skipped';
+  const netCopy = (copy && copy.netConsent) || DRAWER_COPY.en.netConsent;
   clearChildrenSafe(container);
   const actionsByPlugin = new Map();
   for (let i = 0; i < hostActions.length; i += 1) {
@@ -1218,13 +1289,13 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
         doc,
         'span',
         { class: item.status === 'active' ? 'rah-status-ok' : 'rah-status-err' },
-        item.status
+        statusCopy[item.status] || item.status
       )
     );
     card.appendChild(row);
     const subText = item.error
       ? `${item.pluginId} · ${item.trustLevel} · ${item.error}`
-      : `${item.pluginId} · ${item.trustLevel}${item.skippedCapabilities.length ? ` · skipped: ${item.skippedCapabilities.join(',')}` : ''}`;
+      : `${item.pluginId} · ${item.trustLevel}${item.skippedCapabilities.length ? ` · ${skippedPrefix}: ${item.skippedCapabilities.join(',')}` : ''}`;
     card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta' }, subText));
 
     const pluginActs = actionsByPlugin.get(item.pluginId) || [];
@@ -1268,7 +1339,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
         class: 'rah-net-box',
         'data-rah-net-consent-plugin': item.pluginId,
       });
-      netBox.appendChild(createElementSafe(doc, 'div', { class: 'rah-net-title' }, 'Allowed HTTPS Hosts (User Consent)'));
+      netBox.appendChild(createElementSafe(doc, 'div', { class: 'rah-net-title' }, netCopy.title));
       const approvedHosts = netConsent.listHosts(item.pluginId);
       if (approvedHosts.length > 0) {
         const chips = createElementSafe(doc, 'div', { class: 'rah-net-chips' });
@@ -1282,7 +1353,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
             {
               type: 'button',
               class: 'rah-net-chip-del',
-              'aria-label': `Revoke ${hostName}`,
+              'aria-label': `${netCopy.revokePrefix} ${hostName}`,
               'data-rah-net-remove-host': hostName,
             },
             '×'
@@ -1298,7 +1369,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
         netBox.appendChild(chips);
       } else {
         netBox.appendChild(
-          createElementSafe(doc, 'div', { class: 'rah-meta' }, 'No user-approved HTTPS hosts yet (default-deny).')
+          createElementSafe(doc, 'div', { class: 'rah-meta' }, netCopy.empty)
         );
       }
 
@@ -1318,7 +1389,7 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
           class: 'rah-btn',
           'data-rah-net-add': item.pluginId,
         },
-        'Approve'
+        netCopy.approve
       );
       const errLine = createElementSafe(doc, 'div', { class: 'rah-net-err', hidden: 'true' });
       addBtn.addEventListener('click', (ev) => {
@@ -1346,7 +1417,8 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
   }
 }
 
-function renderSettingsTabCardList(doc, container, settingsTabs, onSelectSettingsTab, onSelectedOk, onSelectedFail) {
+function renderSettingsTabCardList(doc, container, settingsTabs, onSelectSettingsTab, onSelectedOk, onSelectedFail, copy = DRAWER_COPY.en) {
+  const openLabel = (copy && copy.openTab) || 'Open';
   clearChildrenSafe(container);
   for (let i = 0; i < settingsTabs.length; i += 1) {
     const tab = settingsTabs[i];
@@ -1364,7 +1436,7 @@ function renderSettingsTabCardList(doc, container, settingsTabs, onSelectSetting
     const row = createElementSafe(doc, 'div', { class: 'rah-card-row' });
     row.appendChild(createElementSafe(doc, 'strong', { class: 'rah-tab-label' }, tab.label || tab.tabId));
     row.appendChild(
-      createElementSafe(doc, 'span', { class: canSelect ? 'rah-open-pill' : 'rah-meta' }, canSelect ? 'Open' : tab.pluginId)
+      createElementSafe(doc, 'span', { class: canSelect ? 'rah-open-pill' : 'rah-meta' }, canSelect ? openLabel : tab.pluginId)
     );
     card.appendChild(row);
     card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta' }, `${tab.pluginId} · ${tab.tabId}`));
@@ -1428,13 +1500,14 @@ function runBridgePingCall(testBtn, controls, onUpdated) {
   invokePromiseSafe(() => controls.ping(), finishPing, finishPing);
 }
 
-function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated) {
+function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated, copy = DRAWER_COPY.en) {
+  const bCopy = (copy && copy.bridge) || DRAWER_COPY.en.bridge;
   clearChildrenSafe(container);
   const st = bridgeStatus && typeof bridgeStatus === 'object' ? bridgeStatus : { configured: false, connected: false };
   const card = createElementSafe(doc, 'div', { class: 'rah-card', 'data-rah-bridge-card': '1' });
 
   const head = createElementSafe(doc, 'div', { class: 'rah-card-row' });
-  head.appendChild(createElementSafe(doc, 'strong', null, 'Native Host Bridge'));
+  head.appendChild(createElementSafe(doc, 'strong', null, bCopy.title));
   head.appendChild(
     createElementSafe(
       doc,
@@ -1443,13 +1516,13 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         class: st.connected ? 'rah-status-ok' : 'rah-meta',
         'data-rah-bridge-status': st.connected ? 'connected' : 'disconnected',
       },
-      st.connected ? 'Connected' : 'Disconnected'
+      st.connected ? bCopy.connected : bCopy.disconnected
     )
   );
   card.appendChild(head);
 
   if (st.connected && st.baseUrl) {
-    const infoText = `${st.baseUrl}${st.hostVersion ? ` · host v${st.hostVersion}` : ''}${st.buildSha8 ? ` (${st.buildSha8})` : ''}`;
+    const infoText = `${st.baseUrl}${st.hostVersion ? ` · ${bCopy.hostPrefix} v${st.hostVersion}` : ''}${st.buildSha8 ? ` (${st.buildSha8})` : ''}`;
     card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta', 'data-rah-bridge-url': st.baseUrl }, infoText));
   } else {
     card.appendChild(
@@ -1457,7 +1530,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         doc,
         'div',
         { class: 'rah-meta' },
-        'Paste the Pairing Code from Desktop Settings -> Addon Manager -> Remote Host Bridge. All plugins automatically share this single authenticated connection.'
+        bCopy.hint
       )
     );
   }
@@ -1469,7 +1542,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
   }, st.lastError || '');
 
   if (controls && typeof controls.connect === 'function') {
-    const pairLabel = createElementSafe(doc, 'div', { class: 'rah-net-title' }, 'Pairing Code (Recommended)');
+    const pairLabel = createElementSafe(doc, 'div', { class: 'rah-net-title' }, bCopy.pairingLabel);
     card.appendChild(pairLabel);
 
     const pairRow = createElementSafe(doc, 'div', { class: 'rah-net-form' });
@@ -1488,7 +1561,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         class: 'rah-btn',
         'data-rah-bridge-connect': '1',
       },
-      'Connect'
+      bCopy.connect
     );
     connectBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
@@ -1505,11 +1578,11 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
     card.appendChild(pairRow);
 
     const manualBox = createElementSafe(doc, 'details', { class: 'rah-net-box' });
-    manualBox.appendChild(createElementSafe(doc, 'summary', { class: 'rah-net-title' }, 'Manual URL & Token'));
+    manualBox.appendChild(createElementSafe(doc, 'summary', { class: 'rah-net-title' }, bCopy.manualSummary));
     const urlInput = createElementSafe(doc, 'input', {
       type: 'url',
       class: 'rah-net-input',
-      placeholder: 'http://127.0.0.1:19384 or https://...',
+      placeholder: bCopy.urlPlaceholder,
       'aria-label': 'Native Host Bridge URL',
       'data-rah-bridge-url-input': '1',
       value: st.baseUrl || '',
@@ -1517,7 +1590,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
     const tokInput = createElementSafe(doc, 'input', {
       type: 'password',
       class: 'rah-net-input',
-      placeholder: 'Bearer token (64 hex chars)',
+      placeholder: bCopy.tokenPlaceholder,
       'aria-label': 'Native Host Bridge Token',
       'data-rah-bridge-token-input': '1',
     });
@@ -1529,7 +1602,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
         class: 'rah-btn',
         'data-rah-bridge-manual-connect': '1',
       },
-      'Connect Manually'
+      bCopy.connectManual
     );
     manualBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
@@ -1549,7 +1622,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
           doc,
           'button',
           { type: 'button', class: 'rah-btn rah-action-btn', 'data-rah-bridge-test': '1' },
-          'Test Connection'
+          bCopy.testConnection
         );
         testBtn.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
@@ -1562,7 +1635,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated)
           doc,
           'button',
           { type: 'button', class: 'rah-btn rah-action-btn', 'data-rah-bridge-disconnect': '1' },
-          'Disconnect'
+          bCopy.disconnect
         );
         discBtn.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
@@ -1760,6 +1833,7 @@ function createHostDrawerUi({
         type: 'button',
         class: 'rah-tab',
         role: 'tab',
+        'data-rah-tab': def.id,
         'aria-selected': def.id === activeTab ? 'true' : 'false',
       },
       def.label
@@ -1949,20 +2023,62 @@ function createHostDrawerUi({
     setTextSafe(pillVisBtn, isPillHiddenNow() ? copy.showPill : copy.hidePill);
   }
 
-  function pickSettingsNavTemplate(sidebar) {
-    if (!settingsUi || !settingsUi.navItemSelector || !sidebar || typeof sidebar.querySelectorAll !== 'function') {
-      return null;
+  function queryFilteredNavItems(root) {
+    if (!settingsUi || !settingsUi.navItemSelector || !root || typeof root.querySelectorAll !== 'function') {
+      return [];
     }
-    let candidates = [];
+    let raw = [];
     try {
-      candidates = Array.from(sidebar.querySelectorAll(settingsUi.navItemSelector) || []);
+      raw = Array.from(root.querySelectorAll(settingsUi.navItemSelector) || []);
     } catch (_selErr) {
-      return null;
+      return [];
     }
+    const excluded = new Set();
+    if (settingsUi.excludeNavItemSelector) {
+      try {
+        const exList = root.querySelectorAll(settingsUi.excludeNavItemSelector) || [];
+        for (let i = 0; i < exList.length; i += 1) excluded.add(exList[i]);
+      } catch (_exErr) {}
+    }
+    return raw.filter((el) => el && !excluded.has(el));
+  }
+
+  function pickSettingsNavTemplate(sidebar) {
+    const candidates = queryFilteredNavItems(sidebar);
     if (candidates.length === 0) return null;
     if (candidates.length === 1) return candidates[0];
     // Prefer a sibling nav item (index 1 is normally unselected when General is open).
     return candidates[1] || candidates[0];
+  }
+
+  function extractTemplateParts(templateBtn) {
+    if (!templateBtn) return { spanClass: '', chevronSvg: null };
+    let spanClass = '';
+    const children = templateBtn.children || templateBtn.childNodes || [];
+    for (let i = 0; i < children.length; i += 1) {
+      const ch = children[i];
+      if (!ch || ch.nodeType !== 1) continue;
+      if (String(ch.tagName || '').toUpperCase() === 'SPAN' && typeof ch.className === 'string' && ch.className.trim()) {
+        spanClass = ch.className.trim();
+        break;
+      }
+    }
+    let chevronSvg = null;
+    if (typeof templateBtn.querySelector === 'function') {
+      try {
+        chevronSvg = templateBtn.querySelector('svg');
+      } catch (_qErr) {}
+    }
+    if (!chevronSvg) {
+      for (let i = 0; i < children.length; i += 1) {
+        const ch = children[i];
+        if (ch && ch.nodeType === 1 && String(ch.tagName || '').toUpperCase() === 'SVG') {
+          chevronSvg = ch;
+          break;
+        }
+      }
+    }
+    return { spanClass, chevronSvg };
   }
 
   function syncSettingsNavEntry(activeLoc, activeCount, totalCount) {
@@ -1984,17 +2100,26 @@ function createHostDrawerUi({
         sidebar = doc.querySelector(settingsUi.sidebarSelector);
       } catch (_selErr) {}
     }
+    let directTemplateBtn = null;
+    if (!sidebar && settingsUi.navItemSelector) {
+      const mobileItems = queryFilteredNavItems(dialog || doc);
+      if (mobileItems.length > 0) {
+        directTemplateBtn = mobileItems[mobileItems.length - 1];
+        sidebar = directTemplateBtn.parentElement || null;
+      }
+    }
     if (!sidebar) return false;
     hasDetectedNativeSettingsHost = true;
 
     const existingBtn =
       typeof sidebar.querySelector === 'function' ? sidebar.querySelector('[data-rah-settings-nav="1"]') : null;
     if (!existingBtn) {
-      const templateBtn = pickSettingsNavTemplate(sidebar);
+      const templateBtn = directTemplateBtn || pickSettingsNavTemplate(sidebar);
       const navClass =
         templateBtn && typeof templateBtn.className === 'string' && templateBtn.className.trim()
           ? templateBtn.className.trim()
           : '';
+      const { spanClass, chevronSvg } = extractTemplateParts(templateBtn);
       const navBtn = createElementSafe(doc, 'button', {
         type: 'button',
         class: navClass,
@@ -2019,7 +2144,12 @@ function createHostDrawerUi({
           navBtn.style.textAlign = 'left';
         }
       }
-      const labelSpan = createElementSafe(doc, 'span', { 'data-rah-settings-nav-label': '1' }, '');
+      const labelSpan = createElementSafe(
+        doc,
+        'span',
+        { ...(spanClass ? { class: spanClass } : {}), 'data-rah-settings-nav-label': '1' },
+        ''
+      );
       const badgeSpan = createElementSafe(doc, 'span', { 'data-rah-settings-nav-badge': '1' }, '');
       if (badgeSpan.style) {
         badgeSpan.style.fontSize = '11px';
@@ -2030,32 +2160,48 @@ function createHostDrawerUi({
       }
       navBtn.appendChild(labelSpan);
       navBtn.appendChild(badgeSpan);
+      if (chevronSvg && typeof chevronSvg.cloneNode === 'function') {
+        try {
+          const chevronClone = chevronSvg.cloneNode(true);
+          if (chevronClone) navBtn.appendChild(chevronClone);
+        } catch (_cloneErr) {}
+      }
       navBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
         setOpen(true);
       });
 
       const templateParent = templateBtn ? templateBtn.parentElement : null;
-      const listContainer =
-        templateParent && templateParent.parentElement && typeof templateParent.parentElement.appendChild === 'function'
-          ? templateParent.parentElement
-          : sidebar;
-      let nodeToAppend = navBtn;
-      if (listContainer !== sidebar && templateParent && typeof templateParent.className === 'string' && templateParent.className.trim()) {
-        const wrapDiv = createElementSafe(doc, 'div', {
-          class: templateParent.className.trim(),
-          'data-rah-settings-nav-wrap': '1',
-          'data-addon-host-ignore': 'true',
-          'data-addon-host-no-translate': 'true',
-          translate: 'no',
-        });
-        wrapDiv.appendChild(navBtn);
-        nodeToAppend = wrapDiv;
+      let outerInserted = navBtn;
+      if (directTemplateBtn && templateParent === sidebar) {
+        if (directTemplateBtn.nextSibling && typeof sidebar.insertBefore === 'function') {
+          sidebar.insertBefore(navBtn, directTemplateBtn.nextSibling);
+        } else if (typeof sidebar.appendChild === 'function') {
+          sidebar.appendChild(navBtn);
+        }
+      } else {
+        const listContainer =
+          templateParent && templateParent.parentElement && typeof templateParent.parentElement.appendChild === 'function'
+            ? templateParent.parentElement
+            : sidebar;
+        let nodeToAppend = navBtn;
+        if (listContainer !== sidebar && templateParent && typeof templateParent.className === 'string' && templateParent.className.trim()) {
+          const wrapDiv = createElementSafe(doc, 'div', {
+            class: templateParent.className.trim(),
+            'data-rah-settings-nav-wrap': '1',
+            'data-addon-host-ignore': 'true',
+            'data-addon-host-no-translate': 'true',
+            translate: 'no',
+          });
+          wrapDiv.appendChild(navBtn);
+          nodeToAppend = wrapDiv;
+        }
+        if (typeof listContainer.appendChild === 'function') {
+          listContainer.appendChild(nodeToAppend);
+        }
+        outerInserted = nodeToAppend;
       }
-      if (typeof listContainer.appendChild === 'function') {
-        listContainer.appendChild(nodeToAppend);
-      }
-      injectedSettingsNavWrap = nodeToAppend;
+      injectedSettingsNavWrap = outerInserted;
       injectedSettingsNavBtn = navBtn;
       injectedSettingsNavLabelEl = labelSpan;
       injectedSettingsNavBadgeEl = badgeSpan;
@@ -2243,6 +2389,7 @@ function createHostDrawerUi({
     const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
 
     setTextSafe(labelEl, copy.pillLabel);
+    setTextSafe(metaEl, `${copy.profilePrefix || 'profile'}: ${profile.id}`);
     setTextSafe(closeBtn, copy.close);
     setTextSafe(dockTitleEl, copy.dockTitle);
     setTextSafe(dockPinBtn, dockMode === 'pinned' ? copy.dockInDrawer : copy.pinToBottom);
@@ -2257,6 +2404,9 @@ function createHostDrawerUi({
       btn.setAttribute('aria-selected', id === activeTab ? 'true' : 'false');
       const ref = paneRefs.get(id);
       if (ref) {
+        if (ref.emptyEl && copy.empty && copy.empty[id]) {
+          setTextSafe(ref.emptyEl, copy.empty[id]);
+        }
         if (id === activeTab) {
           ref.paneEl.removeAttribute('hidden');
         } else {
@@ -2279,7 +2429,8 @@ function createHostDrawerUi({
       Array.isArray(state.hostActions) ? state.hostActions : [],
       onInvokeHostAction,
       render,
-      netConsent
+      netConsent,
+      copy
     );
     renderSettingsTabCardList(
       doc,
@@ -2287,11 +2438,12 @@ function createHostDrawerUi({
       Array.isArray(state.settingsTabs) ? state.settingsTabs : [],
       onSelectSettingsTab,
       () => setOpen(false),
-      render
+      render,
+      copy
     );
     renderErrorCardList(doc, errorsPane.primaryItems, Array.isArray(state.errors) ? state.errors : []);
     if (bridgePane) {
-      renderHostBridgePane(doc, bridgePane.primaryItems, state.remoteBridge, remoteBridgeControls, render);
+      renderHostBridgePane(doc, bridgePane.primaryItems, state.remoteBridge, remoteBridgeControls, render, copy);
       if (bridgePane.emptyEl) bridgePane.emptyEl.setAttribute('hidden', 'true');
     }
     syncDrawerShellSummary(shadowRoot, hostEl);

@@ -562,6 +562,7 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
     remoteController = bootRes.controller;
     assert.ok(remoteController);
     assert.ok(pluginCtx);
+    remoteController.setHostLocale('en');
 
     // Drawer keeps existing tab order: [Addons(0), Settings Tabs(1), Diagnostics(2), Host Bridge(3)]
     // W6-04: Default drawerShadowMode is 'closed' (host.shadowRoot === null); inspect via controller.drawerUi.shadowRoot.

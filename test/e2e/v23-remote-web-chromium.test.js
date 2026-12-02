@@ -1615,3 +1615,265 @@ app.whenReady().then(async () => {
     }
   }
 );
+
+test(
+  'TC-V380-MOBILE-SHEET-E2E (Real Chromium 390x844): tall v3 modal fits above bottom without clipping/title squish, mobile Settings sheet injects Addon Manager after Provide Feedback, and drawer renders full Korean copy',
+  { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
+  () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v380-mob-sheet-'));
+    try {
+      const runnerPath = path.join(tmpDir, 'chromium-v380-mobile-sheet-runner.cjs');
+      fs.writeFileSync(
+        runnerPath,
+        `'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow } = require('electron');
+const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require(${JSON.stringify(path.resolve(__dirname, '../../src/profiles/antigravity-remote-web'))});
+const { buildHostLibrarySource } = require(${JSON.stringify(path.resolve(__dirname, '../../scripts/build-remote'))});
+
+app.commandLine.appendSwitch('no-sandbox');
+app.commandLine.appendSwitch('disable-gpu');
+app.commandLine.appendSwitch('disable-dev-shm-usage');
+
+${CLICK_SHADOW_TRUSTED_HELPER}
+
+function startMobileSettingsSheetServer() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((_req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': [
+          "require-trusted-types-for 'script'; report-uri /_/csp",
+          "script-src 'nonce-v380Sheet' 'unsafe-inline'; object-src 'none'; base-uri 'self'",
+          "script-src 'nonce-v380Sheet' 'strict-dynamic' https:; object-src 'none'",
+        ],
+      });
+      res.end([
+        '<!doctype html><html lang="ko"><head><meta name="viewport" content="width=device-width,initial-scale=1">',
+        '<style>',
+        '*{box-sizing:border-box}html,body{margin:0;padding:0;height:100%;background:#121316;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif}',
+        'header{position:fixed;top:0;left:0;right:0;height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:#181a1f;border-bottom:1px solid #262930;z-index:10}',
+        'main{position:fixed;top:48px;left:0;right:0;bottom:0;overflow:auto;padding:16px}',
+        '#mob-sheet{position:fixed;left:0;right:0;bottom:0;top:52px;background:#181a1f;border-top-left-radius:16px;border-top-right-radius:16px;display:none;flex-direction:column;z-index:1000}',
+        '#mob-sheet.open{display:flex}',
+        '.sheet-list{flex:1;overflow-y:auto;padding:8px 0;display:flex;flex-direction:column;gap:2px}',
+        '.nav-row-btn{display:flex;align-items:center;gap:6px;margin:0 4px;padding:10px 12px;border-radius:8px;border:none;background:transparent;color:#f3f4f6;text-align:left;cursor:pointer;font-size:14px}',
+        '.nav-span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.sheet-footer{border-top:1px solid #262930;padding:4px}',
+        '</style>',
+        '<script nonce="v380Sheet">window["ppConfig"]={productName:"GoogleAntigravity",sealIsEnforced:true,deleteIsEnforced:true};</script>',
+        '</head><body>',
+        '<header><span>노트북</span><button id="open-mob-settings" type="button">⚙</button></header>',
+        '<main><div data-testid="conversation-view">Mobile workspace content</div></main>',
+        '<div id="mob-sheet" role="dialog" class="mobile-sheet">',
+        '  <div class="sheet-list" id="mob-sheet-list">',
+        '    <div style="padding:12px 16px 4px;color:#9ca3af;font-size:13px">설정</div>',
+        '    <button type="button" data-testid="settings-nav-item-General" class="nav-row-btn"><span class="nav-span">일반</span><svg width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M9 6l6 6-6 6"/></svg></button>',
+        '    <button type="button" data-testid="settings-nav-item-Provide Feedback" class="nav-row-btn"><span class="nav-span">피드백 보내기</span><svg width="20" height="20" viewBox="0 0 24 24"><path fill="currentColor" d="M9 6l6 6-6 6"/></svg></button>',
+        '  </div>',
+        '  <div class="sheet-footer" id="mob-sheet-footer">',
+        '    <button type="button" data-testid="settings-nav-item-Account" class="nav-row-btn"><span class="nav-span">계정</span></button>',
+        '  </div>',
+        '</div>',
+        '<script nonce="v380Sheet">',
+        'document.getElementById("open-mob-settings").addEventListener("click", () => { document.getElementById("mob-sheet").classList.add("open"); });',
+        '</script>',
+        '</body></html>'
+      ].join(''));
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      resolve({ srv, origin: 'http://127.0.0.1:' + addr.port });
+    });
+  });
+}
+
+async function saveShot(win, shotDir, fileName) {
+  if (!shotDir) return;
+  fs.mkdirSync(shotDir, { recursive: true });
+  const img = await win.webContents.capturePage();
+  fs.writeFileSync(path.join(shotDir, fileName), img.toPNG());
+}
+
+app.whenReady().then(async () => {
+  const target = await startMobileSettingsSheetServer();
+  const shotDir = process.env.EXTENRA_V380_SHOT_DIR || '';
+  const win = new BrowserWindow({
+    show: false,
+    width: 390,
+    height: 844,
+    useContentSize: true,
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  const consoleErrors = [];
+  win.webContents.on('console-message', (_ev, level, message) => {
+    if (level >= 2) consoleErrors.push(String(message));
+  });
+  try {
+    await win.loadURL(target.origin + '/web/2.36.0/?iframe=true');
+    if (shotDir) {
+      win.showInactive();
+      win.webContents.focus();
+      await new Promise((r) => setTimeout(r, 140));
+    } else {
+      await ensureInputReady(win);
+    }
+
+    const hostLibCode = buildHostLibrarySource({
+      profile: { ...ANTIGRAVITY_REMOTE_WEB_PROFILE, allowedOrigins: [target.origin] },
+      allowLoopbackHttp: true,
+    });
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: hostLibCode }]);
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(async () => {
+        const rt = globalThis.__addonHostRemoteRuntime;
+        rt.registerAddon({
+          pluginMeta: {
+            pluginId: 'ko-modal-e2e',
+            displayName: 'Antigravity Korean Thought & UI Translator',
+            version: '3.4.3',
+            apiVersion: 3,
+            sourceSchemaVersion: 3,
+            trustLevel: 'restricted',
+            capabilities: ['renderer'],
+            permissions: {},
+          },
+          run(ctx) {
+            const modal = ctx.ui.openModal({
+              title: '한국어 번역 설정',
+              placement: { zone: 'surface-center', width: 516 },
+            });
+            const card = document.createElement('div');
+            card.style.cssText = 'display:flex;flex-direction:column;gap:12px;color:#e5e7eb;font-size:13px';
+            for (let i = 1; i <= 8; i += 1) {
+              const box = document.createElement('div');
+              box.style.cssText = 'padding:28px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04)';
+              box.textContent = '설정 섹션 ' + i;
+              card.appendChild(box);
+            }
+            const foot = document.createElement('div');
+            foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding-top:4px';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.textContent = '취소';
+            const saveBtn = document.createElement('button');
+            saveBtn.id = 'e2e-save-btn';
+            saveBtn.type = 'button';
+            saveBtn.textContent = '저장 및 적용';
+            saveBtn.style.cssText = 'padding:8px 14px;border-radius:8px;background:#2563eb;color:#fff;border:none';
+            foot.appendChild(cancelBtn);
+            foot.appendChild(saveBtn);
+            card.appendChild(foot);
+            modal.bodyEl.appendChild(card);
+            modal.reposition();
+            globalThis.__e2eCloseModal = () => modal.close();
+          },
+        });
+        const boot = await rt.bootRemoteWebHost({ packedAddons: [] });
+        if (boot && boot.controller) boot.controller.setHostLocale('ko');
+      })();\`,
+    }]);
+    await new Promise((r) => setTimeout(r, 180));
+
+    const modalCheck = await win.webContents.executeJavaScript(\`(() => {
+      const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+      const dRect = dlg ? dlg.getBoundingClientRect() : null;
+      const sh = dlg ? dlg.firstElementChild : null;
+      const sr = sh ? sh.shadowRoot : null;
+      const titleEl = sr ? sr.querySelector('.ag-ui-title') : null;
+      const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
+      const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
+      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+      const saveBtn = sr ? sr.getElementById('e2e-save-btn') : null;
+      const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
+      return {
+        dialogBottom: dRect ? dRect.bottom : -1,
+        dialogTop: dRect ? dRect.top : -1,
+        titleText: titleEl ? titleEl.textContent : '',
+        titleWidth: tRect ? tRect.width : 0,
+        saveBottom: sRect ? sRect.bottom : -1,
+      };
+    })()\`);
+    await saveShot(win, shotDir, 'modal-mobile-fit.png');
+
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: 'if (typeof globalThis.__e2eCloseModal === "function") globalThis.__e2eCloseModal();',
+    }]);
+    await win.webContents.executeJavaScript('document.getElementById("open-mob-settings").click();');
+    await new Promise((r) => setTimeout(r, 180));
+
+    const sheetCheck = await win.webContents.executeJavaScript(\`(() => {
+      const list = document.getElementById('mob-sheet-list');
+      const footer = document.getElementById('mob-sheet-footer');
+      const navBtn = list ? list.querySelector('[data-rah-settings-nav="1"]') : null;
+      const r = navBtn ? navBtn.getBoundingClientRect() : null;
+      return {
+        injectedInList: Boolean(navBtn),
+        injectedInFooter: Boolean(footer && footer.querySelector('[data-rah-settings-nav="1"]')),
+        hasChevronSvg: Boolean(navBtn && navBtn.querySelector('svg')),
+        label: navBtn ? navBtn.textContent : '',
+        center: r ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } : null,
+      };
+    })()\`);
+    await saveShot(win, shotDir, 'mobile-settings-sheet.png');
+
+    if (sheetCheck.center) {
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: sheetCheck.center.x, y: sheetCheck.center.y });
+      win.webContents.sendInputEvent({ type: 'mouseDown', x: sheetCheck.center.x, y: sheetCheck.center.y, button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', x: sheetCheck.center.x, y: sheetCheck.center.y, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 180));
+    }
+    await clickShadowTrusted(win, 998, '[data-rah-tab="bridge"]', 0);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const drawerKo = await evalInClosedDrawerShadow(win, 'function(){ const tabs = Array.from(this.querySelectorAll(".rah-tab")).map(t=>t.textContent); const card = this.querySelector("[data-rah-bridge-card]"); const status = card ? card.querySelector("[data-rah-bridge-status]").textContent : ""; return { dataOpen: this.querySelector(".rah-shell").getAttribute("data-open"), tabs, cardTitle: card ? card.querySelector("strong").textContent : "", status }; }');
+    await saveShot(win, shotDir, 'drawer-ko-bridge.png');
+
+    process.stdout.write(JSON.stringify({ consoleErrors, modalCheck, sheetCheck, drawerKo }) + '\\n');
+    win.destroy();
+    target.srv.close();
+    app.exit(0);
+  } catch (err) {
+    if (consoleErrors.length) process.stderr.write('CONSOLE_ERRORS:' + JSON.stringify(consoleErrors) + '\\n');
+    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    target.srv.close();
+    app.exit(1);
+  }
+});
+`,
+        'utf8'
+      );
+
+      const env = { ...process.env };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const args = [runnerPath];
+      if (process.platform === 'linux') {
+        args.unshift('--no-sandbox', '--disable-gpu');
+      }
+      const rawOut = execFileSync(ELECTRON_BIN, args, {
+        env,
+        encoding: 'utf8',
+        timeout: 45000,
+      });
+      const out = JSON.parse(rawOut.trim().split(/\r?\n/).pop());
+      assert.deepEqual(out.consoleErrors, [], `Expected 0 CSP/console errors, got: ${JSON.stringify(out.consoleErrors)}`);
+      assert.ok(out.modalCheck.dialogTop >= 48, `Modal top (${out.modalCheck.dialogTop}) must clear header`);
+      assert.ok(out.modalCheck.dialogBottom >= 500 && out.modalCheck.dialogBottom <= 844 - 8, `Modal bottom (${out.modalCheck.dialogBottom}) must render full body cleanly inside viewport`);
+      assert.equal(out.modalCheck.titleText, '한국어 번역 설정');
+      assert.ok(out.modalCheck.titleWidth >= 80, `Modal title width (${out.modalCheck.titleWidth}) must not squish to 1 char`);
+      assert.ok(out.modalCheck.saveBottom <= out.modalCheck.dialogBottom + 2 && out.modalCheck.saveBottom <= 844, `Footer save button (${out.modalCheck.saveBottom}) must remain inside modal`);
+      assert.equal(out.sheetCheck.injectedInList, true);
+      assert.equal(out.sheetCheck.injectedInFooter, false);
+      assert.equal(out.sheetCheck.hasChevronSvg, true);
+      assert.match(out.sheetCheck.label, /애드온 관리/);
+      assert.equal(out.drawerKo.dataOpen, 'true');
+      assert.deepEqual(out.drawerKo.tabs, ['애드온', '설정 탭', '진단', '호스트 브리지']);
+      assert.equal(out.drawerKo.cardTitle, '네이티브 호스트 브리지');
+      assert.equal(out.drawerKo.status, '연결 안 됨');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+);

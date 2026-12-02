@@ -34,8 +34,9 @@ const DEFAULT_REMOTE_SETTINGS_UI = Object.freeze({
   dialogSelector: 'div[role="dialog"].settings-modal-container, [data-testid="settings-panel"]',
   sidebarSelector: '[data-testid="settings-sidebar"]',
   navItemSelector: 'button[data-testid^="settings-nav-item-"]',
+  excludeNavItemSelector: 'button[data-testid="settings-nav-item-Account"]',
   entryHostSelector:
-    '[data-testid="settings-button"], [data-testid="sidebar-split"], [data-testid="settings-sidebar"], div[role="dialog"].settings-modal-container',
+    '[data-testid="settings-button"], [data-testid="sidebar-split"], [data-testid="settings-sidebar"], div[role="dialog"].settings-modal-container, [data-sidebar-scroll-container="true"], button[data-testid^="settings-nav-item-"]',
 });
 const DEFAULT_EXCLUDED_URL_PROTOCOLS = Object.freeze([
   'data:',
@@ -122,6 +123,7 @@ function toBrowserRemoteWebProfile(profile = ANTIGRAVITY_REMOTE_WEB_PROFILE) {
             dialogSelector: String(profile.settingsUi.dialogSelector || ''),
             sidebarSelector: String(profile.settingsUi.sidebarSelector || ''),
             navItemSelector: String(profile.settingsUi.navItemSelector || ''),
+            excludeNavItemSelector: String(profile.settingsUi.excludeNavItemSelector || ''),
             entryHostSelector: String(profile.settingsUi.entryHostSelector || ''),
           })
         : null,
