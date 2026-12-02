@@ -302,18 +302,20 @@ test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on wri
   assert.equal(await store.get('race'), 'good');
   assert.ok(writes.length >= 4);
 
-  // 4. TTL expiry pruning across setMany, has, getQuota, and compareAndSet
+  // 4. TTL expiry pruning across getQuota, has, compareAndSet, and setMany
+  await store.set('quotaTtl', 'temp', { ttlMs: 15 });
+  await new Promise((r) => setTimeout(r, 45));
+  const quotaPruned = await store.getQuota();
+  assert.equal(quotaPruned.keyCount, 2);
+
   await store.set('ttlKey', 'temp', { ttlMs: 15 });
-  await store.set('ttlKey2', 'temp2', { ttlMs: 15 });
-  await new Promise((r) => setTimeout(r, 35));
+  await new Promise((r) => setTimeout(r, 45));
   assert.equal(await store.has('ttlKey'), false);
-  const quotaAfterTtl = await store.getQuota();
-  assert.equal(quotaAfterTtl.keyCount, 2);
   await store.set('ttlKey3', 'temp3', { ttlMs: 15 });
-  await new Promise((r) => setTimeout(r, 35));
+  await new Promise((r) => setTimeout(r, 45));
   assert.equal(await store.compareAndSet('ttlKey3', undefined, 'fresh'), true);
   await store.set('ttlKey4', 'temp4', { ttlMs: 15 });
-  await new Promise((r) => setTimeout(r, 35));
+  await new Promise((r) => setTimeout(r, 45));
   await store.setMany({ ttlKeep: 'yes' });
   assert.equal(await store.get('ttlKey4'), undefined);
 
@@ -324,7 +326,7 @@ test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on wri
     'globalThis.TextEncoder = origTE;',
     "const api = createStorageV3(null, { getHostBridge: () => ({ writePluginStorage: () => ({ ok: true }) }) });",
     "const s = api.createPluginStorage('fb', { maxBytes: 128 });",
-    'const sample = "a\\u00e9\\uac00\\ud83d\\ude00\\ud800";',
+    'const sample = "a\\u00e9\\uac00\\ud83d\\ude00\\ud800\\u0061";',
     's.set("k", sample).then(() => s.getQuota()).then((q) => {',
     '  if (q.usedBytes <= 10) process.exit(1);',
     '  console.log("OK:FB:" + q.usedBytes);',
@@ -356,7 +358,8 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
       saveSettings: async () => ({ ok: true }),
       reportError() {},
       ping: async () => ({ ok: true }),
-      secretsSet: (_pid, key) => Object.freeze({ ok: true, key, persistence: 'os-encrypted' }),
+      secretsSet: (_pid, key) =>
+        key === 'nullRes' ? null : Object.freeze({ ok: true, key, persistence: 'os-encrypted' }),
       secretsList: () => ({ ok: true, keys: ['apiKey', 'oauthToken'] }),
       secretsHas: () => ({ ok: true, exists: true }),
       secretsDelete: () => ({ ok: true, deleted: true }),
@@ -382,6 +385,7 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
   const origSlice = Array.prototype.slice;
   const origIncludes = Array.prototype.includes;
   let setRes;
+  let nullSetRes;
   let keysRes;
   let hasRes;
   let getRes;
@@ -399,6 +403,7 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
     };
 
     setRes = await ctx.secrets.set('apiKey', 'secret-1');
+    nullSetRes = await ctx.secrets.set('nullRes', 'v');
     keysRes = await ctx.secrets.keys();
     hasRes = await ctx.secrets.has('apiKey');
     getRes = await ctx.secrets.get('apiKey');
@@ -409,6 +414,9 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
     Array.prototype.includes = origIncludes;
     kernel.disposePlugin('secrets-plug', 'v395-secrets-test-token');
   }
+
+  assert.equal(nullSetRes.ok, false);
+  assert.equal(Object.isFrozen(nullSetRes), true);
 
   assert.equal(setRes.ok, true);
   assert.equal(Object.isFrozen(setRes), true);
@@ -622,6 +630,8 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
     }
 
     assert.throws(() => snapshotPluginBundleInMemory(juncPlug), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    assert.throws(() => snapshotPluginBundleInMemory(path.join(juncPlug, 'nested')), /ERR_BUNDLE_SYMLINK_ESCAPE:ancestor/);
+    assert.throws(() => snapshotPluginBundleInMemory(path.join(root, 'does-not-exist')), /ERR_BUNDLE_ROOT_NOT_FOUND/);
     assert.throws(() => snapshotPluginBundleInMemory('\\\\127.0.0.1\\share\\evil-plug'), /ERR_BUNDLE_UNSAFE_PATH/);
   } finally {
     rmDirSafe(root);
@@ -1266,6 +1276,7 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     });
     const bridge = createRemoteBridgeServer({
       configPath: path.join(root, 'remote-bridge.json'),
+      configJsonPath: path.join(root, 'missing-config.json'),
       addonsDir,
       trustPolicyPath,
       strictTrustPolicy: true,
@@ -1371,12 +1382,52 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     assert.equal(vault.getSecret('p1', binding, 'k1').value, 'val2-updated');
     assert.ok(vaultReads > readsAfterSet);
 
-    // Post-rename afterStat error clears cachedVault cleanly without failing setSecret
+    // Post-rename afterStat error OR non-finite stat clears cachedVault cleanly without failing setSecret
     justRenamedVault = false;
     failNextLstatAfterRename = true;
     const postStatOk = vault.setSecret('p1', binding, 'k2', 'val3');
     assert.equal(postStatOk.ok, true);
     assert.equal(vault.getSecret('p1', binding, 'k2').value, 'val3');
+
+    const partialStatVault = createSecretsVault({
+      vaultPath: path.join(root, 'secrets-partial.json'),
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8'),
+      },
+      fsImpl: {
+        ...fs,
+        lstatSync(p) {
+          if (String(p).endsWith('secrets-partial.json') && fs.existsSync(p)) {
+            return { isSymbolicLink: () => false, isFile: () => true, size: 10, mtimeMs: Number.NaN, ctimeMs: Number.NaN, ino: undefined };
+          }
+          return fs.lstatSync(p);
+        },
+      },
+    });
+    assert.equal(partialStatVault.setSecret('p1', binding, 'k1', 'v1').ok, true);
+
+    const symVault = createSecretsVault({
+      vaultPath: path.join(root, 'secrets-sym.json'),
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s, 'utf8'),
+        decryptString: (b) => b.toString('utf8'),
+      },
+      fsImpl: {
+        ...fs,
+        lstatSync(p) {
+          if (String(p).endsWith('secrets-sym.json')) {
+            return { isSymbolicLink: () => true, isFile: () => false };
+          }
+          return fs.lstatSync(p);
+        },
+      },
+    });
+    const symRead = symVault.getSecret('p1', binding, 'k1');
+    assert.equal(symRead.ok, false);
+    assert.equal(symRead.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
 
     // Vault inside junction directory fails closed with ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN
     const vaultRealDir = path.join(root, 'vault-real');
