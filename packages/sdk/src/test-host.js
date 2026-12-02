@@ -331,7 +331,7 @@ function createTestHost({
       if (!targets || typeof targets !== 'object') continue;
       for (const [target, rawVal] of Object.entries(targets)) {
         const isObj = Boolean(rawVal && typeof rawVal === 'object');
-        const port = typeof rawVal === 'number' ? rawVal : isObj ? Number(rawVal.port) : NaN;
+        const port = typeof rawVal === 'number' ? rawVal : isObj ? Number(rawVal.port) : Number.NaN;
         if (!isValidPortNumber(port)) continue;
         let preferredPort = port;
         if (isObj && Object.prototype.hasOwnProperty.call(rawVal, 'preferredPort')) {

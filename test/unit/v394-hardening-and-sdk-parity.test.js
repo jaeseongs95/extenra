@@ -912,6 +912,8 @@ test('TC-V394-10: SDK createTestHost honors preferredPort, fallbackUsed & leaseI
         ws: { port: 48200, preferredPort: null },
         'fb-auto': { port: 48250, preferredPort: 48201 },
         raw: 48300,
+        bad: 'not-a-port',
+        'bad-pref': { port: 48350, preferredPort: 'bad' },
         'blank-lease': { port: 48400, leaseId: '   ', fallbackUsed: true },
       },
     },
@@ -926,7 +928,7 @@ test('TC-V394-10: SDK createTestHost honors preferredPort, fallbackUsed & leaseI
       capabilities: ['renderer'],
       permissions: {
         ui: ['toast'],
-        net: { localLoopback: ['api', 'ws', 'fb-auto', 'raw', 'blank-lease'] },
+        net: { localLoopback: ['api', 'ws', 'fb-auto', 'raw', 'bad', 'bad-pref', 'blank-lease'] },
       },
     },
     () => {}
@@ -962,4 +964,13 @@ test('TC-V394-10: SDK createTestHost honors preferredPort, fallbackUsed & leaseI
   assert.equal(blankRes.ok, true);
   assert.equal(blankRes.fallbackUsed, true);
   assert.equal(blankRes.leaseId, 'test-lease-port-plug-blank-lease');
+
+  const badPrefRes = await ctx.net.resolvePort('bad-pref');
+  assert.equal(badPrefRes.ok, true);
+  assert.equal(badPrefRes.port, 48350);
+  assert.equal(badPrefRes.preferredPort, 48350);
+
+  const badRes = await ctx.net.resolvePort('bad');
+  assert.equal(badRes.ok, true);
+  assert.notEqual(badRes.port, 'not-a-port');
 });
