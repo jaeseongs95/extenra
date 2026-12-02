@@ -32,6 +32,10 @@ const {
   verifyDownloadedAssetIntegrity,
 } = require('./trusted-asset-verifier');
 const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+} = require('./fs-safety');
+const {
   createGitHubFetchers,
   extractTarGzSafe,
   lstatSafeNoFollow,
@@ -116,7 +120,7 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.9.3',
+    hostVersion: currentHostVersion || '3.9.4',
     fetchJson,
   });
 
@@ -428,8 +432,26 @@ async function applyHostUpdate({
   if (!effectiveLoaderPath || !effectiveRuntimeBase) {
     return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
   }
-
-  const loaderStat = lstatSafeNoFollow(effectiveLoaderPath);
+  if (
+    (hostDataDir && isUnsafePlatformPath(hostDataDir)) ||
+    isUnsafePlatformPath(effectiveLoaderPath) ||
+    isUnsafePlatformPath(effectiveRuntimeBase)
+  ) {
+    return { ok: false, reason: 'ERR_UNSAFE_PLATFORM_PATH' };
+  }
+  let loaderStat = null;
+  try {
+    if (hasUnsafeAncestorDirectory(effectiveLoaderPath) || hasUnsafeAncestorDirectory(effectiveRuntimeBase)) {
+      return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
+    }
+    const preBaseStat = lstatSafeNoFollow(effectiveRuntimeBase);
+    if (preBaseStat && (preBaseStat.isSymbolicLink() || !preBaseStat.isDirectory())) {
+      return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
+    }
+    loaderStat = lstatSafeNoFollow(effectiveLoaderPath);
+  } catch (_preErr) {
+    return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
+  }
   if (!loaderStat || loaderStat.isSymbolicLink() || !loaderStat.isFile()) {
     return { ok: false, reason: 'ERR_HOST_NOT_INSTALLED' };
   }
@@ -446,7 +468,7 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.9.3',
+    hostVersion: currentHostVersion || '3.9.4',
     fetchJson,
     fetchBuffer,
   });
@@ -576,11 +598,20 @@ async function applyHostUpdate({
       return { ok: false, reason: treeCheck.reason };
     }
 
-    fs.mkdirSync(effectiveRuntimeBase, { recursive: true });
+    if (hasUnsafeAncestorDirectory(effectiveRuntimeBase)) {
+      return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
+    }
+    fs.mkdirSync(effectiveRuntimeBase, { recursive: true, mode: 0o700 });
+    if (hasUnsafeAncestorDirectory(effectiveRuntimeBase)) {
+      return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
+    }
     const baseStat = lstatSafeNoFollow(effectiveRuntimeBase);
     if (!baseStat || baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
       return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
     }
+    try {
+      fs.chmodSync(effectiveRuntimeBase, 0o700);
+    } catch (_chmodErr) {}
 
     targetRuntimeDir = path.join(effectiveRuntimeBase, treeCheck.buildSha8);
     const existingRuntimeStat = lstatSafeNoFollow(targetRuntimeDir);
@@ -619,6 +650,9 @@ async function applyHostUpdate({
       }
     }
 
+    if (hasUnsafeAncestorDirectory(effectiveLoaderPath)) {
+      return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
+    }
     prevLoaderContent = fs.readFileSync(effectiveLoaderPath, 'utf8');
     const patchRes = patchLoaderShimVersionAndRuntime(prevLoaderContent, {
       nextVersion: targetVersion,

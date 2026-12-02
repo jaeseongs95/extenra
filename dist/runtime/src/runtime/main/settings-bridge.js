@@ -547,8 +547,35 @@ function createSettingsBridge({
     }
     if (watcher) return;
     if (!settingsDataDir) return;
-    if (!fsImpl.existsSync(settingsDataDir)) {
+    if (typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
+      recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_UNSAFE_PATH', 'Unsafe settingsDataDir rejected');
+      clearWatcherReconnectTimer();
+      closeWatcher();
+      return;
+    }
+    let dirStat = null;
+    try {
+      if (hasUnsafeAncestorDirectory(settingsDataDir, { fsImpl })) {
+        recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN', 'Unsafe ancestor in settingsDataDir');
+        clearWatcherReconnectTimer();
+        closeWatcher();
+        return;
+      }
+      dirStat = lstatSafeNoFollow(settingsDataDir, fsImpl);
+    } catch (err) {
+      recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_STAT_ERR', err && err.message ? err.message : String(err));
+      closeWatcher();
       scheduleWatcherReconnect();
+      return;
+    }
+    if (!dirStat) {
+      scheduleWatcherReconnect();
+      return;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN', 'Non-directory or symlink settingsDataDir');
+      clearWatcherReconnectTimer();
+      closeWatcher();
       return;
     }
     try {

@@ -12019,7 +12019,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.3';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.4';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -12196,11 +12196,13 @@ function createAddonContextV3({
         fetch(url, init = {}) {
           assertActive();
           const rawInit = init && typeof init === 'object' ? init : {};
-          const reqSignal = rawInit.signal && typeof rawInit.signal === 'object' ? rawInit.signal : null;
+          const rawSignal = getOwn(rawInit, 'signal');
+          const reqSignal = rawSignal && typeof rawSignal === 'object' ? rawSignal : null;
           if (reqSignal && reqSignal.aborted) {
             return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
           }
-          if (!hasSecretsCapability && rawInit.secretHeaders !== undefined && rawInit.secretHeaders !== null) {
+          const rawSecretHeaders = getOwn(rawInit, 'secretHeaders');
+          if (!hasSecretsCapability && rawSecretHeaders !== undefined && rawSecretHeaders !== null) {
             return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
           }
           v3NetReqSeq += 1;
@@ -12210,9 +12212,9 @@ function createAddonContextV3({
           for (let i = 0; i < keys.length; i += 1) {
             const k = keys[i];
             if (!hasSecretsCapability && k === 'secretHeaders') continue;
-            cleanInit[k] = rawInit[k];
+            defineSafeDataProp(cleanInit, k, getOwn(rawInit, k));
           }
-          cleanInit.requestId = requestId;
+          defineSafeDataProp(cleanInit, 'requestId', requestId);
           if (!reqSignal) {
             return safeResolveAndThen(hostBridge.netFetch(pluginId, url, cleanInit), decorateNetResponse);
           }
@@ -15874,7 +15876,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.3';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.4';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

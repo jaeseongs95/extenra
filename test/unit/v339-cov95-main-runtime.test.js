@@ -2207,6 +2207,11 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
         return fs.existsSync(p);
       },
       lstatSync(p) {
+        if (!dirExists && path.resolve(p) === path.resolve(tmpDir)) {
+          const e = new Error('ENOENT');
+          e.code = 'ENOENT';
+          throw e;
+        }
         if (transientRead && path.resolve(p) === path.resolve(filePath)) {
           const e = new Error('EBUSY');
           e.code = 'EBUSY';

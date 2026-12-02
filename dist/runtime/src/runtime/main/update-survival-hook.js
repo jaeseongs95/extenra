@@ -21,6 +21,8 @@ const crypto = require('node:crypto');
 const Module = require('node:module');
 const { spawn } = require('node:child_process');
 const { assertValidUpdateSurvivalConfig } = require('../../core/update-survival-port');
+const { parseSafeJson } = require('../shared/safe-json');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
 
 const WRAPPED_FN_SYMBOL = Symbol.for('addonHost.updateSurvival.wrappedFn.v1');
 const HOST_CLI_META_FILENAME = 'host-cli.json';
@@ -57,7 +59,7 @@ function isInsideDir(candidate, baseDir, platform) {
 }
 
 function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, platform, electronExecPath = null }) {
-  if (typeof nodePath !== 'string' || !nodePath.trim() || !path.isAbsolute(nodePath)) {
+  if (typeof nodePath !== 'string' || !nodePath.trim() || isUnsafePlatformPath(nodePath) || !path.isAbsolute(nodePath)) {
     return false;
   }
   const base = path.basename(nodePath);
@@ -66,7 +68,9 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, plat
     return false;
   }
   try {
-    if (!fs.statSync(nodePath).isFile()) return false;
+    if (hasUnsafeAncestorDirectory(nodePath)) return false;
+    const st = lstatSafeNoFollow(nodePath);
+    if (!st || st.isSymbolicLink() || !st.isFile()) return false;
   } catch (_err) {
     return false;
   }
@@ -100,12 +104,16 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, plat
 }
 
 function readHostCliMeta(hostDataDir) {
-  if (typeof hostDataDir !== 'string' || !hostDataDir.trim()) return null;
-  const metaPath = path.join(hostDataDir, HOST_CLI_META_FILENAME);
+  if (typeof hostDataDir !== 'string' || !hostDataDir.trim() || isUnsafePlatformPath(hostDataDir)) return null;
   try {
-    const lstat = fs.lstatSync(metaPath);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) return null;
-    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (hasUnsafeAncestorDirectory(hostDataDir)) return null;
+    const dirStat = lstatSafeNoFollow(hostDataDir);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    const metaPath = path.join(hostDataDir, HOST_CLI_META_FILENAME);
+    if (isUnsafePlatformPath(metaPath) || hasUnsafeAncestorDirectory(metaPath)) return null;
+    const lstat = lstatSafeNoFollow(metaPath);
+    if (!lstat || lstat.isSymbolicLink() || !lstat.isFile()) return null;
+    const parsed = parseSafeJson(fs.readFileSync(metaPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     return parsed;
   } catch (_err) {
@@ -182,14 +190,23 @@ function createUpdateSurvivalHook({
   let lastHandoff = null;
 
   function resolveHandoffMeta() {
+    if (typeof hostDataDir !== 'string' || !hostDataDir.trim() || isUnsafePlatformPath(hostDataDir)) {
+      return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
+    }
     const meta = readHostCliMeta(hostDataDir);
     if (!meta) return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
     const cliEntryPath = typeof meta.cliEntryPath === 'string' ? meta.cliEntryPath.trim() : '';
-    if (!cliEntryPath || !path.isAbsolute(cliEntryPath)) {
+    if (!cliEntryPath || isUnsafePlatformPath(cliEntryPath) || !path.isAbsolute(cliEntryPath)) {
       return { ok: false, reason: 'ERR_CLI_ENTRY_MISSING' };
     }
     try {
-      if (!fs.statSync(cliEntryPath).isFile()) return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
+      if (hasUnsafeAncestorDirectory(cliEntryPath)) {
+        return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
+      }
+      const cliStat = lstatSafeNoFollow(cliEntryPath);
+      if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile()) {
+        return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
+      }
     } catch (_err) {
       return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
     }
@@ -207,8 +224,11 @@ function createUpdateSurvivalHook({
     let externalNode = null;
     for (let i = 0; i < candidates.length; i += 1) {
       if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath, platform })) {
-        externalNode = safeRealpath(candidates[i]);
-        break;
+        const resolved = safeRealpath(candidates[i]);
+        if (!isUnsafePlatformPath(resolved)) {
+          externalNode = resolved;
+          break;
+        }
       }
     }
     if (!externalNode) {

@@ -11,7 +11,6 @@
  *   `collectExecutableAddons`, `serializeSafeInlineJson`, `buildHostLoaderScriptSource`).
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../node-fs-port');
@@ -22,7 +21,7 @@ const {
   DEFAULT_ALLOWED_HOSTS,
   isAllowedRendererUrl,
 } = require('../../runtime/main/host-origin-resolver');
-const { parseSafeJson } = require('../../runtime/shared/safe-json');
+const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
 
 function serializeSafeInlineJson(value) {
   return JSON.stringify(value)
@@ -31,28 +30,6 @@ function serializeSafeInlineJson(value) {
     .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
-}
-
-function loadRawManifestsFromDir(addonsDir) {
-  const entries = [];
-  if (!addonsDir || !fs.existsSync(addonsDir)) return entries;
-  const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  for (const name of files) {
-    const full = path.join(addonsDir, name);
-    try {
-      const stat = fs.statSync(full);
-      if (!stat.isFile()) continue;
-      const manifest = parseSafeJson(fs.readFileSync(full, 'utf8'));
-      entries.push({ source: full, manifest });
-    } catch (err) {
-      entries.push({
-        source: full,
-        manifest: null,
-        parseError: err && err.message ? err.message : String(err),
-      });
-    }
-  }
-  return entries;
 }
 
 function collectExecutableAddons(

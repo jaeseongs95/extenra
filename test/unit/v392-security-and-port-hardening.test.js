@@ -908,15 +908,14 @@ test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaini
 });
 
 test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignment destructuring, & Reflect.apply chaining parity', () => {
-  const astReassignVectors = [
-    'let k = "div"; k = "ev" + "al"; globalThis[k]("1");',
-  ];
-  for (const code of astReassignVectors) {
-    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
-  }
-
   const dangerousVectors = [
+    'let k = "div"; k = "ev" + "al"; globalThis[k]("1");',
+    'let k; k = "innerHTML"; el[k] = x;',
     'let rg; ({ get: rg } = Reflect); rg(globalThis, "eval");',
+    'function f({ apply } = Reflect) { apply(eval, null, ["1"]); }',
+    'const { a: { apply } } = { a: Reflect };',
+    '({ a: { get: rg } } = { a: Reflect });',
+    'const { a: { get: rg } } = Reflect; rg(globalThis, "eval");',
     'Reflect.apply(Reflect.apply, document.createElement, [document, ["script"]]);',
     'Reflect.apply(Function.prototype.call, document.createElement, [document, "script"]);',
     'Reflect.apply(Reflect.apply, (0), [document.createElement, document, ["script"]]);',
@@ -1097,6 +1096,7 @@ test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/m
   assert.equal(scanUnsafeSinksAst(noSemiDangerous, { forceFallback: true }).ok, false);
 
   const nestedReflect = 'const { a: { get: rg } } = Reflect; rg(globalThis, "eval")';
+  assert.equal(scanUnsafeSinksAst(nestedReflect).ok, false);
   assert.equal(scanUnsafeSinksAst(nestedReflect, { forceFallback: true }).ok, false);
 
   const benignCallDoc = 'getDoc().write("ok")';
