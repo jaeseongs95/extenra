@@ -1203,9 +1203,11 @@ function createHostRuntimeController(cfg, deps = {}) {
           .catch((err) => {
             recordDiag('warn', 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
           })
-          .finally(() => {
-            portAllocator.dispose();
-          });
+          .finally(() =>
+            Promise.resolve(portAllocator.dispose()).catch((err) => {
+              recordDiag('warn', 'PORT_ALLOC_DISPOSE_ERR', err && err.message ? err.message : String(err));
+            })
+          );
       });
     }
 
@@ -1256,8 +1258,8 @@ function createHostRuntimeController(cfg, deps = {}) {
       settingsBridge.dispose();
       portalArbiter.dispose();
       const hooksDone = Promise.resolve(mainHookRunner.disposeAll());
-      return Promise.all([bridgeDone, hooksDone]).then(([, hookResult]) => {
-        portAllocator.dispose();
+      return Promise.all([bridgeDone, hooksDone]).then(async ([, hookResult]) => {
+        await portAllocator.dispose();
         return hookResult;
       });
     },

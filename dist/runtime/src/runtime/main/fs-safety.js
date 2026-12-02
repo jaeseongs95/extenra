@@ -17,10 +17,41 @@ const crypto = require('node:crypto');
 
 const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|\\\?)/;
 const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
-const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:[ .]*\..*)?$/i;
+const WINDOWS_RESERVED_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
 const MAX_ANCESTOR_HOPS = 256;
+
+function trimTrailingDotsAndSpaces(value) {
+  let end = value.length;
+  while (end > 0) {
+    const ch = value[end - 1];
+    if (ch !== '.' && ch !== ' ') break;
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function isWindowsReservedDeviceSegment(rawSeg) {
+  const seg = trimTrailingDotsAndSpaces(rawSeg);
+  if (!seg) return false;
+  const dotIdx = seg.indexOf('.');
+  const baseRaw = dotIdx === -1 ? seg : seg.slice(0, dotIdx);
+  const base = trimTrailingDotsAndSpaces(baseRaw);
+  return WINDOWS_RESERVED_BASE_RE.test(base);
+}
+
+function hasWindowsReservedDeviceSegment(trimmed) {
+  const segments = trimmed.split(/[\\/]+/);
+  for (let i = 0; i < segments.length; i += 1) {
+    let seg = segments[i];
+    if (i === 0) seg = seg.replace(/^[A-Za-z]:/, '');
+    if (isWindowsReservedDeviceSegment(seg)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function isUnsafePlatformPath(rawPath) {
   if (typeof rawPath !== 'string') return true;
@@ -36,16 +67,7 @@ function isUnsafePlatformPath(rawPath) {
   if (path.win32.normalize(trimmed).startsWith('\\\\')) {
     return true;
   }
-  const segments = trimmed.split(/[\\/]+/);
-  for (let i = 0; i < segments.length; i += 1) {
-    let seg = segments[i];
-    if (i === 0) seg = seg.replace(/^[A-Za-z]:/, '');
-    seg = seg.replace(/[. ]+$/, '');
-    if (seg && WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
-      return true;
-    }
-  }
-  return false;
+  return hasWindowsReservedDeviceSegment(trimmed);
 }
 
 function lstatSafeNoFollow(targetPath, fsImpl = fs) {

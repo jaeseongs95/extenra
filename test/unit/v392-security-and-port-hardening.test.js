@@ -730,3 +730,179 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   assert.match(secKo, /\|\s*`3\.9\.x`\s*\|\s*지원\s*\|/);
   assert.match(secKo, /\|\s*`< 3\.9\.0`\s*\|\s*미지원\s*\|/);
 });
+
+test('TC-V392-09 (ALLOC-AND-LOCK-BOUNDARIES): port allocator persistence rollback, post-dispose/exhausted guards, mainHook tamper, & fs-lock non-file rejection', async (t) => {
+  let nextPort = 46100;
+  const okProbeFn = async (port) => ({ ok: true, port: port > 0 ? port : ++nextPort });
+
+  // 1. Regular file at port-leases triggers ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK and rolls back in-memory state
+  const badLeasesDir = makeTmp('extenra-v392-badleases-');
+  t.after(() => fs.rmSync(badLeasesDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(badLeasesDir, 'port-leases'), 'not-a-directory', 'utf8');
+  const allocFile = createLoopbackPortAllocator({
+    hostDataDir: badLeasesDir,
+    probePortFn: okProbeFn,
+  });
+  const validBinding = { pluginId: 'valid-addon', allowLoopback: true, localLoopback: ['sidecar'] };
+  const fileRes = await allocFile.allocateForPlugin(validBinding, 'sidecar');
+  assert.equal(fileRes.ok, false);
+  assert.equal(fileRes.reason, 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK');
+  assert.equal(allocFile.getStatus().leaseCount, 0);
+
+  // 2. Junction ancestor above hostDataDir triggers ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK
+  const juncRoot = makeTmp('extenra-v392-junc-');
+  t.after(() => fs.rmSync(juncRoot, { recursive: true, force: true }));
+  const realTarget = path.join(juncRoot, 'real-data');
+  const linkData = path.join(juncRoot, 'link-data');
+  fs.mkdirSync(realTarget, { recursive: true });
+  fs.symlinkSync(realTarget, linkData, LINK_DIR_TYPE);
+  const allocJunc = createLoopbackPortAllocator({
+    hostDataDir: linkData,
+    probePortFn: okProbeFn,
+  });
+  const juncRes = await allocJunc.allocateForPlugin(validBinding, 'sidecar');
+  assert.equal(juncRes.ok, false);
+  assert.equal(juncRes.reason, 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK');
+
+  // 3. Exhausted probePortFn returns failure without corrupting leases
+  const normalDir = makeTmp('extenra-v392-alloc-norm-');
+  t.after(() => fs.rmSync(normalDir, { recursive: true, force: true }));
+  const exhaustedAlloc = createLoopbackPortAllocator({
+    hostDataDir: normalDir,
+    probePortFn: async () => ({ ok: false }),
+  });
+  const exhaustedRes = await exhaustedAlloc.allocateForPlugin(validBinding, 'sidecar');
+  assert.equal(exhaustedRes.ok, false);
+
+  // 4. resolveForPlugin (invalid target + unallocated fresh target), listForPlugin validation, and post-dispose guards
+  const okAlloc = createLoopbackPortAllocator({
+    hostDataDir: normalDir,
+    probePortFn: okProbeFn,
+  });
+  const invalidResolve = await okAlloc.resolveForPlugin(validBinding, 'undeclared-target');
+  assert.equal(invalidResolve.ok, false);
+  assert.equal(invalidResolve.reason, 'ERR_PORT_TARGET_NOT_DECLARED');
+
+  const freshResolve = await okAlloc.resolveForPlugin(validBinding, 'sidecar', { includeToken: true });
+  assert.equal(freshResolve.ok, true);
+  assert.ok(freshResolve.leaseToken);
+
+  assert.equal(okAlloc.listForPlugin({ pluginId: '../bad', allowLoopback: true }).reason, 'ERR_INVALID_PLUGIN_ID');
+  assert.equal(okAlloc.listForPlugin({ pluginId: 'bad plugin!', allowLoopback: true }).reason, 'ERR_INVALID_PLUGIN_ID');
+  const listOk = okAlloc.listForPlugin({ pluginId: 'valid-addon', allowLoopback: true });
+  assert.equal(listOk.ok, true);
+  assert.equal(listOk.ports.length, 1);
+
+  await okAlloc.dispose();
+  assert.equal((await okAlloc.allocateForPlugin(validBinding, 'sidecar')).reason, 'ERR_PORT_ALLOCATOR_DISPOSED');
+  assert.equal((await okAlloc.resolveForPlugin(validBinding, 'sidecar')).reason, 'ERR_PORT_ALLOCATOR_DISPOSED');
+  const postDisposeRelease = await okAlloc.releaseForPlugin(validBinding, 'sidecar');
+  assert.equal(postDisposeRelease.ok, false);
+  assert.equal(postDisposeRelease.reason, 'ERR_PORT_ALLOCATOR_DISPOSED');
+
+  // 5. reconcileActiveAddons: missing entries, mainHook tamper, and symlinked pluginDir
+  const pluginsRoot = path.join(normalDir, 'plugins');
+  const hookDir = path.join(pluginsRoot, 'hook-addon');
+  fs.mkdirSync(hookDir, { recursive: true });
+  const hookFile = path.join(hookDir, 'main-hook.js');
+  fs.writeFileSync(hookFile, 'exports.onInit = () => {};\n', 'utf8');
+  const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
+  const origSnap = snapshotPluginBundleInMemory(hookDir);
+
+  const linkPluginDir = path.join(pluginsRoot, 'symlink-hook-addon');
+  fs.symlinkSync(hookDir, linkPluginDir, LINK_DIR_TYPE);
+
+  const recAlloc = createLoopbackPortAllocator({
+    hostDataDir: normalDir,
+    pluginsRootDir: pluginsRoot,
+    probePortFn: okProbeFn,
+  });
+  await recAlloc.allocateForPlugin({ pluginId: 'no-entry-addon', allowLoopback: true, localLoopback: ['sidecar'] }, 'sidecar');
+  await recAlloc.allocateForPlugin({ pluginId: 'hook-addon', allowLoopback: true, localLoopback: ['sidecar'] }, 'sidecar');
+  await recAlloc.allocateForPlugin({ pluginId: 'symlink-hook-addon', allowLoopback: true, localLoopback: ['sidecar'] }, 'sidecar');
+
+  // Tamper main-hook.js after computing expected hash
+  fs.writeFileSync(hookFile, 'exports.onInit = () => { /* tampered */ };\n', 'utf8');
+
+  const recRes = await recAlloc.reconcileActiveAddons(
+    [
+      {
+        pluginId: 'no-entry-addon',
+        manifest: { pluginId: 'no-entry-addon', trustLevel: 'trusted', capabilities: ['net'] },
+        resolvedEntries: {},
+      },
+      {
+        pluginId: 'hook-addon',
+        manifest: {
+          pluginId: 'hook-addon',
+          trustLevel: 'trusted',
+          capabilities: ['mainHook', 'net'],
+          integrity: { mainHookBundleSha256: origSnap.bundleSha256 },
+        },
+        resolvedEntries: { mainHookScript: hookFile, pluginDir: hookDir },
+      },
+      {
+        pluginId: 'symlink-hook-addon',
+        manifest: {
+          pluginId: 'symlink-hook-addon',
+          trustLevel: 'trusted',
+          capabilities: ['mainHook', 'net'],
+          integrity: { mainHookBundleSha256: origSnap.bundleSha256 },
+        },
+        resolvedEntries: { mainHookScript: path.join(linkPluginDir, 'main-hook.js'), pluginDir: linkPluginDir },
+      },
+    ],
+    {
+      strictTrustPolicy: true,
+      approved: {
+        'no-entry-addon': { rendererSha256: '0'.repeat(64) },
+        'hook-addon': { mainHookBundleSha256: origSnap.bundleSha256 },
+        'symlink-hook-addon': { mainHookBundleSha256: origSnap.bundleSha256 },
+      },
+    },
+    { strictTrustPolicy: true }
+  );
+  assert.equal(recRes.ok, true);
+  assert.equal(recRes.leaseCount, 0);
+
+  // 6. fs-lock-atomic non-file target rejection on writeAtomicSync & mismatched release path
+  const lockDirTarget = path.join(normalDir, 'existing-dir');
+  fs.mkdirSync(lockDirTarget, { recursive: true });
+  assert.throws(() => writeAtomicSync(lockDirTarget, 'data'), /ERR_ATOMIC_WRITE_SYMLINK_REJECTED/);
+  const lockPath = path.join(normalDir, 'unit.lock');
+  const lockRes = acquireExclusiveLockDetailed(lockPath);
+  assert.equal(lockRes.ok, true);
+  releaseExclusiveLock(path.join(normalDir, 'wrong.lock'), lockRes.token); // should ignore wrong lockPath
+  releaseExclusiveLock(lockPath, lockRes.token);
+  fs.mkdirSync(lockPath, { recursive: true });
+  const dirLockRes = acquireExclusiveLockDetailed(lockPath);
+  assert.equal(dirLockRes.ok, false);
+});
+
+test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaining, multi-declarator folding, & chained eval meta-calls', () => {
+  const dangerousVectors = [
+    'Reflect.construct(Function, ["return 1"])',
+    'Reflect["construct"](constructor, ["return 1"])',
+    'Function.prototype.call.bind(eval)(null, "1+1")',
+    'Function.prototype.apply.bind(eval)(null, ["1+1"])',
+    'eval.apply(null, ["1+1"])',
+    'eval.call(null, "1+1")',
+    'const unusedObj = { nested: (1 + 2) }, dynKey = "ev" + "al"; globalThis[dynKey]("1")',
+    'document?.createElement("script")',
+  ];
+  for (const code of dangerousVectors) {
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
+  }
+
+  const benignVectors = [
+    'const hasA = Reflect.has({ a: 1 }, "a");',
+    'const item = arr[0 + 1];',
+    'const el = getDoc().createTextNode("ok");',
+    'const a = { k: [1, 2] }, safeTag = "span"; document.createElement(safeTag);',
+  ];
+  for (const code of benignVectors) {
+    assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
+  }
+});
