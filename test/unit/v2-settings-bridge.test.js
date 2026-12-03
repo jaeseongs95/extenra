@@ -122,7 +122,7 @@ test('TC-V21-002: SlotRegistry enforces unique settingsBridge.fileName across ac
   assert.equal(reg.snapshot().settingsBridgeFiles['shared_cfg.json'], 'plugin-alpha');
 });
 
-test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, symlink, reserved path, proto guard, and SHA-256 dedupe', (t) => {
+test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, symlink, reserved path, proto guard, and SHA-256 dedupe', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-settings-bridge-unit-'));
   try {
     // Missing file
@@ -178,23 +178,25 @@ test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, sy
     assert.equal(juncSnap.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
     assert.equal(juncSnap.data, null);
 
-    // Optional file symlink test with explicit skip if OS denies symlink privilege
-    const outsideFile = path.join(tmpDir, 'outside_target.txt');
-    const symPath = path.join(tmpDir, 'sym_settings.json');
-    fs.writeFileSync(outsideFile, '{"ok":true}', 'utf8');
-    try {
-      fs.symlinkSync(outsideFile, symPath);
+    // Optional file symlink test in an isolated subtest with explicit skip if OS denies symlink privilege
+    await t.test('file symlink settings file rejected', (sub) => {
+      const outsideFile = path.join(tmpDir, 'outside_target.txt');
+      const symPath = path.join(tmpDir, 'sym_settings.json');
+      fs.writeFileSync(outsideFile, '{"ok":true}', 'utf8');
+      try {
+        fs.symlinkSync(outsideFile, symPath);
+      } catch (err) {
+        if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+          sub.skip(`File symlink read check skipped (${err.code}); junction check asserted above`);
+          return;
+        }
+        throw err;
+      }
       const symSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'sym_settings.json' });
       assert.equal(symSnap.status, 'error');
       assert.equal(symSnap.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
       assert.equal(symSnap.data, null);
-    } catch (err) {
-      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
-        t.diagnostic(`File symlink read check skipped (${err.code}); junction check asserted above`);
-      } else {
-        throw err;
-      }
-    }
+    });
 
     // Bridge lifecycle: SHA-256 deduplication, monotonic revision, watcher open/close
     const pushed = [];

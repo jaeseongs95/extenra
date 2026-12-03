@@ -280,16 +280,22 @@ test('TC-V392-04 (LOCK-INIT-INSTALL): fs-lock-atomic, loadRawManifestsFromDir & 
   assert.equal(acquired.ok, true);
   releaseExclusiveLock(validLock, acquired.token);
 
-  // Dangling / regular symlink guard if OS permits file symlinks; junctioned target always fails
-  try {
+  // Dangling / regular symlink guard in an isolated subtest with explicit skip on unprivileged Windows EPERM
+  await t.test('dangling file symlink guard on lock sentinel', (sub) => {
     const danglingSentinel = path.join(tmpDir, 'dangling.lock.target');
-    fs.symlinkSync(path.join(outsideDir, 'nonexistent'), danglingSentinel, 'file');
+    try {
+      fs.symlinkSync(path.join(outsideDir, 'nonexistent'), danglingSentinel, 'file');
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        sub.skip(`File symlink creation requires elevated privilege on this platform (${err.code})`);
+        return;
+      }
+      throw err;
+    }
     const danglingRes = acquireExclusiveLockDetailed(path.join(tmpDir, 'dangling.lock'));
     assert.equal(danglingRes.ok, false);
     assert.equal(danglingRes.code, 'ERR_LOCK_SYMLINK_REJECTED');
-  } catch (err) {
-    if (err.code !== 'EPERM') throw err;
-  }
+  });
 
   // 2. loadRawManifestsFromDir rejects junctioned addonsDir and unsafe path
   const realManifest = path.join(outsideDir, 'p.json');
@@ -1090,10 +1096,13 @@ test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/m
   assert.equal(mixedListRes.ports[0], null);
   assert.equal(Object.isFrozen(mixedListRes.ports[1]), true);
 
-  // 5. packages/sdk/bin/ag-addon.js: block-closing const folding, nested Reflect destructuring, & non-document CallExpression.write
-  const noSemiDangerous = 'function f() { const k = "ev" + "al" } globalThis[k]("1")';
+  // 5. packages/sdk/bin/ag-addon.js: block-closing const folding (valid JS scope), nested Reflect destructuring, & non-document CallExpression.write
+  const noSemiDangerous = 'function f() { const k = "ev" + "al"\n return globalThis[k]("1") }';
   assert.equal(scanUnsafeSinksAst(noSemiDangerous).ok, false);
   assert.equal(scanUnsafeSinksAst(noSemiDangerous, { forceFallback: true }).ok, false);
+  const blockScopedVarDangerous = '{ var k = "ev" + "al" } globalThis[k]("1")';
+  assert.equal(scanUnsafeSinksAst(blockScopedVarDangerous).ok, false);
+  assert.equal(scanUnsafeSinksAst(blockScopedVarDangerous, { forceFallback: true }).ok, false);
 
   const nestedReflect = 'const { a: { get: rg } } = Reflect; rg(globalThis, "eval")';
   assert.equal(scanUnsafeSinksAst(nestedReflect).ok, false);

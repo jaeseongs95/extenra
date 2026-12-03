@@ -1170,6 +1170,7 @@ app.whenReady().then(async () => {
   const shotDir = process.env.EXTENRA_MOBILE_SHOT_DIR || '';
   const win = new BrowserWindow({
     show: false,
+    frame: false,
     width: 390,
     height: 844,
     useContentSize: true,
@@ -1470,6 +1471,7 @@ app.whenReady().then(async () => {
   const shotDir = process.env.EXTENRA_V380_SHOT_DIR || '';
   const win = new BrowserWindow({
     show: false,
+    frame: false,
     width: 390,
     height: 844,
     useContentSize: true,
@@ -1702,6 +1704,7 @@ app.whenReady().then(async () => {
   const shotDir = process.env.EXTENRA_V380_SHOT_DIR || '';
   const win = new BrowserWindow({
     show: false,
+    frame: false,
     width: 390,
     height: 844,
     useContentSize: true,

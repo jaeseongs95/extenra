@@ -337,23 +337,61 @@ test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams a
         {
           schemaVersion: 3,
           pluginId: 'ads-plug',
+          displayName: 'ADS Plug',
           version: '1.0.0',
           trustLevel: 'restricted',
           capabilities: ['renderer'],
           entry: { rendererScript: rel },
         },
         {
-          pluginDir: plugDir,
           pluginsRootDir,
           fsPort,
-          checkEntryExists: false,
+          checkFilesExist: true,
         }
       );
       assert.equal(manifestRes.ok, false, `validateAddonManifest must reject ${rel}`);
+      assert.equal(manifestRes.reason, 'ERR_ENTRY_ESCAPES_PLUGIN_DIR', `expected entry confinement rejection for ${rel}`);
 
       const sdkRes = resolveContainedRelativePath(plugDir, rel, { mustExist: false, label: 'rendererScript' });
       assert.equal(sdkRes.ok, false, `ag-addon resolveContainedRelativePath must reject ${rel}`);
     }
+
+    const validManifestRes = validateAddonManifest(
+      {
+        schemaVersion: 3,
+        pluginId: 'ads-plug',
+        displayName: 'ADS Plug',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'src/index.js' },
+      },
+      {
+        pluginsRootDir,
+        fsPort,
+        checkFilesExist: true,
+      }
+    );
+    assert.equal(validManifestRes.ok, true, 'validateAddonManifest with checkFilesExist:true must accept existing safe entry');
+
+    const missingManifestRes = validateAddonManifest(
+      {
+        schemaVersion: 3,
+        pluginId: 'ads-plug',
+        displayName: 'ADS Plug',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'src/missing.js' },
+      },
+      {
+        pluginsRootDir,
+        fsPort,
+        checkFilesExist: true,
+      }
+    );
+    assert.equal(missingManifestRes.ok, false, 'validateAddonManifest with checkFilesExist:true must reject missing file');
+    assert.equal(missingManifestRes.reason, 'ERR_ENTRY_SCRIPT_NOT_FOUND');
 
     const okRes = resolveContainedRelativePath(plugDir, 'src/index.js', { mustExist: true, label: 'rendererScript' });
     assert.equal(okRes.ok, true);
@@ -494,92 +532,117 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
       _load: () => fakeUpdaterMod,
       _cache: {},
     };
+    let capturedAckPath = null;
     let capturedCancelPath = null;
-    let cancelWrittenDuringTimeout = false;
-    let ackRemoved = false;
-
-    const hook = createUpdateSurvivalHook({
-      updateSurvival: {
-        updaterModule: 'electron-updater',
-        method: 'quitAndInstall',
-        platforms: [process.platform],
-        ackTimeoutMs: 30,
-        waitTimeoutMs: 500,
-      },
-      hostDataDir,
-      moduleApi: fakeModuleApi,
-      spawnFn(_bin, args) {
-        const ackIdx = args.indexOf('--ack-file');
-        const ackPath = args[ackIdx + 1];
-        capturedCancelPath = `${ackPath}.cancel`;
-        // Create an ignored junction at ackPath (instead of real READY: file) so waitForAckFileSync must NOT read through junction!
-        const outsideAck = path.join(root, 'outside-ack');
-        fs.mkdirSync(outsideAck, { recursive: true });
-        fs.writeFileSync(path.join(outsideAck, 'fake'), 'READY:evil\n', 'utf8');
-        try {
-          fs.symlinkSync(outsideAck, ackPath, LINK_DIR_TYPE);
-        } catch (_e) {}
-        return {
-          pid: 99999,
-          on() {},
-          unref() {},
-          kill() {},
-        };
-      },
-      sleepSyncFn() {},
-    });
-
-    assert.equal(hook.install(), true);
-    const loaded = fakeModuleApi._load('electron-updater', null, false);
-    loaded.autoUpdater.quitAndInstall(true, true);
-    assert.equal(quitCalls.length, 1);
-    assert.equal(quitCalls[0].isForceRunAfter, true, 'must fail open when ACK timeout occurs');
-    assert.ok(capturedCancelPath);
-    cancelWrittenDuringTimeout = fs.existsSync(capturedCancelPath) && fs.readFileSync(capturedCancelPath, 'utf8') === 'CANCEL\n';
-    assert.equal(cancelWrittenDuringTimeout, true, 'atomic cancel file must be written on ACK timeout');
-
-    // Now test clean READY ACK path removes ACK file afterwards and suppresses isForceRunAfter
-    quitCalls = [];
     let ackPathSeen = null;
-    const modApi2 = { _load: () => ({ autoUpdater: { quitAndInstall: (s, f) => quitCalls.push({ s, f }) } }), _cache: {} };
-    const hook2 = createUpdateSurvivalHook({
-      updateSurvival: {
-        updaterModule: 'electron-updater',
-        method: 'quitAndInstall',
-        platforms: [process.platform],
-        ackTimeoutMs: 50,
-        waitTimeoutMs: 500,
-      },
-      hostDataDir,
-      moduleApi: modApi2,
-      spawnFn(_bin, args) {
-        ackPathSeen = args[args.indexOf('--ack-file') + 1];
-        fs.writeFileSync(ackPathSeen, 'READY:1234\n', 'utf8');
-        return { pid: 1234, on() {}, unref() {}, kill() {} };
-      },
-      sleepSyncFn() {},
-    });
-    assert.equal(hook2.install(), true);
-    const loaded2 = modApi2._load('electron-updater', null, false);
-    loaded2.autoUpdater.quitAndInstall(true, true);
-    assert.equal(quitCalls.length, 1);
-    assert.equal(quitCalls[0].f, false, 'armed handoff must suppress isForceRunAfter');
-    assert.ok(ackPathSeen);
-    assert.equal(fs.existsSync(ackPathSeen), false, 'ACK file must be removed safely after handoff');
-    hook.dispose();
-    hook2.dispose();
+    let cancelWrittenDuringTimeout = false;
+    try {
+      const hook = createUpdateSurvivalHook({
+        updateSurvival: {
+          updaterModule: 'electron-updater',
+          method: 'quitAndInstall',
+          platforms: [process.platform],
+          ackTimeoutMs: 30,
+          waitTimeoutMs: 500,
+        },
+        hostDataDir,
+        moduleApi: fakeModuleApi,
+        spawnFn(_bin, args) {
+          const ackIdx = args.indexOf('--ack-file');
+          const ackPath = args[ackIdx + 1];
+          capturedAckPath = ackPath;
+          capturedCancelPath = `${ackPath}.cancel`;
+          // Create an ignored junction at ackPath (instead of real READY: file) so waitForAckFileSync must NOT read through junction!
+          const outsideAck = path.join(root, 'outside-ack');
+          fs.mkdirSync(outsideAck, { recursive: true });
+          fs.writeFileSync(path.join(outsideAck, 'fake'), 'READY:evil\n', 'utf8');
+          try {
+            fs.symlinkSync(outsideAck, ackPath, LINK_DIR_TYPE);
+          } catch (_e) {}
+          return {
+            pid: 99999,
+            on() {},
+            unref() {},
+            kill() {},
+          };
+        },
+        sleepSyncFn() {},
+      });
+
+      assert.equal(hook.install(), true);
+      const loaded = fakeModuleApi._load('electron-updater', null, false);
+      loaded.autoUpdater.quitAndInstall(true, true);
+      assert.equal(quitCalls.length, 1);
+      assert.equal(quitCalls[0].isForceRunAfter, true, 'must fail open when ACK timeout occurs');
+      assert.ok(capturedCancelPath);
+      cancelWrittenDuringTimeout = fs.existsSync(capturedCancelPath) && fs.readFileSync(capturedCancelPath, 'utf8') === 'CANCEL\n';
+      assert.equal(cancelWrittenDuringTimeout, true, 'atomic cancel file must be written on ACK timeout');
+
+      // Now test clean READY ACK path removes ACK file afterwards and suppresses isForceRunAfter
+      quitCalls = [];
+      const modApi2 = { _load: () => ({ autoUpdater: { quitAndInstall: (s, f) => quitCalls.push({ s, f }) } }), _cache: {} };
+      const hook2 = createUpdateSurvivalHook({
+        updateSurvival: {
+          updaterModule: 'electron-updater',
+          method: 'quitAndInstall',
+          platforms: [process.platform],
+          ackTimeoutMs: 50,
+          waitTimeoutMs: 500,
+        },
+        hostDataDir,
+        moduleApi: modApi2,
+        spawnFn(_bin, args) {
+          ackPathSeen = args[args.indexOf('--ack-file') + 1];
+          fs.writeFileSync(ackPathSeen, 'READY:1234\n', 'utf8');
+          return { pid: 1234, on() {}, unref() {}, kill() {} };
+        },
+        sleepSyncFn() {},
+      });
+      assert.equal(hook2.install(), true);
+      const loaded2 = modApi2._load('electron-updater', null, false);
+      loaded2.autoUpdater.quitAndInstall(true, true);
+      assert.equal(quitCalls.length, 1);
+      assert.equal(quitCalls[0].f, false, 'armed handoff must suppress isForceRunAfter');
+      assert.ok(ackPathSeen);
+      assert.equal(fs.existsSync(ackPathSeen), false, 'ACK file must be removed safely after handoff');
+      hook.dispose();
+      hook2.dispose();
+    } finally {
+      for (const tmpArtifact of [capturedAckPath, capturedCancelPath, ackPathSeen, ackPathSeen ? `${ackPathSeen}.cancel` : null]) {
+        if (!tmpArtifact) continue;
+        try {
+          const st = fs.lstatSync(tmpArtifact);
+          if (st.isSymbolicLink() || st.isFile()) {
+            fs.unlinkSync(tmpArtifact);
+          } else {
+            fs.rmSync(tmpArtifact, { recursive: true, force: true });
+          }
+        } catch (_e) {}
+      }
+      if (capturedAckPath) {
+        let stillExists = false;
+        try { fs.lstatSync(capturedAckPath); stillExists = true; } catch (_e) {}
+        assert.equal(stillExists, false, 'capturedAckPath must be cleaned from shared os.tmpdir()');
+      }
+      if (capturedCancelPath) {
+        let stillExists = false;
+        try { fs.lstatSync(capturedCancelPath); stillExists = true; } catch (_e) {}
+        assert.equal(stillExists, false, 'capturedCancelPath must be cleaned from shared os.tmpdir()');
+      }
+    }
   } finally {
     rmDirSafe(root);
   }
 });
 
 // ============================================================================
-// TC-V396-08: addon-release.yml blocks empty string "" addon-dir & pins 3.9.6
+// TC-V396-08: addon-release.yml blocks empty string "" addon-dir & pins current SDK version
 // ============================================================================
-test('TC-V396-08: addon-release.yml rejects empty string addon-dir and pins @extenra/sdk@3.9.6', () => {
+test('TC-V396-08: addon-release.yml rejects empty string addon-dir and pins current @extenra/sdk version', () => {
+  const pkgVer = require('../../package.json').version;
   const wf = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
   assert.ok(wf.includes('""|-*|*..*|/*'));
-  assert.ok(wf.includes('@extenra/sdk@3.9.6'));
+  assert.ok(wf.includes(`@extenra/sdk@${pkgVer}`));
 });
 
 // ============================================================================

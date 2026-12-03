@@ -3777,7 +3777,9 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       effectiveVh > 0 && boundedBottom - bounds.top < Math.min(180, effectiveVh * 0.35)
         ? effectiveVh
         : boundedBottom;
-    const surfaceSpanH = Math.max(120, Math.floor(safeBottom - bounds.top - margin * 2));
+    const minSafeTop = Math.ceil(bounds.top + margin);
+    const maxSafeBottom = Math.floor(safeBottom - margin);
+    const surfaceSpanH = Math.max(120, maxSafeBottom - minSafeTop);
 
     const maxW = Math.max(200, Math.min(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
     const maxH = Math.max(120, Math.min(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
@@ -3900,8 +3902,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const maxLeft = Math.max(minLeft, Math.min(bounds.right, vw) - margin - boxWidth);
     const centerLeft = clamp(bounds.centerX - boxWidth / 2, minLeft, maxLeft);
     const effectiveCenterY = bounds.top + (safeBottom - bounds.top) / 2;
-    const centerTop = Math.round(
-      clamp(effectiveCenterY - boxHeight / 2, bounds.top + margin, Math.max(bounds.top + margin, safeBottom - margin - boxHeight))
+    const centerTop = Math.floor(
+      clamp(effectiveCenterY - boxHeight / 2, minSafeTop, Math.max(minSafeTop, maxSafeBottom - boxHeight))
     );
     return Object.freeze({
       zone: 'surface-center',
@@ -3912,7 +3914,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       top: centerTop,
       width: explicitW ? Math.round(boxWidth) : undefined,
       maxWidth: Math.round(maxW),
-      maxHeight: Math.round(maxH),
+      maxHeight: Math.floor(maxH),
+      safeBottom: maxSafeBottom,
       flipped: false,
       shifted: false,
     });
@@ -3970,8 +3973,20 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
             }
           }
         } catch (_e) {}
-        const placement = computePlacement(spec, measured);
+        let placement = computePlacement(spec, measured);
         applyPlacementStyles(el, placement);
+        if (placement.zone === 'surface-center' && el && typeof el.getBoundingClientRect === 'function') {
+          try {
+            const postRect = el.getBoundingClientRect();
+            const safeMaxBottom = Number.isFinite(placement.safeBottom) ? placement.safeBottom : null;
+            const heightShifted = postRect && postRect.height > 0 && Math.abs(postRect.height - (measured.height || 0)) > 0.5;
+            const bottomOverflow = safeMaxBottom !== null && postRect && postRect.bottom > safeMaxBottom;
+            if (heightShifted || bottomOverflow) {
+              placement = computePlacement(spec, { width: postRect.width, height: postRect.height });
+              applyPlacementStyles(el, placement);
+            }
+          } catch (_e) {}
+        }
         if (typeof onUpdate === 'function') {
           try {
             onUpdate(placement);
@@ -10024,6 +10039,7 @@ module.exports = {
 
 const { isInsideSelectorList } = require('./ignore-guard');
 
+const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectKeys = Object.keys;
@@ -10044,12 +10060,12 @@ const _NumberIsFinite = Number.isFinite;
 const _String = String;
 
 function pushSafe(arr, value) {
-  _ObjectDefineProperty(arr, arr.length, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(arr, arr.length, desc);
 }
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
@@ -12360,7 +12376,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.6';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.7';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -16231,7 +16247,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.6';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.7';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

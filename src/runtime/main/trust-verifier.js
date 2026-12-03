@@ -361,6 +361,28 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
     return { ok: false, reason: err && err.message ? err.message : 'ERR_BUNDLE_SNAPSHOT_FAILED' };
   }
 
+  if (typeof entryPath !== 'string' || !entryPath.trim() || isUnsafePlatformPath(entryPath)) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_UNSAFE_PATH' };
+  }
+  try {
+    if (hasUnsafeAncestorDirectory(entryPath)) {
+      return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
+    }
+    const entryStat = lstatSafeNoFollow(entryPath);
+    if (!entryStat) {
+      return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING' };
+    }
+    if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+      return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED',
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+
   let realEntry;
   try {
     realEntry = fs.realpathSync(entryPath);

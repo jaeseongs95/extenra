@@ -594,7 +594,7 @@ test('TC-SEC-03: MV3 declares storage permission, uses chrome.storage.local, and
   mv3Bridge.dispose();
 });
 
-test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/symlinks and detects AST/computed sinks', () => {
+test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/symlinks and detects AST/computed sinks', async (t) => {
   const tmpDir = makeTmpDir('extenra-sec04-');
   try {
     const outsideSecret = path.join(tmpDir, 'outside-secret.js');
@@ -639,19 +639,18 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
     assert.ok(dirLinkCheck.errors.some((e) => /symlink|escape/i.test(e)));
     assert.equal(cmdBuildOrPack(addonDir, 'pack').ok, false);
 
-    // Also test file symlink when the platform permits creating file symlinks
-    const linkPath = path.join(addonDir, 'src', 'linked.js');
-    let fileSymlinkCreated = false;
-    try {
-      fs.symlinkSync(outsideSecret, linkPath);
-      fileSymlinkCreated = true;
-    } catch (symErr) {
-      assert.ok(
-        process.platform === 'win32' && (symErr.code === 'EPERM' || symErr.code === 'EACCES'),
-        `Unexpected symlink error: ${symErr && symErr.code}`
-      );
-    }
-    if (fileSymlinkCreated) {
+    // Also test file symlink in an isolated subtest with explicit skip on unprivileged Windows EPERM
+    await t.test('file symlink escaping addon root fails check', (sub) => {
+      const linkPath = path.join(addonDir, 'src', 'linked.js');
+      try {
+        fs.symlinkSync(outsideSecret, linkPath);
+      } catch (symErr) {
+        if (process.platform === 'win32' && symErr && (symErr.code === 'EPERM' || symErr.code === 'EACCES')) {
+          sub.skip(`File symlink creation requires elevated privilege on Windows (${symErr.code})`);
+          return;
+        }
+        throw symErr;
+      }
       fs.writeFileSync(
         manifestPath,
         JSON.stringify({ ...baseManifest, entry: { rendererScript: 'src/linked.js' } }),
@@ -660,7 +659,7 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
       const symCheck = cmdCheck(addonDir);
       assert.equal(symCheck.ok, false);
       assert.ok(symCheck.errors.some((e) => /symlink/i.test(e)));
-    }
+    });
 
     // 4. SEC-09 AST & fallback token sink scanner catches obfuscated computed/indirect sinks and ignores comments
     const cleanWithComment = '// innerHTML eval() new Function() document.write()\n/* eval() */\nconst msg = "safe\\"ok";\n';
