@@ -13,6 +13,7 @@
 
 const { isInsideSelectorList } = require('./ignore-guard');
 
+const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectKeys = Object.keys;
@@ -33,12 +34,12 @@ const _NumberIsFinite = Number.isFinite;
 const _String = String;
 
 function pushSafe(arr, value) {
-  _ObjectDefineProperty(arr, arr.length, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(arr, arr.length, desc);
 }
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;

@@ -319,7 +319,7 @@ function createRendererInjector({
         if (injectedSet.has(addon.pluginId)) continue;
 
         const scriptPath = addon.resolvedEntries.rendererScript;
-        if (!scriptPath || !fs.existsSync(scriptPath)) {
+        if (!scriptPath) {
           recordDiag('warn', 'RENDERER_SCRIPT_MISSING', addon.pluginId);
           continue;
         }
@@ -329,7 +329,11 @@ function createRendererInjector({
         });
         if (!verified.ok) {
           setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-          recordDiag('warn', 'RENDERER_TRUST_REJECTED', `${addon.pluginId}: ${verified.reason}`);
+          if (verified.reason === 'ERR_RENDERER_SCRIPT_READ_FAILED' && verified.error === 'ENOENT') {
+            recordDiag('warn', 'RENDERER_SCRIPT_MISSING', addon.pluginId);
+          } else {
+            recordDiag('warn', 'RENDERER_TRUST_REJECTED', `${addon.pluginId}: ${verified.reason}`);
+          }
           continue;
         }
 
