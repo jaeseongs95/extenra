@@ -77,6 +77,15 @@ function isInsideDir(parentReal, childPath) {
  */
 const WIN_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 
+function isReservedWinEntrySegment(rawSeg) {
+  let end = rawSeg.length;
+  while (end > 0 && (rawSeg[end - 1] === '.' || rawSeg[end - 1] === ' ')) end -= 1;
+  const dotPos = rawSeg.slice(0, end).indexOf('.');
+  let baseEnd = dotPos === -1 ? end : dotPos;
+  while (baseEnd > 0 && (rawSeg[baseEnd - 1] === '.' || rawSeg[baseEnd - 1] === ' ')) baseEnd -= 1;
+  return WIN_RESERVED_ENTRY_BASE_RE.test(rawSeg.slice(0, baseEnd));
+}
+
 function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, label = 'entry' } = {}) {
   if (typeof rawRelPath !== 'string' || !rawRelPath.trim()) {
     return { ok: false, error: `Invalid ${label} path: empty` };
@@ -91,15 +100,7 @@ function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, l
     return { ok: false, error: `Forbidden ${label} path (must be relative POSIX path inside addon root): ${rel}` };
   }
   const segments = rel.split('/');
-  if (
-    segments.some(
-      (seg) =>
-        !seg ||
-        seg === '.' ||
-        seg === '..' ||
-        WIN_RESERVED_ENTRY_BASE_RE.test(seg.replace(/[. ]+$/, '').split('.')[0].replace(/[. ]+$/, ''))
-    )
-  ) {
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..' || isReservedWinEntrySegment(seg))) {
     return { ok: false, error: `Path traversal segment or reserved name forbidden in ${label}: ${rel}` };
   }
   let rootReal;

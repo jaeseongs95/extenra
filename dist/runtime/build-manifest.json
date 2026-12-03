@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "0c8456ff",
-  "buildSha256": "0c8456ff3749c1b8d52cc3031a40b755f03975d085fe55d00361432f044598e8",
+  "buildSha8": "762ea068",
+  "buildSha256": "762ea068f94201afeccc11557fe643f6c0c3b0dc809990a2fded4d51de7b2b75",
   "fileCount": 48,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -18,7 +18,7 @@
     "src/core/json-schema-validator.js": "b629bc8acfd1c7fc8c74462246cd1145618e1dd64ee139d06acae928c9ad0781",
     "src/core/lifecycle-coordinator.js": "f767729b4db9152d9084f2f96ae6af1349346a3b15828134ef39e4f4057e2e85",
     "src/core/manifest-normalizer.js": "7f412806dc318cb01d1614b9496c3753774792f3d1d02b4d94c44819e14946c5",
-    "src/core/manifest-validator.js": "b4c082318f62049f48345ae2b03413b3ca3902e7a457ab9ebf7578e66827bafb",
+    "src/core/manifest-validator.js": "9ec8a311a2582c6c3a49ad2152234fee26de247b8a6179f202e394d379a801a5",
     "src/core/net-policy.js": "80e0b1560f3e3395e309db06a01300c3d7f93826559bde22cc01cc4c049ad33c",
     "src/core/port-allocation-policy.js": "7d1c2439c9f4826cfb52a5cb40dc697ecc67284e541511dc6d5ebfe6835ed1d9",
     "src/core/secrets-policy.js": "847a062d049fd7238705cfbcce1a3e682f09bd924c4013b32786910e551abc1f",
