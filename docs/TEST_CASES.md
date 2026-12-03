@@ -1,5 +1,7 @@
 # Test Cases (`Extenra` v3.2.0 / v3.0.0 / v2.0.0)
 
+[한국어](TEST_CASES.ko.md) · [Documentation Index](guide.md)
+
 | Case ID | Module / Boundary | Scenario & Expected Result | Test File |
 | --- | --- | --- | --- |
 | `TC-001` | `src/core/`, `src/adapters/electron/`, `src/cli/` DIP | Zero Antigravity/Electron/ASAR literals in `src/core/`; zero hardcoded Antigravity profile literals in `src/adapters/electron/`; zero Electron/ASAR/`ctx.paths`/`manifest-validator`/lockfile/adapter-import coupling in `src/cli/` (`TC-001c`); zero `asar-patcher`/`@electron/asar`/`acorn` coupling in `electron-addon-store-port.js` (`TC-001d`) | `test/unit/architecture-boundaries.test.js` |

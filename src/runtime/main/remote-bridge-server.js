@@ -537,6 +537,7 @@ function createRemoteBridgeServer({
     if (!filePath || typeof filePath !== 'string') return 'NONE';
     if (isUnsafePlatformPath(filePath)) return null;
     try {
+      if (hasUnsafeAncestorDirectory(filePath)) return null;
       const st = lstatSafeNoFollow(filePath);
       if (!st) return 'ENOENT';
       if (st.isSymbolicLink()) return null;
@@ -640,7 +641,9 @@ function createRemoteBridgeServer({
     let rendererStat = null;
     if (rendererScript) {
       try {
-        rendererStat = lstatSafeNoFollow(rendererScript);
+        if (!hasUnsafeAncestorDirectory(rendererScript)) {
+          rendererStat = lstatSafeNoFollow(rendererScript);
+        }
       } catch (_stErr) {
         rendererStat = null;
       }

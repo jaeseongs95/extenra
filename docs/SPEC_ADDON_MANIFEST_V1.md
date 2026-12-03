@@ -1,5 +1,7 @@
 # AddonManifest.v1 Common Plugin Contract Specification
 
+[한국어](SPEC_ADDON_MANIFEST_V1.ko.md) · [Documentation Index](guide.md)
+
 ## 1. Purpose
 
 This specification defines the single common contract that native desktop plugins MUST follow so multiple plugins can coexist inside one host application without overwriting `app.asar`, colliding on DOM slots/namespaces/IPC channels, or intruding into another plugin's UI.

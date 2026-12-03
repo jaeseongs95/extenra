@@ -484,7 +484,7 @@ test('TC-V395-04: fs-safety & tar extractor reject Windows NTFS ADS colons while
 // ============================================================================
 // TC-V395-05: trust-policy-store & trust-verifier junction/UNC confinement
 // ============================================================================
-test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPluginBundleInMemory fail-closed on UNC and junctions', () => {
+test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPluginBundleInMemory fail-closed on UNC and junctions', async (t) => {
   const root = makeTmp('extenra-v395-trust-');
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -567,9 +567,17 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
       ).reason,
       'ERR_MANIFEST_UNSAFE_PATH'
     );
-    try {
+    await t.test('rejects file symlink manifest inside addons.d', (sub) => {
       const symManifest = path.join(addonsDir, 'sym-manifest.json');
-      fs.symlinkSync(path.join(outsideDir, 'renderer.js'), symManifest, 'file');
+      try {
+        fs.symlinkSync(path.join(outsideDir, 'renderer.js'), symManifest, 'file');
+      } catch (err) {
+        if (err && err.code === 'EPERM') {
+          sub.skip('Unprivileged Windows host returned EPERM for file symlink creation');
+          return;
+        }
+        throw err;
+      }
       assert.equal(
         port.approvePlugin(
           { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
@@ -577,9 +585,7 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
         ).reason,
         'ERR_MANIFEST_UNSAFE_PATH'
       );
-    } catch (err) {
-      if (!err || err.code !== 'EPERM') throw err;
-    }
+    });
 
     fs.writeFileSync(path.join(addonsDir, 'bad-json.json'), '{not-json', 'utf8');
     const badJsonRes = port.approvePlugin(
@@ -664,9 +670,17 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
       ).reason,
       'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN'
     );
-    try {
+    await t.test('rejects file symlink rendererScript inside plugin dir', (sub) => {
       const linkRenderer = path.join(realPlug, 'link-renderer.js');
-      fs.symlinkSync(path.join(outsideDir, 'renderer.js'), linkRenderer, 'file');
+      try {
+        fs.symlinkSync(path.join(outsideDir, 'renderer.js'), linkRenderer, 'file');
+      } catch (err) {
+        if (err && err.code === 'EPERM') {
+          sub.skip('Unprivileged Windows host returned EPERM for file symlink creation');
+          return;
+        }
+        throw err;
+      }
       assert.equal(
         port.approvePlugin(
           { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
@@ -675,9 +689,7 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
         ).reason,
         'ERR_RENDERER_SYMLINK_ESCAPE'
       );
-    } catch (err) {
-      if (!err || err.code !== 'EPERM') throw err;
-    }
+    });
 
     assert.throws(() => snapshotPluginBundleInMemory(juncPlug), /ERR_BUNDLE_SYMLINK_ESCAPE/);
     assert.throws(() => snapshotPluginBundleInMemory(path.join(juncPlug, 'nested')), /ERR_BUNDLE_SYMLINK_ESCAPE:ancestor/);
@@ -691,7 +703,7 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
 // ============================================================================
 // TC-V395-06: update-reconciler & config-reader fs-safety enforcement
 // ============================================================================
-test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangling symlinks and prevent pre-mkdirSync writes', async () => {
+test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangling symlinks and prevent pre-mkdirSync writes', async (t) => {
   const root = makeTmp('extenra-v395-rec-');
   try {
     const extTarget = path.join(root, 'external-bin');
@@ -727,22 +739,23 @@ test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangli
     fs.writeFileSync(path.join(extTarget, 'bad-config.json'), '{broken', 'utf8');
     assert.equal(isPluginEnabledInConfig(path.join(extTarget, 'bad-config.json'), 'p1'), false);
 
-    const danglingPath = path.join(root, 'dangling-config.json');
-    let symlinkCreated = false;
-    try {
-      fs.symlinkSync(path.join(root, 'nonexistent-target.json'), danglingPath, 'file');
-      symlinkCreated = true;
-    } catch (err) {
-      if (err && err.code !== 'EPERM') throw err;
-    }
-    if (symlinkCreated) {
+    const dirLink = path.join(root, 'cfg-junc.json');
+    fs.symlinkSync(extTarget, dirLink, LINK_DIR_TYPE);
+    assert.equal(isPluginEnabledInConfig(dirLink, 'p1'), false);
+
+    await t.test('rejects dangling file symlink config.json fail-closed', (sub) => {
+      const danglingPath = path.join(root, 'dangling-config.json');
+      try {
+        fs.symlinkSync(path.join(root, 'nonexistent-target.json'), danglingPath, 'file');
+      } catch (err) {
+        if (err && err.code === 'EPERM') {
+          sub.skip('Unprivileged Windows host returned EPERM for file symlink creation');
+          return;
+        }
+        throw err;
+      }
       assert.equal(isPluginEnabledInConfig(danglingPath, 'p1'), false);
-    } else {
-      // Non-privileged Windows fallback: junction pointing to directory at config file path is also fail-closed
-      const dirLink = path.join(root, 'cfg-junc.json');
-      fs.symlinkSync(extTarget, dirLink, LINK_DIR_TYPE);
-      assert.equal(isPluginEnabledInConfig(dirLink, 'p1'), false);
-    }
+    });
   } finally {
     rmDirSafe(root);
   }
@@ -1274,14 +1287,60 @@ test('TC-V395-09: region-observer shares MutationObserver & bounds streaming buf
   assert.equal(computedCalls, initialCalls + 1);
   theme.dispose();
 
-  // 4. section-action-registry precomputes exclusions per batch without crashing or re-scanning mounted nodes
-  const secReg = createSectionActionRegistry(doc, win, {
-    themeAndI18n: theme,
-    targets: { t1: { anchorSelectors: ['.missing'], excludeAncestorSelectors: ['[data-ignore]'] } },
-  });
-  const unreg = secReg.registerSectionAction('p1', { id: 'act', target: 't1', label: 'Run', onClick: () => {} });
-  unreg.dispose();
-  secReg.dispose();
+  // 4. section-action-registry precomputes exclusions per batch with prototype-safe array writes & skips excluded mutations
+  let queryCalls = 0;
+  doc.querySelector = () => {
+    queryCalls += 1;
+    return null;
+  };
+  let proto0Hits = 0;
+  const origProto0 = Object.getOwnPropertyDescriptor(Object.prototype, '0');
+  const setTrap = () => {
+    Object.defineProperty(Object.prototype, '0', {
+      configurable: true,
+      enumerable: false,
+      set() {
+        proto0Hits += 1;
+      },
+      get() {
+        return undefined;
+      },
+    });
+  };
+  const clearTrap = () => {
+    if (origProto0) Object.defineProperty(Object.prototype, '0', origProto0);
+    else delete Object.prototype['0'];
+  };
+  let secReg = null;
+  let unreg = null;
+  try {
+    secReg = createSectionActionRegistry(doc, win, {
+      themeAndI18n: theme,
+      uiSectionTargets: { t1: { rootSelectors: ['.missing'], excludeAncestorSelectors: ['[data-ignore]'] } },
+    });
+    unreg = secReg.registerSectionAction('p1', { id: 'act', target: 't1', label: 'Run', onClick: () => {} });
+    const secMo = observerInstances[observerInstances.length - 1];
+    const ignoredNode = createFakeEl('span');
+    ignoredNode.setAttribute('data-ignore', 'true');
+    const activeNode = createFakeEl('div');
+    const beforeIgnored = queryCalls;
+    setTrap();
+    secMo.cb([{ target: ignoredNode }]);
+    clearTrap();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(queryCalls, beforeIgnored, 'excluded-ancestor-only mutations must not trigger re-scan');
+    setTrap();
+    secMo.cb([{ target: activeNode }]);
+    unreg.update({ label: 'Run 2' });
+    clearTrap();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(queryCalls > beforeIgnored, 'non-excluded mutations must trigger section action sync');
+  } finally {
+    clearTrap();
+    if (unreg) unreg.dispose();
+    if (secReg) secReg.dispose();
+  }
+  assert.equal(proto0Hits, 0, 'section-action-registry must never trigger Object.prototype["0"] setter');
 });
 
 // ============================================================================

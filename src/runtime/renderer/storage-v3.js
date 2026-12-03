@@ -351,6 +351,13 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       }
     }
 
+    function persistExpiryCleanup(returnValue) {
+      return runSerializedWriteOp(() => {
+        pruneExpiredKeys(_DateNow());
+        return persistBucketDurable(pluginId, bucket, returnValue);
+      });
+    }
+
     function applyBatchWriteCore(rawEntries, opts = {}) {
       const rawTtl = getOwn(opts, 'ttlMs');
       const ttlMs = _NumberIsFinite(_Number(rawTtl)) && _Number(rawTtl) > 0 ? _Number(rawTtl) : null;
@@ -408,7 +415,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           if (!rec) return undefined;
           if (rec.exp !== null && rec.exp <= _DateNow()) {
             _MapDelete(bucket.map, key);
-            return persistBucketDurable(pluginId, bucket, undefined);
+            return persistExpiryCleanup(undefined);
           }
           return sanitizeBusPayload(rec.v);
         });
@@ -431,7 +438,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistBucketDurable(pluginId, bucket, out);
+            return persistExpiryCleanup(out);
           }
           return out;
         });
@@ -486,7 +493,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return runStorageOp(() => {
           const { keys, pruned } = collectLiveStorageKeys(bucket.map, _DateNow());
           shadowThenableOnResolvedValue(keys);
-          if (pruned) return persistBucketDurable(pluginId, bucket, keys);
+          if (pruned) return persistExpiryCleanup(keys);
           return keys;
         });
       },
@@ -514,7 +521,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           if (!rec) return false;
           if (rec.exp !== null && rec.exp <= _DateNow()) {
             _MapDelete(bucket.map, key);
-            return persistBucketDurable(pluginId, bucket, false);
+            return persistExpiryCleanup(false);
           }
           return true;
         });
@@ -547,7 +554,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistBucketDurable(pluginId, bucket, summary);
+            return persistExpiryCleanup(summary);
           }
           return summary;
         });

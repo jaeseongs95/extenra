@@ -148,6 +148,25 @@ function stripTrailingPathSeparators(rawPath) {
   return end === s.length ? s : s.slice(0, end);
 }
 
+const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+function trimRightDotsAndSpaces(s) {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === '.' || s[end - 1] === ' ')) end -= 1;
+  return end === s.length ? s : s.slice(0, end);
+}
+
+function hasDisallowedEntrySegmentOrColon(relScript) {
+  if (relScript.includes(':')) return true;
+  for (const rawSeg of relScript.split(/[\\/]+/)) {
+    const clean = trimRightDotsAndSpaces(rawSeg);
+    const dotPos = clean.indexOf('.');
+    const base = trimRightDotsAndSpaces(dotPos === -1 ? clean : clean.slice(0, dotPos));
+    if (WINDOWS_RESERVED_ENTRY_BASE_RE.test(base)) return true;
+  }
+  return false;
+}
+
 function resolveConfinedScriptPath(
   relScript,
   pluginDir,
@@ -156,7 +175,12 @@ function resolveConfinedScriptPath(
   if (typeof relScript !== 'string' || !relScript.trim()) {
     return { ok: false, reason: 'EMPTY_ENTRY_SCRIPT' };
   }
-  if (relScript.includes('\0') || /^[A-Za-z]:/.test(relScript) || relScript.startsWith('/') || relScript.startsWith('\\')) {
+  if (
+    relScript.includes('\0') ||
+    hasDisallowedEntrySegmentOrColon(relScript) ||
+    relScript.startsWith('/') ||
+    relScript.startsWith('\\')
+  ) {
     return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
   }
 

@@ -127,6 +127,14 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
     for (const ent of entries) {
       if (ent.name === 'node_modules' || ent.name === '.git') continue;
       const full = path.join(dirPath, ent.name);
+      if (isUnsafePlatformPath(full)) {
+        throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
+      }
+      const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
+      const entryStat = isSymEnt ? null : lstatSafeNoFollow(full);
+      if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
+        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+      }
       const realFull = fs.realpathSync(full);
       const relFromRoot = path.relative(realRoot, realFull);
       if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
