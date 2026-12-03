@@ -17,7 +17,8 @@
 
 - [CLI 및 설정 레퍼런스](cli-reference.ko.md) — `extenra`(`addon-host`) 및 `@extenra/sdk`(`extenra-addon`)의 전체 명령·업데이트 및 신뢰 소스 관리 옵션, 설정 파일 경로 및 주요 오류 코드 정본.
 - [AddonManifest.v3 & `AddonContextV3` API 레퍼런스](API_V3.ko.md) — 3-Tier UI API, `ctx.updates`, 권한 게이팅 네임스페이스(`net.fetch`, `configBridge`, `dom`) 및 `@extenra/sdk` 테스트 하네스 명세.
-- [AddonManifest.v1 레거시 계약(영문)](SPEC_ADDON_MANIFEST_V1.md) — v3 런타임 호환 어댑터가 유지하는 동결된 v1.x 계약 명세.
+- [AddonManifest.v1 레거시 계약](SPEC_ADDON_MANIFEST_V1.ko.md) — v3 런타임 호환 어댑터가 유지하는 동결된 v1.x 계약 명세.
+- [테스트 케이스 목록](TEST_CASES.ko.md) — 계약 검증, 런타임 격리, 브라우저/Electron 종단 간 검증 매트릭스.
 - [릴리즈 노트 아카이브](releases/README.ko.md) — 버전별 이중언어 릴리즈 변경 이력, 업그레이드 안내 및 호환성 요약.
 
 ## 개념 및 아키텍처 (설계 배경 이해)

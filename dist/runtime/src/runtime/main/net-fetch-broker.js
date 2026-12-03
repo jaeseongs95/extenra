@@ -38,6 +38,10 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
+function normalizeRequestId(raw) {
+  return typeof raw === 'string' && raw ? raw.slice(0, 128) : null;
+}
+
 function createNetFetchBroker({
   forbiddenHosts = [],
   namedLoopbackTargets = {},
@@ -307,7 +311,7 @@ function createNetFetchBroker({
       return { ok: false, reason: 'ERR_NET_REQUEST_BODY_TOO_LARGE' };
     }
 
-    const requestId = typeof init.requestId === 'string' && init.requestId ? init.requestId.slice(0, 128) : null;
+    const requestId = normalizeRequestId(init.requestId);
     const reqAbortController = typeof AbortController === 'function' ? new AbortController() : null;
     const externalSignal = init.signal && typeof init.signal === 'object' ? init.signal : null;
     const onExternalAbort = () => {
@@ -456,10 +460,11 @@ function createNetFetchBroker({
   }
 
   function abortRequest(requestId) {
-    if (typeof requestId !== 'string' || !requestId) return false;
-    const ctrl = activeControllers.get(requestId);
+    const cleanRequestId = normalizeRequestId(requestId);
+    if (!cleanRequestId) return false;
+    const ctrl = activeControllers.get(cleanRequestId);
     if (!ctrl) return false;
-    activeControllers.delete(requestId);
+    activeControllers.delete(cleanRequestId);
     try {
       ctrl.abort();
       return true;

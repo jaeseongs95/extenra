@@ -29,10 +29,10 @@ jobs:
           ADDON_DIR: ${{ inputs.addon-dir }}
         run: |
           case "$ADDON_DIR" in
-            -*|*..*|/* ) echo "Invalid addon-dir input" >&2; exit 1 ;;
+            ""|-*|*..*|/* ) echo "Invalid addon-dir input" >&2; exit 1 ;;
           esac
-          npx --yes @extenra/sdk@3.9.5 check -- "$ADDON_DIR"
-          npx --yes @extenra/sdk@3.9.5 pack -- "$ADDON_DIR"
+          npx --yes @extenra/sdk@3.9.6 check -- "$ADDON_DIR"
+          npx --yes @extenra/sdk@3.9.6 pack -- "$ADDON_DIR"
       - name: Upload packed addon artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

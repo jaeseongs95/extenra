@@ -22,7 +22,12 @@ const Module = require('node:module');
 const { spawn } = require('node:child_process');
 const { assertValidUpdateSurvivalConfig } = require('../../core/update-survival-port');
 const { parseSafeJson } = require('../shared/safe-json');
-const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  writeAtomicUtf8FileSafe,
+} = require('./fs-safety');
 
 const WRAPPED_FN_SYMBOL = Symbol.for('addonHost.updateSurvival.wrappedFn.v1');
 const HOST_CLI_META_FILENAME = 'host-cli.json';
@@ -135,6 +140,32 @@ function sleepSyncBounded(ms) {
   }
 }
 
+function isSafeRegularFile(filePath) {
+  if (!filePath || isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) {
+    return false;
+  }
+  const st = lstatSafeNoFollow(filePath);
+  return Boolean(st && !st.isSymbolicLink() && st.isFile());
+}
+
+function writeCancelFileSafe(cancelFilePath) {
+  return writeAtomicUtf8FileSafe(cancelFilePath, 'CANCEL\n', {
+    mode: 0o600,
+    dirMode: null,
+    tmpPrefix: 'reconcile-cancel',
+    errPrefix: 'ERR_RECONCILE_CANCEL',
+    throwOnError: false,
+  });
+}
+
+function unlinkRegularFileSafe(filePath) {
+  try {
+    if (isSafeRegularFile(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch (_rmErr) {}
+}
+
 function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, isAbortedFn = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
@@ -142,7 +173,7 @@ function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, 
       return false;
     }
     try {
-      if (fs.existsSync(ackFilePath)) {
+      if (isSafeRegularFile(ackFilePath)) {
         const content = fs.readFileSync(ackFilePath, 'utf8');
         if (typeof content === 'string' && content.startsWith('READY:')) {
           return true;
@@ -293,12 +324,8 @@ function createUpdateSurvivalHook({
       const acked = waitForAckFileSync(ackFilePath, config.ackTimeoutMs, sleepSyncFn, () => Boolean(spawnErr));
 
       if (spawnErr) {
-        try {
-          fs.writeFileSync(cancelFilePath, 'CANCEL\n', 'utf8');
-        } catch (_cErr) {}
-        try {
-          if (fs.existsSync(ackFilePath)) fs.unlinkSync(ackFilePath);
-        } catch (_rmErr) {}
+        writeCancelFileSafe(cancelFilePath);
+        unlinkRegularFileSafe(ackFilePath);
         const reason = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
         lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
         recordDiag('warn', 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
@@ -307,25 +334,19 @@ function createUpdateSurvivalHook({
 
       if (!acked) {
         // Explicit cancel handshake before fail-open so a slow helper NEVER races NSIS or double-relaunches.
-        try {
-          fs.writeFileSync(cancelFilePath, 'CANCEL\n', 'utf8');
-        } catch (_cErr) {}
+        writeCancelFileSafe(cancelFilePath);
         try {
           if (child && typeof child.kill === 'function') {
             child.kill();
           }
         } catch (_killErr) {}
-        try {
-          if (fs.existsSync(ackFilePath)) fs.unlinkSync(ackFilePath);
-        } catch (_rmErr) {}
+        unlinkRegularFileSafe(ackFilePath);
         lastHandoff = { ok: false, failOpen: true, reason: 'ERR_RECONCILE_ACK_TIMEOUT' };
         recordDiag('warn', 'UPDATE_SURVIVAL_ACK_TIMEOUT_FAIL_OPEN', `timeoutMs=${config.ackTimeoutMs}`);
         return false;
       }
 
-      try {
-        if (fs.existsSync(ackFilePath)) fs.unlinkSync(ackFilePath);
-      } catch (_rmErr) {}
+      unlinkRegularFileSafe(ackFilePath);
 
       lastHandoff = {
         ok: true,
@@ -336,9 +357,7 @@ function createUpdateSurvivalHook({
       recordDiag('info', 'UPDATE_SURVIVAL_HANDOFF_ARMED', `helperPid=${lastHandoff.helperPid || 'unknown'}`);
       return true;
     } catch (err) {
-      try {
-        if (fs.existsSync(ackFilePath)) fs.unlinkSync(ackFilePath);
-      } catch (_rmErr) {}
+      unlinkRegularFileSafe(ackFilePath);
       const reason = err && err.message ? err.message : String(err);
       lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
       recordDiag('warn', 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);

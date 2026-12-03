@@ -148,37 +148,38 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
   if (!filePath || typeof filePath !== 'string' || !filePath.trim()) {
     return failAtomicWrite(missingCode, throwOnError);
   }
-  if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath, { fsImpl })) {
-    return failAtomicWrite(symlinkCode, throwOnError);
-  }
-
-  const text = typeof content === 'string' ? content : String(content ?? '');
-  if (typeof maxBytes === 'number' && maxBytes > 0 && Buffer.byteLength(text, 'utf8') > maxBytes) {
-    return failAtomicWrite(tooLargeCode, throwOnError);
-  }
-
-  const absPath = path.resolve(filePath);
-  const dir = path.dirname(absPath);
-  fsImpl.mkdirSync(dir, dirMode ? { recursive: true, mode: dirMode } : { recursive: true });
-  if (hasUnsafeAncestorDirectory(absPath, { fsImpl })) {
-    return failAtomicWrite(symlinkCode, throwOnError);
-  }
-  if (dirMode && typeof fsImpl.chmodSync === 'function') {
-    try {
-      fsImpl.chmodSync(dir, dirMode);
-    } catch (_dirChmodErr) {}
-  }
-
-  const existingStat = lstatSafeNoFollow(absPath, fsImpl);
-  if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
-    return failAtomicWrite(symlinkCode, throwOnError);
-  }
-
-  const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  const tmpPath = path.join(dir, tmpName);
-  const maxAttempts = Math.max(1, Number.isInteger(retryCount) ? retryCount : 1);
-
+  let tmpPath = null;
   try {
+    if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath, { fsImpl })) {
+      return failAtomicWrite(symlinkCode, throwOnError);
+    }
+
+    const text = typeof content === 'string' ? content : String(content ?? '');
+    if (typeof maxBytes === 'number' && maxBytes > 0 && Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return failAtomicWrite(tooLargeCode, throwOnError);
+    }
+
+    const absPath = path.resolve(filePath);
+    const dir = path.dirname(absPath);
+    fsImpl.mkdirSync(dir, dirMode ? { recursive: true, mode: dirMode } : { recursive: true });
+    if (hasUnsafeAncestorDirectory(absPath, { fsImpl })) {
+      return failAtomicWrite(symlinkCode, throwOnError);
+    }
+    if (dirMode && typeof fsImpl.chmodSync === 'function') {
+      try {
+        fsImpl.chmodSync(dir, dirMode);
+      } catch (_dirChmodErr) {}
+    }
+
+    const existingStat = lstatSafeNoFollow(absPath, fsImpl);
+    if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
+      return failAtomicWrite(symlinkCode, throwOnError);
+    }
+
+    const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    tmpPath = path.join(dir, tmpName);
+    const maxAttempts = Math.max(1, Number.isInteger(retryCount) ? retryCount : 1);
+
     fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode });
     let lastErr = null;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -201,9 +202,11 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     }
     return { ok: true, reason: null };
   } catch (err) {
-    try {
-      if (lstatSafeNoFollow(tmpPath, fsImpl)) fsImpl.unlinkSync(tmpPath);
-    } catch (_cleanupErr) {}
+    if (tmpPath) {
+      try {
+        if (lstatSafeNoFollow(tmpPath, fsImpl)) fsImpl.unlinkSync(tmpPath);
+      } catch (_cleanupErr) {}
+    }
     if (throwOnError) throw err;
     return { ok: false, reason: err && err.message ? err.message : writeFailedCode };
   }

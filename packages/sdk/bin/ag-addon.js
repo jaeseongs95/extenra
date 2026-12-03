@@ -75,6 +75,8 @@ function isInsideDir(parentReal, childPath) {
  * SEC-04: Self-contained relative path jail + symlink rejection (zero external dependencies).
  * Rejects absolute paths, drive prefixes, backslashes, null bytes, `.`/`..` segments, and symlinks.
  */
+const WIN_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
 function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, label = 'entry' } = {}) {
   if (typeof rawRelPath !== 'string' || !rawRelPath.trim()) {
     return { ok: false, error: `Invalid ${label} path: empty` };
@@ -82,15 +84,23 @@ function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, l
   const rel = rawRelPath.trim();
   if (
     rel.includes('\0') ||
+    rel.includes(':') ||
     rel.includes('\\') ||
-    /^[a-zA-Z]:/.test(rel) ||
     path.isAbsolute(rel)
   ) {
     return { ok: false, error: `Forbidden ${label} path (must be relative POSIX path inside addon root): ${rel}` };
   }
   const segments = rel.split('/');
-  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
-    return { ok: false, error: `Path traversal segment forbidden in ${label}: ${rel}` };
+  if (
+    segments.some(
+      (seg) =>
+        !seg ||
+        seg === '.' ||
+        seg === '..' ||
+        WIN_RESERVED_ENTRY_BASE_RE.test(seg.replace(/[. ]+$/, '').split('.')[0].replace(/[. ]+$/, ''))
+    )
+  ) {
+    return { ok: false, error: `Path traversal segment or reserved name forbidden in ${label}: ${rel}` };
   }
   let rootReal;
   try {
@@ -203,6 +213,9 @@ function dedupeStrings(arr, limit = MAX_CONST_CANDIDATES_PER_VAR) {
 
 function evalStaticStringCandidates(node, constMap = null, depth = 0) {
   if (!node || typeof node !== 'object' || depth > 12) return [];
+  if (node.type === 'ChainExpression' && node.expression) {
+    return evalStaticStringCandidates(node.expression, constMap, depth + 1);
+  }
   if (node.type === 'Literal' && typeof node.value === 'string') return [node.value];
   if (node.type === 'Identifier') {
     return getConstCandidateList(constMap, node.name);
@@ -764,15 +777,87 @@ function markReflectPatterns(lhs, rhs, constMap, reflectPatterns, reflectAliases
   }
 }
 
-function updateFlowBindings(lhsName, rhsNode, constMap, reflectAliases) {
-  const val = rhsNode ? evalStaticStringNode(rhsNode, constMap) : null;
-  if (typeof val === 'string') constMap.set(lhsName, val);
-  else constMap.delete(lhsName);
-  if (rhsNode && isReflectNode(rhsNode, constMap, reflectAliases)) {
-    reflectAliases.add(lhsName);
-  } else if (lhsName !== 'Reflect') {
-    reflectAliases.delete(lhsName);
+function applyFlowBindingUpdate(name, staticList, isReflectRhs, constMap, reflectAliases, preserveExisting = false) {
+  const cleanStatic = Array.isArray(staticList) ? dedupeStrings(staticList) : [];
+  if (preserveExisting) {
+    if (cleanStatic.length > 0) {
+      const merged = dedupeStrings([...getConstCandidateList(constMap, name), ...cleanStatic]);
+      constMap.set(name, new Set(merged));
+    }
+    if (isReflectRhs) {
+      reflectAliases.add(name);
+    }
+    return;
   }
+  if (cleanStatic.length > 0) {
+    constMap.set(name, cleanStatic.length === 1 ? cleanStatic[0] : new Set(cleanStatic));
+  } else {
+    constMap.delete(name);
+  }
+  if (isReflectRhs) {
+    reflectAliases.add(name);
+  } else if (name !== 'Reflect') {
+    reflectAliases.delete(name);
+  }
+}
+
+function createFunctionScopeFrame(constMap, reflectAliases) {
+  const preExisting = new Set(constMap.keys());
+  for (const r of reflectAliases) {
+    preExisting.add(r);
+  }
+  return {
+    locals: new Set(),
+    preExisting,
+  };
+}
+
+function shouldPreserveInFrame(frame, name, isBranch, isLocalDecl) {
+  if (isBranch) return true;
+  if (!frame) return false;
+  if (frame.preExisting.has(name)) return true;
+  return !isLocalDecl && !frame.locals.has(name);
+}
+
+function isAstConditionalChild(node, key) {
+  if (!node) return false;
+  switch (node.type) {
+    case 'IfStatement':
+    case 'ConditionalExpression':
+      return key === 'consequent' || key === 'alternate';
+    case 'LogicalExpression':
+      return key === 'right';
+    case 'SwitchCase':
+      return key === 'consequent';
+    case 'WhileStatement':
+    case 'DoWhileStatement':
+      return key === 'body' || key === 'test';
+    case 'ForStatement':
+      return key === 'test' || key === 'update' || key === 'body';
+    case 'ForInStatement':
+    case 'ForOfStatement':
+    case 'CatchClause':
+      return key === 'body';
+    case 'AssignmentPattern':
+      return key === 'right';
+    default:
+      return false;
+  }
+}
+
+function isAstFunctionNode(node) {
+  return Boolean(
+    node &&
+      (node.type === 'FunctionDeclaration' ||
+        node.type === 'FunctionExpression' ||
+        node.type === 'ArrowFunctionExpression')
+  );
+}
+
+function updateFlowBindings(lhsName, rhsNode, constMap, reflectAliases, preserveExisting = false) {
+  const vals = rhsNode ? evalStaticStringCandidates(rhsNode, constMap) : [];
+  const isRef = Boolean(rhsNode && isReflectNode(rhsNode, constMap, reflectAliases));
+  applyFlowBindingUpdate(lhsName, vals, isRef, constMap, reflectAliases, preserveExisting);
 }
 
 function scanWithAcornAst(acorn, source) {
@@ -790,11 +875,25 @@ function scanWithAcornAst(acorn, source) {
   const reflectAliases = new Set(['Reflect']);
   const violations = [];
   const reflectPatterns = new Set();
+  const fnStack = [];
+  let branchDepth = 0;
+
   const visit = (node, parent, parentKey) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i += 1) visit(node[i], parent, parentKey);
       return;
+    }
+    let pushedFrame = false;
+    const savedBranchDepth = branchDepth;
+    if (isAstFunctionNode(node)) {
+      pushedFrame = true;
+      fnStack.push(createFunctionScopeFrame(constMap, reflectAliases));
+      branchDepth = 0;
+    }
+    const topFrame = fnStack.length > 0 ? fnStack[fnStack.length - 1] : null;
+    if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier' && topFrame) {
+      topFrame.locals.add(node.id.name);
     }
     if (node.type === 'VariableDeclarator' && node.id && node.init) {
       markReflectPatterns(node.id, node.init, constMap, reflectPatterns, reflectAliases);
@@ -820,12 +919,26 @@ function scanWithAcornAst(acorn, source) {
     }
     for (const key of Object.keys(node)) {
       if (key === 'start' || key === 'end' || key === 'loc' || key === 'type') continue;
+      const conditionalChild = isAstConditionalChild(node, key);
+      if (conditionalChild) branchDepth += 1;
       visit(node[key], node, key);
+      if (conditionalChild) branchDepth -= 1;
     }
     if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier') {
-      updateFlowBindings(node.id.name, node.init || null, constMap, reflectAliases);
+      const preserve = shouldPreserveInFrame(topFrame, node.id.name, branchDepth > 0, true);
+      updateFlowBindings(node.id.name, node.init || null, constMap, reflectAliases, preserve);
     } else if (node.type === 'AssignmentExpression' && node.left && node.left.type === 'Identifier' && node.operator === '=') {
-      updateFlowBindings(node.left.name, node.right || null, constMap, reflectAliases);
+      const preserve = shouldPreserveInFrame(topFrame, node.left.name, branchDepth > 0, false);
+      updateFlowBindings(node.left.name, node.right || null, constMap, reflectAliases, preserve);
+    } else if (node.type === 'AssignmentPattern' && node.left && node.left.type === 'Identifier') {
+      if (topFrame) {
+        topFrame.locals.add(node.left.name);
+      }
+      updateFlowBindings(node.left.name, node.right || null, constMap, reflectAliases, true);
+    }
+    if (pushedFrame) {
+      fnStack.pop();
+      branchDepth = savedBranchDepth;
     }
   };
   visit(ast, null, null);
@@ -1121,20 +1234,20 @@ function evalFallbackStaticCandidates(tokens, startIdx, endIdx, constMap = null,
       acc = combineCandidateLists(acc, innerCands);
       hasStr = true;
       i = closeIdx + 1;
-    } else if (
-      t.type === 'ident' &&
-      t.value === 'String' &&
-      i + 3 < endIdx &&
-      isDotPunct(tokens[i + 1]) &&
-      tokens[i + 2] &&
-      tokens[i + 2].type === 'ident' &&
-      (tokens[i + 2].value === 'fromCharCode' || tokens[i + 2].value === 'fromCodePoint') &&
-      tokens[i + 3] &&
-      tokens[i + 3].value === '('
-    ) {
-      const closeIdx = findMatchingClose(tokens, i + 3, '(', ')');
+    } else if (t.type === 'ident' && t.value === 'String' && i + 1 < endIdx && tokens[i + 1] && tokens[i + 1].value !== ')') {
+      const mem = extractFallbackMemberMethods(tokens, i, constMap);
+      const hasCharFn =
+        mem &&
+        mem.endIdx + 1 < endIdx &&
+        mem.methods.some((m) => m === 'fromCharCode' || m === 'fromCodePoint') &&
+        tokens[mem.endIdx + 1] &&
+        tokens[mem.endIdx + 1].type === 'punct' &&
+        tokens[mem.endIdx + 1].value === '(';
+      if (!hasCharFn) return [];
+      const callOpenIdx = mem.endIdx + 1;
+      const closeIdx = findMatchingClose(tokens, callOpenIdx, '(', ')');
       if (closeIdx === -1 || closeIdx >= endIdx) return [];
-      const argRanges = extractCallArgRanges(tokens, i + 3);
+      const argRanges = extractCallArgRanges(tokens, callOpenIdx);
       if (argRanges.length === 0) return [];
       const codes = [];
       for (let a = 0; a < argRanges.length; a += 1) {
@@ -1907,18 +2020,180 @@ function checkFallbackStringDestructKey(tokens, i, violations, constMap = null, 
   }
 }
 
-function updateFallbackFlowBindings(tokens, i, constMap, reflectAliases) {
+function findFallbackSliceEnd(tokens, startIdx, { stopOnComma = false, stopOnElse = false } = {}) {
+  let depth = 0;
+  for (let k = startIdx; k < tokens.length; k += 1) {
+    const t = tokens[k];
+    if (t.type === 'punct') {
+      if (t.value === '(' || t.value === '[' || t.value === '{' || t.value === '${') depth += 1;
+      else if (t.value === ')' || t.value === ']' || t.value === '}') {
+        if (depth === 0) return k;
+        depth -= 1;
+      } else if (depth === 0 && (t.value === ';' || (stopOnComma && t.value === ','))) {
+        return stopOnComma ? k : k + 1;
+      }
+    } else if (stopOnElse && depth === 0 && t.type === 'ident' && t.value === 'else' && k > startIdx) {
+      return k;
+    }
+  }
+  return tokens.length;
+}
+
+function markRangeDelta(delta, start, end) {
+  if (start >= 0 && end > start && end <= delta.length - 1) {
+    delta[start] += 1;
+    delta[end] -= 1;
+  }
+}
+
+function markFallbackStmtOrBlock(tokens, delta, bodyStart) {
+  if (bodyStart >= tokens.length) return;
+  if (tokens[bodyStart].type === 'punct' && tokens[bodyStart].value === '{') {
+    const bodyClose = findMatchingClose(tokens, bodyStart, '{', '}');
+    if (bodyClose !== -1) markRangeDelta(delta, bodyStart, bodyClose + 1);
+    return;
+  }
+  const stmtEnd = findFallbackSliceEnd(tokens, bodyStart, { stopOnElse: true });
+  markRangeDelta(delta, bodyStart, stmtEnd);
+}
+
+function isPropertyKeyOrMemberIdent(tokens, i) {
+  const prev = i > 0 ? tokens[i - 1] : null;
+  if (isDotPunct(prev)) return true;
+  const next = i + 1 < tokens.length ? tokens[i + 1] : null;
+  return Boolean(prev && (prev.value === '{' || prev.value === ',') && next && next.value === ':');
+}
+
+function computeFallbackBranchMask(tokens) {
+  const delta = new Int32Array(tokens.length + 1);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t.type === 'ident' && !isPropertyKeyOrMemberIdent(tokens, i)) {
+      if (t.value === 'if' || t.value === 'while' || t.value === 'for' || t.value === 'catch' || t.value === 'switch' || t.value === 'with') {
+        const openParen = tokens[i + 1] && tokens[i + 1].value === '(' ? i + 1 : -1;
+        const closeParen = openParen !== -1 ? findMatchingClose(tokens, openParen, '(', ')') : -1;
+        if (closeParen !== -1) {
+          if (t.value === 'while') {
+            markRangeDelta(delta, openParen, closeParen + 1);
+          } else if (t.value === 'for') {
+            let d = 0;
+            for (let k = openParen + 1; k < closeParen; k += 1) {
+              if (tokens[k].type === 'punct') {
+                if (tokens[k].value === '(' || tokens[k].value === '[' || tokens[k].value === '{') d += 1;
+                else if (tokens[k].value === ')' || tokens[k].value === ']' || tokens[k].value === '}') d -= 1;
+                else if (d === 0 && tokens[k].value === ';') {
+                  markRangeDelta(delta, k + 1, closeParen);
+                  break;
+                }
+              }
+            }
+          }
+          markFallbackStmtOrBlock(tokens, delta, closeParen + 1);
+        }
+      } else if (t.value === 'else') {
+        const nextTok = tokens[i + 1];
+        if (nextTok && !(nextTok.type === 'ident' && nextTok.value === 'if')) {
+          markFallbackStmtOrBlock(tokens, delta, i + 1);
+        }
+      } else if (t.value === 'do' && tokens[i + 1] && tokens[i + 1].value === '{') {
+        markFallbackStmtOrBlock(tokens, delta, i + 1);
+      }
+      continue;
+    }
+    if (t.type === 'punct') {
+      const next = tokens[i + 1];
+      if ((t.value === '&' && next && next.value === '&') || (t.value === '|' && next && next.value === '|') || (t.value === '?' && next && next.value === '?')) {
+        markRangeDelta(delta, i + 2, findFallbackSliceEnd(tokens, i + 2, { stopOnComma: true }));
+        i += 1;
+      } else if (t.value === '?') {
+        markRangeDelta(delta, i + 1, findFallbackSliceEnd(tokens, i + 1, { stopOnComma: true }));
+      }
+    }
+  }
+  const mask = new Uint8Array(tokens.length);
+  let running = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    running += delta[i];
+    mask[i] = running > 0 ? 1 : 0;
+  }
+  return mask;
+}
+
+function collectFallbackFunctionBoundaries(tokens) {
+  const bodyEndByStart = new Map(); // startIdx -> closeBraceIdx
+  const declParamRanges = new Uint8Array(tokens.length);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t.type === 'ident' && t.value === 'function' && !isPropertyKeyOrMemberIdent(tokens, i)) {
+      let cur = i + 1;
+      if (tokens[cur] && tokens[cur].type === 'punct' && tokens[cur].value === '*') cur += 1;
+      if (tokens[cur] && tokens[cur].type === 'ident') cur += 1;
+      if (tokens[cur] && tokens[cur].type === 'punct' && tokens[cur].value === '(') {
+        const closeP = findMatchingClose(tokens, cur, '(', ')');
+        if (closeP !== -1) {
+          for (let p = cur; p <= closeP; p += 1) declParamRanges[p] = 1;
+          const openB = tokens[closeP + 1];
+          if (openB && openB.type === 'punct' && openB.value === '{') {
+            const closeB = findMatchingClose(tokens, closeP + 1, '{', '}');
+            if (closeB !== -1) {
+              bodyEndByStart.set(cur, closeB);
+            }
+          }
+        }
+      }
+    } else if (t.type === 'punct' && t.value === ')' && tokens[i + 1] && tokens[i + 1].value === '=' && tokens[i + 2] && tokens[i + 2].value === '>') {
+      const openP = findEnclosingOpenDelimiter(tokens, i + 1, '(', ')');
+      if (openP !== -1) {
+        for (let p = openP; p <= i; p += 1) declParamRanges[p] = 1;
+        if (tokens[i + 3] && tokens[i + 3].value === '{') {
+          const closeB = findMatchingClose(tokens, i + 3, '{', '}');
+          if (closeB !== -1) {
+            bodyEndByStart.set(openP, closeB);
+          }
+        }
+      }
+    }
+  }
+  return { bodyEndByStart, declParamRanges };
+}
+
+function isFallbackLocalDeclarationAssign(tokens, i, declParamRanges) {
+  if (declParamRanges[i]) return true;
+  if (i > 0 && tokens[i - 1].type === 'ident' && (tokens[i - 1].value === 'const' || tokens[i - 1].value === 'let' || tokens[i - 1].value === 'var')) {
+    return true;
+  }
+  let depth = 0;
+  for (let k = i - 1; k >= 0; k -= 1) {
+    const tk = tokens[k];
+    if (tk.type === 'punct') {
+      if (tk.value === ')' || tk.value === ']' || tk.value === '}') depth += 1;
+      else if (tk.value === '(' || tk.value === '[' || tk.value === '{' || tk.value === '${') {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (depth === 0 && tk.value === ';') {
+        break;
+      }
+    } else if (depth === 0 && tk.type === 'ident') {
+      if (tk.value === 'const' || tk.value === 'let' || tk.value === 'var') return true;
+    }
+  }
+  return false;
+}
+
+function updateFallbackFlowBindings(tokens, i, constMap, reflectAliases, isBranch = false, fnStack = null, declParamRanges = null) {
   if (!isSimpleAssignTarget(tokens, i)) return;
   const name = tokens[i].value;
-  const exprEnd = findFallbackAssignExprEnd(tokens, i + 2);
-  const val = evalFallbackStaticRange(tokens, i + 2, exprEnd, constMap);
-  if (typeof val === 'string') constMap.set(name, val);
-  else constMap.delete(name);
-  if (isFallbackDirectReflectExpr(tokens, i + 2, exprEnd, constMap, reflectAliases)) {
-    reflectAliases.add(name);
-  } else if (name !== 'Reflect') {
-    reflectAliases.delete(name);
+  const topFrame = fnStack && fnStack.length > 0 ? fnStack[fnStack.length - 1] : null;
+  const isParamDefault = Boolean(declParamRanges && declParamRanges[i]);
+  const isLocalDecl = isParamDefault || isFallbackLocalDeclarationAssign(tokens, i, declParamRanges || []);
+  if (isLocalDecl && topFrame) {
+    topFrame.locals.add(name);
   }
+  const preserveExisting = isParamDefault || shouldPreserveInFrame(topFrame, name, isBranch, isLocalDecl);
+  const exprEnd = findFallbackAssignExprEnd(tokens, i + 2);
+  const vals = evalFallbackStaticCandidates(tokens, i + 2, exprEnd, constMap);
+  const isRef = isFallbackDirectReflectExpr(tokens, i + 2, exprEnd, constMap, reflectAliases);
+  applyFlowBindingUpdate(name, vals, isRef, constMap, reflectAliases, preserveExisting);
 }
 
 function scanWithTokenFallback(source) {
@@ -1930,18 +2205,37 @@ function scanWithTokenFallback(source) {
   if (balanceErr) {
     return { ok: false, violations: [`Syntax error: ${balanceErr}`] };
   }
+  const branchMask = computeFallbackBranchMask(tokens);
+  const { bodyEndByStart, declParamRanges } = collectFallbackFunctionBoundaries(tokens);
   const constMap = new Map();
   const reflectAliases = new Set(['Reflect']);
   const violations = [];
+  const fnStack = [];
   for (let i = 0; i < tokens.length; i += 1) {
+    if (bodyEndByStart.has(i)) {
+      fnStack.push({ frame: createFunctionScopeFrame(constMap, reflectAliases), endIdx: bodyEndByStart.get(i) });
+    }
     const tok = tokens[i];
+    const activeFrames = fnStack.map((item) => item.frame);
     if (tok.type === 'ident') {
       checkFallbackIdent(tokens, i, violations, constMap, reflectAliases);
-      updateFallbackFlowBindings(tokens, i, constMap, reflectAliases);
+      if (
+        fnStack.length > 0 &&
+        i > 0 &&
+        tokens[i - 1].type === 'ident' &&
+        (tokens[i - 1].value === 'const' || tokens[i - 1].value === 'let' || tokens[i - 1].value === 'var') &&
+        (!tokens[i + 1] || tokens[i + 1].value !== '=')
+      ) {
+        fnStack[fnStack.length - 1].frame.locals.add(tok.value);
+      }
+      updateFallbackFlowBindings(tokens, i, constMap, reflectAliases, branchMask[i] === 1, activeFrames, declParamRanges);
     } else if (tok.type === 'string' && !tok.templatePart) {
       checkFallbackStringDestructKey(tokens, i, violations, constMap, reflectAliases);
     } else if (tok.type === 'punct' && tok.value === '[') {
       checkFallbackComputed(tokens, i, violations, constMap, reflectAliases);
+    }
+    while (fnStack.length > 0 && fnStack[fnStack.length - 1].endIdx === i) {
+      fnStack.pop();
     }
   }
   return { ok: violations.length === 0, violations };

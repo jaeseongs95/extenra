@@ -269,13 +269,13 @@ function createLoopbackPortAllocator({
 
   function persistSnapshot({ clearAll = false } = {}) {
     if (!cleanHostDataDir || !allocationsFilePath || !portLeasesDir) return { ok: true, reason: null };
-    if (isUnsafePlatformPath(allocationsFilePath) || hasUnsafeAncestorDirectory(allocationsFilePath)) {
-      return { ok: false, reason: 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK' };
-    }
-    if (isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) {
-      return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
-    }
     try {
+      if (isUnsafePlatformPath(allocationsFilePath) || hasUnsafeAncestorDirectory(allocationsFilePath)) {
+        return { ok: false, reason: 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK' };
+      }
+      if (isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) {
+        return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
+      }
       const leasesDirStat = lstatSafeNoFollow(portLeasesDir);
       if (leasesDirStat && (leasesDirStat.isSymbolicLink() || !leasesDirStat.isDirectory())) {
         return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };

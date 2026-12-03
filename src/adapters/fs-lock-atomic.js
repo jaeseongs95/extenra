@@ -25,7 +25,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
     if (hasUnsafeAncestorDirectory(lockPath)) {
       return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Unsafe lock ancestor symlink or non-directory' };
     }
-    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
     if (hasUnsafeAncestorDirectory(lockPath)) {
       return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Unsafe lock ancestor symlink or non-directory' };
     }
@@ -95,7 +95,7 @@ function writeAtomicSync(targetPath, data, { isBinary = false } = {}) {
   if (existingTarget && (existingTarget.isSymbolicLink() || !existingTarget.isFile())) {
     throw new Error('ERR_ATOMIC_WRITE_SYMLINK_REJECTED');
   }
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   if (hasUnsafeAncestorDirectory(targetPath)) {
     throw new Error('ERR_ATOMIC_WRITE_UNSAFE_PATH');
   }

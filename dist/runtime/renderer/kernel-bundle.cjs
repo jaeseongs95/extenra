@@ -8425,6 +8425,13 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       }
     }
 
+    function persistExpiryCleanup(returnValue) {
+      return runSerializedWriteOp(() => {
+        pruneExpiredKeys(_DateNow());
+        return persistBucketDurable(pluginId, bucket, returnValue);
+      });
+    }
+
     function applyBatchWriteCore(rawEntries, opts = {}) {
       const rawTtl = getOwn(opts, 'ttlMs');
       const ttlMs = _NumberIsFinite(_Number(rawTtl)) && _Number(rawTtl) > 0 ? _Number(rawTtl) : null;
@@ -8482,7 +8489,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           if (!rec) return undefined;
           if (rec.exp !== null && rec.exp <= _DateNow()) {
             _MapDelete(bucket.map, key);
-            return persistBucketDurable(pluginId, bucket, undefined);
+            return persistExpiryCleanup(undefined);
           }
           return sanitizeBusPayload(rec.v);
         });
@@ -8505,7 +8512,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistBucketDurable(pluginId, bucket, out);
+            return persistExpiryCleanup(out);
           }
           return out;
         });
@@ -8560,7 +8567,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return runStorageOp(() => {
           const { keys, pruned } = collectLiveStorageKeys(bucket.map, _DateNow());
           shadowThenableOnResolvedValue(keys);
-          if (pruned) return persistBucketDurable(pluginId, bucket, keys);
+          if (pruned) return persistExpiryCleanup(keys);
           return keys;
         });
       },
@@ -8588,7 +8595,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           if (!rec) return false;
           if (rec.exp !== null && rec.exp <= _DateNow()) {
             _MapDelete(bucket.map, key);
-            return persistBucketDurable(pluginId, bucket, false);
+            return persistExpiryCleanup(false);
           }
           return true;
         });
@@ -8621,7 +8628,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistBucketDurable(pluginId, bucket, summary);
+            return persistExpiryCleanup(summary);
           }
           return summary;
         });
@@ -10018,6 +10025,7 @@ module.exports = {
 const { isInsideSelectorList } = require('./ignore-guard');
 
 const _ObjectFreeze = Object.freeze;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectKeys = Object.keys;
 const _ArrayIsArray = Array.isArray;
 const _ArrayFrom = Array.from;
@@ -10030,9 +10038,19 @@ const _MapValues = Function.prototype.call.bind(Map.prototype.values);
 const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
+
+function pushSafe(arr, value) {
+  _ObjectDefineProperty(arr, arr.length, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const SAFE_TARGET_ID_RE = /^[a-z0-9][a-z0-9._-]{1,95}$/;
@@ -10156,16 +10174,27 @@ function stripCountSuffix(txt) {
 }
 
 function buildExcludeList(excludeSelectors, defaultExcludes = []) {
-  const seen = new _Set(['[data-addon-host-ignore]', `[${SECTION_GROUP_ATTR}]`, ...DEFAULT_EXCLUDE_ANCESTORS]);
-  for (const list of [defaultExcludes, excludeSelectors]) {
+  const seen = new _Set();
+  _SetAdd(seen, '[data-addon-host-ignore]');
+  _SetAdd(seen, `[${SECTION_GROUP_ATTR}]`);
+  for (let i = 0; i < DEFAULT_EXCLUDE_ANCESTORS.length; i += 1) {
+    _SetAdd(seen, DEFAULT_EXCLUDE_ANCESTORS[i]);
+  }
+  const sources = [defaultExcludes, excludeSelectors];
+  for (let s = 0; s < sources.length; s += 1) {
+    const list = sources[s];
     if (!_ArrayIsArray(list)) continue;
     for (let i = 0; i < list.length; i += 1) {
       if (typeof list[i] === 'string' && list[i].trim()) {
-        seen.add(list[i].trim());
+        _SetAdd(seen, list[i].trim());
       }
     }
   }
-  return _ArrayFrom(seen);
+  const out = [];
+  _SetForEach(seen, (val) => {
+    pushSafe(out, val);
+  });
+  return out;
 }
 
 function matchesHeadingText(rawText, headingSet, allowCountSuffix) {
@@ -10337,7 +10366,7 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
     if (!el) continue;
     if (!matchesHeadingText(el.textContent, headingSet, allowCountSuffix)) continue;
     if (isInsideSelectorList(el, allExcludes)) continue;
-    matched.push(el);
+    pushSafe(matched, el);
   }
   if (matched.length === 0) return null;
 
@@ -10492,7 +10521,7 @@ function createSectionActionRegistry(
       const grp = _MapGet(mountedGroups, target);
       if (isMountedGroupLive(grp)) return;
       const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
-      excludeLists[excludeLists.length] = buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors);
+      pushSafe(excludeLists, buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors));
     });
     return excludeLists;
   }
@@ -10647,7 +10676,7 @@ function createSectionActionRegistry(
           arr = [];
           _MapSet(byTarget, rec.target, arr);
         }
-        arr.push(rec);
+        pushSafe(arr, rec);
       }
 
       // Remove mounted groups whose targets no longer have items
@@ -10711,7 +10740,7 @@ function createSectionActionRegistry(
 
         const desiredButtons = [];
         for (let i = 0; i < targetItems.length; i += 1) {
-          desiredButtons.push(syncButtonElement(targetItems[i]));
+          pushSafe(desiredButtons, syncButtonElement(targetItems[i]));
         }
         reconcileGroupChildren(grp, desiredButtons);
       }
@@ -10843,7 +10872,8 @@ function createSectionActionRegistry(
   function listSectionActions() {
     const out = [];
     for (const rec of _MapValues(items)) {
-      out.push(
+      pushSafe(
+        out,
         _ObjectFreeze({
           pluginId: rec.pluginId,
           id: rec.id,
@@ -12330,7 +12360,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.5';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.9.6';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -16201,7 +16231,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.5';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.6';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
