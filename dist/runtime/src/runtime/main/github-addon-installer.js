@@ -980,8 +980,14 @@ function isSameFilesystemDevice(statA, statB) {
 }
 
 function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null } = {}) {
+  if (isUnsafePlatformPath(parentDir)) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
   const resolvedParent = path.resolve(parentDir);
   if (typeof tempRootDir === 'string' && tempRootDir.trim()) {
+    if (isUnsafePlatformPath(tempRootDir)) {
+      throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+    }
     const explicitRoot = path.resolve(tempRootDir.trim());
     ensureSafeSyncWorkDir(explicitRoot, fsSync);
     return explicitRoot;

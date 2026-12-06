@@ -488,6 +488,10 @@ test('TC-V3101-02: resolvePluginSyncTempRoot enforces symlink/junction/UNC/lock-
     assert.equal(resolvedExplicit, path.resolve(customTemp));
 
     assert.throws(
+      () => resolvePluginSyncTempRoot('\\/evil.example/share/plugins'),
+      /ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/
+    );
+    assert.throws(
       () => resolvePluginSyncTempRoot(pluginsDir, { tempRootDir: '\\/evil.example/share/sync' }),
       /ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/
     );
