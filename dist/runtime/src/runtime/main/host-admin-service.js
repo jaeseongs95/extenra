@@ -517,7 +517,8 @@ function writeHostPreferencesFileAtomic(prefsPath, nextData) {
 }
 
 function resolveSafeChildPath(rootDir, relPosix) {
-  if (!rootDir || typeof relPosix !== 'string' || !relPosix.trim()) return null;
+  if (!rootDir || typeof rootDir !== 'string' || isUnsafePlatformPath(rootDir)) return null;
+  if (typeof relPosix !== 'string' || !relPosix.trim()) return null;
   if (relPosix.includes('\\') || relPosix.includes('\0') || path.isAbsolute(relPosix)) return null;
   const segments = relPosix.split('/');
   if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
@@ -529,29 +530,29 @@ function resolveSafeChildPath(rootDir, relPosix) {
   return resolvedTarget;
 }
 
-function isRegularNonSymlinkFile(filePath) {
-  if (typeof filePath !== 'string' || !filePath.trim() || isUnsafePlatformPath(filePath)) {
+function isRegularNonSymlinkEntry(targetPath, kind) {
+  if (typeof targetPath !== 'string' || !targetPath.trim() || isUnsafePlatformPath(targetPath)) {
     return false;
   }
   try {
-    const resolved = path.resolve(filePath.trim());
+    const resolved = path.resolve(targetPath.trim());
     if (hasUnsafeAncestorDirectory(resolved)) {
       return false;
     }
     const st = lstatSafeNoFollow(resolved);
-    return Boolean(st && st.isFile() && !st.isSymbolicLink());
+    if (!st || st.isSymbolicLink()) return false;
+    return kind === 'dir' ? st.isDirectory() : st.isFile();
   } catch (_err) {
     return false;
   }
 }
 
+function isRegularNonSymlinkFile(filePath) {
+  return isRegularNonSymlinkEntry(filePath, 'file');
+}
+
 function isRegularNonSymlinkDir(dirPath) {
-  try {
-    const st = fs.lstatSync(dirPath);
-    return st.isDirectory() && !st.isSymbolicLink();
-  } catch (_err) {
-    return false;
-  }
+  return isRegularNonSymlinkEntry(dirPath, 'dir');
 }
 
 function readRemoteBundleStatus(remoteDistDir) {
@@ -577,11 +578,7 @@ function readRemoteBundleStatus(remoteDistDir) {
     bookmarkletMaxChars: BOOKMARKLET_MAX_RUNNABLE_CHARS,
     bookmarkletText: null,
   };
-  if (!remoteDistDir || isUnsafePlatformPath(remoteDistDir) || hasUnsafeAncestorDirectory(remoteDistDir)) {
-    return empty;
-  }
-  const remoteDistStat = lstatSafeNoFollow(remoteDistDir);
-  if (!remoteDistStat || remoteDistStat.isSymbolicLink() || !remoteDistStat.isDirectory()) {
+  if (!isRegularNonSymlinkDir(remoteDistDir)) {
     return empty;
   }
   const manifestPath = path.join(remoteDistDir, 'build-manifest.json');
@@ -653,8 +650,14 @@ function readRemoteBundleStatus(remoteDistDir) {
       isRegularNonSymlinkFile(candidateExtScript)
     ) {
       try {
-        const extManifestStat = fs.lstatSync(candidateExtManifest);
-        if (extManifestStat.size > 0 && extManifestStat.size <= MAX_EXTENSION_MANIFEST_BYTES) {
+        const extManifestStat = lstatSafeNoFollow(candidateExtManifest);
+        if (
+          extManifestStat &&
+          !extManifestStat.isSymbolicLink() &&
+          extManifestStat.isFile() &&
+          extManifestStat.size > 0 &&
+          extManifestStat.size <= MAX_EXTENSION_MANIFEST_BYTES
+        ) {
           const extManifest = parseSafeJson(fs.readFileSync(candidateExtManifest, 'utf8'));
           if (extManifest && typeof extManifest === 'object' && extManifest.manifest_version === 3) {
             hasExtension = true;
@@ -915,8 +918,15 @@ function createHostAdminService({
       const candidateAddon = desktopActive || remoteActiveById.get(pluginId) || null;
       const rendererScript =
         (candidateAddon && candidateAddon.resolvedEntries ? candidateAddon.resolvedEntries.rendererScript : null) ||
-        (pluginsRootDir && activeManifest && activeManifest.entry && activeManifest.entry.rendererScript
-          ? path.resolve(pluginsRootDir, pluginId, activeManifest.entry.rendererScript)
+        (pluginsRootDir &&
+        isRegularNonSymlinkDir(pluginsRootDir) &&
+        activeManifest &&
+        activeManifest.entry &&
+        activeManifest.entry.rendererScript
+          ? resolveSafeChildPath(
+              path.join(pluginsRootDir, pluginId),
+              String(activeManifest.entry.rendererScript).replace(/^\.\//, '')
+            )
           : null);
       if (trustLevel === 'trusted') {
         if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {

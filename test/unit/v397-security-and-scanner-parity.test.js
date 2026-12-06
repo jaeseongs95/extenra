@@ -113,7 +113,7 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     assert.equal(fs.existsSync(p2LeasePath), false);
 
     // (2) removeStaleLeaseFiles: lstatSync EACCES on port-leases dir during stale-file sweep
-    //     must be caught inside removeStaleLeaseFiles without throwing out of releaseAllForPlugin
+    //     must fail closed, restore port-allocations.json, keep p1 lease file & in-memory lease intact (I-0060/I-0113)
     let portLeasesStatCalls = 0;
     fs.lstatSync = (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === portLeasesDir.toLowerCase()) {
@@ -130,8 +130,21 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     const relAll = await allocator.releaseAllForPlugin('eacces-p1');
     fs.lstatSync = origLstat;
     assert.ok(portLeasesStatCalls >= 2, 'test must exercise removeStaleLeaseFiles lstatSync path');
-    assert.equal(relAll.ok, true, 'removeStaleLeaseFiles EACCES must be contained cleanly');
+    assert.equal(relAll.ok, false, 'removeStaleLeaseFiles EACCES must fail closed');
+    assert.equal(relAll.reason, 'ERR_PORT_LEASE_REMOVE_FAILED:EACCES');
+    assert.equal(allocator.getStatus().leaseCount, 1, 'in-memory lease must roll back on stale lease purge failure');
+    assert.equal(
+      origReadFile.call(fs, allocPath, 'utf8'),
+      savedAllocRaw,
+      'port-allocations.json must be restored on stale lease purge failure'
+    );
+    assert.equal(fs.existsSync(p1LeasePath), true, 'p1 lease file must remain intact on rollback');
+
+    // Clean release once EACCES clears must remove both in-memory lease and stale lease file
+    const cleanRelAll = await allocator.releaseAllForPlugin('eacces-p1');
+    assert.equal(cleanRelAll.ok, true);
     assert.equal(allocator.getStatus().leaseCount, 0);
+    assert.equal(fs.existsSync(p1LeasePath), false);
 
     // (3) isTrustedAddonEligible: ancestor lstatSync EACCES on trusted mainHook pluginDir
     //     must fail closed (addon denied, no unhandled exception from reconcileActiveAddons)

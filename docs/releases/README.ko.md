@@ -6,6 +6,7 @@
 
 | 버전 | 배포일 | 핵심 요약 |
 | --- | --- | --- |
+| [v3.10.2](RELEASE_NOTES_v3.10.2.md) | 2026-12-06 | 루프백 포트 임대 파일 트랜잭션 보상 롤백, 메인 프로세스·SDK 디렉터리 경로 격리 강화 및 Acorn·무의존성 폴백 단일 ES2023+ ESTree 정적 검증 통합 |
 | [v3.10.1](RELEASE_NOTES_v3.10.1.md) | 2026-12-06 | 인플레이스 플러그인 업데이트 스테이징을 `plugins/` 외부로 격리해 `config.json` 자동 비활성화를 방지하고, 비활성 애드온 사유 표시 및 `AddonManifest.v3` 브리지 배지 폴백 보정 |
 | [v3.10.0](RELEASE_NOTES_v3.10.0.md) | 2026-12-06 | 데스크톱 IPC, 경량 로더 심, Remote Host Bridge 및 `@extenra/sdk` 테스트 호스트 전반에 단일 MCP 서버 강제 갱신 선언형 스코프 액션(`refresh-server`) 추가 |
 | [v3.9.8](RELEASE_NOTES_v3.9.8.md) | 2026-12-06 | 포트 할당 사전 스냅샷 보존 및 fail-closed 강화, 업데이트 매니저 비동기 폐기 동기화, `@extenra/sdk` 어휘 스코프·모드 일관성 확장, 조건 기반 E2E 동기화 및 단위 테스트 임시 잔류 0건 달성 |

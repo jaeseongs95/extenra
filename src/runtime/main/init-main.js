@@ -284,7 +284,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.10.1',
+    hostVersion: cfg.hostVersion || '3.10.2',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -420,7 +420,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.10.1',
+    hostVersion: cfg.hostVersion || '3.10.2',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir,
