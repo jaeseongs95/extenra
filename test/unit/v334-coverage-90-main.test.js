@@ -978,6 +978,7 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
       }),
       'utf8'
     );
+    const trackedAckFiles = [];
     const makeHook = (spawnFn) =>
       createUpdateSurvivalHook({
         updateSurvival: {
@@ -988,29 +989,41 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
           waitTimeoutMs: 5000,
         },
         hostDataDir,
-        spawnFn,
+        spawnFn: (bin, args, opts) => {
+          const ackIdx = Array.isArray(args) ? args.indexOf('--ack-file') : -1;
+          if (ackIdx >= 0 && typeof args[ackIdx + 1] === 'string') {
+            trackedAckFiles.push(args[ackIdx + 1], `${args[ackIdx + 1]}.cancel`);
+          }
+          return spawnFn(bin, args, opts);
+        },
         sleepSyncFn: () => {},
       });
-    const hErr = makeHook(() => ({
-      pid: 1001,
-      on(ev, fn) { if (ev === 'error') fn(new Error('ENOENT')); },
-      unref() {},
-    }));
-    assert.equal(hErr.trySpawnHandoffHelper(), false);
-    assert.ok(hErr.getStatus().lastHandoff.reason.includes('ERR_RECONCILE_SPAWN_FAILED'));
-    let killed = false;
-    const hTimeout = makeHook(() => ({
-      pid: 1002,
-      on() {},
-      unref() {},
-      kill() { killed = true; },
-    }));
-    assert.equal(hTimeout.trySpawnHandoffHelper(), false);
-    assert.equal(killed, true);
-    assert.equal(hTimeout.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
-    const hThrow = makeHook(() => { throw new Error('SYNC_SPAWN_BOOM'); });
-    assert.equal(hThrow.trySpawnHandoffHelper(), false);
-    assert.ok(hThrow.getStatus().lastHandoff.reason.includes('SYNC_SPAWN_BOOM'));
+    try {
+      const hErr = makeHook(() => ({
+        pid: 1001,
+        on(ev, fn) { if (ev === 'error') fn(new Error('ENOENT')); },
+        unref() {},
+      }));
+      assert.equal(hErr.trySpawnHandoffHelper(), false);
+      assert.ok(hErr.getStatus().lastHandoff.reason.includes('ERR_RECONCILE_SPAWN_FAILED'));
+      let killed = false;
+      const hTimeout = makeHook(() => ({
+        pid: 1002,
+        on() {},
+        unref() {},
+        kill() { killed = true; },
+      }));
+      assert.equal(hTimeout.trySpawnHandoffHelper(), false);
+      assert.equal(killed, true);
+      assert.equal(hTimeout.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
+      const hThrow = makeHook(() => { throw new Error('SYNC_SPAWN_BOOM'); });
+      assert.equal(hThrow.trySpawnHandoffHelper(), false);
+      assert.ok(hThrow.getStatus().lastHandoff.reason.includes('SYNC_SPAWN_BOOM'));
+    } finally {
+      for (const f of trackedAckFiles) {
+        try { fs.rmSync(f, { force: true }); } catch (_e) {}
+      }
+    }
 
     // 2. host-admin-service unavailable remote bridge & execBuildRemoteCli (ok, fail, dedupe, missing)
     const okCli = path.join(tmpDir, 'cli-ok.js');

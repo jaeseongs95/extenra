@@ -625,9 +625,22 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v2-corrupt-'));
   try {
     const corruptPath = path.join(tmp, 'trust-policy.json');
+    const addonsSubDir = path.join(tmp, 'addons.d');
+    const pluginsSubDir = path.join(tmp, 'plugins');
+    fs.mkdirSync(addonsSubDir, { recursive: true });
+    fs.mkdirSync(pluginsSubDir, { recursive: true });
     fs.writeFileSync(corruptPath, '{BROKEN JSON', 'utf8');
     const trustPort = createElectronTrustPolicyPort();
-    const tCtx = { hostProfileId: ANTIGRAVITY_HOST_PROFILE.id, activeProfile: ANTIGRAVITY_HOST_PROFILE, paths: { TRUST_POLICY_PATH: corruptPath, PLUGINS_ROOT_DIR: tmp, ADDONS_DIR: tmp } };
+    const tCtx = {
+      hostProfileId: ANTIGRAVITY_HOST_PROFILE.id,
+      activeProfile: ANTIGRAVITY_HOST_PROFILE,
+      paths: {
+        TRUST_POLICY_PATH: corruptPath,
+        PLUGINS_ROOT_DIR: pluginsSubDir,
+        ADDONS_DIR: addonsSubDir,
+        ADDONS_LOCK_PATH: path.join(tmp, 'addon-host-addons.lock'),
+      },
+    };
     const rev = trustPort.revokePlugin(tCtx, 'some-plugin');
     assert.equal(rev.ok, false);
     assert.equal(fs.readFileSync(corruptPath, 'utf8'), '{BROKEN JSON', 'Corrupt trust-policy.json must NOT be wiped');

@@ -1182,7 +1182,7 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
       fs.readFileSync = origReadFile;
       await rbs.dispose();
     }
-    allocator.dispose();
+    await allocator.dispose();
   } finally {
     rmDirSafe(root);
   }

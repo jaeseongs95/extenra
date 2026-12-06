@@ -6,7 +6,8 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
-| [v3.9.7](RELEASE_NOTES_v3.9.7.md) | 2026-12-03 | End-to-end fail-closed entry & port-allocator path guards, null-prototype descriptor safety, scoped `@extenra/sdk` scanner parity for minified bundles, and responsive overlay clamping |
+| [v3.9.8](RELEASE_NOTES_v3.9.8.md) | 2026-12-06 | Fail-closed port-allocation snapshot preservation, coordinated update lifecycle disposal, expanded `@extenra/sdk` lexical-scope & mode parity, deterministic E2E synchronization, and verified zero unit-test temporary residue |
+| [v3.9.7](RELEASE_NOTES_v3.9.7.md) | 2026-12-03 | End-to-end fail-closed entry & port-allocator path guards, isolated-world UI runtime hardening, scoped `@extenra/sdk` scanner parity for minified bundles, and responsive overlay clamping |
 | [v3.9.6](RELEASE_NOTES_v3.9.6.md) | 2026-12-03 | Fail-closed atomic write recovery, Remote Bridge ancestor verification, branch-aware `@extenra/sdk` scanner parity, serialized storage TTL cleanup, and Korean doc parity |
 | [v3.9.5](RELEASE_NOTES_v3.9.5.md) | 2026-12-02 | Complete full-chain filesystem & isolated-world confinement, atomic storage/port rollback, main-process/renderer caching optimizations, and `@extenra/sdk` scanner/workflow parity |
 | [v3.9.4](RELEASE_NOTES_v3.9.4.md) | 2026-12-02 | Harden full-chain no-follow path confinement across main-process services/updaters, isolated-world fetch option cloning, port lease persistence rollback, and SDK scanner/test-host parity |

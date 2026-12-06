@@ -284,7 +284,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.9.7',
+    hostVersion: cfg.hostVersion || '3.9.8',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -420,7 +420,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.9.7',
+    hostVersion: cfg.hostVersion || '3.9.8',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir,
@@ -1205,7 +1205,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       });
       app.on('will-quit', () => {
         disposed = true;
-        updateManager.dispose();
+        Promise.resolve(updateManager.dispose()).catch((err) => {
+          recordDiag('warn', 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
+        });
         Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
           recordDiag('warn', 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
         });
@@ -1263,7 +1265,9 @@ function createHostRuntimeController(cfg, deps = {}) {
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {
       disposed = true;
-      updateManager.dispose();
+      const updateDone = Promise.resolve(updateManager.dispose()).catch((err) => {
+        recordDiag('warn', 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
+      });
       const bridgeDone = Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
         recordDiag('warn', 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
       });
@@ -1271,7 +1275,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       settingsBridge.dispose();
       portalArbiter.dispose();
       const hooksDone = Promise.resolve(mainHookRunner.disposeAll());
-      return Promise.all([bridgeDone, hooksDone]).then(async ([, hookResult]) => {
+      return Promise.all([updateDone, bridgeDone, hooksDone]).then(async ([, , hookResult]) => {
         await portAllocator.dispose();
         return hookResult;
       });

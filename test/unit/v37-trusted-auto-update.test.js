@@ -662,7 +662,7 @@ test('TC-V37-PLUGIN-01: update-manager binds sources, updates restricted vs trus
     assert.equal(admState.addons.find((a) => a.pluginId === 'my-restr').version, '2.0.0');
 
     mgr.startScheduler();
-    mgr.dispose();
+    await mgr.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -780,7 +780,7 @@ test('TC-V37-API-01: AddonContextV3.updates, IPC self-scope enforcement & SDK cr
     assert.equal(typeof handlers.get(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST), 'function');
     const badRes = await handlers.get(IPC_CHANNELS.PLUGIN_UPDATES_STATUS)({ sender: { id: 999 } }, { docGenId: 1, pluginId: 'x' });
     assert.equal(badRes.ok, false);
-    hostCtrl.dispose();
+    await hostCtrl.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1327,12 +1327,12 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     ) {
       await new Promise((r) => setTimeout(r, 25));
     }
-    schedMgr.dispose();
+    await schedMgr.dispose();
     assert.equal(schedMgr.getPluginSelfUpdateStatus('sched-a').currentVersion, '1.1.0');
     assert.equal(mgr.bindPluginSource('bad!', 'jaeseongs95/x').reason, 'ERR_INVALID_PLUGIN_ID');
     assert.equal(mgr.bindPluginSource('unbound-p', 'not-a-url').reason, 'ERR_INVALID_GITHUB_URL');
     assert.equal(mgr.bindPluginSource('no-such-plugin', 'jaeseongs95/x').reason, 'ERR_MANIFEST_NOT_REGISTERED');
-    mgr.dispose();
+    await mgr.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

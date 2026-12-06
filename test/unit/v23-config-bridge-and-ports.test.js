@@ -825,7 +825,7 @@ test('v2.3.0 Main IPC CONFIG_READ / CONFIG_WRITE enforces claimed origin and tru
     assert.equal(roRes.ok, false);
     assert.equal(roRes.reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
 
-    controller.dispose();
+    await controller.dispose();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

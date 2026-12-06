@@ -226,6 +226,14 @@ const COPY_PAIRS = Object.freeze({
   rebuilding: ['Rebuilding...', '빌드 중...'],
   rebuildSuccess: ['Rebuilt Remote Web bundle.', '원격 웹 번들을 최신 상태로 다시 빌드했습니다.'],
   rebuildError: ['Failed to rebuild Remote Web bundle.', '원격 웹 번들 빌드에 실패했습니다.'],
+  rebuildUnavailableCliMissing: [
+    'In-app rebuild is disabled because the Extenra CLI path recorded in host-cli.json was not found (folder moved or removed). Run node ./bin/addon-host.js --upgrade once from your current Extenra folder, then refresh.',
+    '인앱 재빌드가 비활성화되었습니다: host-cli.json에 기록된 Extenra CLI 경로를 찾을 수 없습니다(폴더 이동·삭제). 현재 Extenra 폴더에서 node ./bin/addon-host.js --upgrade 를 1회 실행한 뒤 새로고침하면 다시 활성화됩니다.',
+  ],
+  rebuildUnavailableGeneric: [
+    'In-app rebuild is disabled because the local Extenra CLI was not found. Run node ./bin/addon-host.js --upgrade from your Extenra folder or install addon-host / extenra on PATH, then refresh.',
+    '인앱 재빌드가 비활성화되었습니다: 로컬 Extenra CLI를 찾을 수 없습니다. Extenra 폴더에서 node ./bin/addon-host.js --upgrade 를 실행하거나 addon-host / extenra CLI를 PATH에 설치한 뒤 새로고침하세요.',
+  ],
   bridgeTitle: ['Remote Host Bridge', '원격 호스트 브리지 (통합 원격 연결)'],
   bridgeDesc: [
     'Enable a single authenticated bridge on this desktop host so Remote Web connects ONCE via Pairing Code and runs all plugins (settings, config, local sidecars) without per-plugin URL/token setup.',
@@ -1195,6 +1203,12 @@ const PANEL_CSS = `
   color: var(--text-secondary);
   background: rgba(15, 23, 42, 0.42);
   border: 1px solid var(--card-border);
+}
+
+.ah-install-guide--warn {
+  border-color: var(--warn-border);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--text-primary);
 }
 
 .ah-empty {
@@ -2391,7 +2405,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleRebuildBundle(t) {
-    if (typeof hostBridge?.rebuildRemoteBundle !== 'function' || rebuildBusy) {
+    if (
+      typeof hostBridge?.rebuildRemoteBundle !== 'function' ||
+      rebuildBusy ||
+      lastState?.remoteBundle?.canRebuildInApp === false
+    ) {
       return makeResolvedPromise(undefined);
     }
     rebuildBusy = true;
@@ -2809,7 +2827,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.7';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.8';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -3841,22 +3859,35 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const buildCmd = bundle.buildCommand || 'addon-host --build-remote';
     safeAppendChild(cmdRow, createEl('code', 'ah-cmd-code', buildCmd));
 
-    if (typeof hostBridge.rebuildRemoteBundle === 'function' && bundle.canRebuildInApp !== false) {
+    const hasRebuildBridge = typeof hostBridge.rebuildRemoteBundle === 'function';
+    const canRebuildInApp = hasRebuildBridge && bundle.canRebuildInApp !== false;
+    const rebuildUnavailableHint =
+      bundle.cliMetaError === 'ERR_HOST_CLI_ENTRY_MISSING'
+        ? t.rebuildUnavailableCliMissing
+        : t.rebuildUnavailableGeneric;
+    if (hasRebuildBridge) {
       const rebuildBtn = createEl(
         'button',
-        needsAttention ? 'ah-btn ah-btn-primary' : 'ah-btn',
+        canRebuildInApp && needsAttention ? 'ah-btn ah-btn-primary' : 'ah-btn',
         rebuildBusy ? t.rebuilding : t.rebuildNow
       );
       safeSetAttribute(rebuildBtn, 'type', 'button');
       safeSetAttribute(rebuildBtn, 'data-ah-action', 'rebuild-bundle');
-      rebuildBtn.disabled = rebuildBusy;
+      if (!canRebuildInApp) {
+        safeSetAttribute(rebuildBtn, 'data-ah-rebuild-unavailable', 'true');
+        safeSetAttribute(rebuildBtn, 'aria-disabled', 'true');
+        safeSetAttribute(rebuildBtn, 'title', rebuildUnavailableHint);
+      }
+      rebuildBtn.disabled = rebuildBusy || !canRebuildInApp;
       onTrusted(rebuildBtn, 'click', () => {
-        void handleRebuildBundle(t);
+        if (canRebuildInApp) {
+          void handleRebuildBundle(t);
+        }
       });
       safeAppendChild(cmdRow, rebuildBtn);
     }
 
-    const copyCmdBtn = createEl('button', needsAttention && typeof hostBridge.rebuildRemoteBundle !== 'function' ? 'ah-btn ah-btn-primary' : 'ah-btn', t.copyCommand);
+    const copyCmdBtn = createEl('button', needsAttention && !canRebuildInApp ? 'ah-btn ah-btn-primary' : 'ah-btn', t.copyCommand);
     safeSetAttribute(copyCmdBtn, 'type', 'button');
     safeSetAttribute(copyCmdBtn, 'data-ah-action', 'copy-command');
     onTrusted(copyCmdBtn, 'click', () => {
@@ -3864,6 +3895,13 @@ function createHostSettingsUi(doc, win, opts = {}) {
     });
     safeAppendChild(cmdRow, copyCmdBtn);
     safeAppendChild(syncCard, cmdRow);
+
+    if (hasRebuildBridge && !canRebuildInApp) {
+      const hintEl = createEl('p', 'ah-install-guide ah-install-guide--warn', rebuildUnavailableHint);
+      safeSetAttribute(hintEl, 'role', 'status');
+      safeSetAttribute(hintEl, 'data-ah-rebuild-unavailable-hint', '1');
+      safeAppendChild(syncCard, hintEl);
+    }
 
     const canCopyExtension = Boolean(
       bundle.built && bundle.hasExtension && typeof bundle.extensionDir === 'string' && bundle.extensionDir.length > 0

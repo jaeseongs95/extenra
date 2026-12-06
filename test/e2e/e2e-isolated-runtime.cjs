@@ -296,6 +296,7 @@ if (root) {
     const electronMainCode = `'use strict';
 const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 const { app, BaseWindow, WebContentsView, session, ipcMain } = require('electron');
 
 // 1. Load generated shim BEFORE app.whenReady() (exact pre-L339 sequence)
@@ -338,6 +339,7 @@ function waitFor(fn, timeoutMs = 8000) {
 }
 
 app.whenReady().then(async () => {
+  await session.defaultSession.clearStorageData({ storages: ['localstorage'] });
   // Simulate Antigravity registering wcv:set-portal-overlay-open AFTER initMain
   ipcMain.handle('wcv:set-portal-overlay-open', (ev, open) => {
     nativePortalEvents.push({ wcId: ev.sender.id, open: Boolean(open) });
@@ -396,20 +398,33 @@ app.whenReady().then(async () => {
   try { win.setOpacity(0); } catch (_e) {}
   win.showInactive();
   hubView.webContents.focus();
-  await new Promise((r) => setTimeout(r, 50));
+  await waitFor(() =>
+    hubView.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const pop = document.querySelector('[data-addon-host-popover="1"]');
+        const r = pop ? pop.getBoundingClientRect() : null;
+        resolve(Boolean(pop && pop.matches(':popover-open') && r && r.width > 0 && r.height > 0));
+      })))\`,
+    }])
+  );
+  hubView.webContents.focus();
   hubView.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
   hubView.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-  await new Promise((r) => setTimeout(r, 150));
-  const afterEsc1 = await hubView.webContents.executeJavaScriptInIsolatedWorld(998, [{
-    code: \`({ dlgOpen: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')?.open), popPresent: Boolean(document.querySelector('[data-addon-host-popover="1"]')) })\`,
-  }]);
+  const afterEsc1 = await waitFor(async () => {
+    const snap = await hubView.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`({ dlgOpen: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')?.open), popPresent: Boolean(document.querySelector('[data-addon-host-popover="1"]')) })\`,
+    }]);
+    return snap && snap.popPresent === false ? snap : null;
+  });
 
   hubView.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
   hubView.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-  await new Promise((r) => setTimeout(r, 150));
-  const afterEsc2 = await hubView.webContents.executeJavaScriptInIsolatedWorld(998, [{
-    code: \`({ dlgPresent: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')), popPresent: Boolean(document.querySelector('[data-addon-host-popover="1"]')) })\`,
-  }]);
+  const afterEsc2 = await waitFor(async () => {
+    const snap = await hubView.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`({ dlgPresent: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')), popPresent: Boolean(document.querySelector('[data-addon-host-popover="1"]')) })\`,
+    }]);
+    return snap && snap.dlgPresent === false ? snap : null;
+  });
 
   // Verify isolated session partition gets ZERO defaultSession preloads
   const isolatedWin = new BaseWindow({ width: 400, height: 300, show: false });
@@ -447,6 +462,7 @@ app.whenReady().then(async () => {
   const settingsAfterPortRotation = await waitFor(() =>
     hubView.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
+        if (location.origin !== '\${baseUrl2}') return null;
         const h = window.__E2E_SETTINGS_HISTORY || [];
         if (h.length < 1) return null;
         return {
@@ -485,6 +501,9 @@ app.whenReady().then(async () => {
   server2.close();
   if (!isolatedWin.isDestroyed()) isolatedWin.destroy();
   win.destroy();
+  if (typeof controller1.dispose === 'function') {
+    await controller1.dispose();
+  }
   app.quit();
 }).catch((err) => {
   console.error('E2E_FATAL:', err && err.stack ? err.stack : err);
@@ -563,7 +582,7 @@ app.whenReady().then(async () => {
     process.stdout.write(`ISOLATED_ZERO_NODE_MODULES_E2E_PASSED (buildSha8=${buildInfo.buildSha8})\n`);
   } finally {
     try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 });
     } catch (_e) {
       // Ignore best-effort temp directory cleanup errors.
     }
