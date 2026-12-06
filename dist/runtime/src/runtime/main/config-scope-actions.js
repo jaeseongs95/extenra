@@ -301,11 +301,73 @@ async function runOAuthDisconnectAction(ctx) {
   return runOAuthMutationAction({ ...ctx, serverName, rpcBody: { serverName, account: rawAccount } });
 }
 
+function extractRpcMethodName(baseRpcSpec) {
+  if (!baseRpcSpec || typeof baseRpcSpec.rpcPath !== 'string') return '';
+  const slash = baseRpcSpec.rpcPath.lastIndexOf('/');
+  return slash > 0 ? baseRpcSpec.rpcPath.slice(slash + 1) : '';
+}
+
+async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSpec, payload, postWriteRpcRunner }) {
+  const serverName = normalizeServerName(payload);
+  if (!serverName) {
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName: '',
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_INVALID_SERVER_NAME',
+    };
+  }
+  const refreshBody = { ...(baseRpcSpec && baseRpcSpec.body ? baseRpcSpec.body : { shallow: false }), serverName };
+  const targetMethod = actionSpec.method || extractRpcMethodName(baseRpcSpec);
+  const spec = deriveSiblingRpcSpec(baseRpcSpec, targetMethod, refreshBody);
+  if (!spec) {
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_HOST_ACTION_INVALID_SPEC',
+    };
+  }
+  try {
+    const rr = await postWriteRpcRunner(spec);
+    const hostRefreshed = Boolean(rr && rr.hostRefreshed === true);
+    const hostRefreshReason = hostRefreshed
+      ? null
+      : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
+    return {
+      ok: hostRefreshed,
+      scopeId,
+      actionId,
+      serverName,
+      hostRefreshed,
+      hostRefreshReason,
+      reason: hostRefreshed ? null : hostRefreshReason,
+    };
+  } catch (_err) {
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      hostRefreshed: false,
+      hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+      reason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+    };
+  }
+}
+
 const COMPACT_ACTION_KIND_MAP = Object.freeze({
   s: 'state-map',
   a: 'oauth-start',
   c: 'oauth-complete',
   d: 'oauth-disconnect',
+  r: 'server-refresh',
 });
 
 function normalizeScopeActionSpec(raw) {
@@ -321,7 +383,7 @@ function normalizeScopeActionSpec(raw) {
     const kind = COMPACT_ACTION_KIND_MAP[rawKind] || rawKind;
     const method = parts[idx + 1] || '';
     const fallback = parts[idx + 2] || '';
-    if (!kind || !method) return null;
+    if (!kind || (!method && kind !== 'server-refresh')) return null;
     return {
       access,
       kind,
@@ -331,12 +393,14 @@ function normalizeScopeActionSpec(raw) {
     };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  if (typeof raw.kind !== 'string' || !raw.kind || typeof raw.method !== 'string' || !raw.method) return null;
+  if (typeof raw.kind !== 'string' || !raw.kind) return null;
+  const method = typeof raw.method === 'string' ? raw.method : '';
+  if (!method && raw.kind !== 'server-refresh') return null;
   const defaultRefresh = raw.kind === 'oauth-complete' || raw.kind === 'oauth-disconnect';
   return {
     access: raw.access === 'ro' ? 'ro' : 'rw',
     kind: raw.kind,
-    method: raw.method,
+    method,
     fallback: typeof raw.fallback === 'string' ? raw.fallback : '',
     refresh: raw.refresh === undefined ? defaultRefresh : Boolean(raw.refresh),
   };
@@ -372,6 +436,7 @@ async function executeScopeAction({
   if (normalizedSpec.kind === 'oauth-start') return runOAuthStartAction(ctx);
   if (normalizedSpec.kind === 'oauth-complete') return runOAuthCompleteAction(ctx);
   if (normalizedSpec.kind === 'oauth-disconnect') return runOAuthDisconnectAction(ctx);
+  if (normalizedSpec.kind === 'server-refresh') return runServerRefreshAction(ctx);
   return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
 }
 

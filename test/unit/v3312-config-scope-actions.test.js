@@ -699,6 +699,14 @@ test('TC-V3312-06: ANTIGRAVITY_HOST_PROFILE scopeActions compact into thin shim 
       fallback: '',
       refresh: true,
     });
+    assert.equal(actions['refresh-server'], 'r');
+    assert.deepEqual(normalizeScopeActionSpec(actions['refresh-server']), {
+      access: 'rw',
+      kind: 'server-refresh',
+      method: '',
+      fallback: '',
+      refresh: false,
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -774,4 +782,328 @@ test('TC-V3312-07: config-scope-actions & remote-bridge-server /v1/config/action
   assert.equal(throwRef.ok, true);
   assert.equal(throwRef.hostRefreshed, false);
   assert.equal(throwRef.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+});
+
+test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions, Desktop config-bridge, Remote Host Bridge, and @extenra/sdk', async () => {
+  const baseRpcSpec = {
+    protocol: 'http:',
+    hostname: '127.0.0.1',
+    modules: ['languageServer.js'],
+    portFns: ['getLsPort'],
+    csrfFns: ['getLsCsrfToken'],
+    csrfHeader: 'x-codeium-csrf-token',
+    rpcPath: '/exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+    body: { shallow: false },
+  };
+
+  // 1. Direct executeScopeAction unit coverage (success + compact 'r' + all error/guard branches)
+  const capturedSpecs = [];
+  const okDirect = await executeScopeAction({
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    actionSpec: 'r',
+    baseRpcSpec,
+    payload: { serverName: '  veridger  ' },
+    postWriteRpcRunner: async (spec) => {
+      capturedSpecs.push(spec);
+      return { hostRefreshed: true, hostRefreshReason: null };
+    },
+  });
+  assert.deepEqual(okDirect, {
+    ok: true,
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    serverName: 'veridger',
+    hostRefreshed: true,
+    hostRefreshReason: null,
+    reason: null,
+  });
+  assert.equal(capturedSpecs.length, 1);
+  assert.equal(capturedSpecs[0].rpcPath, '/exa.language_server_pb.LanguageServerService/RefreshMcpServers');
+  assert.deepEqual(capturedSpecs[0].body, { shallow: false, serverName: 'veridger' });
+
+  for (const badPayload of [{}, { serverName: '   ' }, { serverName: 'bad\nname' }, { serverName: '__proto__' }]) {
+    const inv = await executeScopeAction({
+      scopeId: 'antigravity:mcp-config',
+      actionId: 'refresh-server',
+      actionSpec: 'r:RefreshMcpServers',
+      baseRpcSpec,
+      payload: badPayload,
+    });
+    assert.deepEqual(inv, {
+      ok: false,
+      scopeId: 'antigravity:mcp-config',
+      actionId: 'refresh-server',
+      serverName: '',
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_INVALID_SERVER_NAME',
+    });
+  }
+
+  const badSpecRes = await executeScopeAction({
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    actionSpec: 'r:RefreshMcpServers',
+    baseRpcSpec: { ...baseRpcSpec, rpcPath: '/noslash' },
+    payload: { serverName: 'veridger' },
+  });
+  assert.equal(badSpecRes.ok, false);
+  assert.equal(badSpecRes.reason, 'ERR_HOST_ACTION_INVALID_SPEC');
+
+  const failRefreshRes = await executeScopeAction({
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    actionSpec: { method: 'RefreshMcpServers', kind: 'server-refresh' },
+    baseRpcSpec,
+    payload: { serverName: 'veridger' },
+    postWriteRpcRunner: async () => ({ hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT' }),
+  });
+  assert.deepEqual(failRefreshRes, {
+    ok: false,
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    serverName: 'veridger',
+    hostRefreshed: false,
+    hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT',
+    reason: 'ERR_HOST_REFRESH_TIMEOUT',
+  });
+
+  const throwRefreshRes = await executeScopeAction({
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    actionSpec: 'r:RefreshMcpServers',
+    baseRpcSpec,
+    payload: { serverName: 'veridger' },
+    postWriteRpcRunner: async () => {
+      throw new Error('ls-unreachable');
+    },
+  });
+  assert.deepEqual(throwRefreshRes, {
+    ok: false,
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    serverName: 'veridger',
+    hostRefreshed: false,
+    hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+    reason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+  });
+
+  // 2. Desktop configBridge + Remote Host Bridge integration
+  const tmpDir = makeTempDir('extenra-v3100-refresh-');
+  const mcpPath = path.join(tmpDir, 'mcp_config.json');
+  fs.writeFileSync(mcpPath, JSON.stringify({ mcpServers: { demo: { command: 'node' } } }), 'utf8');
+  const bridgeRefCalls = [];
+  const configBridge = createConfigBridge({
+    configScopes: {
+      'antigravity:mcp-config': {
+        kind: 'file',
+        access: 'rw',
+        path: mcpPath,
+        postWriteRpc: baseRpcSpec,
+        scopeActions: {
+          'get-states': 'ro:s:GetMcpServerStates',
+          'refresh-server': 'r:RefreshMcpServers',
+        },
+      },
+    },
+    postWriteRpcRunner: async (spec) => {
+      bridgeRefCalls.push(spec);
+      return { hostRefreshed: true, hostRefreshReason: null };
+    },
+  });
+
+  const rwBinding = { scopes: [{ scopeId: 'antigravity:mcp-config', access: 'rw', maxBytes: 65536 }] };
+  const roBinding = { scopes: [{ scopeId: 'antigravity:mcp-config', access: 'ro', maxBytes: 65536 }] };
+  const listedScopes = configBridge.getStatus().scopes;
+  assert.ok(listedScopes[0].actions.includes('refresh-server'));
+
+  const roBlocked = await configBridge.invokeActionForPlugin('ro-plug', roBinding, 'antigravity:mcp-config', 'refresh-server', { serverName: 'demo' });
+  assert.equal(roBlocked.ok, false);
+  assert.equal(roBlocked.reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
+
+  const rwOk = await configBridge.invokeActionForPlugin('mcp-mgr', rwBinding, 'antigravity:mcp-config', 'refresh-server', { serverName: 'demo' });
+  assert.deepEqual(rwOk, {
+    ok: true,
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    serverName: 'demo',
+    hostRefreshed: true,
+    hostRefreshReason: null,
+    reason: null,
+  });
+
+  const rendererFile = path.join(tmpDir, 'renderer.js');
+  fs.writeFileSync(rendererFile, 'module.exports = function () {};\n', 'utf8');
+  const rendererSha256 = crypto.createHash('sha256').update(fs.readFileSync(rendererFile)).digest('hex');
+  const remoteManifest = {
+    schemaVersion: 3,
+    apiVersion: 3,
+    pluginId: 'mcp-mgr',
+    displayName: 'MCP Manager',
+    version: '4.11.0',
+    trustLevel: 'trusted',
+    capabilities: ['renderer'],
+    entry: { rendererScript: 'renderer.js' },
+    configBridge: rwBinding,
+  };
+  const remoteServer = createRemoteBridgeServer({
+    configPath: path.join(tmpDir, 'remote-bridge.json'),
+    hostVersion: '3.10.0',
+    buildSha8: 'b3100000',
+    profileId: 'antigravity-desktop',
+    allowedOrigins: ['https://antigravity.google.com'],
+    configBridge,
+    planCurrentAddons: () => ({
+      active: [{ pluginId: 'mcp-mgr', manifest: remoteManifest, resolvedEntries: { rendererScript: rendererFile } }],
+      disabled: [],
+      rejected: [],
+    }),
+    readCurrentPolicy: () => ({
+      schemaVersion: 1,
+      approved: { 'mcp-mgr': { version: '4.11.0', rendererSha256, mainHookBundleSha256: null } },
+    }),
+  });
+  let transport = null;
+  try {
+    const cfgStart = await remoteServer.configure({ enabled: true, port: 0, bindHost: '127.0.0.1' });
+    assert.equal(cfgStart.ok, true);
+    transport = createRemoteHostTransport({
+      win: null,
+      fetchFn: (url, opts) =>
+        fetch(url, {
+          ...opts,
+          headers: { ...(opts && opts.headers ? opts.headers : {}), Origin: 'https://antigravity.google.com' },
+        }),
+    });
+    const paired = await transport.connectWithPairingCode(cfgStart.status.pairingCode);
+    assert.equal(paired.ok, true);
+    const remoteBridge = createRemoteHostBridge({ doc: null, win: null, remoteTransport: transport });
+    const remRes = await remoteBridge.port.invokeConfigAction('mcp-mgr', 'antigravity:mcp-config', 'refresh-server', { serverName: 'remote-demo' });
+    assert.deepEqual(remRes, {
+      ok: true,
+      scopeId: 'antigravity:mcp-config',
+      actionId: 'refresh-server',
+      serverName: 'remote-demo',
+      hostRefreshed: true,
+      hostRefreshReason: null,
+      reason: null,
+    });
+    assert.equal(bridgeRefCalls.length, 2);
+    assert.deepEqual(bridgeRefCalls[1].body, { shallow: false, serverName: 'remote-demo' });
+  } finally {
+    if (transport && typeof transport.disconnect === 'function') transport.disconnect();
+    await remoteServer.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. @extenra/sdk createTestHost default refresh-server + scopes[].actions forwarding
+  const sdkCalls = [];
+  const sdkHost = createTestHost({
+    surface: 'desktop',
+    configScopes: {
+      'antigravity:mcp-config': {
+        data: { mcpServers: { veridger: {} } },
+        supportsRefresh: true,
+        supportsBackups: true,
+        actions: ['get-states', 'refresh-server'],
+      },
+      'antigravity:failing-scope': {
+        data: {},
+        hostRefreshed: false,
+        hostRefreshReason: 'ERR_HOST_REFRESH_PORT_MISSING',
+      },
+    },
+    onConfigScopeRefresh: (scopeId, meta) => {
+      sdkCalls.push({ scopeId, meta });
+      return scopeId === 'antigravity:mcp-config'
+        ? { hostRefreshed: true }
+        : { hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT' };
+    },
+  });
+  const rwManifest = {
+    schemaVersion: 3,
+    apiVersion: 3,
+    pluginId: 'sdk-mcp-rw',
+    version: '1.0.0',
+    trustLevel: 'trusted',
+    capabilities: ['renderer'],
+    entry: { rendererScript: 'dist/renderer.js' },
+    permissions: {
+      configBridge: {
+        scopes: [
+          { scopeId: 'antigravity:mcp-config', access: 'rw', maxBytes: 65536 },
+          { scopeId: 'antigravity:failing-scope', access: 'rw', maxBytes: 65536 },
+        ],
+      },
+    },
+  };
+  const roManifest = {
+    ...rwManifest,
+    pluginId: 'sdk-mcp-ro',
+    permissions: {
+      configBridge: { scopes: [{ scopeId: 'antigravity:mcp-config', access: 'ro', maxBytes: 65536 }] },
+    },
+  };
+  const rwCtx = await sdkHost.mountPlugin(rwManifest, () => {});
+  const roCtx = await sdkHost.mountPlugin(roManifest, () => {});
+  assert.deepEqual(rwCtx.configBridge.scopes[0].actions, ['get-states', 'refresh-server']);
+  assert.equal(rwCtx.configBridge.scopes[0].supportsRefresh, true);
+  assert.equal(rwCtx.configBridge.scopes[0].supportsBackups, true);
+
+  const sdkOk = await rwCtx.configBridge.invokeAction('antigravity:mcp-config', 'refresh-server', { serverName: 'veridger' });
+  assert.deepEqual(sdkOk, {
+    ok: true,
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    serverName: 'veridger',
+    hostRefreshed: true,
+    hostRefreshReason: null,
+    reason: null,
+  });
+  assert.deepEqual(sdkCalls[0], {
+    scopeId: 'antigravity:mcp-config',
+    meta: { pluginId: 'sdk-mcp-rw', kind: 'refresh-server', serverName: 'veridger' },
+  });
+
+  const sdkRoErr = await roCtx.configBridge.invokeAction('antigravity:mcp-config', 'refresh-server', { serverName: 'veridger' });
+  assert.equal(sdkRoErr.ok, false);
+  assert.equal(sdkRoErr.reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
+
+  const sdkBadName = await rwCtx.configBridge.invokeAction('antigravity:mcp-config', 'refresh-server', { serverName: 'bad\x00name' });
+  assert.equal(sdkBadName.ok, false);
+  assert.equal(sdkBadName.reason, 'ERR_INVALID_SERVER_NAME');
+
+  const sdkFailHook = await rwCtx.configBridge.invokeAction('antigravity:failing-scope', 'refresh-server', { serverName: 'veridger' });
+  assert.equal(sdkFailHook.ok, false);
+  assert.equal(sdkFailHook.hostRefreshReason, 'ERR_HOST_REFRESH_TIMEOUT');
+
+  // Default SDK host without onConfigScopeRefresh
+  const plainHost = createTestHost({
+    surface: 'desktop',
+    configScopes: {
+      'antigravity:mcp-config': { data: {} },
+      'antigravity:down-scope': { data: {}, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_PORT_MISSING' },
+      'antigravity:legacy-scope': { data: {}, actions: ['get-states'] },
+    },
+  });
+  const plainCtx = await plainHost.mountPlugin(
+    {
+      ...rwManifest,
+      pluginId: 'sdk-plain',
+      permissions: {
+        configBridge: {
+          scopes: [
+            { scopeId: 'antigravity:mcp-config', access: 'rw', maxBytes: 65536 },
+            { scopeId: 'antigravity:down-scope', access: 'rw', maxBytes: 65536 },
+            { scopeId: 'antigravity:legacy-scope', access: 'rw', maxBytes: 65536 },
+          ],
+        },
+      },
+    },
+    () => {}
+  );
+  assert.equal((await plainCtx.configBridge.invokeAction('antigravity:mcp-config', 'refresh-server', { serverName: 's1' })).ok, true);
+  assert.equal((await plainCtx.configBridge.invokeAction('antigravity:down-scope', 'refresh-server', { serverName: 's1' })).reason, 'ERR_HOST_REFRESH_PORT_MISSING');
+  assert.equal((await plainCtx.configBridge.invokeAction('antigravity:legacy-scope', 'refresh-server', { serverName: 's1' })).reason, 'ERR_CONFIG_ACTION_NOT_SUPPORTED');
 });

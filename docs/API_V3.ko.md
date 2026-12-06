@@ -60,7 +60,7 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 | `read(scopeId)` | `ro` \| `rw` | 지정된 호스트 설정 스코프 및 CAS `sha256`·`displayPath` 메타데이터 조회 |
 | `write(scopeId, data, opts?)` | `rw` | CAS 동시성 제어·백업 순환을 적용한 원자적 JSON 저장 및 선택적 `postWriteRpc` 호스트 갱신(`hostRefreshed`, `hostRefreshReason` 반환) |
 | `refresh(scopeId)` | `ro` \| `rw` | `postWriteRpc`가 선언된 스코프의 수동·재시도 호스트 갱신 RPC 호출 |
-| `invokeAction(scopeId, actionId, payload?)` | 액션별 `ro` \| `rw` | 프로필에 선언된 메인 프로세스 스코프 액션 실행(예: `antigravity:mcp-config`의 `get-states`, `start-oauth`, `complete-oauth`, `disconnect-oauth`) — 권한 교집합과 민감 정보 마스킹 투영 강제 |
+| `invokeAction(scopeId, actionId, payload?)` | 액션별 `ro` \| `rw` | 프로필에 선언된 메인 프로세스 스코프 액션 실행(예: `antigravity:mcp-config`의 `get-states`, `start-oauth`, `complete-oauth`, `disconnect-oauth`, `refresh-server`) — 권한 교집합과 민감 정보 마스킹 투영 강제 |
 | `listBackups(scopeId)` | `ro` \| `rw` | 선언된 설정 스코프의 순환 백업 목록 조회 |
 | `restoreBackup(scopeId, opts?)` | `rw` | CAS `expectedSha256` 검증 및 선택적 호스트 갱신을 포함해 지정(또는 최신) 백업 복원 |
 

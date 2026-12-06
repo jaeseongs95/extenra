@@ -60,7 +60,7 @@ Available to `trusted` plugins declaring `permissions.configBridge.scopes` (Desk
 | `read(scopeId)` | `ro` \| `rw` | Read the named host configuration scope with CAS `sha256` and `displayPath` metadata |
 | `write(scopeId, data, opts?)` | `rw` | Atomically write JSON with CAS concurrency protection, backup rotation, and optional `postWriteRpc` host refresh (`hostRefreshed`, `hostRefreshReason`) |
 | `refresh(scopeId)` | `ro` \| `rw` | Trigger a manual or retry host refresh RPC on a `postWriteRpc`-enabled scope |
-| `invokeAction(scopeId, actionId, payload?)` | Per-action `ro` \| `rw` | Invoke a profile-declared Main-Process scope action (for example, `get-states`, `start-oauth`, `complete-oauth`, `disconnect-oauth` on `antigravity:mcp-config`) with strict permission intersection and redacted state projections |
+| `invokeAction(scopeId, actionId, payload?)` | Per-action `ro` \| `rw` | Invoke a profile-declared Main-Process scope action (for example, `get-states`, `start-oauth`, `complete-oauth`, `disconnect-oauth`, `refresh-server` on `antigravity:mcp-config`) with strict permission intersection and redacted state projections |
 | `listBackups(scopeId)` | `ro` \| `rw` | List rotated backups for the declared configuration scope |
 | `restoreBackup(scopeId, opts?)` | `rw` | Restore a named (or latest) backup with CAS `expectedSha256` checking and optional host refresh |
 

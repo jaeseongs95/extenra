@@ -21,6 +21,68 @@ const {
   sanitizePublicLeaseView,
 } = require(path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'port-allocation-policy'));
 
+const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeTestServerName(payload) {
+  const rawName = payload && typeof payload.serverName === 'string' ? payload.serverName.trim() : '';
+  if (!rawName || rawName.length > 128 || FORBIDDEN_SERVER_NAMES.has(rawName)) return '';
+  for (let ci = 0; ci < rawName.length; ci += 1) {
+    const code = rawName.charCodeAt(ci);
+    if (code < 0x20 || code === 0x7f) return '';
+  }
+  return rawName;
+}
+
+async function handleDefaultRefreshServerAction({
+  pid,
+  scopeId,
+  actionId,
+  payload,
+  pluginConfigScopeAccess,
+  onConfigScopeRefresh,
+  scopeStore,
+}) {
+  const accessMap = pluginConfigScopeAccess.get(pid);
+  if (!accessMap || accessMap.get(scopeId) !== 'rw') {
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName: '',
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_CONFIG_SCOPE_READ_ONLY',
+    };
+  }
+  const rec = scopeStore.get(scopeId);
+  if (rec && Array.isArray(rec.actions) && !rec.actions.includes(actionId)) {
+    return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
+  }
+  const serverName = normalizeTestServerName(payload);
+  if (!serverName) {
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName: '',
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_INVALID_SERVER_NAME',
+    };
+  }
+  if (typeof onConfigScopeRefresh === 'function') {
+    const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh-server', serverName });
+    const ok = Boolean(rr && rr.hostRefreshed === true);
+    const reason = ok ? null : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
+    return { ok, scopeId, actionId, serverName, hostRefreshed: ok, hostRefreshReason: reason, reason };
+  }
+  if (rec && rec.hostRefreshed === false) {
+    const reason = rec.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: reason, reason };
+  }
+  return { ok: true, scopeId, actionId, serverName, hostRefreshed: true, hostRefreshReason: null, reason: null };
+}
+
 function createMockElement(tagName, ownerDocument) {
   const attrs = new Map();
   const listeners = new Map();
@@ -321,6 +383,7 @@ function createTestHost({
   const settingsStore = new Map(Object.entries(initialSettings || {}));
   const pluginUpdatesStore = new Map(Object.entries(updateState || {}));
   const pluginVersions = new Map();
+  const pluginConfigScopeAccess = new Map(); // pluginId -> Map<scopeId, 'ro' | 'rw'>
   const secretsBindings = new Map(); // pluginId -> { maxKeys, maxBytes, allowRead }
   const secretsStore = new Map(); // pluginId -> Map<key, value>
   const netBindings = new Map(); // pluginId -> { pluginId, allowLoopback, localLoopback }
@@ -492,6 +555,17 @@ function createTestHost({
       }
       if (actionId === 'get-states') {
         return { ok: true, scopeId, actionId, isLoading: false, servers: {}, reason: null };
+      }
+      if (actionId === 'refresh-server') {
+        return handleDefaultRefreshServerAction({
+          pid,
+          scopeId,
+          actionId,
+          payload,
+          pluginConfigScopeAccess,
+          onConfigScopeRefresh,
+          scopeStore,
+        });
       }
       return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
     },
@@ -724,6 +798,27 @@ function createTestHost({
       (manifest.permissions && manifest.permissions.configBridge && manifest.permissions.configBridge.scopes) ||
       (manifest.configBridge && manifest.configBridge.scopes) ||
       [];
+    const scopeAccessMap = new Map();
+    const resolvedConfigScopes =
+      (effectiveSurface === 'desktop' || hasLiveRemoteBridge) && isTrusted
+        ? cbScopes.map((s) => {
+            if (!s || typeof s !== 'object') return s;
+            const access = s.access === 'rw' ? 'rw' : 'ro';
+            if (typeof s.scopeId === 'string' && s.scopeId) {
+              scopeAccessMap.set(s.scopeId, access);
+            }
+            const hostRec = typeof s.scopeId === 'string' ? scopeStore.get(s.scopeId) : null;
+            const hostActions = hostRec && Array.isArray(hostRec.actions) ? hostRec.actions : null;
+            const actions = Array.isArray(s.actions) ? s.actions : hostActions;
+            return {
+              ...s,
+              ...(hostRec && typeof hostRec.supportsRefresh === 'boolean' ? { supportsRefresh: hostRec.supportsRefresh } : {}),
+              ...(hostRec && typeof hostRec.supportsBackups === 'boolean' ? { supportsBackups: hostRec.supportsBackups } : {}),
+              ...(actions ? { actions } : {}),
+            };
+          })
+        : [];
+    pluginConfigScopeAccess.set(pluginId, scopeAccessMap);
     const pluginMeta = {
       pluginId,
       displayName: manifest.displayName || pluginId,
@@ -732,8 +827,8 @@ function createTestHost({
       sourceSchemaVersion: manifest.schemaVersion || 3,
       trustLevel: isTrusted ? 'trusted' : 'restricted',
       hasSettingsBridge: Boolean(manifest.settingsBridge && isTrusted),
-      hasConfigBridge: Boolean((effectiveSurface === 'desktop' || hasLiveRemoteBridge) && isTrusted && cbScopes.length > 0),
-      configScopes: (effectiveSurface === 'desktop' || hasLiveRemoteBridge) && isTrusted ? cbScopes : [],
+      hasConfigBridge: Boolean(resolvedConfigScopes.length > 0),
+      configScopes: resolvedConfigScopes,
       permissions: manifest.permissions || null,
       uiSlots: manifest.uiSlots || [],
       isolation: manifest.isolation || {},

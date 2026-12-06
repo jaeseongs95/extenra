@@ -615,10 +615,21 @@ export interface TestHostOptions {
   onClipboardWrite?: (text: string) => { ok: boolean; reason: string | null } | Promise<{ ok: boolean; reason: string | null }>;
   onOpenExternal?: (url: string) => { ok: boolean; reason: string | null } | Promise<{ ok: boolean; reason: string | null }>;
   netHandler?: (pluginId: string, url: string, init?: Record<string, unknown>) => Promise<NetFetchResponse> | NetFetchResponse;
-  configScopes?: Record<string, { data: Record<string, unknown>; sha256?: string; hostRefreshed?: boolean; hostRefreshReason?: string | null }>;
+  configScopes?: Record<
+    string,
+    {
+      data: Record<string, unknown>;
+      sha256?: string;
+      hostRefreshed?: boolean;
+      hostRefreshReason?: string | null;
+      supportsRefresh?: boolean;
+      supportsBackups?: boolean;
+      actions?: string[];
+    }
+  >;
   onConfigScopeRefresh?: (
     scopeId: string,
-    meta: { pluginId: string; kind: 'write' | 'refresh' }
+    meta: { pluginId: string; kind: 'write' | 'refresh' | 'refresh-server'; serverName?: string }
   ) => { hostRefreshed: boolean; hostRefreshReason?: string | null } | null | undefined | Promise<{ hostRefreshed: boolean; hostRefreshReason?: string | null } | null | undefined>;
   onConfigScopeAction?: (
     scopeId: string,
