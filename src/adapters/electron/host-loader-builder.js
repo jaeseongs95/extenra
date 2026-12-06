@@ -70,21 +70,29 @@ const SHIM_ACTION_KIND_CODES = Object.freeze({
   'oauth-start': 'a',
   'oauth-complete': 'c',
   'oauth-disconnect': 'd',
+  'server-refresh': 'r',
 });
 
-function compactScopeActionsForShim(actions) {
+function compactScopeActionsForShim(actions, baseRpcSpec = null) {
   if (!actions || typeof actions !== 'object' || Array.isArray(actions)) return undefined;
+  const baseRpcPath = baseRpcSpec && typeof baseRpcSpec.rpcPath === 'string' ? baseRpcSpec.rpcPath : '';
   const out = {};
   for (const [id, spec] of Object.entries(actions)) {
     if (typeof spec === 'string') {
       out[id] = spec;
       continue;
     }
-    if (!spec || typeof spec !== 'object' || typeof spec.kind !== 'string' || typeof spec.method !== 'string') continue;
+    if (!spec || typeof spec !== 'object' || typeof spec.kind !== 'string') continue;
+    const method = typeof spec.method === 'string' ? spec.method : '';
+    if (!method && spec.kind !== 'server-refresh') continue;
     const prefix = spec.access === 'ro' ? 'ro:' : '';
     const kindCode = SHIM_ACTION_KIND_CODES[spec.kind] || spec.kind;
+    if (spec.kind === 'server-refresh' && (!method || (baseRpcPath && baseRpcPath.endsWith(`/${method}`)))) {
+      out[id] = `${prefix}${kindCode}`;
+      continue;
+    }
     const suffix = typeof spec.fallback === 'string' && spec.fallback ? `:${spec.fallback}` : '';
-    out[id] = `${prefix}${kindCode}:${spec.method}${suffix}`;
+    out[id] = `${prefix}${kindCode}:${method}${suffix}`;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -115,7 +123,7 @@ function compactConfigScopesForShim(scopes) {
     if (entry.allowRawRecovery === true) delete entry.allowRawRecovery;
     if (isDefaultScopeDisplayPath(entry)) delete entry.displayPath;
     if (entry.scopeActions) {
-      const compactActions = compactScopeActionsForShim(entry.scopeActions);
+      const compactActions = compactScopeActionsForShim(entry.scopeActions, entry.postWriteRpc);
       if (compactActions) entry.scopeActions = compactActions;
       else delete entry.scopeActions;
     }
@@ -359,6 +367,20 @@ function unquoteSafeObjectKeys(text) {
   return lastIdx === 0 ? text : out + text.slice(lastIdx);
 }
 
+function hoistBaseDirWithSeparator(baseDefs, expr, vars) {
+  if (baseDefs.length === 0 || !baseDefs[0].startsWith('_B = ')) return expr;
+  for (const sepTok of ['\\\\', '/']) {
+    const needle = `_B+"${sepTok}`;
+    const count = expr.split(needle).length - 1;
+    if (count * (1 + sepTok.length) > 8 + sepTok.length) {
+      const v = vars.next();
+      baseDefs.push(`${v}=_B+"${sepTok}"`);
+      return expr.split(`${needle}"`).join(v).split(needle).join(`${v}+"`);
+    }
+  }
+  return expr;
+}
+
 function serializeDeduplicatedConfigJs(obj) {
   const raw = serializeSafeInlineJson(obj);
   const vars = createShortVarAllocator();
@@ -463,6 +485,7 @@ function serializeDeduplicatedConfigJs(obj) {
       baseDefs.push(`${varName}=${serializeSafeInlineJson(bestPrefix)}`);
     }
   }
+  expr = hoistBaseDirWithSeparator(baseDefs, expr, vars);
 
   // 3. Deduplicate repeated non-key string value literals shared across defs & expr (e.g. uiAnchors & uiSurfaces selectors)
   const valCounts = new Map();
@@ -715,14 +738,13 @@ function buildHostLoaderScriptSource(
     ? `path.resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
     : serializeSafeInlineJson(path.resolve(runtimeEntryDir || path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime')));
   const pathLine = relRuntimeDir ? "const path=require('node:path');\n" : '';
-  const rtRequireExpr = relRuntimeDir ? "path.join(RUNTIME_DIR,'main/init-main.js')" : "RUNTIME_DIR+'/main/init-main.js'";
 
   return `'use strict';
 // Auto-generated thin v${hostCfg.hostVersion} entry shim.
 ${pathLine}${cfgPrefix}const H=${cfgExpr};
 const RUNTIME_DIR=${runtimeLookupExpr};
-const rt=require(${rtRequireExpr});
-module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>rt.initMain(a,H,d),createHostRuntimeController:d=>rt.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};
+const R=require(RUNTIME_DIR+'/main/init-main.js');
+module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};
 `;
 }
 

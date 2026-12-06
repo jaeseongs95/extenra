@@ -126,6 +126,7 @@ function resolveAntigravityConfigScopes(paths = {}) {
         'start-oauth': Object.freeze({ method: 'StartMcpOAuthSignIn', kind: 'oauth-start', fallback: 'GetMcpServerStates' }),
         'complete-oauth': Object.freeze({ method: 'CompleteMcpOAuth', kind: 'oauth-complete', refresh: true }),
         'disconnect-oauth': Object.freeze({ method: 'DisconnectMcpOAuth', kind: 'oauth-disconnect', refresh: true }),
+        'refresh-server': Object.freeze({ method: 'RefreshMcpServers', kind: 'server-refresh' }),
       }),
     }),
     'antigravity:plugin-mcp-configs': Object.freeze({

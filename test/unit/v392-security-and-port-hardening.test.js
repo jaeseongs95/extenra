@@ -729,12 +729,15 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   const dts = fs.readFileSync(path.resolve(__dirname, '../../packages/sdk/index.d.ts'), 'utf8');
   assert.match(dts, /initialPortAllocations\?:/);
 
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'));
+  const [maj, min] = String(pkg.version || '').split('.');
+  const activeLineEsc = `${maj}\\.${min}`;
   const secEn = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.md'), 'utf8');
   const secKo = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.ko.md'), 'utf8');
-  assert.match(secEn, /\|\s*`3\.9\.x`\s*\|\s*Yes\s*\|/);
-  assert.match(secEn, /\|\s*`< 3\.9\.0`\s*\|\s*No\s*\|/);
-  assert.match(secKo, /\|\s*`3\.9\.x`\s*\|\s*지원\s*\|/);
-  assert.match(secKo, /\|\s*`< 3\.9\.0`\s*\|\s*미지원\s*\|/);
+  assert.match(secEn, new RegExp(`\\|\\s*\`${activeLineEsc}\\.x\`\\s*\\|\\s*Yes\\s*\\|`));
+  assert.match(secEn, new RegExp(`\\|\\s*\`< ${activeLineEsc}\\.0\`\\s*\\|\\s*No\\s*\\|`));
+  assert.match(secKo, new RegExp(`\\|\\s*\`${activeLineEsc}\\.x\`\\s*\\|\\s*지원\\s*\\|`));
+  assert.match(secKo, new RegExp(`\\|\\s*\`< ${activeLineEsc}\\.0\`\\s*\\|\\s*미지원\\s*\\|`));
 });
 
 test('TC-V392-09 (ALLOC-AND-LOCK-BOUNDARIES): port allocator persistence rollback, post-dispose/exhausted guards, mainHook tamper, & fs-lock non-file rejection', async (t) => {
