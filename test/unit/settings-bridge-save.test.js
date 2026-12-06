@@ -281,7 +281,7 @@ test('Kernel saveSettings enforces trust boundary, rejects restricted/proto-tamp
       assert.equal(fs.existsSync(path.join(dir, 'ko_translator_settings.json')), false);
       assert.equal(typeof claimFn, 'function');
     } finally {
-      controller.dispose();
+      await controller.dispose();
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

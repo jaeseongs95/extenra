@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
 const { loadVerifiedMainHookModule } = require('../../src/runtime/main/trust-verifier');
 const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
+const { createUpdateManager } = require('../../src/runtime/main/update-manager');
 const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
 const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
@@ -27,47 +28,148 @@ function rmSafe(dirPath) {
 }
 
 // ============================================================================
-// TC-V397-01: loopback-port-allocator catches EACCES in all lstat/ancestor paths
+// TC-V397-01: loopback-port-allocator catches EACCES/EBUSY across all 4 lstat/ancestor/read paths
+//             and preserves existing port-allocations.json on pre-snapshot read failure
 // ============================================================================
-test('TC-V397-01: loopback-port-allocator fails closed and compensates memory/disk when lstatSync throws EACCES', async () => {
+test('TC-V397-01: loopback-port-allocator fails closed, preserves existing allocations, and compensates across all 4 stat/read paths', async () => {
   const root = makeTmpDir('extenra-v397-alloc-');
   const origLstat = fs.lstatSync;
+  const origReadFile = fs.readFileSync;
+  let nextPort = 49200;
+  const probePortFn = async (port) => ({ ok: true, port: port || (nextPort += 1) });
+  let allocator = null;
   try {
-    const allocator = createLoopbackPortAllocator({
+    allocator = createLoopbackPortAllocator({
       hostDataDir: root,
-      minPort: 49200,
-      maxPort: 49220,
-      probePortFn: async () => true,
+      pluginsRootDir: path.join(root, 'plugins'),
+      probePortFn,
     });
-    const binding = {
-      pluginId: 'eacces-plug',
-      allowLoopback: true,
-      localLoopback: ['api'],
-    };
+    const binding1 = { pluginId: 'eacces-p1', allowLoopback: true, localLoopback: ['api'] };
+    const binding2 = { pluginId: 'eacces-p2', allowLoopback: true, localLoopback: ['api'] };
+    const allocPath = path.join(root, 'port-allocations.json');
+    const portLeasesDir = path.join(root, 'port-leases');
+    const p1LeasePath = path.join(portLeasesDir, 'eacces-p1.json');
+    const p2LeasePath = path.join(portLeasesDir, 'eacces-p2.json');
 
-    // Fail lstatSync on port-leases/<plugin>.json during readExistingRegularUtf8 / persistSnapshot
-    const targetLeaseFile = path.join(root, 'port-leases', 'eacces-plug.json').toLowerCase();
+    // (1a) First allocation when no prior port-allocations.json exists: lstatSync EACCES on lease file
+    //      must fail closed with ERR_PORT_LEASE_READ_FAILED:EACCES and remove the newly written allocations file
     fs.lstatSync = (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p).toLowerCase() === targetLeaseFile) {
-        const err = new Error('EACCES simulated');
+      if (typeof p === 'string' && path.resolve(p).toLowerCase() === p1LeasePath.toLowerCase()) {
+        const err = new Error('EACCES simulated on initial lease stat');
         err.code = 'EACCES';
         throw err;
       }
       return origLstat.call(fs, p, ...rest);
     };
-
-    const allocRes = await allocator.allocateForPlugin(binding, 'api');
-    assert.equal(allocRes.ok, false, 'allocateForPlugin must fail closed on EACCES');
+    const initFail = await allocator.allocateForPlugin(binding1, 'api');
+    assert.equal(initFail.ok, false, 'initial allocateForPlugin must fail closed on lease lstat EACCES');
+    assert.equal(initFail.reason, 'ERR_PORT_LEASE_READ_FAILED:EACCES');
     assert.equal(allocator.getStatus().leaseCount, 0, 'in-memory lease must be rolled back');
-    assert.equal(
-      fs.existsSync(path.join(root, 'port-allocations.json')),
-      false,
-      'port-allocations.json must be compensated/removed on lease persistence failure'
-    );
-
-    // Also test reconcile() when allocationsFilePath lstatSync throws EACCES on empty clear path
+    assert.equal(fs.existsSync(allocPath), false, 'newly created port-allocations.json must be unlinked on failure');
     fs.lstatSync = origLstat;
-    const allocPath = path.join(root, 'port-allocations.json');
+
+    // Establish valid p1 allocation on disk
+    const r1 = await allocator.allocateForPlugin(binding1, 'api');
+    assert.equal(r1.ok, true);
+    assert.equal(allocator.getStatus().leaseCount, 1);
+    assert.equal(fs.existsSync(allocPath), true);
+    const savedAllocRaw = origReadFile.call(fs, allocPath, 'utf8');
+
+    // (1b) Pre-snapshot readFileSync EBUSY on existing port-allocations.json during p2 allocation
+    //      must fail closed BEFORE writing and MUST NOT delete existing port-allocations.json (I-0114)
+    fs.readFileSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase() === allocPath.toLowerCase()) {
+        const err = new Error('EBUSY simulated on pre-snapshot read');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origReadFile.call(fs, p, ...rest);
+    };
+    const r2Busy = await allocator.allocateForPlugin(binding2, 'api');
+    fs.readFileSync = origReadFile;
+    assert.equal(r2Busy.ok, false, 'allocateForPlugin must fail closed on pre-snapshot read EBUSY');
+    assert.equal(r2Busy.reason, 'ERR_PORT_ALLOC_READ_FAILED:EBUSY');
+    assert.equal(allocator.getStatus().leaseCount, 1, 'p1 lease must remain in memory');
+    assert.equal(fs.existsSync(allocPath), true, 'existing port-allocations.json must NOT be deleted');
+    assert.equal(origReadFile.call(fs, allocPath, 'utf8'), savedAllocRaw, 'existing port-allocations.json content must be intact');
+
+    // (1c) lstatSync EACCES on p2 lease file in readExistingRegularUtf8 while p1 exists
+    //      must restore p1 port-allocations.json and roll back p2 in memory
+    fs.lstatSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase() === p2LeasePath.toLowerCase()) {
+        const err = new Error('EACCES simulated on p2 lease stat');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    const r2Stat = await allocator.allocateForPlugin(binding2, 'api');
+    fs.lstatSync = origLstat;
+    assert.equal(r2Stat.ok, false);
+    assert.equal(r2Stat.reason, 'ERR_PORT_LEASE_READ_FAILED:EACCES');
+    assert.equal(allocator.getStatus().leaseCount, 1);
+    assert.equal(origReadFile.call(fs, allocPath, 'utf8'), savedAllocRaw);
+    assert.equal(fs.existsSync(p2LeasePath), false);
+
+    // (2) removeStaleLeaseFiles: lstatSync EACCES on port-leases dir during stale-file sweep
+    //     must be caught inside removeStaleLeaseFiles without throwing out of releaseAllForPlugin
+    let portLeasesStatCalls = 0;
+    fs.lstatSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase() === portLeasesDir.toLowerCase()) {
+        portLeasesStatCalls += 1;
+        // 1st call is inside persistSnapshot pre-check; 2nd call is inside removeStaleLeaseFiles
+        if (portLeasesStatCalls >= 2) {
+          const err = new Error('EACCES simulated in removeStaleLeaseFiles');
+          err.code = 'EACCES';
+          throw err;
+        }
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    const relAll = await allocator.releaseAllForPlugin('eacces-p1');
+    fs.lstatSync = origLstat;
+    assert.ok(portLeasesStatCalls >= 2, 'test must exercise removeStaleLeaseFiles lstatSync path');
+    assert.equal(relAll.ok, true, 'removeStaleLeaseFiles EACCES must be contained cleanly');
+    assert.equal(allocator.getStatus().leaseCount, 0);
+
+    // (3) isTrustedAddonEligible: ancestor lstatSync EACCES on trusted mainHook pluginDir
+    //     must fail closed (addon denied, no unhandled exception from reconcileActiveAddons)
+    const pluginDir = path.join(root, 'plugins', 'mh-eacces');
+    const hookFile = path.join(pluginDir, 'hook.js');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(hookFile, 'module.exports = {};\n', 'utf8');
+    let ancestorChecked = false;
+    fs.lstatSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase() === path.join(root, 'plugins').toLowerCase()) {
+        ancestorChecked = true;
+        const err = new Error('EACCES simulated on pluginDir ancestor');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    const eligRec = await allocator.reconcileActiveAddons(
+      [
+        {
+          pluginId: 'mh-eacces',
+          manifest: {
+            pluginId: 'mh-eacces',
+            trustLevel: 'trusted',
+            capabilities: ['mainHook'],
+            permissions: { net: { localLoopback: ['api'] } },
+          },
+          resolvedEntries: { pluginDir, mainHookScript: hookFile },
+        },
+      ],
+      { approved: { 'mh-eacces': { trustLevel: 'trusted', mainHookBundleSha256: 'a'.repeat(64) } } },
+      { strictTrustPolicy: true }
+    );
+    fs.lstatSync = origLstat;
+    assert.equal(ancestorChecked, true, 'test must exercise isTrustedAddonEligible ancestor check');
+    assert.equal(eligRec.ok, true);
+    assert.equal(eligRec.leaseCount, 0, 'trusted addon whose ancestor lstat fails EACCES must fail closed');
+
+    // (4) reconcileActiveAddons: allocationsFilePath lstatSync throws EACCES on empty clear path
     fs.writeFileSync(allocPath, '{"allocations":{}}\n', 'utf8');
     fs.lstatSync = (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === allocPath.toLowerCase()) {
@@ -78,11 +180,22 @@ test('TC-V397-01: loopback-port-allocator fails closed and compensates memory/di
       return origLstat.call(fs, p, ...rest);
     };
     const recRes = await allocator.reconcileActiveAddons([]);
+    fs.lstatSync = origLstat;
     assert.equal(recRes.ok, false);
     assert.equal(recRes.reason, 'ERR_PORT_ALLOC_STAT_FAILED');
-    allocator.dispose();
+
+    // (5) Non-regular directory at port-allocations.json path must fail closed without unlinking
+    fs.rmSync(allocPath, { force: true });
+    fs.mkdirSync(allocPath, { recursive: true });
+    const dirRes = await allocator.allocateForPlugin(binding2, 'api');
+    assert.equal(dirRes.ok, false);
+    assert.equal(dirRes.reason, 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK');
+    assert.equal(allocator.getStatus().leaseCount, 0);
+    assert.equal(fs.lstatSync(allocPath).isDirectory(), true);
   } finally {
     fs.lstatSync = origLstat;
+    fs.readFileSync = origReadFile;
+    if (allocator) await allocator.dispose();
     rmSafe(root);
   }
 });
@@ -421,6 +534,48 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
     'const s = "alert(1)"; const fn = () => setTimeout(s, 10);',
     'function run(R = Reflect) { const { apply } = R; apply(fn, null, []); }',
     'let k = "inner"; el[k += "HTML"] = x;',
+    // Loop-carried reassignment, destructuring, for-of, for-in (I-0073)
+    'let k = "safe"; for (const x of [1, 2]) { el[k] = y; k = "innerHTML"; }',
+    'let k = "safe"; while (cond) { el[k] = y; k = "innerHTML"; }',
+    'let k = "safe"; for (let i = 0; i < 2; i++) { el[k] = y; k = "innerHTML"; }',
+    'for (let k = "safe"; cond; k = "innerHTML") { el[k] = y; }',
+    'let k = "safe"; do { el[k] = y; k = "innerHTML"; } while (cond);',
+    'let k; [k] = ["innerHTML"]; el[k] = x;',
+    'let k; ({ k } = { k: "innerHTML" }); el[k] = x;',
+    'let k; ({ a: k } = { a: "innerHTML" }); el[k] = x;',
+    'let k; for (k of ["innerHTML"]) { el[k] = x; }',
+    'for (const k of ["safe", "innerHTML"]) { el[k] = x; }',
+    'let k; for (k in { innerHTML: 1 }) { el[k] = x; }',
+    'for (const k in { innerHTML: 1 }) { el[k] = x; }',
+    'for (const [k] of [["innerHTML"]]) { el[k] = x; }',
+    // String.fromCodePoint/fromCharCode/raw & Reflect aliases (I-0086)
+    'const f = String.fromCodePoint; el[f(105, 110, 110, 101, 114, 72, 84, 77, 76)] = x;',
+    'const { fromCodePoint: f } = String; el[f(105, 110, 110, 101, 114, 72, 84, 77, 76)] = x;',
+    'const { String: { fromCodePoint: f } } = globalThis; el[f(105, 110, 110, 101, 114, 72, 84, 77, 76)] = x;',
+    'el[String.fromCodePoint.call(null, 105, 110, 110, 101, 114, 72, 84, 77, 76)] = x;',
+    'el[String.fromCodePoint.apply(null, [105, 110, 110, 101, 114, 72, 84, 77, 76])] = x;',
+    'el[String.fromCharCode(...[105, 110, 110, 101, 114, 72, 84, 77, 76])] = x;',
+    'el[String.raw`innerHTML`] = x;',
+    'const r = String.raw; el[r`inner${"HTML"}`] = x;',
+    'const s = Reflect.set; s(el, "innerHTML", x);',
+    'const R = Reflect; const s = R.set; s(el, "innerHTML", x);',
+    'const { Reflect: R } = globalThis; R.set(el, "innerHTML", x);',
+    'const [R] = [Reflect]; R.set(el, "innerHTML", x);',
+    'const s = Reflect.set; s.call(null, el, "innerHTML", x);',
+    'const s = Reflect.set; s.apply(null, [el, "innerHTML", x]);',
+    'Reflect.set.call(null, el, "innerHTML", x);',
+    // Block-scope let/const/class/for shadowing isolation (I-0115)
+    'let k = "innerHTML"; { let k = "textContent"; } el[k] = x;',
+    'const k = "eval"; { const k = "x"; } globalThis[k]("1");',
+    'let k = "innerHTML"; for (const k of []) {} el[k] = x;',
+    'let k = "innerHTML"; for (let k = "safe"; false;) {} el[k] = x;',
+    'let k = "innerHTML"; { class k {} } el[k] = x;',
+    'let k = "innerHTML"; switch (v) { case 1: { const k = "safe"; break; } } el[k] = x;',
+    // Hoisted / closure forward-declared outer bindings (I-0116)
+    'function g(el, x) { el[k] = x; } const k = "innerHTML"; g(document.body, p);',
+    'function g(el, x) { el[k] = x; } let k = "innerHTML"; g(document.body, p);',
+    'const g = (x) => { document.body[k] = x; }; const k = "innerHTML"; g(p);',
+    'function outer() { function inner(el, x) { el[k] = x; } const k = "innerHTML"; inner(el, x); }',
   ];
   for (const code of dangerousVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must block: ${code}`);
@@ -435,6 +590,8 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
     'const n = "hello"; try { run(); } catch (n) { t.setTimeout(n, 10); }',
     'const banned = new Set(["__proto__", "prototype", "constructor"]);',
     'let f = "alert(1)"; f = getCallback(); setTimeout(f, 10);',
+    'function b(el) { const k = getSafeKey(); el[k] = x; } const k = "innerHTML";',
+    'for (const k in { textContent: 1 }) { el[k] = x; }',
   ];
   for (const code of benignMinifiedVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
@@ -487,4 +644,122 @@ test('TC-V397-06: placement-engine surface-center keeps dialogBottom <= safeBott
   assert.ok(finalTop + 763 <= 844 - 8, `finalBottom (${finalTop + 763}) must stay <= 836`);
   assert.ok(finalTop + finalMaxH <= 844 - 8, `top + maxHeight (${finalTop + finalMaxH}) must stay <= 836`);
   tracker.dispose();
+});
+
+// ============================================================================
+// TC-V397-07: update-manager dispose() awaits in-flight scheduler ticks and blocks post-dispose writes (I-0124)
+// ============================================================================
+test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-creates deleted state files', async () => {
+  const root = makeTmpDir('extenra-v397-um-dispose-');
+  const hostDataDir = path.join(root, 'host-data');
+  const addonsDir = path.join(hostDataDir, 'addons.d');
+  const pluginsRootDir = path.join(hostDataDir, 'plugins');
+  fs.mkdirSync(addonsDir, { recursive: true });
+  fs.mkdirSync(pluginsRootDir, { recursive: true });
+
+  let resolveFetch = null;
+  let fetchStarted = null;
+  const fetchStartedPromise = new Promise((r) => {
+    fetchStarted = r;
+  });
+
+  const mgr = createUpdateManager({
+    hostVersion: '3.9.7',
+    hostDataDir,
+    addonsDir,
+    pluginsRootDir,
+    trustedSourcesPolicy: {
+      trustedOwners: ['jaeseongs95'],
+      autoUpdate: { enabled: true, checkIntervalHours: 1, autoApplyHost: false, autoApplyRestrictedPlugins: false },
+    },
+    fetchJson: async () => {
+      if (fetchStarted) fetchStarted();
+      return await new Promise((resolve) => {
+        resolveFetch = () => resolve({ ok: true, status: 200, data: { tag_name: 'v3.9.8', assets: [] } });
+      });
+    },
+    initialDelayMs: 5,
+  });
+
+  try {
+    mgr.startScheduler();
+    await fetchStartedPromise;
+
+    let disposeSettled = false;
+    const disposePromise = mgr.dispose().then(() => {
+      disposeSettled = true;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(disposeSettled, false, 'dispose() must wait for in-flight scheduler tick');
+
+    // Release delayed network response and await dispose completion
+    resolveFetch();
+    await disposePromise;
+    assert.equal(disposeSettled, true);
+
+    // Post-dispose writes & API calls must fail closed without touching disk
+    rmSafe(root);
+    assert.equal(fs.existsSync(root), false);
+    const postCheck = await mgr.checkAllUpdates({ target: 'all' });
+    assert.equal(postCheck.ok, false);
+    assert.equal(postCheck.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    const postHost = await mgr.applyHostUpdate();
+    assert.equal(postHost.ok, false);
+    assert.equal(postHost.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    const postPlug = await mgr.applyPluginUpdate('demo-plug');
+    assert.equal(postPlug.ok, false);
+    assert.equal(postPlug.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    const postRec = mgr.recordPluginSource('demo-plug', { source: { owner: 'jaeseongs95', repo: 'demo' } });
+    assert.equal(postRec.ok, false);
+    assert.equal(postRec.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    const postTs = mgr.updateTrustedSources({ trustedOwners: ['jaeseongs95'] });
+    assert.equal(postTs.ok, false);
+    assert.equal(postTs.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    assert.equal(fs.existsSync(root), false, 'deleted hostDataDir must NEVER be recreated after dispose()');
+
+    // In-flight applyHostUpdate disposed mid-flight must settle cleanly and return ERR_UPDATE_MANAGER_DISPOSED
+    const root2 = makeTmpDir('extenra-v397-um-host-');
+    const hd2 = path.join(root2, 'hd');
+    fs.mkdirSync(hd2, { recursive: true });
+    fs.writeFileSync(path.join(hd2, 'addon-host-loader.js'), '// stub loader\n', 'utf8');
+    let releaseHostFetch = null;
+    let hostFetchStarted = null;
+    let hostFetchEntered = false;
+    const hostFetchPromise = new Promise((r) => {
+      hostFetchStarted = r;
+    });
+    const mgr2 = createUpdateManager({
+      hostVersion: '3.9.8',
+      hostDataDir: hd2,
+      addonsDir: path.join(root2, 'addons.d'),
+      pluginsRootDir: path.join(root2, 'plugins'),
+      trustedSourcesPolicy: { trustedOwners: ['jaeseongs95'], autoUpdate: { enabled: false, checkIntervalHours: 0 } },
+      fetchJson: async () => {
+        hostFetchEntered = true;
+        if (hostFetchStarted) hostFetchStarted();
+        return await new Promise((resolve) => {
+          releaseHostFetch = () => resolve({ ok: true, status: 200, data: { tag_name: 'v3.9.9', assets: [] } });
+        });
+      },
+      disableScheduler: true,
+    });
+    try {
+      const hostOp = mgr2.applyHostUpdate();
+      await Promise.race([hostFetchPromise, hostOp]);
+      assert.equal(hostFetchEntered, true, 'applyHostUpdate must reach fetchJson before mid-flight dispose');
+      const d2 = mgr2.dispose();
+      releaseHostFetch();
+      const [hostRes] = await Promise.all([hostOp, d2]);
+      assert.equal(hostRes.ok, false);
+      assert.equal(hostRes.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    } finally {
+      if (releaseHostFetch) releaseHostFetch();
+      await mgr2.dispose();
+      rmSafe(root2);
+    }
+  } finally {
+    if (resolveFetch) resolveFetch();
+    await mgr.dispose();
+    rmSafe(root);
+  }
 });

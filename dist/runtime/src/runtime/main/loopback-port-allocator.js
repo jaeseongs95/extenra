@@ -146,6 +146,7 @@ function createLoopbackPortAllocator({
   const leasesByKey = new Map();
   const lastRotateAtByKey = new Map();
   let opChain = Promise.resolve();
+  let inFlightOps = 0;
   let disposed = false;
 
   const cleanHostDataDir =
@@ -160,7 +161,10 @@ function createLoopbackPortAllocator({
   const portLeasesDir = cleanHostDataDir ? path.join(cleanHostDataDir, PORT_LEASES_DIRNAME) : null;
 
   function serializeTask(fn) {
-    const run = opChain.then(fn, fn);
+    inFlightOps += 1;
+    const run = opChain.then(fn, fn).finally(() => {
+      inFlightOps -= 1;
+    });
     opChain = run.catch(() => {});
     return run;
   }
@@ -237,27 +241,35 @@ function createLoopbackPortAllocator({
     }
   }
 
-  function readExistingRegularUtf8(filePath) {
+  function readExistingRegularUtf8(filePath, errPrefix = 'ERR_PORT_ALLOC') {
     try {
       if (!filePath || isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) {
-        return { exists: false, raw: null };
+        return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
       }
       const st = lstatSafeNoFollow(filePath);
-      if (!st || st.isSymbolicLink() || !st.isFile()) {
-        return { exists: false, raw: null };
+      if (!st) {
+        return { ok: true, exists: false, raw: null, reason: null };
       }
-      return { exists: true, raw: fs.readFileSync(filePath, 'utf8') };
-    } catch (_err) {
-      return { exists: false, raw: null };
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
+      }
+      return { ok: true, exists: true, raw: fs.readFileSync(filePath, 'utf8'), reason: null };
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { ok: true, exists: false, raw: null, reason: null };
+      }
+      const detail = err && err.code ? `${errPrefix}_READ_FAILED:${err.code}` : `${errPrefix}_READ_FAILED`;
+      return { ok: false, exists: null, raw: null, reason: detail };
     }
   }
 
   function restorePersistedFileBestEffort(filePath, prevSnap, atomicOpts) {
     try {
+      if (!prevSnap || prevSnap.ok !== true) return;
       if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) return;
-      if (prevSnap && prevSnap.exists && typeof prevSnap.raw === 'string') {
+      if (prevSnap.exists === true && typeof prevSnap.raw === 'string') {
         writeAtomicUtf8FileSafe(filePath, prevSnap.raw, atomicOpts);
-      } else {
+      } else if (prevSnap.exists === false) {
         const curStat = lstatSafeNoFollow(filePath);
         if (curStat && !curStat.isSymbolicLink() && curStat.isFile()) {
           fs.unlinkSync(filePath);
@@ -266,9 +278,18 @@ function createLoopbackPortAllocator({
     } catch (_rollbackErr) {}
   }
 
-  function persistSnapshot({ clearAll = false } = {}) {
+  function persistSnapshot({ clearAll = false, skipIfDirMissing = false } = {}) {
     if (!cleanHostDataDir || !allocationsFilePath || !portLeasesDir) return { ok: true, reason: null };
     try {
+      if (skipIfDirMissing) {
+        if (isUnsafePlatformPath(cleanHostDataDir) || hasUnsafeAncestorDirectory(cleanHostDataDir)) {
+          return { ok: false, reason: 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK' };
+        }
+        const hostDirStat = lstatSafeNoFollow(cleanHostDataDir);
+        if (!hostDirStat || hostDirStat.isSymbolicLink() || !hostDirStat.isDirectory()) {
+          return { ok: true, reason: null };
+        }
+      }
       if (isUnsafePlatformPath(allocationsFilePath) || hasUnsafeAncestorDirectory(allocationsFilePath)) {
         return { ok: false, reason: 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK' };
       }
@@ -331,7 +352,10 @@ function createLoopbackPortAllocator({
       errPrefix: 'ERR_PORT_ALLOC',
       chmodAfterRename: true,
     };
-    const prevAllocSnap = readExistingRegularUtf8(allocationsFilePath);
+    const prevAllocSnap = clearAll ? null : readExistingRegularUtf8(allocationsFilePath, 'ERR_PORT_ALLOC');
+    if (!clearAll && (!prevAllocSnap || !prevAllocSnap.ok)) {
+      return { ok: false, reason: (prevAllocSnap && prevAllocSnap.reason) || 'ERR_PORT_ALLOC_READ_FAILED' };
+    }
     const publicPayload = {
       schemaVersion: 1,
       hostPid,
@@ -375,7 +399,10 @@ function createLoopbackPortAllocator({
       if (path.dirname(path.resolve(pluginFilePath)) !== path.resolve(portLeasesDir)) {
         return failWithCompensation('ERR_INVALID_PLUGIN_ID');
       }
-      const prevLeaseSnap = readExistingRegularUtf8(pluginFilePath);
+      const prevLeaseSnap = readExistingRegularUtf8(pluginFilePath, 'ERR_PORT_LEASE');
+      if (!prevLeaseSnap || !prevLeaseSnap.ok) {
+        return failWithCompensation((prevLeaseSnap && prevLeaseSnap.reason) || 'ERR_PORT_LEASE_READ_FAILED');
+      }
       const leasePayload = {
         schemaVersion: 1,
         hostPid,
@@ -835,14 +862,16 @@ function createLoopbackPortAllocator({
     leasesByKey.clear();
     lastRotateAtByKey.clear();
     try {
-      persistSnapshot({ clearAll: true });
+      persistSnapshot({ clearAll: true, skipIfDirMissing: true });
     } catch (_err) {}
   }
 
   function dispose() {
     disposed = true;
     clearDisposedState();
-    opChain = opChain.then(clearDisposedState, clearDisposedState);
+    if (inFlightOps > 0) {
+      opChain = opChain.then(clearDisposedState, clearDisposedState);
+    }
     return opChain;
   }
 

@@ -15,7 +15,7 @@
  *   - R-5: ignore-guard.js DOM-node-first classification for <a>/<form>/<area>/<base>
  *   - R-6: ModalPortal shadow downgrade guard, close/toggle stack sync, IME Escape guard,
  *          and StyleManager Map<slotId, Set<ShadowRoot>> multi-surface isolation
- *   - O-1: Linux CI Electron flags in scripts/e2e-isolated-runtime.cjs
+ *   - O-1: Linux CI Electron flags in test/e2e/e2e-isolated-runtime.cjs
  *   - O-2: Fail-closed ERR_DIST_RUNTIME_MISSING & corrupt staged runtime atomic re-staging
  *   - O-3: --status/--doctor installed buildSha8, staged runtime presence, and trustPolicy health
  *   - O-4: Legacy V1->V2 .orig migration writes zero files inside vendor resources/

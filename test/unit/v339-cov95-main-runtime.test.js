@@ -2298,6 +2298,7 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
 test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, readonly targets, and cache wrapping', () => {
   const tmpDir = makeTmpDir('extenra-cov95-ush-');
   const hooksToDispose = [];
+  const trackedAckArtifacts = [];
   try {
     // isValidExternalNodeBinary edge cases
     assert.equal(isValidExternalNodeBinary('', { platform: 'win32' }), false);
@@ -2401,12 +2402,19 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
     // Valid meta: test spawn error with null err, ACK timeout with kill() throwing, and success with null pid
     fs.writeFileSync(metaPath, JSON.stringify({ cliEntryPath: cliFile, nodeExecPath: fakeLinuxNode }), 'utf8');
 
+    const trackAckArgs = (args) => {
+      const ackIdx = Array.isArray(args) ? args.indexOf('--ack-file') : -1;
+      if (ackIdx >= 0 && typeof args[ackIdx + 1] === 'string') {
+        trackedAckArtifacts.push(args[ackIdx + 1], `${args[ackIdx + 1]}.cancel`);
+      }
+    };
     const hSpawnNullErr = createUpdateSurvivalHook({
       updateSurvival: validCfg,
       hostDataDir: hostDir,
       platform: 'linux',
       sleepSyncFn: () => {},
-      spawnFn: () => {
+      spawnFn: (_bin, args) => {
+        trackAckArgs(args);
         const ch = new EventEmitter();
         ch.unref = () => {};
         // Emit synchronously before waitForAckFileSync checks
@@ -2425,6 +2433,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
       hostDataDir: hostDir,
       platform: 'linux',
       spawnFn: (_bin, args) => {
+        trackAckArgs(args);
         const ackIdx = args.indexOf('--ack-file');
         if (ackIdx >= 0) fs.writeFileSync(args[ackIdx + 1], 'NOT_READY', 'utf8');
         const ch = new EventEmitter();
@@ -2444,6 +2453,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
       hostDataDir: hostDir,
       platform: 'linux',
       spawnFn: (_bin, args) => {
+        trackAckArgs(args);
         const ackIdx = args.indexOf('--ack-file');
         fs.writeFileSync(args[ackIdx + 1], 'READY:123', 'utf8');
         return new EventEmitter(); // no pid
@@ -2491,6 +2501,9 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
     hWrap.dispose();
   } finally {
     for (const h of hooksToDispose) h.dispose();
+    for (const f of trackedAckArtifacts) {
+      try { fs.rmSync(f, { force: true }); } catch (_e) {}
+    }
     rmDirSafe(tmpDir);
   }
 });

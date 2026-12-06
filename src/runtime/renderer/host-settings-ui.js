@@ -2809,7 +2809,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.7';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.9.8';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

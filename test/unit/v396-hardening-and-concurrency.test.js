@@ -477,7 +477,7 @@ test('TC-V396-06: snapshotPluginBundleInMemory rejects symlink/junction entries 
 // ============================================================================
 // TC-V396-07: fs-lock-atomic 0o700 mode & update-survival-hook symlink-safe ACK/cancel (no existsSync)
 // ============================================================================
-test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-hook avoids existsSync while using atomic cancel', () => {
+test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-hook avoids existsSync while using atomic cancel', async (t) => {
   const root = makeTmp('extenra-v396-hook-');
   try {
     // 1. fs-lock-atomic mkdirSync mode: 0o700
@@ -534,9 +534,14 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
     };
     let capturedAckPath = null;
     let capturedCancelPath = null;
+    let symAckPath = null;
+    let symCancelPath = null;
     let ackPathSeen = null;
     let cancelWrittenDuringTimeout = false;
+    const origLstatSync = fs.lstatSync;
     try {
+      // 2a. Always-active symlink ACK rejection (regular file with READY:evil\n reported as symlink by lstatSync)
+      //     Ensures mutation removing isSafeRegularFile(ackFilePath) fails RED even on unprivileged Windows!
       const hook = createUpdateSurvivalHook({
         updateSurvival: {
           updaterModule: 'electron-updater',
@@ -552,13 +557,13 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           const ackPath = args[ackIdx + 1];
           capturedAckPath = ackPath;
           capturedCancelPath = `${ackPath}.cancel`;
-          // Create an ignored junction at ackPath (instead of real READY: file) so waitForAckFileSync must NOT read through junction!
-          const outsideAck = path.join(root, 'outside-ack');
-          fs.mkdirSync(outsideAck, { recursive: true });
-          fs.writeFileSync(path.join(outsideAck, 'fake'), 'READY:evil\n', 'utf8');
-          try {
-            fs.symlinkSync(outsideAck, ackPath, LINK_DIR_TYPE);
-          } catch (_e) {}
+          fs.writeFileSync(ackPath, 'READY:evil\n', 'utf8');
+          fs.lstatSync = (p, ...rest) => {
+            if (typeof p === 'string' && path.resolve(p).toLowerCase() === path.resolve(ackPath).toLowerCase()) {
+              return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false };
+            }
+            return origLstatSync.call(fs, p, ...rest);
+          };
           return {
             pid: 99999,
             on() {},
@@ -572,11 +577,60 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
       assert.equal(hook.install(), true);
       const loaded = fakeModuleApi._load('electron-updater', null, false);
       loaded.autoUpdater.quitAndInstall(true, true);
+      fs.lstatSync = origLstatSync;
       assert.equal(quitCalls.length, 1);
-      assert.equal(quitCalls[0].isForceRunAfter, true, 'must fail open when ACK timeout occurs');
+      assert.equal(quitCalls[0].isForceRunAfter, true, 'must reject symlinked READY ACK and fail open on timeout');
+      assert.equal(hook.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
       assert.ok(capturedCancelPath);
       cancelWrittenDuringTimeout = fs.existsSync(capturedCancelPath) && fs.readFileSync(capturedCancelPath, 'utf8') === 'CANCEL\n';
       assert.equal(cancelWrittenDuringTimeout, true, 'atomic cancel file must be written on ACK timeout');
+
+      // 2b. Real OS file-symlink pointing to a READY file (explicit skip on unprivileged Windows EPERM)
+      await t.test('rejects real OS file symlink pointing to READY ACK file', (sub) => {
+        const outsideAckFile = path.join(root, 'outside-ack-ready.txt');
+        fs.writeFileSync(outsideAckFile, 'READY:symlink-evil\n', 'utf8');
+        let symlinkErr = null;
+        const symQuitCalls = [];
+        const symModApi = {
+          _load: () => ({ autoUpdater: { quitAndInstall: (s, f) => symQuitCalls.push({ s, f }) } }),
+          _cache: {},
+        };
+        const symHook = createUpdateSurvivalHook({
+          updateSurvival: {
+            updaterModule: 'electron-updater',
+            method: 'quitAndInstall',
+            platforms: [process.platform],
+            ackTimeoutMs: 30,
+            waitTimeoutMs: 500,
+          },
+          hostDataDir,
+          moduleApi: symModApi,
+          spawnFn(_bin, args) {
+            symAckPath = args[args.indexOf('--ack-file') + 1];
+            symCancelPath = `${symAckPath}.cancel`;
+            try {
+              fs.symlinkSync(outsideAckFile, symAckPath, 'file');
+            } catch (err) {
+              symlinkErr = err;
+            }
+            return { pid: 99998, on() {}, unref() {}, kill() {} };
+          },
+          sleepSyncFn() {},
+        });
+        assert.equal(symHook.install(), true);
+        symModApi._load('electron-updater', null, false).autoUpdater.quitAndInstall(true, true);
+        symHook.dispose();
+        if (symlinkErr) {
+          if (symlinkErr.code === 'EPERM' || symlinkErr.code === 'EACCES') {
+            sub.skip(`File symlink creation requires elevated privilege on this platform (${symlinkErr.code})`);
+            return;
+          }
+          throw symlinkErr;
+        }
+        assert.equal(symQuitCalls.length, 1);
+        assert.equal(symQuitCalls[0].f, true, 'real OS file symlink READY ACK must be rejected');
+        assert.equal(symHook.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
+      });
 
       // Now test clean READY ACK path removes ACK file afterwards and suppresses isForceRunAfter
       quitCalls = [];
@@ -608,7 +662,15 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
       hook.dispose();
       hook2.dispose();
     } finally {
-      for (const tmpArtifact of [capturedAckPath, capturedCancelPath, ackPathSeen, ackPathSeen ? `${ackPathSeen}.cancel` : null]) {
+      fs.lstatSync = origLstatSync;
+      for (const tmpArtifact of [
+        capturedAckPath,
+        capturedCancelPath,
+        symAckPath,
+        symCancelPath,
+        ackPathSeen,
+        ackPathSeen ? `${ackPathSeen}.cancel` : null,
+      ]) {
         if (!tmpArtifact) continue;
         try {
           const st = fs.lstatSync(tmpArtifact);
@@ -619,15 +681,11 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           }
         } catch (_e) {}
       }
-      if (capturedAckPath) {
+      for (const pCheck of [capturedAckPath, capturedCancelPath, symAckPath, symCancelPath]) {
+        if (!pCheck) continue;
         let stillExists = false;
-        try { fs.lstatSync(capturedAckPath); stillExists = true; } catch (_e) {}
-        assert.equal(stillExists, false, 'capturedAckPath must be cleaned from shared os.tmpdir()');
-      }
-      if (capturedCancelPath) {
-        let stillExists = false;
-        try { fs.lstatSync(capturedCancelPath); stillExists = true; } catch (_e) {}
-        assert.equal(stillExists, false, 'capturedCancelPath must be cleaned from shared os.tmpdir()');
+        try { fs.lstatSync(pCheck); stillExists = true; } catch (_e) {}
+        assert.equal(stillExists, false, `${pCheck} must be cleaned from shared os.tmpdir()`);
       }
     }
   } finally {

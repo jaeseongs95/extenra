@@ -396,7 +396,7 @@ test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation 
   const rel = await allocator.releaseForPlugin(bindingB, 'worker-c');
   assert.equal(rel.ok, true);
   assert.equal(rel.released, true);
-  allocator.dispose();
+  await allocator.dispose();
   assert.equal(fs.existsSync(path.join(tmpDir, PORT_LEASES_DIRNAME, 'plugin-beta.json')), false);
   const afterDispose = await allocator.resolveForPlugin(bindingB, 'worker-c');
   assert.equal(afterDispose.ok, false);
@@ -424,7 +424,7 @@ test('TC-V390-ALLOC-FS: allocator refuses junction/symlinked port-leases directo
   assert.equal(res.reason, 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK');
   assert.equal(allocator.peekForPlugin(juncBinding, 'antigravity-sidecar').ok, false);
   assert.deepEqual(fs.readdirSync(outsideDir), []);
-  allocator.dispose();
+  await allocator.dispose();
 });
 
 test('TC-V390-BROKER-01: netFetchBroker routes via allocated fallback port and injects host-owned lease headers while stripping spoofed headers', async (t) => {
@@ -448,7 +448,9 @@ test('TC-V390-BROKER-01: netFetchBroker routes via allocated fallback port and i
       return { ok: true, port: port === 0 ? sidecarSrv.port : port };
     },
   });
-  t.after(() => allocator.dispose());
+  t.after(async () => {
+    await allocator.dispose();
+  });
 
   const binding = {
     pluginId: 'antigravity-statusbar',
@@ -523,9 +525,9 @@ test('TC-V390-MAINHOOK-01: main-hook-runner exposes scoped broker.ports (with to
     hostDataDir: dataDir,
     namedLoopbackTargets: { 'antigravity-sidecar': 47120, 'worker-two': 47121 },
   });
-  t.after(() => {
+  t.after(async () => {
     delete globalThis.__v390HookTestResult;
-    allocator.dispose();
+    await allocator.dispose();
   });
 
   const runner = createMainHookRunner({
@@ -697,7 +699,7 @@ test('TC-V390-REMOTE-01: remote-bridge-server, remote-host-transport, and remote
   assert.equal(started.ok, true);
   t.after(async () => {
     await bridgeSrv.dispose();
-    allocator.dispose();
+    await allocator.dispose();
   });
 
   const baseUrl = `http://127.0.0.1:${started.port}`;

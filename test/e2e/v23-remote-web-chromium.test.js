@@ -2077,18 +2077,51 @@ app.whenReady().then(async () => {
 
     win.showInactive();
     win.webContents.focus();
-    await new Promise((r) => setTimeout(r, 120));
-    win.webContents.sendInputEvent({ type: 'mouseMove', x: 100, y: 60 });
-    win.webContents.sendInputEvent({ type: 'mouseDown', x: 100, y: 60, button: 'left', clickCount: 1 });
-    win.webContents.sendInputEvent({ type: 'mouseUp', x: 100, y: 60, button: 'left', clickCount: 1 });
-    await new Promise((r) => setTimeout(r, 250));
+    const waitReadyDeadline = Date.now() + 8000;
+    let btnCoords = null;
+    while (Date.now() < waitReadyDeadline) {
+      const probe = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+        code: \`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const btn = document.getElementById('export-btn');
+          const r = btn ? btn.getBoundingClientRect() : null;
+          resolve(r && r.width > 0 && r.height > 0 ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } : null);
+        })))\`,
+      }]);
+      if (probe) {
+        btnCoords = probe;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (!btnCoords) throw new Error('EXPORT_BTN_LAYOUT_TIMEOUT');
 
-    const clickOut = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
-      code: \`(async () => {
-        const res = await globalThis.__w14ClickPromise;
-        return { res, stats: globalThis.__w14Stats };
-      })()\`,
-    }]);
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: btnCoords.x, y: btnCoords.y });
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: btnCoords.x, y: btnCoords.y, button: 'left', clickCount: 1 });
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: btnCoords.x, y: btnCoords.y, button: 'left', clickCount: 1 });
+
+    const clickDeadline = Date.now() + 8000;
+    let clickOut = null;
+    while (Date.now() < clickDeadline) {
+      const ready = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+        code: \`Boolean(globalThis.__w14ClickPromise)\`,
+      }]);
+      if (ready) {
+        clickOut = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+          code: \`(async () => {
+            const res = await globalThis.__w14ClickPromise;
+            return { res, stats: globalThis.__w14Stats };
+          })()\`,
+        }]);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (!clickOut) throw new Error('CLICK_PROMISE_TIMEOUT');
+
+    const dlDeadline = Date.now() + 5000;
+    while (downloads.length === 0 && Date.now() < dlDeadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
 
     process.stdout.write(JSON.stringify({ noGesture, clickOut, downloads }) + '\\n');
     win.destroy();
