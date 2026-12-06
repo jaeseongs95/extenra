@@ -662,6 +662,8 @@ test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-cr
   const fetchStartedPromise = new Promise((r) => {
     fetchStarted = r;
   });
+  // Keep the Node event loop ref'd while waiting for update-manager's unref'd startupTimer
+  const keepAliveTimer = setTimeout(() => {}, 10000);
 
   const mgr = createUpdateManager({
     hostVersion: '3.9.7',
@@ -758,6 +760,7 @@ test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-cr
       rmSafe(root2);
     }
   } finally {
+    clearTimeout(keepAliveTimer);
     if (resolveFetch) resolveFetch();
     await mgr.dispose();
     rmSafe(root);

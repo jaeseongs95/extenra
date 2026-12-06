@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "67dc9ea0",
-  "buildSha256": "67dc9ea0cc2c2c81884bacd24cfffe25cd71873ca2c5ca8cc337479cd70a5894",
+  "buildSha8": "22ed5aa4",
+  "buildSha256": "22ed5aa46f0f513b969d81e01f5f44527fafa9fc578a389cecd3b3c085dc7340",
   "fileCount": 48,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -35,7 +35,7 @@
     "src/runtime/main/host-admin-service.js": "ffaba7cc9e1c4afc49920552e4b84003ce46b3d7fdf0c0d6269b968fe79bf7b7",
     "src/runtime/main/host-origin-resolver.js": "faed20a13ba9d26139743b9e79a0bbdf5c9e80c2103f81ee9e7b2a693fd0ad44",
     "src/runtime/main/host-self-updater.js": "96e53a2741ddd2a4f6fceb771eecb934824c72afedeb36f144d40eecb2af28ed",
-    "src/runtime/main/init-main.js": "1f7add219e2a6c899d22a94eb0502119533e131c1da678f21a927a8ded77aaa1",
+    "src/runtime/main/init-main.js": "116ed11238a365043e87bc63e8d686240a8098481e11dec9c0851f8e2dc1e593",
     "src/runtime/main/loopback-port-allocator.js": "65e59a2ab99d998f8ff9c809b4d8a6aff806600d98dc9023913dd563074e6c1b",
     "src/runtime/main/main-hook-runner.js": "01110b9c8f5381540cf823e6d08d9f89677887f36a30dc6b2c2c8c7773675df9",
     "src/runtime/main/net-fetch-broker.js": "f864fce1b5a4bbd456eaf01bff3c726dec863e20f2f433f8b5d6e76f675f068c",

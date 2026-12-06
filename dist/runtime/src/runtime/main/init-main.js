@@ -1205,7 +1205,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       });
       app.on('will-quit', () => {
         disposed = true;
-        updateManager.dispose();
+        Promise.resolve(updateManager.dispose()).catch((err) => {
+          recordDiag('warn', 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
+        });
         Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
           recordDiag('warn', 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
         });
