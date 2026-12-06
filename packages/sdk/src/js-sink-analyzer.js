@@ -510,9 +510,9 @@ function evalBinaryNumberOp(op, a, b) {
     case '*':
       return a * b;
     case '/':
-      return b !== 0 ? a / b : NaN;
+      return b !== 0 ? a / b : Number.NaN;
     case '%':
-      return b !== 0 ? a % b : NaN;
+      return b !== 0 ? a % b : Number.NaN;
     case '|':
       return a | b;
     case '&':
@@ -528,7 +528,7 @@ function evalBinaryNumberOp(op, a, b) {
     case '**':
       return a ** b;
     default:
-      return NaN;
+      return Number.NaN;
   }
 }
 
