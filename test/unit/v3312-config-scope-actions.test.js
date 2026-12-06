@@ -1107,3 +1107,190 @@ test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions,
   assert.equal((await plainCtx.configBridge.invokeAction('antigravity:down-scope', 'refresh-server', { serverName: 's1' })).reason, 'ERR_HOST_REFRESH_PORT_MISSING');
   assert.equal((await plainCtx.configBridge.invokeAction('antigravity:legacy-scope', 'refresh-server', { serverName: 's1' })).reason, 'ERR_CONFIG_ACTION_NOT_SUPPORTED');
 });
+
+test('TC-V3100-02: refresh-server contract boundaries across action normalization, thin-shim compaction, and SDK test-host', async () => {
+  const baseRpcNoBody = {
+    modules: ['languageServer.js'],
+    portFns: ['getLsPort'],
+    csrfFns: ['getLsCsrfToken'],
+    csrfHeader: 'x-codeium-csrf-token',
+    rpcPath: '/exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+  };
+
+  // 1. normalizeScopeActionSpec & runServerRefreshAction boundaries
+  assert.deepEqual(normalizeScopeActionSpec({ kind: 'server-refresh' }), {
+    access: 'rw',
+    kind: 'server-refresh',
+    method: '',
+    fallback: '',
+    refresh: false,
+  });
+  assert.equal(normalizeScopeActionSpec({ kind: 'state-map' }), null);
+  assert.equal(normalizeScopeActionSpec('s'), null);
+
+  let capturedSpec = null;
+  const defaultBodyRes = await executeScopeAction({
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    actionSpec: 'r',
+    baseRpcSpec: baseRpcNoBody,
+    payload: { serverName: 'veridger' },
+    postWriteRpcRunner: async (spec) => {
+      capturedSpec = spec;
+      return { hostRefreshed: false };
+    },
+  });
+  assert.deepEqual(capturedSpec.body, { shallow: false, serverName: 'veridger' });
+  assert.equal(defaultBodyRes.ok, false);
+  assert.equal(defaultBodyRes.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+  assert.equal(defaultBodyRes.reason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+
+  const noSlashRes = await executeScopeAction({
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    actionSpec: 'r',
+    baseRpcSpec: { ...baseRpcNoBody, rpcPath: 'RefreshMcpServers' },
+    payload: { serverName: 'veridger' },
+  });
+  assert.equal(noSlashRes.ok, false);
+  assert.equal(noSlashRes.reason, 'ERR_HOST_ACTION_INVALID_SPEC');
+
+  const nonStringRpcPathRes = await executeScopeAction({
+    scopeId: 'antigravity:mcp-config',
+    actionId: 'refresh-server',
+    actionSpec: 'r',
+    baseRpcSpec: { ...baseRpcNoBody, rpcPath: null },
+    payload: { serverName: 'veridger' },
+  });
+  assert.equal(nonStringRpcPathRes.ok, false);
+  assert.equal(nonStringRpcPathRes.reason, 'ERR_HOST_ACTION_INVALID_SPEC');
+
+  // 2. host-loader-builder compactScopeActionsForShim & POSIX separator hoisting
+  const customProfile = {
+    ...ANTIGRAVITY_HOST_PROFILE,
+    resolveConfigScopes: () => ({
+      'custom:mixed': {
+        kind: 'file',
+        access: 'rw',
+        path: '/opt/extenra-long-base-dir-posix-test/mcp.json',
+        postWriteRpc: baseRpcNoBody,
+        scopeActions: {
+          'pre-compact': 'r',
+          'omitted-method': { kind: 'server-refresh' },
+          'custom-sibling': { kind: 'server-refresh', method: 'RefreshSingleServer' },
+          'missing-method': { kind: 'state-map' },
+          'bad-entry': null,
+        },
+      },
+      'custom:all-invalid': {
+        kind: 'file',
+        access: 'ro',
+        path: '/opt/extenra-long-base-dir-posix-test/empty.json',
+        scopeActions: {
+          'missing-method': { kind: 'state-map' },
+        },
+      },
+    }),
+  };
+  const posixBase = '/opt/extenra-long-base-dir-posix-test';
+  const shimSrc = buildHostLoaderScriptSource(
+    {
+      HOST_DATA_DIR: posixBase,
+      LOADER_SCRIPT_PATH: `${posixBase}/addon-host-loader.js`,
+      ADDONS_DIR: `${posixBase}/addons.d`,
+      PLUGINS_ROOT_DIR: `${posixBase}/plugins`,
+      CONFIG_JSON_PATH: `${posixBase}/config.json`,
+      TRUST_POLICY_PATH: `${posixBase}/trust-policy.json`,
+      REMOTE_PREFS_PATH: `${posixBase}/remote-preferences.json`,
+      REMOTE_DIST_DIR: `${posixBase}/remote-dist`,
+    },
+    customProfile,
+    { hostVersion: '3.10.0', buildSha8: 'b3100000', runtimeEntryDir: `${posixBase}/runtime/b3100000` }
+  );
+  const vm = require('node:vm');
+  const mod = { exports: {} };
+  vm.runInNewContext(shimSrc, {
+    module: mod,
+    exports: mod.exports,
+    __dirname: posixBase,
+    require: (spec) => (spec.includes('init-main') ? { initMain: () => {}, createHostRuntimeController: () => ({}) } : require(spec)),
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(mod.exports.HOST_CFG.configScopes['custom:mixed'].scopeActions)),
+    {
+      'pre-compact': 'r',
+      'omitted-method': 'r',
+      'custom-sibling': 'r:RefreshSingleServer',
+    }
+  );
+  assert.equal(mod.exports.HOST_CFG.configScopes['custom:all-invalid'].scopeActions, undefined);
+  assert.equal(mod.exports.HOST_CFG.configJsonPath, `${posixBase}/config.json`);
+  assert.equal(mod.exports.HOST_CFG.remoteDistDir, `${posixBase}/remote-dist`);
+
+  // 3. @extenra/sdk createTestHost validation & default fallback boundaries
+  const boundaryHost = createTestHost({
+    surface: 'desktop',
+    configScopes: {
+      'antigravity:mcp-config': { data: {}, actions: ['get-states', 'refresh-server'] },
+      'antigravity:hook-default-fail': { data: {} },
+    },
+    onConfigScopeRefresh: (scopeId) =>
+      scopeId === 'antigravity:hook-default-fail' ? { hostRefreshed: false } : { hostRefreshed: true },
+  });
+  const boundaryCtx = await boundaryHost.mountPlugin(
+    {
+      schemaVersion: 3,
+      apiVersion: 3,
+      pluginId: 'sdk-boundaries',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['renderer'],
+      entry: { rendererScript: 'dist/renderer.js' },
+      permissions: {
+        configBridge: {
+          scopes: [
+            { scopeId: 'antigravity:mcp-config', access: 'rw', maxBytes: 65536, actions: ['refresh-server'] },
+            { scopeId: 'antigravity:hook-default-fail', access: 'rw', maxBytes: 65536 },
+          ],
+        },
+      },
+    },
+    () => {}
+  );
+  assert.deepEqual(boundaryCtx.configBridge.scopes[0].actions, ['refresh-server']);
+  for (const badPayload of [null, {}, { serverName: 123 }, { serverName: '   ' }, { serverName: '__proto__' }, { serverName: 'a'.repeat(129) }]) {
+    const res = await boundaryCtx.configBridge.invokeAction('antigravity:mcp-config', 'refresh-server', badPayload);
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'ERR_INVALID_SERVER_NAME');
+  }
+  const hookDefaultFail = await boundaryCtx.configBridge.invokeAction('antigravity:hook-default-fail', 'refresh-server', { serverName: 's1' });
+  assert.equal(hookDefaultFail.ok, false);
+  assert.equal(hookDefaultFail.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+
+  const storeDefaultFailHost = createTestHost({
+    surface: 'desktop',
+    configScopes: {
+      'antigravity:store-default-fail': { data: {}, hostRefreshed: false },
+    },
+  });
+  const storeDefaultFailCtx = await storeDefaultFailHost.mountPlugin(
+    {
+      schemaVersion: 3,
+      apiVersion: 3,
+      pluginId: 'sdk-store-fail',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['renderer'],
+      entry: { rendererScript: 'dist/renderer.js' },
+      permissions: {
+        configBridge: {
+          scopes: [{ scopeId: 'antigravity:store-default-fail', access: 'rw', maxBytes: 65536 }],
+        },
+      },
+    },
+    () => {}
+  );
+  const storeFail = await storeDefaultFailCtx.configBridge.invokeAction('antigravity:store-default-fail', 'refresh-server', { serverName: 's1' });
+  assert.equal(storeFail.ok, false);
+  assert.equal(storeFail.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+});
