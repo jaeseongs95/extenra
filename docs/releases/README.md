@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.10.1](RELEASE_NOTES_v3.10.1.md) | 2026-12-06 | Isolate in-place plugin update staging outside `plugins/` to prevent `config.json` auto-disablement, and fix disabled-addon labels and `AddonManifest.v3` `configBridge` badges |
 | [v3.10.0](RELEASE_NOTES_v3.10.0.md) | 2026-12-06 | Declarative single-server MCP refresh scope action (`refresh-server`) across Desktop IPC, compact thin shims, Remote Host Bridge, and `@extenra/sdk` test host |
 | [v3.9.8](RELEASE_NOTES_v3.9.8.md) | 2026-12-06 | Fail-closed port-allocation snapshot preservation, coordinated update lifecycle disposal, expanded `@extenra/sdk` lexical-scope & mode parity, deterministic E2E synchronization, and verified zero unit-test temporary residue |
 | [v3.9.7](RELEASE_NOTES_v3.9.7.md) | 2026-12-03 | End-to-end fail-closed entry & port-allocator path guards, isolated-world UI runtime hardening, scoped `@extenra/sdk` scanner parity for minified bundles, and responsive overlay clamping |

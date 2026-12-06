@@ -12376,7 +12376,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.10.0';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.10.1';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -13625,6 +13625,11 @@ const COPY_PAIRS = Object.freeze({
   sectionPluginPages: ['Plugin Settings Pages', '플러그인 설정 페이지'],
   statusActive: ['Running', '실행 중'],
   statusDisabled: ['Disabled', '비활성'],
+  statusDisabledConfig: ['Disabled (config.json)', '비활성 (config.json)'],
+  statusDisabledConfigHint: [
+    'Disabled in config.json (enabled: false). Re-enable the plugin in host settings to run it.',
+    'config.json에서 비활성화됨(enabled: false) — 호스트 플러그인 설정에서 다시 켜면 실행됩니다.',
+  ],
   statusRejected: ['Blocked', '차단됨'],
   statusFailed: ['Failed', '오류'],
   statusPending: ['Pending', '대기 중'],
@@ -13640,7 +13645,8 @@ const COPY_PAIRS = Object.freeze({
   remoteToggleOff: ['Hidden', '숨김'],
   remoteReasonDesktopOnly: ['Desktop only', '데스크톱 전용'],
   remoteReasonConfigBridge: ['Local config bridge only', '로컬 설정 브리지 전용'],
-  remoteReasonDisabledConfig: ['Disabled in config', '앱 설정에서 꺼짐'],
+  remoteReasonDisabled: ['Disabled in config.json', 'config.json에서 비활성화됨'],
+  remoteReasonDisabledConfig: ['Disabled in config.json', 'config.json에서 비활성화됨'],
   remoteReasonTrustRequired: ['Trust approval required', '신뢰 승인 필요'],
   remoteReasonUnsupported: ['Not supported on Remote Web', '원격 웹 미지원'],
   remoteReasonUnconfigured: ['Remote Web unavailable', '원격 프로필 미구성'],
@@ -14980,7 +14986,8 @@ function resolveRemoteReasonLabel(reason, t) {
     case 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE':
       return t.remoteReasonConfigBridge;
     case 'DISABLED_IN_CONFIG':
-      return t.remoteReasonDisabledConfig;
+    case 'SKIPPED_DISABLED':
+      return t.remoteReasonDisabled;
     case 'ERR_TRUST_POLICY_NOT_APPROVED':
     case 'ERR_TRUST_HASH_MISMATCH':
     case 'ERR_TRUST_POLICY_READ_FAILED':
@@ -14990,6 +14997,31 @@ function resolveRemoteReasonLabel(reason, t) {
     default:
       return t.remoteReasonUnsupported;
   }
+}
+
+function buildDesktopStatusBadge(addon, t, createBadgeFn, setAttrFn) {
+  if (addon.desktopStatus === 'active') {
+    return createBadgeFn(t.statusActive, 'ok', true);
+  }
+  if (addon.desktopStatus === 'disabled') {
+    const isConfigDisabled =
+      !addon.desktopReason ||
+      addon.desktopReason === 'SKIPPED_DISABLED' ||
+      addon.desktopReason === 'DISABLED_IN_CONFIG';
+    const badge = createBadgeFn(isConfigDisabled ? t.statusDisabledConfig : t.statusDisabled, 'neutral', true);
+    if (isConfigDisabled) {
+      setAttrFn(badge, 'title', t.statusDisabledConfigHint);
+      setAttrFn(badge, 'data-ah-status-reason', addon.desktopReason || 'DISABLED_IN_CONFIG');
+    }
+    return badge;
+  }
+  if (addon.desktopStatus === 'rejected') {
+    return createBadgeFn(t.statusRejected, 'err', true);
+  }
+  if (addon.desktopStatus === 'failed') {
+    return createBadgeFn(t.statusFailed, 'err', true);
+  }
+  return createBadgeFn(t.statusPending, 'warn', true);
 }
 
 function hasVisibleBackground(el, win) {
@@ -16265,7 +16297,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.10.0';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.10.1';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -16925,17 +16957,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         safeAppendChild(main, top);
 
         const badges = createEl('div', 'ah-badge-row');
-        if (addon.desktopStatus === 'active') {
-          safeAppendChild(badges, createBadge(t.statusActive, 'ok', true));
-        } else if (addon.desktopStatus === 'disabled') {
-          safeAppendChild(badges, createBadge(t.statusDisabled, 'neutral', true));
-        } else if (addon.desktopStatus === 'rejected') {
-          safeAppendChild(badges, createBadge(t.statusRejected, 'err', true));
-        } else if (addon.desktopStatus === 'failed') {
-          safeAppendChild(badges, createBadge(t.statusFailed, 'err', true));
-        } else {
-          safeAppendChild(badges, createBadge(t.statusPending, 'warn', true));
-        }
+        safeAppendChild(badges, buildDesktopStatusBadge(addon, t, createBadge, safeSetAttribute));
 
         if (addon.trustLevel === 'trusted') {
           safeAppendChild(badges, 

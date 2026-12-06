@@ -18,6 +18,7 @@ const childProcess = require('node:child_process');
 const { parseSafeJson } = require('../shared/safe-json');
 const { BOOKMARKLET_MAX_RUNNABLE_CHARS } = require('../shared/constants');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
+const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
 const {
   readVerifiedRendererScript,
@@ -736,13 +737,7 @@ function sameStringArray(a, b) {
 
 function isOfflineConfigBridgeManifest(manifest, remoteProfileId) {
   if (!manifest || typeof manifest !== 'object') return false;
-  const hasConfigBridge = Boolean(
-    manifest.configBridge &&
-      typeof manifest.configBridge === 'object' &&
-      Array.isArray(manifest.configBridge.scopes) &&
-      manifest.configBridge.scopes.length > 0
-  );
-  if (!hasConfigBridge) return false;
+  if (!getPrivilegedRequirements(manifest).hasConfigBridge) return false;
   const compat = manifest.compatibility && typeof manifest.compatibility === 'object' ? manifest.compatibility : null;
   const explicitRemoteOptIn = Boolean(
     compat &&
@@ -883,6 +878,7 @@ function createHostAdminService({
       const desktopRejected = desktopRejectedById.get(pluginId) || null;
 
       const activeManifest = (desktopActive && desktopActive.manifest) || manifest || {};
+      const privReqs = getPrivilegedRequirements(activeManifest);
       const displayName =
         typeof activeManifest.displayName === 'string' && activeManifest.displayName.trim()
           ? activeManifest.displayName.trim()
@@ -891,12 +887,8 @@ function createHostAdminService({
       const loadOrder = Number.isFinite(Number(activeManifest.loadOrder)) ? Number(activeManifest.loadOrder) : 100;
       const trustLevel = activeManifest.trustLevel === 'trusted' ? 'trusted' : 'restricted';
       const capabilities = Array.isArray(activeManifest.capabilities) ? activeManifest.capabilities.slice() : ['renderer'];
-      const hasSettingsBridge = Boolean(activeManifest.settingsBridge && activeManifest.settingsBridge.fileName);
-      const hasConfigBridge = Boolean(
-        activeManifest.configBridge &&
-          Array.isArray(activeManifest.configBridge.scopes) &&
-          activeManifest.configBridge.scopes.length > 0
-      );
+      const hasSettingsBridge = privReqs.hasSettingsBridge;
+      const hasConfigBridge = privReqs.hasConfigBridge;
 
       const approvedEntry =
         policy && policy.approved && typeof policy.approved[pluginId] === 'object' ? policy.approved[pluginId] : null;
