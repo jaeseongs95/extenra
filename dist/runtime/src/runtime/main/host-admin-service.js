@@ -44,6 +44,7 @@ const DEFAULT_REMOTE_PREFS_FILENAME = 'remote-preferences.json';
 const DEFAULT_HOST_PREFS_FILENAME = 'host-preferences.json';
 const DEFAULT_HOST_CLI_META_FILENAME = 'host-cli.json';
 const DEFAULT_CLI_COMMAND_NAME = 'addon-host';
+const DEFAULT_CLI_COMMAND_ALIASES = Object.freeze(['addon-host', 'extenra']);
 const UNSAFE_SHELL_PATH_RE = /[\r\n\0"'`$;&|<>]/;
 const SAFE_HOST_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
 
@@ -214,6 +215,16 @@ function readHostCliMetaFile(metaPath) {
   }
 }
 
+function findCliCommandOnPath(safeCmd, envOpts) {
+  const candidates = safeCmd === DEFAULT_CLI_COMMAND_NAME ? DEFAULT_CLI_COMMAND_ALIASES : [safeCmd];
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (isCommandOnPath(candidates[i], envOpts)) {
+      return candidates[i];
+    }
+  }
+  return null;
+}
+
 function resolveCliSubcommand({
   subcommandFlag = '--build-remote',
   remoteDistDir = null,
@@ -232,16 +243,19 @@ function resolveCliSubcommand({
   const safeDistDir = distTrimmed && !UNSAFE_SHELL_PATH_RE.test(distTrimmed) ? distTrimmed : null;
   const argsSuffix = safeDistDir ? `${subcommandFlag} --out-dir "${safeDistDir}"` : subcommandFlag;
 
-  if (isCommandOnPath(safeCmd, { pathEnv, pathExtEnv, platform })) {
+  const pathCmd = findCliCommandOnPath(safeCmd, { pathEnv, pathExtEnv, platform });
+  if (pathCmd) {
     return {
-      command: `${safeCmd} ${argsSuffix}`,
+      command: `${pathCmd} ${argsSuffix}`,
       source: 'path',
       runnable: true,
       cliEntryPath: null,
+      cliMetaError: null,
     };
   }
 
   let candidateCli = null;
+  let cliMetaError = null;
   if (isSafeShellQuotedPath(cliEntryPath) && !isUnsafePlatformPath(cliEntryPath.trim())) {
     const resolvedExplicit = path.resolve(cliEntryPath.trim());
     try {
@@ -259,6 +273,10 @@ function resolveCliSubcommand({
     const meta = readHostCliMetaFile(hostCliMetaPath);
     if (meta.ok && meta.cliEntryPath) {
       candidateCli = meta.cliEntryPath;
+    } else if (meta.error) {
+      cliMetaError = meta.error;
+    } else if (!meta.exists) {
+      cliMetaError = 'ERR_HOST_CLI_META_MISSING';
     }
   }
 
@@ -268,6 +286,7 @@ function resolveCliSubcommand({
       source: 'cli-entry',
       runnable: true,
       cliEntryPath: candidateCli,
+      cliMetaError: null,
     };
   }
 
@@ -276,6 +295,7 @@ function resolveCliSubcommand({
     source: 'fallback',
     runnable: false,
     cliEntryPath: null,
+    cliMetaError,
   };
 }
 
@@ -1103,6 +1123,7 @@ function createHostAdminService({
         expectedPluginIds: remoteEnabledIds,
         stalePluginIds,
         canRebuildInApp,
+        cliMetaError: resolvedBuildCmd.cliMetaError || null,
         buildCommand: resolvedBuildCmd.command,
         buildCommandSource: resolvedBuildCmd.source,
         buildCommandRunnable: resolvedBuildCmd.runnable,
@@ -1230,10 +1251,11 @@ function createHostAdminService({
       });
     }
 
-    if (isCommandOnPath(cliCommandName, { pathEnv, pathExtEnv, platform })) {
+    const pathCmd = findCliCommandOnPath(cliCommandName, { pathEnv, pathExtEnv, platform });
+    if (pathCmd) {
       return new Promise((resolve) => {
         childProcess.execFile(
-          cliCommandName,
+          pathCmd,
           args,
           { shell: false, timeout: 60000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
           (err, stdout, stderr) => {

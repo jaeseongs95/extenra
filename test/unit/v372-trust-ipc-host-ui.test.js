@@ -2561,3 +2561,79 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
     hs.dispose();
   }
 });
+
+test('TC-V398-UI-REBUILD: host-settings-ui keeps rebuild button visible (disabled) with actionable hint when canRebuildInApp is false', async () => {
+  let rebuildCalls = 0;
+  let cliMetaError = 'ERR_HOST_CLI_ENTRY_MISSING';
+  let canRebuild = false;
+  const harness = mountSettingsUiHarness({
+    lang: 'ko',
+    hostBridge: {
+      getHostAdminState: async () => ({
+        ok: true,
+        host: { version: '3.9.8', buildSha8: 'b398', hostLocale: 'ko' },
+        summary: { totalCount: 0, desktopActiveCount: 0, remoteEligibleCount: 0, remoteEnabledCount: 0 },
+        remoteBundle: {
+          built: true,
+          needsRebuild: true,
+          canRebuildInApp: canRebuild,
+          cliMetaError,
+          buildCommand: 'addon-host --build-remote --out-dir "C:\\demo\\remote-dist"',
+        },
+        addons: [],
+      }),
+      rebuildRemoteBundle: async () => {
+        rebuildCalls += 1;
+        return { ok: true, buildSha8: 'rebuilt8' };
+      },
+    },
+  });
+  try {
+    const shadow = await harness.open();
+    const rebuildBtn = findByAttr(shadow, 'data-ah-action', 'rebuild-bundle');
+    assert.ok(rebuildBtn, 'rebuild button must stay visible even when canRebuildInApp is false');
+    assert.equal(rebuildBtn.disabled, true);
+    assert.equal(rebuildBtn.getAttribute('data-ah-rebuild-unavailable'), 'true');
+    assert.equal(rebuildBtn.getAttribute('aria-disabled'), 'true');
+
+    // Clicking disabled rebuild button must not invoke hostBridge.rebuildRemoteBundle
+    rebuildBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(rebuildCalls, 0);
+
+    // Copy command button becomes primary fallback CTA when needsRebuild && !canRebuildInApp
+    const copyCmdBtn = findByAttr(shadow, 'data-ah-action', 'copy-command');
+    assert.ok(copyCmdBtn);
+    assert.ok(copyCmdBtn.className.includes('ah-btn-primary'));
+
+    // Actionable Korean guidance shown for ERR_HOST_CLI_ENTRY_MISSING
+    const hintEl = findByAttr(shadow, 'data-ah-rebuild-unavailable-hint', '1');
+    assert.ok(hintEl);
+    assert.ok(collectText(hintEl).includes('host-cli.json'));
+    assert.ok(collectText(hintEl).includes('--upgrade'));
+
+    // Generic missing CLI fallback message in English
+    cliMetaError = 'ERR_HOST_CLI_META_MISSING';
+    findByAttr(shadow, 'data-ah-lang', 'en').click();
+    await harness.hs.refresh();
+    await new Promise((r) => setTimeout(r, 15));
+    const hintEn = findByAttr(shadow, 'data-ah-rebuild-unavailable-hint', '1');
+    assert.ok(hintEn);
+    assert.ok(collectText(hintEn).includes('PATH'));
+
+    // Once CLI is restored and panel refreshed, button re-enables and triggers rebuild
+    canRebuild = true;
+    cliMetaError = null;
+    await harness.hs.refresh();
+    await new Promise((r) => setTimeout(r, 15));
+    const activeBtn = findByAttr(shadow, 'data-ah-action', 'rebuild-bundle');
+    assert.ok(activeBtn);
+    assert.equal(activeBtn.disabled, false);
+    assert.equal(findByAttr(shadow, 'data-ah-rebuild-unavailable-hint', '1'), null);
+    activeBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(rebuildCalls, 1);
+  } finally {
+    harness.hs.dispose();
+  }
+});

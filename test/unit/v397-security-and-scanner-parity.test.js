@@ -11,6 +11,7 @@ const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback
 const { loadVerifiedMainHookModule } = require('../../src/runtime/main/trust-verifier');
 const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
 const { createUpdateManager } = require('../../src/runtime/main/update-manager');
+const { createHostAdminService, resolveBuildRemoteCommand } = require('../../src/runtime/main/host-admin-service');
 const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
 const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
@@ -763,6 +764,105 @@ test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-cr
     clearTimeout(keepAliveTimer);
     if (resolveFetch) resolveFetch();
     await mgr.dispose();
+    rmSafe(root);
+  }
+});
+
+// ============================================================================
+// TC-V397-08: host-admin-service exposes cliMetaError on missing CLI entry,
+//             discovers extenra PATH alias, and recovers immediately when host-cli.json is updated
+// ============================================================================
+test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PATH alias, and recovers when host-cli.json is repaired', async () => {
+  const root = makeTmpDir('extenra-v398-cli-meta-');
+  const hostDataDir = path.join(root, 'host-data');
+  const addonsDir = path.join(hostDataDir, 'addons.d');
+  const pluginsRootDir = path.join(hostDataDir, 'plugins');
+  const remoteDistDir = path.join(hostDataDir, 'remote-dist');
+  const cliMetaPath = path.join(hostDataDir, 'host-cli.json');
+  fs.mkdirSync(addonsDir, { recursive: true });
+  fs.mkdirSync(pluginsRootDir, { recursive: true });
+
+  try {
+    // 1. Missing host-cli.json -> ERR_HOST_CLI_META_MISSING & canRebuildInApp === false
+    const svc = createHostAdminService({
+      hostVersion: '3.9.8',
+      addonsDir,
+      pluginsRootDir,
+      remoteDistDir,
+      hostCliMetaPath: cliMetaPath,
+      pathEnv: '',
+      pathExtEnv: '.CMD;.EXE',
+    });
+    const stNoMeta = svc.getState();
+    assert.equal(stNoMeta.remoteBundle.canRebuildInApp, false);
+    assert.equal(stNoMeta.remoteBundle.cliMetaError, 'ERR_HOST_CLI_META_MISSING');
+
+    // 2. Stale host-cli.json pointing to deleted checkout -> ERR_HOST_CLI_ENTRY_MISSING
+    const staleCli = path.join(root, 'deleted-clone', 'bin', 'addon-host.js');
+    fs.writeFileSync(cliMetaPath, JSON.stringify({ schemaVersion: 2, cliEntryPath: staleCli }), 'utf8');
+    const stStale = svc.getState();
+    assert.equal(stStale.remoteBundle.canRebuildInApp, false);
+    assert.equal(stStale.remoteBundle.cliMetaError, 'ERR_HOST_CLI_ENTRY_MISSING');
+
+    // 3. Repair host-cli.json to existing CLI entry -> recovers immediately on next getState()
+    const validCli = path.join(root, 'current-clone', 'bin', 'addon-host.js');
+    fs.mkdirSync(path.dirname(validCli), { recursive: true });
+    fs.writeFileSync(validCli, "'use strict';\n", 'utf8');
+    fs.writeFileSync(cliMetaPath, JSON.stringify({ schemaVersion: 2, cliEntryPath: validCli }), 'utf8');
+    const stRepaired = svc.getState();
+    assert.equal(stRepaired.remoteBundle.canRebuildInApp, true);
+    assert.equal(stRepaired.remoteBundle.cliMetaError, null);
+    assert.equal(stRepaired.remoteBundle.buildCommandSource, 'cli-entry');
+
+    // 4. PATH alias detection: `extenra` on PATH works when `addon-host` is absent
+    const fakeBinDir = path.join(root, 'fake-bin');
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    const extenraBinName = process.platform === 'win32' ? 'extenra.cmd' : 'extenra';
+    const extenraBinPath = path.join(fakeBinDir, extenraBinName);
+    fs.writeFileSync(extenraBinPath, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', 'utf8');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(extenraBinPath, 0o755);
+    }
+    const resolvedAlias = resolveBuildRemoteCommand({
+      remoteDistDir,
+      hostCliMetaPath: path.join(root, 'nonexistent-host-cli.json'),
+      pathEnv: fakeBinDir,
+      pathExtEnv: '.CMD;.EXE',
+      platform: process.platform,
+    });
+    assert.equal(resolvedAlias.source, 'path');
+    assert.equal(resolvedAlias.runnable, true);
+    assert.equal(resolvedAlias.cliMetaError, null);
+    assert.ok(resolvedAlias.command.startsWith('extenra --build-remote'));
+
+    // execBuildRemoteCli uses the resolved alias (`extenra`)
+    const cpMod = require('node:child_process');
+    const origExecFile = cpMod.execFile;
+    let spawnedBin = null;
+    cpMod.execFile = (bin, args, opts, cb) => {
+      spawnedBin = bin;
+      cb(null, 'ok', '');
+    };
+    try {
+      const svcAlias = createHostAdminService({
+        hostVersion: '3.9.8',
+        addonsDir,
+        pluginsRootDir,
+        remoteDistDir,
+        hostCliMetaPath: path.join(root, 'nonexistent-host-cli.json'),
+        pathEnv: fakeBinDir,
+        pathExtEnv: '.CMD;.EXE',
+        platform: process.platform,
+      });
+      const stAlias = svcAlias.getState();
+      assert.equal(stAlias.remoteBundle.canRebuildInApp, true);
+      const rebAlias = await svcAlias.rebuildRemoteBundle();
+      assert.equal(rebAlias.ok, true);
+      assert.equal(spawnedBin, 'extenra');
+    } finally {
+      cpMod.execFile = origExecFile;
+    }
+  } finally {
     rmSafe(root);
   }
 });

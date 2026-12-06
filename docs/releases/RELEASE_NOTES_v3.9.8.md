@@ -18,6 +18,7 @@ Patch release strengthening persistence rollback integrity and coordinated lifec
 
 - **Storage Rollback Safety**: Prevented transient read faults during pre-write snapshots from removing existing loopback port allocation records on rollback.
 - **Lifecycle Shutdown Races**: Prevented in-flight update scheduler ticks or deferred port-allocator cleanup from writing state files after disposal.
+- **Desktop Settings Remote Rebuild Action**: Recognized the `extenra` CLI alias on `PATH` alongside `addon-host`, kept the in-app Remote Web rebuild button visible with explicit disabled guidance when the recorded CLI path is missing or moved, and highlighted the fallback copy action.
 - **E2E Timing & Test Isolation**: Stabilized desktop isolated-runtime Escape handling, remote-web gesture verification, and temporary file/lock confinement across unit and E2E suites, and synchronized remaining test path comments and release note accuracy.
 
 ## Upgrading & Verification
@@ -61,6 +62,7 @@ node ./bin/addon-host.js --build-remote --out-dir ./dist/remote
 
 - **저장소 롤백 안전성 수정**: 사전 스냅샷 읽기 중 일시적 오류가 발생했을 때 보상 롤백이 기존 루프백 포트 할당 파일을 삭제하지 않도록 수정했습니다.
 - **종료 수명 경합 수정**: 폐기 직후 진행 중이던 업데이트 스케줄러 작업이나 지연된 포트 할당기 정리가 상태 파일을 다시 기록하던 문제를 수정했습니다.
+- **데스크톱 설정 원격 번들 재빌드 버튼 개선**: `PATH`에서 `addon-host` 외에 `extenra` CLI 별칭도 자동 인식하도록 보강하고, 기록된 CLI 경로가 이동·삭제된 경우 재빌드 버튼이 조용히 사라지지 않고 비활성 상태와 복구 안내(`--upgrade`) 및 강조된 대체 명령 복사 버튼을 표시하도록 개선했습니다.
 - **E2E 타이밍 및 테스트 격리 수정**: 데스크톱 격리 런타임의 Escape 처리, 원격 웹 사용자 제스처 검증, 단위 테스트 임시 파일·잠금 경로 격리를 안정화하고 테스트 경로 주석 및 릴리즈 노트 문구를 실제 구현과 일치시켰습니다.
 
 ## 업그레이드 및 검증 정보
