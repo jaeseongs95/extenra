@@ -215,30 +215,65 @@ function createLoopbackPortAllocator({
     return isValidPortNumber(raw) ? raw : null;
   }
 
-  function removeStaleLeaseFiles(activePluginsSet) {
+  function formatLeaseRemoveError(err) {
+    const code = err && typeof err.code === 'string' && err.code ? `:${err.code}` : '';
+    return `ERR_PORT_LEASE_REMOVE_FAILED${code}`;
+  }
+
+  function restoreRemovedLeaseSnapshots(removedSnapshots, atomicOpts) {
+    for (let i = removedSnapshots.length - 1; i >= 0; i -= 1) {
+      const entry = removedSnapshots[i];
+      restorePersistedFileBestEffort(entry.filePath, entry.prevSnap, atomicOpts);
+    }
+  }
+
+  function readStaleLeaseDirEntries() {
     try {
-      if (!portLeasesDir || isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) {
-        return;
+      if (isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) {
+        return { ok: false, names: null, reason: 'ERR_PORT_LEASE_REMOVE_NON_REGULAR_OR_SYMLINK' };
       }
       const dirStat = lstatSafeNoFollow(portLeasesDir);
-      if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
-      const names = fs.readdirSync(portLeasesDir);
-      for (let i = 0; i < names.length; i += 1) {
-        const name = names[i];
-        if (!name.endsWith('.json')) continue;
-        const pid = name.slice(0, -5);
-        if (activePluginsSet.has(pid)) continue;
-        const filePath = path.join(portLeasesDir, name);
-        try {
-          const st = lstatSafeNoFollow(filePath);
-          if (st && !st.isSymbolicLink() && st.isFile()) {
-            fs.unlinkSync(filePath);
-          }
-        } catch (_unlinkErr) {}
+      if (!dirStat) return { ok: true, names: [], reason: null };
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        return { ok: false, names: null, reason: 'ERR_PORT_LEASE_REMOVE_NON_REGULAR_OR_SYMLINK' };
       }
-    } catch (_err) {
-      return;
+      return { ok: true, names: fs.readdirSync(portLeasesDir), reason: null };
+    } catch (err) {
+      return { ok: false, names: null, reason: formatLeaseRemoveError(err) };
     }
+  }
+
+  function unlinkSingleStaleLeaseFile(filePath, removedSnapshots) {
+    const prevSnap = readExistingRegularUtf8(filePath, 'ERR_PORT_LEASE_REMOVE');
+    if (!prevSnap || !prevSnap.ok) {
+      return { ok: false, reason: (prevSnap && prevSnap.reason) || 'ERR_PORT_LEASE_REMOVE_FAILED' };
+    }
+    if (!prevSnap.exists) return { ok: true, reason: null };
+    try {
+      fs.unlinkSync(filePath);
+      removedSnapshots.push({ filePath, prevSnap });
+      return { ok: true, reason: null };
+    } catch (unlinkErr) {
+      if (unlinkErr && unlinkErr.code === 'ENOENT') return { ok: true, reason: null };
+      return { ok: false, reason: formatLeaseRemoveError(unlinkErr) };
+    }
+  }
+
+  function removeStaleLeaseFiles(activePluginsSet, atomicOpts) {
+    if (!portLeasesDir) return { ok: true, reason: null };
+    const dirRes = readStaleLeaseDirEntries();
+    if (!dirRes.ok) return { ok: false, reason: dirRes.reason };
+    const removedSnapshots = [];
+    for (let i = 0; i < dirRes.names.length; i += 1) {
+      const name = dirRes.names[i];
+      if (!name.endsWith('.json') || activePluginsSet.has(name.slice(0, -5))) continue;
+      const unlinkRes = unlinkSingleStaleLeaseFile(path.join(portLeasesDir, name), removedSnapshots);
+      if (!unlinkRes.ok) {
+        restoreRemovedLeaseSnapshots(removedSnapshots, atomicOpts);
+        return { ok: false, reason: unlinkRes.reason };
+      }
+    }
+    return { ok: true, reason: null };
   }
 
   function readExistingRegularUtf8(filePath, errPrefix = 'ERR_PORT_ALLOC') {
@@ -368,11 +403,6 @@ function createLoopbackPortAllocator({
       return { ok: false, reason: (allocWrite && allocWrite.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED' };
     }
 
-    if (clearAll) {
-      removeStaleLeaseFiles(new Set());
-      return { ok: true, reason: null };
-    }
-
     const leaseWriteOpts = {
       maxBytes: 64 * 1024,
       dirMode: 0o700,
@@ -380,6 +410,15 @@ function createLoopbackPortAllocator({
       errPrefix: 'ERR_PORT_LEASE',
       chmodAfterRename: true,
     };
+
+    if (clearAll) {
+      const clearPurge = removeStaleLeaseFiles(new Set(), leaseWriteOpts);
+      if (!clearPurge.ok) {
+        return { ok: false, reason: clearPurge.reason };
+      }
+      return { ok: true, reason: null };
+    }
+
     const writtenLeases = [];
     const failWithCompensation = (reason) => {
       for (let i = writtenLeases.length - 1; i >= 0; i -= 1) {
@@ -417,7 +456,10 @@ function createLoopbackPortAllocator({
       }
       writtenLeases.push({ filePath: pluginFilePath, prevSnap: prevLeaseSnap });
     }
-    removeStaleLeaseFiles(activePluginIds);
+    const purgeRes = removeStaleLeaseFiles(activePluginIds, leaseWriteOpts);
+    if (!purgeRes.ok) {
+      return failWithCompensation(purgeRes.reason || 'ERR_PORT_LEASE_REMOVE_FAILED');
+    }
     return { ok: true, reason: null };
   }
 
@@ -568,6 +610,9 @@ function createLoopbackPortAllocator({
 
   function releaseAllForPlugin(pluginId) {
     return serializeTask(async () => {
+      if (disposed) {
+        return { ok: false, count: 0, reason: 'ERR_PORT_ALLOCATOR_DISPOSED' };
+      }
       if (typeof pluginId !== 'string' || !pluginId.trim()) return { ok: true, count: 0 };
       const cleanId = pluginId.trim();
       if (!isValidPortPluginId(cleanId)) return { ok: false, count: 0, reason: 'ERR_INVALID_PLUGIN_ID' };
