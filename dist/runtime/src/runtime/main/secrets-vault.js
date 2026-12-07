@@ -59,7 +59,7 @@ function clampMaxBytes(raw) {
 /**
  * Creates a blank in-memory secrets vault document.
  *
- * @returns {{ schemaVersion: number, plugins: Record<string, Record<string, unknown>> }}
+ * @returns {{ schemaVersion: number, backend: string, plugins: Record<string, Record<string, unknown>> }}
  */
 function createEmptyVault() {
   return {

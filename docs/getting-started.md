@@ -27,7 +27,7 @@ node bin/addon-host.js --version
 Expected output:
 
 ```text
-4.0.0
+4.0.1
 ```
 
 ## Step 2: Check host diagnostics (read-only)

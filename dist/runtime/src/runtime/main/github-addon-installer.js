@@ -1157,9 +1157,9 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
  * Creates HTTPS JSON/buffer fetchers pinned to allowed GitHub API/release hosts with redirect validation.
  *
  * @param {{ httpsModule?: object | null, hostVersion?: string, fetchJson?: Function | null, fetchBuffer?: Function | null }} [options]
- * @returns {{ fetchJson: Function, fetchBuffer: Function }}
+ * @returns {{ activeHttps: object, fetchJsonFn: Function, fetchBufferFn: Function }}
  */
-function createGitHubFetchers({ httpsModule = null, hostVersion = '4.0.0', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, hostVersion = '4.0.1', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1544,7 +1544,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '4.0.0',
+  hostVersion = '4.0.1',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
