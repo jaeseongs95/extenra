@@ -314,21 +314,32 @@ test(
             try { win.setOpacity(0); } catch (_e) {}
             win.showInactive();
             win.webContents.focus();
-            await new Promise((r) => setTimeout(r, 50));
+            await waitFor(() =>
+              win.webContents.executeJavaScript(\`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+                const pop = document.querySelector('[data-addon-host-popover="1"]');
+                const r = pop ? pop.getBoundingClientRect() : null;
+                resolve(Boolean(pop && pop.matches(':popover-open') && r && r.width > 0 && r.height > 0));
+              })))\`)
+            );
+            win.webContents.focus();
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
             win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-            await new Promise((r) => setTimeout(r, 120));
-            const afterEsc1 = await win.webContents.executeJavaScript(\`({
-              dlgOpen: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')?.open),
-              popPresent: Boolean(document.querySelector('[data-addon-host-popover="1"]')),
-            })\`);
+            const afterEsc1 = await waitFor(async () => {
+              const snap = await win.webContents.executeJavaScript(\`({
+                dlgOpen: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')?.open),
+                popPresent: Boolean(document.querySelector('[data-addon-host-popover="1"]')),
+              })\`);
+              return snap && snap.popPresent === false ? snap : null;
+            });
 
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
             win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-            await new Promise((r) => setTimeout(r, 120));
-            const afterEsc2 = await win.webContents.executeJavaScript(\`({
-              dlgPresent: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')),
-            })\`);
+            const afterEsc2 = await waitFor(async () => {
+              const snap = await win.webContents.executeJavaScript(\`({
+                dlgPresent: Boolean(document.querySelector('dialog[data-addon-host-modal-dialog="1"]')),
+              })\`);
+              return snap && snap.dlgPresent === false ? snap : null;
+            });
 
             // Disable e2e-second -> reconcile mainHook & reload renderer
             fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'e2e-second': { enabled: false } } }), 'utf8');
@@ -359,8 +370,11 @@ test(
             );
 
             await win.loadURL('about:blank');
-            await new Promise((r) => setTimeout(r, 120));
-            const blankCount = await win.webContents.executeJavaScript('document.querySelectorAll("[data-addon-host-owner]").length');
+            const blankSnap = await waitFor(async () => {
+              const n = await win.webContents.executeJavaScript('document.querySelectorAll("[data-addon-host-owner]").length');
+              return n === 0 ? { count: 0 } : null;
+            });
+            const blankCount = blankSnap.count;
 
             process.stdout.write('E2E_RESULT:' + JSON.stringify({
               electronVersion: process.versions.electron,

@@ -140,6 +140,12 @@ function isLineTerminator(ch) {
   return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
 }
 
+function readCodePointAt(source, idx) {
+  const cp = source.codePointAt(idx);
+  const ch = String.fromCodePoint(cp);
+  return { ch, step: cp > 0xffff ? 2 : 1 };
+}
+
 function decodeHexEscape(source, backslashIdx) {
   const hex = source.slice(backslashIdx + 2, backslashIdx + 4);
   if (/^[0-9a-fA-F]{2}$/.test(hex)) {
@@ -197,7 +203,7 @@ function readQuotedString(source, start) {
   let i = start + 1;
   let val = '';
   while (i < n && source[i] !== quote) {
-    if (isLineTerminator(source[i])) {
+    if (source[i] === '\n' || source[i] === '\r') {
       throw new SyntaxError('Unterminated string literal');
     }
     if (source[i] === '\\' && i + 1 < n) {
@@ -299,10 +305,10 @@ function readIdentToken(source, start) {
       i += esc.step;
       continue;
     }
-    const ch = source[i];
+    const { ch, step } = readCodePointAt(source, i);
     if (i === start ? IDENT_START_RE.test(ch) : IDENT_CONT_RE.test(ch)) {
       value += ch;
-      i += 1;
+      i += step;
       continue;
     }
     break;
@@ -386,11 +392,16 @@ function readTokenAt(source, startPos) {
     const num = readNumberToken(source, pos);
     return { ...num, start: pos, end: num.nextIndex, lineBefore };
   }
-  if (ch === '#' && pos + 1 < source.length && (IDENT_START_RE.test(source[pos + 1]) || source[pos + 1] === '\\')) {
+  if (
+    ch === '#' &&
+    pos + 1 < source.length &&
+    (IDENT_START_RE.test(readCodePointAt(source, pos + 1).ch) || source[pos + 1] === '\\')
+  ) {
     const id = readIdentToken(source, pos + 1);
     return { type: 'privateId', value: id.value, start: pos, end: id.nextIndex, lineBefore };
   }
-  if (IDENT_START_RE.test(ch) || (ch === '\\' && source[pos + 1] === 'u')) {
+  const firstChar = readCodePointAt(source, pos).ch;
+  if (IDENT_START_RE.test(firstChar) || (ch === '\\' && source[pos + 1] === 'u')) {
     const id = readIdentToken(source, pos);
     return { type: 'ident', value: id.value, start: pos, end: id.nextIndex, lineBefore };
   }
@@ -477,9 +488,25 @@ function exprToPattern(node) {
 }
 
 class FallbackJsParser {
-  constructor(source) {
+  constructor(source, { sourceType = 'script' } = {}) {
     this.source = source;
+    this.sourceType = sourceType;
+    this.inAsync = sourceType === 'module';
+    this.inGenerator = false;
     this.lex = new FallbackLexer(source);
+  }
+
+  withContext(inAsync, inGenerator, fn) {
+    const prevAsync = this.inAsync;
+    const prevGen = this.inGenerator;
+    this.inAsync = inAsync;
+    this.inGenerator = inGenerator;
+    try {
+      return fn();
+    } finally {
+      this.inAsync = prevAsync;
+      this.inGenerator = prevGen;
+    }
   }
 
   isPunct(val) {
@@ -528,6 +555,21 @@ class FallbackJsParser {
     const t = this.lex.next();
     if (t.type !== 'ident') throw new SyntaxError(`Expected identifier, got '${t.value || t.type}'`);
     return { type: 'Identifier', name: t.value };
+  }
+
+  parseModuleExportName() {
+    const t = this.lex.peek();
+    if (t.type === 'string') {
+      this.lex.next();
+      return { type: 'Literal', value: t.value };
+    }
+    return this.parseIdentifierNode();
+  }
+
+  expectStringLiteral() {
+    const t = this.lex.next();
+    if (t.type !== 'string') throw new SyntaxError(`Expected string literal, got '${t.value || t.type}'`);
+    return { type: 'Literal', value: t.value };
   }
 
   parseMemberPropNode() {
@@ -642,8 +684,8 @@ class FallbackJsParser {
   }
 
   parseMethodFunction(asyncFlag, generator) {
-    const params = this.parseParamList();
-    const body = this.parseBlockStatement();
+    const params = this.withContext(false, false, () => this.parseParamList());
+    const body = this.withContext(asyncFlag, generator, () => this.parseBlockStatement());
     return { type: 'FunctionExpression', id: null, params, body, async: asyncFlag, generator };
   }
 
@@ -651,8 +693,8 @@ class FallbackJsParser {
     this.lex.next();
     const generator = this.eatPunct('*');
     const id = this.isIdent() ? this.parseIdentifierNode() : null;
-    const params = this.parseParamList();
-    const body = this.parseBlockStatement();
+    const params = this.withContext(false, false, () => this.parseParamList());
+    const body = this.withContext(asyncFlag, generator, () => this.parseBlockStatement());
     return {
       type: isExpr ? 'FunctionExpression' : 'FunctionDeclaration',
       id,
@@ -666,7 +708,7 @@ class FallbackJsParser {
   parseClassMember() {
     if (this.isIdent('static') && this.isPunctAfterPeek2(['{'])) {
       this.lex.next();
-      return { type: 'StaticBlock', body: this.parseBlockStatement().body };
+      return { type: 'StaticBlock', body: this.withContext(false, false, () => this.parseBlockStatement().body) };
     }
     const stopPuncts = ['(', '=', ';', '}'];
     const isStatic = this.isIdent('static') && !this.isPunctAfterPeek2(stopPuncts);
@@ -685,7 +727,7 @@ class FallbackJsParser {
       const value = this.parseMethodFunction(asyncFlag, generator);
       return { type: 'MethodDefinition', key, value, kind, computed, static: isStatic };
     }
-    const value = this.eatPunct('=') ? this.parseAssignment(true) : null;
+    const value = this.eatPunct('=') ? this.withContext(false, false, () => this.parseAssignment(true)) : null;
     this.consumeSemi();
     return { type: 'PropertyDefinition', key, value, computed, static: isStatic };
   }
@@ -759,7 +801,9 @@ class FallbackJsParser {
 
   parseArrowBody(params, asyncFlag, allowIn) {
     this.lex.next();
-    const body = this.isPunct('{') ? this.parseBlockStatement() : this.parseAssignment(allowIn);
+    const body = this.withContext(asyncFlag, false, () =>
+      this.isPunct('{') ? this.parseBlockStatement() : this.parseAssignment(allowIn)
+    );
     return {
       type: 'ArrowFunctionExpression',
       id: null,
@@ -829,6 +873,7 @@ class FallbackJsParser {
   parseImportExprOrMeta() {
     this.lex.next();
     if (this.eatPunct('.')) {
+      if (this.sourceType !== 'module') throw new SyntaxError('import.meta is only valid in module sourceType');
       return { type: 'MetaProperty', meta: { type: 'Identifier', name: 'import' }, property: this.parseIdentifierNode() };
     }
     this.expectPunct('(');
@@ -969,12 +1014,6 @@ class FallbackJsParser {
     return hasOptional ? { type: 'ChainExpression', expression: expr } : expr;
   }
 
-  isAwaitOperandStart() {
-    if (this.isPunctAfterPeek2([';', ',', ')', ']', '}', ':', '.'])) return false;
-    const p2 = this.lex.peek2();
-    return !(p2.type === 'punct' && (ASSIGN_OPS.has(p2.value) || p2.value === '=>'));
-  }
-
   parseUnary() {
     const t = this.lex.peek();
     if (t.type === 'punct' && UPDATE_OPS.has(t.value)) {
@@ -985,7 +1024,7 @@ class FallbackJsParser {
       this.lex.next();
       return { type: 'UnaryExpression', operator: t.value, argument: this.parseUnary(), prefix: true };
     }
-    if (t.type === 'ident' && t.value === 'await' && this.isAwaitOperandStart()) {
+    if (this.inAsync && t.type === 'ident' && t.value === 'await') {
       this.lex.next();
       return { type: 'AwaitExpression', argument: this.parseUnary() };
     }
@@ -1018,7 +1057,7 @@ class FallbackJsParser {
   }
 
   parseAssignment(allowIn) {
-    if (this.isIdent('yield')) {
+    if (this.inGenerator && this.isIdent('yield')) {
       this.lex.next();
       const delegate = !this.lex.peek().lineBefore && this.eatPunct('*');
       const nextTok = this.lex.peek();
@@ -1098,7 +1137,7 @@ class FallbackJsParser {
 
   parseForStatement() {
     this.lex.next();
-    const awaitFlag = this.eatIdent('await');
+    const awaitFlag = this.inAsync && this.eatIdent('await');
     this.expectPunct('(');
     let init = null;
     if (!this.isPunct(';')) {
@@ -1158,10 +1197,23 @@ class FallbackJsParser {
     return { type: 'TryStatement', block, handler, finalizer };
   }
 
+  parseImportSpecifier() {
+    const imported = this.parseModuleExportName();
+    let local;
+    if (imported.type === 'Literal') {
+      if (!this.eatIdent('as')) throw new SyntaxError("Expected 'as' after string import name");
+      local = this.parseIdentifierNode();
+    } else {
+      local = this.eatIdent('as') ? this.parseIdentifierNode() : imported;
+    }
+    return { type: 'ImportSpecifier', imported, local };
+  }
+
   parseImportDecl() {
+    if (this.sourceType !== 'module') throw new SyntaxError('import declaration requires module sourceType');
     this.lex.next();
     if (this.lex.peek().type === 'string') {
-      const src = { type: 'Literal', value: this.lex.next().value };
+      const src = this.expectStringLiteral();
       this.consumeSemi();
       return { type: 'ImportDeclaration', specifiers: [], source: src };
     }
@@ -1175,15 +1227,13 @@ class FallbackJsParser {
       specifiers.push({ type: 'ImportNamespaceSpecifier', local: this.parseIdentifierNode() });
     } else if (this.eatPunct('{')) {
       while (!this.isPunct('}')) {
-        const imported = this.parseIdentifierNode();
-        const local = this.eatIdent('as') ? this.parseIdentifierNode() : imported;
-        specifiers.push({ type: 'ImportSpecifier', imported, local });
+        specifiers.push(this.parseImportSpecifier());
         if (!this.eatPunct(',')) break;
       }
       this.expectPunct('}');
     }
-    this.eatIdent('from');
-    const src = { type: 'Literal', value: this.lex.next().value };
+    if (!this.eatIdent('from')) throw new SyntaxError("Expected 'from' in import declaration");
+    const src = this.expectStringLiteral();
     this.consumeSemi();
     return { type: 'ImportDeclaration', specifiers, source: src };
   }
@@ -1200,31 +1250,38 @@ class FallbackJsParser {
     return expr;
   }
 
+  parseExportNamedList() {
+    const specifiers = [];
+    while (!this.isPunct('}')) {
+      const local = this.parseModuleExportName();
+      const exported = this.eatIdent('as') ? this.parseModuleExportName() : local;
+      specifiers.push({ type: 'ExportSpecifier', local, exported });
+      if (!this.eatPunct(',')) break;
+    }
+    this.expectPunct('}');
+    const hasFrom = this.eatIdent('from');
+    const src = hasFrom ? this.expectStringLiteral() : null;
+    if (!hasFrom && specifiers.some((s) => s.local.type === 'Literal')) {
+      throw new SyntaxError("String export specifier requires 'from' clause");
+    }
+    this.consumeSemi();
+    return { type: 'ExportNamedDeclaration', declaration: null, specifiers, source: src };
+  }
+
   parseExportDecl() {
+    if (this.sourceType !== 'module') throw new SyntaxError('export declaration requires module sourceType');
     this.lex.next();
     if (this.eatIdent('default')) {
       return { type: 'ExportDefaultDeclaration', declaration: this.parseExportDefaultDecl() };
     }
     if (this.eatPunct('*')) {
-      const exported = this.eatIdent('as') ? this.parseIdentifierNode() : null;
-      this.eatIdent('from');
-      const src = { type: 'Literal', value: this.lex.next().value };
+      const exported = this.eatIdent('as') ? this.parseModuleExportName() : null;
+      if (!this.eatIdent('from')) throw new SyntaxError("Expected 'from' in export * declaration");
+      const src = this.expectStringLiteral();
       this.consumeSemi();
       return { type: 'ExportAllDeclaration', exported, source: src };
     }
-    if (this.eatPunct('{')) {
-      const specifiers = [];
-      while (!this.isPunct('}')) {
-        const local = this.parseIdentifierNode();
-        const exported = this.eatIdent('as') ? this.parseIdentifierNode() : local;
-        specifiers.push({ type: 'ExportSpecifier', local, exported });
-        if (!this.eatPunct(',')) break;
-      }
-      this.expectPunct('}');
-      const src = this.eatIdent('from') ? { type: 'Literal', value: this.lex.next().value } : null;
-      this.consumeSemi();
-      return { type: 'ExportNamedDeclaration', declaration: null, specifiers, source: src };
-    }
+    if (this.eatPunct('{')) return this.parseExportNamedList();
     return { type: 'ExportNamedDeclaration', declaration: this.parseStatement(), specifiers: [], source: null };
   }
 
@@ -1347,12 +1404,21 @@ class FallbackJsParser {
     while (this.lex.peek().type !== 'eof') {
       body.push(this.parseStatement());
     }
-    return { type: 'Program', sourceType: 'script', body };
+    return { type: 'Program', sourceType: this.sourceType, body };
   }
 }
 
 function parseJsFallbackToEstree(source) {
-  return new FallbackJsParser(String(source || '')).parseProgram();
+  const text = String(source || '');
+  try {
+    return new FallbackJsParser(text, { sourceType: 'script' }).parseProgram();
+  } catch (scriptErr) {
+    try {
+      return new FallbackJsParser(text, { sourceType: 'module' }).parseProgram();
+    } catch (_modErr) {
+      throw scriptErr;
+    }
+  }
 }
 
 module.exports = {
