@@ -69,7 +69,15 @@ function buildDeterministicTarGz(entries) {
     }
   }
   chunks.push(Buffer.alloc(1024, 0));
-  return zlib.gzipSync(Buffer.concat(chunks), { level: 9 });
+  const gz = zlib.gzipSync(Buffer.concat(chunks), { level: 9 });
+  if (gz.length >= 10) {
+    gz[4] = 0x00;
+    gz[5] = 0x00;
+    gz[6] = 0x00;
+    gz[7] = 0x00;
+    gz[9] = 0x03;
+  }
+  return gz;
 }
 
 function collectRuntimeEntries(distRuntimeDir, prefix) {

@@ -1,0 +1,202 @@
+'use strict';
+
+/**
+ * Deterministic Standalone `@extenra/sdk` Dist Builder & Sync Verifier (v4.1.0).
+ *
+ * Syncs self-contained, zero-dependency CJS modules and JSON schemas into `packages/sdk/dist/`
+ * so `@extenra/sdk` works cleanly when installed via `npm pack` / npm registry without the
+ * parent monorepo `src/` tree:
+ *   - `kernel-bundle.cjs`
+ *   - `secrets-policy.cjs`
+ *   - `diagnostic-normalizer.cjs`
+ *   - `port-allocation-policy.cjs`
+ *   - `manifest-validator.cjs`
+ *   - `schemas/addon-manifest.v{1,2,3}.schema.json`
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { buildRendererKernelBundleSource } = require('./build-runtime');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_SDK_DIST_DIR = path.join(REPO_ROOT, 'packages', 'sdk', 'dist');
+
+function toLf(text) {
+  return String(text || '').replace(/\r\n/g, '\n');
+}
+
+function readLf(absPath) {
+  return toLf(fs.readFileSync(absPath, 'utf8'));
+}
+
+function writeFileLf(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, toLf(content), 'utf8');
+}
+
+function buildSelfContainedCjsBundle(entryId, moduleDefs, banner) {
+  const entries = moduleDefs.map((def) => {
+    if (def.json) {
+      const parsed = JSON.parse(readLf(def.abs));
+      return `  ${JSON.stringify(def.id)}: function(module) {\n    module.exports = ${JSON.stringify(parsed)};\n  }`;
+    }
+    return `  ${JSON.stringify(def.id)}: function(module, exports, require) {\n${readLf(def.abs)}\n  }`;
+  });
+  return `'use strict';
+// ${banner}
+(function() {
+  const __mods = {
+${entries.join(',\n')}
+  };
+  const __cache = Object.create(null);
+  function __req(id) {
+    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    if (__cache[key]) return __cache[key].exports;
+    const fn = __mods[key];
+    if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);
+    const mod = { exports: {} };
+    __cache[key] = mod;
+    fn(mod, mod.exports, __req);
+    return mod.exports;
+  }
+  module.exports = __req(${JSON.stringify(entryId)});
+})();
+`;
+}
+
+/**
+ * Generates the deterministic file map (`relPath -> utf8 LF content`) for `packages/sdk/dist/`.
+ *
+ * @returns {Record<string, string>}
+ */
+function buildSdkDistFileMap() {
+  const coreDir = path.join(REPO_ROOT, 'src', 'core');
+  const schemasDir = path.join(REPO_ROOT, 'schemas');
+
+  const portPolicyBundle = buildSelfContainedCjsBundle(
+    './port-allocation-policy.js',
+    [
+      { id: './net-policy.js', abs: path.join(coreDir, 'net-policy.js') },
+      { id: './port-allocation-policy.js', abs: path.join(coreDir, 'port-allocation-policy.js') },
+    ],
+    'Auto-generated @extenra/sdk standalone port-allocation-policy bundle (zero external dependencies).'
+  );
+
+  const manifestValidatorBundle = buildSelfContainedCjsBundle(
+    './manifest-validator.js',
+    [
+      { id: '../../schemas/addon-manifest.v1.schema.json', abs: path.join(schemasDir, 'addon-manifest.v1.schema.json'), json: true },
+      { id: '../../schemas/addon-manifest.v2.schema.json', abs: path.join(schemasDir, 'addon-manifest.v2.schema.json'), json: true },
+      { id: '../../schemas/addon-manifest.v3.schema.json', abs: path.join(schemasDir, 'addon-manifest.v3.schema.json'), json: true },
+      { id: './json-schema-validator.js', abs: path.join(coreDir, 'json-schema-validator.js') },
+      { id: './fs-port.js', abs: path.join(coreDir, 'fs-port.js') },
+      { id: './manifest-normalizer.js', abs: path.join(coreDir, 'manifest-normalizer.js') },
+      { id: './trust-policy-port.js', abs: path.join(coreDir, 'trust-policy-port.js') },
+      { id: './net-policy.js', abs: path.join(coreDir, 'net-policy.js') },
+      { id: './service-bus-policy.js', abs: path.join(coreDir, 'service-bus-policy.js') },
+      { id: './secrets-policy.js', abs: path.join(coreDir, 'secrets-policy.js') },
+      { id: './manifest-validator.js', abs: path.join(coreDir, 'manifest-validator.js') },
+    ],
+    'Auto-generated @extenra/sdk standalone manifest-validator bundle (zero external dependencies).'
+  );
+
+  return {
+    'kernel-bundle.cjs': toLf(buildRendererKernelBundleSource({ includeHostSettingsUi: false })),
+    'secrets-policy.cjs': readLf(path.join(coreDir, 'secrets-policy.js')),
+    'diagnostic-normalizer.cjs': readLf(path.join(coreDir, 'diagnostic-normalizer.js')),
+    'port-allocation-policy.cjs': portPolicyBundle,
+    'manifest-validator.cjs': manifestValidatorBundle,
+    'schemas/addon-manifest.v1.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v1.schema.json')),
+    'schemas/addon-manifest.v2.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v2.schema.json')),
+    'schemas/addon-manifest.v3.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v3.schema.json')),
+  };
+}
+
+function listFilesRecursive(dir, relPrefix = '') {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+  for (let i = 0; i < entries.length; i += 1) {
+    const ent = entries[i];
+    const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      out.push(...listFilesRecursive(full, rel));
+    } else if (ent.isFile()) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+/**
+ * Writes the deterministic standalone SDK dist tree to `targetDir`.
+ *
+ * @param {string} [targetDir=DEFAULT_SDK_DIST_DIR]
+ * @returns {{ ok: boolean, targetDir: string, files: string[] }}
+ */
+function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
+  const fileMap = buildSdkDistFileMap();
+  fs.rmSync(targetDir, { recursive: true, force: true });
+  fs.mkdirSync(targetDir, { recursive: true });
+  const files = Object.keys(fileMap).sort((a, b) => (a < b ? -1 : 1));
+  for (let i = 0; i < files.length; i += 1) {
+    const rel = files[i];
+    writeFileLf(path.join(targetDir, ...rel.split('/')), fileMap[rel]);
+  }
+  return { ok: true, targetDir, files };
+}
+
+/**
+ * Verifies that `targetDir` matches the freshly generated deterministic SDK dist tree byte-for-byte.
+ *
+ * @param {string} [targetDir=DEFAULT_SDK_DIST_DIR]
+ * @returns {{ ok: boolean, mismatches: string[], missing: string[], extra: string[] }}
+ */
+function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
+  const expectedMap = buildSdkDistFileMap();
+  const expectedFiles = Object.keys(expectedMap).sort((a, b) => (a < b ? -1 : 1));
+  const actualFiles = listFilesRecursive(targetDir);
+  const expectedSet = new Set(expectedFiles);
+  const missing = [];
+  const mismatches = [];
+  const extra = actualFiles.filter((rel) => !expectedSet.has(rel));
+
+  for (let i = 0; i < expectedFiles.length; i += 1) {
+    const rel = expectedFiles[i];
+    const abs = path.join(targetDir, ...rel.split('/'));
+    if (!fs.existsSync(abs)) {
+      missing.push(rel);
+      continue;
+    }
+    const actual = readLf(abs);
+    if (actual !== expectedMap[rel]) {
+      mismatches.push(rel);
+    }
+  }
+  return {
+    ok: missing.length === 0 && mismatches.length === 0 && extra.length === 0,
+    mismatches,
+    missing,
+    extra,
+  };
+}
+
+if (require.main === module) {
+  const isCheck = process.argv.includes('--check');
+  if (isCheck) {
+    const res = checkSdkDist();
+    process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+    if (!res.ok) process.exitCode = 1;
+  } else {
+    const res = buildSdkDist();
+    process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+  }
+}
+
+module.exports = {
+  DEFAULT_SDK_DIST_DIR,
+  buildSdkDistFileMap,
+  buildSdkDist,
+  checkSdkDist,
+};

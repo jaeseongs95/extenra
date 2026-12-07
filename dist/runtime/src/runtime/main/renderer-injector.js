@@ -149,10 +149,11 @@ function createRendererInjector({
   }
 
   function recordRendererError(pluginId, detail) {
+    const { redactSensitiveText } = require('../renderer/security-redactor');
     rendererErrors.push({
       ts: new Date().toISOString(),
       pluginId: String(pluginId || 'unknown').slice(0, 128),
-      detail: String(detail || '').slice(0, 2048),
+      detail: redactSensitiveText(String(detail || '').slice(0, 2048)).slice(0, 2048),
     });
     if (rendererErrors.length > 200) rendererErrors.shift();
   }
@@ -550,6 +551,7 @@ ${verified.source}
                 pluginId: addon.pluginId,
                 fileName: settingsSpec.fileName,
                 maxBytes: settingsSpec.maxBytes,
+                rejectSecrets: settingsSpec.rejectSecrets === true,
               });
               setDeliveredSettingsKey(wcId, addon.pluginId, initialSettingsSnapshot);
               // F1: Reconcile any settings file edit that arrived while async plugin startup ran
@@ -830,6 +832,7 @@ ${verified.source}
       pluginId: binding.pluginId,
       fileName: binding.fileName,
       maxBytes: binding.maxBytes,
+      rejectSecrets: binding.rejectSecrets === true,
     };
   }
 

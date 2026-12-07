@@ -94,11 +94,11 @@ function loadTrustPolicyFile(trustPolicyPath) {
     }
     const approved = parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved) ? parsed.approved : {};
     return { ok: true, policy: { schemaVersion: 1, approved }, missing: false };
-  } catch (err) {
+  } catch (_err) {
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
-      error: err && err.message ? err.message : String(err),
+      error: 'ERR_TRUST_POLICY_READ_FAILED',
       policy: { schemaVersion: 1, approved: {} },
     };
   }

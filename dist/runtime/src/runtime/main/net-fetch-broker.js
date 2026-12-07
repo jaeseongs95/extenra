@@ -30,6 +30,19 @@ const {
   SENSITIVE_REDIRECT_STRIP_HEADERS,
   resolveSecretHeaders,
 } = require('../../core/secrets-policy');
+const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+
+function makeNetFailure(reason, extra = {}) {
+  return {
+    ok: false,
+    reason,
+    diagnostic: normalizeHostDiagnostic(reason, {
+      fallbackCode: 'ERR_NET_REQUEST_FAILED',
+      httpStatus: typeof extra.status === 'number' && extra.status >= 100 ? extra.status : null,
+    }),
+    ...extra,
+  };
+}
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const MAX_TIMEOUT_MS = 30000;
@@ -72,7 +85,7 @@ function createNetFetchBroker({
 
   async function executeSingleHop(plan, { body, timeoutMs, maxResponseBytes, pluginId = null, leaseHeaders = null, abortSignal = null }) {
     if (abortSignal && abortSignal.aborted) {
-      return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
+      return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
     }
     let connectHost = plan.hostname;
     let family;
@@ -83,16 +96,16 @@ function createNetFetchBroker({
       try {
         records = await resolveDnsAll(plan.hostname);
       } catch (_dnsErr) {
-        return { ok: false, reason: 'ERR_NET_DNS_RESOLUTION_FAILED' };
+        return makeNetFailure('ERR_NET_DNS_RESOLUTION_FAILED');
       }
       if (!Array.isArray(records) || records.length === 0) {
-        return { ok: false, reason: 'ERR_NET_DNS_NO_RECORDS' };
+        return makeNetFailure('ERR_NET_DNS_NO_RECORDS');
       }
       for (let i = 0; i < records.length; i += 1) {
         const ip = records[i] && records[i].address ? String(records[i].address) : '';
         if (isPrivateOrReservedIp(ip)) {
-          recordDiag('warn', 'NET_DNS_REBIND_BLOCKED', `${plan.hostname} -> ${ip}`);
-          return { ok: false, reason: `ERR_NET_PRIVATE_IP_BLOCKED:${ip}` };
+          recordDiag('warn', 'NET_DNS_REBIND_BLOCKED', 'ERR_NET_PRIVATE_IP_BLOCKED');
+          return makeNetFailure('ERR_NET_PRIVATE_IP_BLOCKED');
         }
       }
       connectHost = records[0].address;
@@ -156,10 +169,10 @@ function createNetFetchBroker({
               req.destroy();
             } catch (_e) {}
           }
-          done({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+          done(makeNetFailure('ERR_NET_ABORTED', { aborted: true }));
         };
         if (abortSignal.aborted) {
-          done({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+          done(makeNetFailure('ERR_NET_ABORTED', { aborted: true }));
           return;
         }
         abortSignal.addEventListener('abort', onAbort, { once: true });
@@ -204,7 +217,7 @@ function createNetFetchBroker({
           total += buf.length;
           if (total > maxResponseBytes) {
             req.destroy();
-            done({ ok: false, reason: 'ERR_NET_RESPONSE_TOO_LARGE' });
+            done(makeNetFailure('ERR_NET_RESPONSE_TOO_LARGE'));
             return;
           }
           chunks.push(buf);
@@ -221,18 +234,18 @@ function createNetFetchBroker({
             url: plan.url,
           });
         });
-        res.on('error', (err) => {
-          done({ ok: false, reason: `ERR_NET_RESPONSE_ERROR:${err && err.message ? err.message : String(err)}` });
+        res.on('error', () => {
+          done(makeNetFailure('ERR_NET_RESPONSE_ERROR'));
         });
       });
 
       req.setTimeout(timeoutMs, () => {
         req.destroy();
-        done({ ok: false, reason: 'ERR_NET_TIMEOUT' });
+        done(makeNetFailure('ERR_NET_TIMEOUT'));
       });
 
-      req.on('error', (err) => {
-        done({ ok: false, reason: `ERR_NET_REQUEST_FAILED:${err && err.message ? err.message : String(err)}` });
+      req.on('error', () => {
+        done(makeNetFailure('ERR_NET_REQUEST_FAILED'));
       });
 
       if (bodyBuf && plan.method !== 'GET' && plan.method !== 'HEAD') {
@@ -244,7 +257,7 @@ function createNetFetchBroker({
 
   async function fetchForPlugin(pluginBinding, rawUrl, init = {}) {
     if (!pluginBinding || typeof pluginBinding !== 'object') {
-      return { ok: false, reason: 'ERR_NET_NOT_DECLARED' };
+      return makeNetFailure('ERR_NET_NOT_DECLARED');
     }
     const timeoutMs = Math.max(
       500,
@@ -315,14 +328,14 @@ function createNetFetchBroker({
         : MAX_REQUEST_BODY_BYTES;
     let currentBody = typeof init.body === 'string' ? init.body : null;
     if (currentBody !== null && Buffer.byteLength(currentBody, 'utf8') > effectiveMaxRequestBodyBytes) {
-      return { ok: false, reason: 'ERR_NET_REQUEST_BODY_TOO_LARGE' };
+      return makeNetFailure('ERR_NET_REQUEST_BODY_TOO_LARGE');
     }
 
     const requestId = normalizeRequestId(init.requestId);
     const reqAbortController = new AbortController();
     const externalSignal = init.signal && typeof init.signal === 'object' ? init.signal : null;
     if (externalSignal && externalSignal.aborted) {
-      return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
+      return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
     }
     let activeSignal = reqAbortController.signal;
     let onExternalAbort = null;
@@ -345,16 +358,16 @@ function createNetFetchBroker({
     try {
       while (true) {
         if (activeSignal && activeSignal.aborted) {
-          return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
+          return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
         }
         let plan = evaluateNetRequest(currentUrl, { method: currentMethod, headers: currentHeaders }, policy);
         if (!plan.ok) {
-          return { ok: false, reason: plan.reason };
+          return makeNetFailure(plan.reason);
         }
         if (redirectsUsed === 0) {
           initialChannel = plan.channel;
         } else if (plan.channel !== initialChannel) {
-          return { ok: false, status: 0, reason: 'ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN' };
+          return makeNetFailure('ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN', { status: 0 });
         }
 
         // Resolve & inject secretHeaders ONLY AFTER URL allowlist passes on hop 0
@@ -366,7 +379,7 @@ function createNetFetchBroker({
               : null;
           const secretRes = resolveSecretHeaders(rawSecretHeaders, lookupFnForPlugin);
           if (!secretRes.ok) {
-            return { ok: false, reason: secretRes.reason };
+            return makeNetFailure(secretRes.reason);
           }
           if (secretRes.injectedHeaderNames.length > 0) {
             for (let i = 0; i < secretRes.injectedHeaderNames.length; i += 1) {
@@ -382,7 +395,7 @@ function createNetFetchBroker({
             currentHeaders = mergedHeaders;
             plan = evaluateNetRequest(currentUrl, { method: currentMethod, headers: currentHeaders }, policy);
             if (!plan.ok) {
-              return { ok: false, reason: plan.reason };
+              return makeNetFailure(plan.reason);
             }
           }
         }
@@ -420,19 +433,16 @@ function createNetFetchBroker({
         }
 
         if (redirectsUsed >= plan.maxRedirects) {
-          return {
-            ok: false,
-            reason:
-              plan.channel === 'localLoopback'
-                ? 'ERR_NET_LOOPBACK_REDIRECT_FORBIDDEN'
-                : 'ERR_NET_TOO_MANY_REDIRECTS',
-            status: hop.status,
-          };
+          const redirReason =
+            plan.channel === 'localLoopback'
+              ? 'ERR_NET_LOOPBACK_REDIRECT_FORBIDDEN'
+              : 'ERR_NET_TOO_MANY_REDIRECTS';
+          return makeNetFailure(redirReason, { status: hop.status });
         }
 
         const nextParsed = URL.parse(hop.location, plan.url);
         if (!nextParsed) {
-          return { ok: false, reason: 'ERR_NET_INVALID_REDIRECT_URL' };
+          return makeNetFailure('ERR_NET_INVALID_REDIRECT_URL');
         }
         // BLK-07 + v3.3.0: Strip Authorization, API-key headers, and all injected secretHeaders on cross-host redirects
         if (nextParsed.hostname.toLowerCase() !== plan.hostname.toLowerCase()) {

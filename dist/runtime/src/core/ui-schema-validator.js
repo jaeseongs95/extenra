@@ -12,6 +12,8 @@
 
 // Capture JS primordials at module load so shared World 998 prototype tampering
 // cannot leak Object.prototype properties or break declarative UI predicate evaluation.
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
@@ -19,9 +21,19 @@ const _NumberIsNaN = Number.isNaN;
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _String = String;
 const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+
+function pushErrorSafe(errors, msg) {
+  const desc = _ObjectCreate(null);
+  desc.value = msg;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(errors, errors.length, desc);
+}
 
 const ALLOWED_UI_NODE_TYPES = _ObjectFreeze([
   'stack',
@@ -163,7 +175,7 @@ function evaluateUiCondition(cond, state, depth = 0) {
     return _ArrayIsArray(cond.in) && arrayIncludesSafe(cond.in, val);
   }
   if (_ObjectHasOwn(cond, 'truthy')) {
-    return Boolean(val) === cond.truthy;
+    return !!val === cond.truthy;
   }
   return false;
 }
@@ -184,60 +196,60 @@ function validateUiTree(tree) {
 
   function walk(node, depth, pathLabel) {
     if (!node || typeof node !== 'object' || _ArrayIsArray(node)) {
-      errors.push(`${pathLabel}: node must be an object`);
+      pushErrorSafe(errors, `${pathLabel}: node must be an object`);
       return;
     }
     nodeCount += 1;
     if (nodeCount > MAX_TREE_NODES) {
-      errors.push(`ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
+      pushErrorSafe(errors, `ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
       return;
     }
     if (depth > MAX_TREE_DEPTH) {
-      errors.push(`${pathLabel}: ERR_UI_TREE_MAX_DEPTH_EXCEEDED (${MAX_TREE_DEPTH})`);
+      pushErrorSafe(errors, `${pathLabel}: ERR_UI_TREE_MAX_DEPTH_EXCEEDED (${MAX_TREE_DEPTH})`);
       return;
     }
     if (typeof node.type !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, node.type)) {
-      errors.push(`${pathLabel}: unsupported node type "${String(node.type)}"`);
+      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(node.type)}"`);
       return;
     }
     if (node.id !== undefined) {
       if (typeof node.id !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, node.id)) {
-        errors.push(`${pathLabel}: invalid node id "${String(node.id)}"`);
+        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(node.id)}"`);
       } else if (_SetHas(seenIds, node.id)) {
-        errors.push(`${pathLabel}: duplicate node id "${node.id}"`);
+        pushErrorSafe(errors, `${pathLabel}: duplicate node id "${node.id}"`);
       } else {
         _SetAdd(seenIds, node.id);
       }
     }
     if (node.visibleWhen !== undefined) {
       const r = validateUiCondition(node.visibleWhen);
-      if (!r.ok) errors.push(`${pathLabel}.visibleWhen: ${r.reason}`);
+      if (!r.ok) pushErrorSafe(errors, `${pathLabel}.visibleWhen: ${r.reason}`);
     }
     if (node.disabledWhen !== undefined) {
       const r = validateUiCondition(node.disabledWhen);
-      if (!r.ok) errors.push(`${pathLabel}.disabledWhen: ${r.reason}`);
+      if (!r.ok) pushErrorSafe(errors, `${pathLabel}.disabledWhen: ${r.reason}`);
     }
     if (node.tooltip !== undefined && typeof node.tooltip !== 'string') {
-      errors.push(`${pathLabel}.tooltip: must be a string`);
+      pushErrorSafe(errors, `${pathLabel}.tooltip: must be a string`);
     }
     if (node.error !== undefined && node.error !== null && typeof node.error !== 'string') {
-      errors.push(`${pathLabel}.error: must be a string or null`);
+      pushErrorSafe(errors, `${pathLabel}.error: must be a string or null`);
     }
     if (node.type === 'select' || node.type === 'segmented' || node.type === 'tabs') {
       if (!_ArrayIsArray(node.options)) {
-        errors.push(`${pathLabel}: ${node.type} node requires options array`);
+        pushErrorSafe(errors, `${pathLabel}: ${node.type} node requires options array`);
       }
     }
     if (node.type === 'list') {
       if (node.items !== undefined && !_ArrayIsArray(node.items)) {
-        errors.push(`${pathLabel}: list node items must be an array`);
+        pushErrorSafe(errors, `${pathLabel}: list node items must be an array`);
       }
     }
     if (node.children !== undefined) {
       if (!_SetHas(CONTAINER_NODE_TYPES, node.type)) {
-        errors.push(`${pathLabel}: non-container node "${node.type}" cannot have children`);
+        pushErrorSafe(errors, `${pathLabel}: non-container node "${node.type}" cannot have children`);
       } else if (!_ArrayIsArray(node.children)) {
-        errors.push(`${pathLabel}: children must be an array`);
+        pushErrorSafe(errors, `${pathLabel}: children must be an array`);
       } else {
         for (let i = 0; i < node.children.length; i += 1) {
           walk(node.children[i], depth + 1, `${pathLabel}.children[${i}]`);

@@ -103,6 +103,7 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
     { id: '../../core/service-bus-policy.js', abs: path.join(coreDir, 'service-bus-policy.js') },
     { id: '../../core/net-policy.js', abs: path.join(coreDir, 'net-policy.js') },
     { id: '../../core/secrets-policy.js', abs: path.join(coreDir, 'secrets-policy.js') },
+    { id: '../../core/diagnostic-normalizer.js', abs: path.join(coreDir, 'diagnostic-normalizer.js') },
     { id: './promise-safe.js', abs: path.join(rendererDir, 'promise-safe.js') },
     { id: './ignore-guard.js', abs: path.join(rendererDir, 'ignore-guard.js') },
     { id: './style-manager.js', abs: path.join(rendererDir, 'style-manager.js') },

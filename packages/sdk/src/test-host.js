@@ -8,18 +8,38 @@
  * Tier 1/2/3 UI surfaces, status item delegation, and disposal without launching Electron.
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
-const { createRendererKernel } = require(path.resolve(__dirname, '..', '..', '..', 'src', 'runtime', 'renderer', 'kernel'));
+
+function loadMonorepoOrDist(monorepoParts, distFileName) {
+  const monoPath = path.resolve(__dirname, ...monorepoParts);
+  try {
+    const st = fs.lstatSync(monoPath);
+    if (st && !st.isSymbolicLink() && st.isFile()) {
+      return require(monoPath);
+    }
+  } catch (_err) {
+    // Fall back to standalone packaged SDK dist module.
+  }
+  return require(path.resolve(__dirname, '..', 'dist', distFileName));
+}
+
+const { createRendererKernel } = loadMonorepoOrDist(['..', '..', '..', 'src', 'runtime', 'renderer', 'kernel.js'], 'kernel-bundle.cjs');
 const {
   validateSecretKey,
   validateSecretValue,
   resolveSecretHeaders,
-} = require(path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'secrets-policy'));
+  findPlaintextSecretInObject,
+} = loadMonorepoOrDist(['..', '..', '..', 'src', 'core', 'secrets-policy.js'], 'secrets-policy.cjs');
 const {
   authorizePluginPortTarget,
   isValidPortNumber,
   sanitizePublicLeaseView,
-} = require(path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'port-allocation-policy'));
+} = loadMonorepoOrDist(['..', '..', '..', 'src', 'core', 'port-allocation-policy.js'], 'port-allocation-policy.cjs');
+const { normalizeHostDiagnostic } = loadMonorepoOrDist(
+  ['..', '..', '..', 'src', 'core', 'diagnostic-normalizer.js'],
+  'diagnostic-normalizer.cjs'
+);
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -387,6 +407,7 @@ function createTestHost({
   const scopeStore = new Map(Object.entries(configScopes || {}));
   const backupStore = new Map(); // scopeId -> Array<{ fileName, sizeBytes, modifiedAt, data }>
   const settingsStore = new Map(Object.entries(initialSettings || {}));
+  const settingsBindings = new Map(); // pluginId -> { rejectSecrets: boolean }
   const pluginUpdatesStore = new Map(Object.entries(updateState || {}));
   const pluginVersions = new Map();
   const pluginConfigScopeAccess = new Map(); // pluginId -> Map<scopeId, 'ro' | 'rw'>
@@ -450,7 +471,34 @@ function createTestHost({
     profileId: effectiveSurface === 'remote-web' ? 'sdk-test-remote-web' : 'sdk-test-desktop',
     setPortalClaim: () => ({ ok: true }),
     saveSettings: (pid, rawJson) => {
-      const parsed = JSON.parse(rawJson);
+      let parsed;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch (_parseErr) {
+        return Promise.resolve({
+          ok: false,
+          reason: 'ERR_SETTINGS_INVALID_JSON',
+          snapshot: null,
+          diagnostic: normalizeHostDiagnostic({ code: 'ERR_SETTINGS_INVALID_JSON' }),
+        });
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return Promise.resolve({
+          ok: false,
+          reason: 'ERR_SETTINGS_MUST_BE_OBJECT',
+          snapshot: null,
+          diagnostic: normalizeHostDiagnostic({ code: 'ERR_SETTINGS_MUST_BE_OBJECT' }),
+        });
+      }
+      const binding = settingsBindings.get(pid);
+      if (binding && binding.rejectSecrets === true && findPlaintextSecretInObject(parsed).found) {
+        return Promise.resolve({
+          ok: false,
+          reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+          snapshot: null,
+          diagnostic: normalizeHostDiagnostic({ code: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN' }),
+        });
+      }
       const snapshot = { status: 'ok', data: parsed };
       settingsStore.set(pid, snapshot);
       kernel.pushPluginSettings(pid, snapshot, hostToken);
@@ -840,6 +888,11 @@ function createTestHost({
       isolation: manifest.isolation || {},
     };
 
+    if (manifest.settingsBridge && isTrusted) {
+      settingsBindings.set(pluginId, {
+        rejectSecrets: manifest.settingsBridge.rejectSecrets === true,
+      });
+    }
     const secretsPerm = isTrusted && manifest.permissions && manifest.permissions.secrets ? manifest.permissions.secrets : null;
     if (secretsPerm) {
       secretsBindings.set(pluginId, {

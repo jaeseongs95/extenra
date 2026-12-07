@@ -26,6 +26,7 @@ const _URL = typeof URL === 'function' ? URL : null;
 const _urlGetters = _URL
   ? {
       href: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'href').get),
+      origin: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'origin').get),
       protocol: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'protocol').get),
       username: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'username').get),
       password: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'password').get),
@@ -52,9 +53,15 @@ const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWi
 const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
 const _StringIncludes = Function.prototype.call.bind(String.prototype.includes);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
+
+const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
 
 const MAX_FQDN_LENGTH = 253;
+const MAX_URL_LENGTH = 8192;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
@@ -90,6 +97,76 @@ const FORBIDDEN_REQUEST_HEADER_SET = new _Set(FORBIDDEN_REQUEST_HEADERS);
 
 const ALLOWED_METHODS = new _Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 
+/**
+ * Strict Pre-Parse URL syntax gate that rejects control characters (including `\\t`/`\\r`/`\\n`
+ * silently stripped by WHATWG URL), Bidi/zero-width characters, backslashes, raw authority `@`
+ * (including empty userinfo `https://@host`), `#fragment`, and pathname `;` matrix parameters
+ * (while preserving legitimate `;` inside query strings).
+ *
+ * @param {string} rawUrl
+ * @param {{ allowFragment?: boolean, allowMatrixParams?: boolean, allowBackslash?: boolean }} [options={}]
+ * @returns {{ ok: boolean, url?: string, reason?: string }}
+ */
+function validateRawUrlSyntax(
+  rawUrl,
+  { allowFragment = false, allowMatrixParams = false, allowBackslash = false } = {}
+) {
+  if (typeof rawUrl !== 'string') {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  if (rawUrl.length > MAX_URL_LENGTH) {
+    return { ok: false, reason: 'ERR_NET_URL_TOO_LONG' };
+  }
+  for (let i = 0; i < rawUrl.length; i += 1) {
+    const code = _StringCharCodeAt(rawUrl, i);
+    if (code <= 0x1f || code === 0x7f) {
+      return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+    }
+  }
+  const trimmed = _StringTrim(rawUrl);
+  if (!trimmed) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  if (_RegExpTest(FORBIDDEN_URL_BIDI_ZW_RE, trimmed)) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  }
+  if (!allowBackslash && _StringIndexOf(trimmed, '\\') !== -1) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  }
+  const hashIdx = _StringIndexOf(trimmed, '#');
+  if (!allowFragment && hashIdx !== -1) {
+    return { ok: false, reason: 'ERR_NET_URL_FRAGMENT_FORBIDDEN' };
+  }
+  const schemeEnd = _StringIndexOf(trimmed, '://');
+  if (schemeEnd === -1) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  const authStart = schemeEnd + 3;
+  let authEnd = trimmed.length;
+  for (let i = authStart; i < trimmed.length; i += 1) {
+    const c = _StringCharCodeAt(trimmed, i);
+    if (c === 0x2f || c === 0x3f || c === 0x23) {
+      authEnd = i;
+      break;
+    }
+  }
+  const rawAuthority = _StringSlice(trimmed, authStart, authEnd);
+  if (_StringIndexOf(rawAuthority, '@') !== -1) {
+    return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
+  }
+  if (!allowMatrixParams && authEnd < trimmed.length && _StringCharCodeAt(trimmed, authEnd) === 0x2f) {
+    const queryIdx = _StringIndexOf(trimmed, '?', authEnd);
+    let pathEnd = trimmed.length;
+    if (queryIdx !== -1 && queryIdx < pathEnd) pathEnd = queryIdx;
+    if (hashIdx !== -1 && hashIdx > authEnd && hashIdx < pathEnd) pathEnd = hashIdx;
+    const rawPathname = _StringSlice(trimmed, authEnd, pathEnd);
+    if (_StringIndexOf(rawPathname, ';') !== -1) {
+      return { ok: false, reason: 'ERR_NET_URL_MATRIX_FORBIDDEN' };
+    }
+  }
+  return { ok: true, url: trimmed };
+}
+
 function parseUrlSafe(rawStr) {
   if (!_URL) return null;
   let u;
@@ -100,6 +177,7 @@ function parseUrlSafe(rawStr) {
   }
   return {
     href: _urlGetters.href(u),
+    origin: _urlGetters.origin(u),
     protocol: _urlGetters.protocol(u),
     username: _urlGetters.username(u),
     password: _urlGetters.password(u),
@@ -231,12 +309,12 @@ function isPrivateOrReservedIp(rawIp) {
     return true;
   }
   // IPv4-mapped ::ffff:0:0/96, IPv4-compatible ::/96, RFC 2765 ::ffff:0:0:0/96, or NAT64 64:ff9b::/96
+  // Unconditionally blocked (v4.1.0 SSRF hardening) to eliminate dual-stack / NAT64 bypass vectors.
   const isV4Mapped = allZeroPrefix6 && (v6[5] === 0xffff || v6[5] === 0);
   const isV4Translated = v6[0] === 0 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0 && v6[4] === 0xffff && v6[5] === 0;
   const isNat64 = v6[0] === 0x0064 && v6[1] === 0xff9b && v6[2] === 0 && v6[3] === 0 && v6[4] === 0 && v6[5] === 0;
   if (isV4Mapped || isV4Translated || isNat64) {
-    const mappedOctets = [(v6[6] >> 8) & 0xff, v6[6] & 0xff, (v6[7] >> 8) & 0xff, v6[7] & 0xff];
-    return isPrivateOrReservedIpv4Octets(mappedOctets);
+    return true;
   }
   // RFC 8215 Local-Use NAT64 64:ff9b:1::/48
   if (v6[0] === 0x0064 && v6[1] === 0xff9b && v6[2] === 0x0001) return true;
@@ -384,10 +462,11 @@ function sanitizeNetHeaders(rawHeaders) {
  * @returns {Record<string, unknown>}
  */
 function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
-  if (typeof rawUrl !== 'string' || !_StringTrim(rawUrl)) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  const syntaxCheck = validateRawUrlSyntax(rawUrl);
+  if (!syntaxCheck.ok) {
+    return { ok: false, reason: syntaxCheck.reason };
   }
-  const parsed = parseUrlSafe(_StringTrim(rawUrl));
+  const parsed = parseUrlSafe(syntaxCheck.url);
   if (!parsed) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
@@ -487,7 +566,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     ok: true,
     channel: 'https',
     method,
-    url: parsed.href,
+    url: `${parsed.origin}${parsed.pathname}${parsed.search}`,
     hostname: rawHost,
     port: 443,
     protocol: 'https:',
@@ -506,6 +585,7 @@ module.exports = {
   MAX_LOOPBACK_REDIRECTS,
   FORBIDDEN_INTERNAL_SUFFIXES,
   FORBIDDEN_REQUEST_HEADERS,
+  validateRawUrlSyntax,
   normalizeHostName,
   isPublicFqdnHost,
   isPrivateOrReservedIp,

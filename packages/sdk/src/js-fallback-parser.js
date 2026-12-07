@@ -507,41 +507,98 @@ const NON_BINDING_KEYWORDS = new Set([
   'with',
 ]);
 
-function objectExprToPattern(node, allowMember) {
+function assertNoForbiddenArrowParamExpr(node, asyncFlag) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      assertNoForbiddenArrowParamExpr(node[i], asyncFlag);
+    }
+    return;
+  }
+  const type = node.type;
+  if (type === 'YieldExpression') {
+    throw new SyntaxError('Yield expression cannot be a default value');
+  }
+  if (type === 'AwaitExpression') {
+    throw new SyntaxError('Await expression cannot be a default value');
+  }
+  if (asyncFlag && type === 'Identifier' && node.name === 'await') {
+    throw new SyntaxError("Cannot use 'await' as identifier inside an async function");
+  }
+  // Do not descend into nested non-arrow functions/classes which establish their own yield/await context.
+  if (type === 'FunctionExpression' || type === 'FunctionDeclaration' || type === 'ClassExpression') {
+    return;
+  }
+  if (type === 'MemberExpression') {
+    assertNoForbiddenArrowParamExpr(node.object, asyncFlag);
+    if (node.computed) assertNoForbiddenArrowParamExpr(node.property, asyncFlag);
+    return;
+  }
+  if (type === 'Property') {
+    if (node.computed) assertNoForbiddenArrowParamExpr(node.key, asyncFlag);
+    assertNoForbiddenArrowParamExpr(node.value, asyncFlag);
+    return;
+  }
+  const keys = Object.keys(node);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === 'type') continue;
+    const child = node[k];
+    if (child && typeof child === 'object') {
+      assertNoForbiddenArrowParamExpr(child, asyncFlag);
+    }
+  }
+}
+
+function objectExprToPattern(node, allowMember, parenthesizedNodes) {
   return {
     type: 'ObjectPattern',
     properties: node.properties.map((p) => {
       if (p.type === 'SpreadElement') {
-        return { type: 'RestElement', argument: exprToPattern(p.argument, allowMember) };
+        return { type: 'RestElement', argument: exprToPattern(p.argument, allowMember, parenthesizedNodes) };
       }
       if (p.kind !== 'init' || p.method) {
         throw new SyntaxError('Invalid object destructuring pattern');
       }
-      return { ...p, value: exprToPattern(p.value, allowMember) };
+      return { ...p, value: exprToPattern(p.value, allowMember, parenthesizedNodes) };
     }),
   };
 }
 
-function exprToPattern(node, allowMember = true) {
+function exprToPattern(node, allowMember = true, parenthesizedNodes = null) {
+  if (!allowMember && parenthesizedNodes && parenthesizedNodes.has(node)) {
+    throw new SyntaxError('Parenthesized pattern');
+  }
   if (node.type === 'Identifier' || node.type === 'RestElement') return node;
   if (node.type === 'MemberExpression') {
     if (!allowMember) throw new SyntaxError('Invalid arrow function parameter');
     return node;
   }
   if (node.type === 'AssignmentPattern') {
-    return { type: 'AssignmentPattern', left: exprToPattern(node.left, allowMember), right: node.right };
+    return {
+      type: 'AssignmentPattern',
+      left: exprToPattern(node.left, allowMember, parenthesizedNodes),
+      right: node.right,
+    };
   }
   if (node.type === 'SpreadElement') {
-    return { type: 'RestElement', argument: exprToPattern(node.argument, allowMember) };
+    return { type: 'RestElement', argument: exprToPattern(node.argument, allowMember, parenthesizedNodes) };
   }
   if (node.type === 'AssignmentExpression' && node.operator === '=') {
-    return { type: 'AssignmentPattern', left: exprToPattern(node.left, allowMember), right: node.right };
+    return {
+      type: 'AssignmentPattern',
+      left: exprToPattern(node.left, allowMember, parenthesizedNodes),
+      right: node.right,
+    };
   }
   if (node.type === 'ArrayExpression') {
-    return { type: 'ArrayPattern', elements: node.elements.map((el) => (el ? exprToPattern(el, allowMember) : null)) };
+    return {
+      type: 'ArrayPattern',
+      elements: node.elements.map((el) => (el ? exprToPattern(el, allowMember, parenthesizedNodes) : null)),
+    };
   }
   if (node.type === 'ObjectExpression') {
-    return objectExprToPattern(node, allowMember);
+    return objectExprToPattern(node, allowMember, parenthesizedNodes);
   }
   throw new SyntaxError(`Invalid binding or assignment target: ${node.type}`);
 }
@@ -552,6 +609,7 @@ class FallbackJsParser {
     this.sourceType = sourceType;
     this.inAsync = sourceType === 'module';
     this.inGenerator = false;
+    this.parenthesizedNodes = new WeakSet();
     this.lex = new FallbackLexer(source);
   }
 
@@ -891,12 +949,16 @@ class FallbackJsParser {
     }
     this.expectPunct(')');
     if (this.isPunct('=>') && !this.lex.peek().lineBefore) {
-      return this.parseArrowBody(items.map((item) => exprToPattern(item, false)), asyncFlag, true);
+      const params = items.map((item) => exprToPattern(item, false, this.parenthesizedNodes));
+      assertNoForbiddenArrowParamExpr(params, asyncFlag);
+      return this.parseArrowBody(params, asyncFlag, true);
     }
     if (asyncFlag || hasSpread || trailingComma || items.length === 0) {
       throw new SyntaxError('Unexpected parenthesized expression');
     }
-    return items.length === 1 ? items[0] : { type: 'SequenceExpression', expressions: items };
+    const parenNode = items.length === 1 ? items[0] : { type: 'SequenceExpression', expressions: items };
+    this.parenthesizedNodes.add(parenNode);
+    return parenNode;
   }
 
   tryParseAsyncPrimary() {
@@ -911,6 +973,7 @@ class FallbackJsParser {
       this.lex.next();
       const param = this.parseIdentifierNode();
       if (this.isPunct('=>') && !this.lex.peek().lineBefore) {
+        assertNoForbiddenArrowParamExpr(param, true);
         return this.parseArrowBody([param], true, true);
       }
       this.lex.restore(snap);

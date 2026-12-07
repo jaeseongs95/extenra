@@ -17,6 +17,8 @@
 
 // Capture JS primordials at module load so shared World 998 prototype tampering
 // cannot leak Object.prototype properties or break declarative UI predicate evaluation.
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
@@ -24,9 +26,19 @@ const _NumberIsNaN = Number.isNaN;
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _String = String;
 const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+
+function pushErrorSafe(errors, msg) {
+  const desc = _ObjectCreate(null);
+  desc.value = msg;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(errors, errors.length, desc);
+}
 
 const ALLOWED_UI_NODE_TYPES = _ObjectFreeze([
   'stack',
@@ -168,7 +180,7 @@ function evaluateUiCondition(cond, state, depth = 0) {
     return _ArrayIsArray(cond.in) && arrayIncludesSafe(cond.in, val);
   }
   if (_ObjectHasOwn(cond, 'truthy')) {
-    return Boolean(val) === cond.truthy;
+    return !!val === cond.truthy;
   }
   return false;
 }
@@ -189,60 +201,60 @@ function validateUiTree(tree) {
 
   function walk(node, depth, pathLabel) {
     if (!node || typeof node !== 'object' || _ArrayIsArray(node)) {
-      errors.push(`${pathLabel}: node must be an object`);
+      pushErrorSafe(errors, `${pathLabel}: node must be an object`);
       return;
     }
     nodeCount += 1;
     if (nodeCount > MAX_TREE_NODES) {
-      errors.push(`ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
+      pushErrorSafe(errors, `ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
       return;
     }
     if (depth > MAX_TREE_DEPTH) {
-      errors.push(`${pathLabel}: ERR_UI_TREE_MAX_DEPTH_EXCEEDED (${MAX_TREE_DEPTH})`);
+      pushErrorSafe(errors, `${pathLabel}: ERR_UI_TREE_MAX_DEPTH_EXCEEDED (${MAX_TREE_DEPTH})`);
       return;
     }
     if (typeof node.type !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, node.type)) {
-      errors.push(`${pathLabel}: unsupported node type "${String(node.type)}"`);
+      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(node.type)}"`);
       return;
     }
     if (node.id !== undefined) {
       if (typeof node.id !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, node.id)) {
-        errors.push(`${pathLabel}: invalid node id "${String(node.id)}"`);
+        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(node.id)}"`);
       } else if (_SetHas(seenIds, node.id)) {
-        errors.push(`${pathLabel}: duplicate node id "${node.id}"`);
+        pushErrorSafe(errors, `${pathLabel}: duplicate node id "${node.id}"`);
       } else {
         _SetAdd(seenIds, node.id);
       }
     }
     if (node.visibleWhen !== undefined) {
       const r = validateUiCondition(node.visibleWhen);
-      if (!r.ok) errors.push(`${pathLabel}.visibleWhen: ${r.reason}`);
+      if (!r.ok) pushErrorSafe(errors, `${pathLabel}.visibleWhen: ${r.reason}`);
     }
     if (node.disabledWhen !== undefined) {
       const r = validateUiCondition(node.disabledWhen);
-      if (!r.ok) errors.push(`${pathLabel}.disabledWhen: ${r.reason}`);
+      if (!r.ok) pushErrorSafe(errors, `${pathLabel}.disabledWhen: ${r.reason}`);
     }
     if (node.tooltip !== undefined && typeof node.tooltip !== 'string') {
-      errors.push(`${pathLabel}.tooltip: must be a string`);
+      pushErrorSafe(errors, `${pathLabel}.tooltip: must be a string`);
     }
     if (node.error !== undefined && node.error !== null && typeof node.error !== 'string') {
-      errors.push(`${pathLabel}.error: must be a string or null`);
+      pushErrorSafe(errors, `${pathLabel}.error: must be a string or null`);
     }
     if (node.type === 'select' || node.type === 'segmented' || node.type === 'tabs') {
       if (!_ArrayIsArray(node.options)) {
-        errors.push(`${pathLabel}: ${node.type} node requires options array`);
+        pushErrorSafe(errors, `${pathLabel}: ${node.type} node requires options array`);
       }
     }
     if (node.type === 'list') {
       if (node.items !== undefined && !_ArrayIsArray(node.items)) {
-        errors.push(`${pathLabel}: list node items must be an array`);
+        pushErrorSafe(errors, `${pathLabel}: list node items must be an array`);
       }
     }
     if (node.children !== undefined) {
       if (!_SetHas(CONTAINER_NODE_TYPES, node.type)) {
-        errors.push(`${pathLabel}: non-container node "${node.type}" cannot have children`);
+        pushErrorSafe(errors, `${pathLabel}: non-container node "${node.type}" cannot have children`);
       } else if (!_ArrayIsArray(node.children)) {
-        errors.push(`${pathLabel}: children must be an array`);
+        pushErrorSafe(errors, `${pathLabel}: children must be an array`);
       } else {
         for (let i = 0; i < node.children.length; i += 1) {
           walk(node.children[i], depth + 1, `${pathLabel}.children[${i}]`);
@@ -572,6 +584,7 @@ const _URL = typeof URL === 'function' ? URL : null;
 const _urlGetters = _URL
   ? {
       href: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'href').get),
+      origin: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'origin').get),
       protocol: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'protocol').get),
       username: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'username').get),
       password: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'password').get),
@@ -598,9 +611,15 @@ const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWi
 const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
 const _StringIncludes = Function.prototype.call.bind(String.prototype.includes);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
+
+const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
 
 const MAX_FQDN_LENGTH = 253;
+const MAX_URL_LENGTH = 8192;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
@@ -636,6 +655,76 @@ const FORBIDDEN_REQUEST_HEADER_SET = new _Set(FORBIDDEN_REQUEST_HEADERS);
 
 const ALLOWED_METHODS = new _Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 
+/**
+ * Strict Pre-Parse URL syntax gate that rejects control characters (including `\\t`/`\\r`/`\\n`
+ * silently stripped by WHATWG URL), Bidi/zero-width characters, backslashes, raw authority `@`
+ * (including empty userinfo `https://@host`), `#fragment`, and pathname `;` matrix parameters
+ * (while preserving legitimate `;` inside query strings).
+ *
+ * @param {string} rawUrl
+ * @param {{ allowFragment?: boolean, allowMatrixParams?: boolean, allowBackslash?: boolean }} [options={}]
+ * @returns {{ ok: boolean, url?: string, reason?: string }}
+ */
+function validateRawUrlSyntax(
+  rawUrl,
+  { allowFragment = false, allowMatrixParams = false, allowBackslash = false } = {}
+) {
+  if (typeof rawUrl !== 'string') {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  if (rawUrl.length > MAX_URL_LENGTH) {
+    return { ok: false, reason: 'ERR_NET_URL_TOO_LONG' };
+  }
+  for (let i = 0; i < rawUrl.length; i += 1) {
+    const code = _StringCharCodeAt(rawUrl, i);
+    if (code <= 0x1f || code === 0x7f) {
+      return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+    }
+  }
+  const trimmed = _StringTrim(rawUrl);
+  if (!trimmed) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  if (_RegExpTest(FORBIDDEN_URL_BIDI_ZW_RE, trimmed)) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  }
+  if (!allowBackslash && _StringIndexOf(trimmed, '\\') !== -1) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  }
+  const hashIdx = _StringIndexOf(trimmed, '#');
+  if (!allowFragment && hashIdx !== -1) {
+    return { ok: false, reason: 'ERR_NET_URL_FRAGMENT_FORBIDDEN' };
+  }
+  const schemeEnd = _StringIndexOf(trimmed, '://');
+  if (schemeEnd === -1) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  const authStart = schemeEnd + 3;
+  let authEnd = trimmed.length;
+  for (let i = authStart; i < trimmed.length; i += 1) {
+    const c = _StringCharCodeAt(trimmed, i);
+    if (c === 0x2f || c === 0x3f || c === 0x23) {
+      authEnd = i;
+      break;
+    }
+  }
+  const rawAuthority = _StringSlice(trimmed, authStart, authEnd);
+  if (_StringIndexOf(rawAuthority, '@') !== -1) {
+    return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
+  }
+  if (!allowMatrixParams && authEnd < trimmed.length && _StringCharCodeAt(trimmed, authEnd) === 0x2f) {
+    const queryIdx = _StringIndexOf(trimmed, '?', authEnd);
+    let pathEnd = trimmed.length;
+    if (queryIdx !== -1 && queryIdx < pathEnd) pathEnd = queryIdx;
+    if (hashIdx !== -1 && hashIdx > authEnd && hashIdx < pathEnd) pathEnd = hashIdx;
+    const rawPathname = _StringSlice(trimmed, authEnd, pathEnd);
+    if (_StringIndexOf(rawPathname, ';') !== -1) {
+      return { ok: false, reason: 'ERR_NET_URL_MATRIX_FORBIDDEN' };
+    }
+  }
+  return { ok: true, url: trimmed };
+}
+
 function parseUrlSafe(rawStr) {
   if (!_URL) return null;
   let u;
@@ -646,6 +735,7 @@ function parseUrlSafe(rawStr) {
   }
   return {
     href: _urlGetters.href(u),
+    origin: _urlGetters.origin(u),
     protocol: _urlGetters.protocol(u),
     username: _urlGetters.username(u),
     password: _urlGetters.password(u),
@@ -777,12 +867,12 @@ function isPrivateOrReservedIp(rawIp) {
     return true;
   }
   // IPv4-mapped ::ffff:0:0/96, IPv4-compatible ::/96, RFC 2765 ::ffff:0:0:0/96, or NAT64 64:ff9b::/96
+  // Unconditionally blocked (v4.1.0 SSRF hardening) to eliminate dual-stack / NAT64 bypass vectors.
   const isV4Mapped = allZeroPrefix6 && (v6[5] === 0xffff || v6[5] === 0);
   const isV4Translated = v6[0] === 0 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0 && v6[4] === 0xffff && v6[5] === 0;
   const isNat64 = v6[0] === 0x0064 && v6[1] === 0xff9b && v6[2] === 0 && v6[3] === 0 && v6[4] === 0 && v6[5] === 0;
   if (isV4Mapped || isV4Translated || isNat64) {
-    const mappedOctets = [(v6[6] >> 8) & 0xff, v6[6] & 0xff, (v6[7] >> 8) & 0xff, v6[7] & 0xff];
-    return isPrivateOrReservedIpv4Octets(mappedOctets);
+    return true;
   }
   // RFC 8215 Local-Use NAT64 64:ff9b:1::/48
   if (v6[0] === 0x0064 && v6[1] === 0xff9b && v6[2] === 0x0001) return true;
@@ -930,10 +1020,11 @@ function sanitizeNetHeaders(rawHeaders) {
  * @returns {Record<string, unknown>}
  */
 function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
-  if (typeof rawUrl !== 'string' || !_StringTrim(rawUrl)) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  const syntaxCheck = validateRawUrlSyntax(rawUrl);
+  if (!syntaxCheck.ok) {
+    return { ok: false, reason: syntaxCheck.reason };
   }
-  const parsed = parseUrlSafe(_StringTrim(rawUrl));
+  const parsed = parseUrlSafe(syntaxCheck.url);
   if (!parsed) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
@@ -1033,7 +1124,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     ok: true,
     channel: 'https',
     method,
-    url: parsed.href,
+    url: `${parsed.origin}${parsed.pathname}${parsed.search}`,
     hostname: rawHost,
     port: 443,
     protocol: 'https:',
@@ -1052,6 +1143,7 @@ module.exports = {
   MAX_LOOPBACK_REDIRECTS,
   FORBIDDEN_INTERNAL_SUFFIXES,
   FORBIDDEN_REQUEST_HEADERS,
+  validateRawUrlSyntax,
   normalizeHostName,
   isPublicFqdnHost,
   isPrivateOrReservedIp,
@@ -1066,23 +1158,41 @@ module.exports = {
 'use strict';
 
 /**
- * Pure vendor- & runtime-neutral Secrets Storage & Header Injection Policy (v3.3.0 — SOLID #0).
+ * Pure vendor- & runtime-neutral Secrets Storage, Header Injection & Settings Plaintext Guard (v4.1.0 — SOLID #0).
  *
  * ZERO Node.js built-in imports, ZERO vendor literals.
- *
- * Enforces:
- * 1. Strict key validation (`SECRET_KEY_RE`, prototype-pollution rejection).
- * 2. Bounded secret values (`MAX_SINGLE_SECRET_VALUE_BYTES = 8192`, non-empty, NUL-free).
- * 3. Trusted-only `permissions.secrets` gating (`maxKeys`, `maxBytes`, `allowRead` opt-in).
- * 4. Structured `secretHeaders` validation & resolution for host-side `net.fetch` injection,
- *    blocking forbidden/hop-by-hop/host-reserved headers and CR/LF/NUL header injection.
- * 5. Cross-host redirect sensitive header strip list (`SENSITIVE_REDIRECT_STRIP_HEADERS`).
+ * Captures all required primordials at module load so shared-realm prototype tampering
+ * (e.g., `RegExp.prototype.test`, `Object.prototype` setters, `Array.prototype.push`, `Set.prototype.has`)
+ * cannot exfiltrate `allowRead: false` secrets or bypass header/settings validation.
  */
+
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
+const _ArrayIsArray = Array.isArray;
+const _Set = Set;
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _NumberIsInteger = Number.isInteger;
+const _String = String;
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _TextEncoder = typeof TextEncoder === 'function' ? TextEncoder : null;
+const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(_TextEncoder.prototype.encode) : null;
+const _sharedTextEncoder = _TextEncoder ? new _TextEncoder() : null;
 
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
-const FORBIDDEN_SECRET_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const FORBIDDEN_SECRET_REQUEST_HEADERS = Object.freeze([
+const HEADER_CTRL_RE = /[\r\n\0]/;
+const FORBIDDEN_SECRET_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
   'host',
@@ -1093,6 +1203,7 @@ const FORBIDDEN_SECRET_REQUEST_HEADERS = Object.freeze([
   'x-forwarded-host',
   'x-real-ip',
 ]);
+const FORBIDDEN_SECRET_REQUEST_HEADER_SET = new _Set(FORBIDDEN_SECRET_REQUEST_HEADERS);
 
 const DEFAULT_MAX_SECRET_KEYS = 32;
 const MAX_SECRET_KEYS_LIMIT = 64;
@@ -1103,7 +1214,7 @@ const MAX_SINGLE_SECRET_VALUE_BYTES = 8192;
 const MAX_SECRET_HEADERS_PER_REQUEST = 8;
 const MAX_SECRET_HEADER_AFFIX_LEN = 64;
 
-const SENSITIVE_REDIRECT_STRIP_HEADERS = Object.freeze([
+const SENSITIVE_REDIRECT_STRIP_HEADERS = _ObjectFreeze([
   'authorization',
   'proxy-authorization',
   'x-api-key',
@@ -1114,6 +1225,188 @@ const SENSITIVE_REDIRECT_STRIP_HEADERS = Object.freeze([
   'x-secret',
 ]);
 
+// Normalized (lowercase, stripped '_' and '-') exact secret key allowlist-free block set.
+// Deliberately excludes benign config names such as `maxTokens`, `cacheKey`, `publicKey`, `instanceId`.
+const NORMALIZED_SECRET_FIELD_LIST = _ObjectFreeze([
+  'apikey',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'authtoken',
+  'clientsecret',
+  'secretkey',
+  'privatekey',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'token',
+  'bearertoken',
+  'authorization',
+  'proxyauthorization',
+  'xapikey',
+  'xauthtoken',
+  'xaccesstoken',
+  'signingsecret',
+  'webhooksecret',
+  'sessiontoken',
+  'sessionsecret',
+  'csrftoken',
+  'leasetoken',
+  'sidecartoken',
+  'masterkey',
+  'encryptionkey',
+]);
+const NORMALIZED_SECRET_FIELD_SET = new _Set(NORMALIZED_SECRET_FIELD_LIST);
+
+const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
+const PLAINTEXT_KNOWN_TOKEN_RE =
+  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
+const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{8,512})/i;
+const PLAINTEXT_QUERY_SECRET_RE =
+  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])([^&#\s"'<>]{4,512})/i;
+
+function defineHeaderProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
+
+function isSentinelMaskValue(raw) {
+  if (!raw) return true;
+  if (raw === 'REDACTED' || raw === '[REDACTED]' || raw === 'REDACTED:REDACTED' || raw === '[REDACTED]:[REDACTED]') {
+    return true;
+  }
+  if (raw.length >= 4) {
+    let allBullets = true;
+    for (let i = 0; i < raw.length; i += 1) {
+      if (_StringCharCodeAt(raw, i) !== 0x2022) {
+        allBullets = false;
+        break;
+      }
+    }
+    if (allBullets) return true;
+  }
+  return false;
+}
+
+function normalizeFieldNameForSecretCheck(rawKey) {
+  const lower = _StringToLowerCase(_String(rawKey || ''));
+  let out = '';
+  for (let i = 0; i < lower.length; i += 1) {
+    const c = _StringCharCodeAt(lower, i);
+    if (c === 0x5f || c === 0x2d) continue; // '_' or '-'
+    out += _StringSlice(lower, i, i + 1);
+  }
+  return out;
+}
+
+function hasEmbeddedUrlUserinfo(str) {
+  let schemeIdx = _StringIndexOf(str, '://');
+  while (schemeIdx !== -1) {
+    const authStart = schemeIdx + 3;
+    let authEnd = authStart;
+    let atIdx = -1;
+    while (authEnd < str.length) {
+      const c = _StringCharCodeAt(str, authEnd);
+      if (c <= 0x20 || c === 0x2f || c === 0x3f || c === 0x23 || c === 0x5c) break;
+      if (c === 0x40) atIdx = authEnd;
+      authEnd += 1;
+    }
+    if (atIdx > authStart) {
+      const userinfo = _StringSlice(str, authStart, atIdx);
+      if (!isSentinelMaskValue(userinfo)) return true;
+    }
+    schemeIdx = _StringIndexOf(str, '://', authEnd);
+  }
+  return false;
+}
+
+function containsPlaintextSecretSignature(str) {
+  if (typeof str !== 'string' || str.length < 8) return false;
+  const trimmed = _StringTrim(str);
+  if (!trimmed || isSentinelMaskValue(trimmed)) return false;
+  if (_RegExpTest(PLAINTEXT_PEM_RE, trimmed)) return true;
+  if (_RegExpTest(PLAINTEXT_KNOWN_TOKEN_RE, trimmed)) return true;
+  if (_RegExpTest(PLAINTEXT_JWT_RE, trimmed)) return true;
+  const authMatch = _RegExpExec(PLAINTEXT_AUTH_SCHEME_RE, trimmed);
+  if (authMatch && !isSentinelMaskValue(authMatch[1])) return true;
+  if (hasEmbeddedUrlUserinfo(trimmed)) return true;
+  const queryMatch = _RegExpExec(PLAINTEXT_QUERY_SECRET_RE, trimmed);
+  if (queryMatch && !isSentinelMaskValue(queryMatch[1])) return true;
+  return false;
+}
+
+/**
+ * Recursively inspects a JSON-compatible settings object for plaintext secret fields or
+ * embedded secret token signatures without mutating or leaking the secret value.
+ *
+ * @param {unknown} data
+ * @param {{ maxDepth?: number }} [options={}]
+ * @returns {{ found: boolean, path: string | null, reason: string | null }}
+ */
+function findPlaintextSecretInObject(data, { maxDepth = 32 } = {}) {
+  const depthLimit = _NumberIsInteger(maxDepth) && maxDepth > 0 ? maxDepth : 32;
+  const visited = [];
+
+  function walk(node, currentPath, depth) {
+    if (node === null || node === undefined) return null;
+    if (typeof node === 'string') {
+      if (containsPlaintextSecretSignature(node)) {
+        return currentPath || '$';
+      }
+      return null;
+    }
+    if (typeof node !== 'object') return null;
+    if (depth > depthLimit) return null;
+    for (let vi = 0; vi < visited.length; vi += 1) {
+      if (visited[vi] === node) return null;
+    }
+    visited[visited.length] = node;
+
+    if (_ArrayIsArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        const hit = walk(node[i], `${currentPath}[${i}]`, depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    const keys = _ObjectKeys(node);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      const val = node[k];
+      const normKey = normalizeFieldNameForSecretCheck(k);
+      if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
+        if (typeof val === 'string') {
+          const trimmed = _StringTrim(val);
+          if (trimmed && !isSentinelMaskValue(trimmed)) {
+            return nextPath;
+          }
+        }
+      }
+      const hit = walk(val, nextPath, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  const hitPath = walk(data, '', 0);
+  if (hitPath) {
+    return {
+      found: true,
+      path: hitPath,
+      reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+    };
+  }
+  return { found: false, path: null, reason: null };
+}
+
 /**
  * Computes the UTF-8 byte length of a string across Node.js and browser runtimes.
  *
@@ -1121,16 +1414,16 @@ const SENSITIVE_REDIRECT_STRIP_HEADERS = Object.freeze([
  * @returns {number}
  */
 function utf8ByteLength(str) {
-  const s = String(str || '');
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(s).length;
+  const s = _String(str || '');
+  if (_sharedTextEncoder && _TextEncoderEncode) {
+    return _TextEncoderEncode(_sharedTextEncoder, s).length;
   }
   if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
     return Buffer.byteLength(s, 'utf8');
   }
   let bytes = 0;
   for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
+    const code = _StringCharCodeAt(s, i);
     if (code < 0x80) bytes += 1;
     else if (code < 0x800) bytes += 2;
     else if (code >= 0xd800 && code <= 0xdbff) {
@@ -1151,8 +1444,8 @@ function validateSecretKey(rawKey) {
   if (typeof rawKey !== 'string') {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
-  const key = rawKey.trim();
-  if (!key || FORBIDDEN_SECRET_KEYS.has(key) || !SECRET_KEY_RE.test(key)) {
+  const key = _StringTrim(rawKey);
+  if (!key || _SetHas(FORBIDDEN_SECRET_KEYS, key) || !_RegExpTest(SECRET_KEY_RE, key)) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
   return { ok: true, key };
@@ -1172,7 +1465,7 @@ function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALU
   if (rawValue.length === 0) {
     return { ok: false, reason: 'ERR_SECRETS_EMPTY_VALUE' };
   }
-  if (rawValue.indexOf('\0') !== -1) {
+  if (_StringIndexOf(rawValue, '\0') !== -1) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_VALUE' };
   }
   const byteLength = utf8ByteLength(rawValue);
@@ -1199,7 +1492,7 @@ function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } =
       allowRead: false,
     };
   }
-  if (typeof secretsPerm !== 'object' || Array.isArray(secretsPerm)) {
+  if (typeof secretsPerm !== 'object' || _ArrayIsArray(secretsPerm)) {
     return {
       ok: false,
       reason: 'ERR_INVALID_SECRETS_PERMISSIONS',
@@ -1217,8 +1510,8 @@ function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } =
   const errors = [];
   let maxKeys = DEFAULT_MAX_SECRET_KEYS;
   if (secretsPerm.maxKeys !== undefined) {
-    if (!Number.isInteger(secretsPerm.maxKeys) || secretsPerm.maxKeys < 1 || secretsPerm.maxKeys > MAX_SECRET_KEYS_LIMIT) {
-      errors.push(`permissions.secrets.maxKeys must be an integer between 1 and ${MAX_SECRET_KEYS_LIMIT}`);
+    if (!_NumberIsInteger(secretsPerm.maxKeys) || secretsPerm.maxKeys < 1 || secretsPerm.maxKeys > MAX_SECRET_KEYS_LIMIT) {
+      errors[errors.length] = `permissions.secrets.maxKeys must be an integer between 1 and ${MAX_SECRET_KEYS_LIMIT}`;
     } else {
       maxKeys = secretsPerm.maxKeys;
     }
@@ -1227,13 +1520,12 @@ function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } =
   let maxBytes = DEFAULT_MAX_SECRET_BYTES;
   if (secretsPerm.maxBytes !== undefined) {
     if (
-      !Number.isInteger(secretsPerm.maxBytes) ||
+      !_NumberIsInteger(secretsPerm.maxBytes) ||
       secretsPerm.maxBytes < MIN_MAX_SECRET_BYTES ||
       secretsPerm.maxBytes > MAX_SECRET_BYTES_LIMIT
     ) {
-      errors.push(
-        `permissions.secrets.maxBytes must be an integer between ${MIN_MAX_SECRET_BYTES} and ${MAX_SECRET_BYTES_LIMIT}`
-      );
+      errors[errors.length] =
+        `permissions.secrets.maxBytes must be an integer between ${MIN_MAX_SECRET_BYTES} and ${MAX_SECRET_BYTES_LIMIT}`;
     } else {
       maxBytes = secretsPerm.maxBytes;
     }
@@ -1242,7 +1534,7 @@ function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } =
   let allowRead = false;
   if (secretsPerm.allowRead !== undefined) {
     if (typeof secretsPerm.allowRead !== 'boolean') {
-      errors.push('permissions.secrets.allowRead must be a boolean');
+      errors[errors.length] = 'permissions.secrets.allowRead must be a boolean';
     } else {
       allowRead = secretsPerm.allowRead;
     }
@@ -1263,9 +1555,13 @@ function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } =
 
 function isForbiddenSecretHeaderName(lowerName) {
   if (!lowerName) return true;
-  if (FORBIDDEN_SECRET_KEYS.has(lowerName)) return true;
-  if (FORBIDDEN_SECRET_REQUEST_HEADERS.includes(lowerName)) return true;
-  if (lowerName.startsWith('sec-fetch-') || lowerName.startsWith('proxy-') || lowerName.startsWith('x-addon-host-')) {
+  if (_SetHas(FORBIDDEN_SECRET_KEYS, lowerName)) return true;
+  if (_SetHas(FORBIDDEN_SECRET_REQUEST_HEADER_SET, lowerName)) return true;
+  if (
+    _StringStartsWith(lowerName, 'sec-fetch-') ||
+    _StringStartsWith(lowerName, 'proxy-') ||
+    _StringStartsWith(lowerName, 'x-addon-host-')
+  ) {
     return true;
   }
   return false;
@@ -1281,27 +1577,27 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
   if (rawSecretHeaders === null || rawSecretHeaders === undefined) {
     return { ok: true, entries: [] };
   }
-  if (typeof rawSecretHeaders !== 'object' || Array.isArray(rawSecretHeaders)) {
+  if (typeof rawSecretHeaders !== 'object' || _ArrayIsArray(rawSecretHeaders)) {
     return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADERS' };
   }
 
-  const keys = Object.keys(rawSecretHeaders);
+  const keys = _ObjectKeys(rawSecretHeaders);
   if (keys.length > MAX_SECRET_HEADERS_PER_REQUEST) {
     return { ok: false, reason: 'ERR_NET_TOO_MANY_SECRET_HEADERS' };
   }
 
   const entries = [];
-  const seenLower = new Set();
+  const seenLower = new _Set();
   for (let i = 0; i < keys.length; i += 1) {
-    const rawHeaderName = String(keys[i] || '').trim();
-    const lower = rawHeaderName.toLowerCase();
-    if (!rawHeaderName || !HEADER_NAME_RE.test(rawHeaderName) || isForbiddenSecretHeaderName(lower)) {
+    const rawHeaderName = _StringTrim(_String(keys[i] || ''));
+    const lower = _StringToLowerCase(rawHeaderName);
+    if (!rawHeaderName || !_RegExpTest(HEADER_NAME_RE, rawHeaderName) || isForbiddenSecretHeaderName(lower)) {
       return { ok: false, reason: `ERR_NET_SECRET_HEADER_FORBIDDEN:${rawHeaderName || 'empty'}` };
     }
-    if (seenLower.has(lower)) {
+    if (_SetHas(seenLower, lower)) {
       return { ok: false, reason: `ERR_NET_SECRET_HEADER_DUPLICATE:${lower}` };
     }
-    seenLower.add(lower);
+    _SetAdd(seenLower, lower);
 
     const spec = rawSecretHeaders[keys[i]];
     let secretKeyRaw;
@@ -1309,16 +1605,16 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
     let suffix = '';
     if (typeof spec === 'string') {
       secretKeyRaw = spec;
-    } else if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+    } else if (spec && typeof spec === 'object' && !_ArrayIsArray(spec)) {
       secretKeyRaw = spec.secretKey;
       if (spec.prefix !== undefined) {
-        if (typeof spec.prefix !== 'string' || spec.prefix.length > MAX_SECRET_HEADER_AFFIX_LEN || /[\r\n\0]/.test(spec.prefix)) {
+        if (typeof spec.prefix !== 'string' || spec.prefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, spec.prefix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_PREFIX' };
         }
         prefix = spec.prefix;
       }
       if (spec.suffix !== undefined) {
-        if (typeof spec.suffix !== 'string' || spec.suffix.length > MAX_SECRET_HEADER_AFFIX_LEN || /[\r\n\0]/.test(spec.suffix)) {
+        if (typeof spec.suffix !== 'string' || spec.suffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, spec.suffix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_SUFFIX' };
         }
         suffix = spec.suffix;
@@ -1332,13 +1628,13 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
       return { ok: false, reason: keyCheck.reason };
     }
 
-    entries.push({
+    entries[entries.length] = {
       headerName: rawHeaderName,
       lowerName: lower,
       secretKey: keyCheck.key,
       prefix,
       suffix,
-    });
+    };
   }
 
   return { ok: true, entries };
@@ -1346,6 +1642,8 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
 
 /**
  * Resolves `secretHeaders` specifications into concrete outbound HTTP header values via an injected secret lookup function.
+ * Uses null-prototype header maps and primordial property definitions so `Object.prototype` setters and
+ * `RegExp.prototype.test` tampering in shared realms cannot intercept resolved secret values.
  *
  * @param {Record<string, unknown> | null | undefined} rawSecretHeaders
  * @param {(secretKey: string) => { ok: boolean, value?: string, reason?: string } | null | undefined} lookupFn
@@ -1354,16 +1652,16 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
 function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   const specRes = normalizeSecretHeadersSpec(rawSecretHeaders);
   if (!specRes.ok) {
-    return { ok: false, reason: specRes.reason, headers: {}, injectedHeaderNames: [] };
+    return { ok: false, reason: specRes.reason, headers: _ObjectCreate(null), injectedHeaderNames: [] };
   }
   if (specRes.entries.length === 0) {
-    return { ok: true, reason: null, headers: {}, injectedHeaderNames: [] };
+    return { ok: true, reason: null, headers: _ObjectCreate(null), injectedHeaderNames: [] };
   }
   if (typeof lookupFn !== 'function') {
-    return { ok: false, reason: 'ERR_SECRETS_NOT_DECLARED', headers: {}, injectedHeaderNames: [] };
+    return { ok: false, reason: 'ERR_SECRETS_NOT_DECLARED', headers: _ObjectCreate(null), injectedHeaderNames: [] };
   }
 
-  const headers = {};
+  const headers = _ObjectCreate(null);
   const injectedHeaderNames = [];
   for (let i = 0; i < specRes.entries.length; i += 1) {
     const entry = specRes.entries[i];
@@ -1372,20 +1670,20 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
       return {
         ok: false,
         reason: (lookupRes && lookupRes.reason) || `ERR_SECRET_NOT_FOUND:${entry.secretKey}`,
-        headers: {},
+        headers: _ObjectCreate(null),
         injectedHeaderNames: [],
       };
     }
-    if (/[\r\n\0]/.test(lookupRes.value)) {
+    if (_RegExpTest(HEADER_CTRL_RE, lookupRes.value)) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',
-        headers: {},
+        headers: _ObjectCreate(null),
         injectedHeaderNames: [],
       };
     }
-    headers[entry.headerName] = `${entry.prefix}${lookupRes.value}${entry.suffix}`;
-    injectedHeaderNames.push(entry.lowerName);
+    defineHeaderProp(headers, entry.headerName, `${entry.prefix}${lookupRes.value}${entry.suffix}`);
+    injectedHeaderNames[injectedHeaderNames.length] = entry.lowerName;
   }
 
   return { ok: true, reason: null, headers, injectedHeaderNames };
@@ -1403,12 +1701,648 @@ module.exports = {
   MAX_SINGLE_SECRET_VALUE_BYTES,
   MAX_SECRET_HEADERS_PER_REQUEST,
   SENSITIVE_REDIRECT_STRIP_HEADERS,
+  NORMALIZED_SECRET_FIELD_SET,
+  findPlaintextSecretInObject,
   utf8ByteLength,
   validateSecretKey,
   validateSecretValue,
   validateSecretsPermissions,
   normalizeSecretHeadersSpec,
   resolveSecretHeaders,
+};
+
+  },
+  "../../core/diagnostic-normalizer.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Vendor-Independent Zero-Dependency Structured Host Diagnostic Normalizer (v4.1.0 — SOLID #0).
+ *
+ * Enforces Fail-Closed Allowlist error classification across Desktop Main, Desktop Isolated
+ * World 998, and Remote Web without Node built-ins or external dependencies.
+ * Captures all required primordial references at module load time so shared-realm prototype
+ * tampering cannot leak raw text or hijack returned properties.
+ */
+
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = Object.hasOwn;
+const _String = String;
+const _Number = Number;
+const _NumberIsInteger = Number.isInteger;
+const _MathMin = Math.min;
+const _MathMax = Math.max;
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringToUpperCase = Function.prototype.call.bind(String.prototype.toUpperCase);
+const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+
+const STRICT_DIAGNOSTIC_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const HTTP_STATUS_IN_CODE_RE = /_HTTP_([1-5][0-9]{2})$/;
+const RAW_HTTP_STATUS_RE = /\b(?:http[ \t]+status|status(?:[ \t]+code)?|http)(?:[ \t]*[:=][ \t]*|[ \t]+)([45][0-9]{2})\b/i;
+
+const RAW_AUTH_HINT_RE = /\b(?:unauthorized|unauthenticated|auth(?:entication|orization)?\s+required|oauth|invalid_token|token\s+expired|access\s+denied|forbidden)\b/i;
+const RAW_RATE_LIMIT_RE = /\b(?:rate\s*limit(?:ed)?|too\s+many\s+requests|quota\s+exceeded)\b/i;
+const RAW_TIMEOUT_RE = /\b(?:timed?\s*out|etimedout|deadline\s+exceeded|abort(?:ed|error))\b/i;
+const RAW_NETWORK_RE = /\b(?:econnrefused|econnreset|enotfound|eai_again|ehostunreach|enetunreach|epipe|fetch\s+failed|network\s+error|socket\s+hang\s+up|dns|tls|certificate|connect(?:ion)?\s+(?:refused|reset|failed|closed))\b/i;
+const RAW_PROCESS_RE = /\b(?:enoent|eacces|eperm|spawn|exited|crashed|process\s+(?:closed|terminated|unavailable)|not\s+running)\b/i;
+const RAW_VALIDATION_RE = /\b(?:invalid\s+(?:json|config|argument|request|url|parameter)|syntaxerror|bad\s+request|malformed|unprocessable)\b/i;
+const RAW_UPSTREAM_RE = /\b(?:internal\s+server\s+error|service\s+unavailable|bad\s+gateway|gateway\s+timeout|upstream)\b/i;
+
+const DEFAULT_FALLBACK_CODE = 'ERR_UNKNOWN';
+const DEFAULT_MAX_SUMMARY_LENGTH = 160;
+const MIN_SUMMARY_LENGTH = 32;
+const MAX_SUMMARY_LENGTH = 240;
+const MAX_INSPECT_TEXT_LEN = 4096;
+
+const DIAGNOSTIC_CATEGORIES = _ObjectFreeze([
+  'auth',
+  'network',
+  'timeout',
+  'validation',
+  'permission',
+  'conflict',
+  'filesystem',
+  'unavailable',
+  'rate_limit',
+  'internal',
+]);
+
+const CATEGORY_MAP = _ObjectCreate(null);
+for (let i = 0; i < DIAGNOSTIC_CATEGORIES.length; i += 1) {
+  CATEGORY_MAP[DIAGNOSTIC_CATEGORIES[i]] = true;
+}
+
+/**
+ * @typedef {'auth' | 'network' | 'timeout' | 'validation' | 'permission' | 'conflict' | 'filesystem' | 'unavailable' | 'rate_limit' | 'internal'} HostDiagnosticCategory
+ */
+
+/**
+ * @typedef {object} HostDiagnostic
+ * @property {string} code
+ * @property {HostDiagnosticCategory} category
+ * @property {number | null} httpStatus
+ * @property {boolean} retryable
+ * @property {string} safeSummary
+ */
+
+/**
+ * @typedef {object} SanitizedError
+ * @property {string} code
+ * @property {string} reason
+ * @property {HostDiagnosticCategory} category
+ * @property {number | null} httpStatus
+ * @property {boolean} retryable
+ * @property {string} safeSummary
+ */
+
+function defineDataProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = false;
+  desc.configurable = false;
+  _ObjectDefineProperty(target, key, desc);
+}
+
+function makeMeta(category, retryable, safeSummary) {
+  const m = _ObjectCreate(null);
+  m.category = category;
+  m.retryable = retryable;
+  m.safeSummary = safeSummary;
+  return _ObjectFreeze(m);
+}
+
+const CATEGORY_DEFAULT_SUMMARY = _ObjectCreate(null);
+CATEGORY_DEFAULT_SUMMARY.auth = 'Authentication is required or credentials were rejected.';
+CATEGORY_DEFAULT_SUMMARY.network = 'Network request failed.';
+CATEGORY_DEFAULT_SUMMARY.timeout = 'The operation timed out or was aborted.';
+CATEGORY_DEFAULT_SUMMARY.validation = 'The request or input did not pass validation.';
+CATEGORY_DEFAULT_SUMMARY.permission = 'The operation is not permitted by host policy.';
+CATEGORY_DEFAULT_SUMMARY.conflict = 'A state or version conflict prevented completion.';
+CATEGORY_DEFAULT_SUMMARY.filesystem = 'A host filesystem operation failed.';
+CATEGORY_DEFAULT_SUMMARY.unavailable = 'The requested host capability or service is unavailable.';
+CATEGORY_DEFAULT_SUMMARY.rate_limit = 'Rate limit exceeded. Retry later.';
+CATEGORY_DEFAULT_SUMMARY.internal = 'An internal host error occurred.';
+
+const EXACT_CODE_CATALOG = _ObjectCreate(null);
+// Auth / OAuth / Trust
+EXACT_CODE_CATALOG.ERR_AUTH_REQUIRED = makeMeta('auth', false, 'Authentication is required.');
+EXACT_CODE_CATALOG.ERR_MCP_AUTH_REQUIRED = makeMeta('auth', false, 'Authentication required for this server.');
+EXACT_CODE_CATALOG.ERR_OAUTH_URL_MISSING = makeMeta('auth', false, 'OAuth sign-in URL was not provided by the host.');
+EXACT_CODE_CATALOG.ERR_OAUTH_INVALID_URL = makeMeta('validation', false, 'OAuth sign-in URL failed host URL validation.');
+EXACT_CODE_CATALOG.ERR_REMOTE_AUTH_REQUIRED = makeMeta('auth', false, 'Remote host bridge authentication is required.');
+EXACT_CODE_CATALOG.ERR_REMOTE_PAIRING_REQUIRED = makeMeta('auth', false, 'Remote host bridge pairing is required.');
+EXACT_CODE_CATALOG.ERR_REMOTE_TOKEN_INVALID = makeMeta('auth', false, 'Remote host bridge token is invalid or expired.');
+
+// Network / SSRF / Timeout
+EXACT_CODE_CATALOG.ERR_NET_ABORTED = makeMeta('timeout', true, 'Network request was aborted.');
+EXACT_CODE_CATALOG.ERR_NET_TIMEOUT = makeMeta('timeout', true, 'Network request timed out.');
+EXACT_CODE_CATALOG.ERR_TIMEOUT = makeMeta('timeout', true, 'Operation timed out.');
+EXACT_CODE_CATALOG.ERR_NET_DNS_RESOLUTION_FAILED = makeMeta('network', true, 'DNS lookup failed for the target host.');
+EXACT_CODE_CATALOG.ERR_NET_DNS_NO_RECORDS = makeMeta('network', true, 'DNS lookup returned no usable IP addresses.');
+EXACT_CODE_CATALOG.ERR_NET_PRIVATE_IP_BLOCKED = makeMeta('permission', false, 'Target resolved to a blocked private or reserved IP address.');
+EXACT_CODE_CATALOG.ERR_NET_RESPONSE_TOO_LARGE = makeMeta('validation', false, 'Network response exceeded the host size limit.');
+EXACT_CODE_CATALOG.ERR_NET_REQUEST_BODY_TOO_LARGE = makeMeta('validation', false, 'Network request body exceeded the host size limit.');
+EXACT_CODE_CATALOG.ERR_NET_RESPONSE_ERROR = makeMeta('network', true, 'Network response stream failed.');
+EXACT_CODE_CATALOG.ERR_NET_REQUEST_FAILED = makeMeta('network', true, 'Network request could not be completed.');
+EXACT_CODE_CATALOG.ERR_NET_NOT_DECLARED = makeMeta('permission', false, 'Network permission is not declared in the addon manifest.');
+EXACT_CODE_CATALOG.ERR_NET_UNAVAILABLE = makeMeta('unavailable', true, 'Host network broker is unavailable.');
+EXACT_CODE_CATALOG.ERR_NET_HOST_FORBIDDEN = makeMeta('permission', false, 'Target host is blocked by host security policy.');
+EXACT_CODE_CATALOG.ERR_NET_HOST_NOT_ALLOWED = makeMeta('permission', false, 'Target host is not in the addon allowlist.');
+EXACT_CODE_CATALOG.ERR_NET_METHOD_FORBIDDEN = makeMeta('permission', false, 'HTTP method is not allowed by host network policy.');
+EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_NOT_ALLOWED = makeMeta('permission', false, 'Loopback port is not allowed by the addon manifest.');
+EXACT_CODE_CATALOG.ERR_NET_REDIRECT_FORBIDDEN = makeMeta('permission', false, 'HTTP redirect target was blocked by host policy.');
+EXACT_CODE_CATALOG.ERR_NET_REDIRECT_LIMIT = makeMeta('network', false, 'Maximum number of HTTP redirects exceeded.');
+EXACT_CODE_CATALOG.ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE = makeMeta('permission', false, 'Cross-origin redirect with sensitive headers was blocked.');
+EXACT_CODE_CATALOG.ERR_NET_INVALID_URL = makeMeta('validation', false, 'Request URL failed strict host URL validation.');
+EXACT_CODE_CATALOG.ERR_NET_URL_SYNTAX_FORBIDDEN = makeMeta('validation', false, 'Request URL contains forbidden syntax or control characters.');
+EXACT_CODE_CATALOG.ERR_NET_URL_USERINFO_FORBIDDEN = makeMeta('validation', false, 'Embedded credentials in URLs are not allowed.');
+EXACT_CODE_CATALOG.ERR_NET_URL_FRAGMENT_FORBIDDEN = makeMeta('validation', false, 'URL fragments are not allowed in brokered requests.');
+EXACT_CODE_CATALOG.ERR_NET_URL_MATRIX_FORBIDDEN = makeMeta('validation', false, 'Matrix path parameters are not allowed in brokered requests.');
+EXACT_CODE_CATALOG.ERR_MCP_CONNECTION_FAILED = makeMeta('network', true, 'Failed to connect to the server.');
+EXACT_CODE_CATALOG.ERR_MCP_TIMEOUT = makeMeta('timeout', true, 'Server request timed out.');
+EXACT_CODE_CATALOG.ERR_MCP_RATE_LIMITED = makeMeta('rate_limit', true, 'Server rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG.ERR_MCP_PROCESS_UNAVAILABLE = makeMeta('unavailable', true, 'Server process is unavailable.');
+EXACT_CODE_CATALOG.ERR_MCP_PROTOCOL_ERROR = makeMeta('validation', false, 'Server configuration or protocol error.');
+EXACT_CODE_CATALOG.ERR_MCP_UPSTREAM_UNAVAILABLE = makeMeta('unavailable', true, 'Upstream server is temporarily unavailable.');
+EXACT_CODE_CATALOG.ERR_MCP_RUNTIME_ERROR = makeMeta('internal', false, 'Server reported a runtime error.');
+
+// Config Bridge
+EXACT_CODE_CATALOG.ERR_CONFIG_CORRUPT_DESKTOP_RECOVERY_REQUIRED = makeMeta(
+  'validation',
+  false,
+  'Configuration file is corrupt and must be recovered in the Desktop application.'
+);
+EXACT_CODE_CATALOG.ERR_CONFIG_CAS_CONFLICT = makeMeta('conflict', true, 'Configuration changed concurrently. Reload and retry.');
+EXACT_CODE_CATALOG.ERR_CONFIG_LOCK_BUSY = makeMeta('conflict', true, 'Configuration lock is currently busy. Retry shortly.');
+EXACT_CODE_CATALOG.ERR_CONFIG_INVALID_JSON = makeMeta('validation', false, 'Configuration file does not contain valid JSON.');
+EXACT_CODE_CATALOG.ERR_CONFIG_MUST_BE_OBJECT = makeMeta('validation', false, 'Configuration root value must be a JSON object.');
+EXACT_CODE_CATALOG.ERR_CONFIG_UNSAFE_PROTO_KEY = makeMeta('validation', false, 'Configuration contains forbidden prototype keys.');
+EXACT_CODE_CATALOG.ERR_CONFIG_HARDLINK_FORBIDDEN = makeMeta('permission', false, 'Hardlinked configuration files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SYMLINK_FORBIDDEN = makeMeta('permission', false, 'Symlinked configuration files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN = makeMeta('permission', false, 'Symlinked parent directories are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_READ_ONLY = makeMeta('permission', false, 'Configuration scope is read-only.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_NOT_DECLARED = makeMeta('permission', false, 'Configuration scope is not declared in the addon manifest.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_NOT_SUPPORTED = makeMeta('unavailable', false, 'Configuration scope is not supported by this host.');
+EXACT_CODE_CATALOG.ERR_CONFIG_BRIDGE_UNAVAILABLE = makeMeta('unavailable', true, 'Host configuration bridge is unavailable.');
+EXACT_CODE_CATALOG.ERR_CONFIG_ACTION_NOT_SUPPORTED = makeMeta('unavailable', false, 'Requested configuration action is not supported.');
+EXACT_CODE_CATALOG.ERR_CONFIG_ACTION_FAILED = makeMeta('internal', true, 'Configuration action failed.');
+EXACT_CODE_CATALOG.ERR_CONFIG_NO_BACKUPS_AVAILABLE = makeMeta('filesystem', false, 'No configuration backups are available.');
+EXACT_CODE_CATALOG.ERR_CONFIG_FILE_TOO_LARGE = makeMeta('validation', false, 'Configuration file exceeds the maximum allowed byte limit.');
+
+// Settings Bridge
+EXACT_CODE_CATALOG.ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN = makeMeta(
+  'permission',
+  false,
+  'Plaintext secrets are forbidden in settingsBridge payloads.'
+);
+EXACT_CODE_CATALOG.ERR_SETTINGS_UNSAFE_PROTO_KEY = makeMeta('validation', false, 'Settings payload contains forbidden prototype keys.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_HARDLINK_FORBIDDEN = makeMeta('permission', false, 'Hardlinked settings files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_SYMLINK_FORBIDDEN = makeMeta('permission', false, 'Symlinked settings files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_FILE_TOO_LARGE = makeMeta('validation', false, 'Settings file exceeds the maximum allowed byte limit.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_BRIDGE_UNAVAILABLE = makeMeta('unavailable', true, 'Host settings bridge is unavailable.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_SAVE_UNAVAILABLE = makeMeta('unavailable', true, 'Host settings save operation is unavailable.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_WRITE_FAILED = makeMeta('filesystem', true, 'Failed to write settings file.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_READ_FAILED = makeMeta('filesystem', true, 'Failed to read settings file.');
+
+// Secrets / Ports / Updates / Remote / Host Dialog
+EXACT_CODE_CATALOG.ERR_SECRETS_READ_NOT_ALLOWED = makeMeta('permission', false, 'Reading secret values is disallowed by addon manifest policy.');
+EXACT_CODE_CATALOG.ERR_SECRETS_NOT_DECLARED = makeMeta('permission', false, 'Secrets permission is not declared in the addon manifest.');
+EXACT_CODE_CATALOG.ERR_SECRETS_UNAVAILABLE = makeMeta('unavailable', true, 'Host secrets store is unavailable.');
+EXACT_CODE_CATALOG.ERR_PORT_ROTATE_COOLDOWN = makeMeta('rate_limit', true, 'Port rotation is cooling down. Retry shortly.');
+EXACT_CODE_CATALOG.ERR_PORT_TARGET_NOT_ALLOWED = makeMeta('permission', false, 'Loopback port target is not permitted by the addon manifest.');
+EXACT_CODE_CATALOG.ERR_UPDATE_DESKTOP_ONLY = makeMeta('unavailable', false, 'Self-updates are only available on the Desktop host.');
+EXACT_CODE_CATALOG.ERR_UPDATE_USER_GESTURE_REQUIRED = makeMeta('permission', false, 'A direct user gesture is required to request an update.');
+EXACT_CODE_CATALOG.ERR_UPDATE_STATUS_FAILED = makeMeta('unavailable', true, 'Failed to retrieve update status.');
+EXACT_CODE_CATALOG.ERR_UPDATE_CHECK_FAILED = makeMeta('network', true, 'Failed to check for updates.');
+EXACT_CODE_CATALOG.ERR_PLUGIN_UPDATE_FAILED = makeMeta('internal', true, 'Addon update operation failed.');
+EXACT_CODE_CATALOG.ERR_UPDATE_RATE_LIMITED = makeMeta('rate_limit', true, 'Update check rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG.ERR_REMOTE_HOST_DISPOSED = makeMeta('unavailable', false, 'Remote host bridge has been disposed.');
+EXACT_CODE_CATALOG.ERR_REMOTE_HOST_NOT_CONNECTED = makeMeta('unavailable', true, 'Remote host bridge is not connected.');
+EXACT_CODE_CATALOG.ERR_REMOTE_REQUEST_FAILED = makeMeta('network', true, 'Remote host bridge request failed.');
+EXACT_CODE_CATALOG.ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE = makeMeta('unavailable', false, 'Host bridge pairing dialog is unavailable.');
+EXACT_CODE_CATALOG.ERR_HOST_BRIDGE_DIALOG_FAILED = makeMeta('internal', false, 'Failed to open host bridge dialog.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_TIMEOUT = makeMeta('timeout', true, 'Host configuration refresh timed out.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_REQUEST_FAILED = makeMeta('network', true, 'Host configuration refresh request failed.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_UNSUPPORTED = makeMeta('unavailable', false, 'Host configuration refresh is not supported for this scope.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_LS_UNAVAILABLE = makeMeta('unavailable', true, 'Host language server endpoint is unavailable.');
+EXACT_CODE_CATALOG.ERR_RATE_LIMITED = makeMeta('rate_limit', true, 'Rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG.ERR_PERMISSION_DENIED = makeMeta('permission', false, 'Permission denied.');
+EXACT_CODE_CATALOG.ERR_CONFLICT = makeMeta('conflict', true, 'Resource conflict occurred.');
+EXACT_CODE_CATALOG.ERR_INVALID_REQUEST = makeMeta('validation', false, 'Request parameters are invalid.');
+EXACT_CODE_CATALOG.ERR_SERVICE_UNAVAILABLE = makeMeta('unavailable', true, 'Service is temporarily unavailable.');
+EXACT_CODE_CATALOG.ERR_UNKNOWN = makeMeta('internal', false, 'An unexpected host error occurred.');
+
+const SYS_ERR_CODE_MAP = _ObjectCreate(null);
+SYS_ERR_CODE_MAP.ECONNREFUSED = 'ERR_NET_CONNECTION_REFUSED';
+SYS_ERR_CODE_MAP.ECONNRESET = 'ERR_NET_CONNECTION_RESET';
+SYS_ERR_CODE_MAP.ENOTFOUND = 'ERR_NET_DNS_RESOLUTION_FAILED';
+SYS_ERR_CODE_MAP.EAI_AGAIN = 'ERR_NET_DNS_RESOLUTION_FAILED';
+SYS_ERR_CODE_MAP.ETIMEDOUT = 'ERR_NET_TIMEOUT';
+SYS_ERR_CODE_MAP.EHOSTUNREACH = 'ERR_NET_REQUEST_FAILED';
+SYS_ERR_CODE_MAP.ENETUNREACH = 'ERR_NET_REQUEST_FAILED';
+SYS_ERR_CODE_MAP.EPIPE = 'ERR_NET_REQUEST_FAILED';
+SYS_ERR_CODE_MAP.ABORT_ERR = 'ERR_NET_ABORTED';
+SYS_ERR_CODE_MAP.ENOENT = 'ERR_FS_NOT_FOUND';
+SYS_ERR_CODE_MAP.EACCES = 'ERR_FS_PERMISSION_DENIED';
+SYS_ERR_CODE_MAP.EPERM = 'ERR_FS_PERMISSION_DENIED';
+SYS_ERR_CODE_MAP.EEXIST = 'ERR_FS_ALREADY_EXISTS';
+SYS_ERR_CODE_MAP.ENOSPC = 'ERR_FS_NO_SPACE';
+SYS_ERR_CODE_MAP.EMFILE = 'ERR_FS_TOO_MANY_OPEN_FILES';
+
+function clampSummaryLength(raw) {
+  if (!_NumberIsInteger(raw)) return DEFAULT_MAX_SUMMARY_LENGTH;
+  return _MathMax(MIN_SUMMARY_LENGTH, _MathMin(MAX_SUMMARY_LENGTH, raw));
+}
+
+function normalizeHttpStatus(raw) {
+  if (raw === null || raw === undefined) return null;
+  const n = _Number(raw);
+  if (_NumberIsInteger(n) && n >= 100 && n <= 599) return n;
+  return null;
+}
+
+/**
+ * Checks whether a value is a strict closed diagnostic code (`/^[A-Z][A-Z0-9_]{1,63}$/`).
+ *
+ * @param {unknown} code
+ * @returns {boolean}
+ */
+function isStrictDiagnosticCode(code) {
+  return typeof code === 'string' && _RegExpTest(STRICT_DIAGNOSTIC_CODE_RE, code);
+}
+
+/**
+ * Extracts a strict closed base reason code, stripping any dynamic `:suffix` payload.
+ *
+ * @param {unknown} reason
+ * @returns {string | null}
+ */
+function extractBaseReasonCode(reason) {
+  if (typeof reason !== 'string') return null;
+  const trimmed = _StringTrim(reason);
+  if (!trimmed) return null;
+  const colonIdx = _StringIndexOf(trimmed, ':');
+  const candidate = colonIdx > 0 ? _StringSlice(trimmed, 0, colonIdx) : trimmed;
+  if (_RegExpTest(STRICT_DIAGNOSTIC_CODE_RE, candidate)) {
+    return candidate;
+  }
+  return null;
+}
+
+function classifyByHttpStatus(status) {
+  if (status === 401) return { code: 'ERR_AUTH_REQUIRED', category: 'auth', retryable: false };
+  if (status === 403) return { code: 'ERR_PERMISSION_DENIED', category: 'permission', retryable: false };
+  if (status === 408 || status === 504) return { code: 'ERR_TIMEOUT', category: 'timeout', retryable: true };
+  if (status === 409 || status === 412) return { code: 'ERR_CONFLICT', category: 'conflict', retryable: true };
+  if (status === 429) return { code: 'ERR_RATE_LIMITED', category: 'rate_limit', retryable: true };
+  if (status >= 400 && status < 500) return { code: 'ERR_INVALID_REQUEST', category: 'validation', retryable: false };
+  if (status >= 500 && status <= 599) return { code: 'ERR_SERVICE_UNAVAILABLE', category: 'unavailable', retryable: true };
+  return null;
+}
+
+function inferMetaFromCode(code, httpStatus) {
+  if (_ObjectHasOwn(EXACT_CODE_CATALOG, code)) {
+    return EXACT_CODE_CATALOG[code];
+  }
+  if (httpStatus !== null) {
+    const byStatus = classifyByHttpStatus(httpStatus);
+    if (byStatus) {
+      return makeMeta(byStatus.category, byStatus.retryable, CATEGORY_DEFAULT_SUMMARY[byStatus.category]);
+    }
+  }
+  if (_StringIndexOf(code, 'TIMEOUT') !== -1 || _StringIndexOf(code, 'ABORTED') !== -1) {
+    return makeMeta('timeout', true, CATEGORY_DEFAULT_SUMMARY.timeout);
+  }
+  if (_StringIndexOf(code, 'RATE_LIMIT') !== -1 || _StringIndexOf(code, 'COOLDOWN') !== -1) {
+    return makeMeta('rate_limit', true, CATEGORY_DEFAULT_SUMMARY.rate_limit);
+  }
+  if (_StringIndexOf(code, 'AUTH') !== -1 || _StringIndexOf(code, 'TOKEN') !== -1 || _StringIndexOf(code, 'PAIRING') !== -1) {
+    return makeMeta('auth', false, CATEGORY_DEFAULT_SUMMARY.auth);
+  }
+  if (_StringIndexOf(code, 'CONFLICT') !== -1 || _StringIndexOf(code, 'BUSY') !== -1 || _StringIndexOf(code, 'LOCK') !== -1) {
+    return makeMeta('conflict', true, CATEGORY_DEFAULT_SUMMARY.conflict);
+  }
+  if (
+    _StringIndexOf(code, 'FORBIDDEN') !== -1 ||
+    _StringIndexOf(code, 'DENIED') !== -1 ||
+    _StringIndexOf(code, 'NOT_ALLOWED') !== -1 ||
+    _StringIndexOf(code, 'NOT_DECLARED') !== -1 ||
+    _StringIndexOf(code, 'READ_ONLY') !== -1 ||
+    _StringIndexOf(code, 'SYMLINK') !== -1 ||
+    _StringIndexOf(code, 'HARDLINK') !== -1 ||
+    _StringIndexOf(code, 'TRUST') !== -1 ||
+    _StringIndexOf(code, 'UNTRUSTED') !== -1 ||
+    _StringIndexOf(code, 'GESTURE') !== -1
+  ) {
+    return makeMeta('permission', false, CATEGORY_DEFAULT_SUMMARY.permission);
+  }
+  if (
+    _StringIndexOf(code, 'INVALID') !== -1 ||
+    _StringIndexOf(code, 'TOO_LARGE') !== -1 ||
+    _StringIndexOf(code, 'PROTO_KEY') !== -1 ||
+    _StringIndexOf(code, 'MUST_BE_') !== -1 ||
+    _StringIndexOf(code, 'MISSING') !== -1 ||
+    _StringIndexOf(code, 'MALFORMED') !== -1 ||
+    _StringIndexOf(code, 'CHECKSUM') !== -1 ||
+    _StringIndexOf(code, 'DIGEST') !== -1 ||
+    _StringIndexOf(code, 'SCHEMA') !== -1
+  ) {
+    return makeMeta('validation', false, CATEGORY_DEFAULT_SUMMARY.validation);
+  }
+  if (
+    _StringIndexOf(code, 'UNAVAILABLE') !== -1 ||
+    _StringIndexOf(code, 'UNSUPPORTED') !== -1 ||
+    _StringIndexOf(code, 'NOT_SUPPORTED') !== -1 ||
+    _StringIndexOf(code, 'DISPOSED') !== -1 ||
+    _StringIndexOf(code, 'NOT_CONNECTED') !== -1 ||
+    _StringIndexOf(code, 'DESKTOP_ONLY') !== -1 ||
+    _StringIndexOf(code, 'NOT_FOUND') !== -1
+  ) {
+    return makeMeta('unavailable', true, CATEGORY_DEFAULT_SUMMARY.unavailable);
+  }
+  if (
+    _StringStartsWith(code, 'ERR_FS_') ||
+    _StringIndexOf(code, 'WRITE_FAILED') !== -1 ||
+    _StringIndexOf(code, 'READ_FAILED') !== -1 ||
+    _StringIndexOf(code, 'STAT_FAILED') !== -1 ||
+    _StringIndexOf(code, 'REALPATH') !== -1 ||
+    _StringIndexOf(code, 'BACKUP') !== -1
+  ) {
+    return makeMeta('filesystem', true, CATEGORY_DEFAULT_SUMMARY.filesystem);
+  }
+  if (_StringStartsWith(code, 'ERR_NET_') || _StringIndexOf(code, 'REQUEST_FAILED') !== -1 || _StringIndexOf(code, 'REMOTE_') !== -1) {
+    return makeMeta('network', true, CATEGORY_DEFAULT_SUMMARY.network);
+  }
+  return makeMeta('internal', false, CATEGORY_DEFAULT_SUMMARY.internal);
+}
+
+function buildFrozenDiagnostic(code, category, httpStatus, retryable, safeSummary, maxSummaryLength) {
+  const validCat = typeof category === 'string' && CATEGORY_MAP[category] ? category : 'internal';
+  const rawSummary = typeof safeSummary === 'string' && safeSummary ? safeSummary : CATEGORY_DEFAULT_SUMMARY[validCat];
+  const clampedSummary = rawSummary.length > maxSummaryLength ? _StringSlice(rawSummary, 0, maxSummaryLength) : rawSummary;
+  const out = {};
+  defineDataProp(out, 'code', code);
+  defineDataProp(out, 'category', validCat);
+  defineDataProp(out, 'httpStatus', httpStatus);
+  defineDataProp(out, 'retryable', Boolean(retryable));
+  defineDataProp(out, 'safeSummary', clampedSummary);
+  return _ObjectFreeze(out);
+}
+
+function resolveFallbackCode(opts) {
+  if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'fallbackCode')) {
+    const candidate = opts.fallbackCode;
+    if (isStrictDiagnosticCode(candidate)) return candidate;
+  }
+  return DEFAULT_FALLBACK_CODE;
+}
+
+function resolveMaxSummaryLen(opts) {
+  if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'maxSummaryLength')) {
+    return clampSummaryLength(opts.maxSummaryLength);
+  }
+  return DEFAULT_MAX_SUMMARY_LENGTH;
+}
+
+/**
+ * Normalizes a host reason string, structured diagnostic, or error into a frozen `HostDiagnostic`
+ * containing strictly closed allowlisted codes and summaries (zero raw text echo).
+ *
+ * @param {unknown} input
+ * @param {{ fallbackCode?: string, maxSummaryLength?: number, httpStatus?: number | null }} [opts]
+ * @returns {HostDiagnostic}
+ */
+function normalizeHostDiagnostic(input, opts) {
+  const fallbackCode = resolveFallbackCode(opts);
+  const maxSummaryLength = resolveMaxSummaryLen(opts);
+  let explicitHttpStatus =
+    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'httpStatus')
+      ? normalizeHttpStatus(opts.httpStatus)
+      : null;
+
+  let code = null;
+  let explicitCategory = null;
+  let explicitRetryable = null;
+
+  if (typeof input === 'string') {
+    code = extractBaseReasonCode(input);
+  } else if (input && typeof input === 'object') {
+    if (_ObjectHasOwn(input, 'httpStatus') && explicitHttpStatus === null) {
+      explicitHttpStatus = normalizeHttpStatus(input.httpStatus);
+    }
+    if (_ObjectHasOwn(input, 'status') && explicitHttpStatus === null) {
+      explicitHttpStatus = normalizeHttpStatus(input.status);
+    }
+    if (_ObjectHasOwn(input, 'statusCode') && explicitHttpStatus === null) {
+      explicitHttpStatus = normalizeHttpStatus(input.statusCode);
+    }
+
+    if (_ObjectHasOwn(input, 'code') && typeof input.code === 'string') {
+      const upper = _StringToUpperCase(_StringTrim(input.code));
+      if (_ObjectHasOwn(SYS_ERR_CODE_MAP, upper)) {
+        code = SYS_ERR_CODE_MAP[upper];
+      } else {
+        code = extractBaseReasonCode(input.code);
+      }
+    }
+    if (!code && _ObjectHasOwn(input, 'reason') && typeof input.reason === 'string') {
+      code = extractBaseReasonCode(input.reason);
+    }
+    if (!code && _ObjectHasOwn(input, 'name') && typeof input.name === 'string') {
+      if (input.name === 'AbortError') code = 'ERR_NET_ABORTED';
+      else if (input.name === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
+    }
+    if (!code && _ObjectHasOwn(input, 'message') && typeof input.message === 'string') {
+      const candidate = extractBaseReasonCode(input.message);
+      if (candidate && (_StringStartsWith(candidate, 'ERR_') || _ObjectHasOwn(EXACT_CODE_CATALOG, candidate))) {
+        code = candidate;
+      }
+    }
+    if (_ObjectHasOwn(input, 'category') && typeof input.category === 'string' && CATEGORY_MAP[input.category]) {
+      explicitCategory = input.category;
+    }
+    if (_ObjectHasOwn(input, 'retryable') && typeof input.retryable === 'boolean') {
+      explicitRetryable = input.retryable;
+    }
+  }
+
+  if (code && explicitHttpStatus === null) {
+    const httpMatch = _RegExpExec(HTTP_STATUS_IN_CODE_RE, code);
+    if (httpMatch) {
+      explicitHttpStatus = normalizeHttpStatus(_Number(httpMatch[1]));
+    }
+  }
+
+  if (!code && explicitHttpStatus !== null) {
+    const byStatus = classifyByHttpStatus(explicitHttpStatus);
+    if (byStatus) {
+      code = byStatus.code;
+    }
+  }
+
+  const finalCode = code || fallbackCode;
+  const meta = inferMetaFromCode(finalCode, explicitHttpStatus);
+  const finalCategory = explicitCategory || meta.category;
+  const finalRetryable = explicitRetryable !== null ? explicitRetryable : meta.retryable;
+
+  return buildFrozenDiagnostic(
+    finalCode,
+    finalCategory,
+    explicitHttpStatus,
+    finalRetryable,
+    meta.safeSummary,
+    maxSummaryLength
+  );
+}
+
+/**
+ * Fail-Closed Allowlist error normalizer for `ctx.security.sanitizeError(err, opts?)`.
+ * Never echoes raw free-text error messages, secrets, URLs, or local paths.
+ *
+ * @param {unknown} err
+ * @param {{ fallbackCode?: string, maxSummaryLength?: number }} [opts]
+ * @returns {SanitizedError}
+ */
+function sanitizeError(err, opts) {
+  let target = err;
+  if (err && typeof err === 'object' && _ObjectHasOwn(err, 'diagnostic') && err.diagnostic && typeof err.diagnostic === 'object') {
+    target = err.diagnostic;
+  }
+  const diag = normalizeHostDiagnostic(target, opts);
+  const out = {};
+  defineDataProp(out, 'code', diag.code);
+  defineDataProp(out, 'reason', diag.code);
+  defineDataProp(out, 'category', diag.category);
+  defineDataProp(out, 'httpStatus', diag.httpStatus);
+  defineDataProp(out, 'retryable', diag.retryable);
+  defineDataProp(out, 'safeSummary', diag.safeSummary);
+  return _ObjectFreeze(out);
+}
+
+/**
+ * Classifies untrusted raw host/runtime error text (e.g., server state error strings) into a
+ * strictly allowlisted `HostDiagnostic` without echoing any substring of the raw text.
+ *
+ * @param {unknown} rawText
+ * @param {{ fallbackCode?: string, maxSummaryLength?: number }} [opts]
+ * @returns {HostDiagnostic | null}
+ */
+function classifyRawRuntimeError(rawText, opts) {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = _StringTrim(rawText);
+  if (!trimmed) return null;
+  const bounded = trimmed.length > MAX_INSPECT_TEXT_LEN ? _StringSlice(trimmed, 0, MAX_INSPECT_TEXT_LEN) : trimmed;
+  const maxSummaryLength = resolveMaxSummaryLen(opts);
+  const fallbackCode =
+    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'fallbackCode') && isStrictDiagnosticCode(opts.fallbackCode)
+      ? opts.fallbackCode
+      : 'ERR_MCP_RUNTIME_ERROR';
+
+  // If raw text is already a pure strict ERR_* code, normalize directly.
+  const exactCode = extractBaseReasonCode(bounded);
+  if (exactCode && _StringStartsWith(exactCode, 'ERR_')) {
+    return normalizeHostDiagnostic(exactCode, { fallbackCode, maxSummaryLength });
+  }
+
+  let detectedHttp = null;
+  const httpMatch = _RegExpExec(RAW_HTTP_STATUS_RE, bounded);
+  if (httpMatch) {
+    detectedHttp = normalizeHttpStatus(_Number(httpMatch[1]));
+  }
+
+  if (_RegExpTest(RAW_AUTH_HINT_RE, bounded) || detectedHttp === 401 || detectedHttp === 403) {
+    return normalizeHostDiagnostic('ERR_MCP_AUTH_REQUIRED', {
+      httpStatus: detectedHttp === 401 || detectedHttp === 403 ? detectedHttp : null,
+      maxSummaryLength,
+    });
+  }
+  if (_RegExpTest(RAW_RATE_LIMIT_RE, bounded) || detectedHttp === 429) {
+    return normalizeHostDiagnostic('ERR_MCP_RATE_LIMITED', {
+      httpStatus: detectedHttp === 429 ? 429 : null,
+      maxSummaryLength,
+    });
+  }
+  if (_RegExpTest(RAW_TIMEOUT_RE, bounded) || detectedHttp === 504 || detectedHttp === 408) {
+    return normalizeHostDiagnostic('ERR_MCP_TIMEOUT', {
+      httpStatus: detectedHttp === 504 || detectedHttp === 408 ? detectedHttp : null,
+      maxSummaryLength,
+    });
+  }
+  if (_RegExpTest(RAW_NETWORK_RE, bounded)) {
+    return normalizeHostDiagnostic('ERR_MCP_CONNECTION_FAILED', {
+      httpStatus: detectedHttp,
+      maxSummaryLength,
+    });
+  }
+  if (_RegExpTest(RAW_UPSTREAM_RE, bounded) || (detectedHttp !== null && detectedHttp >= 500)) {
+    return normalizeHostDiagnostic('ERR_MCP_UPSTREAM_UNAVAILABLE', {
+      httpStatus: detectedHttp,
+      maxSummaryLength,
+    });
+  }
+  if (_RegExpTest(RAW_PROCESS_RE, bounded)) {
+    return normalizeHostDiagnostic('ERR_MCP_PROCESS_UNAVAILABLE', {
+      httpStatus: detectedHttp,
+      maxSummaryLength,
+    });
+  }
+  if (_RegExpTest(RAW_VALIDATION_RE, bounded) || detectedHttp === 400 || detectedHttp === 422) {
+    return normalizeHostDiagnostic('ERR_MCP_PROTOCOL_ERROR', {
+      httpStatus: detectedHttp === 400 || detectedHttp === 422 ? detectedHttp : null,
+      maxSummaryLength,
+    });
+  }
+
+  return normalizeHostDiagnostic(fallbackCode, {
+    httpStatus: detectedHttp,
+    maxSummaryLength,
+  });
+}
+
+/**
+ * Produces a freshly constructed, deeply frozen `HostDiagnostic` copy safe to return across
+ * untrusted renderer realms, or `null` when input is nullish.
+ *
+ * @param {unknown} diag
+ * @param {{ fallbackCode?: string, maxSummaryLength?: number }} [opts]
+ * @returns {HostDiagnostic | null}
+ */
+function deepFreezeDiagnostic(diag, opts) {
+  if (diag === null || diag === undefined) return null;
+  return normalizeHostDiagnostic(diag, opts);
+}
+
+/**
+ * Returns a safe closed reason string (or fallback) guaranteed to contain no raw error text.
+ *
+ * @param {unknown} rawReason
+ * @param {string} [fallbackCode='ERR_UNKNOWN']
+ * @returns {string}
+ */
+function normalizeSafeReasonCode(rawReason, fallbackCode = DEFAULT_FALLBACK_CODE) {
+  const safeFallback = isStrictDiagnosticCode(fallbackCode) ? fallbackCode : DEFAULT_FALLBACK_CODE;
+  const extracted = extractBaseReasonCode(rawReason);
+  return extracted || safeFallback;
+}
+
+module.exports = {
+  DIAGNOSTIC_CATEGORIES,
+  STRICT_DIAGNOSTIC_CODE_RE,
+  DEFAULT_FALLBACK_CODE,
+  DEFAULT_MAX_SUMMARY_LENGTH,
+  isStrictDiagnosticCode,
+  extractBaseReasonCode,
+  normalizeHostDiagnostic,
+  sanitizeError,
+  classifyRawRuntimeError,
+  deepFreezeDiagnostic,
+  normalizeSafeReasonCode,
 };
 
   },
@@ -8912,46 +9846,279 @@ module.exports = {
 'use strict';
 
 /**
- * Primordial-safe Security Redactor for AddonContextV3 `ctx.security.redactText` (v3.5.0 — SOLID #0).
+ * Primordial-Safe Linear-Time Security Redactor & Fail-Closed Error Sanitizer (v4.1.0 — SOLID #0).
  *
- * Redacts Bearer/Basic credentials, sensitive HTTP header values, embedded URL
- * userinfo (`https://user:pass@host`), sensitive URL query parameters (including
- * encoded separators), JWT tokens, and common API token prefixes without ReDoS.
+ * - `redactSensitiveText(input)`: best-effort O(N) redactor for renderer diagnostics and
+ *   backward-compatible `ctx.security.redactText()`. Preserves `'REDACTED'`, `'[REDACTED]'`,
+ *   and `'••••••••'` sentinel idempotency. Never used as a substitute for Zero-Raw-Echo on
+ *   host IPC error boundaries.
+ * - `sanitizeError(err, opts?)`: Fail-Closed Allowlist error normalizer delegated to
+ *   `src/core/diagnostic-normalizer.js`.
  */
+
+const { sanitizeError } = require('../../core/diagnostic-normalizer');
 
 const _String = String;
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringReplace = Function.prototype.call.bind(String.prototype.replace);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _ObjectCreate = Object.create;
 
 const REDACTED_MARKER = '[REDACTED]';
 const MAX_REDACT_INPUT_CHARS = 65536;
 
-const BEARER_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,512}/gi;
-const HEADER_SECRET_RE = /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token)\s*:\s*[^\r\n]{1,512}/gi;
-const URL_CRED_RE = /\b(https?:\/\/)([^\s/@:?#]{1,128}):([^\s/@?#]{1,256})@/gi;
-const QUERY_SECRET_RE =
-  /([?&]|%3[fF]|%26)(api[_-]?key|token|access[_-]?token|refresh[_-]?token|secret|password|passwd|auth|key)(?:=|%3[dD])([^&#\s]{1,512})/gi;
-const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/g;
-const KNOWN_TOKEN_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{12,128}|AIza[0-9A-Za-z_-]{20,64}|ghp_[A-Za-z0-9]{20,100}|xox[baprs]-[A-Za-z0-9-]{10,128})\b/g;
+const PEM_BEGIN_MARKER = '-----BEGIN ';
+const PEM_KEY_MARKER = 'PRIVATE KEY-----';
+const PEM_END_MARKER = '-----END ';
 
+const SENSITIVE_KEY_LIST = [
+  'api_key',
+  'apikey',
+  'api-key',
+  'access_token',
+  'access-token',
+  'refresh_token',
+  'refresh-token',
+  'id_token',
+  'id-token',
+  'auth_token',
+  'auth-token',
+  'client_secret',
+  'client-secret',
+  'secret_key',
+  'secret-key',
+  'private_key',
+  'private-key',
+  'authorization',
+  'proxy-authorization',
+  'x-api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-csrf-token',
+  'x-statusbar-token',
+  'x-addon-host-token',
+  'x-addon-host-lease-token',
+  'cookie',
+  'set-cookie',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'token',
+  'auth',
+  'key',
+  'signature',
+  'sig',
+  'session_id',
+  'session-id',
+];
+
+const SENSITIVE_KEY_MAP = _ObjectCreate(null);
+for (let i = 0; i < SENSITIVE_KEY_LIST.length; i += 1) {
+  SENSITIVE_KEY_MAP[SENSITIVE_KEY_LIST[i]] = true;
+}
+
+const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{4,512})/gi;
+const HEADER_SECRET_RE =
+  /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]{1,512})/gi;
+const QUERY_SECRET_RE =
+  /([?&]|%3[fF]|%26)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|session[_-]?id|token|secret|password|passwd|pwd|authorization|auth|signature|sig|key)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){1,512})/gi;
+const KV_QUOTED_RE =
+  /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)')([ \t]*[:=][ \t]*)("[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')/gi;
+const KV_UNQUOTED_RE =
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\]|[^\s&;,"'<>}\])]{4,512})/gi;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/g;
+const KNOWN_TOKEN_PREFIX_RE =
+  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
+
+function isSentinelValue(raw) {
+  if (!raw) return false;
+  if (raw === 'REDACTED' || raw === REDACTED_MARKER || raw === 'REDACTED:REDACTED' || raw === '[REDACTED]:[REDACTED]') {
+    return true;
+  }
+  if (raw.length >= 4) {
+    let allBullets = true;
+    for (let i = 0; i < raw.length; i += 1) {
+      if (_StringCharCodeAt(raw, i) !== 0x2022) {
+        allBullets = false;
+        break;
+      }
+    }
+    if (allBullets) return true;
+  }
+  return false;
+}
+
+function replaceWithRegexLinear(text, re, replacer) {
+  re.lastIndex = 0;
+  let out = '';
+  let lastIdx = 0;
+  let match = _RegExpExec(re, text);
+  while (match !== null) {
+    const start = match.index;
+    const matchedStr = match[0];
+    if (start > lastIdx) {
+      out += _StringSlice(text, lastIdx, start);
+    }
+    out += replacer(match);
+    lastIdx = start + matchedStr.length;
+    if (matchedStr.length === 0) {
+      re.lastIndex = lastIdx + 1;
+    }
+    match = _RegExpExec(re, text);
+  }
+  if (lastIdx === 0) return text;
+  if (lastIdx < text.length) {
+    out += _StringSlice(text, lastIdx);
+  }
+  return out;
+}
+
+function redactPemBlocksLinear(text) {
+  let pos = _StringIndexOf(text, PEM_BEGIN_MARKER);
+  if (pos === -1) return text;
+  let out = '';
+  let cursor = 0;
+  while (pos !== -1) {
+    const headerEnd = _StringIndexOf(text, PEM_KEY_MARKER, pos);
+    if (headerEnd === -1 || headerEnd - pos > 64) {
+      pos = _StringIndexOf(text, PEM_BEGIN_MARKER, pos + PEM_BEGIN_MARKER.length);
+      continue;
+    }
+    const endMarkerPos = _StringIndexOf(text, PEM_END_MARKER, headerEnd + PEM_KEY_MARKER.length);
+    const endClose = endMarkerPos !== -1 ? _StringIndexOf(text, '-----', endMarkerPos + PEM_END_MARKER.length) : -1;
+    if (pos > cursor) {
+      out += _StringSlice(text, cursor, pos);
+    }
+    out += REDACTED_MARKER;
+    if (endClose !== -1) {
+      cursor = endClose + 5;
+      pos = _StringIndexOf(text, PEM_BEGIN_MARKER, cursor);
+    } else {
+      cursor = text.length;
+      break;
+    }
+  }
+  if (cursor < text.length) {
+    out += _StringSlice(text, cursor);
+  }
+  return out;
+}
+
+function isUrlDelimiter(chCode) {
+  return (
+    chCode <= 0x20 ||
+    chCode === 0x22 ||
+    chCode === 0x27 ||
+    chCode === 0x3c ||
+    chCode === 0x3e ||
+    chCode === 0x29 ||
+    chCode === 0x5d ||
+    chCode === 0x7d
+  );
+}
+
+function redactUrlUserinfoLinear(text) {
+  let schemeIdx = _StringIndexOf(text, '://');
+  if (schemeIdx === -1) return text;
+  let out = '';
+  let cursor = 0;
+  while (schemeIdx !== -1) {
+    const authStart = schemeIdx + 3;
+    let authEnd = authStart;
+    let atIdx = -1;
+    while (authEnd < text.length) {
+      const c = _StringCharCodeAt(text, authEnd);
+      if (isUrlDelimiter(c) || c === 0x2f || c === 0x3f || c === 0x23 || c === 0x5c) {
+        break;
+      }
+      if (c === 0x40) {
+        atIdx = authEnd;
+      }
+      authEnd += 1;
+    }
+    if (atIdx > authStart) {
+      const userinfo = _StringSlice(text, authStart, atIdx);
+      if (!isSentinelValue(userinfo)) {
+        out += _StringSlice(text, cursor, authStart);
+        const hasColon = _StringIndexOf(userinfo, ':') !== -1;
+        out += hasColon ? `${REDACTED_MARKER}:${REDACTED_MARKER}` : REDACTED_MARKER;
+        cursor = atIdx;
+      }
+    }
+    schemeIdx = _StringIndexOf(text, '://', authEnd);
+  }
+  if (cursor === 0) return text;
+  out += _StringSlice(text, cursor);
+  return out;
+}
+
+/**
+ * Best-effort linear-time redactor for renderer text (`ctx.security.redactText`).
+ * Preserves `'REDACTED'`, `'[REDACTED]'`, and bullet mask sentinel idempotency.
+ *
+ * @param {unknown} input
+ * @returns {string}
+ */
 function redactSensitiveText(input) {
   if (input === null || input === undefined) return '';
   let text = _String(input);
+  if (!text) return '';
   if (text.length > MAX_REDACT_INPUT_CHARS) {
     text = _StringSlice(text, 0, MAX_REDACT_INPUT_CHARS);
   }
-  text = _StringReplace(text, BEARER_BASIC_RE, (_m, scheme) => `${scheme} ${REDACTED_MARKER}`);
-  text = _StringReplace(text, HEADER_SECRET_RE, (_m, name) => `${name}: ${REDACTED_MARKER}`);
-  text = _StringReplace(text, URL_CRED_RE, (_m, proto) => `${proto}${REDACTED_MARKER}:${REDACTED_MARKER}@`);
-  text = _StringReplace(text, QUERY_SECRET_RE, (_m, sep, keyName) => `${sep}${keyName}=${REDACTED_MARKER}`);
-  text = _StringReplace(text, JWT_RE, REDACTED_MARKER);
-  text = _StringReplace(text, KNOWN_TOKEN_PREFIX_RE, REDACTED_MARKER);
+
+  text = redactPemBlocksLinear(text);
+  text = redactUrlUserinfoLinear(text);
+
+  text = replaceWithRegexLinear(text, HEADER_SECRET_RE, (m) => {
+    const val = m[2];
+    if (isSentinelValue(val)) return m[0];
+    const lowerVal = _StringToLowerCase(val);
+    if (_StringIndexOf(lowerVal, 'bearer ') === 0) {
+      const rest = _StringSlice(val, 7);
+      return isSentinelValue(rest) ? m[0] : `${m[1]}: Bearer ${REDACTED_MARKER}`;
+    }
+    if (_StringIndexOf(lowerVal, 'basic ') === 0) {
+      const rest = _StringSlice(val, 6);
+      return isSentinelValue(rest) ? m[0] : `${m[1]}: Basic ${REDACTED_MARKER}`;
+    }
+    return `${m[1]}: ${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, BEARER_SCHEME_RE, (m) => {
+    return isSentinelValue(m[2]) ? m[0] : `${m[1]} ${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, QUERY_SECRET_RE, (m) => {
+    return isSentinelValue(m[3]) ? m[0] : `${m[1]}${m[2]}=${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, KV_QUOTED_RE, (m) => {
+    const quotedVal = m[3];
+    const quoteChar = _StringSlice(quotedVal, 0, 1);
+    const inner = _StringSlice(quotedVal, 1, quotedVal.length - 1);
+    if (isSentinelValue(inner)) return m[0];
+    return `${m[1]}${m[2]}${quoteChar}${REDACTED_MARKER}${quoteChar}`;
+  });
+
+  text = replaceWithRegexLinear(text, KV_UNQUOTED_RE, (m) => {
+    return isSentinelValue(m[2]) ? m[0] : `${m[1]}=${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, JWT_RE, () => REDACTED_MARKER);
+  text = replaceWithRegexLinear(text, KNOWN_TOKEN_PREFIX_RE, () => REDACTED_MARKER);
+
   return text;
 }
 
 module.exports = {
   REDACTED_MARKER,
+  SENSITIVE_KEY_MAP,
   redactSensitiveText,
+  sanitizeError,
 };
 
   },
@@ -8968,6 +10135,8 @@ module.exports = {
  */
 
 const { makeResolvedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { validateRawUrlSyntax } = require('../../core/net-policy');
+const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
@@ -8976,6 +10145,7 @@ const _MathMax = Math.max;
 const _ObjectCreate = Object.create;
 const _ObjectGetProtoOf = Object.getPrototypeOf;
 const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
@@ -9098,8 +10268,50 @@ const _URLProtocolGet = getProtoGetter(_URLProto, 'protocol');
 const _URLUsernameGet = getProtoGetter(_URLProto, 'username');
 const _URLPasswordGet = getProtoGetter(_URLProto, 'password');
 const _URLHrefGet = getProtoGetter(_URLProto, 'href');
+const _URLOriginGet = getProtoGetter(_URLProto, 'origin');
+const _URLPathnameGet = getProtoGetter(_URLProto, 'pathname');
+const _URLSearchGet = getProtoGetter(_URLProto, 'search');
 const _URLCreateObjectURL = _URL && typeof _URL.createObjectURL === 'function' ? _URL.createObjectURL : null;
 const _URLRevokeObjectURL = _URL && typeof _URL.revokeObjectURL === 'function' ? _URL.revokeObjectURL : null;
+
+function defineSafeIoProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
+
+function makeIoFailure(payload) {
+  const out = {};
+  if (payload && typeof payload === 'object') {
+    const keys = _ObjectKeys(payload);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === 'diagnostic' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      defineSafeIoProp(out, k, payload[k]);
+    }
+  }
+  defineSafeIoProp(out, 'ok', false);
+  const diag =
+    payload && payload.diagnostic && typeof payload.diagnostic === 'object'
+      ? deepFreezeDiagnostic(payload.diagnostic)
+      : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: out.reason }));
+  defineSafeIoProp(out, 'diagnostic', diag);
+  shadowThenableOnResolvedValue(out);
+  return _ObjectFreeze(out);
+}
+
+function normalizeIoResult(res, fallbackReason) {
+  if (!res || typeof res !== 'object') {
+    return makeIoFailure({ ok: false, reason: fallbackReason });
+  }
+  if (res.ok === false) {
+    return makeIoFailure(res);
+  }
+  return res;
+}
 
 function makeSafeSingleItemArray(item) {
   const arr = [item];
@@ -9316,16 +10528,16 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
   function writeClipboardText(text) {
     assertActive();
     if (typeof text !== 'string') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' }));
     }
     if (estimateUtf8Length(text) > MAX_CLIPBOARD_BYTES) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_TEXT_TOO_LARGE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_TEXT_TOO_LARGE' }));
     }
     if (hostBridge && typeof hostBridge.writeClipboardText === 'function') {
       return invokePromiseSafe(
         () => hostBridge.writeClipboardText(text),
-        undefined,
-        () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+        (res) => normalizeIoResult(res, 'ERR_CLIPBOARD_WRITE_FAILED'),
+        () => makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
       );
     }
     if (isNativeWin && _NavigatorClipboardGet) {
@@ -9339,37 +10551,41 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
         navClip = null;
       }
       if (!navClip || !_ClipboardProto || !_ObjectIsPrototypeOf(_ClipboardProto, navClip) || !_ClipboardWriteText) {
-        return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' });
+        return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' }));
       }
       return invokePromiseSafe(
         () => _ReflectApply(_ClipboardWriteText, navClip, [text]),
         () => ({ ok: true, reason: null }),
-        () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+        () => makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
       );
     }
     const nav = getNativeNavigator(win);
     const navClip = nav && nav.clipboard;
     if (!navClip || typeof navClip.writeText !== 'function') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' }));
     }
     return invokePromiseSafe(
       () => navClip.writeText(text),
       () => ({ ok: true, reason: null }),
-      () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+      () => makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
     );
   }
 
   function openExternal(rawUrl) {
     assertActive();
+    const syntax = validateRawUrlSyntax(typeof rawUrl === 'string' ? rawUrl : '');
+    if (!syntax.ok) {
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
+    }
     const UrlCtor = isNativeWin ? _URL : _URL || (win && win.URL) || null;
     if (!UrlCtor) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     let parsed;
     try {
-      parsed = new UrlCtor(typeof rawUrl === 'string' ? _StringTrim(rawUrl) : '');
+      parsed = new UrlCtor(syntax.url);
     } catch (_err) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     const useUrlPrimordials = !!(
       _URLProto &&
@@ -9377,10 +10593,13 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       _URLProtocolGet &&
       _URLUsernameGet &&
       _URLPasswordGet &&
-      _URLHrefGet
+      _URLHrefGet &&
+      _URLOriginGet &&
+      _URLPathnameGet &&
+      _URLSearchGet
     );
     if (isNativeWin && !useUrlPrimordials) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     let protocol = '';
     let username = '';
@@ -9390,52 +10609,56 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       protocol = useUrlPrimordials ? _ReflectApply(_URLProtocolGet, parsed, []) : parsed.protocol;
       username = useUrlPrimordials ? _ReflectApply(_URLUsernameGet, parsed, []) : parsed.username;
       password = useUrlPrimordials ? _ReflectApply(_URLPasswordGet, parsed, []) : parsed.password;
-      href = useUrlPrimordials ? _ReflectApply(_URLHrefGet, parsed, []) : parsed.href;
+      const origin = useUrlPrimordials ? _ReflectApply(_URLOriginGet, parsed, []) : parsed.origin;
+      const pathname = useUrlPrimordials ? _ReflectApply(_URLPathnameGet, parsed, []) : parsed.pathname;
+      const search = useUrlPrimordials ? _ReflectApply(_URLSearchGet, parsed, []) : parsed.search;
+      const rawHref = useUrlPrimordials ? _ReflectApply(_URLHrefGet, parsed, []) : parsed.href;
+      href = origin && origin !== 'null' ? `${origin}${pathname}${search}` : rawHref;
     } catch (_urlReadErr) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     if (protocol !== 'https:' || username || password || !href) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     if (hostBridge && typeof hostBridge.openExternal === 'function') {
       return invokePromiseSafe(
         () => hostBridge.openExternal(href),
-        undefined,
-        () => ({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' })
+        (res) => normalizeIoResult(res, 'ERR_OPEN_EXTERNAL_FAILED'),
+        () => makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' })
       );
     }
     if (isNativeWin) {
       if (!_WindowOpen) {
-        return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+        return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
       }
       try {
         _ReflectApply(_WindowOpen, win, [href, '_blank', 'noopener,noreferrer']);
         return makeResolvedPromise({ ok: true, reason: null });
       } catch (_e) {
-        return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+        return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' }));
       }
     }
     if (!win || typeof win.open !== 'function') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     try {
       win.open(href, '_blank', 'noopener,noreferrer');
       return makeResolvedPromise({ ok: true, reason: null });
     } catch (_e) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' }));
     }
   }
 
   function exportText({ filename = 'export.json', content = '', mimeType = 'application/json;charset=utf-8' } = {}) {
     assertActive();
     if (typeof content !== 'string') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_FILE_CONTENT' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_FILE_CONTENT' }));
     }
     if (estimateUtf8Length(content) > MAX_FILE_BYTES) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_TOO_LARGE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_TOO_LARGE' }));
     }
     if (!hasActiveUserGesture(win)) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED' }));
     }
     const BlobCtor = isNativeWin ? _Blob : (win && win.Blob) || _Blob;
     const hasNativeUrl = !!(_URL && _URLCreateObjectURL);
@@ -9443,15 +10666,15 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
     const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
     if (!canCreateDoc || !BlobCtor || !canCreateUrl) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' }));
     }
     const nameCheck = validateSafeExportFilename(filename);
     if (!nameCheck.ok) {
-      return makeResolvedPromise({ ok: false, reason: nameCheck.reason });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: nameCheck.reason }));
     }
     const mimeCheck = validateSafeExportMime(mimeType);
     if (!mimeCheck.ok) {
-      return makeResolvedPromise({ ok: false, reason: mimeCheck.reason });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: mimeCheck.reason }));
     }
     const safeName = nameCheck.filename;
     const safeMime = mimeCheck.mimeType;
@@ -9491,7 +10714,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       }
       return makeResolvedPromise({ ok: true, filename: safeName, reason: null });
     } catch (_err) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_FAILED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_FAILED' }));
     } finally {
       removeElementSafe(anchor);
       if (objUrl !== null) {
@@ -9565,7 +10788,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       ? !!(_DocCreateElement && _ElemSetAttribute && _EventTargetAddListener && _InputTypeSet && _InputAcceptSet && _InputFilesGet && _HTMLElemClick)
       : !!(doc && typeof doc.createElement === 'function');
     if (!canCreateDoc) {
-      return makeResolvedPromise({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_UNAVAILABLE' }));
     }
     const rawLimit = _Number(maxBytes);
     const limit = _NumberIsFinite(rawLimit) && rawLimit > 0 ? _MathMin(MAX_FILE_BYTES, _MathMax(1024, rawLimit)) : 262144;
@@ -9587,7 +10810,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       }
     } catch (_setupErr) {
       removeElementSafe(input);
-      return makeResolvedPromise({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' }));
     }
 
     const parent = getDocParent();
@@ -9599,7 +10822,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
           if (settled) return;
           settled = true;
           removeElementSafe(input);
-          resolve(shadowThenableOnResolvedValue(out));
+          resolve(out && out.ok === false ? makeIoFailure(out) : shadowThenableOnResolvedValue(out));
         };
 
         attachInputListener(input, 'cancel', () => {
@@ -11454,7 +12677,8 @@ module.exports = {
 const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
 const { evaluateNetRequest } = require('../../core/net-policy');
-const { redactSensitiveText } = require('./security-redactor');
+const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
+const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const {
   _Promise,
@@ -11524,16 +12748,54 @@ function getOwn(obj, key) {
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
 }
 
+function cloneAndFreezeNestedValue(val, depth = 0) {
+  if (val === null || val === undefined || typeof val !== 'object' || depth > 6) {
+    return val;
+  }
+  if (_ArrayIsArray(val)) {
+    const arr = [];
+    for (let i = 0; i < val.length; i += 1) {
+      if (_ObjectHasOwn(val, i)) {
+        defineSafeDataProp(arr, arr.length, cloneAndFreezeNestedValue(val[i], depth + 1));
+      }
+    }
+    shadowThenableOnResolvedValue(arr);
+    return _ObjectFreeze(arr);
+  }
+  const copy = {};
+  const keys = _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    const raw = getOwn(val, k);
+    if ((k === 'diagnostic' || k === 'hostRefreshDiagnostic') && raw && typeof raw === 'object') {
+      defineSafeDataProp(copy, k, deepFreezeDiagnostic(raw));
+    } else {
+      defineSafeDataProp(copy, k, cloneAndFreezeNestedValue(raw, depth + 1));
+    }
+  }
+  shadowThenableOnResolvedValue(copy);
+  return _ObjectFreeze(copy);
+}
+
 function cloneAndFreezeSecretsResult(res) {
   const out = {};
   if (res && typeof res === 'object') {
     const keys = _ObjectKeys(res);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
-      defineSafeDataProp(out, k, getOwn(res, k));
+      const v = getOwn(res, k);
+      if (k === 'diagnostic' && v && typeof v === 'object') {
+        defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+      } else {
+        defineSafeDataProp(out, k, v);
+      }
     }
   } else {
     defineSafeDataProp(out, 'ok', false);
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -11559,7 +12821,21 @@ function decorateNetResponse(res) {
   const keys = _ObjectKeys(res);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    defineSafeDataProp(out, k, res[k]);
+    const v = getOwn(res, k);
+    if (k === 'diagnostic' && v && typeof v === 'object') {
+      defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+    } else {
+      defineSafeDataProp(out, k, v);
+    }
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    const rawStatus = getOwn(out, 'status');
+    const httpStatus = typeof rawStatus === 'number' && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
+    defineSafeDataProp(
+      out,
+      'diagnostic',
+      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason'), httpStatus }))
+    );
   }
   shadowThenableOnResolvedValue(out);
   attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
@@ -11576,7 +12852,11 @@ function decorateNetResponse(res) {
 
 function freezePortResult(res) {
   if (!res || typeof res !== 'object') {
-    const fallback = { ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' };
+    const fallback = {
+      ok: false,
+      reason: 'ERR_PORT_LEASE_UNAVAILABLE',
+      diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_PORT_LEASE_UNAVAILABLE' })),
+    };
     shadowThenableOnResolvedValue(fallback);
     return _ObjectFreeze(fallback);
   }
@@ -11584,8 +12864,10 @@ function freezePortResult(res) {
   const keys = _ObjectKeys(res);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    const v = res[k];
-    if (k === 'ports' && _ArrayIsArray(v)) {
+    const v = getOwn(res, k);
+    if (k === 'diagnostic' && v && typeof v === 'object') {
+      defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+    } else if (k === 'ports' && _ArrayIsArray(v)) {
       const clonedPorts = [];
       for (let j = 0; j < v.length; j += 1) {
         const item = v[j];
@@ -11605,6 +12887,44 @@ function freezePortResult(res) {
     } else {
       defineSafeDataProp(out, k, v);
     }
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
+  }
+  shadowThenableOnResolvedValue(out);
+  return _ObjectFreeze(out);
+}
+
+function freezeUpdateResult(res, fallbackReason) {
+  if (!res || typeof res !== 'object') {
+    const fallback = {
+      ok: false,
+      reason: fallbackReason,
+      diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: fallbackReason })),
+    };
+    shadowThenableOnResolvedValue(fallback);
+    return _ObjectFreeze(fallback);
+  }
+  const out = {};
+  const keys = _ObjectKeys(res);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    const v = getOwn(res, k);
+    if (k === 'diagnostic' && v && typeof v === 'object') {
+      defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+    } else if (v && typeof v === 'object') {
+      defineSafeDataProp(out, k, cloneAndFreezeNestedValue(v, 1));
+    } else {
+      defineSafeDataProp(out, k, v);
+    }
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    defineSafeDataProp(
+      out,
+      'diagnostic',
+      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') || fallbackReason }))
+    );
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -12218,6 +13538,7 @@ function createAddonContextV3({
       ),
       hasSettingsBridge: !!hasSettingsBridge,
       hasDocumentTransform,
+      hasStructuredDiagnostics: true,
     }),
     getRemoteBridgeState() {
       assertActive();
@@ -12584,21 +13905,25 @@ function createAddonContextV3({
       assertActive();
       return redactSensitiveText(text);
     },
+    sanitizeError(err, opts) {
+      assertActive();
+      return sanitizeError(err, opts);
+    },
   });
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.0.1';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.1.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
       if (isDesktopSurface && hostBridge && typeof hostBridge.getPluginUpdateStatus === 'function') {
         return safeResolveAndThen(hostBridge.getPluginUpdateStatus(pluginId), (res) => {
           if (res && typeof res === 'object') {
-            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+            return freezeUpdateResult(res, 'ERR_UPDATE_STATUS_FAILED');
           }
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          return freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               pluginId,
@@ -12606,7 +13931,8 @@ function createAddonContextV3({
               latestVersion: pluginVersion,
               updateAvailable: false,
               reason: 'ERR_UPDATE_STATUS_FAILED',
-            })
+            },
+            'ERR_UPDATE_STATUS_FAILED'
           );
         });
       }
@@ -12636,28 +13962,30 @@ function createAddonContextV3({
       if (isDesktopSurface && hostBridge && typeof hostBridge.checkPluginUpdate === 'function') {
         return safeResolveAndThen(hostBridge.checkPluginUpdate(pluginId), (res) => {
           if (res && typeof res === 'object') {
-            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+            return freezeUpdateResult(res, 'ERR_UPDATE_CHECK_FAILED');
           }
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          return freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               pluginId,
               updateAvailable: false,
               reason: 'ERR_UPDATE_CHECK_FAILED',
-            })
+            },
+            'ERR_UPDATE_CHECK_FAILED'
           );
         });
       }
       return makeResolvedPromise(
-        _ObjectFreeze(
-          shadowThenableOnResolvedValue({
+        freezeUpdateResult(
+          {
             ok: false,
             supported: false,
             pluginId,
             updateAvailable: false,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
-          })
+          },
+          'ERR_UPDATE_DESKTOP_ONLY'
         )
       );
     },
@@ -12665,42 +13993,45 @@ function createAddonContextV3({
       assertActive();
       if (isDesktopSurface && !hasActiveUserGesture(win)) {
         return makeResolvedPromise(
-          _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               applied: false,
               pluginId,
               reason: 'ERR_UPDATE_USER_GESTURE_REQUIRED',
-            })
+            },
+            'ERR_UPDATE_USER_GESTURE_REQUIRED'
           )
         );
       }
       if (isDesktopSurface && hostBridge && typeof hostBridge.requestPluginUpdate === 'function') {
         return safeResolveAndThen(hostBridge.requestPluginUpdate(pluginId), (res) => {
           if (res && typeof res === 'object') {
-            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+            return freezeUpdateResult(res, 'ERR_PLUGIN_UPDATE_FAILED');
           }
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          return freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               applied: false,
               pluginId,
               reason: 'ERR_PLUGIN_UPDATE_FAILED',
-            })
+            },
+            'ERR_PLUGIN_UPDATE_FAILED'
           );
         });
       }
       return makeResolvedPromise(
-        _ObjectFreeze(
-          shadowThenableOnResolvedValue({
+        freezeUpdateResult(
+          {
             ok: false,
             supported: false,
             applied: false,
             pluginId,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
-          })
+          },
+          'ERR_UPDATE_DESKTOP_ONLY'
         )
       );
     },
@@ -16517,7 +17848,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '4.0.1';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '4.1.0';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -18460,6 +19791,7 @@ const { createAddonContextV3 } = require('./context-v3');
 const { createV2CompatAdapter } = require('./v2-compat-adapter');
 const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
+const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   hardenReturnedPromise,
   isNativePromise,
@@ -19226,6 +20558,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -19237,6 +20572,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             rawText: null,
             sha256: null,
             reason: 'ERR_CONFIG_READ_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_READ_FAILED' })),
           })
         );
       });
@@ -19295,6 +20631,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -19303,6 +20642,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             reason: 'ERR_CONFIG_WRITE_FAILED',
             currentSha256: null,
             snapshot: null,
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_WRITE_FAILED' })),
           })
         );
       });
@@ -19329,15 +20669,28 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.refreshConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && (!res.diagnostic || (res.hostRefreshed === false && res.hostRefreshReason && !res.hostRefreshDiagnostic))) {
+            const enriched = { ...res };
+            if (!enriched.diagnostic) {
+              enriched.diagnostic = normalizeHostDiagnostic({ code: enriched.reason || enriched.hostRefreshReason });
+            }
+            if (enriched.hostRefreshed === false && enriched.hostRefreshReason && !enriched.hostRefreshDiagnostic) {
+              enriched.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: enriched.hostRefreshReason });
+            }
+            return deepFreezeClone(enriched);
+          }
           return deepFreezeClone(res);
         }
+        const diag = deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_REQUEST_FAILED' }));
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
             scopeId,
             hostRefreshed: false,
             hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+            hostRefreshDiagnostic: diag,
             reason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+            diagnostic: diag,
           })
         );
       });
@@ -19376,6 +20729,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.invokeConfigAction(pluginId, scopeId, actionId, cleanPayload), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -19384,6 +20740,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             scopeId,
             actionId,
             reason: 'ERR_CONFIG_ACTION_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_ACTION_FAILED' })),
           })
         );
       });
@@ -19416,14 +20773,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (guard.err) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
             scopeId,
-            backups: [],
+            backups: _ObjectFreeze([]),
             reason: 'ERR_CONFIG_BACKUP_LIST_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_BACKUP_LIST_FAILED' })),
           })
         );
       });
@@ -19446,6 +20807,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -19454,6 +20818,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             reason: 'ERR_CONFIG_BACKUP_RESTORE_FAILED',
             currentSha256: null,
             snapshot: null,
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_BACKUP_RESTORE_FAILED' })),
           })
         );
       });
@@ -19515,15 +20880,33 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const openHostBridgeDialogFn = () => {
       assertActive();
       if (typeof hostBridgeDialogOpener !== 'function') {
-        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
+          })
+        );
       }
       try {
         const opened = hostBridgeDialogOpener();
         return opened === false
-          ? { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' }
-          : { ok: true, reason: null };
+          ? _ObjectFreeze(
+              shadowThenableOnResolvedValue({
+                ok: false,
+                reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
+                diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
+              })
+            )
+          : _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null }));
       } catch (_e) {
-        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_FAILED' };
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_HOST_BRIDGE_DIALOG_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_FAILED' })),
+          })
+        );
       }
     };
 
@@ -19635,11 +21018,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           const frozen = deepFreezeClone(res.snapshot);
           return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
         }
+        const reason = res?.reason || 'ERR_SETTINGS_SAVE_FAILED';
+        const diag =
+          res && res.diagnostic && typeof res.diagnostic === 'object'
+            ? deepFreezeDiagnostic(res.diagnostic)
+            : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: reason }));
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
-            reason: res?.reason || 'ERR_SETTINGS_SAVE_FAILED',
+            reason,
             snapshot: null,
+            diagnostic: diag,
           })
         );
       });
