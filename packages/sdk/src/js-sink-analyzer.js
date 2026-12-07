@@ -219,6 +219,11 @@ function cloneRec(rec, depth = 0) {
   return out;
 }
 
+function isDangerousConstString(val) {
+  if (typeof val !== 'string' || !val || val.length > 32) return false;
+  return isDangerousDescriptorProp(val) || FORBIDDEN_CREATE_TAGS.has(val.trim().toLowerCase());
+}
+
 function addSetItems(target, source, limit) {
   let changed = false;
   for (const item of source) {
@@ -227,6 +232,17 @@ function addSetItems(target, source, limit) {
       target.add(item);
       changed = true;
     }
+  }
+  return changed;
+}
+
+function addConstValItems(target, source, limit) {
+  let changed = false;
+  for (const item of source) {
+    if (target.has(item)) continue;
+    if (target.size >= limit && !(isDangerousConstString(item) && target.size < limit * 2)) continue;
+    target.add(item);
+    changed = true;
   }
   return changed;
 }
@@ -331,7 +347,7 @@ function mergeRecStructChildren(target, source, depth) {
 function mergeRecInto(target, source, depth = 0) {
   if (!target || !source || depth > 4) return false;
   let changed = false;
-  if (addSetItems(target.constVals, source.constVals, MAX_CONST_CANDIDATES)) changed = true;
+  if (addConstValItems(target.constVals, source.constVals, MAX_CONST_CANDIDATES)) changed = true;
   if (addSetItems(target.numVals, source.numVals, MAX_NUM_CANDIDATES)) changed = true;
   if (addSetItems(target.flags, source.flags, 12)) changed = true;
   if (addSetItems(target.specialTags, source.specialTags, MAX_CONST_CANDIDATES)) changed = true;
@@ -456,13 +472,14 @@ function applyBindingRec(name, rec, state, preserveExisting = false) {
 function dedupeStrings(arr, limit = MAX_CONST_CANDIDATES) {
   const out = [];
   const seen = new Set();
+  const hardLimit = limit * 2;
   for (let i = 0; i < arr.length; i += 1) {
     const v = arr[i];
-    if (typeof v === 'string' && v.length <= MAX_FOLD_STRING_LEN && !seen.has(v)) {
-      seen.add(v);
-      out.push(v);
-      if (out.length >= limit) break;
-    }
+    if (typeof v !== 'string' || v.length > MAX_FOLD_STRING_LEN || seen.has(v)) continue;
+    if (out.length >= limit && !isDangerousConstString(v)) continue;
+    seen.add(v);
+    out.push(v);
+    if (out.length >= hardLimit) break;
   }
   return out;
 }
@@ -485,14 +502,15 @@ function combineCandidateLists(leftList, rightList, limit = MAX_CONST_CANDIDATES
   if (!leftList.length || !rightList.length) return [];
   const out = [];
   const seen = new Set();
+  const hardLimit = limit * 2;
   for (let i = 0; i < leftList.length; i += 1) {
     for (let j = 0; j < rightList.length; j += 1) {
       const val = leftList[i] + rightList[j];
-      if (val.length <= MAX_FOLD_STRING_LEN && !seen.has(val)) {
-        seen.add(val);
-        out.push(val);
-        if (out.length >= limit) return out;
-      }
+      if (val.length > MAX_FOLD_STRING_LEN || seen.has(val)) continue;
+      if (out.length >= limit && !isDangerousConstString(val)) continue;
+      seen.add(val);
+      out.push(val);
+      if (out.length >= hardLimit) return out;
     }
   }
   return out;
@@ -1200,8 +1218,11 @@ function evalArrayFlatTransform(baseItems) {
 }
 
 function evalArraySpliceCopy(baseItems, argRecs) {
+  if (argRecs.length === 0) return baseItems.slice(0, MAX_ARR_ITEMS);
   const start = argRecs[0] && argRecs[0].numVals.size > 0 ? Array.from(argRecs[0].numVals)[0] : 0;
-  const delCount = argRecs[1] && argRecs[1].numVals.size > 0 ? Array.from(argRecs[1].numVals)[0] : baseItems.length;
+  let delCount = 0;
+  if (argRecs.length === 1) delCount = baseItems.length;
+  else if (argRecs[1] && argRecs[1].numVals.size > 0) delCount = Array.from(argRecs[1].numVals)[0];
   const copy = baseItems.slice();
   copy.splice(start, delCount, ...argRecs.slice(2));
   return copy.slice(0, MAX_ARR_ITEMS);
@@ -1299,7 +1320,11 @@ function evalArrayMemberCallCand(cc, safeArgs, state, depth, out) {
 function evalArrayCallCandidates(callNode, state, depth) {
   const safeArgs = Array.isArray(callNode.arguments) ? callNode.arguments : [];
   const out = [];
-  if (resolveAstSpecialFnTags(callNode.callee, state, depth + 1).includes('JSON.parse')) {
+  if (
+    safeArgs.length > 0 &&
+    isPotentialJsonParseCallee(callNode.callee, state) &&
+    resolveAstSpecialFnTags(callNode.callee, state, depth + 1).includes('JSON.parse')
+  ) {
     const parsed = evalJsonParseRec(expandCallArgRecsBestEffort(safeArgs, state, depth + 1));
     if (parsed.arrItems.length > 0) out.push(parsed.arrItems);
   }
@@ -1309,13 +1334,20 @@ function evalArrayCallCandidates(callNode, state, depth) {
   return out.slice(0, MAX_ARR_CANDIDATES);
 }
 
+function evalSpreadIterableItemRecs(argNode, state, depth) {
+  const arr = evalStaticArrayItemRecs(argNode, state, depth + 1);
+  if (arr) return arr;
+  const strs = evalStaticStringCandidates(argNode, state, depth + 1);
+  return strs.length > 0 ? Array.from(strs[0].slice(0, MAX_ARR_ITEMS), makeStringRec) : [];
+}
+
 function evalArrayExprElements(arrNode, state, depth) {
   const out = [];
   for (let j = 0; j < arrNode.elements.length && out.length < MAX_ARR_ITEMS; j += 1) {
     const el = arrNode.elements[j];
     if (!el) out.push(createEmptyRec());
     else if (el.type === 'SpreadElement') {
-      const spread = evalStaticArrayItemRecs(el.argument, state, depth + 1) || [];
+      const spread = evalSpreadIterableItemRecs(el.argument, state, depth);
       for (let s = 0; s < spread.length && out.length < MAX_ARR_ITEMS; s += 1) out.push(spread[s]);
     } else {
       out.push(extractAstRhsRec(el, state, depth + 1));
@@ -1774,8 +1806,27 @@ function collectBoundUserFnCalls(rhsNode, state, depth, out) {
   }
 }
 
+function isPotentialJsonParseCallee(callee, state) {
+  if (!callee) return false;
+  if (callee.type === 'Identifier') {
+    const r = getBindingRec(state, callee.name);
+    return Boolean(r && r.specialTags.has('JSON.parse'));
+  }
+  if (callee.type === 'MemberExpression' && !callee.computed && callee.property && callee.property.type === 'Identifier') {
+    return callee.property.name === 'parse';
+  }
+  return true;
+}
+
 function populateCallResultRec(rec, callNode, state, depth) {
   const safeArgs = Array.isArray(callNode.arguments) ? callNode.arguments : [];
+  if (
+    safeArgs.length > 0 &&
+    isPotentialJsonParseCallee(callNode.callee, state) &&
+    resolveAstSpecialFnTags(callNode.callee, state, depth + 1).includes('JSON.parse')
+  ) {
+    mergeRecInto(rec, evalJsonParseRec(expandCallArgRecsBestEffort(safeArgs, state, depth + 1)), 0);
+  }
   for (const cc of expandAstCandidates(callNode.callee)) {
     if (cc.type !== 'MemberExpression') continue;
     const props = extractMemberPropertyCandidates(cc, state);
@@ -3061,10 +3112,14 @@ class AstScopeSummaryBuilder {
       metaProp === 'apply'
         ? evalStaticArrayItemRecs(safeArgs[1], passState) || []
         : expandCallArgRecsBestEffort(safeArgs.slice(1), passState, 0);
-    if (fwdRecs.length === 0) return;
     const { fnNodes, boundFns } = this.resolveCallableFnTargets(callee.object, curScope, passState);
-    for (const fnNode of fnNodes) this.bindFnParamArgs(fnNode, fwdRecs, passState);
-    for (const bf of boundFns) this.bindFnParamArgs(bf.fnNode, bf.args.concat(fwdRecs), passState);
+    if (fwdRecs.length > 0) {
+      for (const fnNode of fnNodes) this.bindFnParamArgs(fnNode, fwdRecs, passState);
+    }
+    for (const bf of boundFns) {
+      const merged = bf.args.concat(fwdRecs);
+      if (merged.length > 0) this.bindFnParamArgs(bf.fnNode, merged, passState);
+    }
   }
 
   propagateCallArgs(callNode, curScope, passState) {

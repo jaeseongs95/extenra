@@ -99,6 +99,12 @@ function createV8ProbeRunner() {
     ctx.eval = () => {
       hit = true;
     };
+    function FakeFunction() {
+      hit = true;
+      return () => {};
+    }
+    FakeFunction.prototype = Function.prototype;
+    ctx.Function = FakeFunction;
     vm.runInContext(code, ctx);
     return hit;
   };
@@ -170,6 +176,23 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
       }),
       'utf8'
     );
+    // Valid addon with missing rendererScript (fail-closed sha256: null)
+    const missingScriptDir = path.join(pluginsRootDir, 'missing-script-addon');
+    fs.mkdirSync(missingScriptDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(addonsDir, 'missing-script-addon.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        apiVersion: 3,
+        pluginId: 'missing-script-addon',
+        displayName: 'Missing Script',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'does-not-exist.js' },
+      }),
+      'utf8'
+    );
     // Valid addon control case
     fs.writeFileSync(
       path.join(addonsDir, 'good-addon.json'),
@@ -210,6 +233,7 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     assert.equal(byId.get('../../outside-admin').liveMainHookBundleSha256, null);
     assert.equal(byId.get('CON').liveRendererSha256, null);
     assert.equal(byId.get('junc-plugin').liveRendererSha256, null);
+    assert.equal(byId.get('missing-script-addon').liveRendererSha256, null);
     assert.match(String(byId.get('good-addon').liveRendererSha256), /^[0-9a-f]{64}$/);
 
     // TOCTOU realpath escape & realpath EACCES in resolveContainedChildFile / inspectContainedPluginDir
@@ -225,6 +249,17 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
       const escapedState = svc.getState();
       const escapedGood = escapedState.addons.find((a) => a.pluginId === 'good-addon');
       assert.equal(escapedGood.liveRendererSha256, null, 'realpath escape on rendererScript must fail closed');
+
+      fs.realpathSync = (p, ...rest) => {
+        if (typeof p === 'string' && path.resolve(p).toLowerCase() === goodRenderer.toLowerCase()) {
+          const err = new Error('EACCES child realpath');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return origRealpath.call(fs, p, ...rest);
+      };
+      const childErrState = svc.getState();
+      assert.equal(childErrState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
 
       fs.realpathSync = (p, ...rest) => {
         if (typeof p === 'string' && path.resolve(p).toLowerCase() === validPluginDir.toLowerCase()) {
@@ -321,6 +356,25 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     const resDistJunc = cmdBuildOrPack(validDir, 'build');
     assert.equal(resDistJunc.ok, false);
     assert.equal(fs.existsSync(path.join(outside, 'addon-manifest.json')), false);
+
+    // (5a) Root-level rendererScript (no subdir) builds cleanly; blocked nested dist subdir fails closed
+    const flatAddonDir = path.join(root, 'flat-renderer-addon');
+    assert.equal(cmdInit(flatAddonDir, 'flat-renderer-addon').ok, true);
+    fs.writeFileSync(path.join(flatAddonDir, 'index.js'), 'exports.activate = () => {};\n', 'utf8');
+    const flatManifestPath = path.join(flatAddonDir, 'addon-manifest.json');
+    const flatManifest = JSON.parse(fs.readFileSync(flatManifestPath, 'utf8'));
+    flatManifest.entry.rendererScript = 'index.js';
+    fs.writeFileSync(flatManifestPath, JSON.stringify(flatManifest, null, 2), 'utf8');
+    assert.equal(cmdBuildOrPack(flatAddonDir, 'build').ok, true);
+    assert.equal(fs.existsSync(path.join(flatAddonDir, 'dist', 'index.js')), true);
+
+    const blockedNestedDir = path.join(root, 'blocked-nested-dist');
+    assert.equal(cmdInit(blockedNestedDir, 'blocked-nested-dist').ok, true);
+    fs.mkdirSync(path.join(blockedNestedDir, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(blockedNestedDir, 'dist', 'src'), 'blocking-file', 'utf8');
+    const blockedBuild = cmdBuildOrPack(blockedNestedDir, 'build');
+    assert.equal(blockedBuild.ok, false);
+    assert.match(blockedBuild.errors[0], /Non-directory entry forbidden/i);
 
     // (5b) EACCES during subdir preparation and relative path inspection fails closed cleanly
     const eaccesSubDir = path.join(root, 'eacces-sub');
@@ -423,6 +477,8 @@ test('TC-V3103-03: fallback parser tracks inAsync/inGenerator contexts and match
     ['Astral unicode identifier & private field', 'const \u{1D49C} = 1; class C { #\u{1D49C} = \u{1D49C}; }'],
     ['Module top-level await', 'import { load } from "mod"; const data = await load();'],
     ['Async generator yield & await', 'async function* ag(xs) { for await (const item of xs) { yield await item; } }'],
+    ['Uninitialized class field', 'class C { fieldWithoutInit; }'],
+    ['Plain named export without alias', 'const ab = 1; export { ab };'],
   ];
   for (const [label, code] of validEs2019Plus) {
     assertBothModes(code, true, label);
@@ -431,7 +487,9 @@ test('TC-V3103-03: fallback parser tracks inAsync/inGenerator contexts and match
   const invalidSyntax = [
     ['string import without as', 'import { "a-b" } from "mod";'],
     ['string local export without from', 'export { "a-b" as x };'],
+    ['import without from keyword', 'import { x } "mod";'],
     ['import from non-string', 'import x from 123;'],
+    ['import.meta in script-only with statement', 'with (o) { import.meta; }'],
     ['await without operand in async fn', 'async function f() { await; }'],
   ];
   for (const [label, code] of invalidSyntax) {
@@ -460,6 +518,8 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns in <50
     ['unmatched close paren', 'abc)', ''],
     ['unclosed char class', '[abc', ''],
     ['trailing backslash', 'abc\\', ''],
+    ['nested unbounded brace group', '(a{2,})+', ''],
+    ['backreference digit 2', '(a)(b)\\2', ''],
   ];
   for (const [label, pat, flags] of unsafeRegexes) {
     assert.equal(isLinearTimeSafeRegex(pat, flags), false, `isLinearTimeSafeRegex must reject ${label}`);
@@ -473,6 +533,11 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns in <50
     ['non-capturing simple group', '(?:abc)+', ''],
     ['anchored simple escape', '^_+$', ''],
     ['escaped char class bracket', '[a\\]b]+', 'g'],
+    ['unclosed brace literal', 'a{2', ''],
+    ['non-numeric brace literal', 'a{abc}', ''],
+    ['exact brace repeat', 'a{2}', ''],
+    ['unbounded brace repeat', 'a{2,}', ''],
+    ['simple digit escape', '\\d+', ''],
   ];
   for (const [label, pat, flags] of safeRegexes) {
     assert.equal(isLinearTimeSafeRegex(pat, flags), true, `isLinearTimeSafeRegex must allow ${label}`);
@@ -496,13 +561,15 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns in <50
     ['branching regex', 'el["ixxnerHTML".replace(cond ? /zz/ : /xx/, "n")] = x;'],
     ['variable regex', 'const re = /xx/; el["ixxnerHTML".replace(re, "n")] = x;'],
     ['new RegExp', 'const re = new RegExp("xx", "g"); el["ixxnerHTML".replaceAll(re, "n")] = x;'],
+    ['new RegExp default flags', 'const re = new RegExp("xx"); el["ixxnerHTML".replace(re, "n")] = x;'],
     ['deferred regex variable rebinding', 'let re = /zz/; function run() { el["ixxnerHTML".replace(re, "n")] = x; } re = /xx/; run();'],
   ];
   for (const [label, code] of safeReplaceSinks) {
     assertBothModes(code, false, label);
   }
-  // Invalid regex pattern inside new RegExp fails open safely without throwing
+  // Invalid regex pattern inside new RegExp and non-global replaceAll fail safely without throwing
   assertBothModes('const re = new RegExp("["); el["safe".replace(re, "")] = x;', true, 'invalid new RegExp handled safely');
+  assertBothModes('el["ixxnerHTML".replaceAll(/xx/, "n")] = x;', true, 'non-global regex replaceAll ignored safely');
 });
 
 // ============================================================================
@@ -607,6 +674,42 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     ['bound Object.fromEntries assign', 'const fe = Object.fromEntries.bind(Object, [["innerHTML", x]]); Object.assign(el, fe());'],
     ['Object.assign return value prop lookup', 'const o = Object.assign({}, { k: "innerHTML" }); el[o.k] = x;'],
     ['object bag Document.prototype.write', 'const bag = { D: Document }; bag.D.prototype.write.call(document, "x");'],
+    // Namespace destructuring & window-prefixed builtins
+    ['destructured String.prototype.concat', 'const { prototype: sp } = String; const { concat } = sp; el[concat.call("in", "nerHTML")] = x;'],
+    ['destructured Array.prototype.join', 'const { prototype: ap } = Array; const { join } = ap; el[join.call(["in", "nerHTML"], "")] = x;'],
+    ['destructured JSON.parse', 'const { parse } = JSON; el[parse("\\"innerHTML\\"")] = x;'],
+    ['destructured Document.prototype.write', 'const { prototype: dp } = Document; dp.write.call(document, "x");'],
+    ['destructured window.atob', 'const { atob: dec } = window; el[dec("aW5uZXJIVE1M")] = x;'],
+    ['destructured window Array/JSON/Document', 'const { Array: A, JSON: J, Document: D } = window; el[A.prototype.join.call([J.parse("\\"in\\""), "nerHTML"], "")] = x;'],
+    ['window.Array.prototype.join.call', 'el[window.Array.prototype.join.call(["in", "nerHTML"], "")] = x;'],
+    ['window.JSON.parse', 'el[window.JSON.parse("\\"innerHTML\\"")] = x;'],
+    ['window.Object.assign', 'window.Object.assign(el, { innerHTML: x });'],
+    ['window.Function constructor', 'window.Function("return 1")();'],
+    ['window.window.eval', 'window.window.eval("1");'],
+    // Deferred boundCall / fnNode / double-bind / >16-hop fn param rotation widening
+    ['deferred boundCall rebinding', 'const safe = () => {}; let f = safe.bind(null); function run() { f("alert(1)", 0); } f = setTimeout.bind(window); run();'],
+    ['deferred fnNode rebinding', 'let g = () => {}; function run() { g(Reflect); } g = (R) => R.set(el, "innerHTML", x); run();'],
+    ['conditional fn expression call', 'const fn = cond ? ((R) => R.set(el, "innerHTML", x)) : (() => {}); fn(Reflect);'],
+    ['double-bound user fn with call', 'function go(R) { R.set(el, "innerHTML", x); } const g1 = go.bind(null); const g2 = g1.bind(null, Reflect); g2.call(null);'],
+    ['unconverged 18-hop fn param shift', 'let n = 18; function rot(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16,a17) { el[a17] = x; if (n-- > 0) rot(a17,a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16); } rot("innerHTML","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q");'],
+    // Additional string/array/object coercion & proto boundaries
+    ['nested array string coercion', 'const a = [["innerHTML"]]; el["" + a] = x;'],
+    ['normalize default NFC', 'el["innerHTML".normalize()] = x;'],
+    ['String.prototype.slice.call', 'el[String.prototype.slice.call("xinnerHTML", 1)] = x;'],
+    ['str.slice default bounds', 'el["innerHTML".slice()] = x;'],
+    ['Array.prototype.flat.call', 'el[Array.prototype.flat.call([["in"], ["nerHTML"]]).join("")] = x;'],
+    ['Array.prototype.slice.call with end', 'el[Array.prototype.slice.call(["a", "innerHTML", "b"], 1, 2).join("")] = x;'],
+    ['Array.toSpliced default args', 'el[["innerHTML"].toSpliced()[0]] = x;'],
+    ['Array.with negative index', 'el[["textContent"].with(-1, "innerHTML")[0]] = x;'],
+    ['str.split default no-arg', 'el["innerHTML".split()[0]] = x;'],
+    ['Array.join default sep', 'el[["innerHTML"].join()] = x;'],
+    ['array string numeric index', 'const a = ["innerHTML"]; el[a["0"]] = x;'],
+    ['Reflect.apply bound decoder with forwarded args', 'const dec = atob.bind(window); el[Reflect.apply(dec, null, ["aW5uZXJIVE1M"])] = x;'],
+    ['interpolated setTimeout tagged template', 'setTimeout`alert(${1})`;'],
+    ['string spread into array', 'el[[..."innerHTML"].join("")] = x;'],
+    ['Object.fromEntries 1-elem pair', 'Object.assign(el, Object.fromEntries([["innerHTML"]]));'],
+    ['in-place array reverse mutation', 'const a = ["HTML", "inner"]; a.reverse(); el[a.join("")] = x;'],
+    ['JSON.parse numeric index into array', 'const idx = JSON.parse("0"); el[["innerHTML"][idx]] = x;'],
   ];
 
   for (const [label, code] of mustBlockAndReach) {
@@ -618,6 +721,8 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
   const mustBlockStatic = [
     ['getOwnPropertyDescriptors ternary', 'Object.getOwnPropertyDescriptors(false ? { a: 1 } : Element.prototype);'],
     ['getOwnPropertyDescriptors logical', 'Object.getOwnPropertyDescriptors({ safe: 1 } && Element.prototype);'],
+    ['getOwnPropertyDescriptors spread object', 'Object.getOwnPropertyDescriptors({ ...Element.prototype });'],
+    ['getOwnPropertyDescriptors dangerous literal key', 'Object.getOwnPropertyDescriptors({ innerHTML: 1 });'],
     ['defineProperty bound + call', 'const dp = Object.defineProperty.bind(Object); dp.call(null, el, "innerHTML", d);'],
     ['getOwnPropertyDescriptor bound + apply', 'const gd = Object.getOwnPropertyDescriptor.bind(Object); gd.apply(null, [Element.prototype, "innerHTML"]);'],
     ['Object.create dangerous descriptors', 'Object.create(null, { innerHTML: { value: x } });'],
@@ -639,6 +744,9 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     'const s = String("textContent").toString().valueOf().normalize("NFC"); el[s] = x;',
     'Object.getOwnPropertyDescriptors({ safeKey: 1, otherKey: 2 });',
     'const o = Object.fromEntries([["safeKey", 1]]); Object.assign({}, o);',
+    'const emptyFe = Object.fromEntries([]); const badPairFe = Object.fromEntries([[]]); Object.assign({}, emptyFe, badPairFe);',
+    'const emptyRe = new RegExp(); el["textContent".replace(emptyRe, "")] = x;',
+    'const arr = ["textContent"]; arr.unknownMutator("innerHTML"); el[arr[0]] = x;',
     'const badDec = [atob("!!!"), decodeURIComponent("%E0%A4%A"), decodeURI("%E0%A4%A"), JSON.parse("{bad")];',
     'const outOfRange = ["textContent"].with(99, "innerHTML"); el[outOfRange[0]] = x;',
     'const s = "textContent".normalize("INVALID_FORM"); el[s] = x;',
