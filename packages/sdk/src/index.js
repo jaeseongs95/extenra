@@ -28,12 +28,12 @@ function defineAddon(definition) {
 }
 
 /**
- * Constructs a declarative Tier-2 `UiSchemaNode` with prototype-pollution key filtering.
+ * Constructs a declarative Tier-2 `UiNode` with prototype-pollution key filtering.
  *
- * @param {string} type
- * @param {Record<string, unknown> | Array<import('../index').UiSchemaNode | null | undefined>} [props={}]
- * @param {Array<import('../index').UiSchemaNode | null | undefined>} [children]
- * @returns {import('../index').UiSchemaNode}
+ * @param {import('../index').UiNodeType} type
+ * @param {Omit<import('../index').UiNode, 'type' | 'children'> | Array<import('../index').UiNode | null | undefined | false>} [props={}]
+ * @param {Array<import('../index').UiNode | null | undefined | false>} [children]
+ * @returns {import('../index').UiNode}
  */
 function h(type, props = {}, children = undefined) {
   if (typeof type !== 'string' || !type.trim()) {

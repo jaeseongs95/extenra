@@ -20,13 +20,49 @@
  *    - Strictly omitted / denied on Remote Web.
  */
 
+// Capture JS & WHATWG URL primordials at module load so shared World 998 prototype/global tampering
+// cannot bypass httpsHosts/secretHeaders policy gates, and browsers without URL.parse remain supported.
+const _URL = typeof URL === 'function' ? URL : null;
+const _urlGetters = _URL
+  ? {
+      href: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'href').get),
+      protocol: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'protocol').get),
+      username: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'username').get),
+      password: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'password').get),
+      hostname: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'hostname').get),
+      port: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'port').get),
+      pathname: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'pathname').get),
+      search: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'search').get),
+    }
+  : null;
+const _ObjectFreeze = Object.freeze;
+const _ObjectEntries = Object.entries;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _Set = Set;
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _Number = Number;
+const _NumberIsInteger = Number.isInteger;
+const _String = String;
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringToUpperCase = Function.prototype.call.bind(String.prototype.toUpperCase);
+const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringIncludes = Function.prototype.call.bind(String.prototype.includes);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+
 const MAX_FQDN_LENGTH = 253;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
+const HEADER_CTRL_RE = /[\r\n\0]/;
 const MAX_HTTPS_REDIRECTS = 3;
 const MAX_LOOPBACK_REDIRECTS = 0;
 
-const FORBIDDEN_INTERNAL_SUFFIXES = Object.freeze([
+const FORBIDDEN_INTERNAL_SUFFIXES = _ObjectFreeze([
   '.local',
   '.internal',
   '.localhost',
@@ -39,7 +75,7 @@ const FORBIDDEN_INTERNAL_SUFFIXES = Object.freeze([
   '.home.arpa',
 ]);
 
-const FORBIDDEN_REQUEST_HEADERS = Object.freeze([
+const FORBIDDEN_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
   'host',
@@ -50,13 +86,34 @@ const FORBIDDEN_REQUEST_HEADERS = Object.freeze([
   'x-forwarded-host',
   'x-real-ip',
 ]);
+const FORBIDDEN_REQUEST_HEADER_SET = new _Set(FORBIDDEN_REQUEST_HEADERS);
 
-const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const ALLOWED_METHODS = new _Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+
+function parseUrlSafe(rawStr) {
+  if (!_URL) return null;
+  let u;
+  try {
+    u = new _URL(rawStr);
+  } catch (_err) {
+    return null;
+  }
+  return {
+    href: _urlGetters.href(u),
+    protocol: _urlGetters.protocol(u),
+    username: _urlGetters.username(u),
+    password: _urlGetters.password(u),
+    hostname: _urlGetters.hostname(u),
+    port: _urlGetters.port(u),
+    pathname: _urlGetters.pathname(u),
+    search: _urlGetters.search(u),
+  };
+}
 
 function normalizeHostName(raw) {
   if (typeof raw !== 'string') return '';
-  let s = raw.trim().toLowerCase();
-  if (s.endsWith('.')) s = s.slice(0, -1);
+  let s = _StringToLowerCase(_StringTrim(raw));
+  if (_StringEndsWith(s, '.')) s = _StringSlice(s, 0, -1);
   return s;
 }
 
@@ -64,13 +121,13 @@ function isForbiddenHostMatch(host, forbiddenHosts = []) {
   if (!host) return true;
   if (host === 'localhost') return true;
   for (let i = 0; i < FORBIDDEN_INTERNAL_SUFFIXES.length; i += 1) {
-    if (host.endsWith(FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
+    if (_StringEndsWith(host, FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
   }
-  if (Array.isArray(forbiddenHosts)) {
+  if (_ArrayIsArray(forbiddenHosts)) {
     for (let i = 0; i < forbiddenHosts.length; i += 1) {
       const f = normalizeHostName(forbiddenHosts[i]);
       if (!f) continue;
-      if (host === f || host.endsWith(`.${f}`)) return true;
+      if (host === f || _StringEndsWith(host, `.${f}`)) return true;
     }
   }
   return false;
@@ -79,8 +136,10 @@ function isForbiddenHostMatch(host, forbiddenHosts = []) {
 function isPublicFqdnHost(rawHost, { forbiddenHosts = [] } = {}) {
   const host = normalizeHostName(rawHost);
   if (!host || host.length > MAX_FQDN_LENGTH) return false;
-  if (host.includes('*') || host.includes(':') || host.includes('/') || host.includes('@')) return false;
-  if (!PUBLIC_FQDN_RE.test(host)) return false;
+  if (_StringIncludes(host, '*') || _StringIncludes(host, ':') || _StringIncludes(host, '/') || _StringIncludes(host, '@')) {
+    return false;
+  }
+  if (!_RegExpExec(PUBLIC_FQDN_RE, host)) return false;
   if (isForbiddenHostMatch(host, forbiddenHosts)) return false;
   return true;
 }
@@ -286,23 +345,23 @@ function validateNetPermissions(netPerm, { trustLevel = 'restricted', forbiddenH
 function sanitizeNetHeaders(rawHeaders) {
   const clean = {};
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
-  const entries = Array.isArray(rawHeaders) ? rawHeaders : Object.entries(rawHeaders);
+  const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
   for (let i = 0; i < entries.length; i += 1) {
     const pair = entries[i];
-    if (!Array.isArray(pair) || pair.length < 2) continue;
-    const rawName = String(pair[0] || '').trim();
-    const lower = rawName.toLowerCase();
-    if (!rawName || !/^[a-z0-9-]+$/i.test(rawName)) continue;
+    if (!_ArrayIsArray(pair) || pair.length < 2) continue;
+    const rawName = _StringTrim(_String(pair[0] || ''));
+    const lower = _StringToLowerCase(rawName);
+    if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
-      FORBIDDEN_REQUEST_HEADERS.includes(lower) ||
-      lower.startsWith('sec-fetch-') ||
-      lower.startsWith('proxy-') ||
-      lower.startsWith('x-addon-host-')
+      _SetHas(FORBIDDEN_REQUEST_HEADER_SET, lower) ||
+      _StringStartsWith(lower, 'sec-fetch-') ||
+      _StringStartsWith(lower, 'proxy-') ||
+      _StringStartsWith(lower, 'x-addon-host-')
     ) {
       continue;
     }
-    const rawVal = String(pair[1] === undefined || pair[1] === null ? '' : pair[1]);
-    if (/[\r\n\0]/.test(rawVal)) continue;
+    const rawVal = _String(pair[1] === undefined || pair[1] === null ? '' : pair[1]);
+    if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
     clean[rawName] = rawVal;
   }
   return clean;
@@ -313,20 +372,22 @@ function sanitizeNetHeaders(rawHeaders) {
  * validated dual-key net policy.
  *
  * @param {string} rawUrl
- * @param {object} init
+ * @param {Record<string, unknown>} [init={}]
  * @param {{
  *   httpsHosts?: string[],
  *   localLoopback?: Array<number|string>,
  *   namedLoopbackPorts?: Record<string, number>,
+ *   dynamicLoopbackPorts?: number[],
  *   forbiddenHosts?: string[],
  *   allowLoopback?: boolean,
- * }} policy
+ * }} [policy={}]
+ * @returns {Record<string, unknown>}
  */
 function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+  if (typeof rawUrl !== 'string' || !_StringTrim(rawUrl)) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
-  const parsed = URL.parse(rawUrl.trim());
+  const parsed = parseUrlSafe(_StringTrim(rawUrl));
   if (!parsed) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
@@ -334,8 +395,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
   }
 
-  const method = String((init && init.method) || 'GET').trim().toUpperCase();
-  if (!ALLOWED_METHODS.has(method)) {
+  const method = _StringToUpperCase(_StringTrim(_String((init && init.method) || 'GET')));
+  if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `ERR_NET_METHOD_FORBIDDEN:${method}` };
   }
 
@@ -350,37 +411,37 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return { ok: false, reason: 'ERR_NET_SCHEME_FORBIDDEN' };
     }
-    const explicitPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
-    if (!Number.isInteger(explicitPort) || explicitPort < 1024 || explicitPort > 65535) {
+    const explicitPort = parsed.port ? _Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+    if (!_NumberIsInteger(explicitPort) || explicitPort < 1024 || explicitPort > 65535) {
       return { ok: false, reason: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN' };
     }
-    const allowedPorts = new Set();
-    const declared = Array.isArray(policy.localLoopback) ? policy.localLoopback : [];
+    const allowedPorts = new _Set();
+    const declared = _ArrayIsArray(policy.localLoopback) ? policy.localLoopback : [];
     const namedMap = policy.namedLoopbackPorts && typeof policy.namedLoopbackPorts === 'object' ? policy.namedLoopbackPorts : {};
     let hasNamedTarget = false;
     for (let i = 0; i < declared.length; i += 1) {
       const entry = declared[i];
-      if (typeof entry === 'number' && Number.isInteger(entry) && entry >= 1024 && entry <= 65535) {
-        allowedPorts.add(entry);
+      if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
+        _SetAdd(allowedPorts, entry);
       } else if (typeof entry === 'string') {
         hasNamedTarget = true;
-        if (Object.hasOwn(namedMap, entry)) {
-          const resolvedPort = Number(namedMap[entry]);
-          if (Number.isInteger(resolvedPort) && resolvedPort >= 1024 && resolvedPort <= 65535) {
-            allowedPorts.add(resolvedPort);
+        if (_ObjectHasOwn(namedMap, entry)) {
+          const resolvedPort = _Number(namedMap[entry]);
+          if (_NumberIsInteger(resolvedPort) && resolvedPort >= 1024 && resolvedPort <= 65535) {
+            _SetAdd(allowedPorts, resolvedPort);
           }
         }
       }
     }
-    if (hasNamedTarget && Array.isArray(policy.dynamicLoopbackPorts)) {
+    if (hasNamedTarget && _ArrayIsArray(policy.dynamicLoopbackPorts)) {
       for (let i = 0; i < policy.dynamicLoopbackPorts.length; i += 1) {
-        const dynPort = Number(policy.dynamicLoopbackPorts[i]);
-        if (Number.isInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
-          allowedPorts.add(dynPort);
+        const dynPort = _Number(policy.dynamicLoopbackPorts[i]);
+        if (_NumberIsInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
+          _SetAdd(allowedPorts, dynPort);
         }
       }
     }
-    if (!allowedPorts.has(explicitPort)) {
+    if (!_SetHas(allowedPorts, explicitPort)) {
       return { ok: false, reason: `ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:${explicitPort}` };
     }
     // Always normalize localhost / ::1 -> 127.0.0.1 literal, 0 redirects
@@ -404,18 +465,21 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   if (parsed.protocol !== 'https:') {
     return { ok: false, reason: 'ERR_NET_HTTPS_REQUIRED' };
   }
-  const port = parsed.port ? Number(parsed.port) : 443;
-  if (!Number.isInteger(port) || port !== 443) {
+  const port = parsed.port ? _Number(parsed.port) : 443;
+  if (!_NumberIsInteger(port) || port !== 443) {
     return { ok: false, reason: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN' };
   }
-  const forbiddenHosts = Array.isArray(policy.forbiddenHosts) ? policy.forbiddenHosts : [];
+  const forbiddenHosts = _ArrayIsArray(policy.forbiddenHosts) ? policy.forbiddenHosts : [];
   if (!isPublicFqdnHost(rawHost, { forbiddenHosts })) {
     return { ok: false, reason: `ERR_NET_HOST_FORBIDDEN:${rawHost}` };
   }
-  const allowSet = new Set(
-    (Array.isArray(policy.httpsHosts) ? policy.httpsHosts : []).map((h) => normalizeHostName(h)).filter(Boolean)
-  );
-  if (!allowSet.has(rawHost)) {
+  const allowSet = new _Set();
+  const rawHttpsHosts = _ArrayIsArray(policy.httpsHosts) ? policy.httpsHosts : [];
+  for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+    const normAllowed = normalizeHostName(rawHttpsHosts[i]);
+    if (normAllowed) _SetAdd(allowSet, normAllowed);
+  }
+  if (!_SetHas(allowSet, rawHost)) {
     return { ok: false, reason: `ERR_NET_HOST_NOT_ALLOWED:${rawHost}` };
   }
 

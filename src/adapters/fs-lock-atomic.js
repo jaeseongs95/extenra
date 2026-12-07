@@ -72,11 +72,12 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
 }
 
 /**
- * Acquires an exclusive cross-process file lock with stale-lock recovery.
+ * Synchronously acquires an exclusive cross-process file lock with stale-lock recovery.
+ * Returns the opaque lock token (for `releaseExclusiveLock(lockPath, token)`), or `null` when unavailable.
  *
  * @param {string} lockPath
  * @param {number} [staleMs=60000]
- * @returns {Promise<() => Promise<void>>}
+ * @returns {string | null}
  */
 function acquireExclusiveLock(lockPath, staleMs = 60000) {
   const res = acquireExclusiveLockDetailed(lockPath, staleMs);

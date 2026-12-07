@@ -22,10 +22,10 @@ const TRANSIENT_LOCK_REASONS = new Set([
 ]);
 
 /**
- * Validates update-survival reconciliation configuration parameters.
+ * Validates update-survival reconciliation configuration parameters, returning `null` when omitted.
  *
- * @param {Record<string, unknown>} cfg
- * @returns {Record<string, unknown>}
+ * @param {Record<string, unknown> | null | undefined} cfg
+ * @returns {{ updaterModule: string, method: string, platforms: readonly string[], ackTimeoutMs: number, waitTimeoutMs: number } | null}
  */
 function assertValidUpdateSurvivalConfig(cfg) {
   if (cfg === null || cfg === undefined) return null;
@@ -113,8 +113,8 @@ function normalizeReconcileState(raw) {
 /**
  * Evaluates whether automatic post-update ASAR reconciliation is eligible to run right now.
  *
- * @param {{ state: Record<string, unknown>, currentAppVersion: string, currentAsarSha256: string, config: Record<string, unknown>, nowMs?: number }} params
- * @returns {{ eligible: boolean, reason: string }}
+ * @param {{ diag?: Record<string, unknown> | null, state?: Record<string, unknown> | null, platform?: string, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number }} [params]
+ * @returns {{ eligible: boolean, reason: string, asarSha256: string | null, status?: string | null, rolledBackAt?: string, appVersion?: string | null, priorFailure?: Record<string, unknown> }}
  */
 function evaluateReconcileEligibility({
   diag,
@@ -188,8 +188,8 @@ function evaluateReconcileEligibility({
 /**
  * Produces an immutable next reconciliation state after recording an attempt outcome.
  *
- * @param {Record<string, unknown>} state
- * @param {{ outcome: string, appVersion: string, asarSha256: string, nowMs?: number, detail?: string | null }} event
+ * @param {Record<string, unknown> | null} state
+ * @param {{ asarSha256?: string | null, ok?: boolean, reason?: string | null, appVersion?: string | null, nowIso?: string }} [event]
  * @returns {Record<string, unknown>}
  */
 function recordReconcileOutcome(

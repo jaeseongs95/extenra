@@ -59,7 +59,7 @@ function toPosixPath(rel) {
  * Loads and validates the host's SHA-256 trust policy JSON file with no-follow and size checks.
  *
  * @param {string | null} trustPolicyPath
- * @returns {{ ok: boolean, policy?: Record<string, unknown>, missing?: boolean, reason?: string }}
+ * @returns {{ ok: boolean, policy?: Record<string, unknown>, missing?: boolean, reason?: string, error?: string }}
  */
 function loadTrustPolicyFile(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
@@ -281,7 +281,7 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} policy
  * @param {{ strictTrustPolicy?: boolean }} [options]
- * @returns {{ ok: boolean, code?: string, sha256?: string, reason?: string }}
+ * @returns {{ ok: boolean, source?: string, sha256?: string, effectiveTrustLevel?: string, pinned?: boolean, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown> }}
  */
 function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustPolicy = true } = {}) {
   if (!scriptPath || typeof scriptPath !== 'string' || isUnsafePlatformPath(scriptPath)) {
@@ -349,7 +349,7 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} policy
  * @param {{ strictTrustPolicy?: boolean }} [options]
- * @returns {{ ok: boolean, exports?: unknown, sha256?: string, reason?: string }}
+ * @returns {{ ok: boolean, exports?: unknown, bundleSha256?: string, effectiveTrustLevel?: string, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown> }}
  */
 function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
   // S-3: Fail-fast default-deny BEFORE walking/reading disk for unapproved mainHook plugins

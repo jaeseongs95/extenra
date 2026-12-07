@@ -10,8 +10,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { parseJsFallbackToEstree } = require('../src/js-fallback-parser');
-const { analyzeEstreeProgram } = require('../src/js-sink-analyzer');
+
+// Lazy-load parser and static analyzer only after checkSdkNodeVersion() passes so Node < 24
+// fails fast with ERR_UNSUPPORTED_NODE_VERSION before loading large ES2023+/Node 24 modules.
+function loadFallbackParser() {
+  return require('../src/js-fallback-parser').parseJsFallbackToEstree;
+}
+
+function loadSinkAnalyzer() {
+  return require('../src/js-sink-analyzer').analyzeEstreeProgram;
+}
 
 const WIN_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 const RAW_UNC_OR_EXTENDED_PREFIX_RE = /^(?:\\\\|\/\/|\\\/|\/\\|\\\?)/;
@@ -27,17 +35,20 @@ function lstatOrNull(filePath) {
 }
 
 const MIN_SDK_NODE_MAJOR = 24;
+const STRICT_SDK_NODE_SEMVER_RE = /^v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /**
  * Validates that the active Node.js runtime meets the `@extenra/sdk` minimum version (`>= 24.0.0`).
+ * Rejects trailing garbage or unsafe integer majors fail-closed.
  *
  * @param {string} [versionStr=process.versions.node]
  * @returns {{ ok: boolean, major: number | null, version: string, minMajor: number, error: string | null }}
  */
 function checkSdkNodeVersion(versionStr = process.versions.node) {
   const normalized = typeof versionStr === 'string' ? versionStr.trim() : '';
-  const match = /^v?(\d+)\.\d+\.\d+/.exec(normalized);
-  const major = match ? Number.parseInt(match[1], 10) : null;
+  const match = STRICT_SDK_NODE_SEMVER_RE.exec(normalized);
+  const parsed = match ? Number.parseInt(match[1], 10) : null;
+  const major = parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
   if (major !== null && major >= MIN_SDK_NODE_MAJOR) {
     return { ok: true, major, version: normalized, minMajor: MIN_SDK_NODE_MAJOR, error: null };
   }
@@ -254,17 +265,17 @@ function scanWithAcornAst(acorn, source) {
       return { ok: false, violations: [`Syntax error: ${scriptErr.message}`] };
     }
   }
-  return analyzeEstreeProgram(ast);
+  return loadSinkAnalyzer()(ast);
 }
 
 function scanWithFallbackParser(source) {
   let ast;
   try {
-    ast = parseJsFallbackToEstree(source);
+    ast = loadFallbackParser()(source);
   } catch (err) {
     return { ok: false, violations: [`Syntax error: ${err && err.message ? err.message : String(err)}`] };
   }
-  return analyzeEstreeProgram(ast);
+  return loadSinkAnalyzer()(ast);
 }
 
 /**
@@ -405,7 +416,7 @@ function checkManifestEntries(dir, manifest, errors) {
  * Validates an addon project's manifest, confined entry scripts, and static sink compliance.
  *
  * @param {string} targetDir
- * @returns {{ ok: boolean, command: 'check', dir?: string, manifest?: Record<string, unknown>, rendererSha256?: string | null, errors?: string[] }}
+ * @returns {{ ok: boolean, command: 'check', pluginId?: string | null, schemaVersion?: number | null, rendererSha256?: string | null, errors: string[] }}
  */
 function cmdCheck(targetDir) {
   const rawDir = targetDir || '.';

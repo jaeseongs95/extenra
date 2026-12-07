@@ -72,8 +72,8 @@ function isNativeDate(val) {
  *
  * @param {string} pluginId
  * @param {string} serviceName
- * @param {{ requireNamespacePrefix?: boolean }} [opts]
- * @returns {{ ok: boolean, name?: string, reason?: string }}
+ * @param {{ allowWellKnownHostServices?: boolean }} [opts]
+ * @returns {{ ok: boolean, serviceName?: string, isWellKnownHostService?: boolean, reason?: string }}
  */
 function validateServiceName(pluginId, serviceName, opts) {
   // R3-BLK-03: Never read inherited Object.prototype.allowWellKnownHostServices
@@ -187,8 +187,8 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
  * Validates a manifest's `permissions.services` (`provide` / `consume`) declarations.
  *
  * @param {string} pluginId
- * @param {Record<string, unknown> | null} servicesPerm
- * @returns {{ ok: boolean, errors?: string[] }}
+ * @param {Record<string, unknown> | null | undefined} servicesPerm
+ * @returns {{ ok: boolean, provide?: Array<{ name: string, allowedCallers: string[], isWellKnownHostService: boolean }>, consume?: string[], reason?: string, errors?: string[] }}
  */
 function validateServicePermissions(pluginId, servicesPerm) {
   if (servicesPerm === null || servicesPerm === undefined) {

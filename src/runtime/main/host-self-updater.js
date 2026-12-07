@@ -120,7 +120,7 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '4.0.0',
+    hostVersion: currentHostVersion || '4.0.1',
     fetchJson,
   });
 
@@ -194,7 +194,7 @@ async function checkHostUpdate({
  * Verifies every file SHA-256 and required entry inside a staged `dist/runtime/` tree against `build-manifest.json`.
  *
  * @param {string} runtimeDir
- * @returns {{ ok: boolean, reason: string | null, buildSha8?: string, buildSha256?: string, fileCount?: number }}
+ * @returns {{ ok: boolean, reason: string | null, file?: string, buildSha8?: string, buildSha256?: string, fileCount?: number }}
  */
 function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   if (!runtimeDir || typeof runtimeDir !== 'string') {
@@ -474,7 +474,7 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '4.0.0',
+    hostVersion: currentHostVersion || '4.0.1',
     fetchJson,
     fetchBuffer,
   });

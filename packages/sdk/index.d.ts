@@ -599,8 +599,13 @@ export interface AddonDefinition {
   setup(ctx: AddonContextV3): void | Promise<void>;
 }
 
-export function defineAddon(def: AddonDefinition): AddonDefinition;
-export function h(type: UiNodeType, props?: Omit<UiNode, 'type' | 'children'>, children?: UiNode[]): UiNode;
+export function defineAddon(def: AddonDefinition): Readonly<AddonDefinition & { apiVersion: 3 }>;
+export function h(
+  type: UiNodeType,
+  props?: Omit<UiNode, 'type' | 'children'>,
+  children?: Array<UiNode | null | undefined | false>
+): UiNode;
+export function h(type: UiNodeType, children: Array<UiNode | null | undefined | false>): UiNode;
 
 export interface TestHostOptions {
   surface?: SurfaceKind;

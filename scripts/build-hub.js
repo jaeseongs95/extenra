@@ -52,15 +52,10 @@ function readHostVersion() {
 }
 
 /**
- * Builds an Official Curated All-in-One `.user.js` bundle with:
- * - `drawerShadowMode: 'closed'`
- * - Strict `GM_*` & `GM` closure shadowing inside every addon's `run` function
- * - No external `@require` dependencies (safe on Safari Userscripts, iOS/iPadOS, Violentmonkey, Tampermonkey)
- */
-/**
- * Builds an Official Curated All-in-One `.user.js` bundle with host library and curated addons.
+ * Builds an Official Curated All-in-One `.user.js` bundle with host library and curated addons
+ * (closed Shadow DOM, strict `GM_*` closure shadowing, Safari-compatible).
  *
- * @param {{ profile?: Record<string, unknown>, packedAddons?: Array<Record<string, unknown>>, version?: string, releaseBaseUrl?: string, hubBaseUrl?: string }} [options]
+ * @param {{ profile?: Record<string, unknown>, packedAddons?: Array<Record<string, unknown>>, connectHosts?: string[], version?: string, updateBaseUrl?: string, bundleName?: string }} [options]
  * @returns {string}
  */
 function buildCuratedAllInOneUserscript({
@@ -113,9 +108,9 @@ function buildCuratedAllInOneUserscript({
 }
 
 /**
- * Generates deterministic GitHub Pages hub files (`index.html`, `hub-manifest.json`, curated userscript).
+ * Generates deterministic GitHub Pages hub files (`index.html`, `hub.js`, `hub-manifest.json`).
  *
- * @param {{ version?: string, releaseBaseUrl?: string, hubBaseUrl?: string, profile?: Record<string, unknown>, packedAddons?: Array<Record<string, unknown>> }} [options]
+ * @param {{ version?: string, releaseBaseUrl?: string, hostLibSha256?: string | null }} [options]
  * @returns {Record<string, string>}
  */
 function buildHubFiles({
@@ -362,8 +357,8 @@ npx extenra --reconcile --handoff --relaunch</code></pre>
  * Writes generated hub files into `targetDir` with LF line endings.
  *
  * @param {string} [targetDir=DEFAULT_HUB_DIR]
- * @param {Record<string, unknown>} [opts={}]
- * @returns {{ outDir: string, fileCount: number, files: string[] }}
+ * @param {{ version?: string, releaseBaseUrl?: string, hostLibSha256?: string | null }} [opts={}]
+ * @returns {{ ok: boolean, targetDir: string, files: string[] }}
  */
 function buildHubToDir(targetDir = DEFAULT_HUB_DIR, opts = {}) {
   const files = buildHubFiles(opts);

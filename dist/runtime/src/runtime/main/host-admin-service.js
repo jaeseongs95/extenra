@@ -48,6 +48,22 @@ const DEFAULT_CLI_COMMAND_NAME = 'addon-host';
 const DEFAULT_CLI_COMMAND_ALIASES = Object.freeze(['addon-host', 'extenra']);
 const UNSAFE_SHELL_PATH_RE = /[\r\n\0"'`$;&|<>]/;
 const SAFE_HOST_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+const _hasOwnProp = Object.prototype.hasOwnProperty;
+
+function hasOwnKey(obj, key) {
+  return Boolean(obj && typeof obj === 'object' && _hasOwnProp.call(obj, key));
+}
+
+function getOwnPlainObject(obj, key) {
+  if (!hasOwnKey(obj, key)) return null;
+  const val = obj[key];
+  return val && typeof val === 'object' && !Array.isArray(val) ? val : null;
+}
+
+function getOwnString(obj, key) {
+  if (!hasOwnKey(obj, key)) return null;
+  return typeof obj[key] === 'string' ? obj[key] : null;
+}
 
 function normalizeHostLocaleValue(value) {
   if (typeof value !== 'string') return null;
@@ -376,8 +392,8 @@ function readRemotePreferencesFile(prefsPath) {
 
 function isAddonEnabledInRemotePreferences(prefs, pluginId) {
   if (!prefs || !prefs.addons || typeof pluginId !== 'string') return true;
-  const rec = prefs.addons[pluginId];
-  if (!rec || typeof rec !== 'object') return true;
+  const rec = getOwnPlainObject(prefs.addons, pluginId);
+  if (!rec) return true;
   return rec.enabled !== false;
 }
 
@@ -935,8 +951,7 @@ function createHostAdminService({
       const hasSettingsBridge = privReqs.hasSettingsBridge;
       const hasConfigBridge = privReqs.hasConfigBridge;
 
-      const approvedEntry =
-        policy && policy.approved && typeof policy.approved[pluginId] === 'object' ? policy.approved[pluginId] : null;
+      const approvedEntry = getOwnPlainObject(policy && policy.approved, pluginId);
       let trustApproved = null;
       let trustRejectReason = null;
       let liveRendererSha256 = null;
@@ -968,7 +983,7 @@ function createHostAdminService({
           liveRendererSha256 = typeof verified.sha256 === 'string' ? verified.sha256 : null;
           if (!verified.ok) trustRejectReason = verified.reason;
         } else {
-          trustApproved = Boolean(policy && policy.approved && policy.approved[pluginId]);
+          trustApproved = Boolean(approvedEntry);
           if (!trustApproved) trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
         }
         if (trustApproved && hasMainHookEntry) {
@@ -988,7 +1003,7 @@ function createHostAdminService({
         }
       }
 
-      const liveState = lifecycleMap[pluginId] || null;
+      const liveState = getOwnString(lifecycleMap, pluginId);
       let desktopStatus = 'pending';
       let desktopReason = null;
       if (desktopDisabled) {
@@ -1034,11 +1049,14 @@ function createHostAdminService({
         });
       }
 
-      const boundSource = pluginSourcesMap[pluginId] || null;
+      const boundSource = getOwnPlainObject(pluginSourcesMap, pluginId);
       const manifestUpdateGithub =
         activeManifest.update && typeof activeManifest.update.github === 'string' ? activeManifest.update.github : null;
-      const updateSourceSlug = boundSource ? `${boundSource.owner}/${boundSource.repo}` : manifestUpdateGithub;
-      const cachedPluginUpdate = cachedPluginsMap[pluginId] || null;
+      const updateSourceSlug =
+        boundSource && typeof boundSource.owner === 'string' && typeof boundSource.repo === 'string'
+          ? `${boundSource.owner}/${boundSource.repo}`
+          : manifestUpdateGithub;
+      const cachedPluginUpdate = getOwnPlainObject(cachedPluginsMap, pluginId);
       addons.push({
         pluginId,
         displayName,
@@ -1085,7 +1103,7 @@ function createHostAdminService({
     if (remoteBundle.built) {
       const packedMap = remoteBundle.packedAddonsById || {};
       for (const id of remoteEnabledIds) {
-        const packed = packedMap[id];
+        const packed = getOwnPlainObject(packedMap, id);
         const live = liveRemoteSnapshotById.get(id);
         if (!packed || !live) continue;
         const shaChanged = Boolean(
@@ -1415,8 +1433,10 @@ function createHostAdminService({
     if (!res.ok || !res.netApprovals) {
       return { approvedHttpsHosts: [], loopbackPorts: [] };
     }
-    const rec = res.netApprovals[pluginId.trim()];
-    if (!rec) return { approvedHttpsHosts: [], loopbackPorts: [] };
+    const rec = getOwnPlainObject(res.netApprovals, pluginId.trim());
+    if (!rec || !Array.isArray(rec.approvedHttpsHosts) || !Array.isArray(rec.loopbackPorts)) {
+      return { approvedHttpsHosts: [], loopbackPorts: [] };
+    }
     return {
       approvedHttpsHosts: rec.approvedHttpsHosts.slice(),
       loopbackPorts: rec.loopbackPorts.slice(),

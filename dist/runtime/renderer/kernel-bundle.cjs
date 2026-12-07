@@ -15,7 +15,20 @@
  * - Enforces max tree depth (12) and max node count (256) to prevent DoS.
  */
 
-const ALLOWED_UI_NODE_TYPES = Object.freeze([
+// Capture JS primordials at module load so shared World 998 prototype tampering
+// cannot leak Object.prototype properties or break declarative UI predicate evaluation.
+const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _NumberIsNaN = Number.isNaN;
+const _Set = Set;
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _StringSplit = Function.prototype.call.bind(String.prototype.split);
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+
+const ALLOWED_UI_NODE_TYPES = _ObjectFreeze([
   'stack',
   'row',
   'section',
@@ -36,13 +49,21 @@ const ALLOWED_UI_NODE_TYPES = Object.freeze([
   'list',
 ]);
 
-const ALLOWED_UI_NODE_TYPE_SET = new Set(ALLOWED_UI_NODE_TYPES);
-const CONTAINER_NODE_TYPES = new Set(['stack', 'row', 'section']);
+const ALLOWED_UI_NODE_TYPE_SET = new _Set(ALLOWED_UI_NODE_TYPES);
+const CONTAINER_NODE_TYPES = new _Set(['stack', 'row', 'section']);
 const MAX_TREE_DEPTH = 12;
 const MAX_TREE_NODES = 256;
 const MAX_CONDITION_DEPTH = 4;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
-const FORBIDDEN_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+
+function arrayIncludesSafe(list, val) {
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (item === val || (_NumberIsNaN(item) && _NumberIsNaN(val))) return true;
+  }
+  return false;
+}
 
 /**
  * Safely reads a dot-separated field path from a declarative UI state object while blocking prototype keys.
@@ -55,12 +76,12 @@ function readStateField(state, fieldPath) {
   if (!state || typeof state !== 'object' || typeof fieldPath !== 'string' || !fieldPath) {
     return undefined;
   }
-  const parts = fieldPath.split('.');
+  const parts = _StringSplit(fieldPath, '.');
   let cur = state;
   for (let i = 0; i < parts.length; i += 1) {
     const key = parts[i];
-    if (!key || FORBIDDEN_STATE_KEYS.has(key)) return undefined;
-    if (cur === null || typeof cur !== 'object' || !Object.hasOwn(cur, key)) {
+    if (!key || _SetHas(FORBIDDEN_STATE_KEYS, key)) return undefined;
+    if (cur === null || typeof cur !== 'object' || !_ObjectHasOwn(cur, key)) {
       return undefined;
     }
     cur = cur[key];
@@ -77,38 +98,38 @@ function readStateField(state, fieldPath) {
  */
 function validateUiCondition(cond, depth = 0) {
   if (cond === undefined || cond === null) return { ok: true };
-  if (typeof cond !== 'object' || Array.isArray(cond)) {
+  if (typeof cond !== 'object' || _ArrayIsArray(cond)) {
     return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
   }
   if (depth > MAX_CONDITION_DEPTH) {
     return { ok: false, reason: 'ERR_UI_CONDITION_TOO_DEEP' };
   }
-  if (Array.isArray(cond.all)) {
+  if (_ArrayIsArray(cond.all)) {
     for (let i = 0; i < cond.all.length; i += 1) {
       const r = validateUiCondition(cond.all[i], depth + 1);
       if (!r.ok) return r;
     }
     return { ok: true };
   }
-  if (Array.isArray(cond.any)) {
+  if (_ArrayIsArray(cond.any)) {
     for (let i = 0; i < cond.any.length; i += 1) {
       const r = validateUiCondition(cond.any[i], depth + 1);
       if (!r.ok) return r;
     }
     return { ok: true };
   }
-  if (typeof cond.field !== 'string' || !cond.field.trim()) {
+  if (typeof cond.field !== 'string' || !_StringTrim(cond.field)) {
     return { ok: false, reason: 'ERR_UI_CONDITION_FIELD_REQUIRED' };
   }
-  const hasEq = Object.hasOwn(cond, 'eq');
-  const hasNeq = Object.hasOwn(cond, 'neq');
-  const hasIn = Object.hasOwn(cond, 'in');
-  const hasTruthy = Object.hasOwn(cond, 'truthy');
+  const hasEq = _ObjectHasOwn(cond, 'eq');
+  const hasNeq = _ObjectHasOwn(cond, 'neq');
+  const hasIn = _ObjectHasOwn(cond, 'in');
+  const hasTruthy = _ObjectHasOwn(cond, 'truthy');
   const opsCount = (hasEq ? 1 : 0) + (hasNeq ? 1 : 0) + (hasIn ? 1 : 0) + (hasTruthy ? 1 : 0);
   if (opsCount !== 1) {
     return { ok: false, reason: 'ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED' };
   }
-  if (hasIn && !Array.isArray(cond.in)) {
+  if (hasIn && !_ArrayIsArray(cond.in)) {
     return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
   }
   if (hasTruthy && typeof cond.truthy !== 'boolean') {
@@ -127,47 +148,47 @@ function validateUiCondition(cond, depth = 0) {
  */
 function evaluateUiCondition(cond, state, depth = 0) {
   if (cond === undefined || cond === null) return true;
-  if (typeof cond !== 'object' || Array.isArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
-  if (Array.isArray(cond.all)) {
+  if (typeof cond !== 'object' || _ArrayIsArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
+  if (_ArrayIsArray(cond.all)) {
     for (let i = 0; i < cond.all.length; i += 1) {
       if (!evaluateUiCondition(cond.all[i], state, depth + 1)) return false;
     }
     return true;
   }
-  if (Array.isArray(cond.any)) {
+  if (_ArrayIsArray(cond.any)) {
     for (let i = 0; i < cond.any.length; i += 1) {
       if (evaluateUiCondition(cond.any[i], state, depth + 1)) return true;
     }
     return false;
   }
   const val = readStateField(state, cond.field);
-  if (Object.hasOwn(cond, 'eq')) return val === cond.eq;
-  if (Object.hasOwn(cond, 'neq')) return val !== cond.neq;
-  if (Object.hasOwn(cond, 'in')) {
-    return Array.isArray(cond.in) && cond.in.includes(val);
+  if (_ObjectHasOwn(cond, 'eq')) return val === cond.eq;
+  if (_ObjectHasOwn(cond, 'neq')) return val !== cond.neq;
+  if (_ObjectHasOwn(cond, 'in')) {
+    return _ArrayIsArray(cond.in) && arrayIncludesSafe(cond.in, val);
   }
-  if (Object.hasOwn(cond, 'truthy')) {
+  if (_ObjectHasOwn(cond, 'truthy')) {
     return Boolean(val) === cond.truthy;
   }
   return false;
 }
 
 /**
- * Validates an entire declarative `UiSchemaNode` tree against node count, depth, and schema rules.
+ * Validates an entire declarative `UiNode` tree against node count, depth, and schema rules.
  *
  * @param {Record<string, unknown>} tree
- * @returns {{ ok: boolean, reason?: string, nodeCount?: number }}
+ * @returns {{ ok: boolean, reason?: string, errors?: string[], nodeCount?: number }}
  */
 function validateUiTree(tree) {
-  if (!tree || typeof tree !== 'object' || Array.isArray(tree)) {
+  if (!tree || typeof tree !== 'object' || _ArrayIsArray(tree)) {
     return { ok: false, reason: 'ERR_UI_TREE_INVALID', errors: ['UI tree root must be an object'] };
   }
   const errors = [];
   let nodeCount = 0;
-  const seenIds = new Set();
+  const seenIds = new _Set();
 
   function walk(node, depth, pathLabel) {
-    if (!node || typeof node !== 'object' || Array.isArray(node)) {
+    if (!node || typeof node !== 'object' || _ArrayIsArray(node)) {
       errors.push(`${pathLabel}: node must be an object`);
       return;
     }
@@ -180,17 +201,17 @@ function validateUiTree(tree) {
       errors.push(`${pathLabel}: ERR_UI_TREE_MAX_DEPTH_EXCEEDED (${MAX_TREE_DEPTH})`);
       return;
     }
-    if (typeof node.type !== 'string' || !ALLOWED_UI_NODE_TYPE_SET.has(node.type)) {
+    if (typeof node.type !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, node.type)) {
       errors.push(`${pathLabel}: unsupported node type "${String(node.type)}"`);
       return;
     }
     if (node.id !== undefined) {
-      if (typeof node.id !== 'string' || !SAFE_NODE_ID_RE.test(node.id)) {
+      if (typeof node.id !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, node.id)) {
         errors.push(`${pathLabel}: invalid node id "${String(node.id)}"`);
-      } else if (seenIds.has(node.id)) {
+      } else if (_SetHas(seenIds, node.id)) {
         errors.push(`${pathLabel}: duplicate node id "${node.id}"`);
       } else {
-        seenIds.add(node.id);
+        _SetAdd(seenIds, node.id);
       }
     }
     if (node.visibleWhen !== undefined) {
@@ -208,19 +229,19 @@ function validateUiTree(tree) {
       errors.push(`${pathLabel}.error: must be a string or null`);
     }
     if (node.type === 'select' || node.type === 'segmented' || node.type === 'tabs') {
-      if (!Array.isArray(node.options)) {
+      if (!_ArrayIsArray(node.options)) {
         errors.push(`${pathLabel}: ${node.type} node requires options array`);
       }
     }
     if (node.type === 'list') {
-      if (node.items !== undefined && !Array.isArray(node.items)) {
+      if (node.items !== undefined && !_ArrayIsArray(node.items)) {
         errors.push(`${pathLabel}: list node items must be an array`);
       }
     }
     if (node.children !== undefined) {
-      if (!CONTAINER_NODE_TYPES.has(node.type)) {
+      if (!_SetHas(CONTAINER_NODE_TYPES, node.type)) {
         errors.push(`${pathLabel}: non-container node "${node.type}" cannot have children`);
-      } else if (!Array.isArray(node.children)) {
+      } else if (!_ArrayIsArray(node.children)) {
         errors.push(`${pathLabel}: children must be an array`);
       } else {
         for (let i = 0; i < node.children.length; i += 1) {
@@ -324,8 +345,8 @@ function isNativeDate(val) {
  *
  * @param {string} pluginId
  * @param {string} serviceName
- * @param {{ requireNamespacePrefix?: boolean }} [opts]
- * @returns {{ ok: boolean, name?: string, reason?: string }}
+ * @param {{ allowWellKnownHostServices?: boolean }} [opts]
+ * @returns {{ ok: boolean, serviceName?: string, isWellKnownHostService?: boolean, reason?: string }}
  */
 function validateServiceName(pluginId, serviceName, opts) {
   // R3-BLK-03: Never read inherited Object.prototype.allowWellKnownHostServices
@@ -439,8 +460,8 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
  * Validates a manifest's `permissions.services` (`provide` / `consume`) declarations.
  *
  * @param {string} pluginId
- * @param {Record<string, unknown> | null} servicesPerm
- * @returns {{ ok: boolean, errors?: string[] }}
+ * @param {Record<string, unknown> | null | undefined} servicesPerm
+ * @returns {{ ok: boolean, provide?: Array<{ name: string, allowedCallers: string[], isWellKnownHostService: boolean }>, consume?: string[], reason?: string, errors?: string[] }}
  */
 function validateServicePermissions(pluginId, servicesPerm) {
   if (servicesPerm === null || servicesPerm === undefined) {
@@ -545,13 +566,49 @@ module.exports = {
  *    - Strictly omitted / denied on Remote Web.
  */
 
+// Capture JS & WHATWG URL primordials at module load so shared World 998 prototype/global tampering
+// cannot bypass httpsHosts/secretHeaders policy gates, and browsers without URL.parse remain supported.
+const _URL = typeof URL === 'function' ? URL : null;
+const _urlGetters = _URL
+  ? {
+      href: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'href').get),
+      protocol: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'protocol').get),
+      username: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'username').get),
+      password: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'password').get),
+      hostname: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'hostname').get),
+      port: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'port').get),
+      pathname: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'pathname').get),
+      search: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'search').get),
+    }
+  : null;
+const _ObjectFreeze = Object.freeze;
+const _ObjectEntries = Object.entries;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _Set = Set;
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _Number = Number;
+const _NumberIsInteger = Number.isInteger;
+const _String = String;
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringToUpperCase = Function.prototype.call.bind(String.prototype.toUpperCase);
+const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringIncludes = Function.prototype.call.bind(String.prototype.includes);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+
 const MAX_FQDN_LENGTH = 253;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
+const HEADER_CTRL_RE = /[\r\n\0]/;
 const MAX_HTTPS_REDIRECTS = 3;
 const MAX_LOOPBACK_REDIRECTS = 0;
 
-const FORBIDDEN_INTERNAL_SUFFIXES = Object.freeze([
+const FORBIDDEN_INTERNAL_SUFFIXES = _ObjectFreeze([
   '.local',
   '.internal',
   '.localhost',
@@ -564,7 +621,7 @@ const FORBIDDEN_INTERNAL_SUFFIXES = Object.freeze([
   '.home.arpa',
 ]);
 
-const FORBIDDEN_REQUEST_HEADERS = Object.freeze([
+const FORBIDDEN_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
   'host',
@@ -575,13 +632,34 @@ const FORBIDDEN_REQUEST_HEADERS = Object.freeze([
   'x-forwarded-host',
   'x-real-ip',
 ]);
+const FORBIDDEN_REQUEST_HEADER_SET = new _Set(FORBIDDEN_REQUEST_HEADERS);
 
-const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const ALLOWED_METHODS = new _Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+
+function parseUrlSafe(rawStr) {
+  if (!_URL) return null;
+  let u;
+  try {
+    u = new _URL(rawStr);
+  } catch (_err) {
+    return null;
+  }
+  return {
+    href: _urlGetters.href(u),
+    protocol: _urlGetters.protocol(u),
+    username: _urlGetters.username(u),
+    password: _urlGetters.password(u),
+    hostname: _urlGetters.hostname(u),
+    port: _urlGetters.port(u),
+    pathname: _urlGetters.pathname(u),
+    search: _urlGetters.search(u),
+  };
+}
 
 function normalizeHostName(raw) {
   if (typeof raw !== 'string') return '';
-  let s = raw.trim().toLowerCase();
-  if (s.endsWith('.')) s = s.slice(0, -1);
+  let s = _StringToLowerCase(_StringTrim(raw));
+  if (_StringEndsWith(s, '.')) s = _StringSlice(s, 0, -1);
   return s;
 }
 
@@ -589,13 +667,13 @@ function isForbiddenHostMatch(host, forbiddenHosts = []) {
   if (!host) return true;
   if (host === 'localhost') return true;
   for (let i = 0; i < FORBIDDEN_INTERNAL_SUFFIXES.length; i += 1) {
-    if (host.endsWith(FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
+    if (_StringEndsWith(host, FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
   }
-  if (Array.isArray(forbiddenHosts)) {
+  if (_ArrayIsArray(forbiddenHosts)) {
     for (let i = 0; i < forbiddenHosts.length; i += 1) {
       const f = normalizeHostName(forbiddenHosts[i]);
       if (!f) continue;
-      if (host === f || host.endsWith(`.${f}`)) return true;
+      if (host === f || _StringEndsWith(host, `.${f}`)) return true;
     }
   }
   return false;
@@ -604,8 +682,10 @@ function isForbiddenHostMatch(host, forbiddenHosts = []) {
 function isPublicFqdnHost(rawHost, { forbiddenHosts = [] } = {}) {
   const host = normalizeHostName(rawHost);
   if (!host || host.length > MAX_FQDN_LENGTH) return false;
-  if (host.includes('*') || host.includes(':') || host.includes('/') || host.includes('@')) return false;
-  if (!PUBLIC_FQDN_RE.test(host)) return false;
+  if (_StringIncludes(host, '*') || _StringIncludes(host, ':') || _StringIncludes(host, '/') || _StringIncludes(host, '@')) {
+    return false;
+  }
+  if (!_RegExpExec(PUBLIC_FQDN_RE, host)) return false;
   if (isForbiddenHostMatch(host, forbiddenHosts)) return false;
   return true;
 }
@@ -811,23 +891,23 @@ function validateNetPermissions(netPerm, { trustLevel = 'restricted', forbiddenH
 function sanitizeNetHeaders(rawHeaders) {
   const clean = {};
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
-  const entries = Array.isArray(rawHeaders) ? rawHeaders : Object.entries(rawHeaders);
+  const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
   for (let i = 0; i < entries.length; i += 1) {
     const pair = entries[i];
-    if (!Array.isArray(pair) || pair.length < 2) continue;
-    const rawName = String(pair[0] || '').trim();
-    const lower = rawName.toLowerCase();
-    if (!rawName || !/^[a-z0-9-]+$/i.test(rawName)) continue;
+    if (!_ArrayIsArray(pair) || pair.length < 2) continue;
+    const rawName = _StringTrim(_String(pair[0] || ''));
+    const lower = _StringToLowerCase(rawName);
+    if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
-      FORBIDDEN_REQUEST_HEADERS.includes(lower) ||
-      lower.startsWith('sec-fetch-') ||
-      lower.startsWith('proxy-') ||
-      lower.startsWith('x-addon-host-')
+      _SetHas(FORBIDDEN_REQUEST_HEADER_SET, lower) ||
+      _StringStartsWith(lower, 'sec-fetch-') ||
+      _StringStartsWith(lower, 'proxy-') ||
+      _StringStartsWith(lower, 'x-addon-host-')
     ) {
       continue;
     }
-    const rawVal = String(pair[1] === undefined || pair[1] === null ? '' : pair[1]);
-    if (/[\r\n\0]/.test(rawVal)) continue;
+    const rawVal = _String(pair[1] === undefined || pair[1] === null ? '' : pair[1]);
+    if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
     clean[rawName] = rawVal;
   }
   return clean;
@@ -838,20 +918,22 @@ function sanitizeNetHeaders(rawHeaders) {
  * validated dual-key net policy.
  *
  * @param {string} rawUrl
- * @param {object} init
+ * @param {Record<string, unknown>} [init={}]
  * @param {{
  *   httpsHosts?: string[],
  *   localLoopback?: Array<number|string>,
  *   namedLoopbackPorts?: Record<string, number>,
+ *   dynamicLoopbackPorts?: number[],
  *   forbiddenHosts?: string[],
  *   allowLoopback?: boolean,
- * }} policy
+ * }} [policy={}]
+ * @returns {Record<string, unknown>}
  */
 function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+  if (typeof rawUrl !== 'string' || !_StringTrim(rawUrl)) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
-  const parsed = URL.parse(rawUrl.trim());
+  const parsed = parseUrlSafe(_StringTrim(rawUrl));
   if (!parsed) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
@@ -859,8 +941,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
   }
 
-  const method = String((init && init.method) || 'GET').trim().toUpperCase();
-  if (!ALLOWED_METHODS.has(method)) {
+  const method = _StringToUpperCase(_StringTrim(_String((init && init.method) || 'GET')));
+  if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `ERR_NET_METHOD_FORBIDDEN:${method}` };
   }
 
@@ -875,37 +957,37 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return { ok: false, reason: 'ERR_NET_SCHEME_FORBIDDEN' };
     }
-    const explicitPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
-    if (!Number.isInteger(explicitPort) || explicitPort < 1024 || explicitPort > 65535) {
+    const explicitPort = parsed.port ? _Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+    if (!_NumberIsInteger(explicitPort) || explicitPort < 1024 || explicitPort > 65535) {
       return { ok: false, reason: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN' };
     }
-    const allowedPorts = new Set();
-    const declared = Array.isArray(policy.localLoopback) ? policy.localLoopback : [];
+    const allowedPorts = new _Set();
+    const declared = _ArrayIsArray(policy.localLoopback) ? policy.localLoopback : [];
     const namedMap = policy.namedLoopbackPorts && typeof policy.namedLoopbackPorts === 'object' ? policy.namedLoopbackPorts : {};
     let hasNamedTarget = false;
     for (let i = 0; i < declared.length; i += 1) {
       const entry = declared[i];
-      if (typeof entry === 'number' && Number.isInteger(entry) && entry >= 1024 && entry <= 65535) {
-        allowedPorts.add(entry);
+      if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
+        _SetAdd(allowedPorts, entry);
       } else if (typeof entry === 'string') {
         hasNamedTarget = true;
-        if (Object.hasOwn(namedMap, entry)) {
-          const resolvedPort = Number(namedMap[entry]);
-          if (Number.isInteger(resolvedPort) && resolvedPort >= 1024 && resolvedPort <= 65535) {
-            allowedPorts.add(resolvedPort);
+        if (_ObjectHasOwn(namedMap, entry)) {
+          const resolvedPort = _Number(namedMap[entry]);
+          if (_NumberIsInteger(resolvedPort) && resolvedPort >= 1024 && resolvedPort <= 65535) {
+            _SetAdd(allowedPorts, resolvedPort);
           }
         }
       }
     }
-    if (hasNamedTarget && Array.isArray(policy.dynamicLoopbackPorts)) {
+    if (hasNamedTarget && _ArrayIsArray(policy.dynamicLoopbackPorts)) {
       for (let i = 0; i < policy.dynamicLoopbackPorts.length; i += 1) {
-        const dynPort = Number(policy.dynamicLoopbackPorts[i]);
-        if (Number.isInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
-          allowedPorts.add(dynPort);
+        const dynPort = _Number(policy.dynamicLoopbackPorts[i]);
+        if (_NumberIsInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
+          _SetAdd(allowedPorts, dynPort);
         }
       }
     }
-    if (!allowedPorts.has(explicitPort)) {
+    if (!_SetHas(allowedPorts, explicitPort)) {
       return { ok: false, reason: `ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:${explicitPort}` };
     }
     // Always normalize localhost / ::1 -> 127.0.0.1 literal, 0 redirects
@@ -929,18 +1011,21 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   if (parsed.protocol !== 'https:') {
     return { ok: false, reason: 'ERR_NET_HTTPS_REQUIRED' };
   }
-  const port = parsed.port ? Number(parsed.port) : 443;
-  if (!Number.isInteger(port) || port !== 443) {
+  const port = parsed.port ? _Number(parsed.port) : 443;
+  if (!_NumberIsInteger(port) || port !== 443) {
     return { ok: false, reason: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN' };
   }
-  const forbiddenHosts = Array.isArray(policy.forbiddenHosts) ? policy.forbiddenHosts : [];
+  const forbiddenHosts = _ArrayIsArray(policy.forbiddenHosts) ? policy.forbiddenHosts : [];
   if (!isPublicFqdnHost(rawHost, { forbiddenHosts })) {
     return { ok: false, reason: `ERR_NET_HOST_FORBIDDEN:${rawHost}` };
   }
-  const allowSet = new Set(
-    (Array.isArray(policy.httpsHosts) ? policy.httpsHosts : []).map((h) => normalizeHostName(h)).filter(Boolean)
-  );
-  if (!allowSet.has(rawHost)) {
+  const allowSet = new _Set();
+  const rawHttpsHosts = _ArrayIsArray(policy.httpsHosts) ? policy.httpsHosts : [];
+  for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+    const normAllowed = normalizeHostName(rawHttpsHosts[i]);
+    if (normAllowed) _SetAdd(allowSet, normAllowed);
+  }
+  if (!_SetHas(allowSet, rawHost)) {
     return { ok: false, reason: `ERR_NET_HOST_NOT_ALLOWED:${rawHost}` };
   }
 
@@ -1078,7 +1163,7 @@ function validateSecretKey(rawKey) {
  *
  * @param {string} rawValue
  * @param {{ maxSingleBytes?: number }} [options]
- * @returns {{ ok: boolean, value?: string, bytes?: number, reason?: string }}
+ * @returns {{ ok: boolean, value?: string, byteLength?: number, reason?: string }}
  */
 function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALUE_BYTES } = {}) {
   if (typeof rawValue !== 'string') {
@@ -1100,9 +1185,9 @@ function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALU
 /**
  * Validates and clamps a manifest's `permissions.secrets` configuration.
  *
- * @param {Record<string, unknown> | null} secretsPerm
+ * @param {Record<string, unknown> | null | undefined} secretsPerm
  * @param {{ trustLevel?: 'restricted' | 'trusted' }} [options]
- * @returns {{ ok: boolean, errors?: string[], normalized?: Record<string, unknown> | null }}
+ * @returns {{ ok: boolean, enabled?: boolean, maxKeys?: number, maxBytes?: number, allowRead?: boolean, reason?: string, errors?: string[] }}
  */
 function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } = {}) {
   if (secretsPerm === null || secretsPerm === undefined) {
@@ -1189,8 +1274,8 @@ function isForbiddenSecretHeaderName(lowerName) {
 /**
  * Validates and normalizes `secretHeaders` template specifications prior to outbound fetch injection.
  *
- * @param {Record<string, unknown>} rawSecretHeaders
- * @returns {{ ok: boolean, specs?: Array<Record<string, unknown>>, reason?: string }}
+ * @param {Record<string, unknown> | null | undefined} rawSecretHeaders
+ * @returns {{ ok: boolean, entries?: Array<{ headerName: string, lowerName: string, secretKey: string, prefix: string, suffix: string }>, reason?: string }}
  */
 function normalizeSecretHeadersSpec(rawSecretHeaders) {
   if (rawSecretHeaders === null || rawSecretHeaders === undefined) {
@@ -1262,9 +1347,9 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
 /**
  * Resolves `secretHeaders` specifications into concrete outbound HTTP header values via an injected secret lookup function.
  *
- * @param {Record<string, unknown>} rawSecretHeaders
- * @param {(secretKey: string) => string | null | undefined} lookupFn
- * @returns {{ ok: boolean, headers?: Record<string, string>, injectedHeaderLowerNames?: string[], reason?: string }}
+ * @param {Record<string, unknown> | null | undefined} rawSecretHeaders
+ * @param {(secretKey: string) => { ok: boolean, value?: string, reason?: string } | null | undefined} lookupFn
+ * @returns {{ ok: boolean, reason: string | null, headers: Record<string, string>, injectedHeaderNames: string[] }}
  */
 function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   const specRes = normalizeSecretHeadersSpec(rawSecretHeaders);
@@ -4195,6 +4280,11 @@ module.exports = {
  * - Emits `onPortalClaimChange(claimId, active)` ONLY on stack `0 -> 1` and `1 -> 0` transitions.
  */
 
+// Capture Array primordials at module load so World 998 Array.prototype tampering cannot crash portal cleanup.
+const _ArrayIsArray = Array.isArray;
+const _ArrayPush = Function.prototype.call.bind(Array.prototype.push);
+const _ArraySplice = Function.prototype.call.bind(Array.prototype.splice);
+
 function isEventInsideElements(ev, elements) {
   if (!ev || !Array.isArray(elements) || elements.length === 0) return false;
   const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
@@ -4248,23 +4338,35 @@ function createModalPortal(
     return false;
   }
 
+  function stackIndexOf(target) {
+    for (let i = 0; i < stack.length; i += 1) {
+      if (stack[i] === target) return i;
+    }
+    return -1;
+  }
+
   function closeEntry(entry) {
-    const idx = stack.indexOf(entry);
+    const idx = stackIndexOf(entry);
     if (idx === -1) return false;
     // NB-4: Mark closing before cascading so any popover opened inside a child onClose() will not mount into this dying <dialog>
     entry.closing = true;
     const prevCount = stack.length;
 
-    // F2: Cascade-close nested child entries using a snapshot so re-entrant onClose() mutations cannot skip or throw
-    for (const candidate of stack.toReversed()) {
-      if (candidate && candidate !== entry && stack.includes(candidate) && isNestedInside(entry.el, candidate.el)) {
+    // F2 / World 998: Index-based reverse snapshot avoids Array.prototype.toReversed/Symbol.iterator tampering
+    const snapshot = [];
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      snapshot[snapshot.length] = stack[i];
+    }
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const candidate = snapshot[i];
+      if (candidate && candidate !== entry && stackIndexOf(candidate) !== -1 && isNestedInside(entry.el, candidate.el)) {
         closeEntry(candidate);
       }
     }
 
-    const curIdx = stack.indexOf(entry);
+    const curIdx = stackIndexOf(entry);
     if (curIdx === -1) return true;
-    stack.splice(curIdx, 1);
+    _ArraySplice(stack, curIdx, 1);
 
     if (entry.shadowRoot && styleManager) {
       styleManager.unregisterShadowRoot(entry.pluginId, entry.slotId, entry.shadowRoot);
@@ -4334,7 +4436,11 @@ function createModalPortal(
           if (stack.length === 0) return;
           const top = stack[stack.length - 1];
           if (top.kind !== 'popover') return;
-          const ignoreEls = [top.el, ...(top.ignoreOutsideClickEls || [])];
+          const ignoreEls = [top.el];
+          const extraIgnore = _ArrayIsArray(top.ignoreOutsideClickEls) ? top.ignoreOutsideClickEls : [];
+          for (let i = 0; i < extraIgnore.length; i += 1) {
+            ignoreEls[ignoreEls.length] = extraIgnore[i];
+          }
           if (isEventInsideElements(ev, ignoreEls)) {
             return;
           }
@@ -4486,7 +4592,7 @@ function createModalPortal(
       applySurfaceBounds(requestedSurface, entry.anchorEl);
       if (win && typeof win.addEventListener === 'function') {
         const handleResize = () => {
-          if (entry.closing || !stack.includes(entry)) return;
+          if (entry.closing || stackIndexOf(entry) === -1) return;
           applySurfaceBounds(entry.surfaceTarget, entry.anchorEl);
         };
         win.addEventListener('resize', handleResize);
@@ -4511,7 +4617,7 @@ function createModalPortal(
       });
     }
 
-    stack.push(entry);
+    _ArrayPush(stack, entry);
     if (typeof dlg.showModal === 'function') {
       try {
         dlg.showModal();
@@ -4525,7 +4631,7 @@ function createModalPortal(
       bodyEl,
       close: () => closeEntry(entry),
       reposition: (nextSurface) => {
-        if (entry.closing || !stack.includes(entry)) return null;
+        if (entry.closing || stackIndexOf(entry) === -1) return null;
         if (typeof nextSurface === 'string' && nextSurface.trim()) {
           entry.surfaceTarget = nextSurface.trim();
         } else if (nextSurface && typeof nextSurface === 'object') {
@@ -4605,7 +4711,7 @@ function createModalPortal(
       });
     }
 
-    stack.push(entry);
+    _ArrayPush(stack, entry);
     if (typeof pop.showPopover === 'function') {
       try {
         pop.showPopover();
@@ -4622,8 +4728,13 @@ function createModalPortal(
   }
 
   function disposePluginPortals(pluginId) {
-    for (const entry of stack.slice()) {
-      if (entry.pluginId === pluginId) {
+    const snapshot = [];
+    for (let i = 0; i < stack.length; i += 1) {
+      snapshot[snapshot.length] = stack[i];
+    }
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const entry = snapshot[i];
+      if (entry && entry.pluginId === pluginId) {
         closeEntry(entry);
       }
     }
@@ -12477,7 +12588,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.0.0';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.0.1';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -16406,7 +16517,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '4.0.0';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '4.0.1';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

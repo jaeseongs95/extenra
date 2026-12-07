@@ -227,6 +227,7 @@ function buildRemoteRuntimeBundleSource({
   // SEC-02: Capture GM_* APIs into private closure bindings before any addon executes,
   // then mask them on globalThis/window so neither lexical nor globalThis.GM_* access leaks tokens.
   const __capturedGm = (function captureAndMaskGm(g) {
+    const _hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
     const bag = {};
     const names = ${JSON.stringify(GM_SHADOW_PARAMS)};
     const readLexical = function(name) {
@@ -263,7 +264,7 @@ function buildRemoteRuntimeBundleSource({
         const tgt = targets[t];
         try {
           const isPrimary = tgt === g || (g && tgt === g.window);
-          if (isPrimary || Object.hasOwn(tgt, k)) {
+          if (isPrimary || _hasOwn(tgt, k)) {
             try {
               Object.defineProperty(tgt, k, { value: undefined, writable: false, configurable: false, enumerable: false });
             } catch (_defErr) {
@@ -623,7 +624,7 @@ function buildModularAddonUserscriptMetaHeader({
 /**
  * Builds a standalone modular `@require` Userscript and `.meta.js` pair for a single addon.
  *
- * @param {{ manifestPath: string, outDir?: string, hostLibUrl?: string, updateBaseUrl?: string, profile?: Record<string, unknown> }} options
+ * @param {{ manifestPath: string, pluginDir?: string | null, targetDir: string, profile?: Record<string, unknown>, hostLibUrl?: string | null, hostLibSha256?: string | null, hostLibFile?: string | null, updateBaseUrl?: string | null, connectHosts?: string[], grantXhr?: boolean, trustPolicyPath?: string | null, allowUnpinnedTrusted?: boolean, namespace?: string }} [options]
  * @returns {Record<string, unknown>}
  */
 function buildAddonUserscript({
@@ -905,7 +906,7 @@ function buildUserscriptSource(
 /**
  * Builds the host-only `antigravity-remote-host.lib.js` library source consumed by modular Userscripts.
  *
- * @param {{ profile?: Record<string, unknown>, version?: string }} [options]
+ * @param {{ profile?: Record<string, unknown>, drawerShadowMode?: 'closed' | 'open', allowLoopbackHttp?: boolean }} [options]
  * @returns {string}
  */
 function buildHostLibrarySource({
@@ -1209,9 +1210,9 @@ function verifyRemoteBundleAst(code) {
 }
 
 /**
- * Builds the Remote Web Userscript, host library, metadata, and MV3 extension tree into `outDir`.
+ * Builds the Remote Web Userscript, host library, metadata, and MV3 extension tree into `targetDir`.
  *
- * @param {{ outDir?: string, includeAddons?: boolean, profile?: Record<string, unknown>, addonsDir?: string, pluginsRootDir?: string, trustPolicyPath?: string, configJsonPath?: string }} [options]
+ * @param {{ targetDir?: string, profile?: Record<string, unknown>, noAddons?: boolean, addonsDir?: string, pluginsRootDir?: string, configJsonPath?: string, trustPolicyPath?: string, remotePrefsPath?: string, settingsDataDir?: string, strictTrustPolicy?: boolean, includeSettingsSnapshots?: boolean, includeOfflineConfigBridge?: boolean, updateBaseUrl?: string | null, hostVersion?: string | null, isEnabled?: Function | null, drawerShadowMode?: 'closed' | 'open', allowLoopbackHttp?: boolean }} [options]
  * @returns {Record<string, unknown>}
  */
 function buildDistRemote({

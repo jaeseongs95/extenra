@@ -18,15 +18,18 @@ const MIN_NODE_RANGE = '>=24.0.0';
  * @property {string | null} message - Human-readable diagnostic message when unsupported, otherwise `null`.
  */
 
+const STRICT_NODE_SEMVER_RE = /^v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
 /**
- * Parses the leading major version number from a Node.js version string (e.g. `"24.19.0"` or `"v24.19.0"`).
+ * Parses the leading major version number from a Node.js version string (e.g. `"24.19.0"`, `"v24.19.0"`, `"24.0.0-nightly"`).
+ * Rejects trailing garbage or unsafe integer majors fail-closed.
  *
  * @param {string} versionStr
  * @returns {number | null}
  */
 function parseNodeMajor(versionStr) {
   if (typeof versionStr !== 'string') return null;
-  const match = /^v?(\d+)\.\d+\.\d+/.exec(versionStr.trim());
+  const match = STRICT_NODE_SEMVER_RE.exec(versionStr.trim());
   if (!match) return null;
   const major = Number.parseInt(match[1], 10);
   return Number.isSafeInteger(major) ? major : null;

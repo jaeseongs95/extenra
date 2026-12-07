@@ -98,7 +98,7 @@ function validateSecretKey(rawKey) {
  *
  * @param {string} rawValue
  * @param {{ maxSingleBytes?: number }} [options]
- * @returns {{ ok: boolean, value?: string, bytes?: number, reason?: string }}
+ * @returns {{ ok: boolean, value?: string, byteLength?: number, reason?: string }}
  */
 function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALUE_BYTES } = {}) {
   if (typeof rawValue !== 'string') {
@@ -120,9 +120,9 @@ function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALU
 /**
  * Validates and clamps a manifest's `permissions.secrets` configuration.
  *
- * @param {Record<string, unknown> | null} secretsPerm
+ * @param {Record<string, unknown> | null | undefined} secretsPerm
  * @param {{ trustLevel?: 'restricted' | 'trusted' }} [options]
- * @returns {{ ok: boolean, errors?: string[], normalized?: Record<string, unknown> | null }}
+ * @returns {{ ok: boolean, enabled?: boolean, maxKeys?: number, maxBytes?: number, allowRead?: boolean, reason?: string, errors?: string[] }}
  */
 function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } = {}) {
   if (secretsPerm === null || secretsPerm === undefined) {
@@ -209,8 +209,8 @@ function isForbiddenSecretHeaderName(lowerName) {
 /**
  * Validates and normalizes `secretHeaders` template specifications prior to outbound fetch injection.
  *
- * @param {Record<string, unknown>} rawSecretHeaders
- * @returns {{ ok: boolean, specs?: Array<Record<string, unknown>>, reason?: string }}
+ * @param {Record<string, unknown> | null | undefined} rawSecretHeaders
+ * @returns {{ ok: boolean, entries?: Array<{ headerName: string, lowerName: string, secretKey: string, prefix: string, suffix: string }>, reason?: string }}
  */
 function normalizeSecretHeadersSpec(rawSecretHeaders) {
   if (rawSecretHeaders === null || rawSecretHeaders === undefined) {
@@ -282,9 +282,9 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
 /**
  * Resolves `secretHeaders` specifications into concrete outbound HTTP header values via an injected secret lookup function.
  *
- * @param {Record<string, unknown>} rawSecretHeaders
- * @param {(secretKey: string) => string | null | undefined} lookupFn
- * @returns {{ ok: boolean, headers?: Record<string, string>, injectedHeaderLowerNames?: string[], reason?: string }}
+ * @param {Record<string, unknown> | null | undefined} rawSecretHeaders
+ * @param {(secretKey: string) => { ok: boolean, value?: string, reason?: string } | null | undefined} lookupFn
+ * @returns {{ ok: boolean, reason: string | null, headers: Record<string, string>, injectedHeaderNames: string[] }}
  */
 function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   const specRes = normalizeSecretHeadersSpec(rawSecretHeaders);
