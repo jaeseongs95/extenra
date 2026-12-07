@@ -1,6 +1,13 @@
 'use strict';
 
+/**
+ * Extenra Public Node.js API Entry (`require('extenra')`).
+ * Re-exports runtime-neutral core policies, Node/Electron adapters, host profiles,
+ * update/trust verifiers, and the lazy host-agnostic CLI controller.
+ */
+
 const hostProfilePort = require('./core/host-profile-port');
+const nodeVersionGuard = require('./core/node-version-guard');
 const hostPorts = require('./core/host-ports');
 const trustPolicyPort = require('./core/trust-policy-port');
 const fsPort = require('./core/fs-port');
@@ -46,6 +53,7 @@ function getDefaultCliApp() {
 
 module.exports = {
   ...hostProfilePort,
+  ...nodeVersionGuard,
   ...hostPorts,
   ...trustPolicyPort,
   ...fsPort,

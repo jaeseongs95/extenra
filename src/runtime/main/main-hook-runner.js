@@ -12,7 +12,7 @@ const { loadVerifiedMainHookModule } = require('./trust-verifier');
 function withTimeout(promiseOrVal, timeoutMs, label) {
   return new Promise((resolve, reject) => {
     let settled = false;
-    // Keep timeout ref'd until promise settles (clearTimeout always runs on resolve/reject; unref breaks Node 22 awaits on hanging promises)
+    // Keep timeout ref'd until promise settles (clearTimeout always runs on resolve/reject; unref breaks awaits on hanging promises)
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -38,6 +38,12 @@ function withTimeout(promiseOrVal, timeoutMs, label) {
   });
 }
 
+/**
+ * Creates the isolated trusted `mainHook` lifecycle runner with least-privilege broker and timeout guards.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Record<string, Function>}
+ */
 function createMainHookRunner({
   pluginsRootDir,
   strictTrustPolicy = true,

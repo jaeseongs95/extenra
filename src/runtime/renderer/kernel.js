@@ -256,6 +256,14 @@ function parseCommandShortcut(shortcut) {
   return _ObjectFreeze({ ctrl, shift, alt, meta, key });
 }
 
+/**
+ * Creates the Isolated World 998 renderer kernel hosting UI portals, Shadow DOM isolation,
+ * AddonContextV3/v2 adapters, event/service buses, and host settings UI.
+ *
+ * @param {Document} [doc=globalThis.document]
+ * @param {Window & typeof globalThis} [win=globalThis.window || globalThis]
+ * @returns {Record<string, Function>}
+ */
 function createRendererKernel(doc = globalThis.document, win = globalThis.window || globalThis) {
   let booted = false;
   let docGenId = 0;

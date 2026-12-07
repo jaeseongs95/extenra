@@ -48,13 +48,19 @@ const MAX_BUNDLE_TOTAL_BYTES = 8 * 1024 * 1024;
 const MAX_TRUST_POLICY_BYTES = 512 * 1024;
 
 function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
+  return crypto.hash('sha256', buf, 'hex');
 }
 
 function toPosixPath(rel) {
   return String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
+/**
+ * Loads and validates the host's SHA-256 trust policy JSON file with no-follow and size checks.
+ *
+ * @param {string | null} trustPolicyPath
+ * @returns {{ ok: boolean, policy?: Record<string, unknown>, missing?: boolean, reason?: string }}
+ */
 function loadTrustPolicyFile(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
     return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
@@ -241,7 +247,7 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
     }
 
     const localRequire = (spec) => {
-      if (Object.prototype.hasOwnProperty.call(SAFE_MAIN_HOOK_BUILTINS, spec)) {
+      if (Object.hasOwn(SAFE_MAIN_HOOK_BUILTINS, spec)) {
         return SAFE_MAIN_HOOK_BUILTINS[spec];
       }
       const targetKey = resolveInMemorySpec(posixKey, spec, snapshot.files);
@@ -268,6 +274,15 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
   return loadKey(entryRelPosix);
 }
 
+/**
+ * Reads a renderer script in a single file descriptor pass and verifies its SHA-256 against manifest/trust policy.
+ *
+ * @param {string} scriptPath
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {{ ok: boolean, code?: string, sha256?: string, reason?: string }}
+ */
 function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustPolicy = true } = {}) {
   if (!scriptPath || typeof scriptPath !== 'string' || isUnsafePlatformPath(scriptPath)) {
     return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
@@ -326,6 +341,16 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
   };
 }
 
+/**
+ * Loads a trusted `mainHook` bundle purely from SHA-256-verified in-memory snapshots using a restricted built-in allowlist.
+ *
+ * @param {string} entryPath
+ * @param {string} pluginRootDir
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {{ ok: boolean, exports?: unknown, sha256?: string, reason?: string }}
+ */
 function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
   // S-3: Fail-fast default-deny BEFORE walking/reading disk for unapproved mainHook plugins
   if (strictTrustPolicy) {
@@ -335,7 +360,7 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
         : null;
     const pluginId = manifest && manifest.pluginId;
     const record =
-      approvedMap && pluginId && Object.prototype.hasOwnProperty.call(approvedMap, pluginId)
+      approvedMap && pluginId && Object.hasOwn(approvedMap, pluginId)
         ? approvedMap[pluginId]
         : null;
     if (!record || typeof record !== 'object') {

@@ -370,10 +370,7 @@ function mergeRecIntoMap(map, name, rec) {
 }
 
 function isSetSubset(sub, sup) {
-  for (const item of sub) {
-    if (!sup.has(item)) return false;
-  }
-  return true;
+  return sub.isSubsetOf(sup);
 }
 
 function isBoundCallListSubset(subList, supList) {
@@ -618,6 +615,14 @@ function stepRegexSafetyToken(pattern, i, stack) {
   return i + 1;
 }
 
+/**
+ * Verifies that a regular expression pattern and flags are restricted to linear-time constructs
+ * (rejecting nested quantifiers, overlapping alternation repeats, backreferences, lookarounds, and excessive bounds).
+ *
+ * @param {string} pattern
+ * @param {string} flags
+ * @returns {boolean}
+ */
 function isLinearTimeSafeRegex(pattern, flags) {
   if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > MAX_SAFE_REGEX_LEN) return false;
   if (typeof flags !== 'string' || !/^[gimsuy]*$/.test(flags)) return false;
@@ -1239,7 +1244,7 @@ function evalArrayWithCopy(baseItems, argRecs) {
 }
 
 function evalArrayMethodTransformSingle(props, baseItems, safeArgs, state, depth) {
-  if (props.includes('reverse') || props.includes('toReversed')) return [baseItems.slice().reverse()];
+  if (props.includes('reverse') || props.includes('toReversed')) return [baseItems.toReversed()];
   if (props.includes('slice')) {
     const s = safeArgs[0] ? evalStaticNumberCandidates(safeArgs[0], state, depth + 1)[0] : 0;
     const e = safeArgs[1] ? evalStaticNumberCandidates(safeArgs[1], state, depth + 1)[0] : undefined;
@@ -1271,7 +1276,7 @@ function evalStringSplitToArrays(baseVals, seps) {
 
 function applyArrProtoMetaTag(method, baseArrays, fwdRecs, out) {
   for (const ba of baseArrays) {
-    if (method === 'reverse' || method === 'toReversed') out.push(ba.slice().reverse());
+    if (method === 'reverse' || method === 'toReversed') out.push(ba.toReversed());
     else if (method === 'flat') out.push(evalArrayFlatTransform(ba));
     else if (method === 'slice' && fwdRecs) {
       const s = fwdRecs[0] && fwdRecs[0].numVals.size > 0 ? Array.from(fwdRecs[0].numVals)[0] : 0;
@@ -2133,7 +2138,7 @@ function getInPlaceArrayMutation(callee, props, safeArgs, state) {
   const prev = getBindingRec(state, targetName);
   const next = prev ? cloneRec(prev) : createEmptyRec();
   if (props.includes('reverse') && prev && prev.arrItems.length > 0) {
-    next.arrItems = prev.arrItems.slice().reverse().map((r) => cloneRec(r));
+    next.arrItems = prev.arrItems.toReversed().map((r) => cloneRec(r));
     return { name: targetName, rec: next };
   }
   const argRecs = expandCallArgRecsBestEffort(safeArgs, state, 1);
@@ -3434,6 +3439,12 @@ class AstSinkAnalyzer {
   }
 }
 
+/**
+ * Runs fixed-point scope summary construction and static sink analysis over an ESTree `Program` AST.
+ *
+ * @param {Record<string, unknown>} ast
+ * @returns {string[]} List of violation descriptions (empty when clean).
+ */
 function analyzeEstreeProgram(ast) {
   const { scopeByNode } = new AstScopeSummaryBuilder(ast).build();
   return new AstSinkAnalyzer(ast, scopeByNode).run();

@@ -39,7 +39,7 @@ function toLf(text) {
 }
 
 function sha256Hex(data) {
-  return crypto.createHash('sha256').update(data).digest('hex');
+  return crypto.hash('sha256', data, 'hex');
 }
 
 function readHostVersion() {
@@ -56,6 +56,12 @@ function readHostVersion() {
  * - `drawerShadowMode: 'closed'`
  * - Strict `GM_*` & `GM` closure shadowing inside every addon's `run` function
  * - No external `@require` dependencies (safe on Safari Userscripts, iOS/iPadOS, Violentmonkey, Tampermonkey)
+ */
+/**
+ * Builds an Official Curated All-in-One `.user.js` bundle with host library and curated addons.
+ *
+ * @param {{ profile?: Record<string, unknown>, packedAddons?: Array<Record<string, unknown>>, version?: string, releaseBaseUrl?: string, hubBaseUrl?: string }} [options]
+ * @returns {string}
  */
 function buildCuratedAllInOneUserscript({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
@@ -106,6 +112,12 @@ function buildCuratedAllInOneUserscript({
   return out;
 }
 
+/**
+ * Generates deterministic GitHub Pages hub files (`index.html`, `hub-manifest.json`, curated userscript).
+ *
+ * @param {{ version?: string, releaseBaseUrl?: string, hubBaseUrl?: string, profile?: Record<string, unknown>, packedAddons?: Array<Record<string, unknown>> }} [options]
+ * @returns {Record<string, string>}
+ */
 function buildHubFiles({
   version = readHostVersion(),
   releaseBaseUrl = DEFAULT_RELEASE_BASE,
@@ -346,6 +358,13 @@ npx extenra --reconcile --handoff --relaunch</code></pre>
   };
 }
 
+/**
+ * Writes generated hub files into `targetDir` with LF line endings.
+ *
+ * @param {string} [targetDir=DEFAULT_HUB_DIR]
+ * @param {Record<string, unknown>} [opts={}]
+ * @returns {{ outDir: string, fileCount: number, files: string[] }}
+ */
 function buildHubToDir(targetDir = DEFAULT_HUB_DIR, opts = {}) {
   const files = buildHubFiles(opts);
   fs.mkdirSync(targetDir, { recursive: true });

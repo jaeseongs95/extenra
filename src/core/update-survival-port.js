@@ -21,6 +21,12 @@ const TRANSIENT_LOCK_REASONS = new Set([
   'ERR_LOCK_FAILED',
 ]);
 
+/**
+ * Validates update-survival reconciliation configuration parameters.
+ *
+ * @param {Record<string, unknown>} cfg
+ * @returns {Record<string, unknown>}
+ */
 function assertValidUpdateSurvivalConfig(cfg) {
   if (cfg === null || cfg === undefined) return null;
   if (typeof cfg !== 'object' || Array.isArray(cfg)) {
@@ -61,6 +67,12 @@ function assertValidUpdateSurvivalConfig(cfg) {
   });
 }
 
+/**
+ * Normalizes a persisted update-survival reconciliation state object with safe defaults.
+ *
+ * @param {Record<string, unknown> | null} raw
+ * @returns {Record<string, unknown>}
+ */
 function normalizeReconcileState(raw) {
   const base = {
     schemaVersion: 1,
@@ -98,6 +110,12 @@ function normalizeReconcileState(raw) {
   return base;
 }
 
+/**
+ * Evaluates whether automatic post-update ASAR reconciliation is eligible to run right now.
+ *
+ * @param {{ state: Record<string, unknown>, currentAppVersion: string, currentAsarSha256: string, config: Record<string, unknown>, nowMs?: number }} params
+ * @returns {{ eligible: boolean, reason: string }}
+ */
 function evaluateReconcileEligibility({
   diag,
   state,
@@ -167,6 +185,13 @@ function evaluateReconcileEligibility({
   };
 }
 
+/**
+ * Produces an immutable next reconciliation state after recording an attempt outcome.
+ *
+ * @param {Record<string, unknown>} state
+ * @param {{ outcome: string, appVersion: string, asarSha256: string, nowMs?: number, detail?: string | null }} event
+ * @returns {Record<string, unknown>}
+ */
 function recordReconcileOutcome(
   state,
   { asarSha256 = null, ok = false, reason = null, appVersion = null, nowIso = new Date().toISOString() } = {}

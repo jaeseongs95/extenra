@@ -136,12 +136,18 @@ function normalizeBucketObject(parsed) {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
     const exp = typeof rec.exp === 'number' && Number.isFinite(rec.exp) ? rec.exp : null;
     if (exp !== null && exp <= now) continue;
-    if (!Object.prototype.hasOwnProperty.call(rec, 'v')) continue;
+    if (!Object.hasOwn(rec, 'v')) continue;
     out[k] = { v: rec.v, exp };
   }
   return out;
 }
 
+/**
+ * Creates the persistent per-plugin key-value storage store with byte-budget enforcement and atomic writes.
+ *
+ * @param {{ storageDir?: string | null, fsImpl?: typeof import('node:fs') }} [options]
+ * @returns {Record<string, Function>}
+ */
 function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
   function readBucket(pluginId, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
     const limit = clampMaxBytes(maxBytes);
@@ -256,7 +262,7 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
       if (!renamed) {
         return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_WRITE_FAILED' };
       }
-      const sha256 = crypto.createHash('sha256').update(formattedBuf).digest('hex');
+      const sha256 = crypto.hash('sha256', formattedBuf, 'hex');
       return { ok: true, data: normalized, sha256, reason: null };
     } catch (_err) {
       try {

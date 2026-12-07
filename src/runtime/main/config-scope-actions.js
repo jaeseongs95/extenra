@@ -39,12 +39,8 @@ function isSafeOAuthUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > MAX_OAUTH_URL_LEN || hasControlChar(trimmed)) return false;
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch (_err) {
-    return false;
-  }
+  const parsed = URL.parse(trimmed);
+  if (!parsed) return false;
   if (parsed.protocol === 'https:') return true;
   if (parsed.protocol === 'http:' && ALLOWED_HTTP_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
     return true;

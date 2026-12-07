@@ -10,6 +10,40 @@
  * - Downstream registries and runtimes consume ONLY the normalized v2 shape.
  */
 
+/**
+ * @typedef {object} NormalizedUiSlot
+ * @property {string} slot
+ * @property {string} slotId
+ * @property {boolean} exclusive
+ * @property {string} scope
+ * @property {boolean} shadow
+ */
+
+/**
+ * @typedef {object} NormalizedAddonManifest
+ * @property {1 | 2 | 3} schemaVersion
+ * @property {string} pluginId
+ * @property {string} displayName
+ * @property {string} version
+ * @property {'restricted' | 'trusted'} trustLevel
+ * @property {string[]} capabilities
+ * @property {Record<string, unknown>} entry
+ * @property {NormalizedUiSlot[]} uiSlots
+ * @property {Record<string, unknown>} isolation
+ * @property {Record<string, unknown> | null} settingsBridge
+ * @property {Record<string, unknown> | null} configBridge
+ * @property {Record<string, unknown>} [permissions]
+ * @property {Record<string, unknown> | null} [update]
+ * @property {{ rendererSha256: string | null, mainHookBundleSha256: string | null }} integrity
+ */
+
+/**
+ * Normalizes a single UI slot definition into the unified v2 slot shape.
+ *
+ * @param {Record<string, unknown>} slot
+ * @param {1 | 2 | 3} sourceSchemaVersion
+ * @returns {NormalizedUiSlot}
+ */
 function normalizeSlotToV2(slot, sourceSchemaVersion) {
   const isDocTransform = slot.slot === 'document-transform';
   let shadow;
@@ -28,6 +62,13 @@ function normalizeSlotToV2(slot, sourceSchemaVersion) {
   };
 }
 
+/**
+ * Normalizes an `AddonManifest.v3` permissions block with safe defaults and clamped limits.
+ *
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} rawConfigBridge
+ * @returns {Record<string, unknown>}
+ */
 function normalizePermissionsV3(manifest, rawConfigBridge) {
   const perms = manifest && manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : {};
   const ui = perms.ui && typeof perms.ui === 'object' ? perms.ui : {};
@@ -101,6 +142,12 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
   };
 }
 
+/**
+ * Normalizes a validated v1, v2, or v3 addon manifest into the unified runtime manifest shape.
+ *
+ * @param {Record<string, unknown>} manifest
+ * @returns {NormalizedAddonManifest}
+ */
 function normalizeManifestToV2(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('ERR_INVALID_MANIFEST_FOR_NORMALIZATION');

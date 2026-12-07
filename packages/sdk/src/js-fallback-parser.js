@@ -187,13 +187,21 @@ function decodeMultiCharEscape(source, backslashIdx, next, allowOctal) {
   return null;
 }
 
+/**
+ * Decodes a single JavaScript string or template escape sequence starting at `backslashIdx`.
+ *
+ * @param {string} source
+ * @param {number} backslashIdx
+ * @param {boolean} [allowOctal=true]
+ * @returns {{ ch: string, step: number }}
+ */
 function decodeEscape(source, backslashIdx, allowOctal = true) {
   const next = source[backslashIdx + 1];
   if (next === '\n' || next === '\u2028' || next === '\u2029') return { ch: '', step: 2 };
   if (next === '\r') return { ch: '', step: source[backslashIdx + 2] === '\n' ? 3 : 2 };
   const multi = decodeMultiCharEscape(source, backslashIdx, next, allowOctal);
   if (multi) return multi;
-  const mapped = Object.prototype.hasOwnProperty.call(SIMPLE_ESCAPES, next) ? SIMPLE_ESCAPES[next] : next;
+  const mapped = Object.hasOwn(SIMPLE_ESCAPES, next) ? SIMPLE_ESCAPES[next] : next;
   return { ch: mapped, step: 2 };
 }
 
@@ -1408,6 +1416,13 @@ class FallbackJsParser {
   }
 }
 
+/**
+ * Parses ES2023+ JavaScript source into an ESTree `Program` AST without external dependencies,
+ * trying script mode first and falling back to module mode on syntax error.
+ *
+ * @param {string} source
+ * @returns {{ type: 'Program', sourceType: 'script' | 'module', body: Array<Record<string, unknown>> }}
+ */
 function parseJsFallbackToEstree(source) {
   const text = String(source || '');
   try {

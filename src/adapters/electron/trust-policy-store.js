@@ -232,7 +232,7 @@ function createElectronTrustPolicyPort() {
           return { ok: false, reason: loaded.reason, error: loaded.error };
         }
         const policy = loaded.policy || { schemaVersion: 1, approved: {} };
-        const existed = Object.prototype.hasOwnProperty.call(policy.approved, pluginId);
+        const existed = Object.hasOwn(policy.approved, pluginId);
         if (existed) {
           delete policy.approved[pluginId];
           writeAtomicSync(trustPolicyPath, JSON.stringify(policy, null, 2) + '\n');

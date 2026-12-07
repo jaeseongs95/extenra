@@ -18,6 +18,25 @@ const FILE_SYSTEM_PORT_METHODS = Object.freeze([
   'join',
 ]);
 
+/**
+ * @typedef {object} FileSystemPort
+ * @property {(p: string) => boolean} existsSync
+ * @property {(p: string) => boolean} isFileSync
+ * @property {(p: string) => string} realpathSync
+ * @property {(...paths: string[]) => string} resolve
+ * @property {(p: string) => string} normalize
+ * @property {(from: string, to: string) => string} relative
+ * @property {(p: string) => boolean} isAbsolute
+ * @property {(...paths: string[]) => string} join
+ * @property {string} sep
+ */
+
+/**
+ * Validates that an injected filesystem adapter satisfies the {@link FileSystemPort} contract.
+ *
+ * @param {FileSystemPort} port
+ * @returns {FileSystemPort}
+ */
 function assertFileSystemPort(port) {
   if (!port || typeof port !== 'object') {
     throw new Error('ERR_FS_PORT:INVALID_PORT');

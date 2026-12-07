@@ -7,6 +7,21 @@
  * - Blocks duplicate `isolation.storageNamespace` and colliding `isolation.ipcChannelPrefix`.
  */
 
+/**
+ * @typedef {object} SlotRegistrySnapshot
+ * @property {Record<string, string>} bySlotId
+ * @property {Record<string, Array<{ pluginId: string, slotId: string, exclusive: boolean, scope: string, anchor: string | null }>>} bySlot
+ * @property {Record<string, string>} storageNamespaces
+ * @property {Record<string, string>} ipcPrefixes
+ * @property {Record<string, string>} settingsBridgeFiles
+ * @property {Record<string, string>} configScopeWriters
+ */
+
+/**
+ * Creates a mutable ownership registry that detects slot, namespace, IPC, settings-file, and config-scope conflicts.
+ *
+ * @returns {{ registerManifestSlots: (manifest: Record<string, unknown>) => { ok: boolean, reason?: string, conflicts: Array<Record<string, unknown>> }, snapshot: () => SlotRegistrySnapshot }}
+ */
 function createSlotRegistry() {
   const ownersBySlotId = new Map();
   const entriesBySlotKind = new Map();
@@ -207,6 +222,12 @@ function createSlotRegistry() {
   };
 }
 
+/**
+ * Runs batch slot/namespace/IPC conflict detection across a sequence of normalized manifests.
+ *
+ * @param {Array<Record<string, unknown>>} manifests
+ * @returns {{ ok: boolean, conflicts: Array<Record<string, unknown>>, slots: SlotRegistrySnapshot }}
+ */
 function detectSlotConflicts(manifests) {
   const registry = createSlotRegistry();
   const allConflicts = [];

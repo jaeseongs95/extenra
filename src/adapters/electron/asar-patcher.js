@@ -27,7 +27,7 @@ const { assertValidElectronHostProfile } = require('./electron-host-profile-port
 const DEFAULT_BACKUP_RETENTION = 3;
 
 function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
+  return crypto.hash('sha256', buf, 'hex');
 }
 
 function sanitizeVersionForFilename(rawVersion) {

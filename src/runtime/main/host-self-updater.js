@@ -120,7 +120,7 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.10.3',
+    hostVersion: currentHostVersion || '4.0.0',
     fetchJson,
   });
 
@@ -190,6 +190,12 @@ async function checkHostUpdate({
   };
 }
 
+/**
+ * Verifies every file SHA-256 and required entry inside a staged `dist/runtime/` tree against `build-manifest.json`.
+ *
+ * @param {string} runtimeDir
+ * @returns {{ ok: boolean, reason: string | null, buildSha8?: string, buildSha256?: string, fileCount?: number }}
+ */
 function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   if (!runtimeDir || typeof runtimeDir !== 'string') {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
@@ -233,7 +239,7 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
     if (!st || st.isSymbolicLink() || !st.isFile()) {
       return { ok: false, reason: `ERR_RUNTIME_FILE_MISSING:${reqRel}` };
     }
-    if (reqRel !== 'build-manifest.json' && !Object.prototype.hasOwnProperty.call(buildManifest.files, reqRel)) {
+    if (reqRel !== 'build-manifest.json' && !Object.hasOwn(buildManifest.files, reqRel)) {
       return { ok: false, reason: `ERR_RUNTIME_FILE_UNLISTED:${reqRel}` };
     }
   }
@@ -468,7 +474,7 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '3.10.3',
+    hostVersion: currentHostVersion || '4.0.0',
     fetchJson,
     fetchBuffer,
   });

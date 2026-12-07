@@ -52,12 +52,8 @@ function generateBridgeToken() {
 
 function normalizeOrigin(rawOrigin) {
   if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return null;
-  let parsed;
-  try {
-    parsed = new URL(rawOrigin.trim());
-  } catch (_err) {
-    return null;
-  }
+  const parsed = URL.parse(rawOrigin.trim());
+  if (!parsed) return null;
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (parsed.username || parsed.password) return null;
   if (parsed.protocol === 'http:') {
@@ -74,10 +70,8 @@ function normalizePublicUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PUBLIC_URL' };
   const trimmed = rawUrl.trim();
   if (!trimmed) return { ok: true, value: '' };
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch (_err) {
+  const parsed = URL.parse(trimmed);
+  if (!parsed) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PUBLIC_URL' };
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
@@ -497,6 +491,12 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
+/**
+ * Creates the loopback HTTP Remote Bridge Server connecting Remote Web clients to Desktop host APIs.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Record<string, Function>}
+ */
 function createRemoteBridgeServer({
   configPath = null,
   hostVersion = '3.1.1',
@@ -566,13 +566,13 @@ function createRemoteBridgeServer({
     const allowed = getEffectiveAllowedOrigins();
     if (allowed.includes(norm)) return true;
     if (allowLoopbackOrigin) {
-      try {
-        const u = new URL(norm);
+      const u = URL.parse(norm);
+      if (u) {
         const h = String(u.hostname || '').toLowerCase();
         if ((u.protocol === 'http:' || u.protocol === 'https:') && (h === '127.0.0.1' || h === 'localhost')) {
           return true;
         }
-      } catch (_err) {}
+      }
     }
     return false;
   }
@@ -903,14 +903,12 @@ function createRemoteBridgeServer({
     const hasOriginHeader = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
     const method = String((req && req.method) || 'GET').toUpperCase();
 
-    let pathname = '/';
-    try {
-      const parsedUrl = new URL(String((req && req.url) || '/'), 'http://127.0.0.1');
-      pathname = parsedUrl.pathname;
-    } catch (_err) {
+    const parsedUrl = URL.parse(String((req && req.url) || '/'), 'http://127.0.0.1');
+    if (!parsedUrl) {
       writeJsonResponse(res, 400, { ok: false, reason: 'ERR_REMOTE_BRIDGE_BAD_URL' });
       return;
     }
+    const pathname = parsedUrl.pathname;
 
     if (pathname.startsWith('/bundle/')) {
       handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin);
@@ -1073,7 +1071,7 @@ function createRemoteBridgeServer({
         return;
       }
       const opts = {};
-      if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+      if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
         opts.expectedSha256 = payload.expectedSha256;
       }
       const writeFn =
@@ -1120,7 +1118,7 @@ function createRemoteBridgeServer({
       if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
         restoreOpts.backupFileName = payload.backupFileName.trim();
       }
-      if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+      if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
         restoreOpts.expectedSha256 = payload.expectedSha256;
       }
       const result = await configBridge.restoreBackupForPlugin(
@@ -1350,26 +1348,26 @@ function createRemoteBridgeServer({
       return { ok: false, reason: 'ERR_INVALID_PAYLOAD', status: getStatus({ includeSecrets: true }) };
     }
     const nextEnabled =
-      Object.prototype.hasOwnProperty.call(patch, 'enabled') ? Boolean(patch.enabled) : config.enabled;
-    const nextBindHost = Object.prototype.hasOwnProperty.call(patch, 'bindHost')
+      Object.hasOwn(patch, 'enabled') ? Boolean(patch.enabled) : config.enabled;
+    const nextBindHost = Object.hasOwn(patch, 'bindHost')
       ? normalizeBindHost(patch.bindHost)
       : config.bindHost;
     if (!nextBindHost) {
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_BIND_HOST', status: getStatus({ includeSecrets: true }) };
     }
-    const nextPort = Object.prototype.hasOwnProperty.call(patch, 'port')
+    const nextPort = Object.hasOwn(patch, 'port')
       ? normalizePort(patch.port, { allowZero: true })
       : config.port;
     if (nextPort === null) {
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PORT', status: getStatus({ includeSecrets: true }) };
     }
-    const pubCheck = Object.prototype.hasOwnProperty.call(patch, 'publicUrl')
+    const pubCheck = Object.hasOwn(patch, 'publicUrl')
       ? normalizePublicUrl(patch.publicUrl)
       : { ok: true, value: config.publicUrl };
     if (!pubCheck.ok) {
       return { ok: false, reason: pubCheck.reason, status: getStatus({ includeSecrets: true }) };
     }
-    const nextAllowedOrigins = Object.prototype.hasOwnProperty.call(patch, 'allowedOrigins')
+    const nextAllowedOrigins = Object.hasOwn(patch, 'allowedOrigins')
       ? normalizeAllowedOrigins(patch.allowedOrigins)
       : config.allowedOrigins;
 

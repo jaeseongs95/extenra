@@ -725,7 +725,7 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
     const hasExpected =
       opts &&
       typeof opts === 'object' &&
-      Object.prototype.hasOwnProperty.call(opts, 'expectedSha256') &&
+      Object.hasOwn(opts, 'expectedSha256') &&
       opts.expectedSha256 !== undefined;
     if (hasExpected) {
       const expected = opts.expectedSha256;
@@ -806,6 +806,12 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
   }
 }
 
+/**
+ * Creates the host config scope bridge providing access-controlled read, atomic write, and scope action APIs.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Record<string, Function>}
+ */
 function createConfigBridge({
   configScopes = {},
   reservedFilePaths = [],
@@ -968,7 +974,7 @@ function createConfigBridge({
     }
     const actionsMap = hostScope.scopeActions;
     const rawActionSpec =
-      actionsMap && typeof actionsMap === 'object' && Object.prototype.hasOwnProperty.call(actionsMap, actionId)
+      actionsMap && typeof actionsMap === 'object' && Object.hasOwn(actionsMap, actionId)
         ? actionsMap[actionId]
         : null;
     const actionSpec = normalizeScopeActionSpec(rawActionSpec);
@@ -1165,7 +1171,7 @@ function createConfigBridge({
     }
 
     const writeOpts = {};
-    if (opts && typeof opts === 'object' && Object.prototype.hasOwnProperty.call(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
+    if (opts && typeof opts === 'object' && Object.hasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
       writeOpts.expectedSha256 = opts.expectedSha256;
     }
     const writeRes = await writeScopeForPluginWithRefresh(

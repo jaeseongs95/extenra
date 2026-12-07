@@ -56,6 +56,11 @@ function clampMaxBytes(raw) {
   return Math.max(MIN_MAX_SECRET_BYTES, Math.min(MAX_SECRET_BYTES_LIMIT, raw));
 }
 
+/**
+ * Creates a blank in-memory secrets vault document.
+ *
+ * @returns {{ schemaVersion: number, plugins: Record<string, Record<string, unknown>> }}
+ */
 function createEmptyVault() {
   return {
     schemaVersion: 1,
@@ -88,6 +93,12 @@ function cloneEncryptedVaultData(data) {
   };
 }
 
+/**
+ * Creates the per-plugin encrypted secrets vault backed by Electron `safeStorage` or an injected cipher port.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Record<string, Function>}
+ */
 function createSecretsVault({
   vaultPath = null,
   safeStorage = null,
@@ -443,7 +454,7 @@ function createSecretsVault({
     }
     const bucket = vault.plugins[b.pluginId];
     const existingKeys = Object.keys(bucket);
-    const isNewKey = !Object.prototype.hasOwnProperty.call(bucket, kc.key);
+    const isNewKey = !Object.hasOwn(bucket, kc.key);
     if (isNewKey && existingKeys.length >= b.maxKeys) {
       return { ok: false, reason: 'ERR_SECRETS_MAX_KEYS_EXCEEDED' };
     }
@@ -491,7 +502,7 @@ function createSecretsVault({
     const loaded = readVaultFile();
     if (!loaded.ok) return { ok: false, exists: false, reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
-    const exists = Boolean(bucket && Object.prototype.hasOwnProperty.call(bucket, kc.key));
+    const exists = Boolean(bucket && Object.hasOwn(bucket, kc.key));
     return { ok: true, exists, persistence: isAvailable() ? 'os-encrypted' : 'unavailable', reason: null };
   }
 
@@ -513,7 +524,7 @@ function createSecretsVault({
     const loaded = readVaultFile();
     if (!loaded.ok) return { ok: false, deleted: false, reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
-    if (!bucket || !Object.prototype.hasOwnProperty.call(bucket, kc.key)) {
+    if (!bucket || !Object.hasOwn(bucket, kc.key)) {
       return { ok: true, deleted: false, reason: null };
     }
     delete bucket[kc.key];
@@ -551,7 +562,7 @@ function createSecretsVault({
     const loaded = readVaultFile();
     if (!loaded.ok) return { ok: false, exists: false, value: undefined, reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
-    if (!bucket || !Object.prototype.hasOwnProperty.call(bucket, kc.key)) {
+    if (!bucket || !Object.hasOwn(bucket, kc.key)) {
       return { ok: true, exists: false, value: undefined, persistence: 'os-encrypted', reason: null };
     }
     const dec = decryptRecord(bucket[kc.key]);
@@ -573,7 +584,7 @@ function createSecretsVault({
     const loaded = readVaultFile();
     if (!loaded.ok) return { ok: false, reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
-    if (!bucket || !Object.prototype.hasOwnProperty.call(bucket, kc.key)) {
+    if (!bucket || !Object.hasOwn(bucket, kc.key)) {
       return { ok: false, reason: `ERR_SECRET_NOT_FOUND:${kc.key}` };
     }
     return decryptRecord(bucket[kc.key]);

@@ -30,7 +30,7 @@ flowchart LR
 
 ## 사전 요구사항
 
-- **Node.js** `>= 20.0.0` 및 `npm`
+- **Node.js** `>= 24.0.0` 및 `npm`
 - **데스크톱 대상**: Windows, macOS, Linux의 지원되는 Electron 데스크톱 호스트(예: Antigravity Desktop)
 - **원격 웹 대상(선택)**: 유저스크립트 관리자(Violentmonkey, Tampermonkey, Safari Userscripts) 또는 Chromium MV3 압축해제 확장을 지원하는 데스크톱·모바일 브라우저
 

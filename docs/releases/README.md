@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v4.0.0](RELEASE_NOTES_v4.0.0.md) | 2026-12-07 | Raise minimum Node.js requirement to `>= 24.0.0` with fail-fast CLI guards, modernize core/runtime/SDK/scripts with Node 24 native APIs, and introduce JSDoc type contracts |
 | [v3.10.3](RELEASE_NOTES_v3.10.3.md) | 2026-12-07 | End-to-end host & SDK plugin directory confinement, linear-time regex safety, ES2023+ context-sensitive fallback parser parity, sound static verification, quickstart alignment, and deterministic E2E synchronization |
 | [v3.10.2](RELEASE_NOTES_v3.10.2.md) | 2026-12-06 | Transactional loopback port-lease cleanup rollback, strict main-process & SDK directory confinement, and unified ES2023+ ESTree static verification across Acorn and zero-dependency fallback modes |
 | [v3.10.1](RELEASE_NOTES_v3.10.1.md) | 2026-12-06 | Isolate in-place plugin update staging outside `plugins/` to prevent `config.json` auto-disablement, and fix disabled-addon labels and `AddonManifest.v3` `configBridge` badges |

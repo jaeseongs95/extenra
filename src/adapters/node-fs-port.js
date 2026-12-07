@@ -7,6 +7,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+/**
+ * Creates the Node.js implementation of {@link import('../core/fs-port').FileSystemPort}.
+ *
+ * @returns {import('../core/fs-port').FileSystemPort}
+ */
 function createNodeFileSystemPort() {
   return Object.freeze({
     sep: path.sep,

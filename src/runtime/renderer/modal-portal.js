@@ -74,7 +74,7 @@ function createModalPortal(
     const prevCount = stack.length;
 
     // F2: Cascade-close nested child entries using a snapshot so re-entrant onClose() mutations cannot skip or throw
-    for (const candidate of stack.slice().reverse()) {
+    for (const candidate of stack.toReversed()) {
       if (candidate && candidate !== entry && stack.includes(candidate) && isNestedInside(entry.el, candidate.el)) {
         closeEntry(candidate);
       }

@@ -141,10 +141,8 @@ function parseGitHubRepoUrl(rawInput, explicitRef = null) {
     repo = parts[1].replace(/\.git$/i, '');
     if (atRef) parsedRef = atRef;
   } else {
-    let urlObj;
-    try {
-      urlObj = new URL(trimmed);
-    } catch (_err) {
+    const urlObj = URL.parse(trimmed);
+    if (!urlObj) {
       return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
     }
     if (urlObj.protocol !== 'https:' || urlObj.hostname.toLowerCase() !== 'github.com') {
@@ -192,10 +190,8 @@ function parseGitHubRepoUrl(rawInput, explicitRef = null) {
 }
 
 function validateAllowedGitHubUrl(rawUrl) {
-  let u;
-  try {
-    u = new URL(String(rawUrl || ''));
-  } catch (_err) {
+  const u = URL.parse(String(rawUrl || ''));
+  if (!u) {
     return { ok: false, reason: 'ERR_GITHUB_UNSAFE_URL' };
   }
   if (u.protocol !== 'https:' || u.username || u.password) {
@@ -245,13 +241,12 @@ function requestGitHubUrl(rawUrl, { httpsModule = https, hostVersion = '3.6.0', 
             done({ ok: false, status, reason: 'ERR_GITHUB_REDIRECT_LIMIT', buffer: null });
             return;
           }
-          let nextUrl;
-          try {
-            nextUrl = new URL(String(location), u).toString();
-          } catch (_err) {
+          const nextUrlObj = URL.parse(String(location), u);
+          if (!nextUrlObj) {
             done({ ok: false, status, reason: 'ERR_GITHUB_UNSAFE_URL', buffer: null });
             return;
           }
+          const nextUrl = nextUrlObj.toString();
           void requestGitHubUrl(nextUrl, {
             httpsModule: activeHttps,
             hostVersion,
@@ -1158,7 +1153,13 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
   });
 }
 
-function createGitHubFetchers({ httpsModule = null, hostVersion = '3.10.3', fetchJson = null, fetchBuffer = null } = {}) {
+/**
+ * Creates HTTPS JSON/buffer fetchers pinned to allowed GitHub API/release hosts with redirect validation.
+ *
+ * @param {{ httpsModule?: object | null, hostVersion?: string, fetchJson?: Function | null, fetchBuffer?: Function | null }} [options]
+ * @returns {{ fetchJson: Function, fetchBuffer: Function }}
+ */
+function createGitHubFetchers({ httpsModule = null, hostVersion = '4.0.0', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1543,7 +1544,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '3.10.3',
+  hostVersion = '4.0.0',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
@@ -1749,7 +1750,7 @@ async function installAddonFromGitHub({
               : existingPluginSources)
           : null;
       const boundSource =
-        sourcesMap && Object.prototype.hasOwnProperty.call(sourcesMap, pluginId)
+        sourcesMap && Object.hasOwn(sourcesMap, pluginId)
           ? sourcesMap[pluginId] || null
           : null;
       if (boundSource && boundSource.owner && boundSource.repo) {

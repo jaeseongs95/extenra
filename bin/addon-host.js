@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { assertValidHostProfile } = require('../src/core/host-profile-port');
+const { assertSupportedNodeVersion } = require('../src/core/node-version-guard');
 const { createCliApp } = require('../src/cli/main');
 const { createElectronHostLifecyclePort } = require('../src/adapters/electron/electron-host-lifecycle-port');
 const { createElectronAddonStorePort } = require('../src/adapters/electron/electron-addon-store-port');
@@ -232,7 +233,15 @@ async function runServeRemoteCommand(rawArgs) {
   });
 }
 
-async function main(argv = process.argv.slice(2)) {
+/**
+ * Main entry point for the Extenra host CLI (`addon-host` / `extenra`).
+ *
+ * @param {string[]} [argv=process.argv.slice(2)]
+ * @param {{ nodeVersion?: string }} [options]
+ * @returns {Promise<unknown>}
+ */
+async function main(argv = process.argv.slice(2), options = {}) {
+  assertSupportedNodeVersion(options.nodeVersion);
   const args = Array.isArray(argv) ? argv.slice() : [];
 
   if (args.includes('--build-remote') || args.includes('--build-addon-userscript')) {

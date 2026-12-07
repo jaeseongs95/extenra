@@ -8,8 +8,8 @@ Security updates are provided for the release lines listed below. Users on unsup
 
 | Version | Supported |
 | --- | :---: |
-| `3.10.x` | Yes |
-| `< 3.10.0` | No |
+| `4.0.x` | Yes |
+| `< 4.0.0` | No |
 
 ## Reporting a Vulnerability
 

@@ -83,6 +83,13 @@ function loadRawManifestsFromDir(addonsDir) {
   return entries;
 }
 
+/**
+ * Creates the main-process host runtime controller managing addon planning, injection, IPC, bridges, and disposal.
+ *
+ * @param {Record<string, unknown>} cfg
+ * @param {Record<string, unknown>} [deps={}]
+ * @returns {Record<string, unknown>}
+ */
 function createHostRuntimeController(cfg, deps = {}) {
   const electron = deps.electron || require('electron');
   const app = deps.app || electron.app;
@@ -284,7 +291,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '3.10.3',
+    hostVersion: cfg.hostVersion || '4.0.0',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -420,7 +427,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '3.10.3',
+    hostVersion: cfg.hostVersion || '4.0.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir,
@@ -578,7 +585,7 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', currentSha256: null, snapshot: null };
         }
         const opts = {};
-        if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+        if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
           opts.expectedSha256 = payload.expectedSha256;
         }
         return configBridge.writeScopeForPluginWithRefresh(binding.pluginId, binding, scopeId, rawJson, opts);
@@ -645,7 +652,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
           restoreOpts.backupFileName = payload.backupFileName.trim();
         }
-        if (Object.prototype.hasOwnProperty.call(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+        if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
           restoreOpts.expectedSha256 = payload.expectedSha256;
         }
         return configBridge.restoreBackupForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, restoreOpts);
@@ -1000,10 +1007,8 @@ function createHostRuntimeController(cfg, deps = {}) {
       ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (ev, payload) => {
         const verified = verifyClaimedIpcPayload(ev, payload);
         if (!verified.ok) return verified.error;
-        let parsed;
-        try {
-          parsed = new URL(typeof payload.url === 'string' ? payload.url.trim() : '');
-        } catch (_uErr) {
+        const parsed = URL.parse(typeof payload.url === 'string' ? payload.url.trim() : '');
+        if (!parsed) {
           return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
         }
         if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
@@ -1285,6 +1290,14 @@ function createHostRuntimeController(cfg, deps = {}) {
   return controller;
 }
 
+/**
+ * Bootstraps Extenra inside an Electron host `app` instance before `app.whenReady()`.
+ *
+ * @param {object} app - Electron `app` object.
+ * @param {Record<string, unknown>} cfg
+ * @param {Record<string, unknown>} [deps={}]
+ * @returns {Record<string, unknown>}
+ */
 function initMain(app, cfg, deps = {}) {
   if (globalThis[MAIN_INIT_SYMBOL]) {
     return globalThis[MAIN_INIT_SYMBOL];

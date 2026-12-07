@@ -20,7 +20,7 @@ test('TC-V320-01: Extenra v3.2.0 rebranding preserves 100% Antigravity runtime, 
 
   // 1. Package & CLI rebranding + backward-compatible aliases
   assert.equal(rootPkg.name, 'extenra');
-  assert.match(rootPkg.version, /^3\.(?:[2-9]|[1-9]\d+)\.\d+/);
+  assert.match(rootPkg.version, /^(?:3\.(?:[2-9]|[1-9]\d+)|[4-9]\.\d+|[1-9]\d+\.\d+)\.\d+/);
   assert.equal(rootPkg.bin.extenra, 'bin/addon-host.js');
   assert.equal(rootPkg.bin['addon-host'], 'bin/addon-host.js');
   assert.equal(rootPkg.bin['antigravity-addons'], 'bin/addon-host.js');

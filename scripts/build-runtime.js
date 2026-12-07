@@ -42,7 +42,7 @@ function toLf(text) {
 }
 
 function sha256Hex(bufOrStr) {
-  return crypto.createHash('sha256').update(bufOrStr).digest('hex');
+  return crypto.hash('sha256', bufOrStr, 'hex');
 }
 
 function writeFileLf(filePath, content) {
@@ -50,6 +50,12 @@ function writeFileLf(filePath, content) {
   fs.writeFileSync(filePath, toLf(content), 'utf8');
 }
 
+/**
+ * Compiles standalone Ajv v1/v2/v3 manifest validators and localized zero-dependency helpers into `targetGenDir`.
+ *
+ * @param {string} targetGenDir
+ * @returns {void}
+ */
 function buildGeneratedValidators(targetGenDir) {
   const runtimeDir = path.join(targetGenDir, 'runtime');
   fs.mkdirSync(runtimeDir, { recursive: true });
@@ -85,6 +91,9 @@ function buildGeneratedValidators(targetGenDir) {
 /**
  * Bundles modular `src/runtime/renderer/*.js` into a single browser-executable World 998
  * IIFE bundle (`kernel-bundle.cjs`) with zero external dependencies and zero runtime Node require.
+ *
+ * @param {{ includeHostSettingsUi?: boolean }} [options]
+ * @returns {string}
  */
 function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) {
   const rendererDir = path.join(REPO_ROOT, 'src', 'runtime', 'renderer');
@@ -177,6 +186,13 @@ function copyTreeFiltered(srcDir, dstDir, filterFn = () => true) {
   }
 }
 
+/**
+ * Packages the complete zero-dependency `dist/runtime/` tree and deterministic `build-manifest.json`.
+ *
+ * @param {string} targetDistDir
+ * @param {string} sourceGenDir
+ * @returns {{ buildSha8: string, buildSha256: string, fileCount: number }}
+ */
 function buildDistRuntime(targetDistDir, sourceGenDir) {
   fs.rmSync(targetDistDir, { recursive: true, force: true });
   fs.mkdirSync(targetDistDir, { recursive: true });
@@ -262,6 +278,13 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
   return buildManifest;
 }
 
+/**
+ * Parses a single runtime JS/CJS file with Acorn and reports any disallowed external dependency or dynamic loader usage.
+ *
+ * @param {string} filePath
+ * @param {{ preloadStrict?: boolean }} [options]
+ * @returns {string[]}
+ */
 function scanAstZeroDepFile(filePath, { preloadStrict = false } = {}) {
   const src = fs.readFileSync(filePath, 'utf8');
   const ast = acorn.parse(src, {
@@ -316,6 +339,12 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false } = {}) {
   return violations;
 }
 
+/**
+ * Recursively verifies that every JS/CJS file under `rootDir` passes zero-dependency AST inspection.
+ *
+ * @param {string} rootDir
+ * @returns {{ ok: boolean, checkedCount: number, errors: string[] }}
+ */
 function verifyZeroDepTree(rootDir) {
   const errors = [];
   let checkedCount = 0;
@@ -366,11 +395,11 @@ function compareTrees(label, expectedDir, actualDir) {
   const actKeys = Object.keys(act).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const diffs = [];
   for (const k of expKeys) {
-    if (!Object.prototype.hasOwnProperty.call(act, k)) diffs.push(`${label}: MISSING ${k}`);
+    if (!Object.hasOwn(act, k)) diffs.push(`${label}: MISSING ${k}`);
     else if (act[k] !== exp[k]) diffs.push(`${label}: DRIFT ${k}`);
   }
   for (const k of actKeys) {
-    if (!Object.prototype.hasOwnProperty.call(exp, k)) diffs.push(`${label}: EXTRA ${k}`);
+    if (!Object.hasOwn(exp, k)) diffs.push(`${label}: EXTRA ${k}`);
   }
   return diffs;
 }

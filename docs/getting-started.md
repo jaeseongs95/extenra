@@ -7,7 +7,7 @@ In this tutorial, you will verify the Extenra CLI, scaffold a minimal `AddonMani
 ## Prerequisites
 
 - Windows, macOS, or Linux
-- Node.js `>= 20.0.0`
+- Node.js `>= 24.0.0`
 - Git (if running from source)
 
 ## Step 1: Clone and install dependencies
@@ -27,7 +27,7 @@ node bin/addon-host.js --version
 Expected output:
 
 ```text
-3.3.14
+4.0.0
 ```
 
 ## Step 2: Check host diagnostics (read-only)

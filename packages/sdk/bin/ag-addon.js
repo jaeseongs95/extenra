@@ -26,8 +26,39 @@ function lstatOrNull(filePath) {
   }
 }
 
+const MIN_SDK_NODE_MAJOR = 24;
+
+/**
+ * Validates that the active Node.js runtime meets the `@extenra/sdk` minimum version (`>= 24.0.0`).
+ *
+ * @param {string} [versionStr=process.versions.node]
+ * @returns {{ ok: boolean, major: number | null, version: string, minMajor: number, error: string | null }}
+ */
+function checkSdkNodeVersion(versionStr = process.versions.node) {
+  const normalized = typeof versionStr === 'string' ? versionStr.trim() : '';
+  const match = /^v?(\d+)\.\d+\.\d+/.exec(normalized);
+  const major = match ? Number.parseInt(match[1], 10) : null;
+  if (major !== null && major >= MIN_SDK_NODE_MAJOR) {
+    return { ok: true, major, version: normalized, minMajor: MIN_SDK_NODE_MAJOR, error: null };
+  }
+  const display = normalized || 'unknown';
+  return {
+    ok: false,
+    major,
+    version: display,
+    minMajor: MIN_SDK_NODE_MAJOR,
+    error: `@extenra/sdk requires Node.js >= ${MIN_SDK_NODE_MAJOR}.0.0 (detected: ${display}).`,
+  };
+}
+
+/**
+ * Computes a lowercase hex SHA-256 digest of a file using Node 24's one-shot `crypto.hash`.
+ *
+ * @param {string} filePath
+ * @returns {string}
+ */
 function sha256File(filePath) {
-  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  return crypto.hash('sha256', fs.readFileSync(filePath), 'hex');
 }
 
 function isInsideDir(parentReal, childPath) {
@@ -47,6 +78,12 @@ function isReservedWinEntrySegment(rawSeg) {
   return WIN_RESERVED_ENTRY_BASE_RE.test(rawSeg.slice(0, baseEnd));
 }
 
+/**
+ * Returns `true` when a raw SDK path contains traversal, null bytes, UNC prefixes, drive-relative paths, or reserved Windows names.
+ *
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
 function isUnsafeSdkPath(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) return true;
   const trimmed = rawPath.trim();
@@ -167,6 +204,14 @@ function ensureContainedSubdir(rootDir, rawRelDir, label) {
   }
 }
 
+/**
+ * Resolves a relative POSIX entry path strictly inside `rootDir` with segment-by-segment no-follow and realpath checks.
+ *
+ * @param {string} rootDir
+ * @param {string} rawRelPath
+ * @param {{ mustExist?: boolean, label?: string }} [options]
+ * @returns {{ ok: boolean, resolvedPath?: string, normalizedRel?: string, error?: string }}
+ */
 function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, label = 'entry' } = {}) {
   const segCheck = validateRelativePosixSegments(rawRelPath, label);
   if (!segCheck.ok) return segCheck;
@@ -222,11 +267,25 @@ function scanWithFallbackParser(source) {
   return analyzeEstreeProgram(ast);
 }
 
+/**
+ * Scans JavaScript source for unsafe DOM/code-execution sinks via Acorn or the zero-dependency fallback parser.
+ *
+ * @param {string} source
+ * @param {{ forceFallback?: boolean }} [options]
+ * @returns {{ ok: boolean, violations: string[] }}
+ */
 function scanUnsafeSinksAst(source, { forceFallback = false } = {}) {
   const acorn = forceFallback ? null : tryLoadAcorn();
   return acorn ? scanWithAcornAst(acorn, source) : scanWithFallbackParser(source);
 }
 
+/**
+ * Scaffolds a new `AddonManifest.v3` plugin project with no-follow directory and file containment checks.
+ *
+ * @param {string} targetDir
+ * @param {string} [pluginId='my-addon']
+ * @returns {{ ok: boolean, command: 'init', dir?: string, pluginId?: string, errors?: string[] }}
+ */
 function cmdInit(targetDir, pluginId = 'my-addon') {
   const rawDir = targetDir || '.';
   if (isUnsafeSdkPath(rawDir)) {
@@ -342,6 +401,12 @@ function checkManifestEntries(dir, manifest, errors) {
   return rendererSha256;
 }
 
+/**
+ * Validates an addon project's manifest, confined entry scripts, and static sink compliance.
+ *
+ * @param {string} targetDir
+ * @returns {{ ok: boolean, command: 'check', dir?: string, manifest?: Record<string, unknown>, rendererSha256?: string | null, errors?: string[] }}
+ */
 function cmdCheck(targetDir) {
   const rawDir = targetDir || '.';
   if (isUnsafeSdkPath(rawDir)) {
@@ -394,6 +459,13 @@ function copyRendererToDist(dir, distDir, rendererRel) {
   return { ok: true };
 }
 
+/**
+ * Builds or packs a validated addon project into `<targetDir>/dist` with `SHA256SUMS.txt`.
+ *
+ * @param {string} targetDir
+ * @param {'build' | 'pack'} [mode='build']
+ * @returns {{ ok: boolean, command: 'build' | 'pack', distDir?: string, pluginId?: string, rendererSha256?: string | null, errors?: string[] }}
+ */
 function cmdBuildOrPack(targetDir, mode = 'build') {
   const check = cmdCheck(targetDir);
   if (!check.ok) return { ...check, command: mode };
@@ -435,7 +507,18 @@ function cmdBuildOrPack(targetDir, mode = 'build') {
   return { ok: true, command: mode, distDir, pluginId: manifest.pluginId, rendererSha256: check.rendererSha256 };
 }
 
-function runSdkCli(argv = process.argv.slice(2)) {
+/**
+ * Executes the `@extenra/sdk` CLI command (`init`, `check`, `dev`, `build`, `pack`).
+ *
+ * @param {string[]} [argv=process.argv.slice(2)]
+ * @param {{ nodeVersion?: string }} [options]
+ * @returns {Record<string, unknown>}
+ */
+function runSdkCli(argv = process.argv.slice(2), options = {}) {
+  const nodeCheck = checkSdkNodeVersion(options.nodeVersion);
+  if (!nodeCheck.ok) {
+    return { ok: false, reason: 'ERR_UNSUPPORTED_NODE_VERSION', errors: [nodeCheck.error] };
+  }
   const [cmd, ...rest] = argv;
   const positional = rest[0] === '--' ? rest.slice(1) : rest;
   const arg1 = positional[0];
@@ -460,6 +543,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  MIN_SDK_NODE_MAJOR,
+  checkSdkNodeVersion,
   isUnsafeSdkPath,
   resolveContainedRelativePath,
   scanUnsafeSinksAst,

@@ -135,6 +135,12 @@ function isOfflineConfigBridgeAddon(manifest, profileId) {
   return !explicitRemoteOptIn;
 }
 
+/**
+ * Collects, validates, and SHA-256-verifies eligible renderer addons for Remote Web bundle packing.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {Record<string, unknown>}
+ */
 function collectRemoteWebAddons({
   profile,
   addonsDir = null,
