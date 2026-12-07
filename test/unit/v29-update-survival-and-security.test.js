@@ -31,8 +31,36 @@ const {
   spawnAppDetached,
   verifyAsarReadyForPatch,
 } = require('../../src/adapters/electron/update-reconciler');
-const asar = require('@electron/asar');
 const { EventEmitter } = require('node:events');
+
+function writeDeterministicAsarSync(filePath, fileMap) {
+  const entries = Object.entries(fileMap);
+  const buffers = [];
+  const filesMeta = {};
+  let offset = 0;
+  for (const [name, text] of entries) {
+    const buf = Buffer.from(text, 'utf8');
+    const hash = crypto.hash('sha256', buf, 'hex');
+    filesMeta[name] = {
+      size: buf.length,
+      offset: String(offset),
+      integrity: { algorithm: 'SHA256', hash, blockSize: 4 * 1024 * 1024, blocks: [hash] },
+    };
+    buffers.push(buf);
+    offset += buf.length;
+  }
+  const headerStrBuf = Buffer.from(JSON.stringify({ files: filesMeta }), 'utf8');
+  const aligned = Math.ceil(headerStrBuf.length / 4) * 4;
+  const u8 = 4 + aligned;
+  const u4 = 4 + u8;
+  const hdr = Buffer.alloc(8 + u4, 0);
+  hdr.writeUInt32LE(4, 0);
+  hdr.writeUInt32LE(u4, 4);
+  hdr.writeUInt32LE(u8, 8);
+  hdr.writeUInt32LE(headerStrBuf.length, 12);
+  headerStrBuf.copy(hdr, 16);
+  fs.writeFileSync(filePath, Buffer.concat([hdr, ...buffers]));
+}
 const {
   createUpdateSurvivalHook,
   isValidExternalNodeBinary,
@@ -609,12 +637,11 @@ test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONAL
     assert.equal(verifyCalls, 1, 'Unchanged ASAR signature must only be read/hashed once');
 
     // F4(a): verifyAsarReadyForPatch rejects an already-patched real ASAR even when prevBundleSha is null
-    const asarSrcDir = path.join(tmp, 'asar-src');
-    fs.mkdirSync(asarSrcDir, { recursive: true });
-    fs.writeFileSync(path.join(asarSrcDir, 'package.json'), JSON.stringify({ name: 'test-app', version: '2.35.2' }));
-    fs.writeFileSync(path.join(asarSrcDir, 'main.js'), 'console.log("ok");\n');
     const realAsarPath = path.join(tmp, 'real-test.asar');
-    await asar.createPackage(asarSrcDir, realAsarPath);
+    writeDeterministicAsarSync(realAsarPath, {
+      'package.json': JSON.stringify({ name: 'test-app', version: '2.35.2' }),
+      'main.js': 'console.log("ok");\n',
+    });
     const patchedCheck = verifyAsarReadyForPatch(realAsarPath, null, {
       ctx,
       lifecyclePort: { diagnoseHost: () => ({ hostInstalled: true }) },

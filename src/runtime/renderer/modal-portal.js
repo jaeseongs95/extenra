@@ -13,6 +13,11 @@
  * - Emits `onPortalClaimChange(claimId, active)` ONLY on stack `0 -> 1` and `1 -> 0` transitions.
  */
 
+// Capture Array primordials at module load so World 998 Array.prototype tampering cannot crash portal cleanup.
+const _ArrayIsArray = Array.isArray;
+const _ArrayPush = Function.prototype.call.bind(Array.prototype.push);
+const _ArraySplice = Function.prototype.call.bind(Array.prototype.splice);
+
 function isEventInsideElements(ev, elements) {
   if (!ev || !Array.isArray(elements) || elements.length === 0) return false;
   const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
@@ -66,23 +71,35 @@ function createModalPortal(
     return false;
   }
 
+  function stackIndexOf(target) {
+    for (let i = 0; i < stack.length; i += 1) {
+      if (stack[i] === target) return i;
+    }
+    return -1;
+  }
+
   function closeEntry(entry) {
-    const idx = stack.indexOf(entry);
+    const idx = stackIndexOf(entry);
     if (idx === -1) return false;
     // NB-4: Mark closing before cascading so any popover opened inside a child onClose() will not mount into this dying <dialog>
     entry.closing = true;
     const prevCount = stack.length;
 
-    // F2: Cascade-close nested child entries using a snapshot so re-entrant onClose() mutations cannot skip or throw
-    for (const candidate of stack.toReversed()) {
-      if (candidate && candidate !== entry && stack.includes(candidate) && isNestedInside(entry.el, candidate.el)) {
+    // F2 / World 998: Index-based reverse snapshot avoids Array.prototype.toReversed/Symbol.iterator tampering
+    const snapshot = [];
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      snapshot[snapshot.length] = stack[i];
+    }
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const candidate = snapshot[i];
+      if (candidate && candidate !== entry && stackIndexOf(candidate) !== -1 && isNestedInside(entry.el, candidate.el)) {
         closeEntry(candidate);
       }
     }
 
-    const curIdx = stack.indexOf(entry);
+    const curIdx = stackIndexOf(entry);
     if (curIdx === -1) return true;
-    stack.splice(curIdx, 1);
+    _ArraySplice(stack, curIdx, 1);
 
     if (entry.shadowRoot && styleManager) {
       styleManager.unregisterShadowRoot(entry.pluginId, entry.slotId, entry.shadowRoot);
@@ -152,7 +169,11 @@ function createModalPortal(
           if (stack.length === 0) return;
           const top = stack[stack.length - 1];
           if (top.kind !== 'popover') return;
-          const ignoreEls = [top.el, ...(top.ignoreOutsideClickEls || [])];
+          const ignoreEls = [top.el];
+          const extraIgnore = _ArrayIsArray(top.ignoreOutsideClickEls) ? top.ignoreOutsideClickEls : [];
+          for (let i = 0; i < extraIgnore.length; i += 1) {
+            ignoreEls[ignoreEls.length] = extraIgnore[i];
+          }
           if (isEventInsideElements(ev, ignoreEls)) {
             return;
           }
@@ -304,7 +325,7 @@ function createModalPortal(
       applySurfaceBounds(requestedSurface, entry.anchorEl);
       if (win && typeof win.addEventListener === 'function') {
         const handleResize = () => {
-          if (entry.closing || !stack.includes(entry)) return;
+          if (entry.closing || stackIndexOf(entry) === -1) return;
           applySurfaceBounds(entry.surfaceTarget, entry.anchorEl);
         };
         win.addEventListener('resize', handleResize);
@@ -329,7 +350,7 @@ function createModalPortal(
       });
     }
 
-    stack.push(entry);
+    _ArrayPush(stack, entry);
     if (typeof dlg.showModal === 'function') {
       try {
         dlg.showModal();
@@ -343,7 +364,7 @@ function createModalPortal(
       bodyEl,
       close: () => closeEntry(entry),
       reposition: (nextSurface) => {
-        if (entry.closing || !stack.includes(entry)) return null;
+        if (entry.closing || stackIndexOf(entry) === -1) return null;
         if (typeof nextSurface === 'string' && nextSurface.trim()) {
           entry.surfaceTarget = nextSurface.trim();
         } else if (nextSurface && typeof nextSurface === 'object') {
@@ -423,7 +444,7 @@ function createModalPortal(
       });
     }
 
-    stack.push(entry);
+    _ArrayPush(stack, entry);
     if (typeof pop.showPopover === 'function') {
       try {
         pop.showPopover();
@@ -440,8 +461,13 @@ function createModalPortal(
   }
 
   function disposePluginPortals(pluginId) {
-    for (const entry of stack.slice()) {
-      if (entry.pluginId === pluginId) {
+    const snapshot = [];
+    for (let i = 0; i < stack.length; i += 1) {
+      snapshot[snapshot.length] = stack[i];
+    }
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const entry = snapshot[i];
+      if (entry && entry.pluginId === pluginId) {
         closeEntry(entry);
       }
     }

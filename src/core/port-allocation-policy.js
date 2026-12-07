@@ -113,7 +113,7 @@ function isPortDenied(port, extraDeniedPorts = null) {
  *
  * @param {Record<string, unknown> | null} pluginBinding
  * @param {string} targetName
- * @returns {{ ok: boolean, reason?: string, entry?: Record<string, unknown> }}
+ * @returns {{ ok: boolean, pluginId?: string, target?: string, reason?: string }}
  */
 function authorizePluginPortTarget(pluginBinding, targetName) {
   if (!pluginBinding || typeof pluginBinding !== 'object' || typeof pluginBinding.pluginId !== 'string') {
@@ -145,9 +145,10 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
 
 /**
  * Strips sensitive `leaseToken` credentials from a lease record before exposing public metadata.
+ * Always returns a frozen public lease view object (`{ ok: true, ... }` or `{ ok: false, reason }`).
  *
  * @param {Record<string, unknown> | null} lease
- * @returns {Record<string, unknown> | null}
+ * @returns {Readonly<Record<string, unknown>>}
  */
 function sanitizePublicLeaseView(lease) {
   if (!lease || typeof lease !== 'object') {

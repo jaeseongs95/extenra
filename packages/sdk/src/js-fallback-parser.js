@@ -468,31 +468,82 @@ class FallbackLexer {
   }
 }
 
-function exprToPattern(node) {
-  if (!node || typeof node !== 'object') return node;
-  if (node.type === 'Identifier' || node.type === 'MemberExpression' || node.type === 'RestElement') {
+const NON_BINDING_KEYWORDS = new Set([
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'import',
+  'in',
+  'instanceof',
+  'new',
+  'null',
+  'return',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+]);
+
+function objectExprToPattern(node, allowMember) {
+  return {
+    type: 'ObjectPattern',
+    properties: node.properties.map((p) => {
+      if (p.type === 'SpreadElement') {
+        return { type: 'RestElement', argument: exprToPattern(p.argument, allowMember) };
+      }
+      if (p.kind !== 'init' || p.method) {
+        throw new SyntaxError('Invalid object destructuring pattern');
+      }
+      return { ...p, value: exprToPattern(p.value, allowMember) };
+    }),
+  };
+}
+
+function exprToPattern(node, allowMember = true) {
+  if (node.type === 'Identifier' || node.type === 'RestElement') return node;
+  if (node.type === 'MemberExpression') {
+    if (!allowMember) throw new SyntaxError('Invalid arrow function parameter');
     return node;
   }
+  if (node.type === 'AssignmentPattern') {
+    return { type: 'AssignmentPattern', left: exprToPattern(node.left, allowMember), right: node.right };
+  }
   if (node.type === 'SpreadElement') {
-    return { type: 'RestElement', argument: exprToPattern(node.argument) };
+    return { type: 'RestElement', argument: exprToPattern(node.argument, allowMember) };
   }
   if (node.type === 'AssignmentExpression' && node.operator === '=') {
-    return { type: 'AssignmentPattern', left: exprToPattern(node.left), right: node.right };
+    return { type: 'AssignmentPattern', left: exprToPattern(node.left, allowMember), right: node.right };
   }
   if (node.type === 'ArrayExpression') {
-    return { type: 'ArrayPattern', elements: node.elements.map((el) => (el ? exprToPattern(el) : null)) };
+    return { type: 'ArrayPattern', elements: node.elements.map((el) => (el ? exprToPattern(el, allowMember) : null)) };
   }
   if (node.type === 'ObjectExpression') {
-    return {
-      type: 'ObjectPattern',
-      properties: node.properties.map((p) =>
-        p.type === 'SpreadElement'
-          ? { type: 'RestElement', argument: exprToPattern(p.argument) }
-          : { ...p, value: exprToPattern(p.value) }
-      ),
-    };
+    return objectExprToPattern(node, allowMember);
   }
-  return node;
+  throw new SyntaxError(`Invalid binding or assignment target: ${node.type}`);
 }
 
 class FallbackJsParser {
@@ -840,7 +891,7 @@ class FallbackJsParser {
     }
     this.expectPunct(')');
     if (this.isPunct('=>') && !this.lex.peek().lineBefore) {
-      return this.parseArrowBody(items.map(exprToPattern), asyncFlag, true);
+      return this.parseArrowBody(items.map((item) => exprToPattern(item, false)), asyncFlag, true);
     }
     if (asyncFlag || hasSpread || trailingComma || items.length === 0) {
       throw new SyntaxError('Unexpected parenthesized expression');
@@ -1125,7 +1176,10 @@ class FallbackJsParser {
 
   isLetDeclarationStart() {
     const p2 = this.lex.peek2();
-    return p2.type === 'ident' || (p2.type === 'punct' && (p2.value === '{' || (p2.value === '[' && !p2.lineBefore)));
+    if (p2.type === 'ident') {
+      return !NON_BINDING_KEYWORDS.has(p2.value);
+    }
+    return p2.type === 'punct' && (p2.value === '{' || p2.value === '[');
   }
 
   parseForInit() {

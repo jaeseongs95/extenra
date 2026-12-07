@@ -68,7 +68,7 @@ const SEMVER_RE =
  * Validates that a `pluginId` matches the canonical lowercase identifier pattern without path hazards.
  *
  * @param {string} pluginId
- * @returns {boolean}
+ * @returns {{ ok: boolean, pluginId?: string, reason?: string }}
  */
 function validatePluginId(pluginId) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
@@ -84,7 +84,7 @@ function validatePluginId(pluginId) {
  * Parses a strict `MAJOR.MINOR.PATCH` semantic version string.
  *
  * @param {string} ver
- * @returns {{ major: number, minor: number, patch: number, prerelease: string | null } | null}
+ * @returns {{ major: number, minor: number, patch: number, prerelease: string[] | null } | null}
  */
 function parseSemver(ver) {
   if (typeof ver !== 'string') return null;
@@ -103,14 +103,11 @@ function parseSemver(ver) {
 }
 
 /**
- * Strict SemVer 2.0.0 comparator (fail-closed: returns `null` when either input is invalid).
- */
-/**
- * Compares two semantic version strings (`-1`, `0`, `1`, or `null` when invalid).
+ * Compares two semantic version strings (negative when `a < b`, `0` when equal, positive when `a > b`, or `null` when invalid).
  *
  * @param {string} a
  * @param {string} b
- * @returns {-1 | 0 | 1 | null}
+ * @returns {number | null}
  */
 function compareSemver(a, b) {
   const pa = parseSemver(a);
@@ -193,12 +190,11 @@ function hasDisallowedEntrySegmentOrColon(relScript) {
 }
 
 /**
- * Resolves a manifest-relative script path strictly within `<pluginsRootDir>/<pluginId>` using an injected {@link import('./fs-port').FileSystemPort}.
+ * Resolves a manifest-relative script path strictly within `pluginDir` (and optional `pluginsRootDir`) using an injected {@link import('./fs-port').FileSystemPort}.
  *
- * @param {string} pluginsRootDir
- * @param {string} pluginId
  * @param {string} relScript
- * @param {{ checkFilesExist?: boolean, fsPort?: import('./fs-port').FileSystemPort | null }} [options]
+ * @param {string} pluginDir
+ * @param {{ pluginsRootDir?: string | null, checkExists?: boolean, fsPort?: import('./fs-port').FileSystemPort | null }} [options]
  * @returns {{ ok: boolean, resolvedPath?: string, reason?: string }}
  */
 function resolveConfinedScriptPath(
@@ -285,7 +281,7 @@ function resolveConfinedScriptPath(
  * Creates a reusable addon manifest validator bound to optional schema validators and a {@link import('./fs-port').FileSystemPort}.
  *
  * @param {{ validators?: Record<number, Function> | null, fsPort?: import('./fs-port').FileSystemPort | null }} [deps]
- * @returns {{ validateAddonManifest: (manifest: Record<string, unknown>, opts?: Record<string, unknown>) => Record<string, unknown> }}
+ * @returns {{ validate: (manifest: Record<string, unknown>, opts?: Record<string, unknown>) => Record<string, unknown> }}
  */
 function createManifestValidator({ validators = null, fsPort = null } = {}) {
   const defaultFsPort = fsPort ? assertFileSystemPort(fsPort) : null;

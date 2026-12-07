@@ -54,8 +54,8 @@ function assertPortMethods(port, requiredMethods, errorPrefix) {
 /**
  * @typedef {object} AddonStorePort
  * @property {(ctx: object, opts?: object) => object} planAddons
- * @property {(ctx: object, manifestPath: string, opts?: object) => object} validateManifest
- * @property {(ctx: object, manifestPath: string, opts?: object) => object} registerManifest
+ * @property {(ctx: object, manifest: Record<string, unknown>, opts?: object) => object} validateManifest
+ * @property {(ctx: object, manifest: Record<string, unknown>, opts?: object) => object} registerManifest
  * @property {(ctx: object, pluginId: string, opts?: object) => object} unregisterManifest
  */
 

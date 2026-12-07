@@ -356,7 +356,7 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
  * Creates a real-kernel Desktop/Remote Web parity test host for verifying `AddonManifest.v3` plugins without Electron.
  *
  * @param {import('../index').TestHostOptions} [options]
- * @returns {import('../index').TestHost}
+ * @returns {import('../index').TestHostHandle}
  */
 function createTestHost({
   surface = 'desktop',

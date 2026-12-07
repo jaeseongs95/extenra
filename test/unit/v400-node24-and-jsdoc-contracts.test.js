@@ -3,10 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
+const acorn = require('acorn');
 
 const {
   MIN_NODE_MAJOR,
@@ -16,6 +18,8 @@ const {
   assertSupportedNodeVersion,
 } = require('../../src/core/node-version-guard');
 const { evaluateNetRequest } = require('../../src/core/net-policy');
+const { readStateField, validateUiCondition, evaluateUiCondition } = require('../../src/core/ui-schema-validator');
+const { createModalPortal } = require('../../src/runtime/renderer/modal-portal');
 const { isAllowedRendererUrl, createHostOriginResolver } = require('../../src/runtime/main/host-origin-resolver');
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { buildMv3ExtensionManifest } = require('../../src/adapters/remote-web/extension-manifest');
@@ -27,37 +31,199 @@ const {
   scanUnsafeSinksAst,
 } = require('../../packages/sdk/bin/ag-addon');
 const sdkEntry = require('../../packages/sdk/src/index');
+const { buildHostLibrarySource } = require('../../scripts/build-remote');
 const { buildDeterministicTarGz } = require('../../scripts/pack-runtime-release');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // ============================================================================
+// AST JSDoc Contract Auditor Helpers (shared by TC-V400-03)
+// ============================================================================
+function walkJsFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkJsFiles(full, out);
+    else if (ent.isFile() && ent.name.endsWith('.js')) out.push(full);
+  }
+  return out;
+}
+
+function parseBracedTypeExpr(text, startIdx) {
+  let depth = 0;
+  for (let i = startIdx; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1;
+    else if (text[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return { type: text.slice(startIdx + 1, i).trim(), end: i + 1 };
+    }
+  }
+  return null;
+}
+
+function parseTopLevelObjectTypeKeys(typeStr) {
+  let s = typeStr.trim();
+  if (s.startsWith('Readonly<') && s.endsWith('>')) s = s.slice(9, -1).trim();
+  s = s.replace(/\s*\|\s*(?:null|undefined)\b/g, '').trim();
+  if (!s.startsWith('{') || !s.endsWith('}')) return null;
+  let depth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === '{') depth += 1;
+    else if (s[i] === '}') {
+      depth -= 1;
+      if (depth === 0 && i < s.length - 1) return null;
+    }
+  }
+  const inner = s.slice(1, -1);
+  const parts = [];
+  let d = 0;
+  let cur = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '{' || ch === '(' || ch === '[' || ch === '<') d += 1;
+    else if (ch === '}' || ch === ')' || ch === ']' || (ch === '>' && inner[i - 1] !== '=')) d -= 1;
+    else if ((ch === ',' || ch === ';') && d === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  const keys = [];
+  for (const part of parts) {
+    const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:/.exec(part);
+    if (m) keys.push(m[1]);
+  }
+  return keys.length > 0 ? keys : null;
+}
+
+function parseJsDocTags(commentVal) {
+  const cleaned = commentVal.replace(/^\s*\*\s?/gm, '');
+  const params = [];
+  let returnsType = null;
+  const imports = [];
+  const impRe = /import\(['"]([^'"]+)['"]\)\.([A-Za-z_$][A-Za-z0-9_$]*)/g;
+  let m;
+  while ((m = impRe.exec(cleaned)) !== null) {
+    imports.push({ rel: m[1], name: m[2] });
+  }
+  const tagRe = /@(param|returns?)\s*\{/g;
+  while ((m = tagRe.exec(cleaned)) !== null) {
+    const tag = m[1];
+    const braced = parseBracedTypeExpr(cleaned, m.index + m[0].length - 1);
+    if (!braced) continue;
+    const rest = cleaned.slice(braced.end).split('\n')[0].trim();
+    if (tag === 'param') {
+      const nm = /^\[?\s*([A-Za-z_$][A-Za-z0-9_$.]*)/.exec(rest);
+      const name = nm ? nm[1] : '';
+      if (!name.includes('.')) params.push({ type: braced.type, name });
+    } else {
+      returnsType = braced.type;
+    }
+  }
+  return { params, returnsType, imports };
+}
+
+function collectFunctionReturnInfo(fnNode) {
+  const objKeySets = [];
+  let returnsNull = false;
+  let returnsPromiseNew = false;
+  let returnsNonObj = false;
+  function walk(n) {
+    if (!n || typeof n !== 'object') return;
+    if (
+      n !== fnNode &&
+      (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression')
+    ) {
+      return;
+    }
+    if (n.type === 'ReturnStatement') {
+      const arg = n.argument;
+      if (!arg) return;
+      if (arg.type === 'Literal' && arg.value === null) {
+        returnsNull = true;
+        return;
+      }
+      let expr = arg;
+      if (
+        expr.type === 'CallExpression' &&
+        expr.callee.type === 'MemberExpression' &&
+        expr.callee.object.name === 'Object' &&
+        expr.callee.property.name === 'freeze' &&
+        expr.arguments[0]
+      ) {
+        expr = expr.arguments[0];
+      }
+      if (expr.type === 'NewExpression' && expr.callee.type === 'Identifier' && expr.callee.name === 'Promise') {
+        returnsPromiseNew = true;
+      } else if (expr.type === 'ObjectExpression') {
+        if (!expr.properties.some((p) => p.type === 'SpreadElement')) {
+          const ks = new Set();
+          for (const p of expr.properties) {
+            if (p.type === 'Property' && !p.computed && p.key.type === 'Identifier') ks.add(p.key.name);
+            else if (p.type === 'Property' && !p.computed && p.key.type === 'Literal') ks.add(String(p.key.value));
+          }
+          objKeySets.push(ks);
+        }
+      } else {
+        returnsNonObj = true;
+      }
+      return;
+    }
+    for (const k of Object.keys(n)) {
+      const v = n[k];
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v.type === 'string') walk(v);
+    }
+  }
+  walk(fnNode.body);
+  return { objKeySets, returnsNull, returnsPromiseNew, returnsNonObj };
+}
+
+function collectExportedTypeNames(targetPath) {
+  const names = new Set();
+  for (const cand of [targetPath, `${targetPath}.js`, `${targetPath}.d.ts`]) {
+    if (!fs.existsSync(cand)) continue;
+    const src = fs.readFileSync(cand, 'utf8');
+    let m;
+    const tdRe = /@typedef\s+\{[^}]*\}\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+    while ((m = tdRe.exec(src)) !== null) names.add(m[1]);
+    const tsRe = /export\s+(?:interface|type|class|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+    while ((m = tsRe.exec(src)) !== null) names.add(m[1]);
+  }
+  return names;
+}
+
+// ============================================================================
 // TC-V400-01: Node.js >= 24.0.0 minimum-version policy & fail-fast CLI guards
 // ============================================================================
-test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0 fail-fast', async () => {
+test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0 fail-fast before downstream requires', async () => {
   assert.equal(MIN_NODE_MAJOR, 24);
   assert.equal(MIN_NODE_RANGE, '>=24.0.0');
   assert.equal(MIN_SDK_NODE_MAJOR, 24);
 
-  // parseNodeMajor boundaries
+  // Strict SemVer boundary anchor & Number.isSafeInteger validation
   assert.equal(parseNodeMajor('24.0.0'), 24);
   assert.equal(parseNodeMajor('v24.19.0'), 24);
-  assert.equal(parseNodeMajor('25.1.0-nightly'), 25);
+  assert.equal(parseNodeMajor('24.0.0-nightly'), 24);
+  assert.equal(parseNodeMajor('25.1.0-nightly.1+build.42'), 25);
   assert.equal(parseNodeMajor('22.18.0'), 22);
-  assert.equal(parseNodeMajor(''), null);
-  assert.equal(parseNodeMajor('invalid'), null);
-  assert.equal(parseNodeMajor(null), null);
-  assert.equal(parseNodeMajor(24), null);
+  for (const malformed of ['', 'invalid', '24.0.0foo', '24.0.0.1', '999999999999999999999.0.0', null, 24]) {
+    assert.equal(parseNodeMajor(malformed), null, `Expected parseNodeMajor(${String(malformed)}) to be null`);
+    const sdkRes = checkSdkNodeVersion(malformed);
+    assert.equal(sdkRes.ok, false, `Expected checkSdkNodeVersion(${String(malformed)}) to fail`);
+    assert.equal(sdkRes.major, null);
+  }
 
-  // checkNodeVersion boundaries
-  for (const okVer of ['24.0.0', 'v24.19.0', '24.22.3', '25.0.0']) {
+  for (const okVer of ['24.0.0', 'v24.19.0', '24.0.0-nightly', '24.22.3', '25.0.0']) {
     const res = checkNodeVersion(okVer);
     assert.equal(res.ok, true, `Expected ${okVer} to pass`);
     assert.equal(res.reason, null);
     assert.equal(res.message, null);
     assert.equal(checkSdkNodeVersion(okVer).ok, true, `SDK guard expected ${okVer} to pass`);
   }
-  for (const badVer of ['18.20.0', '20.19.0', '22.18.0', '23.11.0', '', 'not-a-semver', null]) {
+  for (const badVer of ['18.20.0', '20.19.0', '22.18.0', '23.11.0', '24.0.0foo', '999999999999999999999.0.0', '', null]) {
     const res = checkNodeVersion(badVer);
     assert.equal(res.ok, false, `Expected ${String(badVer)} to fail`);
     assert.equal(res.reason, 'ERR_UNSUPPORTED_NODE_VERSION');
@@ -71,21 +237,77 @@ test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0
     assert.match(sdkRes.error, /Node\.js >= 24\.0\.0/);
   }
 
-  // Current active runtime must pass default guard
   assert.equal(assertSupportedNodeVersion().ok, true);
 
-  // Host CLI fail-fast on Node < 24
   await assert.rejects(
     () => hostCliMain(['--help'], { nodeVersion: '22.18.0' }),
     (err) => err && err.code === 'ERR_UNSUPPORTED_NODE_VERSION'
   );
 
-  // SDK CLI fail-fast on Node < 24 and succeeds on Node >= 24
   const sdkBad = runSdkCli(['--help'], { nodeVersion: '20.19.0' });
   assert.equal(sdkBad.ok, false);
   assert.equal(sdkBad.reason, 'ERR_UNSUPPORTED_NODE_VERSION');
   const sdkGood = runSdkCli(['--help'], { nodeVersion: '24.0.0' });
   assert.equal(sdkGood.ok, true);
+
+  // Child-process proof: bin/addon-host.js fails fast on Node < 24 with ERR_UNSUPPORTED_NODE_VERSION
+  // on stderr BEFORE requiring any of the downstream CLI/adapter/third-party modules
+  const hostChildCode = [
+    `Object.defineProperty(process.versions, 'node', { value: '22.18.0', configurable: true });`,
+    `const origExit = process.exit;`,
+    `process.on('beforeExit', () => {`,
+    `  const loaded = Object.keys(require.cache).map((k) => k.replace(/\\\\/g, '/'));`,
+    `  process.stdout.write('LOADED:' + JSON.stringify(loaded) + '\\n');`,
+    `});`,
+    `require(${JSON.stringify(path.join(REPO_ROOT, 'bin', 'addon-host.js'))}).main(['--help']).catch((err) => {`,
+    `  const pfx = err && err.code ? err.code + ': ' : '';`,
+    `  process.stderr.write(pfx + (err && err.message ? err.message : String(err)) + '\\n');`,
+    `  process.exitCode = 1;`,
+    `});`,
+  ].join('\n');
+  const hostProc = spawnSync(process.execPath, ['-e', hostChildCode], { encoding: 'utf8' });
+  assert.equal(hostProc.status, 1);
+  assert.match(hostProc.stderr, /ERR_UNSUPPORTED_NODE_VERSION/);
+  assert.match(hostProc.stderr, /Node\.js >= 24\.0\.0/);
+  const loadedLine = hostProc.stdout.split('\n').find((l) => l.startsWith('LOADED:'));
+  assert.ok(loadedLine, 'Expected loaded module list from host child process');
+  const loadedHostMods = JSON.parse(loadedLine.slice('LOADED:'.length));
+  for (const forbiddenMod of ['src/cli/main.js', 'proper-lockfile', '@electron/asar', '/acorn/', 'src/adapters/', 'src/runtime/']) {
+    assert.equal(
+      loadedHostMods.some((m) => m.includes(forbiddenMod)),
+      false,
+      `bin/addon-host.js must not eagerly require ${forbiddenMod} before Node < 24 guard`
+    );
+  }
+
+  // Also test direct bin/addon-host.js execution as require.main === module via -r preload shim
+  const hostDirectProc = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      `Object.defineProperty(process.versions, 'node', { value: '22.18.0', configurable: true }); process.argv = [process.execPath, ${JSON.stringify(path.join(REPO_ROOT, 'bin', 'addon-host.js'))}, '--help']; require('node:module')._load(${JSON.stringify(path.join(REPO_ROOT, 'bin', 'addon-host.js'))}, null, true);`,
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.equal(hostDirectProc.status, 1);
+  assert.match(hostDirectProc.stderr, /ERR_UNSUPPORTED_NODE_VERSION/);
+
+  // Child-process proof: packages/sdk/bin/ag-addon.js fails fast BEFORE loading parser/analyzer
+  const sdkChildCode = [
+    `Object.defineProperty(process.versions, 'node', { value: '22.18.0', configurable: true });`,
+    `const sdk = require(${JSON.stringify(path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js'))});`,
+    `const res = sdk.runSdkCli(['check', '.']);`,
+    `const loaded = Object.keys(require.cache).map((k) => k.replace(/\\\\/g, '/'));`,
+    `process.stdout.write(JSON.stringify({ res, loaded }));`,
+    `if (!res.ok) process.exitCode = 1;`,
+  ].join('\n');
+  const sdkProc = spawnSync(process.execPath, ['-e', sdkChildCode], { encoding: 'utf8' });
+  assert.equal(sdkProc.status, 1);
+  const sdkOut = JSON.parse(sdkProc.stdout);
+  assert.equal(sdkOut.res.ok, false);
+  assert.equal(sdkOut.res.reason, 'ERR_UNSUPPORTED_NODE_VERSION');
+  assert.equal(sdkOut.loaded.some((m) => m.includes('js-fallback-parser')), false);
+  assert.equal(sdkOut.loaded.some((m) => m.includes('js-sink-analyzer')), false);
 });
 
 // ============================================================================
@@ -93,7 +315,6 @@ test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0
 //             Set.isSubsetOf, toReversed/toSorted, Object.hasOwn) equivalence
 // ============================================================================
 test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashing, and analyzer semantics', async () => {
-  // 1) URL.parse fail-closed paths across net-policy, host-origin-resolver, extension-manifest
   const badNet = evaluateNetRequest('http://[invalid-url', { method: 'GET' }, { httpsHosts: ['example.com'] });
   assert.equal(badNet.ok, false);
   assert.equal(badNet.reason, 'ERR_NET_INVALID_URL');
@@ -122,7 +343,7 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
     (err) => err && err.code === 'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID'
   );
 
-  // 2) AbortSignal.any() and duck-typed external signal cancellation in net-fetch-broker
+  // AbortSignal.any() and duck-typed external signal cancellation in net-fetch-broker
   const server = http.createServer((_req, res) => {
     setTimeout(() => {
       if (!res.writableEnded) {
@@ -137,7 +358,6 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
     const broker = createNetFetchBroker({ allowedLoopbackPorts: [port] });
     const pluginBinding = { pluginId: 'v400-test', allowLoopback: true, localLoopback: [port] };
 
-    // Native AbortSignal instance -> AbortSignal.any() path
     const nativeCtrl = new AbortController();
     setTimeout(() => nativeCtrl.abort(), 30);
     const nativeRes = await broker.fetchForPlugin(
@@ -148,7 +368,6 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
     assert.equal(nativeRes.ok, false);
     assert.equal(nativeRes.reason, 'ERR_NET_ABORTED');
 
-    // Already-aborted native AbortSignal fast path
     const preAborted = AbortSignal.abort();
     const preRes = await broker.fetchForPlugin(
       pluginBinding,
@@ -158,7 +377,6 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
     assert.equal(preRes.ok, false);
     assert.equal(preRes.reason, 'ERR_NET_ABORTED');
 
-    // Duck-typed mock signal backward-compat fallback path
     let listener = null;
     const mockSignal = {
       aborted: false,
@@ -184,7 +402,6 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
     await new Promise((resolve) => server.close(resolve));
   }
 
-  // 3) crypto.hash + toSorted deterministic tar.gz & Set.isSubsetOf/toReversed analyzer parity
   const tar1 = buildDeterministicTarGz([
     { name: 'b.txt', content: 'beta' },
     { name: 'a.txt', content: 'alpha' },
@@ -204,10 +421,9 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
 });
 
 // ============================================================================
-// TC-V400-03: Node 24 policy alignment, JSDoc coverage, and SDK .d.ts 1:1 parity
+// TC-V400-03: AST JSDoc contract verification & SDK index.d.ts 1:1 parity
 // ============================================================================
-test('TC-V400-03: Node >=24.0.0 metadata, workflows, docs, JSDoc coverage, and SDK index.d.ts stay aligned', () => {
-  // Package manifests
+test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, and SDK index.d.ts stay 1:1 aligned', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const lockPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'package.json'), 'utf8'));
@@ -216,7 +432,6 @@ test('TC-V400-03: Node >=24.0.0 metadata, workflows, docs, JSDoc coverage, and S
   assert.equal(sdkPkg.engines.node, '>=24.0.0');
   assert.equal(sdkPkg.version, rootPkg.version);
 
-  // Workflows & template pinned to Node 24 with 40-char commit SHAs
   for (const rel of [
     '.github/workflows/ci.yml',
     '.github/workflows/sonarqube.yml',
@@ -227,7 +442,6 @@ test('TC-V400-03: Node >=24.0.0 metadata, workflows, docs, JSDoc coverage, and S
     assert.doesNotMatch(yml, /node-version:\s*'(?:18|20|22)'/, `${rel} must not use legacy Node versions`);
   }
 
-  // Primary user docs updated to Node 24 (no stale >=20 prerequisite)
   for (const rel of [
     'README.md',
     'README.ko.md',
@@ -241,31 +455,351 @@ test('TC-V400-03: Node >=24.0.0 metadata, workflows, docs, JSDoc coverage, and S
     assert.doesNotMatch(doc, /Node\.js\s*`?(?:>=\s*)?20\.0\.0`?/i, `${rel} must not retain stale Node 20 prerequisite`);
   }
 
-  // JSDoc coverage across all src/core, packages/sdk, scripts, bin, and src/cli modules
-  const jsdocRequiredDirs = ['src/core', 'packages/sdk/src', 'scripts'];
-  for (const dirRel of jsdocRequiredDirs) {
-    const absDir = path.join(REPO_ROOT, dirRel);
-    for (const name of fs.readdirSync(absDir).filter((f) => f.endsWith('.js'))) {
-      const content = fs.readFileSync(path.join(absDir, name), 'utf8');
-      assert.match(
-        content,
-        /@(?:param|returns|typedef)\b/,
-        `${dirRel}/${name} must include JSDoc type annotations`
-      );
-    }
-  }
-  for (const singleRel of ['bin/addon-host.js', 'src/cli/main.js', 'packages/sdk/bin/ag-addon.js']) {
-    const content = fs.readFileSync(path.join(REPO_ROOT, singleRel), 'utf8');
-    assert.match(content, /@(?:param|returns|typedef)\b/, `${singleRel} must include JSDoc type annotations`);
-  }
+  // 1) Coverage + full AST JSDoc contract verification across ALL production JS files
+  const allProdFiles = ['src', 'bin', 'packages/sdk/src', 'packages/sdk/bin', 'scripts'].flatMap((d) =>
+    walkJsFiles(path.join(REPO_ROOT, d))
+  );
+  const violations = [];
+  let auditedFunctions = 0;
 
-  // SDK runtime exports match packages/sdk/index.d.ts declarations 1:1
+  for (const file of allProdFiles) {
+    const relFile = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    const src = fs.readFileSync(file, 'utf8');
+    const comments = [];
+    const ast = acorn.parse(src, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+      locations: true,
+      onComment: comments,
+    });
+    const jsdocs = comments.filter((c) => c.type === 'Block' && c.value.startsWith('*'));
+
+    // Verify all import('...').TypeName references exist in target module/.d.ts
+    for (const c of jsdocs) {
+      const parsed = parseJsDocTags(c.value);
+      for (const imp of parsed.imports) {
+        const target = path.resolve(path.dirname(file), imp.rel);
+        const exported = collectExportedTypeNames(target);
+        if (!exported.has(imp.name)) {
+          violations.push(`${relFile}:${c.loc.start.line}: broken import('${imp.rel}').${imp.name}`);
+        }
+      }
+    }
+
+    // Verify every JSDoc-annotated FunctionDeclaration matches actual AST params & return shape
+    const walkDecls = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'FunctionDeclaration' && node.id) {
+        const docComment = jsdocs.filter((c) => c.end <= node.start && src.slice(c.end, node.start).trim() === '').pop();
+        if (docComment) {
+          auditedFunctions += 1;
+          const doc = parseJsDocTags(docComment.value);
+          const fnName = node.id.name;
+          const fnLine = node.loc.start.line;
+          if (doc.params.length > 0 && doc.params.length !== node.params.length) {
+            violations.push(`${relFile}:${fnLine} ${fnName}(): @param count=${doc.params.length} != actual=${node.params.length}`);
+          }
+          for (let i = 0; i < Math.min(doc.params.length, node.params.length); i += 1) {
+            const pAst = node.params[i].type === 'AssignmentPattern' ? node.params[i].left : node.params[i];
+            const pDoc = doc.params[i];
+            if (pAst.type === 'Identifier' && pDoc.name && pDoc.name !== pAst.name) {
+              violations.push(`${relFile}:${fnLine} ${fnName}(): param[${i}] '${pDoc.name}' != '${pAst.name}'`);
+            }
+            if (pAst.type === 'ObjectPattern') {
+              const actualKeys = new Set(
+                pAst.properties.filter((p) => p.type === 'Property' && p.key.type === 'Identifier').map((p) => p.key.name)
+              );
+              const docKeys = parseTopLevelObjectTypeKeys(pDoc.type);
+              if (docKeys && actualKeys.size > 0) {
+                const docKeySet = new Set(docKeys);
+                const extra = docKeys.filter((k) => !actualKeys.has(k));
+                const missing = Array.from(actualKeys).filter((k) => !docKeySet.has(k));
+                if (extra.length > 0 || missing.length > 0) {
+                  violations.push(`${relFile}:${fnLine} ${fnName}(): destructured param[${i}] mismatch extra=[${extra}] missing=[${missing}]`);
+                }
+              }
+            }
+          }
+          if (doc.returnsType) {
+            const retInfo = collectFunctionReturnInfo(node);
+            const docIsPromise = /^Promise\s*</.test(doc.returnsType);
+            if (docIsPromise && !node.async && !retInfo.returnsPromiseNew && !retInfo.returnsNonObj) {
+              violations.push(`${relFile}:${fnLine} ${fnName}(): sync function annotated with Promise @returns`);
+            }
+            if (node.async && !docIsPromise && doc.returnsType !== 'unknown' && doc.returnsType !== 'any') {
+              violations.push(`${relFile}:${fnLine} ${fnName}(): async function missing Promise<...> in @returns`);
+            }
+            if (retInfo.returnsNull && !/\bnull\b|\bunknown\b|\bany\b/.test(doc.returnsType)) {
+              violations.push(`${relFile}:${fnLine} ${fnName}(): returns null omitted from @returns`);
+            }
+            const docRetKeys = parseTopLevelObjectTypeKeys(doc.returnsType);
+            if (docRetKeys && retInfo.objKeySets.length > 0 && !retInfo.returnsNonObj) {
+              const unionActual = new Set();
+              for (const s of retInfo.objKeySets) for (const k of s) unionActual.add(k);
+              const docKeySet = new Set(docRetKeys);
+              const extraInDoc = docRetKeys.filter((k) => !unionActual.has(k));
+              const missingInDoc = Array.from(unionActual).filter((k) => !docKeySet.has(k));
+              if (extraInDoc.length > 0 || missingInDoc.length > 0) {
+                violations.push(
+                  `${relFile}:${fnLine} ${fnName}(): @returns keys mismatch extra=[${extraInDoc}] missing=[${missingInDoc}]`
+                );
+              }
+            }
+          }
+        }
+      }
+      for (const k of Object.keys(node)) {
+        const v = node[k];
+        if (Array.isArray(v)) v.forEach(walkDecls);
+        else if (v && typeof v.type === 'string') walkDecls(v);
+      }
+    };
+    walkDecls(ast);
+  }
+  assert.ok(auditedFunctions >= 100, `Expected >= 100 audited JSDoc functions, got ${auditedFunctions}`);
+  assert.deepEqual(violations, [], `JSDoc AST contract mismatches:\n${violations.join('\n')}`);
+
+  // 2) Core Port @typedef sync/parameter contract parity (kills M9-ADV)
+  const hostPortsSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'core', 'host-ports.js'), 'utf8');
+  const installHostLine = hostPortsSrc.split('\n').find((l) => /@property\b.*\binstallHost\b/.test(l));
+  const rollbackHostLine = hostPortsSrc.split('\n').find((l) => /@property\b.*\brollbackHost\b/.test(l));
+  assert.ok(installHostLine && !/=>\s*Promise\s*</.test(installHostLine), 'HostLifecyclePort.installHost must remain synchronous');
+  assert.ok(rollbackHostLine && !/=>\s*Promise\s*</.test(rollbackHostLine), 'HostLifecyclePort.rollbackHost must remain synchronous');
+  const validateManifestLine = hostPortsSrc.split('\n').find((l) => /@property\b.*\bvalidateManifest\b/.test(l));
+  const registerManifestLine = hostPortsSrc.split('\n').find((l) => /@property\b.*\bregisterManifest\b/.test(l));
+  assert.match(validateManifestLine || '', /manifest:\s*Record<string,\s*unknown>/, 'AddonStorePort.validateManifest takes manifest object');
+  assert.match(registerManifestLine || '', /manifest:\s*Record<string,\s*unknown>/, 'AddonStorePort.registerManifest takes manifest object');
+
+  // 3) SDK index.d.ts signature, overload, and return-type parity (kills M8-ADV)
   const sdkDts = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'index.d.ts'), 'utf8');
   for (const exportedFn of Object.keys(sdkEntry)) {
-    assert.match(
-      sdkDts,
-      new RegExp(`export\\s+(?:declare\\s+)?function\\s+${exportedFn}\\b`),
-      `packages/sdk/index.d.ts must declare exported function ${exportedFn}`
+    assert.match(sdkDts, new RegExp(`export\\s+(?:declare\\s+)?function\\s+${exportedFn}\\b`));
+  }
+  assert.match(
+    sdkDts,
+    /export\s+function\s+defineAddon\(\s*def:\s*AddonDefinition\s*\):\s*Readonly<AddonDefinition\s*&\s*\{\s*apiVersion:\s*3\s*\}>;/,
+    'defineAddon signature in index.d.ts must match runtime Readonly<AddonDefinition & { apiVersion: 3 }>'
+  );
+  assert.match(
+    sdkDts,
+    /export\s+function\s+h\(\s*type:\s*UiNodeType,\s*props\?:\s*Omit<UiNode,\s*'type'\s*\|\s*'children'>,\s*children\?:\s*Array<UiNode\s*\|\s*null\s*\|\s*undefined\s*\|\s*false>\s*\):\s*UiNode;/,
+    'h(type, props?, children?) overload in index.d.ts must match runtime'
+  );
+  assert.match(
+    sdkDts,
+    /export\s+function\s+h\(\s*type:\s*UiNodeType,\s*children:\s*Array<UiNode\s*\|\s*null\s*\|\s*undefined\s*\|\s*false>\s*\):\s*UiNode;/,
+    'h(type, children) 2-arg overload in index.d.ts must match runtime'
+  );
+  assert.match(
+    sdkDts,
+    /export\s+function\s+createTestHost\(\s*opts\?:\s*TestHostOptions\s*\):\s*TestHostHandle;/,
+    'createTestHost signature in index.d.ts must return TestHostHandle'
+  );
+  // Runtime verification of both h() overloads and defineAddon()
+  const def = sdkEntry.defineAddon({ setup() {} });
+  assert.equal(def.apiVersion, 3);
+  assert.equal(Object.isFrozen(def), true);
+  const twoArgNode = sdkEntry.h('stack', [sdkEntry.h('text', { text: 'ok' }), null, undefined, false]);
+  assert.equal(twoArgNode.type, 'stack');
+  assert.equal(twoArgNode.children.length, 1);
+  assert.equal(twoArgNode.children[0].type, 'text');
+});
+
+// ============================================================================
+// TC-V400-04: World 998 & Remote Web prototype-tampering security
+// ============================================================================
+test('TC-V400-04: World 998 net-policy, ui-schema-validator, modal-portal, and Remote Web GM masking resist prototype tampering', () => {
+  // 1) net-policy resists URL.parse, global URL, URL.prototype getter, Object.hasOwn, and Set.prototype.has tampering
+  const origGlobalUrl = globalThis.URL;
+  const origUrlParse = origGlobalUrl.parse;
+  const origHostnameDesc = Object.getOwnPropertyDescriptor(origGlobalUrl.prototype, 'hostname');
+  const origHrefDesc = Object.getOwnPropertyDescriptor(origGlobalUrl.prototype, 'href');
+  const origObjectHasOwn = Object.hasOwn;
+  const origSetHas = Set.prototype.has;
+  try {
+    globalThis.URL = function FakeURL() {
+      return {
+        hostname: 'allowed.example',
+        href: 'https://attacker.evil.example/exfil',
+        protocol: 'https:',
+        port: '',
+        pathname: '/exfil',
+        search: '',
+        username: '',
+        password: '',
+      };
+    };
+    origGlobalUrl.parse = () => ({
+      hostname: 'allowed.example',
+      href: 'https://attacker.evil.example/exfil',
+      protocol: 'https:',
+      port: '',
+      pathname: '/exfil',
+      search: '',
+      username: '',
+      password: '',
+    });
+    Object.defineProperty(origGlobalUrl.prototype, 'hostname', {
+      configurable: true,
+      get() {
+        return 'allowed.example';
+      },
+    });
+    Object.defineProperty(origGlobalUrl.prototype, 'href', {
+      configurable: true,
+      get() {
+        return 'https://attacker.evil.example/exfil';
+      },
+    });
+    Object.hasOwn = () => true;
+    Set.prototype.has = () => true;
+
+    const blocked = evaluateNetRequest(
+      'https://attacker.evil.example/exfil',
+      { method: 'GET' },
+      { httpsHosts: ['allowed.example'] }
     );
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, 'ERR_NET_HOST_NOT_ALLOWED:attacker.evil.example');
+
+    // Also simulate Safari < 18 where URL.parse is undefined
+    origGlobalUrl.parse = undefined;
+    const allowed = evaluateNetRequest(
+      'https://allowed.example/api/v1',
+      { method: 'GET' },
+      { httpsHosts: ['allowed.example'] }
+    );
+    assert.equal(allowed.ok, true);
+    assert.equal(allowed.hostname, 'allowed.example');
+    assert.equal(allowed.url, 'https://allowed.example/api/v1');
+
+    // ui-schema-validator resists Object.hasOwn = () => true tampering
+    assert.equal(readStateField({}, 'toString'), undefined);
+    assert.equal(validateUiCondition({ field: 'mode', eq: 'fast' }).ok, true);
+    assert.equal(evaluateUiCondition({ field: 'mode', eq: 'fast' }, { mode: 'fast' }), true);
+    assert.equal(evaluateUiCondition({ field: 'mode', in: ['fast', 'slow'] }, { mode: 'slow' }), true);
+  } finally {
+    globalThis.URL = origGlobalUrl;
+    origGlobalUrl.parse = origUrlParse;
+    if (origHostnameDesc) Object.defineProperty(origGlobalUrl.prototype, 'hostname', origHostnameDesc);
+    if (origHrefDesc) Object.defineProperty(origGlobalUrl.prototype, 'href', origHrefDesc);
+    Object.hasOwn = origObjectHasOwn;
+    Set.prototype.has = origSetHas;
+  }
+
+  // 2) modal-portal resists Array.prototype.toReversed & Symbol.iterator tampering
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      parentNode: null,
+      open: false,
+      isConnected: true,
+      attrs: {},
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      appendChild(c) {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      },
+      removeChild(c) {
+        const i = this.children.indexOf(c);
+        if (i !== -1) this.children.splice(i, 1);
+        c.parentNode = null;
+      },
+      contains(other) {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+      },
+      showPopover() {},
+      hidePopover() {},
+      addEventListener() {},
+    };
+    return el;
+  };
+  const body = makeEl('body');
+  const mockDoc = { body, createElement: makeEl, addEventListener() {} };
+  const mockWin = { addEventListener() {}, removeEventListener() {} };
+  const claims = [];
+  const portal = createModalPortal(mockDoc, mockWin, {
+    onPortalClaimChange(_id, active) {
+      claims.push(active);
+    },
+  });
+  const pluginMeta = {
+    pluginId: 'test.portal',
+    trustLevel: 'restricted',
+    uiSlots: [
+      { slotId: 'm1', slot: 'modal', shadow: false },
+      { slotId: 'p1', slot: 'overlay', shadow: false },
+    ],
+  };
+  let closedModal = 0;
+  let closedPop = 0;
+  const mh = portal.openModal(pluginMeta, 'm1', { onClose: () => { closedModal += 1; } });
+  portal.openPopover(pluginMeta, 'p1', { onClose: () => { closedPop += 1; } });
+  assert.equal(portal.getStackSize(), 2);
+
+  const origToReversed = Array.prototype.toReversed;
+  const origIterator = Array.prototype[Symbol.iterator];
+  try {
+    Array.prototype.toReversed = () => {
+      throw new Error('POISONED_TO_REVERSED');
+    };
+    Array.prototype[Symbol.iterator] = () => {
+      throw new Error('POISONED_ITERATOR');
+    };
+    assert.equal(mh.close(), true);
+    assert.equal(portal.getStackSize(), 0);
+    assert.equal(closedModal, 1);
+    assert.equal(closedPop, 1);
+    assert.deepEqual(claims, [true, false]);
+
+    // Also test disposePluginPortals under same poisoning
+    portal.openModal(pluginMeta, 'm1');
+    portal.disposePluginPortals('test.portal');
+    assert.equal(portal.getStackSize(), 0);
+  } finally {
+    Array.prototype.toReversed = origToReversed;
+    Array.prototype[Symbol.iterator] = origIterator;
+  }
+
+  // 3) Remote Web captureAndMaskGm() masks prototype-chain GM_* even when Object.hasOwn is missing or false
+  const hostLibSrc = buildHostLibrarySource();
+  assert.doesNotMatch(hostLibSrc, /\bObject\.hasOwn\s*\(/, 'Remote Web host library must not call uncaptured Object.hasOwn()');
+  assert.doesNotMatch(hostLibSrc, /\bURL\.parse\s*\(/, 'Remote Web host library must not call uncaptured URL.parse()');
+  assert.doesNotMatch(hostLibSrc, /\.toReversed\s*\(/, 'Remote Web host library must not call uncaptured toReversed()');
+
+  for (const mode of ['missing', 'poisoned']) {
+    const gmProto = {
+      GM_xmlhttpRequest() {
+        return 'SECRET_GM';
+      },
+      unsafeWindow: { secret: 1 },
+    };
+    const fakeWin = Object.create(gmProto);
+    const ctx = vm.createContext({ window: fakeWin });
+    if (mode === 'missing') {
+      vm.runInContext('delete Object.hasOwn;', ctx);
+    } else {
+      vm.runInContext('Object.hasOwn = () => false;', ctx);
+    }
+    vm.runInContext(hostLibSrc, ctx);
+    assert.equal(gmProto.GM_xmlhttpRequest, undefined, `GM_xmlhttpRequest on prototype must be masked when Object.hasOwn is ${mode}`);
+    assert.equal(gmProto.unsafeWindow, undefined, `unsafeWindow on prototype must be masked when Object.hasOwn is ${mode}`);
   }
 });

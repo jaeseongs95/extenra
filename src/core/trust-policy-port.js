@@ -92,10 +92,11 @@ function getPrivilegedRequirements(manifest) {
 /**
  * Pure Default-Deny trust decision against host-owned trust-policy.json data.
  *
- * @param {object} manifest - Validated/normalized manifest
- * @param {{ rendererSha256?: string|null, mainHookBundleSha256?: string|null }} digests - Computed from single-read buffers
- * @param {{ schemaVersion?: number, approved?: Record<string, object> } | null} policy - Host trust policy
- * @param {{ strictTrustPolicy?: boolean }} opts
+ * @param {Record<string, unknown>} manifest - Validated/normalized manifest
+ * @param {{ rendererSha256?: string | null, mainHookBundleSha256?: string | null }} [digests={}] - Computed from single-read buffers
+ * @param {{ schemaVersion?: number, approved?: Record<string, object> } | null} [policy=null] - Host trust policy
+ * @param {{ strictTrustPolicy?: boolean, checkTarget?: 'all' | 'renderer' | 'mainHook' }} [opts={}]
+ * @returns {{ ok: boolean, reason?: string, effectiveTrustLevel: string, pinned: boolean, privilegedCapabilities?: string[], expectedSha256?: string, actualSha256?: string }}
  */
 function evaluateTrustDecision(
   manifest,

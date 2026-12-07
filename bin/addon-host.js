@@ -10,17 +10,25 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { assertValidHostProfile } = require('../src/core/host-profile-port');
 const { assertSupportedNodeVersion } = require('../src/core/node-version-guard');
-const { createCliApp } = require('../src/cli/main');
-const { createElectronHostLifecyclePort } = require('../src/adapters/electron/electron-host-lifecycle-port');
-const { createElectronAddonStorePort } = require('../src/adapters/electron/electron-addon-store-port');
-const { createElectronTrustPolicyPort } = require('../src/adapters/electron/trust-policy-store');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../src/profiles/antigravity');
-const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../src/profiles/antigravity-remote-web');
-const { startRemoteLanServer } = require('../src/adapters/remote-web/remote-lan-server');
+
+// Lazy-load downstream host, CLI, adapter, and profile modules only AFTER assertSupportedNodeVersion()
+// passes so Node < 24 always fails fast with ERR_UNSUPPORTED_NODE_VERSION before loading any host modules.
+function loadHostProfilePort() {
+  return require('../src/core/host-profile-port');
+}
+
+function loadRemoteWebProfile() {
+  return require('../src/profiles/antigravity-remote-web').ANTIGRAVITY_REMOTE_WEB_PROFILE;
+}
+
+function loadDesktopProfile() {
+  return require('../src/profiles/antigravity').ANTIGRAVITY_HOST_PROFILE;
+}
 
 function createRemoteWebHostLifecyclePort() {
+  const { assertValidHostProfile } = loadHostProfilePort();
+  const ANTIGRAVITY_REMOTE_WEB_PROFILE = loadRemoteWebProfile();
   return Object.freeze({
     validateProfile(profile) {
       return assertValidHostProfile(profile);
@@ -136,7 +144,7 @@ function runBuildRemoteCommand(rawArgs) {
 }
 
 function parseServeRemoteArgs(rawArgs) {
-  const defaultPaths = ANTIGRAVITY_REMOTE_WEB_PROFILE.resolvePaths(process.env);
+  const defaultPaths = loadRemoteWebProfile().resolvePaths(process.env);
   const opts = {
     distDir: defaultPaths.REMOTE_DIST_DIR,
     bindHost: '0.0.0.0',
@@ -160,6 +168,7 @@ function parseServeRemoteArgs(rawArgs) {
 }
 
 async function runServeRemoteCommand(rawArgs) {
+  const { startRemoteLanServer } = require('../src/adapters/remote-web/remote-lan-server');
   const opts = parseServeRemoteArgs(rawArgs);
   const handle = await startRemoteLanServer({
     distDir: opts.distDir,
@@ -269,11 +278,16 @@ async function main(argv = process.argv.slice(2), options = {}) {
   const isRemoteWeb =
     selectedProfileAlias === 'remote-web' || selectedProfileAlias === 'antigravity-remote-web';
 
+  const { createCliApp } = require('../src/cli/main');
+  const { createElectronHostLifecyclePort } = require('../src/adapters/electron/electron-host-lifecycle-port');
+  const { createElectronAddonStorePort } = require('../src/adapters/electron/electron-addon-store-port');
+  const { createElectronTrustPolicyPort } = require('../src/adapters/electron/trust-policy-store');
+
   const cliApp = createCliApp({
     hostLifecycle: isRemoteWeb ? createRemoteWebHostLifecyclePort() : createElectronHostLifecyclePort(),
     addonStore: createElectronAddonStorePort(),
     trustPolicy: createElectronTrustPolicyPort(),
-    defaultProfile: isRemoteWeb ? ANTIGRAVITY_REMOTE_WEB_PROFILE : ANTIGRAVITY_HOST_PROFILE,
+    defaultProfile: isRemoteWeb ? loadRemoteWebProfile() : loadDesktopProfile(),
   });
 
   const isHelp = args.includes('--help') || args.includes('-h');
@@ -293,7 +307,9 @@ async function main(argv = process.argv.slice(2), options = {}) {
 
 if (require.main === module) {
   main().catch((err) => {
-    process.stderr.write(`${err && err.message ? err.message : String(err)}\n`);
+    const codePrefix = err && typeof err.code === 'string' && err.code ? `${err.code}: ` : '';
+    const msg = err && err.message ? err.message : String(err);
+    process.stderr.write(`${codePrefix}${msg}\n`);
     process.exitCode = 1;
   });
 }
