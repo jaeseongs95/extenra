@@ -74,7 +74,8 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
       throwOnError: false,
     });
     assert.equal(resFalse.ok, false);
-    assert.match(resFalse.reason, /ENOSPC/);
+    assert.equal(resFalse.reason, 'ERR_ATOMIC_FILE_WRITE_FAILED');
+    assert.equal(resFalse.reason.includes('ENOSPC'), false);
     assert.throws(
       () => writeAtomicUtf8FileSafe(path.join(root, 'sub', 'a.json'), '{}', { fsImpl: failingFs, throwOnError: true }),
       /ENOSPC/
@@ -119,7 +120,8 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
     }
 
     assert.equal(allocRes.ok, false);
-    assert.match(String(allocRes.reason || ''), /EACCES/);
+    assert.equal(allocRes.reason, 'ERR_PORT_LEASE_WRITE_FAILED');
+    assert.equal(String(allocRes.reason || '').includes('EACCES'), false);
     assert.equal(fs.existsSync(allocFile), false, 'compensating rollback must remove port-allocations.json on failure');
     assert.equal(allocator.getStatus().leaseCount, 0, 'in-memory leasesByKey must roll back on persistence exception');
 

@@ -412,13 +412,13 @@ test('TC-V3311-02: config-bridge writeScopeForPluginWithRefresh & refreshScopeFo
       'ERR_CONFIG_SCOPE_READ_ONLY'
     );
     const unsup = await bridge.refreshScopeForPlugin('mcp-mgr', rwBinding, 'plain:rw');
-    assert.deepEqual(unsup, {
-      ok: false,
-      scopeId: 'plain:rw',
-      hostRefreshed: false,
-      hostRefreshReason: 'ERR_HOST_REFRESH_UNSUPPORTED',
-      reason: 'ERR_HOST_REFRESH_UNSUPPORTED',
-    });
+    assert.equal(unsup.ok, false);
+    assert.equal(unsup.scopeId, 'plain:rw');
+    assert.equal(unsup.hostRefreshed, false);
+    assert.equal(unsup.hostRefreshReason, 'ERR_HOST_REFRESH_UNSUPPORTED');
+    assert.equal(unsup.reason, 'ERR_HOST_REFRESH_UNSUPPORTED');
+    assert.equal(unsup.diagnostic && unsup.diagnostic.code, 'ERR_HOST_REFRESH_UNSUPPORTED');
+    assert.equal(unsup.hostRefreshDiagnostic && unsup.hostRefreshDiagnostic.code, 'ERR_HOST_REFRESH_UNSUPPORTED');
 
     nextRpc = { ok: true, hostRefreshed: true, hostRefreshReason: null };
     const refOk = await bridge.refreshScopeForPlugin('mcp-mgr', rwBinding, 'antigravity:mcp-config');
@@ -627,13 +627,14 @@ test('TC-V3311-04: @extenra/sdk createTestHost & kernel ctx.configBridge expose 
   assert.equal(wFail.hostRefreshReason, 'ERR_HOST_REFRESH_TIMEOUT');
 
   const refFail = await ctx.configBridge.refresh('antigravity:mcp-config');
-  assert.deepEqual(refFail, {
-    ok: false,
-    scopeId: 'antigravity:mcp-config',
-    hostRefreshed: false,
-    hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT',
-    reason: 'ERR_HOST_REFRESH_TIMEOUT',
-  });
+  assert.equal(refFail.ok, false);
+  assert.equal(refFail.scopeId, 'antigravity:mcp-config');
+  assert.equal(refFail.hostRefreshed, false);
+  assert.equal(refFail.hostRefreshReason, 'ERR_HOST_REFRESH_TIMEOUT');
+  assert.equal(refFail.reason, 'ERR_HOST_REFRESH_TIMEOUT');
+  assert.equal(refFail.diagnostic && refFail.diagnostic.code, 'ERR_HOST_REFRESH_TIMEOUT');
+  assert.equal(refFail.diagnostic && refFail.diagnostic.category, 'timeout');
+  assert.equal(refFail.hostRefreshDiagnostic && refFail.hostRefreshDiagnostic.code, 'ERR_HOST_REFRESH_TIMEOUT');
 
   // Mode 3: legacy host (hostRefreshed === undefined)
   mode = 'legacy';

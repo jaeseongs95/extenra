@@ -387,9 +387,13 @@ test('TC-V384-IO-01: browser-io resists Object.prototype.get, %ArrayIteratorProt
     ArrIterProto.next = origArrIterNext;
     Array.prototype[Symbol.iterator] = origArrIter;
 
-    assert.deepEqual(extBad, { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+    assert.equal(extBad.ok, false);
+    assert.equal(extBad.reason, 'ERR_INVALID_EXTERNAL_URL');
+    assert.equal(extBad.diagnostic && extBad.diagnostic.code, 'ERR_INVALID_EXTERNAL_URL');
     assert.deepEqual(clipOk, { ok: true, reason: null });
-    assert.deepEqual(expFail, { ok: false, reason: 'ERR_FILE_EXPORT_FAILED' });
+    assert.equal(expFail.ok, false);
+    assert.equal(expFail.reason, 'ERR_FILE_EXPORT_FAILED');
+    assert.equal(expFail.diagnostic && expFail.diagnostic.code, 'ERR_FILE_EXPORT_FAILED');
     assert.deepEqual(revoked, ['blob:w16']);
     assert.equal(iterNextCalls, 0);
   } finally {

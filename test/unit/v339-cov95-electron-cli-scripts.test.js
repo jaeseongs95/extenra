@@ -284,14 +284,15 @@ test('net-policy: covers IPv4/IPv6 special ranges, invalid encodings, FQDN & eva
     'fec0::1',
     'ff02::1',
     '2001:db8::1',
-  ]) {
-    assert.equal(netPolicy.isPrivateOrReservedIp(privV6), true, `expected private/invalid v6: ${privV6}`);
-  }
-  for (const pubV6 of [
+    // v4.1.0: IPv4-embedded / IPv4-mapped / IPv4-translated / NAT64 IPv6 are unconditionally blocked
     '::8.8.8.8',
     '::ffff:8.8.8.8',
     '::ffff:0:8.8.8.8',
     '64:ff9b::8.8.8.8',
+  ]) {
+    assert.equal(netPolicy.isPrivateOrReservedIp(privV6), true, `expected private/invalid v6: ${privV6}`);
+  }
+  for (const pubV6 of [
     '2606:4700:4700::1111',
     '2001:4860:4860:0:0:0:0:8888',
     '0:0:0:0:0:1:0:1',

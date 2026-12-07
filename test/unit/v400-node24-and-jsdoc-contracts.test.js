@@ -61,7 +61,7 @@ function parseBracedTypeExpr(text, startIdx) {
   return null;
 }
 
-function parseTopLevelObjectTypeKeys(typeStr) {
+function parseTopLevelObjectTypeKeySpecs(typeStr) {
   let s = typeStr.trim();
   if (s.startsWith('Readonly<') && s.endsWith('>')) s = s.slice(9, -1).trim();
   s = s.replace(/\s*\|\s*(?:null|undefined)\b/g, '').trim();
@@ -90,12 +90,21 @@ function parseTopLevelObjectTypeKeys(typeStr) {
     cur += ch;
   }
   if (cur.trim()) parts.push(cur.trim());
-  const keys = [];
+  const allKeys = [];
+  const requiredKeys = [];
   for (const part of parts) {
-    const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:/.exec(part);
-    if (m) keys.push(m[1]);
+    const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*(\??)\s*:/.exec(part);
+    if (m) {
+      allKeys.push(m[1]);
+      if (!m[2]) requiredKeys.push(m[1]);
+    }
   }
-  return keys.length > 0 ? keys : null;
+  return allKeys.length > 0 ? { allKeys, requiredKeys } : null;
+}
+
+function parseTopLevelObjectTypeKeys(typeStr) {
+  const spec = parseTopLevelObjectTypeKeySpecs(typeStr);
+  return spec ? spec.allKeys : null;
 }
 
 function parseJsDocTags(commentVal) {
@@ -216,14 +225,30 @@ test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0
     assert.equal(sdkRes.major, null);
   }
 
-  for (const okVer of ['24.0.0', 'v24.19.0', '24.0.0-nightly', '24.22.3', '25.0.0']) {
+  for (const okVer of ['24.0.0', 'v24.19.0', '24.0.1-nightly', '24.22.3', '25.0.0']) {
     const res = checkNodeVersion(okVer);
     assert.equal(res.ok, true, `Expected ${okVer} to pass`);
     assert.equal(res.reason, null);
     assert.equal(res.message, null);
     assert.equal(checkSdkNodeVersion(okVer).ok, true, `SDK guard expected ${okVer} to pass`);
   }
-  for (const badVer of ['18.20.0', '20.19.0', '22.18.0', '23.11.0', '24.0.0foo', '999999999999999999999.0.0', '', null]) {
+  for (const badVer of [
+    '18.20.0',
+    '20.19.0',
+    '22.18.0',
+    '23.11.0',
+    '24.0.0-nightly',
+    '24.0.0-pre',
+    '24.0.0-rc.1',
+    '024.0.0',
+    '24.00.0',
+    '24.0.1-01',
+    '24.0.0-..',
+    '24.0.0foo',
+    '999999999999999999999.0.0',
+    '',
+    null,
+  ]) {
     const res = checkNodeVersion(badVer);
     assert.equal(res.ok, false, `Expected ${String(badVer)} to fail`);
     assert.equal(res.reason, 'ERR_UNSUPPORTED_NODE_VERSION');
@@ -533,16 +558,17 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
             if (retInfo.returnsNull && !/\bnull\b|\bunknown\b|\bany\b/.test(doc.returnsType)) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): returns null omitted from @returns`);
             }
-            const docRetKeys = parseTopLevelObjectTypeKeys(doc.returnsType);
-            if (docRetKeys && retInfo.objKeySets.length > 0 && !retInfo.returnsNonObj) {
+            const docRetSpec = parseTopLevelObjectTypeKeySpecs(doc.returnsType);
+            if (docRetSpec && retInfo.objKeySets.length > 0 && !retInfo.returnsNonObj) {
               const unionActual = new Set();
               for (const s of retInfo.objKeySets) for (const k of s) unionActual.add(k);
-              const docKeySet = new Set(docRetKeys);
-              const extraInDoc = docRetKeys.filter((k) => !unionActual.has(k));
+              const docKeySet = new Set(docRetSpec.allKeys);
+              const extraInDoc = docRetSpec.allKeys.filter((k) => !unionActual.has(k));
               const missingInDoc = Array.from(unionActual).filter((k) => !docKeySet.has(k));
-              if (extraInDoc.length > 0 || missingInDoc.length > 0) {
+              const missingRequired = docRetSpec.requiredKeys.filter((k) => retInfo.objKeySets.some((s) => !s.has(k)));
+              if (extraInDoc.length > 0 || missingInDoc.length > 0 || missingRequired.length > 0) {
                 violations.push(
-                  `${relFile}:${fnLine} ${fnName}(): @returns keys mismatch extra=[${extraInDoc}] missing=[${missingInDoc}]`
+                  `${relFile}:${fnLine} ${fnName}(): @returns keys mismatch extra=[${extraInDoc}] missing=[${missingInDoc}] requiredMissingInBranch=[${missingRequired}]`
                 );
               }
             }

@@ -1637,7 +1637,9 @@ test('BRIDGE: saveSettings canonical size, errors cap, portal claims, secrets qu
   });
   const errXhr = await bWinGmXhr.port.netFetch('p-x', 'https://api.example.com/z');
   assert.equal(errXhr.ok, false);
-  assert.ok(errXhr.reason.includes('string_xhr_error'));
+  assert.equal(errXhr.reason, 'ERR_REMOTE_NET_REQUEST_FAILED');
+  assert.equal(errXhr.reason.includes('string_xhr_error'), false);
+  assert.equal(errXhr.diagnostic && errXhr.diagnostic.code, 'ERR_REMOTE_NET_REQUEST_FAILED');
 });
 
 // ============================================================================
@@ -1764,6 +1766,17 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
   capturedHostBridge.reportError('trusted-sec-addon', 'minor');
   assert.equal((await capturedHostBridge.readConfigScope('trusted-sec-addon', 's')).ok, false);
   assert.equal((await capturedHostBridge.writeConfigScope('trusted-sec-addon', 's', '{}')).ok, false);
+  assert.equal((await capturedHostBridge.refreshConfigScope('trusted-sec-addon', 's')).ok, false);
+  assert.equal((await capturedHostBridge.invokeConfigAction('trusted-sec-addon', 's', 'a', {})).ok, false);
+  assert.equal((await capturedHostBridge.listConfigBackups('trusted-sec-addon', 's')).ok, false);
+  assert.equal((await capturedHostBridge.restoreConfigBackup('trusted-sec-addon', 's', {})).ok, false);
+  const actPort = await capturedHostBridge.resolveNetPort('trusted-sec-addon', 'api');
+  assert.equal(actPort.ok, false);
+  assert.equal(actPort.reason, 'ERR_PORT_ALLOC_NOT_DECLARED');
+  assert.equal(actPort.diagnostic && actPort.diagnostic.code, 'ERR_PORT_ALLOC_NOT_DECLARED');
+  const actPorts = await capturedHostBridge.listNetPorts('trusted-sec-addon');
+  assert.equal(actPorts.ok, false);
+  assert.equal(actPorts.diagnostic && actPorts.diagnostic.code, actPorts.reason);
   assert.equal((await capturedHostBridge.netFetch('trusted-sec-addon', 'https://a.example.com')).ok, false);
   assert.equal(capturedHostBridge.getRemoteBridgeStatus().configured, true);
 
@@ -1813,6 +1826,18 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
   assert.equal((await capturedHostBridge.ping()).reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal((await capturedHostBridge.readConfigScope('p', 's')).reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal((await capturedHostBridge.writeConfigScope('p', 's', '{}')).reason, 'ERR_REMOTE_HOST_DISPOSED');
+  const dispRef = await capturedHostBridge.refreshConfigScope('p', 's');
+  assert.equal(dispRef.reason, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal(dispRef.diagnostic && dispRef.diagnostic.code, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal(dispRef.hostRefreshDiagnostic && dispRef.hostRefreshDiagnostic.code, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal((await capturedHostBridge.invokeConfigAction('p', 's', 'a', {})).reason, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal((await capturedHostBridge.listConfigBackups('p', 's')).reason, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal((await capturedHostBridge.restoreConfigBackup('p', 's', {})).reason, 'ERR_REMOTE_HOST_DISPOSED');
+  const dispPort = await capturedHostBridge.resolveNetPort('p', 'api');
+  assert.equal(dispPort.reason, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal(dispPort.diagnostic && dispPort.diagnostic.code, 'ERR_REMOTE_HOST_DISPOSED');
+  const dispPorts = await capturedHostBridge.listNetPorts('p');
+  assert.equal(dispPorts.reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal((await capturedHostBridge.netFetch('p', 'https://a.example.com')).reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal((await capturedHostBridge.secretsSet('p', 'k', 'v')).reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal((await capturedHostBridge.secretsGet('p', 'k')).reason, 'ERR_REMOTE_HOST_DISPOSED');
