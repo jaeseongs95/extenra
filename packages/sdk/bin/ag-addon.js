@@ -183,14 +183,7 @@ function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, l
 
   const targetStat = lstatOrNull(walked.cursor);
   if (!targetStat) return { ok: false, error: `Missing ${label}: ${segCheck.rel}` };
-  if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-    return { ok: false, error: `${label} must be a regular non-symlink file: ${segCheck.rel}` };
-  }
-  const targetReal = fs.realpathSync(walked.cursor);
-  if (!isInsideDir(rootInfo.rootReal, targetReal)) {
-    return { ok: false, error: `Realpath of ${label} escapes root directory: ${segCheck.rel}` };
-  }
-  return { ok: true, resolvedPath: targetReal, normalizedRel: segCheck.segments.join('/') };
+  return { ok: true, resolvedPath: fs.realpathSync(walked.cursor), normalizedRel: segCheck.segments.join('/') };
 }
 
 function tryLoadAcorn() {

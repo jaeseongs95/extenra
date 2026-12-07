@@ -211,6 +211,43 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     assert.equal(byId.get('CON').liveRendererSha256, null);
     assert.equal(byId.get('junc-plugin').liveRendererSha256, null);
     assert.match(String(byId.get('good-addon').liveRendererSha256), /^[0-9a-f]{64}$/);
+
+    // TOCTOU realpath escape & realpath EACCES in resolveContainedChildFile / inspectContainedPluginDir
+    const origRealpath = fs.realpathSync;
+    try {
+      const goodRenderer = path.join(validPluginDir, 'renderer.js');
+      fs.realpathSync = (p, ...rest) => {
+        if (typeof p === 'string' && path.resolve(p).toLowerCase() === goodRenderer.toLowerCase()) {
+          return secretPath;
+        }
+        return origRealpath.call(fs, p, ...rest);
+      };
+      const escapedState = svc.getState();
+      const escapedGood = escapedState.addons.find((a) => a.pluginId === 'good-addon');
+      assert.equal(escapedGood.liveRendererSha256, null, 'realpath escape on rendererScript must fail closed');
+
+      fs.realpathSync = (p, ...rest) => {
+        if (typeof p === 'string' && path.resolve(p).toLowerCase() === validPluginDir.toLowerCase()) {
+          const err = new Error('EACCES realpath');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return origRealpath.call(fs, p, ...rest);
+      };
+      const errState = svc.getState();
+      assert.equal(errState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
+
+      fs.realpathSync = (p, ...rest) => {
+        if (typeof p === 'string' && path.resolve(p).toLowerCase() === validPluginDir.toLowerCase()) {
+          return outsideAdminDir;
+        }
+        return origRealpath.call(fs, p, ...rest);
+      };
+      const escPluginState = svc.getState();
+      assert.equal(escPluginState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
+    } finally {
+      fs.realpathSync = origRealpath;
+    }
   } finally {
     fs.readFileSync = origReadFile;
     rmSafe(root);
@@ -284,6 +321,36 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     const resDistJunc = cmdBuildOrPack(validDir, 'build');
     assert.equal(resDistJunc.ok, false);
     assert.equal(fs.existsSync(path.join(outside, 'addon-manifest.json')), false);
+
+    // (5b) EACCES during subdir preparation and relative path inspection fails closed cleanly
+    const eaccesSubDir = path.join(root, 'eacces-sub');
+    fs.mkdirSync(eaccesSubDir, { recursive: true });
+    const srcTarget = path.join(eaccesSubDir, 'src');
+    fs.lstatSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase() === srcTarget.toLowerCase()) {
+        const err = new Error('EACCES src inspect');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    const resSubErr = cmdInit(eaccesSubDir, 'sub-err');
+    assert.equal(resSubErr.ok, false);
+    assert.match(resSubErr.errors[0], /Cannot prepare init src directory/i);
+
+    const manifestTarget = path.join(eaccesSubDir, 'addon-manifest.json');
+    fs.lstatSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase() === manifestTarget.toLowerCase()) {
+        const err = new Error('EACCES manifest inspect');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    const resManErr = cmdInit(eaccesSubDir, 'man-err');
+    fs.lstatSync = origLstat;
+    assert.equal(resManErr.ok, false);
+    assert.match(resManErr.errors[0], /Cannot inspect addon-manifest\.json path/i);
 
     // (6) Real OS file symlink subtest (explicit skip only on unprivileged Windows EPERM)
     await t.test('real OS file symlink at addon-manifest.json is rejected by cmdInit', (st) => {
@@ -405,6 +472,7 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns in <50
     ['alternation without outer quant', 'foo|bar', 'gi'],
     ['non-capturing simple group', '(?:abc)+', ''],
     ['anchored simple escape', '^_+$', ''],
+    ['escaped char class bracket', '[a\\]b]+', 'g'],
   ];
   for (const [label, pat, flags] of safeRegexes) {
     assert.equal(isLinearTimeSafeRegex(pat, flags), true, `isLinearTimeSafeRegex must allow ${label}`);
@@ -428,10 +496,13 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns in <50
     ['branching regex', 'el["ixxnerHTML".replace(cond ? /zz/ : /xx/, "n")] = x;'],
     ['variable regex', 'const re = /xx/; el["ixxnerHTML".replace(re, "n")] = x;'],
     ['new RegExp', 'const re = new RegExp("xx", "g"); el["ixxnerHTML".replaceAll(re, "n")] = x;'],
+    ['deferred regex variable rebinding', 'let re = /zz/; function run() { el["ixxnerHTML".replace(re, "n")] = x; } re = /xx/; run();'],
   ];
   for (const [label, code] of safeReplaceSinks) {
     assertBothModes(code, false, label);
   }
+  // Invalid regex pattern inside new RegExp fails open safely without throwing
+  assertBothModes('const re = new RegExp("["); el["safe".replace(re, "")] = x;', true, 'invalid new RegExp handled safely');
 });
 
 // ============================================================================
@@ -522,6 +593,20 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     ['createElement bound + call', 'const ce = document.createElement.bind(document); ce.call(null, "script");'],
     ['setAttribute bound + apply', 'const sa = el.setAttribute.bind(el); sa.apply(null, ["onclick", "1"]);'],
     ['createElement tagged template alias', 'const ce = document.createElement; ce`script`;'],
+    ['createElement bound tagged template', 'const ce = document.createElement.bind(document); ce`script`;'],
+    ['member += compound string assignment', 'const o = { k: "in" }; o.k += "nerHTML"; el[o.k] = x;'],
+    ['array pop returns special fn', 'const fn = [setTimeout].pop(); fn("alert(1)", 0);'],
+    ['array shift returns special fn', 'const fn = [document.createElement].shift(); fn("script");'],
+    ['array at returns Reflect', 'const R = [Reflect].at(0); R.set(el, "innerHTML", x);'],
+    ['branching array assigned to ident', 'const a = !cond ? ["textContent"] : ["innerHTML"]; el[a[0]] = x;'],
+    ['branching array spread into setTimeout', 'const args = cond ? ["alert(1)", 0] : [() => {}, 0]; setTimeout(...args);'],
+    ['string character indexing', 'const s = "innerHTML"; el[s[0]+s[1]+s[2]+s[3]+s[4]+s[5]+s[6]+s[7]+s[8]] = x;'],
+    ['Reflect.apply bound decoder', 'const dec = atob.bind(window, "aW5uZXJIVE1M"); el[Reflect.apply(dec, null, [])] = x;'],
+    ['Function.prototype.call alias on bound timer', 'const b = setTimeout.bind(window); const c = Function.prototype.call; c.call(b, null, "alert(1)", 0);'],
+    ['Reflect.apply Function.prototype.call on bound timer', 'const b = setTimeout.bind(window); Reflect.apply(Function.prototype.call, b, [null, "alert(1)", 0]);'],
+    ['bound Object.fromEntries assign', 'const fe = Object.fromEntries.bind(Object, [["innerHTML", x]]); Object.assign(el, fe());'],
+    ['Object.assign return value prop lookup', 'const o = Object.assign({}, { k: "innerHTML" }); el[o.k] = x;'],
+    ['object bag Document.prototype.write', 'const bag = { D: Document }; bag.D.prototype.write.call(document, "x");'],
   ];
 
   for (const [label, code] of mustBlockAndReach) {
@@ -554,6 +639,9 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     'const s = String("textContent").toString().valueOf().normalize("NFC"); el[s] = x;',
     'Object.getOwnPropertyDescriptors({ safeKey: 1, otherKey: 2 });',
     'const o = Object.fromEntries([["safeKey", 1]]); Object.assign({}, o);',
+    'const badDec = [atob("!!!"), decodeURIComponent("%E0%A4%A"), decodeURI("%E0%A4%A"), JSON.parse("{bad")];',
+    'const outOfRange = ["textContent"].with(99, "innerHTML"); el[outOfRange[0]] = x;',
+    'const s = "textContent".normalize("INVALID_FORM"); el[s] = x;',
   ];
   for (const code of benignControls) {
     assertBothModes(code, true, `benign control: ${code.slice(0, 50)}`);

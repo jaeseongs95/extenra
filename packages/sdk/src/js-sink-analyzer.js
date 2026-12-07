@@ -1540,7 +1540,7 @@ function mergeComputedIndexIntoRec(obj, idxs, state, depth, out) {
 }
 
 function evalMemberAccessRec(memberNode, state, depth = 0) {
-  if (!memberNode || memberNode.type !== 'MemberExpression' || depth > 5) return null;
+  if (!memberNode || memberNode.type !== 'MemberExpression' || depth > 12) return null;
   const obj = memberNode.object;
   if (!memberNode.computed && obj.type === 'Identifier' && memberNode.property && memberNode.property.type === 'Identifier') {
     const parentRec = getBindingRec(state, obj.name);
