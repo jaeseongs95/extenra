@@ -71,6 +71,13 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
   }
 }
 
+/**
+ * Acquires an exclusive cross-process file lock with stale-lock recovery.
+ *
+ * @param {string} lockPath
+ * @param {number} [staleMs=60000]
+ * @returns {Promise<() => Promise<void>>}
+ */
 function acquireExclusiveLock(lockPath, staleMs = 60000) {
   const res = acquireExclusiveLockDetailed(lockPath, staleMs);
   return res.ok ? res.token : null;
@@ -87,6 +94,14 @@ function releaseExclusiveLock(lockPath, token) {
   } catch (_err) {}
 }
 
+/**
+ * Atomically writes text or binary data to `targetPath` via a sibling temp file and rename.
+ *
+ * @param {string} targetPath
+ * @param {string | Buffer | Uint8Array} data
+ * @param {{ isBinary?: boolean }} [options]
+ * @returns {void}
+ */
 function writeAtomicSync(targetPath, data, { isBinary = false } = {}) {
   if (!targetPath || typeof targetPath !== 'string' || isUnsafePlatformPath(targetPath) || hasUnsafeAncestorDirectory(targetPath)) {
     throw new Error('ERR_ATOMIC_WRITE_UNSAFE_PATH');

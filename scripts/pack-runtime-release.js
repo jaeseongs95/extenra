@@ -49,9 +49,15 @@ function writeTarHeader({ name, size = 0, typeflag = '0', mode = '0000644' }) {
   return hdr;
 }
 
+/**
+ * Builds a deterministic gzip-compressed USTAR archive buffer from in-memory `{ name, content }` entries.
+ *
+ * @param {Array<{ name: string, content: Buffer | string }>} entries
+ * @returns {Buffer}
+ */
 function buildDeterministicTarGz(entries) {
   const chunks = [];
-  const sorted = entries.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const sorted = entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (let i = 0; i < sorted.length; i += 1) {
     const ent = sorted[i];
     const data = ent.content ? (Buffer.isBuffer(ent.content) ? ent.content : Buffer.from(ent.content, 'utf8')) : Buffer.alloc(0);
@@ -88,6 +94,12 @@ function collectRuntimeEntries(distRuntimeDir, prefix) {
   return out;
 }
 
+/**
+ * Verifies `dist/runtime/` integrity and emits release tarball, host-only remote library, `SHA256SUMS.txt`, and optional signature.
+ *
+ * @param {{ repoRoot?: string, outDir: string, privateKeyPem?: string | null }} [options]
+ * @returns {{ ok: boolean, version: string, buildSha8: string, buildSha256: string, outDir: string, tarballName: string, tarballPath: string, tarballSha256: string, remoteLibName: string, remoteLibPath: string, remoteLibSha256: string, checksumPath: string, sigPath: string | null }}
+ */
 function packRuntimeRelease({
   repoRoot = REPO_ROOT,
   outDir,
@@ -125,8 +137,8 @@ function packRuntimeRelease({
   const remoteLibSrc = buildHostLibrarySource();
   fs.writeFileSync(remoteLibPath, remoteLibSrc, 'utf8');
 
-  const shaTar = crypto.createHash('sha256').update(tarGzBuf).digest('hex');
-  const shaRemote = crypto.createHash('sha256').update(Buffer.from(remoteLibSrc, 'utf8')).digest('hex');
+  const shaTar = crypto.hash('sha256', tarGzBuf, 'hex');
+  const shaRemote = crypto.hash('sha256', remoteLibSrc, 'hex');
 
   const checksumLines = [
     `${shaRemote}  ${remoteLibName}`,

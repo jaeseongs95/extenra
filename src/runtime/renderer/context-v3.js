@@ -226,6 +226,12 @@ function detectLayoutMode(win) {
   return 'desktop';
 }
 
+/**
+ * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v3` renderer addon.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {Readonly<Record<string, unknown>>}
+ */
 function createAddonContextV3({
   doc,
   win,
@@ -1142,7 +1148,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.10.3';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.0.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();

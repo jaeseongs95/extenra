@@ -13,6 +13,39 @@
 const { validateAddonManifest } = require('./manifest-validator');
 const { createSlotRegistry } = require('./slot-registry');
 
+/**
+ * @typedef {'SKIPPED_DISABLED'} DisabledAddonReason
+ */
+
+/**
+ * @typedef {object} AddonExecutionPlanOptions
+ * @property {string | null} [pluginsRootDir=null]
+ * @property {boolean} [checkFilesExist=false]
+ * @property {string | null} [hostProfileId=null]
+ * @property {string[] | null} [compatibleHostProfiles=null]
+ * @property {string[] | null} [supportedCapabilities=null]
+ * @property {string} [hostVersion]
+ * @property {boolean} [strictTrustPolicy=true]
+ * @property {string[] | null} [forbiddenNetHosts=null]
+ * @property {import('./fs-port').FileSystemPort | null} [fsPort=null]
+ * @property {(pluginId: string) => boolean} [isEnabled]
+ */
+
+/**
+ * @typedef {object} AddonExecutionPlan
+ * @property {Array<Record<string, unknown>>} active - Validated, enabled, conflict-free addons sorted by `(loadOrder, pluginId)`.
+ * @property {Array<{ source: string, pluginId: string, reason: DisabledAddonReason }>} disabled - Validated addons disabled by host config.
+ * @property {Array<{ source: string, pluginId: string | null, reason: string, errors?: string[], conflicts?: Array<Record<string, unknown>> }>} rejected - Invalid or conflicting addons isolated from peers.
+ * @property {import('./slot-registry').SlotRegistrySnapshot} slots - Final slot/namespace/IPC ownership snapshot.
+ */
+
+/**
+ * Validates, normalizes, orders, filters, and resolves conflicts across raw addon manifest entries.
+ *
+ * @param {Array<{ source?: string, manifest?: Record<string, unknown> } | Record<string, unknown>>} rawManifestEntries
+ * @param {AddonExecutionPlanOptions} [options]
+ * @returns {AddonExecutionPlan}
+ */
 function planAddonExecution(
   rawManifestEntries,
   {

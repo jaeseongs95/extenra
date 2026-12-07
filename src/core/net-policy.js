@@ -326,10 +326,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
-  let parsed;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch (_e) {
+  const parsed = URL.parse(rawUrl.trim());
+  if (!parsed) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
   if (parsed.username || parsed.password) {
@@ -366,7 +364,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
         allowedPorts.add(entry);
       } else if (typeof entry === 'string') {
         hasNamedTarget = true;
-        if (Object.prototype.hasOwnProperty.call(namedMap, entry)) {
+        if (Object.hasOwn(namedMap, entry)) {
           const resolvedPort = Number(namedMap[entry]);
           if (Number.isInteger(resolvedPort) && resolvedPort >= 1024 && resolvedPort <= 65535) {
             allowedPorts.add(resolvedPort);

@@ -67,6 +67,14 @@ function isNativeDate(val) {
   }
 }
 
+/**
+ * Validates a namespaced inter-addon service name (`<pluginId>.<service>`).
+ *
+ * @param {string} pluginId
+ * @param {string} serviceName
+ * @param {{ requireNamespacePrefix?: boolean }} [opts]
+ * @returns {{ ok: boolean, name?: string, reason?: string }}
+ */
 function validateServiceName(pluginId, serviceName, opts) {
   // R3-BLK-03: Never read inherited Object.prototype.allowWellKnownHostServices
   const allowWellKnownHostServices = !!getOwn(opts, 'allowWellKnownHostServices');
@@ -85,6 +93,14 @@ function validateServiceName(pluginId, serviceName, opts) {
   return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
 }
 
+/**
+ * Checks whether a caller plugin is permitted to invoke a provider's service.
+ *
+ * @param {string} providerPluginId
+ * @param {string} callerPluginId
+ * @param {string[]} allowedCallers
+ * @returns {boolean}
+ */
 function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   if (typeof callerPluginId !== 'string' || !callerPluginId) return false;
   if (callerPluginId === providerPluginId) return true;
@@ -101,6 +117,13 @@ function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   return false;
 }
 
+/**
+ * Deep-clones and sanitizes an untrusted service-bus payload, stripping unsafe prototype keys and capping recursion depth.
+ *
+ * @param {unknown} value
+ * @param {number} [maxDepth=MAX_PAYLOAD_DEPTH]
+ * @returns {unknown}
+ */
 function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
   const seen = new _WeakSet();
 
@@ -160,6 +183,13 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
   return clone(value, 0);
 }
 
+/**
+ * Validates a manifest's `permissions.services` (`provide` / `consume`) declarations.
+ *
+ * @param {string} pluginId
+ * @param {Record<string, unknown> | null} servicesPerm
+ * @returns {{ ok: boolean, errors?: string[] }}
+ */
 function validateServicePermissions(pluginId, servicesPerm) {
   if (servicesPerm === null || servicesPerm === undefined) {
     return { ok: true, provide: [], consume: [] };

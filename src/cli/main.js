@@ -32,6 +32,12 @@ function getProfileIdFromContext(ctx, fallbackProfile) {
   return fallbackProfile && typeof fallbackProfile.id === 'string' ? fallbackProfile.id : 'unknown';
 }
 
+/**
+ * Creates a host-agnostic CLI controller bound to segregated lifecycle, addon-store, and optional trust-policy ports.
+ *
+ * @param {{ hostLifecycle: import('../core/host-ports').HostLifecyclePort, addonStore: import('../core/host-ports').AddonStorePort, trustPolicy?: object | null, defaultProfile: Record<string, unknown>, hostVersion?: string }} deps
+ * @returns {{ loadHostProfileFromFile: (profilePath: string) => Record<string, unknown>, resolveContext: (overrides?: object | null, profile?: Record<string, unknown>) => object, buildStatusReport: Function, buildDoctorReport: Function, validateAddonManifestFile: Function, registerAddonManifestFile: Function, unregisterAddonManifest: Function, getHelpText: () => string, runCli: (argv?: string[]) => Promise<Record<string, unknown>> }}
+ */
 function createCliApp({
   hostLifecycle,
   addonStore,

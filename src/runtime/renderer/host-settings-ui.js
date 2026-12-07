@@ -1662,6 +1662,14 @@ function removeStyleProp(el, prop, restoreValue) {
   el.style[camel] = restoreValue || '';
 }
 
+/**
+ * Creates the built-in Extenra Addon Manager settings modal/drawer UI controller.
+ *
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {Record<string, unknown>} [opts={}]
+ * @returns {Record<string, Function>}
+ */
 function createHostSettingsUi(doc, win, opts = {}) {
   const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
   const hostBridge = opts.hostBridge || null;
@@ -2859,7 +2867,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.10.3';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '4.0.0';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));

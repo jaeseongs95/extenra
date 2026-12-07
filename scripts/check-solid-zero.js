@@ -37,6 +37,12 @@ const FORBIDDEN_PATTERNS = [
 // (kept strictly for backwards-compatible Symbol identity across v2/v3).
 const ALLOWLIST_REL_PATHS = new Set(['src/runtime/shared/constants.js']);
 
+/**
+ * Scans vendor-neutral framework directories to guarantee zero leaked host-vendor literals.
+ *
+ * @param {string} [rootDir=REPO_ROOT]
+ * @returns {{ ok: boolean, checkedFiles: number, violations: Array<{ file: string, line: number, rule: string, snippet: string }> }}
+ */
 function scanSolidZero(rootDir = REPO_ROOT) {
   const violations = [];
   let checkedFiles = 0;

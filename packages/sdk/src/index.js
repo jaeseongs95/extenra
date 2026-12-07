@@ -11,6 +11,12 @@
 
 const { createTestHost } = require('./test-host');
 
+/**
+ * Wraps and freezes an `AddonManifest.v3` plugin definition with runtime contract validation.
+ *
+ * @param {import('../index').AddonDefinition} definition
+ * @returns {Readonly<import('../index').AddonDefinition & { apiVersion: 3 }>}
+ */
 function defineAddon(definition) {
   if (!definition || typeof definition !== 'object' || typeof definition.setup !== 'function') {
     throw new Error('ERR_SDK_INVALID_ADDON_DEFINITION: setup(ctx) function is required');
@@ -21,6 +27,14 @@ function defineAddon(definition) {
   });
 }
 
+/**
+ * Constructs a declarative Tier-2 `UiSchemaNode` with prototype-pollution key filtering.
+ *
+ * @param {string} type
+ * @param {Record<string, unknown> | Array<import('../index').UiSchemaNode | null | undefined>} [props={}]
+ * @param {Array<import('../index').UiSchemaNode | null | undefined>} [children]
+ * @returns {import('../index').UiSchemaNode}
+ */
 function h(type, props = {}, children = undefined) {
   if (typeof type !== 'string' || !type.trim()) {
     throw new Error('ERR_SDK_INVALID_UI_NODE_TYPE');

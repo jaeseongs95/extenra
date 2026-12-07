@@ -75,10 +75,8 @@ function buildExtensionMatchPatterns(allowedOrigins) {
       );
     }
 
-    let parsed;
-    try {
-      parsed = new URL(trimmed);
-    } catch (_err) {
+    const parsed = URL.parse(trimmed);
+    if (!parsed) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
         `Unparseable MV3 extension origin: ${String(raw)}`
@@ -129,6 +127,12 @@ function buildExtensionMatchPatterns(allowedOrigins) {
   return Object.freeze(Array.from(patterns).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
+/**
+ * Generates a Manifest V3 browser extension `manifest.json` object for the Remote Web bundle.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {Record<string, unknown>}
+ */
 function buildMv3ExtensionManifest({
   profile,
   version,

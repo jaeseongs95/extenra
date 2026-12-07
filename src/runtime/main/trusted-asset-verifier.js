@@ -105,6 +105,11 @@ function clampCheckIntervalHours(val) {
   return Math.min(168, Math.round(n * 100) / 100);
 }
 
+/**
+ * Returns the default trusted asset sources policy governing signed release checksum verification.
+ *
+ * @returns {Record<string, unknown>}
+ */
 function createDefaultTrustedSourcesPolicy() {
   return {
     schemaVersion: 1,

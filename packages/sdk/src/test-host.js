@@ -352,6 +352,12 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
   return { doc, win };
 }
 
+/**
+ * Creates a real-kernel Desktop/Remote Web parity test host for verifying `AddonManifest.v3` plugins without Electron.
+ *
+ * @param {import('../index').TestHostOptions} [options]
+ * @returns {import('../index').TestHost}
+ */
 function createTestHost({
   surface = 'desktop',
   hostVersion = '3.5.0',
@@ -397,7 +403,7 @@ function createTestHost({
         const port = typeof rawVal === 'number' ? rawVal : isObj ? Number(rawVal.port) : Number.NaN;
         if (!isValidPortNumber(port)) continue;
         let preferredPort = port;
-        if (isObj && Object.prototype.hasOwnProperty.call(rawVal, 'preferredPort')) {
+        if (isObj && Object.hasOwn(rawVal, 'preferredPort')) {
           if (rawVal.preferredPort === null) {
             preferredPort = null;
           } else if (isValidPortNumber(Number(rawVal.preferredPort))) {
@@ -405,7 +411,7 @@ function createTestHost({
           }
         }
         const fallbackUsed =
-          isObj && Object.prototype.hasOwnProperty.call(rawVal, 'fallbackUsed') && typeof rawVal.fallbackUsed === 'boolean'
+          isObj && Object.hasOwn(rawVal, 'fallbackUsed') && typeof rawVal.fallbackUsed === 'boolean'
             ? rawVal.fallbackUsed
             : preferredPort !== null && preferredPort !== port;
         const rawLeaseId =

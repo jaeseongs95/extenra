@@ -74,7 +74,7 @@ function toLf(text) {
 }
 
 function sha256Hex(bufOrStr) {
-  return crypto.createHash('sha256').update(bufOrStr).digest('hex');
+  return crypto.hash('sha256', bufOrStr, 'hex');
 }
 
 function writeFileLf(filePath, content) {
@@ -263,7 +263,7 @@ function buildRemoteRuntimeBundleSource({
         const tgt = targets[t];
         try {
           const isPrimary = tgt === g || (g && tgt === g.window);
-          if (isPrimary || Object.prototype.hasOwnProperty.call(tgt, k)) {
+          if (isPrimary || Object.hasOwn(tgt, k)) {
             try {
               Object.defineProperty(tgt, k, { value: undefined, writable: false, configurable: false, enumerable: false });
             } catch (_defErr) {
@@ -452,10 +452,8 @@ function stripTrailingSlashes(str) {
 
 function normalizeUpdateBaseUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
-  let parsed;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch (_err) {
+  const parsed = URL.parse(rawUrl.trim());
+  if (!parsed) {
     throw new Error(`ERR_INVALID_UPDATE_BASE_URL:${rawUrl}`);
   }
   if (parsed.protocol !== 'https:') {
@@ -479,10 +477,8 @@ function normalizeHostLibUrl(
     typeof rawUrl === 'string' && rawUrl.trim()
       ? rawUrl.trim()
       : `${normalizeUpdateBaseUrl(profile.defaultUpdateBaseUrl)}/antigravity-remote-host.lib.js`;
-  let parsed;
-  try {
-    parsed = new URL(effective);
-  } catch (_err) {
+  const parsed = URL.parse(effective);
+  if (!parsed) {
     throw new Error(`ERR_INVALID_HOST_LIB_URL:${rawUrl}`);
   }
   if (parsed.protocol !== 'https:') {
@@ -624,6 +620,12 @@ function buildModularAddonUserscriptMetaHeader({
   return lines.join('\n');
 }
 
+/**
+ * Builds a standalone modular `@require` Userscript and `.meta.js` pair for a single addon.
+ *
+ * @param {{ manifestPath: string, outDir?: string, hostLibUrl?: string, updateBaseUrl?: string, profile?: Record<string, unknown> }} options
+ * @returns {Record<string, unknown>}
+ */
 function buildAddonUserscript({
   manifestPath,
   pluginDir = null,
@@ -900,6 +902,12 @@ function buildUserscriptSource(
   return `${header}${toLf(runtimeSource)}\n${buildAutoBootSnippet()}`;
 }
 
+/**
+ * Builds the host-only `antigravity-remote-host.lib.js` library source consumed by modular Userscripts.
+ *
+ * @param {{ profile?: Record<string, unknown>, version?: string }} [options]
+ * @returns {string}
+ */
 function buildHostLibrarySource({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
   drawerShadowMode = 'closed',
@@ -1037,6 +1045,12 @@ function getWorkerConstructorName(node) {
  * Checks syntax, zero HTML/TrustedTypes sinks, zero dynamic eval/Function/string timers,
  * zero Worker constructors, zero script element creation or inline on* handlers,
  * zero external Node requires, and zero forbidden 'default' TrustedTypes policy creation.
+ */
+/**
+ * Runs Acorn AST security verification over a generated Remote Web bundle, blocking HTML sinks and dynamic code execution.
+ *
+ * @param {string} code
+ * @returns {{ ok: boolean, violations: string[] }}
  */
 function verifyRemoteBundleAst(code) {
   const violations = [];
@@ -1194,6 +1208,12 @@ function verifyRemoteBundleAst(code) {
   return { ok: violations.length === 0, violations };
 }
 
+/**
+ * Builds the Remote Web Userscript, host library, metadata, and MV3 extension tree into `outDir`.
+ *
+ * @param {{ outDir?: string, includeAddons?: boolean, profile?: Record<string, unknown>, addonsDir?: string, pluginsRootDir?: string, trustPolicyPath?: string, configJsonPath?: string }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function buildDistRemote({
   targetDir = DEFAULT_DIST_REMOTE_DIR,
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,

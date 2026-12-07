@@ -191,6 +191,12 @@ function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, b
   ].join('\n');
 }
 
+/**
+ * Starts an ephemeral, token-gated same-Wi-Fi LAN HTTP helper serving one-time Remote Web Userscript downloads.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function startRemoteLanServer({
   distDir,
   bindHost = '0.0.0.0',
@@ -224,10 +230,10 @@ function startRemoteLanServer({
   const rootRoute = `/${effectiveToken}/`;
   const installRoute = `/${effectiveToken}/install`;
 
-  const expectedTokenDigest = crypto.createHash('sha256').update(effectiveToken, 'utf8').digest();
+  const expectedTokenDigest = crypto.hash('sha256', effectiveToken, 'buffer');
   function isMatchingSessionToken(candidateToken) {
     if (typeof candidateToken !== 'string' || !candidateToken) return false;
-    const candDigest = crypto.createHash('sha256').update(candidateToken, 'utf8').digest();
+    const candDigest = crypto.hash('sha256', candidateToken, 'buffer');
     const digestMatch = crypto.timingSafeEqual(expectedTokenDigest, candDigest);
     const a = Buffer.from(effectiveToken, 'utf8');
     const b = Buffer.from(candidateToken, 'utf8');

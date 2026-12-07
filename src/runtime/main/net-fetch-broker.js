@@ -42,6 +42,13 @@ function normalizeRequestId(raw) {
   return typeof raw === 'string' && raw ? raw.slice(0, 128) : null;
 }
 
+/**
+ * Creates the main-process dual-key outbound HTTP/HTTPS fetch broker with DNS rebinding protection,
+ * redirect channel enforcement, secret/lease header injection, and `AbortSignal.any()` cancellation.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {{ fetchForPlugin: (pluginBinding: Record<string, unknown>, rawUrl: string, init?: Record<string, unknown>) => Promise<Record<string, unknown>>, abortRequest: (requestId: string) => boolean }}
+ */
 function createNetFetchBroker({
   forbiddenHosts = [],
   namedLoopbackTargets = {},
@@ -312,23 +319,22 @@ function createNetFetchBroker({
     }
 
     const requestId = normalizeRequestId(init.requestId);
-    const reqAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+    const reqAbortController = new AbortController();
     const externalSignal = init.signal && typeof init.signal === 'object' ? init.signal : null;
-    const onExternalAbort = () => {
-      if (reqAbortController) reqAbortController.abort();
-    };
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
-      }
-      if (typeof externalSignal.addEventListener === 'function') {
-        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-      }
+    if (externalSignal && externalSignal.aborted) {
+      return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
     }
-    if (requestId && reqAbortController) {
+    let activeSignal = reqAbortController.signal;
+    let onExternalAbort = null;
+    if (externalSignal instanceof AbortSignal) {
+      activeSignal = AbortSignal.any([reqAbortController.signal, externalSignal]);
+    } else if (externalSignal && typeof externalSignal.addEventListener === 'function') {
+      onExternalAbort = () => reqAbortController.abort();
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    if (requestId) {
       activeControllers.set(requestId, reqAbortController);
     }
-    const activeSignal = reqAbortController ? reqAbortController.signal : externalSignal;
 
     let currentUrl = rawUrl;
     let currentMethod = init.method || 'GET';
@@ -424,10 +430,8 @@ function createNetFetchBroker({
           };
         }
 
-        let nextParsed;
-        try {
-          nextParsed = new URL(hop.location, plan.url);
-        } catch (_e) {
+        const nextParsed = URL.parse(hop.location, plan.url);
+        if (!nextParsed) {
           return { ok: false, reason: 'ERR_NET_INVALID_REDIRECT_URL' };
         }
         // BLK-07 + v3.3.0: Strip Authorization, API-key headers, and all injected secretHeaders on cross-host redirects
@@ -451,7 +455,7 @@ function createNetFetchBroker({
       }
     } finally {
       if (requestId) activeControllers.delete(requestId);
-      if (externalSignal && typeof externalSignal.removeEventListener === 'function') {
+      if (onExternalAbort && externalSignal && typeof externalSignal.removeEventListener === 'function') {
         try {
           externalSignal.removeEventListener('abort', onExternalAbort);
         } catch (_e) {}

@@ -58,7 +58,7 @@ function clampMaxBytes(raw) {
 }
 
 function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
+  return crypto.hash('sha256', buf, 'hex');
 }
 
 function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs) {
@@ -384,6 +384,12 @@ function snapshotKey(snap) {
   return `${snap.status}:${snap.sha256 || ''}:${snap.reason || ''}`;
 }
 
+/**
+ * Creates the per-addon JSON settings file bridge with atomic temp-rename writes and SHA-256 optimistic concurrency.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Record<string, Function>}
+ */
 function createSettingsBridge({
   settingsDataDir = null,
   reservedFilePaths = [],

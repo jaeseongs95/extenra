@@ -10,6 +10,18 @@
 
 const CORE_PROFILE_STRING_FIELDS = Object.freeze(['id']);
 
+/**
+ * @typedef {object} HostProfileValidationResult
+ * @property {boolean} ok
+ * @property {string} [reason]
+ */
+
+/**
+ * Validates a host profile object against the runtime-neutral core contract.
+ *
+ * @param {Record<string, unknown>} profile
+ * @returns {HostProfileValidationResult}
+ */
 function validateHostProfile(profile) {
   if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
     return { ok: false, reason: 'INVALID_HOST_PROFILE_OBJECT' };
@@ -110,6 +122,13 @@ function validateHostProfile(profile) {
   return { ok: true };
 }
 
+/**
+ * Asserts that a host profile satisfies the core profile contract and returns it.
+ *
+ * @template {Record<string, unknown>} T
+ * @param {T} profile
+ * @returns {T}
+ */
 function assertValidHostProfile(profile) {
   const res = validateHostProfile(profile);
   if (!res.ok) {

@@ -49,10 +49,22 @@ const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
 const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
+/**
+ * Validates whether a numeric TCP port lies within the unprivileged loopback allocation range.
+ *
+ * @param {number} port
+ * @returns {boolean}
+ */
 function isValidPortNumber(port) {
   return typeof port === 'number' && Number.isInteger(port) && port >= MIN_ALLOCATABLE_PORT && port <= MAX_ALLOCATABLE_PORT;
 }
 
+/**
+ * Validates a plugin identifier for loopback port allocation and lease storage.
+ *
+ * @param {string} pluginId
+ * @returns {boolean}
+ */
 function isValidPortPluginId(pluginId) {
   if (typeof pluginId !== 'string') return false;
   const trimmed = pluginId.trim();
@@ -63,6 +75,12 @@ function isValidPortPluginId(pluginId) {
   return PORT_PLUGIN_ID_RE.test(trimmed);
 }
 
+/**
+ * Validates a named loopback service target identifier.
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
 function isValidPortTargetName(name) {
   if (typeof name !== 'string') return false;
   const trimmed = name.trim();
@@ -70,6 +88,13 @@ function isValidPortTargetName(name) {
   return NAMED_LOOPBACK_TARGET_RE.test(trimmed);
 }
 
+/**
+ * Checks whether a port is blocked by built-in or host-supplied deny lists.
+ *
+ * @param {number} port
+ * @param {Iterable<number> | null} [extraDeniedPorts=null]
+ * @returns {boolean}
+ */
 function isPortDenied(port, extraDeniedPorts = null) {
   if (!isValidPortNumber(port)) return true;
   if (RESERVED_DENY_PORT_SET.has(port)) return true;
@@ -83,6 +108,13 @@ function isPortDenied(port, extraDeniedPorts = null) {
   return false;
 }
 
+/**
+ * Authorizes a plugin's requested named loopback port target against its manifest policy binding.
+ *
+ * @param {Record<string, unknown> | null} pluginBinding
+ * @param {string} targetName
+ * @returns {{ ok: boolean, reason?: string, entry?: Record<string, unknown> }}
+ */
 function authorizePluginPortTarget(pluginBinding, targetName) {
   if (!pluginBinding || typeof pluginBinding !== 'object' || typeof pluginBinding.pluginId !== 'string') {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
@@ -111,6 +143,12 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
   return { ok: true, pluginId, target };
 }
 
+/**
+ * Strips sensitive `leaseToken` credentials from a lease record before exposing public metadata.
+ *
+ * @param {Record<string, unknown> | null} lease
+ * @returns {Record<string, unknown> | null}
+ */
 function sanitizePublicLeaseView(lease) {
   if (!lease || typeof lease !== 'object') {
     return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
