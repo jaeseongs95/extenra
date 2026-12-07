@@ -14,7 +14,8 @@
 const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
 const { evaluateNetRequest } = require('../../core/net-policy');
-const { redactSensitiveText } = require('./security-redactor');
+const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
+const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const {
   _Promise,
@@ -84,16 +85,54 @@ function getOwn(obj, key) {
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
 }
 
+function cloneAndFreezeNestedValue(val, depth = 0) {
+  if (val === null || val === undefined || typeof val !== 'object' || depth > 6) {
+    return val;
+  }
+  if (_ArrayIsArray(val)) {
+    const arr = [];
+    for (let i = 0; i < val.length; i += 1) {
+      if (_ObjectHasOwn(val, i)) {
+        defineSafeDataProp(arr, arr.length, cloneAndFreezeNestedValue(val[i], depth + 1));
+      }
+    }
+    shadowThenableOnResolvedValue(arr);
+    return _ObjectFreeze(arr);
+  }
+  const copy = {};
+  const keys = _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    const raw = getOwn(val, k);
+    if ((k === 'diagnostic' || k === 'hostRefreshDiagnostic') && raw && typeof raw === 'object') {
+      defineSafeDataProp(copy, k, deepFreezeDiagnostic(raw));
+    } else {
+      defineSafeDataProp(copy, k, cloneAndFreezeNestedValue(raw, depth + 1));
+    }
+  }
+  shadowThenableOnResolvedValue(copy);
+  return _ObjectFreeze(copy);
+}
+
 function cloneAndFreezeSecretsResult(res) {
   const out = {};
   if (res && typeof res === 'object') {
     const keys = _ObjectKeys(res);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
-      defineSafeDataProp(out, k, getOwn(res, k));
+      const v = getOwn(res, k);
+      if (k === 'diagnostic' && v && typeof v === 'object') {
+        defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+      } else {
+        defineSafeDataProp(out, k, v);
+      }
     }
   } else {
     defineSafeDataProp(out, 'ok', false);
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -119,7 +158,21 @@ function decorateNetResponse(res) {
   const keys = _ObjectKeys(res);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    defineSafeDataProp(out, k, res[k]);
+    const v = getOwn(res, k);
+    if (k === 'diagnostic' && v && typeof v === 'object') {
+      defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+    } else {
+      defineSafeDataProp(out, k, v);
+    }
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    const rawStatus = getOwn(out, 'status');
+    const httpStatus = typeof rawStatus === 'number' && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
+    defineSafeDataProp(
+      out,
+      'diagnostic',
+      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason'), httpStatus }))
+    );
   }
   shadowThenableOnResolvedValue(out);
   attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
@@ -136,7 +189,11 @@ function decorateNetResponse(res) {
 
 function freezePortResult(res) {
   if (!res || typeof res !== 'object') {
-    const fallback = { ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' };
+    const fallback = {
+      ok: false,
+      reason: 'ERR_PORT_LEASE_UNAVAILABLE',
+      diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_PORT_LEASE_UNAVAILABLE' })),
+    };
     shadowThenableOnResolvedValue(fallback);
     return _ObjectFreeze(fallback);
   }
@@ -144,8 +201,10 @@ function freezePortResult(res) {
   const keys = _ObjectKeys(res);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    const v = res[k];
-    if (k === 'ports' && _ArrayIsArray(v)) {
+    const v = getOwn(res, k);
+    if (k === 'diagnostic' && v && typeof v === 'object') {
+      defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+    } else if (k === 'ports' && _ArrayIsArray(v)) {
       const clonedPorts = [];
       for (let j = 0; j < v.length; j += 1) {
         const item = v[j];
@@ -165,6 +224,44 @@ function freezePortResult(res) {
     } else {
       defineSafeDataProp(out, k, v);
     }
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
+  }
+  shadowThenableOnResolvedValue(out);
+  return _ObjectFreeze(out);
+}
+
+function freezeUpdateResult(res, fallbackReason) {
+  if (!res || typeof res !== 'object') {
+    const fallback = {
+      ok: false,
+      reason: fallbackReason,
+      diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: fallbackReason })),
+    };
+    shadowThenableOnResolvedValue(fallback);
+    return _ObjectFreeze(fallback);
+  }
+  const out = {};
+  const keys = _ObjectKeys(res);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    const v = getOwn(res, k);
+    if (k === 'diagnostic' && v && typeof v === 'object') {
+      defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+    } else if (v && typeof v === 'object') {
+      defineSafeDataProp(out, k, cloneAndFreezeNestedValue(v, 1));
+    } else {
+      defineSafeDataProp(out, k, v);
+    }
+  }
+  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
+    defineSafeDataProp(
+      out,
+      'diagnostic',
+      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') || fallbackReason }))
+    );
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -778,6 +875,7 @@ function createAddonContextV3({
       ),
       hasSettingsBridge: !!hasSettingsBridge,
       hasDocumentTransform,
+      hasStructuredDiagnostics: true,
     }),
     getRemoteBridgeState() {
       assertActive();
@@ -1144,21 +1242,25 @@ function createAddonContextV3({
       assertActive();
       return redactSensitiveText(text);
     },
+    sanitizeError(err, opts) {
+      assertActive();
+      return sanitizeError(err, opts);
+    },
   });
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.0.1';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.1.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
       if (isDesktopSurface && hostBridge && typeof hostBridge.getPluginUpdateStatus === 'function') {
         return safeResolveAndThen(hostBridge.getPluginUpdateStatus(pluginId), (res) => {
           if (res && typeof res === 'object') {
-            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+            return freezeUpdateResult(res, 'ERR_UPDATE_STATUS_FAILED');
           }
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          return freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               pluginId,
@@ -1166,7 +1268,8 @@ function createAddonContextV3({
               latestVersion: pluginVersion,
               updateAvailable: false,
               reason: 'ERR_UPDATE_STATUS_FAILED',
-            })
+            },
+            'ERR_UPDATE_STATUS_FAILED'
           );
         });
       }
@@ -1196,28 +1299,30 @@ function createAddonContextV3({
       if (isDesktopSurface && hostBridge && typeof hostBridge.checkPluginUpdate === 'function') {
         return safeResolveAndThen(hostBridge.checkPluginUpdate(pluginId), (res) => {
           if (res && typeof res === 'object') {
-            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+            return freezeUpdateResult(res, 'ERR_UPDATE_CHECK_FAILED');
           }
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          return freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               pluginId,
               updateAvailable: false,
               reason: 'ERR_UPDATE_CHECK_FAILED',
-            })
+            },
+            'ERR_UPDATE_CHECK_FAILED'
           );
         });
       }
       return makeResolvedPromise(
-        _ObjectFreeze(
-          shadowThenableOnResolvedValue({
+        freezeUpdateResult(
+          {
             ok: false,
             supported: false,
             pluginId,
             updateAvailable: false,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
-          })
+          },
+          'ERR_UPDATE_DESKTOP_ONLY'
         )
       );
     },
@@ -1225,42 +1330,45 @@ function createAddonContextV3({
       assertActive();
       if (isDesktopSurface && !hasActiveUserGesture(win)) {
         return makeResolvedPromise(
-          _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               applied: false,
               pluginId,
               reason: 'ERR_UPDATE_USER_GESTURE_REQUIRED',
-            })
+            },
+            'ERR_UPDATE_USER_GESTURE_REQUIRED'
           )
         );
       }
       if (isDesktopSurface && hostBridge && typeof hostBridge.requestPluginUpdate === 'function') {
         return safeResolveAndThen(hostBridge.requestPluginUpdate(pluginId), (res) => {
           if (res && typeof res === 'object') {
-            return _ObjectFreeze(shadowThenableOnResolvedValue({ ...res }));
+            return freezeUpdateResult(res, 'ERR_PLUGIN_UPDATE_FAILED');
           }
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
+          return freezeUpdateResult(
+            {
               ok: false,
               supported: true,
               applied: false,
               pluginId,
               reason: 'ERR_PLUGIN_UPDATE_FAILED',
-            })
+            },
+            'ERR_PLUGIN_UPDATE_FAILED'
           );
         });
       }
       return makeResolvedPromise(
-        _ObjectFreeze(
-          shadowThenableOnResolvedValue({
+        freezeUpdateResult(
+          {
             ok: false,
             supported: false,
             applied: false,
             pluginId,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
-          })
+          },
+          'ERR_UPDATE_DESKTOP_ONLY'
         )
       );
     },

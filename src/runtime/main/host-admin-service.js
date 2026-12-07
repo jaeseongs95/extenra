@@ -20,6 +20,7 @@ const { BOOKMARKLET_MAX_RUNNABLE_CHARS } = require('../shared/constants');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   readVerifiedRendererScript,
   sha256Hex,
@@ -834,6 +835,7 @@ function createHostAdminService({
   onPolicyOrAddonsChanged = null,
   githubInstaller = null,
   httpsModule = null,
+  lookupFn = null,
   trustedSourcesPath = null,
   updateManager = null,
   remoteBridgeServer = null,
@@ -875,6 +877,7 @@ function createHostAdminService({
       loadRawManifests,
       onPolicyOrAddonsChanged,
       httpsModule,
+      lookupFn,
       recordDiag,
       disableScheduler: true,
     });
@@ -1687,6 +1690,7 @@ function createHostAdminService({
           existingPluginSources: activeUpdateManager.getPluginSources().plugins,
           fsPort,
           httpsModule,
+          lookupFn,
           loadRawManifests,
           recordDiag,
         });
@@ -1698,9 +1702,12 @@ function createHostAdminService({
         }
         return { ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }), state: getState() };
       } catch (err) {
+        const rawMsg = err && typeof err.message === 'string' ? err.message : '';
+        const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_GITHUB_INSTALL_FAILED';
         return {
           ok: false,
-          reason: (err && err.message) || 'ERR_GITHUB_INSTALL_FAILED',
+          reason,
+          diagnostic: normalizeHostDiagnostic({ code: reason }),
           state: getState(),
         };
       } finally {

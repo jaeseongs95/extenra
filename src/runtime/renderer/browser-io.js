@@ -10,6 +10,8 @@
  */
 
 const { makeResolvedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { validateRawUrlSyntax } = require('../../core/net-policy');
+const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
@@ -18,6 +20,7 @@ const _MathMax = Math.max;
 const _ObjectCreate = Object.create;
 const _ObjectGetProtoOf = Object.getPrototypeOf;
 const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
@@ -140,8 +143,50 @@ const _URLProtocolGet = getProtoGetter(_URLProto, 'protocol');
 const _URLUsernameGet = getProtoGetter(_URLProto, 'username');
 const _URLPasswordGet = getProtoGetter(_URLProto, 'password');
 const _URLHrefGet = getProtoGetter(_URLProto, 'href');
+const _URLOriginGet = getProtoGetter(_URLProto, 'origin');
+const _URLPathnameGet = getProtoGetter(_URLProto, 'pathname');
+const _URLSearchGet = getProtoGetter(_URLProto, 'search');
 const _URLCreateObjectURL = _URL && typeof _URL.createObjectURL === 'function' ? _URL.createObjectURL : null;
 const _URLRevokeObjectURL = _URL && typeof _URL.revokeObjectURL === 'function' ? _URL.revokeObjectURL : null;
+
+function defineSafeIoProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
+
+function makeIoFailure(payload) {
+  const out = {};
+  if (payload && typeof payload === 'object') {
+    const keys = _ObjectKeys(payload);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === 'diagnostic' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      defineSafeIoProp(out, k, payload[k]);
+    }
+  }
+  defineSafeIoProp(out, 'ok', false);
+  const diag =
+    payload && payload.diagnostic && typeof payload.diagnostic === 'object'
+      ? deepFreezeDiagnostic(payload.diagnostic)
+      : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: out.reason }));
+  defineSafeIoProp(out, 'diagnostic', diag);
+  shadowThenableOnResolvedValue(out);
+  return _ObjectFreeze(out);
+}
+
+function normalizeIoResult(res, fallbackReason) {
+  if (!res || typeof res !== 'object') {
+    return makeIoFailure({ ok: false, reason: fallbackReason });
+  }
+  if (res.ok === false) {
+    return makeIoFailure(res);
+  }
+  return res;
+}
 
 function makeSafeSingleItemArray(item) {
   const arr = [item];
@@ -358,16 +403,16 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
   function writeClipboardText(text) {
     assertActive();
     if (typeof text !== 'string') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' }));
     }
     if (estimateUtf8Length(text) > MAX_CLIPBOARD_BYTES) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_TEXT_TOO_LARGE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_TEXT_TOO_LARGE' }));
     }
     if (hostBridge && typeof hostBridge.writeClipboardText === 'function') {
       return invokePromiseSafe(
         () => hostBridge.writeClipboardText(text),
-        undefined,
-        () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+        (res) => normalizeIoResult(res, 'ERR_CLIPBOARD_WRITE_FAILED'),
+        () => makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
       );
     }
     if (isNativeWin && _NavigatorClipboardGet) {
@@ -381,37 +426,41 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
         navClip = null;
       }
       if (!navClip || !_ClipboardProto || !_ObjectIsPrototypeOf(_ClipboardProto, navClip) || !_ClipboardWriteText) {
-        return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' });
+        return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' }));
       }
       return invokePromiseSafe(
         () => _ReflectApply(_ClipboardWriteText, navClip, [text]),
         () => ({ ok: true, reason: null }),
-        () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+        () => makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
       );
     }
     const nav = getNativeNavigator(win);
     const navClip = nav && nav.clipboard;
     if (!navClip || typeof navClip.writeText !== 'function') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' }));
     }
     return invokePromiseSafe(
       () => navClip.writeText(text),
       () => ({ ok: true, reason: null }),
-      () => ({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
+      () => makeIoFailure({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
     );
   }
 
   function openExternal(rawUrl) {
     assertActive();
+    const syntax = validateRawUrlSyntax(typeof rawUrl === 'string' ? rawUrl : '');
+    if (!syntax.ok) {
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
+    }
     const UrlCtor = isNativeWin ? _URL : _URL || (win && win.URL) || null;
     if (!UrlCtor) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     let parsed;
     try {
-      parsed = new UrlCtor(typeof rawUrl === 'string' ? _StringTrim(rawUrl) : '');
+      parsed = new UrlCtor(syntax.url);
     } catch (_err) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     const useUrlPrimordials = !!(
       _URLProto &&
@@ -419,10 +468,13 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       _URLProtocolGet &&
       _URLUsernameGet &&
       _URLPasswordGet &&
-      _URLHrefGet
+      _URLHrefGet &&
+      _URLOriginGet &&
+      _URLPathnameGet &&
+      _URLSearchGet
     );
     if (isNativeWin && !useUrlPrimordials) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     let protocol = '';
     let username = '';
@@ -432,52 +484,56 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       protocol = useUrlPrimordials ? _ReflectApply(_URLProtocolGet, parsed, []) : parsed.protocol;
       username = useUrlPrimordials ? _ReflectApply(_URLUsernameGet, parsed, []) : parsed.username;
       password = useUrlPrimordials ? _ReflectApply(_URLPasswordGet, parsed, []) : parsed.password;
-      href = useUrlPrimordials ? _ReflectApply(_URLHrefGet, parsed, []) : parsed.href;
+      const origin = useUrlPrimordials ? _ReflectApply(_URLOriginGet, parsed, []) : parsed.origin;
+      const pathname = useUrlPrimordials ? _ReflectApply(_URLPathnameGet, parsed, []) : parsed.pathname;
+      const search = useUrlPrimordials ? _ReflectApply(_URLSearchGet, parsed, []) : parsed.search;
+      const rawHref = useUrlPrimordials ? _ReflectApply(_URLHrefGet, parsed, []) : parsed.href;
+      href = origin && origin !== 'null' ? `${origin}${pathname}${search}` : rawHref;
     } catch (_urlReadErr) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     if (protocol !== 'https:' || username || password || !href) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     if (hostBridge && typeof hostBridge.openExternal === 'function') {
       return invokePromiseSafe(
         () => hostBridge.openExternal(href),
-        undefined,
-        () => ({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' })
+        (res) => normalizeIoResult(res, 'ERR_OPEN_EXTERNAL_FAILED'),
+        () => makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' })
       );
     }
     if (isNativeWin) {
       if (!_WindowOpen) {
-        return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+        return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
       }
       try {
         _ReflectApply(_WindowOpen, win, [href, '_blank', 'noopener,noreferrer']);
         return makeResolvedPromise({ ok: true, reason: null });
       } catch (_e) {
-        return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+        return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' }));
       }
     }
     if (!win || typeof win.open !== 'function') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     try {
       win.open(href, '_blank', 'noopener,noreferrer');
       return makeResolvedPromise({ ok: true, reason: null });
     } catch (_e) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' }));
     }
   }
 
   function exportText({ filename = 'export.json', content = '', mimeType = 'application/json;charset=utf-8' } = {}) {
     assertActive();
     if (typeof content !== 'string') {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_FILE_CONTENT' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_FILE_CONTENT' }));
     }
     if (estimateUtf8Length(content) > MAX_FILE_BYTES) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_TOO_LARGE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_TOO_LARGE' }));
     }
     if (!hasActiveUserGesture(win)) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED' }));
     }
     const BlobCtor = isNativeWin ? _Blob : (win && win.Blob) || _Blob;
     const hasNativeUrl = !!(_URL && _URLCreateObjectURL);
@@ -485,15 +541,15 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
     const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
     if (!canCreateDoc || !BlobCtor || !canCreateUrl) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' }));
     }
     const nameCheck = validateSafeExportFilename(filename);
     if (!nameCheck.ok) {
-      return makeResolvedPromise({ ok: false, reason: nameCheck.reason });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: nameCheck.reason }));
     }
     const mimeCheck = validateSafeExportMime(mimeType);
     if (!mimeCheck.ok) {
-      return makeResolvedPromise({ ok: false, reason: mimeCheck.reason });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: mimeCheck.reason }));
     }
     const safeName = nameCheck.filename;
     const safeMime = mimeCheck.mimeType;
@@ -533,7 +589,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       }
       return makeResolvedPromise({ ok: true, filename: safeName, reason: null });
     } catch (_err) {
-      return makeResolvedPromise({ ok: false, reason: 'ERR_FILE_EXPORT_FAILED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_FAILED' }));
     } finally {
       removeElementSafe(anchor);
       if (objUrl !== null) {
@@ -607,7 +663,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       ? !!(_DocCreateElement && _ElemSetAttribute && _EventTargetAddListener && _InputTypeSet && _InputAcceptSet && _InputFilesGet && _HTMLElemClick)
       : !!(doc && typeof doc.createElement === 'function');
     if (!canCreateDoc) {
-      return makeResolvedPromise({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_UNAVAILABLE' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_UNAVAILABLE' }));
     }
     const rawLimit = _Number(maxBytes);
     const limit = _NumberIsFinite(rawLimit) && rawLimit > 0 ? _MathMin(MAX_FILE_BYTES, _MathMax(1024, rawLimit)) : 262144;
@@ -629,7 +685,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       }
     } catch (_setupErr) {
       removeElementSafe(input);
-      return makeResolvedPromise({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' });
+      return makeResolvedPromise(makeIoFailure({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' }));
     }
 
     const parent = getDocParent();
@@ -641,7 +697,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
           if (settled) return;
           settled = true;
           removeElementSafe(input);
-          resolve(shadowThenableOnResolvedValue(out));
+          resolve(out && out.ok === false ? makeIoFailure(out) : shadowThenableOnResolvedValue(out));
         };
 
         attachInputListener(input, 'cancel', () => {

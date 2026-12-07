@@ -105,6 +105,7 @@ async function checkHostUpdate({
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
   httpsModule = null,
+  lookupFn = null,
   fetchJson = null,
 } = {}) {
   const checkedAt = new Date().toISOString();
@@ -120,7 +121,8 @@ async function checkHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '4.0.1',
+    lookupFn,
+    hostVersion: currentHostVersion || '4.1.0',
     fetchJson,
   });
 
@@ -428,6 +430,7 @@ async function applyHostUpdate({
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
   httpsModule = null,
+  lookupFn = null,
   fetchJson = null,
   fetchBuffer = null,
   fsPromises = fs.promises,
@@ -474,7 +477,8 @@ async function applyHostUpdate({
   const { hostSource, sourceEval } = hostCheck;
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
-    hostVersion: currentHostVersion || '4.0.1',
+    lookupFn,
+    hostVersion: currentHostVersion || '4.1.0',
     fetchJson,
     fetchBuffer,
   });

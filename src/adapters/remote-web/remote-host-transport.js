@@ -14,6 +14,29 @@
  */
 
 const { _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('../../runtime/renderer/promise-safe');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { validateRawUrlSyntax } = require('../../core/net-policy');
+
+function sanitizeTransportReason(rawReason, status) {
+  if (typeof rawReason === 'string' && isStrictDiagnosticCode(rawReason)) {
+    return rawReason;
+  }
+  const code = Number(status) || 0;
+  return code >= 100 && code <= 599 ? `ERR_REMOTE_BRIDGE_HTTP_${code}` : 'ERR_REMOTE_REQUEST_FAILED';
+}
+
+function attachTransportDiagnostic(obj, httpStatus = null) {
+  if (!obj || typeof obj !== 'object' || obj.ok !== false) return obj;
+  const diag =
+    obj.diagnostic && typeof obj.diagnostic === 'object'
+      ? obj.diagnostic
+      : normalizeHostDiagnostic({ code: obj.reason || obj.hostRefreshReason, httpStatus });
+  const out = { ...obj, diagnostic: diag };
+  if (out.hostRefreshed === false && out.hostRefreshReason && !out.hostRefreshDiagnostic) {
+    out.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: out.hostRefreshReason, httpStatus });
+  }
+  return out;
+}
 
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -95,9 +118,13 @@ function normalizeBridgeBaseUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
   }
+  const trimmed = rawUrl.trim();
+  if (!validateRawUrlSyntax(trimmed).ok) {
+    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
+  }
   let parsed;
   try {
-    parsed = new URL(rawUrl.trim());
+    parsed = new URL(trimmed);
   } catch (_err) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
   }
@@ -480,11 +507,11 @@ function createRemoteHostTransport({
     const activeBase = overrideCreds ? overrideCreds.baseUrl : baseUrl;
     const activeToken = overrideCreds ? overrideCreds.token : token;
     if (!activeBase || !activeToken) {
-      return { ok: false, status: 0, reason: 'ERR_REMOTE_HOST_NOT_CONFIGURED', data: null };
+      return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_HOST_NOT_CONFIGURED', data: null });
     }
     const extSignal = extraOpts && extraOpts.signal && typeof extraOpts.signal === 'object' ? extraOpts.signal : null;
     if (extSignal && extSignal.aborted) {
-      return { ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null };
+      return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
     }
     const targetUrl = `${activeBase}${routePath}`;
     const headers = {
@@ -502,7 +529,7 @@ function createRemoteHostTransport({
     // Prefer injected fetchFn when explicitly provided (unit tests), else prefer GM_xmlhttpRequest when available, else standard CORS fetch
     if (typeof fetchFn === 'function' || (!activeGmXhr && activeFetch)) {
       if (!activeFetch) {
-        return { ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null };
+        return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null });
       }
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       let extAborted = Boolean(extSignal && extSignal.aborted);
@@ -536,24 +563,29 @@ function createRemoteHostTransport({
         const text = typeof resp.text === 'function' ? await resp.text() : '';
         const parsed = parseSafeJsonObject(text);
         if (!resp.ok) {
-          return {
-            ok: false,
-            status: Number(resp.status) || 0,
-            reason: (parsed && parsed.reason) || `ERR_REMOTE_BRIDGE_HTTP_${resp.status || 0}`,
-            data: parsed,
-          };
+          const status = Number(resp.status) || 0;
+          const safeReason = sanitizeTransportReason(parsed && parsed.reason, status);
+          return attachTransportDiagnostic(
+            {
+              ok: false,
+              status,
+              reason: safeReason,
+              data: parsed,
+            },
+            status >= 100 && status <= 599 ? status : null
+          );
         }
         return { ok: true, status: Number(resp.status) || 200, reason: null, data: parsed || {} };
       } catch (err) {
         if (extAborted || (extSignal && extSignal.aborted)) {
-          return { ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null };
+          return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
         }
-        return {
+        return attachTransportDiagnostic({
           ok: false,
           status: 0,
           reason: err && err.name === 'AbortError' ? 'ERR_REMOTE_BRIDGE_TIMEOUT' : 'ERR_REMOTE_BRIDGE_UNREACHABLE',
           data: null,
-        };
+        });
       } finally {
         if (timer) clearTimeout(timer);
         if (extSignal && typeof extSignal.removeEventListener === 'function') {
@@ -586,7 +618,7 @@ function createRemoteHostTransport({
                 xhrHandle.abort();
               } catch (_e) {}
             }
-            finish({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
+            finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null }));
           };
           extSignal.addEventListener('abort', onExtAbort, { once: true });
         }
@@ -602,30 +634,36 @@ function createRemoteHostTransport({
               const status = Number(resp && resp.status) || 0;
               const parsed = parseSafeJsonObject(String((resp && resp.responseText) || ''));
               if (status < 200 || status >= 300) {
-                finish({
-                  ok: false,
-                  status,
-                  reason: (parsed && parsed.reason) || `ERR_REMOTE_BRIDGE_HTTP_${status}`,
-                  data: parsed,
-                });
+                const safeReason = sanitizeTransportReason(parsed && parsed.reason, status);
+                finish(
+                  attachTransportDiagnostic(
+                    {
+                      ok: false,
+                      status,
+                      reason: safeReason,
+                      data: parsed,
+                    },
+                    status >= 100 && status <= 599 ? status : null
+                  )
+                );
                 return;
               }
               finish({ ok: true, status, reason: null, data: parsed || {} });
             },
             onerror() {
-              finish({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null });
+              finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
             },
             ontimeout() {
-              finish({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_TIMEOUT', data: null });
+              finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_TIMEOUT', data: null }));
             },
           });
         } catch (_err) {
-          finish({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null });
+          finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
         }
       }));
     }
 
-    return { ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null };
+    return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null });
   }
 
   async function ping(overrideCreds = null) {
@@ -651,7 +689,7 @@ function createRemoteHostTransport({
       lastError = reason;
       notifyListeners();
     }
-    return { ok: false, reason, data: null };
+    return attachTransportDiagnostic({ ok: false, reason, data: null, diagnostic: res.diagnostic });
   }
 
   async function hydrate() {
@@ -669,19 +707,24 @@ function createRemoteHostTransport({
     if (!urlCheck.ok) {
       lastError = urlCheck.reason;
       notifyListeners();
-      return { ok: false, reason: urlCheck.reason, status: getStatus() };
+      return attachTransportDiagnostic({ ok: false, reason: urlCheck.reason, status: getStatus() });
     }
     const cleanToken = typeof rawToken === 'string' ? rawToken.trim() : '';
     if (cleanToken.length < 32 || cleanToken.length > 256 || /\s/.test(cleanToken)) {
       lastError = 'ERR_REMOTE_BRIDGE_INVALID_TOKEN';
       notifyListeners();
-      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_TOKEN', status: getStatus() };
+      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_TOKEN', status: getStatus() });
     }
     const checkRes = await ping({ baseUrl: urlCheck.baseUrl, token: cleanToken });
     if (!checkRes.ok) {
       lastError = checkRes.reason;
       notifyListeners();
-      return { ok: false, reason: checkRes.reason, status: getStatus() };
+      return attachTransportDiagnostic({
+        ok: false,
+        reason: checkRes.reason,
+        diagnostic: checkRes.diagnostic,
+        status: getStatus(),
+      });
     }
     baseUrl = urlCheck.baseUrl;
     token = cleanToken;
@@ -701,7 +744,7 @@ function createRemoteHostTransport({
     if (!parsed.ok) {
       lastError = parsed.reason;
       notifyListeners();
-      return { ok: false, reason: parsed.reason, status: getStatus() };
+      return attachTransportDiagnostic({ ok: false, reason: parsed.reason, status: getStatus() });
     }
     return connect({ baseUrl: parsed.baseUrl, token: parsed.token });
   }
@@ -721,26 +764,26 @@ function createRemoteHostTransport({
   }
 
   async function readSettings(pluginId) {
-    if (!connected) return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', snapshot: null };
+    if (!connected) return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', snapshot: null });
     const res = await requestJson('POST', '/v1/settings/read', { pluginId });
     if (!res.ok || !res.data) {
-      return { ok: false, reason: res.reason || 'ERR_REMOTE_SETTINGS_READ_FAILED', snapshot: null };
+      return attachTransportDiagnostic({ ok: false, reason: res.reason || 'ERR_REMOTE_SETTINGS_READ_FAILED', snapshot: null, diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function saveSettings(pluginId, rawJson) {
-    if (!connected) return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', snapshot: null };
+    if (!connected) return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', snapshot: null });
     const res = await requestJson('POST', '/v1/settings/save', { pluginId, rawJson });
     if (!res.ok || !res.data) {
-      return { ok: false, reason: res.reason || 'ERR_REMOTE_SETTINGS_SAVE_FAILED', snapshot: null };
+      return attachTransportDiagnostic({ ok: false, reason: res.reason || 'ERR_REMOTE_SETTINGS_SAVE_FAILED', snapshot: null, diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function readConfigScope(pluginId, scopeId) {
     if (!connected) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
         status: 'unavailable',
@@ -748,11 +791,11 @@ function createRemoteHostTransport({
         rawText: null,
         sha256: null,
         reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
-      };
+      });
     }
     const res = await requestJson('POST', '/v1/config/read', { pluginId, scopeId });
     if (!res.ok || !res.data) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
         status: 'error',
@@ -760,14 +803,15 @@ function createRemoteHostTransport({
         rawText: null,
         sha256: null,
         reason: res.reason || 'ERR_REMOTE_CONFIG_READ_FAILED',
-      };
+        diagnostic: res.diagnostic,
+      });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function writeConfigScope(pluginId, scopeId, rawJson, opts = {}) {
     if (!connected) {
-      return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', currentSha256: null, snapshot: null };
+      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', currentSha256: null, snapshot: null });
     }
     const payload = { pluginId, scopeId, rawJson };
     if (opts && typeof opts === 'object' && Object.prototype.hasOwnProperty.call(opts, 'expectedSha256')) {
@@ -775,43 +819,50 @@ function createRemoteHostTransport({
     }
     const res = await requestJson('POST', '/v1/config/write', payload);
     if (!res.ok || !res.data) {
-      return { ok: false, reason: res.reason || 'ERR_REMOTE_CONFIG_WRITE_FAILED', currentSha256: null, snapshot: null };
+      return attachTransportDiagnostic({
+        ok: false,
+        reason: res.reason || 'ERR_REMOTE_CONFIG_WRITE_FAILED',
+        currentSha256: null,
+        snapshot: null,
+        diagnostic: res.diagnostic,
+      });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function refreshConfigScope(pluginId, scopeId) {
     if (!connected) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
         hostRefreshed: false,
         hostRefreshReason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
         reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
-      };
+      });
     }
     const res = await requestJson('POST', '/v1/config/refresh', { pluginId, scopeId });
     if (!res.ok || !res.data) {
       const reason = res.reason || 'ERR_REMOTE_CONFIG_REFRESH_FAILED';
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
         hostRefreshed: false,
         hostRefreshReason: reason,
         reason,
-      };
+        diagnostic: res.diagnostic,
+      });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function invokeConfigAction(pluginId, scopeId, actionId, actionPayload = {}) {
     if (!connected) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
         actionId: String(actionId || ''),
         reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
-      };
+      });
     }
     const res = await requestJson('POST', '/v1/config/action', {
       pluginId,
@@ -820,35 +871,37 @@ function createRemoteHostTransport({
       payload: actionPayload && typeof actionPayload === 'object' ? actionPayload : {},
     });
     if (!res.ok || !res.data) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
         actionId: String(actionId || ''),
         reason: res.reason || 'ERR_REMOTE_CONFIG_ACTION_FAILED',
-      };
+        diagnostic: res.diagnostic,
+      });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function listConfigBackups(pluginId, scopeId) {
     if (!connected) {
-      return { ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+      return attachTransportDiagnostic({ ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     }
     const res = await requestJson('POST', '/v1/config/backups', { pluginId, scopeId });
     if (!res.ok || !res.data) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
         backups: [],
         reason: res.reason || 'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED',
-      };
+        diagnostic: res.diagnostic,
+      });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function restoreConfigBackup(pluginId, scopeId, opts = {}) {
     if (!connected) {
-      return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', currentSha256: null, snapshot: null };
+      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', currentSha256: null, snapshot: null });
     }
     const payload = { pluginId, scopeId };
     if (opts && typeof opts === 'object') {
@@ -861,23 +914,24 @@ function createRemoteHostTransport({
     }
     const res = await requestJson('POST', '/v1/config/restore', payload);
     if (!res.ok || !res.data) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         reason: res.reason || 'ERR_REMOTE_CONFIG_BACKUP_RESTORE_FAILED',
         currentSha256: null,
         snapshot: null,
-      };
+        diagnostic: res.diagnostic,
+      });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function netFetch(pluginId, url, init = {}) {
     if (!connected) {
-      return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     }
     const safeInit = init && typeof init === 'object' ? init : {};
     if (safeInit.signal && safeInit.signal.aborted) {
-      return { ok: false, reason: 'ERR_NET_ABORTED', aborted: true };
+      return attachTransportDiagnostic({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
     }
     const reqBody = {
       pluginId,
@@ -892,76 +946,77 @@ function createRemoteHostTransport({
     }
     const res = await requestJson('POST', '/v1/net/fetch', reqBody, null, { signal: safeInit.signal });
     if (!res.ok || !res.data) {
-      return {
+      return attachTransportDiagnostic({
         ok: false,
         reason: res.reason || 'ERR_REMOTE_NET_REQUEST_FAILED',
         ...(res.aborted ? { aborted: true } : {}),
-      };
+        diagnostic: res.diagnostic,
+      });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function resolveNetPort(pluginId, target) {
-    if (!connected) return { ok: false, target: String(target || ''), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    if (!connected) return attachTransportDiagnostic({ ok: false, target: String(target || ''), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     const res = await requestJson('POST', '/v1/net/port-resolve', { pluginId, target });
     if (!res.ok || !res.data) {
-      return { ok: false, target: String(target || ''), reason: res.reason || 'ERR_REMOTE_PORT_RESOLVE_FAILED' };
+      return attachTransportDiagnostic({ ok: false, target: String(target || ''), reason: res.reason || 'ERR_REMOTE_PORT_RESOLVE_FAILED', diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function listNetPorts(pluginId) {
-    if (!connected) return { ok: false, ports: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    if (!connected) return attachTransportDiagnostic({ ok: false, ports: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     const res = await requestJson('POST', '/v1/net/port-list', { pluginId });
     if (!res.ok || !res.data) {
-      return { ok: false, ports: [], reason: res.reason || 'ERR_REMOTE_PORT_LIST_FAILED' };
+      return attachTransportDiagnostic({ ok: false, ports: [], reason: res.reason || 'ERR_REMOTE_PORT_LIST_FAILED', diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function secretsSet(pluginId, key, value) {
-    if (!connected) return { ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    if (!connected) return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     const res = await requestJson('POST', '/v1/secrets/set', { pluginId, key, value });
     if (!res.ok || !res.data) {
-      return { ok: false, reason: res.reason || 'ERR_REMOTE_SECRETS_SET_FAILED' };
+      return attachTransportDiagnostic({ ok: false, reason: res.reason || 'ERR_REMOTE_SECRETS_SET_FAILED', diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function secretsGet(pluginId, key) {
-    if (!connected) return { ok: false, exists: false, value: undefined, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    if (!connected) return attachTransportDiagnostic({ ok: false, exists: false, value: undefined, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     const res = await requestJson('POST', '/v1/secrets/get', { pluginId, key });
     if (!res.ok || !res.data) {
-      return { ok: false, exists: false, value: undefined, reason: res.reason || 'ERR_REMOTE_SECRETS_GET_FAILED' };
+      return attachTransportDiagnostic({ ok: false, exists: false, value: undefined, reason: res.reason || 'ERR_REMOTE_SECRETS_GET_FAILED', diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function secretsHas(pluginId, key) {
-    if (!connected) return { ok: false, exists: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    if (!connected) return attachTransportDiagnostic({ ok: false, exists: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     const res = await requestJson('POST', '/v1/secrets/has', { pluginId, key });
     if (!res.ok || !res.data) {
-      return { ok: false, exists: false, reason: res.reason || 'ERR_REMOTE_SECRETS_HAS_FAILED' };
+      return attachTransportDiagnostic({ ok: false, exists: false, reason: res.reason || 'ERR_REMOTE_SECRETS_HAS_FAILED', diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function secretsDelete(pluginId, key) {
-    if (!connected) return { ok: false, deleted: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    if (!connected) return attachTransportDiagnostic({ ok: false, deleted: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     const res = await requestJson('POST', '/v1/secrets/delete', { pluginId, key });
     if (!res.ok || !res.data) {
-      return { ok: false, deleted: false, reason: res.reason || 'ERR_REMOTE_SECRETS_DELETE_FAILED' };
+      return attachTransportDiagnostic({ ok: false, deleted: false, reason: res.reason || 'ERR_REMOTE_SECRETS_DELETE_FAILED', diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   async function secretsList(pluginId) {
-    if (!connected) return { ok: false, keys: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' };
+    if (!connected) return attachTransportDiagnostic({ ok: false, keys: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
     const res = await requestJson('POST', '/v1/secrets/list', { pluginId });
     if (!res.ok || !res.data) {
-      return { ok: false, keys: [], reason: res.reason || 'ERR_REMOTE_SECRETS_LIST_FAILED' };
+      return attachTransportDiagnostic({ ok: false, keys: [], reason: res.reason || 'ERR_REMOTE_SECRETS_LIST_FAILED', diagnostic: res.diagnostic });
     }
-    return res.data;
+    return attachTransportDiagnostic(res.data);
   }
 
   function onStatusChange(cb) {

@@ -30,6 +30,7 @@ const { createAddonContextV3 } = require('./context-v3');
 const { createV2CompatAdapter } = require('./v2-compat-adapter');
 const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
+const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   hardenReturnedPromise,
   isNativePromise,
@@ -796,6 +797,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -807,6 +811,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             rawText: null,
             sha256: null,
             reason: 'ERR_CONFIG_READ_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_READ_FAILED' })),
           })
         );
       });
@@ -865,6 +870,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -873,6 +881,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             reason: 'ERR_CONFIG_WRITE_FAILED',
             currentSha256: null,
             snapshot: null,
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_WRITE_FAILED' })),
           })
         );
       });
@@ -899,15 +908,28 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.refreshConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && (!res.diagnostic || (res.hostRefreshed === false && res.hostRefreshReason && !res.hostRefreshDiagnostic))) {
+            const enriched = { ...res };
+            if (!enriched.diagnostic) {
+              enriched.diagnostic = normalizeHostDiagnostic({ code: enriched.reason || enriched.hostRefreshReason });
+            }
+            if (enriched.hostRefreshed === false && enriched.hostRefreshReason && !enriched.hostRefreshDiagnostic) {
+              enriched.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: enriched.hostRefreshReason });
+            }
+            return deepFreezeClone(enriched);
+          }
           return deepFreezeClone(res);
         }
+        const diag = deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_REQUEST_FAILED' }));
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
             scopeId,
             hostRefreshed: false,
             hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+            hostRefreshDiagnostic: diag,
             reason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+            diagnostic: diag,
           })
         );
       });
@@ -946,6 +968,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.invokeConfigAction(pluginId, scopeId, actionId, cleanPayload), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -954,6 +979,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             scopeId,
             actionId,
             reason: 'ERR_CONFIG_ACTION_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_ACTION_FAILED' })),
           })
         );
       });
@@ -986,14 +1012,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (guard.err) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
             scopeId,
-            backups: [],
+            backups: _ObjectFreeze([]),
             reason: 'ERR_CONFIG_BACKUP_LIST_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_BACKUP_LIST_FAILED' })),
           })
         );
       });
@@ -1016,6 +1046,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
+          if (res.ok === false && !res.diagnostic) {
+            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
+          }
           return deepFreezeClone(res);
         }
         return _ObjectFreeze(
@@ -1024,6 +1057,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             reason: 'ERR_CONFIG_BACKUP_RESTORE_FAILED',
             currentSha256: null,
             snapshot: null,
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_BACKUP_RESTORE_FAILED' })),
           })
         );
       });
@@ -1085,15 +1119,33 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const openHostBridgeDialogFn = () => {
       assertActive();
       if (typeof hostBridgeDialogOpener !== 'function') {
-        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
+          })
+        );
       }
       try {
         const opened = hostBridgeDialogOpener();
         return opened === false
-          ? { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' }
-          : { ok: true, reason: null };
+          ? _ObjectFreeze(
+              shadowThenableOnResolvedValue({
+                ok: false,
+                reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
+                diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
+              })
+            )
+          : _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null }));
       } catch (_e) {
-        return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_FAILED' };
+        return _ObjectFreeze(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            reason: 'ERR_HOST_BRIDGE_DIALOG_FAILED',
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_FAILED' })),
+          })
+        );
       }
     };
 
@@ -1205,11 +1257,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           const frozen = deepFreezeClone(res.snapshot);
           return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
         }
+        const reason = res?.reason || 'ERR_SETTINGS_SAVE_FAILED';
+        const diag =
+          res && res.diagnostic && typeof res.diagnostic === 'object'
+            ? deepFreezeDiagnostic(res.diagnostic)
+            : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: reason }));
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
-            reason: res?.reason || 'ERR_SETTINGS_SAVE_FAILED',
+            reason,
             snapshot: null,
+            diagnostic: diag,
           })
         );
       });

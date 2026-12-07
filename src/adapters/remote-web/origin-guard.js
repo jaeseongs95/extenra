@@ -8,6 +8,8 @@
  *   null origins, excluded protocols, and lookalike subdomains.
  */
 
+const { validateRawUrlSyntax } = require('../../core/net-policy');
+
 const DEFAULT_EXCLUDED_PROTOCOLS = Object.freeze([
   'data:',
   'about:',
@@ -33,6 +35,9 @@ function normalizeOrigin(rawUrlOrOrigin, { allowLoopbackHttp = false, excludedPr
     return null;
   }
   const trimmed = rawUrlOrOrigin.trim();
+  if (!validateRawUrlSyntax(trimmed, { allowFragment: true, allowMatrixParams: true }).ok) {
+    return null;
+  }
   const excludedSet = new Set(
     (Array.isArray(excludedProtocols) ? excludedProtocols : DEFAULT_EXCLUDED_PROTOCOLS).map((p) =>
       String(p || '').toLowerCase()

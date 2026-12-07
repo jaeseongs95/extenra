@@ -23,12 +23,27 @@ const {
 } = require('./dom-guard');
 const { createRemoteHostBridge } = require('./remote-host-bridge');
 const { createRemoteHostTransport } = require('./remote-host-transport');
+const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   makeResolvedPromise,
   observeAsyncValue,
   invokePromiseSafe,
   shadowThenableOnResolvedValue,
 } = require('../../runtime/renderer/promise-safe');
+
+function makeDisposedError(extra = null) {
+  const diagnostic = normalizeHostDiagnostic({ code: 'ERR_REMOTE_HOST_DISPOSED' });
+  const base = extra ? { ok: false, ...extra, reason: 'ERR_REMOTE_HOST_DISPOSED', diagnostic } : { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', diagnostic };
+  if (base.hostRefreshed === false && base.hostRefreshReason) {
+    base.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: base.hostRefreshReason });
+  }
+  return base;
+}
+
+function makePortUnavailableError(extra = null) {
+  const diagnostic = normalizeHostDiagnostic({ code: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' });
+  return extra ? { ok: false, ...extra, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE', diagnostic } : { ok: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE', diagnostic };
+}
 
 const KERNEL_BOOT_STATE = new WeakMap();
 const WINDOW_ADDON_REGISTRIES = new WeakMap();
@@ -185,144 +200,144 @@ function createSwappableBridgePort(kernelState) {
     },
     setPortalClaim(claimId, active) {
       const p = activePort();
-      return p ? p.setPortalClaim(claimId, active) : { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' };
+      return p ? p.setPortalClaim(claimId, active) : makeDisposedError();
     },
     saveSettings(pluginId, rawJson) {
       const p = activePort();
-      return p ? p.saveSettings(pluginId, rawJson) : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+      return p ? p.saveSettings(pluginId, rawJson) : makeResolvedPromise(makeDisposedError({ snapshot: null }));
     },
     reportError(pluginId, detail) {
       const p = activePort();
-      return p ? p.reportError(pluginId, detail) : { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' };
+      return p ? p.reportError(pluginId, detail) : makeDisposedError();
     },
     ping() {
       const p = activePort();
-      return p ? p.ping() : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+      return p ? p.ping() : makeResolvedPromise(makeDisposedError());
     },
     readConfigScope(pluginId, scopeId) {
       const p = activePort();
       return p
         ? p.readConfigScope(pluginId, scopeId)
-        : makeResolvedPromise({ ok: false, scopeId, status: 'error', reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ scopeId, status: 'error' }));
     },
     writeConfigScope(pluginId, scopeId, rawJson, opts) {
       const p = activePort();
       return p
         ? p.writeConfigScope(pluginId, scopeId, rawJson, opts)
-        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError());
     },
     refreshConfigScope(pluginId, scopeId) {
       const p = activePort();
       return p && typeof p.refreshConfigScope === 'function'
         ? p.refreshConfigScope(pluginId, scopeId)
-        : makeResolvedPromise({
-            ok: false,
-            scopeId: String(scopeId || ''),
-            hostRefreshed: false,
-            hostRefreshReason: 'ERR_REMOTE_HOST_DISPOSED',
-            reason: 'ERR_REMOTE_HOST_DISPOSED',
-          });
+        : makeResolvedPromise(
+            makeDisposedError({
+              scopeId: String(scopeId || ''),
+              hostRefreshed: false,
+              hostRefreshReason: 'ERR_REMOTE_HOST_DISPOSED',
+            })
+          );
     },
     invokeConfigAction(pluginId, scopeId, actionId, payload) {
       const p = activePort();
       return p && typeof p.invokeConfigAction === 'function'
         ? p.invokeConfigAction(pluginId, scopeId, actionId, payload)
-        : makeResolvedPromise({
-            ok: false,
-            scopeId: String(scopeId || ''),
-            actionId: String(actionId || ''),
-            reason: 'ERR_REMOTE_HOST_DISPOSED',
-          });
+        : makeResolvedPromise(
+            makeDisposedError({
+              scopeId: String(scopeId || ''),
+              actionId: String(actionId || ''),
+            })
+          );
     },
     listConfigBackups(pluginId, scopeId) {
       const p = activePort();
       return p && typeof p.listConfigBackups === 'function'
         ? p.listConfigBackups(pluginId, scopeId)
-        : makeResolvedPromise({ ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ scopeId: String(scopeId || ''), backups: [] }));
     },
     restoreConfigBackup(pluginId, scopeId, opts) {
       const p = activePort();
       return p && typeof p.restoreConfigBackup === 'function'
         ? p.restoreConfigBackup(pluginId, scopeId, opts)
-        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', currentSha256: null, snapshot: null });
+        : makeResolvedPromise(makeDisposedError({ currentSha256: null, snapshot: null }));
     },
     writeClipboardText(text) {
       const p = activePort();
       return p && typeof p.writeClipboardText === 'function'
         ? p.writeClipboardText(text)
-        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError());
     },
     openExternal(url) {
       const p = activePort();
       return p && typeof p.openExternal === 'function'
         ? p.openExternal(url)
-        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError());
     },
     netFetch(pluginId, url, init) {
       const p = activePort();
       return p && typeof p.netFetch === 'function'
         ? p.netFetch(pluginId, url, init)
-        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError());
     },
     resolveNetPort(pluginId, target) {
       const p = activePort();
       if (!p) {
-        return makeResolvedPromise({ ok: false, target: String(target || ''), reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        return makeResolvedPromise(makeDisposedError({ target: String(target || '') }));
       }
       return typeof p.resolveNetPort === 'function'
         ? p.resolveNetPort(pluginId, target)
-        : makeResolvedPromise({ ok: false, target: String(target || ''), reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' });
+        : makeResolvedPromise(makePortUnavailableError({ target: String(target || '') }));
     },
     listNetPorts(pluginId) {
       const p = activePort();
       if (!p) {
-        return makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        return makeResolvedPromise(makeDisposedError({ ports: [] }));
       }
       return typeof p.listNetPorts === 'function'
         ? p.listNetPorts(pluginId)
-        : makeResolvedPromise({ ok: false, ports: [], reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' });
+        : makeResolvedPromise(makePortUnavailableError({ ports: [] }));
     },
     secretsSet(pluginId, key, value) {
       const p = activePort();
       return p && typeof p.secretsSet === 'function'
         ? p.secretsSet(pluginId, key, value)
-        : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError());
     },
     secretsGet(pluginId, key) {
       const p = activePort();
       return p && typeof p.secretsGet === 'function'
         ? p.secretsGet(pluginId, key)
-        : makeResolvedPromise({ ok: false, exists: false, value: undefined, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ exists: false, value: undefined }));
     },
     secretsHas(pluginId, key) {
       const p = activePort();
       return p && typeof p.secretsHas === 'function'
         ? p.secretsHas(pluginId, key)
-        : makeResolvedPromise({ ok: false, exists: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ exists: false }));
     },
     secretsDelete(pluginId, key) {
       const p = activePort();
       return p && typeof p.secretsDelete === 'function'
         ? p.secretsDelete(pluginId, key)
-        : makeResolvedPromise({ ok: false, deleted: false, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ deleted: false }));
     },
     secretsList(pluginId) {
       const p = activePort();
       return p && typeof p.secretsList === 'function'
         ? p.secretsList(pluginId)
-        : makeResolvedPromise({ ok: false, keys: [], reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ keys: [] }));
     },
     readPluginStorage(pluginId) {
       const p = activePort();
       return p && typeof p.readPluginStorage === 'function'
         ? p.readPluginStorage(pluginId)
-        : makeResolvedPromise({ ok: false, data: null, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ data: null }));
     },
     writePluginStorage(pluginId, rawJson) {
       const p = activePort();
       return p && typeof p.writePluginStorage === 'function'
         ? p.writePluginStorage(pluginId, rawJson)
-        : makeResolvedPromise({ ok: false, data: null, reason: 'ERR_REMOTE_HOST_DISPOSED' });
+        : makeResolvedPromise(makeDisposedError({ data: null }));
     },
     getStoragePersistenceMode() {
       const p = activePort();

@@ -7,6 +7,7 @@
 
 const MIN_NODE_MAJOR = 24;
 const MIN_NODE_RANGE = '>=24.0.0';
+const MAX_VERSION_LENGTH = 256;
 
 /**
  * @typedef {object} NodeVersionCheckResult
@@ -18,25 +19,54 @@ const MIN_NODE_RANGE = '>=24.0.0';
  * @property {string | null} message - Human-readable diagnostic message when unsupported, otherwise `null`.
  */
 
-const STRICT_NODE_SEMVER_RE = /^v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const STRICT_NODE_SEMVER_RE =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+function parseStrictNodeSemver(versionStr) {
+  if (typeof versionStr !== 'string') return null;
+  const trimmed = versionStr.trim();
+  if (!trimmed || trimmed.length > MAX_VERSION_LENGTH) return null;
+  const match = STRICT_NODE_SEMVER_RE.exec(trimmed);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null;
+  }
+  let prerelease = null;
+  if (match[4]) {
+    prerelease = match[4].split('.');
+    for (let i = 0; i < prerelease.length; i += 1) {
+      const id = prerelease[i];
+      if (/^\d+$/.test(id)) {
+        if ((id.length > 1 && id.startsWith('0')) || !Number.isSafeInteger(Number(id))) {
+          return null;
+        }
+      }
+    }
+  }
+  return { major, minor, patch, prerelease };
+}
 
 /**
- * Parses the leading major version number from a Node.js version string (e.g. `"24.19.0"`, `"v24.19.0"`, `"24.0.0-nightly"`).
- * Rejects trailing garbage or unsafe integer majors fail-closed.
+ * Parses the leading major version number from a strict SemVer 2.0.0 Node.js version string
+ * (e.g. `"24.19.0"`, `"v24.19.0"`, `"24.0.0-nightly"`).
+ * Rejects leading zeros, empty/consecutive dot identifiers, excessive lengths, trailing garbage,
+ * or unsafe integers fail-closed.
  *
  * @param {string} versionStr
  * @returns {number | null}
  */
 function parseNodeMajor(versionStr) {
-  if (typeof versionStr !== 'string') return null;
-  const match = STRICT_NODE_SEMVER_RE.exec(versionStr.trim());
-  if (!match) return null;
-  const major = Number.parseInt(match[1], 10);
-  return Number.isSafeInteger(major) ? major : null;
+  const parsed = parseStrictNodeSemver(versionStr);
+  return parsed ? parsed.major : null;
 }
 
 /**
- * Evaluates whether a Node.js runtime version satisfies the minimum supported major version.
+ * Evaluates whether a Node.js runtime version satisfies the minimum supported stable release (`>= minMajor.0.0`).
+ * Rejects prereleases strictly below `minMajor.0.0` (e.g. `24.0.0-pre`, `24.0.0-rc.1`, `24.0.0-nightly`),
+ * while accepting `>= minMajor.0.0` stable releases and higher-patch prereleases (e.g. `24.0.1-nightly`).
  *
  * @param {string} [versionStr=process.versions.node]
  * @param {number} [minMajor=MIN_NODE_MAJOR]
@@ -44,8 +74,16 @@ function parseNodeMajor(versionStr) {
  */
 function checkNodeVersion(versionStr = process.versions.node, minMajor = MIN_NODE_MAJOR) {
   const normalized = typeof versionStr === 'string' ? versionStr.trim() : '';
-  const major = parseNodeMajor(normalized);
-  if (major !== null && major >= minMajor) {
+  const parsed = parseStrictNodeSemver(normalized);
+  const major = parsed ? parsed.major : null;
+  const validMin = Number.isSafeInteger(minMajor) && minMajor >= 0;
+  const satisfies = Boolean(
+    validMin &&
+      parsed !== null &&
+      (parsed.major > minMajor ||
+        (parsed.major === minMajor && (parsed.minor > 0 || parsed.patch > 0 || parsed.prerelease === null)))
+  );
+  if (satisfies) {
     return Object.freeze({
       ok: true,
       major,
