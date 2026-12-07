@@ -128,7 +128,7 @@ function evaluateTrustDecision(
     policy && policy.approved && typeof policy.approved === 'object' && !Array.isArray(policy.approved)
       ? policy.approved
       : null;
-  const record = approvedMap && Object.prototype.hasOwnProperty.call(approvedMap, pluginId) ? approvedMap[pluginId] : null;
+  const record = approvedMap && Object.hasOwn(approvedMap, pluginId) ? approvedMap[pluginId] : null;
   if (!record || typeof record !== 'object') {
     return {
       ok: false,

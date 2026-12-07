@@ -24,12 +24,8 @@ function normalizeHostEntry(h) {
 
 function isAllowedRendererUrl(rawUrl, opts = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch (_err) {
-    return false;
-  }
+  const parsed = URL.parse(rawUrl);
+  if (!parsed) return false;
 
   const excluded = new Set(
     (Array.isArray(opts.excludedUrlProtocols) ? opts.excludedUrlProtocols : DEFAULT_EXCLUDED_PROTOCOLS).map((p) =>
@@ -58,23 +54,31 @@ function isAllowedRendererUrl(rawUrl, opts = {}) {
 
   // Optional strict windowOrigin scheme+hostname check (allows dynamic loopback port when windowOrigin has no port)
   if (opts.strictWindowOrigin && typeof opts.windowOrigin === 'string' && opts.windowOrigin) {
-    try {
-      const expected = new URL(opts.windowOrigin);
-      const allowDevOrigin = opts.devUrlOrigin ? new URL(opts.devUrlOrigin).origin : null;
-      const matchesDev = Boolean(allowDevOrigin && parsed.origin === allowDevOrigin);
-      const matchesWindowOrigin =
-        parsed.protocol === expected.protocol &&
-        normalizeHostEntry(parsed.hostname) === normalizeHostEntry(expected.hostname) &&
-        (!expected.port || parsed.port === expected.port);
-      if (!matchesWindowOrigin && !matchesDev) return false;
-    } catch (_e) {
-      return false;
+    const expected = URL.parse(opts.windowOrigin);
+    if (!expected) return false;
+    let allowDevOrigin = null;
+    if (opts.devUrlOrigin) {
+      const parsedDev = URL.parse(opts.devUrlOrigin);
+      if (!parsedDev) return false;
+      allowDevOrigin = parsedDev.origin;
     }
+    const matchesDev = Boolean(allowDevOrigin && parsed.origin === allowDevOrigin);
+    const matchesWindowOrigin =
+      parsed.protocol === expected.protocol &&
+      normalizeHostEntry(parsed.hostname) === normalizeHostEntry(expected.hostname) &&
+      (!expected.port || parsed.port === expected.port);
+    if (!matchesWindowOrigin && !matchesDev) return false;
   }
 
   return true;
 }
 
+/**
+ * Creates the per-`webContents` origin resolver, document-generation nonce tracker, and IPC frame verifier.
+ *
+ * @param {{ profile?: Record<string, unknown>, getDefaultSession?: () => object | null, devUrl?: string | null, recordDiag?: Function }} [options]
+ * @returns {Record<string, Function>}
+ */
 function createHostOriginResolver({
   profile = {},
   getDefaultSession = () => null,
@@ -85,11 +89,8 @@ function createHostOriginResolver({
 
   let devUrlOrigin = null;
   if (typeof devUrl === 'string' && devUrl.trim()) {
-    try {
-      devUrlOrigin = new URL(devUrl.trim()).origin;
-    } catch (_e) {
-      devUrlOrigin = null;
-    }
+    const parsedDev = URL.parse(devUrl.trim());
+    devUrlOrigin = parsedDev ? parsedDev.origin : null;
   }
 
   const urlOpts = {
@@ -135,13 +136,11 @@ function createHostOriginResolver({
     st.pinnedUrl = null;
 
     if (isAllowedRendererUrl(nextUrl, urlOpts)) {
-      try {
-        const parsed = new URL(nextUrl);
+      const parsed = URL.parse(nextUrl);
+      if (parsed) {
         st.pinnedOrigin = parsed.origin;
         st.pinnedUrl = nextUrl;
         st.activeNonce = crypto.randomBytes(32).toString('hex');
-      } catch (_e) {
-        st.activeNonce = null;
       }
     }
     return st;
@@ -175,10 +174,8 @@ function createHostOriginResolver({
       return { ok: false, reason: 'ERR_DISALLOWED_FRAME_URL', url: frameUrl };
     }
 
-    let parsedFrame;
-    try {
-      parsedFrame = new URL(frameUrl);
-    } catch (_e) {
+    const parsedFrame = URL.parse(frameUrl);
+    if (!parsedFrame) {
       return { ok: false, reason: 'ERR_INVALID_FRAME_URL' };
     }
 

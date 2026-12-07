@@ -21,7 +21,7 @@ const { deriveScopeDisplayPath } = require('./config-bridge');
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
     let done = false;
-    // Keep timeout ref'd until promise settles (clearTimeout always runs on resolve/reject; unref breaks Node 22 awaits on hanging promises)
+    // Keep timeout ref'd until promise settles (clearTimeout always runs on resolve/reject; unref breaks awaits on hanging promises)
     const t = setTimeout(() => {
       if (done) return;
       done = true;
@@ -44,6 +44,12 @@ function withExecTimeout(promise, timeoutMs, label) {
   });
 }
 
+/**
+ * Creates the Isolated World 998 renderer kernel and addon script injector with per-`webContents` serialization.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Record<string, Function>}
+ */
 function createRendererInjector({
   kernelBundleSource,
   originResolver,
@@ -363,7 +369,7 @@ function createRendererInjector({
               const hostSpec =
                 hostConfigScopes &&
                 typeof hostConfigScopes === 'object' &&
-                Object.prototype.hasOwnProperty.call(hostConfigScopes, s.scopeId)
+                Object.hasOwn(hostConfigScopes, s.scopeId)
                   ? hostConfigScopes[s.scopeId]
                   : null;
               return {

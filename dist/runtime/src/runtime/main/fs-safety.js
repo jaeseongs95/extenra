@@ -60,6 +60,12 @@ function hasWindowsReservedDeviceSegment(trimmed) {
   return false;
 }
 
+/**
+ * Returns `true` when `rawPath` contains null bytes, UNC/extended prefixes, drive-relative segments, ADS colons, or Windows reserved names.
+ *
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
 function isUnsafePlatformPath(rawPath) {
   if (typeof rawPath !== 'string') return true;
   if (rawPath.includes('\0')) return true;

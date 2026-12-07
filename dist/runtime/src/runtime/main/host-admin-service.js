@@ -411,15 +411,11 @@ function normalizePluginNetApprovalEntry(entry, forbiddenHosts = []) {
     if (!raw) continue;
     let candidate = '';
     if (raw.includes('://')) {
-      try {
-        const u = new URL(raw);
-        if (u.protocol !== 'https:' || u.username || u.password) continue;
-        const p = u.port ? Number(u.port) : 443;
-        if (p !== 443) continue;
-        candidate = normalizeHostName(u.hostname);
-      } catch (_err) {
-        continue;
-      }
+      const u = URL.parse(raw);
+      if (!u || u.protocol !== 'https:' || u.username || u.password) continue;
+      const p = u.port ? Number(u.port) : 443;
+      if (p !== 443) continue;
+      candidate = normalizeHostName(u.hostname);
     } else {
       candidate = normalizeHostName(raw);
     }
@@ -789,6 +785,13 @@ function isOfflineConfigBridgeManifest(manifest, remoteProfileId) {
   return !explicitRemoteOptIn;
 }
 
+/**
+ * Creates the main-process Host Administration Service powering Desktop & Remote Settings UI state,
+ * addon trust approval/revocation, GitHub install/update orchestration, and Remote Web rebuilds.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {Record<string, Function>}
+ */
 function createHostAdminService({
   hostVersion = '3.6.0',
   buildSha8 = 'dev',
@@ -1627,7 +1630,7 @@ function createHostAdminService({
       return { ok: false, reason: loaded.reason, error: loaded.error, state: getState() };
     }
     const policy = loaded.policy || { schemaVersion: 1, approved: {} };
-    const existed = Object.prototype.hasOwnProperty.call(policy.approved || {}, cleanId);
+    const existed = Object.hasOwn(policy.approved || {}, cleanId);
     if (existed) {
       const nextApproved = { ...(policy.approved || {}) };
       delete nextApproved[cleanId];

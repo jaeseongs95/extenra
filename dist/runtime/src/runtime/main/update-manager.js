@@ -167,8 +167,14 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
   return false;
 }
 
+/**
+ * Creates the host & addon update manager coordinating GitHub release polling, checksum verification, and safe apply.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Record<string, Function>}
+ */
 function createUpdateManager({
-  hostVersion = '3.10.3',
+  hostVersion = '4.0.0',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,

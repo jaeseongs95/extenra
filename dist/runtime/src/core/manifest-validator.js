@@ -46,6 +46,12 @@ const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
 const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
+/**
+ * Returns whether a settings bridge filename collides with a reserved host file name.
+ *
+ * @param {string} fileName
+ * @returns {boolean}
+ */
 function isReservedSettingsFileName(fileName) {
   if (typeof fileName !== 'string' || !SETTINGS_FILE_RE.test(fileName)) return true;
   if (fileName.includes('..') || fileName.includes('/') || fileName.includes('\\')) return true;
@@ -58,6 +64,12 @@ function isReservedSettingsFileName(fileName) {
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
+/**
+ * Validates that a `pluginId` matches the canonical lowercase identifier pattern without path hazards.
+ *
+ * @param {string} pluginId
+ * @returns {boolean}
+ */
 function validatePluginId(pluginId) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
     return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
@@ -68,6 +80,12 @@ function validatePluginId(pluginId) {
   return { ok: true, pluginId };
 }
 
+/**
+ * Parses a strict `MAJOR.MINOR.PATCH` semantic version string.
+ *
+ * @param {string} ver
+ * @returns {{ major: number, minor: number, patch: number, prerelease: string | null } | null}
+ */
 function parseSemver(ver) {
   if (typeof ver !== 'string') return null;
   const m = ver.trim().match(SEMVER_RE);
@@ -86,6 +104,13 @@ function parseSemver(ver) {
 
 /**
  * Strict SemVer 2.0.0 comparator (fail-closed: returns `null` when either input is invalid).
+ */
+/**
+ * Compares two semantic version strings (`-1`, `0`, `1`, or `null` when invalid).
+ *
+ * @param {string} a
+ * @param {string} b
+ * @returns {-1 | 0 | 1 | null}
  */
 function compareSemver(a, b) {
   const pa = parseSemver(a);
@@ -167,6 +192,15 @@ function hasDisallowedEntrySegmentOrColon(relScript) {
   return false;
 }
 
+/**
+ * Resolves a manifest-relative script path strictly within `<pluginsRootDir>/<pluginId>` using an injected {@link import('./fs-port').FileSystemPort}.
+ *
+ * @param {string} pluginsRootDir
+ * @param {string} pluginId
+ * @param {string} relScript
+ * @param {{ checkFilesExist?: boolean, fsPort?: import('./fs-port').FileSystemPort | null }} [options]
+ * @returns {{ ok: boolean, resolvedPath?: string, reason?: string }}
+ */
 function resolveConfinedScriptPath(
   relScript,
   pluginDir,
@@ -247,6 +281,12 @@ function resolveConfinedScriptPath(
   }
 }
 
+/**
+ * Creates a reusable addon manifest validator bound to optional schema validators and a {@link import('./fs-port').FileSystemPort}.
+ *
+ * @param {{ validators?: Record<number, Function> | null, fsPort?: import('./fs-port').FileSystemPort | null }} [deps]
+ * @returns {{ validateAddonManifest: (manifest: Record<string, unknown>, opts?: Record<string, unknown>) => Record<string, unknown> }}
+ */
 function createManifestValidator({ validators = null, fsPort = null } = {}) {
   const defaultFsPort = fsPort ? assertFileSystemPort(fsPort) : null;
   const compiled = {
@@ -635,6 +675,13 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
 
 const defaultValidator = createManifestValidator();
 
+/**
+ * Validates a raw v1/v2/v3 addon manifest and returns either a normalized result or a structured rejection reason.
+ *
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown>} [opts={}]
+ * @returns {{ ok: boolean, reason?: string, errors?: string[], pluginId?: string, loadOrder?: number, manifest?: import('./manifest-normalizer').NormalizedAddonManifest, resolvedEntries?: Record<string, string | null> }}
+ */
 function validateAddonManifest(manifest, opts = {}) {
   return defaultValidator.validate(manifest, opts);
 }

@@ -49,6 +49,12 @@ const SENSITIVE_REDIRECT_STRIP_HEADERS = Object.freeze([
   'x-secret',
 ]);
 
+/**
+ * Computes the UTF-8 byte length of a string across Node.js and browser runtimes.
+ *
+ * @param {string} str
+ * @returns {number}
+ */
 function utf8ByteLength(str) {
   const s = String(str || '');
   if (typeof TextEncoder !== 'undefined') {
@@ -70,6 +76,12 @@ function utf8ByteLength(str) {
   return bytes;
 }
 
+/**
+ * Validates a secret key name against length and character constraints.
+ *
+ * @param {string} rawKey
+ * @returns {{ ok: boolean, key?: string, reason?: string }}
+ */
 function validateSecretKey(rawKey) {
   if (typeof rawKey !== 'string') {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
@@ -81,6 +93,13 @@ function validateSecretKey(rawKey) {
   return { ok: true, key };
 }
 
+/**
+ * Validates a secret value's type, byte budget, and control-character safety.
+ *
+ * @param {string} rawValue
+ * @param {{ maxSingleBytes?: number }} [options]
+ * @returns {{ ok: boolean, value?: string, bytes?: number, reason?: string }}
+ */
 function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALUE_BYTES } = {}) {
   if (typeof rawValue !== 'string') {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_VALUE' };
@@ -98,6 +117,13 @@ function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALU
   return { ok: true, value: rawValue, byteLength };
 }
 
+/**
+ * Validates and clamps a manifest's `permissions.secrets` configuration.
+ *
+ * @param {Record<string, unknown> | null} secretsPerm
+ * @param {{ trustLevel?: 'restricted' | 'trusted' }} [options]
+ * @returns {{ ok: boolean, errors?: string[], normalized?: Record<string, unknown> | null }}
+ */
 function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } = {}) {
   if (secretsPerm === null || secretsPerm === undefined) {
     return {
@@ -180,6 +206,12 @@ function isForbiddenSecretHeaderName(lowerName) {
   return false;
 }
 
+/**
+ * Validates and normalizes `secretHeaders` template specifications prior to outbound fetch injection.
+ *
+ * @param {Record<string, unknown>} rawSecretHeaders
+ * @returns {{ ok: boolean, specs?: Array<Record<string, unknown>>, reason?: string }}
+ */
 function normalizeSecretHeadersSpec(rawSecretHeaders) {
   if (rawSecretHeaders === null || rawSecretHeaders === undefined) {
     return { ok: true, entries: [] };
@@ -247,6 +279,13 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
   return { ok: true, entries };
 }
 
+/**
+ * Resolves `secretHeaders` specifications into concrete outbound HTTP header values via an injected secret lookup function.
+ *
+ * @param {Record<string, unknown>} rawSecretHeaders
+ * @param {(secretKey: string) => string | null | undefined} lookupFn
+ * @returns {{ ok: boolean, headers?: Record<string, string>, injectedHeaderLowerNames?: string[], reason?: string }}
+ */
 function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   const specRes = normalizeSecretHeadersSpec(rawSecretHeaders);
   if (!specRes.ok) {

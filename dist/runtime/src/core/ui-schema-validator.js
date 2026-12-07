@@ -39,6 +39,13 @@ const MAX_CONDITION_DEPTH = 4;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/**
+ * Safely reads a dot-separated field path from a declarative UI state object while blocking prototype keys.
+ *
+ * @param {Record<string, unknown>} state
+ * @param {string} fieldPath
+ * @returns {unknown}
+ */
 function readStateField(state, fieldPath) {
   if (!state || typeof state !== 'object' || typeof fieldPath !== 'string' || !fieldPath) {
     return undefined;
@@ -48,7 +55,7 @@ function readStateField(state, fieldPath) {
   for (let i = 0; i < parts.length; i += 1) {
     const key = parts[i];
     if (!key || FORBIDDEN_STATE_KEYS.has(key)) return undefined;
-    if (cur === null || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, key)) {
+    if (cur === null || typeof cur !== 'object' || !Object.hasOwn(cur, key)) {
       return undefined;
     }
     cur = cur[key];
@@ -56,6 +63,13 @@ function readStateField(state, fieldPath) {
   return cur;
 }
 
+/**
+ * Validates a declarative UI visibility/disabled condition AST node.
+ *
+ * @param {Record<string, unknown>} cond
+ * @param {number} [depth=0]
+ * @returns {{ ok: boolean, reason?: string }}
+ */
 function validateUiCondition(cond, depth = 0) {
   if (cond === undefined || cond === null) return { ok: true };
   if (typeof cond !== 'object' || Array.isArray(cond)) {
@@ -81,10 +95,10 @@ function validateUiCondition(cond, depth = 0) {
   if (typeof cond.field !== 'string' || !cond.field.trim()) {
     return { ok: false, reason: 'ERR_UI_CONDITION_FIELD_REQUIRED' };
   }
-  const hasEq = Object.prototype.hasOwnProperty.call(cond, 'eq');
-  const hasNeq = Object.prototype.hasOwnProperty.call(cond, 'neq');
-  const hasIn = Object.prototype.hasOwnProperty.call(cond, 'in');
-  const hasTruthy = Object.prototype.hasOwnProperty.call(cond, 'truthy');
+  const hasEq = Object.hasOwn(cond, 'eq');
+  const hasNeq = Object.hasOwn(cond, 'neq');
+  const hasIn = Object.hasOwn(cond, 'in');
+  const hasTruthy = Object.hasOwn(cond, 'truthy');
   const opsCount = (hasEq ? 1 : 0) + (hasNeq ? 1 : 0) + (hasIn ? 1 : 0) + (hasTruthy ? 1 : 0);
   if (opsCount !== 1) {
     return { ok: false, reason: 'ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED' };
@@ -98,6 +112,14 @@ function validateUiCondition(cond, depth = 0) {
   return { ok: true };
 }
 
+/**
+ * Evaluates a validated declarative UI condition against a state snapshot.
+ *
+ * @param {Record<string, unknown>} cond
+ * @param {Record<string, unknown>} state
+ * @param {number} [depth=0]
+ * @returns {boolean}
+ */
 function evaluateUiCondition(cond, state, depth = 0) {
   if (cond === undefined || cond === null) return true;
   if (typeof cond !== 'object' || Array.isArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
@@ -114,17 +136,23 @@ function evaluateUiCondition(cond, state, depth = 0) {
     return false;
   }
   const val = readStateField(state, cond.field);
-  if (Object.prototype.hasOwnProperty.call(cond, 'eq')) return val === cond.eq;
-  if (Object.prototype.hasOwnProperty.call(cond, 'neq')) return val !== cond.neq;
-  if (Object.prototype.hasOwnProperty.call(cond, 'in')) {
+  if (Object.hasOwn(cond, 'eq')) return val === cond.eq;
+  if (Object.hasOwn(cond, 'neq')) return val !== cond.neq;
+  if (Object.hasOwn(cond, 'in')) {
     return Array.isArray(cond.in) && cond.in.includes(val);
   }
-  if (Object.prototype.hasOwnProperty.call(cond, 'truthy')) {
+  if (Object.hasOwn(cond, 'truthy')) {
     return Boolean(val) === cond.truthy;
   }
   return false;
 }
 
+/**
+ * Validates an entire declarative `UiSchemaNode` tree against node count, depth, and schema rules.
+ *
+ * @param {Record<string, unknown>} tree
+ * @returns {{ ok: boolean, reason?: string, nodeCount?: number }}
+ */
 function validateUiTree(tree) {
   if (!tree || typeof tree !== 'object' || Array.isArray(tree)) {
     return { ok: false, reason: 'ERR_UI_TREE_INVALID', errors: ['UI tree root must be an object'] };

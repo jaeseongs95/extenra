@@ -41,6 +41,13 @@ function deepEqualObjects(a, b) {
   return true;
 }
 
+/**
+ * Performs structural deep equality comparison across primitives, arrays, and plain objects.
+ *
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
 function deepEqual(a, b) {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null) return false;
@@ -262,6 +269,12 @@ function validateNode(node, data, instancePath, errors) {
   }
 }
 
+/**
+ * Compiles a JSON Schema object into a reusable zero-dependency validator function.
+ *
+ * @param {Record<string, unknown>} rawSchema
+ * @returns {((data: unknown) => boolean) & { errors: Array<{ instancePath: string, keyword: string, message: string }> | null }}
+ */
 function compileSchemaValidator(rawSchema) {
   const root = prepareNode(rawSchema);
   function validate(data) {

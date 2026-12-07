@@ -44,6 +44,13 @@ const MAX_CONDITION_DEPTH = 4;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/**
+ * Safely reads a dot-separated field path from a declarative UI state object while blocking prototype keys.
+ *
+ * @param {Record<string, unknown>} state
+ * @param {string} fieldPath
+ * @returns {unknown}
+ */
 function readStateField(state, fieldPath) {
   if (!state || typeof state !== 'object' || typeof fieldPath !== 'string' || !fieldPath) {
     return undefined;
@@ -53,7 +60,7 @@ function readStateField(state, fieldPath) {
   for (let i = 0; i < parts.length; i += 1) {
     const key = parts[i];
     if (!key || FORBIDDEN_STATE_KEYS.has(key)) return undefined;
-    if (cur === null || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, key)) {
+    if (cur === null || typeof cur !== 'object' || !Object.hasOwn(cur, key)) {
       return undefined;
     }
     cur = cur[key];
@@ -61,6 +68,13 @@ function readStateField(state, fieldPath) {
   return cur;
 }
 
+/**
+ * Validates a declarative UI visibility/disabled condition AST node.
+ *
+ * @param {Record<string, unknown>} cond
+ * @param {number} [depth=0]
+ * @returns {{ ok: boolean, reason?: string }}
+ */
 function validateUiCondition(cond, depth = 0) {
   if (cond === undefined || cond === null) return { ok: true };
   if (typeof cond !== 'object' || Array.isArray(cond)) {
@@ -86,10 +100,10 @@ function validateUiCondition(cond, depth = 0) {
   if (typeof cond.field !== 'string' || !cond.field.trim()) {
     return { ok: false, reason: 'ERR_UI_CONDITION_FIELD_REQUIRED' };
   }
-  const hasEq = Object.prototype.hasOwnProperty.call(cond, 'eq');
-  const hasNeq = Object.prototype.hasOwnProperty.call(cond, 'neq');
-  const hasIn = Object.prototype.hasOwnProperty.call(cond, 'in');
-  const hasTruthy = Object.prototype.hasOwnProperty.call(cond, 'truthy');
+  const hasEq = Object.hasOwn(cond, 'eq');
+  const hasNeq = Object.hasOwn(cond, 'neq');
+  const hasIn = Object.hasOwn(cond, 'in');
+  const hasTruthy = Object.hasOwn(cond, 'truthy');
   const opsCount = (hasEq ? 1 : 0) + (hasNeq ? 1 : 0) + (hasIn ? 1 : 0) + (hasTruthy ? 1 : 0);
   if (opsCount !== 1) {
     return { ok: false, reason: 'ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED' };
@@ -103,6 +117,14 @@ function validateUiCondition(cond, depth = 0) {
   return { ok: true };
 }
 
+/**
+ * Evaluates a validated declarative UI condition against a state snapshot.
+ *
+ * @param {Record<string, unknown>} cond
+ * @param {Record<string, unknown>} state
+ * @param {number} [depth=0]
+ * @returns {boolean}
+ */
 function evaluateUiCondition(cond, state, depth = 0) {
   if (cond === undefined || cond === null) return true;
   if (typeof cond !== 'object' || Array.isArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
@@ -119,17 +141,23 @@ function evaluateUiCondition(cond, state, depth = 0) {
     return false;
   }
   const val = readStateField(state, cond.field);
-  if (Object.prototype.hasOwnProperty.call(cond, 'eq')) return val === cond.eq;
-  if (Object.prototype.hasOwnProperty.call(cond, 'neq')) return val !== cond.neq;
-  if (Object.prototype.hasOwnProperty.call(cond, 'in')) {
+  if (Object.hasOwn(cond, 'eq')) return val === cond.eq;
+  if (Object.hasOwn(cond, 'neq')) return val !== cond.neq;
+  if (Object.hasOwn(cond, 'in')) {
     return Array.isArray(cond.in) && cond.in.includes(val);
   }
-  if (Object.prototype.hasOwnProperty.call(cond, 'truthy')) {
+  if (Object.hasOwn(cond, 'truthy')) {
     return Boolean(val) === cond.truthy;
   }
   return false;
 }
 
+/**
+ * Validates an entire declarative `UiSchemaNode` tree against node count, depth, and schema rules.
+ *
+ * @param {Record<string, unknown>} tree
+ * @returns {{ ok: boolean, reason?: string, nodeCount?: number }}
+ */
 function validateUiTree(tree) {
   if (!tree || typeof tree !== 'object' || Array.isArray(tree)) {
     return { ok: false, reason: 'ERR_UI_TREE_INVALID', errors: ['UI tree root must be an object'] };
@@ -291,6 +319,14 @@ function isNativeDate(val) {
   }
 }
 
+/**
+ * Validates a namespaced inter-addon service name (`<pluginId>.<service>`).
+ *
+ * @param {string} pluginId
+ * @param {string} serviceName
+ * @param {{ requireNamespacePrefix?: boolean }} [opts]
+ * @returns {{ ok: boolean, name?: string, reason?: string }}
+ */
 function validateServiceName(pluginId, serviceName, opts) {
   // R3-BLK-03: Never read inherited Object.prototype.allowWellKnownHostServices
   const allowWellKnownHostServices = !!getOwn(opts, 'allowWellKnownHostServices');
@@ -309,6 +345,14 @@ function validateServiceName(pluginId, serviceName, opts) {
   return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
 }
 
+/**
+ * Checks whether a caller plugin is permitted to invoke a provider's service.
+ *
+ * @param {string} providerPluginId
+ * @param {string} callerPluginId
+ * @param {string[]} allowedCallers
+ * @returns {boolean}
+ */
 function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   if (typeof callerPluginId !== 'string' || !callerPluginId) return false;
   if (callerPluginId === providerPluginId) return true;
@@ -325,6 +369,13 @@ function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   return false;
 }
 
+/**
+ * Deep-clones and sanitizes an untrusted service-bus payload, stripping unsafe prototype keys and capping recursion depth.
+ *
+ * @param {unknown} value
+ * @param {number} [maxDepth=MAX_PAYLOAD_DEPTH]
+ * @returns {unknown}
+ */
 function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
   const seen = new _WeakSet();
 
@@ -384,6 +435,13 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
   return clone(value, 0);
 }
 
+/**
+ * Validates a manifest's `permissions.services` (`provide` / `consume`) declarations.
+ *
+ * @param {string} pluginId
+ * @param {Record<string, unknown> | null} servicesPerm
+ * @returns {{ ok: boolean, errors?: string[] }}
+ */
 function validateServicePermissions(pluginId, servicesPerm) {
   if (servicesPerm === null || servicesPerm === undefined) {
     return { ok: true, provide: [], consume: [] };
@@ -793,10 +851,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
-  let parsed;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch (_e) {
+  const parsed = URL.parse(rawUrl.trim());
+  if (!parsed) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
   if (parsed.username || parsed.password) {
@@ -833,7 +889,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
         allowedPorts.add(entry);
       } else if (typeof entry === 'string') {
         hasNamedTarget = true;
-        if (Object.prototype.hasOwnProperty.call(namedMap, entry)) {
+        if (Object.hasOwn(namedMap, entry)) {
           const resolvedPort = Number(namedMap[entry]);
           if (Number.isInteger(resolvedPort) && resolvedPort >= 1024 && resolvedPort <= 65535) {
             allowedPorts.add(resolvedPort);
@@ -973,6 +1029,12 @@ const SENSITIVE_REDIRECT_STRIP_HEADERS = Object.freeze([
   'x-secret',
 ]);
 
+/**
+ * Computes the UTF-8 byte length of a string across Node.js and browser runtimes.
+ *
+ * @param {string} str
+ * @returns {number}
+ */
 function utf8ByteLength(str) {
   const s = String(str || '');
   if (typeof TextEncoder !== 'undefined') {
@@ -994,6 +1056,12 @@ function utf8ByteLength(str) {
   return bytes;
 }
 
+/**
+ * Validates a secret key name against length and character constraints.
+ *
+ * @param {string} rawKey
+ * @returns {{ ok: boolean, key?: string, reason?: string }}
+ */
 function validateSecretKey(rawKey) {
   if (typeof rawKey !== 'string') {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
@@ -1005,6 +1073,13 @@ function validateSecretKey(rawKey) {
   return { ok: true, key };
 }
 
+/**
+ * Validates a secret value's type, byte budget, and control-character safety.
+ *
+ * @param {string} rawValue
+ * @param {{ maxSingleBytes?: number }} [options]
+ * @returns {{ ok: boolean, value?: string, bytes?: number, reason?: string }}
+ */
 function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALUE_BYTES } = {}) {
   if (typeof rawValue !== 'string') {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_VALUE' };
@@ -1022,6 +1097,13 @@ function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALU
   return { ok: true, value: rawValue, byteLength };
 }
 
+/**
+ * Validates and clamps a manifest's `permissions.secrets` configuration.
+ *
+ * @param {Record<string, unknown> | null} secretsPerm
+ * @param {{ trustLevel?: 'restricted' | 'trusted' }} [options]
+ * @returns {{ ok: boolean, errors?: string[], normalized?: Record<string, unknown> | null }}
+ */
 function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } = {}) {
   if (secretsPerm === null || secretsPerm === undefined) {
     return {
@@ -1104,6 +1186,12 @@ function isForbiddenSecretHeaderName(lowerName) {
   return false;
 }
 
+/**
+ * Validates and normalizes `secretHeaders` template specifications prior to outbound fetch injection.
+ *
+ * @param {Record<string, unknown>} rawSecretHeaders
+ * @returns {{ ok: boolean, specs?: Array<Record<string, unknown>>, reason?: string }}
+ */
 function normalizeSecretHeadersSpec(rawSecretHeaders) {
   if (rawSecretHeaders === null || rawSecretHeaders === undefined) {
     return { ok: true, entries: [] };
@@ -1171,6 +1259,13 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
   return { ok: true, entries };
 }
 
+/**
+ * Resolves `secretHeaders` specifications into concrete outbound HTTP header values via an injected secret lookup function.
+ *
+ * @param {Record<string, unknown>} rawSecretHeaders
+ * @param {(secretKey: string) => string | null | undefined} lookupFn
+ * @returns {{ ok: boolean, headers?: Record<string, string>, injectedHeaderLowerNames?: string[], reason?: string }}
+ */
 function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   const specRes = normalizeSecretHeadersSpec(rawSecretHeaders);
   if (!specRes.ok) {
@@ -4161,7 +4256,7 @@ function createModalPortal(
     const prevCount = stack.length;
 
     // F2: Cascade-close nested child entries using a snapshot so re-entrant onClose() mutations cannot skip or throw
-    for (const candidate of stack.slice().reverse()) {
+    for (const candidate of stack.toReversed()) {
       if (candidate && candidate !== entry && stack.includes(candidate) && isNestedInside(entry.el, candidate.el)) {
         closeEntry(candidate);
       }
@@ -11460,6 +11555,12 @@ function detectLayoutMode(win) {
   return 'desktop';
 }
 
+/**
+ * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v3` renderer addon.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {Readonly<Record<string, unknown>>}
+ */
 function createAddonContextV3({
   doc,
   win,
@@ -12376,7 +12477,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.10.3';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.0.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -15100,6 +15201,14 @@ function removeStyleProp(el, prop, restoreValue) {
   el.style[camel] = restoreValue || '';
 }
 
+/**
+ * Creates the built-in Extenra Addon Manager settings modal/drawer UI controller.
+ *
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {Record<string, unknown>} [opts={}]
+ * @returns {Record<string, Function>}
+ */
 function createHostSettingsUi(doc, win, opts = {}) {
   const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
   const hostBridge = opts.hostBridge || null;
@@ -16297,7 +16406,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '3.10.3';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '4.0.0';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -18466,6 +18575,14 @@ function parseCommandShortcut(shortcut) {
   return _ObjectFreeze({ ctrl, shift, alt, meta, key });
 }
 
+/**
+ * Creates the Isolated World 998 renderer kernel hosting UI portals, Shadow DOM isolation,
+ * AddonContextV3/v2 adapters, event/service buses, and host settings UI.
+ *
+ * @param {Document} [doc=globalThis.document]
+ * @param {Window & typeof globalThis} [win=globalThis.window || globalThis]
+ * @returns {Record<string, Function>}
+ */
 function createRendererKernel(doc = globalThis.document, win = globalThis.window || globalThis) {
   let booted = false;
   let docGenId = 0;

@@ -8,7 +8,7 @@ For the full list of CLI commands and flags, see [CLI and Configuration Referenc
 
 ## Prerequisites
 
-- Node.js `>= 20.0.0`
+- Node.js `>= 24.0.0`
 - Target desktop host application closed before running `--install`, `--upgrade`, `--reconcile`, or `--rollback`
 
 ## Install Extenra on Desktop

@@ -118,6 +118,13 @@ async function acquireFreePort({ preferredPort = null, deniedPorts = new Set(), 
   return { ok: false, reason: 'ERR_PORT_ALLOCATION_EXHAUSTED' };
 }
 
+/**
+ * Creates the host-owned dynamic loopback port allocator with transactional lease persistence,
+ * `127.0.0.1` binding isolation, and per-plugin `leaseToken` custody.
+ *
+ * @param {Record<string, unknown>} options
+ * @returns {Record<string, Function>}
+ */
 function createLoopbackPortAllocator({
   hostDataDir = null,
   pluginsRootDir = null,
@@ -210,7 +217,7 @@ function createLoopbackPortAllocator({
   }
 
   function getPreferredPortForTarget(target) {
-    if (!Object.prototype.hasOwnProperty.call(effectiveNamedMap, target)) return null;
+    if (!Object.hasOwn(effectiveNamedMap, target)) return null;
     const raw = Number(effectiveNamedMap[target]);
     return isValidPortNumber(raw) ? raw : null;
   }
@@ -351,7 +358,7 @@ function createLoopbackPortAllocator({
       for (let i = 0; i < sortedEntries.length; i += 1) {
         const lease = sortedEntries[i];
         if (!isValidPortPluginId(lease.pluginId)) continue;
-        if (!Object.prototype.hasOwnProperty.call(publicAllocations, lease.pluginId)) {
+        if (!Object.hasOwn(publicAllocations, lease.pluginId)) {
           publicAllocations[lease.pluginId] = Object.create(null);
         }
         publicAllocations[lease.pluginId][lease.target] = {
@@ -680,7 +687,7 @@ function createLoopbackPortAllocator({
     if (!isValidPortPluginId(addon.pluginId)) return false;
     if (!strictTrustPolicy) return true;
     const approved = policy && policy.approved && typeof policy.approved === 'object' ? policy.approved : null;
-    const rec = approved && Object.prototype.hasOwnProperty.call(approved, addon.pluginId) ? approved[addon.pluginId] : null;
+    const rec = approved && Object.hasOwn(approved, addon.pluginId) ? approved[addon.pluginId] : null;
     if (!rec || typeof rec !== 'object') return false;
 
     const entries = addon.resolvedEntries && typeof addon.resolvedEntries === 'object' ? addon.resolvedEntries : null;
@@ -888,7 +895,7 @@ function createLoopbackPortAllocator({
     const plugins = Object.create(null);
     for (const lease of leasesByKey.values()) {
       if (!isValidPortPluginId(lease.pluginId)) continue;
-      if (!Object.prototype.hasOwnProperty.call(plugins, lease.pluginId)) {
+      if (!Object.hasOwn(plugins, lease.pluginId)) {
         plugins[lease.pluginId] = Object.create(null);
       }
       plugins[lease.pluginId][lease.target] = sanitizePublicLeaseView(lease);

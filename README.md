@@ -30,7 +30,7 @@ flowchart LR
 
 ## Prerequisites
 
-- **Node.js** `>= 20.0.0` and `npm`
+- **Node.js** `>= 24.0.0` and `npm`
 - **Desktop target**: Supported Electron desktop host (e.g., Antigravity Desktop) on Windows, macOS, or Linux
 - **Remote Web target (optional)**: Any desktop or mobile browser with a userscript manager (Violentmonkey, Tampermonkey, Safari Userscripts) or Chromium MV3 unpacked extensions
 

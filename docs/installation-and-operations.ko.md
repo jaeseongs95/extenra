@@ -8,7 +8,7 @@
 
 ## 사전 요구사항
 
-- Node.js `20.0.0` 이상
+- Node.js `24.0.0` 이상
 - `--install`, `--upgrade`, `--reconcile`, `--rollback` 실행 전 대상 데스크톱 앱 완전 종료
 
 ## 데스크톱 호스트 설치
