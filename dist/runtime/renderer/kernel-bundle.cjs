@@ -20,6 +20,7 @@
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
+const _NumberIsNaN = Number.isNaN;
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
@@ -59,7 +60,7 @@ const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype'])
 function arrayIncludesSafe(list, val) {
   for (let i = 0; i < list.length; i += 1) {
     const item = list[i];
-    if (item === val || (item !== item && val !== val)) return true;
+    if (item === val || (_NumberIsNaN(item) && _NumberIsNaN(val))) return true;
   }
   return false;
 }

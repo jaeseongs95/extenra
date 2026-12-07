@@ -319,15 +319,19 @@ function getFnNodeId(fnNode, fnIdxMap) {
   return fnIdxMap.get(fnNode);
 }
 
+function compareUniqueStrings(a, b) {
+  return a < b ? -1 : 1;
+}
+
 function recFlatSig(a, depth = 0, fnIdxMap = null) {
   if (!a || depth > 4) return '';
   const map = fnIdxMap || new Map();
-  const base = `${Array.from(a.constVals).toSorted().join('|')}:${Array.from(a.numVals).toSorted((x, y) => x - y).join('|')}:${Array.from(a.flags).toSorted().join('|')}:${Array.from(a.specialTags).toSorted().join('|')}`;
+  const base = `${Array.from(a.constVals).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.numVals).toSorted((x, y) => x - y).join('|')}:${Array.from(a.flags).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.specialTags).toSorted(compareUniqueStrings).join('|')}`;
   if (depth >= 4) return base;
   const arrSig = a.arrItems.length > 0 ? `[${a.arrItems.map((it) => recFlatSig(it, depth + 1, map)).join(',')}]` : '';
   let objSig = '';
   if (a.objProps.size > 0) {
-    const keys = Array.from(a.objProps.keys()).toSorted();
+    const keys = Array.from(a.objProps.keys()).toSorted(compareUniqueStrings);
     objSig = `{${keys.map((k) => `${k}=${recFlatSig(a.objProps.get(k), depth + 1, map)}`).join(',')}}`;
   }
   const ovSig = `${a.objOverflow ? recFlatSig(a.objOverflow, depth + 1, map) : ''}/${a.arrOverflow ? recFlatSig(a.arrOverflow, depth + 1, map) : ''}`;
