@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "115665fa",
-  "buildSha256": "115665fa4b4748854de1c8cd9c036dc226620d3542f8a62b76b4bee9c1bbae1a",
+  "buildSha8": "d6bfc686",
+  "buildSha256": "d6bfc686b00ad4c87effcf3c6ea98892355bc8d5094669c1a14370b0c7c4995c",
   "fileCount": 49,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -13,7 +13,7 @@
     "src/adapters/electron/config-reader.js": "c992ebd35313ba9ce43abb2f20f9089d7eea2670a61345eb0973e9b9ba2f847e",
     "src/adapters/node-fs-port.js": "192d22aa40a3d4c05d3a6e65546d5dcc458e5786f3538ca14818fbd7b4e5280a",
     "src/core/fs-port.js": "80acec58829a0dedac2ba4414048c35517915991582bfc1205cf377b86e667a3",
-    "src/core/host-ports.js": "fb873c48f26e70a204a16e8c0ee05ae4c82b5e888309e63e67a0e86061683a24",
+    "src/core/host-ports.js": "d7b6bf0513bd1d040e508080ac14bccfb82cdb06f85eecd0a263d6800cf5cd66",
     "src/core/host-profile-port.js": "935f71ab67670dcdde085ecbb357fd67084cff4941e3d40872db694689ca3d0b",
     "src/core/json-schema-validator.js": "6bb6220a9c3d3b5ce7c2bad25253df59a635a81a2a53db24921ad89e8717e8bd",
     "src/core/lifecycle-coordinator.js": "c0db303ce88ff815859ded227aad4f0fc73a9529d1dacc784fadcb5124b43265",

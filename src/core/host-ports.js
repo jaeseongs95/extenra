@@ -47,8 +47,8 @@ function assertPortMethods(port, requiredMethods, errorPrefix) {
  * @property {(profile?: object, env?: Record<string, string | undefined>, overrides?: object | null) => object} resolveContext
  * @property {(ctx: object) => object} getHostStatus
  * @property {(ctx: object) => object} diagnoseHost
- * @property {(ctx: object, opts?: object) => Promise<object>} installHost
- * @property {(ctx: object, opts?: object) => Promise<object>} rollbackHost
+ * @property {(ctx: object, opts?: object) => Record<string, unknown>} installHost
+ * @property {(ctx: object, opts?: object) => Record<string, unknown>} rollbackHost
  */
 
 /**
