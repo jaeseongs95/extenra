@@ -78,8 +78,8 @@ node ./bin/addon-host.js --upgrade
 ### 3. 첫 `AddonManifest.v3` 플러그인 생성 및 검증
 
 ```bash
-node ./packages/sdk/bin/extenra-addon.js init my-first-addon
-node ./packages/sdk/bin/extenra-addon.js check ./my-first-addon
+node ./packages/sdk/bin/ag-addon.js init my-first-addon
+node ./packages/sdk/bin/ag-addon.js check ./my-first-addon
 ```
 
 원격 웹 호스트 전용 결정적 검증 번들을 확인하려면:

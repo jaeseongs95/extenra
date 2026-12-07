@@ -94,24 +94,7 @@ function inspectSafeRootDir(rootDir, label) {
   }
 }
 
-function walkContainedSegments(rootReal, segments, rel, label) {
-  let cursor = rootReal;
-  for (let i = 0; i < segments.length; i += 1) {
-    cursor = path.join(cursor, segments[i]);
-    if (!isInsideDir(rootReal, cursor)) {
-      return { ok: false, error: `Resolved ${label} escapes root directory: ${rel}` };
-    }
-    const st = lstatOrNull(cursor);
-    if (!st) continue;
-    if (st.isSymbolicLink()) return { ok: false, error: `Symlink forbidden in ${label} path: ${rel}` };
-    if (i < segments.length - 1 && !st.isDirectory()) {
-      return { ok: false, error: `Non-directory ancestor in ${label} path: ${rel}` };
-    }
-  }
-  return { ok: true, cursor };
-}
-
-function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, label = 'entry' } = {}) {
+function validateRelativePosixSegments(rawRelPath, label) {
   if (typeof rawRelPath !== 'string' || !rawRelPath.trim()) {
     return { ok: false, error: `Invalid ${label} path: empty` };
   }
@@ -123,22 +106,84 @@ function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, l
   if (segments.some((seg) => !seg || seg === '.' || seg === '..' || isReservedWinEntrySegment(seg))) {
     return { ok: false, error: `Path traversal segment or reserved name forbidden in ${label}: ${rel}` };
   }
-  const rootInfo = inspectSafeRootDir(rootDir, label);
-  if (!rootInfo.ok) return rootInfo;
-  const walked = walkContainedSegments(rootInfo.rootReal, segments, rel, label);
-  if (!walked.ok) return walked;
-  if (!mustExist) return { ok: true, resolvedPath: walked.cursor, normalizedRel: segments.join('/') };
+  return { ok: true, rel, segments };
+}
 
-  const targetStat = lstatOrNull(walked.cursor);
-  if (!targetStat) return { ok: false, error: `Missing ${label}: ${rel}` };
-  if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-    return { ok: false, error: `${label} must be a regular non-symlink file: ${rel}` };
+function inspectSegmentEntry(rootReal, cursor, isLast, expectDir, rel, label) {
+  const st = lstatOrNull(cursor);
+  if (!st) return { ok: true };
+  if (st.isSymbolicLink()) return { ok: false, error: `Symlink forbidden in ${label} path: ${rel}` };
+  if ((!isLast || expectDir) && !st.isDirectory()) {
+    return { ok: false, error: `Non-directory entry forbidden in ${label} path: ${rel}` };
   }
-  const targetReal = fs.realpathSync(walked.cursor);
-  if (!isInsideDir(rootInfo.rootReal, targetReal)) {
+  if (isLast && !expectDir && !st.isFile()) {
+    return { ok: false, error: `Non-regular file entry forbidden in ${label} path: ${rel}` };
+  }
+  const segReal = fs.realpathSync(cursor);
+  if (!isInsideDir(rootReal, segReal)) {
     return { ok: false, error: `Realpath of ${label} escapes root directory: ${rel}` };
   }
-  return { ok: true, resolvedPath: targetReal, normalizedRel: segments.join('/') };
+  return { ok: true };
+}
+
+function walkContainedSegments(rootReal, segments, rel, label, { expectDir = false } = {}) {
+  let cursor = rootReal;
+  for (let i = 0; i < segments.length; i += 1) {
+    cursor = path.join(cursor, segments[i]);
+    if (!isInsideDir(rootReal, cursor)) {
+      return { ok: false, error: `Resolved ${label} escapes root directory: ${rel}` };
+    }
+    const segCheck = inspectSegmentEntry(rootReal, cursor, i === segments.length - 1, expectDir, rel, label);
+    if (!segCheck.ok) return segCheck;
+  }
+  return { ok: true, cursor };
+}
+
+function ensureContainedSubdir(rootDir, rawRelDir, label) {
+  const segCheck = validateRelativePosixSegments(rawRelDir, label);
+  if (!segCheck.ok) return segCheck;
+  const rootInfo = inspectSafeRootDir(rootDir, label);
+  if (!rootInfo.ok) return rootInfo;
+  try {
+    let cursor = rootInfo.rootReal;
+    for (const seg of segCheck.segments) {
+      cursor = path.join(cursor, seg);
+      if (!isInsideDir(rootInfo.rootReal, cursor)) {
+        return { ok: false, error: `Resolved ${label} escapes root directory: ${segCheck.rel}` };
+      }
+      const st = lstatOrNull(cursor);
+      if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+        return { ok: false, error: `${label} directory must be a non-symlink directory` };
+      }
+      if (!st) fs.mkdirSync(cursor);
+      const realCursor = fs.realpathSync(cursor);
+      if (!isInsideDir(rootInfo.rootReal, realCursor)) {
+        return { ok: false, error: `Realpath of ${label} escapes root directory: ${segCheck.rel}` };
+      }
+    }
+    return { ok: true, resolvedDir: cursor };
+  } catch (err) {
+    return { ok: false, error: `Cannot prepare ${label} directory: ${err.message}` };
+  }
+}
+
+function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, label = 'entry' } = {}) {
+  const segCheck = validateRelativePosixSegments(rawRelPath, label);
+  if (!segCheck.ok) return segCheck;
+  const rootInfo = inspectSafeRootDir(rootDir, label);
+  if (!rootInfo.ok) return rootInfo;
+  let walked;
+  try {
+    walked = walkContainedSegments(rootInfo.rootReal, segCheck.segments, segCheck.rel, label);
+  } catch (err) {
+    return { ok: false, error: `Cannot inspect ${label} path: ${err.message}` };
+  }
+  if (!walked.ok) return walked;
+  if (!mustExist) return { ok: true, resolvedPath: walked.cursor, normalizedRel: segCheck.segments.join('/') };
+
+  const targetStat = lstatOrNull(walked.cursor);
+  if (!targetStat) return { ok: false, error: `Missing ${label}: ${segCheck.rel}` };
+  return { ok: true, resolvedPath: fs.realpathSync(walked.cursor), normalizedRel: segCheck.segments.join('/') };
 }
 
 function tryLoadAcorn() {
@@ -196,10 +241,22 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
     if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isDirectory())) {
       return { ok: false, command: 'init', errors: ['Target init directory must be a non-symlink directory'] };
     }
+    if (!existingStat) fs.mkdirSync(dir, { recursive: true });
   } catch (err) {
     return { ok: false, command: 'init', errors: [`Cannot inspect init directory: ${err.message}`] };
   }
-  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  const srcCheck = ensureContainedSubdir(dir, 'src', 'init src');
+  if (!srcCheck.ok) return { ok: false, command: 'init', errors: [srcCheck.error] };
+  const manifestPathCheck = resolveContainedRelativePath(dir, 'addon-manifest.json', {
+    mustExist: false,
+    label: 'addon-manifest.json',
+  });
+  if (!manifestPathCheck.ok) return { ok: false, command: 'init', errors: [manifestPathCheck.error] };
+  const entryPathCheck = resolveContainedRelativePath(dir, 'src/index.js', {
+    mustExist: false,
+    label: 'src/index.js',
+  });
+  if (!entryPathCheck.ok) return { ok: false, command: 'init', errors: [entryPathCheck.error] };
   const manifest = {
     schemaVersion: 3,
     apiVersion: 3,
@@ -217,7 +274,7 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
       storage: { maxBytes: 65536 },
     },
   };
-  fs.writeFileSync(path.join(dir, 'addon-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(manifestPathCheck.resolvedPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   const entryCode = `'use strict';
 
 // AddonManifest.v3 renderer entry receives frozen AddonContextV3 as \`addonHost\`.
@@ -246,7 +303,7 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
   });
 })(addonHost);
 `;
-  fs.writeFileSync(path.join(dir, 'src', 'index.js'), entryCode, 'utf8');
+  fs.writeFileSync(entryPathCheck.resolvedPath, entryCode, 'utf8');
   return { ok: true, command: 'init', dir, pluginId };
 }
 
@@ -322,23 +379,17 @@ function cmdCheck(targetDir) {
   };
 }
 
-function ensureNonSymlinkDistDir(distDir) {
-  const distStat = lstatOrNull(distDir);
-  if (!distStat) {
-    fs.mkdirSync(distDir, { recursive: true });
-    return { ok: true };
-  }
-  if (distStat.isSymbolicLink() || !distStat.isDirectory()) {
-    return { ok: false, error: 'dist directory must be a non-symlink directory' };
-  }
-  return { ok: true };
-}
-
 function copyRendererToDist(dir, distDir, rendererRel) {
   const srcCheck = resolveContainedRelativePath(dir, rendererRel, { mustExist: true, label: 'rendererScript' });
   const dstCheck = resolveContainedRelativePath(distDir, rendererRel, { mustExist: false, label: 'dist rendererScript' });
   if (!srcCheck.ok || !dstCheck.ok) return { ok: false, error: srcCheck.error || dstCheck.error };
-  fs.mkdirSync(path.dirname(dstCheck.resolvedPath), { recursive: true });
+  const relParent = dstCheck.normalizedRel.includes('/')
+    ? dstCheck.normalizedRel.slice(0, dstCheck.normalizedRel.lastIndexOf('/'))
+    : '';
+  if (relParent) {
+    const dirCheck = ensureContainedSubdir(distDir, relParent, 'dist rendererScript dir');
+    if (!dirCheck.ok) return { ok: false, error: dirCheck.error };
+  }
   fs.copyFileSync(srcCheck.resolvedPath, dstCheck.resolvedPath);
   return { ok: true };
 }
@@ -353,9 +404,9 @@ function cmdBuildOrPack(targetDir, mode = 'build') {
   });
   if (!manifestCheck.ok) return { ok: false, command: mode, errors: [manifestCheck.error] };
 
-  const distDir = path.join(dir, 'dist');
-  const distCheck = ensureNonSymlinkDistDir(distDir);
+  const distCheck = ensureContainedSubdir(dir, 'dist', 'dist');
   if (!distCheck.ok) return { ok: false, command: mode, errors: [distCheck.error] };
+  const distDir = distCheck.resolvedDir;
 
   const manifest = JSON.parse(fs.readFileSync(manifestCheck.resolvedPath, 'utf8'));
   const rendererRel = manifest.entry && manifest.entry.rendererScript;

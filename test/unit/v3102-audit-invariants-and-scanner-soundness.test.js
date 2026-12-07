@@ -394,8 +394,21 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
 
   const mustBlockAndReach = [
     {
-      label: 'I-0073 4-hop loop shift pipeline',
-      code: 'let a = "innerHTML", b = "a", c = "b", d = "c"; for (let i = 0; i < 5; i++) { d = c; c = b; b = a; } el[d] = p;',
+      label: 'I-0073 5-hop loop shift pipeline',
+      code: 'let a = "innerHTML", b = "a", c = "b", d = "c", e = "d", f = "e"; for (let i = 0; i < 6; i++) { f = e; e = d; d = c; c = b; b = a; } el[f] = p;',
+    },
+    {
+      label: 'I-0073 18-hop unconverged loop shift pipeline (exceeds MAX_FIXED_POINT_ROUNDS=16)',
+      code: (() => {
+        const vars = Array.from({ length: 19 }, (_, idx) => `v${idx}`);
+        const init = `let ${vars.map((v, idx) => `${v} = ${JSON.stringify(idx === 0 ? 'innerHTML' : 'safe')}`).join(', ')};`;
+        const shift = vars
+          .slice(1)
+          .reverse()
+          .map((v, idx) => `${v} = ${vars[vars.length - 2 - idx]};`)
+          .join(' ');
+        return `${init} for (let i = 0; i < 20; i++) { ${shift} } el[v18] = p;`;
+      })(),
     },
     {
       label: 'I-0073 identifier object destructuring',
@@ -459,6 +472,7 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
     'class C { static { let k = "textContent"; el[k] = x; } }',
     'class C { field = (el[k] = y); } const k = "textContent"; new C();',
     'class C { static = 1; static() { return 1; } #priv = 2; get val() { return this.#priv; } set val(v) { this.#priv = v; } }',
+    'let a = "innerHTML", b = "a", c = "b", d = "c", e = "d", f = "e", safe = "textContent"; for (let i = 0; i < 6; i++) { f = e; e = d; d = c; c = b; b = a; safe = "textContent"; } el[safe] = x;',
   ];
   for (const code of benignClassesAndScopes) {
     assertBothModes(code, true, `benign class/scope: ${code}`);

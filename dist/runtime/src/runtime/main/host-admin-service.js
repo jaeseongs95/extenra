@@ -547,6 +547,45 @@ function isRegularNonSymlinkEntry(targetPath, kind) {
   }
 }
 
+function resolveContainedChildFile(rootRealDir, relPosix) {
+  const candidate = resolveSafeChildPath(rootRealDir, relPosix);
+  if (!candidate || !isRegularNonSymlinkFile(candidate)) return null;
+  try {
+    const realTarget = fs.realpathSync(candidate);
+    const rel = path.relative(rootRealDir, realTarget);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+    return realTarget;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function inspectContainedPluginDir(pluginsRootDir, pluginId) {
+  if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId) || isUnsafePlatformPath(pluginId)) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', dir: null };
+  }
+  if (!pluginsRootDir || !isRegularNonSymlinkDir(pluginsRootDir)) {
+    return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', dir: null };
+  }
+  const pluginRoot = path.join(pluginsRootDir, pluginId);
+  if (!isRegularNonSymlinkDir(pluginRoot)) {
+    return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', dir: null };
+  }
+  let realPluginsRoot;
+  let realPluginRoot;
+  try {
+    realPluginsRoot = fs.realpathSync(pluginsRootDir);
+    realPluginRoot = fs.realpathSync(pluginRoot);
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', dir: null };
+  }
+  const relPlugin = path.relative(realPluginsRoot, realPluginRoot);
+  if (!relPlugin || relPlugin.startsWith('..') || path.isAbsolute(relPlugin) || relPlugin.includes(path.sep)) {
+    return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPE', dir: null };
+  }
+  return { ok: true, reason: null, dir: realPluginRoot };
+}
+
 function isRegularNonSymlinkFile(filePath) {
   return isRegularNonSymlinkEntry(filePath, 'file');
 }
@@ -900,34 +939,23 @@ function createHostAdminService({
       let liveRendererSha256 = null;
       let liveMainHookBundleSha256 = null;
       const hasMainHookEntry = Boolean(activeManifest.entry && activeManifest.entry.mainHookScript);
-      if (hasMainHookEntry && pluginsRootDir && isRegularNonSymlinkDir(pluginsRootDir)) {
-        const mhRoot = path.join(pluginsRootDir, pluginId);
-        if (isRegularNonSymlinkDir(mhRoot)) {
-          try {
-            const realPluginsRoot = fs.realpathSync(pluginsRootDir);
-            const realMhRoot = fs.realpathSync(mhRoot);
-            const relMh = path.relative(realPluginsRoot, realMhRoot);
-            if (relMh && !relMh.startsWith('..') && !path.isAbsolute(relMh) && !relMh.includes(path.sep)) {
-              liveMainHookBundleSha256 = snapshotPluginBundleInMemory(realMhRoot).bundleSha256;
-            }
-          } catch (_mhErr) {
-            liveMainHookBundleSha256 = null;
-          }
+      const pluginDirInfo = inspectContainedPluginDir(pluginsRootDir, pluginId);
+      const safePluginRoot = pluginDirInfo.ok ? pluginDirInfo.dir : null;
+      if (hasMainHookEntry && safePluginRoot) {
+        try {
+          liveMainHookBundleSha256 = snapshotPluginBundleInMemory(safePluginRoot).bundleSha256;
+        } catch (_mhErr) {
+          liveMainHookBundleSha256 = null;
         }
       }
       const candidateAddon = desktopActive || remoteActiveById.get(pluginId) || null;
+      const fallbackRendererScript =
+        safePluginRoot && activeManifest && activeManifest.entry && activeManifest.entry.rendererScript
+          ? resolveContainedChildFile(safePluginRoot, String(activeManifest.entry.rendererScript).replace(/^\.\//, ''))
+          : null;
       const rendererScript =
         (candidateAddon && candidateAddon.resolvedEntries ? candidateAddon.resolvedEntries.rendererScript : null) ||
-        (pluginsRootDir &&
-        isRegularNonSymlinkDir(pluginsRootDir) &&
-        activeManifest &&
-        activeManifest.entry &&
-        activeManifest.entry.rendererScript
-          ? resolveSafeChildPath(
-              path.join(pluginsRootDir, pluginId),
-              String(activeManifest.entry.rendererScript).replace(/^\.\//, '')
-            )
-          : null);
+        fallbackRendererScript;
       if (trustLevel === 'trusted') {
         if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
           const verified = readVerifiedRendererScript(rendererScript, activeManifest, policy, {
@@ -1466,26 +1494,11 @@ function createHostAdminService({
     if (activeManifest.__invalidJson) {
       return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON', pluginId: cleanId, state: getState() };
     }
-    if (!pluginsRootDir || !isRegularNonSymlinkDir(pluginsRootDir)) {
-      return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId: cleanId, state: getState() };
+    const pluginDirInfo = inspectContainedPluginDir(pluginsRootDir, cleanId);
+    if (!pluginDirInfo.ok) {
+      return { ok: false, reason: pluginDirInfo.reason, pluginId: cleanId, state: getState() };
     }
-
-    const pluginRoot = path.join(pluginsRootDir, cleanId);
-    if (!isRegularNonSymlinkDir(pluginRoot)) {
-      return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId: cleanId, state: getState() };
-    }
-    let realPluginsRoot;
-    let realPluginRoot;
-    try {
-      realPluginsRoot = fs.realpathSync(pluginsRootDir);
-      realPluginRoot = fs.realpathSync(pluginRoot);
-    } catch (_err) {
-      return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', pluginId: cleanId, state: getState() };
-    }
-    const relPlugin = path.relative(realPluginsRoot, realPluginRoot);
-    if (!relPlugin || relPlugin.startsWith('..') || path.isAbsolute(relPlugin) || relPlugin.includes(path.sep)) {
-      return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPE', pluginId: cleanId, state: getState() };
-    }
+    const realPluginRoot = pluginDirInfo.dir;
 
     const entry = activeManifest.entry && typeof activeManifest.entry === 'object' ? activeManifest.entry : {};
     let rendererSha256 = null;

@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v3.10.3](RELEASE_NOTES_v3.10.3.md) | 2026-12-07 | End-to-end host & SDK plugin directory confinement, linear-time regex safety, ES2023+ context-sensitive fallback parser parity, sound static verification, quickstart alignment, and deterministic E2E synchronization |
 | [v3.10.2](RELEASE_NOTES_v3.10.2.md) | 2026-12-06 | Transactional loopback port-lease cleanup rollback, strict main-process & SDK directory confinement, and unified ES2023+ ESTree static verification across Acorn and zero-dependency fallback modes |
 | [v3.10.1](RELEASE_NOTES_v3.10.1.md) | 2026-12-06 | Isolate in-place plugin update staging outside `plugins/` to prevent `config.json` auto-disablement, and fix disabled-addon labels and `AddonManifest.v3` `configBridge` badges |
 | [v3.10.0](RELEASE_NOTES_v3.10.0.md) | 2026-12-06 | Declarative single-server MCP refresh scope action (`refresh-server`) across Desktop IPC, compact thin shims, Remote Host Bridge, and `@extenra/sdk` test host |

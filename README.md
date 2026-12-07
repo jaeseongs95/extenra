@@ -78,8 +78,8 @@ node ./bin/addon-host.js --upgrade
 ### 3. Scaffold and validate your first `AddonManifest.v3` plugin
 
 ```bash
-node ./packages/sdk/bin/extenra-addon.js init my-first-addon
-node ./packages/sdk/bin/extenra-addon.js check ./my-first-addon
+node ./packages/sdk/bin/ag-addon.js init my-first-addon
+node ./packages/sdk/bin/ag-addon.js check ./my-first-addon
 ```
 
 To build a deterministic host-only Remote Web verification bundle:
