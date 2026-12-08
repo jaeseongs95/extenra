@@ -106,7 +106,7 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{8,512})/gi;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]{0,502}|[^\s"',;}\])]{8,512})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
   /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){4,512})/gi;
 

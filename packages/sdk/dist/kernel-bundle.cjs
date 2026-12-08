@@ -689,6 +689,7 @@ const FORBIDDEN_REQUEST_HEADERS = _ObjectFreeze([
 const FORBIDDEN_REQUEST_HEADER_SET = new _Set(FORBIDDEN_REQUEST_HEADERS);
 
 const ALLOWED_METHODS = new _Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const STRICT_URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*$/;
 
 /**
  * Strict Pre-Parse URL syntax gate that rejects control characters (including `\\t`/`\\r`/`\\n`
@@ -733,6 +734,10 @@ function validateRawUrlSyntax(
   const schemeEnd = _StringIndexOf(trimmed, '://');
   if (schemeEnd <= 0) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  const rawScheme = _StringSlice(trimmed, 0, schemeEnd);
+  if (!_RegExpTest(STRICT_URL_SCHEME_RE, rawScheme)) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
   }
   const authStart = schemeEnd + 3;
   if (authStart >= trimmed.length) {
@@ -1309,7 +1314,7 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{8,512})/gi;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]{0,502}|[^\s"',;}\])]{8,512})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
   /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){4,512})/gi;
 
@@ -2558,7 +2563,7 @@ for (let i = 0; i < SENSITIVE_KEY_LIST.length; i += 1) {
   SENSITIVE_KEY_MAP[SENSITIVE_KEY_LIST[i]] = true;
 }
 
-const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{4,512})/gi;
+const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\][^\s"',;}\])]{0,502}|[^\s"',;}\])]{4,512})/gi;
 const HEADER_SECRET_RE =
   /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]{1,512})/gi;
 const QUERY_SECRET_RE =
@@ -2566,7 +2571,7 @@ const QUERY_SECRET_RE =
 const KV_QUOTED_RE =
   /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)')([ \t]*[:=][ \t]*)("[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')/gi;
 const KV_UNQUOTED_RE =
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\]|[^\s&;,"'<>}\])]{4,512})/gi;
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\][^\s&;,"'<>}\])]{0,502}|[^\s&;,"'<>}\])]{4,512})/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/g;
 const KNOWN_TOKEN_PREFIX_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
@@ -15928,14 +15933,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     };
 
     function cloneWithMissingDiagnostics(res, includeHostRefresh = false) {
-      const needsDiag = res.ok === false && !_ObjectHasOwn(res, 'diagnostic');
+      const needsDiag = res.ok === false && (!_ObjectHasOwn(res, 'diagnostic') || !res.diagnostic);
       const needsRefreshDiag =
         includeHostRefresh &&
         res.ok === false &&
         res.hostRefreshed === false &&
         typeof res.hostRefreshReason === 'string' &&
         res.hostRefreshReason.length > 0 &&
-        !_ObjectHasOwn(res, 'hostRefreshDiagnostic');
+        (!_ObjectHasOwn(res, 'hostRefreshDiagnostic') || !res.hostRefreshDiagnostic);
       if (!needsDiag && !needsRefreshDiag) {
         return deepFreezeClone(res);
       }

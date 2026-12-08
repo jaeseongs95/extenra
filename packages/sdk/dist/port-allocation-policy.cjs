@@ -101,6 +101,7 @@ const FORBIDDEN_REQUEST_HEADERS = _ObjectFreeze([
 const FORBIDDEN_REQUEST_HEADER_SET = new _Set(FORBIDDEN_REQUEST_HEADERS);
 
 const ALLOWED_METHODS = new _Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const STRICT_URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*$/;
 
 /**
  * Strict Pre-Parse URL syntax gate that rejects control characters (including `\\t`/`\\r`/`\\n`
@@ -145,6 +146,10 @@ function validateRawUrlSyntax(
   const schemeEnd = _StringIndexOf(trimmed, '://');
   if (schemeEnd <= 0) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  const rawScheme = _StringSlice(trimmed, 0, schemeEnd);
+  if (!_RegExpTest(STRICT_URL_SCHEME_RE, rawScheme)) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
   }
   const authStart = schemeEnd + 3;
   if (authStart >= trimmed.length) {

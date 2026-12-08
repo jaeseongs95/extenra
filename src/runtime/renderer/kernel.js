@@ -781,14 +781,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     };
 
     function cloneWithMissingDiagnostics(res, includeHostRefresh = false) {
-      const needsDiag = res.ok === false && !_ObjectHasOwn(res, 'diagnostic');
+      const needsDiag = res.ok === false && (!_ObjectHasOwn(res, 'diagnostic') || !res.diagnostic);
       const needsRefreshDiag =
         includeHostRefresh &&
         res.ok === false &&
         res.hostRefreshed === false &&
         typeof res.hostRefreshReason === 'string' &&
         res.hostRefreshReason.length > 0 &&
-        !_ObjectHasOwn(res, 'hostRefreshDiagnostic');
+        (!_ObjectHasOwn(res, 'hostRefreshDiagnostic') || !res.hostRefreshDiagnostic);
       if (!needsDiag && !needsRefreshDiag) {
         return deepFreezeClone(res);
       }

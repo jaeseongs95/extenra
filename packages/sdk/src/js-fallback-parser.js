@@ -525,11 +525,16 @@ function assertNoForbiddenArrowParamExpr(node, asyncFlag) {
   if (asyncFlag && type === 'Identifier' && node.name === 'await') {
     throw new SyntaxError("Cannot use 'await' as identifier inside an async function");
   }
-  // Do not descend into nested functions/arrows/classes which establish their own yield/await context.
+  // Do not descend into nested functions/classes which establish their own yield/await context.
+  // For nested ArrowFunctionExpression, its parameter list still inherits the enclosing async/generator context
+  // while its body establishes a new context.
+  if (type === 'ArrowFunctionExpression') {
+    assertNoForbiddenArrowParamExpr(node.params, asyncFlag);
+    return;
+  }
   if (
     type === 'FunctionExpression' ||
     type === 'FunctionDeclaration' ||
-    type === 'ArrowFunctionExpression' ||
     type === 'ClassExpression'
   ) {
     return;
@@ -591,7 +596,32 @@ function exprToPattern(node, allowMember = true, parenthesizedNodes = null, trai
   if (!allowMember && parenthesizedNodes && parenthesizedNodes.has(node)) {
     throw new SyntaxError('Parenthesized pattern');
   }
-  if (node.type === 'Identifier' || node.type === 'RestElement') return node;
+  if (node.type === 'Identifier') return node;
+  if (node.type === 'RestElement') {
+    return {
+      type: 'RestElement',
+      argument: exprToPattern(node.argument, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes),
+    };
+  }
+  if (node.type === 'ArrayPattern') {
+    return {
+      type: 'ArrayPattern',
+      elements: node.elements.map((el) =>
+        el ? exprToPattern(el, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes) : null
+      ),
+    };
+  }
+  if (node.type === 'ObjectPattern') {
+    return {
+      type: 'ObjectPattern',
+      properties: node.properties.map((p) => {
+        if (p.type === 'RestElement') {
+          return exprToPattern(p, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
+        }
+        return { ...p, value: exprToPattern(p.value, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes) };
+      }),
+    };
+  }
   if (node.type === 'MemberExpression') {
     if (!allowMember) throw new SyntaxError('Invalid arrow function parameter');
     return node;

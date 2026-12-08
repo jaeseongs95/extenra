@@ -1350,15 +1350,15 @@ function createRemoteBridgeServer({
 
       const onStartupError = (err) => {
         const rawMsg = err && err.message ? err.message : String(err);
-        lastError = rawMsg;
-        recordDiag('warn', 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
-        try {
-          nextServer.close();
-        } catch (_closeErr) {}
         const safeReason =
           err && typeof err.message === 'string' && isStrictDiagnosticCode(err.message.trim())
             ? err.message.trim()
             : 'ERR_REMOTE_BRIDGE_LISTEN_FAILED';
+        lastError = safeReason;
+        recordDiag('warn', 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
+        try {
+          nextServer.close();
+        } catch (_closeErr) {}
         resolve({
           ok: false,
           reason: safeReason,
@@ -1370,8 +1370,13 @@ function createRemoteBridgeServer({
       nextServer.listen(config.port, config.bindHost, () => {
         nextServer.removeListener('error', onStartupError);
         nextServer.on('error', (err) => {
-          lastError = err && err.message ? err.message : String(err);
-          recordDiag('warn', 'REMOTE_BRIDGE_SERVER_ERR', lastError);
+          const rawMsg = err && err.message ? err.message : String(err);
+          const safeReason =
+            err && typeof err.message === 'string' && isStrictDiagnosticCode(err.message.trim())
+              ? err.message.trim()
+              : 'ERR_REMOTE_BRIDGE_SERVER_ERROR';
+          lastError = safeReason;
+          recordDiag('warn', 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
         });
         const addr = nextServer.address();
         server = nextServer;

@@ -2305,10 +2305,12 @@ function evalBinaryAddStrings(binNode, state, depth) {
   const rStr = evalStaticStringCandidates(binNode.right, state, depth + 1);
   const lArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.left, state, depth + 1), []);
   const rArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.right, state, depth + 1), []);
-  if (lStr.length === 0 && rStr.length === 0 && lArr.length === 0 && rArr.length === 0) return [];
+  const lReg = collectRegexToStringsFromNode(binNode.left, state, depth + 1);
+  const rReg = collectRegexToStringsFromNode(binNode.right, state, depth + 1);
+  if (lStr.length === 0 && rStr.length === 0 && lArr.length === 0 && rArr.length === 0 && lReg.length === 0 && rReg.length === 0) return [];
   const lNum = evalStaticNumberCandidates(binNode.left, state, depth + 1).map(String);
   const rNum = evalStaticNumberCandidates(binNode.right, state, depth + 1).map(String);
-  return combineCandidateLists(dedupeStrings([...lStr, ...lArr, ...lNum]), dedupeStrings([...rStr, ...rArr, ...rNum]));
+  return combineCandidateLists(dedupeStrings([...lStr, ...lArr, ...lReg, ...lNum]), dedupeStrings([...rStr, ...rArr, ...rReg, ...rNum]));
 }
 
 function evalCoercibleStringCandidates(node, state, depth, { includeNumbers = false } = {}) {

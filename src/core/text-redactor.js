@@ -76,7 +76,7 @@ for (let i = 0; i < SENSITIVE_KEY_LIST.length; i += 1) {
   SENSITIVE_KEY_MAP[SENSITIVE_KEY_LIST[i]] = true;
 }
 
-const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{4,512})/gi;
+const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\][^\s"',;}\])]{0,502}|[^\s"',;}\])]{4,512})/gi;
 const HEADER_SECRET_RE =
   /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]{1,512})/gi;
 const QUERY_SECRET_RE =
@@ -84,7 +84,7 @@ const QUERY_SECRET_RE =
 const KV_QUOTED_RE =
   /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)')([ \t]*[:=][ \t]*)("[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')/gi;
 const KV_UNQUOTED_RE =
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\]|[^\s&;,"'<>}\])]{4,512})/gi;
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\][^\s&;,"'<>}\])]{0,502}|[^\s&;,"'<>}\])]{4,512})/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/g;
 const KNOWN_TOKEN_PREFIX_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;

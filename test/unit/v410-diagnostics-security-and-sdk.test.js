@@ -1065,6 +1065,7 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
   const origSetHas = Set.prototype.has;
   const origGlobalUrl = globalThis.URL;
   const origStrSplit = String.prototype.split;
+  const origRegExpSplit = RegExp.prototype[Symbol.split];
   const origStrIndexOf = String.prototype.indexOf;
   const origStrSlice = String.prototype.slice;
   const origStrTrim = String.prototype.trim;
@@ -1082,13 +1083,17 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     }
   };
   String.prototype.split = () => ['Location: https://evil.example'];
+  RegExp.prototype[Symbol.split] = () => ['Location: https://evil.example'];
   String.prototype.indexOf = () => -1;
   String.prototype.slice = () => 'tampered';
   String.prototype.trim = () => 'tampered';
+  const { hasDangerousProtoKey } = require('../../src/adapters/remote-web/remote-host-transport');
+  let protoCheckTampered = false;
   let manualRedirRes;
   let autoRedirRes;
   let autoManualHdrRes;
   try {
+    protoCheckTampered = hasDangerousProtoKey(JSON.parse('{"a":{"__proto__":{"polluted":1}}}'));
     redirectMode = 'manual-302';
     manualRedirRes = await bridge.port.netFetch('redir-addon', 'https://api.a.example/start', {
       headers: {
@@ -1114,10 +1119,12 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     Set.prototype.has = origSetHas;
     globalThis.URL = origGlobalUrl;
     String.prototype.split = origStrSplit;
+    RegExp.prototype[Symbol.split] = origRegExpSplit;
     String.prototype.indexOf = origStrIndexOf;
     String.prototype.slice = origStrSlice;
     String.prototype.trim = origStrTrim;
   }
+  assert.equal(protoCheckTampered, true, 'hasDangerousProtoKey must resist Set.prototype.has tampering');
   assert.equal(manualRedirRes.ok, true);
   assert.equal(seenReqs.length, 4);
   assert.equal(seenReqs[0].headers.Authorization, 'Bearer super-secret-value');
@@ -1232,6 +1239,9 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     'el[String(/innerHTML/).slice(1, -1)] = x;',
     'const rx2 = /innerHTML/i; el[rx2.toString().slice(1, -2)] = x;',
     'el[String(new RegExp("innerHTML")).slice(1, -1)] = x;',
+    'el[("" + /innerHTML/).slice(1, -1)] = x;',
+    'el[(/innerHTML/ + "").slice(1, -1)] = x;',
+    'const rx3 = /innerHTML/; el[("" + rx3).slice(1, -1)] = x;',
   ];
   for (const code of bypassVectors) {
     const acornRes = scanUnsafeSinksAst(code, { forceFallback: false });
@@ -1278,6 +1288,13 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     'async (await) => a;',
     'async (a = obj[await 1]) => a;',
     'const f = async (a = async (b = await 1) => b) => a;',
+    'async (x = (y = await) => y) => x;',
+    'async (x = (await) => 1) => x;',
+    'function* g() { return (x = (y = yield) => y) => x; }',
+    'function* g() { return (x = (yield) => 1) => x; }',
+    '([obj.x] = [1]) => 1;',
+    '({ a: obj.x } = {}) => 1;',
+    '([...obj.x] = []) => 1;',
     'const f = (...a,) => a;',
     'const f = (...a = 1) => a;',
     'const f = ([...a,]) => a;',
@@ -1303,6 +1320,11 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     'const f = async (a = () => { let await = 1; return await; }) => a;',
     'const f = async (a = () => await) => a;',
     'const f = async (a = (b = async () => await 1) => b) => a;',
+    'function* g() { return (x = () => yield) => x; }',
+    '({ a } = {}) => a;',
+    '([a] = [1]) => a;',
+    '([...a] = []) => a;',
+    '({...a} = {}) => a;',
     'const x = [...a,];',
     'const y = {...a,};',
   ];
@@ -1564,13 +1586,16 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
     globalThis.Boolean = origBool;
   }
 
-  // 3. URL extra leading slashes & IANA reserved 0000::/8 IPv6
+  // 3. URL scheme/slash spoofing & IANA reserved 0000::/8 IPv6
   for (const badSlashUrl of [
     'https:///@example.com/a',
     'https://///@example.com/a',
     'https:///user:pass@example.com/a',
     'https:///example.com/a',
     'https://',
+    'https:example.com/admin;bypass=1/a://b',
+    'https:/example.com/admin;bypass=1/a://b',
+    'https:@example.com/a://b',
   ]) {
     assert.equal(validateRawUrlSyntax(badSlashUrl).ok, false, `Must reject malformed slash URL: ${badSlashUrl}`);
     assert.equal(
@@ -1593,6 +1618,28 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
     true,
     'Sentinel prefix before real Bearer secret must be detected'
   );
+  assert.equal(
+    findPlaintextSecretInObject({ note: 'Bearer [REDACTED]my-real-secret-token-12345' }).found,
+    true,
+    'Adjacent [REDACTED]-prefixed Bearer secret must be detected'
+  );
+  assert.equal(
+    findPlaintextSecretInObject({ note: 'Basic [REDACTED]dXNlcjpwYXNz' }).found,
+    true,
+    'Adjacent [REDACTED]-prefixed Basic secret must be detected'
+  );
+  assert.equal(
+    redactSensitiveText('Bearer [REDACTED]my-real-secret-token-12345'),
+    'Bearer [REDACTED]',
+    'Adjacent [REDACTED]-prefixed Bearer secret must be redacted'
+  );
+  assert.equal(
+    redactSensitiveText('token=[REDACTED]my-real-secret-token-12345'),
+    'token=[REDACTED]',
+    'Adjacent [REDACTED]-prefixed unquoted KV secret must be redacted'
+  );
+  assert.equal(redactSensitiveText('Bearer [REDACTED], retry'), 'Bearer [REDACTED], retry');
+  assert.equal(redactSensitiveText('token=[REDACTED]'), 'token=[REDACTED]');
   assert.equal(
     findPlaintextSecretInObject({ url: 'https://api.example.com?token=REDACTED&api_key=real_secret_value_12345' }).found,
     true,
@@ -1787,6 +1834,7 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
     assert.equal(clashRes.ok, false);
     assert.equal(clashRes.reason, 'ERR_REMOTE_BRIDGE_LISTEN_FAILED');
     assert.equal(clashRes.diagnostic.code, 'ERR_REMOTE_BRIDGE_LISTEN_FAILED');
+    assert.equal(clashRes.status.error, 'ERR_REMOTE_BRIDGE_LISTEN_FAILED', 'status.error must not echo raw EADDRINUSE message');
   } finally {
     if (conflictSrv) await conflictSrv.stop();
     await bridgeSrv.stop();

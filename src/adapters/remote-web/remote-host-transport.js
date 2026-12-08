@@ -38,28 +38,73 @@ function attachTransportDiagnostic(obj, httpStatus = null) {
   return out;
 }
 
+const _FunctionCall = Function.prototype.call;
+const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
+const _ArrayIsArray = Array.isArray;
+const _JsonParse = JSON.parse;
+const _Set = Set;
+const _SetHas = _FunctionCall.bind(Set.prototype.has);
+const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DANGEROUS_KEYS = new _Set();
+_SetAdd(DANGEROUS_KEYS, '__proto__');
+_SetAdd(DANGEROUS_KEYS, 'constructor');
+_SetAdd(DANGEROUS_KEYS, 'prototype');
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function pushOwnSlot(arr, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(arr, arr.length, desc);
+}
 
 function hasDangerousProtoKey(value) {
   if (!value || typeof value !== 'object') return false;
-  const stack = [value];
-  const seen = new Set();
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
-    seen.add(cur);
-    if (Array.isArray(cur)) {
+  const stack = [];
+  pushOwnSlot(stack, value);
+  let sp = 1;
+  const seen = new _Set();
+  while (sp > 0) {
+    sp -= 1;
+    const cur = _ObjectHasOwn(stack, sp) ? stack[sp] : null;
+    if (!cur || typeof cur !== 'object' || _SetHas(seen, cur)) continue;
+    _SetAdd(seen, cur);
+    if (_ArrayIsArray(cur)) {
       for (let i = 0; i < cur.length; i += 1) {
-        if (cur[i] && typeof cur[i] === 'object') stack.push(cur[i]);
+        if (!_ObjectHasOwn(cur, i)) continue;
+        const item = cur[i];
+        if (item && typeof item === 'object') {
+          const desc = _ObjectCreate(null);
+          desc.value = item;
+          desc.enumerable = true;
+          desc.writable = true;
+          desc.configurable = true;
+          _ObjectDefineProperty(stack, sp, desc);
+          sp += 1;
+        }
       }
     } else {
-      const keys = Object.keys(cur);
+      const keys = _ObjectKeys(cur);
       for (let i = 0; i < keys.length; i += 1) {
-        if (DANGEROUS_KEYS.has(keys[i])) return true;
-        const v = cur[keys[i]];
-        if (v && typeof v === 'object') stack.push(v);
+        const key = keys[i];
+        if (_SetHas(DANGEROUS_KEYS, key)) return true;
+        const v = _ObjectHasOwn(cur, key) ? cur[key] : undefined;
+        if (v && typeof v === 'object') {
+          const desc = _ObjectCreate(null);
+          desc.value = v;
+          desc.enumerable = true;
+          desc.writable = true;
+          desc.configurable = true;
+          _ObjectDefineProperty(stack, sp, desc);
+          sp += 1;
+        }
       }
     }
   }
@@ -69,8 +114,8 @@ function hasDangerousProtoKey(value) {
 function parseSafeJsonObject(raw) {
   if (typeof raw !== 'string') return null;
   try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const parsed = _JsonParse(raw);
+    if (!parsed || typeof parsed !== 'object' || _ArrayIsArray(parsed)) return null;
     if (hasDangerousProtoKey(parsed)) return null;
     return parsed;
   } catch (_err) {

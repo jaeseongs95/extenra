@@ -71,6 +71,7 @@ const _SetAdd = _FunctionCall.bind(Set.prototype.add);
 const _ArrayIsArray = Array.isArray;
 const _ArraySlice = _FunctionCall.bind(Array.prototype.slice);
 const _ArraySort = _FunctionCall.bind(Array.prototype.sort);
+const _JsonParse = JSON.parse;
 const _String = String;
 const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
 const _StringSplit = _FunctionCall.bind(String.prototype.split);
@@ -160,14 +161,14 @@ function parseSafeJsonObject(rawJson) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(rawJson);
+    parsed = _JsonParse(rawJson);
   } catch (_err) {
     return { ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', data: null };
   }
   if (hasDangerousProtoKey(parsed)) {
     return { ok: false, reason: 'ERR_SETTINGS_UNSAFE_PROTO_KEY', data: null };
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!parsed || typeof parsed !== 'object' || _ArrayIsArray(parsed)) {
     return { ok: false, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', data: null };
   }
   return { ok: true, reason: null, data: parsed };
@@ -1097,7 +1098,7 @@ function createRemoteHostBridge({
   function extractResponseHeaderValue(rawHeaders, headerName) {
     if (typeof rawHeaders !== 'string' || !rawHeaders) return null;
     const target = _StringToLowerCase(_String(headerName || ''));
-    const lines = _StringSplit(rawHeaders, /\r?\n/);
+    const lines = _StringSplit(rawHeaders, '\n');
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const idx = _StringIndexOf(line, ':');
