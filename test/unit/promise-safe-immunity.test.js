@@ -393,7 +393,7 @@ test('TC-D0013-03: direct src/runtime/renderer/promise-safe.js and kernel.js cov
   assert.equal(await k.hardenPromise(Promise.resolve('hardened')), 'hardened');
 });
 
-test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/Symbol.toStringTag/thenable/Object.prototype.then live bypasses', async () => {
+test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.toStringTag/thenable/Object.prototype.then live bypasses', async () => {
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);
   process.on('unhandledRejection', onUnhandled);
@@ -784,7 +784,7 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
   }
 });
 
-test('TC-D0013-R3-COV: promise-safe edge paths (recursion depth cap, frozen null-proto & subclass species, custom proto thenable, throwing getter, and storage/host-settings-ui/remote-bridge sync throws)', async () => {
+test('TC-PROMISE-SAFE-COV: promise-safe edge paths (recursion depth cap, frozen null-proto & subclass species, custom proto thenable, throwing getter, and storage/host-settings-ui/remote-bridge sync throws)', async () => {
   const ps = require('../../src/runtime/renderer/promise-safe');
   const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
   const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');

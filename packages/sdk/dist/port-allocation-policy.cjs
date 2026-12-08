@@ -55,17 +55,10 @@ const ACCESS_MODES = freezeEnum({
 });
 
 const SLOT_KINDS = freezeEnum({
-  TITLE_BAR: 'title-bar',
   SIDEBAR: 'sidebar',
   OVERVIEW_PANE: 'overview-pane',
   STATUS_BAR: 'status-bar',
-  COMPOSER_TOOLBAR: 'composer-toolbar',
   SETTINGS_PANE: 'settings-pane',
-  PAGE_SECTION: 'page-section',
-  AUX_PANE: 'aux-pane',
-  MODAL: 'modal',
-  OVERLAY: 'overlay',
-  THEME: 'theme',
   DOCUMENT_TRANSFORM: 'document-transform',
   CUSTOM: 'custom',
 });
@@ -190,6 +183,17 @@ const LOCK_ERROR_CODES = freezeEnum({
   FS_ERROR: 'ERR_LOCK_FS_ERROR',
 });
 
+const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
+  UNSAFE_PATH: 'UNSAFE_PATH',
+  TOO_LARGE: 'TOO_LARGE',
+  ENOENT: 'ENOENT',
+  SYMLINK: 'SYMLINK',
+  NOT_REGULAR: 'NOT_REGULAR',
+  HARDLINK: 'HARDLINK',
+  READ_FAILED: 'READ_FAILED',
+  STAT_FAILED: 'STAT_FAILED',
+});
+
 const CORE_ERROR_CODES = freezeEnum({
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
@@ -208,9 +212,18 @@ const CORE_ERROR_CODES = freezeEnum({
   NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
   NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
   NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
+  NET_CONNECTION_REFUSED: 'ERR_NET_CONNECTION_REFUSED',
+  NET_CONNECTION_RESET: 'ERR_NET_CONNECTION_RESET',
+  NET_DNS_RESOLUTION_FAILED: 'ERR_NET_DNS_RESOLUTION_FAILED',
+  NET_TIMEOUT: 'ERR_NET_TIMEOUT',
+  NET_REQUEST_FAILED: 'ERR_NET_REQUEST_FAILED',
+  NET_ABORTED: 'ERR_NET_ABORTED',
   RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
   RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
   SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
+  SETTINGS_UNSAFE_PROTO_KEY: 'ERR_SETTINGS_UNSAFE_PROTO_KEY',
+  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
   FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
   FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
   FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
@@ -241,6 +254,7 @@ module.exports = _ObjectFreeze({
   UPDATE_CHANNELS,
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
 });
 
@@ -489,14 +503,20 @@ function normalizeHostName(raw) {
   return s;
 }
 
-function isForbiddenHostMatch(host, forbiddenHosts = []) {
+const MAX_FORBIDDEN_HOSTS = 256;
+
+function isForbiddenHostMatch(host, forbiddenHosts) {
   if (!host) return true;
   if (host === 'localhost') return true;
   for (let i = 0; i < FORBIDDEN_INTERNAL_SUFFIXES.length; i += 1) {
     if (_StringEndsWith(host, FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
   }
   if (_ArrayIsArray(forbiddenHosts)) {
+    if (forbiddenHosts.length > MAX_FORBIDDEN_HOSTS) {
+      return true;
+    }
     for (let i = 0; i < forbiddenHosts.length; i += 1) {
+      if (!_ObjectHasOwn(forbiddenHosts, i)) continue;
       const f = normalizeHostName(forbiddenHosts[i]);
       if (!f) continue;
       if (host === f || _StringEndsWith(host, `.${f}`)) return true;

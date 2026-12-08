@@ -26,6 +26,7 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
 
@@ -63,6 +64,13 @@ function isInsideDir(candidate, baseDir, platform) {
   return isRelInside(path.relative(b2, c2));
 }
 
+/**
+ * Checks whether valid external node binary.
+ *
+ * @param {string} nodePath
+ * @param {{ appExecutablePath?: unknown, asarPath?: unknown, platform?: unknown, electronExecPath?: unknown | null }} options
+ * @returns {boolean}
+ */
 function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, platform, electronExecPath = null }) {
   if (typeof nodePath !== 'string' || !nodePath.trim() || isUnsafePlatformPath(nodePath) || !path.isAbsolute(nodePath)) {
     return false;
@@ -115,10 +123,9 @@ function readHostCliMeta(hostDataDir) {
     const dirStat = lstatSafeNoFollow(hostDataDir);
     if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
     const metaPath = path.join(hostDataDir, HOST_CLI_META_FILENAME);
-    if (isUnsafePlatformPath(metaPath) || hasUnsafeAncestorDirectory(metaPath)) return null;
-    const lstat = lstatSafeNoFollow(metaPath);
-    if (!lstat || lstat.isSymbolicLink() || !lstat.isFile()) return null;
-    const parsed = parseSafeJson(fs.readFileSync(metaPath, 'utf8'));
+    const readRes = readFileBoundedNoFollowSync(metaPath, { maxBytes: 256 * 1024, encoding: 'utf8' });
+    if (!readRes.ok || typeof readRes.text !== 'string') return null;
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     return parsed;
   } catch (_err) {
@@ -166,6 +173,15 @@ function unlinkRegularFileSafe(filePath) {
   } catch (_rmErr) {}
 }
 
+/**
+ * Waits until for ack file sync.
+ *
+ * @param {string} ackFilePath
+ * @param {number} timeoutMs
+ * @param {Function} [sleepFn]
+ * @param {boolean | null} [isAbortedFn]
+ * @returns {boolean}
+ */
 function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, isAbortedFn = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
@@ -173,11 +189,9 @@ function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, 
       return false;
     }
     try {
-      if (isSafeRegularFile(ackFilePath)) {
-        const content = fs.readFileSync(ackFilePath, 'utf8');
-        if (typeof content === 'string' && content.startsWith('READY:')) {
-          return true;
-        }
+      const ackRead = readFileBoundedNoFollowSync(ackFilePath, { maxBytes: 16 * 1024, encoding: 'utf8' });
+      if (ackRead.ok && typeof ackRead.text === 'string' && ackRead.text.startsWith('READY:')) {
+        return true;
       }
     } catch (_err) {}
     const remaining = deadline - Date.now();
@@ -198,6 +212,12 @@ function matchesUpdaterCacheKey(cacheKey, updaterModule, platform) {
   return normKey.includes(`${marker}/`) || normKey.endsWith(marker) || normKey.endsWith(`${marker}.js`);
 }
 
+/**
+ * Creates and returns a configured update survival hook instance.
+ *
+ * @param {{ updateSurvival?: unknown | null, hostDataDir?: unknown | null, platform?: unknown, moduleApi?: unknown, spawnFn?: unknown, sleepSyncFn?: unknown, recordDiag?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createUpdateSurvivalHook({
   updateSurvival = null,
   hostDataDir = null,

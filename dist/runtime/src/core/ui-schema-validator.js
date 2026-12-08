@@ -60,11 +60,13 @@ const ALLOWED_UI_NODE_TYPES = _ObjectFreeze([
 ]);
 
 const ALLOWED_UI_NODE_TYPE_SET = new _Set(ALLOWED_UI_NODE_TYPES);
-const CONTAINER_NODE_TYPES = new _Set([UI_NODE_TYPE.STACK, UI_NODE_TYPE.ROW, UI_NODE_TYPE.SECTION]);
+const CONTAINER_NODE_TYPE_LIST = _ObjectFreeze([UI_NODE_TYPE.STACK, UI_NODE_TYPE.ROW, UI_NODE_TYPE.SECTION]);
+const CONTAINER_NODE_TYPES = new _Set(CONTAINER_NODE_TYPE_LIST);
 const MAX_TREE_DEPTH = 12;
 const MAX_TREE_NODES = 256;
 const MAX_CONDITION_DEPTH = 4;
 const MAX_CONDITION_NODES = 256;
+const MAX_CONDITION_IN_ITEMS = 256;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
@@ -73,6 +75,7 @@ function ownProp(obj, key) {
 }
 
 function arrayIncludesSafe(list, val) {
+  if (list.length > MAX_CONDITION_IN_ITEMS) return false;
   for (let i = 0; i < list.length; i += 1) {
     if (!_ObjectHasOwn(list, i)) continue;
     const item = list[i];
@@ -178,8 +181,18 @@ function validateUiCondition(cond, depth, budget) {
   if (opsCount !== 1) {
     return { ok: false, reason: 'ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED' };
   }
-  if (hasIn && !_ArrayIsArray(cond.in)) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
+  if (hasIn) {
+    if (!_ArrayIsArray(cond.in)) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
+    }
+    if (cond.in.length > MAX_CONDITION_IN_ITEMS) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+    }
+    for (let i = 0; i < cond.in.length; i += 1) {
+      if (!_ObjectHasOwn(cond.in, i)) {
+        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      }
+    }
   }
   if (hasTruthy && typeof cond.truthy !== 'boolean') {
     return { ok: false, reason: 'ERR_UI_CONDITION_TRUTHY_MUST_BE_BOOLEAN' };
@@ -335,13 +348,22 @@ function validateUiTree(tree) {
   return { ok: true, nodeCount };
 }
 
-module.exports = {
+const uiSchemaValidatorExports = {
   ALLOWED_UI_NODE_TYPES,
-  CONTAINER_NODE_TYPES,
   MAX_TREE_DEPTH,
   MAX_TREE_NODES,
+  MAX_CONDITION_IN_ITEMS,
   readStateField,
   validateUiCondition,
   evaluateUiCondition,
   validateUiTree,
 };
+
+_ObjectDefineProperty(uiSchemaValidatorExports, 'CONTAINER_NODE_TYPES', {
+  enumerable: true,
+  get() {
+    return new _Set(CONTAINER_NODE_TYPE_LIST);
+  },
+});
+
+module.exports = uiSchemaValidatorExports;

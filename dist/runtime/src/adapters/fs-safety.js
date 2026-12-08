@@ -16,6 +16,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 
 const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|\\\?)/;
 const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
@@ -222,26 +223,36 @@ function makeBoundedReadFailure(kind, err = undefined) {
 
 function validateBoundedReadInputs(filePath, maxBytes) {
   if (!filePath || typeof filePath !== 'string' || isUnsafePlatformPath(filePath)) {
-    return { failure: makeBoundedReadFailure('UNSAFE_PATH'), limit: 0 };
+    return { failure: makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH), limit: 0 };
   }
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
-    return { failure: makeBoundedReadFailure('TOO_LARGE'), limit: 0 };
+    return { failure: makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.TOO_LARGE), limit: 0 };
   }
   return { failure: null, limit: Math.floor(maxBytes) };
 }
 
 function classifyPreStatFailure(preStat) {
-  if (!preStat) return makeBoundedReadFailure('ENOENT');
-  if (typeof preStat.isSymbolicLink === 'function' && preStat.isSymbolicLink()) return makeBoundedReadFailure('SYMLINK');
-  if (typeof preStat.isFile === 'function' && !preStat.isFile()) return makeBoundedReadFailure('NOT_REGULAR');
-  if (typeof preStat.nlink === 'number' && preStat.nlink > 1) return makeBoundedReadFailure('HARDLINK');
+  if (!preStat) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.ENOENT);
+  if (typeof preStat.isSymbolicLink === 'function' && preStat.isSymbolicLink()) {
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
+  }
+  if (typeof preStat.isFile === 'function' && !preStat.isFile()) {
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR);
+  }
+  if (typeof preStat.nlink === 'number' && preStat.nlink > 1) {
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.HARDLINK);
+  }
   return null;
 }
 
 function classifyOpenedStatFailure(preStat, st, limit) {
-  if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) return makeBoundedReadFailure('SYMLINK');
-  if (!st.isFile()) return makeBoundedReadFailure('NOT_REGULAR');
-  if (typeof st.nlink === 'number' && st.nlink > 1) return makeBoundedReadFailure('HARDLINK');
+  if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
+  }
+  if (!st.isFile()) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR);
+  if (typeof st.nlink === 'number' && st.nlink > 1) {
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.HARDLINK);
+  }
   if (
     typeof preStat.ino === 'number' &&
     preStat.ino !== 0 &&
@@ -249,20 +260,20 @@ function classifyOpenedStatFailure(preStat, st, limit) {
     st.ino !== 0 &&
     preStat.ino !== st.ino
   ) {
-    return makeBoundedReadFailure('SYMLINK');
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
   }
-  if (st.size > limit) return makeBoundedReadFailure('TOO_LARGE');
+  if (st.size > limit) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.TOO_LARGE);
   return null;
 }
 
 function classifyOpenReadError(err) {
-  if (err && err.code === 'ENOENT') return makeBoundedReadFailure('ENOENT', err);
-  if (err && err.code === 'ELOOP') return makeBoundedReadFailure('SYMLINK', err);
-  return makeBoundedReadFailure('READ_FAILED', err);
+  if (err && err.code === 'ENOENT') return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.ENOENT, err);
+  if (err && err.code === 'ELOOP') return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK, err);
+  return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.READ_FAILED, err);
 }
 
 function makeBoundedReadSuccess(readBuf, total, limit, encoding, st) {
-  if (total > limit) return makeBoundedReadFailure('TOO_LARGE');
+  if (total > limit) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.TOO_LARGE);
   const buffer = readBuf.subarray(0, total);
   return { ok: true, kind: null, buffer, text: encoding ? buffer.toString(encoding) : null, stat: st };
 }
@@ -283,10 +294,12 @@ function readFileBoundedNoFollowSync(
   if (inputFailure) return inputFailure;
   let preStat = null;
   try {
-    if (hasUnsafeAncestorDirectory(filePath, { fsImpl, platform })) return makeBoundedReadFailure('SYMLINK');
+    if (hasUnsafeAncestorDirectory(filePath, { fsImpl, platform })) {
+      return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
+    }
     preStat = lstatSafeNoFollow(filePath, fsImpl);
   } catch (err) {
-    return makeBoundedReadFailure('STAT_FAILED', err);
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.STAT_FAILED, err);
   }
   const preFailure = classifyPreStatFailure(preStat);
   if (preFailure) return preFailure;

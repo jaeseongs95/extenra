@@ -20,7 +20,7 @@ const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/hos
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildDeterministicTarGz } = require('../../scripts/pack-runtime-release');
 
-test('TC-V382-I0021-A: detectManifestPermissionExpansion covers full schema keys (numeric loopback, configBridge scopeId/access, secrets, services, dom, events, storage, ui, uiSlots, isolation)', () => {
+test('TC-V382-01A: detectManifestPermissionExpansion covers full schema keys (numeric loopback, configBridge scopeId/access, secrets, services, dom, events, storage, ui, uiSlots, isolation)', () => {
   const base = {
     schemaVersion: 3,
     pluginId: 'v3-ext',
@@ -108,7 +108,7 @@ test('TC-V382-I0021-A: detectManifestPermissionExpansion covers full schema keys
   }
 });
 
-test('TC-V382-I0021-B: requestPluginSelfUpdate rejects trusted plugins unconditionally and hasActiveUserGesture resists Symbol.hasInstance spoofing', async () => {
+test('TC-V382-01B: requestPluginSelfUpdate rejects trusted plugins unconditionally and hasActiveUserGesture resists Symbol.hasInstance spoofing', async () => {
   // Symbol.hasInstance spoofing on browser constructors must not bypass hasActiveUserGesture
   const fakeFnCtor = function FakeCtor() {};
   const hadNav = Object.prototype.hasOwnProperty.call(globalThis, 'Navigator');
@@ -175,7 +175,7 @@ test('TC-V382-I0021-B: requestPluginSelfUpdate rejects trusted plugins unconditi
   }
 });
 
-test('TC-V382-I0025: browser-io export allowlists & Windows reserved checks remain immune to Set.prototype, RegExp.prototype, and String.prototype pollution', () => {
+test('TC-V382-02: browser-io export allowlists & Windows reserved checks remain immune to Set.prototype, RegExp.prototype, and String.prototype pollution', () => {
   const origSetHas = Set.prototype.has;
   const origRegTest = RegExp.prototype.test;
   const origStrReplace = String.prototype.replace;
@@ -206,7 +206,7 @@ test('TC-V382-I0025: browser-io export allowlists & Windows reserved checks rema
   }
 });
 
-test('TC-V382-I0028: ag-addon unified Acorn AST blocks indirect sequence calls, nested/param destructuring, and computed timers with zero false positives', () => {
+test('TC-V382-03: ag-addon unified Acorn AST blocks indirect sequence calls, nested/param destructuring, and computed timers with zero false positives', () => {
   const maliciousSnippets = [
     '(0, setTimeout)("alert(1)", 0);',
     '(0, document.createElement)("script");',
@@ -230,7 +230,7 @@ test('TC-V382-I0028: ag-addon unified Acorn AST blocks indirect sequence calls, 
   assert.equal(scanUnsafeSinksAst(benignCode).ok, true);
 });
 
-test('TC-V382-I0034-I0035: remote-bridge config & trust-policy reject non-regular files, NTFS junctions, dangling symlinks, and oversized policy files', async (t) => {
+test('TC-V382-04: remote-bridge config & trust-policy reject non-regular files, NTFS junctions, dangling symlinks, and oversized policy files', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v382-fs-'));
   try {
     // Directories / NTFS junctions at remote-bridge.json & trust-policy.json fail closed without existsSync bypass
@@ -302,7 +302,7 @@ test('TC-V382-I0034-I0035: remote-bridge config & trust-policy reject non-regula
   }
 });
 
-test('TC-V382-I0036: installAddonFromGitHub re-validates install collision inside acquirePluginSyncLock against TOCTOU races', async () => {
+test('TC-V382-05: installAddonFromGitHub re-validates install collision inside acquirePluginSyncLock against TOCTOU races', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v382-lock-'));
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -362,7 +362,7 @@ test('TC-V382-I0036: installAddonFromGitHub re-validates install collision insid
   }
 });
 
-test('TC-V382-I0037: thin shim stays strictly < 4096B with staged relative runtime even under a 110+ char base path', () => {
+test('TC-V382-06: thin shim stays strictly < 4096B with staged relative runtime even under a 110+ char base path', () => {
   const longBase = 'D:\\a\\very-long-org-name\\extremely-long-checkout-dir-exceeding-110-chars-on-windows\\nested\\extenra-ci-workspace';
   assert.equal(longBase.length >= 110, true, `Expected longBase >= 110 chars, got ${longBase.length}`);
   const paths = ANTIGRAVITY_HOST_PROFILE.resolvePaths({ HOME: longBase, USERPROFILE: longBase });

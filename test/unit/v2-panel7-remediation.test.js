@@ -8,12 +8,12 @@
  *   - S-2: 4 owner-CSS isolation bypasses (@\media, @layer a; body, nested :has, string line-continuation)
  *   - S-3: Pre-trust OOM DoS short-circuit, stat.size pre-check, and directory count limit
  *   - S-4: Fail-closed verifyClaimedEvent on omitted/non-integer docGenId + error detail truncation
- *   - R-1: Aborted navigation non-bricking & unconditional same-URL reload() rotation
- *   - R-2: Popover mounted inside active modal <dialog> to avoid Chromium inertness
- *   - R-3: mountSlot() isConnected detach recovery & stale ShadowRoot cleanup
- *   - R-4: app.prependOnceListener('ready') ordering & KERNEL_BOOT_NO_BRIDGE diagnostic warning
- *   - R-5: ignore-guard.js DOM-node-first classification for <a>/<form>/<area>/<base>
- *   - R-6: ModalPortal shadow downgrade guard, close/toggle stack sync, IME Escape guard,
+ *   - Aborted navigation non-bricking & unconditional same-URL reload() rotation
+ *   - Popover mounted inside active modal <dialog> to avoid Chromium inertness
+ *   - mountSlot() isConnected detach recovery & stale ShadowRoot cleanup
+ *   - app.prependOnceListener('ready') ordering & KERNEL_BOOT_NO_BRIDGE diagnostic warning
+ *   - ignore-guard.js DOM-node-first classification for <a>/<form>/<area>/<base>
+ *   - ModalPortal shadow downgrade guard, close/toggle stack sync, IME Escape guard,
  *          and StyleManager Map<slotId, Set<ShadowRoot>> multi-surface isolation
  *   - O-1: Linux CI Electron flags in test/e2e/e2e-isolated-runtime.cjs
  *   - O-2: Fail-closed ERR_DIST_RUNTIME_MISSING & corrupt staged runtime atomic re-staging
@@ -577,7 +577,7 @@ test('TC-V2-008c (S-3 & S-4): pre-trust mainHook OOM DoS guards + fail-closed ve
   }
 });
 
-test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge/PortalArbiter, same-URL did-navigate rotates, and preload registers before app.on(ready)', async () => {
+test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbiter, same-URL did-navigate rotates, and preload registers before app.on(ready)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-r14-'));
   try {
     // R-4a: prependOnceListener('ready') runs BEFORE synchronous app.on('ready') window creation
@@ -612,7 +612,7 @@ test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge
     fakeApp.emit('ready');
     assert.deepEqual(order, ['preload-registered', 'host-window-created']);
 
-    // R-1: Aborted did-start-navigation keeps bridge + PortalArbiter + SPA reconcile alive; same-URL did-navigate rotates
+    // Aborted did-start-navigation keeps bridge + PortalArbiter + SPA reconcile alive; same-URL did-navigate rotates
     const ses = { id: 'default' };
     const resolver = createHostOriginResolver({
       profile: ANTIGRAVITY_HOST_PROFILE,
@@ -692,7 +692,7 @@ test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge
   }
 });
 
-test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowRoot StyleManager (v5.0.0 without retired modal-portal)', () => {
+test('TC-V2-008e: mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowRoot StyleManager (v5.0.0 without retired modal-portal)', () => {
   const { doc, anchorEl } = createMockDocAndWin();
   const styleManager = createStyleManager(doc);
   const slotManager = createSlotManager(doc, {
@@ -710,7 +710,7 @@ test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard
     isolation: { noTranslate: true },
   };
 
-  // R-3: React anchor unmount sets isConnected = false while parentNode stays non-null
+  // React anchor unmount sets isConnected = false while parentNode stays non-null
   const root1 = slotManager.mountSlot(restrictedMeta, 'p-ui.sec');
   const host1 = anchorEl.children[0];
   assert.ok(host1.shadowRoot);
@@ -718,7 +718,7 @@ test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard
   const root2 = slotManager.mountSlot(restrictedMeta, 'p-ui.sec');
   assert.notEqual(root2, root1, 'mountSlot must remount when isConnected === false');
 
-  // R-5: <a> and <form> elements have `.target` property and MUST NOT be misclassified as Events
+  // <a> and <form> elements have `.target` property and MUST NOT be misclassified as Events
   const slotContainer = createMockElement('div');
   slotContainer.setAttribute('data-addon-host-slot', 'p-ui.sec');
   const anchorNode = createMockElement('a');

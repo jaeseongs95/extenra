@@ -25,6 +25,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
+const { TRUST_LEVELS, CAPABILITIES } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -53,6 +54,12 @@ const MAX_BUNDLE_DIRS = 256;
 const MAX_BUNDLE_TOTAL_BYTES = 8 * 1024 * 1024;
 const MAX_TRUST_POLICY_BYTES = 512 * 1024;
 
+/**
+ * Computes the lowercase SHA-256 hex digest of the input.
+ *
+ * @param {Buffer | Uint8Array} buf
+ * @returns {string}
+ */
 function sha256Hex(buf) {
   return crypto.hash('sha256', buf, 'hex');
 }
@@ -125,6 +132,9 @@ function loadTrustPolicyFile(trustPolicyPath) {
 /**
  * Single-pass realpath-confined snapshot of plugin JS/CJS/JSON tree for mainHook bundle hashing.
  * Tracks `visitedDirs` to prevent symlink/junction directory cycle DoS.
+ *
+ * @param {string} pluginRootDir
+ * @returns {Record<string, unknown>}
  */
 function snapshotPluginBundleInMemory(pluginRootDir) {
   if (typeof pluginRootDir !== 'string' || !pluginRootDir.trim() || isUnsafePlatformPath(pluginRootDir)) {
@@ -246,6 +256,10 @@ function resolveInMemorySpec(fromPosixKey, spec, filesMap) {
 
 /**
  * Executes a verified in-memory plugin bundle strictly from `snapshot.files`.
+ *
+ * @param {Record<string, unknown>} snapshot
+ * @param {unknown} entryRelPosix
+ * @returns {Record<string, unknown>}
  */
 function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
   if (!snapshot.files.has(entryRelPosix)) {
@@ -350,7 +364,7 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
 
   const decision = evaluateTrustDecision(manifest, { rendererSha256 }, policy, {
     strictTrustPolicy,
-    checkTarget: 'renderer',
+    checkTarget: CAPABILITIES.RENDERER,
   });
   if (!decision.ok) {
     return {
@@ -395,14 +409,18 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
       return {
         ok: false,
         reason: 'ERR_TRUST_POLICY_NOT_APPROVED',
-        decision: { ok: false, reason: 'ERR_TRUST_POLICY_NOT_APPROVED', effectiveTrustLevel: 'restricted' },
+        decision: { ok: false, reason: 'ERR_TRUST_POLICY_NOT_APPROVED', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED },
       };
     }
     if (!record.mainHookBundleSha256 || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
       return {
         ok: false,
         reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
-        decision: { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: 'restricted' },
+        decision: {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        },
       };
     }
   }

@@ -504,9 +504,6 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
       serveCommand: 'extenra --serve-remote',
       hasExtension: true,
       extensionDir: '/tmp/ext',
-      hasBookmarklet: true,
-      bookmarkletRunnable: true,
-      bookmarkletText: 'javascript:void(0)',
     },
   };
   const hostBridge = {

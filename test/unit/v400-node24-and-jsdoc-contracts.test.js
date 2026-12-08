@@ -545,6 +545,14 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
     assert.doesNotMatch(doc, /Node\.js\s*`?(?:>=\s*)?20\.0\.0`?/i, `${rel} must not retain stale Node 20 prerequisite`);
   }
 
+  const distManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'dist', 'runtime', 'build-manifest.json'), 'utf8'));
+  for (const rel of ['README.md', 'README.ko.md']) {
+    const doc = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const m = /"installedBuildSha8"\s*:\s*"([a-f0-9]{8})"/.exec(doc);
+    assert.ok(m, `${rel} must include installedBuildSha8 example`);
+    assert.equal(m[1], distManifest.buildSha8, `${rel} installedBuildSha8 (${m[1]}) drifted from dist/runtime/build-manifest.json (${distManifest.buildSha8})`);
+  }
+
   // 1) Coverage + full AST JSDoc contract verification across ALL production JS files
   const allProdFiles = ['src', 'bin', 'packages/sdk/src', 'packages/sdk/bin', 'scripts'].flatMap((d) =>
     walkJsFiles(path.join(REPO_ROOT, d))
@@ -587,7 +595,10 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
           const doc = parseJsDocTags(docComment.value);
           const fnName = node.id.name;
           const fnLine = node.loc.start.line;
-          if (doc.params.length > 0 && doc.params.length !== node.params.length) {
+          if (/\bPublic adapter helper\b/.test(docComment.value)) {
+            violations.push(`${relFile}:${fnLine} ${fnName}(): mechanical stub JSDoc is forbidden`);
+          }
+          if (doc.params.length !== node.params.length) {
             violations.push(`${relFile}:${fnLine} ${fnName}(): @param count=${doc.params.length} != actual=${node.params.length}`);
           }
           for (let i = 0; i < Math.min(doc.params.length, node.params.length); i += 1) {
@@ -617,11 +628,17 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
             if (docIsPromise && !node.async && !retInfo.returnsPromiseNew && !retInfo.returnsNonObj) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): sync function annotated with Promise @returns`);
             }
-            if (node.async && !docIsPromise && doc.returnsType !== 'unknown' && doc.returnsType !== 'any') {
+            if (node.async && !docIsPromise) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): async function missing Promise<...> in @returns`);
             }
-            if (retInfo.returnsNull && !/\bnull\b|\bunknown\b|\bany\b/.test(doc.returnsType)) {
+            if (retInfo.returnsNull && !/\bnull\b/.test(doc.returnsType)) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): returns null omitted from @returns`);
+            }
+            if (
+              (doc.returnsType === 'unknown' || doc.returnsType === 'any') &&
+              (node.async || retInfo.returnsNull || retInfo.objKeySets.length > 0)
+            ) {
+              violations.push(`${relFile}:${fnLine} ${fnName}(): @returns {${doc.returnsType}} hides concrete return shape`);
             }
             const docRetSpec = parseTopLevelObjectTypeKeySpecs(doc.returnsType);
             if (docRetSpec && retInfo.objKeySets.length > 0 && !retInfo.returnsNonObj) {
@@ -666,15 +683,8 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
   assert.ok(auditedFunctions >= 100, `Expected >= 100 audited JSDoc functions, got ${auditedFunctions}`);
   assert.deepEqual(violations, [], `JSDoc AST contract mismatches:\n${violations.join('\n')}`);
 
-  // 1b) Every exported top-level function in src/index.js, src/core/, src/adapters/**, and src/runtime/shared/safe-json.js must carry JSDoc
-  const requiredJsDocFiles = [
-    path.join(REPO_ROOT, 'src', 'index.js'),
-    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'core')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'core', f)),
-    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'adapters')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'adapters', f)),
-    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'adapters', 'electron')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'adapters', 'electron', f)),
-    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'adapters', 'remote-web')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'adapters', 'remote-web', f)),
-    path.join(REPO_ROOT, 'src', 'runtime', 'shared', 'safe-json.js'),
-  ];
+  // 1b) Every exported top-level function across src/** (index, core, profiles, adapters, runtime, cli) must carry JSDoc
+  const requiredJsDocFiles = walkJsFiles(path.join(REPO_ROOT, 'src'));
   const missingPublicJsDoc = [];
   for (const file of requiredJsDocFiles) {
     const src = fs.readFileSync(file, 'utf8');
@@ -688,14 +698,40 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
     });
     const jsdocs = comments.filter((c) => c.type === 'Block' && c.value.startsWith('*'));
     const declMap = new Map();
+    const exportedNames = new Set();
     for (const node of ast.body) {
       if (node.type === 'FunctionDeclaration' && node.id) {
         const hasDoc = jsdocs.some((c) => c.end <= node.start && src.slice(c.end, node.start).trim() === '');
         declMap.set(node.id.name, hasDoc);
       }
+      if (
+        node.type === 'ExpressionStatement' &&
+        node.expression.type === 'AssignmentExpression' &&
+        node.expression.left.type === 'MemberExpression' &&
+        node.expression.left.object.type === 'Identifier' &&
+        node.expression.left.object.name === 'module' &&
+        node.expression.left.property.name === 'exports'
+      ) {
+        let rhs = node.expression.right;
+        if (rhs.type === 'CallExpression' && rhs.arguments[0] && rhs.arguments[0].type === 'ObjectExpression') {
+          rhs = rhs.arguments[0];
+        }
+        if (rhs.type === 'ObjectExpression') {
+          for (const p of rhs.properties) {
+            if (p.type !== 'Property') continue;
+            if (p.value.type === 'Identifier') exportedNames.add(p.value.name);
+            else if (
+              (p.value.type === 'ArrowFunctionExpression' || p.value.type === 'FunctionExpression') &&
+              p.key &&
+              p.key.type === 'Identifier'
+            ) {
+              missingPublicJsDoc.push(`${path.relative(REPO_ROOT, file).replace(/\\/g, '/')}:${p.key.name} (undocumented inline export)`);
+            }
+          }
+        }
+      }
     }
-    const modExports = require(file);
-    for (const key of Object.keys(modExports)) {
+    for (const key of exportedNames) {
       if (declMap.has(key) && !declMap.get(key)) {
         missingPublicJsDoc.push(`${path.relative(REPO_ROOT, file).replace(/\\/g, '/')}:${key}`);
       }

@@ -170,7 +170,7 @@ test('TC-V30-10: Remote Web host bridge netFetch allows httpsHosts via GM_xmlhtt
   assert.equal(tooLarge.ok, false);
   assert.equal(tooLarge.reason, 'ERR_NET_RESPONSE_TOO_LARGE');
 
-  // NEW-REG / R3-REG: Multi-byte UTF-8 response (500 UTF-16 code units = 1500 UTF-8 bytes) MUST trip 1024-byte cap
+  // Multi-byte UTF-8 response (500 UTF-16 code units = 1500 UTF-8 bytes) MUST trip 1024-byte cap
   mockResp = { status: 200, statusText: 'OK', responseText: '한'.repeat(500) };
   const tooLargeUtf8 = await bridge.port.netFetch('rw-addon', 'https://api.example.com/v1/utf8', { maxResponseBytes: 1024 });
   assert.equal(tooLargeUtf8.ok, false);
@@ -531,7 +531,7 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     assert.deepEqual(collected.addons[0].pluginMeta.permissions.net.httpsHosts, ['api.example.com']);
     assert.deepEqual(collected.addons[0].pluginMeta.permissions.net.localLoopback, []);
 
-    // NEW-REG / R3-REG: Electron addon store & collectExecutableAddons forward profile.forbiddenNetHosts
+    // Electron addon store & collectExecutableAddons forward profile.forbiddenNetHosts
     const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
     const { collectExecutableAddons } = require('../../src/adapters/electron/host-loader-builder');
     const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');

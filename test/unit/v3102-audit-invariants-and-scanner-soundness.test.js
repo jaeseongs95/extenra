@@ -598,7 +598,7 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
     assertBothModes(code, true, `benign ES2023+: ${code.slice(0, 60)}`);
   }
 
-  // Fallback lexer/parser fail-closed syntax error coverage
+  // Acorn AST scanner fail-closed syntax error coverage
   const syntaxErrors = [
     'const s = "unterminated\n";',
     'const s2 = "eof',

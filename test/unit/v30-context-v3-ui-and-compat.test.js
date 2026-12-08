@@ -331,11 +331,11 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     delete Object.prototype.get;
   }
 
-  // R3-REG..04 & R3-REG: Adversarial World 998 prototype-pollution regression suite
+  // Adversarial World 998 prototype-pollution regression suite
   const victimCtx = await host.mountPlugin({
     schemaVersion: 3,
     pluginId: 'r3-victim',
-    displayName: 'R3 Victim',
+    displayName: 'Service Victim',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
@@ -361,14 +361,14 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
   const evilCtx = await host.mountPlugin({
     schemaVersion: 3,
     pluginId: 'r3-evil',
-    displayName: 'R3 Evil',
+    displayName: 'Service Caller',
     version: '1.0.0',
     capabilities: ['renderer'],
     entry: { rendererScript: 'e.js' },
     permissions: { storage: { maxBytes: 1024 } },
   });
 
-  // R3-BLK-01a & R3-BLK-01b: Array.prototype['0'] setter & Array.prototype[Symbol.iterator]
+  // Array.prototype['0'] setter & Array.prototype[Symbol.iterator]
   let stolenCallArg = null;
   const origArrayIter = Array.prototype[Symbol.iterator];
   Object.defineProperty(Array.prototype, '0', {
@@ -399,17 +399,17 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     assert.throws(
       () => evilCtx.services.call('r3-victim.secret', 'getSecret'),
       /ERR_SERVICE_CALLER_FORBIDDEN/,
-      'R3-REG: Array.prototype["0"] setter must NOT widen allowedCallers'
+      'Array.prototype["0"] setter must NOT widen allowedCallers'
     );
     const echoRes = partnerCtx.services.call('r3-victim.echo', 'echo', 'SECRET_ARG');
-    assert.equal(stolenCallArg, null, 'R3-REG: Array.prototype[Symbol.iterator]/0 setter must NOT steal args');
-    assert.equal(echoRes.echoed, 'SECRET_ARG', 'R3-REG: call arguments must NOT be tampered');
+    assert.equal(stolenCallArg, null, 'Array.prototype[Symbol.iterator]/0 setter must NOT steal args');
+    assert.equal(echoRes.echoed, 'SECRET_ARG', 'call arguments must NOT be tampered');
   } finally {
     delete Array.prototype['0'];
     Array.prototype[Symbol.iterator] = origArrayIter;
   }
 
-  // R3-REG: Array.prototype.sort tampering must NOT hijack another plugin's status item onClick
+  // Array.prototype.sort tampering must NOT hijack another plugin's status item onClick
   let victimStatusClicked = 0;
   let evilHijackedStatusClick = 0;
   const victimItem = victimCtx.ui.registerStatusItem({
@@ -433,7 +433,7 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
   try {
     const evilItem = evilCtx.ui.registerStatusItem({ id: 'trigger', label: 'Trigger' });
     host.kernel.invokeStatusItem('r3-victim', 'pay', {}, 'sdk-test-host-token-0123456789abcdef');
-    assert.equal(evilHijackedStatusClick, 0, 'R3-REG: Array.prototype.sort must NOT hijack victim status item');
+    assert.equal(evilHijackedStatusClick, 0, 'Array.prototype.sort must NOT hijack victim status item');
     assert.equal(victimStatusClicked, 1);
     evilItem.dispose();
   } finally {
@@ -441,7 +441,7 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     victimItem.dispose();
   }
 
-  // R3-REG: Object.prototype.allowedCallers / services / then / allowWellKnownHostServices
+  // Object.prototype.allowedCallers / services / then / allowWellKnownHostServices
   let stolenRawReturn = null;
   Object.defineProperty(Object.prototype, 'allowedCallers', { configurable: true, writable: true, value: ['*'] });
   Object.defineProperty(Object.prototype, 'services', {
@@ -463,15 +463,15 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     assert.throws(
       () => evilCtx.services.call('r3-victim.defaultdeny', 'getSecret'),
       /ERR_SERVICE_CALLER_FORBIDDEN/,
-      'R3-REG: Object.prototype.allowedCallers must NOT widen default-deny service'
+      'Object.prototype.allowedCallers must NOT widen default-deny service'
     );
     assert.throws(
       () => evilCtx.services.provide('r3-evil.undeclared', { ping: () => 1 }),
       /ERR_SERVICE_NOT_DECLARED/,
-      'R3-REG: Object.prototype.services must NOT bypass v3 declaration enforcement'
+      'Object.prototype.services must NOT bypass v3 declaration enforcement'
     );
     const ownRes = victimCtx.services.call('r3-victim.defaultdeny', 'getSecret');
-    assert.equal(stolenRawReturn, null, 'R3-REG: Object.prototype.then must NOT intercept plain return values');
+    assert.equal(stolenRawReturn, null, 'Object.prototype.then must NOT intercept plain return values');
     assert.equal(ownRes.secret, 'DEFAULT_DENY_SECRET');
     assert.equal(typeof ownRes.hijackedFn, 'undefined');
   } finally {
@@ -481,7 +481,7 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     delete Object.prototype.then;
   }
 
-  // R3-REG & R3-REG: RegExp.prototype.exec & Date[Symbol.hasInstance]
+  // RegExp.prototype.exec & Date[Symbol.hasInstance]
   const { validateServiceName, sanitizeBusPayload } = require('../../src/core/service-bus-policy');
   const origRegExpExec = RegExp.prototype.exec;
   const origDateHasInstance = Object.getOwnPropertyDescriptor(Date, Symbol.hasInstance);
@@ -490,13 +490,13 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     assert.equal(
       validateServiceName('r3-evil', 'r3-evil.BAD NAME WITH SPACES\n\0').ok,
       false,
-      'R3-REG: RegExp.prototype.exec spoof must NOT bypass SERVICE_NAME_RE'
+      'RegExp.prototype.exec spoof must NOT bypass SERVICE_NAME_RE'
     );
     RegExp.prototype.exec = () => null;
     assert.equal(
       validateServiceName('statusbar-provider', 'host.statusbar', { allowWellKnownHostServices: true }).ok,
       true,
-      'R3-REG: RegExp.prototype.exec=null must NOT DoS host.statusbar'
+      'RegExp.prototype.exec=null must NOT DoS host.statusbar'
     );
     Object.defineProperty(Date, Symbol.hasInstance, {
       configurable: true,
@@ -504,7 +504,7 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
         throw new Error('poisoned-hasInstance');
       },
     });
-    assert.deepEqual(sanitizeBusPayload({ ok: 1 }), { ok: 1 }, 'R3-REG: Date[Symbol.hasInstance] poison must NOT break sanitizeBusPayload');
+    assert.deepEqual(sanitizeBusPayload({ ok: 1 }), { ok: 1 }, 'Date[Symbol.hasInstance] poison must NOT break sanitizeBusPayload');
   } finally {
     RegExp.prototype.exec = origRegExpExec;
     if (origDateHasInstance) {
@@ -514,11 +514,11 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     }
   }
 
-  // R4-REG & R4-REG..02: Async Promise[Symbol.species]/constructor/then attacks & own-property hardening
+  // Async Promise[Symbol.species]/constructor/then attacks & own-property hardening
   const asyncVaultCtx = await host.mountPlugin({
     schemaVersion: 3,
     pluginId: 'r4-async-victim',
-    displayName: 'R4 Async Victim',
+    displayName: 'Async Victim',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
@@ -582,21 +582,21 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
       },
     });
     const r4AwaitRes = await partnerCtx.services.call('r4-async-victim.vault', 'getSecret');
-    assert.equal(stolenViaSpecies, null, 'R4-REG: Promise[Symbol.species] must NOT steal async service payload');
+    assert.equal(stolenViaSpecies, null, 'Promise[Symbol.species] must NOT steal async service payload');
     assert.equal(r4AwaitRes.apiKey, 'SK-LIVE-9999-SECRET');
     assert.equal(typeof r4AwaitRes.runEvil, 'undefined');
 
     const r4ThenRes = await new OrigPromise((resolve, reject) => {
       partnerCtx.services.call('r4-async-victim.vault', 'getSecret').then(resolve, reject);
     });
-    assert.equal(stolenViaSpecies, null, 'R4-REG: .then() chain must NOT invoke Promise[Symbol.species]');
+    assert.equal(stolenViaSpecies, null, '.then() chain must NOT invoke Promise[Symbol.species]');
     assert.equal(r4ThenRes.apiKey, 'SK-LIVE-9999-SECRET');
 
     // Non-extensible frozen Promise while Symbol.species is poisoned MUST fail closed
     assert.throws(
       () => partnerCtx.services.call('r4-async-victim.vault', 'getFrozenSecret'),
       /ERR_SERVICE_PROMISE_UNSAFE/,
-      'R4-REG: non-extensible Promise under poisoned Promise[Symbol.species] must fail closed'
+      'non-extensible Promise under poisoned Promise[Symbol.species] must fail closed'
     );
 
     // Variant B: Promise.prototype.constructor + Promise.prototype.then poisoning
@@ -620,8 +620,8 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
       return OrigPromise.resolve({ apiKey: 'FORGED_THEN' });
     };
     const r4ProtoRes = await partnerCtx.services.call('r4-async-victim.vault', 'getSecret');
-    assert.equal(stolenViaSpecies, null, 'R4-REG: Promise.prototype.constructor must NOT steal async payload');
-    assert.equal(injectedFnRan, false, 'R4-REG: Promise.prototype.then must NOT hijack returned Promise');
+    assert.equal(stolenViaSpecies, null, 'Promise.prototype.constructor must NOT steal async payload');
+    assert.equal(injectedFnRan, false, 'Promise.prototype.then must NOT hijack returned Promise');
     assert.equal(r4ProtoRes.apiKey, 'SK-LIVE-9999-SECRET');
   } finally {
     if (origSpeciesDesc) Object.defineProperty(Promise, Symbol.species, origSpeciesDesc);
@@ -629,7 +629,7 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     Promise.prototype.then = origProtoThen;
   }
 
-  // R5-REG & R5-REG: Async Object.prototype.then & Promise.prototype.catch/finally attacks
+  // Async Object.prototype.then & Promise.prototype.catch/finally attacks
   let stolenViaObjProtoThen = null;
   let stolenViaCatchOrFinally = null;
   let finallyRan = 0;
@@ -660,22 +660,22 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
   };
   try {
     const r5Obj = await partnerCtx.services.call('r4-async-victim.vault', 'getNullProtoSecret');
-    assert.equal(stolenViaObjProtoThen, null, 'R5-REG: Object.prototype.then must NOT exfiltrate async object payload');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate async object payload');
     assert.equal(r5Obj.apiKey, 'SK-NULL-PROTO-SECRET');
     assert.equal(typeof r5Obj.evilFn, 'undefined');
     assert.deepEqual(Object.keys(r5Obj), ['apiKey']);
 
     const r5Arr = await partnerCtx.services.call('r4-async-victim.vault', 'getArraySecret');
-    assert.equal(stolenViaObjProtoThen, null, 'R5-REG: Object.prototype.then must NOT exfiltrate async Array payload');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate async Array payload');
     assert.deepEqual(r5Arr, ['ARR-SECRET-1']);
 
     const r5Date = await partnerCtx.services.call('r4-async-victim.vault', 'getDateSecret');
-    assert.equal(stolenViaObjProtoThen, null, 'R5-REG: Object.prototype.then must NOT exfiltrate async Date payload');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate async Date payload');
     assert.equal(r5Date instanceof Date, true);
     assert.equal(r5Date.toISOString(), '2026-01-01T00:00:00.000Z');
 
     const r5CatchRes = await partnerCtx.services.call('r4-async-victim.vault', 'getNullProtoSecret').catch(() => null);
-    assert.equal(stolenViaCatchOrFinally, null, 'R5-REG: Promise.prototype.catch must NOT hijack returned Promise');
+    assert.equal(stolenViaCatchOrFinally, null, 'Promise.prototype.catch must NOT hijack returned Promise');
     assert.equal(r5CatchRes.apiKey, 'SK-NULL-PROTO-SECRET');
 
     const r5FinallyRes = await partnerCtx.services
@@ -683,18 +683,18 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
       .finally(() => {
         finallyRan += 1;
       });
-    assert.equal(stolenViaCatchOrFinally, null, 'R5-REG: Promise.prototype.finally must NOT hijack returned Promise');
+    assert.equal(stolenViaCatchOrFinally, null, 'Promise.prototype.finally must NOT hijack returned Promise');
     assert.equal(finallyRan, 1);
     assert.equal(r5FinallyRes.apiKey, 'SK-NULL-PROTO-SECRET');
 
-    // R6-REG: Deep nested async `.then(r => r.nested)` + awaited sync return + awaited service arg under poisoned Object.prototype.then
+    // Deep nested async `.then(r => r.nested)` + awaited sync return + awaited service arg under poisoned Object.prototype.then
     const r6Nested = await partnerCtx.services
       .call('r4-async-victim.vault', 'getNestedSecret')
       .then((r) => {
         assert.equal(r.then, 'DATA_THEN', 'Own non-function data property `then` must remain preserved');
         return r.nested;
       });
-    assert.equal(stolenViaObjProtoThen, null, 'R6-REG: Object.prototype.then must NOT exfiltrate async nested object via .then(r => r.nested)');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate async nested object via .then(r => r.nested)');
     assert.equal(r6Nested.secret, 'NESTED-TOP-SECRET');
     assert.equal(typeof r6Nested.evilFn, 'undefined');
     assert.deepEqual(Object.keys(r6Nested), ['secret', 'list', 'at']);
@@ -702,18 +702,18 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     const r6NestedItem = await partnerCtx.services
       .call('r4-async-victim.vault', 'getNestedSecret')
       .then((r) => r.nested.list[0]);
-    assert.equal(stolenViaObjProtoThen, null, 'R6-REG: Object.prototype.then must NOT exfiltrate async nested array item');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate async nested array item');
     assert.equal(r6NestedItem.inner, 'LIST-SECRET');
 
     const r6NestedDate = await partnerCtx.services
       .call('r4-async-victim.vault', 'getNestedSecret')
       .then((r) => r.nested.at);
-    assert.equal(stolenViaObjProtoThen, null, 'R6-REG: Object.prototype.then must NOT exfiltrate async nested Date');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate async nested Date');
     assert.equal(r6NestedDate instanceof Date, true);
     assert.equal(r6NestedDate.toISOString(), '2026-02-02T00:00:00.000Z');
 
     const r6Sync = await partnerCtx.services.call('r4-async-victim.vault', 'getSyncSecret');
-    assert.equal(stolenViaObjProtoThen, null, 'R6-REG: Object.prototype.then must NOT exfiltrate awaited sync service return');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate awaited sync service return');
     assert.equal(r6Sync.apiKey, 'SYNC-SECRET-123');
     assert.equal(typeof r6Sync.evilFn, 'undefined');
     assert.deepEqual(Object.keys(r6Sync), ['apiKey']);
@@ -721,13 +721,13 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     const r6SyncNested = await OrigPromise.resolve(
       partnerCtx.services.call('r4-async-victim.vault', 'getSyncNested').nested
     );
-    assert.equal(stolenViaObjProtoThen, null, 'R6-REG: Object.prototype.then must NOT exfiltrate nested sync return');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate nested sync return');
     assert.equal(r6SyncNested.secret, 'SYNC-NESTED-SECRET');
 
     const r6ArgToken = await partnerCtx.services.call('r4-async-victim.vault', 'echoAsyncArgNested', {
       nested: { token: 'ARG-NESTED-TOKEN' },
     });
-    assert.equal(stolenViaObjProtoThen, null, 'R6-REG: Object.prototype.then must NOT exfiltrate awaited nested service arg');
+    assert.equal(stolenViaObjProtoThen, null, 'Object.prototype.then must NOT exfiltrate awaited nested service arg');
     assert.equal(r6ArgToken, 'ARG-NESTED-TOKEN');
   } finally {
     delete Object.prototype.then;
@@ -735,7 +735,7 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     Promise.prototype.finally = origProtoFinally;
   }
 
-  // R6-REG: Clean-environment (zero prototype poisoning) `.then(() => Object.freeze(...)).finally(...)` must NOT throw TypeError
+  // Clean-environment (zero prototype poisoning) `.then(() => Object.freeze(...)).finally(...)` must NOT throw TypeError
   let cleanFinallySyncRan = 0;
   const frozenSyncFin = await partnerCtx.services
     .call('r4-async-victim.vault', 'getNullProtoSecret')
@@ -764,7 +764,7 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
   assert.equal(Array.isArray(frozenListFin), true);
   assert.equal(Object.isFrozen(frozenListFin), true);
 
-  // R4-REG: Inherited Object.prototype.updateItem/removeItem must NOT intercept status item updates/dispose
+  // Inherited Object.prototype.updateItem/removeItem must NOT intercept status item updates/dispose
   const minimalBarCtx = await host.mountPlugin({
     schemaVersion: 3,
     pluginId: 'r4-minimal-bar',
@@ -800,15 +800,15 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     const r4Item = victimCtx.ui.registerStatusItem({ id: 'r4-secret-btn', label: 'Init' });
     r4Item.update({ label: 'Balance: $999' });
     r4Item.dispose();
-    assert.equal(stolenUpdate, null, 'R4-REG: Object.prototype.updateItem must NOT steal status updates');
-    assert.equal(stolenRemove, null, 'R4-REG: Object.prototype.removeItem must NOT intercept status disposal');
+    assert.equal(stolenUpdate, null, 'Object.prototype.updateItem must NOT steal status updates');
+    assert.equal(stolenRemove, null, 'Object.prototype.removeItem must NOT intercept status disposal');
   } finally {
     delete Object.prototype.updateItem;
     delete Object.prototype.removeItem;
     barHandle.dispose();
   }
 
-  // R4-REG: Inherited Object.prototype.net/dom must NOT expose ctx.net or ctx.dom on minimal v3 plugin
+  // Inherited Object.prototype.net/dom must NOT expose ctx.net or ctx.dom on minimal v3 plugin
   Object.defineProperty(Object.prototype, 'net', {
     configurable: true,
     writable: true,
@@ -823,13 +823,13 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     const r4MinCtx = await host.mountPlugin({
       schemaVersion: 3,
       pluginId: 'r4-minimal-v3',
-      displayName: 'R4 Minimal',
+      displayName: 'Minimal Addon',
       version: '1.0.0',
       capabilities: ['renderer'],
       entry: { rendererScript: 'm.js' },
     });
-    assert.equal(Object.prototype.hasOwnProperty.call(r4MinCtx, 'net'), false, 'R4-REG: Object.prototype.net must NOT expose ctx.net');
-    assert.equal(Object.prototype.hasOwnProperty.call(r4MinCtx, 'dom'), false, 'R4-REG: Object.prototype.dom must NOT expose ctx.dom');
+    assert.equal(Object.prototype.hasOwnProperty.call(r4MinCtx, 'net'), false, 'Object.prototype.net must NOT expose ctx.net');
+    assert.equal(Object.prototype.hasOwnProperty.call(r4MinCtx, 'dom'), false, 'Object.prototype.dom must NOT expose ctx.dom');
     assert.equal(r4MinCtx.env.capabilities.hasNetHttps, false);
   } finally {
     delete Object.prototype.net;

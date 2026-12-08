@@ -59,10 +59,22 @@ function writeAtomicUtf8(filePath, content, prefix = 'trusted-sources') {
   });
 }
 
+/**
+ * Checks whether valid git hub owner.
+ *
+ * @param {unknown} owner
+ * @returns {boolean}
+ */
 function isValidGitHubOwner(owner) {
   return typeof owner === 'string' && GITHUB_OWNER_RE.test(owner.trim());
 }
 
+/**
+ * Parses repo slug.
+ *
+ * @param {string} rawSlug
+ * @returns {Record<string, unknown> | null}
+ */
 function parseRepoSlug(rawSlug) {
   if (typeof rawSlug !== 'string') return null;
   let trimmed = rawSlug.trim();
@@ -84,6 +96,12 @@ function parseRepoSlug(rawSlug) {
   return { owner, repo, slug: `${owner}/${repo}` };
 }
 
+/**
+ * Parses ed25519 public key.
+ *
+ * @param {unknown} pem
+ * @returns {Record<string, unknown>}
+ */
 function parseEd25519PublicKey(pem) {
   if (pem === null || pem === undefined || pem === '') {
     return { ok: true, keyObj: null, normalizedPem: null };
@@ -179,6 +197,12 @@ function normalizeTrustedRepoEntry(raw) {
   };
 }
 
+/**
+ * Normalizes trusted sources policy.
+ *
+ * @param {string} raw
+ * @returns {Record<string, unknown>}
+ */
 function normalizeTrustedSourcesPolicy(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
@@ -265,6 +289,12 @@ function normalizeTrustedSourcesPolicy(raw) {
   };
 }
 
+/**
+ * Loads trusted sources policy.
+ *
+ * @param {string} policyPath
+ * @returns {Record<string, unknown>}
+ */
 function loadTrustedSourcesPolicy(policyPath) {
   if (!policyPath || typeof policyPath !== 'string') {
     return {
@@ -364,6 +394,13 @@ function loadTrustedSourcesPolicy(policyPath) {
   }
 }
 
+/**
+ * Persists trusted sources policy atomic.
+ *
+ * @param {string} policyPath
+ * @param {Record<string, unknown>} policy
+ * @returns {Record<string, unknown>}
+ */
 function saveTrustedSourcesPolicyAtomic(policyPath, policy) {
   if (!policyPath || typeof policyPath !== 'string') {
     return { ok: false, reason: 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED', policy: null };
@@ -448,6 +485,13 @@ function applyPolicyPatchFields(next, patch) {
   return { ok: true, reason: null };
 }
 
+/**
+ * Updates trusted sources policy.
+ *
+ * @param {string} policyPath
+ * @param {Record<string, unknown>} [patch]
+ * @returns {Record<string, unknown>}
+ */
 function updateTrustedSourcesPolicy(policyPath, patch = {}) {
   const loaded = loadTrustedSourcesPolicy(policyPath);
   if (!loaded.ok || !loaded.policy) {
@@ -464,6 +508,13 @@ function updateTrustedSourcesPolicy(policyPath, patch = {}) {
   return saveTrustedSourcesPolicyAtomic(policyPath, next);
 }
 
+/**
+ * Evaluates trusted source.
+ *
+ * @param {{ owner?: unknown, repo?: unknown, pluginId?: unknown | null, isHost?: boolean }} [options]
+ * @param {Record<string, unknown> | null} [policy]
+ * @returns {Record<string, unknown>}
+ */
 function evaluateTrustedSource({ owner, repo, pluginId = null, isHost = false } = {}, policy = null) {
   if (!policy || typeof policy !== 'object') {
     return { ok: false, reason: 'ERR_TRUSTED_SOURCES_UNCONFIGURED' };
@@ -544,6 +595,14 @@ function sanitizeGitHubReleaseUrl(rawUrl) {
   return `${parsed.origin}${parsed.pathname}${parsed.search}`;
 }
 
+/**
+ * Verifies git hub release metadata.
+ *
+ * @param {Record<string, unknown>} releaseData
+ * @param {Record<string, unknown>} [policy]
+ * @param {{ channel?: string }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = 'stable' } = {}) {
   if (!releaseData || typeof releaseData !== 'object' || typeof releaseData.tag_name !== 'string' || !releaseData.tag_name.trim()) {
     return { ok: false, reason: 'ERR_UNTRUSTED_NO_RELEASE' };
@@ -566,6 +625,12 @@ function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = 'stab
   };
 }
 
+/**
+ * Checks whether checksum asset name.
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
 function isChecksumAssetName(name) {
   if (typeof name !== 'string') return false;
   const lower = name.trim().toLowerCase();
@@ -573,6 +638,12 @@ function isChecksumAssetName(name) {
   return lower.endsWith('.sha256.txt') || lower.endsWith('-sha256.txt');
 }
 
+/**
+ * Parses sha256 sums text.
+ *
+ * @param {string} text
+ * @returns {Record<string, unknown>}
+ */
 function parseSha256SumsText(text) {
   const map = new Map();
   if (typeof text !== 'string' || !text.trim()) return map;
@@ -603,6 +674,14 @@ function parseSha256SumsText(text) {
   return map;
 }
 
+/**
+ * Verifies ed25519 signature.
+ *
+ * @param {Buffer | Uint8Array} payloadBuf
+ * @param {Buffer | Uint8Array} signatureBuf
+ * @param {unknown} publicKeyPem
+ * @returns {Record<string, unknown>}
+ */
 function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
   if (!Buffer.isBuffer(payloadBuf) || !Buffer.isBuffer(signatureBuf) || !publicKeyPem) {
     return false;
@@ -625,6 +704,13 @@ function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
   }
 }
 
+/**
+ * Finds checksum and sig assets.
+ *
+ * @param {unknown} releaseAssets
+ * @param {boolean | null} [preferredChecksumName]
+ * @returns {Record<string, unknown>}
+ */
 function findChecksumAndSigAssets(releaseAssets, preferredChecksumName = null) {
   const list = Array.isArray(releaseAssets) ? releaseAssets : [];
   let checksumAsset = null;
@@ -655,6 +741,13 @@ function findChecksumAndSigAssets(releaseAssets, preferredChecksumName = null) {
   return { checksumAsset, sigAsset };
 }
 
+/**
+ * Checks git hub asset digest.
+ *
+ * @param {Buffer | Uint8Array} buffer
+ * @param {unknown} releaseAsset
+ * @returns {Record<string, unknown>}
+ */
 function checkGitHubAssetDigest(buffer, releaseAsset) {
   const actualSha256 = sha256Hex(buffer);
   const rawDigest = releaseAsset && typeof releaseAsset.digest === 'string' ? releaseAsset.digest.trim().toLowerCase() : '';
@@ -668,6 +761,12 @@ function checkGitHubAssetDigest(buffer, releaseAsset) {
   return { ok: true, checked: true, sha256: actualSha256 };
 }
 
+/**
+ * Verifies release checksums and signature.
+ *
+ * @param {{ releaseAssets?: unknown[], sourceRule?: Record<string, unknown>, policy?: Record<string, unknown>, preferredChecksumName?: unknown | null, fetchBufferFn?: unknown }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function verifyReleaseChecksumsAndSignature({
   releaseAssets = [],
   sourceRule = {},
@@ -743,6 +842,12 @@ async function verifyReleaseChecksumsAndSignature({
   };
 }
 
+/**
+ * Verifies downloaded asset integrity.
+ *
+ * @param {{ assetName?: unknown, buffer?: unknown, releaseAsset?: unknown | null, checksumsMap?: unknown | null, requireInChecksums?: boolean }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function verifyDownloadedAssetIntegrity({
   assetName,
   buffer,

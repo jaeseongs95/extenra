@@ -7,6 +7,7 @@
 
 const path = require('node:path');
 const { LIFECYCLE_STATES } = require('../shared/constants');
+const { TRUST_LEVELS } = require('../../core/domain-enums');
 const { loadVerifiedMainHookModule } = require('./trust-verifier');
 
 function withTimeout(promiseOrVal, timeoutMs, label) {
@@ -161,8 +162,8 @@ function createMainHookRunner({
         : null;
     const localLoopback = netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
     const isTrusted = loaded.effectiveTrustLevel
-      ? loaded.effectiveTrustLevel === 'trusted'
-      : Boolean(addon.manifest && addon.manifest.trustLevel === 'trusted');
+      ? loaded.effectiveTrustLevel === TRUST_LEVELS.TRUSTED
+      : Boolean(addon.manifest && addon.manifest.trustLevel === TRUST_LEVELS.TRUSTED);
     const netBinding = {
       pluginId,
       allowLoopback: Boolean(isTrusted && localLoopback.length > 0),

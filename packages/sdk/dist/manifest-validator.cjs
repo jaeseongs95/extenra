@@ -58,17 +58,10 @@ const ACCESS_MODES = freezeEnum({
 });
 
 const SLOT_KINDS = freezeEnum({
-  TITLE_BAR: 'title-bar',
   SIDEBAR: 'sidebar',
   OVERVIEW_PANE: 'overview-pane',
   STATUS_BAR: 'status-bar',
-  COMPOSER_TOOLBAR: 'composer-toolbar',
   SETTINGS_PANE: 'settings-pane',
-  PAGE_SECTION: 'page-section',
-  AUX_PANE: 'aux-pane',
-  MODAL: 'modal',
-  OVERLAY: 'overlay',
-  THEME: 'theme',
   DOCUMENT_TRANSFORM: 'document-transform',
   CUSTOM: 'custom',
 });
@@ -193,6 +186,17 @@ const LOCK_ERROR_CODES = freezeEnum({
   FS_ERROR: 'ERR_LOCK_FS_ERROR',
 });
 
+const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
+  UNSAFE_PATH: 'UNSAFE_PATH',
+  TOO_LARGE: 'TOO_LARGE',
+  ENOENT: 'ENOENT',
+  SYMLINK: 'SYMLINK',
+  NOT_REGULAR: 'NOT_REGULAR',
+  HARDLINK: 'HARDLINK',
+  READ_FAILED: 'READ_FAILED',
+  STAT_FAILED: 'STAT_FAILED',
+});
+
 const CORE_ERROR_CODES = freezeEnum({
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
@@ -211,9 +215,18 @@ const CORE_ERROR_CODES = freezeEnum({
   NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
   NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
   NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
+  NET_CONNECTION_REFUSED: 'ERR_NET_CONNECTION_REFUSED',
+  NET_CONNECTION_RESET: 'ERR_NET_CONNECTION_RESET',
+  NET_DNS_RESOLUTION_FAILED: 'ERR_NET_DNS_RESOLUTION_FAILED',
+  NET_TIMEOUT: 'ERR_NET_TIMEOUT',
+  NET_REQUEST_FAILED: 'ERR_NET_REQUEST_FAILED',
+  NET_ABORTED: 'ERR_NET_ABORTED',
   RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
   RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
   SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
+  SETTINGS_UNSAFE_PROTO_KEY: 'ERR_SETTINGS_UNSAFE_PROTO_KEY',
+  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
   FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
   FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
   FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
@@ -244,6 +257,7 @@ module.exports = _ObjectFreeze({
   UPDATE_CHANNELS,
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
 });
 
@@ -260,6 +274,12 @@ module.exports = _ObjectFreeze({
  *   items, minItems, maxItems, uniqueItems, required, properties, additionalProperties, oneOf.
  */
 
+/**
+ * Checks whether plain object.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -1130,13 +1150,21 @@ function evaluateTrustDecision(
   };
 }
 
-module.exports = {
-  SHA256_HEX_RE,
+const trustPolicyPortExports = {
   TRUST_POLICY_PORT_METHODS,
   assertTrustPolicyPort,
   getPrivilegedRequirements,
   evaluateTrustDecision,
 };
+
+Object.defineProperty(trustPolicyPortExports, 'SHA256_HEX_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(SHA256_HEX_RE.source, SHA256_HEX_RE.flags);
+  },
+});
+
+module.exports = trustPolicyPortExports;
 
   },
   "./net-policy.js": function(module, exports, require) {
@@ -1383,14 +1411,20 @@ function normalizeHostName(raw) {
   return s;
 }
 
-function isForbiddenHostMatch(host, forbiddenHosts = []) {
+const MAX_FORBIDDEN_HOSTS = 256;
+
+function isForbiddenHostMatch(host, forbiddenHosts) {
   if (!host) return true;
   if (host === 'localhost') return true;
   for (let i = 0; i < FORBIDDEN_INTERNAL_SUFFIXES.length; i += 1) {
     if (_StringEndsWith(host, FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
   }
   if (_ArrayIsArray(forbiddenHosts)) {
+    if (forbiddenHosts.length > MAX_FORBIDDEN_HOSTS) {
+      return true;
+    }
     for (let i = 0; i < forbiddenHosts.length; i += 1) {
+      if (!_ObjectHasOwn(forbiddenHosts, i)) continue;
       const f = normalizeHostName(forbiddenHosts[i]);
       if (!f) continue;
       if (host === f || _StringEndsWith(host, `.${f}`)) return true;
@@ -2005,12 +2039,16 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 12;
 const MAX_PAYLOAD_NODES = 4096;
+const MAX_PROVIDED_SERVICES = 64;
+const MAX_CONSUMED_SERVICES = 128;
+const MAX_ALLOWED_CALLERS = 128;
 
 function defineSafeDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -2074,7 +2112,7 @@ function validateServiceName(pluginId, serviceName, opts) {
   if (typeof pluginId !== 'string' || !pluginId) {
     return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
-  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.')) {
+  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.') || _RegExpExec(WINDOWS_DOS_DEVICE_RE, pluginId) !== null) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
   }
   if (
@@ -2114,8 +2152,8 @@ function validateServiceName(pluginId, serviceName, opts) {
 function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   if (typeof callerPluginId !== 'string' || !callerPluginId) return false;
   if (callerPluginId === providerPluginId) return true;
-  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0) {
-    return false; // Default-deny
+  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0 || allowedCallers.length > MAX_ALLOWED_CALLERS) {
+    return false; // Default-deny / fail-closed on oversized or sparse arrays
   }
   for (let i = 0; i < allowedCallers.length; i += 1) {
     if (!_ObjectHasOwn(allowedCallers, i)) continue;
@@ -2226,47 +2264,58 @@ function validateServicePermissions(pluginId, servicesPerm) {
   if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
     pushSafe(errors, 'permissions.services.provide must be an array');
   } else if (_ArrayIsArray(rawProvide)) {
-    for (let i = 0; i < rawProvide.length; i += 1) {
-      const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
-      if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
-        pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
-        continue;
-      }
-      const entryName = getOwn(entry, 'name');
-      const nameOpts = _ObjectCreate(null);
-      nameOpts.allowWellKnownHostServices = true;
-      const check = validateServiceName(pluginId, entryName, nameOpts);
-      if (!check.ok) {
-        pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
-        continue;
-      }
-      if (_SetHas(seenProvide, entryName)) {
-        pushSafe(errors, `Duplicate provided service "${entryName}"`);
-        continue;
-      }
-      _SetAdd(seenProvide, entryName);
-      const callersCopy = [];
-      const seenCallers = new _Set();
-      const rawCallers = getOwn(entry, 'allowedCallers');
-      if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
-        pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
-        continue;
-      }
-      if (_ArrayIsArray(rawCallers)) {
-        for (let j = 0; j < rawCallers.length; j += 1) {
-          const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
-          if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
-            pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
-          } else if (!_SetHas(seenCallers, caller)) {
-            _SetAdd(seenCallers, caller);
-            pushSafe(callersCopy, caller);
+    if (rawProvide.length > MAX_PROVIDED_SERVICES) {
+      pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawProvide.length; i += 1) {
+        const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
+        if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
+          pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
+          continue;
+        }
+        const entryName = getOwn(entry, 'name');
+        const nameOpts = _ObjectCreate(null);
+        nameOpts.allowWellKnownHostServices = true;
+        const check = validateServiceName(pluginId, entryName, nameOpts);
+        if (!check.ok) {
+          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          continue;
+        }
+        if (_SetHas(seenProvide, entryName)) {
+          pushSafe(errors, `Duplicate provided service "${entryName}"`);
+          continue;
+        }
+        _SetAdd(seenProvide, entryName);
+        const callersCopy = [];
+        const seenCallers = new _Set();
+        const rawCallers = getOwn(entry, 'allowedCallers');
+        if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
+          pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
+          continue;
+        }
+        if (_ArrayIsArray(rawCallers)) {
+          if (rawCallers.length > MAX_ALLOWED_CALLERS) {
+            pushSafe(
+              errors,
+              `permissions.services.provide[${i}].allowedCallers exceeds maximum entries (${MAX_ALLOWED_CALLERS})`
+            );
+            continue;
+          }
+          for (let j = 0; j < rawCallers.length; j += 1) {
+            const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
+            if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+            } else if (!_SetHas(seenCallers, caller)) {
+              _SetAdd(seenCallers, caller);
+              pushSafe(callersCopy, caller);
+            }
           }
         }
+        pushSafe(provide, {
+          name: entryName,
+          allowedCallers: callersCopy,
+        });
       }
-      pushSafe(provide, {
-        name: entryName,
-        allowedCallers: callersCopy,
-      });
     }
   }
 
@@ -2276,13 +2325,17 @@ function validateServicePermissions(pluginId, servicesPerm) {
   if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
     pushSafe(errors, 'permissions.services.consume must be an array');
   } else if (_ArrayIsArray(rawConsume)) {
-    for (let i = 0; i < rawConsume.length; i += 1) {
-      const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
-      if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-        pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
-      } else if (!_SetHas(seenConsume, name)) {
-        _SetAdd(seenConsume, name);
-        pushSafe(consume, name);
+    if (rawConsume.length > MAX_CONSUMED_SERVICES) {
+      pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawConsume.length; i += 1) {
+        const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
+        if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
+          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+        } else if (!_SetHas(seenConsume, name)) {
+          _SetAdd(seenConsume, name);
+          pushSafe(consume, name);
+        }
       }
     }
   }
@@ -2960,8 +3013,9 @@ const {
   CORE_ERROR_CODES,
 } = require('./domain-enums');
 
-const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
-const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
+const FORBIDDEN_ID_LIST = Object.freeze(['__proto__', 'constructor', 'prototype', 'host']);
+const FORBIDDEN_IDS = new Set(FORBIDDEN_ID_LIST);
+const RESERVED_SETTINGS_BRIDGE_FILE_LIST = Object.freeze([
   'trust-policy.json',
   'trusted-sources.json',
   'plugin-sources.json',
@@ -2977,6 +3031,7 @@ const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'build-manifest.json',
   'package.json',
 ]);
+const RESERVED_SETTINGS_BRIDGE_FILES = new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
 const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -3095,6 +3150,9 @@ function compareSemver(a, b) {
 
 /**
  * Pure JS portable path-only fallback used when `checkExists` is false and no `fsPort` was supplied.
+ *
+ * @param {string} rawPath
+ * @returns {Record<string, unknown>}
  */
 function normalizePortableSegments(rawPath) {
   const slashNorm = String(rawPath || '').replace(/\\/g, '/');
@@ -3678,12 +3736,8 @@ function validateAddonManifest(manifest, opts = {}) {
   return defaultValidator.validate(manifest, opts);
 }
 
-module.exports = {
+const manifestValidatorExports = {
   MANIFEST_SCHEMA_V3,
-  FORBIDDEN_IDS,
-  RESERVED_SETTINGS_BRIDGE_FILES,
-  SETTINGS_FILE_RE,
-  PLUGIN_ID_RE,
   isReservedSettingsFileName,
   validatePluginId,
   parseSemver,
@@ -3692,6 +3746,33 @@ module.exports = {
   createManifestValidator,
   validateAddonManifest,
 };
+
+Object.defineProperty(manifestValidatorExports, 'FORBIDDEN_IDS', {
+  enumerable: true,
+  get() {
+    return new Set(FORBIDDEN_ID_LIST);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'RESERVED_SETTINGS_BRIDGE_FILES', {
+  enumerable: true,
+  get() {
+    return new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'SETTINGS_FILE_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(SETTINGS_FILE_RE.source, SETTINGS_FILE_RE.flags);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'PLUGIN_ID_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(PLUGIN_ID_RE.source, PLUGIN_ID_RE.flags);
+  },
+});
+
+module.exports = manifestValidatorExports;
 
   }
   };

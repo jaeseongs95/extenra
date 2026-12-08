@@ -22,6 +22,13 @@ function normalizeHostEntry(h) {
   return String(h || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
 }
 
+/**
+ * Checks whether allowed renderer url.
+ *
+ * @param {string} rawUrl
+ * @param {Record<string, unknown>} [opts]
+ * @returns {boolean}
+ */
 function isAllowedRendererUrl(rawUrl, opts = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   const parsed = URL.parse(rawUrl);

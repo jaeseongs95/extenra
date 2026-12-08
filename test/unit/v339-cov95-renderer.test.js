@@ -1457,7 +1457,7 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
 // ============================================================================
 // 10. section-action-registry.js
 // ============================================================================
-test('TC-COV95-R10: section-action-registry covers shield attrs, existing style reuse, heading/sibling row mounts, order tie-break, dedup, click args, observer errors, and invoke error isolation', () => {
+test('TC-COV95-REN-01: section-action-registry covers shield attrs, existing style reuse, heading/sibling row mounts, order tie-break, dedup, click args, observer errors, and invoke error isolation', () => {
   const { doc, win, head, body } = createFullMockDom();
 
   // Pre-existing style reused by ensureStyle()
@@ -1770,7 +1770,7 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
 // ============================================================================
 // 11. context-v3.js
 // ============================================================================
-test('TC-COV95-R11: context-v3 covers layoutModes, remote bridge secrets persistence, mountCanvas tokens, overlay LIFO/cancel/outside-click/panel, dom & ui guards', async () => {
+test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets persistence, mountCanvas tokens, overlay LIFO/cancel/outside-click/panel, dom & ui guards', async () => {
   const { doc, win, head, body } = createFullMockDom({ withShadow: true });
 
   // Pre-seed backdrop style so ensureModalBackdropStyle hits existing-element branch (lines 84-87)
@@ -1953,7 +1953,7 @@ test('TC-COV95-R11: context-v3 covers layoutModes, remote bridge secrets persist
 // ============================================================================
 // 12. kernel.js
 // ============================================================================
-test('TC-COV95-R12: kernel covers grid merge CSS, pre-boot guards, deepFreezeClone arrays/cycles, sanitizeJsonPayload, portal claims, Tier-3 modal, re-entrant dispose, and config/settings errors', async () => {
+test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreezeClone arrays/cycles, sanitizeJsonPayload, portal claims, Tier-3 modal, re-entrant dispose, and config/settings errors', async () => {
   // Grid merge selector validation & CSS generation
   assert.equal(isSafeGridMergeSelector(123), false);
   assert.equal(isSafeGridMergeSelector(''), false);
@@ -2142,7 +2142,7 @@ test('TC-COV95-R12: kernel covers grid merge CSS, pre-boot guards, deepFreezeClo
 // ============================================================================
 // 13. host-settings-ui.js
 // ============================================================================
-test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reasons/statuses, clipboard fallback, bridge error/throw paths, extra pages, inline panes, MO & dispose timers', async (t) => {
+test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote reasons/statuses, clipboard fallback, bridge error/throw paths, extra pages, inline panes, MO & dispose timers', async (t) => {
   const { doc, win, body, makeEl, makeTextNode } = createFullMockDom({ withShadow: true });
 
   // Build realistic 2-pane Settings modal DOM:
@@ -2320,8 +2320,6 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
       serveCommand: 'npx serve',
       hasExtension: true,
       extensionDir: '/tmp/ext-dir',
-      hasBookmarklet: true,
-      bookmarkletText: 'javascript:void(0)',
     },
     ...extra,
   });
@@ -2684,7 +2682,7 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
 // ============================================================================
 // 14. Additional branch & edge-case polish across renderer modules
 // ============================================================================
-test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, section-action-registry, toast-manager, surface-geometry, and kernel', async (t) => {
+test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, section-action-registry, toast-manager, surface-geometry, and kernel', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
   // A. host-settings-ui: without themeAndI18n (writeStoredLanguage catch, resolveLanguage 'en', no setProperty/removeProperty, SVG nav clone, not-built & extension-only bundle, extraPage click)
@@ -2751,8 +2749,6 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
             hasUserscript: false,
             hasExtension: true,
             extensionDir: '/tmp/ext',
-            hasBookmarklet: true,
-            bookmarkletText: 'javascript:1',
           },
         };
       },

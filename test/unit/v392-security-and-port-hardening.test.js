@@ -15,7 +15,7 @@
  * - remote-bootstrap.js & remote-host-bridge.js: swappable bridge resolveNetPort/listNetPorts delegation & externalDynamic block
  * - context-v3.js: World 998 Object.prototype.then & Object.prototype.forceRotate resistance across all net.*Port methods
  * - host-loader-builder.js & init-main.js: default sibling path derivation keeping 120/150/180-char Windows thin shims < 4096B
- * - packages/sdk/bin/ag-addon.js: Acorn AST & fallback lexer parity for interpolated/parenthesized/NS tagged templates,
+ * - packages/sdk/bin/ag-addon.js: Unified Acorn AST coverage for interpolated/parenthesized/NS tagged templates,
  *   multi-chained bind/call/apply, computed/destructured Reflect, Object/Reflect property descriptors, and constant folding
  * - packages/sdk/index.d.ts & SECURITY.md / SECURITY.ko.md type & policy currency
  */

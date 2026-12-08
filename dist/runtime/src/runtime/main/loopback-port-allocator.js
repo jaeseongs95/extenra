@@ -34,6 +34,7 @@ const {
   sanitizePublicLeaseView,
 } = require('../../core/port-allocation-policy');
 const { evaluateTrustDecision } = require('../../core/trust-policy-port');
+const { TRUST_LEVELS, CAPABILITIES } = require('../../core/domain-enums');
 const { readVerifiedRendererScript, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
@@ -49,6 +50,12 @@ function makeLeaseKey(pluginId, target) {
   return `${pluginId}\0${target}`;
 }
 
+/**
+ * Provides the default implementation for probe loopback port.
+ *
+ * @param {number} [port]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function defaultProbeLoopbackPort(port = 0) {
   return new Promise((resolve) => {
     const srv = net.createServer();
@@ -87,6 +94,12 @@ function defaultProbeLoopbackPort(port = 0) {
   });
 }
 
+/**
+ * Acquires free port.
+ *
+ * @param {{ preferredPort?: unknown | null, deniedPorts?: Set<unknown>, probePortFn?: unknown }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function acquireFreePort({ preferredPort = null, deniedPorts = new Set(), probePortFn = defaultProbeLoopbackPort } = {}) {
   if (isValidPortNumber(preferredPort) && !isPortDenied(preferredPort, deniedPorts)) {
     try {
@@ -687,7 +700,7 @@ function createLoopbackPortAllocator({
 
   function isTrustedAddonEligible(addon, policy, strictTrustPolicy) {
     const manifest = addon && addon.manifest;
-    if (!manifest || manifest.trustLevel !== 'trusted') return false;
+    if (!manifest || manifest.trustLevel !== TRUST_LEVELS.TRUSTED) return false;
     if (!isValidPortPluginId(addon.pluginId)) return false;
     if (!strictTrustPolicy) return true;
     const approved = policy && policy.approved && typeof policy.approved === 'object' ? policy.approved : null;
@@ -733,11 +746,11 @@ function createLoopbackPortAllocator({
         const checkMainManifest = {
           ...manifest,
           pluginId: addon.pluginId,
-          capabilities: caps.includes('mainHook') ? caps : [...caps, 'mainHook'],
+          capabilities: caps.includes(CAPABILITIES.MAIN_HOOK) ? caps : [...caps, CAPABILITIES.MAIN_HOOK],
         };
         const dec = evaluateTrustDecision(checkMainManifest, { mainHookBundleSha256: snap.bundleSha256 }, policy, {
           strictTrustPolicy: true,
-          checkTarget: 'mainHook',
+          checkTarget: CAPABILITIES.MAIN_HOOK,
         });
         if (!dec || !dec.ok || snap.bundleSha256 !== rec.mainHookBundleSha256) return false;
       } catch (_err) {

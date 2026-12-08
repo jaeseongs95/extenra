@@ -28,6 +28,7 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
@@ -144,6 +145,12 @@ function shortenHomePath(rawPath) {
   return resolved.replace(/\\/g, '/');
 }
 
+/**
+ * Derives scope display path.
+ *
+ * @param {Record<string, unknown>} spec
+ * @returns {string | null}
+ */
 function deriveScopeDisplayPath(spec) {
   if (!spec || typeof spec !== 'object') return null;
   if (typeof spec.displayPath === 'string' && spec.displayPath.trim()) {
@@ -188,6 +195,14 @@ function buildReservedSet(reservedFilePaths, fsImpl = fs) {
   return out;
 }
 
+/**
+ * Checks ancestor symlinks.
+ *
+ * @param {string} targetPath
+ * @param {number} _depth
+ * @param {unknown} [fsImpl]
+ * @returns {Record<string, unknown>}
+ */
 function checkAncestorSymlinks(targetPath, _depth, fsImpl = fs) {
   if (isUnsafePlatformPath(targetPath)) {
     return { ok: false, reason: 'ERR_CONFIG_UNSAFE_PATH' };
@@ -293,24 +308,33 @@ function parseJsonObjectWithRecovery(buf, { allowRawRecovery = false } = {}) {
     parsed = parseSafeJson(rawText);
   } catch (err) {
     if (err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY') {
-      return makeParseResult(false, 'error', { sha256, reason: 'ERR_CONFIG_UNSAFE_PROTO_KEY' });
+      return makeParseResult(false, CONFIG_SNAPSHOT_STATUSES.ERROR, { sha256, reason: 'ERR_CONFIG_UNSAFE_PROTO_KEY' });
     }
     if (allowRawRecovery) {
-      return makeParseResult(true, 'corrupt', { rawText, sha256, reason: 'ERR_CONFIG_INVALID_JSON' });
+      return makeParseResult(true, CONFIG_SNAPSHOT_STATUSES.CORRUPT, { rawText, sha256, reason: 'ERR_CONFIG_INVALID_JSON' });
     }
-    return makeParseResult(false, 'error', { sha256, reason: 'ERR_CONFIG_INVALID_JSON' });
+    return makeParseResult(false, CONFIG_SNAPSHOT_STATUSES.ERROR, { sha256, reason: 'ERR_CONFIG_INVALID_JSON' });
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     if (allowRawRecovery) {
-      return makeParseResult(true, 'corrupt', { rawText, sha256, reason: 'ERR_CONFIG_MUST_BE_OBJECT' });
+      return makeParseResult(true, CONFIG_SNAPSHOT_STATUSES.CORRUPT, { rawText, sha256, reason: 'ERR_CONFIG_MUST_BE_OBJECT' });
     }
-    return makeParseResult(false, 'error', { sha256, reason: 'ERR_CONFIG_MUST_BE_OBJECT' });
+    return makeParseResult(false, CONFIG_SNAPSHOT_STATUSES.ERROR, { sha256, reason: 'ERR_CONFIG_MUST_BE_OBJECT' });
   }
 
-  return makeParseResult(true, 'ok', { data: parsed, sha256 });
+  return makeParseResult(true, CONFIG_SNAPSHOT_STATUSES.OK, { data: parsed, sha256 });
 }
 
+/**
+ * Reads file scope snapshot.
+ *
+ * @param {string} scopeId
+ * @param {unknown} hostScope
+ * @param {number} effectiveMaxBytes
+ * @param {{ reservedKeys?: unknown, fsImpl?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl = fs } = {}) {
   const updatedAt = new Date().toISOString();
   const displayPath = deriveScopeDisplayPath(hostScope);
@@ -413,6 +437,15 @@ function readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsIm
   }
 }
 
+/**
+ * Reads plugin files scope snapshot.
+ *
+ * @param {string} scopeId
+ * @param {unknown} hostScope
+ * @param {number} effectiveMaxBytes
+ * @param {{ reservedKeys?: unknown, fsImpl?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl = fs } = {}) {
   const updatedAt = new Date().toISOString();
   const displayPath = deriveScopeDisplayPath(hostScope);
@@ -553,31 +586,79 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
   return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.OK, items, truncated, displayPath });
 }
 
+function releaseOwnedAdvisoryLock(lockPath, token, ownIno, fsImpl) {
+  let verifiedOwned = false;
+  try {
+    const readRes = readFileBoundedNoFollowSync(lockPath, {
+      maxBytes: 4096,
+      encoding: 'utf8',
+      fsImpl,
+    });
+    if (readRes.ok && typeof readRes.text === 'string') {
+      const parsed = parseSafeJson(readRes.text);
+      const tokenMatches = Boolean(parsed && typeof parsed === 'object' && parsed.token === token);
+      const inoMatches =
+        ownIno === null ||
+        !readRes.stat ||
+        typeof readRes.stat.ino !== 'number' ||
+        readRes.stat.ino === 0 ||
+        readRes.stat.ino === ownIno;
+      verifiedOwned = tokenMatches && inoMatches;
+    }
+  } catch (_readErr) {
+    verifiedOwned = false;
+  }
+  if (verifiedOwned) {
+    try {
+      fsImpl.unlinkSync(lockPath);
+    } catch (_u) {}
+  }
+}
+
 function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
   try {
     const fd = fsImpl.openSync(lockPath, 'wx', 0o600);
+    const token = crypto.randomBytes(16).toString('hex');
+    let ownIno = null;
     try {
-      const meta = Buffer.from(`${process.pid}:${Date.now()}\n`, 'utf8');
+      const meta = Buffer.from(JSON.stringify({ pid: process.pid, token, acquiredAt: Date.now() }) + '\n', 'utf8');
       fsImpl.writeSync(fd, meta, 0, meta.length, 0);
-    } catch (_writeErr) {}
+      if (typeof fsImpl.fstatSync === 'function') {
+        const st = fsImpl.fstatSync(fd);
+        if (st && typeof st.ino === 'number' && st.ino !== 0) {
+          ownIno = st.ino;
+        }
+      }
+    } catch (_writeErr) {
+    } finally {
+      try {
+        fsImpl.closeSync(fd);
+      } catch (_c) {}
+    }
+    let released = false;
     return {
       ok: true,
+      token,
       release() {
-        try {
-          fsImpl.closeSync(fd);
-        } catch (_c) {}
-        try {
-          fsImpl.unlinkSync(lockPath);
-        } catch (_u) {}
+        if (released) return;
+        released = true;
+        releaseOwnedAdvisoryLock(lockPath, token, ownIno, fsImpl);
       },
     };
   } catch (err) {
     if (err && err.code === 'EEXIST') {
       try {
         const st = fsImpl.lstatSync(lockPath);
-        // ceiling: single-user advisory lock; stale unlink race is bounded by O_EXCL ('wx') reopen below.
         if (!st.isSymbolicLink() && Date.now() - st.mtimeMs > staleLockMs) {
-          fsImpl.unlinkSync(lockPath);
+          const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+          if (typeof fsImpl.renameSync === 'function') {
+            fsImpl.renameSync(lockPath, staleTmp);
+            try {
+              fsImpl.unlinkSync(staleTmp);
+            } catch (_rmStaleErr) {}
+          } else {
+            fsImpl.unlinkSync(lockPath);
+          }
           return { ok: false, retry: true, immediate: true, reason: 'ERR_CONFIG_LOCK_BUSY' };
         }
       } catch (_stErr) {}
@@ -859,6 +940,17 @@ function buildConfigWriteSuccess(scopeId, hostScope, prep, backupFileName) {
   };
 }
 
+/**
+ * Writes file scope snapshot.
+ *
+ * @param {string} scopeId
+ * @param {unknown} hostScope
+ * @param {number} effectiveMaxBytes
+ * @param {string} rawJson
+ * @param {Record<string, unknown>} [opts]
+ * @param {{ reservedKeys?: unknown, fsImpl?: unknown }} [options]
+ * @returns {void}
+ */
 function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
   const prep = prepareConfigScopeWrite(scopeId, hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
   if (!prep.ok) return prep.result;
@@ -883,6 +975,17 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
   }
 }
 
+/**
+ * Writes file scope snapshot async.
+ *
+ * @param {string} scopeId
+ * @param {unknown} hostScope
+ * @param {number} effectiveMaxBytes
+ * @param {string} rawJson
+ * @param {Record<string, unknown>} [opts]
+ * @param {{ reservedKeys?: unknown, fsImpl?: unknown }} [options]
+ * @returns {Promise<void>}
+ */
 async function writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
   const prep = prepareConfigScopeWrite(scopeId, hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
   if (!prep.ok) return prep.result;
@@ -1136,7 +1239,7 @@ function createConfigBridge({
       const diag = normalizeHostDiagnostic('ERR_CONFIG_SCOPE_NOT_SUPPORTED');
       return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED', hostRefreshDiagnostic: diag, reason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED', diagnostic: diag };
     }
-    if (hostScope.kind !== 'file' || hostScope.access !== ACCESS_MODES.READ_WRITE) {
+    if (hostScope.kind !== CONFIG_SCOPE_KINDS.FILE || hostScope.access !== ACCESS_MODES.READ_WRITE) {
       const diag = normalizeHostDiagnostic('ERR_CONFIG_SCOPE_READ_ONLY');
       return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_READ_ONLY', hostRefreshDiagnostic: diag, reason: 'ERR_CONFIG_SCOPE_READ_ONLY', diagnostic: diag };
     }
@@ -1220,7 +1323,7 @@ function createConfigBridge({
     if (!hostScope) {
       return { ok: false, reason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED' };
     }
-    if (hostScope.kind !== 'file' || hostScope.access !== ACCESS_MODES.READ_WRITE) {
+    if (hostScope.kind !== CONFIG_SCOPE_KINDS.FILE || hostScope.access !== ACCESS_MODES.READ_WRITE) {
       return { ok: false, reason: 'ERR_CONFIG_SCOPE_READ_ONLY' };
     }
     return { ok: true, pluginScope, hostScope };

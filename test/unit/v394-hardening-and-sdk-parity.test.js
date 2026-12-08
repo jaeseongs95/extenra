@@ -12,7 +12,7 @@
  * - TC-V394-06: update-survival-hook.js readHostCliMeta, isValidExternalNodeBinary & resolveHandoffMeta no-follow enforcement
  * - TC-V394-07: host-loader-builder.js & init-main.js unified loadRawManifestsFromDir & CLI store port junction/UNC rejection
  * - TC-V394-08: host-self-updater.js applyHostUpdate() pre-network UNC/ancestor junction checks & mkdirSync mode 0o700
- * - TC-V394-09: packages/sdk/bin/ag-addon.js Acorn AST & fallback lexer parity for reassignment, default-param & nested Reflect
+ * - TC-V394-09: packages/sdk/bin/ag-addon.js Unified Acorn AST coverage for reassignment, default-param & nested Reflect
  * - TC-V394-10: packages/sdk/src/test-host.js initialPortAllocations preferredPort/fallbackUsed/leaseId contract alignment
  */
 
@@ -867,7 +867,7 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
   }
 });
 
-test('TC-V394-09: packages/sdk ag-addon Acorn AST & fallback lexer parity for reassignment, default params & nested Reflect', () => {
+test('TC-V394-09: packages/sdk ag-addon Unified Acorn AST coverage for reassignment, default params & nested Reflect', () => {
   const dangerous = [
     'let sink; sink = "inner" + "HTML"; el[sink] = payload;',
     'let fnKey = "slice"; fnKey = "ev" + "al"; globalThis[fnKey]("1");',

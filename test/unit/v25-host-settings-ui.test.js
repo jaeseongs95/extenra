@@ -796,8 +796,6 @@ test('TC-V25-006: Built-in host-settings-ui mounts Korean Settings tab, toggles 
       built: true,
       buildSha8: '1a25fb86',
       needsRebuild: !currentRemoteEnabled,
-      hasBookmarklet: true,
-      bookmarkletText: 'javascript:void(0)',
       buildCommand: 'addon-host --build-remote',
     },
   });

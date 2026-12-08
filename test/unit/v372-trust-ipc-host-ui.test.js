@@ -1837,8 +1837,6 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
       userscriptPath: 'C:\\extenra\\remote.user.js',
       hasExtension: true,
       extensionDir: 'C:\\extenra\\extension',
-      hasBookmarklet: true,
-      bookmarkletText: 'javascript:void(0)',
       buildCommand: 'extenra --build-remote',
       serveCommand: 'extenra --serve-remote',
     },

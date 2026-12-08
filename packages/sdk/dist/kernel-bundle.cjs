@@ -139,17 +139,10 @@ const ACCESS_MODES = freezeEnum({
 });
 
 const SLOT_KINDS = freezeEnum({
-  TITLE_BAR: 'title-bar',
   SIDEBAR: 'sidebar',
   OVERVIEW_PANE: 'overview-pane',
   STATUS_BAR: 'status-bar',
-  COMPOSER_TOOLBAR: 'composer-toolbar',
   SETTINGS_PANE: 'settings-pane',
-  PAGE_SECTION: 'page-section',
-  AUX_PANE: 'aux-pane',
-  MODAL: 'modal',
-  OVERLAY: 'overlay',
-  THEME: 'theme',
   DOCUMENT_TRANSFORM: 'document-transform',
   CUSTOM: 'custom',
 });
@@ -274,6 +267,17 @@ const LOCK_ERROR_CODES = freezeEnum({
   FS_ERROR: 'ERR_LOCK_FS_ERROR',
 });
 
+const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
+  UNSAFE_PATH: 'UNSAFE_PATH',
+  TOO_LARGE: 'TOO_LARGE',
+  ENOENT: 'ENOENT',
+  SYMLINK: 'SYMLINK',
+  NOT_REGULAR: 'NOT_REGULAR',
+  HARDLINK: 'HARDLINK',
+  READ_FAILED: 'READ_FAILED',
+  STAT_FAILED: 'STAT_FAILED',
+});
+
 const CORE_ERROR_CODES = freezeEnum({
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
@@ -292,9 +296,18 @@ const CORE_ERROR_CODES = freezeEnum({
   NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
   NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
   NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
+  NET_CONNECTION_REFUSED: 'ERR_NET_CONNECTION_REFUSED',
+  NET_CONNECTION_RESET: 'ERR_NET_CONNECTION_RESET',
+  NET_DNS_RESOLUTION_FAILED: 'ERR_NET_DNS_RESOLUTION_FAILED',
+  NET_TIMEOUT: 'ERR_NET_TIMEOUT',
+  NET_REQUEST_FAILED: 'ERR_NET_REQUEST_FAILED',
+  NET_ABORTED: 'ERR_NET_ABORTED',
   RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
   RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
   SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
+  SETTINGS_UNSAFE_PROTO_KEY: 'ERR_SETTINGS_UNSAFE_PROTO_KEY',
+  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
   FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
   FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
   FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
@@ -325,6 +338,7 @@ module.exports = _ObjectFreeze({
   UPDATE_CHANNELS,
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
 });
 
@@ -656,6 +670,10 @@ ERR_INVALID_UPDATE_LISTENER
 ERR_INVALID_VISIBILITY_LISTENER
 ERR_INVOKE_HOST_ACTION_UNAVAILABLE
 ERR_IPC_PREFIX_CONFLICT
+ERR_JSON_ARRAY_TOO_LARGE
+ERR_JSON_MAX_DEPTH_EXCEEDED
+ERR_JSON_MAX_NODES_EXCEEDED
+ERR_JSON_OUTPUT_TOO_LARGE
 ERR_KERNEL_ALREADY_BOOTED
 ERR_KERNEL_BOOT_FAILED
 ERR_KERNEL_BUNDLE_MISSING_MOD
@@ -667,6 +685,7 @@ ERR_LOADER_SCRIPT_MISSING
 ERR_LOADER_SCRIPT_UNREADABLE
 ERR_LOADER_SHIM_MISSING
 ERR_LOADER_SHIM_PATCH_FAILED
+ERR_LOADER_STAGE_FAILED
 ERR_LOADER_SYMLINK_FORBIDDEN
 ERR_LOADER_WRITE_FAILED
 ERR_LOCK_FAILED
@@ -962,6 +981,7 @@ ERR_RESTRICTED_CONFIG_BRIDGE_FORBIDDEN
 ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN
 ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN
 ERR_RESTRICTED_HOST_SERVICE_FORBIDDEN
+ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN
 ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN
 ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN
 ERR_RESTRICTED_SECRETS_FORBIDDEN
@@ -1223,7 +1243,9 @@ module.exports = _ObjectFreeze({
 
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectToString = Function.prototype.call.bind(Object.prototype.toString);
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
+const _ObjectPrototype = Object.prototype;
+const _ArrayPrototype = Array.prototype;
 const _ArrayIsArray = Array.isArray;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
@@ -1237,9 +1259,12 @@ const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
 const _DateToISOString = Function.prototype.call.bind(Date.prototype.toISOString);
 
 function isNativeDate(val) {
-  // Fast pre-check avoids throwing a V8 TypeError on every plain object/array in large DAGs.
-  // If Symbol.toStringTag is spoofed as 'Date', _DateGetTime still verifies the real [[DateValue]] slot.
-  if (_ObjectToString(val) !== '[object Date]') return false;
+  // Fast prototype check skips plain objects/arrays without V8 TypeError overhead
+  // and without calling Object.prototype.toString (which reads Symbol.toStringTag).
+  const proto = _ObjectGetPrototypeOf(val);
+  if (proto === _ObjectPrototype || proto === _ArrayPrototype || proto === null) {
+    return false;
+  }
   try {
     _DateGetTime(val);
     return true;
@@ -1440,11 +1465,13 @@ const ALLOWED_UI_NODE_TYPES = _ObjectFreeze([
 ]);
 
 const ALLOWED_UI_NODE_TYPE_SET = new _Set(ALLOWED_UI_NODE_TYPES);
-const CONTAINER_NODE_TYPES = new _Set([UI_NODE_TYPE.STACK, UI_NODE_TYPE.ROW, UI_NODE_TYPE.SECTION]);
+const CONTAINER_NODE_TYPE_LIST = _ObjectFreeze([UI_NODE_TYPE.STACK, UI_NODE_TYPE.ROW, UI_NODE_TYPE.SECTION]);
+const CONTAINER_NODE_TYPES = new _Set(CONTAINER_NODE_TYPE_LIST);
 const MAX_TREE_DEPTH = 12;
 const MAX_TREE_NODES = 256;
 const MAX_CONDITION_DEPTH = 4;
 const MAX_CONDITION_NODES = 256;
+const MAX_CONDITION_IN_ITEMS = 256;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
@@ -1453,6 +1480,7 @@ function ownProp(obj, key) {
 }
 
 function arrayIncludesSafe(list, val) {
+  if (list.length > MAX_CONDITION_IN_ITEMS) return false;
   for (let i = 0; i < list.length; i += 1) {
     if (!_ObjectHasOwn(list, i)) continue;
     const item = list[i];
@@ -1558,8 +1586,18 @@ function validateUiCondition(cond, depth, budget) {
   if (opsCount !== 1) {
     return { ok: false, reason: 'ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED' };
   }
-  if (hasIn && !_ArrayIsArray(cond.in)) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
+  if (hasIn) {
+    if (!_ArrayIsArray(cond.in)) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
+    }
+    if (cond.in.length > MAX_CONDITION_IN_ITEMS) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+    }
+    for (let i = 0; i < cond.in.length; i += 1) {
+      if (!_ObjectHasOwn(cond.in, i)) {
+        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      }
+    }
   }
   if (hasTruthy && typeof cond.truthy !== 'boolean') {
     return { ok: false, reason: 'ERR_UI_CONDITION_TRUTHY_MUST_BE_BOOLEAN' };
@@ -1715,16 +1753,25 @@ function validateUiTree(tree) {
   return { ok: true, nodeCount };
 }
 
-module.exports = {
+const uiSchemaValidatorExports = {
   ALLOWED_UI_NODE_TYPES,
-  CONTAINER_NODE_TYPES,
   MAX_TREE_DEPTH,
   MAX_TREE_NODES,
+  MAX_CONDITION_IN_ITEMS,
   readStateField,
   validateUiCondition,
   evaluateUiCondition,
   validateUiTree,
 };
+
+_ObjectDefineProperty(uiSchemaValidatorExports, 'CONTAINER_NODE_TYPES', {
+  enumerable: true,
+  get() {
+    return new _Set(CONTAINER_NODE_TYPE_LIST);
+  },
+});
+
+module.exports = uiSchemaValidatorExports;
 
   },
   "../../core/service-bus-policy.js": function(module, exports, require) {
@@ -1778,12 +1825,16 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 12;
 const MAX_PAYLOAD_NODES = 4096;
+const MAX_PROVIDED_SERVICES = 64;
+const MAX_CONSUMED_SERVICES = 128;
+const MAX_ALLOWED_CALLERS = 128;
 
 function defineSafeDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -1847,7 +1898,7 @@ function validateServiceName(pluginId, serviceName, opts) {
   if (typeof pluginId !== 'string' || !pluginId) {
     return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
-  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.')) {
+  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.') || _RegExpExec(WINDOWS_DOS_DEVICE_RE, pluginId) !== null) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
   }
   if (
@@ -1887,8 +1938,8 @@ function validateServiceName(pluginId, serviceName, opts) {
 function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   if (typeof callerPluginId !== 'string' || !callerPluginId) return false;
   if (callerPluginId === providerPluginId) return true;
-  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0) {
-    return false; // Default-deny
+  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0 || allowedCallers.length > MAX_ALLOWED_CALLERS) {
+    return false; // Default-deny / fail-closed on oversized or sparse arrays
   }
   for (let i = 0; i < allowedCallers.length; i += 1) {
     if (!_ObjectHasOwn(allowedCallers, i)) continue;
@@ -1999,47 +2050,58 @@ function validateServicePermissions(pluginId, servicesPerm) {
   if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
     pushSafe(errors, 'permissions.services.provide must be an array');
   } else if (_ArrayIsArray(rawProvide)) {
-    for (let i = 0; i < rawProvide.length; i += 1) {
-      const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
-      if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
-        pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
-        continue;
-      }
-      const entryName = getOwn(entry, 'name');
-      const nameOpts = _ObjectCreate(null);
-      nameOpts.allowWellKnownHostServices = true;
-      const check = validateServiceName(pluginId, entryName, nameOpts);
-      if (!check.ok) {
-        pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
-        continue;
-      }
-      if (_SetHas(seenProvide, entryName)) {
-        pushSafe(errors, `Duplicate provided service "${entryName}"`);
-        continue;
-      }
-      _SetAdd(seenProvide, entryName);
-      const callersCopy = [];
-      const seenCallers = new _Set();
-      const rawCallers = getOwn(entry, 'allowedCallers');
-      if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
-        pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
-        continue;
-      }
-      if (_ArrayIsArray(rawCallers)) {
-        for (let j = 0; j < rawCallers.length; j += 1) {
-          const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
-          if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
-            pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
-          } else if (!_SetHas(seenCallers, caller)) {
-            _SetAdd(seenCallers, caller);
-            pushSafe(callersCopy, caller);
+    if (rawProvide.length > MAX_PROVIDED_SERVICES) {
+      pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawProvide.length; i += 1) {
+        const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
+        if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
+          pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
+          continue;
+        }
+        const entryName = getOwn(entry, 'name');
+        const nameOpts = _ObjectCreate(null);
+        nameOpts.allowWellKnownHostServices = true;
+        const check = validateServiceName(pluginId, entryName, nameOpts);
+        if (!check.ok) {
+          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          continue;
+        }
+        if (_SetHas(seenProvide, entryName)) {
+          pushSafe(errors, `Duplicate provided service "${entryName}"`);
+          continue;
+        }
+        _SetAdd(seenProvide, entryName);
+        const callersCopy = [];
+        const seenCallers = new _Set();
+        const rawCallers = getOwn(entry, 'allowedCallers');
+        if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
+          pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
+          continue;
+        }
+        if (_ArrayIsArray(rawCallers)) {
+          if (rawCallers.length > MAX_ALLOWED_CALLERS) {
+            pushSafe(
+              errors,
+              `permissions.services.provide[${i}].allowedCallers exceeds maximum entries (${MAX_ALLOWED_CALLERS})`
+            );
+            continue;
+          }
+          for (let j = 0; j < rawCallers.length; j += 1) {
+            const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
+            if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+            } else if (!_SetHas(seenCallers, caller)) {
+              _SetAdd(seenCallers, caller);
+              pushSafe(callersCopy, caller);
+            }
           }
         }
+        pushSafe(provide, {
+          name: entryName,
+          allowedCallers: callersCopy,
+        });
       }
-      pushSafe(provide, {
-        name: entryName,
-        allowedCallers: callersCopy,
-      });
     }
   }
 
@@ -2049,13 +2111,17 @@ function validateServicePermissions(pluginId, servicesPerm) {
   if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
     pushSafe(errors, 'permissions.services.consume must be an array');
   } else if (_ArrayIsArray(rawConsume)) {
-    for (let i = 0; i < rawConsume.length; i += 1) {
-      const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
-      if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-        pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
-      } else if (!_SetHas(seenConsume, name)) {
-        _SetAdd(seenConsume, name);
-        pushSafe(consume, name);
+    if (rawConsume.length > MAX_CONSUMED_SERVICES) {
+      pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawConsume.length; i += 1) {
+        const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
+        if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
+          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+        } else if (!_SetHas(seenConsume, name)) {
+          _SetAdd(seenConsume, name);
+          pushSafe(consume, name);
+        }
       }
     }
   }
@@ -2336,14 +2402,20 @@ function normalizeHostName(raw) {
   return s;
 }
 
-function isForbiddenHostMatch(host, forbiddenHosts = []) {
+const MAX_FORBIDDEN_HOSTS = 256;
+
+function isForbiddenHostMatch(host, forbiddenHosts) {
   if (!host) return true;
   if (host === 'localhost') return true;
   for (let i = 0; i < FORBIDDEN_INTERNAL_SUFFIXES.length; i += 1) {
     if (_StringEndsWith(host, FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
   }
   if (_ArrayIsArray(forbiddenHosts)) {
+    if (forbiddenHosts.length > MAX_FORBIDDEN_HOSTS) {
+      return true;
+    }
     for (let i = 0; i < forbiddenHosts.length; i += 1) {
+      if (!_ObjectHasOwn(forbiddenHosts, i)) continue;
       const f = normalizeHostName(forbiddenHosts[i]);
       if (!f) continue;
       if (host === f || _StringEndsWith(host, `.${f}`)) return true;
@@ -3625,6 +3697,14 @@ for (let i = 0; i < DIAGNOSTIC_CATEGORIES.length; i += 1) {
  * @property {string} safeSummary
  */
 
+/**
+ * Defines data prop.
+ *
+ * @param {Record<string, unknown>} target
+ * @param {string} key
+ * @param {unknown} value
+ * @returns {void}
+ */
 function defineDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
   desc.value = value;
@@ -3795,24 +3875,30 @@ EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_CIRCULAR = makeMeta(DIAGNOSTIC_CATEGORY.VALID
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_NON_SERIALIZABLE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a non-serializable value.');
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_TOO_DEEP = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload exceeds the maximum nesting depth.');
 EXACT_CODE_CATALOG.ERR_UI_CONDITION_TOO_COMPLEX = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Declarative UI condition exceeds the maximum node budget.');
+EXACT_CODE_CATALOG.ERR_JSON_OUTPUT_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Serialized JSON payload exceeds the maximum output size.');
+EXACT_CODE_CATALOG.ERR_JSON_MAX_DEPTH_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum nesting depth.');
+EXACT_CODE_CATALOG.ERR_JSON_MAX_NODES_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum visited node budget.');
+EXACT_CODE_CATALOG.ERR_JSON_ARRAY_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON array exceeds the maximum permitted length.');
+EXACT_CODE_CATALOG.ERR_LOADER_STAGE_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Failed to stage the host loader file safely.');
+EXACT_CODE_CATALOG.ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Restricted addons cannot mount into light DOM without Shadow DOM isolation.');
 EXACT_CODE_CATALOG.ERR_UNKNOWN = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
 
 const SYS_ERR_CODE_MAP = _ObjectCreate(null);
-SYS_ERR_CODE_MAP.ECONNREFUSED = 'ERR_NET_CONNECTION_REFUSED';
-SYS_ERR_CODE_MAP.ECONNRESET = 'ERR_NET_CONNECTION_RESET';
-SYS_ERR_CODE_MAP.ENOTFOUND = 'ERR_NET_DNS_RESOLUTION_FAILED';
-SYS_ERR_CODE_MAP.EAI_AGAIN = 'ERR_NET_DNS_RESOLUTION_FAILED';
-SYS_ERR_CODE_MAP.ETIMEDOUT = 'ERR_NET_TIMEOUT';
-SYS_ERR_CODE_MAP.EHOSTUNREACH = 'ERR_NET_REQUEST_FAILED';
-SYS_ERR_CODE_MAP.ENETUNREACH = 'ERR_NET_REQUEST_FAILED';
-SYS_ERR_CODE_MAP.EPIPE = 'ERR_NET_REQUEST_FAILED';
-SYS_ERR_CODE_MAP.ABORT_ERR = 'ERR_NET_ABORTED';
-SYS_ERR_CODE_MAP.ENOENT = 'ERR_FS_NOT_FOUND';
-SYS_ERR_CODE_MAP.EACCES = 'ERR_FS_PERMISSION_DENIED';
-SYS_ERR_CODE_MAP.EPERM = 'ERR_FS_PERMISSION_DENIED';
-SYS_ERR_CODE_MAP.EEXIST = 'ERR_FS_ALREADY_EXISTS';
-SYS_ERR_CODE_MAP.ENOSPC = 'ERR_FS_NO_SPACE';
-SYS_ERR_CODE_MAP.EMFILE = 'ERR_FS_TOO_MANY_OPEN_FILES';
+SYS_ERR_CODE_MAP.ECONNREFUSED = CORE_ERROR_CODES.NET_CONNECTION_REFUSED;
+SYS_ERR_CODE_MAP.ECONNRESET = CORE_ERROR_CODES.NET_CONNECTION_RESET;
+SYS_ERR_CODE_MAP.ENOTFOUND = CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED;
+SYS_ERR_CODE_MAP.EAI_AGAIN = CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED;
+SYS_ERR_CODE_MAP.ETIMEDOUT = CORE_ERROR_CODES.NET_TIMEOUT;
+SYS_ERR_CODE_MAP.EHOSTUNREACH = CORE_ERROR_CODES.NET_REQUEST_FAILED;
+SYS_ERR_CODE_MAP.ENETUNREACH = CORE_ERROR_CODES.NET_REQUEST_FAILED;
+SYS_ERR_CODE_MAP.EPIPE = CORE_ERROR_CODES.NET_REQUEST_FAILED;
+SYS_ERR_CODE_MAP.ABORT_ERR = CORE_ERROR_CODES.NET_ABORTED;
+SYS_ERR_CODE_MAP.ENOENT = CORE_ERROR_CODES.FS_NOT_FOUND;
+SYS_ERR_CODE_MAP.EACCES = CORE_ERROR_CODES.FS_PERMISSION_DENIED;
+SYS_ERR_CODE_MAP.EPERM = CORE_ERROR_CODES.FS_PERMISSION_DENIED;
+SYS_ERR_CODE_MAP.EEXIST = CORE_ERROR_CODES.FS_ALREADY_EXISTS;
+SYS_ERR_CODE_MAP.ENOSPC = CORE_ERROR_CODES.FS_NO_SPACE;
+SYS_ERR_CODE_MAP.EMFILE = CORE_ERROR_CODES.FS_TOO_MANY_OPEN_FILES;
 
 function clampSummaryLength(raw) {
   if (!_NumberIsInteger(raw)) return DEFAULT_MAX_SUMMARY_LENGTH;
@@ -4749,6 +4835,13 @@ function restoreOwnConstructor(target, saved) {
   }
 }
 
+/**
+ * Captures and pins safe promise constructor.
+ *
+ * @param {unknown} p
+ * @param {string} [errorCode]
+ * @returns {void}
+ */
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
     try {
@@ -4765,6 +4858,12 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
   throw new _Error(errorCode);
 }
 
+/**
+ * Shadows thenable on resolved value.
+ *
+ * @param {unknown} val
+ * @returns {Record<string, unknown>}
+ */
 function shadowThenableOnResolvedValue(val) {
   // Shadow non-enumerable own `then: undefined` on extensible objects so promise resolution
   // stays isolated from inherited Object.prototype.then without failing on frozen values.
@@ -4800,6 +4899,12 @@ function invokePromiseBrandProbe(target) {
   void _ReflectApply(_PromiseProtoThen, target, [undefined, undefined]);
 }
 
+/**
+ * Checks whether native promise.
+ *
+ * @param {unknown} val
+ * @returns {boolean}
+ */
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
   const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
@@ -4931,6 +5036,14 @@ function observeThenableChain(val, onFulfilled, onRejected, resolve, reject, dep
   );
 }
 
+/**
+ * Attaches native promise handlers.
+ *
+ * @param {unknown} nativePromise
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
   return hardenReturnedPromise(
     new _Promise((resolve, reject) => {
@@ -4979,6 +5092,12 @@ function createHardenedFinally(p, onFinally) {
   return hardenReturnedPromise(settled);
 }
 
+/**
+ * Hardens returned promise.
+ *
+ * @param {unknown} p
+ * @returns {Record<string, unknown>}
+ */
 function hardenReturnedPromise(p) {
   pinSafePromiseConstructor(p);
   _ObjectDefineProperty(
@@ -5024,6 +5143,12 @@ function hardenReturnedPromise(p) {
   return p;
 }
 
+/**
+ * Constructs resolved promise.
+ *
+ * @param {unknown} val
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function makeResolvedPromise(val) {
   return hardenReturnedPromise(
     new _Promise((resolve, reject) => {
@@ -5032,6 +5157,12 @@ function makeResolvedPromise(val) {
   );
 }
 
+/**
+ * Constructs rejected promise.
+ *
+ * @param {unknown} err
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function makeRejectedPromise(err) {
   return hardenReturnedPromise(
     new _Promise((_resolve, reject) => {
@@ -5040,6 +5171,14 @@ function makeRejectedPromise(err) {
   );
 }
 
+/**
+ * Observes async value.
+ *
+ * @param {unknown} val
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Record<string, unknown>}
+ */
 function observeAsyncValue(val, onFulfilled, onRejected) {
   if (isNativePromise(val)) {
     return { isAsync: true, promise: attachNativePromiseHandlers(val, onFulfilled, onRejected) };
@@ -5075,6 +5214,14 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
   return { isAsync: false, value: val };
 }
 
+/**
+ * Safely executes resolve and then.
+ *
+ * @param {unknown} val
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function safeResolveAndThen(val, onFulfilled, onRejected) {
   const obs = observeAsyncValue(val, onFulfilled, onRejected);
   if (obs.isAsync) {
@@ -5097,6 +5244,14 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
   return makeResolvedPromise(obs.value);
 }
 
+/**
+ * Invokes promise safe.
+ *
+ * @param {Function} invokeFn
+ * @param {unknown} onResolved
+ * @param {unknown} onFailed
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function invokePromiseSafe(invokeFn, onResolved, onFailed) {
   let callVal;
   try {
@@ -5136,6 +5291,14 @@ module.exports = {
  *   time using a shared visited set to avoid duplicate ancestor traversal.
  */
 
+/**
+ * Checks whether single node ignored.
+ *
+ * @param {unknown} cur
+ * @param {unknown[]} extraAttrs
+ * @param {unknown} ignoreSet
+ * @returns {boolean}
+ */
 function isSingleNodeIgnored(cur, extraAttrs, ignoreSet) {
   if (ignoreSet && ignoreSet.size > 0 && ignoreSet.has(cur)) return true;
   if (typeof cur.getAttribute === 'function') {
@@ -5176,12 +5339,27 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
   return false;
 }
 
+/**
+ * Checks whether node ignored.
+ *
+ * @param {Record<string, unknown>} node
+ * @param {unknown[]} [extraNoTranslateAttributes]
+ * @param {unknown[]} [ignoreElements]
+ * @returns {boolean}
+ */
 function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = []) {
   const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
   const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
   return walkAncestorsIgnored(node, extraAttrs, ignoreSet, null);
 }
 
+/**
+ * Checks whether element inside ignored.
+ *
+ * @param {Record<string, unknown>} nodeOrEvent
+ * @param {{ extraNoTranslateAttributes?: unknown[], ignoreElements?: unknown[] }} [options]
+ * @returns {boolean}
+ */
 function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], ignoreElements = [] } = {}) {
   if (!nodeOrEvent) return false;
   const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
@@ -5210,6 +5388,14 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
 
 const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*)")?\]$/;
 
+/**
+ * Returns whether dom selector.
+ *
+ * @param {Record<string, unknown>} el
+ * @param {Record<string, unknown>} sel
+ * @param {string | null} [getAttr]
+ * @returns {boolean}
+ */
 function matchesDomSelector(el, sel, getAttr = null) {
   if (!el || el.nodeType !== 1 || typeof sel !== 'string') return false;
   const trimmed = sel.trim();
@@ -5237,6 +5423,14 @@ function matchesDomSelector(el, sel, getAttr = null) {
   return String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
 }
 
+/**
+ * Checks whether inside selector list.
+ *
+ * @param {Record<string, unknown>} node
+ * @param {unknown[]} selectors
+ * @param {{ getAttr?: unknown | null, maxHops?: number }} [options]
+ * @returns {boolean}
+ */
 function isInsideSelectorList(node, selectors, { getAttr = null, maxHops = 128 } = {}) {
   if (!node || !Array.isArray(selectors) || selectors.length === 0) return false;
   let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
@@ -5982,6 +6176,13 @@ function hasDisallowedOwnerAtRule(decoded) {
   return false;
 }
 
+/**
+ * Validates safe css text.
+ *
+ * @param {string} cssText
+ * @param {Record<string, unknown>} opts
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeCssText(cssText, opts) {
   const scope = opts && _ObjectHasOwn(opts, 'scope') && opts.scope !== undefined ? opts.scope : STYLE_SCOPES.OWNER;
   if (typeof cssText !== 'string') {
@@ -6146,6 +6347,13 @@ function escapeDoubleQuotes(str) {
   return out;
 }
 
+/**
+ * Scopes css to owner.
+ *
+ * @param {string} cssText
+ * @param {string} pluginId
+ * @returns {string}
+ */
 function scopeCssToOwner(cssText, pluginId) {
   const ownerPrefix = `[data-addon-host-owner="${escapeDoubleQuotes(pluginId)}"]`;
   const clean = stripCssComments(preprocessCssInput(cssText), ' ');
@@ -6217,6 +6425,12 @@ function scopeCssToOwner(cssText, pluginId) {
   return out;
 }
 
+/**
+ * Creates and returns a configured style manager instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @returns {Record<string, unknown>}
+ */
 function createStyleManager(doc) {
   const recordsByKey = new _Map(); // `${pluginId}:${styleId}` -> { pluginId, styleId, scope, slotId, finalCss, headEl, shadowEls: Map<ShadowRoot, Element> }
   const shadowRootsByOwner = new _Map(); // pluginId -> Map<slotId, Set<ShadowRoot>>
@@ -6488,6 +6702,13 @@ function pushOwnSafe(arr, value) {
   _ObjectDefineProperty(arr, arr.length, desc);
 }
 
+/**
+ * Creates and returns a configured slot manager instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {{ uiAnchors?: Record<string, unknown>, extraNoTranslateAttributes?: unknown[], styleManager?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [], styleManager = null } = {}) {
   const mountedByKey = new _Map(); // `${pluginId}:${slotId}` -> { hostEl, rootEl, shadowRoot, slotDef }
 
@@ -6744,6 +6965,14 @@ function normalizeSafeInsets(raw) {
   });
 }
 
+/**
+ * Creates and returns a configured surface geometry instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ uiSurfaces?: Record<string, unknown>, uiAnchors?: Record<string, unknown> }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {}) {
   const surfaceSpecs = new Map();
   const orderedIds = [];
@@ -7433,6 +7662,14 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
   };
 }
 
+/**
+ * Creates and returns a configured placement engine instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ surfaceGeometry?: unknown | null, uiAnchors?: Record<string, unknown> }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {} } = {}) {
   function resolveAnchorElement(spec) {
     if (!spec || typeof spec !== 'object') return null;
@@ -7845,6 +8082,12 @@ function isEditableElement(el) {
   return false;
 }
 
+/**
+ * Checks whether node inside editable.
+ *
+ * @param {Record<string, unknown>} node
+ * @returns {boolean}
+ */
 function isNodeInsideEditable(node) {
   let cur = node;
   let guard = 0;
@@ -7856,6 +8099,14 @@ function isNodeInsideEditable(node) {
   return false;
 }
 
+/**
+ * Creates and returns a configured region observer instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ extraNoTranslateAttributes?: unknown[] }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
   const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
   const sharedRegionEntries = new Set();
@@ -8293,6 +8544,12 @@ const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
 const _SAFE_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
 
+/**
+ * Normalizes host locale.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
 function normalizeHostLocale(value) {
   if (typeof value !== 'string') return null;
   const trimmed = _StringTrim(value);
@@ -8444,10 +8701,24 @@ const LIGHT_TOKEN_CSS = buildTokenCssRaw(THEME_MODES.LIGHT);
 const DARK_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.DARK, tokens: DARK_TOKENS });
 const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.LIGHT, tokens: LIGHT_TOKENS });
 
+/**
+ * Builds token css.
+ *
+ * @param {string} mode
+ * @returns {string}
+ */
 function buildTokenCss(mode) {
   return mode === THEME_MODES.LIGHT ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
+/**
+ * Creates and returns a configured theme and i18n instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Record<string, unknown>}
+ */
 function createThemeAndI18n(doc, win, opts = {}) {
   const listeners = new _Set();
   const localeListeners = new _Set();
@@ -9361,6 +9632,14 @@ function setStateField(state, fieldPath, nextVal) {
   cur[last] = nextVal;
 }
 
+/**
+ * Creates and returns a configured schema ui controller instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} containerEl
+ * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSchemaUiController(doc, containerEl, {
   tree,
   state = {},
@@ -10084,6 +10363,13 @@ function normalizeHeaderLang(locale) {
   return String(locale || '').trim().toLowerCase().startsWith('ko') ? 'ko' : 'en';
 }
 
+/**
+ * Creates and returns a configured header locale switch instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {unknown} themeAndI18n
+ * @returns {Record<string, unknown>}
+ */
 function createHeaderLocaleSwitch(doc, themeAndI18n) {
   const group = doc.createElement('div');
   group.className = 'ag-ui-lang-switch';
@@ -10155,6 +10441,14 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
   });
 }
 
+/**
+ * Builds overlay chrome.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {unknown} shadowRoot
+ * @param {{ title?: unknown, displayName?: unknown, tokenCss?: unknown, closable?: boolean, closeLabel?: string, onClose?: unknown, showLocaleSwitch?: boolean, themeAndI18n?: unknown | null }} options
+ * @returns {Record<string, unknown>}
+ */
 function buildOverlayChrome(doc, shadowRoot, {
   title,
   displayName,
@@ -10480,6 +10774,14 @@ const DIALOG_STRINGS = Object.freeze({
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+/**
+ * Creates and returns a configured toast and dialog manager instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createToastAndDialogManager(
   doc,
   win,
@@ -11064,6 +11366,12 @@ function copyArrayPlain(src) {
   return out;
 }
 
+/**
+ * Creates and returns a configured service bus instance.
+ *
+ * @param {{ onServiceRegistryChange?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createServiceBus({ onServiceRegistryChange = null } = {}) {
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
   const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>
@@ -11455,6 +11763,12 @@ function snapshotMapEntries(map) {
   return out;
 }
 
+/**
+ * Creates and returns a configured event bus instance.
+ *
+ * @param {{ reportPluginError?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createEventBus({ reportPluginError = () => {} } = {}) {
   const listenersByTopic = new _Map(); // topic -> Set<{ pluginId, handler, once }>
 
@@ -11707,6 +12021,13 @@ function populateMapFromObject(map, parsed) {
   }
 }
 
+/**
+ * Creates and returns a configured storage v3 instance.
+ *
+ * @param {Record<string, unknown>} win
+ * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null } = {}) {
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey, hydratedFromHost }
 
@@ -12450,6 +12771,12 @@ function isWindowsReservedExportName(name) {
   return !!(stem && _ObjectHasOwn(WINDOWS_RESERVED_EXPORT_MAP, toLowerAsciiSafe(stem)));
 }
 
+/**
+ * Returns whether active user gesture.
+ *
+ * @param {Record<string, unknown>} win
+ * @returns {boolean}
+ */
 function hasActiveUserGesture(win) {
   if (_NavigatorUserActivationGet) {
     try {
@@ -12484,6 +12811,12 @@ function hasActiveUserGesture(win) {
   }
 }
 
+/**
+ * Sanitizes download filename.
+ *
+ * @param {string} rawName
+ * @returns {string}
+ */
 function sanitizeDownloadFilename(rawName) {
   const base = typeof rawName === 'string' ? _StringTrim(rawName) : '';
   let cleaned = '';
@@ -12507,6 +12840,12 @@ function sanitizeDownloadFilename(rawName) {
   return capped || 'export.json';
 }
 
+/**
+ * Validates safe export filename.
+ *
+ * @param {string} rawName
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeExportFilename(rawName) {
   const safeName = sanitizeDownloadFilename(rawName);
   if (isWindowsReservedExportName(safeName)) {
@@ -12524,6 +12863,12 @@ function validateSafeExportFilename(rawName) {
   return { ok: true, filename: safeName };
 }
 
+/**
+ * Validates safe export mime.
+ *
+ * @param {string} rawMime
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeExportMime(rawMime) {
   const trimmed = typeof rawMime === 'string' ? _StringTrim(rawMime) : '';
   if (!trimmed) {
@@ -12538,6 +12883,12 @@ function validateSafeExportMime(rawMime) {
   return { ok: true, mimeType: `${base};charset=utf-8` };
 }
 
+/**
+ * Estimates utf8 length.
+ *
+ * @param {string} str
+ * @returns {number}
+ */
 function estimateUtf8Length(str) {
   let bytes = 0;
   for (let i = 0; i < str.length; i += 1) {
@@ -12561,6 +12912,14 @@ function estimateUtf8Length(str) {
   return bytes;
 }
 
+/**
+ * Creates and returns a configured browser io instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ hostBridge?: unknown | null, assertActive?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
   const isNativeWin = !!(_WindowProto && win && _ObjectIsPrototypeOf(_WindowProto, win));
   const isNativeDoc = !!(_DocumentProto && doc && _ObjectIsPrototypeOf(_DocumentProto, doc));
@@ -13082,6 +13441,14 @@ function getOwn(obj, key) {
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
 }
 
+/**
+ * Creates and returns a configured status item registry instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} _win
+ * @param {{ serviceBus?: unknown | null, themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createStatusItemRegistry(
   doc,
   _win,
@@ -13994,6 +14361,14 @@ function reconcileGroupChildren(grp, desiredButtons) {
   }
 }
 
+/**
+ * Creates and returns a configured section action registry instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: unknown[], themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: string }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSectionActionRegistry(
   doc,
   win,
@@ -14530,6 +14905,12 @@ module.exports = {
  *   otherwise falls back cleanly to a host-managed modal/panel overlay (Command Palette / Remote Web).
  */
 
+/**
+ * Creates and returns a configured settings page coordinator instance.
+ *
+ * @param {{ settingsTabs?: unknown | null, openTier2Modal?: unknown | null, openTier3Modal?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = null, openTier3Modal = null } = {}) {
   const pagesByKey = new Map(); // `${pluginId}:${pageId}` -> record
   const changeListeners = new Set();
@@ -14794,7 +15175,7 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const { HOST_VERSION } = require('../shared/constants');
-const { TRUST_LEVELS, HOST_SURFACES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, PLACEMENT_ZONES } = require('../../core/domain-enums');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -15166,7 +15547,7 @@ function createAddonContextV3({
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
-  const effectiveTrustLevel = getOwn(pluginMeta, 'trustLevel') || 'restricted';
+  const effectiveTrustLevel = getOwn(pluginMeta, 'trustLevel') || TRUST_LEVELS.RESTRICTED;
   const rawPerms = getOwn(pluginMeta, 'permissions');
   const perms = rawPerms && typeof rawPerms === 'object' ? rawPerms : null;
   const rawNet = getOwn(perms, 'net');
@@ -15509,7 +15890,12 @@ function createAddonContextV3({
       } catch (_e) {}
     }
 
-    const defaultZone = kind === 'panel' ? 'drawer' : kind === 'modal' ? 'surface-center' : 'anchor';
+    const defaultZone =
+      kind === 'panel'
+        ? PLACEMENT_ZONES.DRAWER
+        : kind === 'modal'
+          ? PLACEMENT_ZONES.SURFACE_CENTER
+          : PLACEMENT_ZONES.ANCHOR;
     const placementSpec = {
       zone: defaultZone,
       ...(opts.placement && typeof opts.placement === 'object' ? opts.placement : {}),
@@ -17026,6 +17412,12 @@ const FORBIDDEN_CLONE_KEYS = new _Set(['__proto__', 'constructor', 'prototype'])
 const UI_GRID_MERGE_STYLE_ATTR = 'data-addon-host-ui-grid-merge';
 const UNSAFE_GRID_MERGE_SELECTOR_RE = /[{};@\r\n\\]|\/\*|\*\/|<\/style/i;
 
+/**
+ * Checks whether safe grid merge selector.
+ *
+ * @param {string} selector
+ * @returns {boolean}
+ */
 function isSafeGridMergeSelector(selector) {
   if (typeof selector !== 'string') return false;
   const trimmed = _StringTrim(selector);
@@ -17033,6 +17425,12 @@ function isSafeGridMergeSelector(selector) {
   return _RegExpExec(UNSAFE_GRID_MERGE_SELECTOR_RE, trimmed) === null;
 }
 
+/**
+ * Builds ui grid merge css.
+ *
+ * @param {unknown} uiGridMerges
+ * @returns {string}
+ */
 function buildUiGridMergeCss(uiGridMerges) {
   if (!_ArrayIsArray(uiGridMerges) || uiGridMerges.length === 0) return '';
   const blocks = [];
@@ -17064,6 +17462,13 @@ function buildUiGridMergeCss(uiGridMerges) {
   return _ArrayJoin(blocks, '\n');
 }
 
+/**
+ * Applies ui grid merges.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {unknown} uiGridMerges
+ * @returns {boolean}
+ */
 function applyUiGridMerges(doc, uiGridMerges) {
   const css = buildUiGridMergeCss(uiGridMerges);
   if (!css || !doc || typeof doc.createElement !== 'function') return false;

@@ -10,7 +10,7 @@
  *  - TC-V500-04: Unconditional service-bus manifest permissions.services.provide enforcement
  *  - TC-V500-05: Canonical servers[name].diagnostic without legacy .error, redactErrorText retired, no hostBridge diagnostic synthesis
  *  - TC-V500-06: Standalone bundled packages/sdk/dist/acorn.cjs AST verification + fail-closed ERR_SDK_ACORN_UNAVAILABLE
- *  - TC-V500-07: Retired surfaces removed + preserved ecosystem boundaries & R-2 v3 popup-inside-modal inertness guard
+ *  - TC-V500-07: Retired surfaces removed + preserved ecosystem boundaries & v3 popup-inside-modal inertness guard
  *  - TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/update failure boundaries
  */
 
@@ -441,7 +441,7 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
   assert.deepEqual(noAcornRes.violations, ['ERR_SDK_ACORN_UNAVAILABLE']);
 });
 
-test('TC-V500-07: retired modules/exports/flags removed while preserved ecosystem boundaries and R-2 popup-in-modal guard hold', () => {
+test('TC-V500-07: retired modules/exports/flags removed while preserved ecosystem boundaries and popup-in-modal guard hold', () => {
   // 1. Deleted legacy files
   for (const rel of [
     'src/runtime/renderer/v2-compat-adapter.js',

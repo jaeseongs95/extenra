@@ -636,6 +636,11 @@ function createSecretsVault({
   /**
    * Main-process-only resolver for `net.fetch` `secretHeaders` injection.
    * Does NOT require `binding.allowRead === true`, keeping plaintext out of World 998.
+   *
+   * @param {string} pluginId
+   * @param {unknown} binding
+   * @param {string} rawKey
+   * @returns {Record<string, unknown>}
    */
   function resolveSecretForHost(pluginId, binding, rawKey) {
     const b = validateBinding(pluginId, binding);

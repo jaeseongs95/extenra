@@ -1348,7 +1348,7 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // 3. REG: Expanded Acorn AST AND zero-dep fallback lexer catch every Hardening bypass payload
+  // 3. REG: Unified Acorn AST scanner catches every Hardening bypass payload
   const wave6Payloads = [
     'window.document.write("<b>x</b>");',
     'globalThis.document.writeln("x");',
@@ -1794,7 +1794,7 @@ test('TC-REG: event-bus host:* reservation and delivery survive Function.prototy
   }
 });
 
-test('TC-REG: ag-addon AST & fallback lexer catch Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', () => {
+test('TC-REG: ag-addon unified Acorn AST scanner catches Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', () => {
   const wave7Payloads = [
     'el.\\u0069nnerHTML = "<b>x</b>";',
     'el.\\u{69}nnerHTML = "<b>x</b>";',
