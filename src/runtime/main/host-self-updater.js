@@ -21,6 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSemver, compareSemver } = require('../../core/manifest-validator');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const { sha256Hex } = require('./trust-verifier');
 const {
@@ -89,12 +90,18 @@ function summarizeReleaseAssets(assets) {
   return { hasRuntimeArchiveAsset, hasChecksumAsset, hasSignatureAsset };
 }
 
+function toClosedUpdateReason(err, fallbackCode) {
+  const msg = err && typeof err.message === 'string' ? err.message.trim() : '';
+  return isStrictDiagnosticCode(msg) ? msg : fallbackCode;
+}
+
 function loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy) {
   if (trustedSourcesPolicy) {
     try {
       return { ok: true, policy: normalizeTrustedSourcesPolicy(trustedSourcesPolicy) };
     } catch (err) {
-      return { ok: false, reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_CORRUPTED', policy: null };
+      const reason = toClosedUpdateReason(err, 'ERR_TRUSTED_SOURCES_CORRUPTED');
+      return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null };
     }
   }
   return loadTrustedSourcesPolicy(trustedSourcesPath);
@@ -111,7 +118,13 @@ async function checkHostUpdate({
   const checkedAt = new Date().toISOString();
   const loadedPolicy = loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy);
   if (!loadedPolicy.ok || !loadedPolicy.policy) {
-    return { ok: false, reason: loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', checkedAt };
+    const reason = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
+    return {
+      ok: false,
+      reason,
+      diagnostic: loadedPolicy.diagnostic || normalizeHostDiagnostic({ code: reason }),
+      checkedAt,
+    };
   }
   const policy = loadedPolicy.policy;
   const hostCheck = resolveHostSourceOrError(policy);
@@ -467,7 +480,12 @@ async function applyHostUpdate({
 
   const loadedPolicy = loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy);
   if (!loadedPolicy.ok || !loadedPolicy.policy) {
-    return { ok: false, reason: loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED' };
+    const reason = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
+    return {
+      ok: false,
+      reason,
+      diagnostic: loadedPolicy.diagnostic || normalizeHostDiagnostic({ code: reason }),
+    };
   }
   const policy = loadedPolicy.policy;
   const hostCheck = resolveHostSourceOrError(policy);
@@ -577,7 +595,8 @@ async function applyHostUpdate({
     try {
       extractTarGzSafe(archiveBuffer, extractDir);
     } catch (err) {
-      return { ok: false, reason: (err && err.message) || 'ERR_ARCHIVE_EXTRACT_FAILED' };
+      const reason = toClosedUpdateReason(err, 'ERR_ARCHIVE_EXTRACT_FAILED');
+      return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
     }
 
     const pkgPath = path.join(extractDir, 'package.json');
@@ -735,7 +754,8 @@ async function applyHostUpdate({
         await removePathWithRetries(targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
       } catch (_rmErr) {}
     }
-    return { ok: false, reason: (err && err.message) || 'ERR_HOST_SELF_UPDATE_FAILED' };
+    const reason = toClosedUpdateReason(err, 'ERR_HOST_SELF_UPDATE_FAILED');
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
   } finally {
     if (stageTmp) {
       try {

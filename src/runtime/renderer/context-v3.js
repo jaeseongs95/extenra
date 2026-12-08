@@ -958,7 +958,11 @@ function createAddonContextV3({
       if (typeof openHostBridgeDialog === 'function') {
         return openHostBridgeDialog();
       }
-      return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
+      return _ObjectFreeze({
+        ok: false,
+        reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
+        diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
+      });
     },
     registerSettingsPage(spec) {
       assertActive();

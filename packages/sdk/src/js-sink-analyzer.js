@@ -781,7 +781,7 @@ function stepRegexSafetyToken(pattern, i, stack, budget) {
  */
 function isLinearTimeSafeRegex(pattern, flags) {
   if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > MAX_SAFE_REGEX_LEN) return false;
-  if (typeof flags !== 'string' || !/^[dgimsuvy]*$/.test(flags)) return false;
+  if (typeof flags !== 'string' || !/^[dgimsuy]*$/.test(flags)) return false;
   const stack = [{ hasQuant: false, hasAlt: false, branchRepeats: 0, maxBranchRepeats: 0 }];
   const budget = { branches: 0 };
   let i = 0;
@@ -1259,7 +1259,7 @@ function recToConstJsonValues(rec, depth = 0) {
     if (ok) out.push(arr);
   }
   if (rec.objProps.size > 0 && rec.objProps.size <= 8 && !rec.objOverflow) {
-    const obj = {};
+    const obj = Object.create(null);
     let ok = true;
     for (const [k, vRec] of rec.objProps.entries()) {
       const propVals = recToConstJsonValues(vRec, depth + 1);
@@ -2273,6 +2273,9 @@ function evalMemberStringCall(cc, safeArgs, state, depth, out) {
       for (const prop of props) out.push(...evalStringPrototypeMethodFromRecs(prop, baseStrings, argRecs));
     }
   }
+  if (props.includes('toString')) {
+    out.push(...collectRegexToStringsFromNode(cc.object, state, depth + 1));
+  }
 }
 
 function evalAstStringCallCandidates(node, state, depth) {
@@ -2312,39 +2315,62 @@ function evalCoercibleStringCandidates(node, state, depth, { includeNumbers = fa
   const out = evalStaticStringCandidates(node, state, depth);
   const arrStrs = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(node, state, depth), []);
   out.push(...arrStrs);
+  out.push(...collectRegexToStringsFromNode(node, state, depth));
   if (includeNumbers) {
     for (const n of evalStaticNumberCandidates(node, state, depth)) out.push(String(n));
   }
   return dedupeStrings(out);
 }
 
-function collectRegexPatternsFromNode(objNode, state, depth) {
+function collectRegexEntriesFromNode(objNode, state, depth) {
   if (!objNode || typeof objNode !== 'object' || depth > 12) return [];
   const out = [];
   for (const cand of expandAstCandidates(objNode)) {
     if (cand.type === 'Literal' && cand.regex && typeof cand.regex.pattern === 'string') {
-      if (cand.regex.pattern.length <= MAX_FOLD_STRING_LEN) out.push(cand.regex.pattern);
+      if (cand.regex.pattern.length <= MAX_FOLD_STRING_LEN) {
+        out.push({ pattern: cand.regex.pattern, flags: typeof cand.regex.flags === 'string' ? cand.regex.flags : '' });
+      }
     } else if (cand.type === 'Identifier') {
       const rec = getBindingRec(state, cand.name);
       if (rec) {
         for (const rx of rec.regexVals) {
-          if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) out.push(rx.pattern);
+          if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) {
+            out.push({ pattern: rx.pattern, flags: typeof rx.flags === 'string' ? rx.flags : '' });
+          }
         }
       }
     } else if (cand.type === 'NewExpression' || cand.type === 'CallExpression') {
       const tmp = createEmptyRec();
       populateNewRegExpRec(tmp, cand, state, depth + 1);
       for (const rx of tmp.regexVals) {
-        if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) out.push(rx.pattern);
+        if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) {
+          out.push({ pattern: rx.pattern, flags: typeof rx.flags === 'string' ? rx.flags : '' });
+        }
       }
     } else if (cand.type === 'MemberExpression') {
       const sub = evalMemberAccessRec(cand, state, depth + 1);
       if (sub) {
         for (const rx of sub.regexVals) {
-          if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) out.push(rx.pattern);
+          if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) {
+            out.push({ pattern: rx.pattern, flags: typeof rx.flags === 'string' ? rx.flags : '' });
+          }
         }
       }
     }
+  }
+  return out;
+}
+
+function collectRegexPatternsFromNode(objNode, state, depth) {
+  return collectRegexEntriesFromNode(objNode, state, depth).map((rx) => rx.pattern);
+}
+
+function collectRegexToStringsFromNode(objNode, state, depth) {
+  const out = [];
+  for (const rx of collectRegexEntriesFromNode(objNode, state, depth)) {
+    const pat = rx.pattern.length === 0 ? '(?:)' : rx.pattern;
+    const formatted = `/${pat}/${rx.flags}`;
+    if (formatted.length <= MAX_FOLD_STRING_LEN) out.push(formatted);
   }
   return out;
 }

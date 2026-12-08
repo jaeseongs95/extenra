@@ -13,6 +13,24 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Object.hasOwn;
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _ObjectPrototype = Object.prototype;
+const _ObjectToString = Function.prototype.call.bind(Object.prototype.toString);
+const _FunctionCall = Function.prototype.call.bind(Function.prototype.call);
+const _DOMExceptionPrototype = typeof DOMException === 'function' ? DOMException.prototype : null;
+const _domExNameDesc = _DOMExceptionPrototype ? _ObjectGetOwnPropertyDescriptor(_DOMExceptionPrototype, 'name') : null;
+const _domExNameGetter =
+  _domExNameDesc && typeof _domExNameDesc.get === 'function'
+    ? Function.prototype.call.bind(_domExNameDesc.get)
+    : null;
+const _domExMessageDesc = _DOMExceptionPrototype
+  ? _ObjectGetOwnPropertyDescriptor(_DOMExceptionPrototype, 'message')
+  : null;
+const _domExMessageGetter =
+  _domExMessageDesc && typeof _domExMessageDesc.get === 'function'
+    ? Function.prototype.call.bind(_domExMessageDesc.get)
+    : null;
 const _String = String;
 const _Number = Number;
 const _NumberIsInteger = Number.isInteger;
@@ -375,9 +393,59 @@ function buildFrozenDiagnostic(code, category, httpStatus, retryable, safeSummar
   defineDataProp(out, 'code', code);
   defineDataProp(out, 'category', validCat);
   defineDataProp(out, 'httpStatus', httpStatus);
-  defineDataProp(out, 'retryable', Boolean(retryable));
+  defineDataProp(out, 'retryable', !!retryable);
   defineDataProp(out, 'safeSummary', clampedSummary);
   return _ObjectFreeze(out);
+}
+
+function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
+  if (_ObjectHasOwn(input, prop)) {
+    return typeof input[prop] === 'string' ? input[prop] : null;
+  }
+  let proto = null;
+  try {
+    proto = _ObjectGetPrototypeOf(input);
+  } catch (_err) {
+    return null;
+  }
+  let depth = 0;
+  let isDomExceptionInstance = false;
+  while (proto !== null && proto !== _ObjectPrototype && depth < 8) {
+    if (_DOMExceptionPrototype && proto === _DOMExceptionPrototype) {
+      isDomExceptionInstance = true;
+      break;
+    }
+    const desc = _ObjectGetOwnPropertyDescriptor(proto, prop);
+    if (desc) {
+      if (typeof desc.value === 'string') {
+        return desc.value;
+      }
+      if (typeof desc.get === 'function' && _ObjectToString(input) === '[object DOMException]') {
+        try {
+          const val = _FunctionCall(desc.get, input);
+          if (typeof val === 'string') return val;
+        } catch (_getterErr) {
+          return null;
+        }
+      }
+      return null;
+    }
+    try {
+      proto = _ObjectGetPrototypeOf(proto);
+    } catch (_protoErr) {
+      return null;
+    }
+    depth += 1;
+  }
+  if (isDomExceptionInstance && capturedDomExGetter) {
+    try {
+      const val = capturedDomExGetter(input);
+      if (typeof val === 'string') return val;
+    } catch (_domErr) {
+      return null;
+    }
+  }
+  return null;
 }
 
 function resolveFallbackCode(opts) {
@@ -439,14 +507,18 @@ function normalizeHostDiagnostic(input, opts) {
     if (!code && _ObjectHasOwn(input, 'reason') && typeof input.reason === 'string') {
       code = extractBaseReasonCode(input.reason);
     }
-    if (!code && _ObjectHasOwn(input, 'name') && typeof input.name === 'string') {
-      if (input.name === 'AbortError') code = 'ERR_NET_ABORTED';
-      else if (input.name === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
+    if (!code) {
+      const errName = readSafeErrorStringProp(input, 'name', _domExNameGetter);
+      if (errName === 'AbortError') code = 'ERR_NET_ABORTED';
+      else if (errName === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
     }
-    if (!code && _ObjectHasOwn(input, 'message') && typeof input.message === 'string') {
-      const candidate = extractBaseReasonCode(input.message);
-      if (candidate && (_StringStartsWith(candidate, 'ERR_') || _ObjectHasOwn(EXACT_CODE_CATALOG, candidate))) {
-        code = candidate;
+    if (!code) {
+      const errMessage = readSafeErrorStringProp(input, 'message', _domExMessageGetter);
+      if (errMessage) {
+        const candidate = extractBaseReasonCode(errMessage);
+        if (candidate && (_StringStartsWith(candidate, 'ERR_') || _ObjectHasOwn(EXACT_CODE_CATALOG, candidate))) {
+          code = candidate;
+        }
       }
     }
     if (_ObjectHasOwn(input, 'category') && typeof input.category === 'string' && CATEGORY_MAP[input.category]) {

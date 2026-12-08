@@ -525,8 +525,13 @@ function assertNoForbiddenArrowParamExpr(node, asyncFlag) {
   if (asyncFlag && type === 'Identifier' && node.name === 'await') {
     throw new SyntaxError("Cannot use 'await' as identifier inside an async function");
   }
-  // Do not descend into nested non-arrow functions/classes which establish their own yield/await context.
-  if (type === 'FunctionExpression' || type === 'FunctionDeclaration' || type === 'ClassExpression') {
+  // Do not descend into nested functions/arrows/classes which establish their own yield/await context.
+  if (
+    type === 'FunctionExpression' ||
+    type === 'FunctionDeclaration' ||
+    type === 'ArrowFunctionExpression' ||
+    type === 'ClassExpression'
+  ) {
     return;
   }
   if (type === 'MemberExpression') {
@@ -550,22 +555,39 @@ function assertNoForbiddenArrowParamExpr(node, asyncFlag) {
   }
 }
 
-function objectExprToPattern(node, allowMember, parenthesizedNodes) {
+function spreadToRestPattern(node, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes) {
+  if (node.argument && (node.argument.type === 'AssignmentExpression' || node.argument.type === 'AssignmentPattern')) {
+    throw new SyntaxError('Rest elements cannot have a default value');
+  }
+  return {
+    type: 'RestElement',
+    argument: exprToPattern(node.argument, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes),
+  };
+}
+
+function objectExprToPattern(node, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes) {
+  if (trailingCommaAfterSpreadNodes && trailingCommaAfterSpreadNodes.has(node)) {
+    throw new SyntaxError('Comma is not permitted after the rest element');
+  }
+  const lastIdx = node.properties.length - 1;
   return {
     type: 'ObjectPattern',
-    properties: node.properties.map((p) => {
+    properties: node.properties.map((p, idx) => {
       if (p.type === 'SpreadElement') {
-        return { type: 'RestElement', argument: exprToPattern(p.argument, allowMember, parenthesizedNodes) };
+        if (idx !== lastIdx) {
+          throw new SyntaxError('Rest element must be last element');
+        }
+        return spreadToRestPattern(p, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
       }
       if (p.kind !== 'init' || p.method) {
         throw new SyntaxError('Invalid object destructuring pattern');
       }
-      return { ...p, value: exprToPattern(p.value, allowMember, parenthesizedNodes) };
+      return { ...p, value: exprToPattern(p.value, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes) };
     }),
   };
 }
 
-function exprToPattern(node, allowMember = true, parenthesizedNodes = null) {
+function exprToPattern(node, allowMember = true, parenthesizedNodes = null, trailingCommaAfterSpreadNodes = null) {
   if (!allowMember && parenthesizedNodes && parenthesizedNodes.has(node)) {
     throw new SyntaxError('Parenthesized pattern');
   }
@@ -577,28 +599,38 @@ function exprToPattern(node, allowMember = true, parenthesizedNodes = null) {
   if (node.type === 'AssignmentPattern') {
     return {
       type: 'AssignmentPattern',
-      left: exprToPattern(node.left, allowMember, parenthesizedNodes),
+      left: exprToPattern(node.left, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes),
       right: node.right,
     };
   }
   if (node.type === 'SpreadElement') {
-    return { type: 'RestElement', argument: exprToPattern(node.argument, allowMember, parenthesizedNodes) };
+    return spreadToRestPattern(node, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
   }
   if (node.type === 'AssignmentExpression' && node.operator === '=') {
     return {
       type: 'AssignmentPattern',
-      left: exprToPattern(node.left, allowMember, parenthesizedNodes),
+      left: exprToPattern(node.left, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes),
       right: node.right,
     };
   }
   if (node.type === 'ArrayExpression') {
+    if (trailingCommaAfterSpreadNodes && trailingCommaAfterSpreadNodes.has(node)) {
+      throw new SyntaxError('Comma is not permitted after the rest element');
+    }
+    const lastIdx = node.elements.length - 1;
     return {
       type: 'ArrayPattern',
-      elements: node.elements.map((el) => (el ? exprToPattern(el, allowMember, parenthesizedNodes) : null)),
+      elements: node.elements.map((el, idx) => {
+        if (!el) return null;
+        if (el.type === 'SpreadElement' && idx !== lastIdx) {
+          throw new SyntaxError('Rest element must be last element');
+        }
+        return exprToPattern(el, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
+      }),
     };
   }
   if (node.type === 'ObjectExpression') {
-    return objectExprToPattern(node, allowMember, parenthesizedNodes);
+    return objectExprToPattern(node, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
   }
   throw new SyntaxError(`Invalid binding or assignment target: ${node.type}`);
 }
@@ -610,6 +642,7 @@ class FallbackJsParser {
     this.inAsync = sourceType === 'module';
     this.inGenerator = false;
     this.parenthesizedNodes = new WeakSet();
+    this.trailingCommaAfterSpreadNodes = new WeakSet();
     this.lex = new FallbackLexer(source);
   }
 
@@ -731,20 +764,25 @@ class FallbackJsParser {
   parseArrayExpression() {
     this.expectPunct('[');
     const elements = [];
+    let trailingCommaAfterSpread = false;
     while (!this.isPunct(']')) {
       if (this.eatPunct(',')) {
         elements.push(null);
         continue;
       }
+      const isSpread = this.eatPunct('...');
       elements.push(
-        this.eatPunct('...')
+        isSpread
           ? { type: 'SpreadElement', argument: this.parseAssignment(true) }
           : this.parseAssignment(true)
       );
       if (!this.eatPunct(',')) break;
+      if (isSpread && this.isPunct(']')) trailingCommaAfterSpread = true;
     }
     this.expectPunct(']');
-    return { type: 'ArrayExpression', elements };
+    const arrNode = { type: 'ArrayExpression', elements };
+    if (trailingCommaAfterSpread) this.trailingCommaAfterSpreadNodes.add(arrNode);
+    return arrNode;
   }
 
   parseObjectProperty() {
@@ -776,12 +814,17 @@ class FallbackJsParser {
   parseObjectExpression() {
     this.expectPunct('{');
     const properties = [];
+    let trailingCommaAfterSpread = false;
     while (!this.isPunct('}')) {
-      properties.push(this.parseObjectProperty());
+      const prop = this.parseObjectProperty();
+      properties.push(prop);
       if (!this.eatPunct(',')) break;
+      if (prop.type === 'SpreadElement' && this.isPunct('}')) trailingCommaAfterSpread = true;
     }
     this.expectPunct('}');
-    return { type: 'ObjectExpression', properties };
+    const objNode = { type: 'ObjectExpression', properties };
+    if (trailingCommaAfterSpread) this.trailingCommaAfterSpreadNodes.add(objNode);
+    return objNode;
   }
 
   parseParamList() {
@@ -936,11 +979,12 @@ class FallbackJsParser {
     const items = [];
     let hasSpread = false;
     let trailingComma = false;
+    let trailingCommaAfterSpread = false;
     while (!this.isPunct(')')) {
       if (this.eatPunct('...')) {
         hasSpread = true;
         items.push({ type: 'SpreadElement', argument: this.parseAssignment(true) });
-        this.eatPunct(',');
+        if (this.eatPunct(',')) trailingCommaAfterSpread = true;
         break;
       }
       items.push(this.parseAssignment(true));
@@ -949,7 +993,12 @@ class FallbackJsParser {
     }
     this.expectPunct(')');
     if (this.isPunct('=>') && !this.lex.peek().lineBefore) {
-      const params = items.map((item) => exprToPattern(item, false, this.parenthesizedNodes));
+      if (trailingCommaAfterSpread) {
+        throw new SyntaxError('Comma is not permitted after the rest element');
+      }
+      const params = items.map((item) =>
+        exprToPattern(item, false, this.parenthesizedNodes, this.trailingCommaAfterSpreadNodes)
+      );
       assertNoForbiddenArrowParamExpr(params, asyncFlag);
       return this.parseArrowBody(params, asyncFlag, true);
     }
@@ -1199,7 +1248,15 @@ class FallbackJsParser {
     if (opTok.type === 'punct' && ASSIGN_OPS.has(opTok.value)) {
       this.lex.next();
       const right = this.parseAssignment(allowIn);
-      return { type: 'AssignmentExpression', operator: opTok.value, left: opTok.value === '=' ? exprToPattern(left) : left, right };
+      return {
+        type: 'AssignmentExpression',
+        operator: opTok.value,
+        left:
+          opTok.value === '='
+            ? exprToPattern(left, true, this.parenthesizedNodes, this.trailingCommaAfterSpreadNodes)
+            : left,
+        right,
+      };
     }
     return left;
   }
@@ -1254,7 +1311,10 @@ class FallbackJsParser {
     const isOf = this.lex.next().value === 'of';
     const right = isOf ? this.parseAssignment(true) : this.parseExpression(true);
     this.expectPunct(')');
-    const left = init.type === 'VariableDeclaration' ? init : exprToPattern(init);
+    const left =
+      init.type === 'VariableDeclaration'
+        ? init
+        : exprToPattern(init, true, this.parenthesizedNodes, this.trailingCommaAfterSpreadNodes);
     return isOf
       ? { type: 'ForOfStatement', left, right, body: this.parseStatement(), await: awaitFlag }
       : { type: 'ForInStatement', left, right, body: this.parseStatement() };

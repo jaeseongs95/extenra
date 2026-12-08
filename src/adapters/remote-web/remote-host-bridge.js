@@ -34,13 +34,14 @@ const {
   DEFAULT_MAX_SECRET_BYTES,
   MIN_MAX_SECRET_BYTES,
   MAX_SECRET_BYTES_LIMIT,
+  SENSITIVE_REDIRECT_STRIP_HEADERS,
   validateSecretKey,
   validateSecretValue,
   resolveSecretHeaders,
   findPlaintextSecretInObject,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { redactSensitiveText } = require('../../runtime/renderer/security-redactor');
+const { redactSensitiveText } = require('../../core/text-redactor');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -56,6 +57,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectKeys = Object.keys;
 const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _Map = Map;
 const _MapGet = _FunctionCall.bind(Map.prototype.get);
 const _MapSet = _FunctionCall.bind(Map.prototype.set);
@@ -67,8 +69,15 @@ const _Set = Set;
 const _SetHas = _FunctionCall.bind(Set.prototype.has);
 const _SetAdd = _FunctionCall.bind(Set.prototype.add);
 const _ArrayIsArray = Array.isArray;
+const _ArraySlice = _FunctionCall.bind(Array.prototype.slice);
+const _ArraySort = _FunctionCall.bind(Array.prototype.sort);
 const _String = String;
 const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
+const _StringSplit = _FunctionCall.bind(String.prototype.split);
+const _StringIndexOf = _FunctionCall.bind(String.prototype.indexOf);
+const _StringSlice = _FunctionCall.bind(String.prototype.slice);
+const _StringTrim = _FunctionCall.bind(String.prototype.trim);
+const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
 const _URL = typeof URL === 'function' ? URL : null;
 const _getUrlPropGetter = (prop) => {
   const desc = _URL && _URL.prototype ? Object.getOwnPropertyDescriptor(_URL.prototype, prop) : null;
@@ -98,7 +107,19 @@ const MIN_SETTINGS_BYTES = 1024;
 const MAX_SETTINGS_BYTES = 262144;
 const MAX_RECORDED_ERRORS = 200;
 const MAX_USER_ALLOWED_HTTPS_HOSTS = 16;
+const MAX_HTTPS_REDIRECTS = 3;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const REDIRECT_STATUS_CODES = new _Set();
+_SetAdd(REDIRECT_STATUS_CODES, 301);
+_SetAdd(REDIRECT_STATUS_CODES, 302);
+_SetAdd(REDIRECT_STATUS_CODES, 303);
+_SetAdd(REDIRECT_STATUS_CODES, 307);
+_SetAdd(REDIRECT_STATUS_CODES, 308);
+const SENSITIVE_REDIRECT_HEADERS = new _Set();
+for (let i = 0; i < SENSITIVE_REDIRECT_STRIP_HEADERS.length; i += 1) {
+  _SetAdd(SENSITIVE_REDIRECT_HEADERS, SENSITIVE_REDIRECT_STRIP_HEADERS[i]);
+}
+_SetAdd(SENSITIVE_REDIRECT_HEADERS, 'cookie');
 
 function defineOwnDataProperty(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -289,7 +310,7 @@ function createRemoteHostBridge({
   }
 
   function getForbiddenHostsList() {
-    return Array.isArray(forbiddenNetHosts) ? forbiddenNetHosts : [];
+    return _ArrayIsArray(forbiddenNetHosts) ? forbiddenNetHosts : [];
   }
 
   function parseUserAllowedHttpsHostInput(rawInput) {
@@ -334,30 +355,31 @@ function createRemoteHostBridge({
   }
 
   function loadAllUserAllowedHttpsHostsMap() {
-    const out = Object.create(null);
+    const out = _ObjectCreate(null);
     try {
       const raw = policyStore.getItem(userHttpsHostsStorageKey());
       if (!raw) return out;
       const parsed = parseSafeJsonObject(raw);
       if (!parsed.ok || !parsed.data) return out;
       const forbidden = getForbiddenHostsList();
-      const keys = Object.keys(parsed.data);
+      const keys = _ObjectKeys(parsed.data);
       for (let i = 0; i < keys.length; i += 1) {
         const pid = keys[i];
-        if (!PLUGIN_ID_RE.test(pid)) continue;
+        if (!_RegExpTest(PLUGIN_ID_RE, pid)) continue;
         const list = parsed.data[pid];
-        if (!Array.isArray(list)) continue;
-        const seen = new Set();
+        if (!_ArrayIsArray(list)) continue;
+        const seen = new _Set();
         const clean = [];
         for (let j = 0; j < list.length && clean.length < MAX_USER_ALLOWED_HTTPS_HOSTS; j += 1) {
           const h = normalizeHostName(list[j]);
-          if (h && !seen.has(h) && isPublicFqdnHost(h, { forbiddenHosts: forbidden })) {
-            seen.add(h);
-            clean.push(h);
+          if (h && !_SetHas(seen, h) && isPublicFqdnHost(h, { forbiddenHosts: forbidden })) {
+            _SetAdd(seen, h);
+            defineOwnDataProperty(clean, clean.length, h);
           }
         }
         if (clean.length > 0) {
-          out[pid] = clean.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          _ArraySort(clean, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          defineOwnDataProperty(out, pid, clean);
         }
       }
     } catch (_err) {}
@@ -384,9 +406,9 @@ function createRemoteHostBridge({
   }
 
   function listUserAllowedHttpsHosts(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return [];
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return [];
     const mapObj = loadAllUserAllowedHttpsHostsMap();
-    return Array.isArray(mapObj[pluginId]) ? mapObj[pluginId].slice() : [];
+    return _ObjectHasOwn(mapObj, pluginId) && _ArrayIsArray(mapObj[pluginId]) ? _ArraySlice(mapObj[pluginId]) : [];
   }
 
   function addUserAllowedHttpsHost(pluginId, rawHostOrUrl) {
@@ -1041,15 +1063,15 @@ function createRemoteHostBridge({
 
   function getEffectiveHttpsHosts(pluginId, binding) {
     const merged = [];
-    const seen = new Set();
+    const seen = new _Set();
     const pushHost = (h) => {
       const norm = normalizeHostName(h);
-      if (norm && !seen.has(norm)) {
-        seen.add(norm);
-        merged.push(norm);
+      if (norm && !_SetHas(seen, norm)) {
+        _SetAdd(seen, norm);
+        defineOwnDataProperty(merged, merged.length, norm);
       }
     };
-    const staticList = Array.isArray(binding.httpsHosts) ? binding.httpsHosts : [];
+    const staticList = _ArrayIsArray(binding.httpsHosts) ? binding.httpsHosts : [];
     for (let i = 0; i < staticList.length; i += 1) pushHost(staticList[i]);
     if (binding.userApprovedHttps) {
       const userList = listUserAllowedHttpsHosts(pluginId);
@@ -1057,10 +1079,6 @@ function createRemoteHostBridge({
     }
     return merged;
   }
-
-  const MAX_HTTPS_REDIRECTS = 3;
-  const REDIRECT_STATUS_CODES = new _Set([301, 302, 303, 307, 308]);
-  const SENSITIVE_REDIRECT_HEADERS = new _Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key']);
 
   function detectGmXhr() {
     if (typeof netTransport === 'function') return netTransport;
@@ -1079,12 +1097,13 @@ function createRemoteHostBridge({
   function extractResponseHeaderValue(rawHeaders, headerName) {
     if (typeof rawHeaders !== 'string' || !rawHeaders) return null;
     const target = _StringToLowerCase(_String(headerName || ''));
-    const lines = rawHeaders.split(/\r?\n/);
+    const lines = _StringSplit(rawHeaders, /\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
-      const idx = lines[i].indexOf(':');
+      const line = lines[i];
+      const idx = _StringIndexOf(line, ':');
       if (idx <= 0) continue;
-      if (_StringToLowerCase(lines[i].slice(0, idx).trim()) === target) {
-        return lines[i].slice(idx + 1).trim();
+      if (_StringToLowerCase(_StringTrim(_StringSlice(line, 0, idx))) === target) {
+        return _StringTrim(_StringSlice(line, idx + 1));
       }
     }
     return null;
@@ -1188,7 +1207,7 @@ function createRemoteHostBridge({
   }
 
   function netFetch(pluginId, rawUrl, init = {}) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedNet, pluginId);

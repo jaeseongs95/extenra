@@ -207,14 +207,14 @@ function buildRemoteRuntimeBundleSource({
   const netPolicyAbs = path.join(REPO_ROOT, 'src', 'core', 'net-policy.js');
   const secretsPolicyAbs = path.join(REPO_ROOT, 'src', 'core', 'secrets-policy.js');
   const diagnosticNormalizerAbs = path.join(REPO_ROOT, 'src', 'core', 'diagnostic-normalizer.js');
-  const securityRedactorAbs = path.join(REPO_ROOT, 'src', 'runtime', 'renderer', 'security-redactor.js');
+  const textRedactorAbs = path.join(REPO_ROOT, 'src', 'core', 'text-redactor.js');
   const promiseSafeAbs = path.join(REPO_ROOT, 'src', 'runtime', 'renderer', 'promise-safe.js');
 
   const moduleEntries = [
     `  ${JSON.stringify('../../core/net-policy.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(netPolicyAbs, 'utf8'))}\n  }`,
     `  ${JSON.stringify('../../core/secrets-policy.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(secretsPolicyAbs, 'utf8'))}\n  }`,
     `  ${JSON.stringify('../../core/diagnostic-normalizer.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(diagnosticNormalizerAbs, 'utf8'))}\n  }`,
-    `  ${JSON.stringify('../../runtime/renderer/security-redactor.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(securityRedactorAbs, 'utf8'))}\n  }`,
+    `  ${JSON.stringify('../../core/text-redactor.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(textRedactorAbs, 'utf8'))}\n  }`,
     `  ${JSON.stringify('../../runtime/renderer/promise-safe.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(promiseSafeAbs, 'utf8'))}\n  }`,
     ...REMOTE_BROWSER_MODULES.map((relId) => {
       const abs = path.join(remoteAdapterDir, relId.slice(2));

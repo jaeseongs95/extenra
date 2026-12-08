@@ -64,8 +64,13 @@ const MAX_CONDITION_DEPTH = 4;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
+function ownProp(obj, key) {
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function arrayIncludesSafe(list, val) {
   for (let i = 0; i < list.length; i += 1) {
+    if (!_ObjectHasOwn(list, i)) continue;
     const item = list[i];
     if (item === val || (_NumberIsNaN(item) && _NumberIsNaN(val))) return true;
   }
@@ -111,21 +116,36 @@ function validateUiCondition(cond, depth = 0) {
   if (depth > MAX_CONDITION_DEPTH) {
     return { ok: false, reason: 'ERR_UI_CONDITION_TOO_DEEP' };
   }
-  if (_ArrayIsArray(cond.all)) {
-    for (let i = 0; i < cond.all.length; i += 1) {
-      const r = validateUiCondition(cond.all[i], depth + 1);
+  const allList = ownProp(cond, 'all');
+  if (allList !== undefined) {
+    if (!_ArrayIsArray(allList)) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+    }
+    for (let i = 0; i < allList.length; i += 1) {
+      if (!_ObjectHasOwn(allList, i)) {
+        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      }
+      const r = validateUiCondition(allList[i], depth + 1);
       if (!r.ok) return r;
     }
     return { ok: true };
   }
-  if (_ArrayIsArray(cond.any)) {
-    for (let i = 0; i < cond.any.length; i += 1) {
-      const r = validateUiCondition(cond.any[i], depth + 1);
+  const anyList = ownProp(cond, 'any');
+  if (anyList !== undefined) {
+    if (!_ArrayIsArray(anyList)) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+    }
+    for (let i = 0; i < anyList.length; i += 1) {
+      if (!_ObjectHasOwn(anyList, i)) {
+        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      }
+      const r = validateUiCondition(anyList[i], depth + 1);
       if (!r.ok) return r;
     }
     return { ok: true };
   }
-  if (typeof cond.field !== 'string' || !_StringTrim(cond.field)) {
+  const field = ownProp(cond, 'field');
+  if (typeof field !== 'string' || !_StringTrim(field)) {
     return { ok: false, reason: 'ERR_UI_CONDITION_FIELD_REQUIRED' };
   }
   const hasEq = _ObjectHasOwn(cond, 'eq');
@@ -156,23 +176,29 @@ function validateUiCondition(cond, depth = 0) {
 function evaluateUiCondition(cond, state, depth = 0) {
   if (cond === undefined || cond === null) return true;
   if (typeof cond !== 'object' || _ArrayIsArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
-  if (_ArrayIsArray(cond.all)) {
-    for (let i = 0; i < cond.all.length; i += 1) {
-      if (!evaluateUiCondition(cond.all[i], state, depth + 1)) return false;
+  const allList = ownProp(cond, 'all');
+  if (allList !== undefined) {
+    if (!_ArrayIsArray(allList)) return false;
+    for (let i = 0; i < allList.length; i += 1) {
+      if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, depth + 1)) return false;
     }
     return true;
   }
-  if (_ArrayIsArray(cond.any)) {
-    for (let i = 0; i < cond.any.length; i += 1) {
-      if (evaluateUiCondition(cond.any[i], state, depth + 1)) return true;
+  const anyList = ownProp(cond, 'any');
+  if (anyList !== undefined) {
+    if (!_ArrayIsArray(anyList)) return false;
+    for (let i = 0; i < anyList.length; i += 1) {
+      if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, depth + 1)) return true;
     }
     return false;
   }
-  const val = readStateField(state, cond.field);
+  const field = ownProp(cond, 'field');
+  const val = readStateField(state, field);
   if (_ObjectHasOwn(cond, 'eq')) return val === cond.eq;
   if (_ObjectHasOwn(cond, 'neq')) return val !== cond.neq;
   if (_ObjectHasOwn(cond, 'in')) {
-    return _ArrayIsArray(cond.in) && arrayIncludesSafe(cond.in, val);
+    const inList = cond.in;
+    return _ArrayIsArray(inList) && arrayIncludesSafe(inList, val);
   }
   if (_ObjectHasOwn(cond, 'truthy')) {
     return !!val === cond.truthy;
@@ -208,51 +234,60 @@ function validateUiTree(tree) {
       pushErrorSafe(errors, `${pathLabel}: ERR_UI_TREE_MAX_DEPTH_EXCEEDED (${MAX_TREE_DEPTH})`);
       return;
     }
-    if (typeof node.type !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, node.type)) {
-      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(node.type)}"`);
+    const nodeType = ownProp(node, 'type');
+    if (typeof nodeType !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, nodeType)) {
+      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(nodeType)}"`);
       return;
     }
-    if (node.id !== undefined) {
-      if (typeof node.id !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, node.id)) {
-        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(node.id)}"`);
-      } else if (_SetHas(seenIds, node.id)) {
-        pushErrorSafe(errors, `${pathLabel}: duplicate node id "${node.id}"`);
+    const nodeId = ownProp(node, 'id');
+    if (nodeId !== undefined) {
+      if (typeof nodeId !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, nodeId)) {
+        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(nodeId)}"`);
+      } else if (_SetHas(seenIds, nodeId)) {
+        pushErrorSafe(errors, `${pathLabel}: duplicate node id "${nodeId}"`);
       } else {
-        _SetAdd(seenIds, node.id);
+        _SetAdd(seenIds, nodeId);
       }
     }
-    if (node.visibleWhen !== undefined) {
-      const r = validateUiCondition(node.visibleWhen);
+    const visibleWhen = ownProp(node, 'visibleWhen');
+    if (visibleWhen !== undefined) {
+      const r = validateUiCondition(visibleWhen);
       if (!r.ok) pushErrorSafe(errors, `${pathLabel}.visibleWhen: ${r.reason}`);
     }
-    if (node.disabledWhen !== undefined) {
-      const r = validateUiCondition(node.disabledWhen);
+    const disabledWhen = ownProp(node, 'disabledWhen');
+    if (disabledWhen !== undefined) {
+      const r = validateUiCondition(disabledWhen);
       if (!r.ok) pushErrorSafe(errors, `${pathLabel}.disabledWhen: ${r.reason}`);
     }
-    if (node.tooltip !== undefined && typeof node.tooltip !== 'string') {
+    const tooltip = ownProp(node, 'tooltip');
+    if (tooltip !== undefined && typeof tooltip !== 'string') {
       pushErrorSafe(errors, `${pathLabel}.tooltip: must be a string`);
     }
-    if (node.error !== undefined && node.error !== null && typeof node.error !== 'string') {
+    const errorVal = ownProp(node, 'error');
+    if (errorVal !== undefined && errorVal !== null && typeof errorVal !== 'string') {
       pushErrorSafe(errors, `${pathLabel}.error: must be a string or null`);
     }
-    if (node.type === 'select' || node.type === 'segmented' || node.type === 'tabs') {
-      if (!_ArrayIsArray(node.options)) {
-        pushErrorSafe(errors, `${pathLabel}: ${node.type} node requires options array`);
+    if (nodeType === 'select' || nodeType === 'segmented' || nodeType === 'tabs') {
+      const optionsVal = ownProp(node, 'options');
+      if (!_ArrayIsArray(optionsVal)) {
+        pushErrorSafe(errors, `${pathLabel}: ${nodeType} node requires options array`);
       }
     }
-    if (node.type === 'list') {
-      if (node.items !== undefined && !_ArrayIsArray(node.items)) {
+    if (nodeType === 'list') {
+      const itemsVal = ownProp(node, 'items');
+      if (itemsVal !== undefined && !_ArrayIsArray(itemsVal)) {
         pushErrorSafe(errors, `${pathLabel}: list node items must be an array`);
       }
     }
-    if (node.children !== undefined) {
-      if (!_SetHas(CONTAINER_NODE_TYPES, node.type)) {
-        pushErrorSafe(errors, `${pathLabel}: non-container node "${node.type}" cannot have children`);
-      } else if (!_ArrayIsArray(node.children)) {
+    const childrenVal = ownProp(node, 'children');
+    if (childrenVal !== undefined) {
+      if (!_SetHas(CONTAINER_NODE_TYPES, nodeType)) {
+        pushErrorSafe(errors, `${pathLabel}: non-container node "${nodeType}" cannot have children`);
+      } else if (!_ArrayIsArray(childrenVal)) {
         pushErrorSafe(errors, `${pathLabel}: children must be an array`);
       } else {
-        for (let i = 0; i < node.children.length; i += 1) {
-          walk(node.children[i], depth + 1, `${pathLabel}.children[${i}]`);
+        for (let i = 0; i < childrenVal.length; i += 1) {
+          walk(ownProp(childrenVal, i), depth + 1, `${pathLabel}.children[${i}]`);
         }
       }
     }

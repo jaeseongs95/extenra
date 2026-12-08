@@ -780,6 +780,48 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return _ReflectApply(a.run, undefined, args);
     };
 
+    function cloneWithMissingDiagnostics(res, includeHostRefresh = false) {
+      const needsDiag = res.ok === false && !_ObjectHasOwn(res, 'diagnostic');
+      const needsRefreshDiag =
+        includeHostRefresh &&
+        res.ok === false &&
+        res.hostRefreshed === false &&
+        typeof res.hostRefreshReason === 'string' &&
+        res.hostRefreshReason.length > 0 &&
+        !_ObjectHasOwn(res, 'hostRefreshDiagnostic');
+      if (!needsDiag && !needsRefreshDiag) {
+        return deepFreezeClone(res);
+      }
+      const enriched = {};
+      const keys = _ObjectKeys(res);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        const desc = _ObjectCreate(null);
+        desc.value = res[k];
+        desc.enumerable = true;
+        desc.writable = true;
+        desc.configurable = true;
+        _ObjectDefineProperty(enriched, k, desc);
+      }
+      if (needsDiag) {
+        const diagDesc = _ObjectCreate(null);
+        diagDesc.value = normalizeHostDiagnostic({ code: res.reason || res.hostRefreshReason });
+        diagDesc.enumerable = true;
+        diagDesc.writable = true;
+        diagDesc.configurable = true;
+        _ObjectDefineProperty(enriched, 'diagnostic', diagDesc);
+      }
+      if (needsRefreshDiag) {
+        const refDesc = _ObjectCreate(null);
+        refDesc.value = normalizeHostDiagnostic({ code: res.hostRefreshReason });
+        refDesc.enumerable = true;
+        refDesc.writable = true;
+        refDesc.configurable = true;
+        _ObjectDefineProperty(enriched, 'hostRefreshDiagnostic', refDesc);
+      }
+      return deepFreezeClone(enriched);
+    }
+
     const readConfigScope = (scopeId) => {
       assertActive();
       if (!hasConfigBridge) {
@@ -797,10 +839,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -870,10 +909,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -908,17 +944,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.refreshConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && (!res.diagnostic || (res.hostRefreshed === false && res.hostRefreshReason && !res.hostRefreshDiagnostic))) {
-            const enriched = { ...res };
-            if (!enriched.diagnostic) {
-              enriched.diagnostic = normalizeHostDiagnostic({ code: enriched.reason || enriched.hostRefreshReason });
-            }
-            if (enriched.hostRefreshed === false && enriched.hostRefreshReason && !enriched.hostRefreshDiagnostic) {
-              enriched.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: enriched.hostRefreshReason });
-            }
-            return deepFreezeClone(enriched);
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res, true);
         }
         const diag = deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_REQUEST_FAILED' }));
         return _ObjectFreeze(
@@ -968,10 +994,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.invokeConfigAction(pluginId, scopeId, actionId, cleanPayload), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -1012,10 +1035,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (guard.err) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -1046,10 +1066,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({

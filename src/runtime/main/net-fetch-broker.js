@@ -444,8 +444,14 @@ function createNetFetchBroker({
         if (!nextParsed) {
           return makeNetFailure('ERR_NET_INVALID_REDIRECT_URL');
         }
-        // BLK-07 + v3.3.0: Strip Authorization, API-key headers, and all injected secretHeaders on cross-host redirects
-        if (nextParsed.hostname.toLowerCase() !== plan.hostname.toLowerCase()) {
+        // BLK-07 + v3.3.0: Strip Authorization, API-key headers, and all injected secretHeaders on cross-origin redirects
+        const prevParsed = URL.parse(plan.url);
+        const sameOrigin =
+          prevParsed !== null &&
+          prevParsed.origin !== 'null' &&
+          nextParsed.origin !== 'null' &&
+          nextParsed.origin === prevParsed.origin;
+        if (!sameOrigin) {
           const filtered = {};
           for (const [k, v] of Object.entries(currentHeaders)) {
             const lower = k.toLowerCase();
