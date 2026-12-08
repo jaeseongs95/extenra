@@ -57,6 +57,14 @@ function isRelInside(rel) {
   );
 }
 
+/**
+ * Public adapter helper `isPathInsideDir`.
+ *
+ * @param {unknown} candidatePath
+ * @param {unknown} baseDir
+ * @param {unknown} [platform]
+ * @returns {unknown}
+ */
 function isPathInsideDir(candidatePath, baseDir, platform = process.platform) {
   if (!candidatePath || !baseDir) return false;
   const candNorm = normalizeComparePath(candidatePath, platform);
@@ -85,6 +93,13 @@ function collectForbiddenInstallDirs({ appExecutablePath = null, asarPath = null
   return Array.from(new Set(dirs));
 }
 
+/**
+ * Public adapter helper `isNodeBinaryBasename`.
+ *
+ * @param {unknown} candidatePath
+ * @param {unknown} [platform]
+ * @returns {unknown}
+ */
 function isNodeBinaryBasename(candidatePath, platform = process.platform) {
   const base = path.basename(String(candidatePath || ''));
   if (platform === 'win32') {
@@ -93,6 +108,13 @@ function isNodeBinaryBasename(candidatePath, platform = process.platform) {
   return base === 'node';
 }
 
+/**
+ * Public adapter helper `isAllowedExternalNodePath`.
+ *
+ * @param {unknown} candidatePath
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function isAllowedExternalNodePath(
   candidatePath,
   { appExecutablePath = null, asarPath = null, platform = process.platform, checkExists = true } = {}
@@ -123,6 +145,12 @@ function isAllowedExternalNodePath(
   return true;
 }
 
+/**
+ * Public adapter helper `resolveExternalNodeExecutable`.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function resolveExternalNodeExecutable({
   hostDataDir = null,
   appExecutablePath = null,
@@ -161,6 +189,12 @@ function resolveExternalNodeExecutable({
   return { ok: false, nodePath: null, reason: 'ERR_NO_EXTERNAL_NODE_OUTSIDE_INSTDIR' };
 }
 
+/**
+ * Public adapter helper `resolveReconcileStatePath`.
+ *
+ * @param {unknown} paths
+ * @returns {unknown}
+ */
 function resolveReconcileStatePath(paths) {
   if (paths && typeof paths.RECONCILE_STATE_PATH === 'string' && paths.RECONCILE_STATE_PATH.trim()) {
     return paths.RECONCILE_STATE_PATH;
@@ -172,6 +206,12 @@ function resolveReconcileStatePath(paths) {
   return base ? path.join(base, 'reconcile-state.json') : null;
 }
 
+/**
+ * Public adapter helper `readReconcileState`.
+ *
+ * @param {unknown} statePath
+ * @returns {unknown}
+ */
 function readReconcileState(statePath) {
   if (!statePath || typeof statePath !== 'string' || isUnsafePlatformPath(statePath)) {
     return normalizeReconcileState(null);
@@ -190,6 +230,13 @@ function readReconcileState(statePath) {
   }
 }
 
+/**
+ * Public adapter helper `writeReconcileState`.
+ *
+ * @param {unknown} statePath
+ * @param {unknown} state
+ * @returns {unknown}
+ */
 function writeReconcileState(statePath, state) {
   if (!statePath || typeof statePath !== 'string') return;
   writeAtomicUtf8FileSafe(statePath, JSON.stringify(normalizeReconcileState(state), null, 2) + '\n', {
@@ -213,6 +260,14 @@ function extractFailureReason(installResult) {
   return 'ERR_RECONCILE_INSTALL_FAILED';
 }
 
+/**
+ * Public adapter helper `reconcileElectronHost`.
+ *
+ * @param {unknown} ctx
+ * @param {unknown} lifecyclePort
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function reconcileElectronHost(
   ctx,
   lifecyclePort,
@@ -317,6 +372,14 @@ function probeAsarReady(asarPath, prevAsarSha = null) {
   return { ready: true, size: st.size, mtimeMs: st.mtimeMs, prevAsarSha };
 }
 
+/**
+ * Public adapter helper `verifyAsarReadyForPatch`.
+ *
+ * @param {unknown} asarPath
+ * @param {unknown} [prevBundleSha]
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function verifyAsarReadyForPatch(asarPath, prevBundleSha = null, { ctx = null, lifecyclePort = null } = {}) {
   try {
     const archive = readAsarArchive(asarPath);
@@ -369,6 +432,13 @@ function cleanupHandoffSignals(ackFilePath) {
   }
 }
 
+/**
+ * Public adapter helper `spawnAppDetached`.
+ *
+ * @param {unknown} appExecutablePath
+ * @param {unknown} [spawnFn]
+ * @returns {unknown}
+ */
 function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
   if (!appExecutablePath || typeof appExecutablePath !== 'string') {
     return { launched: false, reason: 'ERR_APP_EXECUTABLE_MISSING' };
@@ -395,6 +465,14 @@ function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
   };
 }
 
+/**
+ * Public adapter helper `runDetachedHandoffReconcile`.
+ *
+ * @param {unknown} ctx
+ * @param {unknown} lifecyclePort
+ * @param {Record<string, unknown>} [options]
+ * @returns {Promise<unknown>}
+ */
 async function runDetachedHandoffReconcile(
   ctx,
   lifecyclePort,
@@ -411,13 +489,14 @@ async function runDetachedHandoffReconcile(
     forceMacAutoRepatch = false,
     isPidAliveFn = isPidAlive,
     sleepFn = sleepMs,
+    nowFn = () => Date.now(),
     spawnFn = spawn,
     reconcileFn = null,
     verifyAsarFn = null,
   } = {}
 ) {
   const effectivePrevSha = prevBundleSha || prevAsarSha || null;
-  const deadline = Date.now() + (Number.isInteger(waitTimeoutMs) && waitTimeoutMs > 0 ? waitTimeoutMs : DEFAULT_WAIT_TIMEOUT_MS);
+  const deadline = nowFn() + (Number.isInteger(waitTimeoutMs) && waitTimeoutMs > 0 ? waitTimeoutMs : DEFAULT_WAIT_TIMEOUT_MS);
   const pollMs = Number.isInteger(pollIntervalMs) && pollIntervalMs >= 5 ? pollIntervalMs : 200;
   const appExecutablePath = ctx && ctx.paths ? ctx.paths.APP_EXECUTABLE_PATH : null;
   const asarPath = ctx && ctx.paths ? ctx.paths.ASAR_PATH : null;
@@ -470,7 +549,7 @@ async function runDetachedHandoffReconcile(
   try {
     // 2. Wait cleanly for old parent process to exit (NEVER taskkill).
     if (Number.isInteger(parentPid) && parentPid > 0) {
-      while (Date.now() < deadline && isPidAliveFn(parentPid)) {
+      while (nowFn() < deadline && isPidAliveFn(parentPid)) {
         if (isHandoffCancelled(ackFilePath)) {
           cancelled = true;
           break;
@@ -493,7 +572,7 @@ async function runDetachedHandoffReconcile(
         typeof verifyAsarFn === 'function'
           ? verifyAsarFn
           : (p, prev) => verifyAsarReadyForPatch(p, prev, { ctx, lifecyclePort });
-      while (Date.now() < deadline) {
+      while (nowFn() < deadline) {
         if (isHandoffCancelled(ackFilePath)) {
           cancelled = true;
           break;
@@ -547,9 +626,9 @@ async function runDetachedHandoffReconcile(
         if (!result || result.ok || result.reason !== 'ERR_TARGET_LOCKED_APP_RUNNING') {
           break;
         }
-        if (Date.now() >= deadline) break;
+        if (nowFn() >= deadline) break;
         await sleepFn(pollMs);
-      } while (Date.now() < deadline);
+      } while (nowFn() < deadline);
     }
   } catch (err) {
     thrownErr = err;
@@ -585,6 +664,14 @@ async function runDetachedHandoffReconcile(
   };
 }
 
+/**
+ * Public adapter helper `launchHostWithReconcile`.
+ *
+ * @param {unknown} ctx
+ * @param {unknown} lifecyclePort
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function launchHostWithReconcile(
   ctx,
   lifecyclePort,

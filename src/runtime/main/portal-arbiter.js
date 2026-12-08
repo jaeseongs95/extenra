@@ -14,11 +14,18 @@
  *   cleanly to `PORTAL_ARBITER_DEGRADED_LOCAL`.
  */
 
+const PORTAL_ARBITER_MODES = Object.freeze({
+  ARMED: 'ARMED',
+  DISABLED: 'DISABLED',
+  ACTIVE_ARBITER: 'ACTIVE_ARBITER',
+  DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
+});
+
 function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => {} } = {}) {
   const channel = portalBridge && typeof portalBridge.channel === 'string' ? portalBridge.channel.trim() : '';
   const stateByWcId = new Map();
 
-  let mode = channel ? 'ARMED' : 'DISABLED';
+  let mode = channel ? PORTAL_ARBITER_MODES.ARMED : PORTAL_ARBITER_MODES.DISABLED;
   let capturedNativeHandler = null;
   let wrappedInstalled = false;
   let origHandle = null;
@@ -55,15 +62,15 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
 
   function install() {
     if (!channel) {
-      mode = 'DISABLED';
+      mode = PORTAL_ARBITER_MODES.DISABLED;
       return { ok: true, mode };
     }
     if (wrappedInstalled) {
       return { ok: true, mode };
     }
     if (!ipcMain || typeof ipcMain.handle !== 'function') {
-      mode = 'PORTAL_ARBITER_DEGRADED_LOCAL';
-      recordDiag('warn', 'PORTAL_ARBITER_DEGRADED_LOCAL', 'ipcMain.handle unavailable');
+      mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
+      recordDiag('warn', PORTAL_ARBITER_MODES.DEGRADED_LOCAL, 'ipcMain.handle unavailable');
       return { ok: true, mode };
     }
 
@@ -76,7 +83,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       }
       const nativeFn = listener;
       capturedNativeHandler = nativeFn;
-      mode = 'ACTIVE_ARBITER';
+      mode = PORTAL_ARBITER_MODES.ACTIVE_ARBITER;
       try {
         return origHandle(ch, (ev, open) => {
           const sender = ev && ev.sender;
@@ -89,8 +96,8 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       } catch (err) {
         // Channel was already registered before initMain (never call destructive removeHandler!)
         capturedNativeHandler = null;
-        mode = 'PORTAL_ARBITER_DEGRADED_LOCAL';
-        recordDiag('warn', 'PORTAL_ARBITER_DEGRADED_LOCAL', err && err.message ? err.message : String(err));
+        mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
+        recordDiag('warn', PORTAL_ARBITER_MODES.DEGRADED_LOCAL, err && err.message ? err.message : String(err));
         throw err;
       }
     };
@@ -99,7 +106,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       ipcMain.removeHandler = function wrappedPortalRemoveHandler(ch) {
         if (ch === channel) {
           capturedNativeHandler = null;
-          mode = 'PORTAL_ARBITER_DEGRADED_LOCAL';
+          mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
         }
         return origRemoveHandler(ch);
       };
@@ -121,12 +128,12 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       entry.pluginClaims.delete(id);
     }
     const effective = Boolean(entry.nativeOpen || entry.pluginClaims.size > 0);
-    if (mode === 'ACTIVE_ARBITER' && capturedNativeHandler) {
+    if (mode === PORTAL_ARBITER_MODES.ACTIVE_ARBITER && capturedNativeHandler) {
       invokeNativeSafely(contents, effective);
-    } else if (channel && mode === 'ARMED') {
+    } else if (channel && mode === PORTAL_ARBITER_MODES.ARMED) {
       // Host never registered the channel on ipcMain (e.g., migrated to contents.ipc) -> degrade non-destructively
-      mode = 'PORTAL_ARBITER_DEGRADED_LOCAL';
-      recordDiag('warn', 'PORTAL_ARBITER_DEGRADED_LOCAL', `No ipcMain handler captured for ${channel}`);
+      mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
+      recordDiag('warn', PORTAL_ARBITER_MODES.DEGRADED_LOCAL, `No ipcMain handler captured for ${channel}`);
     }
     return { ok: true, mode, effective, claimCount: entry.pluginClaims.size };
   }

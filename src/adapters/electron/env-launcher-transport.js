@@ -19,6 +19,13 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
+/**
+ * Public adapter helper `scrubOwnRequireFromNodeOptions`.
+ *
+ * @param {unknown} rawNodeOptions
+ * @param {unknown} targetPath
+ * @returns {unknown}
+ */
 function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
   const input = String(rawNodeOptions || '');
   const tokens = [];
@@ -73,6 +80,13 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
   return out.join(' ');
 }
 
+/**
+ * Public adapter helper `buildNodeOptionsWithRequire`.
+ *
+ * @param {unknown} existingNodeOptions
+ * @param {unknown} bootstrapFilePath
+ * @returns {unknown}
+ */
 function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
   const raw = String(bootstrapFilePath || '');
   const absPath = /^[A-Za-z]:[\\/]/.test(raw) ? path.win32.normalize(raw) : path.resolve(raw);
@@ -84,6 +98,12 @@ function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
   return existing ? `${existing} --require ${posixQuoted}` : `--require ${posixQuoted}`;
 }
 
+/**
+ * Public adapter helper `buildUnpackagedBootstrapSource`.
+ *
+ * @param {unknown} loaderScriptPath
+ * @returns {unknown}
+ */
 function buildUnpackagedBootstrapSource(loaderScriptPath) {
   const absLoader = path.resolve(loaderScriptPath);
   return `'use strict';
@@ -106,6 +126,11 @@ try {
 `;
 }
 
+/**
+ * Public adapter helper `createEnvLauncherTransport`.
+ *
+ * @returns {unknown}
+ */
 function createEnvLauncherTransport() {
   return Object.freeze({
     id: 'env-launcher-unpackaged',

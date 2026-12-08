@@ -27,7 +27,12 @@ const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
-const { isUnsafePlatformPath, lstatSafeNoFollow, hasUnsafeAncestorDirectory } = require('./fs-safety');
+const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  readFileBoundedNoFollowSync,
+} = require('./fs-safety');
 
 const SAFE_MAIN_HOOK_BUILTINS = Object.freeze({
   path: require('node:path'),
@@ -75,21 +80,33 @@ function loadTrustPolicyFile(trustPolicyPath) {
     };
   }
   try {
-    if (hasUnsafeAncestorDirectory(trustPolicyPath)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
+    const readRes = readFileBoundedNoFollowSync(trustPolicyPath, {
+      maxBytes: MAX_TRUST_POLICY_BYTES,
+      encoding: 'utf8',
+    });
+    if (!readRes.ok) {
+      if (readRes.kind === 'ENOENT') {
+        return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+      }
+      if (readRes.kind === 'TOO_LARGE') {
+        return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 1, approved: {} } };
+      }
+      if (
+        readRes.kind === 'SYMLINK' ||
+        readRes.kind === 'HARDLINK' ||
+        readRes.kind === 'NOT_REGULAR' ||
+        readRes.kind === 'UNSAFE_PATH'
+      ) {
+        return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
+      }
+      return {
+        ok: false,
+        reason: 'ERR_TRUST_POLICY_READ_FAILED',
+        error: 'ERR_TRUST_POLICY_READ_FAILED',
+        policy: { schemaVersion: 1, approved: {} },
+      };
     }
-    const st = lstatSafeNoFollow(trustPolicyPath);
-    if (!st) {
-      return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
-    }
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
-    }
-    if (st.size > MAX_TRUST_POLICY_BYTES) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 1, approved: {} } };
-    }
-    const raw = fs.readFileSync(trustPolicyPath, 'utf8');
-    const parsed = parseSafeJson(raw);
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 1, approved: {} } };
     }
@@ -163,11 +180,18 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
         if (files.size >= MAX_BUNDLE_FILES) {
           throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
         }
-        // Enforce byte budget via stat BEFORE allocating memory with readFileSync
-        if (st.size > MAX_BUNDLE_TOTAL_BYTES || totalBytes + st.size > MAX_BUNDLE_TOTAL_BYTES) {
+        const remainingBudget = MAX_BUNDLE_TOTAL_BYTES - totalBytes;
+        if (st.size > MAX_BUNDLE_TOTAL_BYTES || st.size > remainingBudget) {
           throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
         }
-        const buf = fs.readFileSync(realFull);
+        const readRes = readFileBoundedNoFollowSync(realFull, { maxBytes: remainingBudget });
+        if (!readRes.ok) {
+          if (readRes.kind === 'TOO_LARGE') {
+            throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
+          }
+          throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+        }
+        const buf = readRes.buffer;
         totalBytes += buf.length;
         if (totalBytes > MAX_BUNDLE_TOTAL_BYTES) {
           throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
@@ -289,27 +313,30 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
     return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
   }
   let buf;
-  try {
-    if (hasUnsafeAncestorDirectory(scriptPath)) {
-      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
-    }
-    const st = lstatSafeNoFollow(scriptPath);
-    if (!st) {
+  const readRes = readFileBoundedNoFollowSync(scriptPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
+  if (!readRes.ok) {
+    if (readRes.kind === 'ENOENT') {
       return { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: 'ENOENT' };
     }
-    if (st.isSymbolicLink() || !st.isFile()) {
+    if (readRes.kind === 'TOO_LARGE') {
+      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED' };
+    }
+    if (
+      readRes.kind === 'SYMLINK' ||
+      readRes.kind === 'HARDLINK' ||
+      readRes.kind === 'NOT_REGULAR' ||
+      readRes.kind === 'UNSAFE_PATH'
+    ) {
       return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
     }
-    if (st.size > MAX_BUNDLE_TOTAL_BYTES) {
-      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED' };
-    }
-    buf = fs.readFileSync(scriptPath);
-    if (buf.length > MAX_BUNDLE_TOTAL_BYTES) {
-      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED' };
-    }
-  } catch (err) {
-    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: err && err.message ? err.message : String(err) };
+    const readErr = readRes.err;
+    return {
+      ok: false,
+      reason: 'ERR_RENDERER_SCRIPT_READ_FAILED',
+      error: readErr && readErr.message ? readErr.message : String(readRes.kind || 'READ_FAILED'),
+    };
   }
+  buf = readRes.buffer;
   const rendererSha256 = sha256Hex(buf);
   // If manifest itself declares integrity.rendererSha256, verify consistency too
   if (manifest.integrity && manifest.integrity.rendererSha256 && manifest.integrity.rendererSha256 !== rendererSha256) {

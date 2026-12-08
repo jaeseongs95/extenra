@@ -17,6 +17,11 @@ const {
   diagnoseAsarState,
 } = require('./asar-patcher');
 
+/**
+ * Public adapter helper `createAsarPatchTransport`.
+ *
+ * @returns {unknown}
+ */
 function createAsarPatchTransport() {
   return Object.freeze({
     id: 'asar-patch',

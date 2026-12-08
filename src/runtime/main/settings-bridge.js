@@ -103,25 +103,25 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   const maxBytes = clampMaxBytes(spec && spec.maxBytes);
 
   if (!settingsDataDir || typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE', updatedAt };
   }
   if (!fileName || isReservedSettingsFileName(fileName) || isUnsafePlatformPath(fileName)) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE', updatedAt };
   }
 
   const resolvedBase = path.resolve(settingsDataDir);
   const resolvedTarget = path.resolve(resolvedBase, fileName);
   if (path.dirname(resolvedTarget) !== resolvedBase) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_PATH_ESCAPE', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_PATH_ESCAPE', updatedAt };
   }
 
   try {
     if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
-      return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt };
     }
   } catch (err) {
     return {
-      status: 'error',
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
       data: null,
       sha256: null,
       reason: 'ERR_SETTINGS_STAT_FAILED',
@@ -132,7 +132,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
 
   const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
   if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_PATH', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_PATH', updatedAt };
   }
 
   let lstat;
@@ -143,7 +143,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
       return { status: CONFIG_SNAPSHOT_STATUSES.MISSING, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
     }
     return {
-      status: 'error',
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
       data: null,
       sha256: null,
       reason: 'ERR_SETTINGS_STAT_FAILED',
@@ -153,13 +153,13 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   }
 
   if (lstat.isSymbolicLink()) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt };
   }
   if (!lstat.isFile()) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', updatedAt };
   }
   if (lstat.size > maxBytes) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', updatedAt };
   }
 
   let realBase;
@@ -169,7 +169,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     realTarget = fsImpl.realpathSync(resolvedTarget);
   } catch (err) {
     return {
-      status: 'error',
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
       data: null,
       sha256: null,
       reason: 'ERR_SETTINGS_REALPATH_FAILED',
@@ -180,10 +180,10 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
 
   const rel = path.relative(realBase, realTarget);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realBase) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_REALPATH_ESCAPE', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_REALPATH_ESCAPE', updatedAt };
   }
   if (reservedKeys.has(normalizePathKey(realTarget))) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_PATH', updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_PATH', updatedAt };
   }
 
   let buf;
@@ -193,13 +193,13 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     fd = fsImpl.openSync(realTarget, readFlags);
     const fstat = fsImpl.fstatSync(fd);
     if (!fstat.isFile()) {
-      return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_NOT_REGULAR_FILE'), updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_NOT_REGULAR_FILE'), updatedAt };
     }
     if (typeof fstat.nlink === 'number' && fstat.nlink > 1) {
-      return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_HARDLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_HARDLINK_FORBIDDEN'), updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_HARDLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_HARDLINK_FORBIDDEN'), updatedAt };
     }
     if (fstat.size > maxBytes) {
-      return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_FILE_TOO_LARGE'), updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_FILE_TOO_LARGE'), updatedAt };
     }
     const readBuf = Buffer.allocUnsafe(maxBytes + 1);
     let totalRead = 0;
@@ -209,7 +209,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
       totalRead += n;
     }
     if (totalRead > maxBytes) {
-      return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_FILE_TOO_LARGE'), updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_FILE_TOO_LARGE'), updatedAt };
     }
     buf = readBuf.subarray(0, totalRead);
   } catch (err) {
@@ -217,10 +217,10 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
       return { status: CONFIG_SNAPSHOT_STATUSES.MISSING, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
     }
     if (err && err.code === 'ELOOP') {
-      return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_SYMLINK_FORBIDDEN'), updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_SYMLINK_FORBIDDEN'), updatedAt };
     }
     return {
-      status: 'error',
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
       data: null,
       sha256: null,
       reason: 'ERR_SETTINGS_READ_FAILED',
@@ -242,18 +242,18 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   } catch (err) {
     const code =
       err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? 'ERR_SETTINGS_UNSAFE_PROTO_KEY' : 'ERR_SETTINGS_INVALID_JSON';
-    return { status: 'error', data: null, sha256: null, reason: code, diagnostic: normalizeHostDiagnostic(code), updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: code, diagnostic: normalizeHostDiagnostic(code), updatedAt };
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_MUST_BE_OBJECT'), updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_MUST_BE_OBJECT'), updatedAt };
   }
 
   if (!spec || spec.rejectSecrets !== false) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
       return {
-        status: 'error',
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         sha256: null,
         reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
@@ -684,7 +684,7 @@ function createSettingsBridge({
   function readSnapshotForPlugin(pluginId, spec) {
     if (disposed) {
       return {
-        status: 'error',
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         sha256: null,
         reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',

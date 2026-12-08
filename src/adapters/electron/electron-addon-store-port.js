@@ -60,6 +60,12 @@ function isDirectChildOfDir(dirPath, candidatePath) {
   return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.includes(path.sep));
 }
 
+/**
+ * Public adapter helper `createElectronAddonStorePort`.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function createElectronAddonStorePort({ fsPort = null } = {}) {
   const activeFsPort = fsPort || createNodeFileSystemPort();
 
@@ -91,16 +97,16 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
   }
 
   return Object.freeze({
-    planAddons(ctx, { checkFilesExist = true, hostVersion = pkg.version, strictTrustPolicy = true } = {}) {
+    planAddons(ctx, { checkFilesExist = true, hostVersion = pkg.version } = {}) {
       const { activeProfile, paths } = ctx;
       return collectExecutableAddons(paths, {
         checkFilesExist,
         hostProfileId: activeProfile.id,
+        hostSurface: activeProfile.surface || null,
         compatibleHostProfiles: activeProfile.compatibleHostProfiles,
         supportedCapabilities: activeProfile.supportedCapabilities,
         forbiddenNetHosts: activeProfile.forbiddenNetHosts,
         hostVersion,
-        strictTrustPolicy,
         fsPort: activeFsPort,
       });
     },
@@ -108,18 +114,18 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
     validateManifest(
       ctx,
       manifest,
-      { checkFilesExist = false, hostVersion = pkg.version, strictTrustPolicy = true } = {}
+      { checkFilesExist = false, hostVersion = pkg.version } = {}
     ) {
       const { activeProfile, paths } = ctx;
       return validateAddonManifest(manifest, {
         pluginsRootDir: paths.PLUGINS_ROOT_DIR,
         checkFilesExist,
         hostProfileId: activeProfile.id,
+        hostSurface: activeProfile.surface || null,
         compatibleHostProfiles: activeProfile.compatibleHostProfiles,
         supportedCapabilities: activeProfile.supportedCapabilities,
         forbiddenNetHosts: activeProfile.forbiddenNetHosts,
         hostVersion,
-        strictTrustPolicy,
         fsPort: activeFsPort,
       });
     },
@@ -129,7 +135,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       manifest,
       {
         hostVersion = pkg.version,
-        strictTrustPolicy = true,
       } = {}
     ) {
       const { activeProfile, paths } = ctx;
@@ -142,11 +147,11 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           pluginsRootDir: paths.PLUGINS_ROOT_DIR,
           checkFilesExist: true,
           hostProfileId: activeProfile.id,
+          hostSurface: activeProfile.surface || null,
           compatibleHostProfiles: activeProfile.compatibleHostProfiles,
           supportedCapabilities: activeProfile.supportedCapabilities,
           forbiddenNetHosts: activeProfile.forbiddenNetHosts,
           hostVersion,
-          strictTrustPolicy,
           fsPort: activeFsPort,
         });
         if (!check.ok) {

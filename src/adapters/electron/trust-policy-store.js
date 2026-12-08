@@ -27,10 +27,12 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
 } = require('../../runtime/main/fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_MANIFEST_BYTES = 512 * 1024;
+const MAX_RENDERER_SCRIPT_BYTES = 8 * 1024 * 1024;
 
 function resolveSafeNoFollowEntry(targetPath, expectedKind) {
   if (
@@ -50,7 +52,9 @@ function resolveSafeNoFollowEntry(targetPath, expectedKind) {
   if (!stat) return { ok: false, code: 'MISSING' };
   if (stat.isSymbolicLink()) return { ok: false, code: 'SYMLINK' };
   if (expectedKind === 'dir' && !stat.isDirectory()) return { ok: false, code: 'NOT_DIR' };
-  if (expectedKind === 'file' && !stat.isFile()) return { ok: false, code: 'NOT_FILE' };
+  if (expectedKind === 'file' && (!stat.isFile() || (typeof stat.nlink === 'number' && stat.nlink > 1))) {
+    return { ok: false, code: stat.isFile() ? 'HARDLINK' : 'NOT_FILE' };
+  }
   try {
     return { ok: true, stat, realPath: fs.realpathSync(targetPath) };
   } catch (_err) {
@@ -63,6 +67,12 @@ function isOutsideRealDir(baseRealDir, targetRealPath) {
   return !rel || rel.startsWith('..') || path.isAbsolute(rel);
 }
 
+/**
+ * Public adapter helper `resolveTrustPolicyPaths`.
+ *
+ * @param {unknown} ctx
+ * @returns {unknown}
+ */
 function resolveTrustPolicyPaths(ctx) {
   const paths = (ctx && ctx.paths) || {};
   const hostDataDir =
@@ -74,6 +84,11 @@ function resolveTrustPolicyPaths(ctx) {
   return { trustPolicyPath, lockPath, pluginsRootDir: paths.PLUGINS_ROOT_DIR, addonsDir: paths.ADDONS_DIR };
 }
 
+/**
+ * Public adapter helper `createElectronTrustPolicyPort`.
+ *
+ * @returns {unknown}
+ */
 function createElectronTrustPolicyPort() {
   return Object.freeze({
     loadPolicy(ctx) {
@@ -120,8 +135,15 @@ function createElectronTrustPolicyPort() {
         ) {
           return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
         }
+        const manifestRead = readFileBoundedNoFollowSync(manifestEntry.realPath, {
+          maxBytes: MAX_MANIFEST_BYTES,
+          encoding: 'utf8',
+        });
+        if (!manifestRead.ok) {
+          return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH', pluginId };
+        }
         try {
-          activeManifest = parseSafeJson(fs.readFileSync(manifestEntry.realPath, 'utf8'));
+          activeManifest = parseSafeJson(manifestRead.text);
         } catch (_err) {
           return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON', pluginId };
         }
@@ -174,7 +196,15 @@ function createElectronTrustPolicyPort() {
         if (isOutsideRealDir(pluginRootEntry.realPath, rendererEntry.realPath)) {
           return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
         }
-        rendererSha256 = sha256Hex(fs.readFileSync(rendererEntry.realPath));
+        const rendererRead = readFileBoundedNoFollowSync(rendererEntry.realPath, {
+          maxBytes: MAX_RENDERER_SCRIPT_BYTES,
+        });
+        if (!rendererRead.ok) {
+          const reason =
+            rendererRead.kind === 'ENOENT' ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
+          return { ok: false, reason, pluginId };
+        }
+        rendererSha256 = sha256Hex(rendererRead.buffer);
       }
 
       if (entry.mainHookScript) {

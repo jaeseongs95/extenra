@@ -40,6 +40,11 @@ const cliFactory = require('./cli/main');
 
 // Lazy default CLI app factory (zero side effects or eager instantiation at module import time)
 let cachedDefaultCliApp = null;
+/**
+ * Public adapter helper `getDefaultCliApp`.
+ *
+ * @returns {unknown}
+ */
 function getDefaultCliApp() {
   if (!cachedDefaultCliApp) {
     cachedDefaultCliApp = cliFactory.createCliApp({

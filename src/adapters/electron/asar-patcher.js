@@ -4,7 +4,7 @@
  * Electron ASAR Single-Owner Patcher, Integrity Verifier, Upgrader,
  * External Backup Manager (N=3 pinned-active pruning), Rollback, and Legacy Conflict Doctor.
  *
- * Uses official `@electron/asar`, `acorn`, and `proper-lockfile`.
+ * Uses official `@electron/asar`, `acorn`, and native atomic directory locking (`fs-lock-atomic.js`).
  * Strictly vendor-independent: all paths, anchors, and markers come from the injected `HostProfile`.
  * Strict exact-size invariant ONLY (outBuf.length === archive.buf.length).
  * Fail-fast on Windows EBUSY/EPERM (ERR_TARGET_LOCKED_APP_RUNNING).
@@ -61,10 +61,22 @@ function isRegularDirNoFollow(dirPath) {
   }
 }
 
+/**
+ * Public adapter helper `sha256Hex`.
+ *
+ * @param {unknown} buf
+ * @returns {unknown}
+ */
 function sha256Hex(buf) {
   return crypto.hash('sha256', buf, 'hex');
 }
 
+/**
+ * Public adapter helper `sanitizeVersionForFilename`.
+ *
+ * @param {unknown} rawVersion
+ * @returns {unknown}
+ */
 function sanitizeVersionForFilename(rawVersion) {
   const cleaned = String(rawVersion || '')
     .replace(/\.\./g, '')
@@ -74,6 +86,12 @@ function sanitizeVersionForFilename(rawVersion) {
   return cleaned || 'unknown';
 }
 
+/**
+ * Public adapter helper `resolveBackupsDir`.
+ *
+ * @param {unknown} paths
+ * @returns {unknown}
+ */
 function resolveBackupsDir(paths) {
   if (paths && typeof paths.BACKUPS_DIR === 'string' && paths.BACKUPS_DIR.trim()) {
     return paths.BACKUPS_DIR;
@@ -90,6 +108,12 @@ function getBackupIndexPath(backupsDir) {
   return path.join(backupsDir, 'index.json');
 }
 
+/**
+ * Public adapter helper `readBackupIndex`.
+ *
+ * @param {unknown} backupsDir
+ * @returns {unknown}
+ */
 function readBackupIndex(backupsDir) {
   const idxPath = getBackupIndexPath(backupsDir);
   if (!isRegularFileNoFollow(idxPath)) {
@@ -127,6 +151,13 @@ function readBackupIndex(backupsDir) {
   }
 }
 
+/**
+ * Public adapter helper `writeBackupIndex`.
+ *
+ * @param {unknown} backupsDir
+ * @param {unknown} indexObj
+ * @returns {unknown}
+ */
 function writeBackupIndex(backupsDir, indexObj) {
   fs.mkdirSync(backupsDir, { recursive: true });
   writeAtomicSync(getBackupIndexPath(backupsDir), JSON.stringify(indexObj, null, 2) + '\n');
@@ -136,6 +167,14 @@ function getVersionedBackupPath(backupsDir, safeVer, sha256) {
   return path.join(backupsDir, `app.asar.v${safeVer}.${String(sha256).slice(0, 8)}.orig`);
 }
 
+/**
+ * Public adapter helper `pruneBackups`.
+ *
+ * @param {unknown} backupsDir
+ * @param {unknown} indexObj
+ * @param {unknown} [maxKeep]
+ * @returns {unknown}
+ */
 function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) {
   if (!isRegularDirNoFollow(backupsDir)) return;
   const protectedShas = new Set(indexObj.pinnedShas || []);
@@ -196,6 +235,12 @@ function computeIntegrity(buf) {
   };
 }
 
+/**
+ * Public adapter helper `readAsarArchive`.
+ *
+ * @param {unknown} asarPath
+ * @returns {unknown}
+ */
 function readAsarArchive(asarPath) {
   const buf = fs.readFileSync(asarPath);
   asar.uncacheAll();
@@ -234,6 +279,12 @@ function readAsarArchive(asarPath) {
   return { buf, u0, u4, u8, header, dataStart, fileMap, integrityMap, appVersion };
 }
 
+/**
+ * Public adapter helper `verifyAllAsarIntegrity`.
+ *
+ * @param {unknown} archive
+ * @returns {unknown}
+ */
 function verifyAllAsarIntegrity(archive) {
   for (const [relPath, expected] of archive.integrityMap.entries()) {
     const data = archive.fileMap.get(relPath);
@@ -250,6 +301,13 @@ function verifyAllAsarIntegrity(archive) {
   return true;
 }
 
+/**
+ * Public adapter helper `detectArchiveMarkers`.
+ *
+ * @param {unknown} archive
+ * @param {unknown} profile
+ * @returns {unknown}
+ */
 function detectArchiveMarkers(archive, profile) {
   assertValidElectronHostProfile(profile);
   const mainBuf = archive.fileMap.get(profile.mainEntry);
@@ -265,12 +323,26 @@ function detectArchiveMarkers(archive, profile) {
   return { mainPresent: true, hostInstalled, priorHostMarkersInstalled, legacyMarkers };
 }
 
+/**
+ * Public adapter helper `isPureUnpatchedArchive`.
+ *
+ * @param {unknown} archive
+ * @param {unknown} profile
+ * @returns {unknown}
+ */
 function isPureUnpatchedArchive(archive, profile) {
   const info = detectArchiveMarkers(archive, profile);
   if (!info.mainPresent) return false;
   return !info.hostInstalled && info.priorHostMarkersInstalled.length === 0 && info.legacyMarkers.length === 0;
 }
 
+/**
+ * Public adapter helper `isAsarHostInstalled`.
+ *
+ * @param {unknown} asarPath
+ * @param {unknown} profile
+ * @returns {unknown}
+ */
 function isAsarHostInstalled(asarPath, profile) {
   assertValidElectronHostProfile(profile);
   try {
@@ -286,6 +358,13 @@ function isJsLineTerminator(ch) {
   return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
 }
 
+/**
+ * Public adapter helper `parseJavaScriptWithAcorn`.
+ *
+ * @param {unknown} sourceText
+ * @param {unknown} [onComment]
+ * @returns {unknown}
+ */
 function parseJavaScriptWithAcorn(sourceText, onComment = null) {
   const tryParse = (sourceType) => {
     const collected = onComment ? [] : null;
@@ -315,6 +394,12 @@ function parseJavaScriptWithAcorn(sourceText, onComment = null) {
   }
 }
 
+/**
+ * Public adapter helper `findSafeStandaloneCommentRanges`.
+ *
+ * @param {unknown} sourceText
+ * @returns {unknown}
+ */
 function findSafeStandaloneCommentRanges(sourceText) {
   const rawComments = [];
   parseJavaScriptWithAcorn(sourceText, (block, _text, start, end) => {
@@ -368,6 +453,15 @@ function isSafeStandaloneAsciiComment(lineText) {
   return /^[A-Za-z0-9#*\-_=.,:;()[\]{}@/'" ]*$/.test(lineText.slice(idx));
 }
 
+/**
+ * Public adapter helper `transformExactSize`.
+ *
+ * @param {unknown} origBuf
+ * @param {unknown} targetStr
+ * @param {unknown} replacementStr
+ * @param {unknown} marker
+ * @returns {unknown}
+ */
 function transformExactSize(origBuf, targetStr, replacementStr, marker) {
   const origText = origBuf.toString('utf8');
   const firstIdx = origText.indexOf(targetStr);
@@ -417,6 +511,15 @@ function transformExactSize(origBuf, targetStr, replacementStr, marker) {
   return outBuf;
 }
 
+/**
+ * Public adapter helper `verifyOrigBackupStrict`.
+ *
+ * @param {unknown} backupPath
+ * @param {unknown} metaPath
+ * @param {unknown} expectedVersion
+ * @param {unknown} profile
+ * @returns {unknown}
+ */
 function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) {
   assertValidElectronHostProfile(profile);
   if (!isRegularFileNoFollow(backupPath)) return { ok: false, status: 'ERR_ORIG_MISSING' };
@@ -573,6 +676,13 @@ function rebuildArchiveExactSize(archive, profile) {
   return { ok: true, outBuf };
 }
 
+/**
+ * Public adapter helper `installAsarAddonHost`.
+ *
+ * @param {unknown} paths
+ * @param {unknown} profile
+ * @returns {unknown}
+ */
 function installAsarAddonHost(paths, profile) {
   assertValidElectronHostProfile(profile);
   const asarStat = paths && paths.ASAR_PATH ? lstatSafeNoFollow(paths.ASAR_PATH) : null;
@@ -764,10 +874,25 @@ function installAsarAddonHost(paths, profile) {
   }
 }
 
+/**
+ * Public adapter helper `upgradeAsarAddonHost`.
+ *
+ * @param {unknown} paths
+ * @param {unknown} profile
+ * @returns {unknown}
+ */
 function upgradeAsarAddonHost(paths, profile) {
   return installAsarAddonHost(paths, profile);
 }
 
+/**
+ * Public adapter helper `rollbackAsarAddonHost`.
+ *
+ * @param {unknown} paths
+ * @param {unknown} profile
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
   assertValidElectronHostProfile(profile);
   const asarStat = paths && paths.ASAR_PATH ? lstatSafeNoFollow(paths.ASAR_PATH) : null;
@@ -870,6 +995,13 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
   }
 }
 
+/**
+ * Public adapter helper `diagnoseAsarState`.
+ *
+ * @param {unknown} paths
+ * @param {unknown} profile
+ * @returns {unknown}
+ */
 function diagnoseAsarState(paths, profile) {
   assertValidElectronHostProfile(profile);
   if (!isRegularFileNoFollow(paths && paths.ASAR_PATH)) {

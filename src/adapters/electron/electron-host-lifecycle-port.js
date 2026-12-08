@@ -105,6 +105,12 @@ function copyDirRecursive(srcDir, dstDir) {
   }
 }
 
+/**
+ * Public adapter helper `readDistRuntimeBuildInfo`.
+ *
+ * @param {unknown} [distRuntimeDir]
+ * @returns {unknown}
+ */
 function readDistRuntimeBuildInfo(distRuntimeDir = DIST_RUNTIME_DIR) {
   const manifestPath = path.join(distRuntimeDir, 'build-manifest.json');
   try {
@@ -218,6 +224,14 @@ function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
   };
 }
 
+/**
+ * Public adapter helper `resolveElectronPaths`.
+ *
+ * @param {unknown} profile
+ * @param {unknown} [env]
+ * @param {unknown} [pathOverrides]
+ * @returns {unknown}
+ */
 function resolveElectronPaths(profile, env = process.env, pathOverrides = null) {
   const activeProfile = assertValidElectronHostProfile(profile);
   const base = activeProfile.resolvePaths(env);
@@ -251,6 +265,12 @@ function resolveElectronPaths(profile, env = process.env, pathOverrides = null) 
   return { hostProfileId: activeProfile.id, activeProfile, paths: resolved };
 }
 
+/**
+ * Public adapter helper `createElectronHostLifecyclePort`.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function createElectronHostLifecyclePort({
   transport = null,
   distRuntimeDir = DIST_RUNTIME_DIR,

@@ -25,6 +25,12 @@ const {
 } = require('../../runtime/main/host-origin-resolver');
 const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
 
+/**
+ * Public adapter helper `serializeSafeInlineJson`.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
 function serializeSafeInlineJson(value) {
   return JSON.stringify(value)
     .replace(/</g, '\\u003c')
@@ -34,16 +40,23 @@ function serializeSafeInlineJson(value) {
     .replace(/\u2029/g, '\\u2029');
 }
 
+/**
+ * Public adapter helper `collectExecutableAddons`.
+ *
+ * @param {unknown} paths
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function collectExecutableAddons(
   paths,
   {
     checkFilesExist = true,
     hostProfileId = null,
+    hostSurface = null,
     compatibleHostProfiles = undefined,
     supportedCapabilities = undefined,
     forbiddenNetHosts = undefined,
     hostVersion = undefined,
-    strictTrustPolicy = true,
     fsPort = null,
   } = {}
 ) {
@@ -53,11 +66,11 @@ function collectExecutableAddons(
     pluginsRootDir: paths.PLUGINS_ROOT_DIR,
     checkFilesExist,
     hostProfileId,
+    hostSurface,
     compatibleHostProfiles,
     supportedCapabilities,
     forbiddenNetHosts,
     hostVersion,
-    strictTrustPolicy,
     fsPort: activeFsPort,
     isEnabled: (pluginId) => isPluginEnabledInConfig(paths.CONFIG_JSON_PATH, pluginId),
   });
@@ -667,6 +680,14 @@ function serializeDeduplicatedConfigJs(obj) {
   return { defs, expr };
 }
 
+/**
+ * Public adapter helper `buildHostLoaderScriptSource`.
+ *
+ * @param {unknown} paths
+ * @param {unknown} profile
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function buildHostLoaderScriptSource(
   paths,
   profile,

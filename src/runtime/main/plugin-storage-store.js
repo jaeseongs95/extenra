@@ -18,7 +18,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DANGEROUS_KEYS: FORBIDDEN_KEYS, parseSafeJson: parseSharedSafeJson } = require('../shared/safe-json');
+const { DANGEROUS_KEYS, parseSafeJson: parseSharedSafeJson } = require('../shared/safe-json');
+const FORBIDDEN_KEYS = new Set(DANGEROUS_KEYS);
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
