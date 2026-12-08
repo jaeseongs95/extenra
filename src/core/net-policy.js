@@ -36,6 +36,8 @@ const _urlGetters = _URL
       search: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'search').get),
     }
   : null;
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectEntries = Object.entries;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
@@ -45,6 +47,8 @@ const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _Number = Number;
 const _NumberIsInteger = Number.isInteger;
+const _NumberParseInt = Number.parseInt;
+const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
 const _String = String;
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
@@ -108,10 +112,13 @@ const STRICT_URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*$/;
  * @param {{ allowFragment?: boolean, allowMatrixParams?: boolean, allowBackslash?: boolean }} [options={}]
  * @returns {{ ok: boolean, url?: string, reason?: string }}
  */
-function validateRawUrlSyntax(
-  rawUrl,
-  { allowFragment = false, allowMatrixParams = false, allowBackslash = false } = {}
-) {
+function validateRawUrlSyntax(rawUrl, options) {
+  const allowFragment =
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'allowFragment') ? options.allowFragment === true : false;
+  const allowMatrixParams =
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'allowMatrixParams') ? options.allowMatrixParams === true : false;
+  const allowBackslash =
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'allowBackslash') ? options.allowBackslash === true : false;
   if (typeof rawUrl !== 'string') {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
@@ -225,7 +232,9 @@ function isForbiddenHostMatch(host, forbiddenHosts = []) {
   return false;
 }
 
-function isPublicFqdnHost(rawHost, { forbiddenHosts = [] } = {}) {
+function isPublicFqdnHost(rawHost, opts) {
+  const forbiddenHosts =
+    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'forbiddenHosts') ? opts.forbiddenHosts : [];
   const host = normalizeHostName(rawHost);
   if (!host || host.length > MAX_FQDN_LENGTH) return false;
   if (_StringIncludes(host, '*') || _StringIncludes(host, ':') || _StringIncludes(host, '/') || _StringIncludes(host, '@')) {
@@ -236,23 +245,49 @@ function isPublicFqdnHost(rawHost, { forbiddenHosts = [] } = {}) {
   return true;
 }
 
+function pushOwnSlot(arr, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(arr, arr.length, desc);
+}
+
+function splitLiteralSafe(str, sep) {
+  const out = [];
+  const s = _String(str || '');
+  const sepLen = sep.length;
+  let pos = 0;
+  const len = s.length;
+  while (pos <= len) {
+    const idx = _StringIndexOf(s, sep, pos);
+    const end = idx === -1 ? len : idx;
+    pushOwnSlot(out, _StringSlice(s, pos, end));
+    if (idx === -1) break;
+    pos = idx + sepLen;
+  }
+  return out;
+}
+
 function parseIpv4Octets(ip) {
-  const parts = String(ip || '').trim().split('.');
+  const parts = splitLiteralSafe(_StringTrim(_String(ip || '')), '.');
   if (parts.length !== 4) return null;
   const out = [];
   for (let i = 0; i < 4; i += 1) {
-    if (!/^\d{1,3}$/.test(parts[i])) return null;
-    if (parts[i].length > 1 && parts[i].startsWith('0')) return null;
-    const n = Number(parts[i]);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-    out.push(n);
+    if (!_RegExpTest(/^\d{1,3}$/, parts[i])) return null;
+    if (parts[i].length > 1 && _StringCharCodeAt(parts[i], 0) === 0x30) return null;
+    const n = _Number(parts[i]);
+    if (!_NumberIsInteger(n) || n < 0 || n > 255) return null;
+    pushOwnSlot(out, n);
   }
   return out;
 }
 
 function isPrivateOrReservedIpv4Octets(octets) {
   if (!octets || octets.length !== 4) return true;
-  const [a, b] = octets;
+  const a = octets[0];
+  const b = octets[1];
   if (a === 0) return true; // 0.0.0.0/8
   if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
   if (a === 127) return true; // 127.0.0.0/8 (Loopback)
@@ -269,36 +304,47 @@ function isPrivateOrReservedIpv4Octets(octets) {
 }
 
 function expandIpv6Groups(rawIp) {
-  let ip = String(rawIp || '').trim().toLowerCase();
-  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
-  const zoneIdx = ip.indexOf('%');
-  if (zoneIdx !== -1) ip = ip.slice(0, zoneIdx);
-  if (!ip.includes(':')) return null;
+  let ip = _StringToLowerCase(_StringTrim(_String(rawIp || '')));
+  if (ip.length >= 2 && _StringCharCodeAt(ip, 0) === 0x5b && _StringCharCodeAt(ip, ip.length - 1) === 0x5d) {
+    ip = _StringSlice(ip, 1, -1);
+  }
+  const zoneIdx = _StringIndexOf(ip, '%');
+  if (zoneIdx !== -1) ip = _StringSlice(ip, 0, zoneIdx);
+  if (_StringIndexOf(ip, ':') === -1) return null;
 
   // Handle embedded IPv4 tail (e.g. ::ffff:127.0.0.1)
-  const lastColon = ip.lastIndexOf(':');
-  const tail = ip.slice(lastColon + 1);
-  if (tail.includes('.')) {
+  let lastColon = -1;
+  for (let i = ip.length - 1; i >= 0; i -= 1) {
+    if (_StringCharCodeAt(ip, i) === 0x3a) {
+      lastColon = i;
+      break;
+    }
+  }
+  const tail = _StringSlice(ip, lastColon + 1);
+  if (_StringIndexOf(tail, '.') !== -1) {
     const v4 = parseIpv4Octets(tail);
     if (!v4) return null;
-    const hi = ((v4[0] << 8) | v4[1]).toString(16);
-    const lo = ((v4[2] << 8) | v4[3]).toString(16);
-    ip = `${ip.slice(0, lastColon)}:${hi}:${lo}`;
+    const hi = _NumberToString((v4[0] << 8) | v4[1], 16);
+    const lo = _NumberToString((v4[2] << 8) | v4[3], 16);
+    ip = `${_StringSlice(ip, 0, lastColon)}:${hi}:${lo}`;
   }
 
-  const halves = ip.split('::');
+  const halves = splitLiteralSafe(ip, '::');
   if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const left = halves[0] ? splitLiteralSafe(halves[0], ':') : [];
+  const right = halves.length === 2 && halves[1] ? splitLiteralSafe(halves[1], ':') : [];
   const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
   if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
 
-  const groups = [...left, ...new Array(missing).fill('0'), ...right];
+  const groups = [];
+  for (let i = 0; i < left.length; i += 1) pushOwnSlot(groups, left[i]);
+  for (let i = 0; i < missing; i += 1) pushOwnSlot(groups, '0');
+  for (let i = 0; i < right.length; i += 1) pushOwnSlot(groups, right[i]);
   if (groups.length !== 8) return null;
   const nums = [];
   for (let i = 0; i < 8; i += 1) {
-    if (!/^[0-9a-f]{1,4}$/.test(groups[i])) return null;
-    nums.push(Number.parseInt(groups[i], 16));
+    if (!_RegExpTest(/^[0-9a-f]{1,4}$/, groups[i])) return null;
+    pushOwnSlot(nums, _NumberParseInt(groups[i], 16));
   }
   return nums;
 }
@@ -308,8 +354,9 @@ function expandIpv6Groups(rawIp) {
  * reserved, IPv4-mapped private IPv6, or unparseable (fail-closed).
  */
 function isPrivateOrReservedIp(rawIp) {
-  if (typeof rawIp !== 'string' || !rawIp.trim()) return true;
-  const trimmed = rawIp.trim();
+  if (typeof rawIp !== 'string') return true;
+  const trimmed = _StringTrim(rawIp);
+  if (!trimmed) return true;
   const v4 = parseIpv4Octets(trimmed);
   if (v4) {
     return isPrivateOrReservedIpv4Octets(v4);
@@ -354,76 +401,84 @@ function isPrivateOrReservedIp(rawIp) {
 }
 
 function normalizeLoopbackTarget(entry) {
-  if (typeof entry === 'number' && Number.isInteger(entry) && entry >= 1024 && entry <= 65535) {
+  if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
     return { kind: 'port', port: entry };
   }
   if (typeof entry === 'string') {
-    const trimmed = entry.trim();
-    if (NAMED_LOOPBACK_TARGET_RE.test(trimmed)) {
+    const trimmed = _StringTrim(entry);
+    if (_RegExpTest(NAMED_LOOPBACK_TARGET_RE, trimmed)) {
       return { kind: 'named', name: trimmed };
     }
   }
   return null;
 }
 
-function validateNetPermissions(netPerm, { trustLevel = 'restricted', forbiddenHosts = [] } = {}) {
+function validateNetPermissions(netPerm, opts) {
+  const trustLevel =
+    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'trustLevel') ? opts.trustLevel : 'restricted';
+  const forbiddenHosts =
+    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'forbiddenHosts') ? opts.forbiddenHosts : [];
   if (netPerm === null || netPerm === undefined) {
     return { ok: true, httpsHosts: [], localLoopback: [], userApprovedHttps: false };
   }
-  if (typeof netPerm !== 'object' || Array.isArray(netPerm)) {
+  if (typeof netPerm !== 'object' || _ArrayIsArray(netPerm)) {
     return { ok: false, reason: 'ERR_INVALID_NET_PERMISSIONS', errors: ['permissions.net must be an object'] };
   }
   const errors = [];
   const httpsHosts = [];
-  const seenHosts = new Set();
-  if (netPerm.httpsHosts !== undefined) {
-    if (!Array.isArray(netPerm.httpsHosts)) {
-      errors.push('permissions.net.httpsHosts must be an array');
+  const seenHosts = new _Set();
+  const rawHttpsHosts = _ObjectHasOwn(netPerm, 'httpsHosts') ? netPerm.httpsHosts : undefined;
+  if (rawHttpsHosts !== undefined) {
+    if (!_ArrayIsArray(rawHttpsHosts)) {
+      pushOwnSlot(errors, 'permissions.net.httpsHosts must be an array');
     } else {
-      for (let i = 0; i < netPerm.httpsHosts.length; i += 1) {
-        const raw = netPerm.httpsHosts[i];
+      for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+        const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
         const norm = normalizeHostName(raw);
         if (!isPublicFqdnHost(norm, { forbiddenHosts })) {
-          errors.push(`Invalid or forbidden httpsHost "${String(raw)}"`);
-        } else if (!seenHosts.has(norm)) {
-          seenHosts.add(norm);
-          httpsHosts.push(norm);
+          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
+        } else if (!_SetHas(seenHosts, norm)) {
+          _SetAdd(seenHosts, norm);
+          pushOwnSlot(httpsHosts, norm);
         }
       }
     }
   }
 
   let userApprovedHttps = false;
-  if (netPerm.userApprovedHttps !== undefined) {
-    if (typeof netPerm.userApprovedHttps !== 'boolean') {
-      errors.push('permissions.net.userApprovedHttps must be a boolean');
+  const rawUserApproved = _ObjectHasOwn(netPerm, 'userApprovedHttps') ? netPerm.userApprovedHttps : undefined;
+  if (rawUserApproved !== undefined) {
+    if (typeof rawUserApproved !== 'boolean') {
+      pushOwnSlot(errors, 'permissions.net.userApprovedHttps must be a boolean');
     } else {
-      userApprovedHttps = netPerm.userApprovedHttps;
+      userApprovedHttps = rawUserApproved;
     }
   }
 
   const localLoopback = [];
-  const seenLoopback = new Set();
-  if (netPerm.localLoopback !== undefined) {
-    if (!Array.isArray(netPerm.localLoopback)) {
-      errors.push('permissions.net.localLoopback must be an array');
+  const seenLoopback = new _Set();
+  const rawLocalLoopback = _ObjectHasOwn(netPerm, 'localLoopback') ? netPerm.localLoopback : undefined;
+  if (rawLocalLoopback !== undefined) {
+    if (!_ArrayIsArray(rawLocalLoopback)) {
+      pushOwnSlot(errors, 'permissions.net.localLoopback must be an array');
     } else {
-      if (netPerm.localLoopback.length > 0 && trustLevel !== 'trusted') {
+      if (rawLocalLoopback.length > 0 && trustLevel !== 'trusted') {
         return {
           ok: false,
           reason: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
           errors: ['permissions.net.localLoopback requires trustLevel: "trusted" and Desktop host trust approval'],
         };
       }
-      for (let i = 0; i < netPerm.localLoopback.length; i += 1) {
-        const parsed = normalizeLoopbackTarget(netPerm.localLoopback[i]);
+      for (let i = 0; i < rawLocalLoopback.length; i += 1) {
+        const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
+        const parsed = normalizeLoopbackTarget(item);
         if (!parsed) {
-          errors.push(`Invalid localLoopback target "${String(netPerm.localLoopback[i])}" (must be port 1024..65535 or named target)`);
+          pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
         } else {
           const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
-          if (!seenLoopback.has(key)) {
-            seenLoopback.add(key);
-            localLoopback.push(parsed.kind === 'port' ? parsed.port : parsed.name);
+          if (!_SetHas(seenLoopback, key)) {
+            _SetAdd(seenLoopback, key);
+            pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
           }
         }
       }
@@ -441,9 +496,10 @@ function sanitizeNetHeaders(rawHeaders) {
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
   const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
   for (let i = 0; i < entries.length; i += 1) {
+    if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
-    const rawName = _StringTrim(_String(pair[0] || ''));
+    const rawName = _StringTrim(_String((_ObjectHasOwn(pair, 0) ? pair[0] : '') || ''));
     const lower = _StringToLowerCase(rawName);
     if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
@@ -454,9 +510,15 @@ function sanitizeNetHeaders(rawHeaders) {
     ) {
       continue;
     }
-    const rawVal = _String(pair[1] === undefined || pair[1] === null ? '' : pair[1]);
+    const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
+    const rawVal = _String(valField === undefined || valField === null ? '' : valField);
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
-    clean[rawName] = rawVal;
+    const desc = _ObjectCreate(null);
+    desc.value = rawVal;
+    desc.enumerable = true;
+    desc.writable = true;
+    desc.configurable = true;
+    _ObjectDefineProperty(clean, rawName, desc);
   }
   return clean;
 }
@@ -490,17 +552,22 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
   }
 
-  const method = _StringToUpperCase(_StringTrim(_String((init && init.method) || 'GET')));
+  const rawInit = init && typeof init === 'object' ? init : null;
+  const rawPolicy = policy && typeof policy === 'object' ? policy : null;
+  const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
+  const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
   if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `ERR_NET_METHOD_FORBIDDEN:${method}` };
   }
 
-  const headers = sanitizeNetHeaders(init && init.headers);
+  const initHeaders = rawInit && _ObjectHasOwn(rawInit, 'headers') ? rawInit.headers : null;
+  const headers = sanitizeNetHeaders(initHeaders);
   const rawHost = normalizeHostName(parsed.hostname);
   const isLoopbackHost = rawHost === 'localhost' || rawHost === '127.0.0.1' || rawHost === '[::1]' || rawHost === '::1';
 
   if (isLoopbackHost) {
-    if (policy.allowLoopback !== true) {
+    const allowLoopback = rawPolicy && _ObjectHasOwn(rawPolicy, 'allowLoopback') ? rawPolicy.allowLoopback === true : false;
+    if (!allowLoopback) {
       return { ok: false, reason: 'ERR_NET_LOOPBACK_NOT_SUPPORTED' };
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -511,10 +578,13 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
       return { ok: false, reason: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN' };
     }
     const allowedPorts = new _Set();
-    const declared = _ArrayIsArray(policy.localLoopback) ? policy.localLoopback : [];
-    const namedMap = policy.namedLoopbackPorts && typeof policy.namedLoopbackPorts === 'object' ? policy.namedLoopbackPorts : {};
+    const rawDeclared = rawPolicy && _ObjectHasOwn(rawPolicy, 'localLoopback') ? rawPolicy.localLoopback : null;
+    const declared = _ArrayIsArray(rawDeclared) ? rawDeclared : [];
+    const rawNamedMap = rawPolicy && _ObjectHasOwn(rawPolicy, 'namedLoopbackPorts') ? rawPolicy.namedLoopbackPorts : null;
+    const namedMap = rawNamedMap && typeof rawNamedMap === 'object' ? rawNamedMap : {};
     let hasNamedTarget = false;
     for (let i = 0; i < declared.length; i += 1) {
+      if (!_ObjectHasOwn(declared, i)) continue;
       const entry = declared[i];
       if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
         _SetAdd(allowedPorts, entry);
@@ -528,9 +598,11 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
         }
       }
     }
-    if (hasNamedTarget && _ArrayIsArray(policy.dynamicLoopbackPorts)) {
-      for (let i = 0; i < policy.dynamicLoopbackPorts.length; i += 1) {
-        const dynPort = _Number(policy.dynamicLoopbackPorts[i]);
+    const rawDynPorts = rawPolicy && _ObjectHasOwn(rawPolicy, 'dynamicLoopbackPorts') ? rawPolicy.dynamicLoopbackPorts : null;
+    if (hasNamedTarget && _ArrayIsArray(rawDynPorts)) {
+      for (let i = 0; i < rawDynPorts.length; i += 1) {
+        if (!_ObjectHasOwn(rawDynPorts, i)) continue;
+        const dynPort = _Number(rawDynPorts[i]);
         if (_NumberIsInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
           _SetAdd(allowedPorts, dynPort);
         }
@@ -564,13 +636,16 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   if (!_NumberIsInteger(port) || port !== 443) {
     return { ok: false, reason: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN' };
   }
-  const forbiddenHosts = _ArrayIsArray(policy.forbiddenHosts) ? policy.forbiddenHosts : [];
+  const rawForbidden = rawPolicy && _ObjectHasOwn(rawPolicy, 'forbiddenHosts') ? rawPolicy.forbiddenHosts : null;
+  const forbiddenHosts = _ArrayIsArray(rawForbidden) ? rawForbidden : [];
   if (!isPublicFqdnHost(rawHost, { forbiddenHosts })) {
     return { ok: false, reason: `ERR_NET_HOST_FORBIDDEN:${rawHost}` };
   }
   const allowSet = new _Set();
-  const rawHttpsHosts = _ArrayIsArray(policy.httpsHosts) ? policy.httpsHosts : [];
+  const rawHttpsPolicy = rawPolicy && _ObjectHasOwn(rawPolicy, 'httpsHosts') ? rawPolicy.httpsHosts : null;
+  const rawHttpsHosts = _ArrayIsArray(rawHttpsPolicy) ? rawHttpsPolicy : [];
   for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+    if (!_ObjectHasOwn(rawHttpsHosts, i)) continue;
     const normAllowed = normalizeHostName(rawHttpsHosts[i]);
     if (normAllowed) _SetAdd(allowSet, normAllowed);
   }

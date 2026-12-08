@@ -13,6 +13,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
@@ -30,6 +31,12 @@ const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _TextEncoder = typeof TextEncoder === 'function' ? TextEncoder : null;
 const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(_TextEncoder.prototype.encode) : null;
 const _sharedTextEncoder = _TextEncoder ? new _TextEncoder() : null;
+const _TypedArrayProto = typeof Uint8Array === 'function' ? Object.getPrototypeOf(Uint8Array.prototype) : null;
+const _typedArrayLenDesc = _TypedArrayProto ? Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length') : null;
+const _getTypedArrayLength =
+  _typedArrayLenDesc && typeof _typedArrayLenDesc.get === 'function'
+    ? Function.prototype.call.bind(_typedArrayLenDesc.get)
+    : null;
 
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
@@ -119,6 +126,10 @@ function defineHeaderProp(target, key, value) {
   _ObjectDefineProperty(target, key, desc);
 }
 
+function pushOwnDataProp(arr, value) {
+  defineHeaderProp(arr, arr.length, value);
+}
+
 function isSentinelMaskValue(raw) {
   if (!raw) return true;
   if (raw === 'REDACTED' || raw === '[REDACTED]' || raw === 'REDACTED:REDACTED' || raw === '[REDACTED]:[REDACTED]') {
@@ -205,9 +216,10 @@ function containsPlaintextSecretSignature(str) {
  * @param {{ maxDepth?: number }} [options={}]
  * @returns {{ found: boolean, path: string | null, reason: string | null }}
  */
-function findPlaintextSecretInObject(data, { maxDepth = 32 } = {}) {
-  const depthLimit = _NumberIsInteger(maxDepth) && maxDepth > 0 ? maxDepth : 32;
-  const visited = [];
+function findPlaintextSecretInObject(data, options) {
+  const rawMaxDepth = options && typeof options === 'object' && _ObjectHasOwn(options, 'maxDepth') ? options.maxDepth : 32;
+  const depthLimit = _NumberIsInteger(rawMaxDepth) && rawMaxDepth > 0 ? rawMaxDepth : 32;
+  const visited = new _Set();
 
   function walk(node, currentPath, depth) {
     if (node === null || node === undefined) return null;
@@ -218,16 +230,15 @@ function findPlaintextSecretInObject(data, { maxDepth = 32 } = {}) {
       return null;
     }
     if (typeof node !== 'object') return null;
-    for (let vi = 0; vi < visited.length; vi += 1) {
-      if (visited[vi] === node) return null;
-    }
+    if (_SetHas(visited, node)) return null;
     if (depth > depthLimit) {
       return currentPath || '$';
     }
-    visited[visited.length] = node;
+    _SetAdd(visited, node);
 
     if (_ArrayIsArray(node)) {
       for (let i = 0; i < node.length; i += 1) {
+        if (!_ObjectHasOwn(node, i)) continue;
         const hit = walk(node[i], `${currentPath}[${i}]`, depth + 1);
         if (hit) return hit;
       }
@@ -237,6 +248,7 @@ function findPlaintextSecretInObject(data, { maxDepth = 32 } = {}) {
     const keys = _ObjectKeys(node);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
+      if (!_ObjectHasOwn(node, k)) continue;
       const nextPath = currentPath ? `${currentPath}.${k}` : k;
       const val = node[k];
       const normKey = normalizeFieldNameForSecretCheck(k);
@@ -273,8 +285,8 @@ function findPlaintextSecretInObject(data, { maxDepth = 32 } = {}) {
  */
 function utf8ByteLength(str) {
   const s = _String(str || '');
-  if (_sharedTextEncoder && _TextEncoderEncode) {
-    return _TextEncoderEncode(_sharedTextEncoder, s).length;
+  if (_sharedTextEncoder && _TextEncoderEncode && _getTypedArrayLength) {
+    return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
   }
   if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
     return Buffer.byteLength(s, 'utf8');
@@ -316,7 +328,13 @@ function validateSecretKey(rawKey) {
  * @param {{ maxSingleBytes?: number }} [options]
  * @returns {{ ok: boolean, value?: string, byteLength?: number, reason?: string }}
  */
-function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALUE_BYTES } = {}) {
+function validateSecretValue(rawValue, options) {
+  const rawLimit =
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'maxSingleBytes')
+      ? options.maxSingleBytes
+      : MAX_SINGLE_SECRET_VALUE_BYTES;
+  const maxSingleBytes =
+    _NumberIsInteger(rawLimit) && rawLimit > 0 ? rawLimit : MAX_SINGLE_SECRET_VALUE_BYTES;
   if (typeof rawValue !== 'string') {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_VALUE' };
   }
@@ -340,7 +358,9 @@ function validateSecretValue(rawValue, { maxSingleBytes = MAX_SINGLE_SECRET_VALU
  * @param {{ trustLevel?: 'restricted' | 'trusted' }} [options]
  * @returns {{ ok: boolean, enabled?: boolean, maxKeys?: number, maxBytes?: number, allowRead?: boolean, reason?: string, errors?: string[] }}
  */
-function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } = {}) {
+function validateSecretsPermissions(secretsPerm, options) {
+  const trustLevel =
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'trustLevel') ? options.trustLevel : 'restricted';
   if (secretsPerm === null || secretsPerm === undefined) {
     return {
       ok: true,
@@ -367,34 +387,39 @@ function validateSecretsPermissions(secretsPerm, { trustLevel = 'restricted' } =
 
   const errors = [];
   let maxKeys = DEFAULT_MAX_SECRET_KEYS;
-  if (secretsPerm.maxKeys !== undefined) {
-    if (!_NumberIsInteger(secretsPerm.maxKeys) || secretsPerm.maxKeys < 1 || secretsPerm.maxKeys > MAX_SECRET_KEYS_LIMIT) {
-      errors[errors.length] = `permissions.secrets.maxKeys must be an integer between 1 and ${MAX_SECRET_KEYS_LIMIT}`;
+  const rawMaxKeys = _ObjectHasOwn(secretsPerm, 'maxKeys') ? secretsPerm.maxKeys : undefined;
+  if (rawMaxKeys !== undefined) {
+    if (!_NumberIsInteger(rawMaxKeys) || rawMaxKeys < 1 || rawMaxKeys > MAX_SECRET_KEYS_LIMIT) {
+      pushOwnDataProp(errors, `permissions.secrets.maxKeys must be an integer between 1 and ${MAX_SECRET_KEYS_LIMIT}`);
     } else {
-      maxKeys = secretsPerm.maxKeys;
+      maxKeys = rawMaxKeys;
     }
   }
 
   let maxBytes = DEFAULT_MAX_SECRET_BYTES;
-  if (secretsPerm.maxBytes !== undefined) {
+  const rawMaxBytes = _ObjectHasOwn(secretsPerm, 'maxBytes') ? secretsPerm.maxBytes : undefined;
+  if (rawMaxBytes !== undefined) {
     if (
-      !_NumberIsInteger(secretsPerm.maxBytes) ||
-      secretsPerm.maxBytes < MIN_MAX_SECRET_BYTES ||
-      secretsPerm.maxBytes > MAX_SECRET_BYTES_LIMIT
+      !_NumberIsInteger(rawMaxBytes) ||
+      rawMaxBytes < MIN_MAX_SECRET_BYTES ||
+      rawMaxBytes > MAX_SECRET_BYTES_LIMIT
     ) {
-      errors[errors.length] =
-        `permissions.secrets.maxBytes must be an integer between ${MIN_MAX_SECRET_BYTES} and ${MAX_SECRET_BYTES_LIMIT}`;
+      pushOwnDataProp(
+        errors,
+        `permissions.secrets.maxBytes must be an integer between ${MIN_MAX_SECRET_BYTES} and ${MAX_SECRET_BYTES_LIMIT}`
+      );
     } else {
-      maxBytes = secretsPerm.maxBytes;
+      maxBytes = rawMaxBytes;
     }
   }
 
   let allowRead = false;
-  if (secretsPerm.allowRead !== undefined) {
-    if (typeof secretsPerm.allowRead !== 'boolean') {
-      errors[errors.length] = 'permissions.secrets.allowRead must be a boolean';
+  const rawAllowRead = _ObjectHasOwn(secretsPerm, 'allowRead') ? secretsPerm.allowRead : undefined;
+  if (rawAllowRead !== undefined) {
+    if (typeof rawAllowRead !== 'boolean') {
+      pushOwnDataProp(errors, 'permissions.secrets.allowRead must be a boolean');
     } else {
-      allowRead = secretsPerm.allowRead;
+      allowRead = rawAllowRead;
     }
   }
 
@@ -457,25 +482,27 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
     }
     _SetAdd(seenLower, lower);
 
-    const spec = rawSecretHeaders[keys[i]];
+    const spec = _ObjectHasOwn(rawSecretHeaders, keys[i]) ? rawSecretHeaders[keys[i]] : undefined;
     let secretKeyRaw;
     let prefix = '';
     let suffix = '';
     if (typeof spec === 'string') {
       secretKeyRaw = spec;
     } else if (spec && typeof spec === 'object' && !_ArrayIsArray(spec)) {
-      secretKeyRaw = spec.secretKey;
-      if (spec.prefix !== undefined) {
-        if (typeof spec.prefix !== 'string' || spec.prefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, spec.prefix)) {
+      secretKeyRaw = _ObjectHasOwn(spec, 'secretKey') ? spec.secretKey : undefined;
+      const rawPrefix = _ObjectHasOwn(spec, 'prefix') ? spec.prefix : undefined;
+      if (rawPrefix !== undefined) {
+        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawPrefix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_PREFIX' };
         }
-        prefix = spec.prefix;
+        prefix = rawPrefix;
       }
-      if (spec.suffix !== undefined) {
-        if (typeof spec.suffix !== 'string' || spec.suffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, spec.suffix)) {
+      const rawSuffix = _ObjectHasOwn(spec, 'suffix') ? spec.suffix : undefined;
+      if (rawSuffix !== undefined) {
+        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawSuffix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_SUFFIX' };
         }
-        suffix = spec.suffix;
+        suffix = rawSuffix;
       }
     } else {
       return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADERS' };
@@ -486,13 +513,13 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
       return { ok: false, reason: keyCheck.reason };
     }
 
-    entries[entries.length] = {
+    pushOwnDataProp(entries, {
       headerName: rawHeaderName,
       lowerName: lower,
       secretKey: keyCheck.key,
       prefix,
       suffix,
-    };
+    });
   }
 
   return { ok: true, entries };
@@ -522,17 +549,21 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   const headers = _ObjectCreate(null);
   const injectedHeaderNames = [];
   for (let i = 0; i < specRes.entries.length; i += 1) {
+    if (!_ObjectHasOwn(specRes.entries, i)) continue;
     const entry = specRes.entries[i];
     const lookupRes = lookupFn(entry.secretKey);
-    if (!lookupRes || lookupRes.ok !== true || typeof lookupRes.value !== 'string' || lookupRes.value.length === 0) {
+    const lookupOk = lookupRes && typeof lookupRes === 'object' && _ObjectHasOwn(lookupRes, 'ok') ? lookupRes.ok : false;
+    const lookupVal = lookupRes && typeof lookupRes === 'object' && _ObjectHasOwn(lookupRes, 'value') ? lookupRes.value : undefined;
+    const lookupReason = lookupRes && typeof lookupRes === 'object' && _ObjectHasOwn(lookupRes, 'reason') ? lookupRes.reason : null;
+    if (lookupOk !== true || typeof lookupVal !== 'string' || lookupVal.length === 0) {
       return {
         ok: false,
-        reason: (lookupRes && lookupRes.reason) || `ERR_SECRET_NOT_FOUND:${entry.secretKey}`,
+        reason: lookupReason || `ERR_SECRET_NOT_FOUND:${entry.secretKey}`,
         headers: _ObjectCreate(null),
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpTest(HEADER_CTRL_RE, lookupRes.value)) {
+    if (_RegExpTest(HEADER_CTRL_RE, lookupVal)) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',
@@ -540,8 +571,8 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    defineHeaderProp(headers, entry.headerName, `${entry.prefix}${lookupRes.value}${entry.suffix}`);
-    injectedHeaderNames[injectedHeaderNames.length] = entry.lowerName;
+    defineHeaderProp(headers, entry.headerName, `${entry.prefix}${lookupVal}${entry.suffix}`);
+    pushOwnDataProp(injectedHeaderNames, entry.lowerName);
   }
 
   return { ok: true, reason: null, headers, injectedHeaderNames };

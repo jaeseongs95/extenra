@@ -25,6 +25,10 @@ const {
 } = require('../../core/net-policy');
 const {
   hasDangerousProtoKey,
+  copyArrayOwn,
+  toNullProtoJsonSafe,
+  getOwnFn,
+  getOwnObj,
   createMemoryStorageFallback,
   resolveBrowserStorage,
 } = require('./remote-host-transport');
@@ -64,21 +68,35 @@ const _MapSet = _FunctionCall.bind(Map.prototype.set);
 const _MapHas = _FunctionCall.bind(Map.prototype.has);
 const _MapDelete = _FunctionCall.bind(Map.prototype.delete);
 const _MapForEach = _FunctionCall.bind(Map.prototype.forEach);
+const _MapClear = _FunctionCall.bind(Map.prototype.clear);
 const _MapSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
 const _Set = Set;
 const _SetHas = _FunctionCall.bind(Set.prototype.has);
 const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+const _SetClear = _FunctionCall.bind(Set.prototype.clear);
 const _ArrayIsArray = Array.isArray;
-const _ArraySlice = _FunctionCall.bind(Array.prototype.slice);
 const _ArraySort = _FunctionCall.bind(Array.prototype.sort);
 const _JsonParse = JSON.parse;
+const _JsonStringify = JSON.stringify;
+const _Number = Number;
+const _NumberIsInteger = Number.isInteger;
+const _NumberIsFinite = Number.isFinite;
 const _String = String;
 const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
-const _StringSplit = _FunctionCall.bind(String.prototype.split);
 const _StringIndexOf = _FunctionCall.bind(String.prototype.indexOf);
+const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
 const _StringSlice = _FunctionCall.bind(String.prototype.slice);
 const _StringTrim = _FunctionCall.bind(String.prototype.trim);
 const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
+const _TextEncoder = typeof TextEncoder === 'function' ? TextEncoder : null;
+const _TextEncoderEncode = _TextEncoder ? _FunctionCall.bind(_TextEncoder.prototype.encode) : null;
+const _sharedTextEncoder = _TextEncoder ? new _TextEncoder() : null;
+const _TypedArrayProto = typeof Uint8Array === 'function' ? Object.getPrototypeOf(Uint8Array.prototype) : null;
+const _typedArrayLenDesc = _TypedArrayProto ? Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length') : null;
+const _getTypedArrayLength =
+  _typedArrayLenDesc && typeof _typedArrayLenDesc.get === 'function'
+    ? _FunctionCall.bind(_typedArrayLenDesc.get)
+    : null;
 const _URL = typeof URL === 'function' ? URL : null;
 const _getUrlPropGetter = (prop) => {
   const desc = _URL && _URL.prototype ? Object.getOwnPropertyDescriptor(_URL.prototype, prop) : null;
@@ -122,32 +140,51 @@ for (let i = 0; i < SENSITIVE_REDIRECT_STRIP_HEADERS.length; i += 1) {
 }
 _SetAdd(SENSITIVE_REDIRECT_HEADERS, 'cookie');
 
-function defineOwnDataProperty(target, key, value) {
+function defineOwnDataProperty(target, key, value, enumerable = true) {
   const desc = _ObjectCreate(null);
   desc.value = value;
-  desc.enumerable = true;
+  desc.enumerable = enumerable;
   desc.writable = true;
   desc.configurable = true;
   _ObjectDefineProperty(target, key, desc);
 }
 
+function arrayIncludesOwn(arr, target) {
+  if (!_ArrayIsArray(arr)) return false;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (_ObjectHasOwn(arr, i) && arr[i] === target) return true;
+  }
+  return false;
+}
+
 function makeBridgeFailure(payload) {
-  if (!payload || typeof payload !== 'object' || payload.ok !== false) return payload;
+  if (!payload || typeof payload !== 'object' || !_ObjectHasOwn(payload, 'ok') || payload.ok !== false) return payload;
+  const ownDiag = _ObjectHasOwn(payload, 'diagnostic') ? payload.diagnostic : null;
+  const ownReason = _ObjectHasOwn(payload, 'reason') ? payload.reason : null;
+  const ownRefreshReason = _ObjectHasOwn(payload, 'hostRefreshReason') ? payload.hostRefreshReason : null;
   const diag =
-    payload.diagnostic && typeof payload.diagnostic === 'object'
-      ? payload.diagnostic
-      : normalizeHostDiagnostic({ code: payload.reason || payload.hostRefreshReason });
-  const out = { ...payload, diagnostic: diag };
-  if (out.hostRefreshed === false && out.hostRefreshReason && !out.hostRefreshDiagnostic) {
-    out.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: out.hostRefreshReason });
+    ownDiag && typeof ownDiag === 'object'
+      ? ownDiag
+      : normalizeHostDiagnostic({ code: ownReason || ownRefreshReason });
+  const out = {};
+  const keys = _ObjectKeys(payload);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    defineOwnDataProperty(out, k, payload[k]);
+  }
+  defineOwnDataProperty(out, 'diagnostic', diag);
+  const ownRefreshed = _ObjectHasOwn(out, 'hostRefreshed') ? out.hostRefreshed : undefined;
+  const ownRefreshDiag = _ObjectHasOwn(out, 'hostRefreshDiagnostic') ? out.hostRefreshDiagnostic : null;
+  if (ownRefreshed === false && ownRefreshReason && !ownRefreshDiag) {
+    defineOwnDataProperty(out, 'hostRefreshDiagnostic', normalizeHostDiagnostic({ code: ownRefreshReason }));
   }
   return out;
 }
 
 function utf8ByteLength(str) {
-  const s = String(str || '');
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(s).length;
+  const s = _String(str || '');
+  if (typeof TextEncoder !== 'undefined' && _sharedTextEncoder && _TextEncoderEncode && _getTypedArrayLength) {
+    return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
   }
   if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
     return Buffer.byteLength(s, 'utf8');
@@ -236,10 +273,19 @@ function createRemoteHostBridge({
   const sessionSecrets = new _Map(); // pluginId -> Map<key, { value: string, byteLength: number, updatedAt: string }> (NEVER persisted to localStorage/GM)
   const packedConfigScopes = new _Map(); // `${pluginId}:${scopeId}` -> snapshot
 
+  const capturedGmXhrAtInit =
+    (typeof netTransport === 'function' ? netTransport : null) ||
+    getOwnFn(capturedGm, 'GM_xmlhttpRequest') ||
+    getOwnFn(getOwnObj(capturedGm, 'GM'), 'xmlHttpRequest') ||
+    getOwnFn(win, 'GM_xmlhttpRequest') ||
+    (typeof globalThis !== 'undefined' ? getOwnFn(globalThis, 'GM_xmlhttpRequest') : null) ||
+    getOwnFn(getOwnObj(win, 'GM'), 'xmlHttpRequest') ||
+    null;
+
   function isRemoteTransportConnected() {
     if (!remoteTransport) return false;
     if (typeof remoteTransport.isConnected === 'function') {
-      return Boolean(remoteTransport.isConnected());
+      return !!remoteTransport.isConnected();
     }
     return true;
   }
@@ -248,8 +294,8 @@ function createRemoteHostBridge({
     if (remoteTransport && typeof remoteTransport.getStatus === 'function') {
       return remoteTransport.getStatus();
     }
-    return Object.freeze({
-      configured: Boolean(remoteTransport),
+    return _ObjectFreeze({
+      configured: !!remoteTransport,
       connected: isRemoteTransportConnected(),
       baseUrl: null,
       hostVersion: null,
@@ -264,10 +310,10 @@ function createRemoteHostBridge({
     const entries = netBindings instanceof Map ? Array.from(netBindings.entries()) : Object.entries(netBindings);
     for (let i = 0; i < entries.length; i += 1) {
       const [pid, spec] = entries[i];
-      if (typeof pid === 'string' && PLUGIN_ID_RE.test(pid) && spec && typeof spec === 'object') {
-        const hosts = Array.isArray(spec.httpsHosts) ? spec.httpsHosts.slice() : [];
+      if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec && typeof spec === 'object') {
+        const hosts = _ArrayIsArray(spec.httpsHosts) ? copyArrayOwn(spec.httpsHosts) : [];
         const userApprovedHttps = spec.userApprovedHttps === true;
-        const localLoopback = Array.isArray(spec.localLoopback) ? spec.localLoopback.slice() : [];
+        const localLoopback = _ArrayIsArray(spec.localLoopback) ? copyArrayOwn(spec.localLoopback) : [];
         if (hosts.length > 0 || userApprovedHttps || localLoopback.length > 0) {
           _MapSet(allowedNet, pid, { httpsHosts: hosts, userApprovedHttps, localLoopback });
         }
@@ -279,7 +325,7 @@ function createRemoteHostBridge({
     const entries = settingsBindings instanceof Map ? Array.from(settingsBindings.entries()) : Object.entries(settingsBindings);
     for (let i = 0; i < entries.length; i += 1) {
       const [pid, spec] = entries[i];
-      if (typeof pid === 'string' && PLUGIN_ID_RE.test(pid) && spec) {
+      if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec) {
         _MapSet(allowedSettings, pid, {
           maxBytes: clampMaxBytes(spec.maxBytes),
           revision: Number.isInteger(spec.revision) && spec.revision >= 0 ? spec.revision : 0,
@@ -315,12 +361,15 @@ function createRemoteHostBridge({
   }
 
   function parseUserAllowedHttpsHostInput(rawInput) {
-    if (typeof rawInput !== 'string' || !rawInput.trim()) {
+    if (typeof rawInput !== 'string') {
       return { ok: false, reason: 'ERR_NET_INVALID_URL' };
     }
-    const trimmed = rawInput.trim();
+    const trimmed = _StringTrim(rawInput);
+    if (!trimmed) {
+      return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    }
     let candidateHost = '';
-    if (trimmed.includes('://')) {
+    if (_StringIncludes(trimmed, '://')) {
       const syntax = validateRawUrlSyntax(trimmed);
       if (!syntax.ok) {
         return { ok: false, reason: syntax.reason };
@@ -338,13 +387,19 @@ function createRemoteHostBridge({
         return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
       }
       const rawPort = _getUrlPort(parsed);
-      const port = rawPort ? Number(rawPort) : 443;
-      if (!Number.isInteger(port) || port !== 443) {
+      const port = rawPort ? _Number(rawPort) : 443;
+      if (!_NumberIsInteger(port) || port !== 443) {
         return { ok: false, reason: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN' };
       }
       candidateHost = normalizeHostName(_getUrlHostname(parsed));
     } else {
-      if (/\s/.test(trimmed) || trimmed.includes('/') || trimmed.includes(':') || trimmed.includes('@') || trimmed.includes('*')) {
+      if (
+        _RegExpTest(/\s/, trimmed) ||
+        _StringIncludes(trimmed, '/') ||
+        _StringIncludes(trimmed, ':') ||
+        _StringIncludes(trimmed, '@') ||
+        _StringIncludes(trimmed, '*')
+      ) {
         return { ok: false, reason: 'ERR_NET_HOST_FORBIDDEN' };
       }
       candidateHost = normalizeHostName(trimmed);
@@ -389,10 +444,18 @@ function createRemoteHostBridge({
 
   function persistAllUserAllowedHttpsHostsMap(mapObj) {
     try {
-      policyStore.setItem(userHttpsHostsStorageKey(), JSON.stringify(mapObj));
+      const safeMap = _ObjectCreate(null);
+      const keys = _ObjectKeys(mapObj);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        const cloned = copyArrayOwn(mapObj[k]);
+        defineOwnDataProperty(cloned, 'toJSON', undefined, false);
+        defineOwnDataProperty(safeMap, k, cloned);
+      }
+      policyStore.setItem(userHttpsHostsStorageKey(), _JsonStringify(safeMap));
       return true;
     } catch (err) {
-      recordErrorInternal('remote-host-bridge', `user_https_hosts_save_failed: ${err && err.message ? err.message : String(err)}`);
+      recordErrorInternal('remote-host-bridge', `user_https_hosts_save_failed: ${err && err.message ? err.message : _String(err)}`);
       return false;
     }
   }
@@ -409,11 +472,11 @@ function createRemoteHostBridge({
   function listUserAllowedHttpsHosts(pluginId) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return [];
     const mapObj = loadAllUserAllowedHttpsHostsMap();
-    return _ObjectHasOwn(mapObj, pluginId) && _ArrayIsArray(mapObj[pluginId]) ? _ArraySlice(mapObj[pluginId]) : [];
+    return _ObjectHasOwn(mapObj, pluginId) && _ArrayIsArray(mapObj[pluginId]) ? copyArrayOwn(mapObj[pluginId]) : [];
   }
 
   function addUserAllowedHttpsHost(pluginId, rawHostOrUrl) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', hosts: [] };
     }
     const check = parseUserAllowedHttpsHostInput(rawHostOrUrl);
@@ -421,55 +484,60 @@ function createRemoteHostBridge({
       return { ok: false, reason: check.reason, hosts: listUserAllowedHttpsHosts(pluginId) };
     }
     const mapObj = loadAllUserAllowedHttpsHostsMap();
-    const current = Array.isArray(mapObj[pluginId]) ? mapObj[pluginId].slice() : [];
-    if (!current.includes(check.host)) {
+    const current = _ObjectHasOwn(mapObj, pluginId) && _ArrayIsArray(mapObj[pluginId]) ? copyArrayOwn(mapObj[pluginId]) : [];
+    if (!arrayIncludesOwn(current, check.host)) {
       if (current.length >= MAX_USER_ALLOWED_HTTPS_HOSTS) {
         return { ok: false, reason: 'ERR_NET_USER_HTTPS_HOST_LIMIT_EXCEEDED', hosts: current };
       }
-      current.push(check.host);
-      current.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      defineOwnDataProperty(current, current.length, check.host);
+      _ArraySort(current, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
     }
-    mapObj[pluginId] = current;
+    defineOwnDataProperty(mapObj, pluginId, current);
     if (!persistAllUserAllowedHttpsHostsMap(mapObj)) {
       return { ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', hosts: listUserAllowedHttpsHosts(pluginId) };
     }
-    return { ok: true, host: check.host, hosts: current.slice() };
+    return { ok: true, host: check.host, hosts: copyArrayOwn(current) };
   }
 
   function removeUserAllowedHttpsHost(pluginId, rawHost) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', hosts: [] };
     }
     const norm = normalizeHostName(rawHost);
     const mapObj = loadAllUserAllowedHttpsHostsMap();
-    const current = Array.isArray(mapObj[pluginId]) ? mapObj[pluginId] : [];
-    const next = current.filter((h) => h !== norm);
+    const current = _ObjectHasOwn(mapObj, pluginId) && _ArrayIsArray(mapObj[pluginId]) ? mapObj[pluginId] : [];
+    const next = [];
+    for (let i = 0; i < current.length; i += 1) {
+      if (_ObjectHasOwn(current, i) && current[i] !== norm) {
+        defineOwnDataProperty(next, next.length, current[i]);
+      }
+    }
     if (next.length > 0) {
-      mapObj[pluginId] = next;
+      defineOwnDataProperty(mapObj, pluginId, next);
     } else {
       delete mapObj[pluginId];
     }
     if (!persistAllUserAllowedHttpsHostsMap(mapObj)) {
-      return { ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', hosts: current.slice() };
+      return { ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', hosts: copyArrayOwn(current) };
     }
-    return { ok: true, hosts: next.slice() };
+    return { ok: true, hosts: copyArrayOwn(next) };
   }
 
   function bindSettingsPlugin(pluginId, spec = {}) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return false;
     }
     const existing = _MapGet(allowedSettings, pluginId);
     _MapSet(allowedSettings, pluginId, {
       maxBytes: clampMaxBytes(spec && spec.maxBytes),
-      revision: existing ? existing.revision : Number.isInteger(spec && spec.revision) ? spec.revision : 0,
-      rejectSecrets: Boolean((spec && spec.rejectSecrets === true) || (existing && existing.rejectSecrets === true)),
+      revision: existing ? existing.revision : _NumberIsInteger(spec && spec.revision) ? spec.revision : 0,
+      rejectSecrets: !!((spec && spec.rejectSecrets === true) || (existing && existing.rejectSecrets === true)),
     });
     return true;
   }
 
   async function hydrateSettings(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return null;
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return null;
     const binding = _MapGet(allowedSettings, pluginId);
     if (remoteTransport && typeof remoteTransport.readSettings === 'function' && isRemoteTransportConnected()) {
       try {
@@ -481,7 +549,7 @@ function createRemoteHostBridge({
               return null;
             }
             try {
-              store.setItem(storageKeyFor(pluginId), JSON.stringify(remoteRes.snapshot));
+              store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(remoteRes.snapshot)));
             } catch (_cacheErr) {}
           }
           return remoteRes.snapshot;
@@ -495,27 +563,27 @@ function createRemoteHostBridge({
   }
 
   function loadPersistedSettings(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return null;
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return null;
     try {
       const raw = store.getItem(storageKeyFor(pluginId));
       if (!raw) return null;
       const parsed = parseSafeJsonObject(raw);
       if (!parsed.ok || !parsed.data) return null;
       const rec = parsed.data;
-      if (!rec.data || typeof rec.data !== 'object' || Array.isArray(rec.data)) return null;
+      if (!rec.data || typeof rec.data !== 'object' || _ArrayIsArray(rec.data)) return null;
       const binding = _MapGet(allowedSettings, pluginId);
       if (binding && binding.rejectSecrets === true && findPlaintextSecretInObject(rec.data).found) {
         recordErrorInternal(pluginId, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
         return null;
       }
-      const rev = Number.isInteger(rec.revision) && rec.revision >= 1 ? rec.revision : 1;
+      const rev = _NumberIsInteger(rec.revision) && rec.revision >= 1 ? rec.revision : 1;
       if (binding && rev > binding.revision) {
         binding.revision = rev;
       }
       return {
         status: 'ok',
         data: rec.data,
-        sha256: typeof rec.sha256 === 'string' ? rec.sha256 : deterministicHexDigest(JSON.stringify(rec.data)),
+        sha256: typeof rec.sha256 === 'string' ? rec.sha256 : deterministicHexDigest(_JsonStringify(toNullProtoJsonSafe(rec.data))),
         reason: null,
         revision: rev,
         updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
@@ -580,7 +648,7 @@ function createRemoteHostBridge({
   }
 
   function saveSettings(pluginId, rawJson) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID', snapshot: null }));
     }
     const binding = _MapGet(allowedSettings, pluginId);
@@ -612,7 +680,7 @@ function createRemoteHostBridge({
         (res) => {
           if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
             try {
-              store.setItem(storageKeyFor(pluginId), JSON.stringify(res.snapshot));
+              store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(res.snapshot)));
             } catch {
               // Ignore local cache write failures when remote save succeeded.
             }
@@ -621,21 +689,27 @@ function createRemoteHostBridge({
             }
             return { ok: true, reason: null, snapshot: res.snapshot };
           }
-          return makeBridgeFailure({
+          const ownDiag = res && typeof res === 'object' && _ObjectHasOwn(res, 'diagnostic') ? res.diagnostic : null;
+          const ownReason = res && typeof res === 'object' && _ObjectHasOwn(res, 'reason') ? res.reason : null;
+          const failObj = {
             ok: false,
-            reason: (res && res.reason) || 'ERR_REMOTE_SETTINGS_SAVE_FAILED',
+            reason: ownReason || 'ERR_REMOTE_SETTINGS_SAVE_FAILED',
             snapshot: null,
-            ...(res && res.diagnostic ? { diagnostic: res.diagnostic } : {}),
-          });
+          };
+          if (ownDiag && typeof ownDiag === 'object') {
+            defineOwnDataProperty(failObj, 'diagnostic', ownDiag);
+          }
+          return makeBridgeFailure(failObj);
         },
         (err) => {
-          recordErrorInternal(pluginId, `remote_save_settings_failed: ${err && err.message ? err.message : String(err)}`);
+          recordErrorInternal(pluginId, `remote_save_settings_failed: ${err && err.message ? err.message : _String(err)}`);
           return makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_SETTINGS_SAVE_FAILED', snapshot: null });
         }
       );
     }
 
-    const canonical = JSON.stringify(parsed.data);
+    const safeData = toNullProtoJsonSafe(parsed.data);
+    const canonical = _JsonStringify(safeData);
     if (utf8ByteLength(canonical) > binding.maxBytes) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null }));
     }
@@ -652,7 +726,7 @@ function createRemoteHostBridge({
     };
 
     try {
-      store.setItem(storageKeyFor(pluginId), JSON.stringify(snapshot));
+      store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(snapshot)));
     } catch (err) {
       recordErrorInternal(pluginId, `local_storage_write_failed: ${err && err.message ? err.message : String(err)}`);
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', snapshot: null }));
@@ -889,29 +963,29 @@ function createRemoteHostBridge({
   }
 
   function bindNetPlugin(pluginId, spec = {}) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return false;
-    const httpsHosts = _ArrayIsArray(spec && spec.httpsHosts) ? spec.httpsHosts.slice() : [];
-    const userApprovedHttps = Boolean(spec && spec.userApprovedHttps === true);
-    const localLoopback = _ArrayIsArray(spec && spec.localLoopback) ? spec.localLoopback.slice() : [];
-    const externalDynamic = Boolean(spec && spec.externalDynamic === true);
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return false;
+    const httpsHosts = _ArrayIsArray(spec && spec.httpsHosts) ? copyArrayOwn(spec.httpsHosts) : [];
+    const userApprovedHttps = !!(spec && spec.userApprovedHttps === true);
+    const localLoopback = _ArrayIsArray(spec && spec.localLoopback) ? copyArrayOwn(spec.localLoopback) : [];
+    const externalDynamic = !!(spec && spec.externalDynamic === true);
     _MapSet(allowedNet, pluginId, { httpsHosts, userApprovedHttps, localLoopback, externalDynamic });
     return true;
   }
 
   function bindSecretsPlugin(pluginId, spec = {}) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return false;
-    const rawKeys = Number(spec && spec.maxKeys);
-    const maxKeys = Number.isInteger(rawKeys)
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return false;
+    const rawKeys = _Number(spec && _ObjectHasOwn(spec, 'maxKeys') ? spec.maxKeys : undefined);
+    const maxKeys = _NumberIsInteger(rawKeys)
       ? Math.max(1, Math.min(MAX_SECRET_KEYS_LIMIT, rawKeys))
       : DEFAULT_MAX_SECRET_KEYS;
-    const rawBytes = Number(spec && spec.maxBytes);
-    const maxBytes = Number.isInteger(rawBytes)
+    const rawBytes = _Number(spec && _ObjectHasOwn(spec, 'maxBytes') ? spec.maxBytes : undefined);
+    const maxBytes = _NumberIsInteger(rawBytes)
       ? Math.max(MIN_MAX_SECRET_BYTES, Math.min(MAX_SECRET_BYTES_LIMIT, rawBytes))
       : DEFAULT_MAX_SECRET_BYTES;
     _MapSet(allowedSecrets, pluginId, {
       maxKeys,
       maxBytes,
-      allowRead: Boolean(spec && spec.allowRead === true),
+      allowRead: !!(spec && _ObjectHasOwn(spec, 'allowRead') && spec.allowRead === true),
     });
     return true;
   }
@@ -926,7 +1000,7 @@ function createRemoteHostBridge({
   }
 
   function secretsSet(pluginId, rawKey, rawValue) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
@@ -952,7 +1026,7 @@ function createRemoteHostBridge({
     let projectedBytes = vc.byteLength;
     _MapForEach(bucket, (rec, k) => {
       if (k === kc.key) return;
-      projectedBytes += Number(rec && rec.byteLength) || 0;
+      projectedBytes += _Number(rec && rec.byteLength) || 0;
     });
     if (projectedBytes > binding.maxBytes) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SECRETS_QUOTA_EXCEEDED' }));
@@ -963,7 +1037,7 @@ function createRemoteHostBridge({
   }
 
   function secretsHas(pluginId, rawKey) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
@@ -982,14 +1056,14 @@ function createRemoteHostBridge({
     const bucket = getSessionSecretsBucket(pluginId, false);
     return makeResolvedPromise({
       ok: true,
-      exists: Boolean(bucket && _MapHas(bucket, kc.key)),
+      exists: !!(bucket && _MapHas(bucket, kc.key)),
       persistence: 'session-memory',
       reason: null,
     });
   }
 
   function secretsGet(pluginId, rawKey) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, value: undefined, reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
@@ -1017,7 +1091,7 @@ function createRemoteHostBridge({
   }
 
   function secretsDelete(pluginId, rawKey) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, deleted: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
@@ -1032,12 +1106,12 @@ function createRemoteHostBridge({
     }
 
     const bucket = getSessionSecretsBucket(pluginId, false);
-    const deleted = Boolean(bucket && _MapDelete(bucket, kc.key));
+    const deleted = !!(bucket && _MapDelete(bucket, kc.key));
     return makeResolvedPromise({ ok: true, deleted, reason: null });
   }
 
   function secretsList(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, keys: [], reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
@@ -1055,9 +1129,9 @@ function createRemoteHostBridge({
     const keys = [];
     if (bucket) {
       _MapForEach(bucket, (_rec, k) => {
-        keys[keys.length] = k;
+        defineOwnDataProperty(keys, keys.length, k);
       });
-      keys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      _ArraySort(keys, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
     }
     return makeResolvedPromise({ ok: true, keys, persistence: 'session-memory', reason: null });
   }
@@ -1073,39 +1147,39 @@ function createRemoteHostBridge({
       }
     };
     const staticList = _ArrayIsArray(binding.httpsHosts) ? binding.httpsHosts : [];
-    for (let i = 0; i < staticList.length; i += 1) pushHost(staticList[i]);
+    for (let i = 0; i < staticList.length; i += 1) {
+      if (_ObjectHasOwn(staticList, i)) pushHost(staticList[i]);
+    }
     if (binding.userApprovedHttps) {
       const userList = listUserAllowedHttpsHosts(pluginId);
-      for (let i = 0; i < userList.length; i += 1) pushHost(userList[i]);
+      for (let i = 0; i < userList.length; i += 1) {
+        if (_ObjectHasOwn(userList, i)) pushHost(userList[i]);
+      }
     }
     return merged;
   }
 
   function detectGmXhr() {
-    if (typeof netTransport === 'function') return netTransport;
-    if (capturedGm && typeof capturedGm.GM_xmlhttpRequest === 'function') return capturedGm.GM_xmlhttpRequest;
-    if (capturedGm && capturedGm.GM && typeof capturedGm.GM.xmlHttpRequest === 'function') {
-      return capturedGm.GM.xmlHttpRequest;
-    }
-    if (win && typeof win.GM_xmlhttpRequest === 'function') return win.GM_xmlhttpRequest;
-    if (typeof globalThis !== 'undefined' && typeof globalThis.GM_xmlhttpRequest === 'function') {
-      return globalThis.GM_xmlhttpRequest;
-    }
-    if (win && win.GM && typeof win.GM.xmlHttpRequest === 'function') return win.GM.xmlHttpRequest;
-    return null;
+    return capturedGmXhrAtInit;
   }
 
   function extractResponseHeaderValue(rawHeaders, headerName) {
     if (typeof rawHeaders !== 'string' || !rawHeaders) return null;
     const target = _StringToLowerCase(_String(headerName || ''));
-    const lines = _StringSplit(rawHeaders, '\n');
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+    let pos = 0;
+    const len = rawHeaders.length;
+    while (pos <= len) {
+      const nlIdx = _StringIndexOf(rawHeaders, '\n', pos);
+      const end = nlIdx === -1 ? len : nlIdx;
+      const line = _StringSlice(rawHeaders, pos, end);
       const idx = _StringIndexOf(line, ':');
-      if (idx <= 0) continue;
-      if (_StringToLowerCase(_StringTrim(_StringSlice(line, 0, idx))) === target) {
-        return _StringTrim(_StringSlice(line, idx + 1));
+      if (idx > 0) {
+        if (_StringToLowerCase(_StringTrim(_StringSlice(line, 0, idx))) === target) {
+          return _StringTrim(_StringSlice(line, idx + 1));
+        }
       }
+      if (nlIdx === -1) break;
+      pos = nlIdx + 1;
     }
     return null;
   }
@@ -1254,8 +1328,9 @@ function createRemoteHostBridge({
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: plan.reason }));
     }
 
-    const rawSecretHeaders = init && typeof init === 'object' ? init.secretHeaders : undefined;
-    const hasSecretHeaders = Boolean(
+    const rawSecretHeaders =
+      init && typeof init === 'object' && _ObjectHasOwn(init, 'secretHeaders') ? init.secretHeaders : undefined;
+    const hasSecretHeaders = !!(
       rawSecretHeaders && typeof rawSecretHeaders === 'object' && _ObjectKeys(rawSecretHeaders).length > 0
     );
     const secretsBinding = _MapGet(allowedSecrets, pluginId);
@@ -1304,6 +1379,7 @@ function createRemoteHostBridge({
       injectedNamesSet = new _Set();
       const injectedList = _ArrayIsArray(secretRes.injectedHeaderNames) ? secretRes.injectedHeaderNames : [];
       for (let i = 0; i < injectedList.length; i += 1) {
+        if (!_ObjectHasOwn(injectedList, i)) continue;
         _SetAdd(injectedNamesSet, _StringToLowerCase(_String(injectedList[i])));
       }
       const merged = _ObjectCreate(null);
@@ -1330,11 +1406,17 @@ function createRemoteHostBridge({
     if (!xhrFn) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' }));
     }
-    const timeoutVal = Number.isFinite(Number(init.timeoutMs))
-      ? Math.min(30000, Math.max(500, Number(init.timeoutMs)))
+    const initObj = init && typeof init === 'object' ? init : null;
+    const rawTimeoutVal = initObj && _ObjectHasOwn(initObj, 'timeoutMs') ? _Number(initObj.timeoutMs) : Number.NaN;
+    const timeoutVal = _NumberIsFinite(rawTimeoutVal)
+      ? Math.min(30000, Math.max(500, rawTimeoutVal))
       : 15000;
-    const initialBody = typeof init.body === 'string' ? init.body : undefined;
-    const extSignal = init && init.signal && typeof init.signal === 'object' ? init.signal : null;
+    const initialBody =
+      initObj && _ObjectHasOwn(initObj, 'body') && typeof initObj.body === 'string' ? initObj.body : undefined;
+    const extSignal =
+      initObj && _ObjectHasOwn(initObj, 'signal') && initObj.signal && typeof initObj.signal === 'object'
+        ? initObj.signal
+        : null;
     if (extSignal && extSignal.aborted) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
     }
@@ -1369,64 +1451,64 @@ function createRemoteHostBridge({
           return;
         }
         try {
-          activeXhr = xhrFn({
-            method: curMethod,
-            url: curUrl,
-            headers: curHeaders,
-            data: curBody,
-            anonymous: true,
-            redirect: 'manual',
-            timeout: timeoutVal,
-            onload(resp) {
-              const status = Number(resp?.status) || 0;
-              const loc = extractResponseHeaderValue(resp?.responseHeaders, 'location');
-              if (_SetHas(REDIRECT_STATUS_CODES, status) && loc) {
-                if (hop >= MAX_HTTPS_REDIRECTS) {
-                  finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_TOO_MANY_REDIRECTS' }));
-                  return;
-                }
-                let nextUrl;
-                try {
-                  nextUrl = _getUrlHref(parseUrlSafe(loc, curUrl));
-                } catch (_uErr) {
-                  finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
-                  return;
-                }
-                const nextMethod = status === 301 || status === 302 || status === 303 ? 'GET' : curMethod;
-                const nextBody = nextMethod === 'GET' ? undefined : curBody;
-                const nextCheck = evaluateNetRequest(nextUrl, { method: nextMethod }, {
-                  httpsHosts: effectiveHttpsHosts,
-                  localLoopback: [],
-                  forbiddenHosts: getForbiddenHostsList(),
-                  allowLoopback: false,
-                });
-                if (!nextCheck.ok) {
-                  finish(makeBridgeFailure({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${nextCheck.reason}` }));
-                  return;
-                }
-                let sameOrigin = false;
-                try {
-                  const nextOrigin = _getUrlOrigin(parseUrlSafe(nextCheck.url));
-                  const prevOrigin = _getUrlOrigin(parseUrlSafe(curUrl));
-                  sameOrigin = nextOrigin !== 'null' && prevOrigin !== 'null' && nextOrigin === prevOrigin;
-                } catch (_origErr) {
-                  sameOrigin = false;
-                }
-                const nextHeaders = sameOrigin
-                  ? curHeaders
-                  : stripSensitiveHeadersForCrossOrigin(curHeaders, injectedNamesSet);
-                sendHop(hop + 1, nextCheck.url, nextMethod, nextHeaders, nextBody);
+          const xhrOpts = _ObjectCreate(null);
+          defineOwnDataProperty(xhrOpts, 'method', curMethod);
+          defineOwnDataProperty(xhrOpts, 'url', curUrl);
+          defineOwnDataProperty(xhrOpts, 'headers', curHeaders);
+          defineOwnDataProperty(xhrOpts, 'data', curBody);
+          defineOwnDataProperty(xhrOpts, 'anonymous', true);
+          defineOwnDataProperty(xhrOpts, 'redirect', 'manual');
+          defineOwnDataProperty(xhrOpts, 'timeout', timeoutVal);
+          defineOwnDataProperty(xhrOpts, 'onload', (resp) => {
+            const status = Number(resp?.status) || 0;
+            const loc = extractResponseHeaderValue(resp?.responseHeaders, 'location');
+            if (_SetHas(REDIRECT_STATUS_CODES, status) && loc) {
+              if (hop >= MAX_HTTPS_REDIRECTS) {
+                finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_TOO_MANY_REDIRECTS' }));
                 return;
               }
-              handleNetXhrLoad(resp, curUrl, curHeaders, injectedNamesSet, init, effectiveHttpsHosts, finish);
-            },
-            onerror() {
-              finish(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
-            },
-            ontimeout() {
-              finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_TIMEOUT' }));
-            },
+              let nextUrl;
+              try {
+                nextUrl = _getUrlHref(parseUrlSafe(loc, curUrl));
+              } catch (_uErr) {
+                finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
+                return;
+              }
+              const nextMethod = status === 301 || status === 302 || status === 303 ? 'GET' : curMethod;
+              const nextBody = nextMethod === 'GET' ? undefined : curBody;
+              const nextCheck = evaluateNetRequest(nextUrl, { method: nextMethod }, {
+                httpsHosts: effectiveHttpsHosts,
+                localLoopback: [],
+                forbiddenHosts: getForbiddenHostsList(),
+                allowLoopback: false,
+              });
+              if (!nextCheck.ok) {
+                finish(makeBridgeFailure({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${nextCheck.reason}` }));
+                return;
+              }
+              let sameOrigin = false;
+              try {
+                const nextOrigin = _getUrlOrigin(parseUrlSafe(nextCheck.url));
+                const prevOrigin = _getUrlOrigin(parseUrlSafe(curUrl));
+                sameOrigin = nextOrigin !== 'null' && prevOrigin !== 'null' && nextOrigin === prevOrigin;
+              } catch (_origErr) {
+                sameOrigin = false;
+              }
+              const nextHeaders = sameOrigin
+                ? curHeaders
+                : stripSensitiveHeadersForCrossOrigin(curHeaders, injectedNamesSet);
+              sendHop(hop + 1, nextCheck.url, nextMethod, nextHeaders, nextBody);
+              return;
+            }
+            handleNetXhrLoad(resp, curUrl, curHeaders, injectedNamesSet, init, effectiveHttpsHosts, finish);
           });
+          defineOwnDataProperty(xhrOpts, 'onerror', () => {
+            finish(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
+          });
+          defineOwnDataProperty(xhrOpts, 'ontimeout', () => {
+            finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_TIMEOUT' }));
+          });
+          activeXhr = xhrFn(xhrOpts);
         } catch (_err) {
           finish(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
         }
@@ -1436,7 +1518,7 @@ function createRemoteHostBridge({
   }
 
   function resolveNetPort(pluginId, target) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, target: String(target || ''), reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedNet, pluginId);
@@ -1450,7 +1532,7 @@ function createRemoteHostBridge({
     if (!cleanTarget) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
     }
-    if (!binding.localLoopback.includes(cleanTarget)) {
+    if (!arrayIncludesOwn(binding.localLoopback, cleanTarget)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, target: cleanTarget, reason: 'ERR_PORT_TARGET_NOT_DECLARED' }));
     }
     if (!remoteTransport || typeof remoteTransport.resolveNetPort !== 'function' || !isRemoteTransportConnected()) {
@@ -1460,7 +1542,7 @@ function createRemoteHostBridge({
   }
 
   function listNetPorts(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, ports: [], reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     const binding = _MapGet(allowedNet, pluginId);
@@ -1488,7 +1570,7 @@ function createRemoteHostBridge({
   }
 
   function readPluginStorage(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     try {
@@ -1507,7 +1589,7 @@ function createRemoteHostBridge({
   }
 
   function loadPersistedPluginStorage(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return null;
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return null;
     try {
       const raw = store.getItem(pluginStorageKey(pluginId));
       if (!raw) return null;
@@ -1524,7 +1606,7 @@ function createRemoteHostBridge({
   }
 
   function hydratePluginStorage(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(null);
     }
     if (store && typeof store.hydrateKey === 'function') {
@@ -1538,7 +1620,7 @@ function createRemoteHostBridge({
   }
 
   function writePluginStorage(pluginId, rawJson) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_INVALID_PLUGIN_ID' }));
     }
     if (typeof rawJson !== 'string' || utf8ByteLength(rawJson) > MAX_SETTINGS_BYTES) {
@@ -1551,7 +1633,7 @@ function createRemoteHostBridge({
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason }));
     }
     try {
-      store.setItem(pluginStorageKey(pluginId), JSON.stringify(parsed.data));
+      store.setItem(pluginStorageKey(pluginId), _JsonStringify(toNullProtoJsonSafe(parsed.data)));
       return makeResolvedPromise({ ok: true, data: parsed.data, reason: null });
     } catch (_err) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_STORAGE_WRITE_FAILED' }));
@@ -1588,8 +1670,8 @@ function createRemoteHostBridge({
   });
 
   function dispose() {
-    activePortalClaims.clear();
-    sessionSecrets.clear();
+    _SetClear(activePortalClaims);
+    _MapClear(sessionSecrets);
     syncPortalAttribute();
   }
 
@@ -1608,7 +1690,7 @@ function createRemoteHostBridge({
     addUserAllowedHttpsHost,
     removeUserAllowedHttpsHost,
     getRemoteBridgeStatus,
-    getErrors: () => recordedErrors.slice(),
+    getErrors: () => copyArrayOwn(recordedErrors),
     getPortalClaims: () => Array.from(activePortalClaims),
     getStatus: () => ({
       docGenId: port.docGenId,

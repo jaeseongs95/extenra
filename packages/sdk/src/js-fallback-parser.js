@@ -507,11 +507,11 @@ const NON_BINDING_KEYWORDS = new Set([
   'with',
 ]);
 
-function assertNoForbiddenArrowParamExpr(node, asyncFlag) {
+function assertNoForbiddenArrowParamExpr(node, asyncFlag, genFlag = false) {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i += 1) {
-      assertNoForbiddenArrowParamExpr(node[i], asyncFlag);
+      assertNoForbiddenArrowParamExpr(node[i], asyncFlag, genFlag);
     }
     return;
   }
@@ -525,28 +525,46 @@ function assertNoForbiddenArrowParamExpr(node, asyncFlag) {
   if (asyncFlag && type === 'Identifier' && node.name === 'await') {
     throw new SyntaxError("Cannot use 'await' as identifier inside an async function");
   }
+  if (genFlag && type === 'Identifier' && node.name === 'yield') {
+    throw new SyntaxError("Cannot use 'yield' as identifier inside a generator");
+  }
   // Do not descend into nested functions/classes which establish their own yield/await context.
   // For nested ArrowFunctionExpression, its parameter list still inherits the enclosing async/generator context
   // while its body establishes a new context.
   if (type === 'ArrowFunctionExpression') {
-    assertNoForbiddenArrowParamExpr(node.params, asyncFlag);
+    assertNoForbiddenArrowParamExpr(node.params, asyncFlag, genFlag);
+    return;
+  }
+  if (type === 'ClassExpression') {
+    if (node.id) assertNoForbiddenArrowParamExpr(node.id, asyncFlag, genFlag);
+    if (node.superClass) assertNoForbiddenArrowParamExpr(node.superClass, asyncFlag, genFlag);
+    const members = node.body && Array.isArray(node.body.body) ? node.body.body : [];
+    for (let i = 0; i < members.length; i += 1) {
+      const m = members[i];
+      if (!m) continue;
+      if ((m.type === 'MethodDefinition' || m.type === 'PropertyDefinition') && m.computed) {
+        assertNoForbiddenArrowParamExpr(m.key, asyncFlag, genFlag);
+      }
+      if (m.type === 'PropertyDefinition' && m.value) {
+        assertNoForbiddenArrowParamExpr(m.value, asyncFlag, genFlag);
+      }
+    }
     return;
   }
   if (
     type === 'FunctionExpression' ||
-    type === 'FunctionDeclaration' ||
-    type === 'ClassExpression'
+    type === 'FunctionDeclaration'
   ) {
     return;
   }
   if (type === 'MemberExpression') {
-    assertNoForbiddenArrowParamExpr(node.object, asyncFlag);
-    if (node.computed) assertNoForbiddenArrowParamExpr(node.property, asyncFlag);
+    assertNoForbiddenArrowParamExpr(node.object, asyncFlag, genFlag);
+    if (node.computed) assertNoForbiddenArrowParamExpr(node.property, asyncFlag, genFlag);
     return;
   }
   if (type === 'Property') {
-    if (node.computed) assertNoForbiddenArrowParamExpr(node.key, asyncFlag);
-    assertNoForbiddenArrowParamExpr(node.value, asyncFlag);
+    if (node.computed) assertNoForbiddenArrowParamExpr(node.key, asyncFlag, genFlag);
+    assertNoForbiddenArrowParamExpr(node.value, asyncFlag, genFlag);
     return;
   }
   const keys = Object.keys(node);
@@ -555,7 +573,7 @@ function assertNoForbiddenArrowParamExpr(node, asyncFlag) {
     if (k === 'type') continue;
     const child = node[k];
     if (child && typeof child === 'object') {
-      assertNoForbiddenArrowParamExpr(child, asyncFlag);
+      assertNoForbiddenArrowParamExpr(child, asyncFlag, genFlag);
     }
   }
 }
@@ -570,6 +588,12 @@ function spreadToRestPattern(node, allowMember, parenthesizedNodes, trailingComm
   };
 }
 
+function assertValidObjectRestArg(arg, allowMember) {
+  if (arg && arg.type === 'Identifier') return arg;
+  if (allowMember && arg && arg.type === 'MemberExpression') return arg;
+  throw new SyntaxError('Object rest element must be an identifier');
+}
+
 function objectExprToPattern(node, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes) {
   if (trailingCommaAfterSpreadNodes && trailingCommaAfterSpreadNodes.has(node)) {
     throw new SyntaxError('Comma is not permitted after the rest element');
@@ -582,7 +606,9 @@ function objectExprToPattern(node, allowMember, parenthesizedNodes, trailingComm
         if (idx !== lastIdx) {
           throw new SyntaxError('Rest element must be last element');
         }
-        return spreadToRestPattern(p, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
+        const rest = spreadToRestPattern(p, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
+        assertValidObjectRestArg(rest.argument, allowMember);
+        return rest;
       }
       if (p.kind !== 'init' || p.method) {
         throw new SyntaxError('Invalid object destructuring pattern');
@@ -616,7 +642,9 @@ function exprToPattern(node, allowMember = true, parenthesizedNodes = null, trai
       type: 'ObjectPattern',
       properties: node.properties.map((p) => {
         if (p.type === 'RestElement') {
-          return exprToPattern(p, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
+          const rest = exprToPattern(p, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes);
+          assertValidObjectRestArg(rest.argument, allowMember);
+          return rest;
         }
         return { ...p, value: exprToPattern(p.value, allowMember, parenthesizedNodes, trailingCommaAfterSpreadNodes) };
       }),
@@ -671,6 +699,7 @@ class FallbackJsParser {
     this.sourceType = sourceType;
     this.inAsync = sourceType === 'module';
     this.inGenerator = false;
+    this.inStrict = sourceType === 'module';
     this.parenthesizedNodes = new WeakSet();
     this.trailingCommaAfterSpreadNodes = new WeakSet();
     this.lex = new FallbackLexer(source);
@@ -686,6 +715,16 @@ class FallbackJsParser {
     } finally {
       this.inAsync = prevAsync;
       this.inGenerator = prevGen;
+    }
+  }
+
+  withStrict(inStrict, fn) {
+    const prevStrict = this.inStrict;
+    this.inStrict = inStrict;
+    try {
+      return fn();
+    } finally {
+      this.inStrict = prevStrict;
     }
   }
 
@@ -873,8 +912,20 @@ class FallbackJsParser {
     return params;
   }
 
+  parseBindingIdentifierNode() {
+    const node = this.parseIdentifierNode();
+    if ((this.inStrict || this.inGenerator) && node.name === 'yield') {
+      throw new SyntaxError("The keyword 'yield' is reserved");
+    }
+    if (this.inAsync && node.name === 'await') {
+      throw new SyntaxError("Cannot use 'await' as identifier inside an async function");
+    }
+    return node;
+  }
+
   parseMethodFunction(asyncFlag, generator) {
-    const params = this.withContext(false, false, () => this.parseParamList());
+    const params = this.withContext(asyncFlag, generator, () => this.parseParamList());
+    assertNoForbiddenArrowParamExpr(params, asyncFlag, generator);
     const body = this.withContext(asyncFlag, generator, () => this.parseBlockStatement());
     return { type: 'FunctionExpression', id: null, params, body, async: asyncFlag, generator };
   }
@@ -882,8 +933,14 @@ class FallbackJsParser {
   parseFunctionNode(isExpr, asyncFlag) {
     this.lex.next();
     const generator = this.eatPunct('*');
-    const id = this.isIdent() ? this.parseIdentifierNode() : null;
-    const params = this.withContext(false, false, () => this.parseParamList());
+    let id = null;
+    if (this.isIdent()) {
+      id = isExpr
+        ? this.withContext(asyncFlag, generator, () => this.parseBindingIdentifierNode())
+        : this.parseBindingIdentifierNode();
+    }
+    const params = this.withContext(asyncFlag, generator, () => this.parseParamList());
+    assertNoForbiddenArrowParamExpr(params, asyncFlag, generator);
     const body = this.withContext(asyncFlag, generator, () => this.parseBlockStatement());
     return {
       type: isExpr ? 'FunctionExpression' : 'FunctionDeclaration',
@@ -898,7 +955,9 @@ class FallbackJsParser {
   parseClassMember() {
     if (this.isIdent('static') && this.isPunctAfterPeek2(['{'])) {
       this.lex.next();
-      return { type: 'StaticBlock', body: this.withContext(false, false, () => this.parseBlockStatement().body) };
+      const body = this.withContext(false, false, () => this.parseBlockStatement().body);
+      assertNoForbiddenArrowParamExpr(body, true, false);
+      return { type: 'StaticBlock', body };
     }
     const stopPuncts = ['(', '=', ';', '}'];
     const isStatic = this.isIdent('static') && !this.isPunctAfterPeek2(stopPuncts);
@@ -924,21 +983,26 @@ class FallbackJsParser {
 
   parseClassNode(isExpr) {
     this.lex.next();
-    const id = this.isIdent() && !this.isIdent('extends') ? this.parseIdentifierNode() : null;
-    const superClass = this.eatIdent('extends') ? this.parseLeftHandSide() : null;
-    this.expectPunct('{');
-    const body = [];
-    while (!this.isPunct('}')) {
-      if (this.eatPunct(';')) continue;
-      body.push(this.parseClassMember());
-    }
-    this.expectPunct('}');
-    return {
-      type: isExpr ? 'ClassExpression' : 'ClassDeclaration',
-      id,
-      superClass,
-      body: { type: 'ClassBody', body },
-    };
+    return this.withStrict(true, () => {
+      const id = this.isIdent() && !this.isIdent('extends') ? this.parseBindingIdentifierNode() : null;
+      const superClass = this.eatIdent('extends') ? this.parseLeftHandSide() : null;
+      if (superClass && superClass.type === 'ArrowFunctionExpression' && !this.parenthesizedNodes.has(superClass)) {
+        throw new SyntaxError('Arrow function cannot be used directly as class extends heritage');
+      }
+      this.expectPunct('{');
+      const body = [];
+      while (!this.isPunct('}')) {
+        if (this.eatPunct(';')) continue;
+        body.push(this.parseClassMember());
+      }
+      this.expectPunct('}');
+      return {
+        type: isExpr ? 'ClassExpression' : 'ClassDeclaration',
+        id,
+        superClass,
+        body: { type: 'ClassBody', body },
+      };
+    });
   }
 
   parseArrayPattern() {
@@ -966,7 +1030,7 @@ class FallbackJsParser {
     const properties = [];
     while (!this.isPunct('}')) {
       if (this.eatPunct('...')) {
-        properties.push({ type: 'RestElement', argument: this.parseBindingPattern() });
+        properties.push({ type: 'RestElement', argument: this.parseBindingIdentifierNode() });
         break;
       }
       const { key, computed } = this.parsePropertyKey();
@@ -986,7 +1050,7 @@ class FallbackJsParser {
   parseBindingPattern() {
     if (this.isPunct('[')) return this.parseArrayPattern();
     if (this.isPunct('{')) return this.parseObjectPattern();
-    return this.parseIdentifierNode();
+    return this.parseBindingIdentifierNode();
   }
 
   parseArrowBody(params, asyncFlag, allowIn) {
@@ -1029,7 +1093,7 @@ class FallbackJsParser {
       const params = items.map((item) =>
         exprToPattern(item, false, this.parenthesizedNodes, this.trailingCommaAfterSpreadNodes)
       );
-      assertNoForbiddenArrowParamExpr(params, asyncFlag);
+      assertNoForbiddenArrowParamExpr(params, asyncFlag || this.inAsync, this.inGenerator);
       return this.parseArrowBody(params, asyncFlag, true);
     }
     if (asyncFlag || hasSpread || trailingComma || items.length === 0) {
@@ -1109,6 +1173,9 @@ class FallbackJsParser {
       if (asyncNode) return asyncNode;
     }
     if (t.value === 'import') return this.parseImportExprOrMeta();
+    if (this.inStrict && t.value === 'yield') {
+      throw new SyntaxError("The keyword 'yield' is reserved");
+    }
     this.lex.next();
     return { type: 'Identifier', name: t.value };
   }
@@ -1267,6 +1334,7 @@ class FallbackJsParser {
     }
     const left = this.parseBinary(1, allowIn);
     if (left.type === 'Identifier' && this.isPunct('=>') && !this.lex.peek().lineBefore) {
+      assertNoForbiddenArrowParamExpr(left, this.inAsync, this.inGenerator);
       return this.parseArrowBody([left], false, allowIn);
     }
     if (this.eatPunct('?')) {

@@ -1611,7 +1611,24 @@ test('BRIDGE: saveSettings canonical size, errors cap, portal claims, secrets qu
       seenHeaders = opts.headers;
       opts.onload({ status: 0, statusText: '', responseText: '' });
     };
-    const netOk = await b.port.netFetch('p-sec-local', 'https://api.example.com/v1', {
+    // Pre-init bridge must NOT pick up post-init globalThis.GM_xmlhttpRequest mutations
+    const postInitBlocked = await b.port.netFetch('p-sec-local', 'https://api.example.com/v1', {
+      headers: { Authorization: 'spoofed', 'X-Keep': 'yes' },
+      secretHeaders: { Authorization: { secretKey: 'A_KEY', prefix: 'Bearer ' } },
+    });
+    assert.equal(postInitBlocked.ok, false);
+    assert.equal(postInitBlocked.reason, 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE');
+    assert.equal(seenHeaders, null);
+
+    // Bridge initialized while globalThis.GM_xmlhttpRequest exists captures it once at init
+    const bGlobalGm = remoteBridgeMod.createRemoteHostBridge({
+      doc,
+      storage,
+      netBindings: { 'p-sec-local': { httpsHosts: ['api.example.com'] } },
+    });
+    bGlobalGm.bindSecretsPlugin('p-sec-local', { maxKeys: 4, maxBytes: 1024, allowRead: true });
+    assert.equal((await bGlobalGm.port.secretsSet('p-sec-local', 'A_KEY', 'short')).ok, true);
+    const netOk = await bGlobalGm.port.netFetch('p-sec-local', 'https://api.example.com/v1', {
       headers: { Authorization: 'spoofed', 'X-Keep': 'yes' },
       secretHeaders: { Authorization: { secretKey: 'A_KEY', prefix: 'Bearer ' } },
       timeoutMs: 1000,

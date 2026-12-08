@@ -22,7 +22,8 @@ const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _String = String;
-const _StringSplit = Function.prototype.call.bind(String.prototype.split);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 
@@ -88,15 +89,20 @@ function readStateField(state, fieldPath) {
   if (!state || typeof state !== 'object' || typeof fieldPath !== 'string' || !fieldPath) {
     return undefined;
   }
-  const parts = _StringSplit(fieldPath, '.');
   let cur = state;
-  for (let i = 0; i < parts.length; i += 1) {
-    const key = parts[i];
+  let start = 0;
+  const len = fieldPath.length;
+  while (start <= len) {
+    const dotIdx = _StringIndexOf(fieldPath, '.', start);
+    const end = dotIdx === -1 ? len : dotIdx;
+    const key = _StringSlice(fieldPath, start, end);
     if (!key || _SetHas(FORBIDDEN_STATE_KEYS, key)) return undefined;
     if (cur === null || typeof cur !== 'object' || !_ObjectHasOwn(cur, key)) {
       return undefined;
     }
     cur = cur[key];
+    if (dotIdx === -1) break;
+    start = dotIdx + 1;
   }
   return cur;
 }
@@ -287,6 +293,7 @@ function validateUiTree(tree) {
         pushErrorSafe(errors, `${pathLabel}: children must be an array`);
       } else {
         for (let i = 0; i < childrenVal.length; i += 1) {
+          if (nodeCount > MAX_TREE_NODES) break;
           walk(ownProp(childrenVal, i), depth + 1, `${pathLabel}.children[${i}]`);
         }
       }
