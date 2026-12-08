@@ -38,6 +38,7 @@ const { readVerifiedRendererScript, snapshotPluginBundleInMemory } = require('./
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
@@ -284,25 +285,28 @@ function createLoopbackPortAllocator({
   }
 
   function readExistingRegularUtf8(filePath, errPrefix = 'ERR_PORT_ALLOC') {
-    try {
-      if (!filePath || isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) {
-        return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
-      }
-      const st = lstatSafeNoFollow(filePath);
-      if (!st) {
-        return { ok: true, exists: false, raw: null, reason: null };
-      }
-      if (st.isSymbolicLink() || !st.isFile()) {
-        return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
-      }
-      return { ok: true, exists: true, raw: fs.readFileSync(filePath, 'utf8'), reason: null };
-    } catch (err) {
-      if (err && err.code === 'ENOENT') {
-        return { ok: true, exists: false, raw: null, reason: null };
-      }
-      const detail = err && err.code ? `${errPrefix}_READ_FAILED:${err.code}` : `${errPrefix}_READ_FAILED`;
-      return { ok: false, exists: null, raw: null, reason: detail };
+    const readRes = readFileBoundedNoFollowSync(filePath, {
+      maxBytes: 1024 * 1024,
+      encoding: 'utf8',
+    });
+    if (readRes.ok) {
+      return { ok: true, exists: true, raw: readRes.text, reason: null };
     }
+    if (readRes.kind === 'ENOENT') {
+      return { ok: true, exists: false, raw: null, reason: null };
+    }
+    if (
+      readRes.kind === 'SYMLINK' ||
+      readRes.kind === 'HARDLINK' ||
+      readRes.kind === 'NOT_REGULAR' ||
+      readRes.kind === 'UNSAFE_PATH' ||
+      readRes.kind === 'TOO_LARGE'
+    ) {
+      return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
+    }
+    const err = readRes.err;
+    const detail = err && err.code ? `${errPrefix}_READ_FAILED:${err.code}` : `${errPrefix}_READ_FAILED`;
+    return { ok: false, exists: null, raw: null, reason: detail };
   }
 
   function restorePersistedFileBestEffort(filePath, prevSnap, atomicOpts) {

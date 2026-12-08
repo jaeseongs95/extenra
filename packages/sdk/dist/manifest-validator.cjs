@@ -123,12 +123,9 @@ const DIALOG_MODES = freezeEnum({
 });
 
 const UI_BUTTON_VARIANTS = freezeEnum({
-  DEFAULT: 'default',
   PRIMARY: 'primary',
-  SECONDARY: 'secondary',
   DANGER: 'danger',
   WARNING: 'warning',
-  GHOST: 'ghost',
 });
 
 const THEME_MODES = freezeEnum({
@@ -154,11 +151,6 @@ const PLACEMENT_SIDES = freezeEnum({
 const REMOTE_DOCK_MODES = freezeEnum({
   DRAWER: 'drawer',
   PINNED: 'pinned',
-});
-
-const REMOTE_ADDON_STATUSES = freezeEnum({
-  ACTIVE: 'active',
-  FAILED: 'failed',
 });
 
 const CONFIG_SCOPE_KINDS = freezeEnum({
@@ -230,18 +222,6 @@ const CORE_ERROR_CODES = freezeEnum({
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
-const RECONCILE_STATUSES = freezeEnum({
-  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
-  DIAG_MISSING: 'DIAG_MISSING',
-  NO_TARGET: 'NO_ASAR',
-  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
-  ALREADY_PATCHED: 'ALREADY_PATCHED',
-  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
-  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
-  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
-  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
-});
-
 module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
@@ -258,7 +238,6 @@ module.exports = _ObjectFreeze({
   PLACEMENT_ZONES,
   PLACEMENT_SIDES,
   REMOTE_DOCK_MODES,
-  REMOTE_ADDON_STATUSES,
   CONFIG_SCOPE_KINDS,
   CONFIG_SNAPSHOT_STATUSES,
   CONFIG_ACTION_KINDS,
@@ -266,7 +245,6 @@ module.exports = _ObjectFreeze({
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
   CORE_ERROR_CODES,
-  RECONCILE_STATUSES,
 });
 
   },
@@ -464,7 +442,7 @@ function canonicalItemKey(val) {
     }
     return `${acc}]`;
   }
-  const keys = Object.keys(val).sort((a, b) => a.localeCompare(b));
+  const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let acc = `o:${keys.length}:`;
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
@@ -475,6 +453,10 @@ function canonicalItemKey(val) {
 }
 
 function hasDuplicateItems(arr) {
+  // Fast-path sparse arrays with >= 2 holes: multiple missing slots represent duplicate undefined values.
+  if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) {
+    return true;
+  }
   const seenPrimitives = new Set();
   const seenComplexBuckets = new Map();
   for (let i = 0; i < arr.length; i += 1) {
@@ -499,8 +481,6 @@ function hasDuplicateItems(arr) {
   return false;
 }
 
-const MAX_UNIQUE_CHECK_ITEMS = 1024;
-
 function validateArrayKeywords(node, data, instancePath, errors) {
   if (node.minItems !== null && data.length < node.minItems) {
     pushError(errors, instancePath, 'minItems', `must NOT have fewer than ${node.minItems} items`);
@@ -509,7 +489,7 @@ function validateArrayKeywords(node, data, instancePath, errors) {
   if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && data.length <= MAX_UNIQUE_CHECK_ITEMS && hasDuplicateItems(data)) {
+  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256) && hasDuplicateItems(data)) {
     pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
   }
   if (node.items && !exceedsMaxItems) {
@@ -1206,6 +1186,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectEntries = Object.entries;
+const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _Set = Set;
@@ -1227,12 +1208,19 @@ const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 
+const NET_CHANNELS = _ObjectFreeze({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
 const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
 const IPV4_OCTET_RE = /^\d{1,3}$/;
 const IPV6_GROUP_RE = /^[0-9a-f]{1,4}$/;
 
 const MAX_FQDN_LENGTH = 253;
 const MAX_URL_LENGTH = 8192;
+const MAX_NET_POLICY_ARRAY_ITEMS = 256;
+const MAX_NET_HEADER_ENTRIES = 256;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
@@ -1589,8 +1577,9 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xffc0) === 0xfec0) return true;
   // Multicast ff00::/8
   if ((v6[0] & 0xff00) === 0xff00) return true;
-  // Documentation 2001:db8::/32
+  // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
+  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
   return false;
 }
 
@@ -1640,6 +1629,8 @@ function validateNetPermissions(netPerm, opts) {
   if (rawHttpsHosts !== undefined) {
     if (!_ArrayIsArray(rawHttpsHosts)) {
       pushOwnSlot(errors, 'permissions.net.httpsHosts must be an array');
+    } else if (rawHttpsHosts.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+      pushOwnSlot(errors, `permissions.net.httpsHosts exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
     } else {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
@@ -1680,16 +1671,20 @@ function validateNetPermissions(netPerm, opts) {
           errors: ['permissions.net.localLoopback requires trustLevel: "trusted" and Desktop host trust approval'],
         };
       }
-      for (let i = 0; i < rawLocalLoopback.length; i += 1) {
-        const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
-        const parsed = normalizeLoopbackTarget(item);
-        if (!parsed) {
-          pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
-        } else {
-          const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
-          if (!_SetHas(seenLoopback, key)) {
-            _SetAdd(seenLoopback, key);
-            pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+      if (rawLocalLoopback.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+        pushOwnSlot(errors, `permissions.net.localLoopback exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
+      } else {
+        for (let i = 0; i < rawLocalLoopback.length; i += 1) {
+          const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
+          const parsed = normalizeLoopbackTarget(item);
+          if (!parsed) {
+            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+          } else {
+            const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
+            if (!_SetHas(seenLoopback, key)) {
+              _SetAdd(seenLoopback, key);
+              pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+            }
           }
         }
       }
@@ -1729,9 +1724,26 @@ function sanitizeNetHeaders(rawHeaders) {
     }
   }
   if (entries === null) {
-    entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
+    if (_ArrayIsArray(rawHeaders)) {
+      if (rawHeaders.length > MAX_NET_HEADER_ENTRIES) {
+        return clean;
+      }
+      entries = rawHeaders;
+    } else {
+      const objKeys = _ObjectKeys(rawHeaders);
+      const bounded = [];
+      const limit = objKeys.length < MAX_NET_HEADER_ENTRIES ? objKeys.length : MAX_NET_HEADER_ENTRIES;
+      for (let i = 0; i < limit; i += 1) {
+        const k = objKeys[i];
+        if (_ObjectHasOwn(rawHeaders, k)) {
+          pushOwnSlot(bounded, [k, rawHeaders[k]]);
+        }
+      }
+      entries = bounded;
+    }
   }
-  for (let i = 0; i < entries.length; i += 1) {
+  const entryLimit = entries.length < MAX_NET_HEADER_ENTRIES ? entries.length : MAX_NET_HEADER_ENTRIES;
+  for (let i = 0; i < entryLimit; i += 1) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
@@ -1793,7 +1805,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
   const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
   if (!_SetHas(ALLOWED_METHODS, method)) {
-    return { ok: false, reason: `ERR_NET_METHOD_FORBIDDEN:${method}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
 
   const initHeaders = rawInit && _ObjectHasOwn(rawInit, 'headers') ? rawInit.headers : null;
@@ -1820,7 +1832,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     const rawNamedMap = rawPolicy && _ObjectHasOwn(rawPolicy, 'namedLoopbackPorts') ? rawPolicy.namedLoopbackPorts : null;
     const namedMap = rawNamedMap && typeof rawNamedMap === 'object' ? rawNamedMap : {};
     let hasNamedTarget = false;
-    for (let i = 0; i < declared.length; i += 1) {
+    const declaredLimit = declared.length < MAX_NET_POLICY_ARRAY_ITEMS ? declared.length : MAX_NET_POLICY_ARRAY_ITEMS;
+    for (let i = 0; i < declaredLimit; i += 1) {
       if (!_ObjectHasOwn(declared, i)) continue;
       const entry = declared[i];
       if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
@@ -1837,7 +1850,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     }
     const rawDynPorts = rawPolicy && _ObjectHasOwn(rawPolicy, 'dynamicLoopbackPorts') ? rawPolicy.dynamicLoopbackPorts : null;
     if (hasNamedTarget && _ArrayIsArray(rawDynPorts)) {
-      for (let i = 0; i < rawDynPorts.length; i += 1) {
+      const dynLimit = rawDynPorts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawDynPorts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+      for (let i = 0; i < dynLimit; i += 1) {
         if (!_ObjectHasOwn(rawDynPorts, i)) continue;
         const dynPort = _Number(rawDynPorts[i]);
         if (_NumberIsInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
@@ -1846,13 +1860,13 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
       }
     }
     if (!_SetHas(allowedPorts, explicitPort)) {
-      return { ok: false, reason: `ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:${explicitPort}` };
+      return { ok: false, reason: `${CORE_ERROR_CODES.NET_LOOPBACK_PORT_NOT_ALLOWED}:${explicitPort}` };
     }
     // Always normalize localhost / ::1 -> 127.0.0.1 literal, 0 redirects
     const normalizedUrl = `${parsed.protocol}//127.0.0.1:${explicitPort}${parsed.pathname}${parsed.search}`;
     return {
       ok: true,
-      channel: 'localLoopback',
+      channel: NET_CHANNELS.LOCAL_LOOPBACK,
       method,
       url: normalizedUrl,
       hostname: '127.0.0.1',
@@ -1881,18 +1895,19 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const allowSet = new _Set();
   const rawHttpsPolicy = rawPolicy && _ObjectHasOwn(rawPolicy, 'httpsHosts') ? rawPolicy.httpsHosts : null;
   const rawHttpsHosts = _ArrayIsArray(rawHttpsPolicy) ? rawHttpsPolicy : [];
-  for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+  const httpsLimit = rawHttpsHosts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawHttpsHosts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+  for (let i = 0; i < httpsLimit; i += 1) {
     if (!_ObjectHasOwn(rawHttpsHosts, i)) continue;
     const normAllowed = normalizeHostName(rawHttpsHosts[i]);
     if (normAllowed) _SetAdd(allowSet, normAllowed);
   }
   if (!_SetHas(allowSet, rawHost)) {
-    return { ok: false, reason: `ERR_NET_HOST_NOT_ALLOWED:${rawHost}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_HOST_NOT_ALLOWED}:${rawHost}` };
   }
 
   return {
     ok: true,
-    channel: 'https',
+    channel: NET_CHANNELS.HTTPS,
     method,
     url: `https://${rawHost}${parsed.pathname}${parsed.search}`,
     hostname: rawHost,
@@ -1905,10 +1920,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   };
 }
 
-module.exports = {
+const _RegExpCtor = RegExp;
+
+const netPolicyExports = {
   MAX_FQDN_LENGTH,
-  PUBLIC_FQDN_RE,
-  NAMED_LOOPBACK_TARGET_RE,
   MAX_HTTPS_REDIRECTS,
   MAX_LOOPBACK_REDIRECTS,
   FORBIDDEN_INTERNAL_SUFFIXES,
@@ -1922,6 +1937,21 @@ module.exports = {
   sanitizeNetHeaders,
   evaluateNetRequest,
 };
+
+_ObjectDefineProperty(netPolicyExports, 'PUBLIC_FQDN_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(PUBLIC_FQDN_RE.source, PUBLIC_FQDN_RE.flags);
+  },
+});
+_ObjectDefineProperty(netPolicyExports, 'NAMED_LOOPBACK_TARGET_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(NAMED_LOOPBACK_TARGET_RE.source, NAMED_LOOPBACK_TARGET_RE.flags);
+  },
+});
+
+module.exports = netPolicyExports;
 
   },
   "./service-bus-policy.js": function(module, exports, require) {
@@ -1966,11 +1996,15 @@ const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
 const _WeakSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
 // Capture RegExp.prototype.exec directly so shared-realm prototype hooks cannot intercept matches.
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpCtor = RegExp;
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
@@ -2042,6 +2076,14 @@ function validateServiceName(pluginId, serviceName, opts) {
   }
   if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.')) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
+  }
+  if (
+    _RegExpExec(PLUGIN_ID_RE, pluginId) === null ||
+    _StringIndexOf(pluginId, '..') !== -1 ||
+    _StringEndsWith(pluginId, '.') ||
+    _SetHas(FORBIDDEN_KEYS, pluginId)
+  ) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
   if (typeof serviceName !== 'string' || _RegExpExec(SERVICE_NAME_RE, serviceName) === null) {
     return { ok: false, reason: 'ERR_INVALID_SERVICE_NAME' };
@@ -2251,10 +2293,8 @@ function validateServicePermissions(pluginId, servicesPerm) {
   return { ok: true, provide, consume };
 }
 
-module.exports = {
+const serviceBusPolicyExports = {
   WELL_KNOWN_HOST_SERVICES,
-  SERVICE_NAME_RE,
-  ALLOWED_CALLER_RE,
   MAX_PAYLOAD_DEPTH,
   MAX_PAYLOAD_NODES,
   validateServiceName,
@@ -2262,6 +2302,21 @@ module.exports = {
   sanitizeBusPayload,
   validateServicePermissions,
 };
+
+_ObjectDefineProperty(serviceBusPolicyExports, 'SERVICE_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SERVICE_NAME_RE.source, SERVICE_NAME_RE.flags);
+  },
+});
+_ObjectDefineProperty(serviceBusPolicyExports, 'ALLOWED_CALLER_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(ALLOWED_CALLER_RE.source, ALLOWED_CALLER_RE.flags);
+  },
+});
+
+module.exports = serviceBusPolicyExports;
 
   },
   "./secrets-policy.js": function(module, exports, require) {
@@ -2304,7 +2359,12 @@ const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyD
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const HEADER_CTRL_RE = /[\r\n\0]/;
-const FORBIDDEN_SECRET_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEY_LIST = _ObjectFreeze(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEYS = new _Set(FORBIDDEN_SECRET_KEY_LIST);
+const MAX_SECRET_SCAN_NODES = 131072;
+const MAX_SECRET_SCAN_KEYS = 262144;
+const _RegExpCtor = RegExp;
+const _ArrayIndexRe = /^(?:0|[1-9]\d*)$/;
 const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
@@ -2483,6 +2543,8 @@ function findPlaintextSecretInObject(data, options) {
   const rawMaxDepth = options && typeof options === 'object' && _ObjectHasOwn(options, 'maxDepth') ? options.maxDepth : 32;
   const depthLimit = _NumberIsInteger(rawMaxDepth) && rawMaxDepth > 0 ? rawMaxDepth : 32;
   const visited = new _Set();
+  let scannedNodes = 0;
+  let scannedKeys = 0;
 
   function walk(node, currentPath, depth) {
     if (node === null || node === undefined) return null;
@@ -2497,29 +2559,34 @@ function findPlaintextSecretInObject(data, options) {
     if (depth > depthLimit) {
       return currentPath || '$';
     }
+    scannedNodes += 1;
+    if (scannedNodes > MAX_SECRET_SCAN_NODES) {
+      return currentPath || '$';
+    }
     _SetAdd(visited, node);
 
-    if (_ArrayIsArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        if (!_ObjectHasOwn(node, i)) continue;
-        const hit = walk(node[i], `${currentPath}[${i}]`, depth + 1);
-        if (hit) return hit;
-      }
-      return null;
-    }
-
+    const isArr = _ArrayIsArray(node);
+    // Use Object.keys for both arrays and objects: skips sparse array holes in O(actual keys)
+    // AND catches non-index enumerable secret properties attached to arrays (e.g., arr.apiKey).
     const keys = _ObjectKeys(node);
+    if (scannedKeys + keys.length > MAX_SECRET_SCAN_KEYS) {
+      return currentPath || '$';
+    }
+    scannedKeys += keys.length;
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
       if (!_ObjectHasOwn(node, k)) continue;
-      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      const isIndexKey = isArr && _RegExpExec(_ArrayIndexRe, k) !== null;
+      const nextPath = isIndexKey ? `${currentPath}[${k}]` : currentPath ? `${currentPath}.${k}` : k;
       const val = node[k];
-      const normKey = normalizeFieldNameForSecretCheck(k);
-      if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
-        if (typeof val === 'string') {
-          const trimmed = _StringTrim(val);
-          if (trimmed && !isSentinelMaskValue(trimmed)) {
-            return nextPath;
+      if (!isIndexKey) {
+        const normKey = normalizeFieldNameForSecretCheck(k);
+        if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
+          if (typeof val === 'string') {
+            const trimmed = _StringTrim(val);
+            if (trimmed && !isSentinelMaskValue(trimmed)) {
+              return nextPath;
+            }
           }
         }
       }
@@ -2827,10 +2894,8 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   return { ok: true, reason: null, headers, injectedHeaderNames };
 }
 
-module.exports = {
-  SECRET_KEY_RE,
-  HEADER_NAME_RE,
-  FORBIDDEN_SECRET_KEYS,
+const secretsPolicyExports = {
+  FORBIDDEN_SECRET_KEYS: FORBIDDEN_SECRET_KEY_LIST,
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
   DEFAULT_MAX_SECRET_BYTES,
@@ -2839,7 +2904,7 @@ module.exports = {
   MAX_SINGLE_SECRET_VALUE_BYTES,
   MAX_SECRET_HEADERS_PER_REQUEST,
   SENSITIVE_REDIRECT_STRIP_HEADERS,
-  NORMALIZED_SECRET_FIELD_SET,
+  NORMALIZED_SECRET_FIELD_LIST,
   findPlaintextSecretInObject,
   utf8ByteLength,
   validateSecretKey,
@@ -2848,6 +2913,21 @@ module.exports = {
   normalizeSecretHeadersSpec,
   resolveSecretHeaders,
 };
+
+_ObjectDefineProperty(secretsPolicyExports, 'SECRET_KEY_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SECRET_KEY_RE.source, SECRET_KEY_RE.flags);
+  },
+});
+_ObjectDefineProperty(secretsPolicyExports, 'HEADER_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(HEADER_NAME_RE.source, HEADER_NAME_RE.flags);
+  },
+});
+
+module.exports = secretsPolicyExports;
 
   },
   "./manifest-validator.js": function(module, exports, require) {
@@ -3573,7 +3653,26 @@ const defaultValidator = createManifestValidator();
  *
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown>} [opts={}]
- * @returns {{ ok: boolean, reason?: string, errors?: string[], pluginId?: string, loadOrder?: number, manifest?: import('./manifest-normalizer').NormalizedAddonManifest, resolvedEntries?: Record<string, string | null> }}
+ * @returns {{
+ *   ok: boolean,
+ *   reason?: string,
+ *   errors?: string[],
+ *   pluginId?: string,
+ *   sourceSchemaVersion?: number,
+ *   loadOrder?: number,
+ *   trustLevel?: string,
+ *   implicitTrustLevel?: boolean,
+ *   requiresTrustApproval?: boolean,
+ *   privilegedCapabilities?: string[],
+ *   hasDocumentTransformSlot?: boolean,
+ *   hasSettingsBridge?: boolean,
+ *   hasConfigBridge?: boolean,
+ *   hasSecrets?: boolean,
+ *   skippedCapabilities?: string[],
+ *   resolvedEntries?: Record<string, string | null>,
+ *   manifest?: import('./manifest-normalizer').NormalizedAddonManifest,
+ *   rawManifest?: Record<string, unknown>,
+ * }}
  */
 function validateAddonManifest(manifest, opts = {}) {
   return defaultValidator.validate(manifest, opts);

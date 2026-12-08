@@ -16,8 +16,8 @@
     "modularHostLib": {
       "id": "modular-host-lib",
       "title": "Modular @require Host Library (SRI-Pinned)",
-      "url": "https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js#sha256=11c3947a8addbe085db7b0aa9e475a9681016eed44035226b69623a617a87e28",
-      "hostLibSha256": "11c3947a8addbe085db7b0aa9e475a9681016eed44035226b69623a617a87e28",
+      "url": "https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js#sha256=f65e9cee262af7cc41d4c76701cc548efb8f9b73e7193231546a42d153835c44",
+      "hostLibSha256": "f65e9cee262af7cc41d4c76701cc548efb8f9b73e7193231546a42d153835c44",
       "requiresExternalSri": true,
       "safariSupported": false
     },
@@ -28,8 +28,8 @@
       "safariSupported": true
     },
     "desktopCli": {
-      "installCommand": "node bin/antigravity-addon-host.js --install",
-      "reconcileCommand": "node bin/antigravity-addon-host.js --reconcile --handoff --relaunch"
+      "installCommand": "node bin/addon-host.js --install",
+      "reconcileCommand": "node bin/addon-host.js --reconcile --handoff --relaunch"
     }
   }
 }

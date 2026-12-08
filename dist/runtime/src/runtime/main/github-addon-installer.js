@@ -25,7 +25,7 @@ const { validateAddonManifest, validatePluginId, compareSemver } = require('../.
 const { detectSlotConflicts } = require('../../core/slot-registry');
 const { isPrivateOrReservedIp, validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, HOST_SURFACES, UPDATE_CHANNELS, ASSET_VERIFICATION_TIERS } = require('../../core/domain-enums');
+const {TRUST_LEVELS, HOST_SURFACES, UPDATE_CHANNELS, ASSET_VERIFICATION_TIERS, ACCESS_MODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { parseSafeJson } = require('../shared/safe-json');
@@ -1447,7 +1447,7 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
       if (!s || typeof s !== 'object') continue;
       const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : typeof s.id === 'string' ? s.id : '';
       if (!scopeKey) continue;
-      const isRw = s.access === 'rw' || s.mode === 'rw';
+      const isRw = s.access === ACCESS_MODES.READ_WRITE || s.mode === ACCESS_MODES.READ_WRITE;
       const maxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
       prevScopes.set(scopeKey, { mode: isRw ? 'rw' : 'ro', maxBytes });
     }
@@ -1458,12 +1458,12 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
       const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : typeof s.id === 'string' ? s.id : '';
       if (!scopeKey) continue;
       const prev = prevScopes.get(scopeKey);
-      const isRw = s.access === 'rw' || s.mode === 'rw';
+      const isRw = s.access === ACCESS_MODES.READ_WRITE || s.mode === ACCESS_MODES.READ_WRITE;
       const nextMaxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
       if (!prev) {
         details.push(`configBridge.scope:${scopeKey}`);
       } else {
-        if (prev.mode !== 'rw' && isRw) details.push(`configBridge.scopeRw:${scopeKey}`);
+        if (prev.mode !== ACCESS_MODES.READ_WRITE && isRw) details.push(`configBridge.scopeRw:${scopeKey}`);
         if (nextMaxBytes > prev.maxBytes) details.push(`configBridge.scopeMaxBytes:${scopeKey}`);
       }
     }
@@ -1876,11 +1876,11 @@ async function installAddonFromGitHub({
       pluginsRootDir: path.join(tmpRoot, 'plugins'),
       checkFilesExist: false,
       hostProfileId: profile.id,
+      hostSurface: profile.surface || null,
       compatibleHostProfiles: profile.compatibleHostProfiles,
       supportedCapabilities: profile.supportedCapabilities,
       forbiddenNetHosts: profile.forbiddenNetHosts,
       hostVersion,
-      strictTrustPolicy,
       fsPort: activeFsPort,
     });
     if (!preCheck.ok) {
@@ -2070,11 +2070,11 @@ async function installAddonFromGitHub({
       pluginsRootDir: stagedPluginsRoot,
       checkFilesExist: true,
       hostProfileId: profile.id,
+      hostSurface: profile.surface || null,
       compatibleHostProfiles: profile.compatibleHostProfiles,
       supportedCapabilities: profile.supportedCapabilities,
       forbiddenNetHosts: profile.forbiddenNetHosts,
       hostVersion,
-      strictTrustPolicy,
       fsPort: activeFsPort,
     });
     if (!fullCheck.ok) {

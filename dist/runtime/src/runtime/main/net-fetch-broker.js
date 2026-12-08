@@ -410,7 +410,12 @@ function createNetFetchBroker({
     }
     const activeSignal = AbortSignal.any(combinedSignals);
     if (requestId) {
-      activeControllers.set(requestId, reqAbortController);
+      let ctrlSet = activeControllers.get(requestId);
+      if (!ctrlSet) {
+        ctrlSet = new Set();
+        activeControllers.set(requestId, ctrlSet);
+      }
+      ctrlSet.add(reqAbortController);
     }
 
     let currentUrl = rawUrl;
@@ -536,7 +541,8 @@ function createNetFetchBroker({
         currentUrl = nextParsed.href;
         const normalizedMethod = String(currentMethod || 'GET').toUpperCase();
         const shouldDowngradeToGet =
-          hop.status === 303 || ((hop.status === 301 || hop.status === 302) && normalizedMethod === 'POST');
+          (hop.status === 303 && normalizedMethod !== 'HEAD') ||
+          ((hop.status === 301 || hop.status === 302) && normalizedMethod === 'POST');
         if (shouldDowngradeToGet) {
           currentMethod = 'GET';
           currentBody = null;
@@ -549,8 +555,14 @@ function createNetFetchBroker({
         }
       }
     } finally {
-      if (requestId && activeControllers.get(requestId) === reqAbortController) {
-        activeControllers.delete(requestId);
+      if (requestId) {
+        const ctrlSet = activeControllers.get(requestId);
+        if (ctrlSet) {
+          ctrlSet.delete(reqAbortController);
+          if (ctrlSet.size === 0) {
+            activeControllers.delete(requestId);
+          }
+        }
       }
       if (onExternalAbort && externalSignal && typeof externalSignal.removeEventListener === 'function') {
         try {
@@ -563,15 +575,19 @@ function createNetFetchBroker({
   function abortRequest(requestId) {
     const cleanRequestId = normalizeRequestId(requestId);
     if (!cleanRequestId) return false;
-    const ctrl = activeControllers.get(cleanRequestId);
-    if (!ctrl) return false;
+    const ctrlSet = activeControllers.get(cleanRequestId);
+    if (!ctrlSet || ctrlSet.size === 0) return false;
     activeControllers.delete(cleanRequestId);
-    try {
-      ctrl.abort();
-      return true;
-    } catch (_err) {
-      return false;
+    let abortedAny = false;
+    for (const ctrl of ctrlSet) {
+      try {
+        ctrl.abort();
+        abortedAny = true;
+      } catch (_err) {
+        // Continue aborting remaining controllers under the same requestId
+      }
     }
+    return abortedAny;
   }
 
   return Object.freeze({

@@ -120,12 +120,9 @@ const DIALOG_MODES = freezeEnum({
 });
 
 const UI_BUTTON_VARIANTS = freezeEnum({
-  DEFAULT: 'default',
   PRIMARY: 'primary',
-  SECONDARY: 'secondary',
   DANGER: 'danger',
   WARNING: 'warning',
-  GHOST: 'ghost',
 });
 
 const THEME_MODES = freezeEnum({
@@ -151,11 +148,6 @@ const PLACEMENT_SIDES = freezeEnum({
 const REMOTE_DOCK_MODES = freezeEnum({
   DRAWER: 'drawer',
   PINNED: 'pinned',
-});
-
-const REMOTE_ADDON_STATUSES = freezeEnum({
-  ACTIVE: 'active',
-  FAILED: 'failed',
 });
 
 const CONFIG_SCOPE_KINDS = freezeEnum({
@@ -227,18 +219,6 @@ const CORE_ERROR_CODES = freezeEnum({
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
-const RECONCILE_STATUSES = freezeEnum({
-  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
-  DIAG_MISSING: 'DIAG_MISSING',
-  NO_TARGET: 'NO_ASAR',
-  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
-  ALREADY_PATCHED: 'ALREADY_PATCHED',
-  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
-  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
-  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
-  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
-});
-
 module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
@@ -255,7 +235,6 @@ module.exports = _ObjectFreeze({
   PLACEMENT_ZONES,
   PLACEMENT_SIDES,
   REMOTE_DOCK_MODES,
-  REMOTE_ADDON_STATUSES,
   CONFIG_SCOPE_KINDS,
   CONFIG_SNAPSHOT_STATUSES,
   CONFIG_ACTION_KINDS,
@@ -263,7 +242,6 @@ module.exports = _ObjectFreeze({
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
   CORE_ERROR_CODES,
-  RECONCILE_STATUSES,
 });
 
   },
@@ -1064,6 +1042,7 @@ ERR_UI_CONDITION_FIELD_REQUIRED
 ERR_UI_CONDITION_INVALID
 ERR_UI_CONDITION_IN_MUST_BE_ARRAY
 ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED
+ERR_UI_CONDITION_TOO_COMPLEX
 ERR_UI_CONDITION_TOO_DEEP
 ERR_UI_CONDITION_TRUTHY_MUST_BE_BOOLEAN
 ERR_UI_SCHEMA_INVALID
@@ -1193,6 +1172,7 @@ const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringToUpperCase = Function.prototype.call.bind(String.prototype.toUpperCase);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpCtor = RegExp;
 
 const STRICT_DIAGNOSTIC_CODE_RE = /^ERR_[A-Z][A-Z0-9_]{1,59}$/;
 const STRICT_HTTP_DIAGNOSTIC_CODE_RE = /^ERR_(?:(?:REMOTE_BRIDGE|REMOTE|NET|HOST_REFRESH|UPDATE|GITHUB|MCP)_)?HTTP_[1-5][0-9]{2}$/;
@@ -1306,29 +1286,29 @@ EXACT_CODE_CATALOG.ERR_NET_RESPONSE_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK
 EXACT_CODE_CATALOG.ERR_NET_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Network request could not be completed.');
 EXACT_CODE_CATALOG.ERR_NET_NOT_DECLARED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Network permission is not declared in the addon manifest.');
 EXACT_CODE_CATALOG.ERR_NET_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host network broker is unavailable.');
-EXACT_CODE_CATALOG.ERR_NET_HOST_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is blocked by host security policy.');
-EXACT_CODE_CATALOG.ERR_NET_HOST_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is not in the addon allowlist.');
-EXACT_CODE_CATALOG.ERR_NET_METHOD_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP method is not allowed by host network policy.');
-EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is not allowed by the addon manifest.');
-EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_NOT_SUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Loopback network access is not supported on this host surface.');
-EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is outside the permitted non-privileged range.');
-EXACT_CODE_CATALOG.ERR_NET_SCHEME_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'URL scheme is not allowed by host network policy.');
-EXACT_CODE_CATALOG.ERR_NET_HTTPS_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'HTTPS is required for public network requests.');
-EXACT_CODE_CATALOG.ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Only standard HTTPS port 443 is permitted for public requests.');
-EXACT_CODE_CATALOG.ERR_NET_URL_TOO_LONG = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL exceeded the maximum allowed length.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_HOST_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is blocked by host security policy.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_HOST_NOT_ALLOWED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is not in the addon allowlist.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_METHOD_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP method is not allowed by host network policy.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_LOOPBACK_PORT_NOT_ALLOWED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is not allowed by the addon manifest.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Loopback network access is not supported on this host surface.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_LOOPBACK_PORT_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is outside the permitted non-privileged range.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_SCHEME_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'URL scheme is not allowed by host network policy.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_HTTPS_REQUIRED] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'HTTPS is required for public network requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Only standard HTTPS port 443 is permitted for public requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_TOO_LONG] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL exceeded the maximum allowed length.');
 EXACT_CODE_CATALOG.ERR_NET_REDIRECT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP redirect target was blocked by host policy.');
 EXACT_CODE_CATALOG.ERR_NET_REDIRECT_LIMIT = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, false, 'Maximum number of HTTP redirects exceeded.');
 EXACT_CODE_CATALOG.ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Cross-origin redirect with sensitive headers was blocked.');
-EXACT_CODE_CATALOG.ERR_NET_INVALID_URL = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL failed strict host URL validation.');
-EXACT_CODE_CATALOG.ERR_NET_URL_SYNTAX_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL contains forbidden syntax or control characters.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_INVALID_URL] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL failed strict host URL validation.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL contains forbidden syntax or control characters.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN] = makeMeta(
   DIAGNOSTIC_CATEGORY.VALIDATION,
   false,
   'Embedded credentials in URLs are not allowed.'
 );
 EXACT_CODE_CATALOG.ERR_NET_URL_USERINFO_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Embedded credentials in URLs are not allowed.');
-EXACT_CODE_CATALOG.ERR_NET_URL_FRAGMENT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'URL fragments are not allowed in brokered requests.');
-EXACT_CODE_CATALOG.ERR_NET_URL_MATRIX_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Matrix path parameters are not allowed in brokered requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_FRAGMENT_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'URL fragments are not allowed in brokered requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_MATRIX_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Matrix path parameters are not allowed in brokered requests.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_NOT_FOUND] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, false, 'The requested host file or path was not found.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_PERMISSION_DENIED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Host filesystem permission denied.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_ALREADY_EXISTS] = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, false, 'Target host file or directory already exists.');
@@ -1420,6 +1400,10 @@ EXACT_CODE_CATALOG.ERR_PERMISSION_DENIED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSI
 EXACT_CODE_CATALOG.ERR_CONFLICT = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Resource conflict occurred.');
 EXACT_CODE_CATALOG.ERR_INVALID_REQUEST = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request parameters are invalid.');
 EXACT_CODE_CATALOG.ERR_SERVICE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Service is temporarily unavailable.');
+EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_CIRCULAR = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a circular reference.');
+EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_NON_SERIALIZABLE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a non-serializable value.');
+EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_TOO_DEEP = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload exceeds the maximum nesting depth.');
+EXACT_CODE_CATALOG.ERR_UI_CONDITION_TOO_COMPLEX = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Declarative UI condition exceeds the maximum node budget.');
 EXACT_CODE_CATALOG.ERR_UNKNOWN = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
 
 const SYS_ERR_CODE_MAP = _ObjectCreate(null);
@@ -1900,9 +1884,8 @@ function normalizeSafeReasonCode(rawReason, fallbackCode = DEFAULT_FALLBACK_CODE
   return extracted || safeFallback;
 }
 
-module.exports = {
+const diagnosticNormalizerExports = {
   DIAGNOSTIC_CATEGORIES,
-  STRICT_DIAGNOSTIC_CODE_RE,
   DEFAULT_FALLBACK_CODE,
   DEFAULT_MAX_SUMMARY_LENGTH,
   isStrictDiagnosticCode,
@@ -1913,6 +1896,15 @@ module.exports = {
   deepFreezeDiagnostic,
   normalizeSafeReasonCode,
 };
+
+_ObjectDefineProperty(diagnosticNormalizerExports, 'STRICT_DIAGNOSTIC_CODE_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(STRICT_DIAGNOSTIC_CODE_RE.source, STRICT_DIAGNOSTIC_CODE_RE.flags);
+  },
+});
+
+module.exports = diagnosticNormalizerExports;
 
   }
   };

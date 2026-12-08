@@ -191,7 +191,7 @@ function canonicalItemKey(val) {
     }
     return `${acc}]`;
   }
-  const keys = Object.keys(val).sort((a, b) => a.localeCompare(b));
+  const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let acc = `o:${keys.length}:`;
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
@@ -202,6 +202,10 @@ function canonicalItemKey(val) {
 }
 
 function hasDuplicateItems(arr) {
+  // Fast-path sparse arrays with >= 2 holes: multiple missing slots represent duplicate undefined values.
+  if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) {
+    return true;
+  }
   const seenPrimitives = new Set();
   const seenComplexBuckets = new Map();
   for (let i = 0; i < arr.length; i += 1) {
@@ -226,8 +230,6 @@ function hasDuplicateItems(arr) {
   return false;
 }
 
-const MAX_UNIQUE_CHECK_ITEMS = 1024;
-
 function validateArrayKeywords(node, data, instancePath, errors) {
   if (node.minItems !== null && data.length < node.minItems) {
     pushError(errors, instancePath, 'minItems', `must NOT have fewer than ${node.minItems} items`);
@@ -236,7 +238,7 @@ function validateArrayKeywords(node, data, instancePath, errors) {
   if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && data.length <= MAX_UNIQUE_CHECK_ITEMS && hasDuplicateItems(data)) {
+  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256) && hasDuplicateItems(data)) {
     pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
   }
   if (node.items && !exceedsMaxItems) {

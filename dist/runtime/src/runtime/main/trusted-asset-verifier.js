@@ -20,6 +20,7 @@ const { parseSafeJson } = require('../shared/safe-json');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
@@ -285,9 +286,37 @@ function loadTrustedSourcesPolicy(policyPath) {
       policy: null,
     };
   }
-  let lstat;
-  try {
-    if (hasUnsafeAncestorDirectory(policyPath)) {
+  const readRes = readFileBoundedNoFollowSync(policyPath, {
+    maxBytes: MAX_TRUSTED_SOURCES_BYTES,
+    encoding: 'utf8',
+  });
+  if (!readRes.ok) {
+    if (readRes.kind === 'ENOENT') {
+      return {
+        ok: true,
+        missing: true,
+        path: policyPath,
+        reason: null,
+        error: null,
+        policy: createDefaultTrustedSourcesPolicy(),
+      };
+    }
+    if (readRes.kind === 'TOO_LARGE') {
+      return {
+        ok: false,
+        missing: false,
+        path: policyPath,
+        reason: 'ERR_TRUSTED_SOURCES_CORRUPTED',
+        error: 'ERR_TRUSTED_SOURCES_TOO_LARGE',
+        policy: null,
+      };
+    }
+    if (
+      readRes.kind === 'SYMLINK' ||
+      readRes.kind === 'HARDLINK' ||
+      readRes.kind === 'NOT_REGULAR' ||
+      readRes.kind === 'UNSAFE_PATH'
+    ) {
       return {
         ok: false,
         missing: false,
@@ -297,49 +326,18 @@ function loadTrustedSourcesPolicy(policyPath) {
         policy: null,
       };
     }
-    lstat = lstatSafeNoFollow(policyPath);
-  } catch (err) {
+    const readErr = readRes.err;
     return {
       ok: false,
       missing: false,
       path: policyPath,
       reason: 'ERR_TRUSTED_SOURCES_READ_FAILED',
-      error: err && err.message ? err.message : String(err),
-      policy: null,
-    };
-  }
-  if (!lstat) {
-    return {
-      ok: true,
-      missing: true,
-      path: policyPath,
-      reason: null,
-      error: null,
-      policy: createDefaultTrustedSourcesPolicy(),
-    };
-  }
-  if (lstat.isSymbolicLink() || !lstat.isFile()) {
-    return {
-      ok: false,
-      missing: false,
-      path: policyPath,
-      reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
-      error: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
-      policy: null,
-    };
-  }
-  if (lstat.size > MAX_TRUSTED_SOURCES_BYTES) {
-    return {
-      ok: false,
-      missing: false,
-      path: policyPath,
-      reason: 'ERR_TRUSTED_SOURCES_CORRUPTED',
-      error: 'ERR_TRUSTED_SOURCES_TOO_LARGE',
+      error: readErr && readErr.message ? readErr.message : String(readRes.kind || 'READ_FAILED'),
       policy: null,
     };
   }
   try {
-    const parsed = parseSafeJson(fs.readFileSync(policyPath, 'utf8'));
+    const parsed = parseSafeJson(readRes.text);
     const normalized = normalizeTrustedSourcesPolicy(parsed);
     return {
       ok: true,

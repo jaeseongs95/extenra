@@ -11,7 +11,7 @@
  *   3. Target symlink rejection (`lstatSync`), regular-file check, `realpathSync` confinement,
  *      and reserved host control file protection (`trust-policy.json`, `config.json`, etc.).
  *   4. Bounded single-fd reads (`maxBytes <= 262144`) + prototype-pollution-safe JSON parsing
- *      with optional raw-text recovery (`status: 'corrupt'`, `rawText`, `sha256`).
+ *      with optional raw-text recovery (`status: CONFIG_SNAPSHOT_STATUSES.CORRUPT`, `rawText`, `sha256`).
  *   5. Advisory lockfile (`openSync(..., 'wx', 0o600)` with stale recovery), optimistic
  *      concurrency CAS (`expectedSha256` -> `ERR_CONFIG_CAS_CONFLICT`), private rotating
  *      backups (`maxBackups`), temp-file `fsyncSync`, and retryable atomic `renameSync`.
@@ -228,19 +228,19 @@ function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
     lstat = fsImpl.lstatSync(filePath);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { ok: true, status: 'missing', buf: null, reason: null };
+      return { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, buf: null, reason: null };
     }
-    return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_STAT_FAILED' };
+    return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_STAT_FAILED' };
   }
 
   if (lstat.isSymbolicLink()) {
-    return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' };
+    return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' };
   }
   if (!lstat.isFile()) {
-    return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_NOT_REGULAR_FILE' };
+    return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_NOT_REGULAR_FILE' };
   }
   if (lstat.size > maxBytes) {
-    return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
+    return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
   }
 
   let fd = null;
@@ -249,13 +249,13 @@ function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
     fd = fsImpl.openSync(filePath, readFlags);
     const fstat = fsImpl.fstatSync(fd);
     if (!fstat.isFile()) {
-      return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_NOT_REGULAR_FILE' };
+      return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_NOT_REGULAR_FILE' };
     }
     if (typeof fstat.nlink === 'number' && fstat.nlink > 1) {
-      return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_HARDLINK_FORBIDDEN' };
+      return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_HARDLINK_FORBIDDEN' };
     }
     if (fstat.size > maxBytes) {
-      return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
+      return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
     }
     const readBuf = Buffer.allocUnsafe(maxBytes + 1);
     let totalRead = 0;
@@ -265,17 +265,17 @@ function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
       totalRead += n;
     }
     if (totalRead > maxBytes) {
-      return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
+      return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
     }
-    return { ok: true, status: 'ok', buf: readBuf.subarray(0, totalRead), reason: null };
+    return { ok: true, status: CONFIG_SNAPSHOT_STATUSES.OK, buf: readBuf.subarray(0, totalRead), reason: null };
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { ok: true, status: 'missing', buf: null, reason: null };
+      return { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, buf: null, reason: null };
     }
     if (err && err.code === 'ELOOP') {
-      return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' };
+      return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' };
     }
-    return { ok: false, status: 'error', buf: null, reason: 'ERR_CONFIG_READ_FAILED' };
+    return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_READ_FAILED' };
   } finally {
     if (fd !== null) {
       try {
@@ -338,7 +338,7 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
     lstat = fsImpl.lstatSync(resolvedTarget);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'missing', displayPath });
+      return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, displayPath });
     }
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
   }
@@ -370,8 +370,8 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
   if (!readRes.ok) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: readRes.reason, displayPath });
   }
-  if (readRes.status === 'missing') {
-    return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'missing', displayPath });
+  if (readRes.status === CONFIG_SNAPSHOT_STATUSES.MISSING) {
+    return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, displayPath });
   }
 
   const parsed = parseJsonObjectWithRecovery(readRes.buf, {
@@ -395,7 +395,7 @@ function readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsIm
     const realMeta = fsImpl.realpathSync(candidate);
     if (path.dirname(realMeta) !== realPluginDir) return null;
     const readRes = readRegularFileBounded(realMeta, 32768, fsImpl);
-    if (!readRes.ok || readRes.status !== 'ok' || !readRes.buf) return null;
+    if (!readRes.ok || readRes.status !== CONFIG_SNAPSHOT_STATUSES.OK || !readRes.buf) return null;
     const parsed = parseSafeJson(readRes.buf.toString('utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const out = {};
@@ -433,7 +433,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
   try {
     rootStat = lstatSafeNoFollow(resolvedRoot, fsImpl);
     if (!rootStat) {
-      return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'missing', displayPath });
+      return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, displayPath });
     }
   } catch (_err) {
     return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
@@ -541,7 +541,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
       items.push(makePluginFileItem(name, { reason: readRes.reason }));
       continue;
     }
-    if (readRes.status === 'missing') continue;
+    if (readRes.status === CONFIG_SNAPSHOT_STATUSES.MISSING) continue;
 
     const parsed = parseJsonObjectWithRecovery(readRes.buf, {
       allowRawRecovery: hostScope.allowRawRecovery === true,
@@ -550,7 +550,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     items.push(makePluginFileItem(name, { ...parsed, meta }));
   }
 
-  return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'ok', items, truncated, displayPath });
+  return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.OK, items, truncated, displayPath });
 }
 
 function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
@@ -630,7 +630,7 @@ function writePrivateBackup(
   if (!existingRead.ok) {
     return { ok: false, reason: existingRead.reason, backupFileName: null };
   }
-  if (existingRead.status === 'missing' || !existingRead.buf) {
+  if (existingRead.status === CONFIG_SNAPSHOT_STATUSES.MISSING || !existingRead.buf) {
     return { ok: true, backupFileName: null };
   }
 
@@ -945,7 +945,7 @@ function createConfigBridge({
       return {
         ok: false,
         scopeId: '',
-        status: 'error',
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         rawText: null,
         sha256: null,
@@ -959,7 +959,7 @@ function createConfigBridge({
       return {
         ok: false,
         scopeId,
-        status: 'error',
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         rawText: null,
         sha256: null,
@@ -973,7 +973,7 @@ function createConfigBridge({
       return {
         ok: false,
         scopeId,
-        status: 'error',
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         rawText: null,
         sha256: null,
@@ -996,7 +996,7 @@ function createConfigBridge({
       return {
         ok: false,
         scopeId,
-        status: 'error',
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         rawText: null,
         sha256: null,
@@ -1127,7 +1127,7 @@ function createConfigBridge({
       const diag = normalizeHostDiagnostic('ERR_CONFIG_SCOPE_NOT_DECLARED');
       return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_NOT_DECLARED', hostRefreshDiagnostic: diag, reason: 'ERR_CONFIG_SCOPE_NOT_DECLARED', diagnostic: diag };
     }
-    if (pluginScope.access !== 'rw') {
+    if (pluginScope.access !== ACCESS_MODES.READ_WRITE) {
       const diag = normalizeHostDiagnostic('ERR_CONFIG_SCOPE_READ_ONLY');
       return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_READ_ONLY', hostRefreshDiagnostic: diag, reason: 'ERR_CONFIG_SCOPE_READ_ONLY', diagnostic: diag };
     }
@@ -1136,7 +1136,7 @@ function createConfigBridge({
       const diag = normalizeHostDiagnostic('ERR_CONFIG_SCOPE_NOT_SUPPORTED');
       return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED', hostRefreshDiagnostic: diag, reason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED', diagnostic: diag };
     }
-    if (hostScope.kind !== 'file' || hostScope.access !== 'rw') {
+    if (hostScope.kind !== 'file' || hostScope.access !== ACCESS_MODES.READ_WRITE) {
       const diag = normalizeHostDiagnostic('ERR_CONFIG_SCOPE_READ_ONLY');
       return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: 'ERR_CONFIG_SCOPE_READ_ONLY', hostRefreshDiagnostic: diag, reason: 'ERR_CONFIG_SCOPE_READ_ONLY', diagnostic: diag };
     }
@@ -1213,14 +1213,14 @@ function createConfigBridge({
     if (!pluginScope) {
       return { ok: false, reason: 'ERR_CONFIG_SCOPE_NOT_DECLARED' };
     }
-    if (pluginScope.access !== 'rw') {
+    if (pluginScope.access !== ACCESS_MODES.READ_WRITE) {
       return { ok: false, reason: 'ERR_CONFIG_SCOPE_READ_ONLY' };
     }
     const hostScope = scopeMap.get(scopeId);
     if (!hostScope) {
       return { ok: false, reason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED' };
     }
-    if (hostScope.kind !== 'file' || hostScope.access !== 'rw') {
+    if (hostScope.kind !== 'file' || hostScope.access !== ACCESS_MODES.READ_WRITE) {
       return { ok: false, reason: 'ERR_CONFIG_SCOPE_READ_ONLY' };
     }
     return { ok: true, pluginScope, hostScope };
@@ -1360,7 +1360,7 @@ function createConfigBridge({
 
     const effectiveMaxBytes = clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes);
     const readRes = readRegularFileBounded(realBackupFile, effectiveMaxBytes, fsImpl);
-    if (!readRes.ok || readRes.status !== 'ok' || !readRes.buf) {
+    if (!readRes.ok || readRes.status !== CONFIG_SNAPSHOT_STATUSES.OK || !readRes.buf) {
       return makeWriteFailureResult(readRes.reason || 'ERR_CONFIG_BACKUP_READ_FAILED');
     }
     const parsedCheck = parseJsonObjectWithRecovery(readRes.buf, { allowRawRecovery: false });
@@ -1398,7 +1398,7 @@ function createConfigBridge({
         maxBytes: clampMaxBytes(spec.maxBytes),
         displayPath: deriveScopeDisplayPath(spec),
         supportsRefresh: Boolean(spec.postWriteRpc),
-        supportsBackups: Boolean(spec.backupDir && spec.access === 'rw'),
+        supportsBackups: Boolean(spec.backupDir && spec.access === ACCESS_MODES.READ_WRITE),
         actions: spec.scopeActions && typeof spec.scopeActions === 'object' ? Object.keys(spec.scopeActions) : [],
       })),
     };

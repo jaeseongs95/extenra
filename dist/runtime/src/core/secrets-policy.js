@@ -37,7 +37,12 @@ const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyD
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const HEADER_CTRL_RE = /[\r\n\0]/;
-const FORBIDDEN_SECRET_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEY_LIST = _ObjectFreeze(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEYS = new _Set(FORBIDDEN_SECRET_KEY_LIST);
+const MAX_SECRET_SCAN_NODES = 131072;
+const MAX_SECRET_SCAN_KEYS = 262144;
+const _RegExpCtor = RegExp;
+const _ArrayIndexRe = /^(?:0|[1-9]\d*)$/;
 const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
@@ -216,6 +221,8 @@ function findPlaintextSecretInObject(data, options) {
   const rawMaxDepth = options && typeof options === 'object' && _ObjectHasOwn(options, 'maxDepth') ? options.maxDepth : 32;
   const depthLimit = _NumberIsInteger(rawMaxDepth) && rawMaxDepth > 0 ? rawMaxDepth : 32;
   const visited = new _Set();
+  let scannedNodes = 0;
+  let scannedKeys = 0;
 
   function walk(node, currentPath, depth) {
     if (node === null || node === undefined) return null;
@@ -230,29 +237,34 @@ function findPlaintextSecretInObject(data, options) {
     if (depth > depthLimit) {
       return currentPath || '$';
     }
+    scannedNodes += 1;
+    if (scannedNodes > MAX_SECRET_SCAN_NODES) {
+      return currentPath || '$';
+    }
     _SetAdd(visited, node);
 
-    if (_ArrayIsArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        if (!_ObjectHasOwn(node, i)) continue;
-        const hit = walk(node[i], `${currentPath}[${i}]`, depth + 1);
-        if (hit) return hit;
-      }
-      return null;
-    }
-
+    const isArr = _ArrayIsArray(node);
+    // Use Object.keys for both arrays and objects: skips sparse array holes in O(actual keys)
+    // AND catches non-index enumerable secret properties attached to arrays (e.g., arr.apiKey).
     const keys = _ObjectKeys(node);
+    if (scannedKeys + keys.length > MAX_SECRET_SCAN_KEYS) {
+      return currentPath || '$';
+    }
+    scannedKeys += keys.length;
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
       if (!_ObjectHasOwn(node, k)) continue;
-      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      const isIndexKey = isArr && _RegExpExec(_ArrayIndexRe, k) !== null;
+      const nextPath = isIndexKey ? `${currentPath}[${k}]` : currentPath ? `${currentPath}.${k}` : k;
       const val = node[k];
-      const normKey = normalizeFieldNameForSecretCheck(k);
-      if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
-        if (typeof val === 'string') {
-          const trimmed = _StringTrim(val);
-          if (trimmed && !isSentinelMaskValue(trimmed)) {
-            return nextPath;
+      if (!isIndexKey) {
+        const normKey = normalizeFieldNameForSecretCheck(k);
+        if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
+          if (typeof val === 'string') {
+            const trimmed = _StringTrim(val);
+            if (trimmed && !isSentinelMaskValue(trimmed)) {
+              return nextPath;
+            }
           }
         }
       }
@@ -560,10 +572,8 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   return { ok: true, reason: null, headers, injectedHeaderNames };
 }
 
-module.exports = {
-  SECRET_KEY_RE,
-  HEADER_NAME_RE,
-  FORBIDDEN_SECRET_KEYS,
+const secretsPolicyExports = {
+  FORBIDDEN_SECRET_KEYS: FORBIDDEN_SECRET_KEY_LIST,
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
   DEFAULT_MAX_SECRET_BYTES,
@@ -572,7 +582,7 @@ module.exports = {
   MAX_SINGLE_SECRET_VALUE_BYTES,
   MAX_SECRET_HEADERS_PER_REQUEST,
   SENSITIVE_REDIRECT_STRIP_HEADERS,
-  NORMALIZED_SECRET_FIELD_SET,
+  NORMALIZED_SECRET_FIELD_LIST,
   findPlaintextSecretInObject,
   utf8ByteLength,
   validateSecretKey,
@@ -581,3 +591,18 @@ module.exports = {
   normalizeSecretHeadersSpec,
   resolveSecretHeaders,
 };
+
+_ObjectDefineProperty(secretsPolicyExports, 'SECRET_KEY_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SECRET_KEY_RE.source, SECRET_KEY_RE.flags);
+  },
+});
+_ObjectDefineProperty(secretsPolicyExports, 'HEADER_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(HEADER_NAME_RE.source, HEADER_NAME_RE.flags);
+  },
+});
+
+module.exports = secretsPolicyExports;

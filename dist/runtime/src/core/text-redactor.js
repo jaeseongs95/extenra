@@ -91,8 +91,8 @@ const HEADER_SECRET_RE =
   /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]+)/gi;
 const QUERY_SECRET_RE =
   /([?&]|%3[fF]|%26)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|session[_-]?id|token|secret|password|passwd|pwd|authorization|auth|signature|sig|key)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26))+)/gi;
-const KV_QUOTED_RE =
-  /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)')([ \t]*[:=][ \t]*)("[^"\r\n]+"|'[^'\r\n]+')/gi;
+const KV_QUOTED_KEY_PREFIX_RE =
+  /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)'|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token))([ \t]*[:=][ \t]*)(["'])/gi;
 const KV_UNQUOTED_RE =
   /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\][^\s&;,"'<>}\])]*|[^\s&;,"'<>}\])]{4,})/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/g;
@@ -226,6 +226,56 @@ function redactUrlUserinfoLinear(text) {
   return out;
 }
 
+function redactQuotedKvLinear(text) {
+  KV_QUOTED_KEY_PREFIX_RE.lastIndex = 0;
+  let out = '';
+  let lastIdx = 0;
+  let match = _RegExpExec(KV_QUOTED_KEY_PREFIX_RE, text);
+  while (match !== null) {
+    const start = match.index;
+    const prefixEnd = start + match[0].length;
+    const quoteChar = match[3];
+    const quoteCode = _StringCharCodeAt(quoteChar, 0);
+    let closeIdx = -1;
+    for (let i = prefixEnd; i < text.length; i += 1) {
+      const ch = _StringCharCodeAt(text, i);
+      if (ch === 0x0a || ch === 0x0d) {
+        break;
+      }
+      if (ch === 0x5c) {
+        // Backslash escape: skip the escaped character (e.g., \" or \' or \\) in O(1)
+        i += 1;
+        continue;
+      }
+      if (ch === quoteCode) {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx > prefixEnd) {
+      const inner = _StringSlice(text, prefixEnd, closeIdx);
+      if (!isSentinelValue(inner)) {
+        if (start > lastIdx) {
+          out += _StringSlice(text, lastIdx, start);
+        }
+        out += `${match[1]}${match[2]}${quoteChar}${REDACTED_MARKER}${quoteChar}`;
+        lastIdx = closeIdx + 1;
+      }
+      KV_QUOTED_KEY_PREFIX_RE.lastIndex = closeIdx + 1;
+    } else if (closeIdx === prefixEnd) {
+      KV_QUOTED_KEY_PREFIX_RE.lastIndex = closeIdx + 1;
+    } else {
+      KV_QUOTED_KEY_PREFIX_RE.lastIndex = prefixEnd;
+    }
+    match = _RegExpExec(KV_QUOTED_KEY_PREFIX_RE, text);
+  }
+  if (lastIdx === 0) return text;
+  if (lastIdx < text.length) {
+    out += _StringSlice(text, lastIdx);
+  }
+  return out;
+}
+
 /**
  * Best-effort strict O(N) linear-time redactor for diagnostic text (`ctx.security.redactText`).
  * Preserves `'REDACTED'`, `'[REDACTED]'`, and bullet mask sentinel idempotency.
@@ -267,13 +317,7 @@ function redactSensitiveText(input) {
     return isSentinelValue(m[3]) ? m[0] : `${m[1]}${m[2]}=${REDACTED_MARKER}`;
   });
 
-  text = replaceWithRegexLinear(text, KV_QUOTED_RE, (m) => {
-    const quotedVal = m[3];
-    const quoteChar = _StringSlice(quotedVal, 0, 1);
-    const inner = _StringSlice(quotedVal, 1, quotedVal.length - 1);
-    if (isSentinelValue(inner)) return m[0];
-    return `${m[1]}${m[2]}${quoteChar}${REDACTED_MARKER}${quoteChar}`;
-  });
+  text = redactQuotedKvLinear(text);
 
   text = replaceWithRegexLinear(text, KV_UNQUOTED_RE, (m) => {
     return isSentinelValue(m[2]) ? m[0] : `${m[1]}=${REDACTED_MARKER}`;

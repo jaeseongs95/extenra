@@ -120,12 +120,9 @@ const DIALOG_MODES = freezeEnum({
 });
 
 const UI_BUTTON_VARIANTS = freezeEnum({
-  DEFAULT: 'default',
   PRIMARY: 'primary',
-  SECONDARY: 'secondary',
   DANGER: 'danger',
   WARNING: 'warning',
-  GHOST: 'ghost',
 });
 
 const THEME_MODES = freezeEnum({
@@ -151,11 +148,6 @@ const PLACEMENT_SIDES = freezeEnum({
 const REMOTE_DOCK_MODES = freezeEnum({
   DRAWER: 'drawer',
   PINNED: 'pinned',
-});
-
-const REMOTE_ADDON_STATUSES = freezeEnum({
-  ACTIVE: 'active',
-  FAILED: 'failed',
 });
 
 const CONFIG_SCOPE_KINDS = freezeEnum({
@@ -227,18 +219,6 @@ const CORE_ERROR_CODES = freezeEnum({
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
-const RECONCILE_STATUSES = freezeEnum({
-  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
-  DIAG_MISSING: 'DIAG_MISSING',
-  NO_TARGET: 'NO_ASAR',
-  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
-  ALREADY_PATCHED: 'ALREADY_PATCHED',
-  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
-  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
-  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
-  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
-});
-
 module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
@@ -255,7 +235,6 @@ module.exports = _ObjectFreeze({
   PLACEMENT_ZONES,
   PLACEMENT_SIDES,
   REMOTE_DOCK_MODES,
-  REMOTE_ADDON_STATUSES,
   CONFIG_SCOPE_KINDS,
   CONFIG_SNAPSHOT_STATUSES,
   CONFIG_ACTION_KINDS,
@@ -263,7 +242,6 @@ module.exports = _ObjectFreeze({
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
   CORE_ERROR_CODES,
-  RECONCILE_STATUSES,
 });
 
   },
@@ -314,6 +292,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectEntries = Object.entries;
+const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _Set = Set;
@@ -335,12 +314,19 @@ const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 
+const NET_CHANNELS = _ObjectFreeze({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
 const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
 const IPV4_OCTET_RE = /^\d{1,3}$/;
 const IPV6_GROUP_RE = /^[0-9a-f]{1,4}$/;
 
 const MAX_FQDN_LENGTH = 253;
 const MAX_URL_LENGTH = 8192;
+const MAX_NET_POLICY_ARRAY_ITEMS = 256;
+const MAX_NET_HEADER_ENTRIES = 256;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
@@ -697,8 +683,9 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xffc0) === 0xfec0) return true;
   // Multicast ff00::/8
   if ((v6[0] & 0xff00) === 0xff00) return true;
-  // Documentation 2001:db8::/32
+  // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
+  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
   return false;
 }
 
@@ -748,6 +735,8 @@ function validateNetPermissions(netPerm, opts) {
   if (rawHttpsHosts !== undefined) {
     if (!_ArrayIsArray(rawHttpsHosts)) {
       pushOwnSlot(errors, 'permissions.net.httpsHosts must be an array');
+    } else if (rawHttpsHosts.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+      pushOwnSlot(errors, `permissions.net.httpsHosts exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
     } else {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
@@ -788,16 +777,20 @@ function validateNetPermissions(netPerm, opts) {
           errors: ['permissions.net.localLoopback requires trustLevel: "trusted" and Desktop host trust approval'],
         };
       }
-      for (let i = 0; i < rawLocalLoopback.length; i += 1) {
-        const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
-        const parsed = normalizeLoopbackTarget(item);
-        if (!parsed) {
-          pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
-        } else {
-          const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
-          if (!_SetHas(seenLoopback, key)) {
-            _SetAdd(seenLoopback, key);
-            pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+      if (rawLocalLoopback.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+        pushOwnSlot(errors, `permissions.net.localLoopback exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
+      } else {
+        for (let i = 0; i < rawLocalLoopback.length; i += 1) {
+          const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
+          const parsed = normalizeLoopbackTarget(item);
+          if (!parsed) {
+            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+          } else {
+            const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
+            if (!_SetHas(seenLoopback, key)) {
+              _SetAdd(seenLoopback, key);
+              pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+            }
           }
         }
       }
@@ -837,9 +830,26 @@ function sanitizeNetHeaders(rawHeaders) {
     }
   }
   if (entries === null) {
-    entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
+    if (_ArrayIsArray(rawHeaders)) {
+      if (rawHeaders.length > MAX_NET_HEADER_ENTRIES) {
+        return clean;
+      }
+      entries = rawHeaders;
+    } else {
+      const objKeys = _ObjectKeys(rawHeaders);
+      const bounded = [];
+      const limit = objKeys.length < MAX_NET_HEADER_ENTRIES ? objKeys.length : MAX_NET_HEADER_ENTRIES;
+      for (let i = 0; i < limit; i += 1) {
+        const k = objKeys[i];
+        if (_ObjectHasOwn(rawHeaders, k)) {
+          pushOwnSlot(bounded, [k, rawHeaders[k]]);
+        }
+      }
+      entries = bounded;
+    }
   }
-  for (let i = 0; i < entries.length; i += 1) {
+  const entryLimit = entries.length < MAX_NET_HEADER_ENTRIES ? entries.length : MAX_NET_HEADER_ENTRIES;
+  for (let i = 0; i < entryLimit; i += 1) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
@@ -901,7 +911,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
   const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
   if (!_SetHas(ALLOWED_METHODS, method)) {
-    return { ok: false, reason: `ERR_NET_METHOD_FORBIDDEN:${method}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
 
   const initHeaders = rawInit && _ObjectHasOwn(rawInit, 'headers') ? rawInit.headers : null;
@@ -928,7 +938,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     const rawNamedMap = rawPolicy && _ObjectHasOwn(rawPolicy, 'namedLoopbackPorts') ? rawPolicy.namedLoopbackPorts : null;
     const namedMap = rawNamedMap && typeof rawNamedMap === 'object' ? rawNamedMap : {};
     let hasNamedTarget = false;
-    for (let i = 0; i < declared.length; i += 1) {
+    const declaredLimit = declared.length < MAX_NET_POLICY_ARRAY_ITEMS ? declared.length : MAX_NET_POLICY_ARRAY_ITEMS;
+    for (let i = 0; i < declaredLimit; i += 1) {
       if (!_ObjectHasOwn(declared, i)) continue;
       const entry = declared[i];
       if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
@@ -945,7 +956,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     }
     const rawDynPorts = rawPolicy && _ObjectHasOwn(rawPolicy, 'dynamicLoopbackPorts') ? rawPolicy.dynamicLoopbackPorts : null;
     if (hasNamedTarget && _ArrayIsArray(rawDynPorts)) {
-      for (let i = 0; i < rawDynPorts.length; i += 1) {
+      const dynLimit = rawDynPorts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawDynPorts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+      for (let i = 0; i < dynLimit; i += 1) {
         if (!_ObjectHasOwn(rawDynPorts, i)) continue;
         const dynPort = _Number(rawDynPorts[i]);
         if (_NumberIsInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
@@ -954,13 +966,13 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
       }
     }
     if (!_SetHas(allowedPorts, explicitPort)) {
-      return { ok: false, reason: `ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:${explicitPort}` };
+      return { ok: false, reason: `${CORE_ERROR_CODES.NET_LOOPBACK_PORT_NOT_ALLOWED}:${explicitPort}` };
     }
     // Always normalize localhost / ::1 -> 127.0.0.1 literal, 0 redirects
     const normalizedUrl = `${parsed.protocol}//127.0.0.1:${explicitPort}${parsed.pathname}${parsed.search}`;
     return {
       ok: true,
-      channel: 'localLoopback',
+      channel: NET_CHANNELS.LOCAL_LOOPBACK,
       method,
       url: normalizedUrl,
       hostname: '127.0.0.1',
@@ -989,18 +1001,19 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const allowSet = new _Set();
   const rawHttpsPolicy = rawPolicy && _ObjectHasOwn(rawPolicy, 'httpsHosts') ? rawPolicy.httpsHosts : null;
   const rawHttpsHosts = _ArrayIsArray(rawHttpsPolicy) ? rawHttpsPolicy : [];
-  for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+  const httpsLimit = rawHttpsHosts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawHttpsHosts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+  for (let i = 0; i < httpsLimit; i += 1) {
     if (!_ObjectHasOwn(rawHttpsHosts, i)) continue;
     const normAllowed = normalizeHostName(rawHttpsHosts[i]);
     if (normAllowed) _SetAdd(allowSet, normAllowed);
   }
   if (!_SetHas(allowSet, rawHost)) {
-    return { ok: false, reason: `ERR_NET_HOST_NOT_ALLOWED:${rawHost}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_HOST_NOT_ALLOWED}:${rawHost}` };
   }
 
   return {
     ok: true,
-    channel: 'https',
+    channel: NET_CHANNELS.HTTPS,
     method,
     url: `https://${rawHost}${parsed.pathname}${parsed.search}`,
     hostname: rawHost,
@@ -1013,10 +1026,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   };
 }
 
-module.exports = {
+const _RegExpCtor = RegExp;
+
+const netPolicyExports = {
   MAX_FQDN_LENGTH,
-  PUBLIC_FQDN_RE,
-  NAMED_LOOPBACK_TARGET_RE,
   MAX_HTTPS_REDIRECTS,
   MAX_LOOPBACK_REDIRECTS,
   FORBIDDEN_INTERNAL_SUFFIXES,
@@ -1030,6 +1043,21 @@ module.exports = {
   sanitizeNetHeaders,
   evaluateNetRequest,
 };
+
+_ObjectDefineProperty(netPolicyExports, 'PUBLIC_FQDN_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(PUBLIC_FQDN_RE.source, PUBLIC_FQDN_RE.flags);
+  },
+});
+_ObjectDefineProperty(netPolicyExports, 'NAMED_LOOPBACK_TARGET_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(NAMED_LOOPBACK_TARGET_RE.source, NAMED_LOOPBACK_TARGET_RE.flags);
+  },
+});
+
+module.exports = netPolicyExports;
 
   },
   "./port-allocation-policy.js": function(module, exports, require) {
@@ -1080,9 +1108,10 @@ const PORT_HEADER_LEASE_ID = 'X-Addon-Host-Lease-Id';
 const PORT_HEADER_LEASE_TOKEN = 'X-Addon-Host-Lease-Token';
 
 const FORBIDDEN_TARGET_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
 const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\..*)?$/i;
+const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 
 /**
  * Validates whether a numeric TCP port lies within the unprivileged loopback allocation range.
@@ -1103,7 +1132,13 @@ function isValidPortNumber(port) {
 function isValidPortPluginId(pluginId) {
   if (typeof pluginId !== 'string') return false;
   const trimmed = pluginId.trim();
-  if (!trimmed || trimmed.includes('..') || FORBIDDEN_TARGET_NAMES.has(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.includes('..') ||
+    trimmed.endsWith('.') ||
+    FORBIDDEN_PLUGIN_IDS.has(trimmed) ||
+    trimmed.startsWith('host.')
+  ) {
     return false;
   }
   if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(trimmed)) return false;
@@ -1193,21 +1228,27 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
  * @returns {Readonly<Record<string, unknown>>}
  */
 function sanitizePublicLeaseView(lease) {
-  if (!lease || typeof lease !== 'object' || !isValidPortNumber(lease.port)) {
+  if (!lease || typeof lease !== 'object') {
     return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
   }
+  const port = lease.port;
+  if (!isValidPortNumber(port)) {
+    return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
+  }
+  const preferredPort = lease.preferredPort;
+  const hostPid = lease.hostPid;
   return Object.freeze({
     ok: true,
     pluginId: lease.pluginId,
     target: lease.target,
     host: '127.0.0.1',
-    port: lease.port,
-    origin: `http://127.0.0.1:${lease.port}`,
+    port,
+    origin: `http://127.0.0.1:${port}`,
     leaseId: lease.leaseId,
-    preferredPort: isValidPortNumber(lease.preferredPort) ? lease.preferredPort : null,
+    preferredPort: isValidPortNumber(preferredPort) ? preferredPort : null,
     fallbackUsed: Boolean(lease.fallbackUsed),
     allocatedAt: lease.allocatedAt,
-    hostPid: Number.isInteger(lease.hostPid) ? lease.hostPid : null,
+    hostPid: Number.isInteger(hostPid) ? hostPid : null,
     reason: null,
   });
 }

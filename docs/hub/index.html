@@ -26,8 +26,8 @@
         --muted: #475569;
         --accent: #0369a1;
         --accent-fg: #ffffff;
-        --warn-bg: rgba(217, 119, 6, 0.12);
-        --warn-fg: #b45309;
+        --warn-bg: rgba(180, 83, 9, 0.1);
+        --warn-fg: #92400e;
       }
     }
     * { box-sizing: border-box; }
@@ -128,15 +128,15 @@
       <h2>2. Remote Web — Modular SRI-Pinned @require (Chromium / Firefox)</h2>
       <p>For Violentmonkey / Tampermonkey users installing individual modular addon Userscripts pinned via SHA-256 SRI.</p>
       <div class="actions">
-        <a class="btn" id="btn-modular-lib" href="https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js#sha256=11c3947a8addbe085db7b0aa9e475a9681016eed44035226b69623a617a87e28">Download SRI-Pinned Host Library</a>
+        <a class="btn" id="btn-modular-lib" href="https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js#sha256=f65e9cee262af7cc41d4c76701cc548efb8f9b73e7193231546a42d153835c44">Download SRI-Pinned Host Library</a>
       </div>
     </section>
 
     <section class="card" id="hub-desktop">
       <h2>3. Native Desktop App (Windows / macOS / Linux)</h2>
       <p>Install or recover the native Desktop host after an app auto-update without losing addons or trust pins (run from the cloned Extenra repository).</p>
-      <pre><code>node bin/antigravity-addon-host.js --install
-node bin/antigravity-addon-host.js --reconcile --handoff --relaunch</code></pre>
+      <pre><code>node bin/addon-host.js --install
+node bin/addon-host.js --reconcile --handoff --relaunch</code></pre>
     </section>
   </main>
   <script src="./hub.js" defer></script>

@@ -20,7 +20,7 @@ const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   readVerifiedRendererScript,
@@ -248,24 +248,29 @@ function readHostCliMetaFile(metaPath) {
   if (!metaPath || typeof metaPath !== 'string') {
     return empty;
   }
-  if (isUnsafePlatformPath(metaPath)) {
-    return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
-  }
-  try {
-    if (hasUnsafeAncestorDirectory(metaPath)) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
-    }
-    const lstat = lstatSafeNoFollow(metaPath);
-    if (!lstat) {
+  const readRes = readFileBoundedNoFollowSync(metaPath, {
+    maxBytes: MAX_HOST_CLI_META_BYTES,
+    encoding: 'utf8',
+  });
+  if (!readRes.ok) {
+    if (readRes.kind === 'ENOENT') {
       return empty;
     }
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
-    }
-    if (lstat.size > MAX_HOST_CLI_META_BYTES) {
+    if (readRes.kind === 'TOO_LARGE') {
       return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_TOO_LARGE' };
     }
-    const parsed = parseSafeJson(fs.readFileSync(metaPath, 'utf8'));
+    if (
+      readRes.kind === 'SYMLINK' ||
+      readRes.kind === 'HARDLINK' ||
+      readRes.kind === 'NOT_REGULAR' ||
+      readRes.kind === 'UNSAFE_PATH'
+    ) {
+      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
+    }
+    return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_READ_FAILED' };
+  }
+  try {
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_INVALID_ROOT' };
     }
@@ -443,22 +448,29 @@ function readSafePreferencesJsonObject(prefsPath, empty, {
   if (isUnsafePlatformPath(prefsPath)) {
     return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
   }
-  try {
-    if (hasUnsafeAncestorDirectory(prefsPath)) {
-      return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
-    }
-    const lstat = lstatSafeNoFollow(prefsPath);
-    if (!lstat) {
+  const readRes = readFileBoundedNoFollowSync(prefsPath, {
+    maxBytes,
+    encoding: 'utf8',
+  });
+  if (!readRes.ok) {
+    if (readRes.kind === 'ENOENT') {
       return { done: true, result: empty };
     }
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
-    }
-    if (lstat.size > maxBytes) {
+    if (readRes.kind === 'TOO_LARGE') {
       return { done: true, result: { ...empty, ok: false, exists: true, error: tooLargeCode } };
     }
-    const raw = fs.readFileSync(prefsPath, 'utf8');
-    const parsed = parseSafeJson(raw);
+    if (
+      readRes.kind === 'SYMLINK' ||
+      readRes.kind === 'HARDLINK' ||
+      readRes.kind === 'NOT_REGULAR' ||
+      readRes.kind === 'UNSAFE_PATH'
+    ) {
+      return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
+    }
+    return { done: true, result: { ...empty, ok: false, exists: true, error: readFailedCode } };
+  }
+  try {
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { done: true, result: { ...empty, ok: false, exists: true, error: invalidRootCode } };
     }
@@ -734,12 +746,15 @@ function readRemoteBundleStatus(remoteDistDir) {
     return empty;
   }
   const manifestPath = path.join(remoteDistDir, 'build-manifest.json');
-  const manifestStat = lstatSafeNoFollow(manifestPath);
-  if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+  const manifestRead = readFileBoundedNoFollowSync(manifestPath, {
+    maxBytes: 1024 * 1024,
+    encoding: 'utf8',
+  });
+  if (!manifestRead.ok || typeof manifestRead.text !== 'string') {
     return empty;
   }
   try {
-    const parsed = parseSafeJson(fs.readFileSync(manifestPath, 'utf8'));
+    const parsed = parseSafeJson(manifestRead.text);
     if (!parsed || typeof parsed !== 'object' || typeof parsed.buildSha8 !== 'string' || !parsed.buildSha8) {
       return empty;
     }
@@ -802,15 +817,12 @@ function readRemoteBundleStatus(remoteDistDir) {
       isRegularNonSymlinkFile(candidateExtScript)
     ) {
       try {
-        const extManifestStat = lstatSafeNoFollow(candidateExtManifest);
-        if (
-          extManifestStat &&
-          !extManifestStat.isSymbolicLink() &&
-          extManifestStat.isFile() &&
-          extManifestStat.size > 0 &&
-          extManifestStat.size <= MAX_EXTENSION_MANIFEST_BYTES
-        ) {
-          const extManifest = parseSafeJson(fs.readFileSync(candidateExtManifest, 'utf8'));
+        const extRead = readFileBoundedNoFollowSync(candidateExtManifest, {
+          maxBytes: MAX_EXTENSION_MANIFEST_BYTES,
+          encoding: 'utf8',
+        });
+        if (extRead.ok && typeof extRead.text === 'string' && extRead.text.length > 0) {
+          const extManifest = parseSafeJson(extRead.text);
           if (extManifest && typeof extManifest === 'object' && extManifest.manifest_version === 3) {
             hasExtension = true;
             extensionDir = candidateExtDir;
@@ -965,11 +977,11 @@ function createHostAdminService({
         pluginsRootDir,
         checkFilesExist: true,
         hostProfileId: effectiveRemoteProfileId,
+        hostSurface: HOST_SURFACES.REMOTE_WEB,
         compatibleHostProfiles: profile.id ? [profile.id] : null,
         supportedCapabilities: effectiveRemoteCapabilities,
         forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : null,
         hostVersion,
-        strictTrustPolicy,
         fsPort,
         isEnabled: isEnabledInDesktopConfig,
       });
@@ -1061,11 +1073,8 @@ function createHostAdminService({
           }
         }
       } else if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
-        try {
-          liveRendererSha256 = sha256Hex(fs.readFileSync(rendererScript));
-        } catch (_hashErr) {
-          liveRendererSha256 = null;
-        }
+        const rendererRead = readFileBoundedNoFollowSync(rendererScript, { maxBytes: 8 * 1024 * 1024 });
+        liveRendererSha256 = rendererRead.ok && rendererRead.buffer ? sha256Hex(rendererRead.buffer) : null;
       }
 
       const liveState = getOwnString(lifecycleMap, pluginId);
@@ -1543,9 +1552,10 @@ function createHostAdminService({
   function findRegisteredManifestForPlugin(cleanId) {
     if (addonsDir) {
       const candidatePath = path.join(addonsDir, `${cleanId}.json`);
-      if (isRegularNonSymlinkFile(candidatePath)) {
+      const candRead = readFileBoundedNoFollowSync(candidatePath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+      if (candRead.ok && typeof candRead.text === 'string') {
         try {
-          const parsed = parseSafeJson(fs.readFileSync(candidatePath, 'utf8'));
+          const parsed = parseSafeJson(candRead.text);
           if (parsed && parsed.pluginId === cleanId) return parsed;
         } catch (_err) {
           return { __invalidJson: true };
@@ -1658,7 +1668,12 @@ function createHostAdminService({
       if (!relRenderer || relRenderer.startsWith('..') || path.isAbsolute(relRenderer)) {
         return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId: cleanId, state: getState() };
       }
-      rendererSha256 = sha256Hex(fs.readFileSync(realRendererPath));
+      const rendererRead = readFileBoundedNoFollowSync(realRendererPath, { maxBytes: 8 * 1024 * 1024 });
+      if (!rendererRead.ok || !rendererRead.buffer) {
+        const reason = rendererRead.kind === 'ENOENT' ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
+        return { ok: false, reason, pluginId: cleanId, state: getState() };
+      }
+      rendererSha256 = sha256Hex(rendererRead.buffer);
     }
 
     const requireExpectedHashes = Boolean(opts && opts.requireExpectedHashes);

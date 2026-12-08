@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { UPDATE_CHANNELS } = require('../../core/domain-enums');
+const {UPDATE_CHANNELS, TRUST_LEVELS } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -30,6 +30,7 @@ const {
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   hasUnsafeAncestorDirectory,
 } = require('./fs-safety');
 const {
@@ -72,23 +73,33 @@ function readSafeJsonStore(filePath, emptyFactory) {
   if (isUnsafePlatformPath(filePath)) {
     return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
   }
-  let st;
-  try {
-    if (hasUnsafeAncestorDirectory(filePath)) {
+  const readRes = readFileBoundedNoFollowSync(filePath, {
+    maxBytes: MAX_JSON_STORE_BYTES,
+    encoding: 'utf8',
+  });
+  if (!readRes.ok) {
+    if (readRes.kind === 'ENOENT') {
+      return { ok: true, missing: true, data: emptyFactory() };
+    }
+    if (
+      readRes.kind === 'SYMLINK' ||
+      readRes.kind === 'HARDLINK' ||
+      readRes.kind === 'NOT_REGULAR' ||
+      readRes.kind === 'TOO_LARGE' ||
+      readRes.kind === 'UNSAFE_PATH'
+    ) {
       return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
     }
-    st = lstatSafeNoFollow(filePath);
-  } catch (err) {
-    return { ok: false, reason: 'ERR_STORE_READ_FAILED', error: err && err.message ? err.message : String(err), data: emptyFactory() };
-  }
-  if (!st) {
-    return { ok: true, missing: true, data: emptyFactory() };
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_JSON_STORE_BYTES) {
-    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+    const readErr = readRes.err;
+    return {
+      ok: false,
+      reason: 'ERR_STORE_READ_FAILED',
+      error: readErr && readErr.message ? readErr.message : String(readRes.kind || 'READ_FAILED'),
+      data: emptyFactory(),
+    };
   }
   try {
-    const parsed = parseSafeJson(fs.readFileSync(filePath, 'utf8'));
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, reason: 'ERR_STORE_CORRUPTED', data: emptyFactory() };
     }
@@ -112,10 +123,13 @@ function readRegisteredManifestsFallback(addonsDir) {
   const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
-    const st = lstatSafeNoFollow(full);
-    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    const readRes = readFileBoundedNoFollowSync(full, {
+      maxBytes: MAX_JSON_STORE_BYTES,
+      encoding: 'utf8',
+    });
+    if (!readRes.ok || typeof readRes.text !== 'string') continue;
     try {
-      const manifest = parseSafeJson(fs.readFileSync(full, 'utf8'));
+      const manifest = parseSafeJson(readRes.text);
       if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
         out.push({ source: full, manifest });
       }
@@ -1004,8 +1018,8 @@ function createUpdateManager({
     if (!currentManifest) {
       return makeUpdateFailure({ ok: false, supported: true, applied: false, pluginId, reason: 'ERR_MANIFEST_NOT_REGISTERED' });
     }
-    const effectiveTrust = currentManifest.trustLevel === 'trusted' ? 'trusted' : 'restricted';
-    if (effectiveTrust === 'trusted') {
+    const effectiveTrust = currentManifest.trustLevel === TRUST_LEVELS.TRUSTED ? 'trusted' : 'restricted';
+    if (effectiveTrust === TRUST_LEVELS.TRUSTED) {
       return makeUpdateFailure({
         ok: false,
         supported: true,
@@ -1075,7 +1089,7 @@ function createUpdateManager({
           if (disposed) break;
           const [pId, pInfo] = pluginEntries[i];
           const m = manifestsById.get(pId);
-          if (pInfo && pInfo.updateAvailable && m && m.trustLevel === 'restricted') {
+          if (pInfo && pInfo.updateAvailable && m && m.trustLevel === TRUST_LEVELS.RESTRICTED) {
             await applyPluginSelfUpdate(pId, { disallowPermissionExpansionFrom: m });
           }
         }

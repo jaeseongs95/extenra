@@ -11,6 +11,13 @@ const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_CONFIG_JSON_BYTES = 2 * 1024 * 1024;
 
+/**
+ * Public adapter helper `isPluginEnabledInConfig`.
+ *
+ * @param {unknown} configJsonPath
+ * @param {unknown} pluginId
+ * @returns {unknown}
+ */
 function isPluginEnabledInConfig(configJsonPath, pluginId) {
   if (!pluginId || typeof pluginId !== 'string') return false;
   if (!configJsonPath) return true;

@@ -204,12 +204,9 @@ const DIALOG_MODES = freezeEnum({
 });
 
 const UI_BUTTON_VARIANTS = freezeEnum({
-  DEFAULT: 'default',
   PRIMARY: 'primary',
-  SECONDARY: 'secondary',
   DANGER: 'danger',
   WARNING: 'warning',
-  GHOST: 'ghost',
 });
 
 const THEME_MODES = freezeEnum({
@@ -235,11 +232,6 @@ const PLACEMENT_SIDES = freezeEnum({
 const REMOTE_DOCK_MODES = freezeEnum({
   DRAWER: 'drawer',
   PINNED: 'pinned',
-});
-
-const REMOTE_ADDON_STATUSES = freezeEnum({
-  ACTIVE: 'active',
-  FAILED: 'failed',
 });
 
 const CONFIG_SCOPE_KINDS = freezeEnum({
@@ -311,18 +303,6 @@ const CORE_ERROR_CODES = freezeEnum({
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
-const RECONCILE_STATUSES = freezeEnum({
-  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
-  DIAG_MISSING: 'DIAG_MISSING',
-  NO_TARGET: 'NO_ASAR',
-  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
-  ALREADY_PATCHED: 'ALREADY_PATCHED',
-  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
-  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
-  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
-  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
-});
-
 module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
@@ -339,7 +319,6 @@ module.exports = _ObjectFreeze({
   PLACEMENT_ZONES,
   PLACEMENT_SIDES,
   REMOTE_DOCK_MODES,
-  REMOTE_ADDON_STATUSES,
   CONFIG_SCOPE_KINDS,
   CONFIG_SNAPSHOT_STATUSES,
   CONFIG_ACTION_KINDS,
@@ -347,7 +326,6 @@ module.exports = _ObjectFreeze({
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
   CORE_ERROR_CODES,
-  RECONCILE_STATUSES,
 });
 
   },
@@ -1148,6 +1126,7 @@ ERR_UI_CONDITION_FIELD_REQUIRED
 ERR_UI_CONDITION_INVALID
 ERR_UI_CONDITION_IN_MUST_BE_ARRAY
 ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED
+ERR_UI_CONDITION_TOO_COMPLEX
 ERR_UI_CONDITION_TOO_DEEP
 ERR_UI_CONDITION_TRUTHY_MUST_BE_BOOLEAN
 ERR_UI_SCHEMA_INVALID
@@ -1244,6 +1223,7 @@ module.exports = _ObjectFreeze({
 
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectToString = Function.prototype.call.bind(Object.prototype.toString);
 const _ArrayIsArray = Array.isArray;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
@@ -1257,6 +1237,9 @@ const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
 const _DateToISOString = Function.prototype.call.bind(Date.prototype.toISOString);
 
 function isNativeDate(val) {
+  // Fast pre-check avoids throwing a V8 TypeError on every plain object/array in large DAGs.
+  // If Symbol.toStringTag is spoofed as 'Date', _DateGetTime still verifies the real [[DateValue]] slot.
+  if (_ObjectToString(val) !== '[object Date]') return false;
   try {
     _DateGetTime(val);
     return true;
@@ -1271,27 +1254,62 @@ function stringifyPrimitiveString(str) {
   return _JSONStringify(str);
 }
 
+const DEFAULT_MAX_DEPTH = 64;
+const DEFAULT_MAX_NODES = 32768;
+const DEFAULT_MAX_ARRAY_LENGTH = 65536;
+const DEFAULT_MAX_OUTPUT_CHARS = 4 * 1024 * 1024;
+
+function readPositiveLimit(opts, key, fallback) {
+  if (!opts || typeof opts !== 'object' || !_ObjectHasOwn(opts, key)) return fallback;
+  const val = opts[key];
+  return typeof val === 'number' && _NumberIsFinite(val) && val >= 1 ? val : fallback;
+}
+
 /**
- * Serializes a JSON-compatible value without consulting prototype `toJSON` hooks.
+ * Serializes a JSON-compatible value without consulting prototype `toJSON` hooks,
+ * enforcing strict recursion depth, total visited node (anti-DAG), sparse/oversized array,
+ * and total output character budgets.
  *
  * @param {unknown} value
+ * @param {{ maxDepth?: number, maxNodes?: number, maxArrayLength?: number, maxOutputChars?: number }} [opts]
  * @returns {string | undefined}
  */
-function safeJsonStringify(value) {
+function safeJsonStringify(value, opts) {
+  const maxDepth = readPositiveLimit(opts, 'maxDepth', DEFAULT_MAX_DEPTH);
+  const maxNodes = readPositiveLimit(opts, 'maxNodes', DEFAULT_MAX_NODES);
+  const maxArrayLength = readPositiveLimit(opts, 'maxArrayLength', DEFAULT_MAX_ARRAY_LENGTH);
+  const maxOutputChars = readPositiveLimit(opts, 'maxOutputChars', DEFAULT_MAX_OUTPUT_CHARS);
   const seen = new _Set();
+  let visitedNodes = 0;
+  let totalOutputChars = 0;
 
-  function serialize(val) {
-    if (val === null) return 'null';
+  function accountOutput(str) {
+    totalOutputChars += str.length;
+    if (totalOutputChars > maxOutputChars) {
+      throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
+    }
+    return str;
+  }
+
+  function serialize(val, depth) {
+    if (depth > maxDepth) {
+      throw new _TypeError('ERR_JSON_MAX_DEPTH_EXCEEDED');
+    }
+    visitedNodes += 1;
+    if (visitedNodes > maxNodes) {
+      throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+    }
+    if (val === null) return accountOutput('null');
     const t = typeof val;
-    if (t === 'boolean') return val ? 'true' : 'false';
-    if (t === 'number') return _NumberIsFinite(val) ? _String(val) : 'null';
-    if (t === 'string') return stringifyPrimitiveString(val);
+    if (t === 'boolean') return accountOutput(val ? 'true' : 'false');
+    if (t === 'number') return accountOutput(_NumberIsFinite(val) ? _String(val) : 'null');
+    if (t === 'string') return accountOutput(stringifyPrimitiveString(val));
     if (t === 'bigint') throw new _TypeError('Do not know how to serialize a BigInt');
     if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined;
 
     if (isNativeDate(val)) {
       const ms = _DateGetTime(val);
-      return _NumberIsFinite(ms) ? stringifyPrimitiveString(_DateToISOString(val)) : 'null';
+      return accountOutput(_NumberIsFinite(ms) ? stringifyPrimitiveString(_DateToISOString(val)) : 'null');
     }
 
     if (_SetHas(seen, val)) {
@@ -1300,27 +1318,40 @@ function safeJsonStringify(value) {
     _SetAdd(seen, val);
     try {
       if (_ArrayIsArray(val)) {
-        let out = '[';
         const len = val.length;
+        if (len > maxArrayLength || len > maxNodes - visitedNodes + 1) {
+          throw new _TypeError('ERR_JSON_ARRAY_TOO_LARGE');
+        }
+        let out = '[';
         for (let i = 0; i < len; i += 1) {
           if (i > 0) out += ',';
           const elem = _ObjectHasOwn(val, i) ? val[i] : undefined;
-          const part = serialize(elem);
+          const part = serialize(elem, depth + 1);
           out += part === undefined ? 'null' : part;
+          if (out.length > maxOutputChars) {
+            throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
+          }
         }
         return `${out}]`;
       }
       const keys = _ObjectKeys(val);
+      if (keys.length > maxNodes - visitedNodes + 1) {
+        throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+      }
       let out = '{';
       let first = true;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
         if (!_ObjectHasOwn(val, k)) continue;
-        const part = serialize(val[k]);
+        const part = serialize(val[k], depth + 1);
         if (part === undefined) continue;
         if (!first) out += ',';
         first = false;
-        out += `${stringifyPrimitiveString(k)}:${part}`;
+        const keyJson = accountOutput(stringifyPrimitiveString(k));
+        out += `${keyJson}:${part}`;
+        if (out.length > maxOutputChars) {
+          throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
+        }
       }
       return `${out}}`;
     } finally {
@@ -1328,10 +1359,14 @@ function safeJsonStringify(value) {
     }
   }
 
-  return serialize(value);
+  return serialize(value, 0);
 }
 
 module.exports = {
+  DEFAULT_MAX_DEPTH,
+  DEFAULT_MAX_NODES,
+  DEFAULT_MAX_ARRAY_LENGTH,
+  DEFAULT_MAX_OUTPUT_CHARS,
   safeJsonStringify,
 };
 
@@ -1409,6 +1444,7 @@ const CONTAINER_NODE_TYPES = new _Set([UI_NODE_TYPE.STACK, UI_NODE_TYPE.ROW, UI_
 const MAX_TREE_DEPTH = 12;
 const MAX_TREE_NODES = 256;
 const MAX_CONDITION_DEPTH = 4;
+const MAX_CONDITION_NODES = 256;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
@@ -1459,9 +1495,10 @@ function readStateField(state, fieldPath) {
  *
  * @param {Record<string, unknown>} cond
  * @param {number} [depth=0]
+ * @param {{ count: number }} [budget]
  * @returns {{ ok: boolean, reason?: string }}
  */
-function validateUiCondition(cond, depth = 0) {
+function validateUiCondition(cond, depth = 0, budget = { count: 0 }) {
   if (cond === undefined || cond === null) return { ok: true };
   if (typeof cond !== 'object' || _ArrayIsArray(cond)) {
     return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
@@ -1469,16 +1506,23 @@ function validateUiCondition(cond, depth = 0) {
   if (depth > MAX_CONDITION_DEPTH) {
     return { ok: false, reason: 'ERR_UI_CONDITION_TOO_DEEP' };
   }
+  budget.count += 1;
+  if (budget.count > MAX_CONDITION_NODES) {
+    return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+  }
   const allList = ownProp(cond, 'all');
   if (allList !== undefined) {
     if (!_ArrayIsArray(allList)) {
       return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
     }
+    if (allList.length > MAX_CONDITION_NODES - budget.count) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+    }
     for (let i = 0; i < allList.length; i += 1) {
       if (!_ObjectHasOwn(allList, i)) {
         return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
       }
-      const r = validateUiCondition(allList[i], depth + 1);
+      const r = validateUiCondition(allList[i], depth + 1, budget);
       if (!r.ok) return r;
     }
     return { ok: true };
@@ -1488,11 +1532,14 @@ function validateUiCondition(cond, depth = 0) {
     if (!_ArrayIsArray(anyList)) {
       return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
     }
+    if (anyList.length > MAX_CONDITION_NODES - budget.count) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+    }
     for (let i = 0; i < anyList.length; i += 1) {
       if (!_ObjectHasOwn(anyList, i)) {
         return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
       }
-      const r = validateUiCondition(anyList[i], depth + 1);
+      const r = validateUiCondition(anyList[i], depth + 1, budget);
       if (!r.ok) return r;
     }
     return { ok: true };
@@ -1524,24 +1571,27 @@ function validateUiCondition(cond, depth = 0) {
  * @param {Record<string, unknown>} cond
  * @param {Record<string, unknown>} state
  * @param {number} [depth=0]
+ * @param {{ count: number }} [budget]
  * @returns {boolean}
  */
-function evaluateUiCondition(cond, state, depth = 0) {
+function evaluateUiCondition(cond, state, depth = 0, budget = { count: 0 }) {
   if (cond === undefined || cond === null) return true;
   if (typeof cond !== 'object' || _ArrayIsArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
+  budget.count += 1;
+  if (budget.count > MAX_CONDITION_NODES) return false;
   const allList = ownProp(cond, 'all');
   if (allList !== undefined) {
-    if (!_ArrayIsArray(allList)) return false;
+    if (!_ArrayIsArray(allList) || allList.length > MAX_CONDITION_NODES - budget.count) return false;
     for (let i = 0; i < allList.length; i += 1) {
-      if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, depth + 1)) return false;
+      if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, depth + 1, budget)) return false;
     }
     return true;
   }
   const anyList = ownProp(cond, 'any');
   if (anyList !== undefined) {
-    if (!_ArrayIsArray(anyList)) return false;
+    if (!_ArrayIsArray(anyList) || anyList.length > MAX_CONDITION_NODES - budget.count) return false;
     for (let i = 0; i < anyList.length; i += 1) {
-      if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, depth + 1)) return true;
+      if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, depth + 1, budget)) return true;
     }
     return false;
   }
@@ -1715,11 +1765,15 @@ const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
 const _WeakSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
 // Capture RegExp.prototype.exec directly so shared-realm prototype hooks cannot intercept matches.
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpCtor = RegExp;
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
@@ -1791,6 +1845,14 @@ function validateServiceName(pluginId, serviceName, opts) {
   }
   if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.')) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
+  }
+  if (
+    _RegExpExec(PLUGIN_ID_RE, pluginId) === null ||
+    _StringIndexOf(pluginId, '..') !== -1 ||
+    _StringEndsWith(pluginId, '.') ||
+    _SetHas(FORBIDDEN_KEYS, pluginId)
+  ) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
   if (typeof serviceName !== 'string' || _RegExpExec(SERVICE_NAME_RE, serviceName) === null) {
     return { ok: false, reason: 'ERR_INVALID_SERVICE_NAME' };
@@ -2000,10 +2062,8 @@ function validateServicePermissions(pluginId, servicesPerm) {
   return { ok: true, provide, consume };
 }
 
-module.exports = {
+const serviceBusPolicyExports = {
   WELL_KNOWN_HOST_SERVICES,
-  SERVICE_NAME_RE,
-  ALLOWED_CALLER_RE,
   MAX_PAYLOAD_DEPTH,
   MAX_PAYLOAD_NODES,
   validateServiceName,
@@ -2011,6 +2071,21 @@ module.exports = {
   sanitizeBusPayload,
   validateServicePermissions,
 };
+
+_ObjectDefineProperty(serviceBusPolicyExports, 'SERVICE_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SERVICE_NAME_RE.source, SERVICE_NAME_RE.flags);
+  },
+});
+_ObjectDefineProperty(serviceBusPolicyExports, 'ALLOWED_CALLER_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(ALLOWED_CALLER_RE.source, ALLOWED_CALLER_RE.flags);
+  },
+});
+
+module.exports = serviceBusPolicyExports;
 
   },
   "../../core/net-policy.js": function(module, exports, require) {
@@ -2060,6 +2135,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectEntries = Object.entries;
+const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _Set = Set;
@@ -2081,12 +2157,19 @@ const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 
+const NET_CHANNELS = _ObjectFreeze({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
 const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
 const IPV4_OCTET_RE = /^\d{1,3}$/;
 const IPV6_GROUP_RE = /^[0-9a-f]{1,4}$/;
 
 const MAX_FQDN_LENGTH = 253;
 const MAX_URL_LENGTH = 8192;
+const MAX_NET_POLICY_ARRAY_ITEMS = 256;
+const MAX_NET_HEADER_ENTRIES = 256;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
@@ -2443,8 +2526,9 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xffc0) === 0xfec0) return true;
   // Multicast ff00::/8
   if ((v6[0] & 0xff00) === 0xff00) return true;
-  // Documentation 2001:db8::/32
+  // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
+  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
   return false;
 }
 
@@ -2494,6 +2578,8 @@ function validateNetPermissions(netPerm, opts) {
   if (rawHttpsHosts !== undefined) {
     if (!_ArrayIsArray(rawHttpsHosts)) {
       pushOwnSlot(errors, 'permissions.net.httpsHosts must be an array');
+    } else if (rawHttpsHosts.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+      pushOwnSlot(errors, `permissions.net.httpsHosts exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
     } else {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
@@ -2534,16 +2620,20 @@ function validateNetPermissions(netPerm, opts) {
           errors: ['permissions.net.localLoopback requires trustLevel: "trusted" and Desktop host trust approval'],
         };
       }
-      for (let i = 0; i < rawLocalLoopback.length; i += 1) {
-        const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
-        const parsed = normalizeLoopbackTarget(item);
-        if (!parsed) {
-          pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
-        } else {
-          const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
-          if (!_SetHas(seenLoopback, key)) {
-            _SetAdd(seenLoopback, key);
-            pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+      if (rawLocalLoopback.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+        pushOwnSlot(errors, `permissions.net.localLoopback exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
+      } else {
+        for (let i = 0; i < rawLocalLoopback.length; i += 1) {
+          const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
+          const parsed = normalizeLoopbackTarget(item);
+          if (!parsed) {
+            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+          } else {
+            const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
+            if (!_SetHas(seenLoopback, key)) {
+              _SetAdd(seenLoopback, key);
+              pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+            }
           }
         }
       }
@@ -2583,9 +2673,26 @@ function sanitizeNetHeaders(rawHeaders) {
     }
   }
   if (entries === null) {
-    entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
+    if (_ArrayIsArray(rawHeaders)) {
+      if (rawHeaders.length > MAX_NET_HEADER_ENTRIES) {
+        return clean;
+      }
+      entries = rawHeaders;
+    } else {
+      const objKeys = _ObjectKeys(rawHeaders);
+      const bounded = [];
+      const limit = objKeys.length < MAX_NET_HEADER_ENTRIES ? objKeys.length : MAX_NET_HEADER_ENTRIES;
+      for (let i = 0; i < limit; i += 1) {
+        const k = objKeys[i];
+        if (_ObjectHasOwn(rawHeaders, k)) {
+          pushOwnSlot(bounded, [k, rawHeaders[k]]);
+        }
+      }
+      entries = bounded;
+    }
   }
-  for (let i = 0; i < entries.length; i += 1) {
+  const entryLimit = entries.length < MAX_NET_HEADER_ENTRIES ? entries.length : MAX_NET_HEADER_ENTRIES;
+  for (let i = 0; i < entryLimit; i += 1) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
@@ -2647,7 +2754,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
   const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
   if (!_SetHas(ALLOWED_METHODS, method)) {
-    return { ok: false, reason: `ERR_NET_METHOD_FORBIDDEN:${method}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
 
   const initHeaders = rawInit && _ObjectHasOwn(rawInit, 'headers') ? rawInit.headers : null;
@@ -2674,7 +2781,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     const rawNamedMap = rawPolicy && _ObjectHasOwn(rawPolicy, 'namedLoopbackPorts') ? rawPolicy.namedLoopbackPorts : null;
     const namedMap = rawNamedMap && typeof rawNamedMap === 'object' ? rawNamedMap : {};
     let hasNamedTarget = false;
-    for (let i = 0; i < declared.length; i += 1) {
+    const declaredLimit = declared.length < MAX_NET_POLICY_ARRAY_ITEMS ? declared.length : MAX_NET_POLICY_ARRAY_ITEMS;
+    for (let i = 0; i < declaredLimit; i += 1) {
       if (!_ObjectHasOwn(declared, i)) continue;
       const entry = declared[i];
       if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
@@ -2691,7 +2799,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     }
     const rawDynPorts = rawPolicy && _ObjectHasOwn(rawPolicy, 'dynamicLoopbackPorts') ? rawPolicy.dynamicLoopbackPorts : null;
     if (hasNamedTarget && _ArrayIsArray(rawDynPorts)) {
-      for (let i = 0; i < rawDynPorts.length; i += 1) {
+      const dynLimit = rawDynPorts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawDynPorts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+      for (let i = 0; i < dynLimit; i += 1) {
         if (!_ObjectHasOwn(rawDynPorts, i)) continue;
         const dynPort = _Number(rawDynPorts[i]);
         if (_NumberIsInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
@@ -2700,13 +2809,13 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
       }
     }
     if (!_SetHas(allowedPorts, explicitPort)) {
-      return { ok: false, reason: `ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:${explicitPort}` };
+      return { ok: false, reason: `${CORE_ERROR_CODES.NET_LOOPBACK_PORT_NOT_ALLOWED}:${explicitPort}` };
     }
     // Always normalize localhost / ::1 -> 127.0.0.1 literal, 0 redirects
     const normalizedUrl = `${parsed.protocol}//127.0.0.1:${explicitPort}${parsed.pathname}${parsed.search}`;
     return {
       ok: true,
-      channel: 'localLoopback',
+      channel: NET_CHANNELS.LOCAL_LOOPBACK,
       method,
       url: normalizedUrl,
       hostname: '127.0.0.1',
@@ -2735,18 +2844,19 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const allowSet = new _Set();
   const rawHttpsPolicy = rawPolicy && _ObjectHasOwn(rawPolicy, 'httpsHosts') ? rawPolicy.httpsHosts : null;
   const rawHttpsHosts = _ArrayIsArray(rawHttpsPolicy) ? rawHttpsPolicy : [];
-  for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+  const httpsLimit = rawHttpsHosts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawHttpsHosts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+  for (let i = 0; i < httpsLimit; i += 1) {
     if (!_ObjectHasOwn(rawHttpsHosts, i)) continue;
     const normAllowed = normalizeHostName(rawHttpsHosts[i]);
     if (normAllowed) _SetAdd(allowSet, normAllowed);
   }
   if (!_SetHas(allowSet, rawHost)) {
-    return { ok: false, reason: `ERR_NET_HOST_NOT_ALLOWED:${rawHost}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_HOST_NOT_ALLOWED}:${rawHost}` };
   }
 
   return {
     ok: true,
-    channel: 'https',
+    channel: NET_CHANNELS.HTTPS,
     method,
     url: `https://${rawHost}${parsed.pathname}${parsed.search}`,
     hostname: rawHost,
@@ -2759,10 +2869,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   };
 }
 
-module.exports = {
+const _RegExpCtor = RegExp;
+
+const netPolicyExports = {
   MAX_FQDN_LENGTH,
-  PUBLIC_FQDN_RE,
-  NAMED_LOOPBACK_TARGET_RE,
   MAX_HTTPS_REDIRECTS,
   MAX_LOOPBACK_REDIRECTS,
   FORBIDDEN_INTERNAL_SUFFIXES,
@@ -2776,6 +2886,21 @@ module.exports = {
   sanitizeNetHeaders,
   evaluateNetRequest,
 };
+
+_ObjectDefineProperty(netPolicyExports, 'PUBLIC_FQDN_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(PUBLIC_FQDN_RE.source, PUBLIC_FQDN_RE.flags);
+  },
+});
+_ObjectDefineProperty(netPolicyExports, 'NAMED_LOOPBACK_TARGET_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(NAMED_LOOPBACK_TARGET_RE.source, NAMED_LOOPBACK_TARGET_RE.flags);
+  },
+});
+
+module.exports = netPolicyExports;
 
   },
   "../../core/secrets-policy.js": function(module, exports, require) {
@@ -2818,7 +2943,12 @@ const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyD
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const HEADER_CTRL_RE = /[\r\n\0]/;
-const FORBIDDEN_SECRET_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEY_LIST = _ObjectFreeze(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEYS = new _Set(FORBIDDEN_SECRET_KEY_LIST);
+const MAX_SECRET_SCAN_NODES = 131072;
+const MAX_SECRET_SCAN_KEYS = 262144;
+const _RegExpCtor = RegExp;
+const _ArrayIndexRe = /^(?:0|[1-9]\d*)$/;
 const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
@@ -2997,6 +3127,8 @@ function findPlaintextSecretInObject(data, options) {
   const rawMaxDepth = options && typeof options === 'object' && _ObjectHasOwn(options, 'maxDepth') ? options.maxDepth : 32;
   const depthLimit = _NumberIsInteger(rawMaxDepth) && rawMaxDepth > 0 ? rawMaxDepth : 32;
   const visited = new _Set();
+  let scannedNodes = 0;
+  let scannedKeys = 0;
 
   function walk(node, currentPath, depth) {
     if (node === null || node === undefined) return null;
@@ -3011,29 +3143,34 @@ function findPlaintextSecretInObject(data, options) {
     if (depth > depthLimit) {
       return currentPath || '$';
     }
+    scannedNodes += 1;
+    if (scannedNodes > MAX_SECRET_SCAN_NODES) {
+      return currentPath || '$';
+    }
     _SetAdd(visited, node);
 
-    if (_ArrayIsArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        if (!_ObjectHasOwn(node, i)) continue;
-        const hit = walk(node[i], `${currentPath}[${i}]`, depth + 1);
-        if (hit) return hit;
-      }
-      return null;
-    }
-
+    const isArr = _ArrayIsArray(node);
+    // Use Object.keys for both arrays and objects: skips sparse array holes in O(actual keys)
+    // AND catches non-index enumerable secret properties attached to arrays (e.g., arr.apiKey).
     const keys = _ObjectKeys(node);
+    if (scannedKeys + keys.length > MAX_SECRET_SCAN_KEYS) {
+      return currentPath || '$';
+    }
+    scannedKeys += keys.length;
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
       if (!_ObjectHasOwn(node, k)) continue;
-      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      const isIndexKey = isArr && _RegExpExec(_ArrayIndexRe, k) !== null;
+      const nextPath = isIndexKey ? `${currentPath}[${k}]` : currentPath ? `${currentPath}.${k}` : k;
       const val = node[k];
-      const normKey = normalizeFieldNameForSecretCheck(k);
-      if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
-        if (typeof val === 'string') {
-          const trimmed = _StringTrim(val);
-          if (trimmed && !isSentinelMaskValue(trimmed)) {
-            return nextPath;
+      if (!isIndexKey) {
+        const normKey = normalizeFieldNameForSecretCheck(k);
+        if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
+          if (typeof val === 'string') {
+            const trimmed = _StringTrim(val);
+            if (trimmed && !isSentinelMaskValue(trimmed)) {
+              return nextPath;
+            }
           }
         }
       }
@@ -3341,10 +3478,8 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   return { ok: true, reason: null, headers, injectedHeaderNames };
 }
 
-module.exports = {
-  SECRET_KEY_RE,
-  HEADER_NAME_RE,
-  FORBIDDEN_SECRET_KEYS,
+const secretsPolicyExports = {
+  FORBIDDEN_SECRET_KEYS: FORBIDDEN_SECRET_KEY_LIST,
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
   DEFAULT_MAX_SECRET_BYTES,
@@ -3353,7 +3488,7 @@ module.exports = {
   MAX_SINGLE_SECRET_VALUE_BYTES,
   MAX_SECRET_HEADERS_PER_REQUEST,
   SENSITIVE_REDIRECT_STRIP_HEADERS,
-  NORMALIZED_SECRET_FIELD_SET,
+  NORMALIZED_SECRET_FIELD_LIST,
   findPlaintextSecretInObject,
   utf8ByteLength,
   validateSecretKey,
@@ -3362,6 +3497,21 @@ module.exports = {
   normalizeSecretHeadersSpec,
   resolveSecretHeaders,
 };
+
+_ObjectDefineProperty(secretsPolicyExports, 'SECRET_KEY_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SECRET_KEY_RE.source, SECRET_KEY_RE.flags);
+  },
+});
+_ObjectDefineProperty(secretsPolicyExports, 'HEADER_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(HEADER_NAME_RE.source, HEADER_NAME_RE.flags);
+  },
+});
+
+module.exports = secretsPolicyExports;
 
   },
   "../../core/diagnostic-normalizer.js": function(module, exports, require) {
@@ -3409,6 +3559,7 @@ const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringToUpperCase = Function.prototype.call.bind(String.prototype.toUpperCase);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpCtor = RegExp;
 
 const STRICT_DIAGNOSTIC_CODE_RE = /^ERR_[A-Z][A-Z0-9_]{1,59}$/;
 const STRICT_HTTP_DIAGNOSTIC_CODE_RE = /^ERR_(?:(?:REMOTE_BRIDGE|REMOTE|NET|HOST_REFRESH|UPDATE|GITHUB|MCP)_)?HTTP_[1-5][0-9]{2}$/;
@@ -3522,29 +3673,29 @@ EXACT_CODE_CATALOG.ERR_NET_RESPONSE_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK
 EXACT_CODE_CATALOG.ERR_NET_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Network request could not be completed.');
 EXACT_CODE_CATALOG.ERR_NET_NOT_DECLARED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Network permission is not declared in the addon manifest.');
 EXACT_CODE_CATALOG.ERR_NET_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host network broker is unavailable.');
-EXACT_CODE_CATALOG.ERR_NET_HOST_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is blocked by host security policy.');
-EXACT_CODE_CATALOG.ERR_NET_HOST_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is not in the addon allowlist.');
-EXACT_CODE_CATALOG.ERR_NET_METHOD_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP method is not allowed by host network policy.');
-EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is not allowed by the addon manifest.');
-EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_NOT_SUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Loopback network access is not supported on this host surface.');
-EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is outside the permitted non-privileged range.');
-EXACT_CODE_CATALOG.ERR_NET_SCHEME_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'URL scheme is not allowed by host network policy.');
-EXACT_CODE_CATALOG.ERR_NET_HTTPS_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'HTTPS is required for public network requests.');
-EXACT_CODE_CATALOG.ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Only standard HTTPS port 443 is permitted for public requests.');
-EXACT_CODE_CATALOG.ERR_NET_URL_TOO_LONG = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL exceeded the maximum allowed length.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_HOST_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is blocked by host security policy.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_HOST_NOT_ALLOWED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is not in the addon allowlist.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_METHOD_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP method is not allowed by host network policy.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_LOOPBACK_PORT_NOT_ALLOWED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is not allowed by the addon manifest.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Loopback network access is not supported on this host surface.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_LOOPBACK_PORT_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is outside the permitted non-privileged range.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_SCHEME_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'URL scheme is not allowed by host network policy.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_HTTPS_REQUIRED] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'HTTPS is required for public network requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Only standard HTTPS port 443 is permitted for public requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_TOO_LONG] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL exceeded the maximum allowed length.');
 EXACT_CODE_CATALOG.ERR_NET_REDIRECT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP redirect target was blocked by host policy.');
 EXACT_CODE_CATALOG.ERR_NET_REDIRECT_LIMIT = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, false, 'Maximum number of HTTP redirects exceeded.');
 EXACT_CODE_CATALOG.ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Cross-origin redirect with sensitive headers was blocked.');
-EXACT_CODE_CATALOG.ERR_NET_INVALID_URL = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL failed strict host URL validation.');
-EXACT_CODE_CATALOG.ERR_NET_URL_SYNTAX_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL contains forbidden syntax or control characters.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_INVALID_URL] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL failed strict host URL validation.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL contains forbidden syntax or control characters.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN] = makeMeta(
   DIAGNOSTIC_CATEGORY.VALIDATION,
   false,
   'Embedded credentials in URLs are not allowed.'
 );
 EXACT_CODE_CATALOG.ERR_NET_URL_USERINFO_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Embedded credentials in URLs are not allowed.');
-EXACT_CODE_CATALOG.ERR_NET_URL_FRAGMENT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'URL fragments are not allowed in brokered requests.');
-EXACT_CODE_CATALOG.ERR_NET_URL_MATRIX_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Matrix path parameters are not allowed in brokered requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_FRAGMENT_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'URL fragments are not allowed in brokered requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_URL_MATRIX_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Matrix path parameters are not allowed in brokered requests.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_NOT_FOUND] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, false, 'The requested host file or path was not found.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_PERMISSION_DENIED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Host filesystem permission denied.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_ALREADY_EXISTS] = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, false, 'Target host file or directory already exists.');
@@ -3636,6 +3787,10 @@ EXACT_CODE_CATALOG.ERR_PERMISSION_DENIED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSI
 EXACT_CODE_CATALOG.ERR_CONFLICT = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Resource conflict occurred.');
 EXACT_CODE_CATALOG.ERR_INVALID_REQUEST = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request parameters are invalid.');
 EXACT_CODE_CATALOG.ERR_SERVICE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Service is temporarily unavailable.');
+EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_CIRCULAR = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a circular reference.');
+EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_NON_SERIALIZABLE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a non-serializable value.');
+EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_TOO_DEEP = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload exceeds the maximum nesting depth.');
+EXACT_CODE_CATALOG.ERR_UI_CONDITION_TOO_COMPLEX = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Declarative UI condition exceeds the maximum node budget.');
 EXACT_CODE_CATALOG.ERR_UNKNOWN = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
 
 const SYS_ERR_CODE_MAP = _ObjectCreate(null);
@@ -4116,9 +4271,8 @@ function normalizeSafeReasonCode(rawReason, fallbackCode = DEFAULT_FALLBACK_CODE
   return extracted || safeFallback;
 }
 
-module.exports = {
+const diagnosticNormalizerExports = {
   DIAGNOSTIC_CATEGORIES,
-  STRICT_DIAGNOSTIC_CODE_RE,
   DEFAULT_FALLBACK_CODE,
   DEFAULT_MAX_SUMMARY_LENGTH,
   isStrictDiagnosticCode,
@@ -4129,6 +4283,15 @@ module.exports = {
   deepFreezeDiagnostic,
   normalizeSafeReasonCode,
 };
+
+_ObjectDefineProperty(diagnosticNormalizerExports, 'STRICT_DIAGNOSTIC_CODE_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(STRICT_DIAGNOSTIC_CODE_RE.source, STRICT_DIAGNOSTIC_CODE_RE.flags);
+  },
+});
+
+module.exports = diagnosticNormalizerExports;
 
   },
   "../../core/text-redactor.js": function(module, exports, require) {
@@ -4225,8 +4388,8 @@ const HEADER_SECRET_RE =
   /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]+)/gi;
 const QUERY_SECRET_RE =
   /([?&]|%3[fF]|%26)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|session[_-]?id|token|secret|password|passwd|pwd|authorization|auth|signature|sig|key)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26))+)/gi;
-const KV_QUOTED_RE =
-  /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)')([ \t]*[:=][ \t]*)("[^"\r\n]+"|'[^'\r\n]+')/gi;
+const KV_QUOTED_KEY_PREFIX_RE =
+  /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)'|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token))([ \t]*[:=][ \t]*)(["'])/gi;
 const KV_UNQUOTED_RE =
   /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\][^\s&;,"'<>}\])]*|[^\s&;,"'<>}\])]{4,})/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/g;
@@ -4360,6 +4523,56 @@ function redactUrlUserinfoLinear(text) {
   return out;
 }
 
+function redactQuotedKvLinear(text) {
+  KV_QUOTED_KEY_PREFIX_RE.lastIndex = 0;
+  let out = '';
+  let lastIdx = 0;
+  let match = _RegExpExec(KV_QUOTED_KEY_PREFIX_RE, text);
+  while (match !== null) {
+    const start = match.index;
+    const prefixEnd = start + match[0].length;
+    const quoteChar = match[3];
+    const quoteCode = _StringCharCodeAt(quoteChar, 0);
+    let closeIdx = -1;
+    for (let i = prefixEnd; i < text.length; i += 1) {
+      const ch = _StringCharCodeAt(text, i);
+      if (ch === 0x0a || ch === 0x0d) {
+        break;
+      }
+      if (ch === 0x5c) {
+        // Backslash escape: skip the escaped character (e.g., \" or \' or \\) in O(1)
+        i += 1;
+        continue;
+      }
+      if (ch === quoteCode) {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx > prefixEnd) {
+      const inner = _StringSlice(text, prefixEnd, closeIdx);
+      if (!isSentinelValue(inner)) {
+        if (start > lastIdx) {
+          out += _StringSlice(text, lastIdx, start);
+        }
+        out += `${match[1]}${match[2]}${quoteChar}${REDACTED_MARKER}${quoteChar}`;
+        lastIdx = closeIdx + 1;
+      }
+      KV_QUOTED_KEY_PREFIX_RE.lastIndex = closeIdx + 1;
+    } else if (closeIdx === prefixEnd) {
+      KV_QUOTED_KEY_PREFIX_RE.lastIndex = closeIdx + 1;
+    } else {
+      KV_QUOTED_KEY_PREFIX_RE.lastIndex = prefixEnd;
+    }
+    match = _RegExpExec(KV_QUOTED_KEY_PREFIX_RE, text);
+  }
+  if (lastIdx === 0) return text;
+  if (lastIdx < text.length) {
+    out += _StringSlice(text, lastIdx);
+  }
+  return out;
+}
+
 /**
  * Best-effort strict O(N) linear-time redactor for diagnostic text (`ctx.security.redactText`).
  * Preserves `'REDACTED'`, `'[REDACTED]'`, and bullet mask sentinel idempotency.
@@ -4401,13 +4614,7 @@ function redactSensitiveText(input) {
     return isSentinelValue(m[3]) ? m[0] : `${m[1]}${m[2]}=${REDACTED_MARKER}`;
   });
 
-  text = replaceWithRegexLinear(text, KV_QUOTED_RE, (m) => {
-    const quotedVal = m[3];
-    const quoteChar = _StringSlice(quotedVal, 0, 1);
-    const inner = _StringSlice(quotedVal, 1, quotedVal.length - 1);
-    if (isSentinelValue(inner)) return m[0];
-    return `${m[1]}${m[2]}${quoteChar}${REDACTED_MARKER}${quoteChar}`;
-  });
+  text = redactQuotedKvLinear(text);
 
   text = replaceWithRegexLinear(text, KV_UNQUOTED_RE, (m) => {
     return isSentinelValue(m[2]) ? m[0] : `${m[1]}=${REDACTED_MARKER}`;
@@ -6357,12 +6564,24 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     const slotShadow = Boolean(getOwn(slotDef, 'shadow'));
     const optShadow = getOwn(opts, 'shadow');
     const trustLevel = getOwn(pluginMeta, 'trustLevel');
+    const isTrusted = trustLevel === TRUST_LEVELS.TRUSTED;
+    if (slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM && !isTrusted) {
+      throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+    }
+    if (!isTrusted && optShadow === false) {
+      throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+    }
     const useShadow =
       slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM
         ? false
-        : typeof optShadow === 'boolean' && (optShadow === true || trustLevel === TRUST_LEVELS.TRUSTED || !slotShadow)
-          ? optShadow
-          : slotShadow;
+        : !isTrusted
+          ? true
+          : typeof optShadow === 'boolean' && (optShadow === true || !slotShadow)
+            ? optShadow
+            : slotShadow;
+    if (!isTrusted && !useShadow) {
+      throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+    }
 
     const rawTag = getOwn(opts, 'tagName');
     const requestedTag = typeof rawTag === 'string' ? _StringToLowerCase(rawTag) : 'div';
@@ -8151,16 +8370,19 @@ const DARK_TOKENS = _ObjectFreeze({
   '--ag-accent-fg': '#082f49',
   '--ag-accent-subtle': 'rgba(56, 189, 248, 0.14)',
   '--ag-primary': '#2563eb',
-  '--ag-primary-hover': '#3b82f6',
+  '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
   '--ag-focus-ring': 'rgba(59, 130, 246, 0.32)',
   '--ag-scrollbar-thumb': 'rgba(148, 163, 184, 0.28)',
   '--ag-scrollbar-thumb-hover': 'rgba(148, 163, 184, 0.46)',
-  '--ag-danger': '#ef4444',
+  '--ag-danger': '#f87171',
+  '--ag-danger-solid': '#b91c1c',
+  '--ag-danger-fg': '#ffffff',
   '--ag-danger-subtle': 'rgba(239, 68, 68, 0.14)',
   '--ag-success': '#4ade80',
   '--ag-success-subtle': 'rgba(74, 222, 128, 0.14)',
   '--ag-warning': '#fbbf24',
+  '--ag-warning-hover-fg': '#0f172a',
   '--ag-warning-subtle': 'rgba(251, 191, 36, 0.14)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 20px 48px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.06)',
@@ -8188,11 +8410,14 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-focus-ring': 'rgba(37, 99, 235, 0.24)',
   '--ag-scrollbar-thumb': 'rgba(100, 116, 139, 0.3)',
   '--ag-scrollbar-thumb-hover': 'rgba(100, 116, 139, 0.5)',
-  '--ag-danger': '#dc2626',
+  '--ag-danger': '#b91c1c',
+  '--ag-danger-solid': '#b91c1c',
+  '--ag-danger-fg': '#ffffff',
   '--ag-danger-subtle': 'rgba(220, 38, 38, 0.1)',
-  '--ag-success': '#15803d',
+  '--ag-success': '#166534',
   '--ag-success-subtle': 'rgba(21, 128, 61, 0.1)',
-  '--ag-warning': '#b45309',
+  '--ag-warning': '#92400e',
+  '--ag-warning-hover-fg': '#ffffff',
   '--ag-warning-subtle': 'rgba(180, 83, 9, 0.1)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 16px 40px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06)',
@@ -8820,17 +9045,17 @@ const SCHEMA_UI_CSS = `
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .ag-btn[data-variant="primary"]:hover:not(:disabled) {
-  background: var(--ag-primary-hover, #3b82f6);
+  background: var(--ag-primary-hover, #1d4ed8);
   border-color: transparent;
 }
 .ag-btn[data-variant="danger"] {
   background: rgba(239, 68, 68, 0.14);
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
   border-color: rgba(239, 68, 68, 0.34);
 }
 .ag-btn[data-variant="danger"]:hover:not(:disabled) {
-  background: var(--ag-danger, #ef4444);
-  color: #ffffff;
+  background: var(--ag-danger-solid, #b91c1c);
+  color: var(--ag-danger-fg, #ffffff);
   border-color: transparent;
 }
 .ag-btn[data-variant="warning"] {
@@ -8840,7 +9065,7 @@ const SCHEMA_UI_CSS = `
 }
 .ag-btn[data-variant="warning"]:hover:not(:disabled) {
   background: var(--ag-warning, #fbbf24);
-  color: #ffffff;
+  color: var(--ag-warning-hover-fg, #0f172a);
   border-color: transparent;
 }
 .ag-btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -9364,25 +9589,25 @@ function createSchemaUiController(doc, containerEl, {
     const val = node.field ? readStateField(currentState, node.field) : node.value;
 
     switch (node.type) {
-      case 'heading':
-      case 'text':
-      case 'badge':
-      case 'alert':
+      case UI_NODE_TYPE.HEADING:
+      case UI_NODE_TYPE.TEXT:
+      case UI_NODE_TYPE.BADGE:
+      case UI_NODE_TYPE.ALERT:
         ref.wrapperEl.textContent = String(node.text !== undefined ? node.text : node.label || '');
         if (node.variant) ref.wrapperEl.setAttribute('data-variant', String(node.variant));
         if (node.tone) ref.wrapperEl.setAttribute('data-tone', String(node.tone));
         return true;
-      case 'button':
+      case UI_NODE_TYPE.BUTTON:
         ref.controlEl.textContent = String(node.label || node.text || 'Action');
         if (node.variant) ref.controlEl.setAttribute('data-variant', String(node.variant));
         else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         return true;
-      case 'toggle':
+      case UI_NODE_TYPE.TOGGLE:
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl) ref.controlEl.checked = Boolean(val);
         return true;
-      case 'input':
-      case 'textarea': {
+      case UI_NODE_TYPE.INPUT:
+      case UI_NODE_TYPE.TEXTAREA: {
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         const activeEl =
           ref.controlEl &&
@@ -9397,14 +9622,14 @@ function createSchemaUiController(doc, containerEl, {
         if (node.placeholder !== undefined && ref.controlEl) {
           ref.controlEl.setAttribute('placeholder', String(node.placeholder));
         }
-        if (ref.controlEl && node.type === 'input') {
+        if (ref.controlEl && node.type === UI_NODE_TYPE.INPUT) {
           if (node.inputMode) ref.controlEl.setAttribute('inputmode', String(node.inputMode));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('inputmode');
         }
         syncFieldErrorEl(ref.wrapperEl, ref, node.error);
         return true;
       }
-      case 'select':
+      case UI_NODE_TYPE.SELECT:
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl) {
           // Rebuild options only when changed
@@ -9424,11 +9649,11 @@ function createSchemaUiController(doc, containerEl, {
           if (val !== undefined && val !== null) ref.controlEl.value = String(val);
         }
         return true;
-      case 'segmented':
-      case 'tabs': {
+      case UI_NODE_TYPE.SEGMENTED:
+      case UI_NODE_TYPE.TABS: {
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl) {
-          const isTabs = node.type === 'tabs';
+          const isTabs = node.type === UI_NODE_TYPE.TABS;
           const btnCfg = isTabs
             ? { btnClass: 'ag-tab-btn', valueAttr: 'data-ag-tab-value', activeAttr: 'aria-selected', role: 'tab' }
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
@@ -9451,7 +9676,7 @@ function createSchemaUiController(doc, containerEl, {
         }
         return true;
       }
-      case 'slider':
+      case UI_NODE_TYPE.SLIDER:
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl && val !== undefined && val !== null) {
           ref.controlEl.value = String(val);
@@ -9467,12 +9692,12 @@ function createSchemaUiController(doc, containerEl, {
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         }
         return true;
-      case 'section':
+      case UI_NODE_TYPE.SECTION:
         if (ref.labelEl && node.title !== undefined) {
           ref.labelEl.textContent = String(node.title);
         }
         return true;
-      case 'list': {
+      case UI_NODE_TYPE.LIST: {
         const listSig = JSON.stringify(node.items || []);
         if (ref.optSig !== listSig && ref.wrapperEl) {
           populateListItems(ref.wrapperEl, node.items);
@@ -9495,19 +9720,19 @@ function createSchemaUiController(doc, containerEl, {
     const stateVal = node.field ? readStateField(currentState, node.field) : node.value;
 
     switch (node.type) {
-      case 'stack': {
+      case UI_NODE_TYPE.STACK: {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-stack';
         childrenMountEl = wrapperEl;
         break;
       }
-      case 'row': {
+      case UI_NODE_TYPE.ROW: {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-row';
         childrenMountEl = wrapperEl;
         break;
       }
-      case 'section': {
+      case UI_NODE_TYPE.SECTION: {
         wrapperEl = doc.createElement('section');
         wrapperEl.className = 'ag-section';
         if (node.title) {
@@ -9519,33 +9744,33 @@ function createSchemaUiController(doc, containerEl, {
         childrenMountEl = wrapperEl;
         break;
       }
-      case 'heading': {
+      case UI_NODE_TYPE.HEADING: {
         const level = Number.isInteger(node.level) && node.level >= 1 && node.level <= 6 ? node.level : 3;
         wrapperEl = doc.createElement(`h${level}`);
         wrapperEl.className = 'ag-heading';
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'text': {
+      case UI_NODE_TYPE.TEXT: {
         wrapperEl = doc.createElement('p');
         wrapperEl.className = 'ag-text';
         if (node.tone) wrapperEl.setAttribute('data-tone', String(node.tone));
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'badge': {
+      case UI_NODE_TYPE.BADGE: {
         wrapperEl = doc.createElement('span');
         wrapperEl.className = 'ag-badge';
         if (node.variant) wrapperEl.setAttribute('data-variant', String(node.variant));
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'divider': {
+      case UI_NODE_TYPE.DIVIDER: {
         wrapperEl = doc.createElement('hr');
         wrapperEl.className = 'ag-divider';
         break;
       }
-      case 'alert': {
+      case UI_NODE_TYPE.ALERT: {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-alert';
         wrapperEl.setAttribute('role', 'status');
@@ -9553,7 +9778,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'button': {
+      case UI_NODE_TYPE.BUTTON: {
         controlEl = doc.createElement('button');
         controlEl.type = 'button';
         controlEl.className = 'ag-btn';
@@ -9566,7 +9791,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl = controlEl;
         break;
       }
-      case 'toggle': {
+      case UI_NODE_TYPE.TOGGLE: {
         wrapperEl = doc.createElement('label');
         wrapperEl.className = 'ag-toggle-row';
         labelEl = doc.createElement('span');
@@ -9583,7 +9808,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'input': {
+      case UI_NODE_TYPE.INPUT: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
@@ -9612,7 +9837,7 @@ function createSchemaUiController(doc, containerEl, {
         }
         break;
       }
-      case 'textarea': {
+      case UI_NODE_TYPE.TEXTAREA: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
@@ -9632,7 +9857,7 @@ function createSchemaUiController(doc, containerEl, {
         }
         break;
       }
-      case 'select': {
+      case UI_NODE_TYPE.SELECT: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('select');
         controlEl.className = 'ag-select';
@@ -9653,9 +9878,9 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'segmented':
-      case 'tabs': {
-        const isTabs = node.type === 'tabs';
+      case UI_NODE_TYPE.SEGMENTED:
+      case UI_NODE_TYPE.TABS: {
+        const isTabs = node.type === UI_NODE_TYPE.TABS;
         ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('div');
         controlEl.className = isTabs ? 'ag-tabs' : 'ag-segmented';
@@ -9673,7 +9898,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'slider': {
+      case UI_NODE_TYPE.SLIDER: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
@@ -9699,7 +9924,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'list': {
+      case UI_NODE_TYPE.LIST: {
         wrapperEl = doc.createElement('ul');
         wrapperEl.className = 'ag-list';
         populateListItems(wrapperEl, node.items);
@@ -10688,11 +10913,36 @@ function createToastAndDialogManager(
     }
   }
 
+  function dispose() {
+    for (const pluginId of Array.from(toastsByPlugin.keys())) {
+      disposePlugin(pluginId);
+    }
+    for (const pluginId of Array.from(dialogsByPlugin.keys())) {
+      disposePlugin(pluginId);
+    }
+    if (typeof unsubToastTheme === 'function') {
+      try {
+        unsubToastTheme();
+      } catch (_e) {}
+      unsubToastTheme = null;
+    }
+    if (toastHostEl && toastHostEl.parentNode) {
+      try {
+        toastHostEl.parentNode.removeChild(toastHostEl);
+      } catch (_e) {}
+    }
+    toastHostEl = null;
+    toastShadowRoot = null;
+    toastStyleEl = null;
+    toastListEl = null;
+  }
+
   return Object.freeze({
     showToast,
     confirm,
     prompt,
     disposePlugin,
+    dispose,
   });
 }
 
@@ -13269,6 +13519,30 @@ function createStatusItemRegistry(
     renderFallbackItems();
   }
 
+  function dispose() {
+    const pluginIds = new Set();
+    for (const rec of itemsByKey.values()) {
+      if (rec && typeof rec.pluginId === 'string') pluginIds.add(rec.pluginId);
+    }
+    for (const pluginId of pluginIds) {
+      disposePlugin(pluginId);
+    }
+    if (typeof unsubFallbackTheme === 'function') {
+      try {
+        unsubFallbackTheme();
+      } catch (_e) {}
+      unsubFallbackTheme = null;
+    }
+    if (fallbackHostEl && fallbackHostEl.parentNode) {
+      try {
+        fallbackHostEl.parentNode.removeChild(fallbackHostEl);
+      } catch (_e) {}
+    }
+    fallbackHostEl = null;
+    fallbackBarEl = null;
+    fallbackStyleEl = null;
+  }
+
   return _ObjectFreeze({
     registerStatusItem,
     listStatusItems,
@@ -13276,6 +13550,7 @@ function createStatusItemRegistry(
     syncDelegation,
     isDelegated: () => !!getDelegatedService(),
     disposePlugin,
+    dispose,
   });
 }
 
@@ -14515,7 +14790,7 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const { HOST_VERSION } = require('../shared/constants');
-const { HOST_SURFACES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES } = require('../../core/domain-enums');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -14908,10 +15183,10 @@ function createAddonContextV3({
 
   const hasNetHttps = !!(
     (_ArrayIsArray(netHttpsHosts) && netHttpsHosts.length > 0) ||
-      (netUserApprovedHttps && (surface === 'remote-web' || effectiveTrustLevel === 'trusted'))
+      (netUserApprovedHttps && (surface === HOST_SURFACES.REMOTE_WEB || effectiveTrustLevel === TRUST_LEVELS.TRUSTED))
   );
   const supportsRemoteHostBridge = !!(
-    surface === 'remote-web' && hostBridge && typeof hostBridge.getRemoteBridgeStatus === 'function'
+    surface === HOST_SURFACES.REMOTE_WEB && hostBridge && typeof hostBridge.getRemoteBridgeStatus === 'function'
   );
   const isRemoteHostBridgeConnected = () => {
     if (!supportsRemoteHostBridge) return false;
@@ -14923,11 +15198,11 @@ function createAddonContextV3({
     }
   };
   const hasDeclaredTrustedLoopback = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       _ArrayIsArray(netLocalLoopback) &&
       netLocalLoopback.length > 0
   );
-  const hasDesktopLoopback = !!(surface === 'desktop' && hasDeclaredTrustedLoopback);
+  const hasDesktopLoopback = !!(surface === HOST_SURFACES.DESKTOP && hasDeclaredTrustedLoopback);
   const hasRemoteLoopbackViaBridge = !!(supportsRemoteHostBridge && hasDeclaredTrustedLoopback);
   const hasNetCapability = !!(
     (hasNetHttps || hasDesktopLoopback || hasRemoteLoopbackViaBridge) &&
@@ -14935,7 +15210,7 @@ function createAddonContextV3({
       typeof hostBridge.netFetch === 'function'
   );
   const hasSecretsCapability = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       secretsPerm &&
       hostBridge &&
       typeof hostBridge.secretsSet === 'function' &&
@@ -14950,13 +15225,13 @@ function createAddonContextV3({
   );
   const getSecretsPersistenceMode = () => {
     if (!hasSecretsCapability) return 'none';
-    if (surface === 'remote-web') {
+    if (surface === HOST_SURFACES.REMOTE_WEB) {
       return isRemoteHostBridgeConnected() ? 'remote-bridge' : 'session-memory';
     }
     return 'os-encrypted';
   };
   const hasDocumentTransform = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       (getOwn(pluginMeta, 'hasDocumentTransformSlot') || getOwn(domPerm, 'documentTransform') === true)
   );
   const hasDomCapability = !!(
@@ -15412,7 +15687,7 @@ function createAddonContextV3({
 
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
-    surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
+    surface: surface === HOST_SURFACES.REMOTE_WEB ? HOST_SURFACES.REMOTE_WEB : HOST_SURFACES.DESKTOP,
     hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION,
     get layoutMode() {
       return detectLayoutMode(win);
@@ -15815,7 +16090,7 @@ function createAddonContextV3({
     },
   });
 
-  const isDesktopSurface = surface === 'desktop';
+  const isDesktopSurface = surface === HOST_SURFACES.DESKTOP;
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
   const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION;
   const updates = _ObjectFreeze({
@@ -16485,8 +16760,26 @@ module.exports = {
 
 const _Error = Error;
 const _Number = Number;
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ReflectApply = Reflect.apply;
+
+function defineSafeDataProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
+
+function getOwnFunction(obj, key) {
+  if (!_ObjectHasOwn(obj, key)) return null;
+  const val = obj[key];
+  return typeof val === 'function' ? val : null;
+}
 
 const HOST_BRIDGE_PORT_REQUIRED_METHODS = _ObjectFreeze([
   'setPortalClaim',
@@ -16540,323 +16833,80 @@ const HOST_BRIDGE_PORT_OPTIONAL_METHODS = _ObjectFreeze([
   'getStoragePersistenceMode',
 ]);
 
+/**
+ * Checks whether `candidate` implements the required `HostBridgePort` methods as own properties.
+ *
+ * @param {unknown} candidate
+ * @returns {boolean}
+ */
 function isValidHostBridgePort(candidate) {
   if (!candidate || typeof candidate !== 'object') return false;
   for (let i = 0; i < HOST_BRIDGE_PORT_REQUIRED_METHODS.length; i += 1) {
-    if (typeof candidate[HOST_BRIDGE_PORT_REQUIRED_METHODS[i]] !== 'function') {
+    if (!getOwnFunction(candidate, HOST_BRIDGE_PORT_REQUIRED_METHODS[i])) {
       return false;
     }
   }
   return true;
 }
 
+/**
+ * Wraps a host bridge candidate into a frozen null-prototype proxy whose own methods are
+ * defined via `Object.defineProperty` and resolved strictly via own properties (`Object.hasOwn`).
+ *
+ * @param {Record<string, unknown>} candidate
+ * @returns {Readonly<Record<string, unknown>>}
+ */
 function wrapHostBridgePort(candidate) {
   if (!candidate || typeof candidate !== 'object') {
     throw new _Error('ERR_INVALID_HOST_BRIDGE_PORT');
   }
   for (let i = 0; i < HOST_BRIDGE_PORT_REQUIRED_METHODS.length; i += 1) {
     const name = HOST_BRIDGE_PORT_REQUIRED_METHODS[i];
-    if (typeof candidate[name] !== 'function') {
+    if (!getOwnFunction(candidate, name)) {
       throw new _Error(`ERR_HOST_BRIDGE_PORT_MISSING_METHOD:${name}`);
     }
   }
 
-  const docGenId = _Number(candidate.docGenId) || 0;
-  const profileId = typeof candidate.profileId === 'string' && candidate.profileId ? candidate.profileId : null;
-  const fnSetPortalClaim = candidate.setPortalClaim;
-  const fnSaveSettings = candidate.saveSettings;
-  const fnReportError = candidate.reportError;
-  const fnPing = candidate.ping;
-  const fnReadConfigScope = typeof candidate.readConfigScope === 'function' ? candidate.readConfigScope : null;
-  const fnWriteConfigScope = typeof candidate.writeConfigScope === 'function' ? candidate.writeConfigScope : null;
-  const fnRefreshConfigScope = typeof candidate.refreshConfigScope === 'function' ? candidate.refreshConfigScope : null;
-  const fnInvokeConfigAction = typeof candidate.invokeConfigAction === 'function' ? candidate.invokeConfigAction : null;
-  const fnListConfigBackups = typeof candidate.listConfigBackups === 'function' ? candidate.listConfigBackups : null;
-  const fnRestoreConfigBackup = typeof candidate.restoreConfigBackup === 'function' ? candidate.restoreConfigBackup : null;
-  const fnGetHostAdminState = typeof candidate.getHostAdminState === 'function' ? candidate.getHostAdminState : null;
-  const fnSetRemoteAddonPreference =
-    typeof candidate.setRemoteAddonPreference === 'function' ? candidate.setRemoteAddonPreference : null;
-  const fnSetHostLocale = typeof candidate.setHostLocale === 'function' ? candidate.setHostLocale : null;
-  const fnConfigureRemoteBridge =
-    typeof candidate.configureRemoteBridge === 'function' ? candidate.configureRemoteBridge : null;
-  const fnRotateRemoteBridgeToken =
-    typeof candidate.rotateRemoteBridgeToken === 'function' ? candidate.rotateRemoteBridgeToken : null;
-  const fnCopyRemotePairingCode =
-    typeof candidate.copyRemotePairingCode === 'function' ? candidate.copyRemotePairingCode : null;
-  const fnCopyRemoteBundleUpdateUrl =
-    typeof candidate.copyRemoteBundleUpdateUrl === 'function' ? candidate.copyRemoteBundleUpdateUrl : null;
-  const fnRebuildRemoteBundle =
-    typeof candidate.rebuildRemoteBundle === 'function' ? candidate.rebuildRemoteBundle : null;
-  const fnApproveAddonTrust =
-    typeof candidate.approveAddonTrust === 'function' ? candidate.approveAddonTrust : null;
-  const fnRevokeAddonTrust =
-    typeof candidate.revokeAddonTrust === 'function' ? candidate.revokeAddonTrust : null;
-  const fnInstallAddonFromGitHub =
-    typeof candidate.installAddonFromGitHub === 'function' ? candidate.installAddonFromGitHub : null;
-  const fnCheckHostUpdates =
-    typeof candidate.checkHostUpdates === 'function' ? candidate.checkHostUpdates : null;
-  const fnApplyHostUpdate =
-    typeof candidate.applyHostUpdate === 'function' ? candidate.applyHostUpdate : null;
-  const fnApplyPluginUpdate =
-    typeof candidate.applyPluginUpdate === 'function' ? candidate.applyPluginUpdate : null;
-  const fnBindPluginUpdateSource =
-    typeof candidate.bindPluginUpdateSource === 'function' ? candidate.bindPluginUpdateSource : null;
-  const fnUpdateTrustedSources =
-    typeof candidate.updateTrustedSources === 'function' ? candidate.updateTrustedSources : null;
-  const fnGetPluginUpdateStatus =
-    typeof candidate.getPluginUpdateStatus === 'function' ? candidate.getPluginUpdateStatus : null;
-  const fnCheckPluginUpdate =
-    typeof candidate.checkPluginUpdate === 'function' ? candidate.checkPluginUpdate : null;
-  const fnRequestPluginUpdate =
-    typeof candidate.requestPluginUpdate === 'function' ? candidate.requestPluginUpdate : null;
-  const fnGetRemoteBridgeStatus =
-    typeof candidate.getRemoteBridgeStatus === 'function' ? candidate.getRemoteBridgeStatus : null;
-  const fnNetFetch = typeof candidate.netFetch === 'function' ? candidate.netFetch : null;
-  const fnAbortNetFetch = typeof candidate.abortNetFetch === 'function' ? candidate.abortNetFetch : null;
-  const fnResolveNetPort = typeof candidate.resolveNetPort === 'function' ? candidate.resolveNetPort : null;
-  const fnAllocateNetPort = typeof candidate.allocateNetPort === 'function' ? candidate.allocateNetPort : null;
-  const fnReleaseNetPort = typeof candidate.releaseNetPort === 'function' ? candidate.releaseNetPort : null;
-  const fnListNetPorts = typeof candidate.listNetPorts === 'function' ? candidate.listNetPorts : null;
-  const fnWriteClipboardText = typeof candidate.writeClipboardText === 'function' ? candidate.writeClipboardText : null;
-  const fnOpenExternal = typeof candidate.openExternal === 'function' ? candidate.openExternal : null;
-  const fnSecretsSet = typeof candidate.secretsSet === 'function' ? candidate.secretsSet : null;
-  const fnSecretsGet = typeof candidate.secretsGet === 'function' ? candidate.secretsGet : null;
-  const fnSecretsHas = typeof candidate.secretsHas === 'function' ? candidate.secretsHas : null;
-  const fnSecretsDelete = typeof candidate.secretsDelete === 'function' ? candidate.secretsDelete : null;
-  const fnSecretsList = typeof candidate.secretsList === 'function' ? candidate.secretsList : null;
-  const fnReadPluginStorage = typeof candidate.readPluginStorage === 'function' ? candidate.readPluginStorage : null;
-  const fnWritePluginStorage = typeof candidate.writePluginStorage === 'function' ? candidate.writePluginStorage : null;
-  const fnGetStoragePersistenceMode =
-    typeof candidate.getStoragePersistenceMode === 'function' ? candidate.getStoragePersistenceMode : null;
+  const rawDocGenId = _ObjectHasOwn(candidate, 'docGenId') ? candidate.docGenId : 0;
+  const docGenId = _Number(rawDocGenId) || 0;
+  const rawProfileId = _ObjectHasOwn(candidate, 'profileId') ? candidate.profileId : null;
+  const profileId = typeof rawProfileId === 'string' && rawProfileId ? rawProfileId : null;
+  const fnSetPortalClaim = getOwnFunction(candidate, 'setPortalClaim');
+  const fnSaveSettings = getOwnFunction(candidate, 'saveSettings');
+  const fnReportError = getOwnFunction(candidate, 'reportError');
+  const fnPing = getOwnFunction(candidate, 'ping');
 
-  const wrapped = {
-    docGenId,
-    profileId,
-    setPortalClaim(claimId, active) {
-      return _ReflectApply(fnSetPortalClaim, candidate, [claimId, active]);
-    },
-    saveSettings(pluginId, rawJson) {
-      return _ReflectApply(fnSaveSettings, candidate, [pluginId, rawJson]);
-    },
-    reportError(pluginId, detail) {
-      return _ReflectApply(fnReportError, candidate, [pluginId, detail]);
-    },
-    ping() {
-      return _ReflectApply(fnPing, candidate, []);
-    },
-  };
+  const wrapped = _ObjectCreate(null);
+  defineSafeDataProp(wrapped, 'docGenId', docGenId);
+  defineSafeDataProp(wrapped, 'profileId', profileId);
+  defineSafeDataProp(wrapped, 'setPortalClaim', function setPortalClaim(claimId, active) {
+    return _ReflectApply(fnSetPortalClaim, candidate, [claimId, active]);
+  });
+  defineSafeDataProp(wrapped, 'saveSettings', function saveSettings(pluginId, rawJson) {
+    return _ReflectApply(fnSaveSettings, candidate, [pluginId, rawJson]);
+  });
+  defineSafeDataProp(wrapped, 'reportError', function reportError(pluginId, detail) {
+    return _ReflectApply(fnReportError, candidate, [pluginId, detail]);
+  });
+  defineSafeDataProp(wrapped, 'ping', function ping() {
+    return _ReflectApply(fnPing, candidate, []);
+  });
 
-  if (fnReadConfigScope) {
-    wrapped.readConfigScope = function readConfigScope(pluginId, scopeId) {
-      return _ReflectApply(fnReadConfigScope, candidate, [pluginId, scopeId]);
-    };
-  }
-  if (fnWriteConfigScope) {
-    wrapped.writeConfigScope = function writeConfigScope(pluginId, scopeId, rawJson, opts) {
-      return _ReflectApply(fnWriteConfigScope, candidate, [pluginId, scopeId, rawJson, opts]);
-    };
-  }
-  if (fnRefreshConfigScope) {
-    wrapped.refreshConfigScope = function refreshConfigScope(pluginId, scopeId) {
-      return _ReflectApply(fnRefreshConfigScope, candidate, [pluginId, scopeId]);
-    };
-  }
-  if (fnInvokeConfigAction) {
-    wrapped.invokeConfigAction = function invokeConfigAction(pluginId, scopeId, actionId, payload) {
-      return _ReflectApply(fnInvokeConfigAction, candidate, [pluginId, scopeId, actionId, payload]);
-    };
-  }
-  if (fnListConfigBackups) {
-    wrapped.listConfigBackups = function listConfigBackups(pluginId, scopeId) {
-      return _ReflectApply(fnListConfigBackups, candidate, [pluginId, scopeId]);
-    };
-  }
-  if (fnRestoreConfigBackup) {
-    wrapped.restoreConfigBackup = function restoreConfigBackup(pluginId, scopeId, opts) {
-      return _ReflectApply(fnRestoreConfigBackup, candidate, [pluginId, scopeId, opts]);
-    };
-  }
-  if (fnGetHostAdminState) {
-    wrapped.getHostAdminState = function getHostAdminState() {
-      return _ReflectApply(fnGetHostAdminState, candidate, []);
-    };
-  }
-  if (fnSetRemoteAddonPreference) {
-    wrapped.setRemoteAddonPreference = function setRemoteAddonPreference(pluginId, enabled) {
-      return _ReflectApply(fnSetRemoteAddonPreference, candidate, [pluginId, enabled]);
-    };
-  }
-  if (fnSetHostLocale) {
-    wrapped.setHostLocale = function setHostLocale(locale) {
-      return _ReflectApply(fnSetHostLocale, candidate, [locale]);
-    };
-  }
-  if (fnConfigureRemoteBridge) {
-    wrapped.configureRemoteBridge = function configureRemoteBridge(patch) {
-      return _ReflectApply(fnConfigureRemoteBridge, candidate, [patch]);
-    };
-  }
-  if (fnRotateRemoteBridgeToken) {
-    wrapped.rotateRemoteBridgeToken = function rotateRemoteBridgeToken() {
-      return _ReflectApply(fnRotateRemoteBridgeToken, candidate, []);
-    };
-  }
-  if (fnCopyRemotePairingCode) {
-    wrapped.copyRemotePairingCode = function copyRemotePairingCode() {
-      return _ReflectApply(fnCopyRemotePairingCode, candidate, []);
-    };
-  }
-  if (fnCopyRemoteBundleUpdateUrl) {
-    wrapped.copyRemoteBundleUpdateUrl = function copyRemoteBundleUpdateUrl() {
-      return _ReflectApply(fnCopyRemoteBundleUpdateUrl, candidate, []);
-    };
-  }
-  if (fnRebuildRemoteBundle) {
-    wrapped.rebuildRemoteBundle = function rebuildRemoteBundle() {
-      return _ReflectApply(fnRebuildRemoteBundle, candidate, []);
-    };
-  }
-  if (fnApproveAddonTrust) {
-    wrapped.approveAddonTrust = function approveAddonTrust(pluginId, opts) {
-      return _ReflectApply(fnApproveAddonTrust, candidate, [pluginId, opts]);
-    };
-  }
-  if (fnRevokeAddonTrust) {
-    wrapped.revokeAddonTrust = function revokeAddonTrust(pluginId) {
-      return _ReflectApply(fnRevokeAddonTrust, candidate, [pluginId]);
-    };
-  }
-  if (fnInstallAddonFromGitHub) {
-    wrapped.installAddonFromGitHub = function installAddonFromGitHub(repoUrl, opts) {
-      return _ReflectApply(fnInstallAddonFromGitHub, candidate, [repoUrl, opts]);
-    };
-  }
-  if (fnCheckHostUpdates) {
-    wrapped.checkHostUpdates = function checkHostUpdates(opts) {
-      return _ReflectApply(fnCheckHostUpdates, candidate, [opts]);
-    };
-  }
-  if (fnApplyHostUpdate) {
-    wrapped.applyHostUpdate = function applyHostUpdate(opts) {
-      return _ReflectApply(fnApplyHostUpdate, candidate, [opts]);
-    };
-  }
-  if (fnApplyPluginUpdate) {
-    wrapped.applyPluginUpdate = function applyPluginUpdate(pluginId, opts) {
-      return _ReflectApply(fnApplyPluginUpdate, candidate, [pluginId, opts]);
-    };
-  }
-  if (fnBindPluginUpdateSource) {
-    wrapped.bindPluginUpdateSource = function bindPluginUpdateSource(pluginId, repoUrl) {
-      return _ReflectApply(fnBindPluginUpdateSource, candidate, [pluginId, repoUrl]);
-    };
-  }
-  if (fnUpdateTrustedSources) {
-    wrapped.updateTrustedSources = function updateTrustedSources(patch) {
-      return _ReflectApply(fnUpdateTrustedSources, candidate, [patch]);
-    };
-  }
-  if (fnGetPluginUpdateStatus) {
-    wrapped.getPluginUpdateStatus = function getPluginUpdateStatus(pluginId) {
-      return _ReflectApply(fnGetPluginUpdateStatus, candidate, [pluginId]);
-    };
-  }
-  if (fnCheckPluginUpdate) {
-    wrapped.checkPluginUpdate = function checkPluginUpdate(pluginId) {
-      return _ReflectApply(fnCheckPluginUpdate, candidate, [pluginId]);
-    };
-  }
-  if (fnRequestPluginUpdate) {
-    wrapped.requestPluginUpdate = function requestPluginUpdate(pluginId) {
-      return _ReflectApply(fnRequestPluginUpdate, candidate, [pluginId]);
-    };
-  }
-  if (fnGetRemoteBridgeStatus) {
-    wrapped.getRemoteBridgeStatus = function getRemoteBridgeStatus() {
-      return _ReflectApply(fnGetRemoteBridgeStatus, candidate, []);
-    };
-  }
-  if (fnNetFetch) {
-    wrapped.netFetch = function netFetch(pluginId, url, init) {
-      return _ReflectApply(fnNetFetch, candidate, [pluginId, url, init]);
-    };
-  }
-  if (fnAbortNetFetch) {
-    wrapped.abortNetFetch = function abortNetFetch(requestId, pluginId) {
-      return pluginId !== undefined
-        ? _ReflectApply(fnAbortNetFetch, candidate, [requestId, pluginId])
-        : _ReflectApply(fnAbortNetFetch, candidate, [requestId]);
-    };
-  }
-  if (fnResolveNetPort) {
-    wrapped.resolveNetPort = function resolveNetPort(pluginId, target) {
-      return _ReflectApply(fnResolveNetPort, candidate, [pluginId, target]);
-    };
-  }
-  if (fnAllocateNetPort) {
-    wrapped.allocateNetPort = function allocateNetPort(pluginId, target, opts) {
-      return _ReflectApply(fnAllocateNetPort, candidate, [pluginId, target, opts]);
-    };
-  }
-  if (fnReleaseNetPort) {
-    wrapped.releaseNetPort = function releaseNetPort(pluginId, target) {
-      return _ReflectApply(fnReleaseNetPort, candidate, [pluginId, target]);
-    };
-  }
-  if (fnListNetPorts) {
-    wrapped.listNetPorts = function listNetPorts(pluginId) {
-      return _ReflectApply(fnListNetPorts, candidate, [pluginId]);
-    };
-  }
-  if (fnWriteClipboardText) {
-    wrapped.writeClipboardText = function writeClipboardText(text) {
-      return _ReflectApply(fnWriteClipboardText, candidate, [text]);
-    };
-  }
-  if (fnOpenExternal) {
-    wrapped.openExternal = function openExternal(url) {
-      return _ReflectApply(fnOpenExternal, candidate, [url]);
-    };
-  }
-  if (fnSecretsSet) {
-    wrapped.secretsSet = function secretsSet(pluginId, key, value) {
-      return _ReflectApply(fnSecretsSet, candidate, [pluginId, key, value]);
-    };
-  }
-  if (fnSecretsGet) {
-    wrapped.secretsGet = function secretsGet(pluginId, key) {
-      return _ReflectApply(fnSecretsGet, candidate, [pluginId, key]);
-    };
-  }
-  if (fnSecretsHas) {
-    wrapped.secretsHas = function secretsHas(pluginId, key) {
-      return _ReflectApply(fnSecretsHas, candidate, [pluginId, key]);
-    };
-  }
-  if (fnSecretsDelete) {
-    wrapped.secretsDelete = function secretsDelete(pluginId, key) {
-      return _ReflectApply(fnSecretsDelete, candidate, [pluginId, key]);
-    };
-  }
-  if (fnSecretsList) {
-    wrapped.secretsList = function secretsList(pluginId) {
-      return _ReflectApply(fnSecretsList, candidate, [pluginId]);
-    };
-  }
-  if (fnReadPluginStorage) {
-    wrapped.readPluginStorage = function readPluginStorage(pluginId) {
-      return _ReflectApply(fnReadPluginStorage, candidate, [pluginId]);
-    };
-  }
-  if (fnWritePluginStorage) {
-    wrapped.writePluginStorage = function writePluginStorage(pluginId, rawJson) {
-      return _ReflectApply(fnWritePluginStorage, candidate, [pluginId, rawJson]);
-    };
-  }
-  if (fnGetStoragePersistenceMode) {
-    wrapped.getStoragePersistenceMode = function getStoragePersistenceMode() {
-      return _ReflectApply(fnGetStoragePersistenceMode, candidate, []);
-    };
+  for (let i = 0; i < HOST_BRIDGE_PORT_OPTIONAL_METHODS.length; i += 1) {
+    const methodName = HOST_BRIDGE_PORT_OPTIONAL_METHODS[i];
+    const fn = getOwnFunction(candidate, methodName);
+    if (!fn) continue;
+    if (methodName === 'abortNetFetch') {
+      defineSafeDataProp(wrapped, methodName, function abortNetFetch(requestId, pluginId) {
+        return pluginId !== undefined
+          ? _ReflectApply(fn, candidate, [requestId, pluginId])
+          : _ReflectApply(fn, candidate, [requestId]);
+      });
+    } else {
+      defineSafeDataProp(wrapped, methodName, function invokeOptionalBridgeMethod(...args) {
+        return _ReflectApply(fn, candidate, args);
+      });
+    }
   }
 
   return _ObjectFreeze(wrapped);
@@ -16900,6 +16950,17 @@ const _callCaptured = _uncurry(Function.prototype.call);
 const _getOwnPropDesc = Object.getOwnPropertyDescriptor;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
+
+function defineSafeDataProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
 
 function uncurryMethod(proto, prop) {
   if (!proto) return null;
@@ -17396,7 +17457,7 @@ const PANEL_CSS = `
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
   --accent: #38bdf8;
-  --accent-strong: #0284c7;
+  --accent-strong: #0369a1;
   --ok-bg: rgba(34, 197, 94, 0.14);
   --ok-fg: #4ade80;
   --ok-border: rgba(34, 197, 94, 0.3);
@@ -17419,21 +17480,23 @@ const PANEL_CSS = `
   --card-bg-hover: rgba(15, 23, 42, 0.055);
   --card-border: rgba(15, 23, 42, 0.12);
   --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --ok-bg: rgba(22, 163, 74, 0.12);
-  --ok-fg: #15803d;
-  --ok-border: rgba(22, 163, 74, 0.28);
-  --warn-bg: rgba(217, 119, 6, 0.12);
-  --warn-fg: #b45309;
-  --warn-border: rgba(217, 119, 6, 0.3);
-  --err-bg: rgba(220, 38, 38, 0.12);
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --accent: #0369a1;
+  --accent-strong: #0369a1;
+  --ok-bg: rgba(21, 128, 61, 0.1);
+  --ok-fg: #166534;
+  --ok-border: rgba(21, 128, 61, 0.28);
+  --warn-bg: rgba(180, 83, 9, 0.1);
+  --warn-fg: #92400e;
+  --warn-border: rgba(180, 83, 9, 0.3);
+  --err-bg: rgba(220, 38, 38, 0.1);
   --err-fg: #b91c1c;
   --err-border: rgba(220, 38, 38, 0.28);
   --chip-bg: rgba(15, 23, 42, 0.07);
   --chip-fg: #334155;
   --switch-off: rgba(100, 116, 139, 0.35);
-  --switch-on: #15803d;
+  --switch-on: #166534;
 }
 
 * {
@@ -18591,6 +18654,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
   let panelRootEl = null;
   let pluginPaneHostElement = null;
   let pluginShadowRoot = null;
+  let pluginStyleEl = null;
+  let pendingScrollToRemoteBridge = false;
   let activePluginPageKey = null;
   let activePluginCloseFn = null;
   let lastActiveTheme = null;
@@ -19241,6 +19306,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (pluginPaneHostElement) {
       safeSetAttribute(pluginPaneHostElement, 'data-theme', mode);
     }
+    if (pluginStyleEl && themeAndI18n && typeof themeAndI18n.buildTokenCss === 'function') {
+      try {
+        const tokenCss = themeAndI18n.buildTokenCss(mode);
+        pluginStyleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+      } catch (_e) {}
+    }
   }
 
   async function copyText(text, triggerBtn, t) {
@@ -19412,10 +19483,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
       pendingTrustIds.delete(addon.pluginId);
       if (!disposed && isOpen) renderPanel();
     };
-    const approveOpts = {};
-    if (addon.liveRendererSha256) approveOpts.expectedRendererSha256 = addon.liveRendererSha256;
-    if (addon.liveMainHookBundleSha256) approveOpts.expectedMainHookBundleSha256 = addon.liveMainHookBundleSha256;
-    const opts = Object.keys(approveOpts).length > 0 ? approveOpts : undefined;
+    const approveOpts = _ObjectCreate(null);
+    if (addon.liveRendererSha256) defineSafeDataProp(approveOpts, 'expectedRendererSha256', addon.liveRendererSha256);
+    if (addon.liveMainHookBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedMainHookBundleSha256', addon.liveMainHookBundleSha256);
+    }
+    const opts = _ObjectKeys(approveOpts).length > 0 ? approveOpts : undefined;
     return invokePromiseSafe(
       () => hostBridge.approveAddonTrust(addon.pluginId, opts),
       (res) => {
@@ -20886,6 +20959,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     safeAppendChild(root, syncCard);
     restoreScrollState(true);
+    if (pendingScrollToRemoteBridge) {
+      focusAndScrollToRemoteBridgeSection();
+    }
   }
 
   function refresh() {
@@ -20930,6 +21006,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (pluginShadowRoot) {
       while (pluginShadowRoot.firstChild) safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
     }
+    pluginStyleEl = null;
     if (pluginPaneHostElement && pluginPaneHostElement.style) {
       pluginPaneHostElement.style.display = 'none';
     }
@@ -20975,6 +21052,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', pluginMeta.pluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
     safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', 'inline-settings');
+    syncHostThemeAttribute();
 
     while (pluginShadowRoot.firstChild) {
       safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
@@ -20983,6 +21061,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
     const styleEl = safeCreateElement('style');
     styleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+    pluginStyleEl = styleEl;
     safeAppendChild(pluginShadowRoot, styleEl);
 
     const isCanvas = kind === 'canvas';
@@ -21341,6 +21420,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     panelRootEl = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
+    pluginStyleEl = null;
+    pendingScrollToRemoteBridge = false;
     mountedListParent = null;
     mountedOuterSidebar = null;
     mountedContentPane = null;
@@ -21618,6 +21699,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     panelRootEl = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
+    pluginStyleEl = null;
+    pendingScrollToRemoteBridge = false;
     mountedListParent = null;
     mountedOuterSidebar = null;
     mountedContentPane = null;
@@ -21625,19 +21708,38 @@ function createHostSettingsUi(doc, win, opts = {}) {
     mountedLang = null;
   }
 
-  function openHostBridgeSection() {
-    if (disposed) return false;
-    const opened = openPanel();
-    if (!opened || !shadowRoot) return false;
+  function focusAndScrollToRemoteBridgeSection() {
+    if (!shadowRoot || typeof shadowRoot.querySelector !== 'function') return false;
     try {
-      const bridgeEl =
-        typeof shadowRoot.querySelector === 'function'
-          ? shadowRoot.querySelector('[data-ah-section="remote-bridge"]')
-          : null;
-      if (bridgeEl && typeof bridgeEl.scrollIntoView === 'function') {
+      const bridgeEl = shadowRoot.querySelector('[data-ah-section="remote-bridge"]');
+      if (!bridgeEl) return false;
+      pendingScrollToRemoteBridge = false;
+      if (typeof bridgeEl.scrollIntoView === 'function') {
         bridgeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
-    } catch (_e) {}
+      const existingTabIndex =
+        typeof bridgeEl.getAttribute === 'function' ? bridgeEl.getAttribute('tabindex') : null;
+      if (existingTabIndex === null || existingTabIndex === undefined) {
+        safeSetAttribute(bridgeEl, 'tabindex', '-1');
+      }
+      if (typeof bridgeEl.focus === 'function') {
+        bridgeEl.focus();
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function openHostBridgeSection() {
+    if (disposed) return false;
+    pendingScrollToRemoteBridge = true;
+    const opened = openPanel();
+    if (!opened || !shadowRoot) {
+      pendingScrollToRemoteBridge = false;
+      return false;
+    }
+    focusAndScrollToRemoteBridgeSection();
     return true;
   }
 
@@ -21884,7 +21986,18 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
   return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
-function sanitizeJsonPayload(value, seen = new _WeakSet()) {
+const MAX_SANITIZE_JSON_DEPTH = 64;
+const MAX_SANITIZE_JSON_NODES = 32768;
+const MAX_SANITIZE_JSON_ARRAY_LENGTH = 32768;
+
+function sanitizeJsonPayload(value, seen = new _WeakSet(), depth = 0, budget = { visited: 0 }) {
+  if (depth > MAX_SANITIZE_JSON_DEPTH) {
+    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+  }
+  budget.visited += 1;
+  if (budget.visited > MAX_SANITIZE_JSON_NODES) {
+    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+  }
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
     return value;
   }
@@ -21900,21 +22013,29 @@ function sanitizeJsonPayload(value, seen = new _WeakSet()) {
   _WeakSetAdd(seen, value);
   try {
     if (_ArrayIsArray(value)) {
+      const len = value.length;
+      if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - budget.visited + 1) {
+        throw new _Error('ERR_SETTINGS_INVALID_JSON');
+      }
       const out = [];
-      for (let i = 0; i < value.length; i++) {
-        const item = sanitizeJsonPayload(value[i], seen);
+      for (let i = 0; i < len; i++) {
+        const elem = _ObjectHasOwn(value, i) ? value[i] : undefined;
+        const item = sanitizeJsonPayload(elem, seen, depth + 1, budget);
         defineSafeOwnProp(out, i, item === undefined ? null : item);
       }
       return out;
     }
     const out = {};
     const keys = _ObjectKeys(value);
+    if (keys.length > MAX_SANITIZE_JSON_NODES - budget.visited + 1) {
+      throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    }
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
         throw new _Error('ERR_SETTINGS_UNSAFE_PROTO_KEY');
       }
-      const nextVal = sanitizeJsonPayload(value[k], seen);
+      const nextVal = sanitizeJsonPayload(value[k], seen, depth + 1, budget);
       if (nextVal !== undefined) {
         defineSafeOwnProp(out, k, nextVal);
       }
