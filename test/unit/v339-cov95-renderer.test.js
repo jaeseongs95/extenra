@@ -2474,6 +2474,32 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     assert.notEqual(copyCmdBtn.textContent, prevCopyCmdLabel);
     execCopyShouldThrow = false;
 
+    // Exercise hostBridge.writeClipboardText success & rejection paths
+    let hostClipCalls = 0;
+    hostBridge.writeClipboardText = async () => {
+      hostClipCalls += 1;
+      if (hostClipCalls === 1) return { ok: true };
+      throw new Error('bridge clipboard denied');
+    };
+    copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(hostClipCalls, 2);
+    delete hostBridge.writeClipboardText;
+
+    // Exercise live theme mode sync observer (dark -> light) on mounted host-settings-ui
+    doc.body.className = 'theme-light light';
+    for (const mo of moInstances) {
+      if (typeof mo.cb === 'function') mo.cb([]);
+    }
+    doc.body.className = 'theme-dark dark';
+    for (const mo of moInstances) {
+      if (typeof mo.cb === 'function') mo.cb([]);
+    }
+
     const getActionErrorBanner = () =>
       sr.querySelectorAll('.ah-banner--error').find((el) => el.textContent !== 'Previous warning') || null;
     assert.ok(sr.querySelectorAll('[role="alert"]').some((el) => el.textContent === 'Previous warning'));

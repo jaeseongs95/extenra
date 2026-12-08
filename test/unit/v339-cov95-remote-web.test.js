@@ -210,6 +210,10 @@ function makeFakeDom({ href = 'https://antigravity.google.com/workspace', allowS
         el.focusedCount += 1;
         doc.activeElement = el;
       },
+      setSelectionRange(start, end) {
+        el.selectionStart = start;
+        el.selectionEnd = end;
+      },
       querySelector(sel) {
         return el.querySelectorAll(sel)[0] || null;
       },
@@ -221,18 +225,32 @@ function makeFakeDom({ href = 'https://antigravity.google.com/workspace', allowS
           .filter(Boolean);
         const matchOne = (node, p) => {
           if (!node || node.nodeType !== 1) return false;
-          const attrM = p.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+          const notMatches = [];
+          const base = p.replace(/:not\(\[([^=\]]+)(?:="([^"]*)")?\]\)/g, (_m, k, v) => {
+            notMatches.push([k, v]);
+            return '';
+          });
+          for (const [k, v] of notMatches) {
+            const actual = node.getAttribute(k);
+            if (actual !== null && (v === undefined || actual === v)) return false;
+            if (k === 'disabled' && node.disabled === true) return false;
+          }
+          const attrM = base.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
           if (attrM) {
             const val = node.getAttribute(attrM[1]);
             return val !== null && (attrM[2] === undefined || val === attrM[2]);
           }
-          if (p.startsWith('.')) {
-            return String(node.className || '').split(/\s+/).includes(p.slice(1));
+          if (base.startsWith('.')) {
+            return String(node.className || '').split(/\s+/).includes(base.slice(1));
           }
-          if (p.startsWith('#')) {
-            return node.getAttribute('id') === p.slice(1);
+          if (base.startsWith('#')) {
+            return node.getAttribute('id') === base.slice(1);
           }
-          return node.tagName.toLowerCase() === p.toLowerCase();
+          const tagWithAttr = base.match(/^([a-z0-9-]+)\[([^=\]]+)\]$/i);
+          if (tagWithAttr) {
+            return node.tagName.toLowerCase() === tagWithAttr[1].toLowerCase() && node.getAttribute(tagWithAttr[2]) !== null;
+          }
+          return node.tagName.toLowerCase() === base.toLowerCase();
         };
         const walk = (n) => {
           for (const c of n.childNodes || []) {
@@ -1955,9 +1973,68 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   const ctrl = boot.controller;
   const sr = ctrl.drawerUi.shadowRoot;
 
-  // Open drawer via pill click, test Escape keydown, open again and click closeBtn
+  // Open drawer from an external opener to verify focus trap (Tab/Shift+Tab) and close focus restore
   const pillBtn = sr.querySelector('.rah-pill');
   const closeBtn = sr.querySelector('[aria-label="Close remote addon host panel"]');
+  const externalOpener = doc.createElement('button');
+  externalOpener.isConnected = true;
+  doc.body.appendChild(externalOpener);
+  externalOpener.focus();
+  ctrl.drawerUi.setOpen(true);
+  const drawerEl = sr.querySelector('#rah-drawer-panel');
+  const focusables = drawerEl.querySelectorAll(
+    'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+  );
+  assert.ok(focusables.length >= 2);
+  let tabPrevented = 0;
+  sr.activeElement = focusables[0];
+  win.dispatchWinEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    isTrusted: true,
+    preventDefault() {
+      tabPrevented += 1;
+    },
+  });
+  assert.equal(tabPrevented, 1);
+  assert.equal(doc.activeElement, focusables[focusables.length - 1]);
+
+  sr.activeElement = focusables[focusables.length - 1];
+  win.dispatchWinEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: false,
+    isTrusted: true,
+    preventDefault() {
+      tabPrevented += 1;
+    },
+  });
+  assert.equal(tabPrevented, 2);
+  assert.equal(doc.activeElement, focusables[0]);
+
+  // Verify focused input value and caret selection survive live drawer re-render
+  const draftNetInput = sr.querySelector('[data-rah-net-input="ui-interactive-addon"]');
+  if (draftNetInput) {
+    draftNetInput.value = 'https://draft.example.com';
+    draftNetInput.selectionStart = 2;
+    draftNetInput.selectionEnd = 8;
+    sr.activeElement = draftNetInput;
+    ctrl.drawerUi.render();
+    const restoredNetInput = sr.querySelector('[data-rah-net-input="ui-interactive-addon"]');
+    assert.equal(restoredNetInput.value, 'https://draft.example.com');
+    assert.equal(restoredNetInput.selectionStart, 2);
+    assert.equal(restoredNetInput.selectionEnd, 8);
+  }
+  sr.activeElement = null;
+
+  // Escape closes drawer and restores focus to externalOpener
+  win.dispatchWinEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(pillBtn.getAttribute('aria-expanded'), 'false');
+  assert.ok(externalOpener.focusedCount >= 2);
+  doc.activeElement = null;
+
+  // Open drawer via pill click, test Escape keydown, open again and click closeBtn
   pillBtn.click({ isTrusted: false }); // ignored
   pillBtn.click({ isTrusted: true }); // opens
   assert.equal(pillBtn.getAttribute('aria-expanded'), 'true');
