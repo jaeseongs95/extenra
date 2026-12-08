@@ -61,10 +61,10 @@ function isDirectChildOfDir(dirPath, candidatePath) {
 }
 
 /**
- * Public adapter helper `createElectronAddonStorePort`.
+ * Creates and returns a configured electron addon store port instance.
  *
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {{ fsPort?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
  */
 function createElectronAddonStorePort({ fsPort = null } = {}) {
   const activeFsPort = fsPort || createNodeFileSystemPort();
@@ -278,7 +278,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           pluginsRootDir: paths.PLUGINS_ROOT_DIR,
           profile: activeProfile || {},
           hostVersion,
-          strictTrustPolicy,
           trustedSourcesPath: resolvedTrustedPath,
           trustedSourcesPolicy,
           existingPluginSources: cliUpdMgr.getPluginSources().plugins,

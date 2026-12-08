@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { HOST_VERSION, MAIN_INIT_SYMBOL, ISOLATED_WORLD_ID, IPC_CHANNELS } = require('../shared/constants');
-const { TRUST_LEVELS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { parseSafeJson } = require('../shared/safe-json');
 const { createPreloadRegistrar } = require('./preload-registrar');
 const { createHostOriginResolver } = require('./host-origin-resolver');
@@ -45,8 +45,19 @@ const {
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { isPluginEnabledInConfig } = require('../../adapters/electron/config-reader');
-const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
+} = require('./fs-safety');
 
+/**
+ * Loads raw manifests from dir.
+ *
+ * @param {string} addonsDir
+ * @returns {Record<string, unknown>}
+ */
 function loadRawManifestsFromDir(addonsDir) {
   const entries = [];
   if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) {
@@ -69,9 +80,9 @@ function loadRawManifestsFromDir(addonsDir) {
     if (!name.endsWith('.json')) continue;
     const full = path.join(addonsDir, name);
     try {
-      const stat = lstatSafeNoFollow(full);
-      if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
-      const manifest = parseSafeJson(fs.readFileSync(full, 'utf8'));
+      const readRes = readFileBoundedNoFollowSync(full, { maxBytes: 512 * 1024, encoding: 'utf8' });
+      if (!readRes.ok) continue;
+      const manifest = parseSafeJson(readRes.text || '');
       entries.push({ source: full, manifest });
     } catch (err) {
       entries.push({
@@ -115,7 +126,10 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   function resolveDefaultAsset(relFromDistRoot, relFromSrcRuntimeMain) {
     const fromDist = path.resolve(__dirname, '..', '..', '..', relFromDistRoot);
-    if (fs.existsSync(fromDist)) return fromDist;
+    const st = !isUnsafePlatformPath(fromDist) && !hasUnsafeAncestorDirectory(fromDist) ? lstatSafeNoFollow(fromDist) : null;
+    if (st && !st.isSymbolicLink() && st.isFile() && !(typeof st.nlink === 'number' && st.nlink > 1)) {
+      return fromDist;
+    }
     return path.resolve(__dirname, relFromSrcRuntimeMain);
   }
 
@@ -127,8 +141,12 @@ function createHostRuntimeController(cfg, deps = {}) {
   let cachedKernelSource = typeof cfg.kernelBundleSource === 'string' ? cfg.kernelBundleSource : null;
   function readKernelSource() {
     if (cachedKernelSource !== null) return cachedKernelSource;
-    if (fs.existsSync(kernelBundlePath)) {
-      cachedKernelSource = fs.readFileSync(kernelBundlePath, 'utf8');
+    const readRes = readFileBoundedNoFollowSync(kernelBundlePath, {
+      maxBytes: 10 * 1024 * 1024,
+      encoding: 'utf8',
+    });
+    if (readRes.ok && typeof readRes.text === 'string') {
+      cachedKernelSource = readRes.text;
       return cachedKernelSource;
     }
     return '';
@@ -575,14 +593,14 @@ function createHostRuntimeController(cfg, deps = {}) {
 
       handleIpcWithDiag(IPC_CHANNELS.CONFIG_READ, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
-          return { ok: false, scopeId: '', status: 'error', data: null, rawText: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
+          return { ok: false, scopeId: '', status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, rawText: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
         }
         const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
         if (!check.ok) {
           return {
             ok: false,
             scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '',
-            status: 'error',
+            status: CONFIG_SNAPSHOT_STATUSES.ERROR,
             data: null,
             rawText: null,
             sha256: null,
@@ -592,12 +610,12 @@ function createHostRuntimeController(cfg, deps = {}) {
         const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
         const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
         if (!pluginId || !scopeId) {
-          return { ok: false, scopeId, status: 'error', data: null, rawText: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
+          return { ok: false, scopeId, status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, rawText: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
         }
         const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
         const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
         if (!binding) {
-          return { ok: false, scopeId, status: 'error', data: null, rawText: null, sha256: null, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
+          return { ok: false, scopeId, status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, rawText: null, sha256: null, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
         }
         return configBridge.readScopeForPlugin(binding.pluginId, binding, scopeId);
       });

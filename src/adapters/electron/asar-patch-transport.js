@@ -18,9 +18,9 @@ const {
 } = require('./asar-patcher');
 
 /**
- * Public adapter helper `createAsarPatchTransport`.
+ * Creates and returns a configured asar patch transport instance.
  *
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function createAsarPatchTransport() {
   return Object.freeze({

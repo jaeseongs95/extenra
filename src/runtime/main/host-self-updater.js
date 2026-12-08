@@ -37,6 +37,7 @@ const {
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  readFileBoundedNoFollowSync,
 } = require('./fs-safety');
 const {
   createGitHubFetchers,
@@ -56,6 +57,12 @@ const REQUIRED_RUNTIME_FILES = Object.freeze([
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
+/**
+ * Normalizes tag to semver.
+ *
+ * @param {string} rawTag
+ * @returns {Record<string, unknown> | null}
+ */
 function normalizeTagToSemver(rawTag) {
   if (typeof rawTag !== 'string') return null;
   const clean = rawTag.trim().replace(/^[vV]/, '');
@@ -109,6 +116,12 @@ function loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy) {
   return loadTrustedSourcesPolicy(trustedSourcesPath);
 }
 
+/**
+ * Checks host update.
+ *
+ * @param {{ currentHostVersion?: unknown, trustedSourcesPath?: unknown | null, trustedSourcesPolicy?: unknown | null, httpsModule?: unknown | null, lookupFn?: unknown | null, fetchJson?: unknown | null }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function checkHostUpdate({
   currentHostVersion,
   trustedSourcesPath = null,
@@ -223,14 +236,17 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   }
   const realRuntimeDir = fs.realpathSync(runtimeDir);
   const manifestPath = path.join(realRuntimeDir, 'build-manifest.json');
-  const manifestStat = lstatSafeNoFollow(manifestPath);
-  if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+  const manifestRead = readFileBoundedNoFollowSync(manifestPath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+  if (!manifestRead.ok || typeof manifestRead.text !== 'string') {
+    if (manifestRead.kind === 'SYMLINK') {
+      return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
+    }
     return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_MISSING' };
   }
 
   let buildManifest;
   try {
-    buildManifest = parseSafeJson(fs.readFileSync(manifestPath, 'utf8'));
+    buildManifest = parseSafeJson(manifestRead.text);
   } catch (_err) {
     return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
   }
@@ -286,11 +302,11 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
     if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
       return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
     }
-    const st = lstatSafeNoFollow(full);
-    if (!st || st.isSymbolicLink() || !st.isFile()) {
+    const fileRead = readFileBoundedNoFollowSync(full, { maxBytes: 16 * 1024 * 1024 });
+    if (!fileRead.ok || !fileRead.buffer) {
       return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
     }
-    const actualHash = sha256Hex(fs.readFileSync(full));
+    const actualHash = sha256Hex(fileRead.buffer);
     if (actualHash !== expectedHash) {
       return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH', file: rel };
     }
@@ -386,6 +402,13 @@ function replaceRuntimeDirSegment(line, nextBuildSha8) {
   return { line, replaced: false };
 }
 
+/**
+ * Patches loader shim version and runtime.
+ *
+ * @param {string} shimSource
+ * @param {{ nextVersion?: unknown, nextBuildSha8?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSha8 } = {}) {
   if (typeof shimSource !== 'string' || !shimSource.trim()) {
     return { ok: false, reason: 'ERR_LOADER_SHIM_MISSING', source: null };
@@ -455,6 +478,12 @@ function findHostRuntimeArchiveAsset(releaseAssets, targetVersion, releaseTag) {
   ) || null;
 }
 
+/**
+ * Applies host update.
+ *
+ * @param {{ currentHostVersion?: unknown, hostDataDir?: unknown | null, loaderScriptPath?: unknown | null, runtimeBaseDir?: unknown | null, ref?: unknown | null, allowDowngrade?: boolean, trustedSourcesPath?: unknown | null, trustedSourcesPolicy?: unknown | null, httpsModule?: unknown | null, lookupFn?: unknown | null, fetchJson?: unknown | null, fetchBuffer?: unknown | null, fsPromises?: unknown, recordDiag?: unknown }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function applyHostUpdate({
   currentHostVersion,
   hostDataDir = null,
@@ -624,10 +653,10 @@ async function applyHostUpdate({
     }
 
     const pkgPath = path.join(extractDir, 'package.json');
-    const pkgStat = lstatSafeNoFollow(pkgPath);
-    if (pkgStat && pkgStat.isFile() && !pkgStat.isSymbolicLink()) {
+    const pkgRead = readFileBoundedNoFollowSync(pkgPath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    if (pkgRead.ok && typeof pkgRead.text === 'string') {
       try {
-        const extractedPkg = parseSafeJson(fs.readFileSync(pkgPath, 'utf8'));
+        const extractedPkg = parseSafeJson(pkgRead.text);
         if (extractedPkg && typeof extractedPkg.version === 'string' && extractedPkg.version.trim() !== targetVersion) {
           return {
             ok: false,
@@ -639,6 +668,8 @@ async function applyHostUpdate({
       } catch (_pkgErr) {
         return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
       }
+    } else if (pkgRead.kind !== 'ENOENT') {
+      return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
     }
 
     const extractedRuntimeDir = locateExtractedRuntimeDir(extractDir);
@@ -703,10 +734,11 @@ async function applyHostUpdate({
       }
     }
 
-    if (hasUnsafeAncestorDirectory(effectiveLoaderPath)) {
-      return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
+    const loaderRead = readFileBoundedNoFollowSync(effectiveLoaderPath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    if (!loaderRead.ok || typeof loaderRead.text !== 'string') {
+      return { ok: false, reason: loaderRead.kind === 'SYMLINK' ? 'ERR_SYMLINK_NOT_ALLOWED' : 'ERR_LOADER_SCRIPT_UNREADABLE' };
     }
-    prevLoaderContent = fs.readFileSync(effectiveLoaderPath, 'utf8');
+    prevLoaderContent = loaderRead.text;
     const patchRes = patchLoaderShimVersionAndRuntime(prevLoaderContent, {
       nextVersion: targetVersion,
       nextBuildSha8: treeCheck.buildSha8,

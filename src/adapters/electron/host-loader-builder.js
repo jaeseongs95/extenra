@@ -26,10 +26,10 @@ const {
 const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
 
 /**
- * Public adapter helper `serializeSafeInlineJson`.
+ * Handles serialize safe inline json within host loader builder.
  *
  * @param {unknown} value
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function serializeSafeInlineJson(value) {
   return JSON.stringify(value)
@@ -41,11 +41,11 @@ function serializeSafeInlineJson(value) {
 }
 
 /**
- * Public adapter helper `collectExecutableAddons`.
+ * Collects executable addons.
  *
- * @param {unknown} paths
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {{ checkFilesExist?: boolean, hostProfileId?: unknown | null, hostSurface?: unknown | null, compatibleHostProfiles?: unknown, supportedCapabilities?: unknown, forbiddenNetHosts?: unknown, hostVersion?: unknown, fsPort?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
  */
 function collectExecutableAddons(
   paths,
@@ -681,12 +681,12 @@ function serializeDeduplicatedConfigJs(obj) {
 }
 
 /**
- * Public adapter helper `buildHostLoaderScriptSource`.
+ * Builds host loader script source.
  *
- * @param {unknown} paths
- * @param {unknown} profile
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {string} profile
+ * @param {{ hostVersion?: unknown, strictTrustPolicy?: boolean, mainHookTimeoutMs?: number, rendererExecTimeoutMs?: number, runtimeEntryDir?: unknown | null, buildSha8?: string }} [options]
+ * @returns {Record<string, unknown>}
  */
 function buildHostLoaderScriptSource(
   paths,

@@ -62,20 +62,20 @@ function isRegularDirNoFollow(dirPath) {
 }
 
 /**
- * Public adapter helper `sha256Hex`.
+ * Computes the lowercase SHA-256 hex digest of the input.
  *
- * @param {unknown} buf
- * @returns {unknown}
+ * @param {Buffer | Uint8Array} buf
+ * @returns {string}
  */
 function sha256Hex(buf) {
   return crypto.hash('sha256', buf, 'hex');
 }
 
 /**
- * Public adapter helper `sanitizeVersionForFilename`.
+ * Sanitizes version for filename.
  *
- * @param {unknown} rawVersion
- * @returns {unknown}
+ * @param {number} rawVersion
+ * @returns {string}
  */
 function sanitizeVersionForFilename(rawVersion) {
   const cleaned = String(rawVersion || '')
@@ -87,10 +87,10 @@ function sanitizeVersionForFilename(rawVersion) {
 }
 
 /**
- * Public adapter helper `resolveBackupsDir`.
+ * Resolves backups dir.
  *
- * @param {unknown} paths
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @returns {Record<string, unknown>}
  */
 function resolveBackupsDir(paths) {
   if (paths && typeof paths.BACKUPS_DIR === 'string' && paths.BACKUPS_DIR.trim()) {
@@ -109,10 +109,10 @@ function getBackupIndexPath(backupsDir) {
 }
 
 /**
- * Public adapter helper `readBackupIndex`.
+ * Reads backup index.
  *
- * @param {unknown} backupsDir
- * @returns {unknown}
+ * @param {string} backupsDir
+ * @returns {Record<string, unknown>}
  */
 function readBackupIndex(backupsDir) {
   const idxPath = getBackupIndexPath(backupsDir);
@@ -152,11 +152,11 @@ function readBackupIndex(backupsDir) {
 }
 
 /**
- * Public adapter helper `writeBackupIndex`.
+ * Writes backup index.
  *
- * @param {unknown} backupsDir
- * @param {unknown} indexObj
- * @returns {unknown}
+ * @param {string} backupsDir
+ * @param {Record<string, unknown>} indexObj
+ * @returns {void}
  */
 function writeBackupIndex(backupsDir, indexObj) {
   fs.mkdirSync(backupsDir, { recursive: true });
@@ -168,12 +168,12 @@ function getVersionedBackupPath(backupsDir, safeVer, sha256) {
 }
 
 /**
- * Public adapter helper `pruneBackups`.
+ * Handles prune backups within asar patcher.
  *
- * @param {unknown} backupsDir
- * @param {unknown} indexObj
+ * @param {string} backupsDir
+ * @param {Record<string, unknown>} indexObj
  * @param {unknown} [maxKeep]
- * @returns {unknown}
+ * @returns {void}
  */
 function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) {
   if (!isRegularDirNoFollow(backupsDir)) return;
@@ -236,10 +236,10 @@ function computeIntegrity(buf) {
 }
 
 /**
- * Public adapter helper `readAsarArchive`.
+ * Reads asar archive.
  *
- * @param {unknown} asarPath
- * @returns {unknown}
+ * @param {string} asarPath
+ * @returns {Record<string, unknown>}
  */
 function readAsarArchive(asarPath) {
   const buf = fs.readFileSync(asarPath);
@@ -280,10 +280,10 @@ function readAsarArchive(asarPath) {
 }
 
 /**
- * Public adapter helper `verifyAllAsarIntegrity`.
+ * Verifies all asar integrity.
  *
- * @param {unknown} archive
- * @returns {unknown}
+ * @param {Record<string, unknown>} archive
+ * @returns {boolean}
  */
 function verifyAllAsarIntegrity(archive) {
   for (const [relPath, expected] of archive.integrityMap.entries()) {
@@ -302,11 +302,11 @@ function verifyAllAsarIntegrity(archive) {
 }
 
 /**
- * Public adapter helper `detectArchiveMarkers`.
+ * Detects archive markers.
  *
- * @param {unknown} archive
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {Record<string, unknown>} archive
+ * @param {string} profile
+ * @returns {Record<string, unknown>}
  */
 function detectArchiveMarkers(archive, profile) {
   assertValidElectronHostProfile(profile);
@@ -324,11 +324,11 @@ function detectArchiveMarkers(archive, profile) {
 }
 
 /**
- * Public adapter helper `isPureUnpatchedArchive`.
+ * Checks whether pure unpatched archive.
  *
- * @param {unknown} archive
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {Record<string, unknown>} archive
+ * @param {string} profile
+ * @returns {boolean}
  */
 function isPureUnpatchedArchive(archive, profile) {
   const info = detectArchiveMarkers(archive, profile);
@@ -337,11 +337,11 @@ function isPureUnpatchedArchive(archive, profile) {
 }
 
 /**
- * Public adapter helper `isAsarHostInstalled`.
+ * Checks whether asar host installed.
  *
- * @param {unknown} asarPath
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {string} asarPath
+ * @param {string} profile
+ * @returns {boolean}
  */
 function isAsarHostInstalled(asarPath, profile) {
   assertValidElectronHostProfile(profile);
@@ -359,11 +359,11 @@ function isJsLineTerminator(ch) {
 }
 
 /**
- * Public adapter helper `parseJavaScriptWithAcorn`.
+ * Parses java script with acorn.
  *
- * @param {unknown} sourceText
+ * @param {string} sourceText
  * @param {unknown} [onComment]
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function parseJavaScriptWithAcorn(sourceText, onComment = null) {
   const tryParse = (sourceType) => {
@@ -395,10 +395,10 @@ function parseJavaScriptWithAcorn(sourceText, onComment = null) {
 }
 
 /**
- * Public adapter helper `findSafeStandaloneCommentRanges`.
+ * Finds safe standalone comment ranges.
  *
- * @param {unknown} sourceText
- * @returns {unknown}
+ * @param {string} sourceText
+ * @returns {Record<string, unknown>}
  */
 function findSafeStandaloneCommentRanges(sourceText) {
   const rawComments = [];
@@ -454,13 +454,13 @@ function isSafeStandaloneAsciiComment(lineText) {
 }
 
 /**
- * Public adapter helper `transformExactSize`.
+ * Handles transform exact size within asar patcher.
  *
- * @param {unknown} origBuf
- * @param {unknown} targetStr
- * @param {unknown} replacementStr
+ * @param {Buffer | Uint8Array} origBuf
+ * @param {string} targetStr
+ * @param {string} replacementStr
  * @param {unknown} marker
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function transformExactSize(origBuf, targetStr, replacementStr, marker) {
   const origText = origBuf.toString('utf8');
@@ -512,13 +512,13 @@ function transformExactSize(origBuf, targetStr, replacementStr, marker) {
 }
 
 /**
- * Public adapter helper `verifyOrigBackupStrict`.
+ * Verifies orig backup strict.
  *
- * @param {unknown} backupPath
- * @param {unknown} metaPath
- * @param {unknown} expectedVersion
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {string} backupPath
+ * @param {string} metaPath
+ * @param {number} expectedVersion
+ * @param {string} profile
+ * @returns {Record<string, unknown>}
  */
 function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) {
   assertValidElectronHostProfile(profile);
@@ -557,9 +557,11 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) 
 }
 
 /**
- * Finds the best candidate .orig backup for `appVersion` across:
- * 1) Active index pointer in BACKUPS_DIR
- * 2) Matching versioned `.orig` files in BACKUPS_DIR (preferring matching patchedSha256 or sha256)
+ * Checks whether a candidate filesystem path is strictly confined within `dirPath`.
+ *
+ * @param {string} dirPath
+ * @param {string} candidatePath
+ * @returns {boolean}
  */
 function isPathConfinedToDir(dirPath, candidatePath) {
   if (!dirPath || !candidatePath) return false;
@@ -569,6 +571,16 @@ function isPathConfinedToDir(dirPath, candidatePath) {
   return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+/**
+ * Finds the best candidate `.orig` backup for `appVersion` across the active backup index
+ * and versioned `.orig` files in `BACKUPS_DIR`.
+ *
+ * @param {Record<string, unknown>} paths
+ * @param {string} safeVer
+ * @param {string | null} currentSha256
+ * @param {{ preferPatchedMatch?: boolean }} [options]
+ * @returns {string | null}
+ */
 function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch = false } = {}) {
   const backupsDir = resolveBackupsDir(paths);
   const index = readBackupIndex(backupsDir);
@@ -677,11 +689,11 @@ function rebuildArchiveExactSize(archive, profile) {
 }
 
 /**
- * Public adapter helper `installAsarAddonHost`.
+ * Installs asar addon host.
  *
- * @param {unknown} paths
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {string} profile
+ * @returns {Record<string, unknown>}
  */
 function installAsarAddonHost(paths, profile) {
   assertValidElectronHostProfile(profile);
@@ -875,23 +887,23 @@ function installAsarAddonHost(paths, profile) {
 }
 
 /**
- * Public adapter helper `upgradeAsarAddonHost`.
+ * Handles upgrade asar addon host within asar patcher.
  *
- * @param {unknown} paths
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {string} profile
+ * @returns {Record<string, unknown>}
  */
 function upgradeAsarAddonHost(paths, profile) {
   return installAsarAddonHost(paths, profile);
 }
 
 /**
- * Public adapter helper `rollbackAsarAddonHost`.
+ * Rolls back asar addon host.
  *
- * @param {unknown} paths
- * @param {unknown} profile
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {string} profile
+ * @param {{ force?: boolean }} [options]
+ * @returns {Record<string, unknown>}
  */
 function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
   assertValidElectronHostProfile(profile);
@@ -996,11 +1008,11 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
 }
 
 /**
- * Public adapter helper `diagnoseAsarState`.
+ * Handles diagnose asar state within asar patcher.
  *
- * @param {unknown} paths
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {string} profile
+ * @returns {Record<string, unknown>}
  */
 function diagnoseAsarState(paths, profile) {
   assertValidElectronHostProfile(profile);

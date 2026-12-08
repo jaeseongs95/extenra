@@ -27,6 +27,7 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
 } = require('../../runtime/main/fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
@@ -58,12 +59,12 @@ function isRelInside(rel) {
 }
 
 /**
- * Public adapter helper `isPathInsideDir`.
+ * Checks whether path inside dir.
  *
- * @param {unknown} candidatePath
- * @param {unknown} baseDir
- * @param {unknown} [platform]
- * @returns {unknown}
+ * @param {string} candidatePath
+ * @param {string} baseDir
+ * @param {string} [platform]
+ * @returns {boolean}
  */
 function isPathInsideDir(candidatePath, baseDir, platform = process.platform) {
   if (!candidatePath || !baseDir) return false;
@@ -94,11 +95,11 @@ function collectForbiddenInstallDirs({ appExecutablePath = null, asarPath = null
 }
 
 /**
- * Public adapter helper `isNodeBinaryBasename`.
+ * Checks whether node binary basename.
  *
- * @param {unknown} candidatePath
- * @param {unknown} [platform]
- * @returns {unknown}
+ * @param {string} candidatePath
+ * @param {string} [platform]
+ * @returns {boolean}
  */
 function isNodeBinaryBasename(candidatePath, platform = process.platform) {
   const base = path.basename(String(candidatePath || ''));
@@ -109,11 +110,11 @@ function isNodeBinaryBasename(candidatePath, platform = process.platform) {
 }
 
 /**
- * Public adapter helper `isAllowedExternalNodePath`.
+ * Checks whether allowed external node path.
  *
- * @param {unknown} candidatePath
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {string} candidatePath
+ * @param {{ appExecutablePath?: unknown | null, asarPath?: unknown | null, platform?: unknown, checkExists?: boolean }} [options]
+ * @returns {boolean}
  */
 function isAllowedExternalNodePath(
   candidatePath,
@@ -146,10 +147,10 @@ function isAllowedExternalNodePath(
 }
 
 /**
- * Public adapter helper `resolveExternalNodeExecutable`.
+ * Resolves external node executable.
  *
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {{ hostDataDir?: unknown | null, appExecutablePath?: unknown | null, asarPath?: unknown | null, preferredNodePath?: unknown | null, currentExecPath?: unknown, envPath?: unknown, platform?: unknown }} [options]
+ * @returns {Record<string, unknown>}
  */
 function resolveExternalNodeExecutable({
   hostDataDir = null,
@@ -190,10 +191,10 @@ function resolveExternalNodeExecutable({
 }
 
 /**
- * Public adapter helper `resolveReconcileStatePath`.
+ * Resolves reconcile state path.
  *
- * @param {unknown} paths
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @returns {Record<string, unknown> | null}
  */
 function resolveReconcileStatePath(paths) {
   if (paths && typeof paths.RECONCILE_STATE_PATH === 'string' && paths.RECONCILE_STATE_PATH.trim()) {
@@ -207,35 +208,35 @@ function resolveReconcileStatePath(paths) {
 }
 
 /**
- * Public adapter helper `readReconcileState`.
+ * Reads reconcile state.
  *
- * @param {unknown} statePath
- * @returns {unknown}
+ * @param {string} statePath
+ * @returns {Record<string, unknown>}
  */
 function readReconcileState(statePath) {
   if (!statePath || typeof statePath !== 'string' || isUnsafePlatformPath(statePath)) {
     return normalizeReconcileState(null);
   }
   try {
-    if (hasUnsafeAncestorDirectory(statePath)) {
+    const readRes = readFileBoundedNoFollowSync(statePath, {
+      maxBytes: MAX_RECONCILE_STATE_BYTES,
+      encoding: 'utf8',
+    });
+    if (!readRes.ok || typeof readRes.text !== 'string') {
       return normalizeReconcileState(null);
     }
-    const st = lstatSafeNoFollow(statePath);
-    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_RECONCILE_STATE_BYTES) {
-      return normalizeReconcileState(null);
-    }
-    return normalizeReconcileState(parseSafeJson(fs.readFileSync(statePath, 'utf8')));
+    return normalizeReconcileState(parseSafeJson(readRes.text));
   } catch (_err) {
     return normalizeReconcileState(null);
   }
 }
 
 /**
- * Public adapter helper `writeReconcileState`.
+ * Atomically persists normalized auto-update reconciliation state to disk.
  *
- * @param {unknown} statePath
- * @param {unknown} state
- * @returns {unknown}
+ * @param {string} statePath
+ * @param {Record<string, unknown> | null} state
+ * @returns {void}
  */
 function writeReconcileState(statePath, state) {
   if (!statePath || typeof statePath !== 'string') return;
@@ -261,12 +262,12 @@ function extractFailureReason(installResult) {
 }
 
 /**
- * Public adapter helper `reconcileElectronHost`.
+ * Reconciles electron host.
  *
  * @param {unknown} ctx
- * @param {unknown} lifecyclePort
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {number} lifecyclePort
+ * @param {{ hostVersion?: unknown, platform?: unknown, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number, nowIso?: unknown }} [options]
+ * @returns {Record<string, unknown>}
  */
 function reconcileElectronHost(
   ctx,
@@ -373,12 +374,12 @@ function probeAsarReady(asarPath, prevAsarSha = null) {
 }
 
 /**
- * Public adapter helper `verifyAsarReadyForPatch`.
+ * Verifies asar ready for patch.
  *
- * @param {unknown} asarPath
- * @param {unknown} [prevBundleSha]
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {string} asarPath
+ * @param {string | null} [prevBundleSha]
+ * @param {{ ctx?: unknown | null, lifecyclePort?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
  */
 function verifyAsarReadyForPatch(asarPath, prevBundleSha = null, { ctx = null, lifecyclePort = null } = {}) {
   try {
@@ -433,11 +434,11 @@ function cleanupHandoffSignals(ackFilePath) {
 }
 
 /**
- * Public adapter helper `spawnAppDetached`.
+ * Handles spawn app detached within update reconciler.
  *
- * @param {unknown} appExecutablePath
- * @param {unknown} [spawnFn]
- * @returns {unknown}
+ * @param {string} appExecutablePath
+ * @param {Function} [spawnFn]
+ * @returns {Record<string, unknown>}
  */
 function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
   if (!appExecutablePath || typeof appExecutablePath !== 'string') {
@@ -466,12 +467,12 @@ function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
 }
 
 /**
- * Public adapter helper `runDetachedHandoffReconcile`.
+ * Executes detached handoff reconcile.
  *
  * @param {unknown} ctx
- * @param {unknown} lifecyclePort
- * @param {Record<string, unknown>} [options]
- * @returns {Promise<unknown>}
+ * @param {number} lifecyclePort
+ * @param {{ hostVersion?: unknown, parentPid?: unknown | null, prevBundleSha?: unknown | null, prevAsarSha?: unknown | null, ackFilePath?: unknown | null, relaunch?: boolean, waitTimeoutMs?: unknown, pollIntervalMs?: number, platform?: unknown, forceMacAutoRepatch?: boolean, isPidAliveFn?: unknown, sleepFn?: unknown, nowFn?: unknown, spawnFn?: unknown, reconcileFn?: unknown | null, verifyAsarFn?: unknown | null }} [options]
+ * @returns {Promise<Record<string, unknown>>}
  */
 async function runDetachedHandoffReconcile(
   ctx,
@@ -665,12 +666,12 @@ async function runDetachedHandoffReconcile(
 }
 
 /**
- * Public adapter helper `launchHostWithReconcile`.
+ * Launches host with reconcile.
  *
  * @param {unknown} ctx
- * @param {unknown} lifecyclePort
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {number} lifecyclePort
+ * @param {{ hostVersion?: unknown, platform?: unknown, forceMacAutoRepatch?: boolean, spawnFn?: unknown }} [options]
+ * @returns {Record<string, unknown>}
  */
 function launchHostWithReconcile(
   ctx,

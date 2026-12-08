@@ -25,7 +25,15 @@ const { validateAddonManifest, validatePluginId, compareSemver } = require('../.
 const { detectSlotConflicts } = require('../../core/slot-registry');
 const { isPrivateOrReservedIp, validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const {TRUST_LEVELS, HOST_SURFACES, UPDATE_CHANNELS, ASSET_VERIFICATION_TIERS, ACCESS_MODES } = require('../../core/domain-enums');
+const {
+  TRUST_LEVELS,
+  HOST_SURFACES,
+  UPDATE_CHANNELS,
+  ASSET_VERIFICATION_TIERS,
+  ACCESS_MODES,
+  SLOT_KINDS,
+  SLOT_SCOPES,
+} = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { parseSafeJson } = require('../shared/safe-json');
@@ -36,6 +44,7 @@ const {
   hasTrailingDotOrSpaceSegment,
   lstatSafeNoFollow,
   hasUnsafeAncestorDirectory,
+  readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
 const {
@@ -56,10 +65,10 @@ function readManifestsInDir(addonsDir) {
   const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
-    const st = lstatSafeNoFollow(full);
-    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    const readRes = readFileBoundedNoFollowSync(full, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    if (!readRes.ok || typeof readRes.text !== 'string') continue;
     try {
-      const manifest = parseSafeJson(fs.readFileSync(full, 'utf8'));
+      const manifest = parseSafeJson(readRes.text);
       if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
         out.push({ source: full, manifest });
       }
@@ -118,6 +127,13 @@ function isValidGitRef(ref) {
   return !CONTROL_CHAR_RE.test(ref);
 }
 
+/**
+ * Parses git hub repo url.
+ *
+ * @param {Record<string, unknown>} rawInput
+ * @param {string | null} [explicitRef]
+ * @returns {Record<string, unknown>}
+ */
 function parseGitHubRepoUrl(rawInput, explicitRef = null) {
   if (typeof rawInput !== 'string') {
     return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
@@ -198,6 +214,12 @@ function parseGitHubRepoUrl(rawInput, explicitRef = null) {
   };
 }
 
+/**
+ * Validates allowed git hub url.
+ *
+ * @param {string} rawUrl
+ * @returns {Record<string, unknown>}
+ */
 function validateAllowedGitHubUrl(rawUrl) {
   const rawStr = String(rawUrl || '');
   if (!validateRawUrlSyntax(rawStr).ok) {
@@ -252,6 +274,13 @@ async function resolveAndValidateGitHubHost(hostname, lookupFn) {
   return { ok: true, ip: pinnedIp, family: pinnedFamily };
 }
 
+/**
+ * Performs a request for git hub url.
+ *
+ * @param {string} rawUrl
+ * @param {{ httpsModule?: unknown, lookupFn?: unknown | null, hostVersion?: unknown, accept?: string, maxBytes?: unknown, timeoutMs?: unknown, hops?: number }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function requestGitHubUrl(
   rawUrl,
   {
@@ -485,6 +514,13 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
   return { skip: false, relPath: rel, segments };
 }
 
+/**
+ * Asserts that path tree no symlink.
+ *
+ * @param {string} baseDir
+ * @param {string} candidatePath
+ * @returns {Record<string, unknown>}
+ */
 function assertPathTreeNoSymlink(baseDir, candidatePath) {
   const resolvedBase = path.resolve(baseDir);
   const realBase = fs.realpathSync(resolvedBase);
@@ -524,6 +560,14 @@ function detectCommonRootPrefix(entries) {
   return firstTop || '';
 }
 
+/**
+ * Extracts tar gz safe.
+ *
+ * @param {Buffer | Uint8Array} gzBuffer
+ * @param {string} targetDir
+ * @param {{ maxTotalBytes?: unknown, maxFileBytes?: unknown, maxFiles?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function extractTarGzSafe(
   gzBuffer,
   targetDir,
@@ -688,6 +732,12 @@ const DEFAULT_SYNC_LOCK_STALE_MS = 60000;
 const DEFAULT_TEMP_DIR_STALE_AGE_MS = 5 * 60 * 1000;
 const activeSyncTempPaths = new Set();
 
+/**
+ * Checks whether pid alive.
+ *
+ * @param {string} pid
+ * @returns {boolean}
+ */
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -698,6 +748,14 @@ function isPidAlive(pid) {
   }
 }
 
+/**
+ * Acquires plugin sync lock.
+ *
+ * @param {string} parentDir
+ * @param {string} baseName
+ * @param {{ fsSync?: unknown, staleMs?: unknown, isPidAliveFn?: unknown, nowFn?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function acquirePluginSyncLock(
   parentDir,
   baseName,
@@ -721,13 +779,17 @@ function acquirePluginSyncLock(
       if (!err || err.code !== 'EEXIST') throw err;
       const st = lstatWithFsSync(fsSync, lockPath);
       if (!st) continue;
-      if (st.isSymbolicLink() || !st.isFile()) {
+      if (st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) {
         throw new Error('ERR_SYMLINK_NOT_ALLOWED');
       }
       let lockPid = null;
       let acquiredAt = Number(st.mtimeMs) || 0;
       try {
-        const parsed = parseSafeJson(fsSync.readFileSync(lockPath, 'utf8'));
+        const lockText =
+          typeof fsSync.openSync === 'function'
+            ? readFileBoundedNoFollowSync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync }).text
+            : fsSync.readFileSync(lockPath, 'utf8');
+        const parsed = typeof lockText === 'string' ? parseSafeJson(lockText) : null;
         if (parsed && typeof parsed === 'object') {
           if (Number.isInteger(parsed.pid)) lockPid = parsed.pid;
           if (typeof parsed.acquiredAt === 'number' && Number.isFinite(parsed.acquiredAt)) {
@@ -752,19 +814,35 @@ function acquirePluginSyncLock(
   throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
 }
 
+/**
+ * Releases plugin sync lock.
+ *
+ * @param {Record<string, unknown>} handle
+ * @returns {void}
+ */
 function releasePluginSyncLock(handle) {
   if (!handle || !handle.lockPath) return;
   const fsSync = handle.fsSync || fs;
   try {
     const st = lstatWithFsSync(fsSync, handle.lockPath);
-    if (!st || st.isSymbolicLink() || !st.isFile()) return;
-    const parsed = parseSafeJson(fsSync.readFileSync(handle.lockPath, 'utf8'));
+    if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) return;
+    const lockText =
+      typeof fsSync.openSync === 'function'
+        ? readFileBoundedNoFollowSync(handle.lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync }).text
+        : fsSync.readFileSync(handle.lockPath, 'utf8');
+    const parsed = typeof lockText === 'string' ? parseSafeJson(lockText) : null;
     if (parsed && parsed.token === handle.token) {
       fsSync.unlinkSync(handle.lockPath);
     }
   } catch (_err) {}
 }
 
+/**
+ * Checks whether transient fs lock error.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
 function isTransientFsLockError(err) {
   return isTransientLockError(err) || Boolean(err && typeof err.code === 'string' && EXTRA_TRANSIENT_FS_CODES.has(err.code));
 }
@@ -857,6 +935,13 @@ async function removeTreeBottomUpWithRetries(
   }
 }
 
+/**
+ * Removes path with retries.
+ *
+ * @param {string} targetPath
+ * @param {{ fsPromises?: unknown, maxRetries?: number, retryDelayMs?: number, bottomUpDelaysMs?: unknown }} [options]
+ * @returns {Promise<void>}
+ */
 async function removePathWithRetries(
   targetPath,
   { fsPromises = fs.promises, maxRetries = 10, retryDelayMs = 80, bottomUpDelaysMs = DEFAULT_BOTTOM_UP_RETRY_DELAYS_MS } = {}
@@ -875,6 +960,14 @@ async function removePathWithRetries(
   }
 }
 
+/**
+ * Renames path with retries.
+ *
+ * @param {string} srcPath
+ * @param {string} dstPath
+ * @param {{ fsPromises?: unknown, retryDelaysMs?: unknown }} [options]
+ * @returns {Promise<void>}
+ */
 async function renamePathWithRetries(
   srcPath,
   dstPath,
@@ -981,6 +1074,14 @@ async function pruneStaleEntriesNoSymlink(stagedDir, targetDir, { fsPromises = f
   }
 }
 
+/**
+ * Synchronizes in place preserving data.
+ *
+ * @param {string} stagedDir
+ * @param {string} targetPluginDir
+ * @param {{ fsPromises?: unknown, fsSync?: unknown }} [options]
+ * @returns {Promise<void>}
+ */
 async function syncInPlacePreservingData(stagedDir, targetPluginDir, { fsPromises = fs.promises, fsSync = fs } = {}) {
   const existingDataStat = lstatWithFsSync(fsSync, path.join(targetPluginDir, 'data'));
   if (existingDataStat && existingDataStat.isSymbolicLink()) {
@@ -1008,6 +1109,14 @@ async function neutralizeBackupManifests(backupDir, fsPromises = fs.promises) {
   }
 }
 
+/**
+ * Sweeps and cleans up stale plugin temp dirs.
+ *
+ * @param {string} parentDir
+ * @param {string} baseName
+ * @param {Record<string, unknown>} [options]
+ * @returns {Promise<void>}
+ */
 async function sweepStalePluginTempDirs(parentDir, baseName, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const fsPromises = opts.fsPromises || fs.promises;
@@ -1102,6 +1211,13 @@ function isSameFilesystemDevice(statA, statB) {
   return statA.dev === statB.dev;
 }
 
+/**
+ * Resolves plugin sync temp root.
+ *
+ * @param {string} parentDir
+ * @param {{ fsSync?: unknown, tempRootDir?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null } = {}) {
   if (isUnsafePlatformPath(parentDir)) {
     throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
@@ -1229,6 +1345,14 @@ async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, b
   return { mode: 'atomic-swap', backupCleaned };
 }
 
+/**
+ * Synchronizes plugin directory preserving data.
+ *
+ * @param {string} stagedDir
+ * @param {string} targetPluginDir
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opts = {}) {
   const fsPromises = opts.fsPromises || fs.promises;
   const fsSync = opts.fsSync || fs;
@@ -1270,6 +1394,14 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
   }
 }
 
+/**
+ * Writes atomic utf8 file.
+ *
+ * @param {string} filePath
+ * @param {unknown} content
+ * @param {Record<string, unknown>} [opts]
+ * @returns {void}
+ */
 function writeAtomicUtf8File(filePath, content, opts = {}) {
   const fsSync = (opts && opts.fsSync) || fs;
   writeAtomicUtf8FileSafe(filePath, content, {
@@ -1449,7 +1581,7 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
       if (!scopeKey) continue;
       const isRw = s.access === ACCESS_MODES.READ_WRITE || s.mode === ACCESS_MODES.READ_WRITE;
       const maxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
-      prevScopes.set(scopeKey, { mode: isRw ? 'rw' : 'ro', maxBytes });
+      prevScopes.set(scopeKey, { mode: isRw ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY, maxBytes });
     }
   }
   if (nextCb && Array.isArray(nextCb.scopes)) {
@@ -1525,12 +1657,12 @@ function collectUiAndSlotExpansions(curPerms, nextPerms, cur, next, details) {
     const prevSlot = prevSlotMap.get(key);
     if (!prevSlot) {
       details.push(`uiSlots:${key}`);
-      if (s.slot === 'document-transform') details.push('uiSlots.document-transform');
+      if (s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) details.push('uiSlots.document-transform');
     } else {
       if (prevSlot.shadow !== false && s.shadow === false) details.push(`uiSlots.shadowFalse:${s.slotId}`);
       if (!prevSlot.exclusive && s.exclusive === true) details.push(`uiSlots.exclusive:${s.slotId}`);
-      if ((prevSlot.scope || 'addon-owned-slot') !== (s.scope || 'addon-owned-slot')) {
-        details.push(`uiSlots.scope:${s.slotId}:${s.scope || 'addon-owned-slot'}`);
+      if ((prevSlot.scope || SLOT_SCOPES.ADDON_OWNED) !== (s.scope || SLOT_SCOPES.ADDON_OWNED)) {
+        details.push(`uiSlots.scope:${s.slotId}:${s.scope || SLOT_SCOPES.ADDON_OWNED}`);
       }
       if ((prevSlot.anchor || '') !== (s.anchor || '')) {
         details.push(`uiSlots.anchor:${s.slotId}:${s.anchor || ''}`);
@@ -1610,6 +1742,13 @@ function collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, deta
   if (nNs !== cNs) details.push('storage.namespace');
 }
 
+/**
+ * Detects manifest permission expansion.
+ *
+ * @param {Record<string, unknown>} currentManifest
+ * @param {Record<string, unknown>} nextManifest
+ * @returns {Record<string, unknown>}
+ */
 function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   const cur = currentManifest && typeof currentManifest === 'object' ? currentManifest : {};
   const next = nextManifest && typeof nextManifest === 'object' ? nextManifest : {};
@@ -1671,6 +1810,12 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   return { expanded: details.length > 0, details };
 }
 
+/**
+ * Installs addon from git hub.
+ *
+ * @param {{ repoUrl?: unknown, ref?: unknown | null, addonsDir?: unknown, pluginsRootDir?: unknown, profile?: Record<string, unknown>, hostVersion?: unknown, trustedSourcesPath?: unknown | null, trustedSourcesPolicy?: unknown | null, expectedPluginId?: unknown | null, minVersionExclusive?: unknown | null, allowDowngrade?: boolean, existingPluginSources?: unknown | null, disallowPermissionExpansionFrom?: unknown | null, fsPort?: unknown | null, httpsModule?: unknown | null, lookupFn?: unknown | null, fetchJson?: unknown | null, fetchBuffer?: unknown | null, loadRawManifests?: unknown | null, recordDiag?: unknown }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function installAddonFromGitHub({
   repoUrl,
   ref = null,
@@ -1678,7 +1823,6 @@ async function installAddonFromGitHub({
   pluginsRootDir,
   profile = {},
   hostVersion = HOST_VERSION,
-  strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
   expectedPluginId = null,
@@ -1853,7 +1997,11 @@ async function installAddonFromGitHub({
 
     let manifest;
     try {
-      manifest = parseSafeJson(fs.readFileSync(foundManifest.filePath, 'utf8'));
+      const mRead = readFileBoundedNoFollowSync(foundManifest.filePath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+      if (!mRead.ok || typeof mRead.text !== 'string') {
+        return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
+      }
+      manifest = parseSafeJson(mRead.text);
     } catch (_err) {
       return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
     }
@@ -2045,7 +2193,8 @@ async function installAddonFromGitHub({
         : null;
     if (declaredRendererSha && entry.rendererScript) {
       const rPath = resolveContainedRelativeFile(extractDir, entry.rendererScript);
-      const actualRSha = rPath ? sha256Hex(fs.readFileSync(rPath)) : null;
+      const rRead = rPath ? readFileBoundedNoFollowSync(rPath, { maxBytes: 16 * 1024 * 1024 }) : null;
+      const actualRSha = rRead && rRead.ok && rRead.buffer ? sha256Hex(rRead.buffer) : null;
       if (actualRSha !== declaredRendererSha) {
         return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
       }
@@ -2169,7 +2318,10 @@ async function installAddonFromGitHub({
     if (entry.rendererScript) {
       const liveRendererPath = resolveContainedRelativeFile(targetPluginDir, entry.rendererScript);
       if (liveRendererPath) {
-        liveRendererSha256 = sha256Hex(fs.readFileSync(liveRendererPath));
+        const liveRead = readFileBoundedNoFollowSync(liveRendererPath, { maxBytes: 16 * 1024 * 1024 });
+        if (liveRead.ok && liveRead.buffer) {
+          liveRendererSha256 = sha256Hex(liveRead.buffer);
+        }
       }
     }
 

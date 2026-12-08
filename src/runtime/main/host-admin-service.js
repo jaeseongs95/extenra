@@ -20,7 +20,7 @@ const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, HOST_SURFACES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   readVerifiedRendererScript,
@@ -91,6 +91,12 @@ function getOwnString(obj, key) {
   return typeof obj[key] === 'string' ? obj[key] : null;
 }
 
+/**
+ * Normalizes host locale value.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
 function normalizeHostLocaleValue(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -228,6 +234,13 @@ function resolveCommandOnPath(
   return { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
 }
 
+/**
+ * Checks whether command on path.
+ *
+ * @param {string} [commandName]
+ * @param {{ pathEnv?: unknown, pathExtEnv?: unknown, platform?: unknown }} [options]
+ * @returns {boolean}
+ */
 function isCommandOnPath(
   commandName = DEFAULT_CLI_COMMAND_NAME,
   { pathEnv = undefined, pathExtEnv = undefined, platform = process.platform } = {}
@@ -235,6 +248,12 @@ function isCommandOnPath(
   return resolveCommandOnPath(commandName, { pathEnv, pathExtEnv, platform }).found;
 }
 
+/**
+ * Reads host cli meta file.
+ *
+ * @param {string} metaPath
+ * @returns {Record<string, unknown>}
+ */
 function readHostCliMetaFile(metaPath) {
   const empty = {
     ok: true,
@@ -427,10 +446,22 @@ function resolveCliSubcommand({
   };
 }
 
+/**
+ * Resolves build remote command.
+ *
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Record<string, unknown>}
+ */
 function resolveBuildRemoteCommand(opts = {}) {
   return resolveCliSubcommand({ ...opts, subcommandFlag: '--build-remote' });
 }
 
+/**
+ * Resolves serve remote command.
+ *
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Record<string, unknown>}
+ */
 function resolveServeRemoteCommand(opts = {}) {
   return resolveCliSubcommand({ ...opts, subcommandFlag: '--serve-remote' });
 }
@@ -490,6 +521,12 @@ function readSafePreferencesJsonObject(prefsPath, empty, {
   }
 }
 
+/**
+ * Reads remote preferences file.
+ *
+ * @param {string} prefsPath
+ * @returns {Record<string, unknown>}
+ */
 function readRemotePreferencesFile(prefsPath) {
   const empty = {
     ok: true,
@@ -532,6 +569,13 @@ function readRemotePreferencesFile(prefsPath) {
   };
 }
 
+/**
+ * Checks whether addon enabled in remote preferences.
+ *
+ * @param {Record<string, unknown>} prefs
+ * @param {string} pluginId
+ * @returns {boolean}
+ */
 function isAddonEnabledInRemotePreferences(prefs, pluginId) {
   if (!prefs || !prefs.addons || typeof pluginId !== 'string') return true;
   const rec = getOwnPlainObject(prefs.addons, pluginId);
@@ -552,6 +596,13 @@ function writeJsonFileAtomic(filePath, nextData, { maxBytes, tmpPrefix, errPrefi
   });
 }
 
+/**
+ * Writes remote preferences file atomic.
+ *
+ * @param {string} prefsPath
+ * @param {Record<string, unknown>} nextData
+ * @returns {Record<string, unknown>}
+ */
 function writeRemotePreferencesFileAtomic(prefsPath, nextData) {
   return writeJsonFileAtomic(prefsPath, nextData, {
     maxBytes: MAX_REMOTE_PREFS_BYTES,
@@ -608,6 +659,13 @@ function normalizeNetApprovalsMap(rawMap, forbiddenHosts = []) {
   return out;
 }
 
+/**
+ * Reads host preferences file.
+ *
+ * @param {string} prefsPath
+ * @param {{ forbiddenHosts?: unknown[] }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function readHostPreferencesFile(prefsPath, { forbiddenHosts = [] } = {}) {
   const empty = {
     ok: true,
@@ -638,6 +696,13 @@ function readHostPreferencesFile(prefsPath, { forbiddenHosts = [] } = {}) {
   };
 }
 
+/**
+ * Writes host preferences file atomic.
+ *
+ * @param {string} prefsPath
+ * @param {Record<string, unknown>} nextData
+ * @returns {Record<string, unknown>}
+ */
 function writeHostPreferencesFileAtomic(prefsPath, nextData) {
   return writeJsonFileAtomic(prefsPath, nextData, {
     maxBytes: MAX_HOST_PREFS_BYTES,
@@ -724,6 +789,12 @@ function isRegularNonSymlinkDir(dirPath) {
   return isRegularNonSymlinkEntry(dirPath, 'dir');
 }
 
+/**
+ * Reads remote bundle status.
+ *
+ * @param {string} remoteDistDir
+ * @returns {Record<string, unknown>}
+ */
 function readRemoteBundleStatus(remoteDistDir) {
   const empty = {
     built: false,
@@ -1560,6 +1631,9 @@ function createHostAdminService({
         } catch (_err) {
           return { __invalidJson: true };
         }
+      } else if (candRead.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+        // Fail closed on hardlinks, symlinks, non-regular files, or oversized/unsafe manifest files.
+        return null;
       }
     }
     const rawEntries = loadRawManifests(addonsDir) || [];
@@ -1815,7 +1889,6 @@ function createHostAdminService({
           pluginsRootDir,
           profile,
           hostVersion,
-          strictTrustPolicy,
           trustedSourcesPath: effectiveTrustedSourcesPath,
           existingPluginSources: activeUpdateManager.getPluginSources().plugins,
           fsPort,

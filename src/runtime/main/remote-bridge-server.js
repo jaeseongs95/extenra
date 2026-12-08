@@ -85,10 +85,21 @@ function sanitizeRemoteConfigEntry(entry, fallbackScopeId, { forceRawTextNull = 
   return sanitized;
 }
 
+/**
+ * Generates bridge token.
+ *
+ * @returns {string}
+ */
 function generateBridgeToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
+/**
+ * Normalizes origin.
+ *
+ * @param {string} rawOrigin
+ * @returns {string | null}
+ */
 function normalizeOrigin(rawOrigin) {
   if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return null;
   const trimmed = rawOrigin.trim();
@@ -106,6 +117,12 @@ function normalizeOrigin(rawOrigin) {
   return parsed.origin;
 }
 
+/**
+ * Normalizes public url.
+ *
+ * @param {string} rawUrl
+ * @returns {Record<string, unknown>}
+ */
 function normalizePublicUrl(rawUrl) {
   if (rawUrl === null || rawUrl === undefined) return { ok: true, value: '' };
   if (typeof rawUrl !== 'string') return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PUBLIC_URL' };
@@ -168,6 +185,12 @@ function normalizeAllowedOrigins(rawList) {
   return out;
 }
 
+/**
+ * Encodes pairing code.
+ *
+ * @param {{ url?: unknown, token?: unknown }} options
+ * @returns {string | null}
+ */
 function encodePairingCode({ url, token }) {
   if (typeof url !== 'string' || !url || typeof token !== 'string' || token.length < 32) {
     return null;
@@ -176,6 +199,12 @@ function encodePairingCode({ url, token }) {
   return `${PAIRING_CODE_PREFIX}${Buffer.from(payload, 'utf8').toString('base64url')}`;
 }
 
+/**
+ * Decodes pairing code.
+ *
+ * @param {string} rawCode
+ * @returns {Record<string, unknown>}
+ */
 function decodePairingCode(rawCode) {
   if (typeof rawCode !== 'string') return { ok: false, reason: 'ERR_INVALID_PAIRING_CODE' };
   const trimmed = rawCode.trim();
@@ -235,6 +264,12 @@ function defaultBridgeConfig() {
   };
 }
 
+/**
+ * Reads remote bridge config file.
+ *
+ * @param {string} configPath
+ * @returns {Record<string, unknown>}
+ */
 function readRemoteBridgeConfigFile(configPath) {
   const fallback = defaultBridgeConfig();
   if (!configPath || typeof configPath !== 'string') {
@@ -320,6 +355,12 @@ function isSafeBundleFilename(name) {
   );
 }
 
+/**
+ * Resolves remote bundle descriptor.
+ *
+ * @param {string} remoteDistDir
+ * @returns {Record<string, unknown>}
+ */
 function resolveRemoteBundleDescriptor(remoteDistDir) {
   if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim()) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED' };
@@ -420,6 +461,13 @@ function parseUserscriptDirective(line) {
   };
 }
 
+/**
+ * Rewrites userscript for auto update.
+ *
+ * @param {string} rawSource
+ * @param {{ baseUrl?: unknown, bundleToken?: unknown, userscriptFile?: unknown, metaFile?: unknown, buildEpochSec?: unknown }} [options]
+ * @returns {Record<string, unknown> | null}
+ */
 function rewriteUserscriptForAutoUpdate(
   rawSource,
   { baseUrl, bundleToken, userscriptFile, metaFile, buildEpochSec } = {}
@@ -481,6 +529,13 @@ function rewriteUserscriptForAutoUpdate(
   };
 }
 
+/**
+ * Writes remote bridge config file atomic.
+ *
+ * @param {string} configPath
+ * @param {Record<string, unknown>} data
+ * @returns {Record<string, unknown>}
+ */
 function writeRemoteBridgeConfigFileAtomic(configPath, data) {
   return writeAtomicUtf8FileSafe(configPath, JSON.stringify(data, null, 2) + '\n', {
     maxBytes: MAX_CONFIG_BYTES,

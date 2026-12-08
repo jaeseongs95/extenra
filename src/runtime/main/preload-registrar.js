@@ -16,6 +16,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { PRELOAD_SCRIPT_ID } = require('../shared/constants');
 
+/**
+ * Creates and returns a configured preload registrar instance.
+ *
+ * @param {{ app?: unknown, sessionModule?: unknown, preloadPath?: unknown, preloadId?: unknown, recordDiag?: unknown }} options
+ * @returns {Record<string, unknown>}
+ */
 function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = PRELOAD_SCRIPT_ID, recordDiag = () => {} }) {
   let registeredId = null;
   let scheduled = false;

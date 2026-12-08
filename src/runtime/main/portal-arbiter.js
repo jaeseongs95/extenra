@@ -21,6 +21,12 @@ const PORTAL_ARBITER_MODES = Object.freeze({
   DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
 });
 
+/**
+ * Creates and returns a configured portal arbiter instance.
+ *
+ * @param {{ ipcMain?: unknown, portalBridge?: unknown | null, recordDiag?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => {} } = {}) {
   const channel = portalBridge && typeof portalBridge.channel === 'string' ? portalBridge.channel.trim() : '';
   const stateByWcId = new Map();
@@ -148,7 +154,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     if (resetNative) entry.nativeOpen = false;
     const effective = Boolean(entry.nativeOpen);
     const wc = typeof contentsOrWcId === 'object' ? contentsOrWcId : entry.contents;
-    if (hadOpen && mode === 'ACTIVE_ARBITER' && capturedNativeHandler && wc) {
+    if (hadOpen && mode === PORTAL_ARBITER_MODES.ACTIVE_ARBITER && capturedNativeHandler && wc) {
       invokeNativeSafely(wc, effective);
     }
     return { ok: true, mode, effective };

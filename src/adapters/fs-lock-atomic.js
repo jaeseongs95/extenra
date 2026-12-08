@@ -81,17 +81,44 @@ function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
 }
 
 function refreshOwnedLockActivitySafe(lockPath, token) {
+  if (!lockPath || typeof lockPath !== 'string' || isUnsafePlatformPath(lockPath) || hasUnsafeAncestorDirectory(lockPath)) {
+    return false;
+  }
   const dirStat = lstatSafeNoFollow(lockPath);
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return false;
   }
   const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+  if (isUnsafePlatformPath(ownerFile) || hasUnsafeAncestorDirectory(ownerFile)) {
+    return false;
+  }
+  const ownerPreStat = lstatSafeNoFollow(ownerFile);
+  if (
+    !ownerPreStat ||
+    ownerPreStat.isSymbolicLink() ||
+    !ownerPreStat.isFile() ||
+    (typeof ownerPreStat.nlink === 'number' && ownerPreStat.nlink > 1) ||
+    ownerPreStat.size > 4096
+  ) {
+    return false;
+  }
   let fd = null;
   try {
     const flags = (fs.constants.O_RDWR || 0) | (fs.constants.O_NOFOLLOW || 0);
     fd = fs.openSync(ownerFile, flags);
     const st = fs.fstatSync(fd);
-    if (!st || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1) || st.size > 4096) {
+    if (
+      !st ||
+      (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) ||
+      !st.isFile() ||
+      (typeof st.nlink === 'number' && st.nlink > 1) ||
+      st.size > 4096 ||
+      (typeof ownerPreStat.ino === 'number' &&
+        ownerPreStat.ino !== 0 &&
+        typeof st.ino === 'number' &&
+        st.ino !== 0 &&
+        ownerPreStat.ino !== st.ino)
+    ) {
       return false;
     }
     const buf = Buffer.allocUnsafe(Math.max(1, st.size));

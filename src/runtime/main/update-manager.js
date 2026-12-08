@@ -173,6 +173,14 @@ function emptyUpdateState() {
   };
 }
 
+/**
+ * Checks whether pending host restart satisfied.
+ *
+ * @param {unknown} staged
+ * @param {number} currentHostVersion
+ * @param {unknown} currentBuildSha8
+ * @returns {boolean}
+ */
 function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildSha8) {
   if (!staged || typeof staged !== 'object') return false;
   const stagedVersion = typeof staged.version === 'string' ? staged.version.trim() : '';
@@ -852,7 +860,6 @@ function createUpdateManager({
           pluginsRootDir,
           profile,
           hostVersion,
-          strictTrustPolicy,
           trustedSourcesPath: effectiveTrustedSourcesPath,
           trustedSourcesPolicy: tsRes.policy,
           expectedPluginId: pluginId,
@@ -1018,7 +1025,7 @@ function createUpdateManager({
     if (!currentManifest) {
       return makeUpdateFailure({ ok: false, supported: true, applied: false, pluginId, reason: 'ERR_MANIFEST_NOT_REGISTERED' });
     }
-    const effectiveTrust = currentManifest.trustLevel === TRUST_LEVELS.TRUSTED ? 'trusted' : 'restricted';
+    const effectiveTrust = currentManifest.trustLevel === TRUST_LEVELS.TRUSTED ? TRUST_LEVELS.TRUSTED : TRUST_LEVELS.RESTRICTED;
     if (effectiveTrust === TRUST_LEVELS.TRUSTED) {
       return makeUpdateFailure({
         ok: false,

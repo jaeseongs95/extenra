@@ -20,11 +20,11 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 /**
- * Public adapter helper `scrubOwnRequireFromNodeOptions`.
+ * Handles scrub own require from node options within env launcher transport.
  *
- * @param {unknown} rawNodeOptions
- * @param {unknown} targetPath
- * @returns {unknown}
+ * @param {Record<string, unknown>} rawNodeOptions
+ * @param {string} targetPath
+ * @returns {string}
  */
 function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
   const input = String(rawNodeOptions || '');
@@ -81,11 +81,11 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
 }
 
 /**
- * Public adapter helper `buildNodeOptionsWithRequire`.
+ * Builds node options with require.
  *
- * @param {unknown} existingNodeOptions
- * @param {unknown} bootstrapFilePath
- * @returns {unknown}
+ * @param {Record<string, unknown>} existingNodeOptions
+ * @param {string} bootstrapFilePath
+ * @returns {string}
  */
 function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
   const raw = String(bootstrapFilePath || '');
@@ -99,10 +99,10 @@ function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
 }
 
 /**
- * Public adapter helper `buildUnpackagedBootstrapSource`.
+ * Builds unpackaged bootstrap source.
  *
- * @param {unknown} loaderScriptPath
- * @returns {unknown}
+ * @param {string} loaderScriptPath
+ * @returns {string}
  */
 function buildUnpackagedBootstrapSource(loaderScriptPath) {
   const absLoader = path.resolve(loaderScriptPath);
@@ -127,9 +127,9 @@ try {
 }
 
 /**
- * Public adapter helper `createEnvLauncherTransport`.
+ * Creates and returns a configured env launcher transport instance.
  *
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function createEnvLauncherTransport() {
   return Object.freeze({

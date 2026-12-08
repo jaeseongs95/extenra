@@ -19,7 +19,7 @@ const { parseSafeJson } = require('../shared/safe-json');
 const { isReservedSettingsFileName } = require('../../core/manifest-validator');
 const { findPlaintextSecretInObject } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
+const { CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
@@ -40,6 +40,12 @@ const WRITE_RENAME_RETRY_DELAYS_MS = Object.freeze([30, 60, 120, 240]);
 const DEFAULT_WATCHER_RECONNECT_BASE_MS = 500;
 const DEFAULT_WATCHER_RECONNECT_MAX_MS = 5000;
 
+/**
+ * Waits asynchronously for async ms.
+ *
+ * @param {number} delayMs
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function sleepAsyncMs(delayMs) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
   if (ms <= 0) return Promise.resolve();
@@ -51,10 +57,22 @@ function sleepAsyncMs(delayMs) {
   });
 }
 
+/**
+ * Checks whether transient lock error.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
 function isTransientLockError(err) {
   return Boolean(err && typeof err.code === 'string' && TRANSIENT_LOCK_CODES.has(err.code));
 }
 
+/**
+ * Normalizes path key.
+ *
+ * @param {unknown} p
+ * @returns {string}
+ */
 function normalizePathKey(p) {
   const resolved = path.resolve(p);
   return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
@@ -67,6 +85,12 @@ function clampMaxBytes(raw) {
   return raw;
 }
 
+/**
+ * Computes the lowercase SHA-256 hex digest of the input.
+ *
+ * @param {Buffer | Uint8Array} buf
+ * @returns {string}
+ */
 function sha256Hex(buf) {
   return crypto.hash('sha256', buf, 'hex');
 }
@@ -97,6 +121,14 @@ function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs) {
   return out;
 }
 
+/**
+ * Reads settings file snapshot.
+ *
+ * @param {string} settingsDataDir
+ * @param {Record<string, unknown>} spec
+ * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [], fsImpl = fs } = {}) {
   const updatedAt = new Date().toISOString();
   const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
@@ -256,8 +288,8 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
         status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         sha256: null,
-        reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN'),
+        reason: CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
+        diagnostic: normalizeHostDiagnostic(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN),
         updatedAt,
       };
     }
@@ -305,8 +337,8 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     if (secretHit.found) {
       return {
         ok: false,
-        reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN'),
+        reason: CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
+        diagnostic: normalizeHostDiagnostic(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN),
         sha256: null,
       };
     }
@@ -396,6 +428,15 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
   return { ok: true, formattedBuf, finalTarget, tmpPath };
 }
 
+/**
+ * Writes settings file snapshot.
+ *
+ * @param {string} settingsDataDir
+ * @param {Record<string, unknown>} spec
+ * @param {string} rawJson
+ * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
   const prep = prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
   if (!prep.ok) return prep;
@@ -411,6 +452,15 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
   }
 }
 
+/**
+ * Writes settings file snapshot async.
+ *
+ * @param {string} settingsDataDir
+ * @param {Record<string, unknown>} spec
+ * @param {string} rawJson
+ * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
   const prep = prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
   if (!prep.ok) return prep;

@@ -68,10 +68,10 @@ function isOutsideRealDir(baseRealDir, targetRealPath) {
 }
 
 /**
- * Public adapter helper `resolveTrustPolicyPaths`.
+ * Resolves trust policy paths.
  *
  * @param {unknown} ctx
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function resolveTrustPolicyPaths(ctx) {
   const paths = (ctx && ctx.paths) || {};
@@ -85,9 +85,9 @@ function resolveTrustPolicyPaths(ctx) {
 }
 
 /**
- * Public adapter helper `createElectronTrustPolicyPort`.
+ * Creates and returns a configured electron trust policy port instance.
  *
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function createElectronTrustPolicyPort() {
   return Object.freeze({

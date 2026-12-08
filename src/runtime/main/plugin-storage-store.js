@@ -32,6 +32,12 @@ const MIN_STORAGE_MAX_BYTES = 1024;
 const MAX_STORAGE_MAX_BYTES = 262144;
 const DEFAULT_STORAGE_MAX_BYTES = 65536;
 
+/**
+ * Clamps max bytes.
+ *
+ * @param {string} raw
+ * @returns {number}
+ */
 function clampMaxBytes(raw) {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_STORAGE_MAX_BYTES;

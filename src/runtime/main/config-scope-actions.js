@@ -40,6 +40,12 @@ function hasControlChar(str) {
   return false;
 }
 
+/**
+ * Checks whether safe o auth url.
+ *
+ * @param {string} rawUrl
+ * @returns {boolean}
+ */
 function isSafeOAuthUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return false;
   const syntax = validateRawUrlSyntax(rawUrl);
@@ -86,6 +92,12 @@ function projectServerStateEntry(entry) {
   };
 }
 
+/**
+ * Projects state map.
+ *
+ * @param {Record<string, unknown>} rawData
+ * @returns {Record<string, unknown>}
+ */
 function projectStateMap(rawData) {
   const states = rawData && Array.isArray(rawData.states) ? rawData.states : [];
   const servers = Object.create(null);
@@ -482,6 +494,12 @@ const COMPACT_ACTION_KIND_MAP = Object.freeze({
   r: CONFIG_ACTION_KINDS.SERVER_REFRESH,
 });
 
+/**
+ * Normalizes scope action spec.
+ *
+ * @param {string} raw
+ * @returns {Record<string, unknown> | null}
+ */
 function normalizeScopeActionSpec(raw) {
   if (typeof raw === 'string') {
     const parts = raw.split(':');
@@ -518,6 +536,12 @@ function normalizeScopeActionSpec(raw) {
   };
 }
 
+/**
+ * Executes scope action.
+ *
+ * @param {{ scopeId?: unknown, actionId?: unknown, actionSpec?: unknown, baseRpcSpec?: unknown, payload?: Record<string, unknown>, allowOpenExternal?: boolean, openExternalUrl?: unknown | null, rpcJsonRunner?: unknown, postWriteRpcRunner?: unknown }} options
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function executeScopeAction({
   scopeId,
   actionId,

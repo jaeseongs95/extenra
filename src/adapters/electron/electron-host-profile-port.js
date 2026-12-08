@@ -27,10 +27,10 @@ const ELECTRON_REQUIRED_PATH_KEYS = Object.freeze([
 ]);
 
 /**
- * Public adapter helper `validateElectronHostProfile`.
+ * Validates electron host profile.
  *
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {string} profile
+ * @returns {Record<string, unknown>}
  */
 function validateElectronHostProfile(profile) {
   const base = validateHostProfile(profile);
@@ -134,10 +134,10 @@ function validateElectronHostProfile(profile) {
 }
 
 /**
- * Public adapter helper `assertValidElectronHostProfile`.
+ * Asserts that valid electron host profile.
  *
- * @param {unknown} profile
- * @returns {unknown}
+ * @param {string} profile
+ * @returns {void}
  */
 function assertValidElectronHostProfile(profile) {
   const res = validateElectronHostProfile(profile);
@@ -148,11 +148,11 @@ function assertValidElectronHostProfile(profile) {
 }
 
 /**
- * Public adapter helper `validateResolvedElectronPaths`.
+ * Validates resolved electron paths.
  *
- * @param {unknown} paths
- * @param {unknown} [requiredKeys]
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {unknown[]} [requiredKeys]
+ * @returns {Record<string, unknown>}
  */
 function validateResolvedElectronPaths(paths, requiredKeys = ELECTRON_REQUIRED_PATH_KEYS) {
   if (!paths || typeof paths !== 'object' || Array.isArray(paths)) {
@@ -167,11 +167,11 @@ function validateResolvedElectronPaths(paths, requiredKeys = ELECTRON_REQUIRED_P
 }
 
 /**
- * Public adapter helper `assertValidResolvedElectronPaths`.
+ * Asserts that valid resolved electron paths.
  *
- * @param {unknown} paths
- * @param {unknown} [requiredKeys]
- * @returns {unknown}
+ * @param {unknown[]} paths
+ * @param {unknown[]} [requiredKeys]
+ * @returns {void}
  */
 function assertValidResolvedElectronPaths(paths, requiredKeys = ELECTRON_REQUIRED_PATH_KEYS) {
   const res = validateResolvedElectronPaths(paths, requiredKeys);

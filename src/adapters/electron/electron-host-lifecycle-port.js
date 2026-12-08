@@ -33,7 +33,8 @@ const {
   launchHostWithReconcile,
 } = require('./update-reconciler');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
-const { lstatSafeNoFollow } = require('../../runtime/main/fs-safety');
+const { lstatSafeNoFollow, readFileBoundedNoFollowSync } = require('../../runtime/main/fs-safety');
+const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 const DIST_RUNTIME_DIR = path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime');
 const DEFAULT_CLI_ENTRY_PATH = path.resolve(__dirname, '..', '..', '..', 'bin', 'addon-host.js');
@@ -106,19 +107,19 @@ function copyDirRecursive(srcDir, dstDir) {
 }
 
 /**
- * Public adapter helper `readDistRuntimeBuildInfo`.
+ * Reads and validates `build-manifest.json` from a staged or built runtime directory without following symlinks or hardlinks.
  *
- * @param {unknown} [distRuntimeDir]
- * @returns {unknown}
+ * @param {string} [distRuntimeDir=DIST_RUNTIME_DIR]
+ * @returns {{ distRuntimeDir: string, buildSha8: string, manifest: Record<string, unknown> } | null}
  */
 function readDistRuntimeBuildInfo(distRuntimeDir = DIST_RUNTIME_DIR) {
   const manifestPath = path.join(distRuntimeDir, 'build-manifest.json');
   try {
-    const manStat = lstatSafeNoFollow(manifestPath);
-    if (!manStat || manStat.isSymbolicLink() || !manStat.isFile()) {
+    const readRes = readFileBoundedNoFollowSync(manifestPath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    if (!readRes.ok || typeof readRes.text !== 'string') {
       return null;
     }
-    const data = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const data = JSON.parse(readRes.text);
     if (data && typeof data.buildSha8 === 'string' && /^[a-f0-9]{8}$/.test(data.buildSha8)) {
       return { distRuntimeDir, buildSha8: data.buildSha8, manifest: data };
     }
@@ -147,7 +148,7 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
     const full = path.join(runtimeDir, ...rel.split('/'));
     try {
       const fileStat = lstatSafeNoFollow(full);
-      if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || (typeof fileStat.nlink === 'number' && fileStat.nlink > 1)) {
         return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
       }
     } catch (_err) {
@@ -158,42 +159,22 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
 }
 
 function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
-  let loaderStat = null;
-  try {
-    loaderStat = loaderScriptPath ? lstatSafeNoFollow(loaderScriptPath) : null;
-  } catch (_err) {
-    loaderStat = null;
-  }
-  if (!loaderStat) {
+  const loaderRead = loaderScriptPath
+    ? readFileBoundedNoFollowSync(loaderScriptPath, { maxBytes: 512 * 1024, encoding: 'utf8' })
+    : { ok: false, kind: BOUNDED_READ_FAILURE_KINDS.ENOENT, text: null };
+  if (!loaderRead.ok || typeof loaderRead.text !== 'string') {
     return {
       loaderScriptPresent: false,
       installedBuildSha8: null,
       stagedRuntimeDir: null,
       stagedRuntimePresent: false,
-      stagedRuntimeReason: 'ERR_LOADER_SCRIPT_MISSING',
+      stagedRuntimeReason:
+        loaderRead.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT
+          ? 'ERR_LOADER_SCRIPT_MISSING'
+          : 'ERR_LOADER_SCRIPT_UNREADABLE',
     };
   }
-  if (loaderStat.isSymbolicLink() || !loaderStat.isFile()) {
-    return {
-      loaderScriptPresent: false,
-      installedBuildSha8: null,
-      stagedRuntimeDir: null,
-      stagedRuntimePresent: false,
-      stagedRuntimeReason: 'ERR_LOADER_SCRIPT_UNREADABLE',
-    };
-  }
-  let src = '';
-  try {
-    src = fs.readFileSync(loaderScriptPath, 'utf8');
-  } catch (_err) {
-    return {
-      loaderScriptPresent: false,
-      installedBuildSha8: null,
-      stagedRuntimeDir: null,
-      stagedRuntimePresent: false,
-      stagedRuntimeReason: 'ERR_LOADER_SCRIPT_UNREADABLE',
-    };
-  }
+  const src = loaderRead.text;
   const shaMatch =
     src.match(/(?:["']?buildSha8["']?)\s*:\s*["']([a-f0-9]{8})["']/) || src.match(/,\s*build\s+([a-f0-9]{8})\)/);
   const installedBuildSha8 = shaMatch ? shaMatch[1] : null;
@@ -225,12 +206,12 @@ function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
 }
 
 /**
- * Public adapter helper `resolveElectronPaths`.
+ * Resolves electron paths.
  *
- * @param {unknown} profile
- * @param {unknown} [env]
+ * @param {string} profile
+ * @param {NodeJS.ProcessEnv} [env]
  * @param {unknown} [pathOverrides]
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function resolveElectronPaths(profile, env = process.env, pathOverrides = null) {
   const activeProfile = assertValidElectronHostProfile(profile);
@@ -266,10 +247,10 @@ function resolveElectronPaths(profile, env = process.env, pathOverrides = null) 
 }
 
 /**
- * Public adapter helper `createElectronHostLifecyclePort`.
+ * Creates and returns a configured electron host lifecycle port instance.
  *
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {{ transport?: unknown | null, distRuntimeDir?: unknown, cliEntryPath?: unknown }} [options]
+ * @returns {Record<string, unknown>}
  */
 function createElectronHostLifecyclePort({
   transport = null,
@@ -357,7 +338,18 @@ function createElectronHostLifecyclePort({
 
     try {
       if (hadPrevLoader) {
-        prevLoaderContent = fs.readFileSync(paths.LOADER_SCRIPT_PATH, 'utf8');
+        const prevRead = readFileBoundedNoFollowSync(paths.LOADER_SCRIPT_PATH, { maxBytes: 512 * 1024, encoding: 'utf8' });
+        if (!prevRead.ok || typeof prevRead.text !== 'string') {
+          return {
+            ok: false,
+            status: ASAR_PATCH_STATUSES.FAILED,
+            phase: 'LOADER_PRECHECK',
+            reason: 'ERR_LOADER_SCRIPT_UNREADABLE',
+            error: `Refusing to read unsafe or hardlinked loader script: ${paths.LOADER_SCRIPT_PATH}`,
+            loaderScriptPath: paths.LOADER_SCRIPT_PATH,
+          };
+        }
+        prevLoaderContent = prevRead.text;
       }
 
       // Fail closed when dist/runtime build-manifest.json or required files are missing (never embed 'dev' repo path)
