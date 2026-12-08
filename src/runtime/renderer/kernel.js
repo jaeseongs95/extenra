@@ -208,12 +208,15 @@ const MAX_SANITIZE_JSON_DEPTH = 64;
 const MAX_SANITIZE_JSON_NODES = 32768;
 const MAX_SANITIZE_JSON_ARRAY_LENGTH = 32768;
 
-function sanitizeJsonPayload(value, seen = new _WeakSet(), depth = 0, budget = { visited: 0 }) {
-  if (depth > MAX_SANITIZE_JSON_DEPTH) {
+function sanitizeJsonPayload(value, seen, depth, budget) {
+  const activeSeen = seen || new _WeakSet();
+  const currentDepth = typeof depth === 'number' ? depth : 0;
+  const activeBudget = budget || { visited: 0 };
+  if (currentDepth > MAX_SANITIZE_JSON_DEPTH) {
     throw new _Error('ERR_SETTINGS_INVALID_JSON');
   }
-  budget.visited += 1;
-  if (budget.visited > MAX_SANITIZE_JSON_NODES) {
+  activeBudget.visited += 1;
+  if (activeBudget.visited > MAX_SANITIZE_JSON_NODES) {
     throw new _Error('ERR_SETTINGS_INVALID_JSON');
   }
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
@@ -225,27 +228,27 @@ function sanitizeJsonPayload(value, seen = new _WeakSet(), depth = 0, budget = {
   if (typeof value !== 'object') {
     return undefined;
   }
-  if (_WeakSetHas(seen, value)) {
+  if (_WeakSetHas(activeSeen, value)) {
     throw new _Error('ERR_SETTINGS_INVALID_JSON');
   }
-  _WeakSetAdd(seen, value);
+  _WeakSetAdd(activeSeen, value);
   try {
     if (_ArrayIsArray(value)) {
       const len = value.length;
-      if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - budget.visited + 1) {
+      if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
         throw new _Error('ERR_SETTINGS_INVALID_JSON');
       }
       const out = [];
       for (let i = 0; i < len; i++) {
         const elem = _ObjectHasOwn(value, i) ? value[i] : undefined;
-        const item = sanitizeJsonPayload(elem, seen, depth + 1, budget);
+        const item = sanitizeJsonPayload(elem, activeSeen, currentDepth + 1, activeBudget);
         defineSafeOwnProp(out, i, item === undefined ? null : item);
       }
       return out;
     }
     const out = {};
     const keys = _ObjectKeys(value);
-    if (keys.length > MAX_SANITIZE_JSON_NODES - budget.visited + 1) {
+    if (keys.length > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
       throw new _Error('ERR_SETTINGS_INVALID_JSON');
     }
     for (let i = 0; i < keys.length; i++) {
@@ -253,14 +256,14 @@ function sanitizeJsonPayload(value, seen = new _WeakSet(), depth = 0, budget = {
       if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
         throw new _Error('ERR_SETTINGS_UNSAFE_PROTO_KEY');
       }
-      const nextVal = sanitizeJsonPayload(value[k], seen, depth + 1, budget);
+      const nextVal = sanitizeJsonPayload(value[k], activeSeen, currentDepth + 1, activeBudget);
       if (nextVal !== undefined) {
         defineSafeOwnProp(out, k, nextVal);
       }
     }
     return out;
   } finally {
-    _WeakSetDelete(seen, value);
+    _WeakSetDelete(activeSeen, value);
   }
 }
 

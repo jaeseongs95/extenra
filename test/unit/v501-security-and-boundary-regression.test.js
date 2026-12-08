@@ -13,7 +13,11 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 const { readFileScopeSnapshot } = require('../../src/runtime/main/config-bridge');
 const { readSettingsFileSnapshot } = require('../../src/runtime/main/settings-bridge');
-const { loadTrustPolicyFile, readVerifiedRendererScript } = require('../../src/runtime/main/trust-verifier');
+const {
+  loadTrustPolicyFile,
+  readVerifiedRendererScript,
+  snapshotPluginBundleInMemory,
+} = require('../../src/runtime/main/trust-verifier');
 const {
   loadTrustedSourcesPolicy,
   verifyDownloadedAssetIntegrity,
@@ -57,7 +61,8 @@ const {
   validateNetPermissions,
   isPrivateOrReservedIp,
 } = netPolicyMod;
-const { findPlaintextSecretInObject } = require('../../src/core/secrets-policy');
+const secretsPolicyMod = require('../../src/core/secrets-policy');
+const { findPlaintextSecretInObject } = secretsPolicyMod;
 const { safeJsonStringify } = require('../../src/core/primordial-json');
 const { redactSensitiveText } = require('../../src/core/text-redactor');
 const {
@@ -435,6 +440,11 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
     });
     assert.equal(renRes.ok, false);
     assert.match(String(renRes.reason || ''), /HARDLINK|SYMLINK|READ_FAILED|RENDERER/);
+
+    const bundleDir = path.join(tmp, 'bundle-hl');
+    fs.mkdirSync(bundleDir, { recursive: true });
+    fs.linkSync(renPath, path.join(bundleDir, 'hook.js'));
+    assert.throws(() => snapshotPluginBundleInMemory(bundleDir), /ERR_BUNDLE_SYMLINK_ESCAPE/);
 
     // (b) trusted-asset-verifier: loadTrustedSourcesPolicy & verifyDownloadedAssetIntegrity
     const tsPath = path.join(tmp, 'trusted-sources.json');
@@ -885,13 +895,20 @@ test('net-policy, secrets-policy, primordial-json, text-redactor & json-schema-v
   assert.notEqual(netPolicyMod.PUBLIC_FQDN_RE, netPolicyMod.PUBLIC_FQDN_RE);
   assert.notEqual(netPolicyMod.NAMED_LOOPBACK_TARGET_RE, netPolicyMod.NAMED_LOOPBACK_TARGET_RE);
 
-  // secrets-policy: sparse array fast + non-index secret property caught
+  // secrets-policy: sparse array fast + non-index secret property caught + defensive RegExp getters
   const sparseSecret = new Array(5000000);
   sparseSecret.apiKey = 'sk-live-secret-token-value-1234567890';
   const tSec = performance.now();
   const secHit = findPlaintextSecretInObject(sparseSecret);
   assert.ok(performance.now() - tSec < 50);
   assert.equal(secHit.found, true);
+  assert.notEqual(secretsPolicyMod.SECRET_KEY_RE, secretsPolicyMod.SECRET_KEY_RE);
+  assert.notEqual(secretsPolicyMod.HEADER_NAME_RE, secretsPolicyMod.HEADER_NAME_RE);
+
+  // secrets-policy: key-budget ceiling fails closed without scanning unbounded properties
+  const wideObj = {};
+  for (let i = 0; i < 270000; i += 1) wideObj[`k${i}`] = 1;
+  assert.equal(findPlaintextSecretInObject(wideObj).found, true);
 
   // primordial-json: DAG exponential blowup fails closed fast
   let dag = { leaf: 'x' };
@@ -950,14 +967,18 @@ test('net-policy, secrets-policy, primordial-json, text-redactor & json-schema-v
   assert.equal(view.port, 45000);
   assert.equal(portReads, 1);
 
-  // ui-schema-validator condition node budget (> 256 nodes fails closed)
-  const leafCond = { key: 'a', equals: 1 };
+  // ui-schema-validator condition node budget (> 256 nodes fails closed for both all and any)
+  const leafCond = { field: 'a', eq: 1 };
   const clauses = [];
   for (let i = 0; i < 270; i += 1) clauses.push(leafCond);
   const condVal = validateUiCondition({ all: clauses });
   assert.equal(condVal.ok, false);
   assert.equal(condVal.reason, 'ERR_UI_CONDITION_TOO_COMPLEX');
   assert.equal(evaluateUiCondition({ all: clauses }, { a: 1 }), false);
+  const anyVal = validateUiCondition({ any: clauses });
+  assert.equal(anyVal.ok, false);
+  assert.equal(anyVal.reason, 'ERR_UI_CONDITION_TOO_COMPLEX');
+  assert.equal(evaluateUiCondition({ any: clauses }, { a: 1 }), false);
 
   // safe-json exposes frozen DANGEROUS_KEYS array, not mutable Set
   assert.equal(Array.isArray(safeJsonMod.DANGEROUS_KEYS), true);
@@ -1243,6 +1264,15 @@ test('host-settings-ui openHostBridgeSection defers focus & scroll until async p
   assert.ok(bridgeSec.focusedCount >= 1, 'Deferred focus must run once remote-bridge section renders');
   assert.ok(bridgeSec.scrolledCount >= 1, 'Deferred scrollIntoView must run once remote-bridge section renders');
   ui.dispose();
+  assert.equal(ui.openHostBridgeSection(), false);
+
+  // Unmounted UI openHostBridgeSection returns false cleanly
+  const { doc: emptyDoc, win: emptyWin } = makeMinimalDom();
+  const unmountedUi = createHostSettingsUi(emptyDoc, emptyWin, {
+    settingsUi: ANTIGRAVITY_HOST_PROFILE.settingsUi,
+  });
+  assert.equal(unmountedUi.openHostBridgeSection(), false);
+  unmountedUi.dispose();
 });
 
 // ---------------------------------------------------------------------------
@@ -1355,8 +1385,19 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     // Wait >550ms so at least one 500ms heartbeat tick exercises refreshOwnedLockActivitySafe
     await new Promise((r) => setTimeout(r, 620));
     assert.equal(fs.existsSync(lockDir), true);
+    // Replace owner token to simulate ownership transfer; next heartbeat must stop without touching foreign lock
+    fs.writeFileSync(ownerFile, JSON.stringify({ token: 'foreign-owner-token', pid: 999999 }), 'utf8');
+    await new Promise((r) => setTimeout(r, 620));
     releaseExclusiveLock(lockDir, acq.token);
-    assert.equal(fs.existsSync(lockDir), false);
+    assert.equal(fs.existsSync(lockDir), true);
+
+    // Hardlinked owner.json must also cause heartbeat to stop safely
+    const lockDir2 = path.join(tmp, 'hb-hl.lock');
+    const acq2 = acquireExclusiveLockDetailed(lockDir2, { staleMs: 1500 });
+    assert.equal(acq2.ok, true);
+    fs.linkSync(path.join(lockDir2, 'owner.json'), path.join(tmp, 'owner-extra-link.json'));
+    await new Promise((r) => setTimeout(r, 620));
+    releaseExclusiveLock(lockDir2, acq2.token);
   } finally {
     rmSafe(tmp);
   }
