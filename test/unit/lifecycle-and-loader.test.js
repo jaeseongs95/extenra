@@ -1216,7 +1216,7 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
         try { addonHost.ui.injectStyle('b_' + k, css); blocked[k] = 'ALLOWED'; } catch (e) { blocked[k] = e.message; }
       }
       window.__TC024_CSS_BLOCKED__ = blocked;
-      // D-0013 / R1-F2 / R2-F3: Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
+      // D-0013 / SEC-REG / SEC-REG: Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
       Promise.prototype.then = null;
       Promise.prototype.catch = function() { throw new Error('HIJACKED_PROMISE_CATCH'); };
       Promise.prototype.finally = function() { throw new Error('HIJACKED_PROMISE_FINALLY'); };

@@ -1650,7 +1650,7 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
       assert.equal(ipcHandle2.get(ch)(claimEv, { docGenId, pluginId: 'p-net', key: 'k', value: 'v' }).reason, 'ERR_SECRETS_NOT_DECLARED');
     }
 
-    // SEC-07: Plugin-writable settingsBridge MUST NOT self-approve dynamic loopback ports or HTTPS hosts
+    // SECURITY: Plugin-writable settingsBridge MUST NOT self-approve dynamic loopback ports or HTTPS hosts
     const deniedLoopFetch = await ipcHandle2.get(IPC_CHANNELS.NET_FETCH)(claimEv, {
       docGenId,
       pluginId: 'p-net',

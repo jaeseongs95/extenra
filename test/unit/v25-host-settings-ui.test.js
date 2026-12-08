@@ -477,10 +477,10 @@ test('TC-V25-001: SOLID #0 vendor neutrality & Acorn AST 0 violations for v2.5.0
     assert.equal(/\bAGY_/.test(src), false, `${label} must not hardcode vendor env/marker prefixes`);
   }
 
-  const uiAst = verifyRemoteBundleAst(settingsUiSrc);
+  const uiAst = verifyRemoteBundleAst(settingsUiSrc, { isHostBundle: true });
   assert.equal(uiAst.ok, true, `host-settings-ui.js AST violations: ${JSON.stringify(uiAst.violations)}`);
 
-  const kernelBundleAst = verifyRemoteBundleAst(buildRendererKernelBundleSource());
+  const kernelBundleAst = verifyRemoteBundleAst(buildRendererKernelBundleSource(), { isHostBundle: true });
   assert.equal(kernelBundleAst.ok, true, `kernel bundle AST violations: ${JSON.stringify(kernelBundleAst.violations)}`);
 });
 

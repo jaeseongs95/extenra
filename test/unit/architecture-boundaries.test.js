@@ -44,7 +44,7 @@ test('TC-001b (F5): src/adapters/electron/ has zero hardcoded Antigravity profil
   }
 });
 
-test('TC-001c (R6-F1): src/cli/ has zero Electron, ASAR, Antigravity, lockfile, or concrete adapter/profile coupling', () => {
+test('TC-001c (SEC-REG): src/cli/ has zero Electron, ASAR, Antigravity, lockfile, or concrete adapter/profile coupling', () => {
   const cliFiles = walkJsFiles(path.join(REPO_ROOT, 'src', 'cli'));
   assert.ok(cliFiles.length >= 1);
   const forbidden = [
@@ -71,7 +71,7 @@ test('TC-001c (R6-F1): src/cli/ has zero Electron, ASAR, Antigravity, lockfile, 
   }
 });
 
-test('TC-001d (R7-F2): electron-addon-store-port has zero coupling to asar-patcher, @electron/asar, or acorn', () => {
+test('TC-001d (SEC-REG): electron-addon-store-port has zero coupling to asar-patcher, @electron/asar, or acorn', () => {
   const storePath = path.join(REPO_ROOT, 'src', 'adapters', 'electron', 'electron-addon-store-port.js');
   const src = fs.readFileSync(storePath, 'utf8');
   for (const re of [/asar-patcher/, /@electron\/asar/, /require\(['"]acorn['"]\)/]) {

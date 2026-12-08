@@ -59,7 +59,7 @@ test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, a
     hubManifest.channels.curatedAllInOne.url,
     'https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-curated-all-in-one.user.js'
   );
-  assert.equal(hubManifest.channels.desktopCli.installCommand, 'node bin/antigravity-addon-host.js --install');
+  assert.equal(hubManifest.channels.desktopCli.installCommand, 'node bin/addon-host.js --install');
   assert.ok(hubFiles['index.html'].includes(`<title>Extenra — 1-Click Install Hub (v${rootPkg.version})</title>`));
   assert.ok(hubFiles['index.html'].includes('<h1>Extenra — 1-Click Install Hub</h1>'));
 

@@ -6,7 +6,7 @@
  * Launches real Chromium via the already-installed `electron` devDependency
  * (`nodeIntegration: false`, `contextIsolation: true`) against two local HTTP origins:
  *   1. Allowed mock Remote Web origin (`http://127.0.0.1:<allowedPort>/workspace`):
- *      - Packs two compliant `AddonManifest.v2` (`antigravity-desktop`) plugins via `buildDistRemote`.
+ *      - Packs two compliant `AddonManifest.v3` (`antigravity-desktop`) plugins via `buildDistRemote`.
  *      - Verifies Option B2 ShadowRoot mounting, CSS isolation (`document.body` stays white),
  *        `addonHost.hostProfileId === 'antigravity-remote-web'`, Settings Tab registration,
  *        Shadow-DOM Remote Host Drawer open + keyboard Escape close,
@@ -527,8 +527,8 @@ app.whenReady().then(async () => {
       const result = JSON.parse(lastLine);
 
       assert.equal(result.firstBoot.ok, true);
-      assert.equal(result.firstBoot.controllerExposed, false, 'W6-02: publicFacade must never return privileged controller');
-      assert.equal(result.firstBoot.drawerShadowClosed, true, 'W6-04: Remote Web drawer must use closed Shadow DOM');
+      assert.equal(result.firstBoot.controllerExposed, false, 'REG: publicFacade must never return privileged controller');
+      assert.equal(result.firstBoot.drawerShadowClosed, true, 'REG: Remote Web drawer must use closed Shadow DOM');
       assert.equal(result.firstBoot.profileId, 'antigravity-remote-web');
       assert.equal(result.firstBoot.statusText, 'RW_STATUS_OK:remote-web');
       assert.equal(result.firstBoot.labelColor, 'rgb(20, 140, 60)');
@@ -1538,13 +1538,15 @@ app.whenReady().then(async () => {
 
     const initialDom = await win.webContents.executeJavaScript(\`(() => {
       const composer = document.querySelector('[data-testid="agent-input-box"]');
-      const inlineCard = document.getElementById('inline-sb-card');
+      const slotHost = document.querySelector('[data-addon-host-owner="inline-sb-e2e"][data-addon-host-slot="inline-sb-e2e.root"]');
+      const inlineCard = slotHost && slotHost.shadowRoot ? slotHost.shadowRoot.querySelector('#inline-sb-card') : document.getElementById('inline-sb-card');
       const dock = document.getElementById('remote-addon-host-slot-dock');
       const settingsBtn = document.querySelector('[data-testid="settings-button"]');
       const sRect = settingsBtn ? settingsBtn.getBoundingClientRect() : null;
       return {
-        mountedInsideComposer: Boolean(composer && inlineCard && composer.contains(inlineCard)),
-        mountedInDock: Boolean(dock && inlineCard && dock.contains(inlineCard)),
+        mountedInsideComposer: Boolean(composer && slotHost && inlineCard && composer.contains(slotHost)),
+        mountedInsideShadow: Boolean(slotHost && slotHost.shadowRoot && inlineCard),
+        mountedInDock: Boolean(dock && slotHost && dock.contains(slotHost)),
         settingsBtnCenter: sRect ? { x: Math.round(sRect.left + sRect.width / 2), y: Math.round(sRect.top + sRect.height / 2) } : null,
       };
     })()\`);
@@ -1616,6 +1618,7 @@ app.whenReady().then(async () => {
       const out = JSON.parse(rawOut.trim().split(/\r?\n/).pop());
       assert.deepEqual(out.consoleErrors, [], `Expected 0 CSP/console errors, got: ${JSON.stringify(out.consoleErrors)}`);
       assert.equal(out.initialState.mountedInsideComposer, true, 'Statusbar must mount inline inside [data-testid="agent-input-box"]');
+      assert.equal(out.initialState.mountedInsideShadow, true, 'Restricted dynamic addon slot must stay isolated in Shadow DOM');
       assert.equal(out.initialState.mountedInDock, false, 'Statusbar must not fall back to .rah-dock when [data-testid="agent-input-box"] exists');
       assert.equal(out.initialState.pillHidden, true, 'Floating .rah-pill must hide when native Settings host is present');
       assert.equal(out.initialState.pillDisplayNone, true);

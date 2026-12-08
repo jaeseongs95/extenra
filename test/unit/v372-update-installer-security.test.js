@@ -441,7 +441,7 @@ test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every AddonMani
 // =============================================================================
 // 2. installAddonFromGitHub Security Regressions & Truthful verifiedTier
 // =============================================================================
-test('TC-V372-INST-SEC-01: installAddonFromGitHub enforces anti-hijack, anti-downgrade, permission guard, symlink safety, checksum completeness, and truthful verifiedTier', async () => {
+test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-downgrade, permission guard, symlink safety, checksum completeness, and truthful verifiedTier', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-inst-sec-'));
   try {
     const addonsDir = path.join(root, 'addons.d');

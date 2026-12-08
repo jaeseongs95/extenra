@@ -204,7 +204,7 @@ test('TC-RW-001: src/adapters/remote-web/ has zero vendor literals, zero HTML si
     for (const re of nodeForbidden) {
       assert.equal(re.test(src), false, `Node/Electron import ${re} leaked into browser module ${name}`);
     }
-    const astCheck = verifyRemoteBundleAst(src);
+    const astCheck = verifyRemoteBundleAst(src, { isHostBundle: true });
     assert.equal(astCheck.ok, true, `AST violation in ${name}: ${JSON.stringify(astCheck.violations)}`);
   }
 });
@@ -704,7 +704,7 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
     assert.equal(hostLibA.includes('==UserScript=='), false);
     assert.ok(metaA.includes('// ==UserScript=='));
     assert.ok(metaA.includes('// @inject-into  content'));
-    assert.equal(verifyRemoteBundleAst(hostLibA).ok, true);
+    assert.equal(verifyRemoteBundleAst(hostLibA, { isHostBundle: true }).ok, true);
     assert.doesNotThrow(() => acorn.parse(hostLibA, { ecmaVersion: 'latest', sourceType: 'script' }));
 
     // MV3 unpacked browser extension output is deterministic, AST-clean, and ISOLATED world
@@ -726,7 +726,7 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
     assert.equal('host_permissions' in extManifest, false);
     assert.equal('background' in extManifest, false);
     assert.equal('web_accessible_resources' in extManifest, false);
-    const extAst = verifyRemoteBundleAst(extScriptA);
+    const extAst = verifyRemoteBundleAst(extScriptA, { isHostBundle: true });
     assert.equal(extAst.ok, true, `extension content-script AST failed: ${JSON.stringify(extAst.violations)}`);
     assert.doesNotThrow(() => acorn.parse(extScriptA, { ecmaVersion: 'latest', sourceType: 'script' }));
 
@@ -1056,7 +1056,7 @@ test('TC-RW-013: Remote Web kernel slimming removes host-settings-ui; bootRemote
   );
   assert.equal(remoteKernelSrc.includes('ah-sync-card'), false);
   assert.equal(remoteKernelSrc.includes('copy-extension-path'), false);
-  const remoteAst = verifyRemoteBundleAst(remoteKernelSrc);
+  const remoteAst = verifyRemoteBundleAst(remoteKernelSrc, { isHostBundle: true });
   assert.equal(remoteAst.ok, true, `Slimmed kernel AST failed: ${JSON.stringify(remoteAst.violations)}`);
 
   // Cross-world duplicate-boot guard + failed addon early drawer mount & single error entry

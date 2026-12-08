@@ -1625,7 +1625,7 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
 // ============================================================================
 // TC-V395-11: SDK AST & fallback parity + addon-release.yml leading slash
 // ============================================================================
-test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point construction, inline assign, Reflect aliases in both modes without crashes, and workflow blocks leading /', () => {
+test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point construction, inline assign, Reflect aliases via unified Acorn AST without crashes, and workflow blocks leading /', () => {
   const bypassCases = [
     { label: 'reassign-sink-then-safe', code: 'let k = "innerHTML"; el[k] = x; k = "safe";' },
     { label: 'reassign-eval-then-ok', code: 'let f = "eval"; globalThis[f]("1"); f = "ok";' },

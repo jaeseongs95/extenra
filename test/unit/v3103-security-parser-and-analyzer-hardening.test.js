@@ -476,9 +476,9 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
 });
 
 // ============================================================================
-// TC-V3103-03: Fallback parser yield/await context sensitivity & ES2019+/ES2022 syntax parity
+// TC-V3103-03: Acorn AST yield/await context sensitivity & ES2019+/ES2022 syntax
 // ============================================================================
-test('TC-V3103-03: fallback parser tracks inAsync/inGenerator contexts and matches Acorn on ES2019+/ES2022 syntax', () => {
+test('TC-V3103-03: Acorn AST parser tracks inAsync/inGenerator contexts on ES2019+/ES2022 syntax', () => {
   const runProbe = createV8ProbeRunner();
   const contextVectors = [
     ['non-generator yield var', 'function f(){ let yield = "innerHTML"; el[yield] = x; } f();'],
@@ -610,12 +610,12 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidl
 });
 
 // ============================================================================
-// TC-V3103-05: Comprehensive parity & V8 reachability for I-0073/I-0086/I-0107/I-0116/I-0130/I-0131
+// TC-V3103-05: Comprehensive parity & V8 reachability for REG/REG/REG/REG/REG/REG
 // ============================================================================
-test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, decoder, and descriptor bypasses in both modes', () => {
+test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, decoder, and descriptor bypasses via unified Acorn AST', () => {
   const runProbe = createV8ProbeRunner();
   const mustBlockAndReach = [
-    // I-0073: array indexing, member/array writes, in-place mutations, LabeledStatement
+    // REG: array indexing, member/array writes, in-place mutations, LabeledStatement
     ['array ident index', 'const a = ["innerHTML"]; el[a[0]] = x;'],
     ['array literal index', 'el[["innerHTML"][0]] = x;'],
     ['object prop assignment', 'const o = {}; o.k = "innerHTML"; el[o.k] = x;'],
@@ -628,7 +628,7 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     ['Object.assign in-place mutation', 'const o = {}; Object.assign(o, { k: "innerHTML" }); el[o.k] = x;'],
     ['LabeledStatement early break preserves sink', 'let k = "innerHTML"; done: { if (cond) break done; k = "textContent"; } el[k] = x;'],
 
-    // I-0086 & I-0107: Reflect.apply, stored bind+call/apply, String.fromCharCode coercion, String.raw, propagateCallArgs, tagged templates
+    // REG & REG: Reflect.apply, stored bind+call/apply, String.fromCharCode coercion, String.raw, propagateCallArgs, tagged templates
     ['Reflect.apply.bind setTimeout', 'Reflect.apply.bind(Reflect)(setTimeout, window, ["alert(1)", 0]);'],
     ['Reflect.apply.apply eval', 'Reflect.apply.apply(Reflect, [eval, null, ["1"]]);'],
     ['nested Reflect.apply eval', 'Reflect.apply(Reflect.apply, Reflect, [eval, null, ["1"]]);'],
@@ -651,12 +651,12 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     ['bound setTimeout tagged template', 'setTimeout.bind(window)`alert(1)`;'],
     ['stored setTimeout.bind + call', 'const b = setTimeout.bind(window); b.call(null, "alert(1)", 0);'],
 
-    // I-0116: recursive isRecSubset on deferred fn / class field object & array rebinding
+    // REG: recursive isRecSubset on deferred fn / class field object & array rebinding
     ['deferred fn obj rebind', 'let cfg = { k: "textContent" }; function run() { const { k } = cfg; el[k] = x; } cfg = { k: "innerHTML" }; run();'],
     ['deferred class field obj rebind', 'let cfg = { k: "textContent" }; class C { f = (el[cfg.k] = x); } cfg = { k: "innerHTML" }; new C();'],
     ['deferred fn arr rebind', 'let arr = ["textContent"]; function run() { el[arr[0]] = x; } arr = ["innerHTML"]; run();'],
 
-    // I-0130: branching array/split, ES2023 methods, coercions, decoders, frames/top/parent, prototype.call/bind
+    // REG: branching array/split, ES2023 methods, coercions, decoders, frames/top/parent, prototype.call/bind
     ['branch array join', 'el[(false ? ["textContent"] : ["innerHTML"]).join("")] = x;'],
     ['branch string split', 'el[(false ? "textContent" : "LMTHrenni").split("").reverse().join("")] = x;'],
     ['Array.toReversed', 'el[["HTML", "inner"].toReversed().join("")] = x;'],
@@ -686,7 +686,7 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     ['Array.prototype.join.bind', 'const j = Array.prototype.join.bind(["in", "ner", "HTML"]); el[j("")] = x;'],
     ['Array.prototype.reverse.call', 'el[Array.prototype.reverse.call(["HTML", "inner"]).join("")] = x;'],
 
-    // I-0131: branching getOwnPropertyDescriptors, >24 key spread, Object.fromEntries, HTMLDocument/window.Document, bound+call DOM/descriptor
+    // REG: branching getOwnPropertyDescriptors, >24 key spread, Object.fromEntries, HTMLDocument/window.Document, bound+call DOM/descriptor
     ['25-key spread Object.assign', (() => {
       const keys = Array.from({ length: 25 }, (_, i) => `k${i}: ${i}`).join(', ');
       return `const s = { ${keys}, innerHTML: x }; const s2 = { ...s }; Object.assign(el, s2);`;
@@ -754,7 +754,7 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     assertBothModes(code, false, label);
   }
 
-  // Non-V8-throw descriptor checks (still must block in both modes)
+  // Non-V8-throw descriptor checks (still must block via unified Acorn AST)
   const mustBlockStatic = [
     ['getOwnPropertyDescriptors ternary', 'Object.getOwnPropertyDescriptors(false ? { a: 1 } : Element.prototype);'],
     ['getOwnPropertyDescriptors logical', 'Object.getOwnPropertyDescriptors({ safe: 1 } && Element.prototype);'],
@@ -772,7 +772,7 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
     assertBothModes(code, false, label);
   }
 
-  // Benign controls must produce zero false positives in both modes
+  // Benign controls must produce zero false positives via unified Acorn AST
   const benignControls = [
     'const o = Object.create(null); Object.assign(o, { label: "ok", onClick: fn });',
     'const d = JSON.parse("{\\"safe\\":\\"textContent\\"}"); el[d.safe] = x;',

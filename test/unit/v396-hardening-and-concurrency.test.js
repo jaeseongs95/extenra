@@ -162,7 +162,7 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
 // ============================================================================
 // TC-V396-02: @extenra/sdk branch/loop union tracking, String['fromCodePoint'], & AssignmentPattern
 // ============================================================================
-test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional branches/loops and detects bracket String.fromCodePoint & AssignmentPattern in both modes', () => {
+test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional branches/loops and detects bracket String.fromCodePoint & AssignmentPattern via unified Acorn AST', () => {
   const dangerousVectors = [
     'let k = "innerHTML"; if (false) { k = "safe"; } el[k] = x;',
     'let k = "innerHTML"; if (cond) { k = "textContent"; } else { k = "title"; } el[k] = x;',

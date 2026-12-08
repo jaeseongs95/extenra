@@ -436,7 +436,7 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
     const os = require('node:os');
 
     const kernelBundleSrc = fs.readFileSync(KERNEL_BUNDLE_PATH, 'utf8');
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-r3-f1-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-SEC-REG-'));
     try {
       const mountedNodes = [];
       const makeNode = (tag) => {

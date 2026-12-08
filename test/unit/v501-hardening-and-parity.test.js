@@ -326,88 +326,101 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
   const ctxBDoc1 = hBDoc1.ctx;
   const ctxADoc2 = hADoc2.ctx;
 
-  // 1. Open modal for plugin-a in doc1 with dynamic getTitle
-  const modalA = ctxADoc1.ui.openModal({
-    title: 'Initial Title',
-    getTitle: () => (currentLocale === 'ko' ? '동적 제목' : 'Dynamic Title'),
-  });
-  assert.ok(modalA && modalA.element);
-  const modalEl = modalA.element;
-  assert.equal(modalEl.parentNode, doc1.body);
+  let modalA = null;
+  let sameDocPopup = null;
+  let crossDocPopup = null;
+  let crossPluginPopup = null;
+  let detachedHostPopup = null;
+  try {
+    // 1. Open modal for plugin-a in doc1 with dynamic getTitle
+    modalA = ctxADoc1.ui.openModal({
+      title: 'Initial Title',
+      getTitle: () => (currentLocale === 'ko' ? '동적 제목' : 'Dynamic Title'),
+    });
+    assert.ok(modalA && modalA.element);
+    const modalEl = modalA.element;
+    assert.equal(modalEl.parentNode, doc1.body);
 
-  // Dynamic getTitle updates aria-label when locale changes
-  currentLocale = 'ko';
-  for (const fn of localeListeners) fn('ko');
-  assert.equal(modalEl.getAttribute('aria-label'), '동적 제목');
+    // Dynamic getTitle updates aria-label when locale changes
+    currentLocale = 'ko';
+    for (const fn of localeListeners) fn('ko');
+    assert.equal(modalEl.getAttribute('aria-label'), '동적 제목');
 
-  // Modal Tab / Shift+Tab focus trap wraps focus between first and last focusable
-  const btn1 = doc1.createElement('button');
-  const btn2 = doc1.createElement('button');
-  modalA.bodyEl.appendChild(btn1);
-  modalA.bodyEl.appendChild(btn2);
-  let modalSr = modalEl.shadowRoot;
-  if (!modalSr) {
-    let cur = modalA.bodyEl;
-    while (cur && cur.parentNode) cur = cur.parentNode;
-    modalSr = cur;
+    // Modal Tab / Shift+Tab focus trap wraps focus between first and last focusable
+    const btn1 = doc1.createElement('button');
+    const btn2 = doc1.createElement('button');
+    modalA.bodyEl.appendChild(btn1);
+    modalA.bodyEl.appendChild(btn2);
+    let modalSr = modalEl.shadowRoot;
+    if (!modalSr) {
+      let cur = modalA.bodyEl;
+      while (cur && cur.parentNode) cur = cur.parentNode;
+      modalSr = cur;
+    }
+    const focusables = modalSr.querySelectorAll('button');
+    assert.ok(focusables.length >= 2);
+    const firstFocusable = focusables[0];
+    const lastFocusable = focusables[focusables.length - 1];
+    modalSr.activeElement = lastFocusable;
+    let preventedForward = false;
+    modalEl.dispatchEvent({
+      type: 'keydown',
+      key: 'Tab',
+      shiftKey: false,
+      preventDefault() {
+        preventedForward = true;
+      },
+    });
+    assert.equal(preventedForward, true);
+    assert.equal(modalSr.activeElement, firstFocusable);
+
+    let preventedBackward = false;
+    modalEl.dispatchEvent({
+      type: 'keydown',
+      key: 'Tab',
+      shiftKey: true,
+      preventDefault() {
+        preventedBackward = true;
+      },
+    });
+    assert.equal(preventedBackward, true);
+    assert.equal(modalSr.activeElement, lastFocusable);
+
+    // 2. Same plugin + same doc + connected modal -> popup mounts INSIDE modalEl
+    sameDocPopup = ctxADoc1.ui.openPopup({ title: 'Same Doc Popup' });
+    assert.equal(sameDocPopup.element.parentNode, modalEl);
+    sameDocPopup.close();
+
+    // 3. Same plugin + DIFFERENT doc2 -> popup MUST mount in doc2.body, NEVER in doc1's modalEl
+    crossDocPopup = ctxADoc2.ui.openPopup({ title: 'Cross Doc Popup' });
+    assert.equal(crossDocPopup.element.parentNode, doc2.body, 'Cross-document popup must mount in targetDoc.body');
+    assert.notEqual(crossDocPopup.element.parentNode, modalEl);
+    crossDocPopup.close();
+
+    // 4. DIFFERENT plugin-b + same doc1 -> popup MUST mount in doc1.body, NEVER in plugin-a's modalEl
+    crossPluginPopup = ctxBDoc1.ui.openPopup({ title: 'Cross Plugin Popup' });
+    assert.equal(crossPluginPopup.element.parentNode, doc1.body, 'Cross-plugin popup must mount in doc.body');
+    assert.notEqual(crossPluginPopup.element.parentNode, modalEl);
+    crossPluginPopup.close();
+
+    // 5. Same plugin + same doc + DETACHED modal (isConnected === false) -> popup MUST mount in doc1.body
+    modalEl.isConnected = false;
+    detachedHostPopup = ctxADoc1.ui.openPopup({ title: 'Detached Host Popup' });
+    assert.equal(detachedHostPopup.element.parentNode, doc1.body, 'Detached modal must not host new popups');
+    assert.notEqual(detachedHostPopup.element.parentNode, modalEl);
+    detachedHostPopup.close();
+  } finally {
+    for (const h of [detachedHostPopup, crossPluginPopup, crossDocPopup, sameDocPopup, modalA]) {
+      if (h && typeof h.close === 'function') {
+        try {
+          h.close();
+        } catch (_e) {}
+      }
+    }
+    hADoc1.disposeAll();
+    hBDoc1.disposeAll();
+    hADoc2.disposeAll();
   }
-  const focusables = modalSr.querySelectorAll('button');
-  assert.ok(focusables.length >= 2);
-  const firstFocusable = focusables[0];
-  const lastFocusable = focusables[focusables.length - 1];
-  modalSr.activeElement = lastFocusable;
-  let preventedForward = false;
-  modalEl.dispatchEvent({
-    type: 'keydown',
-    key: 'Tab',
-    shiftKey: false,
-    preventDefault() {
-      preventedForward = true;
-    },
-  });
-  assert.equal(preventedForward, true);
-  assert.equal(modalSr.activeElement, firstFocusable);
-
-  let preventedBackward = false;
-  modalEl.dispatchEvent({
-    type: 'keydown',
-    key: 'Tab',
-    shiftKey: true,
-    preventDefault() {
-      preventedBackward = true;
-    },
-  });
-  assert.equal(preventedBackward, true);
-  assert.equal(modalSr.activeElement, lastFocusable);
-
-  // 2. Same plugin + same doc + connected modal -> popup mounts INSIDE modalEl
-  const sameDocPopup = ctxADoc1.ui.openPopup({ title: 'Same Doc Popup' });
-  assert.equal(sameDocPopup.element.parentNode, modalEl);
-  sameDocPopup.close();
-
-  // 3. Same plugin + DIFFERENT doc2 -> popup MUST mount in doc2.body, NEVER in doc1's modalEl
-  const crossDocPopup = ctxADoc2.ui.openPopup({ title: 'Cross Doc Popup' });
-  assert.equal(crossDocPopup.element.parentNode, doc2.body, 'Cross-document popup must mount in targetDoc.body');
-  assert.notEqual(crossDocPopup.element.parentNode, modalEl);
-  crossDocPopup.close();
-
-  // 4. DIFFERENT plugin-b + same doc1 -> popup MUST mount in doc1.body, NEVER in plugin-a's modalEl
-  const crossPluginPopup = ctxBDoc1.ui.openPopup({ title: 'Cross Plugin Popup' });
-  assert.equal(crossPluginPopup.element.parentNode, doc1.body, 'Cross-plugin popup must mount in doc.body');
-  assert.notEqual(crossPluginPopup.element.parentNode, modalEl);
-  crossPluginPopup.close();
-
-  // 5. Same plugin + same doc + DETACHED modal (isConnected === false) -> popup MUST mount in doc1.body
-  modalEl.isConnected = false;
-  const detachedHostPopup = ctxADoc1.ui.openPopup({ title: 'Detached Host Popup' });
-  assert.equal(detachedHostPopup.element.parentNode, doc1.body, 'Detached modal must not host new popups');
-  assert.notEqual(detachedHostPopup.element.parentNode, modalEl);
-  detachedHostPopup.close();
-
-  modalA.close();
-  hADoc1.disposeAll();
-  hBDoc1.disposeAll();
-  hADoc2.disposeAll();
 });
 
 // ============================================================================
@@ -833,7 +846,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
 
   // 5. Public hygiene scan passes on source tree & rejects forbidden markers
   assert.equal(buildRuntime.scanPublicHygiene('normal clean code').length, 0);
-  assert.ok(buildRuntime.scanPublicHygiene('refers to sonar.jaeseong.dev').length > 0);
+  assert.ok(buildRuntime.scanPublicHygiene('refers to sonar.internal-ci.dev').length > 0);
   const srcHygiene = buildRuntime.verifyPublicHygieneTree(path.join(REPO_ROOT, 'src'));
   assert.equal(srcHygiene.ok, true, `src/ hygiene violations: ${JSON.stringify(srcHygiene.violations)}`);
 
@@ -847,7 +860,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
   const asarRange = String(pkg.dependencies['@electron/asar'] || '');
   assert.match(asarRange, /^\^4\.[3-9]\./);
   const sonarProps = fs.readFileSync(path.join(REPO_ROOT, 'sonar-project.properties'), 'utf8');
-  assert.equal(sonarProps.includes('sonar.jaeseong.dev'), false);
+  assert.equal(buildRuntime.scanPublicHygiene(sonarProps, 'sonar-project.properties').length, 0);
   assert.equal(sonarProps.includes('sonar.host.url'), false);
   assert.equal(typeof analyzeEstreeProgram, 'function');
   assert.equal(crypto.createHash('sha256').update('ok').digest('hex').length, 64);

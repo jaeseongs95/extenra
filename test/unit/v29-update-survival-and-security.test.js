@@ -618,14 +618,16 @@ test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONAL
         ASAR_PATH: dummyAsar,
       },
     };
+    let virtualNowMs = 1000;
     await runDetachedHandoffReconcile(waitCtx, fakeLifecycle, {
       relaunch: false,
       waitTimeoutMs: 60,
-      pollIntervalMs: 5,
+      pollIntervalMs: 15,
+      nowFn: () => virtualNowMs,
       isPidAliveFn: () => false,
-      sleepFn: async () => {
+      sleepFn: async (ms) => {
         pollTicks += 1;
-        await new Promise((r) => setTimeout(r, 6));
+        virtualNowMs += ms;
       },
       verifyAsarFn: () => {
         verifyCalls += 1;

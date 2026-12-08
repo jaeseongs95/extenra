@@ -73,17 +73,17 @@ test('TC-V401-01: host-admin-service rejects inherited Object.prototype keys for
 });
 
 // ============================================================================
-// TC-V401-02: Fallback parser non-strict let & invalid arrow params
+// TC-V401-02: Acorn AST non-strict let & invalid arrow params
 // ============================================================================
-test('TC-V401-02: js-fallback-parser matches Acorn on non-strict let operators and rejects invalid generator/async arrow params', () => {
-  // Valid non-strict JS must pass in BOTH Acorn and fallback modes
+test('TC-V401-02: Acorn AST parses non-strict let operators and rejects invalid generator/async arrow params', () => {
+  // Valid non-strict JS must pass under Acorn AST analysis
   assertBothModes('var let; for (let in { a: 1 }) { void let; }', true, 'for (let in obj)');
   assertBothModes('var let = "a"; let in { a: 1 };', true, 'let in obj');
   assertBothModes('var let = {}; let instanceof Object;', true, 'let instanceof Object');
   assertBothModes('let of = 1; for (let x of [1, 2]) { void (of + x); }', true, 'let of declaration');
   assertBothModes('const ok = ({ a = 1 }, ...rest) => a + rest.length;', true, 'shorthand default & rest arrow params');
 
-  // Invalid arrow parameter patterns must fail-closed in BOTH Acorn and fallback modes
+  // Invalid arrow parameter patterns must fail-closed under Acorn AST analysis
   assertBothModes(
     'function* g() { const f = (yield) => { el[yield] = x; }; f("innerHTML"); } g().next();',
     false,
@@ -193,7 +193,7 @@ test('TC-V401-04: analyzer blocks cap-flooded fragments, overflow containers, de
 // ============================================================================
 // TC-V401-05: Coercion, function-expression meta-calls, and standard builtins
 // ============================================================================
-test('TC-V401-05: analyzer blocks array coercion, function-expression meta-calls, multi-branch transforms, and standard builtins in both modes', () => {
+test('TC-V401-05: analyzer blocks array coercion, function-expression meta-calls, multi-branch transforms, and standard builtins via unified Acorn AST', () => {
   const vectors = [
     // String/array coercion and meta-call forwarding
     ['timer-array-literal', 'setTimeout(["alert(1)"], 0);'],

@@ -549,7 +549,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   const { validateElectronHostProfile } = require('../../src/adapters/electron/electron-host-profile-port');
   const { createCliApp } = require('../../src/cli/main');
 
-  // 1) D-01 & SEC-03: CSS comment collapse, non-hex escapes, @container, quoted braces, and body:not([owner]) bypass
+  // 1) D-01 & SECURITY: CSS comment collapse, non-hex escapes, @container, quoted braces, and body:not([owner]) bypass
   assert.equal(validateSafeCssText('@im/**/port url("https://evil.example/x.css");').ok, false);
   assert.equal(validateSafeCssText('@\\import url("https://evil.example/x.css");').ok, false);
   assert.equal(validateSafeCssText('@container (min-width: 1px) { .a { color: red } }').ok, false);
@@ -558,7 +558,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   const notBypassScoped = scopeCssToOwner('body:not([data-addon-host-owner="p1"]) { color: red }', 'p1');
   assert.match(notBypassScoped, /^\[data-addon-host-owner="p1"\]:not\(/);
 
-  // 2) D-02 & SEC-04: multi-byte 64-char UTF-8 nonce never throws RangeError; unclaimed/stale docGenId rejected
+  // 2) D-02 & SECURITY: multi-byte 64-char UTF-8 nonce never throws RangeError; unclaimed/stale docGenId rejected
   const ses = { id: 'default' };
   const resolver = createHostOriginResolver({
     profile: ANTIGRAVITY_HOST_PROFILE,
@@ -583,7 +583,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   assert.equal(resolver.verifyClaimedEvent(ev, v.docGenId).ok, true);
   assert.equal(resolver.verifyClaimedEvent(ev, v.docGenId + 1).reason, 'ERR_STALE_DOCUMENT_GENERATION');
 
-  // 3) SEC-02 & D-04 & D-07 & D-11: kernel hostToken protection, disposePlugin invalidating handle, sibling translate="no" outside-click
+  // 3) SECURITY & D-04 & D-07 & D-11: kernel hostToken protection, disposePlugin invalidating handle, sibling translate="no" outside-click
   const docListeners = {};
   const body = { children: [], appendChild(c) { c.parentNode = this; this.children.push(c); }, removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; } };
   const makeEl = (tag) => {
@@ -687,7 +687,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
-  // 5) SEC-10: bracket-notation process['env'] anchor override rejected
+  // 5) SECURITY: bracket-notation process['env'] anchor override rejected
   const badProf = validateElectronHostProfile({
     ...ANTIGRAVITY_HOST_PROFILE,
     mainAnchorReplacement: `/*${ANTIGRAVITY_HOST_PROFILE.patchMarker}*/require(process['env'].X);`,

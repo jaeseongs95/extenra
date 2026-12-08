@@ -397,11 +397,11 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
 
   const mustBlockAndReach = [
     {
-      label: 'I-0073 5-hop loop shift pipeline',
+      label: 'REG 5-hop loop shift pipeline',
       code: 'let a = "innerHTML", b = "a", c = "b", d = "c", e = "d", f = "e"; for (let i = 0; i < 6; i++) { f = e; e = d; d = c; c = b; b = a; } el[f] = p;',
     },
     {
-      label: 'I-0073 18-hop unconverged loop shift pipeline (exceeds MAX_FIXED_POINT_ROUNDS=16)',
+      label: 'REG 18-hop unconverged loop shift pipeline (exceeds MAX_FIXED_POINT_ROUNDS=16)',
       code: (() => {
         const vars = Array.from({ length: 19 }, (_, idx) => `v${idx}`);
         const init = `let ${vars.map((v, idx) => `${v} = ${JSON.stringify(idx === 0 ? 'innerHTML' : 'safe')}`).join(', ')};`;
@@ -414,51 +414,51 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
       })(),
     },
     {
-      label: 'I-0073 identifier object destructuring',
+      label: 'REG identifier object destructuring',
       code: 'const src = { a: "innerHTML", skip: "textContent" }; const { a: k } = src; el[k] = x;',
     },
     {
-      label: 'I-0073 object rest re-destructuring',
+      label: 'REG object rest re-destructuring',
       code: 'const src = { skip: "ok", a: "innerHTML" }; const { skip, ...rest } = src; const { a: k } = rest; el[k] = x;',
     },
     {
-      label: 'I-0073 array rest re-destructuring',
+      label: 'REG array rest re-destructuring',
       code: 'const arr = ["textContent", "innerHTML"]; const [, ...r] = arr; const [k] = r; el[k] = x;',
     },
     {
-      label: 'I-0073 for-of identifier array',
+      label: 'REG for-of identifier array',
       code: 'const list = ["textContent", "innerHTML"]; for (const k of list) { el[k] = x; }',
     },
     {
-      label: 'I-0073 for-in identifier object',
+      label: 'REG for-in identifier object',
       code: 'const map = { textContent: 1, innerHTML: 2 }; for (const k in map) { el[k] = x; }',
     },
     {
-      label: 'I-0115 ES2022 StaticBlock let shadowing isolation',
+      label: 'REG ES2022 StaticBlock let shadowing isolation',
       code: 'let k = "innerHTML"; class C { static { let k = "textContent"; } } el[k] = x;',
     },
     {
-      label: 'I-0115 ES2022 StaticBlock var boundary isolation',
+      label: 'REG ES2022 StaticBlock var boundary isolation',
       code: 'var k = "innerHTML"; class C { static { var k = "textContent"; } } el[k] = x;',
     },
     {
-      label: 'I-0116 ES2022 PropertyDefinition deferred outer lexical forward ref',
+      label: 'REG ES2022 PropertyDefinition deferred outer lexical forward ref',
       code: 'class C { field = (el[k] = y); } const k = "innerHTML"; new C();',
     },
     {
-      label: 'I-0107 branching timer sink',
+      label: 'REG branching timer sink',
       code: '(0 || setTimeout)("alert(1)", 0);',
     },
     {
-      label: 'I-0107 conditional timer sink',
+      label: 'REG conditional timer sink',
       code: '(true ? setTimeout : (() => {}))("alert(1)", 0);',
     },
     {
-      label: 'I-0107 aliased timer sink',
+      label: 'REG aliased timer sink',
       code: 'const timer = setTimeout; timer("alert(1)", 0);',
     },
     {
-      label: 'I-0107 bound timer sink',
+      label: 'REG bound timer sink',
       code: 'const boundTimer = setTimeout.bind(null, "alert(1)"); boundTimer(0);',
     },
   ];
@@ -487,9 +487,9 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
 //              with ban, multi-descriptor/Object.assign, branching/aliased sinks,
 //              and ES2023+ parser syntax coverage
 // ============================================================================
-test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transforms, with, Object.assign/defineProperties/getOwnPropertyDescriptors, and branching/aliased sinks in both modes', () => {
+test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transforms, with, Object.assign/defineProperties/getOwnPropertyDescriptors, and branching/aliased sinks via unified Acorn AST', () => {
   const mustBlock = [
-    // I-0086
+    // REG
     ['ToUint16 overflow', 'globalThis[String.fromCharCode(0x10065, 118, 97, 108)]("1");'],
     ['ToUint16 negative', 'globalThis[String.fromCharCode(-65435, 118, 97, 108)]("1");'],
     ['numeric separator', 'globalThis[String.fromCharCode(1_01, 0x7_6, 0b110_0001, 0o1_54)]("1");'],
@@ -520,13 +520,13 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
     ['IIFE param Reflect', '((R) => R.set(el, "innerHTML", x))(Reflect);'],
     ['named fn param Reflect', 'function go(R) { R.set(el, "innerHTML", x); } go(Reflect);'],
     ['rest param Reflect', 'function go(...args) { const [R] = args; R.set(el, "innerHTML", x); } go(Reflect);'],
-    // I-0129
+    // REG
     ['LineContinuation LF', 'el["inner\\\nHTML"] = x;'],
     ['LineContinuation CRLF', 'el["inner\\\r\nHTML"] = x;'],
     ['LineContinuation CR', 'el["inner\\\rHTML"] = x;'],
     ['LineContinuation LS', 'el["inner\\\u2028HTML"] = x;'],
     ['legacy octal escape', 'globalThis["\\145\\166\\141\\154"]("1");'],
-    // I-0130
+    // REG
     ['atob direct', 'globalThis[atob("ZXZhbA==")]("1");'],
     ['window.atob', 'el[window.atob("aW5uZXJIVE1M")] = x;'],
     ['aliased atob', 'const dec = globalThis.atob; globalThis[dec("ZXZhbA==")]("1");'],
@@ -548,7 +548,7 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
     ['Array.reverse.join', 'el[["HTML", "inner"].reverse().join("")] = x;'],
     ['Array.slice.concat.flat.join', 'el[[["x"], ["in"]].slice(1).concat(["ner", "HTML"]).flat().join("")] = x;'],
     ['in-place Array.reverse', 'const parts = ["HTML", "inner"]; parts.reverse(); el[parts.join("")] = x;'],
-    // I-0131
+    // REG
     ['with statement', 'with (el) { innerHTML = x; }'],
     ['Object.assign literal', 'Object.assign(el, { innerHTML: x });'],
     ['Object.assign identifier', 'const p = { innerHTML: x }; Object.assign(el, p);'],
@@ -576,7 +576,7 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
     assertBothModes(code, false, label);
   }
 
-  // Benign ES2023+ syntax and non-sink APIs must produce ZERO false positives in BOTH modes
+  // Benign ES2023+ syntax and non-sink APIs must produce ZERO false positives via unified Acorn AST
   const mustAllow = [
     '#!/usr/bin/env node\nexport default async function main({ a = 1, ...rest } = {}) { return a; }',
     'const a = 1; const b = 2; export { a, b as out };',

@@ -590,7 +590,7 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
       });
       assert.equal(saveRes2.ok, true);
       assert.equal(saveRes2.snapshot.data.sidecarPort, loopPort);
-      // SEC-07: Writing sidecarPort / approvedHttpsHosts via plugin-writable settingsBridge MUST NOT self-approve net access
+      // SECURITY: Writing sidecarPort / approvedHttpsHosts via plugin-writable settingsBridge MUST NOT self-approve net access
       const selfApprovedLoop = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
         docGenId: claimedDocGenId,
         pluginId: 'cov-plugin',

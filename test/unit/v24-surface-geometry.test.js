@@ -538,7 +538,7 @@ test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pur
   assert.equal(/data-agy-/i.test(kernelSrc), false);
   assert.equal(/customizations-installed-plugins/i.test(kernelSrc), false);
   assert.equal(/cloud-app-cards/i.test(kernelSrc), false);
-  const ast = verifyRemoteBundleAst(kernelSrc);
+  const ast = verifyRemoteBundleAst(kernelSrc, { isHostBundle: true });
   assert.equal(ast.ok, true, `kernel.js AST violations: ${JSON.stringify(ast.violations)}`);
 
   // 5. Thin shim stays strictly under 4096 bytes on BOTH Windows & Linux CI runner paths

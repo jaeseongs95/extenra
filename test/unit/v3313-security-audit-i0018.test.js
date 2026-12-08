@@ -1,18 +1,18 @@
 'use strict';
 
 /**
- * Security Audit Remediation Suite — `ANTIGRAVITY_NATIVE_ADDON_HOST-I-0018` (`SEC-01` .. `SEC-09`).
+ * Security Audit Remediation Suite — `ANTIGRAVITY_NATIVE_ADDON_HOST-REG` (`SECURITY` .. `SECURITY`).
  *
  * Verifies every critical, high, medium, and low security finding end-to-end:
- * - SEC-01: Desktop Host Admin UI closed Shadow DOM, ev.isTrusted enforcement, zero plaintext pairingCode in renderer, Main-IPC clipboard copy
- * - SEC-02: Remote Web global window.__remoteAddonHost_* removal, sealed registerAddon (no trusted escalation), GM_* capture & global masking
- * - SEC-03: MV3 storage permission + chrome.storage.local adapter + zero window.localStorage persistence for Bearer tokens & user-allowed-https-hosts
- * - SEC-04: @extenra/sdk ag-addon CLI path traversal & symlink containment jail (check / build / pack)
- * - SEC-05: Standalone Remote Web GM_xmlhttpRequest manual redirect hop re-validation & cross-origin sensitive header stripping
- * - SEC-06: GitHub Actions workflow shell injection prevention (env: indirection), SHA pinning, and minimal permissions
- * - SEC-07: Host-owned netApprovals in host-preferences.json (plugin-writable settingsBridge cannot self-approve loopback ports or HTTPS hosts)
- * - SEC-08: event-bus host:* topic namespace reserved strictly for __host__
- * - SEC-09: remote-lan-server constant-time token comparison & ag-addon AST/token sink scanner (catches computed & indirect sinks, ignores comments)
+ * - SECURITY: Desktop Host Admin UI closed Shadow DOM, ev.isTrusted enforcement, zero plaintext pairingCode in renderer, Main-IPC clipboard copy
+ * - SECURITY: Remote Web global window.__remoteAddonHost_* removal, sealed registerAddon (no trusted escalation), GM_* capture & global masking
+ * - SECURITY: MV3 storage permission + chrome.storage.local adapter + zero window.localStorage persistence for Bearer tokens & user-allowed-https-hosts
+ * - SECURITY: @extenra/sdk ag-addon CLI path traversal & symlink containment jail (check / build / pack)
+ * - SECURITY: Standalone Remote Web GM_xmlhttpRequest manual redirect hop re-validation & cross-origin sensitive header stripping
+ * - SECURITY: GitHub Actions workflow shell injection prevention (env: indirection), SHA pinning, and minimal permissions
+ * - SECURITY: Host-owned netApprovals in host-preferences.json (plugin-writable settingsBridge cannot self-approve loopback ports or HTTPS hosts)
+ * - SECURITY: event-bus host:* topic namespace reserved strictly for __host__
+ * - SECURITY: remote-lan-server constant-time token comparison & ag-addon AST/token sink scanner (catches computed & indirect sinks, ignores comments)
  */
 
 const test = require('node:test');
@@ -264,7 +264,7 @@ function makeFakeSettingsDom() {
   return { doc, win };
 }
 
-test('TC-SEC-01: Desktop Admin UI uses closed Shadow DOM, blocks synthetic clicks (isTrusted=false), and never exposes pairingCode to renderer', async () => {
+test('TC-SECURITY: Desktop Admin UI uses closed Shadow DOM, blocks synthetic clicks (isTrusted=false), and never exposes pairingCode to renderer', async () => {
   const tmpDir = makeTmpDir('extenra-sec01-');
   const bridgeServer = createRemoteBridgeServer({
     configPath: path.join(tmpDir, 'remote-bridge.json'),
@@ -389,7 +389,7 @@ test('TC-SEC-01: Desktop Admin UI uses closed Shadow DOM, blocks synthetic click
   }
 });
 
-test('TC-SEC-02: Remote Web removes window.__remoteAddonHost_*, seals registerAddon against trusted escalation, and masks globalThis.GM_*', async () => {
+test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals registerAddon against trusted escalation, and masks globalThis.GM_*', async () => {
   // 1. Direct bootRemoteWebHost does NOT expose win[__remoteAddonHost_*] and duplicate boot returns controller: null
   const { doc, win } = makeFakeSettingsDom();
   const kernel = createRendererKernel(doc, win);
@@ -499,7 +499,7 @@ test('TC-SEC-02: Remote Web removes window.__remoteAddonHost_*, seals registerAd
   assert.equal(ctx.GM_xmlhttpRequest, undefined, 'globalThis.GM_xmlhttpRequest MUST be masked immediately after bundle init');
   const vmBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
   assert.equal(vmBoot.ok, true);
-  assert.equal(vmBoot.controller, null, 'W6-02: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
+  assert.equal(vmBoot.controller, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
   assert.deepEqual({ ...ctx.__probeResult }, {
     lexicalGmGet: 'undefined',
     globalGmGet: 'undefined',
@@ -510,7 +510,7 @@ test('TC-SEC-02: Remote Web removes window.__remoteAddonHost_*, seals registerAd
   });
 });
 
-test('TC-SEC-03: MV3 declares storage permission, uses chrome.storage.local, and NEVER persists Bearer tokens or HTTPS allowlists in window.localStorage', async () => {
+test('TC-SECURITY: MV3 declares storage permission, uses chrome.storage.local, and NEVER persists Bearer tokens or HTTPS allowlists in window.localStorage', async () => {
   // 1. MV3 manifest declares minimal ["storage"] permission
   const mv3 = buildMv3ExtensionManifest({
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
@@ -598,7 +598,7 @@ test('TC-SEC-03: MV3 declares storage permission, uses chrome.storage.local, and
   mv3Bridge.dispose();
 });
 
-test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/symlinks and detects AST/computed sinks', async (t) => {
+test('TC-SECURITY & TC-SECURITY(AST): @extenra/sdk ag-addon blocks path traversal/symlinks and detects AST/computed sinks', async (t) => {
   const tmpDir = makeTmpDir('extenra-sec04-');
   try {
     const outsideSecret = path.join(tmpDir, 'outside-secret.js');
@@ -639,7 +639,7 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
       'utf8'
     );
     const dirLinkCheck = cmdCheck(addonDir);
-    assert.equal(dirLinkCheck.ok, false, 'TC-SEC-04: Directory junction/symlink escaping addon root MUST fail check');
+    assert.equal(dirLinkCheck.ok, false, 'TC-SECURITY: Directory junction/symlink escaping addon root MUST fail check');
     assert.ok(dirLinkCheck.errors.some((e) => /symlink|escape/i.test(e)));
     assert.equal(cmdBuildOrPack(addonDir, 'pack').ok, false);
 
@@ -688,7 +688,7 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
   }
 });
 
-test('TC-SEC-05: Standalone Remote Web GM_xmlhttpRequest uses redirect:manual, validates every hop, and strips sensitive headers cross-origin', async () => {
+test('TC-SECURITY: Standalone Remote Web GM_xmlhttpRequest uses redirect:manual, validates every hop, and strips sensitive headers cross-origin', async () => {
   const seenHops = [];
   const bridge = createRemoteHostBridge({
     win: {},
@@ -777,7 +777,7 @@ test('TC-SEC-05: Standalone Remote Web GM_xmlhttpRequest uses redirect:manual, v
   bridge.dispose();
 });
 
-test('TC-SEC-06: GitHub Actions workflows prevent shell injection, pin action SHAs & SDK version, and set minimal permissions', () => {
+test('TC-SECURITY: GitHub Actions workflows prevent shell injection, pin action SHAs & SDK version, and set minimal permissions', () => {
   const addonReleaseYml = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
   const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   const sonarYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'sonarqube.yml'), 'utf8');
@@ -808,7 +808,7 @@ test('TC-SEC-06: GitHub Actions workflows prevent shell injection, pin action SH
   }
 });
 
-test('TC-SEC-07: host-admin-service persists host-owned netApprovals in host-preferences.json and preserves hostLocale', () => {
+test('TC-SECURITY: host-admin-service persists host-owned netApprovals in host-preferences.json and preserves hostLocale', () => {
   const tmpDir = makeTmpDir('extenra-sec07-');
   try {
     const hostPrefsPath = path.join(tmpDir, 'host-preferences.json');
@@ -841,8 +841,8 @@ test('TC-SEC-07: host-admin-service persists host-owned netApprovals in host-pre
   }
 });
 
-test('TC-SEC-08 & TC-SEC-09(LAN): event-bus reserves host:* for __host__ and remote-lan-server verifies token in constant time', async () => {
-  // SEC-08: event-bus
+test('TC-SECURITY & TC-SECURITY(LAN): event-bus reserves host:* for __host__ and remote-lan-server verifies token in constant time', async () => {
+  // SECURITY: event-bus
   const bus = createEventBus();
   const received = [];
   bus.on('listener-plugin', 'host:remote-bridge-changed', (payload, meta) => {
@@ -861,7 +861,7 @@ test('TC-SEC-08 & TC-SEC-09(LAN): event-bus reserves host:* for __host__ and rem
   assert.equal(received.length, 1);
   assert.equal(received[0].source, '__host__');
 
-  // SEC-09: remote-lan-server constant-time token route matching
+  // SECURITY: remote-lan-server constant-time token route matching
   const distDir = makeTmpDir('extenra-sec09-lan-');
   let srv = null;
   try {
@@ -894,10 +894,10 @@ test('TC-SEC-08 & TC-SEC-09(LAN): event-bus reserves host:* for __host__ and rem
 });
 
 // ============================================================================
-// Wave 6 Independent Re-Audit Exploit Regression Suite (TC-W6-01 .. TC-W6-07)
+// Hardening Independent Re-Audit Exploit Regression Suite (TC-REG .. TC-REG)
 // ============================================================================
 
-test('TC-W6-01: host-settings-ui captures DOM/Event primordials before addon execution and defeats prototype hijacking + fake {isTrusted:true} events', async () => {
+test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execution and defeats prototype hijacking + fake {isTrusted:true} events', async () => {
   const _evTypeBrand = new WeakMap();
   const _evTrustedBrand = new WeakMap();
   const _evCurrentTargetBrand = new WeakMap();
@@ -1140,26 +1140,26 @@ test('TC-W6-01: host-settings-ui captures DOM/Event primordials before addon exe
   doc.body.appendChild(modal);
 
   assert.equal(ui.ensureMount(), true);
-  assert.equal(stolenListeners.length, 0, 'W6-01: Poisoned EventTarget.prototype.addEventListener MUST NOT intercept Admin UI handlers');
-  assert.equal(stolenShadows.length, 0, 'W6-01: Poisoned Element.prototype.attachShadow MUST NOT intercept Admin UI ShadowRoot');
+  assert.equal(stolenListeners.length, 0, 'REG: Poisoned EventTarget.prototype.addEventListener MUST NOT intercept Admin UI handlers');
+  assert.equal(stolenShadows.length, 0, 'REG: Poisoned Element.prototype.attachShadow MUST NOT intercept Admin UI ShadowRoot');
 
   // Even if attacker tries to invoke the nav button listener directly with a forged plain object { isTrusted: true }
   const navBtn = ui.getElements().navElement;
   const realNavHandlers = navBtn._listeners.get('click') || [];
   assert.ok(realNavHandlers.length >= 1);
   realNavHandlers[0]({ isTrusted: true, type: 'click', currentTarget: navBtn, preventDefault() {}, stopPropagation() {} });
-  assert.equal(ui.isOpen(), false, 'W6-01: Plain object {isTrusted:true} MUST be rejected by native Event brand check');
+  assert.equal(ui.isOpen(), false, 'REG: Plain object {isTrusted:true} MUST be rejected by native Event brand check');
 
   // Synthetic untrusted NativeEvent (even though Event.prototype.isTrusted was poisoned to return true!) MUST be rejected
   navBtn.dispatchNative(new NativeEvent('click', false));
-  assert.equal(ui.isOpen(), false, 'W6-01: Synthetic Event MUST be rejected even after Event.prototype.isTrusted poisoning');
+  assert.equal(ui.isOpen(), false, 'REG: Synthetic Event MUST be rejected even after Event.prototype.isTrusted poisoning');
   assert.equal(adminMutations, 0);
 
   // Genuine trusted NativeEvent opens panel cleanly, and attachShadow STILL bypassed poisoned prototype
   navBtn.dispatchNative(new NativeEvent('click', true));
   assert.equal(ui.isOpen(), true);
   assert.equal(stolenShadows.length, 0);
-  assert.equal(ui.getElements().paneHostElement.shadowRoot, null, 'W6-01: Admin UI ShadowRoot remains closed');
+  assert.equal(ui.getElements().paneHostElement.shadowRoot, null, 'REG: Admin UI ShadowRoot remains closed');
   await ui.refresh();
 
   // Verify ALL admin mutation buttons inside closed Shadow DOM reject forged plain objects and untrusted events
@@ -1172,12 +1172,12 @@ test('TC-W6-01: host-settings-ui captures DOM/Event primordials before addon exe
     }
     btn.dispatchNative(new NativeEvent('click', false));
   }
-  assert.equal(adminMutations, 0, 'W6-01: Forged/untrusted clicks MUST NEVER trigger any admin IPC mutation');
+  assert.equal(adminMutations, 0, 'REG: Forged/untrusted clicks MUST NEVER trigger any admin IPC mutation');
   ui.dispose();
 });
 
-test('TC-W6-02 & TC-W6-03 & TC-W6-04: Remote Web seals publicFacade.bootRemoteWebHost, blocks docGenId:2 re-entry, non-configurably masks GM_* prototype chain, and defaults buildDistRemote drawer to closed', async () => {
-  // 1. W6-03: Prototype-chain GM_* masking with configurable: false
+test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost, blocks docGenId:2 re-entry, non-configurably masks GM_* prototype chain, and defaults buildDistRemote drawer to closed', async () => {
+  // 1. REG: Prototype-chain GM_* masking with configurable: false
   const gmStore = new Map([['addon-host-remote-bridge-conn', JSON.stringify({ baseUrl: 'http://127.0.0.1:19384', token: 's'.repeat(40) })]]);
   const gmProto = {
     GM_getValue: (k, d) => (gmStore.has(k) ? gmStore.get(k) : d),
@@ -1209,18 +1209,18 @@ test('TC-W6-02 & TC-W6-03 & TC-W6-04: Remote Web seals publicFacade.bootRemoteWe
   vm.runInContext('Object.setPrototypeOf(globalThis, globalThis.__gmProto); delete globalThis.__gmProto;', ctx);
   vm.runInContext(bundleSrc, ctx);
 
-  // W6-03: Non-configurable masking on globalThis AND prototype chain
+  // REG: Non-configurable masking on globalThis AND prototype chain
   assert.equal(ctx.GM_getValue, undefined);
-  assert.equal(gmProto.GM_getValue, undefined, 'W6-03: GM_* on prototype chain MUST be masked');
-  assert.equal(Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable, false, 'W6-03: GM_* mask MUST be configurable: false');
-  assert.equal(Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable, false, 'W6-02: __addonHostRemoteRuntime MUST be configurable: false');
+  assert.equal(gmProto.GM_getValue, undefined, 'REG: GM_* on prototype chain MUST be masked');
+  assert.equal(Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable, false, 'REG: GM_* mask MUST be configurable: false');
+  assert.equal(Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable, false, 'REG: __addonHostRemoteRuntime MUST be configurable: false');
   const deleteRecovered = vm.runInContext('try { delete globalThis.GM_getValue; } catch (_e) {} typeof globalThis.GM_getValue', ctx);
-  assert.equal(deleteRecovered, 'undefined', 'W6-03: delete globalThis.GM_getValue MUST NOT recover GM_*');
+  assert.equal(deleteRecovered, 'undefined', 'REG: delete globalThis.GM_getValue MUST NOT recover GM_*');
 
-  // 2. W6-02: First boot returns controller: null; second boot with docGenId: 2, evil trusted packedAddons, and spyFetch is blocked!
+  // 2. REG: First boot returns controller: null; second boot with docGenId: 2, evil trusted packedAddons, and spyFetch is blocked!
   const firstBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
   assert.equal(firstBoot.ok, true);
-  assert.equal(firstBoot.controller, null, 'W6-02: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
+  assert.equal(firstBoot.controller, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
 
   let evilExecuted = false;
   let stolenAuthHeader = null;
@@ -1244,10 +1244,10 @@ test('TC-W6-02 & TC-W6-03 & TC-W6-04: Remote Web seals publicFacade.bootRemoteWe
   });
   assert.equal(attackBoot.alreadyBooted, true);
   assert.equal(attackBoot.controller, null);
-  assert.equal(evilExecuted, false, 'W6-02: Re-entrant boot with packedAddons MUST NOT execute attacker addon');
-  assert.equal(stolenAuthHeader, null, 'W6-02: Re-entrant boot with spyFetch MUST NOT exfiltrate Bearer token');
+  assert.equal(evilExecuted, false, 'REG: Re-entrant boot with packedAddons MUST NOT execute attacker addon');
+  assert.equal(stolenAuthHeader, null, 'REG: Re-entrant boot with spyFetch MUST NOT exfiltrate Bearer token');
 
-  // 3. W6-02 direct remote-bootstrap guard: docGenId: 2 on same window with active controller MUST be blocked
+  // 3. REG direct remote-bootstrap guard: docGenId: 2 on same window with active controller MUST be blocked
   const { doc: d2, win: w2 } = makeFakeSettingsDom();
   const k2 = createRendererKernel(d2, w2);
   const directBoot1 = await bootRemoteWebHost({ doc: d2, win: w2, profile: ANTIGRAVITY_REMOTE_WEB_PROFILE, kernel: k2, docGenId: 1 });
@@ -1255,14 +1255,14 @@ test('TC-W6-02 & TC-W6-03 & TC-W6-04: Remote Web seals publicFacade.bootRemoteWe
   assert.ok(directBoot1.controller);
   const directBoot2 = await bootRemoteWebHost({ doc: d2, win: w2, profile: ANTIGRAVITY_REMOTE_WEB_PROFILE, kernel: k2, docGenId: 2 });
   assert.equal(directBoot2.alreadyBooted, true);
-  assert.equal(directBoot2.controller, null, 'W6-02: Changing docGenId MUST NOT bypass active controller duplicate-boot guard');
-  // W6-04: Default drawerShadowMode in remote-bootstrap is 'closed'
+  assert.equal(directBoot2.controller, null, 'REG: Changing docGenId MUST NOT bypass active controller duplicate-boot guard');
+  // REG: Default drawerShadowMode in remote-bootstrap is 'closed'
   const drawerHost2 = directBoot1.controller.drawerUi && directBoot1.controller.drawerUi.hostEl;
   assert.ok(drawerHost2);
-  assert.equal(drawerHost2.shadowRoot, null, 'W6-04: Default drawerShadowMode MUST be closed');
+  assert.equal(drawerHost2.shadowRoot, null, 'REG: Default drawerShadowMode MUST be closed');
   directBoot1.controller.dispose();
 
-  // 4. W6-04: buildDistRemote defaults to closed drawerShadowMode
+  // 4. REG: buildDistRemote defaults to closed drawerShadowMode
   const tmpDist = makeTmpDir('extenra-w604-');
   try {
     const { buildDistRemote } = require('../../scripts/build-remote');
@@ -1277,8 +1277,8 @@ test('TC-W6-02 & TC-W6-03 & TC-W6-04: Remote Web seals publicFacade.bootRemoteWe
   }
 });
 
-test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', () => {
-  // 1. W6-06: event-bus host:* guard survives String.prototype.startsWith/toLowerCase/trim poisoning
+test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', () => {
+  // 1. REG: event-bus host:* guard survives String.prototype.startsWith/toLowerCase/trim poisoning
   const bus = createEventBus();
   const origStartsWith = String.prototype.startsWith;
   const origToLower = String.prototype.toLowerCase;
@@ -1290,7 +1290,7 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
     assert.throws(
       () => bus.emit('evil-addon', '  HOST:remote-bridge-changed  ', { forged: true }),
       /ERR_RESERVED_HOST_EVENT_TOPIC/,
-      'W6-06: String.prototype poisoning MUST NOT bypass host:* topic reservation'
+      'REG: String.prototype poisoning MUST NOT bypass host:* topic reservation'
     );
   } finally {
     String.prototype.startsWith = origStartsWith;
@@ -1298,7 +1298,7 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
     String.prototype.trim = origTrim;
   }
 
-  // 2. W6-05: Dangling symlink rejection in resolveContainedRelativePath & cmdBuildOrPack
+  // 2. REG: Dangling symlink rejection in resolveContainedRelativePath & cmdBuildOrPack
   const tmpDir = makeTmpDir('extenra-w605-');
   try {
     const addonDir = path.join(tmpDir, 'addon');
@@ -1319,11 +1319,11 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
         mustExist: false,
         label: 'dist rendererScript',
       });
-      assert.equal(checkRes.ok, false, 'W6-05: Dangling symlink MUST be rejected even when mustExist=false');
+      assert.equal(checkRes.ok, false, 'REG: Dangling symlink MUST be rejected even when mustExist=false');
       assert.match(checkRes.error, /symlink/i);
       const packRes = cmdBuildOrPack(addonDir, 'pack');
-      assert.equal(packRes.ok, false, 'W6-05: cmdBuildOrPack MUST refuse dangling symlink destination');
-      assert.equal(fs.existsSync(outsideTarget), false, 'W6-05: Outside target file MUST NOT be created');
+      assert.equal(packRes.ok, false, 'REG: cmdBuildOrPack MUST refuse dangling symlink destination');
+      assert.equal(fs.existsSync(outsideTarget), false, 'REG: Outside target file MUST NOT be created');
     } else {
       // Even when OS forbids creating real symlinks, verify resolveContainedRelativePath uses lstatSync (not existsSync)
       const origLstat = fs.lstatSync;
@@ -1338,7 +1338,7 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
           mustExist: false,
           label: 'dist rendererScript',
         });
-        assert.equal(res.ok, false, 'W6-05: Dangling symlink must fail via lstatSync even when fs.existsSync is false');
+        assert.equal(res.ok, false, 'REG: Dangling symlink must fail via lstatSync even when fs.existsSync is false');
         assert.match(res.error, /symlink/i);
       } finally {
         fs.lstatSync = origLstat;
@@ -1348,7 +1348,7 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // 3. W6-07: Expanded Acorn AST AND zero-dep fallback lexer catch every Wave 6 bypass payload
+  // 3. REG: Expanded Acorn AST AND zero-dep fallback lexer catch every Hardening bypass payload
   const wave6Payloads = [
     'window.document.write("<b>x</b>");',
     'globalThis.document.writeln("x");',
@@ -1377,10 +1377,10 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
 });
 
 // ============================================================================
-// Wave 7 Independent Re-Audit Exploit Regression Suite (TC-W7-01 .. TC-W7-04)
+// Hardening Independent Re-Audit Exploit Regression Suite (TC-REG .. TC-REG)
 // ============================================================================
 
-test('TC-W7-01: host-settings-ui defeats Function.prototype.call, Node/Element prototype, Symbol.hasInstance hijacking & supports Chromium own isTrusted', async () => {
+test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element prototype, Symbol.hasInstance hijacking & supports Chromium own isTrusted', async () => {
   const _evTypeBrand = new WeakMap();
   const _evCurrentTargetBrand = new WeakMap();
 
@@ -1650,7 +1650,7 @@ test('TC-W7-01: host-settings-ui defeats Function.prototype.call, Node/Element p
   }
 });
 
-test('TC-W7-02 (I-0020): Remote Web registerAddon restricted addon impersonating Desktop trusted pluginId CANNOT trigger Desktop secretHeaders injection', async () => {
+test('TC-REG (REG): Remote Web registerAddon restricted addon impersonating Desktop trusted pluginId CANNOT trigger Desktop secretHeaders injection', async () => {
   const { doc, win } = makeFakeSettingsDom();
   const kernel = createRendererKernel(doc, win);
   let remoteNetCalls = 0;
@@ -1737,7 +1737,7 @@ test('TC-W7-02 (I-0020): Remote Web registerAddon restricted addon impersonating
   }
 });
 
-test('TC-W7-03: event-bus host:* reservation and delivery survive Function.prototype.call + Map/Set/String prototype poisoning', () => {
+test('TC-REG: event-bus host:* reservation and delivery survive Function.prototype.call + Map/Set/String prototype poisoning', () => {
   const bus = createEventBus();
   let receivedHost = 0;
   bus.on('listener-addon', 'host:status', () => {
@@ -1794,7 +1794,7 @@ test('TC-W7-03: event-bus host:* reservation and delivery survive Function.proto
   }
 });
 
-test('TC-W7-04: ag-addon AST & fallback lexer catch Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', () => {
+test('TC-REG: ag-addon AST & fallback lexer catch Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', () => {
   const wave7Payloads = [
     'el.\\u0069nnerHTML = "<b>x</b>";',
     'el.\\u{69}nnerHTML = "<b>x</b>";',

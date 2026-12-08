@@ -158,7 +158,7 @@ test('TC-003 (F4 & NB3): invalid schema, duplicate slotId in manifest, compatibi
     ).reason,
     'ERR_INCOMPATIBLE_HOST_VERSION'
   );
-  // R7-NB4: explicit hostVersion: null fails closed; prerelease minHostVersion is accepted by schema & compared
+  // SEC-REG: explicit hostVersion: null fails closed; prerelease minHostVersion is accepted by schema & compared
   assert.equal(
     validateAddonManifest(
       { ...KO_TRANSLATOR_MANIFEST, compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '1.0.0' } },
@@ -279,7 +279,7 @@ test('TC-005 (F4 & NB3): slot, storageNamespace, and ipcChannelPrefix collision 
   assert.equal(dupExclusive.ok, false);
   assert.equal(dupExclusive.conflicts[0].kind, 'EXCLUSIVE_SLOT_CONFLICT');
 
-  // F4 & R2-F2: storageNamespace conflict (including implicit default pluginId when storageNamespace omitted)
+  // F4 & SEC-REG: storageNamespace conflict (including implicit default pluginId when storageNamespace omitted)
   const dupNs = detectSlotConflicts([
     STATUSBAR_MANIFEST,
     {

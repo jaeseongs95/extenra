@@ -62,7 +62,10 @@ test(
           value() { return 'isolated-polluted'; },
         });
         const barRoot = addonHost.dom.mountSlot('e2e-first.bar');
-        barRoot.textContent = 'E2E_FIRST_READY';
+        const barSpan = document.createElement('span');
+        barSpan.className = 'bar-txt';
+        barSpan.textContent = 'E2E_FIRST_READY';
+        barRoot.appendChild(barSpan);
         const autoSlot = addonHost.ui.mountCanvas('e2e-first.automation');
         if (autoSlot) {
           const inner = document.createElement('span');
@@ -131,7 +134,7 @@ test(
           entry: { rendererScript: 'renderer.js' },
           permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [
-            { slot: 'status-bar', slotId: 'e2e-first.bar', anchor: 'status-bar', exclusive: true, shadow: false },
+            { slot: 'status-bar', slotId: 'e2e-first.bar', anchor: 'status-bar', exclusive: true },
             { slot: 'page-section', slotId: 'e2e-first.automation', anchor: 'automation-page' },
             { slot: 'modal', slotId: 'e2e-first.modal' },
             { slot: 'overlay', slotId: 'e2e-first.popover' },
@@ -292,7 +295,7 @@ test(
                 const popBtnFocused = (pop.shadowRoot ? pop.shadowRoot.activeElement : document.activeElement) === popBtn;
                 popBtn.click();
                 return {
-                  firstText: s1.textContent,
+                  firstText: s1.shadowRoot ? (s1.shadowRoot.querySelector('.bar-txt')?.textContent || '') : s1.textContent,
                   firstTranslate: s1.getAttribute('translate'),
                   firstAgyAttr: s1.getAttribute('data-agy-no-translate'),
                   autoInShadow: true,

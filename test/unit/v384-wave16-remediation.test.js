@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Extenra v3.8.4 Wave 16 Regression Suite.
- * Covers all 10 Wave 16 findings across:
+ * Extenra v3.8.4 Hardening Regression Suite.
+ * Covers all 10 Hardening findings across:
  * - Main-process FS safety (`fs-safety.js`) & all 8 consumer modules
  * - Renderer World 998 `browser-io.js` primordial hardening + `objUrl` leak guard
  * - Manifest normalization parity & `update.channel` expansion check
@@ -231,7 +231,7 @@ test('TC-V384-MANIFEST-01: manifest-normalizer preserves isolation.storageNamesp
   assert.ok(expRes.details.includes('update.channel:prerelease'));
 });
 
-test('TC-V384-SDK-01: AST and token fallback both catch all Wave 16 obfuscated sinks without false positives', () => {
+test('TC-V384-SDK-01: unified Acorn AST catches all Hardening obfuscated sinks without false positives', () => {
   const wave16Bad = [
     'setTimeout.bind(null)("alert(1)", 0);',
     'document.createElement.bind(document)("script");',

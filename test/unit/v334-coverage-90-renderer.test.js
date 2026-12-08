@@ -1017,7 +1017,7 @@ test('TC-COV90-R05: surface-geometry anchor fallback and host-settings-ui observ
   const copyPairBtn = srUi.querySelector('[data-ah-bridge-copy-pairing="1"]');
   assert.ok(copyPairBtn, 'Copy Pairing Code button must be rendered');
 
-  // SEC-01: Synthetic untrusted click MUST be ignored
+  // SECURITY: Synthetic untrusted click MUST be ignored
   copyPairBtn.dispatchEvent({ type: 'click', isTrusted: false });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(copyPairCalls, 0);

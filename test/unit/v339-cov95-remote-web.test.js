@@ -2461,19 +2461,20 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.writeFileSync(path.join(syncDir, 'stale-sub', 'old.js'), 'old', 'utf8');
 
     let ebusyOnce = true;
+    const origRenameSync = fs.renameSync;
     try {
-      fs.writeFileSync = function patchedWrite(p, data, enc) {
-        if (ebusyOnce && String(p).endsWith('fresh.js')) {
+      fs.renameSync = function patchedRename(srcP, dstP) {
+        if (ebusyOnce && String(dstP).endsWith('fresh.js')) {
           ebusyOnce = false;
           const err = new Error('EBUSY mock');
           err.code = 'EBUSY';
           throw err;
         }
-        return origWriteFileSync.call(fs, p, data, enc);
+        return origRenameSync.call(fs, srcP, dstP);
       };
       buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh.js': 'var x = 1;\n' });
     } finally {
-      fs.writeFileSync = origWriteFileSync;
+      fs.renameSync = origRenameSync;
     }
     assert.equal(ebusyOnce, false);
     assert.equal(fs.existsSync(path.join(syncDir, 'fresh.js')), true);

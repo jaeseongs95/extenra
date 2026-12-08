@@ -217,7 +217,7 @@ test('TC-V330-I18N-03: Remote Web drawer language switcher drives ctx.i18n.onDid
   boot.controller.dispose();
 });
 
-test('TC-V330-SEC-04: ctx.ui.registerSectionAction mounts on Antigravity target, supports update/click/dispose and SDK parity', async () => {
+test('TC-V330-SECURITY: ctx.ui.registerSectionAction mounts on Antigravity target, supports update/click/dispose and SDK parity', async () => {
   assert.ok(
     ANTIGRAVITY_HOST_PROFILE.uiSectionTargets &&
       ANTIGRAVITY_HOST_PROFILE.uiSectionTargets['customizations.mcp-servers.header']
@@ -333,7 +333,7 @@ test('TC-V330-SEC-04: ctx.ui.registerSectionAction mounts on Antigravity target,
   }, /ERR_UI_SECTION_ACTIONS_FORBIDDEN/);
 });
 
-test('TC-V331-SEC-05: Desktop host-loader serializes uiSectionTargets and section-action-registry mounts on real Antigravity nested button/count DOM without false positives', async () => {
+test('TC-V331-SECURITY: Desktop host-loader serializes uiSectionTargets and section-action-registry mounts on real Antigravity nested button/count DOM without false positives', async () => {
   // 1. Desktop addon-host-loader.js MUST serialize profile.uiSectionTargets
   const loaderSrc = buildHostLoaderScriptSource(
     ANTIGRAVITY_HOST_PROFILE.resolvePaths(process.env),
@@ -636,7 +636,7 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
   kernel.disposePlugin('statusbar-test', token);
 });
 
-test('TC-V335-SEC-07: section-action-registry avoids 30ms MutationObserver self-recreation loop, preserves button identity/clicks across updates & reordering, and remounts after SPA teardown', async () => {
+test('TC-V335-SECURITY: section-action-registry avoids 30ms MutationObserver self-recreation loop, preserves button identity/clicks across updates & reordering, and remounts after SPA teardown', async () => {
   const host = createTestHost({
     surface: 'desktop',
     uiSectionTargets: ANTIGRAVITY_HOST_PROFILE.uiSectionTargets,

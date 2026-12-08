@@ -124,7 +124,7 @@ test('TC-V383-I0025: estimateUtf8Length & exportText size limits remain immune t
   }
 });
 
-test('TC-V383-I0028: AST and token fallback detect string-key/array destructuring, .call/.apply/.bind, Reflect.apply, timer aliases, and .constructor escapes', () => {
+test('TC-V383-I0028: unified Acorn AST detects string-key/array destructuring, .call/.apply/.bind, Reflect.apply, timer aliases, and .constructor escapes', () => {
   const badSnippets = [
     'const { "eval": e } = globalThis; e("1+1");',
     'const { "Function": F } = globalThis; F("return 1")();',

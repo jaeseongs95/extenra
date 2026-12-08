@@ -88,7 +88,7 @@ test('TC-009 (F6): synthetic ASAR exact-size install (with & without integrity),
   assert.equal(sanitizeVersionForFilename('../../evil/1.0'), 'evil_1.0');
   assert.equal(sanitizeVersionForFilename('2.33.0'), '2.33.0');
 
-  // F6, R5-F4, R6-F2: regex literals, nested template `${...}`, CR-only (\r), \u2028/\u2029, and ESM+Hashbang
+  // F6, SEC-REG, SEC-REG: regex literals, nested template `${...}`, CR-only (\r), \u2028/\u2029, and ESM+Hashbang
   const templateSrc = [
     '#!/usr/bin/env node',
     "const re = /foo\\/bar\\`/g;",
@@ -169,7 +169,7 @@ test('TC-009 (F6): synthetic ASAR exact-size install (with & without integrity),
     assert.equal(badFs.ok, false);
     assert.equal(badFs.code, 'ERR_LOCK_FS_ERROR');
 
-    // 4) R8-F1: ESM file with // comments BEFORE and AFTER import/export where delta > sum(pre-import comments)
+    // 4) SEC-REG: ESM file with // comments BEFORE and AFTER import/export where delta > sum(pre-import comments)
     //    must NOT double-count pre-import comments on script->module fallback
     const esmSource = [
       '// pre-import-comment-one-aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -314,7 +314,7 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
     const runBin = (args) => execFileSync(process.execPath, [CLI_BIN, ...args], { encoding: 'utf8' });
     const pkg = require('../../package.json');
 
-    // R2-F1: --version must match package.json version (1.0.1)
+    // SEC-REG: --version must match package.json version (1.0.1)
     assert.equal(runBin(['--version']).trim(), pkg.version);
     assert.match(runBin(['--help']), /--profile/);
 
@@ -336,7 +336,7 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
     assert.equal(doctorOut.host.hasLegacyConflict, true);
     assert.equal(doctorOut.host.legacyMarkers.includes('AGY_STATUSBAR'), true);
 
-    // R2-F5: --install must exit non-zero on unmanaged legacy direct patch
+    // SEC-REG: --install must exit non-zero on unmanaged legacy direct patch
     let installErr = null;
     try {
       runBin(['--profile', profileFile, '--install']);
@@ -372,7 +372,7 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
   }
 });
 
-test('TC-014 (R5-F1, R6-F1, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electron CLI mock with zero ASAR fields, ADDONS_LOCK_PATH re-derivation, and non-canonical unregister', async () => {
+test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electron CLI mock with zero ASAR fields, ADDONS_LOCK_PATH re-derivation, and non-canonical unregister', async () => {
   // 1) Core HostProfile port accepts minimal non-Electron profile without Electron/ASAR fields
   const minimalProfile = { id: 'minimal-non-electron', resolvePaths: () => ({}) };
   assert.equal(validateHostProfile(minimalProfile).ok, true);
@@ -433,7 +433,7 @@ test('TC-014 (R5-F1, R6-F1, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electr
     validateManifest: (ctx, manifest) => {
       validateManifestCalls++;
       assert.equal(ctx.hostProfileId, 'minimal-non-electron');
-      assert.equal(ctx.paths, undefined, 'R7-F1: non-Electron opaque ctx must not require ctx.paths');
+      assert.equal(ctx.paths, undefined, 'SEC-REG: non-Electron opaque ctx must not require ctx.paths');
       return { ok: Boolean(manifest && manifest.pluginId), pluginId: manifest && manifest.pluginId };
     },
     registerManifest: (ctx, manifest) => {
@@ -460,7 +460,7 @@ test('TC-014 (R5-F1, R6-F1, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electr
   assert.equal(doctor.healthy, false);
   assert.equal(doctor.host.reason, 'VIRTUAL_UNHEALTHY');
 
-  // R7-F1: Exercise runCli end-to-end against non-Electron ports and assert single resolveContext per command
+  // SEC-REG: Exercise runCli end-to-end against non-Electron ports and assert single resolveContext per command
   const tmpCliDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-runcli-non-electron-'));
   const origWrite = process.stdout.write;
   process.stdout.write = () => true;
@@ -470,39 +470,39 @@ test('TC-014 (R5-F1, R6-F1, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electr
 
     resolveContextCalls = 0;
     const rStatus = await cli.runCli(['--status']);
-    assert.equal(resolveContextCalls, 1, 'R7-F1: runCli --status must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --status must resolveContext strictly once');
     assert.equal(rStatus.hostProfileId, 'minimal-non-electron');
 
     resolveContextCalls = 0;
     const rDoctor = await cli.runCli(['--doctor']);
-    assert.equal(resolveContextCalls, 1, 'R7-F1: runCli --doctor must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --doctor must resolveContext strictly once');
     assert.equal(rDoctor.healthy, false);
 
     resolveContextCalls = 0;
     validateManifestCalls = 0;
     const rValidate = await cli.runCli(['--validate', sampleManifestFile]);
-    assert.equal(resolveContextCalls, 1, 'R7-F1: runCli --validate must resolveContext strictly once');
-    assert.equal(validateManifestCalls, 1, 'R7-F1: runCli --validate must delegate to AddonStorePort.validateManifest');
+    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --validate must resolveContext strictly once');
+    assert.equal(validateManifestCalls, 1, 'SEC-REG: runCli --validate must delegate to AddonStorePort.validateManifest');
     assert.equal(rValidate.ok, true);
 
     resolveContextCalls = 0;
     const rRegister = await cli.runCli(['--register', sampleManifestFile]);
-    assert.equal(resolveContextCalls, 1, 'R7-F1: runCli --register must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --register must resolveContext strictly once');
     assert.equal(rRegister.ok, true);
 
     resolveContextCalls = 0;
     const rUnregister = await cli.runCli(['--unregister', 'mock-plugin']);
-    assert.equal(resolveContextCalls, 1, 'R7-F1: runCli --unregister must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --unregister must resolveContext strictly once');
     assert.equal(rUnregister.ok, true);
 
     resolveContextCalls = 0;
     const rInstall = await cli.runCli(['--install']);
-    assert.equal(resolveContextCalls, 1, 'R7-F1: runCli --install must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --install must resolveContext strictly once');
     assert.equal(rInstall.status, 'INSTALLED');
 
     resolveContextCalls = 0;
     const rRollback = await cli.runCli(['--rollback']);
-    assert.equal(resolveContextCalls, 1, 'R7-F1: runCli --rollback must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --rollback must resolveContext strictly once');
     assert.equal(rRollback.status, 'ROLLED_BACK');
   } finally {
     process.stdout.write = origWrite;
@@ -536,7 +536,7 @@ test('TC-014 (R5-F1, R6-F1, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electr
     assert.equal(res.removed, true);
     assert.equal(fs.existsSync(nonCanon), false);
 
-    // R9-F1: Direct port unregisterManifest must block path traversal, forbidden IDs, and empty IDs
+    // SEC-REG: Direct port unregisterManifest must block path traversal, forbidden IDs, and empty IDs
     // without touching files outside ADDONS_DIR (e.g. ../../config/config.json)
     const nestedAddonsDir = path.join(dir, 'host', 'addons.d');
     const externalConfigDir = path.join(dir, 'config');
@@ -556,11 +556,11 @@ test('TC-014 (R5-F1, R6-F1, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electr
     };
     for (const badId of ['../../config/config', '../outside', 'constructor', '']) {
       const badRes = store.unregisterManifest(portCtx, badId);
-      assert.equal(badRes.ok, false, `R9-F1: unregisterManifest must reject "${badId}"`);
+      assert.equal(badRes.ok, false, `SEC-REG: unregisterManifest must reject "${badId}"`);
       assert.equal(badRes.reason, 'ERR_INVALID_PLUGIN_ID');
     }
-    assert.equal(fs.existsSync(externalConfigFile), true, 'R9-F1: external config.json must remain untouched');
-    assert.equal(fs.existsSync(externalOutsideFile), true, 'R9-F1: external outside.json must remain untouched');
+    assert.equal(fs.existsSync(externalConfigFile), true, 'SEC-REG: external config.json must remain untouched');
+    assert.equal(fs.existsSync(externalOutsideFile), true, 'SEC-REG: external outside.json must remain untouched');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

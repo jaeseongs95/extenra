@@ -80,7 +80,7 @@ test('TC-V30-09: Main-process net-fetch-broker blocks DNS-rebinding/IMDS and enf
     assert.equal(redir.ok, false);
     assert.equal(redir.reason, 'ERR_NET_LOOPBACK_REDIRECT_FORBIDDEN');
 
-    // BLK-07: GET with body must NOT send Content-Length header; cross-host HTTPS redirect MUST strip Authorization
+    // REG: GET with body must NOT send Content-Length header; cross-host HTTPS redirect MUST strip Authorization
     const capturedReqOpts = [];
     const mockHttps = {
       request(opts, cb) {
@@ -126,9 +126,9 @@ test('TC-V30-09: Main-process net-fetch-broker blocks DNS-rebinding/IMDS and enf
     );
     assert.equal(redirRes.ok, true);
     assert.equal(capturedReqOpts.length, 2);
-    assert.equal(capturedReqOpts[0].headers['Content-Length'], undefined, 'BLK-07: GET must not emit Content-Length');
+    assert.equal(capturedReqOpts[0].headers['Content-Length'], undefined, 'REG: GET must not emit Content-Length');
     assert.equal(capturedReqOpts[0].headers.Authorization, 'Bearer SECRET');
-    assert.equal(capturedReqOpts[1].headers.Authorization, undefined, 'BLK-07: Cross-host redirect must strip Authorization');
+    assert.equal(capturedReqOpts[1].headers.Authorization, undefined, 'REG: Cross-host redirect must strip Authorization');
     assert.equal(capturedReqOpts[1].headers['X-Keep'], 'yes');
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -159,7 +159,7 @@ test('TC-V30-10: Remote Web host bridge netFetch allows httpsHosts via GM_xmlhtt
   assert.equal(Object.getPrototypeOf(seen[0].headers), null);
   assert.deepEqual({ ...seen[0].headers }, { 'X-Safe': '1' });
 
-  // NB-03: Redirect finalUrl to disallowed host MUST fail closed, and oversized body MUST fail
+  // REG: Redirect finalUrl to disallowed host MUST fail closed, and oversized body MUST fail
   mockResp = { status: 200, statusText: 'OK', responseText: 'secret', finalUrl: 'https://evil.example.com/leak' };
   const badRedirect = await bridge.port.netFetch('rw-addon', 'https://api.example.com/v1/redir');
   assert.equal(badRedirect.ok, false);
@@ -170,7 +170,7 @@ test('TC-V30-10: Remote Web host bridge netFetch allows httpsHosts via GM_xmlhtt
   assert.equal(tooLarge.ok, false);
   assert.equal(tooLarge.reason, 'ERR_NET_RESPONSE_TOO_LARGE');
 
-  // NEW-NB-02 / R3-NB-02: Multi-byte UTF-8 response (500 UTF-16 code units = 1500 UTF-8 bytes) MUST trip 1024-byte cap
+  // NEW-REG / R3-REG: Multi-byte UTF-8 response (500 UTF-16 code units = 1500 UTF-8 bytes) MUST trip 1024-byte cap
   mockResp = { status: 200, statusText: 'OK', responseText: '한'.repeat(500) };
   const tooLargeUtf8 = await bridge.port.netFetch('rw-addon', 'https://api.example.com/v1/utf8', { maxResponseBytes: 1024 });
   assert.equal(tooLargeUtf8.ok, false);
@@ -456,13 +456,13 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
       'Closed Shadow DOM hostEl.shadowRoot MUST remain null to page/addon scripts'
     );
 
-    // 2. SEC-02: Bootstrap captures GM_* into private closure and masks globalThis.GM_* so neither lexical nor globalThis access leaks
-    assert.equal(sandbox.GM_xmlhttpRequest, undefined, 'Bootstrap MUST mask globalThis.GM_xmlhttpRequest to undefined (SEC-02)');
-    assert.equal(sandbox.GM_getValue, undefined, 'Bootstrap MUST mask globalThis.GM_getValue to undefined (SEC-02)');
+    // 2. SECURITY: Bootstrap captures GM_* into private closure and masks globalThis.GM_* so neither lexical nor globalThis access leaks
+    assert.equal(sandbox.GM_xmlhttpRequest, undefined, 'Bootstrap MUST mask globalThis.GM_xmlhttpRequest to undefined (SECURITY)');
+    assert.equal(sandbox.GM_getValue, undefined, 'Bootstrap MUST mask globalThis.GM_getValue to undefined (SECURITY)');
     assert.equal(
       sandbox['__remoteAddonHost_antigravity-remote-web'],
       undefined,
-      'Remote Web bootstrap MUST NOT expose window.__remoteAddonHost_* global (SEC-02)'
+      'Remote Web bootstrap MUST NOT expose window.__remoteAddonHost_* global (SECURITY)'
     );
     const probeRaw = vmDocEl.getAttribute('data-gm-probe');
     assert.ok(probeRaw, 'Packed addon must execute during auto-boot and record GM_* probe');
@@ -495,7 +495,7 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     }
   }
 
-  // BLK-06: Remote Web collector forwards v3 apiVersion & sanitized permissions (stripping localLoopback)
+  // REG: Remote Web collector forwards v3 apiVersion & sanitized permissions (stripping localLoopback)
   const { collectRemoteWebAddons } = require('../../src/adapters/remote-web/addon-collector');
   const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
   const tmpPack = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-v3-remote-pack-'));
@@ -531,7 +531,7 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     assert.deepEqual(collected.addons[0].pluginMeta.permissions.net.httpsHosts, ['api.example.com']);
     assert.deepEqual(collected.addons[0].pluginMeta.permissions.net.localLoopback, []);
 
-    // NEW-NB-01 / R3-NB-02: Electron addon store & collectExecutableAddons forward profile.forbiddenNetHosts
+    // NEW-REG / R3-REG: Electron addon store & collectExecutableAddons forward profile.forbiddenNetHosts
     const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
     const { collectExecutableAddons } = require('../../src/adapters/electron/host-loader-builder');
     const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
@@ -556,11 +556,11 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     };
     const storePort = createElectronAddonStorePort();
     const valRes = storePort.validateManifest(storeCtx, forbiddenManifestObj, { checkFilesExist: true });
-    assert.equal(valRes.ok, false, 'NEW-NB-01: storePort.validateManifest must reject profile-forbidden net host');
+    assert.equal(valRes.ok, false, 'NEW-REG: storePort.validateManifest must reject profile-forbidden net host');
     const planRes = storePort.planAddons(storeCtx);
     assert.ok(
       planRes.rejected.some((r) => r.pluginId === 'v3-forbidden-net'),
-      'NEW-NB-01: storePort.planAddons must reject profile-forbidden net host'
+      'NEW-REG: storePort.planAddons must reject profile-forbidden net host'
     );
     const execRes = collectExecutableAddons(storeCtx.paths, {
       hostProfileId: ANTIGRAVITY_HOST_PROFILE.id,
@@ -571,11 +571,11 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     assert.equal(
       (execRes.active || []).some((a) => a.pluginId === 'v3-forbidden-net'),
       false,
-      'NEW-NB-01: collectExecutableAddons must exclude profile-forbidden net host'
+      'NEW-REG: collectExecutableAddons must exclude profile-forbidden net host'
     );
     assert.ok(
       (execRes.rejected || []).some((r) => r.pluginId === 'v3-forbidden-net'),
-      'NEW-NB-01: collectExecutableAddons must record forbidden net host in rejected'
+      'NEW-REG: collectExecutableAddons must record forbidden net host in rejected'
     );
   } finally {
     fs.rmSync(tmpPack, { recursive: true, force: true });

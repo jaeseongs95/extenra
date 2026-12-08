@@ -106,6 +106,37 @@ function parseTopLevelObjectTypeKeys(typeStr) {
   return spec ? spec.allKeys : null;
 }
 
+function parseNestedArrayObjectTypeSpecs(typeStr) {
+  const s = String(typeStr || '').trim();
+  if (!s.startsWith('{') || !s.endsWith('}')) return [];
+  const inner = s.slice(1, -1);
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '{' || ch === '<' || ch === '(' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === '>' || ch === ')' || ch === ']') depth -= 1;
+    if ((ch === ',' || ch === ';') && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  const nestedSpecs = [];
+  for (const part of parts) {
+    const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*Array\s*<\s*(\{[\s\S]*\})\s*>$/.exec(part);
+    if (!m) continue;
+    const itemSpec = parseTopLevelObjectTypeKeySpecs(m[2]);
+    if (itemSpec && itemSpec.allKeys.length > 0) {
+      nestedSpecs.push({ propName: m[1], allKeys: itemSpec.allKeys, requiredKeys: itemSpec.requiredKeys });
+    }
+  }
+  return nestedSpecs;
+}
+
 function parseJsDocTags(commentVal) {
   const cleaned = commentVal.replace(/^\s*\*\s?/gm, '');
   const params = [];
@@ -135,9 +166,25 @@ function parseJsDocTags(commentVal) {
 
 function collectFunctionReturnInfo(fnNode) {
   const objKeySets = [];
+  const pushedObjKeysByVar = new Map();
   let returnsNull = false;
   let returnsPromiseNew = false;
   let returnsNonObj = false;
+  function recordPushedObject(varName, objExpr) {
+    if (!varName || !objExpr || objExpr.type !== 'ObjectExpression') return;
+    if (objExpr.properties.some((p) => p.type === 'SpreadElement')) return;
+    let list = pushedObjKeysByVar.get(varName);
+    if (!list) {
+      list = [];
+      pushedObjKeysByVar.set(varName, list);
+    }
+    const ks = new Set();
+    for (const p of objExpr.properties) {
+      if (p.type === 'Property' && !p.computed && p.key.type === 'Identifier') ks.add(p.key.name);
+      else if (p.type === 'Property' && !p.computed && p.key.type === 'Literal') ks.add(String(p.key.value));
+    }
+    list.push(ks);
+  }
   function walk(n) {
     if (!n || typeof n !== 'object') return;
     if (
@@ -145,6 +192,29 @@ function collectFunctionReturnInfo(fnNode) {
       (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression')
     ) {
       return;
+    }
+    if (n.type === 'CallExpression') {
+      if (
+        n.callee &&
+        n.callee.type === 'MemberExpression' &&
+        !n.callee.computed &&
+        n.callee.object &&
+        n.callee.object.type === 'Identifier' &&
+        n.callee.property &&
+        n.callee.property.name === 'push' &&
+        n.arguments[0]
+      ) {
+        recordPushedObject(n.callee.object.name, n.arguments[0]);
+      } else if (
+        n.callee &&
+        n.callee.type === 'Identifier' &&
+        /^push/.test(n.callee.name) &&
+        n.arguments.length >= 2 &&
+        n.arguments[0] &&
+        n.arguments[0].type === 'Identifier'
+      ) {
+        recordPushedObject(n.arguments[0].name, n.arguments[1]);
+      }
     }
     if (n.type === 'ReturnStatement') {
       const arg = n.argument;
@@ -186,7 +256,7 @@ function collectFunctionReturnInfo(fnNode) {
     }
   }
   walk(fnNode.body);
-  return { objKeySets, returnsNull, returnsPromiseNew, returnsNonObj };
+  return { objKeySets, pushedObjKeysByVar, returnsNull, returnsPromiseNew, returnsNonObj };
 }
 
 function collectExportedTypeNames(targetPath) {
@@ -567,6 +637,21 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
                 );
               }
             }
+            const nestedSpecs = parseNestedArrayObjectTypeSpecs(doc.returnsType);
+            for (const ns of nestedSpecs) {
+              const pushedSets = retInfo.pushedObjKeysByVar.get(ns.propName);
+              if (!pushedSets || pushedSets.length === 0) continue;
+              const unionNested = new Set();
+              for (const s of pushedSets) for (const k of s) unionNested.add(k);
+              const docNestedSet = new Set(ns.allKeys);
+              const extraNested = ns.allKeys.filter((k) => !unionNested.has(k));
+              const missingNested = Array.from(unionNested).filter((k) => !docNestedSet.has(k));
+              if (extraNested.length > 0 || missingNested.length > 0) {
+                violations.push(
+                  `${relFile}:${fnLine} ${fnName}(): @returns.${ns.propName}[] keys mismatch extra=[${extraNested}] missing=[${missingNested}]`
+                );
+              }
+            }
           }
         }
       }
@@ -581,10 +666,13 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
   assert.ok(auditedFunctions >= 100, `Expected >= 100 audited JSDoc functions, got ${auditedFunctions}`);
   assert.deepEqual(violations, [], `JSDoc AST contract mismatches:\n${violations.join('\n')}`);
 
-  // 1b) Every exported top-level function in src/core/, src/adapters/ (root), and src/runtime/shared/safe-json.js must carry JSDoc
+  // 1b) Every exported top-level function in src/index.js, src/core/, src/adapters/**, and src/runtime/shared/safe-json.js must carry JSDoc
   const requiredJsDocFiles = [
+    path.join(REPO_ROOT, 'src', 'index.js'),
     ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'core')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'core', f)),
     ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'adapters')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'adapters', f)),
+    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'adapters', 'electron')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'adapters', 'electron', f)),
+    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'adapters', 'remote-web')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'adapters', 'remote-web', f)),
     path.join(REPO_ROOT, 'src', 'runtime', 'shared', 'safe-json.js'),
   ];
   const missingPublicJsDoc = [];

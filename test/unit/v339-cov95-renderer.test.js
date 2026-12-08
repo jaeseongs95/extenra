@@ -2447,7 +2447,7 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     pubInput.value = 'https://new.example';
     pubInput.dispatchEvent({ type: 'input', isTrusted: true });
 
-    // Copy pairing code -> Main IPC copyRemotePairingCode (SEC-01)
+    // Copy pairing code -> Main IPC copyRemotePairingCode (SECURITY)
     const copyPairBtn = sr.querySelector('[data-ah-bridge-copy-pairing="1"]');
     copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();

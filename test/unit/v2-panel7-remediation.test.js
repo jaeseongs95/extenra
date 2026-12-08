@@ -485,7 +485,7 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
     assert.equal(rBad.ok, false, `Expected F11 syntax rejection for: ${badSyntax}`);
     assert.equal(rBad.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
   }
-  // 4) NB-7: Hyphenated custom element tag starting with body- is NOT mangled into ownerPrefix
+  // 4) REG: Hyphenated custom element tag starting with body- is NOT mangled into ownerPrefix
   assert.equal(
     scopeCssToOwner('body-panel { color: green; }', 'evil'),
     '[data-addon-host-owner="evil"] body-panel { color: green; }'
@@ -526,7 +526,7 @@ test('TC-V2-008c (S-3 & S-4): pre-trust mainHook OOM DoS guards + fail-closed ve
     fs.closeSync(fd);
     assert.throws(() => snapshotPluginBundleInMemory(bigDir), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
 
-    // NB-3: Oversized renderer script rejected by readVerifiedRendererScript before readFileSync
+    // REG: Oversized renderer script rejected by readVerifiedRendererScript before readFileSync
     const bigRendererCheck = readVerifiedRendererScript(
       bigFile,
       { pluginId: 'big-r', trustLevel: 'restricted', capabilities: ['renderer'] },

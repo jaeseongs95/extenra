@@ -1676,10 +1676,14 @@ test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bi
       findByAttr(shadow, 'data-ah-approve-confirm', 'mh-ui-plugin').click();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(approveCalls.length, 1);
-      assert.deepEqual(approveCalls[0], {
-        pluginId: 'mh-ui-plugin',
-        opts: { expectedRendererSha256: renSha, expectedMainHookBundleSha256: mhSha },
-      });
+      assert.equal(Object.getPrototypeOf(approveCalls[0].opts), null);
+      assert.deepEqual(
+        { pluginId: approveCalls[0].pluginId, opts: { ...approveCalls[0].opts } },
+        {
+          pluginId: 'mh-ui-plugin',
+          opts: { expectedRendererSha256: renSha, expectedMainHookBundleSha256: mhSha },
+        }
+      );
 
       // Verify localized error banner for ERR_TRUST_MAIN_HOOK_SHA_CHANGED
       const alert1 = findByAttr(shadow, 'role', 'alert');

@@ -565,7 +565,7 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
     remoteController.setHostLocale('en');
 
     // Drawer keeps existing tab order: [Addons(0), Settings Tabs(1), Diagnostics(2), Host Bridge(3)]
-    // W6-04: Default drawerShadowMode is 'closed' (host.shadowRoot === null); inspect via controller.drawerUi.shadowRoot.
+    // REG: Default drawerShadowMode is 'closed' (host.shadowRoot === null); inspect via controller.drawerUi.shadowRoot.
     const drawerHostEl = doc.getElementById(DRAWER_HOST_ID);
     assert.ok(drawerHostEl);
     assert.equal(drawerHostEl.shadowRoot, null, 'Default Remote Web drawer must use closed Shadow DOM');
@@ -685,7 +685,7 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
     const cfgRes = await adminSvc.configureRemoteBridge({ enabled: true, port: 0, bindHost: '127.0.0.1' });
     assert.equal(cfgRes.ok, true);
     assert.equal(cfgRes.state.remoteBridge.running, true);
-    // SEC-01: Plaintext pairingCode & token MUST NOT be exposed in getState() / IPC snapshots
+    // SECURITY: Plaintext pairingCode & token MUST NOT be exposed in getState() / IPC snapshots
     assert.equal(cfgRes.state.remoteBridge.pairingCode, undefined);
     assert.equal(cfgRes.state.remoteBridge.token, undefined);
     assert.equal(cfgRes.state.remoteBridge.hasPairingCode, true);
@@ -734,7 +734,7 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
 
     const pane = content.querySelector('[data-addon-host-admin-pane="true"]');
     assert.ok(pane);
-    // SEC-01: Admin UI mounts closed Shadow DOM so page/addon scripts see pane.shadowRoot === null
+    // SECURITY: Admin UI mounts closed Shadow DOM so page/addon scripts see pane.shadowRoot === null
     assert.equal(pane.shadowRoot, null);
     const sr = ui.getElements().shadowRoot;
     assert.ok(sr);

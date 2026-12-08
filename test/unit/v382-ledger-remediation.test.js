@@ -206,7 +206,7 @@ test('TC-V382-I0025: browser-io export allowlists & Windows reserved checks rema
   }
 });
 
-test('TC-V382-I0028: ag-addon AST & token fallback both block indirect sequence calls, nested/param destructuring, and computed timers with zero false positives', () => {
+test('TC-V382-I0028: ag-addon unified Acorn AST blocks indirect sequence calls, nested/param destructuring, and computed timers with zero false positives', () => {
   const maliciousSnippets = [
     '(0, setTimeout)("alert(1)", 0);',
     '(0, document.createElement)("script");',
