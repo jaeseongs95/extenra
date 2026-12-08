@@ -51,6 +51,12 @@ function getOwn(obj, key) {
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
 }
 
+/**
+ * Public adapter helper `assertValidPolicyName`.
+ *
+ * @param {unknown} policyName
+ * @returns {unknown}
+ */
 function assertValidPolicyName(policyName) {
   if (typeof policyName !== 'string') {
     throw new SecurityPolicyError('ERR_INVALID_TRUSTED_TYPES_POLICY_NAME', 'TrustedTypes policy name must be a non-empty string');
@@ -75,6 +81,13 @@ function assertValidPolicyName(policyName) {
   return normalized;
 }
 
+/**
+ * Public adapter helper `createScopedTrustedTypesGuard`.
+ *
+ * @param {unknown} win
+ * @param {unknown} opts
+ * @returns {unknown}
+ */
 function createScopedTrustedTypesGuard(win, opts) {
   const rawPolicyName = getOwn(opts, 'policyName');
   const policyName = rawPolicyName === undefined ? 'remote-web-addon-host' : rawPolicyName;

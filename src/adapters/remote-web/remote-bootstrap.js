@@ -27,9 +27,13 @@ const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   TRUST_LEVELS,
   HOST_SURFACES,
+  SLOT_KINDS,
   REMOTE_DOCK_MODES,
-  REMOTE_ADDON_STATUSES,
 } = require('../../core/domain-enums');
+const REMOTE_ADDON_STATUSES = Object.freeze({
+  ACTIVE: 'active',
+  FAILED: 'failed',
+});
 const {
   makeResolvedPromise,
   observeAsyncValue,
@@ -154,7 +158,9 @@ function sanitizeExternalAddonDescriptor(descriptor) {
     const filteredSlots = [];
     for (let i = 0; i < nextMeta.uiSlots.length; i += 1) {
       const s = nextMeta.uiSlots[i];
-      if (s && s.slot !== 'documentTransform') pushOwnSafe(filteredSlots, s);
+      if (s && s.slot !== SLOT_KINDS.DOCUMENT_TRANSFORM) {
+        pushOwnSafe(filteredSlots, { ...s, shadow: true });
+      }
     }
     nextMeta.uiSlots = filteredSlots;
   }
@@ -217,6 +223,13 @@ function deleteActiveControllerForProfile(host, profileId, controller) {
   }
 }
 
+/**
+ * Public adapter helper `registerAddon`.
+ *
+ * @param {unknown} descriptor
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function registerAddon(descriptor, { win = null } = {}) {
   const check = validateAddonDescriptor(descriptor);
   if (!check.ok) {
@@ -247,6 +260,12 @@ function registerAddon(descriptor, { win = null } = {}) {
   return { ok: true, queued: true, mounted: false, pluginId: check.pluginId };
 }
 
+/**
+ * Public adapter helper `getRegisteredAddons`.
+ *
+ * @param {unknown} [win]
+ * @returns {unknown}
+ */
 function getRegisteredAddons(win = null) {
   const host = resolveRegistryHost(win || (typeof globalThis !== 'undefined' ? globalThis.window || globalThis : null));
   const list = getOrCreateAddonRegistry(host);
@@ -661,6 +680,14 @@ function readElementRectSafe(el) {
   }
 }
 
+/**
+ * Public adapter helper `detectBottomComposerClearance`.
+ *
+ * @param {unknown} doc
+ * @param {unknown} win
+ * @param {unknown} [composerSelectors]
+ * @returns {unknown}
+ */
 function detectBottomComposerClearance(doc, win, composerSelectors = []) {
   const vw = win && Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 1024;
   const vh = win && Number.isFinite(win.innerHeight) && win.innerHeight > 0 ? win.innerHeight : 768;
@@ -716,6 +743,12 @@ function detectBottomComposerClearance(doc, win, composerSelectors = []) {
   return Math.max(88, Math.min(220, Math.ceil(vh - highestComposerTop) + 14));
 }
 
+/**
+ * Public adapter helper `hasMountedFallbackSlots`.
+ *
+ * @param {unknown} dockEl
+ * @returns {unknown}
+ */
 function hasMountedFallbackSlots(dockEl) {
   if (!dockEl || !dockEl.children) return false;
   for (let i = 0; i < dockEl.children.length; i += 1) {
@@ -728,6 +761,13 @@ function hasMountedFallbackSlots(dockEl) {
   return false;
 }
 
+/**
+ * Public adapter helper `hasDelegatedWorkspaceIframe`.
+ *
+ * @param {unknown} doc
+ * @param {unknown} selectors
+ * @returns {unknown}
+ */
 function hasDelegatedWorkspaceIframe(doc, selectors) {
   if (!doc || typeof doc.querySelector !== 'function' || !Array.isArray(selectors) || selectors.length === 0) {
     return false;
@@ -742,6 +782,14 @@ function hasDelegatedWorkspaceIframe(doc, selectors) {
   return false;
 }
 
+/**
+ * Public adapter helper `applyFallbackDockMode`.
+ *
+ * @param {unknown} dockEl
+ * @param {unknown} mode
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null, bottomPx = null } = {}) {
   if (!dockEl) return REMOTE_DOCK_MODES.DRAWER;
   const effectiveMode = mode === REMOTE_DOCK_MODES.PINNED || !drawerHostEl ? REMOTE_DOCK_MODES.PINNED : REMOTE_DOCK_MODES.DRAWER;
@@ -1839,7 +1887,7 @@ function createHostDrawerUi({
       : [];
 
   const savedDockMode = readUiPref(win, dockModeKey);
-  let dockMode = savedDockMode === 'pinned' ? 'pinned' : 'drawer';
+  let dockMode = savedDockMode === REMOTE_DOCK_MODES.PINNED ? REMOTE_DOCK_MODES.PINNED : REMOTE_DOCK_MODES.DRAWER;
   if (fallbackDockEl) {
     dockMode = applyFallbackDockMode(fallbackDockEl, dockMode, {
       drawerHostEl: hostEl,
@@ -2103,7 +2151,7 @@ function createHostDrawerUi({
   }
 
   function syncPinnedDockBottom(baseClearance) {
-    if (!fallbackDockEl || dockMode !== 'pinned' || !fallbackDockEl.style) return;
+    if (!fallbackDockEl || dockMode !== REMOTE_DOCK_MODES.PINNED || !fallbackDockEl.style) return;
     const nextBottom = `${Math.max(12, Math.round(baseClearance))}px`;
     if (fallbackDockEl.style.bottom !== nextBottom) {
       fallbackDockEl.style.bottom = nextBottom;
@@ -2111,7 +2159,7 @@ function createHostDrawerUi({
   }
 
   function measurePinnedDockExtraClearance() {
-    if (!fallbackDockEl || dockMode !== 'pinned' || !hasMountedFallbackSlots(fallbackDockEl)) {
+    if (!fallbackDockEl || dockMode !== REMOTE_DOCK_MODES.PINNED || !hasMountedFallbackSlots(fallbackDockEl)) {
       return 0;
     }
     const r = readElementRectSafe(fallbackDockEl);
@@ -2516,7 +2564,7 @@ function createHostDrawerUi({
   }
   dockPinBtn.addEventListener('click', (ev) => {
     if (ev && ev.isTrusted === false || !fallbackDockEl) return;
-    dockMode = applyFallbackDockMode(fallbackDockEl, dockMode === 'drawer' ? 'pinned' : 'drawer', {
+    dockMode = applyFallbackDockMode(fallbackDockEl, dockMode === REMOTE_DOCK_MODES.DRAWER ? REMOTE_DOCK_MODES.PINNED : REMOTE_DOCK_MODES.DRAWER, {
       drawerHostEl: hostEl,
       doc,
       bottomPx: detectBottomComposerClearance(doc, win, composerSelectors),
@@ -3027,6 +3075,12 @@ function attachPeerDrawerContributor({
   });
 }
 
+/**
+ * Public adapter helper `bootRemoteWebHost`.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {Promise<unknown>}
+ */
 async function bootRemoteWebHost({
   doc = typeof globalThis !== 'undefined' ? globalThis.document : null,
   win = typeof globalThis !== 'undefined' ? globalThis.window || globalThis : null,

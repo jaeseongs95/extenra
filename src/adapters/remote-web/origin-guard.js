@@ -97,6 +97,13 @@ class SecurityPolicyError extends _Error {
   }
 }
 
+/**
+ * Public adapter helper `normalizeOrigin`.
+ *
+ * @param {unknown} rawUrlOrOrigin
+ * @param {unknown} opts
+ * @returns {unknown}
+ */
 function normalizeOrigin(rawUrlOrOrigin, opts) {
   const allowLoopbackHttp = getOwn(opts, 'allowLoopbackHttp') === true;
   const rawExcluded = getOwn(opts, 'excludedProtocols');
@@ -152,6 +159,13 @@ function normalizeOrigin(rawUrlOrOrigin, opts) {
   return null;
 }
 
+/**
+ * Public adapter helper `isOriginAllowed`.
+ *
+ * @param {unknown} currentUrlOrOrigin
+ * @param {unknown} policy
+ * @returns {unknown}
+ */
 function isOriginAllowed(currentUrlOrOrigin, policy) {
   const allowLoopbackHttp = getOwn(policy, 'allowLoopbackHttp') === true;
   const rawExcluded = getOwn(policy, 'excludedProtocols');
@@ -181,6 +195,13 @@ function isOriginAllowed(currentUrlOrOrigin, policy) {
   return { ok: false, origin: normalized, reason: 'ERR_ORIGIN_NOT_ALLOWED' };
 }
 
+/**
+ * Public adapter helper `assertAllowedOrigin`.
+ *
+ * @param {unknown} currentUrlOrOrigin
+ * @param {unknown} policy
+ * @returns {unknown}
+ */
 function assertAllowedOrigin(currentUrlOrOrigin, policy) {
   const check = isOriginAllowed(currentUrlOrOrigin, policy);
   if (!check.ok) {
@@ -192,6 +213,14 @@ function assertAllowedOrigin(currentUrlOrOrigin, policy) {
   return check.origin;
 }
 
+/**
+ * Public adapter helper `isSameOriginUrl`.
+ *
+ * @param {unknown} targetUrl
+ * @param {unknown} expectedOrigin
+ * @param {unknown} opts
+ * @returns {unknown}
+ */
 function isSameOriginUrl(targetUrl, expectedOrigin, opts) {
   const targetNorm = normalizeOrigin(targetUrl, opts);
   const expectedNorm = normalizeOrigin(expectedOrigin, opts);

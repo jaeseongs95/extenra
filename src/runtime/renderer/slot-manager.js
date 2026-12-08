@@ -137,12 +137,24 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     const slotShadow = Boolean(getOwn(slotDef, 'shadow'));
     const optShadow = getOwn(opts, 'shadow');
     const trustLevel = getOwn(pluginMeta, 'trustLevel');
+    const isTrusted = trustLevel === TRUST_LEVELS.TRUSTED;
+    if (slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM && !isTrusted) {
+      throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+    }
+    if (!isTrusted && optShadow === false) {
+      throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+    }
     const useShadow =
       slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM
         ? false
-        : typeof optShadow === 'boolean' && (optShadow === true || trustLevel === TRUST_LEVELS.TRUSTED || !slotShadow)
-          ? optShadow
-          : slotShadow;
+        : !isTrusted
+          ? true
+          : typeof optShadow === 'boolean' && (optShadow === true || !slotShadow)
+            ? optShadow
+            : slotShadow;
+    if (!isTrusted && !useShadow) {
+      throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+    }
 
     const rawTag = getOwn(opts, 'tagName');
     const requestedTag = typeof rawTag === 'string' ? _StringToLowerCase(rawTag) : 'div';

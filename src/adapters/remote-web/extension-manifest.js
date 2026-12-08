@@ -17,6 +17,12 @@ const SAFE_SCRIPT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MV3_NUMERIC_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 
+/**
+ * Public adapter helper `normalizeMv3Version`.
+ *
+ * @param {unknown} rawVersion
+ * @returns {unknown}
+ */
 function normalizeMv3Version(rawVersion) {
   if (typeof rawVersion !== 'string' || !rawVersion.trim()) {
     throw new SecurityPolicyError('ERR_INVALID_EXTENSION_VERSION', 'Extension version must be a non-empty string.');
@@ -50,6 +56,12 @@ function normalizeMv3Version(rawVersion) {
   return segments.join('.');
 }
 
+/**
+ * Public adapter helper `buildExtensionMatchPatterns`.
+ *
+ * @param {unknown} allowedOrigins
+ * @returns {unknown}
+ */
 function buildExtensionMatchPatterns(allowedOrigins) {
   if (!Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {
     throw new SecurityPolicyError(

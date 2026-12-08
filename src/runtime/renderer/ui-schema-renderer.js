@@ -294,17 +294,17 @@ const SCHEMA_UI_CSS = `
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .ag-btn[data-variant="primary"]:hover:not(:disabled) {
-  background: var(--ag-primary-hover, #3b82f6);
+  background: var(--ag-primary-hover, #1d4ed8);
   border-color: transparent;
 }
 .ag-btn[data-variant="danger"] {
   background: rgba(239, 68, 68, 0.14);
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
   border-color: rgba(239, 68, 68, 0.34);
 }
 .ag-btn[data-variant="danger"]:hover:not(:disabled) {
-  background: var(--ag-danger, #ef4444);
-  color: #ffffff;
+  background: var(--ag-danger-solid, #b91c1c);
+  color: var(--ag-danger-fg, #ffffff);
   border-color: transparent;
 }
 .ag-btn[data-variant="warning"] {
@@ -314,7 +314,7 @@ const SCHEMA_UI_CSS = `
 }
 .ag-btn[data-variant="warning"]:hover:not(:disabled) {
   background: var(--ag-warning, #fbbf24);
-  color: #ffffff;
+  color: var(--ag-warning-hover-fg, #0f172a);
   border-color: transparent;
 }
 .ag-btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -838,25 +838,25 @@ function createSchemaUiController(doc, containerEl, {
     const val = node.field ? readStateField(currentState, node.field) : node.value;
 
     switch (node.type) {
-      case 'heading':
-      case 'text':
-      case 'badge':
-      case 'alert':
+      case UI_NODE_TYPE.HEADING:
+      case UI_NODE_TYPE.TEXT:
+      case UI_NODE_TYPE.BADGE:
+      case UI_NODE_TYPE.ALERT:
         ref.wrapperEl.textContent = String(node.text !== undefined ? node.text : node.label || '');
         if (node.variant) ref.wrapperEl.setAttribute('data-variant', String(node.variant));
         if (node.tone) ref.wrapperEl.setAttribute('data-tone', String(node.tone));
         return true;
-      case 'button':
+      case UI_NODE_TYPE.BUTTON:
         ref.controlEl.textContent = String(node.label || node.text || 'Action');
         if (node.variant) ref.controlEl.setAttribute('data-variant', String(node.variant));
         else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         return true;
-      case 'toggle':
+      case UI_NODE_TYPE.TOGGLE:
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl) ref.controlEl.checked = Boolean(val);
         return true;
-      case 'input':
-      case 'textarea': {
+      case UI_NODE_TYPE.INPUT:
+      case UI_NODE_TYPE.TEXTAREA: {
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         const activeEl =
           ref.controlEl &&
@@ -871,14 +871,14 @@ function createSchemaUiController(doc, containerEl, {
         if (node.placeholder !== undefined && ref.controlEl) {
           ref.controlEl.setAttribute('placeholder', String(node.placeholder));
         }
-        if (ref.controlEl && node.type === 'input') {
+        if (ref.controlEl && node.type === UI_NODE_TYPE.INPUT) {
           if (node.inputMode) ref.controlEl.setAttribute('inputmode', String(node.inputMode));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('inputmode');
         }
         syncFieldErrorEl(ref.wrapperEl, ref, node.error);
         return true;
       }
-      case 'select':
+      case UI_NODE_TYPE.SELECT:
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl) {
           // Rebuild options only when changed
@@ -898,11 +898,11 @@ function createSchemaUiController(doc, containerEl, {
           if (val !== undefined && val !== null) ref.controlEl.value = String(val);
         }
         return true;
-      case 'segmented':
-      case 'tabs': {
+      case UI_NODE_TYPE.SEGMENTED:
+      case UI_NODE_TYPE.TABS: {
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl) {
-          const isTabs = node.type === 'tabs';
+          const isTabs = node.type === UI_NODE_TYPE.TABS;
           const btnCfg = isTabs
             ? { btnClass: 'ag-tab-btn', valueAttr: 'data-ag-tab-value', activeAttr: 'aria-selected', role: 'tab' }
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
@@ -925,7 +925,7 @@ function createSchemaUiController(doc, containerEl, {
         }
         return true;
       }
-      case 'slider':
+      case UI_NODE_TYPE.SLIDER:
         if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
         if (ref.controlEl && val !== undefined && val !== null) {
           ref.controlEl.value = String(val);
@@ -941,12 +941,12 @@ function createSchemaUiController(doc, containerEl, {
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         }
         return true;
-      case 'section':
+      case UI_NODE_TYPE.SECTION:
         if (ref.labelEl && node.title !== undefined) {
           ref.labelEl.textContent = String(node.title);
         }
         return true;
-      case 'list': {
+      case UI_NODE_TYPE.LIST: {
         const listSig = JSON.stringify(node.items || []);
         if (ref.optSig !== listSig && ref.wrapperEl) {
           populateListItems(ref.wrapperEl, node.items);
@@ -969,19 +969,19 @@ function createSchemaUiController(doc, containerEl, {
     const stateVal = node.field ? readStateField(currentState, node.field) : node.value;
 
     switch (node.type) {
-      case 'stack': {
+      case UI_NODE_TYPE.STACK: {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-stack';
         childrenMountEl = wrapperEl;
         break;
       }
-      case 'row': {
+      case UI_NODE_TYPE.ROW: {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-row';
         childrenMountEl = wrapperEl;
         break;
       }
-      case 'section': {
+      case UI_NODE_TYPE.SECTION: {
         wrapperEl = doc.createElement('section');
         wrapperEl.className = 'ag-section';
         if (node.title) {
@@ -993,33 +993,33 @@ function createSchemaUiController(doc, containerEl, {
         childrenMountEl = wrapperEl;
         break;
       }
-      case 'heading': {
+      case UI_NODE_TYPE.HEADING: {
         const level = Number.isInteger(node.level) && node.level >= 1 && node.level <= 6 ? node.level : 3;
         wrapperEl = doc.createElement(`h${level}`);
         wrapperEl.className = 'ag-heading';
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'text': {
+      case UI_NODE_TYPE.TEXT: {
         wrapperEl = doc.createElement('p');
         wrapperEl.className = 'ag-text';
         if (node.tone) wrapperEl.setAttribute('data-tone', String(node.tone));
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'badge': {
+      case UI_NODE_TYPE.BADGE: {
         wrapperEl = doc.createElement('span');
         wrapperEl.className = 'ag-badge';
         if (node.variant) wrapperEl.setAttribute('data-variant', String(node.variant));
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'divider': {
+      case UI_NODE_TYPE.DIVIDER: {
         wrapperEl = doc.createElement('hr');
         wrapperEl.className = 'ag-divider';
         break;
       }
-      case 'alert': {
+      case UI_NODE_TYPE.ALERT: {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-alert';
         wrapperEl.setAttribute('role', 'status');
@@ -1027,7 +1027,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.textContent = String(node.text || '');
         break;
       }
-      case 'button': {
+      case UI_NODE_TYPE.BUTTON: {
         controlEl = doc.createElement('button');
         controlEl.type = 'button';
         controlEl.className = 'ag-btn';
@@ -1040,7 +1040,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl = controlEl;
         break;
       }
-      case 'toggle': {
+      case UI_NODE_TYPE.TOGGLE: {
         wrapperEl = doc.createElement('label');
         wrapperEl.className = 'ag-toggle-row';
         labelEl = doc.createElement('span');
@@ -1057,7 +1057,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'input': {
+      case UI_NODE_TYPE.INPUT: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
@@ -1086,7 +1086,7 @@ function createSchemaUiController(doc, containerEl, {
         }
         break;
       }
-      case 'textarea': {
+      case UI_NODE_TYPE.TEXTAREA: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
@@ -1106,7 +1106,7 @@ function createSchemaUiController(doc, containerEl, {
         }
         break;
       }
-      case 'select': {
+      case UI_NODE_TYPE.SELECT: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('select');
         controlEl.className = 'ag-select';
@@ -1127,9 +1127,9 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'segmented':
-      case 'tabs': {
-        const isTabs = node.type === 'tabs';
+      case UI_NODE_TYPE.SEGMENTED:
+      case UI_NODE_TYPE.TABS: {
+        const isTabs = node.type === UI_NODE_TYPE.TABS;
         ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('div');
         controlEl.className = isTabs ? 'ag-tabs' : 'ag-segmented';
@@ -1147,7 +1147,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'slider': {
+      case UI_NODE_TYPE.SLIDER: {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
@@ -1173,7 +1173,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'list': {
+      case UI_NODE_TYPE.LIST: {
         wrapperEl = doc.createElement('ul');
         wrapperEl.className = 'ag-list';
         populateListItems(wrapperEl, node.items);

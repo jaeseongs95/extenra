@@ -18,7 +18,7 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const { HOST_VERSION } = require('../shared/constants');
-const { HOST_SURFACES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES } = require('../../core/domain-enums');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -411,10 +411,10 @@ function createAddonContextV3({
 
   const hasNetHttps = !!(
     (_ArrayIsArray(netHttpsHosts) && netHttpsHosts.length > 0) ||
-      (netUserApprovedHttps && (surface === 'remote-web' || effectiveTrustLevel === 'trusted'))
+      (netUserApprovedHttps && (surface === HOST_SURFACES.REMOTE_WEB || effectiveTrustLevel === TRUST_LEVELS.TRUSTED))
   );
   const supportsRemoteHostBridge = !!(
-    surface === 'remote-web' && hostBridge && typeof hostBridge.getRemoteBridgeStatus === 'function'
+    surface === HOST_SURFACES.REMOTE_WEB && hostBridge && typeof hostBridge.getRemoteBridgeStatus === 'function'
   );
   const isRemoteHostBridgeConnected = () => {
     if (!supportsRemoteHostBridge) return false;
@@ -426,11 +426,11 @@ function createAddonContextV3({
     }
   };
   const hasDeclaredTrustedLoopback = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       _ArrayIsArray(netLocalLoopback) &&
       netLocalLoopback.length > 0
   );
-  const hasDesktopLoopback = !!(surface === 'desktop' && hasDeclaredTrustedLoopback);
+  const hasDesktopLoopback = !!(surface === HOST_SURFACES.DESKTOP && hasDeclaredTrustedLoopback);
   const hasRemoteLoopbackViaBridge = !!(supportsRemoteHostBridge && hasDeclaredTrustedLoopback);
   const hasNetCapability = !!(
     (hasNetHttps || hasDesktopLoopback || hasRemoteLoopbackViaBridge) &&
@@ -438,7 +438,7 @@ function createAddonContextV3({
       typeof hostBridge.netFetch === 'function'
   );
   const hasSecretsCapability = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       secretsPerm &&
       hostBridge &&
       typeof hostBridge.secretsSet === 'function' &&
@@ -453,13 +453,13 @@ function createAddonContextV3({
   );
   const getSecretsPersistenceMode = () => {
     if (!hasSecretsCapability) return 'none';
-    if (surface === 'remote-web') {
+    if (surface === HOST_SURFACES.REMOTE_WEB) {
       return isRemoteHostBridgeConnected() ? 'remote-bridge' : 'session-memory';
     }
     return 'os-encrypted';
   };
   const hasDocumentTransform = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       (getOwn(pluginMeta, 'hasDocumentTransformSlot') || getOwn(domPerm, 'documentTransform') === true)
   );
   const hasDomCapability = !!(
@@ -915,7 +915,7 @@ function createAddonContextV3({
 
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
-    surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
+    surface: surface === HOST_SURFACES.REMOTE_WEB ? HOST_SURFACES.REMOTE_WEB : HOST_SURFACES.DESKTOP,
     hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION,
     get layoutMode() {
       return detectLayoutMode(win);
@@ -1318,7 +1318,7 @@ function createAddonContextV3({
     },
   });
 
-  const isDesktopSurface = surface === 'desktop';
+  const isDesktopSurface = surface === HOST_SURFACES.DESKTOP;
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
   const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION;
   const updates = _ObjectFreeze({

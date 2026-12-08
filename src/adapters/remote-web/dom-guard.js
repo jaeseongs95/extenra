@@ -23,7 +23,8 @@ const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _StringReplace = Function.prototype.call.bind(String.prototype.replace);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringFromCharCode = String.fromCharCode;
 
 const FORBIDDEN_TAGS = new Set(['script', 'iframe', 'object', 'embed', 'base', 'link', 'meta', 'style']);
 const FORBIDDEN_TAG_MAP = _ObjectFreeze(
@@ -45,11 +46,30 @@ const SAFE_EXTRA_ATTR_NAME_RE = /^[a-z][a-z0-9-]*$/i;
 const SAFE_TAG_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const closedShadowRootsByHost = new _WeakMap();
 
+/**
+ * Public adapter helper `hasForbiddenUrlScheme`.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
 function hasForbiddenUrlScheme(value) {
-  const normalized = _StringReplace(_String(value || ''), /[\u0000-\u0020]+/g, '');
+  const raw = _String(value || '');
+  let normalized = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = _StringCharCodeAt(raw, i);
+    if (code <= 0x20) continue;
+    normalized += _StringFromCharCode(code);
+    if (normalized.length >= 16) break;
+  }
   return _RegExpExec(FORBIDDEN_URL_SCHEME_RE, normalized) !== null;
 }
 
+/**
+ * Public adapter helper `isSafeExtraAttrName`.
+ *
+ * @param {unknown} attr
+ * @returns {unknown}
+ */
 function isSafeExtraAttrName(attr) {
   if (typeof attr !== 'string') return false;
   const trimmed = _StringTrim(attr);
@@ -58,6 +78,15 @@ function isSafeExtraAttrName(attr) {
   return true;
 }
 
+/**
+ * Public adapter helper `createElementSafe`.
+ *
+ * @param {unknown} doc
+ * @param {unknown} tagName
+ * @param {unknown} [attrs]
+ * @param {unknown} [text]
+ * @returns {unknown}
+ */
 function createElementSafe(doc, tagName, attrs = null, text = null) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
@@ -90,6 +119,12 @@ function createElementSafe(doc, tagName, attrs = null, text = null) {
   return el;
 }
 
+/**
+ * Public adapter helper `clearChildrenSafe`.
+ *
+ * @param {unknown} el
+ * @returns {unknown}
+ */
 function clearChildrenSafe(el) {
   if (!el) return;
   while (el.firstChild) {
@@ -97,11 +132,25 @@ function clearChildrenSafe(el) {
   }
 }
 
+/**
+ * Public adapter helper `setTextSafe`.
+ *
+ * @param {unknown} el
+ * @param {unknown} text
+ * @returns {unknown}
+ */
 function setTextSafe(el, text) {
   if (!el) return;
   el.textContent = text === undefined || text === null ? '' : String(text);
 }
 
+/**
+ * Public adapter helper `createStyleElementSafe`.
+ *
+ * @param {unknown} doc
+ * @param {unknown} cssText
+ * @returns {unknown}
+ */
 function createStyleElementSafe(doc, cssText) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
@@ -111,6 +160,14 @@ function createStyleElementSafe(doc, cssText) {
   return styleEl;
 }
 
+/**
+ * Public adapter helper `createShadowContainer`.
+ *
+ * @param {unknown} doc
+ * @param {unknown} hostId
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function createShadowContainer(
   doc,
   hostId,

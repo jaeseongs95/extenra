@@ -355,6 +355,12 @@ function computePenalty(modules) {
   return penalty;
 }
 
+/**
+ * Public adapter helper `encodeQrMatrix`.
+ *
+ * @param {unknown} text
+ * @returns {unknown}
+ */
 function encodeQrMatrix(text) {
   if (typeof text !== 'string' || text.length === 0) {
     throw new Error('ERR_QR_EMPTY_TEXT');

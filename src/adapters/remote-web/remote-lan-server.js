@@ -70,6 +70,12 @@ function isPrivateLanIpv4(addr) {
   return false;
 }
 
+/**
+ * Public adapter helper `pickLanIpv4Address`.
+ *
+ * @param {unknown} [networkInterfaces]
+ * @returns {unknown}
+ */
 function pickLanIpv4Address(networkInterfaces = null) {
   const ifaces = networkInterfaces || os.networkInterfaces();
   const privateCandidates = [];
@@ -109,6 +115,12 @@ function pickLanIpv4Address(networkInterfaces = null) {
   return '127.0.0.1';
 }
 
+/**
+ * Public adapter helper `resolveDistAssets`.
+ *
+ * @param {unknown} distDir
+ * @returns {unknown}
+ */
 function resolveDistAssets(distDir) {
   if (!distDir || typeof distDir !== 'string') {
     throw new Error('ERR_REMOTE_DIST_DIR_REQUIRED');

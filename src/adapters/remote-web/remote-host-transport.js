@@ -48,7 +48,8 @@ const _StringRepeat = _FunctionCall.bind(String.prototype.repeat);
 const _StringFromCharCode = String.fromCharCode;
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
-const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
+const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
+const _RegExpTest = (re, str) => _RegExpExec(re, str) !== null;
 const _Uint8Array = Uint8Array;
 const _TextDecoder = TextDecoder;
 const _textDecoderDecode = _FunctionCall.bind(_TextDecoder.prototype.decode);
@@ -81,6 +82,12 @@ function defineOwnDataProp(target, key, value, enumerable = true) {
   _ObjectDefineProperty(target, key, desc);
 }
 
+/**
+ * Public adapter helper `copyArrayOwn`.
+ *
+ * @param {unknown} src
+ * @returns {unknown}
+ */
 function copyArrayOwn(src) {
   const out = [];
   if (!_ArrayIsArray(src)) return out;
@@ -92,6 +99,13 @@ function copyArrayOwn(src) {
   return out;
 }
 
+/**
+ * Public adapter helper `toNullProtoJsonSafe`.
+ *
+ * @param {unknown} value
+ * @param {unknown} [depth]
+ * @returns {unknown}
+ */
 function toNullProtoJsonSafe(value, depth = 0) {
   if (value === null || value === undefined || typeof value !== 'object') {
     return value;
@@ -179,6 +193,12 @@ function pushOwnSlot(arr, value) {
   defineOwnDataProp(arr, arr.length, value);
 }
 
+/**
+ * Public adapter helper `hasDangerousProtoKey`.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
 function hasDangerousProtoKey(value) {
   if (!value || typeof value !== 'object') return false;
   const stack = [];
@@ -271,6 +291,12 @@ function decodeBase64UrlToUtf8(input) {
   return _textDecoderDecode(new _TextDecoder('utf-8'), u8);
 }
 
+/**
+ * Public adapter helper `normalizeBridgeBaseUrl`.
+ *
+ * @param {unknown} rawUrl
+ * @returns {unknown}
+ */
 function normalizeBridgeBaseUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !_StringTrim(rawUrl)) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
@@ -304,6 +330,12 @@ function normalizeBridgeBaseUrl(rawUrl) {
   return { ok: true, baseUrl };
 }
 
+/**
+ * Public adapter helper `parsePairingCode`.
+ *
+ * @param {unknown} rawCode
+ * @returns {unknown}
+ */
 function parsePairingCode(rawCode) {
   if (typeof rawCode !== 'string') {
     return { ok: false, reason: 'ERR_INVALID_PAIRING_CODE' };
@@ -332,6 +364,11 @@ function parsePairingCode(rawCode) {
   return { ok: true, baseUrl: urlCheck.baseUrl, token: rawTok };
 }
 
+/**
+ * Public adapter helper `createMemoryStorageFallback`.
+ *
+ * @returns {unknown}
+ */
 function createMemoryStorageFallback() {
   const map = new _Map();
   return {
@@ -348,6 +385,12 @@ function createMemoryStorageFallback() {
   };
 }
 
+/**
+ * Public adapter helper `createChromeLocalStorageAdapter`.
+ *
+ * @param {unknown} storageArea
+ * @returns {unknown}
+ */
 function createChromeLocalStorageAdapter(storageArea) {
   const cache = new _Map();
   return {
@@ -409,6 +452,12 @@ function createChromeLocalStorageAdapter(storageArea) {
   };
 }
 
+/**
+ * Public adapter helper `detectChromeLocalStorage`.
+ *
+ * @param {unknown} win
+ * @returns {unknown}
+ */
 function detectChromeLocalStorage(win) {
   const candidates = [
     win && win.chrome && win.chrome.storage && win.chrome.storage.local,
@@ -425,6 +474,13 @@ function detectChromeLocalStorage(win) {
   return null;
 }
 
+/**
+ * Public adapter helper `getOwnFn`.
+ *
+ * @param {unknown} obj
+ * @param {unknown} key
+ * @returns {unknown}
+ */
 function getOwnFn(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return null;
   try {
@@ -434,6 +490,13 @@ function getOwnFn(obj, key) {
   }
 }
 
+/**
+ * Public adapter helper `getOwnObj`.
+ *
+ * @param {unknown} obj
+ * @param {unknown} key
+ * @returns {unknown}
+ */
 function getOwnObj(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return null;
   try {
@@ -540,6 +603,14 @@ function createGmAsyncStorageAdapter(gmObj) {
   };
 }
 
+/**
+ * Public adapter helper `resolveBrowserStorage`.
+ *
+ * @param {unknown} storage
+ * @param {unknown} win
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capturedGm = null } = {}) {
   if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
     return { store: storage, kind: 'injected' };
@@ -586,6 +657,12 @@ function resolveTransportStorage(storage, win, capturedGm = null) {
   return resolveBrowserStorage(storage, win, { allowLocalStorage: false, capturedGm }).store;
 }
 
+/**
+ * Public adapter helper `createRemoteHostTransport`.
+ *
+ * @param {unknown} rawOpts
+ * @returns {unknown}
+ */
 function createRemoteHostTransport(rawOpts) {
   const optsObj = rawOpts && typeof rawOpts === 'object' ? rawOpts : null;
   const win = optsObj && _ObjectHasOwn(optsObj, 'win') ? optsObj.win : null;

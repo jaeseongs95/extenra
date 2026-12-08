@@ -545,6 +545,30 @@ function createStatusItemRegistry(
     renderFallbackItems();
   }
 
+  function dispose() {
+    const pluginIds = new Set();
+    for (const rec of itemsByKey.values()) {
+      if (rec && typeof rec.pluginId === 'string') pluginIds.add(rec.pluginId);
+    }
+    for (const pluginId of pluginIds) {
+      disposePlugin(pluginId);
+    }
+    if (typeof unsubFallbackTheme === 'function') {
+      try {
+        unsubFallbackTheme();
+      } catch (_e) {}
+      unsubFallbackTheme = null;
+    }
+    if (fallbackHostEl && fallbackHostEl.parentNode) {
+      try {
+        fallbackHostEl.parentNode.removeChild(fallbackHostEl);
+      } catch (_e) {}
+    }
+    fallbackHostEl = null;
+    fallbackBarEl = null;
+    fallbackStyleEl = null;
+  }
+
   return _ObjectFreeze({
     registerStatusItem,
     listStatusItems,
@@ -552,6 +576,7 @@ function createStatusItemRegistry(
     syncDelegation,
     isDelegated: () => !!getDelegatedService(),
     disposePlugin,
+    dispose,
   });
 }
 

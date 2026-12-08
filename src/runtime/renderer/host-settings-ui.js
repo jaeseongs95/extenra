@@ -27,6 +27,17 @@ const _callCaptured = _uncurry(Function.prototype.call);
 const _getOwnPropDesc = Object.getOwnPropertyDescriptor;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
+
+function defineSafeDataProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
 
 function uncurryMethod(proto, prop) {
   if (!proto) return null;
@@ -523,7 +534,7 @@ const PANEL_CSS = `
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
   --accent: #38bdf8;
-  --accent-strong: #0284c7;
+  --accent-strong: #0369a1;
   --ok-bg: rgba(34, 197, 94, 0.14);
   --ok-fg: #4ade80;
   --ok-border: rgba(34, 197, 94, 0.3);
@@ -546,21 +557,23 @@ const PANEL_CSS = `
   --card-bg-hover: rgba(15, 23, 42, 0.055);
   --card-border: rgba(15, 23, 42, 0.12);
   --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --ok-bg: rgba(22, 163, 74, 0.12);
-  --ok-fg: #15803d;
-  --ok-border: rgba(22, 163, 74, 0.28);
-  --warn-bg: rgba(217, 119, 6, 0.12);
-  --warn-fg: #b45309;
-  --warn-border: rgba(217, 119, 6, 0.3);
-  --err-bg: rgba(220, 38, 38, 0.12);
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --accent: #0369a1;
+  --accent-strong: #0369a1;
+  --ok-bg: rgba(21, 128, 61, 0.1);
+  --ok-fg: #166534;
+  --ok-border: rgba(21, 128, 61, 0.28);
+  --warn-bg: rgba(180, 83, 9, 0.1);
+  --warn-fg: #92400e;
+  --warn-border: rgba(180, 83, 9, 0.3);
+  --err-bg: rgba(220, 38, 38, 0.1);
   --err-fg: #b91c1c;
   --err-border: rgba(220, 38, 38, 0.28);
   --chip-bg: rgba(15, 23, 42, 0.07);
   --chip-fg: #334155;
   --switch-off: rgba(100, 116, 139, 0.35);
-  --switch-on: #15803d;
+  --switch-on: #166534;
 }
 
 * {
@@ -1718,6 +1731,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
   let panelRootEl = null;
   let pluginPaneHostElement = null;
   let pluginShadowRoot = null;
+  let pluginStyleEl = null;
+  let pendingScrollToRemoteBridge = false;
   let activePluginPageKey = null;
   let activePluginCloseFn = null;
   let lastActiveTheme = null;
@@ -2368,6 +2383,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (pluginPaneHostElement) {
       safeSetAttribute(pluginPaneHostElement, 'data-theme', mode);
     }
+    if (pluginStyleEl && themeAndI18n && typeof themeAndI18n.buildTokenCss === 'function') {
+      try {
+        const tokenCss = themeAndI18n.buildTokenCss(mode);
+        pluginStyleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+      } catch (_e) {}
+    }
   }
 
   async function copyText(text, triggerBtn, t) {
@@ -2539,10 +2560,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
       pendingTrustIds.delete(addon.pluginId);
       if (!disposed && isOpen) renderPanel();
     };
-    const approveOpts = {};
-    if (addon.liveRendererSha256) approveOpts.expectedRendererSha256 = addon.liveRendererSha256;
-    if (addon.liveMainHookBundleSha256) approveOpts.expectedMainHookBundleSha256 = addon.liveMainHookBundleSha256;
-    const opts = Object.keys(approveOpts).length > 0 ? approveOpts : undefined;
+    const approveOpts = _ObjectCreate(null);
+    if (addon.liveRendererSha256) defineSafeDataProp(approveOpts, 'expectedRendererSha256', addon.liveRendererSha256);
+    if (addon.liveMainHookBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedMainHookBundleSha256', addon.liveMainHookBundleSha256);
+    }
+    const opts = _ObjectKeys(approveOpts).length > 0 ? approveOpts : undefined;
     return invokePromiseSafe(
       () => hostBridge.approveAddonTrust(addon.pluginId, opts),
       (res) => {
@@ -4013,6 +4036,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     safeAppendChild(root, syncCard);
     restoreScrollState(true);
+    if (pendingScrollToRemoteBridge) {
+      focusAndScrollToRemoteBridgeSection();
+    }
   }
 
   function refresh() {
@@ -4057,6 +4083,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (pluginShadowRoot) {
       while (pluginShadowRoot.firstChild) safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
     }
+    pluginStyleEl = null;
     if (pluginPaneHostElement && pluginPaneHostElement.style) {
       pluginPaneHostElement.style.display = 'none';
     }
@@ -4102,6 +4129,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', pluginMeta.pluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
     safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', 'inline-settings');
+    syncHostThemeAttribute();
 
     while (pluginShadowRoot.firstChild) {
       safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
@@ -4110,6 +4138,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
     const styleEl = safeCreateElement('style');
     styleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+    pluginStyleEl = styleEl;
     safeAppendChild(pluginShadowRoot, styleEl);
 
     const isCanvas = kind === 'canvas';
@@ -4468,6 +4497,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     panelRootEl = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
+    pluginStyleEl = null;
+    pendingScrollToRemoteBridge = false;
     mountedListParent = null;
     mountedOuterSidebar = null;
     mountedContentPane = null;
@@ -4745,6 +4776,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     panelRootEl = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
+    pluginStyleEl = null;
+    pendingScrollToRemoteBridge = false;
     mountedListParent = null;
     mountedOuterSidebar = null;
     mountedContentPane = null;
@@ -4752,19 +4785,38 @@ function createHostSettingsUi(doc, win, opts = {}) {
     mountedLang = null;
   }
 
-  function openHostBridgeSection() {
-    if (disposed) return false;
-    const opened = openPanel();
-    if (!opened || !shadowRoot) return false;
+  function focusAndScrollToRemoteBridgeSection() {
+    if (!shadowRoot || typeof shadowRoot.querySelector !== 'function') return false;
     try {
-      const bridgeEl =
-        typeof shadowRoot.querySelector === 'function'
-          ? shadowRoot.querySelector('[data-ah-section="remote-bridge"]')
-          : null;
-      if (bridgeEl && typeof bridgeEl.scrollIntoView === 'function') {
+      const bridgeEl = shadowRoot.querySelector('[data-ah-section="remote-bridge"]');
+      if (!bridgeEl) return false;
+      pendingScrollToRemoteBridge = false;
+      if (typeof bridgeEl.scrollIntoView === 'function') {
         bridgeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
-    } catch (_e) {}
+      const existingTabIndex =
+        typeof bridgeEl.getAttribute === 'function' ? bridgeEl.getAttribute('tabindex') : null;
+      if (existingTabIndex === null || existingTabIndex === undefined) {
+        safeSetAttribute(bridgeEl, 'tabindex', '-1');
+      }
+      if (typeof bridgeEl.focus === 'function') {
+        bridgeEl.focus();
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function openHostBridgeSection() {
+    if (disposed) return false;
+    pendingScrollToRemoteBridge = true;
+    const opened = openPanel();
+    if (!opened || !shadowRoot) {
+      pendingScrollToRemoteBridge = false;
+      return false;
+    }
+    focusAndScrollToRemoteBridgeSection();
     return true;
   }
 

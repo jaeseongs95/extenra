@@ -204,7 +204,18 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
   return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
-function sanitizeJsonPayload(value, seen = new _WeakSet()) {
+const MAX_SANITIZE_JSON_DEPTH = 64;
+const MAX_SANITIZE_JSON_NODES = 32768;
+const MAX_SANITIZE_JSON_ARRAY_LENGTH = 32768;
+
+function sanitizeJsonPayload(value, seen = new _WeakSet(), depth = 0, budget = { visited: 0 }) {
+  if (depth > MAX_SANITIZE_JSON_DEPTH) {
+    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+  }
+  budget.visited += 1;
+  if (budget.visited > MAX_SANITIZE_JSON_NODES) {
+    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+  }
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
     return value;
   }
@@ -220,21 +231,29 @@ function sanitizeJsonPayload(value, seen = new _WeakSet()) {
   _WeakSetAdd(seen, value);
   try {
     if (_ArrayIsArray(value)) {
+      const len = value.length;
+      if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - budget.visited + 1) {
+        throw new _Error('ERR_SETTINGS_INVALID_JSON');
+      }
       const out = [];
-      for (let i = 0; i < value.length; i++) {
-        const item = sanitizeJsonPayload(value[i], seen);
+      for (let i = 0; i < len; i++) {
+        const elem = _ObjectHasOwn(value, i) ? value[i] : undefined;
+        const item = sanitizeJsonPayload(elem, seen, depth + 1, budget);
         defineSafeOwnProp(out, i, item === undefined ? null : item);
       }
       return out;
     }
     const out = {};
     const keys = _ObjectKeys(value);
+    if (keys.length > MAX_SANITIZE_JSON_NODES - budget.visited + 1) {
+      throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    }
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
         throw new _Error('ERR_SETTINGS_UNSAFE_PROTO_KEY');
       }
-      const nextVal = sanitizeJsonPayload(value[k], seen);
+      const nextVal = sanitizeJsonPayload(value[k], seen, depth + 1, budget);
       if (nextVal !== undefined) {
         defineSafeOwnProp(out, k, nextVal);
       }

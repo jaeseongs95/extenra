@@ -632,11 +632,36 @@ function createToastAndDialogManager(
     }
   }
 
+  function dispose() {
+    for (const pluginId of Array.from(toastsByPlugin.keys())) {
+      disposePlugin(pluginId);
+    }
+    for (const pluginId of Array.from(dialogsByPlugin.keys())) {
+      disposePlugin(pluginId);
+    }
+    if (typeof unsubToastTheme === 'function') {
+      try {
+        unsubToastTheme();
+      } catch (_e) {}
+      unsubToastTheme = null;
+    }
+    if (toastHostEl && toastHostEl.parentNode) {
+      try {
+        toastHostEl.parentNode.removeChild(toastHostEl);
+      } catch (_e) {}
+    }
+    toastHostEl = null;
+    toastShadowRoot = null;
+    toastStyleEl = null;
+    toastListEl = null;
+  }
+
   return Object.freeze({
     showToast,
     confirm,
     prompt,
     disposePlugin,
+    dispose,
   });
 }
 

@@ -99,7 +99,8 @@ const _StringTrim = _FunctionCall.bind(String.prototype.trim);
 const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
 const _StringPadStart = _FunctionCall.bind(String.prototype.padStart);
 const _NumberToString = _FunctionCall.bind(Number.prototype.toString);
-const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
+const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
+const _RegExpTest = (re, str) => _RegExpExec(re, str) !== null;
 const _TextEncoderEncode = _FunctionCall.bind(TextEncoder.prototype.encode);
 const _sharedTextEncoder = new TextEncoder();
 const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
@@ -204,6 +205,12 @@ function utf8ByteLength(str) {
   return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
+/**
+ * Public adapter helper `parseSafeJsonObject`.
+ *
+ * @param {unknown} rawJson
+ * @returns {unknown}
+ */
 function parseSafeJsonObject(rawJson) {
   if (typeof rawJson !== 'string') {
     return { ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', data: null };
@@ -252,6 +259,12 @@ function clampMaxBytes(raw) {
   return raw;
 }
 
+/**
+ * Public adapter helper `createRemoteHostBridge`.
+ *
+ * @param {Record<string, unknown>} [options]
+ * @returns {unknown}
+ */
 function createRemoteHostBridge({
   doc = null,
   win = null,
