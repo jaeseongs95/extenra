@@ -1,11 +1,12 @@
 # 릴리즈 노트 아카이브
 
-[English](README.md) · [문서 목차](../guide.ko.md)
+[English](README.md) | **한국어** · [문서 목차](../guide.ko.md)
 
 이 문서는 Extenra의 공식 릴리즈 노트를 최신순으로 정리한 레퍼런스 색인입니다. 각 버전 문서는 영문·한글 상세 변경 내역, 호환성 안내 및 검증 정보를 함께 제공합니다.
 
 | 버전 | 배포일 | 핵심 요약 |
 | --- | --- | --- |
+| [v5.0.1](RELEASE_NOTES_v5.0.1.md) | 2026-12-08 | 심층 방어 보안 강화, 순수 Node 24 원자적 잠금, 100배 빨라진 건전 `@extenra/sdk` 정적 분석기, `@electron/asar` `^4.3.4`, 1-Click 허브 SRI·릴리즈 에셋 1:1 일치 및 SDK·문서 완전 동기화 |
 | [v5.0.0](RELEASE_NOTES_v5.0.0.md) | 2026-12-08 | 메이저 레거시 호환성 일괄 제거: `AddonManifest.v3` 전용 런타임, `@extenra/sdk` 자립형 Acorn AST 파서 통합, `settingsBridge.rejectSecrets` 기본 거부, null 프로토타입 `sanitizeNetHeaders()` 및 v1/v2 어댑터·북마클릿·V1 ASAR 마이그레이션 제거 |
 | [v4.1.0](RELEASE_NOTES_v4.1.0.md) | 2026-12-08 | 구조화 Fail-Closed 호스트 진단(`diagnostic`·`ctx.security.sanitizeError()`), `settingsBridge.rejectSecrets` 옵트인, 사전 URL 구문 게이트 및 DNS IP 고정 업데이터, 엄격 SemVer 2.0.0 Node 24 가드 및 `@extenra/sdk` 자립 패키징 |
 | [v4.0.1](RELEASE_NOTES_v4.0.1.md) | 2026-12-07 | 격리 월드·원격 웹 원시 참조 격리, 호스트 자체 속성 조회 강화, fail-fast Node 24 CLI 가드, `@extenra/sdk` 정적 검증·폴백 파서 고도화 및 JSDoc·SDK 타입 계약 완전 정렬 |

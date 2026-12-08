@@ -1,6 +1,6 @@
 # 문서 목차
 
-[English](guide.md) · [README](../README.ko.md)
+[English](guide.md) | **한국어** · [README](../README.ko.md)
 
 이 목차는 목적에 맞는 문서를 바로 찾을 수 있도록 Extenra 문서를 Diátaxis 4분면(튜토리얼, 실전 가이드, 기술 레퍼런스, 아키텍처 해설)으로 분류해 안내합니다.
 

@@ -1,11 +1,12 @@
 # Release Notes Archive
 
-[한국어](README.ko.md) · [Documentation Index](../guide.md)
+**English** | [한국어](README.ko.md) · [Documentation Index](../guide.md)
 
 This index lists published Extenra release notes in reverse chronological order. Each entry provides bilingual English and Korean release documentation alongside compatibility and checksum references.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v5.0.1](RELEASE_NOTES_v5.0.1.md) | 2026-12-08 | Security hardening, pure Node 24 atomic locking, 100× faster sound `@extenra/sdk` static analyzer, `@electron/asar` `^4.3.4`, Hub SRI & release asset parity, and full `AddonManifest.v3` SDK/doc sync |
 | [v5.0.0](RELEASE_NOTES_v5.0.0.md) | 2026-12-08 | Major legacy compatibility cleanup: `AddonManifest.v3`-only runtime, standalone Acorn AST parser in `@extenra/sdk`, default-deny `settingsBridge.rejectSecrets`, null-prototype `sanitizeNetHeaders()`, and removal of v1/v2 adapters, bookmarklets, and V1 ASAR migration shims |
 | [v4.1.0](RELEASE_NOTES_v4.1.0.md) | 2026-12-08 | Structured Fail-Closed host diagnostics (`diagnostic` + `ctx.security.sanitizeError()`), opt-in `settingsBridge.rejectSecrets`, pre-parse URL gate & DNS-pinned updaters, strict SemVer 2.0.0 Node 24 guards, and standalone `@extenra/sdk` packaging |
 | [v4.0.1](RELEASE_NOTES_v4.0.1.md) | 2026-12-07 | Harden isolated-world and Remote Web primordial isolation, own-property host lookups, fail-fast Node 24 CLI guards, `@extenra/sdk` static verification & fallback parser, and JSDoc/SDK type contract parity |

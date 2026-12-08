@@ -1,6 +1,6 @@
 # 보안 모델 및 신뢰 경계
 
-[English](security-model.md) · [문서 목차](guide.ko.md)
+[English](security-model.md) | **한국어** · [문서 목차](guide.ko.md)
 
 이 문서는 Extenra의 보안 아키텍처, 격리 경계 및 안전한 운영 지침을 설명합니다. 취약점을 비공개로 제보하려면 [보안 정책](../SECURITY.ko.md)을 참고하세요.
 

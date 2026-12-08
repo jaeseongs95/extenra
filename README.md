@@ -59,7 +59,7 @@ Expected output from `--doctor` (abbreviated):
 {
   "ok": true,
   "healthy": true,
-  "installedBuildSha8": "605a6357"
+  "installedBuildSha8": "9d35913a"
 }
 ```
 
@@ -78,7 +78,7 @@ node ./bin/addon-host.js --upgrade
 ### 3. Scaffold and validate your first `AddonManifest.v3` plugin
 
 ```bash
-node ./packages/sdk/bin/ag-addon.js init my-first-addon
+node ./packages/sdk/bin/ag-addon.js init ./my-first-addon my-first-addon
 node ./packages/sdk/bin/ag-addon.js check ./my-first-addon
 ```
 

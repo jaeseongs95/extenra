@@ -1,6 +1,6 @@
 # 원격 웹 호스트 (`antigravity-remote-web`)
 
-[English](REMOTE_WEB.md) · [문서 목차](guide.ko.md)
+[English](REMOTE_WEB.md) | **한국어** · [문서 목차](guide.ko.md)
 
 **Extenra** (`extenra`)는 공용 렌더러 커널(`src/runtime/renderer/kernel.js`)과 `HostBridgePort` 계약 위에 통합된 **범용 원격 웹 호스트**(`antigravity-remote-web`)를 제공합니다.
 

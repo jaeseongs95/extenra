@@ -1,6 +1,6 @@
 # AddonManifest.v3 & `AddonContextV3` API 레퍼런스
 
-[English](API_V3.md) · [문서 목차](guide.ko.md)
+[English](API_V3.md) | **한국어** · [문서 목차](guide.ko.md)
 
 Extenra는 단일 `schemaVersion: 3` 계약 위에서 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추상화**(`AddonManifest.v3` + `AddonContextV3`)를 제공합니다.
 
@@ -40,9 +40,13 @@ Extenra는 단일 `schemaVersion: 3` 계약 위에서 엄격한 권한 게이팅
 
 아래 네임스페이스는 매니페스트 선언, 신뢰 정책 승인, 활성 표면 지원 조건을 모두 충족하지 않으면 `undefined`입니다:
 
-#### `ctx.net` (`canFetch`, `fetch`)
+#### `ctx.net` (`canFetch`, `fetch`, `resolvePort`, `allocatePort`, `releasePort`, `listPorts`)
 - **`canFetch(url)`**: 브로커 호출 없이 선언된 URL 허용 정책에 대해 `{ allowed, channel, reason, requiresUserApproval }`를 반환하는 동기 사전 검사 메서드입니다.
 - **`fetch(url, init?)`**: `init.signal`(`AbortSignal`)을 통한 실시간 요청 취소를 지원하며(취소 시 `{ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }` 반환), 비열거 `.text()` / `.json()` 응답 도우미를 제공합니다.
+- **`resolvePort(target)`**: 선언된 명명 `localLoopback` 타깃에 대한 호스트 소유 루프백 임대 정보(`{ ok, pluginId, target, host, port, origin, leaseId, preferredPort, fallbackUsed, allocatedAt, hostPid, reason }`)를 데스크톱(또는 원격 웹에서 인증된 Remote Host Bridge 읽기 전용 경유)으로 조회합니다.
+- **`allocatePort(target, options?)`**: 데스크톱 `trusted` 전용 포트 임대 할당 API입니다(`{ forceRotate?: boolean }`로 기존 임대를 새 가용 `127.0.0.1` 포트로 회전 가능). 원격 웹에서는 `ERR_PORT_MUTATION_DESKTOP_ONLY`를 반환합니다.
+- **`releasePort(target)`**: 데스크톱 `trusted` 전용 포트 임대 해제 API입니다(`{ ok, pluginId, target, released, reason }`). 원격 웹에서는 `ERR_PORT_MUTATION_DESKTOP_ONLY`를 반환합니다.
+- **`listPorts()`**: 호출 플러그인이 소유한 활성 루프백 포트 임대 목록(`{ ok, ports, reason }`)을 조회합니다.
 - **`permissions.net.httpsHosts`** (Desktop 및 Remote Web):
   - 공개 HTTPS FQDN만 허용합니다(`253`자 이하; 원시 IP, `localhost`, 내부 접미사, 금지된 인증 출처 차단).
   - `credentials: 'omit'`, 수동 리다이렉트 검증(최대 3홉, 매 홉 허용 목록 재검증 및 교차 출처 민감 헤더 제거), Desktop 메인 프로세스 사전 DNS 조회(사설/루프백/링크로컬/IMDS 주소 차단 및 조회 IP + TLS SNI 고정 연결)를 강제합니다.

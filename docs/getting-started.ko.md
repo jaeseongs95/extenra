@@ -1,6 +1,6 @@
 # Extenra 시작하기
 
-[English](getting-started.md) · [문서 목차](guide.ko.md)
+[English](getting-started.md) | **한국어** · [문서 목차](guide.ko.md)
 
 이 튜토리얼에서는 Extenra CLI 동작을 확인하고, `@extenra/sdk`로 최소 `AddonManifest.v3` 플러그인을 생성·검사·패키징한 뒤 Extenra 호스트 검증기로 확인하는 전 과정을 따라 합니다.
 

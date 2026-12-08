@@ -1,6 +1,6 @@
 # CLI 및 설정 레퍼런스
 
-[English](cli-reference.md) · [문서 목차](guide.ko.md)
+[English](cli-reference.md) | **한국어** · [문서 목차](guide.ko.md)
 
 이 문서는 `extenra`(`addon-host`) 호스트 CLI와 `@extenra/sdk`(`extenra-addon`, `ag-addon`) 개발자 CLI의 명령, 옵션, 설정 파일 및 주요 오류 코드 정본입니다.
 
@@ -9,9 +9,9 @@
 실행 형식:
 
 ```bash
-extenra [options] <command>
-# 로컬 체크아웃에서 실행할 경우:
 node bin/addon-host.js [options] <command>
+# 프로젝트에 로컬 설치/링크된 경우:
+npm exec --no -- extenra [options] <command>
 ```
 
 ### 명령어 목록
@@ -24,9 +24,9 @@ node bin/addon-host.js [options] <command>
 | `--register <manifest.json>` | 예 | 매니페스트 검증 후 `addons.d/`에 원자적 등록 |
 | `--unregister <pluginId>` | 예 | `addons.d/`에서 플러그인 매니페스트 등록 해제 |
 | `--install-github <url> [--ref <ref>]` | 예 | `trusted-sources.json` 및 릴리즈 체크섬/서명 검증 후 GitHub 저장소에서 Extenra 호환 플러그인 설치·등록 |
-| `update check [--host \| --plugins]` | 예 | 신뢰 GitHub Release 기준으로 Extenra 호스트 및 소스 연결 플러그인 업데이트 확인 및 `update-state.json` 갱신 |
-| `update host [--ref <tag>]` | 예 | 검증된 Extenra 런타임 릴리즈를 `runtime/<sha8>/`에 스테이징하고 `addon-host-loader.js` 원자적 교체 |
-| `update plugin <pluginId> [--ref <tag>]` | 예 | 불변 GitHub Release에서 소스 연결된 플러그인 업데이트(`data/` 보존, `trusted` 신뢰 게이트 유지) |
+| `update check [--host \| --plugins \| --plugin <pluginId>]` | 예 | 신뢰 GitHub Release 기준으로 Extenra 호스트 및 소스 연결 플러그인 업데이트 확인 및 `update-state.json` 갱신 |
+| `update host [--ref <tag>] [--allow-downgrade]` | 예 | 검증된 Extenra 런타임 릴리즈를 `runtime/<sha8>/`에 스테이징하고 `addon-host-loader.js` 원자적 교체 |
+| `update plugin <pluginId> [--ref <tag>] [--allow-downgrade]` | 예 | 불변 GitHub Release에서 소스 연결된 플러그인 업데이트(`data/` 보존, `trusted` 신뢰 게이트 유지) |
 | `update bind <pluginId> <url>` | 예 | 등록된 플러그인에 신뢰 GitHub 저장소 소스를 `plugin-sources.json`으로 연결 |
 | `trust-source list` | 아니오 | `trusted-sources.json` 허용 목록, 호스트 소스, 자동 업데이트 설정 조회 |
 | `trust-source add-owner <owner>` | 예 | `trusted-sources.json`에 GitHub 소유자/조직 추가 |
@@ -53,11 +53,24 @@ node bin/addon-host.js [options] <command>
 | --- | --- | --- | --- |
 | `--profile <alias\|path>` | `desktop` | 전체 명령 | 내장 별칭(`desktop`, `remote-web`) 또는 사용자 정의 `HostProfile` 모듈 경로 |
 | `--refresh-orig` | `false` | `--install`, `--upgrade` | 동일 버전의 빌드 해시 변경 시 기존 `.orig`를 보관 후 새로 갱신 |
+| `--force-macos` | `false` | `--install`, `--upgrade`, `--reconcile` | 로컬 재서명이 필요한 macOS 앱 번들 패치 시 명시적 허용 플래그 |
 | `--force` | `false` | `--rollback` | 패치 후 `app.asar` 해시가 달라진 경우에도 강제 복원 |
+| `--allow-downgrade` | `false` | `update host`, `update plugin` | 현재 활성 SemVer보다 낮은 검증 릴리즈 설치를 명시적으로 허용 |
+| `--plugin <pluginId>` | 없음 | `update check` | 업데이트 확인 대상을 지정 플러그인 1개로 제한 |
+| `--handoff` | `false` | `--reconcile` | 종료 중인 호스트 프로세스 대기 후 복구를 수행하는 업데이트 생존 핸드오프 모드 |
+| `--parent-pid <pid>` | 없음 | `--reconcile --handoff` | `app.asar` 수정 전 종료를 대기할 부모 호스트 프로세스 PID |
+| `--wait-timeout <ms>` | 프로필 기본값 | `--reconcile --handoff` | 부모 호스트 프로세스 종료 최대 대기 시간(ms) |
+| `--ack-file <path>` | 없음 | `--reconcile --handoff` | 종료 중인 호스트에 준비 완료를 알리는 격리된 핸드오프 ACK 파일 경로 |
+| `--prev-bundle-sha <sha256>` | 없음 | `--reconcile --handoff` | 앱 업데이트 발생 여부를 판별할 이전 호스트 번들 SHA-256 |
 | `--out-dir <path>` | 프로필 기본 경로 | `--build-remote`, `--build-addon-userscript` | 원격 웹 빌드 산출물 출력 디렉터리 |
 | `--no-addons` | `false` | `--build-remote` | 애드온 없이 호스트 전용 번들만 생성 |
 | `--update-base-url <https-url>` | 프로필 기본 URL | `--build-remote`, `--build-addon-userscript` | `@updateURL`·`@downloadURL` 헤더용 HTTPS 기본 주소 |
 | `--host-lib-url <https-url>` | 최신 Extenra 릴리즈 | `--build-addon-userscript` | `@require` 호스트 라이브러리 HTTPS 주소(`#sha256=<64-hex>` 핀닝 지원) |
+| `--host-lib-sha256 <64-hex>` | 없음 | `--build-addon-userscript` | `@require` 호스트 라이브러리 URL에 핀닝할 명시적 SHA-256 16진 해시 |
+| `--host-lib-file <path>` | 없음 | `--build-addon-userscript` | `#sha256=` SRI 해시 계산에 사용할 로컬 호스트 라이브러리 파일 |
+| `--namespace <https-url>` | 저장소 URL | `--build-addon-userscript` | 모듈형 유저스크립트에 기록할 단일 줄 HTTP(S) `@namespace` URI |
+| `--plugin-dir <path>` | 매니페스트 상위 경로 | `--build-addon-userscript` | 상대 엔트리 스크립트 해석에 사용할 플러그인 루트 디렉터리 |
+| `--allow-unpinned-trusted` | `false` | `--build-addon-userscript` | `trust-policy.json` 없이 로컬 모듈형 유저스크립트 빌드 시 `trusted` 메타데이터 허용 |
 | `--connect <hostname>` | 없음 | `--build-addon-userscript` | 반복 가능한 공개 FQDN `@connect` 항목(와일드카드 차단) |
 | `--grant-xhr` | `false` | `--build-addon-userscript` | 독립형 HTTPS 요청을 위한 `@grant GM_xmlhttpRequest` 포함 |
 | `--include-offline-config-bridge` | `false` | `--build-remote` | `configBridge` 선언 플러그인을 원격 웹 번들에 포함 |
@@ -70,18 +83,20 @@ node bin/addon-host.js [options] <command>
 실행 형식:
 
 ```bash
-npx @extenra/sdk <command> [dir] [pluginId]
-# 로컬 체크아웃에서 실행할 경우:
-node packages/sdk/bin/ag-addon.js <command> [dir] [pluginId]
+node packages/sdk/bin/ag-addon.js <command> [--manifest <path>] [dir] [pluginId]
+# 프로젝트 devDependency로 @extenra/sdk를 설치한 경우:
+npm exec --no -- extenra-addon <command> [--manifest <path>] [dir] [pluginId]
 ```
+
+매니페스트 자동 탐색은 `[dir]`에서 `addon-manifest.v3.json`과 `addon-manifest.json`을 확인하며, 두 파일이 모두 존재하면 `--manifest <path>`를 지정하지 않는 한 `ERR_AMBIGUOUS_MANIFEST`로 fail-closed 거부합니다.
 
 | 명령어 | 인자 | 설명 |
 | --- | --- | --- |
-| `init` | `[dir] [pluginId]` | 기본 `AddonManifest.v3` 플러그인 골격 생성(`addon-manifest.json` + `src/index.js`) |
-| `check` | `[dir]` | 매니페스트 스키마, 상대 경로 격리, 심볼릭 링크 차단 및 정적 스크립트 안전성 검사 |
-| `dev` | `[dir]` | 개발 모드 검증 실행 |
-| `build` | `[dir]` | 검증 후 `dist/`(`addon-manifest.json`, 렌더러 스크립트, `SHA256SUMS.txt`) 생성 |
-| `pack` | `[dir]` | 검증 및 무결성 체크섬 포함 배포용 `dist/` 패키지 생성 |
+| `init` | `[dir] [pluginId]` | `pluginId` 검증 후 기본 `AddonManifest.v3` 플러그인 골격 생성(`addon-manifest.json` + `src/index.js`) |
+| `check` | `[--manifest <path>] [dir]` | 매니페스트 스키마(fail-closed), 상대 경로·심볼릭 링크·하드링크 격리 및 정적 스크립트 안전성 검사 |
+| `dev` | `[--manifest <path>] [dir]` | 개발 모드 검증 실행 |
+| `build` | `[--manifest <path>] [dir]` | 검증 후 `dist/`(`addon-manifest.json`, `rendererScript`, 선택적 `mainHookScript`, `SHA256SUMS.txt`) 생성 |
+| `pack` | `[--manifest <path>] [dir]` | `rendererSha256`, 선택적 `mainHookBundleSha256`, `SHA256SUMS.txt`가 포함된 배포용 `dist/` 패키지 생성 |
 
 ## 호스트 데이터 파일
 

@@ -1,6 +1,6 @@
 # Architecture Overview
 
-[한국어](ARCHITECTURE.ko.md) · [Documentation Index](guide.md)
+**English** | [한국어](ARCHITECTURE.ko.md) · [Documentation Index](guide.md)
 
 Extenra uses a hexagonal (Ports & Adapters) architecture to keep vendor-neutral addon policy strictly decoupled from desktop Electron/ASAR packaging, browser delivery, and host-specific profiles.
 

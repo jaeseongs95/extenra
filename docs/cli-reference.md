@@ -1,6 +1,6 @@
 # CLI and Configuration Reference
 
-[한국어](cli-reference.ko.md) · [Documentation Index](guide.md)
+**English** | [한국어](cli-reference.ko.md) · [Documentation Index](guide.md)
 
 This reference is the single source of truth for the `extenra` (`addon-host`) host CLI and the `@extenra/sdk` (`extenra-addon`, `ag-addon`) developer CLI.
 
@@ -9,9 +9,9 @@ This reference is the single source of truth for the `extenra` (`addon-host`) ho
 Invocation:
 
 ```bash
-extenra [options] <command>
-# or from a local checkout:
 node bin/addon-host.js [options] <command>
+# or when linked/installed locally in a project:
+npm exec --no -- extenra [options] <command>
 ```
 
 ### Commands
@@ -24,9 +24,9 @@ node bin/addon-host.js [options] <command>
 | `--register <manifest.json>` | Yes | Validate and atomically register a plugin manifest in `addons.d/` |
 | `--unregister <pluginId>` | Yes | Remove a registered plugin manifest from `addons.d/` |
 | `--install-github <url> [--ref <ref>]` | Yes | Download, verify against `trusted-sources.json` & release checksums/signatures, and register an Extenra-compatible repository |
-| `update check [--host \| --plugins]` | Yes | Check Extenra host & bound plugin updates against trusted GitHub Releases and refresh `update-state.json` |
-| `update host [--ref <tag>]` | Yes | Stage a verified Extenra runtime release into `runtime/<sha8>/` and atomically swap `addon-host-loader.js` |
-| `update plugin <pluginId> [--ref <tag>]` | Yes | Update a source-bound plugin from an immutable GitHub Release (preserves `data/`, never drops trust gates) |
+| `update check [--host \| --plugins \| --plugin <pluginId>]` | Yes | Check Extenra host & bound plugin updates against trusted GitHub Releases and refresh `update-state.json` |
+| `update host [--ref <tag>] [--allow-downgrade]` | Yes | Stage a verified Extenra runtime release into `runtime/<sha8>/` and atomically swap `addon-host-loader.js` |
+| `update plugin <pluginId> [--ref <tag>] [--allow-downgrade]` | Yes | Update a source-bound plugin from an immutable GitHub Release (preserves `data/`, never drops trust gates) |
 | `update bind <pluginId> <url>` | Yes | Bind a registered plugin to a trusted GitHub repository source in `plugin-sources.json` |
 | `trust-source list` | No | Inspect `trusted-sources.json` allowlist, host source, and auto-update preferences |
 | `trust-source add-owner <owner>` | Yes | Add a GitHub owner/org to `trusted-sources.json` |
@@ -53,11 +53,24 @@ node bin/addon-host.js [options] <command>
 | --- | --- | --- | --- |
 | `--profile <alias\|path>` | `desktop` | All commands | Select built-in alias (`desktop`, `remote-web`) or custom `HostProfile` module path |
 | `--refresh-orig` | `false` | `--install`, `--upgrade` | Archive the prior `.orig` backup when a host updates its build hash under the same version |
+| `--force-macos` | `false` | `--install`, `--upgrade`, `--reconcile` | Explicit opt-in flag when patching macOS app bundles whose code signature requires local re-signing |
 | `--force` | `false` | `--rollback` | Force rollback even if the patched `app.asar` hash differs from the recorded digest |
+| `--allow-downgrade` | `false` | `update host`, `update plugin` | Explicitly permit installing a verified release older than the currently active SemVer |
+| `--plugin <pluginId>` | None | `update check` | Restrict an update check to a single registered plugin |
+| `--handoff` | `false` | `--reconcile` | Run update-survival handoff mode waiting for the exiting host process before reconciling |
+| `--parent-pid <pid>` | None | `--reconcile --handoff` | Host process PID to wait on before modifying `app.asar` |
+| `--wait-timeout <ms>` | Profile default | `--reconcile --handoff` | Maximum wait duration (ms) for parent host process exit |
+| `--ack-file <path>` | None | `--reconcile --handoff` | Confined handoff acknowledgement file path signaling readiness to the exiting host |
+| `--prev-bundle-sha <sha256>` | None | `--reconcile --handoff` | Prior host bundle SHA-256 used to detect whether an app update occurred |
 | `--out-dir <path>` | Profile default | `--build-remote`, `--build-addon-userscript` | Target directory for Remote Web build outputs |
 | `--no-addons` | `false` | `--build-remote` | Emit a zero-addon host-only Remote Web bundle |
 | `--update-base-url <https-url>` | Profile default | `--build-remote`, `--build-addon-userscript` | HTTPS base URL for `@updateURL` and `@downloadURL` headers |
 | `--host-lib-url <https-url>` | Latest Extenra release | `--build-addon-userscript` | HTTPS `@require` host library URL (supports `#sha256=<64-hex>` integrity pinning) |
+| `--host-lib-sha256 <64-hex>` | None | `--build-addon-userscript` | Explicit SHA-256 hex digest pinned onto `@require` host library URL |
+| `--host-lib-file <path>` | None | `--build-addon-userscript` | Local host library file used to compute the pinned `#sha256=` SRI hash |
+| `--namespace <https-url>` | Repo URL | `--build-addon-userscript` | Single-line HTTP(S) `@namespace` URI for generated modular userscripts |
+| `--plugin-dir <path>` | Manifest parent | `--build-addon-userscript` | Explicit plugin root directory for resolving relative entry scripts |
+| `--allow-unpinned-trusted` | `false` | `--build-addon-userscript` | Allow `trusted` metadata when building local modular userscripts without a `trust-policy.json` |
 | `--connect <hostname>` | None | `--build-addon-userscript` | Repeatable public FQDN `@connect` entry (wildcards rejected) |
 | `--grant-xhr` | `false` | `--build-addon-userscript` | Include `@grant GM_xmlhttpRequest` for standalone HTTPS calls |
 | `--include-offline-config-bridge` | `false` | `--build-remote` | Include `configBridge`-declaring plugins in Remote Web builds |
@@ -70,18 +83,20 @@ node bin/addon-host.js [options] <command>
 Invocation:
 
 ```bash
-npx @extenra/sdk <command> [dir] [pluginId]
-# or from a local checkout:
-node packages/sdk/bin/ag-addon.js <command> [dir] [pluginId]
+node packages/sdk/bin/ag-addon.js <command> [--manifest <path>] [dir] [pluginId]
+# or when @extenra/sdk is installed as a project devDependency:
+npm exec --no -- extenra-addon <command> [--manifest <path>] [dir] [pluginId]
 ```
+
+Manifest auto-discovery checks `addon-manifest.v3.json` and `addon-manifest.json` in `[dir]` (failing closed with `ERR_AMBIGUOUS_MANIFEST` if both exist unless `--manifest <path>` is passed).
 
 | Command | Arguments | Description |
 | --- | --- | --- |
-| `init` | `[dir] [pluginId]` | Scaffold a starter `AddonManifest.v3` plugin (`addon-manifest.json` + `src/index.js`) |
-| `check` | `[dir]` | Validate manifest schema, relative path confinement, symlink rules, and static script safety |
-| `dev` | `[dir]` | Run validation checks in development mode |
-| `build` | `[dir]` | Validate and emit `dist/` (`addon-manifest.json`, renderer script, `SHA256SUMS.txt`) |
-| `pack` | `[dir]` | Validate and emit a release-ready `dist/` bundle with integrity checksums |
+| `init` | `[dir] [pluginId]` | Scaffold a starter `AddonManifest.v3` plugin (`addon-manifest.json` + `src/index.js`) after validating `pluginId` |
+| `check` | `[--manifest <path>] [dir]` | Validate manifest schema (fail-closed), relative path/symlink/hardlink confinement, and static script safety |
+| `dev` | `[--manifest <path>] [dir]` | Run validation checks in development mode |
+| `build` | `[--manifest <path>] [dir]` | Validate and emit `dist/` (`addon-manifest.json`, `rendererScript`, optional `mainHookScript`, and `SHA256SUMS.txt`) |
+| `pack` | `[--manifest <path>] [dir]` | Validate and emit a release-ready `dist/` bundle with `rendererSha256`, optional `mainHookBundleSha256`, and `SHA256SUMS.txt` |
 
 ## Host Data Files
 
