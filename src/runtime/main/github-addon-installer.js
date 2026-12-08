@@ -87,8 +87,6 @@ const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
 const MANIFEST_DISCOVERY_ORDER = Object.freeze([
   'addon-manifest.v3.json',
   'addon-manifest.json',
-  'addon-manifest.v2.json',
-  'addon-manifest.v1.json',
 ]);
 
 const DEV_SKIP_TOP_DIRS = new Set([
@@ -256,7 +254,7 @@ async function requestGitHubUrl(
   {
     httpsModule = https,
     lookupFn = null,
-    hostVersion = '4.1.0',
+    hostVersion = '5.0.0',
     accept = '*/*',
     maxBytes = DEFAULT_MAX_DOWNLOAD_BYTES,
     timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
@@ -317,7 +315,7 @@ async function requestGitHubUrl(
         ...(dnsCheck.family ? { family: dnsCheck.family } : {}),
         headers: {
           Host: hostHeader,
-          'User-Agent': `Extenra/${String(hostVersion || '4.1.0')}`,
+          'User-Agent': `Extenra/${String(hostVersion || '5.0.0')}`,
           Accept: accept,
         },
         timeout: timeoutMs,
@@ -970,9 +968,8 @@ async function neutralizeBackupManifests(backupDir, fsPromises = fs.promises) {
   }
 }
 
-async function sweepStalePluginTempDirs(parentDir, baseName, optsOrFsPromises = {}) {
-  const isLegacyFsPromises = Boolean(optsOrFsPromises && typeof optsOrFsPromises.readdir === 'function');
-  const opts = isLegacyFsPromises ? { fsPromises: optsOrFsPromises } : (optsOrFsPromises || {});
+async function sweepStalePluginTempDirs(parentDir, baseName, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
   const fsPromises = opts.fsPromises || fs.promises;
   const lockHeld = Boolean(opts.lockHeld);
   const staleAgeMs = Number.isFinite(Number(opts.staleAgeMs)) ? Number(opts.staleAgeMs) : DEFAULT_TEMP_DIR_STALE_AGE_MS;
@@ -1250,7 +1247,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
  * @param {{ httpsModule?: object | null, lookupFn?: Function | null, hostVersion?: string, fetchJson?: Function | null, fetchBuffer?: Function | null }} [options]
  * @returns {{ activeHttps: object, fetchJsonFn: Function, fetchBufferFn: Function }}
  */
-function createGitHubFetchers({ httpsModule = null, lookupFn = null, hostVersion = '4.1.0', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, lookupFn = null, hostVersion = '5.0.0', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1442,34 +1439,30 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
   }
 }
 
-function collectServiceExpansions(curPerms, nextPerms, cur, next, details) {
-  const isLegacyBus = !nextPerms.services && Boolean(next.serviceBus);
-  const svcPrefix = isLegacyBus ? 'serviceBus' : 'services';
-  const curSvc = (curPerms.services && typeof curPerms.services === 'object' ? curPerms.services : null) || cur.serviceBus || {};
-  const nextSvc = (nextPerms.services && typeof nextPerms.services === 'object' ? nextPerms.services : null) || next.serviceBus || {};
-  const curProvides = Array.isArray(curSvc.provide) ? curSvc.provide : Array.isArray(curSvc.provides) ? curSvc.provides : [];
-  const nextProvides = Array.isArray(nextSvc.provide) ? nextSvc.provide : Array.isArray(nextSvc.provides) ? nextSvc.provides : [];
+function collectServiceExpansions(curPerms, nextPerms, details) {
+  const curSvc = curPerms.services && typeof curPerms.services === 'object' ? curPerms.services : {};
+  const nextSvc = nextPerms.services && typeof nextPerms.services === 'object' ? nextPerms.services : {};
+  const curProvides = Array.isArray(curSvc.provide) ? curSvc.provide : [];
+  const nextProvides = Array.isArray(nextSvc.provide) ? nextSvc.provide : [];
   const prevProvideMap = new Map();
   for (const p of curProvides) {
-    if (typeof p === 'string' && p.trim()) prevProvideMap.set(p.trim(), new Set());
-    else if (p && typeof p === 'object' && typeof p.name === 'string' && p.name.trim()) {
+    if (p && typeof p === 'object' && typeof p.name === 'string' && p.name.trim()) {
       prevProvideMap.set(p.name.trim(), toNormalizedEntrySet(p.allowedCallers));
     }
   }
   for (const p of nextProvides) {
-    const pName = typeof p === 'string' ? p.trim() : p && typeof p === 'object' && typeof p.name === 'string' ? p.name.trim() : '';
+    const pName = p && typeof p === 'object' && typeof p.name === 'string' ? p.name.trim() : '';
     if (!pName) continue;
     if (!prevProvideMap.has(pName)) {
-      details.push(`${svcPrefix}.${isLegacyBus ? 'provides' : 'provide'}:${pName}`);
-    } else if (p && typeof p === 'object') {
+      details.push(`services.provide:${pName}`);
+    } else {
       const prevCallers = prevProvideMap.get(pName);
       for (const caller of toNormalizedEntrySet(p.allowedCallers)) {
-        if (!prevCallers.has(caller)) details.push(`${svcPrefix}.provide.caller:${pName}:${caller}`);
+        if (!prevCallers.has(caller)) details.push(`services.provide.caller:${pName}:${caller}`);
       }
     }
   }
-  collectAddedEntries(curSvc.consume || curSvc.consumes, nextSvc.consume || nextSvc.consumes, `${svcPrefix}.${isLegacyBus ? 'consumes' : 'consume'}`, details);
-  collectAddedEntries(curSvc.allowedCallers, nextSvc.allowedCallers, `${svcPrefix}.allowedCallers`, details);
+  collectAddedEntries(curSvc.consume, nextSvc.consume, 'services.consume', details);
 }
 
 function collectUiAndSlotExpansions(curPerms, nextPerms, cur, next, details) {
@@ -1520,7 +1513,9 @@ function collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, detai
   const curSb = cur.settingsBridge || null;
   const nextSb = next.settingsBridge || null;
   if (nextSb && nextSb.fileName && (!curSb || curSb.fileName !== nextSb.fileName)) details.push(`settingsBridge:${nextSb.fileName}`);
-  if (nextSb && nextSb.writable === true && !(curSb && curSb.writable === true)) details.push('settingsBridge.writable');
+  if (nextSb && nextSb.rejectSecrets === false && (!curSb || curSb.rejectSecrets !== false)) {
+    details.push('settingsBridge.rejectSecrets:false');
+  }
   const curSbBytes = curSb && Number.isInteger(curSb.maxBytes) ? curSb.maxBytes : 65536;
   const nextSbBytes = nextSb && Number.isInteger(nextSb.maxBytes) ? nextSb.maxBytes : 65536;
   if (nextSb && nextSbBytes > curSbBytes) details.push('settingsBridge.maxBytes');
@@ -1529,8 +1524,8 @@ function collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, detai
   const nextCb = next.configBridge || nextPerms.configBridge || null;
   collectConfigBridgeExpansions(curCb, nextCb, details);
 
-  const curSec = curPerms.secrets || cur.secrets || cur.secretsBinding || null;
-  const nextSec = nextPerms.secrets || next.secrets || next.secretsBinding || null;
+  const curSec = curPerms.secrets || null;
+  const nextSec = nextPerms.secrets || null;
   if (!curSec && nextSec && typeof nextSec === 'object' && !Array.isArray(nextSec)) details.push('permissions.secrets');
   if (nextSec && typeof nextSec === 'object') {
     const cs = curSec || {};
@@ -1541,8 +1536,6 @@ function collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, detai
     const cBytes = Number.isInteger(cs.maxBytes) ? cs.maxBytes : 32768;
     const nBytes = Number.isInteger(nextSec.maxBytes) ? nextSec.maxBytes : 32768;
     if (nBytes > cBytes) details.push('secrets.maxBytes');
-    collectAddedEntries(cs.keys || cs.allowedKeys, nextSec.keys || nextSec.allowedKeys, 'secrets.key', details);
-    collectAddedEntries(cs.secretHeaders ? Object.keys(cs.secretHeaders) : [], nextSec.secretHeaders ? Object.keys(nextSec.secretHeaders) : [], 'secrets.header', details);
   }
 }
 
@@ -1611,18 +1604,13 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
     if (!nextExcl.has(excluded)) details.push(`compatibility.excludeHostProfiles.removed:${excluded}`);
   }
 
-  const curNet = curPerms.net || cur.net || {};
-  const nextNet = nextPerms.net || next.net || {};
-  if (!curNet.allowLoopback && nextNet.allowLoopback) details.push('net.allowLoopback');
-  const curHasUserApproved = curNet.userApprovedHttps === true || curNet.allowUserApprovedHttps === true;
-  if (!curHasUserApproved && nextNet.userApprovedHttps === true) {
+  const curNet = curPerms.net || {};
+  const nextNet = nextPerms.net || {};
+  if (curNet.userApprovedHttps !== true && nextNet.userApprovedHttps === true) {
     details.push('net.userApprovedHttps');
-  } else if (!curHasUserApproved && nextNet.allowUserApprovedHttps === true) {
-    details.push('net.allowUserApprovedHttps');
   }
   collectAddedEntries(curNet.httpsHosts, nextNet.httpsHosts, 'net.httpsHosts', details, { lowerCase: true });
   collectAddedEntries(curNet.localLoopback, nextNet.localLoopback, 'net.localLoopback', details);
-  collectAddedEntries(curNet.namedLoopbackTargets, nextNet.namedLoopbackTargets, 'net.namedLoopbackTargets', details);
 
   const curUpdate = cur.update && typeof cur.update === 'object' ? cur.update : {};
   const nextUpdate = next.update && typeof next.update === 'object' ? next.update : {};
@@ -1631,7 +1619,7 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   if (curChannel !== 'prerelease' && nextChannel === 'prerelease') details.push('update.channel:prerelease');
 
   collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, details);
-  collectServiceExpansions(curPerms, nextPerms, cur, next, details);
+  collectServiceExpansions(curPerms, nextPerms, details);
   collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, details);
   collectUiAndSlotExpansions(curPerms, nextPerms, cur, next, details);
   return { expanded: details.length > 0, details };
@@ -1643,7 +1631,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '4.1.0',
+  hostVersion = '5.0.0',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,

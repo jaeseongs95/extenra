@@ -2,14 +2,8 @@
 // Auto-generated @extenra/sdk standalone manifest-validator bundle (zero external dependencies).
 (function() {
   const __mods = {
-  "../../schemas/addon-manifest.v1.schema.json": function(module) {
-    module.exports = {"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://github.com/jaeseongs95/antigravity-native-addon-host/schemas/addon-manifest.v1.schema.json","title":"AddonManifest.v1","description":"Declarative common contract for native desktop plugins hosted without cross-plugin intrusion.","type":"object","additionalProperties":false,"required":["schemaVersion","pluginId","displayName","version","capabilities","entry","isolation"],"properties":{"$schema":{"type":"string","maxLength":512},"schemaVersion":{"const":1},"pluginId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"displayName":{"type":"string","minLength":1,"maxLength":120},"version":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"},"trustLevel":{"type":"string","enum":["trusted","restricted"],"description":"Explicit execution trust policy. Restricted plugins cannot use mainHook, document-transform, or global CSS."},"compatibility":{"type":"object","additionalProperties":false,"properties":{"hostProfile":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"minHostVersion":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"}}},"capabilities":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","enum":["renderer","mainHook"]}},"entry":{"type":"object","additionalProperties":false,"properties":{"rendererScript":{"type":["string","null"],"minLength":1,"maxLength":256},"mainHookScript":{"type":["string","null"],"minLength":1,"maxLength":256}}},"uiSlots":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["slot","slotId"],"properties":{"slot":{"type":"string","enum":["title-bar","sidebar","overview-pane","status-bar","composer-toolbar","settings-pane","page-section","aux-pane","modal","overlay","theme","document-transform","custom"]},"slotId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,95}$"},"anchor":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$","description":"Optional semantic HostProfile uiAnchor key (e.g. sidebar, settings-pane, automation-page, customizations-page)."},"exclusive":{"type":"boolean","default":false},"scope":{"type":"string","enum":["addon-owned-slot","native-host-only"],"default":"addon-owned-slot"}}}},"isolation":{"type":"object","additionalProperties":false,"required":["noTranslate","i18nSelfManaged"],"properties":{"noTranslate":{"type":"boolean"},"i18nSelfManaged":{"type":"boolean"},"respectsNoTranslate":{"type":"boolean","default":true},"storageNamespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"ipcChannelPrefix":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,63}$"}}},"loadOrder":{"type":"integer","minimum":0,"maximum":1000,"default":100}}};
-  },
-  "../../schemas/addon-manifest.v2.schema.json": function(module) {
-    module.exports = {"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://github.com/jaeseongs95/antigravity-native-addon-host/schemas/addon-manifest.v2.schema.json","title":"AddonManifest.v2","description":"Declarative v2 contract for native desktop plugins hosted in World 998 with Shadow DOM default slots and explicit SHA-256 trust pinning.","type":"object","additionalProperties":false,"required":["schemaVersion","pluginId","displayName","version","capabilities","entry","isolation"],"properties":{"$schema":{"type":"string","maxLength":512},"schemaVersion":{"const":2},"pluginId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"displayName":{"type":"string","minLength":1,"maxLength":120},"version":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"},"trustLevel":{"type":"string","enum":["trusted","restricted"],"description":"Declarative trust level. Privileged capabilities still require host trust-policy.json SHA-256 pinning at runtime."},"compatibility":{"type":"object","additionalProperties":false,"properties":{"hostProfile":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"hostProfiles":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"excludeHostProfiles":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"minHostVersion":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"}}},"capabilities":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","enum":["renderer","mainHook"]}},"entry":{"type":"object","additionalProperties":false,"properties":{"rendererScript":{"type":["string","null"],"minLength":1,"maxLength":256},"mainHookScript":{"type":["string","null"],"minLength":1,"maxLength":256}}},"integrity":{"type":"object","additionalProperties":false,"properties":{"rendererSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"},"mainHookBundleSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"}}},"uiSlots":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["slot","slotId"],"properties":{"slot":{"type":"string","enum":["title-bar","sidebar","overview-pane","status-bar","composer-toolbar","settings-pane","page-section","aux-pane","modal","overlay","theme","document-transform","custom"]},"slotId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,95}$"},"anchor":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$","description":"Optional semantic HostProfile uiAnchor key."},"exclusive":{"type":"boolean"},"scope":{"type":"string","enum":["addon-owned-slot","native-host-only"]},"shadow":{"type":"boolean","description":"Whether the slot renders inside an open ShadowRoot (v2 normalizes to true by default; forbidden on document-transform)."}}}},"isolation":{"type":"object","additionalProperties":false,"required":["noTranslate","i18nSelfManaged"],"properties":{"noTranslate":{"type":"boolean"},"i18nSelfManaged":{"type":"boolean"},"respectsNoTranslate":{"type":"boolean"},"storageNamespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"ipcChannelPrefix":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,63}$"}}},"settingsBridge":{"type":"object","additionalProperties":false,"required":["fileName"],"description":"Optional host-confined settings file bridge for reading, watching, and saving the plugin's own JSON settings file (requires trustLevel: trusted and host trust approval).","properties":{"fileName":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.json$"},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"description":"Optional host-profile-resolved named-scope config bridge for atomic CAS reads and writes without arbitrary filesystem paths (requires trustLevel: trusted and host trust approval).","properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}},"loadOrder":{"type":"integer","minimum":0,"maximum":1000}}};
-  },
   "../../schemas/addon-manifest.v3.schema.json": function(module) {
-    module.exports = {"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v3.schema.json","title":"AddonManifest.v3","description":"Declarative v3 API-First contract with ISP capability permissions, dual-key net allowlists, service bus ACLs, and 3-Tier host UI.","type":"object","additionalProperties":false,"required":["schemaVersion","pluginId","displayName","version","capabilities","entry"],"properties":{"$schema":{"type":"string","maxLength":512},"schemaVersion":{"const":3},"apiVersion":{"const":3},"pluginId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"displayName":{"type":"string","minLength":1,"maxLength":120},"description":{"type":"string","maxLength":512},"version":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"},"trustLevel":{"type":"string","enum":["trusted","restricted"],"description":"Declarative trust level. Privileged capabilities still require host trust-policy.json SHA-256 pinning at runtime."},"compatibility":{"type":"object","additionalProperties":false,"properties":{"hostProfile":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"hostProfiles":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"excludeHostProfiles":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"surfaces":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","enum":["desktop","remote-web"]}},"minHostVersion":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"}}},"capabilities":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","enum":["renderer","mainHook"]}},"entry":{"type":"object","additionalProperties":false,"properties":{"rendererScript":{"type":["string","null"],"minLength":1,"maxLength":256},"mainHookScript":{"type":["string","null"],"minLength":1,"maxLength":256}}},"integrity":{"type":"object","additionalProperties":false,"properties":{"rendererSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"},"mainHookBundleSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"}}},"permissions":{"type":"object","additionalProperties":false,"properties":{"ui":{"type":"object","additionalProperties":false,"properties":{"toasts":{"type":"boolean"},"dialogs":{"type":"boolean"},"overlays":{"type":"boolean"},"commands":{"type":"boolean"},"statusItems":{"type":"boolean"},"sectionActions":{"type":"boolean"},"settingsPages":{"type":"boolean"},"canvas":{"type":"boolean"}}},"storage":{"type":"object","additionalProperties":false,"properties":{"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"namespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}}},"secrets":{"type":"object","additionalProperties":false,"properties":{"maxKeys":{"type":"integer","minimum":1,"maximum":64},"maxBytes":{"type":"integer","minimum":1024,"maximum":65536},"allowRead":{"type":"boolean"}}},"events":{"type":"object","additionalProperties":false,"properties":{"subscribe":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}},"emit":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}}}},"services":{"type":"object","additionalProperties":false,"properties":{"provide":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"},"allowedCallers":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^(\\*|[a-z0-9][a-z0-9._-]{1,63})$"}}}}},"consume":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"}}}},"net":{"type":"object","additionalProperties":false,"properties":{"httpsHosts":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":4,"maxLength":253}},"userApprovedHttps":{"type":"boolean"},"localLoopback":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"oneOf":[{"type":"integer","minimum":1024,"maximum":65535},{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}]}}}},"dom":{"type":"object","additionalProperties":false,"properties":{"documentTransform":{"type":"boolean"},"anchors":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"}}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}}}},"uiSlots":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["slot","slotId"],"properties":{"slot":{"type":"string","enum":["title-bar","sidebar","overview-pane","status-bar","composer-toolbar","settings-pane","page-section","aux-pane","modal","overlay","theme","document-transform","custom"]},"slotId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,95}$"},"anchor":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"},"exclusive":{"type":"boolean"},"scope":{"type":"string","enum":["addon-owned-slot","native-host-only"]},"shadow":{"type":"boolean"}}}},"isolation":{"type":"object","additionalProperties":false,"properties":{"noTranslate":{"type":"boolean"},"i18nSelfManaged":{"type":"boolean"},"respectsNoTranslate":{"type":"boolean"},"storageNamespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"ipcChannelPrefix":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,63}$"}}},"settingsBridge":{"type":"object","additionalProperties":false,"required":["fileName"],"properties":{"fileName":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.json$"},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"rejectSecrets":{"type":"boolean"}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}},"update":{"type":"object","additionalProperties":false,"properties":{"github":{"type":"string","pattern":"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"},"assetName":{"type":"string","minLength":1,"maxLength":128},"checksumAsset":{"type":"string","minLength":1,"maxLength":128},"channel":{"type":"string","enum":["stable","prerelease"]}}},"loadOrder":{"type":"integer","minimum":0,"maximum":1000}}};
+    module.exports = {"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v3.schema.json","title":"AddonManifest.v3","description":"Declarative v3 API-First contract with ISP capability permissions, dual-key net allowlists, service bus ACLs, and 3-Tier host UI.","type":"object","additionalProperties":false,"required":["schemaVersion","pluginId","displayName","version","capabilities","entry"],"properties":{"$schema":{"type":"string","maxLength":512},"schemaVersion":{"const":3},"apiVersion":{"const":3},"pluginId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"displayName":{"type":"string","minLength":1,"maxLength":120},"description":{"type":"string","maxLength":512},"version":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"},"trustLevel":{"type":"string","enum":["trusted","restricted"],"description":"Declarative trust level. Privileged capabilities still require host trust-policy.json SHA-256 pinning at runtime."},"compatibility":{"type":"object","additionalProperties":false,"properties":{"hostProfile":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"hostProfiles":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"excludeHostProfiles":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"surfaces":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","enum":["desktop","remote-web"]}},"minHostVersion":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"}}},"capabilities":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","enum":["renderer","mainHook"]}},"entry":{"type":"object","additionalProperties":false,"properties":{"rendererScript":{"type":["string","null"],"minLength":1,"maxLength":256},"mainHookScript":{"type":["string","null"],"minLength":1,"maxLength":256}}},"integrity":{"type":"object","additionalProperties":false,"properties":{"rendererSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"},"mainHookBundleSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"}}},"permissions":{"type":"object","additionalProperties":false,"properties":{"ui":{"type":"object","additionalProperties":false,"properties":{"toasts":{"type":"boolean"},"dialogs":{"type":"boolean"},"overlays":{"type":"boolean"},"commands":{"type":"boolean"},"statusItems":{"type":"boolean"},"sectionActions":{"type":"boolean"},"settingsPages":{"type":"boolean"},"canvas":{"type":"boolean"}}},"storage":{"type":"object","additionalProperties":false,"properties":{"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"namespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}}},"secrets":{"type":"object","additionalProperties":false,"properties":{"maxKeys":{"type":"integer","minimum":1,"maximum":64},"maxBytes":{"type":"integer","minimum":1024,"maximum":65536},"allowRead":{"type":"boolean"}}},"events":{"type":"object","additionalProperties":false,"properties":{"subscribe":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}},"emit":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}}}},"services":{"type":"object","additionalProperties":false,"properties":{"provide":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"},"allowedCallers":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^(\\*|[a-z0-9][a-z0-9._-]{1,63})$"}}}}},"consume":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"}}}},"net":{"type":"object","additionalProperties":false,"properties":{"httpsHosts":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":4,"maxLength":253}},"userApprovedHttps":{"type":"boolean"},"localLoopback":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"oneOf":[{"type":"integer","minimum":1024,"maximum":65535},{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}]}}}},"dom":{"type":"object","additionalProperties":false,"properties":{"documentTransform":{"type":"boolean"},"anchors":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"}}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}}}},"uiSlots":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["slot","slotId"],"properties":{"slot":{"type":"string","enum":["title-bar","sidebar","overview-pane","status-bar","composer-toolbar","settings-pane","page-section","aux-pane","modal","overlay","theme","document-transform","custom"]},"slotId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,95}$"},"anchor":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"},"exclusive":{"type":"boolean"},"scope":{"type":"string","enum":["addon-owned-slot","native-host-only"]},"shadow":{"type":"boolean"}}}},"isolation":{"type":"object","additionalProperties":false,"properties":{"noTranslate":{"type":"boolean"},"i18nSelfManaged":{"type":"boolean"},"respectsNoTranslate":{"type":"boolean"},"storageNamespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"ipcChannelPrefix":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,63}$"}}},"settingsBridge":{"type":"object","additionalProperties":false,"required":["fileName"],"properties":{"fileName":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.json$"},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"rejectSecrets":{"type":"boolean","default":true,"description":"Reject plaintext secret-like keys or values in settings files (default: true; set explicitly to false only for intentional opt-out)."}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}},"update":{"type":"object","additionalProperties":false,"properties":{"github":{"type":"string","pattern":"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"},"assetName":{"type":"string","minLength":1,"maxLength":128},"checksumAsset":{"type":"string","minLength":1,"maxLength":128},"channel":{"type":"string","enum":["stable","prerelease"]}}},"loadOrder":{"type":"integer","minimum":0,"maximum":1000}}};
   },
   "./json-schema-validator.js": function(module, exports, require) {
 'use strict';
@@ -372,13 +366,13 @@ module.exports = {
 'use strict';
 
 /**
- * Pure vendor- & runtime-neutral AddonManifest v1/v2 -> normalized v2 converter (SRP / DIP).
+ * Pure vendor- & runtime-neutral `AddonManifest.v3` normalizer (SRP / DIP).
  *
  * Rules:
- * - v1 manifests preserve `shadow: false` on all slots (non-breaking v1 compat).
- * - v2 manifests default `shadow: true` on UI slots unless explicitly `shadow: false`.
+ * - Requires `schemaVersion === 3` (Extenra v5.0.0 dropped v1/v2 manifest support).
+ * - UI slots default `shadow: true` unless explicitly `shadow: false`.
  * - `document-transform` slots are ALWAYS forced to `shadow: false`.
- * - Downstream registries and runtimes consume ONLY the normalized v2 shape.
+ * - `settingsBridge.rejectSecrets` defaults to `true` (Default-Deny) unless explicitly `false`.
  */
 
 /**
@@ -392,7 +386,9 @@ module.exports = {
 
 /**
  * @typedef {object} NormalizedAddonManifest
- * @property {1 | 2 | 3} schemaVersion
+ * @property {3} schemaVersion
+ * @property {3} apiVersion
+ * @property {3} sourceSchemaVersion
  * @property {string} pluginId
  * @property {string} displayName
  * @property {string} version
@@ -403,28 +399,20 @@ module.exports = {
  * @property {Record<string, unknown>} isolation
  * @property {Record<string, unknown> | null} settingsBridge
  * @property {Record<string, unknown> | null} configBridge
- * @property {Record<string, unknown>} [permissions]
- * @property {Record<string, unknown> | null} [update]
+ * @property {Record<string, unknown>} permissions
+ * @property {Record<string, unknown> | null} update
  * @property {{ rendererSha256: string | null, mainHookBundleSha256: string | null }} integrity
  */
 
 /**
- * Normalizes a single UI slot definition into the unified v2 slot shape.
+ * Normalizes a single UI slot definition into the canonical v3 slot shape.
  *
  * @param {Record<string, unknown>} slot
- * @param {1 | 2 | 3} sourceSchemaVersion
  * @returns {NormalizedUiSlot}
  */
-function normalizeSlotToV2(slot, sourceSchemaVersion) {
+function normalizeSlot(slot) {
   const isDocTransform = slot.slot === 'document-transform';
-  let shadow;
-  if (isDocTransform) {
-    shadow = false;
-  } else if (sourceSchemaVersion === 1) {
-    shadow = false;
-  } else {
-    shadow = slot.shadow !== false;
-  }
+  const shadow = isDocTransform ? false : slot.shadow !== false;
   return {
     ...slot,
     exclusive: Boolean(slot.exclusive),
@@ -514,16 +502,18 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
 }
 
 /**
- * Normalizes a validated v1, v2, or v3 addon manifest into the unified runtime manifest shape.
+ * Normalizes a validated `AddonManifest.v3` object into the canonical runtime manifest shape.
  *
  * @param {Record<string, unknown>} manifest
  * @returns {NormalizedAddonManifest}
  */
-function normalizeManifestToV2(manifest) {
+function normalizeManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('ERR_INVALID_MANIFEST_FOR_NORMALIZATION');
   }
-  const sourceSchemaVersion = manifest.schemaVersion === 3 ? 3 : manifest.schemaVersion === 2 ? 2 : 1;
+  if (manifest.schemaVersion !== 3) {
+    throw new Error('ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION');
+  }
   const rawSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
   const rawIsolation = manifest.isolation && typeof manifest.isolation === 'object' ? manifest.isolation : {};
   const rawSettingsBridge =
@@ -539,7 +529,7 @@ function normalizeManifestToV2(manifest) {
             manifest.settingsBridge.maxBytes <= 262144
               ? manifest.settingsBridge.maxBytes
               : 65536,
-          ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
+          rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
         }
       : null;
 
@@ -563,10 +553,10 @@ function normalizeManifestToV2(manifest) {
         }
       : null;
 
-  const normalizedSlots = rawSlots.map((s) => normalizeSlotToV2(s, sourceSchemaVersion));
-  const normalizedPermissions = sourceSchemaVersion === 3 ? normalizePermissionsV3(manifest, rawConfigBridge) : null;
+  const normalizedSlots = rawSlots.map((s) => normalizeSlot(s));
+  const normalizedPermissions = normalizePermissionsV3(manifest, rawConfigBridge);
   const rawUpdate =
-    sourceSchemaVersion === 3 && manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)
+    manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)
       ? {
           github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
           assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
@@ -577,9 +567,9 @@ function normalizeManifestToV2(manifest) {
 
   return {
     ...manifest,
-    schemaVersion: sourceSchemaVersion === 3 ? 3 : 2,
-    apiVersion: sourceSchemaVersion === 3 ? 3 : 2,
-    sourceSchemaVersion,
+    schemaVersion: 3,
+    apiVersion: 3,
+    sourceSchemaVersion: 3,
     loadOrder: typeof manifest.loadOrder === 'number' ? manifest.loadOrder : 100,
     uiSlots: normalizedSlots,
     isolation: {
@@ -590,8 +580,8 @@ function normalizeManifestToV2(manifest) {
     },
     settingsBridge: rawSettingsBridge,
     configBridge: rawConfigBridge && rawConfigBridge.scopes.length > 0 ? rawConfigBridge : null,
-    ...(normalizedPermissions ? { permissions: normalizedPermissions } : {}),
-    ...(sourceSchemaVersion === 3 ? { update: rawUpdate } : {}),
+    permissions: normalizedPermissions,
+    update: rawUpdate,
     integrity:
       manifest.integrity && typeof manifest.integrity === 'object'
         ? {
@@ -606,10 +596,9 @@ function normalizeManifestToV2(manifest) {
 }
 
 module.exports = {
-  normalizeSlotToV2,
+  normalizeSlot,
   normalizePermissionsV3,
-  normalizeManifestToV2,
-  normalizeManifest: normalizeManifestToV2,
+  normalizeManifest,
 };
 
   },
@@ -1300,7 +1289,7 @@ function validateNetPermissions(netPerm, opts) {
 }
 
 function sanitizeNetHeaders(rawHeaders) {
-  const clean = {};
+  const clean = _ObjectCreate(null);
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
   const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
   for (let i = 0; i < entries.length; i += 1) {
@@ -1799,15 +1788,10 @@ const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCode
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _TextEncoder = typeof TextEncoder === 'function' ? TextEncoder : null;
-const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(_TextEncoder.prototype.encode) : null;
-const _sharedTextEncoder = _TextEncoder ? new _TextEncoder() : null;
-const _TypedArrayProto = typeof Uint8Array === 'function' ? Object.getPrototypeOf(Uint8Array.prototype) : null;
-const _typedArrayLenDesc = _TypedArrayProto ? Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length') : null;
-const _getTypedArrayLength =
-  _typedArrayLenDesc && typeof _typedArrayLenDesc.get === 'function'
-    ? Function.prototype.call.bind(_typedArrayLenDesc.get)
-    : null;
+const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
+const _sharedTextEncoder = new TextEncoder();
+const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
@@ -2056,23 +2040,7 @@ function findPlaintextSecretInObject(data, options) {
  */
 function utf8ByteLength(str) {
   const s = _String(str || '');
-  if (_sharedTextEncoder && _TextEncoderEncode && _getTypedArrayLength) {
-    return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
-  }
-  if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
-    return Buffer.byteLength(s, 'utf8');
-  }
-  let bytes = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const code = _StringCharCodeAt(s, i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i += 1;
-    } else bytes += 3;
-  }
-  return bytes;
+  return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
 /**
@@ -2376,30 +2344,24 @@ module.exports = {
 'use strict';
 
 /**
- * Runtime- & vendor-neutral AddonManifest v1/v2 validator backed by precompiled
- * zero-dependency standalone JSON Schema validators, injected `FileSystemPort`
- * realpath confinement, compatibility checks (hostProfile, minHostVersion),
- * Default-Deny trust metadata (`strictTrustPolicy = true`), and v2 normalization.
+ * Runtime- & vendor-neutral `AddonManifest.v3` validator backed by a zero-dependency
+ * JSON Schema validator, injected `FileSystemPort` realpath confinement, compatibility
+ * checks (hostProfile, minHostVersion), Default-Deny trust metadata, and v3 normalization.
  *
  * ZERO direct `node:fs`, `node:path`, `node:os`, `node:child_process`, vendor,
  * or runtime `ajv` imports (SOLID DIP — TC-001 / TC-023 / 0-dep AST gate).
  */
 
-const MANIFEST_SCHEMA_V1 = require('../../schemas/addon-manifest.v1.schema.json');
-const MANIFEST_SCHEMA_V2 = require('../../schemas/addon-manifest.v2.schema.json');
 const MANIFEST_SCHEMA_V3 = require('../../schemas/addon-manifest.v3.schema.json');
 const { compileSchemaValidator } = require('./json-schema-validator');
-const defaultValidateV1 = compileSchemaValidator(MANIFEST_SCHEMA_V1);
-const defaultValidateV2 = compileSchemaValidator(MANIFEST_SCHEMA_V2);
 const defaultValidateV3 = compileSchemaValidator(MANIFEST_SCHEMA_V3);
 const { assertFileSystemPort } = require('./fs-port');
-const { normalizeManifestToV2 } = require('./manifest-normalizer');
+const { normalizeManifest } = require('./manifest-normalizer');
 const { getPrivilegedRequirements } = require('./trust-policy-port');
 const { validateNetPermissions } = require('./net-policy');
 const { validateServicePermissions } = require('./service-bus-policy');
 const { validateSecretsPermissions } = require('./secrets-policy');
 
-const MANIFEST_SCHEMA = MANIFEST_SCHEMA_V1;
 const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'trust-policy.json',
@@ -2676,11 +2638,7 @@ function resolveConfinedScriptPath(
  */
 function createManifestValidator({ validators = null, fsPort = null } = {}) {
   const defaultFsPort = fsPort ? assertFileSystemPort(fsPort) : null;
-  const compiled = {
-    1: (validators && validators[1]) || defaultValidateV1,
-    2: (validators && validators[2]) || defaultValidateV2,
-    3: (validators && validators[3]) || defaultValidateV3,
-  };
+  const validateV3 = (validators && validators[3]) || defaultValidateV3;
 
   function validate(
     manifest,
@@ -2692,7 +2650,6 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       supportedCapabilities = null,
       forbiddenNetHosts = null,
       hostVersion = undefined,
-      strictTrustPolicy = true,
       fsPort: callFsPort = null,
     } = {}
   ) {
@@ -2701,19 +2658,17 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
     }
 
     const schemaVer = manifest.schemaVersion;
-    const validateSchema =
-      schemaVer === 1 ? compiled[1] : schemaVer === 2 ? compiled[2] : schemaVer === 3 ? compiled[3] : null;
-    if (!validateSchema) {
+    if (schemaVer !== 3) {
       return {
         ok: false,
         reason: 'ERR_MANIFEST_SCHEMA_INVALID',
-        errors: [`/schemaVersion must be 1, 2, or 3 (got ${String(schemaVer)})`],
+        errors: [`/schemaVersion must be 3 (got ${String(schemaVer)})`],
       };
     }
 
-    const schemaOk = validateSchema(manifest);
+    const schemaOk = validateV3(manifest);
     if (!schemaOk) {
-      const errors = (validateSchema.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
+      const errors = (validateV3.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
       return { ok: false, reason: 'ERR_MANIFEST_SCHEMA_INVALID', errors };
     }
 
@@ -2913,27 +2868,15 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       }
     }
 
-    // Declarative trust validation (v2/v3 Default-Deny):
-    // - `strictTrustPolicy` defaults to `true`.
-    // - Omitting `trustLevel` under strict mode defaults to `restricted`, blocking `mainHook`,
-    //   `document-transform`, `settingsBridge`, `configBridge`, and `net.localLoopback`.
+    // Declarative trust validation (v3 Default-Deny):
+    // - Omitting `trustLevel` always defaults to `restricted`, blocking `mainHook`,
+    //   `document-transform`, `settingsBridge`, `configBridge`, `net.localLoopback`,
+    //   `host.*` services, and `permissions.secrets`.
     // - Declaring `trustLevel: "trusted"` passes static manifest validation with `requiresTrustApproval: true`;
     //   actual runtime execution STILL requires host `trust-policy.json` SHA-256 pinning (TrustPolicyPort / TrustVerifier).
     const declaredTrust = manifest.trustLevel || null;
     const reqs = getPrivilegedRequirements(manifest);
-    const effectiveTrustLevel =
-      declaredTrust ||
-      (strictTrustPolicy
-        ? 'restricted'
-        : reqs.hasMainHook ||
-            reqs.hasDocumentTransform ||
-            reqs.hasSettingsBridge ||
-            reqs.hasConfigBridge ||
-            reqs.hasLocalLoopback ||
-            reqs.hasHostServiceProvide ||
-            reqs.hasSecrets
-          ? 'trusted'
-          : 'restricted');
+    const effectiveTrustLevel = declaredTrust || 'restricted';
     if (effectiveTrustLevel === 'restricted') {
       if (caps.has('mainHook')) {
         return {
@@ -3046,7 +2989,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       resolvedEntries.mainHookScript = res.resolvedPath;
     }
 
-    const normalizedManifest = normalizeManifestToV2(manifest);
+    const normalizedManifest = normalizeManifest(manifest);
 
     return {
       ok: true,
@@ -3074,7 +3017,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
 const defaultValidator = createManifestValidator();
 
 /**
- * Validates a raw v1/v2/v3 addon manifest and returns either a normalized result or a structured rejection reason.
+ * Validates a raw `AddonManifest.v3` object and returns either a normalized result or a structured rejection reason.
  *
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown>} [opts={}]
@@ -3085,9 +3028,6 @@ function validateAddonManifest(manifest, opts = {}) {
 }
 
 module.exports = {
-  MANIFEST_SCHEMA,
-  MANIFEST_SCHEMA_V1,
-  MANIFEST_SCHEMA_V2,
   MANIFEST_SCHEMA_V3,
   FORBIDDEN_IDS,
   RESERVED_SETTINGS_BRIDGE_FILES,

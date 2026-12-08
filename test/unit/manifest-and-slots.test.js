@@ -15,7 +15,7 @@ const { detectSlotConflicts } = require('../../src/core/slot-registry');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 
 const KO_TRANSLATOR_MANIFEST = {
-  schemaVersion: 1,
+  schemaVersion: 3,
   pluginId: 'ko-thought-translator',
   displayName: 'Antigravity Korean Translator',
   version: '2.0.0',
@@ -33,7 +33,7 @@ const KO_TRANSLATOR_MANIFEST = {
 };
 
 const STATUSBAR_MANIFEST = {
-  schemaVersion: 1,
+  schemaVersion: 3,
   pluginId: 'antigravity-statusbar',
   displayName: 'Antigravity Statusbar',
   version: '3.1.0',
@@ -50,7 +50,7 @@ const STATUSBAR_MANIFEST = {
 };
 
 const MCP_MANAGER_MANIFEST = {
-  schemaVersion: 1,
+  schemaVersion: 3,
   pluginId: 'antigravity-mcp-manager',
   displayName: 'Antigravity MCP Manager',
   version: '2.1.0',
@@ -67,43 +67,57 @@ const MCP_MANAGER_MANIFEST = {
   loadOrder: 60,
 };
 
-test('TC-002: valid AddonManifest.v1 manifests pass under compat mode and default strictTrustPolicy enforces trustLevel:"trusted" for privileged capabilities', () => {
-  // Default v2 strictTrustPolicy: true requires explicit trustLevel: 'trusted' for document-transform & mainHook
+test('TC-002: valid AddonManifest.v3 manifests pass and default strictTrustPolicy enforces trustLevel:"trusted" for privileged capabilities; v1/v2 rejected', () => {
+  // v1/v2 manifests are fail-closed rejected in v5.0.0
   assert.equal(
-    validateAddonManifest(STATUSBAR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '2.0.0' }).ok,
+    validateAddonManifest({ ...STATUSBAR_MANIFEST, schemaVersion: 1 }, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
+    'ERR_MANIFEST_SCHEMA_INVALID'
+  );
+  assert.equal(
+    validateAddonManifest({ ...STATUSBAR_MANIFEST, schemaVersion: 2 }, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
+    'ERR_MANIFEST_SCHEMA_INVALID'
+  );
+
+  // Default strictTrustPolicy: true requires explicit trustLevel: 'trusted' for document-transform & mainHook
+  assert.equal(
+    validateAddonManifest(STATUSBAR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).ok,
     true
   );
   assert.equal(
-    validateAddonManifest(KO_TRANSLATOR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '2.0.0' }).reason,
+    validateAddonManifest(KO_TRANSLATOR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
     'ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN'
   );
   assert.equal(
-    validateAddonManifest(MCP_MANAGER_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '2.0.0' }).reason,
+    validateAddonManifest(MCP_MANAGER_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
     'ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN'
   );
 
-  // With explicit trustLevel: 'trusted', privileged v1 manifests pass validation & flag requiresTrustApproval: true
+  // With explicit trustLevel: 'trusted', privileged v3 manifests pass validation & flag requiresTrustApproval: true
   const trustedKo = validateAddonManifest(
     { ...KO_TRANSLATOR_MANIFEST, trustLevel: 'trusted' },
-    { hostProfileId: 'antigravity-desktop', hostVersion: '2.0.0' }
+    { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }
   );
   assert.equal(trustedKo.ok, true);
   assert.equal(trustedKo.requiresTrustApproval, true);
   const trustedMcp = validateAddonManifest(
     { ...MCP_MANAGER_MANIFEST, trustLevel: 'trusted' },
-    { hostProfileId: 'antigravity-desktop', hostVersion: '2.0.0' }
+    { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }
   );
   assert.equal(trustedMcp.ok, true);
   assert.equal(trustedMcp.requiresTrustApproval, true);
 
-  // Explicit legacy compat mode (`strictTrustPolicy: false`) still validates all 3 v1 manifests
-  for (const m of [KO_TRANSLATOR_MANIFEST, STATUSBAR_MANIFEST, MCP_MANAGER_MANIFEST]) {
+  // Explicit strictTrustPolicy: false still enforces explicit trustLevel: "trusted" on v3 privileged manifests
+  for (const m of [
+    { ...KO_TRANSLATOR_MANIFEST, trustLevel: 'trusted' },
+    STATUSBAR_MANIFEST,
+    { ...MCP_MANAGER_MANIFEST, trustLevel: 'trusted' },
+  ]) {
     const res = validateAddonManifest(m, {
       hostProfileId: 'antigravity-desktop',
-      hostVersion: '1.0.0',
+      hostVersion: '5.0.0',
       strictTrustPolicy: false,
     });
-    assert.equal(res.ok, true, `Expected ${m.pluginId} manifest to be valid in compat mode: ${JSON.stringify(res)}`);
+    assert.equal(res.ok, true, `Expected ${m.pluginId} manifest to be valid: ${JSON.stringify(res)}`);
   }
 });
 
@@ -463,7 +477,7 @@ test('TC-023b (P2): createManifestValidator works purely with an in-memory FileS
 
 test('TC-025a (Framework UI Regions & Modal Slots): schema and slot-registry support overview-pane, page-section, modal, and semantic anchor metadata', () => {
   const multiRegionManifest = {
-    schemaVersion: 1,
+    schemaVersion: 3,
     pluginId: 'multi-region-addon',
     displayName: 'Multi-Region Addon',
     version: '1.0.0',

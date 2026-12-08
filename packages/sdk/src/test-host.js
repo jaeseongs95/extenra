@@ -43,6 +43,32 @@ const { normalizeHostDiagnostic } = loadMonorepoOrDist(
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
+function withTestDiagnostic(res) {
+  if (!res || typeof res !== 'object') return res;
+  let next = res;
+  if (next.ok === false && !next.diagnostic && typeof next.reason === 'string' && next.reason) {
+    next = {
+      ...next,
+      diagnostic: normalizeHostDiagnostic({
+        code: next.reason,
+        httpStatus: typeof next.status === 'number' ? next.status : null,
+      }),
+    };
+  }
+  if (
+    next.hostRefreshed === false &&
+    !next.hostRefreshDiagnostic &&
+    typeof next.hostRefreshReason === 'string' &&
+    next.hostRefreshReason
+  ) {
+    next = {
+      ...next,
+      hostRefreshDiagnostic: normalizeHostDiagnostic({ code: next.hostRefreshReason }),
+    };
+  }
+  return next;
+}
+
 function normalizeTestServerName(payload) {
   const rawName = payload && typeof payload.serverName === 'string' ? payload.serverName.trim() : '';
   if (!rawName || rawName.length > 128 || FORBIDDEN_SERVER_NAMES.has(rawName)) return '';
@@ -64,7 +90,7 @@ async function handleDefaultRefreshServerAction({
 }) {
   const accessMap = pluginConfigScopeAccess.get(pid);
   if (!accessMap || accessMap.get(scopeId) !== 'rw') {
-    return {
+    return withTestDiagnostic({
       ok: false,
       scopeId,
       actionId,
@@ -72,15 +98,15 @@ async function handleDefaultRefreshServerAction({
       hostRefreshed: false,
       hostRefreshReason: null,
       reason: 'ERR_CONFIG_SCOPE_READ_ONLY',
-    };
+    });
   }
   const rec = scopeStore.get(scopeId);
   if (rec && Array.isArray(rec.actions) && !rec.actions.includes(actionId)) {
-    return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
+    return withTestDiagnostic({ ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' });
   }
   const serverName = normalizeTestServerName(payload);
   if (!serverName) {
-    return {
+    return withTestDiagnostic({
       ok: false,
       scopeId,
       actionId,
@@ -88,17 +114,17 @@ async function handleDefaultRefreshServerAction({
       hostRefreshed: false,
       hostRefreshReason: null,
       reason: 'ERR_INVALID_SERVER_NAME',
-    };
+    });
   }
   if (typeof onConfigScopeRefresh === 'function') {
     const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh-server', serverName });
     const ok = Boolean(rr && rr.hostRefreshed === true);
     const reason = ok ? null : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
-    return { ok, scopeId, actionId, serverName, hostRefreshed: ok, hostRefreshReason: reason, reason };
+    return withTestDiagnostic({ ok, scopeId, actionId, serverName, hostRefreshed: ok, hostRefreshReason: reason, reason });
   }
   if (rec && rec.hostRefreshed === false) {
     const reason = rec.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED';
-    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: reason, reason };
+    return withTestDiagnostic({ ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: reason, reason });
   }
   return { ok: true, scopeId, actionId, serverName, hostRefreshed: true, hostRefreshReason: null, reason: null };
 }
@@ -380,7 +406,7 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
  */
 function createTestHost({
   surface = 'desktop',
-  hostVersion = '3.5.0',
+  hostVersion = '5.0.0',
   viewport = { width: 1280, height: 800 },
   locale = 'en',
   themeMode = 'dark',
@@ -491,7 +517,7 @@ function createTestHost({
         });
       }
       const binding = settingsBindings.get(pid);
-      if (binding && binding.rejectSecrets === true && findPlaintextSecretInObject(parsed).found) {
+      if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(parsed).found) {
         return Promise.resolve({
           ok: false,
           reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
@@ -508,7 +534,11 @@ function createTestHost({
     ping: () => Promise.resolve({ ok: true }),
     readConfigScope: (_pid, scopeId) => {
       const rec = scopeStore.get(scopeId);
-      if (!rec) return Promise.resolve({ ok: false, scopeId, status: 'missing', data: null });
+      if (!rec) {
+        return Promise.resolve(
+          withTestDiagnostic({ ok: false, scopeId, status: 'missing', data: null, reason: 'ERR_CONFIG_SCOPE_NOT_FOUND' })
+        );
+      }
       return Promise.resolve({ ok: true, scopeId, status: 'ok', data: rec.data, sha256: rec.sha256 || 'mock-sha' });
     },
     writeConfigScope: async (pid, scopeId, rawJson) => {
@@ -532,20 +562,20 @@ function createTestHost({
       if (typeof onConfigScopeRefresh === 'function') {
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'write' });
         if (rr && typeof rr === 'object' && typeof rr.hostRefreshed === 'boolean') {
-          return {
+          return withTestDiagnostic({
             ...baseRes,
             hostRefreshed: rr.hostRefreshed,
             hostRefreshReason: rr.hostRefreshed ? null : (rr.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED'),
-          };
+          });
         }
         return baseRes;
       }
       if (prev && typeof prev.hostRefreshed === 'boolean') {
-        return {
+        return withTestDiagnostic({
           ...baseRes,
           hostRefreshed: prev.hostRefreshed,
           hostRefreshReason: prev.hostRefreshed ? null : (prev.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED'),
-        };
+        });
       }
       return baseRes;
     },
@@ -561,25 +591,35 @@ function createTestHost({
     restoreConfigBackup: async (pid, scopeId, opts = {}) => {
       const list = backupStore.get(scopeId) || [];
       if (list.length === 0) {
-        return { ok: false, reason: 'ERR_CONFIG_NO_BACKUPS_AVAILABLE', currentSha256: null, snapshot: null };
+        return withTestDiagnostic({
+          ok: false,
+          reason: 'ERR_CONFIG_NO_BACKUPS_AVAILABLE',
+          currentSha256: null,
+          snapshot: null,
+        });
       }
       const chosen =
         opts && opts.backupFileName
           ? list.find((b) => b.fileName === opts.backupFileName)
           : list[0];
       if (!chosen) {
-        return { ok: false, reason: 'ERR_CONFIG_BACKUP_NOT_FOUND', currentSha256: null, snapshot: null };
+        return withTestDiagnostic({
+          ok: false,
+          reason: 'ERR_CONFIG_BACKUP_NOT_FOUND',
+          currentSha256: null,
+          snapshot: null,
+        });
       }
       const writeRes = await hostBridge.writeConfigScope(pid, scopeId, JSON.stringify(chosen.data));
       return { ...writeRes, restoredFrom: chosen.fileName };
     },
     writeClipboardText: (text) =>
       typeof onClipboardWrite === 'function'
-        ? Promise.resolve(onClipboardWrite(text))
+        ? Promise.resolve(onClipboardWrite(text)).then(withTestDiagnostic)
         : Promise.resolve({ ok: true, reason: null }),
     openExternal: (url) =>
       typeof onOpenExternal === 'function'
-        ? Promise.resolve(onOpenExternal(url))
+        ? Promise.resolve(onOpenExternal(url)).then(withTestDiagnostic)
         : Promise.resolve({ ok: true, reason: null }),
     abortNetFetch: (requestId) => {
       if (requestId) abortedNetRequests.add(requestId);
@@ -590,12 +630,12 @@ function createTestHost({
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh' });
         const ok = Boolean(rr && rr.hostRefreshed === true);
         const reason = ok ? null : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
-        return { ok, scopeId, hostRefreshed: ok, hostRefreshReason: reason, reason };
+        return withTestDiagnostic({ ok, scopeId, hostRefreshed: ok, hostRefreshReason: reason, reason });
       }
       const rec = scopeStore.get(scopeId);
       if (rec && rec.hostRefreshed === false) {
         const reason = rec.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED';
-        return { ok: false, scopeId, hostRefreshed: false, hostRefreshReason: reason, reason };
+        return withTestDiagnostic({ ok: false, scopeId, hostRefreshed: false, hostRefreshReason: reason, reason });
       }
       return { ok: true, scopeId, hostRefreshed: true, hostRefreshReason: null, reason: null };
     },
@@ -603,9 +643,9 @@ function createTestHost({
       if (typeof onConfigScopeAction === 'function') {
         const res = await onConfigScopeAction(scopeId, actionId, payload, { pluginId: pid });
         if (res && typeof res === 'object') {
-          return { scopeId, actionId, ...res };
+          return withTestDiagnostic({ scopeId, actionId, ...res });
         }
-        return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_FAILED' };
+        return withTestDiagnostic({ ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_FAILED' });
       }
       if (actionId === 'get-states') {
         return { ok: true, scopeId, actionId, isLoading: false, servers: {}, reason: null };
@@ -621,7 +661,7 @@ function createTestHost({
           scopeStore,
         });
       }
-      return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
+      return withTestDiagnostic({ ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' });
     },
     ...(hasLiveRemoteBridge
       ? {
@@ -629,7 +669,7 @@ function createTestHost({
             configured: true,
             connected: true,
             baseUrl: 'http://127.0.0.1:19384',
-            hostVersion: '3.3.0',
+            hostVersion,
             buildSha8: 'test',
             activePlugins: [],
             lastCheckedAt: new Date().toISOString(),
@@ -639,47 +679,47 @@ function createTestHost({
       : {}),
     secretsSet: (pid, key, value) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
       const kc = validateSecretKey(key);
-      if (!kc.ok) return Promise.resolve({ ok: false, reason: kc.reason });
+      if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, reason: kc.reason }));
       const vc = validateSecretValue(value);
-      if (!vc.ok) return Promise.resolve({ ok: false, reason: vc.reason });
+      if (!vc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, reason: vc.reason }));
       const bucket = getSecretBucket(pid, true);
       if (!bucket.has(kc.key) && bucket.size >= binding.maxKeys) {
-        return Promise.resolve({ ok: false, reason: 'ERR_SECRETS_MAX_KEYS_EXCEEDED' });
+        return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_SECRETS_MAX_KEYS_EXCEEDED' }));
       }
       bucket.set(kc.key, vc.value);
       return Promise.resolve({ ok: true, key: kc.key, persistence: defaultPersistence, updatedAt: new Date().toISOString(), reason: null });
     },
     secretsHas: (pid, key) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve({ ok: false, exists: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
       const kc = validateSecretKey(key);
-      if (!kc.ok) return Promise.resolve({ ok: false, exists: false, reason: kc.reason });
+      if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, reason: kc.reason }));
       const bucket = getSecretBucket(pid, false);
       return Promise.resolve({ ok: true, exists: Boolean(bucket && bucket.has(kc.key)), persistence: defaultPersistence, reason: null });
     },
     secretsGet: (pid, key) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_NOT_DECLARED' });
-      if (!binding.allowRead) return Promise.resolve({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_READ_NOT_ALLOWED' });
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+      if (!binding.allowRead) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_READ_NOT_ALLOWED' }));
       const kc = validateSecretKey(key);
-      if (!kc.ok) return Promise.resolve({ ok: false, exists: false, value: undefined, reason: kc.reason });
+      if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: kc.reason }));
       const bucket = getSecretBucket(pid, false);
       if (!bucket || !bucket.has(kc.key)) return Promise.resolve({ ok: true, exists: false, value: undefined, persistence: defaultPersistence, reason: null });
       return Promise.resolve({ ok: true, exists: true, value: bucket.get(kc.key), persistence: defaultPersistence, reason: null });
     },
     secretsDelete: (pid, key) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve({ ok: false, deleted: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, deleted: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
       const kc = validateSecretKey(key);
-      if (!kc.ok) return Promise.resolve({ ok: false, deleted: false, reason: kc.reason });
+      if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, deleted: false, reason: kc.reason }));
       const bucket = getSecretBucket(pid, false);
       return Promise.resolve({ ok: true, deleted: Boolean(bucket && bucket.delete(kc.key)), reason: null });
     },
     secretsList: (pid) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve({ ok: false, keys: [], reason: 'ERR_SECRETS_NOT_DECLARED' });
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, keys: [], reason: 'ERR_SECRETS_NOT_DECLARED' }));
       const bucket = getSecretBucket(pid, false);
       return Promise.resolve({ ok: true, keys: bucket ? Array.from(bucket.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : [], persistence: defaultPersistence, reason: null });
     },
@@ -687,32 +727,32 @@ function createTestHost({
       const safeInit = init && typeof init === 'object' ? { ...init } : {};
       if (safeInit.secretHeaders && typeof safeInit.secretHeaders === 'object') {
         const binding = secretsBindings.get(pluginId);
-        if (!binding) return Promise.resolve({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' });
+        if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
         const bucket = getSecretBucket(pluginId, false);
         const res = resolveSecretHeaders(safeInit.secretHeaders, (secretKey) => {
           if (!bucket || !bucket.has(secretKey)) return { ok: false, reason: `ERR_SECRET_NOT_FOUND:${secretKey}` };
           return { ok: true, value: bucket.get(secretKey) };
         });
-        if (!res.ok) return Promise.resolve({ ok: false, reason: res.reason });
+        if (!res.ok) return Promise.resolve(withTestDiagnostic({ ok: false, reason: res.reason }));
         safeInit.headers = { ...(safeInit.headers || {}), ...res.headers };
       }
       if (typeof netHandler === 'function') {
-        return Promise.resolve(netHandler(pluginId, url, safeInit));
+        return Promise.resolve(netHandler(pluginId, url, safeInit)).then(withTestDiagnostic);
       }
-      return Promise.resolve({ ok: false, reason: 'ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED' });
+      return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED' }));
     },
     resolveNetPort: (pid, target) => {
       const binding = netBindings.get(pid);
       const auth = authorizePluginPortTarget(binding, target);
-      if (!auth.ok) return Promise.resolve({ ok: false, target: String(target || ''), reason: auth.reason });
+      if (!auth.ok) return Promise.resolve(withTestDiagnostic({ ok: false, target: String(target || ''), reason: auth.reason }));
       if (effectiveSurface === 'remote-web' && !hasLiveRemoteBridge) {
-        return Promise.resolve({ ok: false, target: auth.target, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+        return Promise.resolve(withTestDiagnostic({ ok: false, target: auth.target, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
       }
       const key = `${auth.pluginId}\0${auth.target}`;
       let lease = portLeaseStore.get(key);
       if (!lease) {
         if (effectiveSurface === 'remote-web') {
-          return Promise.resolve({ ok: false, target: auth.target, reason: 'ERR_PORT_LEASE_NOT_FOUND' });
+          return Promise.resolve(withTestDiagnostic({ ok: false, target: auth.target, reason: 'ERR_PORT_LEASE_NOT_FOUND' }));
         }
         const port = mockPortSeq++;
         lease = {
@@ -731,11 +771,11 @@ function createTestHost({
     },
     allocateNetPort: (pid, target, opts = {}) => {
       if (effectiveSurface === 'remote-web') {
-        return Promise.resolve({ ok: false, target: String(target || ''), reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' });
+        return Promise.resolve(withTestDiagnostic({ ok: false, target: String(target || ''), reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
       }
       const binding = netBindings.get(pid);
       const auth = authorizePluginPortTarget(binding, target);
-      if (!auth.ok) return Promise.resolve({ ok: false, target: String(target || ''), reason: auth.reason });
+      if (!auth.ok) return Promise.resolve(withTestDiagnostic({ ok: false, target: String(target || ''), reason: auth.reason }));
       const key = `${auth.pluginId}\0${auth.target}`;
       let lease = portLeaseStore.get(key);
       if (!lease || (opts && opts.forceRotate)) {
@@ -756,21 +796,29 @@ function createTestHost({
     },
     releaseNetPort: (pid, target) => {
       if (effectiveSurface === 'remote-web') {
-        return Promise.resolve({ ok: false, target: String(target || ''), released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' });
+        return Promise.resolve(
+          withTestDiagnostic({ ok: false, target: String(target || ''), released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' })
+        );
       }
       const binding = netBindings.get(pid);
       const auth = authorizePluginPortTarget(binding, target);
-      if (!auth.ok) return Promise.resolve({ ok: false, target: String(target || ''), released: false, reason: auth.reason });
+      if (!auth.ok) {
+        return Promise.resolve(withTestDiagnostic({ ok: false, target: String(target || ''), released: false, reason: auth.reason }));
+      }
       const released = portLeaseStore.delete(`${auth.pluginId}\0${auth.target}`);
       return Promise.resolve({ ok: true, pluginId: auth.pluginId, target: auth.target, released, reason: null });
     },
     listNetPorts: (pid) => {
       const binding = netBindings.get(pid);
       if (!binding || binding.allowLoopback !== true) {
-        return Promise.resolve({ ok: false, ports: Object.freeze([]), reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' });
+        return Promise.resolve(
+          withTestDiagnostic({ ok: false, ports: Object.freeze([]), reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' })
+        );
       }
       if (effectiveSurface === 'remote-web' && !hasLiveRemoteBridge) {
-        return Promise.resolve({ ok: false, ports: Object.freeze([]), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+        return Promise.resolve(
+          withTestDiagnostic({ ok: false, ports: Object.freeze([]), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' })
+        );
       }
       const ports = [];
       for (const lease of portLeaseStore.values()) {
@@ -814,17 +862,17 @@ function createTestHost({
           requestPluginUpdate: async (pid) => {
             if (typeof onPluginUpdateRequest === 'function') {
               const res = await onPluginUpdateRequest(pid);
-              return { ok: true, supported: true, applied: false, pluginId: pid, ...(res || {}) };
+              return withTestDiagnostic({ ok: true, supported: true, applied: false, pluginId: pid, ...(res || {}) });
             }
             const cur = pluginUpdatesStore.get(pid) || {};
-            return {
+            return withTestDiagnostic({
               ok: Boolean(cur.updateAvailable),
               supported: true,
               applied: Boolean(cur.updateAvailable),
               pluginId: pid,
               version: cur.latestVersion || pluginVersions.get(pid) || null,
               reason: cur.updateAvailable ? null : 'ERR_ALREADY_UP_TO_DATE',
-            };
+            });
           },
         }
       : {}),
@@ -877,8 +925,8 @@ function createTestHost({
       pluginId,
       displayName: manifest.displayName || pluginId,
       version: manifest.version || '1.0.0',
-      apiVersion: manifest.schemaVersion === 3 ? 3 : 2,
-      sourceSchemaVersion: manifest.schemaVersion || 3,
+      apiVersion: 3,
+      sourceSchemaVersion: 3,
       trustLevel: isTrusted ? 'trusted' : 'restricted',
       hasSettingsBridge: Boolean(manifest.settingsBridge && isTrusted),
       hasConfigBridge: Boolean(resolvedConfigScopes.length > 0),
@@ -890,7 +938,7 @@ function createTestHost({
 
     if (manifest.settingsBridge && isTrusted) {
       settingsBindings.set(pluginId, {
-        rejectSecrets: manifest.settingsBridge.rejectSecrets === true,
+        rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
       });
     }
     const secretsPerm = isTrusted && manifest.permissions && manifest.permissions.secrets ? manifest.permissions.secrets : null;

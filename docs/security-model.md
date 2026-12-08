@@ -21,7 +21,7 @@ Extenra classifies every addon into one of two explicit trust levels:
 ### 2. UI and Administrative Control Isolation
 - **Desktop Addon Manager**: Renders inside a closed Shadow DOM, validates genuine user interaction on administrative controls, strips plaintext bridge secrets from renderer state snapshots, and performs pairing-code clipboard copy exclusively in the Main Process.
 - **Remote Host Drawer**: Defaults to closed Shadow DOM across userscript and MV3 extension builds so page scripts cannot inspect bridge pairing inputs, while preserving unified multi-addon display through slotted light-DOM projections for non-sensitive cards.
-- **Addon UI & CSS**: Addon slots mount inside isolated Shadow DOM containers by default (`AddonManifest.v2`/`v3`) with escape-decoded CSS sanitization, strict `@`-rule allowlisting, and non-removable attribution badges on Tier-2 overlays.
+- **Addon UI & CSS**: Addon slots mount inside isolated Shadow DOM containers by default (`AddonManifest.v3`) with escape-decoded CSS sanitization, strict `@`-rule allowlisting, and non-removable attribution badges on Tier-2 overlays.
 
 ### 3. Integrity and Supply-Chain Guarantees
 - **Default-Deny SHA-256 Pinning**: Trusted plugins require exact SHA-256 digest matching against `trust-policy.json` before execution; modifying a trusted plugin bundle invalidates execution until re-approved via `extenra trust approve <pluginId>`.
@@ -36,7 +36,7 @@ Extenra classifies every addon into one of two explicit trust levels:
 - **Public HTTPS (`permissions.net.httpsHosts`) & Updaters**: Applies a strict pre-parse URL syntax gate, restricts targets to public FQDNs, omits browser credentials, validates every manual redirect hop (maximum 3 hops) while stripping sensitive headers across origins, and pre-resolves DNS on Desktop (including GitHub release installers and host/plugin updaters) to block private/loopback/link-local/IMDS and IPv4-embedded IPv6 ranges with pinned IP + TLS SNI connections.
 - **Local Loopback (`permissions.net.localLoopback`)**: Restricted to `trusted` plugins with explicit port allowlists, normalized to `127.0.0.1`, zero redirects, and host-owned dynamic approvals stored in reserved `host-preferences.json`.
 - **Structured Fail-Closed Diagnostics**: Host IPC and Remote Host Bridge error boundaries return closed allowlisted diagnostic codes and safe summaries without echoing raw internal exception text or unredacted upstream error strings.
-- **Declarative Config & Settings Bridges (`ctx.configBridge`, `ctx.settingsBridge`)**: Enforces named-scope path confinement, no-follow regular-file and hardlink guards, CAS concurrency checks, backup rotation, desktop-only raw corrupt recovery (never exposed over Remote Host Bridge), opt-in plaintext secret rejection (`settingsBridge.rejectSecrets: true`), and per-action read/write permission intersection.
+- **Declarative Config & Settings Bridges (`ctx.configBridge`, `ctx.settingsBridge`)**: Enforces named-scope path confinement, no-follow regular-file and hardlink guards, CAS concurrency checks, backup rotation, desktop-only raw corrupt recovery (never exposed over Remote Host Bridge), default-deny plaintext secret rejection (`settingsBridge.rejectSecrets` defaults to `true`), and per-action read/write permission intersection.
 
 ## Safe Deployment Guidelines
 

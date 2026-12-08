@@ -38,7 +38,6 @@ const { createPortalArbiter } = require('../../src/runtime/main/portal-arbiter')
 const { createPreloadRegistrar } = require('../../src/runtime/main/preload-registrar');
 const { validateSafeCssText, scopeCssToOwner, createStyleManager } = require('../../src/runtime/renderer/style-manager');
 const { createSlotManager } = require('../../src/runtime/renderer/slot-manager');
-const { createModalPortal } = require('../../src/runtime/renderer/modal-portal');
 const { isElementInsideIgnored } = require('../../src/runtime/renderer/ignore-guard');
 const { snapshotPluginBundleInMemory, loadVerifiedMainHookModule, readVerifiedRendererScript } = require('../../src/runtime/main/trust-verifier');
 const {
@@ -264,6 +263,8 @@ test('TC-V2-008a (S-1): CSP-safe two-phase staged-handle isolates hostToken from
       document: doc,
       window: win,
       crypto: globalThis.crypto,
+      TextEncoder,
+      TextDecoder,
       console,
       setTimeout,
       clearTimeout,
@@ -299,7 +300,7 @@ test('TC-V2-008a (S-1): CSP-safe two-phase staged-handle isolates hostToken from
         active: [
           {
             pluginId: 'evil-restricted',
-            manifest: { version: '2.0.0', sourceSchemaVersion: 2, uiSlots: [], isolation: {} },
+            manifest: { version: '2.0.0', sourceSchemaVersion: 3, uiSlots: [], isolation: {} },
             resolvedEntries: { rendererScript: evilScript },
             hasDocumentTransformSlot: false,
           },
@@ -333,7 +334,7 @@ test('TC-V2-008a (S-1): CSP-safe two-phase staged-handle isolates hostToken from
     const st = k.stagePluginHandle({ pluginId: 'p1', trustLevel: 'restricted', uiSlots: [] }, '0123456789abcdef0123456789abcdef');
     assert.equal(st.ok, true);
     const h = k.consumeStagedHandle(st.runNonce);
-    assert.equal(h.pluginId, 'p1');
+    assert.equal(h.meta.pluginId, 'p1');
     assert.throws(() => k.consumeStagedHandle(st.runNonce), /ERR_INVALID_OR_CONSUMED_RUN_NONCE/);
     const st2 = k.stagePluginHandle({ pluginId: 'p2', trustLevel: 'restricted', uiSlots: [] }, '0123456789abcdef0123456789abcdef');
     assert.equal(k.clearStagedHandle(st2.runNonce, '0123456789abcdef0123456789abcdef'), true);
@@ -634,7 +635,7 @@ test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge
     });
 
     const { doc, win } = createMockDocAndWin();
-    const sandbox = { document: doc, window: win, console, setTimeout, clearTimeout, Map, Set, Promise };
+    const sandbox = { document: doc, window: win, console, TextEncoder, TextDecoder, setTimeout, clearTimeout, Map, Set, Promise };
     sandbox.globalThis = sandbox;
     const vmCtx = vm.createContext(sandbox);
 
@@ -691,17 +692,12 @@ test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge
   }
 });
 
-test('TC-V2-008e (R-2, R-3, R-5, R-6): popover-in-dialog, mountSlot isConnected, <a>/<form> ignore-guard, ModalPortal guards & multi-ShadowRoot StyleManager', () => {
-  const { doc, win, anchorEl } = createMockDocAndWin();
+test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowRoot StyleManager (v5.0.0 without retired modal-portal)', () => {
+  const { doc, anchorEl } = createMockDocAndWin();
   const styleManager = createStyleManager(doc);
   const slotManager = createSlotManager(doc, {
     uiAnchors: { live: ['[data-testid="live-anchor"]'] },
     styleManager,
-  });
-  const portalClaims = [];
-  const modalPortal = createModalPortal(doc, win, {
-    styleManager,
-    onPortalClaimChange: (id, active) => portalClaims.push({ id, active }),
   });
 
   const restrictedMeta = {
@@ -710,7 +706,6 @@ test('TC-V2-008e (R-2, R-3, R-5, R-6): popover-in-dialog, mountSlot isConnected,
     uiSlots: [
       { slot: 'page-section', slotId: 'p-ui.sec', anchor: 'live', shadow: true },
       { slot: 'modal', slotId: 'p-ui.mod', shadow: true },
-      { slot: 'overlay', slotId: 'p-ui.pop', shadow: true },
     ],
     isolation: { noTranslate: true },
   };
@@ -735,102 +730,19 @@ test('TC-V2-008e (R-2, R-3, R-5, R-6): popover-in-dialog, mountSlot isConnected,
   assert.equal(isElementInsideIgnored(anchorNode), true);
   assert.equal(isElementInsideIgnored(formNode), true);
 
-  // R-6a: Restricted v2 plugin cannot downgrade shadow: true via { shadow: false }
-  const m1 = modalPortal.openModal(restrictedMeta, 'p-ui.mod', { shadow: false });
-  assert.ok(m1.element.children[0].shadowRoot, 'restricted modal must retain ShadowRoot');
-  assert.equal(m1.element.style.position, 'fixed', 'modal <dialog> must use fixed positioning');
-  assert.equal(
-    m1.element.style.top,
-    'max(env(titlebar-area-height, 36px), 36px)',
-    'modal <dialog> must offset top inset below titlebar instead of overriding marginTop'
-  );
-  assert.equal(m1.element.style.margin, 'auto', 'modal <dialog> must restore margin:auto to defeat app CSS resets');
-  assert.equal(m1.element.style.width, 'fit-content');
-  assert.equal(m1.element.style.height, 'fit-content');
-  const m2 = modalPortal.openModal(restrictedMeta, 'p-ui.mod');
-  assert.ok(m2.element.children[0].shadowRoot);
-
-  // R-6d (Ruling 1): Targeted slotId style injects into BOTH open modals and closing m1 leaves m2's <style> intact
+  // R-6d (Ruling 1): Multi-ShadowRoot registration injects into BOTH shadow roots and unregistering one leaves sibling intact
+  const h1 = createMockElement('div');
+  const sr1 = h1.attachShadow({ mode: 'open' });
+  const h2 = createMockElement('div');
+  const sr2 = h2.attachShadow({ mode: 'open' });
+  styleManager.registerShadowRoot('p-ui', 'p-ui.mod', sr1);
+  styleManager.registerShadowRoot('p-ui', 'p-ui.mod', sr2);
   styleManager.injectStyle(restrictedMeta, 'mod-css', '.btn { color: green; }', { slotId: 'p-ui.mod' });
-  const sr1 = m1.element.children[0].shadowRoot;
-  const sr2 = m2.element.children[0].shadowRoot;
   assert.equal(sr1.children.filter((c) => c.tagName === 'STYLE').length, 1);
   assert.equal(sr2.children.filter((c) => c.tagName === 'STYLE').length, 1);
-  m1.close();
-  assert.equal(sr2.children.filter((c) => c.tagName === 'STYLE').length, 1, 'sibling modal style must remain intact');
-
-  // R-2: Popover opened over open modal <dialog> mounts INSIDE that <dialog> (not doc.body)
-  const pop = modalPortal.openPopover(restrictedMeta, 'p-ui.pop', { shadow: false });
-  assert.equal(pop.element.parentNode, m2.element, 'popover must mount inside active modal <dialog>');
-  assert.ok(pop.element.shadowRoot, 'restricted popover must retain ShadowRoot');
-
-  // R-6c: Escape during IME composition (isComposing / keyCode 229 / defaultPrevented) is ignored
-  win.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
-  assert.equal(modalPortal.getStackSize(), 2);
-  win.dispatchEvent('keydown', { key: 'Escape', keyCode: 229 });
-  assert.equal(modalPortal.getStackSize(), 2);
-  win.dispatchEvent('keydown', { key: 'Escape', defaultPrevented: true });
-  assert.equal(modalPortal.getStackSize(), 2);
-
-  // R-6b: Programmatic hidePopover() & dlg.close() sync stack & release PortalArbiter
-  pop.element.hidePopover();
-  assert.equal(modalPortal.getStackSize(), 1);
-  m2.element.close();
-  assert.equal(modalPortal.getStackSize(), 0);
-  assert.equal(portalClaims[0].active, true);
-  assert.equal(portalClaims[portalClaims.length - 1].active, false);
-
-  // Audit F2: Closing parent modal <dialog> directly MUST cascade-close R-2 child popover,
-  // run pop.onClose, unregister child ShadowRoot, and release PortalArbiter once (no wedged stack!)
-  const claimsBeforeF2 = portalClaims.length;
-  let childPopClosed = 0;
-  const m3 = modalPortal.openModal(restrictedMeta, 'p-ui.mod');
-  const childPop = modalPortal.openPopover(restrictedMeta, 'p-ui.pop', {
-    onClose: () => {
-      childPopClosed++;
-    },
-  });
-  styleManager.injectStyle(restrictedMeta, 'pop-css', '.p { color: blue; }', { slotId: 'p-ui.pop' });
-  const childPopSr = childPop.element.shadowRoot;
-  assert.equal(childPopSr.children.filter((c) => c.tagName === 'STYLE').length, 1);
-  assert.equal(modalPortal.getStackSize(), 2);
-
-  m3.close();
-  assert.equal(modalPortal.getStackSize(), 0, 'F2: parent modal close must cascade-close child popover');
-  assert.equal(childPopClosed, 1, 'F2: child popover onClose must fire');
-  assert.equal(childPopSr.children.filter((c) => c.tagName === 'STYLE').length, 0, 'F2: child popover ShadowRoot must be unregistered');
-  const f2Claims = portalClaims.slice(claimsBeforeF2).map((c) => c.active);
-  assert.deepEqual(f2Claims, [true, false], 'F2: PortalArbiter must transition true -> false cleanly once');
-
-  // Audit F2 re-entrancy: closing parent modal when child popB.onClose closes sibling popA OR re-calls parent.close()
-  const claimsBeforeReent = portalClaims.length;
-  const mReent = modalPortal.openModal(restrictedMeta, 'p-ui.mod');
-  const popA = modalPortal.openPopover(restrictedMeta, 'p-ui.pop');
-  modalPortal.openPopover(restrictedMeta, 'p-ui.pop', {
-    onClose: () => {
-      popA.close();
-      mReent.close();
-    },
-  });
-  assert.equal(modalPortal.getStackSize(), 3);
-  assert.doesNotThrow(() => mReent.close());
-  assert.equal(modalPortal.getStackSize(), 0, 'F2 re-entrancy: stack must drain cleanly to 0');
-  assert.deepEqual(portalClaims.slice(claimsBeforeReent).map((c) => c.active), [true, false]);
-
-  // Audit NB-4: Popover opened inside child onClose() during parent modal teardown mounts onto doc.body (not dying <dialog>)
-  const mOuter = modalPortal.openModal(restrictedMeta, 'p-ui.mod');
-  let spawnedPop = null;
-  modalPortal.openPopover(restrictedMeta, 'p-ui.pop', {
-    onClose: () => {
-      spawnedPop = modalPortal.openPopover(restrictedMeta, 'p-ui.pop');
-    },
-  });
-  mOuter.close();
-  assert.ok(spawnedPop, 'NB-4: child onClose opened a new popover');
-  assert.equal(spawnedPop.element.parentNode, doc.body, 'NB-4: new popover must mount to doc.body, not dying <dialog>');
-  assert.equal(modalPortal.getStackSize(), 1);
-  spawnedPop.close();
-  assert.equal(modalPortal.getStackSize(), 0);
+  styleManager.unregisterShadowRoot('p-ui', 'p-ui.mod', sr1);
+  assert.equal(sr2.children.filter((c) => c.tagName === 'STYLE').length, 1, 'sibling shadow style must remain intact');
+  styleManager.unregisterShadowRoot('p-ui', 'p-ui.mod', sr2);
 });
 
 test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', () => {
@@ -941,7 +853,7 @@ test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runt
     fs.writeFileSync(
       path.join(addonsDir, 'trusted-unapproved.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'trusted-unapproved',
         displayName: 'Trusted Unapproved',
         version: '2.0.0',
@@ -977,7 +889,7 @@ test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runt
     assert.equal(archDoc.includes('main-world fallback'), false);
     assert.match(archDoc, /blocking `require\(\)` of/);
     assert.match(archDocKo, /`require\(\)` 호출을 차단/);
-    assert.match(tcDoc, /v2\.0\.0/);
+    assert.match(tcDoc, /v5\.0\.0/);
     assert.match(tcDoc, /TC-V2-008/);
     assert.match(readmeEn, /SECURITY\.md/);
     assert.match(readmeKo, /SECURITY\.ko\.md/);

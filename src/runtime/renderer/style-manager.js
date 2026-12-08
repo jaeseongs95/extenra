@@ -904,7 +904,7 @@ function createStyleManager(doc) {
       return firstEl;
     }
 
-    // Inject into document.head (for light DOM / global / v1 slots) AND sync to any open owner ShadowRoots
+    // Inject into document.head (for light DOM / global slots) AND sync to any open owner ShadowRoots
     const head = doc.head || doc.documentElement || doc.body;
     rec.headEl = upsertStyleElement(head, rec.headEl, pluginId, styleId, scope, finalCss);
     if (ownerShadows && scope === 'owner') {

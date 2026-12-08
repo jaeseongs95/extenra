@@ -196,7 +196,7 @@ function createCliApp({
       'Commands:',
       '  --status                               Read-only JSON status report',
       '  --doctor                               Read-only conflict & host integrity diagnostics',
-      '  --validate <manifest.json>             Validate an AddonManifest (v1 or v2) file',
+      '  --validate <manifest.json>             Validate an AddonManifest.v3 file',
       '  --register <manifest.json>             Validate & atomically register a manifest',
       '  --unregister <pluginId>                Unregister a plugin manifest',
       '  --install-github <url> [--ref <ref>]   Install & register an Extenra-compatible plugin from GitHub',
@@ -209,8 +209,8 @@ function createCliApp({
       '  trust-source remove-owner <owner>      Remove a trusted GitHub owner/org',
       '  trust-source add-repo <owner/repo> [--pubkey <pemFile>] [--require-sig] [--plugin-ids <a,b>]',
       '  trust-source remove-repo <owner/repo>  Remove a trusted GitHub repository entry',
-      '  --install [--replace-legacy] [--refresh-orig] Install single shared host bootstrap hook',
-      '  --upgrade [--replace-legacy] [--refresh-orig] Upgrade host bootstrap from prior version',
+      '  --install [--refresh-orig]             Install single shared host bootstrap hook',
+      '  --upgrade [--refresh-orig]             Upgrade host bootstrap from prior version',
       '  --reconcile [--handoff] [--relaunch]   Idempotently restore host after native app auto-update',
       '  --launch                               Reconcile while closed, then launch target host app',
       '  --rollback [--force]                   Restore original host bundle byte-identically',
@@ -457,7 +457,6 @@ function createCliApp({
         return out;
       }
       const out = lifecycle.upgradeHost(ctx, {
-        replaceLegacy: args.includes('--replace-legacy'),
         refreshOrig: args.includes('--refresh-orig'),
         hostVersion,
       });
@@ -468,7 +467,6 @@ function createCliApp({
 
     if (args.includes('--install')) {
       const out = lifecycle.installHost(ctx, {
-        replaceLegacy: args.includes('--replace-legacy'),
         refreshOrig: args.includes('--refresh-orig'),
         hostVersion,
       });

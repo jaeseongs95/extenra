@@ -238,7 +238,6 @@ function createElectronHostLifecyclePort({
     ctx,
     mode,
     {
-      replaceLegacy = false,
       refreshOrig = false,
       hostVersion = pkg.version,
       strictTrustPolicy = true,
@@ -382,8 +381,8 @@ function createElectronHostLifecyclePort({
       try {
         asar =
           mode === 'upgrade'
-            ? activeTransport.upgrade(paths, activeProfile, { replaceLegacy, refreshOrig })
-            : activeTransport.install(paths, activeProfile, { replaceLegacy, refreshOrig });
+            ? activeTransport.upgrade(paths, activeProfile, { refreshOrig })
+            : activeTransport.install(paths, activeProfile, { refreshOrig });
       } catch (err) {
         const compensated = compensateStaged();
         return {

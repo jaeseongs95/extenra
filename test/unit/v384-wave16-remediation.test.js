@@ -38,7 +38,7 @@ const { createUpdateManager } = require('../../src/runtime/main/update-manager')
 const { detectManifestPermissionExpansion, writeAtomicUtf8File } = require('../../src/runtime/main/github-addon-installer');
 const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
 const { createPluginStorageStore } = require('../../src/runtime/main/plugin-storage-store');
-const { normalizeManifestToV2 } = require('../../src/core/manifest-normalizer');
+const { normalizeManifest } = require('../../src/core/manifest-normalizer');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
@@ -218,11 +218,11 @@ test('TC-V384-MANIFEST-01: manifest-normalizer preserves isolation.storageNamesp
     isolation: { storageNamespace: 'shared-ns' },
     update: { github: 'owner/repo', channel: 'stable' },
   };
-  const normalizedSame = normalizeManifestToV2(JSON.parse(JSON.stringify(rawBase)));
+  const normalizedSame = normalizeManifest(JSON.parse(JSON.stringify(rawBase)));
   assert.equal(normalizedSame.permissions.storage.namespace, 'shared-ns');
   assert.deepEqual(detectManifestPermissionExpansion(rawBase, normalizedSame), { expanded: false, details: [] });
 
-  const prereleaseUpgrade = normalizeManifestToV2({
+  const prereleaseUpgrade = normalizeManifest({
     ...JSON.parse(JSON.stringify(rawBase)),
     update: { github: 'owner/repo', channel: 'prerelease' },
   });

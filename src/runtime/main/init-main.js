@@ -154,7 +154,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       hostProfileId: profile.id || null,
       compatibleHostProfiles: profile.compatibleHostProfiles || null,
       supportedCapabilities: profile.supportedCapabilities || null,
-      hostVersion: cfg.hostVersion || '3.0.0',
+      hostVersion: cfg.hostVersion || '5.0.0',
       strictTrustPolicy,
       forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [],
       fsPort,
@@ -291,7 +291,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '4.1.0',
+    hostVersion: cfg.hostVersion || '5.0.0',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -398,7 +398,7 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   const remoteBridgeServer = createRemoteBridgeServer({
     configPath: remoteBridgeConfigPath,
-    hostVersion: cfg.hostVersion || '3.3.1',
+    hostVersion: cfg.hostVersion || '5.0.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profileId: profile.id || null,
     remoteDistDir,
@@ -428,7 +428,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '4.1.0',
+    hostVersion: cfg.hostVersion || '5.0.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir,
@@ -462,7 +462,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     originResolver,
     profile,
     configScopes: cfg.configScopes || {},
-    hostVersion: cfg.hostVersion || '3.6.0',
+    hostVersion: cfg.hostVersion || '5.0.0',
     worldId,
     strictTrustPolicy,
     rendererExecTimeoutMs: cfg.rendererExecTimeoutMs || 10000,
@@ -520,11 +520,22 @@ function createHostRuntimeController(cfg, deps = {}) {
       const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
       const { validateRawUrlSyntax } = require('../../core/net-policy');
       const withFailDiag = (res, fallbackCode = 'ERR_INVALID_PAYLOAD') => {
-        if (!res || typeof res !== 'object' || res.ok !== false || res.diagnostic) return res;
-        return {
-          ...res,
-          diagnostic: normalizeHostDiagnostic(res.reason || fallbackCode, { fallbackCode }),
-        };
+        if (!res || typeof res !== 'object') return res;
+        const needDiag = res.ok === false && !res.diagnostic;
+        const needRefreshDiag =
+          res.hostRefreshed === false &&
+          typeof res.hostRefreshReason === 'string' &&
+          res.hostRefreshReason.length > 0 &&
+          !res.hostRefreshDiagnostic;
+        if (!needDiag && !needRefreshDiag) return res;
+        const next = { ...res };
+        if (needDiag) {
+          next.diagnostic = normalizeHostDiagnostic(res.reason || fallbackCode, { fallbackCode });
+        }
+        if (needRefreshDiag) {
+          next.hostRefreshDiagnostic = normalizeHostDiagnostic(res.hostRefreshReason, { fallbackCode });
+        }
+        return next;
       };
       const handleIpcWithDiag = (channel, handler) => {
         ipcMain.handle(channel, (ev, payload) => {

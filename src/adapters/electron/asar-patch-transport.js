@@ -26,21 +26,19 @@ function createAsarPatchTransport() {
     diagnose(paths, profile) {
       return diagnoseAsarState(paths, profile);
     },
-    install(paths, profile, { replaceLegacy = false, refreshOrig = false } = {}) {
+    install(paths, profile, { refreshOrig = false } = {}) {
       return installAsarAddonHost(
         {
           ...paths,
-          ALLOW_REPLACE_LEGACY: Boolean(replaceLegacy),
           ALLOW_REFRESH_ORIG: Boolean(refreshOrig),
         },
         profile
       );
     },
-    upgrade(paths, profile, { replaceLegacy = false, refreshOrig = false } = {}) {
+    upgrade(paths, profile, { refreshOrig = false } = {}) {
       return upgradeAsarAddonHost(
         {
           ...paths,
-          ALLOW_REPLACE_LEGACY: Boolean(replaceLegacy),
           ALLOW_REFRESH_ORIG: Boolean(refreshOrig),
         },
         profile

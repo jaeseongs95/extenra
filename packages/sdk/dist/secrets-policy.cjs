@@ -28,15 +28,10 @@ const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCode
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _TextEncoder = typeof TextEncoder === 'function' ? TextEncoder : null;
-const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(_TextEncoder.prototype.encode) : null;
-const _sharedTextEncoder = _TextEncoder ? new _TextEncoder() : null;
-const _TypedArrayProto = typeof Uint8Array === 'function' ? Object.getPrototypeOf(Uint8Array.prototype) : null;
-const _typedArrayLenDesc = _TypedArrayProto ? Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length') : null;
-const _getTypedArrayLength =
-  _typedArrayLenDesc && typeof _typedArrayLenDesc.get === 'function'
-    ? Function.prototype.call.bind(_typedArrayLenDesc.get)
-    : null;
+const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
+const _sharedTextEncoder = new TextEncoder();
+const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
@@ -285,23 +280,7 @@ function findPlaintextSecretInObject(data, options) {
  */
 function utf8ByteLength(str) {
   const s = _String(str || '');
-  if (_sharedTextEncoder && _TextEncoderEncode && _getTypedArrayLength) {
-    return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
-  }
-  if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
-    return Buffer.byteLength(s, 'utf8');
-  }
-  let bytes = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const code = _StringCharCodeAt(s, i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i += 1;
-    } else bytes += 3;
-  }
-  return bytes;
+  return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
 /**

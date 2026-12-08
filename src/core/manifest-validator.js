@@ -1,30 +1,24 @@
 'use strict';
 
 /**
- * Runtime- & vendor-neutral AddonManifest v1/v2 validator backed by precompiled
- * zero-dependency standalone JSON Schema validators, injected `FileSystemPort`
- * realpath confinement, compatibility checks (hostProfile, minHostVersion),
- * Default-Deny trust metadata (`strictTrustPolicy = true`), and v2 normalization.
+ * Runtime- & vendor-neutral `AddonManifest.v3` validator backed by a zero-dependency
+ * JSON Schema validator, injected `FileSystemPort` realpath confinement, compatibility
+ * checks (hostProfile, minHostVersion), Default-Deny trust metadata, and v3 normalization.
  *
  * ZERO direct `node:fs`, `node:path`, `node:os`, `node:child_process`, vendor,
  * or runtime `ajv` imports (SOLID DIP — TC-001 / TC-023 / 0-dep AST gate).
  */
 
-const MANIFEST_SCHEMA_V1 = require('../../schemas/addon-manifest.v1.schema.json');
-const MANIFEST_SCHEMA_V2 = require('../../schemas/addon-manifest.v2.schema.json');
 const MANIFEST_SCHEMA_V3 = require('../../schemas/addon-manifest.v3.schema.json');
 const { compileSchemaValidator } = require('./json-schema-validator');
-const defaultValidateV1 = compileSchemaValidator(MANIFEST_SCHEMA_V1);
-const defaultValidateV2 = compileSchemaValidator(MANIFEST_SCHEMA_V2);
 const defaultValidateV3 = compileSchemaValidator(MANIFEST_SCHEMA_V3);
 const { assertFileSystemPort } = require('./fs-port');
-const { normalizeManifestToV2 } = require('./manifest-normalizer');
+const { normalizeManifest } = require('./manifest-normalizer');
 const { getPrivilegedRequirements } = require('./trust-policy-port');
 const { validateNetPermissions } = require('./net-policy');
 const { validateServicePermissions } = require('./service-bus-policy');
 const { validateSecretsPermissions } = require('./secrets-policy');
 
-const MANIFEST_SCHEMA = MANIFEST_SCHEMA_V1;
 const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'trust-policy.json',
@@ -301,11 +295,7 @@ function resolveConfinedScriptPath(
  */
 function createManifestValidator({ validators = null, fsPort = null } = {}) {
   const defaultFsPort = fsPort ? assertFileSystemPort(fsPort) : null;
-  const compiled = {
-    1: (validators && validators[1]) || defaultValidateV1,
-    2: (validators && validators[2]) || defaultValidateV2,
-    3: (validators && validators[3]) || defaultValidateV3,
-  };
+  const validateV3 = (validators && validators[3]) || defaultValidateV3;
 
   function validate(
     manifest,
@@ -317,7 +307,6 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       supportedCapabilities = null,
       forbiddenNetHosts = null,
       hostVersion = undefined,
-      strictTrustPolicy = true,
       fsPort: callFsPort = null,
     } = {}
   ) {
@@ -326,19 +315,17 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
     }
 
     const schemaVer = manifest.schemaVersion;
-    const validateSchema =
-      schemaVer === 1 ? compiled[1] : schemaVer === 2 ? compiled[2] : schemaVer === 3 ? compiled[3] : null;
-    if (!validateSchema) {
+    if (schemaVer !== 3) {
       return {
         ok: false,
         reason: 'ERR_MANIFEST_SCHEMA_INVALID',
-        errors: [`/schemaVersion must be 1, 2, or 3 (got ${String(schemaVer)})`],
+        errors: [`/schemaVersion must be 3 (got ${String(schemaVer)})`],
       };
     }
 
-    const schemaOk = validateSchema(manifest);
+    const schemaOk = validateV3(manifest);
     if (!schemaOk) {
-      const errors = (validateSchema.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
+      const errors = (validateV3.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
       return { ok: false, reason: 'ERR_MANIFEST_SCHEMA_INVALID', errors };
     }
 
@@ -538,27 +525,15 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       }
     }
 
-    // Declarative trust validation (v2/v3 Default-Deny):
-    // - `strictTrustPolicy` defaults to `true`.
-    // - Omitting `trustLevel` under strict mode defaults to `restricted`, blocking `mainHook`,
-    //   `document-transform`, `settingsBridge`, `configBridge`, and `net.localLoopback`.
+    // Declarative trust validation (v3 Default-Deny):
+    // - Omitting `trustLevel` always defaults to `restricted`, blocking `mainHook`,
+    //   `document-transform`, `settingsBridge`, `configBridge`, `net.localLoopback`,
+    //   `host.*` services, and `permissions.secrets`.
     // - Declaring `trustLevel: "trusted"` passes static manifest validation with `requiresTrustApproval: true`;
     //   actual runtime execution STILL requires host `trust-policy.json` SHA-256 pinning (TrustPolicyPort / TrustVerifier).
     const declaredTrust = manifest.trustLevel || null;
     const reqs = getPrivilegedRequirements(manifest);
-    const effectiveTrustLevel =
-      declaredTrust ||
-      (strictTrustPolicy
-        ? 'restricted'
-        : reqs.hasMainHook ||
-            reqs.hasDocumentTransform ||
-            reqs.hasSettingsBridge ||
-            reqs.hasConfigBridge ||
-            reqs.hasLocalLoopback ||
-            reqs.hasHostServiceProvide ||
-            reqs.hasSecrets
-          ? 'trusted'
-          : 'restricted');
+    const effectiveTrustLevel = declaredTrust || 'restricted';
     if (effectiveTrustLevel === 'restricted') {
       if (caps.has('mainHook')) {
         return {
@@ -671,7 +646,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       resolvedEntries.mainHookScript = res.resolvedPath;
     }
 
-    const normalizedManifest = normalizeManifestToV2(manifest);
+    const normalizedManifest = normalizeManifest(manifest);
 
     return {
       ok: true,
@@ -699,7 +674,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
 const defaultValidator = createManifestValidator();
 
 /**
- * Validates a raw v1/v2/v3 addon manifest and returns either a normalized result or a structured rejection reason.
+ * Validates a raw `AddonManifest.v3` object and returns either a normalized result or a structured rejection reason.
  *
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown>} [opts={}]
@@ -710,9 +685,6 @@ function validateAddonManifest(manifest, opts = {}) {
 }
 
 module.exports = {
-  MANIFEST_SCHEMA,
-  MANIFEST_SCHEMA_V1,
-  MANIFEST_SCHEMA_V2,
   MANIFEST_SCHEMA_V3,
   FORBIDDEN_IDS,
   RESERVED_SETTINGS_BRIDGE_FILES,

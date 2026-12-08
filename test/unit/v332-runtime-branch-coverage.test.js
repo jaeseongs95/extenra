@@ -10,7 +10,7 @@ const Module = require('node:module');
 const { execFileSync } = require('node:child_process');
 
 const { buildHubToDir } = require('../../scripts/build-hub');
-const { buildGeneratedValidators, buildDistRuntime, verifyZeroDepTree } = require('../../scripts/build-runtime');
+const { buildDistRuntime, verifyZeroDepTree } = require('../../scripts/build-runtime');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { bootRemoteWebHost } = require('../../src/adapters/remote-web/remote-bootstrap');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
@@ -186,10 +186,8 @@ test('TC-BR-01: build-hub and build-runtime build deterministic zero-dep artifac
     assert.equal(hubRes.ok, true);
     assert.deepEqual(hubRes.files, ['hub-manifest.json', 'hub.js', 'index.html']);
 
-    const genDir = path.join(tmpDir, 'generated');
     const distDir = path.join(tmpDir, 'dist-runtime');
-    buildGeneratedValidators(genDir);
-    const manifest = buildDistRuntime(distDir, genDir);
+    const manifest = buildDistRuntime(distDir);
     assert.equal(manifest.schemaVersion, 1);
     assert.ok(manifest.fileCount > 20);
     const astCheck = verifyZeroDepTree(distDir);
@@ -560,14 +558,14 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
   await new Promise((r) => setTimeout(r, 20));
   clickSel('[data-ah-action="rebuild-bundle"]');
   await new Promise((r) => setTimeout(r, 20));
-  for (const act of ['copy-command', 'copy-userscript-path', 'copy-serve-command', 'copy-extension-path', 'copy-bookmarklet']) {
+  for (const act of ['copy-command', 'copy-userscript-path', 'copy-serve-command', 'copy-extension-path']) {
     clickSel(`[data-ah-action="${act}"]`);
     await new Promise((r) => setTimeout(r, 10));
   }
   assert.ok(calls.config >= 2);
   assert.equal(calls.rotate, 1);
   assert.equal(calls.rebuild, 1);
-  assert.ok(copied.length >= 5);
+  assert.ok(copied.length >= 4);
   ui.dispose();
 
   // 2. toast-manager: toast, confirm, prompt, cancel, dispose

@@ -5,33 +5,7 @@ const assert = require('node:assert/strict');
 const Ajv = require('ajv');
 
 const { compileSchemaValidator, deepEqual } = require('../../src/core/json-schema-validator');
-const V1_SCHEMA = require('../../schemas/addon-manifest.v1.schema.json');
-const V2_SCHEMA = require('../../schemas/addon-manifest.v2.schema.json');
 const V3_SCHEMA = require('../../schemas/addon-manifest.v3.schema.json');
-
-function validV1Base() {
-  return {
-    schemaVersion: 1,
-    pluginId: 'parity-v1',
-    displayName: 'Parity V1',
-    version: '1.0.0',
-    capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
-    isolation: { noTranslate: true, i18nSelfManaged: true },
-  };
-}
-
-function validV2Base() {
-  return {
-    schemaVersion: 2,
-    pluginId: 'parity-v2',
-    displayName: 'Parity V2',
-    version: '2.0.0',
-    capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js', mainHookScript: null },
-    isolation: { noTranslate: true, i18nSelfManaged: true },
-  };
-}
 
 function validV3Base() {
   return {
@@ -51,40 +25,33 @@ function validV3Base() {
   };
 }
 
-test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest v1, v2, and v3 cases', () => {
+test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v3 cases', () => {
   const suites = [
     {
-      name: 'v1',
-      schema: V1_SCHEMA,
+      name: 'v3',
+      schema: V3_SCHEMA,
       cases: [
-        ['valid baseline', validV1Base(), true],
-        ['missing required displayName', { ...validV1Base(), displayName: undefined }, false],
-        ['extra root property', { ...validV1Base(), rogue: true }, false],
-        ['wrong schemaVersion const', { ...validV1Base(), schemaVersion: 2 }, false],
-        ['invalid pluginId pattern', { ...validV1Base(), pluginId: 'BAD_ID!' }, false],
-        ['duplicate capabilities uniqueItems', { ...validV1Base(), capabilities: ['renderer', 'renderer'] }, false],
-        ['empty capabilities minItems', { ...validV1Base(), capabilities: [] }, false],
-        ['unknown capability enum', { ...validV1Base(), capabilities: ['unknown'] }, false],
-        ['loadOrder below minimum', { ...validV1Base(), loadOrder: -1 }, false],
-        ['loadOrder above maximum', { ...validV1Base(), loadOrder: 1001 }, false],
-        ['loadOrder non-integer float', { ...validV1Base(), loadOrder: 10.5 }, false],
-        ['displayName empty minLength', { ...validV1Base(), displayName: '' }, false],
-        ['displayName too long maxLength', { ...validV1Base(), displayName: 'a'.repeat(121) }, false],
-        ['displayName 120 astral emoji code points', { ...validV1Base(), displayName: '😀'.repeat(120) }, true],
-        ['displayName 121 astral emoji code points', { ...validV1Base(), displayName: '😀'.repeat(121) }, false],
-        ['nullable entry script', { ...validV1Base(), entry: { rendererScript: null } }, true],
+        ['valid baseline with oneOf localLoopback', validV3Base(), true],
+        ['missing required displayName', { ...validV3Base(), displayName: undefined }, false],
+        ['extra root property', { ...validV3Base(), rogue: true }, false],
+        ['wrong schemaVersion const', { ...validV3Base(), schemaVersion: 2 }, false],
+        ['invalid pluginId pattern', { ...validV3Base(), pluginId: 'BAD_ID!' }, false],
+        ['duplicate capabilities uniqueItems', { ...validV3Base(), capabilities: ['renderer', 'renderer'] }, false],
+        ['empty capabilities minItems', { ...validV3Base(), capabilities: [] }, false],
+        ['unknown capability enum', { ...validV3Base(), capabilities: ['unknown'] }, false],
+        ['loadOrder below minimum', { ...validV3Base(), loadOrder: -1 }, false],
+        ['loadOrder above maximum', { ...validV3Base(), loadOrder: 1001 }, false],
+        ['loadOrder non-integer float', { ...validV3Base(), loadOrder: 10.5 }, false],
+        ['displayName empty minLength', { ...validV3Base(), displayName: '' }, false],
+        ['displayName too long maxLength', { ...validV3Base(), displayName: 'a'.repeat(121) }, false],
+        ['displayName 120 astral emoji code points', { ...validV3Base(), displayName: '😀'.repeat(120) }, true],
+        ['displayName 121 astral emoji code points', { ...validV3Base(), displayName: '😀'.repeat(121) }, false],
+        ['nullable entry script', { ...validV3Base(), entry: { rendererScript: null } }, true],
         ['invalid non-object root', ['not-an-object'], false],
-      ],
-    },
-    {
-      name: 'v2',
-      schema: V2_SCHEMA,
-      cases: [
-        ['valid baseline', validV2Base(), true],
         [
           'valid configBridge + integrity',
           {
-            ...validV2Base(),
+            ...validV3Base(),
             integrity: { rendererSha256: 'a'.repeat(64), mainHookBundleSha256: null },
             configBridge: { scopes: [{ scopeId: 'host:prefs', access: 'rw', maxBytes: 4096 }] },
           },
@@ -92,21 +59,14 @@ test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest v
         ],
         [
           'invalid integrity hash pattern',
-          { ...validV2Base(), integrity: { rendererSha256: 'not-hex' } },
+          { ...validV3Base(), integrity: { rendererSha256: 'not-hex' } },
           false,
         ],
         [
           'invalid configBridge scope access enum',
-          { ...validV2Base(), configBridge: { scopes: [{ scopeId: 'host:prefs', access: 'admin' }] } },
+          { ...validV3Base(), configBridge: { scopes: [{ scopeId: 'host:prefs', access: 'admin' }] } },
           false,
         ],
-      ],
-    },
-    {
-      name: 'v3',
-      schema: V3_SCHEMA,
-      cases: [
-        ['valid baseline with oneOf localLoopback', validV3Base(), true],
         [
           'invalid oneOf localLoopback port out of range',
           { ...validV3Base(), permissions: { net: { localLoopback: [80] } } },

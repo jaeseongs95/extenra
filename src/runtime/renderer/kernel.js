@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * Isolated World 998 Renderer Kernel (v2.0.0 — T-A Option A1 + T-B Option B2).
+ * Isolated World 998 Renderer Kernel (v5.0.0 — AddonManifest.v3 only).
  *
  * - Claims `window.__addonHostBootstrap.claim(cfg.claimNonce)` ONCE per document generation.
- * - Composes modular `ignore-guard`, `style-manager`, `slot-manager`, `modal-portal`,
- *   `region-observer`, and `settings-tab-coordinator`.
- * - Provides each plugin an isolated, capability-scoped `addonHost` API handle with
+ * - Composes modular `ignore-guard`, `style-manager`, `slot-manager`, `surface-geometry`,
+ *   `placement-engine`, `region-observer`, `settings-tab-coordinator`, and `context-v3`.
+ * - Provides each plugin an isolated, capability-scoped `AddonContextV3` handle with
  *   deterministic `dispose()` cleanup.
  */
 
@@ -15,7 +15,6 @@ const { createStyleManager } = require('./style-manager');
 const { createSlotManager } = require('./slot-manager');
 const { createSurfaceGeometry } = require('./surface-geometry');
 const { createPlacementEngine } = require('./placement-engine');
-const { createModalPortal } = require('./modal-portal');
 const { createRegionObserver } = require('./region-observer');
 const { createSettingsTabCoordinator } = require('./settings-tab-coordinator');
 const { createThemeAndI18n } = require('./theme-i18n');
@@ -27,7 +26,6 @@ const { createStatusItemRegistry } = require('./status-item-registry');
 const { createSectionActionRegistry } = require('./section-action-registry');
 const { createSettingsPageCoordinator } = require('./settings-page-coordinator');
 const { createAddonContextV3 } = require('./context-v3');
-const { createV2CompatAdapter } = require('./v2-compat-adapter');
 const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -258,8 +256,8 @@ function parseCommandShortcut(shortcut) {
 }
 
 /**
- * Creates the Isolated World 998 renderer kernel hosting UI portals, Shadow DOM isolation,
- * AddonContextV3/v2 adapters, event/service buses, and host settings UI.
+ * Creates the Isolated World 998 renderer kernel hosting UI overlays, Shadow DOM isolation,
+ * `AddonContextV3`, event/service buses, and host settings UI.
  *
  * @param {Document} [doc=globalThis.document]
  * @param {Window & typeof globalThis} [win=globalThis.window || globalThis]
@@ -269,7 +267,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let booted = false;
   let docGenId = 0;
   let hostProfileId = null;
-  let hostVersion = '3.5.0';
+  let hostVersion = '5.0.0';
   let hostSurface = 'desktop';
   let hostToken = null;
   let hostBridge = null;
@@ -280,7 +278,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let slotManager = null;
   let surfaceGeometry = null;
   let placementEngine = null;
-  let modalPortal = null;
   let regionObserver = null;
   let settingsTabs = null;
   let themeAndI18n = null;
@@ -419,12 +416,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         } catch (_e) {}
       }
     };
-    modalPortal = createModalPortal(doc, win, {
-      extraNoTranslateAttributes,
-      styleManager,
-      surfaceGeometry,
-      onPortalClaimChange,
-    });
     regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
     settingsTabs = createSettingsTabCoordinator();
     themeAndI18n = createThemeAndI18n(doc, win, {
@@ -562,7 +553,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       if (slotManager) slotManager.disposePluginSlots(pluginId);
       if (styleManager) styleManager.disposePluginStyles(pluginId);
-      if (modalPortal) modalPortal.disposePluginPortals(pluginId);
       if (regionObserver) regionObserver.disposePluginObservers(pluginId);
       if (settingsTabs) settingsTabs.disposePluginTabs(pluginId);
       if (toastManager) toastManager.disposePlugin(pluginId);
@@ -780,48 +770,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return _ReflectApply(a.run, undefined, args);
     };
 
-    function cloneWithMissingDiagnostics(res, includeHostRefresh = false) {
-      const needsDiag = res.ok === false && (!_ObjectHasOwn(res, 'diagnostic') || !res.diagnostic);
-      const needsRefreshDiag =
-        includeHostRefresh &&
-        res.ok === false &&
-        res.hostRefreshed === false &&
-        typeof res.hostRefreshReason === 'string' &&
-        res.hostRefreshReason.length > 0 &&
-        (!_ObjectHasOwn(res, 'hostRefreshDiagnostic') || !res.hostRefreshDiagnostic);
-      if (!needsDiag && !needsRefreshDiag) {
-        return deepFreezeClone(res);
-      }
-      const enriched = {};
-      const keys = _ObjectKeys(res);
-      for (let i = 0; i < keys.length; i += 1) {
-        const k = keys[i];
-        const desc = _ObjectCreate(null);
-        desc.value = res[k];
-        desc.enumerable = true;
-        desc.writable = true;
-        desc.configurable = true;
-        _ObjectDefineProperty(enriched, k, desc);
-      }
-      if (needsDiag) {
-        const diagDesc = _ObjectCreate(null);
-        diagDesc.value = normalizeHostDiagnostic({ code: res.reason || res.hostRefreshReason });
-        diagDesc.enumerable = true;
-        diagDesc.writable = true;
-        diagDesc.configurable = true;
-        _ObjectDefineProperty(enriched, 'diagnostic', diagDesc);
-      }
-      if (needsRefreshDiag) {
-        const refDesc = _ObjectCreate(null);
-        refDesc.value = normalizeHostDiagnostic({ code: res.hostRefreshReason });
-        refDesc.enumerable = true;
-        refDesc.writable = true;
-        refDesc.configurable = true;
-        _ObjectDefineProperty(enriched, 'hostRefreshDiagnostic', refDesc);
-      }
-      return deepFreezeClone(enriched);
-    }
-
     const readConfigScope = (scopeId) => {
       assertActive();
       if (!hasConfigBridge) {
@@ -839,7 +787,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -909,7 +857,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -944,7 +892,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.refreshConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res, true);
+          return deepFreezeClone(res);
         }
         const diag = deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_REQUEST_FAILED' }));
         return _ObjectFreeze(
@@ -994,7 +942,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.invokeConfigAction(pluginId, scopeId, actionId, cleanPayload), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -1035,7 +983,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (guard.err) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -1066,7 +1014,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -1274,17 +1222,27 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           const frozen = deepFreezeClone(res.snapshot);
           return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
         }
-        const reason = res?.reason || 'ERR_SETTINGS_SAVE_FAILED';
-        const diag =
-          res && res.diagnostic && typeof res.diagnostic === 'object'
-            ? deepFreezeDiagnostic(res.diagnostic)
-            : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: reason }));
+        if (res && typeof res === 'object') {
+          const reason = _ObjectHasOwn(res, 'reason') && res.reason ? res.reason : 'ERR_SETTINGS_SAVE_FAILED';
+          const diag =
+            _ObjectHasOwn(res, 'diagnostic') && res.diagnostic && typeof res.diagnostic === 'object'
+              ? deepFreezeDiagnostic(res.diagnostic)
+              : null;
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              reason,
+              snapshot: null,
+              diagnostic: diag,
+            })
+          );
+        }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
-            reason,
+            reason: 'ERR_SETTINGS_SAVE_FAILED',
             snapshot: null,
-            diagnostic: diag,
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SETTINGS_SAVE_FAILED' })),
           })
         );
       });
@@ -1303,7 +1261,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       slotManager,
       surfaceGeometry,
       placementEngine,
-      modalPortal,
       regionObserver,
       themeAndI18n,
       toastManager,
@@ -1341,50 +1298,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 
-    if (pluginMeta.sourceSchemaVersion === 3 || pluginMeta.apiVersion === 3) {
-      return v3Context;
-    }
-
-    const handle = createV2CompatAdapter(v3Context, {
-      hostProfileId,
-      hasSettingsBridge,
-      hasConfigBridge,
-      configScopes: frozenConfigScopes,
-      mountSlot(slotId, opts) {
-        assertActive();
-        return slotManager.mountSlot(pluginMeta, slotId, opts);
-      },
-      unmountSlot(slotId) {
-        assertActive();
-        return slotManager.unmountSlot(pluginId, slotId);
-      },
-      openModal(slotId, opts) {
-        assertActive();
-        return modalPortal.openModal(pluginMeta, slotId, opts);
-      },
-      openPopover(slotId, opts) {
-        assertActive();
-        return modalPortal.openPopover(pluginMeta, slotId, opts);
-      },
-      observeRegion(selector, callback, opts) {
-        assertActive();
-        return regionObserver.observeRegion(pluginId, selector, callback, opts);
-      },
-      registerSettingsTab(tabId, opts) {
-        assertActive();
-        return settingsTabs.registerSettingsTab(pluginId, tabId, opts);
-      },
-      isElementInsideIgnored: isIgnoredFn,
-      getSettings: getSettingsFn,
-      onSettingsChange: onSettingsChangeFn,
-      saveSettings: saveSettingsFn,
-      readConfigScope,
-      writeConfigScope,
-      refreshConfigScope,
-      invokeConfigAction,
-    });
-
-    return handle;
+    return v3Context;
   }
 
   function stagePluginHandle(pluginMeta, token, initialSettingsSnapshot = null, initialStorageSnapshot = null) {

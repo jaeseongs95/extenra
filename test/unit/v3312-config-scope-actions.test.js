@@ -12,7 +12,6 @@ const { EventEmitter } = require('node:events');
 
 const {
   isSafeOAuthUrl,
-  redactErrorText,
   projectStateMap,
   normalizeScopeActionSpec,
   executeScopeAction,
@@ -57,15 +56,7 @@ test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects
   assert.equal(isSafeOAuthUrl(''), false);
   assert.equal(isSafeOAuthUrl(null), false);
 
-  // Fail-Closed error summary (Zero-Raw-Echo: raw secret-bearing text is never echoed)
-  assert.equal(redactErrorText(''), null);
-  const safeErrSummary = redactErrorText('Authorization: Bearer secretToken999 token=abc123');
-  assert.equal(typeof safeErrSummary, 'string');
-  assert.equal(safeErrSummary.includes('secretToken999'), false);
-  assert.equal(safeErrSummary.includes('abc123'), false);
-  assert.equal(safeErrSummary, 'Server reported a runtime error.');
-
-  // State map projection
+  // State map projection (canonical diagnostic without duplicate .error string)
   const projected = projectStateMap({
     isLoading: false,
     states: [
@@ -105,7 +96,6 @@ test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects
     toolCount: 2,
     hasAuthToken: true,
     needsAuth: false,
-    error: null,
     diagnostic: null,
   });
   assert.equal(projected.servers.test_server_mcp.status, 'MCP_SERVER_STATUS_ERROR');
@@ -113,7 +103,7 @@ test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects
   assert.equal(projected.servers.test_server_mcp.hasAuthToken, false);
   assert.equal(projected.servers.test_server_mcp.needsAuth, true);
   assert.equal(projected.servers.test_server_mcp.diagnostic && projected.servers.test_server_mcp.diagnostic.code, 'ERR_MCP_AUTH_REQUIRED');
-  assert.equal(projected.servers.test_server_mcp.error, projected.servers.test_server_mcp.diagnostic.safeSummary);
+  assert.equal(Object.hasOwn(projected.servers.test_server_mcp, 'error'), false);
   assert.equal(projected.servers.test_server_mcp.authUrl, undefined);
   assert.equal(projected.servers.hint_only_mcp.needsAuth, true);
   assert.equal(projected.servers.hint_only_mcp.diagnostic && projected.servers.hint_only_mcp.diagnostic.code, 'ERR_MCP_AUTH_REQUIRED');

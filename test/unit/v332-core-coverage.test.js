@@ -33,7 +33,7 @@ const {
   sanitizeBusPayload,
   validateServicePermissions,
 } = require('../../src/core/service-bus-policy');
-const { normalizeManifestToV2 } = require('../../src/core/manifest-normalizer');
+const { normalizeManifest } = require('../../src/core/manifest-normalizer');
 const {
   normalizeLoopbackTarget,
   validateNetPermissions,
@@ -327,8 +327,8 @@ test('TC-CORE-04: service-bus-policy, manifest-normalizer, net-policy, and manif
   assert.equal(badSvc.errors.length, 3);
 
   // manifest-normalizer
-  assert.throws(() => normalizeManifestToV2(null), /ERR_INVALID_MANIFEST_FOR_NORMALIZATION/);
-  const normV3 = normalizeManifestToV2({
+  assert.throws(() => normalizeManifest(null), /ERR_INVALID_MANIFEST_FOR_NORMALIZATION/);
+  const normV3 = normalizeManifest({
     schemaVersion: 3,
     pluginId: 'p1',
     permissions: { dom: { documentTransform: true, anchors: ['.x'] }, net: { httpsHosts: ['API.EXAMPLE.COM'], userApprovedHttps: true } },
@@ -346,16 +346,15 @@ test('TC-CORE-04: service-bus-policy, manifest-normalizer, net-policy, and manif
   assert.equal(validateNetPermissions({ httpsHosts: 'bad', userApprovedHttps: 'yes', localLoopback: 'bad' }).ok, false);
   assert.equal(validateNetPermissions({ localLoopback: [8080] }, { trustLevel: 'restricted' }).reason, 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN');
   assert.equal(validateNetPermissions({ localLoopback: [80] }, { trustLevel: 'trusted' }).ok, false);
-  assert.deepEqual(
-    sanitizeNetHeaders([
-      ['X-Custom', 'ok'],
-      ['Cookie', 'secret'],
-      ['X-Bad', 'val\r\ninject'],
-      ['Bad Name!', 'x'],
-      'not-pair',
-    ]),
-    { 'X-Custom': 'ok' }
-  );
+  const sanitizedArr = sanitizeNetHeaders([
+    ['X-Custom', 'ok'],
+    ['Cookie', 'secret'],
+    ['X-Bad', 'val\r\ninject'],
+    ['Bad Name!', 'x'],
+    'not-pair',
+  ]);
+  assert.equal(Object.getPrototypeOf(sanitizedArr), null);
+  assert.deepEqual({ ...sanitizedArr }, { 'X-Custom': 'ok' });
   assert.equal(evaluateNetRequest('').reason, 'ERR_NET_INVALID_URL');
   assert.equal(evaluateNetRequest('not a url').reason, 'ERR_NET_INVALID_URL');
   assert.equal(evaluateNetRequest('https://user:pass@api.example.com').reason, 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN');

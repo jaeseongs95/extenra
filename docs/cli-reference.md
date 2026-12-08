@@ -2,7 +2,7 @@
 
 [한국어](cli-reference.ko.md) · [Documentation Index](guide.md)
 
-This reference is the single source of truth for the `extenra` (`addon-host`, `antigravity-addons`) host CLI and the `@extenra/sdk` (`extenra-addon`, `ag-addon`) developer CLI.
+This reference is the single source of truth for the `extenra` (`addon-host`) host CLI and the `@extenra/sdk` (`extenra-addon`, `ag-addon`) developer CLI.
 
 ## Host CLI (`extenra` / `addon-host`)
 
@@ -20,7 +20,7 @@ node bin/addon-host.js [options] <command>
 | --- | :---: | --- |
 | `--status` | No | Print a read-only JSON status report for the selected host profile |
 | `--doctor` | No | Run read-only host integrity, conflict, and trust policy diagnostics |
-| `--validate <manifest.json>` | No | Validate an `AddonManifest` (v1, v2, or v3) file against schema and policy rules |
+| `--validate <manifest.json>` | No | Validate an `AddonManifest.v3` file against schema and policy rules |
 | `--register <manifest.json>` | Yes | Validate and atomically register a plugin manifest in `addons.d/` |
 | `--unregister <pluginId>` | Yes | Remove a registered plugin manifest from `addons.d/` |
 | `--install-github <url> [--ref <ref>]` | Yes | Download, verify against `trusted-sources.json` & release checksums/signatures, and register an Extenra-compatible repository |
@@ -33,8 +33,8 @@ node bin/addon-host.js [options] <command>
 | `trust-source remove-owner <owner>` | Yes | Remove a GitHub owner/org from `trusted-sources.json` |
 | `trust-source add-repo <owner/repo> [opts]` | Yes | Add a repository entry (`--pubkey <pem>`, `--require-sig`, `--plugin-ids <a,b>`) |
 | `trust-source remove-repo <owner/repo>` | Yes | Remove a repository entry from `trusted-sources.json` |
-| `--install [--replace-legacy] [--refresh-orig]` | Yes | Stage runtime artifacts and install the shared desktop host bootstrap hook |
-| `--upgrade [--replace-legacy] [--refresh-orig]` | Yes | Upgrade staged runtime artifacts and loader shim from an earlier version |
+| `--install [--refresh-orig]` | Yes | Stage runtime artifacts and install the shared desktop host bootstrap hook |
+| `--upgrade [--refresh-orig]` | Yes | Upgrade staged runtime artifacts and loader shim from an earlier version |
 | `--reconcile [--handoff] [--relaunch]` | Yes | Idempotently restore host bootstrap after a native desktop app update |
 | `--launch` | Yes | Run `--reconcile` while closed, then launch the target desktop app |
 | `--rollback [--force]` | Yes | Restore the original host `app.asar` byte-identically from backup |
@@ -52,7 +52,6 @@ node bin/addon-host.js [options] <command>
 | Option | Default | Applies To | Description |
 | --- | --- | --- | --- |
 | `--profile <alias\|path>` | `desktop` | All commands | Select built-in alias (`desktop`, `remote-web`) or custom `HostProfile` module path |
-| `--replace-legacy` | `false` | `--install`, `--upgrade` | Replace legacy unmanaged direct host patches during installation |
 | `--refresh-orig` | `false` | `--install`, `--upgrade` | Archive the prior `.orig` backup when a host updates its build hash under the same version |
 | `--force` | `false` | `--rollback` | Force rollback even if the patched `app.asar` hash differs from the recorded digest |
 | `--out-dir <path>` | Profile default | `--build-remote`, `--build-addon-userscript` | Target directory for Remote Web build outputs |
@@ -109,7 +108,7 @@ Under the active host profile data directory (for the default Antigravity profil
 | --- | --- | --- |
 | `ERR_TARGET_LOCKED_APP_RUNNING` | Desktop Lifecycle | Target desktop app holds a file lock on `app.asar` |
 | `ERR_ORIG_BUILD_MISMATCH` | Desktop Lifecycle | Host `app.asar` build hash changed under an existing version string |
-| `ERR_LEGACY_CONFLICT` | Desktop Lifecycle | Legacy unmanaged host patches detected without `--replace-legacy` |
+| `ERR_LEGACY_DIRECT_PATCH_DETECTED` | Desktop Lifecycle | Unmanaged direct host patches detected in `app.asar`; restore a clean host bundle before installing |
 | `ERR_TRUST_APPROVAL_REQUIRED` | Trust Policy | A `trusted` plugin has no matching SHA-256 pin in `trust-policy.json` |
 | `ERR_TRUST_POLICY_READ_FAILED` | Trust Policy | `trust-policy.json` is corrupt or unreadable |
 | `ERR_UNTRUSTED_ASSET_SOURCE` | Trusted Updates | Repository owner/repo is not permitted by `trusted-sources.json` |

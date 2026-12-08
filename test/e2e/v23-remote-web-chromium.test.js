@@ -150,14 +150,16 @@ test(
       fs.writeFileSync(
         path.join(p1Dir, 'renderer.js'),
         `
-        const slotEl = addonHost.mountSlot('rw-status-addon.bar');
+        const slotEl = addonHost.ui.mountCanvas('rw-status-addon.bar');
         const label = document.createElement('span');
         label.className = 'rw-label';
-        label.textContent = 'RW_STATUS_OK:' + addonHost.hostProfileId;
+        label.textContent = 'RW_STATUS_OK:' + addonHost.env.surface;
         slotEl.appendChild(label);
-        addonHost.injectStyle('rw-style', '.rw-label { color: rgb(20, 140, 60); } body { background: rgb(255, 0, 0) !important; }', { slotId: 'rw-status-addon.bar' });
-        addonHost.registerSettingsTab('rw-tab', {
-          label: 'RW Status Settings',
+        addonHost.ui.injectStyle('rw-style', '.rw-label { color: rgb(20, 140, 60); } body { background: rgb(255, 0, 0) !important; }', { slotId: 'rw-status-addon.bar' });
+        addonHost.ui.registerSettingsPage({
+          id: 'rw-tab',
+          title: 'RW Status Settings',
+          render() {},
         });
         `,
         'utf8'
@@ -165,7 +167,7 @@ test(
       fs.writeFileSync(
         path.join(addonsDir, 'rw-status-addon.json'),
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'rw-status-addon',
           displayName: 'RW Status Addon',
           version: '1.0.0',
@@ -184,19 +186,19 @@ test(
       const p2Dir = path.join(pluginsRootDir, 'rw-dual-settings');
       fs.mkdirSync(p2Dir, { recursive: true });
       const p2RendererSrc = `
-        const initial = addonHost.getSettings();
+        const initial = addonHost.settingsBridge.getSettings();
         document.documentElement.setAttribute('data-rw-init-theme', initial && initial.data ? String(initial.data.theme) : 'none');
-        addonHost.onSettingsChange((snap) => {
+        addonHost.settingsBridge.onSettingsChange((snap) => {
           document.documentElement.setAttribute('data-rw-live-theme', snap && snap.data ? String(snap.data.theme) : 'none');
         });
-        const slotEl = addonHost.mountSlot('rw-dual-settings.sidebar');
+        const slotEl = addonHost.ui.mountCanvas('rw-dual-settings.sidebar');
         if (slotEl) {
           slotEl.textContent = 'DUAL_RENDERER_OK:' + (initial && initial.data ? initial.data.theme : 'none');
         }
-        addonHost.registerAction('save-midnight', {
+        addonHost.ui.registerCommand('save-midnight', {
           label: 'Save Midnight',
           async run() {
-            const res = await addonHost.saveSettings({ theme: 'midnight', count: 42 });
+            const res = await addonHost.settingsBridge.saveSettings({ theme: 'midnight', count: 42 });
             document.documentElement.setAttribute('data-rw-save-ok', String(Boolean(res && res.ok)));
             return res;
           },
@@ -207,7 +209,7 @@ test(
       fs.writeFileSync(
         path.join(addonsDir, 'rw-dual-settings.json'),
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'rw-dual-settings',
           displayName: 'RW Dual Settings',
           version: '2.0.0',
@@ -251,7 +253,7 @@ test(
       assert.deepEqual(built.buildManifest.skippedMainHookPlugins, ['rw-dual-settings']);
       assert.equal(built.buildManifest.extension.manifestVersion, 3);
       assert.equal(built.buildManifest.extension.world, 'ISOLATED');
-      assert.equal(built.buildManifest.bookmarklet.emitted, false);
+      assert.equal('bookmarklet' in built.buildManifest, false);
       assert.equal(fs.existsSync(path.join(distRemoteDir, 'bookmarklet.txt')), false);
 
       const extManifestPath = path.join(distRemoteDir, 'extension', 'manifest.json');
@@ -528,7 +530,7 @@ app.whenReady().then(async () => {
       assert.equal(result.firstBoot.controllerExposed, false, 'W6-02: publicFacade must never return privileged controller');
       assert.equal(result.firstBoot.drawerShadowClosed, true, 'W6-04: Remote Web drawer must use closed Shadow DOM');
       assert.equal(result.firstBoot.profileId, 'antigravity-remote-web');
-      assert.equal(result.firstBoot.statusText, 'RW_STATUS_OK:antigravity-remote-web');
+      assert.equal(result.firstBoot.statusText, 'RW_STATUS_OK:remote-web');
       assert.equal(result.firstBoot.labelColor, 'rgb(20, 140, 60)');
       assert.equal(result.firstBoot.bodyBg, 'rgb(255, 255, 255)', 'ShadowRoot CSS isolation must protect document.body');
       assert.equal(result.firstBoot.blockedSyntheticOpen, true, 'Synthetic ev.isTrusted===false click must not open Remote Host drawer');
@@ -655,7 +657,7 @@ app.whenReady().then(async () => {
           // 1. Pre-boot modular registerAddon()
           const reg1 = rt.registerAddon({
             pluginMeta: {
-              schemaVersion: 2,
+              schemaVersion: 3,
               pluginId: 'u6-mobile-addon',
               displayName: 'Mobile Modular Addon',
               version: '1.0.0',
@@ -665,7 +667,7 @@ app.whenReady().then(async () => {
             },
             run(addonHost) {
               let count = 0;
-              addonHost.registerAction('ping-action', {
+              addonHost.ui.registerCommand('ping-action', {
                 label: 'Ping Mobile',
                 run() {
                   count += 1;
@@ -673,16 +675,14 @@ app.whenReady().then(async () => {
                   return { count };
                 },
               });
-              addonHost.registerSettingsTab('mobile-settings', {
-                label: 'Mobile Settings Modal',
-                onSelect() {
-                  const modal = addonHost.openModal('u6-mobile-addon.modal', { title: 'U6 Modal' });
-                  if (modal && modal.bodyEl) {
-                    const p = document.createElement('p');
-                    p.textContent = 'U6_MODAL_OPENED';
-                    modal.bodyEl.appendChild(p);
-                    document.documentElement.setAttribute('data-u6-modal-open', String(Boolean(modal.element && modal.element.open)));
-                  }
+              addonHost.ui.registerSettingsPage({
+                id: 'mobile-settings',
+                title: 'Mobile Settings Modal',
+                render(bodyEl, modal) {
+                  const p = document.createElement('p');
+                  p.textContent = 'U6_MODAL_OPENED';
+                  bodyEl.appendChild(p);
+                  document.documentElement.setAttribute('data-u6-modal-open', String(Boolean(modal && modal.element && modal.element.open)));
                 },
               });
             },
@@ -756,7 +756,7 @@ app.whenReady().then(async () => {
             const rt = globalThis.__addonHostRemoteRuntime;
             const reg2 = rt.registerAddon({
               pluginMeta: {
-                schemaVersion: 2,
+                schemaVersion: 3,
                 pluginId: 'u6-late-addon',
                 displayName: 'Late Dynamic Addon',
                 version: '1.0.0',
@@ -858,7 +858,7 @@ test(
         fs.writeFileSync(
           manifestPath,
           JSON.stringify({
-            schemaVersion: 2,
+            schemaVersion: 3,
             pluginId,
             displayName,
             version: '1.0.0',
@@ -877,24 +877,22 @@ test(
         fs.writeFileSync(
           path.join(dir, 'renderer.js'),
           `let actCount = 0;
-addonHost.registerAction('act', {
+addonHost.ui.registerCommand('act', {
   label: '${displayName} Action',
   run() {
     actCount += 1;
     document.documentElement.setAttribute('data-${attrPrefix}-act', String(actCount));
   },
 });
-addonHost.registerSettingsTab('prefs', {
-  label: '${displayName} Settings',
-  onSelect() {
-    const m = addonHost.openModal('${pluginId}.modal', { title: '${displayName}' });
-    if (m && m.bodyEl) {
-      const p = document.createElement('p');
-      p.textContent = '${attrPrefix}_MODAL';
-      m.bodyEl.appendChild(p);
-      document.documentElement.setAttribute('data-${attrPrefix}-modal', String(Boolean(m.element && m.element.open)));
-      m.close();
-    }
+addonHost.ui.registerSettingsPage({
+  id: 'prefs',
+  title: '${displayName} Settings',
+  render(bodyEl, m) {
+    const p = document.createElement('p');
+    p.textContent = '${attrPrefix}_MODAL';
+    bodyEl.appendChild(p);
+    document.documentElement.setAttribute('data-${attrPrefix}-modal', String(Boolean(m && m.element && m.element.open)));
+    if (m && typeof m.close === 'function') m.close();
   },
 });
 document.documentElement.setAttribute('data-${attrPrefix}-mounted', 'yes');
@@ -1200,7 +1198,7 @@ app.whenReady().then(async () => {
         const rt = globalThis.__addonHostRemoteRuntime;
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 2,
+            schemaVersion: 3,
             pluginId: 'mobile-statusbar-demo',
             displayName: 'Mobile Statusbar',
             version: '1.0.0',
@@ -1209,7 +1207,7 @@ app.whenReady().then(async () => {
             uiSlots: [{ slot: 'status-bar', slotId: 'mobile-statusbar-demo.root', anchor: 'status-bar', shadow: true }],
           },
           run(addonHost) {
-            const root = addonHost.mountSlot('mobile-statusbar-demo.root');
+            const root = addonHost.ui.mountCanvas('mobile-statusbar-demo.root');
             if (root) {
               const card = document.createElement('div');
               card.id = 'mob-sb-widget';
@@ -1218,13 +1216,13 @@ app.whenReady().then(async () => {
               root.appendChild(card);
             }
             for (const act of ['settings', 'quota', 'refresh', 'compact', 'update']) {
-              addonHost.registerAction('sb-' + act, { label: 'Statusbar: ' + act, run() {} });
+              addonHost.ui.registerCommand('sb-' + act, { label: 'Statusbar: ' + act, run() {} });
             }
           },
         });
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 2,
+            schemaVersion: 3,
             pluginId: 'mobile-mcp-demo',
             displayName: 'Antigravity MCP Manager',
             version: '4.6.4',
@@ -1232,13 +1230,13 @@ app.whenReady().then(async () => {
             capabilities: ['renderer'],
           },
           run(addonHost) {
-            addonHost.registerAction('mcp-open', { label: 'MCP: Settings', run() {} });
-            addonHost.registerAction('mcp-sync', { label: 'MCP: Sync', run() {} });
+            addonHost.ui.registerCommand('mcp-open', { label: 'MCP: Settings', run() {} });
+            addonHost.ui.registerCommand('mcp-sync', { label: 'MCP: Sync', run() {} });
           },
         });
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 2,
+            schemaVersion: 3,
             pluginId: 'mobile-translator-demo',
             displayName: 'Antigravity KO Translator',
             version: '3.4.3',
@@ -1246,8 +1244,8 @@ app.whenReady().then(async () => {
             capabilities: ['renderer'],
           },
           run(addonHost) {
-            addonHost.registerAction('ko-toggle', { label: 'Translator: Toggle', run() {} });
-            addonHost.registerAction('ko-settings', { label: 'Translator: Settings', run() {} });
+            addonHost.ui.registerCommand('ko-toggle', { label: 'Translator: Toggle', run() {} });
+            addonHost.ui.registerCommand('ko-settings', { label: 'Translator: Settings', run() {} });
           },
         });
         const boot = await rt.bootRemoteWebHost();
@@ -1501,16 +1499,17 @@ app.whenReady().then(async () => {
         const rt = globalThis.__addonHostRemoteRuntime;
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 2,
+            schemaVersion: 3,
             pluginId: 'inline-sb-e2e',
             displayName: 'Inline Statusbar',
             version: '1.0.0',
             trustLevel: 'restricted',
             capabilities: ['renderer'],
+            permissions: { dom: { anchors: ['active-composer'] } },
             uiSlots: [{ slot: 'status-bar', slotId: 'inline-sb-e2e.root', anchor: 'active-composer', shadow: false }],
           },
           run(addonHost) {
-            const root = addonHost.mountSlot('inline-sb-e2e.root');
+            const root = addonHost.dom.mountSlot('inline-sb-e2e.root');
             if (root) {
               const bar = document.createElement('div');
               bar.id = 'inline-sb-card';

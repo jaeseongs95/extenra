@@ -23,7 +23,7 @@ flowchart LR
 
 - **업데이트 생존 데스크톱 런타임**: 무의존성 런타임을 콘텐츠 주소 기반 `runtime/<buildSha8>/` 경로에 스테이징하고 경량 로더 심(`< 4 KB`), 정확 크기 ASAR 패치, `--reconcile` 자동 복구를 제공합니다.
 - **크로스 디바이스 원격 웹 호스트**: 공개 HTTPS `@require` 모듈형 유저스크립트, 단일 파일 유저스크립트, LAN QR 전송(`--serve-remote`), 격리된 MV3 확장(`world: "ISOLATED"`)을 지원하며, 슬롯 기반 closed Shadow DOM 다중 샌드박스 드로어 공존을 제공합니다.
-- **API-First 3계층 UI (`AddonManifest.v3`)**: 선언적 상태바·패널·툴바 슬롯(Tier 1), 호스트 렌더링 선언적 모달·설정 폼(Tier 2), 보호된 Shadow DOM 표면(Tier 3)을 제공하며 v1/v2 매니페스트와 하위 호환됩니다.
+- **API-First 3계층 UI (`AddonManifest.v3`)**: 선언적 상태바·패널·툴바 슬롯(Tier 1), 호스트 렌더링 선언적 모달·설정 폼(Tier 2), 보호된 Shadow DOM 표면(Tier 3)을 단일 `AddonManifest.v3` 계약으로 제공합니다.
 - **심층 방어 신뢰 경계**: 명시적 `trusted` / `restricted` 등급, 기본 거부(default-deny) SHA-256 신뢰 피닝, 격리된 렌더러 월드(`World 998`), closed Shadow DOM 격리, 이중 키 SSRF 방어 `net.fetch`를 결합합니다.
 - **선택적 원격 호스트 브리지**: 256비트 CSPRNG Bearer 토큰과 셀프 호스팅 HTTPS 종단을 통해 원격 웹 클라이언트를 로컬 데스크톱 네이티브 호스트와 안전하게 페어링하여 `settingsBridge`, `configBridge`, 승인된 루프백 호출을 연동합니다.
 - **공식 플러그인 SDK (`@extenra/sdk`)**: `ag-addon`(`extenra-addon`) CLI(`init`, `check`, `pack`, `dev`)와 Electron 없이 실행되는 단위 테스트 하네스를 제공합니다.

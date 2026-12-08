@@ -17,7 +17,7 @@ const { snapshotPluginBundleInMemory, executeInMemoryMainHookBundle } = require(
 const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { transformExactSize } = require('../../src/adapters/electron/asar-patcher');
-const { normalizeUpdateBaseUrl, normalizeHostLibUrl, buildBookmarkletText } = require('../../scripts/build-remote');
+const { normalizeUpdateBaseUrl, normalizeHostLibUrl } = require('../../scripts/build-remote');
 const { createTestHost } = require('../../packages/sdk/src/index');
 
 const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
@@ -234,7 +234,6 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
     `https://cdn.example.com/lib.js#sha256=${sha}`
   );
   assert.equal(normalizeHostLibUrl('https://cdn.example.com/lib.js'), 'https://cdn.example.com/lib.js');
-  assert.ok(buildBookmarkletText('console.log(1);').startsWith('javascript:'));
 
   // Trailing path separators in manifest-validator without fsPort
   const conf = resolveConfinedScriptPath('dist/renderer.js', '/opt/plugins/demo///\\\\', { checkExists: false });
@@ -322,6 +321,8 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     document: bareWin.document,
     setTimeout,
     clearTimeout,
+    TextEncoder,
+    TextDecoder,
     Promise,
   });
   vm.runInContext(kernelSrc, noCryptoCtx);
@@ -389,7 +390,8 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     fs.writeFileSync(
       path.join(addonsDir, 'sonar-reject-hook.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'sonar-reject-hook',
         displayName: 'Sonar Reject Hook',
         version: '1.0.0',

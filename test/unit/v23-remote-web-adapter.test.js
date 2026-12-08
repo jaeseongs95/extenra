@@ -47,8 +47,6 @@ const {
 const { buildRendererKernelBundleSource } = require('../../scripts/build-runtime');
 const {
   REMOTE_BROWSER_MODULES,
-  BOOKMARKLET_MAX_RUNNABLE_CHARS,
-  buildBookmarkletText,
   verifyRemoteBundleAst,
   buildDistRemote,
 } = require('../../scripts/build-remote');
@@ -392,14 +390,14 @@ test('TC-RW-006: createRemoteHostBridge implements HostBridgePort cleanly with k
     hostToken,
     { status: 'ok', data: { lang: 'en' }, revision: 1 }
   );
-  assert.equal(handle.hostProfileId, 'antigravity-remote-web');
+  assert.equal(handle.env.surface, 'remote-web');
 
   let observedChange = null;
-  handle.onSettingsChange((snap) => {
+  handle.settingsBridge.onSettingsChange((snap) => {
     observedChange = snap;
   });
 
-  const saveRes = await handle.saveSettings({ lang: 'ko', enabled: true });
+  const saveRes = await handle.settingsBridge.saveSettings({ lang: 'ko', enabled: true });
   assert.equal(saveRes.ok, true);
   assert.equal(saveRes.snapshot.data.lang, 'ko');
   assert.equal(pushed.pluginId, 'my-addon');
@@ -445,11 +443,11 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
     // 1. Existing antigravity-desktop restricted renderer addon -> auto-included
     const p1Dir = path.join(pluginsRootDir, 'desktop-statusbar');
     fs.mkdirSync(p1Dir, { recursive: true });
-    fs.writeFileSync(path.join(p1Dir, 'renderer.js'), 'addonHost.registerAction("ping", { label: "Ping", run: () => "ok" });\n', 'utf8');
+    fs.writeFileSync(path.join(p1Dir, 'renderer.js'), 'addonHost.ui.registerCommand("ping", { label: "Ping", run: () => "ok" });\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'desktop-statusbar.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'desktop-statusbar',
         displayName: 'Desktop Statusbar',
         version: '3.0.0',
@@ -464,13 +462,13 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
     // 2. Dual-capability (renderer + mainHook) trusted & SHA-256 pinned addon -> mainHook safely skipped, renderer packed
     const p2Dir = path.join(pluginsRootDir, 'dual-trusted');
     fs.mkdirSync(p2Dir, { recursive: true });
-    const p2RendererSrc = 'const snap = addonHost.getSettings(); /* dual renderer */\n';
+    const p2RendererSrc = 'const snap = addonHost.settingsBridge.getSettings(); /* dual renderer */\n';
     fs.writeFileSync(path.join(p2Dir, 'renderer.js'), p2RendererSrc, 'utf8');
     fs.writeFileSync(path.join(p2Dir, 'main-hook.js'), 'SECRET_MAIN_HOOK_MARKER_DO_NOT_PACK();\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'dual-trusted.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'dual-trusted',
         displayName: 'Dual Trusted',
         version: '1.2.0',
@@ -491,7 +489,7 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
     fs.writeFileSync(
       path.join(addonsDir, 'desktop-only-optout.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'desktop-only-optout',
         displayName: 'OptOut',
         version: '1.0.0',
@@ -510,7 +508,7 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
     fs.writeFileSync(
       path.join(addonsDir, 'main-only.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'main-only',
         displayName: 'Main Only',
         version: '1.0.0',
@@ -528,7 +526,7 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
     fs.writeFileSync(
       path.join(addonsDir, 'unapproved-trusted.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'unapproved-trusted',
         displayName: 'Unapproved',
         version: '1.0.0',
@@ -606,10 +604,11 @@ test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and r
   assert.equal(ranOnBlocked, false);
   assert.equal(blockedDom.doc.body.children.length, 0);
 
-  // Allowed origin -> boots kernel, mounts drawer + fallback dock, runs addon
+  // Allowed origin -> boots kernel, mounts drawer + status item, runs addon
   const okDom = makeMockDom('https://antigravity.google.com');
   const okKernel = createRendererKernel(okDom.doc, okDom.win);
-  let capturedProfileId = null;
+  let capturedSurface = null;
+  let registeredItem = null;
   const okRes = await bootRemoteWebHost({
     doc: okDom.doc,
     win: okDom.win,
@@ -625,16 +624,16 @@ test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and r
           uiSlots: [{ slot: 'status-bar', slotId: 'hello-remote.bar', anchor: 'status-bar', shadow: true }],
         },
         run(addonHost) {
-          capturedProfileId = addonHost.hostProfileId;
-          const slotRoot = addonHost.mountSlot('hello-remote.bar');
-          assert.ok(slotRoot, 'Fallback anchor dock should allow status-bar slot mount');
+          capturedSurface = addonHost.env.surface;
+          const slotRoot = addonHost.ui.mountCanvas('hello-remote.bar');
+          assert.ok(slotRoot, 'Fallback anchor dock should allow status-bar canvas mount');
           slotRoot.textContent = 'HELLO_REMOTE_OK';
         },
       },
     ],
   });
   assert.equal(okRes.ok, true);
-  assert.equal(capturedProfileId, 'antigravity-remote-web');
+  assert.equal(capturedSurface, 'remote-web');
   assert.equal(okRes.controller.getAddonStates()[0].status, 'active');
   okRes.controller.dispose();
 });
@@ -731,32 +730,16 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
     assert.equal(extAst.ok, true, `extension content-script AST failed: ${JSON.stringify(extAst.violations)}`);
     assert.doesNotThrow(() => acorn.parse(extScriptA, { ecmaVersion: 'latest', sourceType: 'script' }));
 
-    // v2.6.0 fail-closed bookmarklet cap: oversized host-only bundle omits bookmarklet.txt
+    // v5.0.0 retired bookmarklet generation completely; bookmarklet.txt is never emitted and stale legacy bookmarklet.txt is pruned
     assert.equal(fs.existsSync(path.join(dirA, 'bookmarklet.txt')), false);
-    assert.equal(resA.buildManifest.bookmarklet.emitted, false);
-    assert.equal(resA.buildManifest.bookmarklet.runnable, false);
-    assert.equal(resA.buildManifest.bookmarklet.maxChars, BOOKMARKLET_MAX_RUNNABLE_CHARS);
-    assert.equal(resA.buildManifest.bookmarklet.reason, 'ERR_BOOKMARKLET_EXCEEDS_BROWSER_LIMIT');
+    assert.equal('bookmarklet' in resA.buildManifest, false);
 
     // In-place rebuild prunes stale legacy bookmarklet.txt without deleting extension dir
     fs.writeFileSync(path.join(dirA, 'bookmarklet.txt'), 'javascript:void(0);', 'utf8');
-    const rebuildRes = buildDistRemote({ targetDir: dirA, noAddons: true, hostVersion: '2.6.0' });
+    const rebuildRes = buildDistRemote({ targetDir: dirA, noAddons: true, hostVersion: '5.0.0' });
     assert.equal(rebuildRes.ok, true);
     assert.equal(fs.existsSync(path.join(dirA, 'bookmarklet.txt')), false);
     assert.equal(fs.existsSync(path.join(dirA, 'extension', 'manifest.json')), true);
-
-    // Direct small bookmarklet generation remains syntactically valid, AST-clean, and executable
-    const smallBookmarklet = buildBookmarkletText('globalThis.__bmSmoke = 42;').trim();
-    assert.ok(smallBookmarklet.startsWith('javascript:'));
-    assert.equal(smallBookmarklet.includes('\n'), false);
-    assert.ok(smallBookmarklet.length <= BOOKMARKLET_MAX_RUNNABLE_CHARS);
-    const decodedBookmarklet = decodeURIComponent(smallBookmarklet.slice('javascript:'.length));
-    assert.equal(verifyRemoteBundleAst(decodedBookmarklet).ok, true);
-    assert.doesNotThrow(() => acorn.parse(decodedBookmarklet, { ecmaVersion: 'latest', sourceType: 'script' }));
-    const sandbox = {};
-    sandbox.globalThis = sandbox;
-    vm.runInNewContext(decodedBookmarklet, sandbox, { filename: 'bookmarklet.js' });
-    assert.equal(sandbox.__bmSmoke, 42);
   } finally {
     fs.rmSync(dirA, { recursive: true, force: true });
     fs.rmSync(dirB, { recursive: true, force: true });
@@ -844,7 +827,7 @@ test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-
     },
     settingsSpec: { maxBytes: 4096 },
     async run(handle) {
-      await handle.saveSettings({ bootRun: handle.hostProfileId, ts: 1 });
+      await handle.settingsBridge.saveSettings({ bootRun: handle.env.surface, ts: 1 });
     },
   };
 
@@ -888,8 +871,8 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsRootDir, { recursive: true });
 
-    const enabledSrc = 'addonHost.registerAction("ok", { label: "OK", run: () => 1 });\n';
-    const disabledSrc = 'addonHost.registerAction("off", { label: "OFF", run: () => 0 });\n';
+    const enabledSrc = 'addonHost.ui.registerCommand("ok", { label: "OK", run: () => 1 });\n';
+    const disabledSrc = 'addonHost.ui.registerCommand("off", { label: "OFF", run: () => 0 });\n';
     fs.mkdirSync(path.join(pluginsRootDir, 'trusted-enabled'), { recursive: true });
     fs.mkdirSync(path.join(pluginsRootDir, 'trusted-disabled'), { recursive: true });
     fs.writeFileSync(path.join(pluginsRootDir, 'trusted-enabled', 'renderer.js'), enabledSrc, 'utf8');
@@ -899,7 +882,7 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
       fs.writeFileSync(
         path.join(addonsDir, `${id}.json`),
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: id,
           displayName: id,
           version: '1.0.0',
@@ -988,7 +971,8 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
             uiSlots: [{ slot: 'status-bar', slotId: 'f7.bar', anchor: 'status-bar', shadow: false }],
           },
           run(handle) {
-            mountedHostEl = handle.mountSlot('f7.bar');
+            const modal = handle.ui.openModal({ title: 'F7', tree: { type: 'text', text: 'ok' } });
+            mountedHostEl = modal && modal.element ? modal.element : doc.body.children[doc.body.children.length - 1];
           },
         },
       ],

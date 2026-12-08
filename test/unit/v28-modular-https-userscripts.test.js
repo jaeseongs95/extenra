@@ -205,7 +205,7 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
       manifestPath,
       JSON.stringify(
         {
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'sample-remote-addon',
           displayName: 'Sample Remote Addon',
           version: '1.2.3',
@@ -227,7 +227,7 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
     );
     fs.writeFileSync(
       path.join(pluginDir, 'dist', 'renderer.js'),
-      `addonHost.registerAction('ping', { label: 'Ping', run: () => ({ ok: true }) });\n`
+      `addonHost.ui.registerCommand('ping', { label: 'Ping', run: () => ({ ok: true }) });\n`
     );
 
     const built = buildAddonUserscript({
@@ -274,7 +274,7 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
     fs.writeFileSync(
       badManifestPath,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'bad-sink-addon',
         displayName: 'Bad Sink',
         version: '1.0.0',
@@ -342,7 +342,7 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
   registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'addon-alpha',
         displayName: 'Addon Alpha',
         version: '1.0.0',
@@ -351,15 +351,16 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
         uiSlots: [],
       },
       run(addonHost) {
-        addonHost.registerAction('alpha-act', {
+        addonHost.ui.registerCommand('alpha-act', {
           label: 'Run Alpha',
           run() {
             alphaActions += 1;
           },
         });
-        addonHost.registerSettingsTab('alpha-tab', {
-          label: 'Alpha Settings',
-          onSelect() {
+        addonHost.ui.registerSettingsPage({
+          id: 'alpha-tab',
+          title: 'Alpha Settings',
+          render() {
             alphaTabs += 1;
           },
         });
@@ -385,7 +386,7 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
   registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'addon-beta',
         displayName: 'Addon Beta',
         version: '2.0.0',
@@ -394,15 +395,16 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
         uiSlots: [],
       },
       run(addonHost) {
-        addonHost.registerAction('beta-act', {
+        addonHost.ui.registerCommand('beta-act', {
           label: 'Run Beta',
           run() {
             betaActions += 1;
           },
         });
-        addonHost.registerSettingsTab('beta-tab', {
-          label: 'Beta Settings',
-          onSelect() {
+        addonHost.ui.registerSettingsPage({
+          id: 'beta-tab',
+          title: 'Beta Settings',
+          render() {
             betaTabs += 1;
           },
         });
@@ -428,7 +430,7 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
   registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'addon-alpha',
         displayName: 'Addon Alpha Dup',
         version: '1.0.0',

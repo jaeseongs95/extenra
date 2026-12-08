@@ -1,17 +1,18 @@
 'use strict';
 
 /**
- * Deterministic Standalone `@extenra/sdk` Dist Builder & Sync Verifier (v4.1.0).
+ * Deterministic Standalone `@extenra/sdk` Dist Builder & Sync Verifier (v5.0.0).
  *
- * Syncs self-contained, zero-dependency CJS modules and JSON schemas into `packages/sdk/dist/`
- * so `@extenra/sdk` works cleanly when installed via `npm pack` / npm registry without the
- * parent monorepo `src/` tree:
+ * Syncs self-contained, zero-dependency CJS modules and the `AddonManifest.v3` schema into
+ * `packages/sdk/dist/` so `@extenra/sdk` works cleanly when installed via `npm pack` / npm registry
+ * without the parent monorepo `src/` tree or `node_modules/`:
+ *   - `acorn.cjs`
  *   - `kernel-bundle.cjs`
  *   - `secrets-policy.cjs`
  *   - `diagnostic-normalizer.cjs`
  *   - `port-allocation-policy.cjs`
  *   - `manifest-validator.cjs`
- *   - `schemas/addon-manifest.v{1,2,3}.schema.json`
+ *   - `schemas/addon-manifest.v3.schema.json`
  */
 
 const fs = require('node:fs');
@@ -85,8 +86,6 @@ function buildSdkDistFileMap() {
   const manifestValidatorBundle = buildSelfContainedCjsBundle(
     './manifest-validator.js',
     [
-      { id: '../../schemas/addon-manifest.v1.schema.json', abs: path.join(schemasDir, 'addon-manifest.v1.schema.json'), json: true },
-      { id: '../../schemas/addon-manifest.v2.schema.json', abs: path.join(schemasDir, 'addon-manifest.v2.schema.json'), json: true },
       { id: '../../schemas/addon-manifest.v3.schema.json', abs: path.join(schemasDir, 'addon-manifest.v3.schema.json'), json: true },
       { id: './json-schema-validator.js', abs: path.join(coreDir, 'json-schema-validator.js') },
       { id: './fs-port.js', abs: path.join(coreDir, 'fs-port.js') },
@@ -100,14 +99,22 @@ function buildSdkDistFileMap() {
     'Auto-generated @extenra/sdk standalone manifest-validator bundle (zero external dependencies).'
   );
 
+  const acornDistPath = require.resolve('acorn');
+  const acornLicensePath = path.resolve(path.dirname(acornDistPath), '..', 'LICENSE');
+  const acornLicenseLines = readLf(acornLicensePath)
+    .trimEnd()
+    .split('\n')
+    .map((line) => (line ? ` * ${line}` : ' *'))
+    .join('\n');
+  const acornBanner = `/*\n * Bundled Acorn parser (MIT License)\n *\n${acornLicenseLines}\n */\n`;
+
   return {
+    'acorn.cjs': acornBanner + readLf(acornDistPath),
     'kernel-bundle.cjs': toLf(buildRendererKernelBundleSource({ includeHostSettingsUi: false })),
     'secrets-policy.cjs': readLf(path.join(coreDir, 'secrets-policy.js')),
     'diagnostic-normalizer.cjs': readLf(path.join(coreDir, 'diagnostic-normalizer.js')),
     'port-allocation-policy.cjs': portPolicyBundle,
     'manifest-validator.cjs': manifestValidatorBundle,
-    'schemas/addon-manifest.v1.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v1.schema.json')),
-    'schemas/addon-manifest.v2.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v2.schema.json')),
     'schemas/addon-manifest.v3.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v3.schema.json')),
   };
 }

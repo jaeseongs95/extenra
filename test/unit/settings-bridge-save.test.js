@@ -176,19 +176,20 @@ test('Kernel saveSettings enforces trust boundary, rejects restricted/proto-tamp
     null
   );
 
-  // Restricted plugin MUST be rejected
-  await assert.rejects(() => restrictedHandle.saveSettings({ enabled: true }), /ERR_SETTINGS_BRIDGE_NOT_DECLARED/);
+  // Restricted plugin MUST NOT receive capability-gated settingsBridge namespace
+  assert.equal(restrictedHandle.settingsBridge, undefined);
+  assert.equal(restrictedHandle.env.capabilities.hasSettingsBridge, false);
 
   // Non-object / prototype pollution key MUST be rejected
-  await assert.rejects(() => trustedHandle.saveSettings([1, 2]), /ERR_SETTINGS_MUST_BE_OBJECT/);
+  await assert.rejects(() => trustedHandle.settingsBridge.saveSettings([1, 2]), /ERR_SETTINGS_MUST_BE_OBJECT/);
   const protoObj = JSON.parse('{"__proto__":{"evil":1}}');
-  await assert.rejects(() => trustedHandle.saveSettings(protoObj), /ERR_SETTINGS_UNSAFE_PROTO_KEY/);
+  await assert.rejects(() => trustedHandle.settingsBridge.saveSettings(protoObj), /ERR_SETTINGS_UNSAFE_PROTO_KEY/);
 
   // Tamper global JSON.stringify after kernel boot -> kernel primordial must still serialize cleanly
   const origStringify = JSON.stringify;
   try {
     JSON.stringify = () => '{"hijacked":true}';
-    const res = await trustedHandle.saveSettings({ enabled: true, provider: 'local-llm' });
+    const res = await trustedHandle.settingsBridge.saveSettings({ enabled: true, provider: 'local-llm' });
     assert.equal(res.ok, true);
     assert.equal(savedCalls.length, 1);
     assert.equal(savedCalls[0].pluginId, 'ko-thought-translator');

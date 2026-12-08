@@ -26,6 +26,7 @@ const {
   releaseExclusiveLock,
   transformExactSize,
   readAsarArchive,
+  verifyOrigBackupStrict,
   isAsarHostInstalled,
   installAsarAddonHost,
   rollbackAsarAddonHost,
@@ -267,7 +268,8 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
     fs.writeFileSync(
       manifestFile,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'acme-bar',
         displayName: 'Acme Bar',
         version: '1.0.0',
@@ -334,7 +336,7 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
     assert.equal(doctorOut.host.hasLegacyConflict, true);
     assert.equal(doctorOut.host.legacyMarkers.includes('AGY_STATUSBAR'), true);
 
-    // R2-F5: --install without --replace-legacy must exit non-zero on legacy patch
+    // R2-F5: --install must exit non-zero on unmanaged legacy direct patch
     let installErr = null;
     try {
       runBin(['--profile', profileFile, '--install']);
@@ -344,12 +346,11 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
     assert.ok(installErr && installErr.status === 1);
     assert.equal(JSON.parse(installErr.stdout).asar.status, 'ERR_LEGACY_DIRECT_PATCH_DETECTED');
 
-    // Prepare pure .orig for --install --replace-legacy and --rollback --force via real CLI process
-    const pureOrigPath = `${asarPath}.v2.33.0.orig`;
-    const pureOrigBuf = buildSyntheticAsar(pureOrigPath);
-    const replaceInstOut = JSON.parse(runBin(['--profile', profileFile, '--install', '--replace-legacy']));
-    assert.equal(replaceInstOut.status, 'INSTALLED');
-    assert.equal(replaceInstOut.asar.status, 'INSTALLED');
+    // Restore a clean unpatched app.asar, then test --install and --rollback --force via real CLI process
+    const pureOrigBuf = buildSyntheticAsar(asarPath);
+    const instOut = JSON.parse(runBin(['--profile', profileFile, '--install']));
+    assert.equal(instOut.status, 'INSTALLED');
+    assert.equal(instOut.asar.status, 'INSTALLED');
 
     const rbForceOut = JSON.parse(runBin(['--profile', profileFile, '--rollback', '--force']));
     assert.equal(rbForceOut.status, 'ROLLED_BACK');
@@ -708,6 +709,20 @@ test('TC-020 (P2): transactional installHost stages loader first and auto-compen
     assert.equal(upgradeFail.phase, 'ASAR_PATCH_FAILED');
     assert.equal(upgradeFail.compensated, true);
     assert.equal(fs.readFileSync(paths.LOADER_SCRIPT_PATH, 'utf8'), priorLoader, 'P2: prior loader must be restored verbatim');
+
+    // Verify verifyOrigBackupStrict supports legacy .size metadata field and fails closed on corrupted JSON metadata
+    const backupFile = path.join(dir, 'pure-backup.orig');
+    const origBuf = buildSyntheticAsar(backupFile, { version: '2.33.0' });
+    const origSha = crypto.createHash('sha256').update(origBuf).digest('hex');
+    const metaSizePath = path.join(dir, 'pure-backup.size.meta.json');
+    fs.writeFileSync(metaSizePath, JSON.stringify({ sha256: origSha, size: origBuf.length }), 'utf8');
+    assert.equal(verifyOrigBackupStrict(backupFile, metaSizePath, '2.33.0', ANTIGRAVITY_HOST_PROFILE).ok, true);
+
+    const metaCorruptPath = path.join(dir, 'pure-backup.corrupt.meta.json');
+    fs.writeFileSync(metaCorruptPath, '{corrupted-json', 'utf8');
+    const corruptRes = verifyOrigBackupStrict(backupFile, metaCorruptPath, '2.33.0', ANTIGRAVITY_HOST_PROFILE);
+    assert.equal(corruptRes.ok, false);
+    assert.equal(corruptRes.status, 'ERR_ORIG_META_CORRUPTED');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

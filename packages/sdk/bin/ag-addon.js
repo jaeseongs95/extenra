@@ -3,20 +3,16 @@
 
 /**
  * `@extenra/sdk` Developer CLI (`extenra-addon` / `ag-addon init|check|dev|build|pack`).
- * Zero external runtime dependencies: uses Node built-ins + host manifest validator / acorn when present,
- * and falls back to the bundled zero-dependency ES2023+ ESTree parser feeding the exact same semantic analyzer.
+ * Zero external runtime dependencies: uses Node built-ins + host manifest validator and
+ * standard Acorn 8.19 AST parsing (or bundled `dist/acorn.cjs` in standalone installs).
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-// Lazy-load parser and static analyzer only after checkSdkNodeVersion() passes so Node < 24
-// fails fast with ERR_UNSUPPORTED_NODE_VERSION before loading large ES2023+/Node 24 modules.
-function loadFallbackParser() {
-  return require('../src/js-fallback-parser').parseJsFallbackToEstree;
-}
-
+// Lazy-load static analyzer only after checkSdkNodeVersion() passes so Node < 24
+// fails fast with ERR_UNSUPPORTED_NODE_VERSION before loading ES2023+/Node 24 modules.
 function loadSinkAnalyzer() {
   return require('../src/js-sink-analyzer').analyzeEstreeProgram;
 }
@@ -289,7 +285,11 @@ function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, l
 }
 
 function tryLoadAcorn() {
-  const candidates = ['acorn', path.resolve(__dirname, '..', '..', '..', 'node_modules', 'acorn')];
+  const candidates = [
+    path.resolve(__dirname, '..', 'dist', 'acorn.cjs'),
+    'acorn',
+    path.resolve(__dirname, '..', '..', '..', 'node_modules', 'acorn'),
+  ];
   for (const candidate of candidates) {
     try {
       return require(candidate);
@@ -314,26 +314,18 @@ function scanWithAcornAst(acorn, source) {
   return loadSinkAnalyzer()(ast);
 }
 
-function scanWithFallbackParser(source) {
-  let ast;
-  try {
-    ast = loadFallbackParser()(source);
-  } catch (err) {
-    return { ok: false, violations: [`Syntax error: ${err && err.message ? err.message : String(err)}`] };
-  }
-  return loadSinkAnalyzer()(ast);
-}
-
 /**
- * Scans JavaScript source for unsafe DOM/code-execution sinks via Acorn or the zero-dependency fallback parser.
+ * Scans JavaScript source for unsafe DOM/code-execution sinks via standard Acorn 8.19 ESTree AST parsing.
  *
  * @param {string} source
- * @param {{ forceFallback?: boolean }} [options]
  * @returns {{ ok: boolean, violations: string[] }}
  */
-function scanUnsafeSinksAst(source, { forceFallback = false } = {}) {
-  const acorn = forceFallback ? null : tryLoadAcorn();
-  return acorn ? scanWithAcornAst(acorn, source) : scanWithFallbackParser(source);
+function scanUnsafeSinksAst(source) {
+  const acorn = tryLoadAcorn();
+  if (!acorn) {
+    return { ok: false, violations: ['ERR_SDK_ACORN_UNAVAILABLE'] };
+  }
+  return scanWithAcornAst(acorn, source);
 }
 
 /**

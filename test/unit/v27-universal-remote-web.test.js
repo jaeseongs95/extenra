@@ -238,7 +238,7 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
   const preRes = registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'mod-pre-addon',
         displayName: 'Modular Pre Addon',
         version: '1.0.0',
@@ -247,7 +247,7 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
         uiSlots: [{ slot: 'status-bar', slotId: 'mod-pre-addon.bar', anchor: 'status-bar', shadow: true }],
       },
       run(addonHost) {
-        ranOrder.push('pre:' + addonHost.hostProfileId);
+        ranOrder.push('pre:' + addonHost.env.surface);
       },
     },
     { win }
@@ -277,7 +277,7 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
     packedAddons: [],
   });
   assert.equal(boot.ok, true);
-  assert.deepEqual(ranOrder, ['pre:antigravity-remote-web']);
+  assert.deepEqual(ranOrder, ['pre:remote-web']);
   assert.equal(boot.controller.getAddonStates().length, 1);
   assert.equal(boot.controller.getAddonStates()[0].status, 'active');
 
@@ -285,7 +285,7 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
   const postRes = registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'mod-post-addon',
         displayName: 'Modular Post Addon',
         version: '1.2.0',
@@ -309,7 +309,7 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
   const badRes = registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'mod-crash-addon',
         displayName: 'Crash Addon',
         version: '1.0.0',
@@ -348,7 +348,7 @@ test('TC-U2: desktop-only configBridge addons excluded by default (ERR_REMOTE_RE
     const mcpCode = 'addonHost.mountSlot("local-mcp.slot");';
     fs.writeFileSync(path.join(mcpDir, 'renderer.js'), mcpCode, 'utf8');
     const mcpManifest = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       pluginId: 'local-mcp',
       displayName: 'Local MCP',
       version: '1.0.0',
@@ -388,7 +388,7 @@ test('TC-U2: desktop-only configBridge addons excluded by default (ERR_REMOTE_RE
     fs.writeFileSync(
       path.join(addonsDir, 'normal-ui.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'normal-ui',
         displayName: 'Normal UI',
         version: '1.0.0',
@@ -515,7 +515,7 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'interactive-addon',
           displayName: 'Interactive Addon',
           version: '1.0.0',
@@ -525,13 +525,14 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
         },
         run(addonHost) {
           capturedHandle = addonHost;
-          addonHost.registerSettingsTab('prefs', {
-            label: 'Open Preferences',
-            onSelect() {
+          addonHost.ui.registerSettingsPage({
+            id: 'prefs',
+            title: 'Open Preferences',
+            render() {
               settingsSelected += 1;
             },
           });
-          addonHost.registerAction('toggle-mode', {
+          addonHost.ui.registerCommand('toggle-mode', {
             label: 'Toggle Mode',
             run() {
               actionInvoked += 1;

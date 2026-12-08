@@ -1,6 +1,6 @@
 # `@extenra/sdk`
 
-Developer SDK for building **AddonManifest.v3** plugins targeting the **Extenra** (`extenra`, formerly `antigravity-addons`) Desktop & Remote Web host framework.
+Developer SDK for building **AddonManifest.v3** plugins targeting the **Extenra** (`extenra`) Desktop & Remote Web host framework.
 
 - **Zero impact on host runtime**: Installed strictly as a `devDependency` in plugin repos (`extenra` runtime stays zero-dependency).
 - **Full TypeScript definitions** (`index.d.ts`) for `AddonContextV3`, `PlacementSpec`, and all 16 Tier-2 declarative UI primitives.

@@ -425,16 +425,18 @@ test('TC-V375-RUX-02: pin-to-bottom toggle moves dock between drawer and bottom 
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'slot-widget',
           displayName: 'Slot Widget',
           version: '1.0.0',
           trustLevel: 'restricted',
           capabilities: ['renderer'],
+          permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [{ slot: 'status-bar', slotId: 'slot-widget.root', anchor: 'status-bar' }],
         },
-        run(addonHost) {
-          const el = addonHost.mountSlot('slot-widget.root');
+        run(ctx) {
+          const el = ctx.dom.mountSlot('slot-widget.root');
           if (el) el.textContent = 'Pinned Status';
         },
       },
@@ -494,16 +496,18 @@ test('TC-V375-RUX-02: pin-to-bottom toggle moves dock between drawer and bottom 
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'slot-widget',
           displayName: 'Slot Widget',
           version: '1.0.0',
           trustLevel: 'restricted',
           capabilities: ['renderer'],
+          permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [{ slot: 'status-bar', slotId: 'slot-widget.root', anchor: 'status-bar' }],
         },
-        run(addonHost) {
-          const el = addonHost.mountSlot('slot-widget.root');
+        run(ctx) {
+          const el = ctx.dom.mountSlot('slot-widget.root');
           if (el) el.textContent = 'Pinned Status';
         },
       },

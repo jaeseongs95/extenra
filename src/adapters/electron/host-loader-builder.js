@@ -622,7 +622,7 @@ function buildHostLoaderScriptSource(
   paths,
   profile,
   {
-    hostVersion = '3.0.0',
+    hostVersion = '5.0.0',
     strictTrustPolicy = true,
     mainHookTimeoutMs = 5000,
     rendererExecTimeoutMs = 10000,
@@ -752,7 +752,6 @@ module.exports = {
   DEFAULT_ALLOWED_PROTOCOLS,
   DEFAULT_ALLOWED_HOSTS,
   isAllowedRendererUrl,
-  isAllowedHubUrl: isAllowedRendererUrl,
   serializeSafeInlineJson,
   loadRawManifestsFromDir,
   collectExecutableAddons,

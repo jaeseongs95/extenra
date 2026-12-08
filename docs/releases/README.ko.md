@@ -6,6 +6,7 @@
 
 | 버전 | 배포일 | 핵심 요약 |
 | --- | --- | --- |
+| [v5.0.0](RELEASE_NOTES_v5.0.0.md) | 2026-12-08 | 메이저 레거시 호환성 일괄 제거: `AddonManifest.v3` 전용 런타임, `@extenra/sdk` 자립형 Acorn AST 파서 통합, `settingsBridge.rejectSecrets` 기본 거부, null 프로토타입 `sanitizeNetHeaders()` 및 v1/v2 어댑터·북마클릿·V1 ASAR 마이그레이션 제거 |
 | [v4.1.0](RELEASE_NOTES_v4.1.0.md) | 2026-12-08 | 구조화 Fail-Closed 호스트 진단(`diagnostic`·`ctx.security.sanitizeError()`), `settingsBridge.rejectSecrets` 옵트인, 사전 URL 구문 게이트 및 DNS IP 고정 업데이터, 엄격 SemVer 2.0.0 Node 24 가드 및 `@extenra/sdk` 자립 패키징 |
 | [v4.0.1](RELEASE_NOTES_v4.0.1.md) | 2026-12-07 | 격리 월드·원격 웹 원시 참조 격리, 호스트 자체 속성 조회 강화, fail-fast Node 24 CLI 가드, `@extenra/sdk` 정적 검증·폴백 파서 고도화 및 JSDoc·SDK 타입 계약 완전 정렬 |
 | [v4.0.0](RELEASE_NOTES_v4.0.0.md) | 2026-12-07 | 최소 지원 Node.js 버전을 `>= 24.0.0`으로 상향하고 fail-fast CLI 가드를 도입했으며, 코어·런타임·SDK·빌드 스크립트를 Node 24 네이티브 API로 현대화하고 JSDoc 타입 계약 문서화를 추가 |

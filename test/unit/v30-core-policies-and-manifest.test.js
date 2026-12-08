@@ -141,7 +141,8 @@ test('TC-V30-02: net-policy blocks SSRF, RFC1918, IMDS, IPv4-mapped IPv6, forbid
     'Sec-Fetch-Site': 'same-origin',
     'X-Custom': 'ok',
   });
-  assert.deepEqual(cleanHeaders, { Accept: 'application/json', 'X-Custom': 'ok' });
+  assert.equal(Object.getPrototypeOf(cleanHeaders), null);
+  assert.deepEqual({ ...cleanHeaders }, { Accept: 'application/json', 'X-Custom': 'ok' });
 
   // Dual-key evaluation: localhost normalizes to 127.0.0.1 with 0 redirects on Desktop
   const loopPlan = evaluateNetRequest(

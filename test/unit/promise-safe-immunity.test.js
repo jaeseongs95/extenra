@@ -207,6 +207,8 @@ test('TC-D0013-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsT
         }),
       },
       crypto: globalThis.crypto,
+      TextEncoder,
+      TextDecoder,
       setTimeout,
       clearTimeout,
     });
@@ -245,16 +247,20 @@ test('TC-D0013-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsT
       { status: 'ok', data: { init: true } }
     );
     const runRes = await kernel.runStagedPlugin(stage.runNonce, (h) => {
-      h.onSettingsChange(() =>
+      h.settingsBridge.onSettingsChange(() =>
         vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("SETTINGS_CB_POISON")), 5))', kCtx)
       );
-      h.registerAction('act1', {
+      h.ui.registerCommand('act1', {
         label: 'Act1',
         run: () => vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("ACTION_POISON")), 5))', kCtx),
       });
-      h.registerSettingsTab('tab1', {
-        label: 'Tab1',
-        onSelect: () => vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("TAB_POISON")), 5))', kCtx),
+      h.ui.registerSettingsPage({
+        id: 'tab1',
+        title: 'Tab1',
+        getSchema: () => {
+          throw new Error('TAB_POISON');
+        },
+        schema: { type: 'text', text: 'x' },
       });
       kCtx.__PB_HANDLE__ = h;
     });
@@ -264,11 +270,11 @@ test('TC-D0013-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsT
     kernel.invokeHostAction('p-b', 'act1', [], hostToken);
     kernel.selectSettingsTab('p-b', 'tab1', hostToken);
 
-    const readRes = await kCtx.__PB_HANDLE__.readConfigScope('s1');
+    const readRes = await kCtx.__PB_HANDLE__.configBridge.read('s1');
     assert.equal(readRes.ok, true);
-    const writeRes = await kCtx.__PB_HANDLE__.writeConfigScope('s1', { k: 2 });
+    const writeRes = await kCtx.__PB_HANDLE__.configBridge.write('s1', { k: 2 });
     assert.equal(writeRes.ok, true);
-    const saveRes = await kCtx.__PB_HANDLE__.saveSettings({ x: 1 });
+    const saveRes = await kCtx.__PB_HANDLE__.settingsBridge.saveSettings({ x: 1 });
     assert.equal(saveRes.ok, true);
 
     // Invalid runnerFn fails closed
@@ -522,6 +528,8 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
         document: fakeDoc,
         window: fakeWin,
         crypto: globalThis.crypto,
+        TextEncoder,
+        TextDecoder,
         setTimeout,
         clearTimeout,
         console,
@@ -730,6 +738,8 @@ test('TC-D0013-R3-F1a..d: built kernel-bundle.cjs defeats all 4 Round 3 Promise/
       window: rWin,
       location: rWin.location,
       crypto: globalThis.crypto,
+      TextEncoder,
+      TextDecoder,
       URL,
       setTimeout,
       clearTimeout,

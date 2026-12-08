@@ -190,7 +190,7 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
  * @returns {Record<string, Function>}
  */
 function createUpdateManager({
-  hostVersion = '4.1.0',
+  hostVersion = '5.0.0',
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,

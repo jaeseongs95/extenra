@@ -5,7 +5,7 @@
  *
  * - Aggregates live desktop addon inventory, trust-policy approval state, Remote Web
  *   compatibility/eligibility, per-plugin Remote Web visibility preferences, and built
- *   Remote Web bundle status (`build-manifest.json` + optional `bookmarklet.txt`).
+ *   Remote Web bundle status (`build-manifest.json`).
  * - Persists user Remote Web visibility toggles strictly in host-owned
  *   `remote-preferences.json` (NEVER writes under `~/.gemini/config/plugins/`).
  * - Enforces symlink rejection, `parseSafeJson` prototype guard, `pluginId` validation,
@@ -16,7 +16,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 const { parseSafeJson } = require('../shared/safe-json');
-const { BOOKMARKLET_MAX_RUNNABLE_CHARS } = require('../shared/constants');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
@@ -624,11 +623,6 @@ function readRemoteBundleStatus(remoteDistDir) {
     hostLibPath: null,
     hasUserscriptMeta: false,
     userscriptMetaPath: null,
-    hasBookmarklet: false,
-    bookmarkletRunnable: false,
-    bookmarkletChars: null,
-    bookmarkletMaxChars: BOOKMARKLET_MAX_RUNNABLE_CHARS,
-    bookmarkletText: null,
   };
   if (!isRegularNonSymlinkDir(remoteDistDir)) {
     return empty;
@@ -722,39 +716,6 @@ function readRemoteBundleStatus(remoteDistDir) {
       }
     }
 
-    const bookmarkletPath = path.join(remoteDistDir, 'bookmarklet.txt');
-    let hasBookmarklet = false;
-    let bookmarkletRunnable = false;
-    let bookmarkletChars = null;
-    let bookmarkletText = null;
-    const bookmarkletStat = lstatSafeNoFollow(bookmarkletPath);
-    if (bookmarkletStat) {
-      if (bookmarkletStat.isFile() && !bookmarkletStat.isSymbolicLink() && bookmarkletStat.size > 0) {
-        if (bookmarkletStat.size > BOOKMARKLET_MAX_RUNNABLE_CHARS) {
-          bookmarkletChars = bookmarkletStat.size;
-        } else {
-          const trimmed = fs.readFileSync(bookmarkletPath, 'utf8').trim();
-          bookmarkletChars = trimmed.length;
-          if (
-            trimmed.startsWith('javascript:') &&
-            trimmed.length > 0 &&
-            trimmed.length <= BOOKMARKLET_MAX_RUNNABLE_CHARS
-          ) {
-            hasBookmarklet = true;
-            bookmarkletRunnable = true;
-            bookmarkletText = trimmed;
-          }
-        }
-      }
-    } else if (
-      parsed.bookmarklet &&
-      typeof parsed.bookmarklet === 'object' &&
-      Number.isFinite(parsed.bookmarklet.charLength) &&
-      parsed.bookmarklet.charLength > 0
-    ) {
-      bookmarkletChars = parsed.bookmarklet.charLength;
-    }
-
     return {
       built: true,
       distDir: remoteDistDir,
@@ -771,11 +732,6 @@ function readRemoteBundleStatus(remoteDistDir) {
       hostLibPath,
       hasUserscriptMeta,
       userscriptMetaPath,
-      hasBookmarklet,
-      bookmarkletRunnable,
-      bookmarkletChars,
-      bookmarkletMaxChars: BOOKMARKLET_MAX_RUNNABLE_CHARS,
-      bookmarkletText,
     };
   } catch (_err) {
     return empty;
@@ -810,7 +766,7 @@ function isOfflineConfigBridgeManifest(manifest, remoteProfileId) {
  * @returns {Record<string, Function>}
  */
 function createHostAdminService({
-  hostVersion = '3.6.0',
+  hostVersion = '5.0.0',
   buildSha8 = 'dev',
   profile = {},
   addonsDir = null,

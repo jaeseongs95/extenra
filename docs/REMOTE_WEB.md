@@ -2,9 +2,9 @@
 
 [한국어](REMOTE_WEB.ko.md) · [Documentation Index](guide.md)
 
-**Extenra** (`extenra`, formerly `antigravity-addons`) delivers a **universal Remote Web Host** (`antigravity-remote-web`) built directly on top of the shared renderer kernel (`src/runtime/renderer/kernel.js`) and `HostBridgePort` contract.
+**Extenra** (`extenra`) delivers a **universal Remote Web Host** (`antigravity-remote-web`) built directly on top of the shared renderer kernel (`src/runtime/renderer/kernel.js`) and `HostBridgePort` contract.
 
-Its primary design goal is **1-click public HTTPS installation and multi-addon coexistence across every device and network (LTE/5G, work/travel devices, zero private IP or home PC required)**. Any compliant `AddonManifest.v2` renderer plugin can publish its own standalone HTTPS `@require` Userscript using `addon-host --build-addon-userscript`.
+Its primary design goal is **1-click public HTTPS installation and multi-addon coexistence across every device and network (LTE/5G, work/travel devices, zero private IP or home PC required)**. Any compliant `AddonManifest.v3` renderer plugin can publish its own standalone HTTPS `@require` Userscript using `addon-host --build-addon-userscript`.
 
 ## Delivery Matrix (Public HTTPS Primary)
 
@@ -23,7 +23,7 @@ Its primary design goal is **1-click public HTTPS installation and multi-addon c
 | **Android Firefox / Edge** | **Violentmonkey** (Firefox) / **Tampermonkey** (Edge) | Installable from official mobile add-on stores. *Stock Android Chrome does not support extensions or Userscripts.* |
 | **macOS / Windows / Linux Browsers** (Chrome, Edge, Firefox, Safari, Brave, Arc) | **Violentmonkey / Tampermonkey / Userscripts** | Isolated execution via `@inject-into content`, `GM_getValue`/`GM_setValue` persistence, HTTPS `@updateURL`/`@downloadURL` auto-updates, and multi-sandbox coexistence in one drawer. |
 
-> **Verification boundary**: Bookmarklets (`javascript:`) are blocked by `antigravity.google.com`'s 3-policy intersected CSP (`script-src 'nonce-...'` + `require-trusted-types-for 'script'`) and browser length limits. Authenticated post-login DOM selectors and in-browser external translation API CORS behavior depend on a live signed-in session.
+> **Verification boundary**: Authenticated post-login DOM selectors and in-browser external translation API CORS behavior depend on a live signed-in session.
 
 ## Unified Remote Host Bridge (`v3.1.0+`)
 
@@ -57,7 +57,7 @@ To route `ctx.settingsBridge`, `ctx.configBridge`, and trusted `localLoopback` `
 
 ## Plugin Compatibility Rules
 
-1. **Zero-Edit Auto-Inclusion**: Existing `AddonManifest.v2` renderer addons targeting `compatibility.hostProfile: "antigravity-desktop"` (or omitting `hostProfile`) are automatically included when packing for Remote Web.
+1. **Zero-Edit Auto-Inclusion**: Existing `AddonManifest.v3` renderer addons targeting `compatibility.hostProfile: "antigravity-desktop"` (or omitting `hostProfile`) are automatically included when packing for Remote Web.
 2. **Desktop-Only `configBridge` Default Exclusion (`v2.7.0`)**:
    - Addons declaring `configBridge.scopes` (e.g. local `~/.gemini/config/mcp_config.json` managers) cannot access the local filesystem from a browser and are excluded by default (`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`).
    - Addons can opt in explicitly via `compatibility.hostProfiles: ["antigravity-remote-web"]` or CLI `--include-offline-config-bridge`.
@@ -104,20 +104,19 @@ Optional flags:
   if (!rt) return;
   rt.registerAddon({
     pluginMeta: {
-      schemaVersion: 2,
+      schemaVersion: 3,
       pluginId: 'my-remote-addon',
       displayName: 'My Remote Addon',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      uiSlots: [{ slot: 'status-bar', slotId: 'my-remote-addon.bar', anchor: 'status-bar', shadow: true }],
+      permissions: { ui: { settingsPages: true } },
     },
-    run(addonHost) {
-      addonHost.registerSettingsTab('settings', {
-        label: 'My Addon Settings',
-        onSelect() {
-          /* open settings modal */
-        },
+    run(ctx) {
+      ctx.ui.registerSettingsPage({
+        id: 'settings',
+        title: 'My Addon Settings',
+        schema: { type: 'stack', children: [{ type: 'text', text: 'Configured via AddonContextV3.' }] },
       });
     },
   });
@@ -164,7 +163,7 @@ node ./bin/addon-host.js --serve-remote --once
 - `antigravity-remote-host.lib.js`: 0-addon standalone host library for `@require` modular composition (no auto-boot).
 - `extension/manifest.json` + `extension/content-script.js`: **Secondary desktop artifact** — Unpacked MV3 Chrome/Edge extension (`world: "ISOLATED"`).
 - `remote-runtime.cjs`: Self-contained browser/Node runtime bundle for testing and embedding.
-- `build-manifest.json`: Deterministic SHA-256 inventory, `userscript` / `extension` / `bookmarklet` metadata, packed addons, and `rejected` exclusions.
+- `build-manifest.json`: Deterministic SHA-256 inventory, `userscript` / `extension` metadata, packed addons, and `rejected` exclusions.
 
 ## Running Remote Web Tests
 

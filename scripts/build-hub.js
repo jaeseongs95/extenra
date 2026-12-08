@@ -45,9 +45,9 @@ function sha256Hex(data) {
 function readHostVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '3.0.0';
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.0';
   } catch (_e) {
-    return '3.0.0';
+    return '5.0.0';
   }
 }
 

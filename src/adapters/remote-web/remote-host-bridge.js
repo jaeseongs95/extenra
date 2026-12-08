@@ -88,15 +88,10 @@ const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
 const _StringSlice = _FunctionCall.bind(String.prototype.slice);
 const _StringTrim = _FunctionCall.bind(String.prototype.trim);
 const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
-const _TextEncoder = typeof TextEncoder === 'function' ? TextEncoder : null;
-const _TextEncoderEncode = _TextEncoder ? _FunctionCall.bind(_TextEncoder.prototype.encode) : null;
-const _sharedTextEncoder = _TextEncoder ? new _TextEncoder() : null;
-const _TypedArrayProto = typeof Uint8Array === 'function' ? Object.getPrototypeOf(Uint8Array.prototype) : null;
-const _typedArrayLenDesc = _TypedArrayProto ? Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length') : null;
-const _getTypedArrayLength =
-  _typedArrayLenDesc && typeof _typedArrayLenDesc.get === 'function'
-    ? _FunctionCall.bind(_typedArrayLenDesc.get)
-    : null;
+const _TextEncoderEncode = _FunctionCall.bind(TextEncoder.prototype.encode);
+const _sharedTextEncoder = new TextEncoder();
+const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = _FunctionCall.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 const _URL = typeof URL === 'function' ? URL : null;
 const _getUrlPropGetter = (prop) => {
   const desc = _URL && _URL.prototype ? Object.getOwnPropertyDescriptor(_URL.prototype, prop) : null;
@@ -183,13 +178,7 @@ function makeBridgeFailure(payload) {
 
 function utf8ByteLength(str) {
   const s = _String(str || '');
-  if (typeof TextEncoder !== 'undefined' && _sharedTextEncoder && _TextEncoderEncode && _getTypedArrayLength) {
-    return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
-  }
-  if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
-    return Buffer.byteLength(s, 'utf8');
-  }
-  return unescape(encodeURIComponent(s)).length;
+  return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
 function parseSafeJsonObject(rawJson) {
@@ -329,7 +318,7 @@ function createRemoteHostBridge({
         _MapSet(allowedSettings, pid, {
           maxBytes: clampMaxBytes(spec.maxBytes),
           revision: Number.isInteger(spec.revision) && spec.revision >= 0 ? spec.revision : 0,
-          rejectSecrets: spec.rejectSecrets === true,
+          rejectSecrets: spec.rejectSecrets !== false,
         });
       }
     }
@@ -528,10 +517,11 @@ function createRemoteHostBridge({
       return false;
     }
     const existing = _MapGet(allowedSettings, pluginId);
+    const hasExplicitReject = spec && typeof spec === 'object' && _ObjectHasOwn(spec, 'rejectSecrets') && typeof spec.rejectSecrets === 'boolean';
     _MapSet(allowedSettings, pluginId, {
       maxBytes: clampMaxBytes(spec && spec.maxBytes),
       revision: existing ? existing.revision : _NumberIsInteger(spec && spec.revision) ? spec.revision : 0,
-      rejectSecrets: !!((spec && spec.rejectSecrets === true) || (existing && existing.rejectSecrets === true)),
+      rejectSecrets: hasExplicitReject ? spec.rejectSecrets : existing ? existing.rejectSecrets : true,
     });
     return true;
   }
@@ -544,7 +534,7 @@ function createRemoteHostBridge({
         const remoteRes = await remoteTransport.readSettings(pluginId);
         if (remoteRes && remoteRes.ok === true && remoteRes.snapshot && typeof remoteRes.snapshot === 'object') {
           if (remoteRes.snapshot.status === 'ok' && remoteRes.snapshot.data) {
-            if (binding && binding.rejectSecrets === true && findPlaintextSecretInObject(remoteRes.snapshot.data).found) {
+            if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(remoteRes.snapshot.data).found) {
               recordErrorInternal(pluginId, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
               return null;
             }
@@ -572,7 +562,7 @@ function createRemoteHostBridge({
       const rec = parsed.data;
       if (!rec.data || typeof rec.data !== 'object' || _ArrayIsArray(rec.data)) return null;
       const binding = _MapGet(allowedSettings, pluginId);
-      if (binding && binding.rejectSecrets === true && findPlaintextSecretInObject(rec.data).found) {
+      if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(rec.data).found) {
         recordErrorInternal(pluginId, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
         return null;
       }
@@ -665,7 +655,7 @@ function createRemoteHostBridge({
     if (!parsed.ok) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: parsed.reason, snapshot: null }));
     }
-    if (binding.rejectSecrets === true) {
+    if (binding.rejectSecrets !== false) {
       const secretCheck = findPlaintextSecretInObject(parsed.data);
       if (secretCheck.found) {
         return makeResolvedPromise(

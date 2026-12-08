@@ -6,7 +6,7 @@ Extenra uses a hexagonal (Ports & Adapters) architecture to keep vendor-neutral 
 
 ## Context
 
-Desktop applications often overwrite bundled resources during automatic updates, while users increasingly work across both desktop apps and mobile/remote browsers. Extenra solves this by introducing a single vendor-neutral addon runtime (`AddonManifest.v3`, with backward compatibility for v1/v2) that runs inside a content-addressed staged runtime on Desktop and as isolated userscripts or MV3 extensions on Remote Web.
+Desktop applications often overwrite bundled resources during automatic updates, while users increasingly work across both desktop apps and mobile/remote browsers. Extenra solves this by introducing a single vendor-neutral addon runtime (`AddonManifest.v3`) that runs inside a content-addressed staged runtime on Desktop and as isolated userscripts or MV3 extensions on Remote Web.
 
 ## Component Overview
 
@@ -29,7 +29,7 @@ flowchart LR
 
 ### 1. Core Policy (`src/core/`)
 - **Vendor- and runtime-neutral**: Zero Electron, ASAR, Antigravity, or direct Node.js `fs`/`path` imports (`FileSystemPort` dependency injection).
-- **Manifest Validation & Normalization**: Pure zero-dependency JSON Schema Draft-07 validator (`json-schema-validator.js`) validating `AddonManifest` v1, v2, and v3 schemas, SemVer 2.0.0 compatibility, explicit `trustLevel` (`trusted` \| `restricted`), and realpath confinement.
+- **Manifest Validation & Normalization**: Pure zero-dependency JSON Schema Draft-07 validator (`json-schema-validator.js`) validating `AddonManifest.v3` schemas, SemVer 2.0.0 compatibility, explicit `trustLevel` (`trusted` \| `restricted`), and realpath confinement.
 - **Policies & Coordination**: Default-deny SHA-256 trust evaluator (`trust-policy-port.js`), exclusive slot/namespace collision detector (`slot-registry.js`), network egress rules (`net-policy.js`), Tier-2 UI schema validation (`ui-schema-validator.js`), service ACL sanitization (`service-bus-policy.js`), and deterministic `loadOrder` lifecycle planning (`lifecycle-coordinator.js`).
 
 ### 2. Host-Agnostic CLI (`src/cli/`)
@@ -43,7 +43,7 @@ flowchart LR
 ### 4. Zero-Dependency Staged Runtime (`src/runtime/` -> `dist/runtime/`)
 - **Main Process (`src/runtime/main/`)**: Pre-ready preload registration on `session.defaultSession`, single-claim frame/origin/nonce verification, `PortalArbiter`, `TrustVerifier`, `mainHook` frozen brokers (blocking `require()` of `fs`, `electron`, `node_modules`, absolute paths, `file://`, and `.mjs` as a confinement and TOCTOU guard — not an OS process sandbox), `settingsBridge`, `configBridge` (including `postWriteRpc` refresh and declarative `scopeActions`), `netFetchBroker` (DNS pre-resolution + pinned IP/SNI), `hostAdminService`, and optional `remoteBridgeServer`.
 - **Preload (`src/runtime/preload/`)**: Single-file sandboxed preload (`preload-bridge.cjs`) bridging IPC exclusively to Isolated World `998` with zero Page World `0` exposure.
-- **Renderer Kernel (`src/runtime/renderer/`)**: Single-file bundled kernel (`kernel-bundle.cjs`) providing `AddonContextV3`, v2 compatibility adapter, Shadow DOM slot isolation, CSS scoping and sanitization, Tier 1/2/3 UI managers, sanitized event and service buses, and the built-in closed Shadow DOM Addon Manager UI.
+- **Renderer Kernel (`src/runtime/renderer/`)**: Single-file bundled kernel (`kernel-bundle.cjs`) providing `AddonContextV3`, Shadow DOM slot isolation, CSS scoping and sanitization, Tier 1/2/3 UI managers, sanitized event and service buses, and the built-in closed Shadow DOM Addon Manager UI.
 
 ### 5. Remote Web Adapter (`src/adapters/remote-web/` & `scripts/build-remote.js`)
 - Reuses the shared renderer kernel (`kernel.js`) and `HostBridgePort` contract inside browsers via public HTTPS `@require` modular userscripts, standalone single-file userscripts, and MV3 extensions (`world: "ISOLATED"`).

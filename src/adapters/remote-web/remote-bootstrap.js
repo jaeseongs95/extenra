@@ -76,6 +76,9 @@ function validateAddonDescriptor(descriptor) {
   if (!meta || typeof meta !== 'object' || typeof meta.pluginId !== 'string' || !meta.pluginId.trim()) {
     return { ok: false, reason: 'ERR_INVALID_ADDON_META' };
   }
+  if (meta.schemaVersion !== undefined && meta.schemaVersion !== 3) {
+    return { ok: false, reason: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION' };
+  }
   if (typeof descriptor.run !== 'function') {
     return { ok: false, reason: 'ERR_PACKED_ADDON_RUN_FN_REQUIRED' };
   }
@@ -3213,36 +3216,20 @@ async function bootRemoteWebHost({
     }
 
     const runNonce = stageRes.runNonce;
-    let handle = null;
     let reportedByKernel = false;
     try {
       if (typeof addon.run !== 'function') {
         throw new Error('ERR_PACKED_ADDON_RUN_FN_REQUIRED');
       }
-      if (typeof activeKernel.runStagedPlugin === 'function') {
-        const execRes = await activeKernel.runStagedPlugin(runNonce, addon.run);
-        if (!execRes || execRes.ok !== true) {
-          reportedByKernel = true;
-          throw new Error((execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
-        }
-      } else {
-        handle = activeKernel.consumeStagedHandle(runNonce);
-        const ret = addon.run(handle);
-        if (ret && typeof ret.then === 'function') {
-          await ret;
-        }
+      const execRes = await activeKernel.runStagedPlugin(runNonce, addon.run);
+      if (!execRes || execRes.ok !== true) {
+        reportedByKernel = true;
+        throw new Error((execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
       }
       record.status = 'active';
     } catch (err) {
       record.status = 'failed';
       record.error = err && err.message ? err.message : String(err);
-      if (handle && typeof handle.dispose === 'function') {
-        try {
-          handle.dispose();
-        } catch (_disposeErr) {
-          // Disposal errors are recorded alongside the root failure below.
-        }
-      }
       activeKernel.clearStagedHandle(runNonce, hostToken);
       activeKernel.disposePlugin(pluginId, hostToken);
       if (!reportedByKernel) {

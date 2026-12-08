@@ -400,6 +400,7 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     crypto: crypto.webcrypto,
     URL,
     TextEncoder,
+    TextDecoder,
     console: {
       warn(...args) {
         vmBootWarnings.push(args.join(' '));

@@ -180,8 +180,8 @@ const COPY_PAIRS = Object.freeze({
   sectionAddons: ['Installed Native Host Addons', '네이티브 호스트 애드온 목록'],
   emptyTitle: ['No addons registered yet', '등록된 애드온이 없습니다'],
   emptyBody: [
-    'Register an AddonManifest.v3 / v2 plugin with the host CLI to manage it here.',
-    '호스트 CLI로 AddonManifest.v3 / v2 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
+    'Register an AddonManifest.v3 plugin with the host CLI to manage it here.',
+    '호스트 CLI로 AddonManifest.v3 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
   ],
   openSettings: ['Settings', '설정'],
   sectionPluginPages: ['Plugin Settings Pages', '플러그인 설정 페이지'],
@@ -279,7 +279,6 @@ const COPY_PAIRS = Object.freeze({
   copyServeCommand: ['Copy same-Wi-Fi QR command', '같은 Wi-Fi QR 복사 명령'],
   copyExtensionPath: ['Copy extension path', '확장 경로 복사'],
   copyUserscriptPath: ['Copy userscript path', 'Userscript 경로 복사'],
-  copyBookmarklet: ['Copy bookmarklet', '북마클릿 복사'],
   userscriptGuide: [
     'Universal setup (works anywhere): Install public HTTPS addon .user.js releases (auto-updating, multi-addon coexistence), OR transfer the built .user.js file once via cloud/messenger and import it in Userscripts (iOS/iPadOS Safari) or Violentmonkey/Tampermonkey (Android Firefox / Desktop). Once imported, no PC or LAN is needed. (Optional: same-Wi-Fi QR helper only works on the same local network with firewall open; desktop Chrome/Edge fallback: chrome://extensions.)',
     '범용 설치(어디서나 동작): 공개 HTTPS 애드온 .user.js(다중 애드온 자동 공존·자동 업데이트)를 설치하거나, 빌드된 .user.js 파일 1개를 클라우드/메신저로 옮겨 iOS Safari(Userscripts)·Android Firefox/데스크톱(Violentmonkey/Tampermonkey)에 한 번만 가져오세요. 설치 후에는 PC나 사설 IP가 필요 없습니다. (보조: 같은 Wi-Fi QR 명령은 동일 네트워크·방화벽 개방 시에만 동작 / 데스크톱 Chrome·Edge: chrome://extensions.)',
@@ -2867,7 +2866,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '4.1.0';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '5.0.0';
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -3441,8 +3440,6 @@ function createHostSettingsUi(doc, win, opts = {}) {
       needsRebuild: true,
       buildSha8: null,
       buildCommand: 'addon-host --build-remote',
-      hasBookmarklet: false,
-      bookmarkletText: null,
     };
 
     // 2. Summary cards
@@ -3942,16 +3939,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const canCopyServeCommand = Boolean(
       canCopyUserscript && typeof bundle.serveCommand === 'string' && bundle.serveCommand.length > 0
     );
-    const canCopyBookmarklet = Boolean(
-      typeof bundle.bookmarkletText === 'string' &&
-        bundle.bookmarkletText.length > 0 &&
-        (bundle.bookmarkletRunnable === true ||
-          (bundle.bookmarkletRunnable === undefined &&
-            bundle.hasBookmarklet === true &&
-            bundle.bookmarkletText.length <= 65536))
-    );
-
-    if (canCopyUserscript || canCopyServeCommand || canCopyExtension || canCopyBookmarklet) {
+    if (canCopyUserscript || canCopyServeCommand || canCopyExtension) {
       const deliveryRow = createEl('div', 'ah-delivery-row');
       if (canCopyUserscript) {
         const copyUserBtn = createEl(
@@ -3987,15 +3975,6 @@ function createHostSettingsUi(doc, win, opts = {}) {
           void copyText(bundle.extensionDir, copyExtBtn, t);
         });
         safeAppendChild(deliveryRow, copyExtBtn);
-      }
-      if (canCopyBookmarklet) {
-        const copyBmBtn = createEl('button', 'ah-btn', t.copyBookmarklet);
-        safeSetAttribute(copyBmBtn, 'type', 'button');
-        safeSetAttribute(copyBmBtn, 'data-ah-action', 'copy-bookmarklet');
-        onTrusted(copyBmBtn, 'click', () => {
-          void copyText(bundle.bookmarkletText, copyBmBtn, t);
-        });
-        safeAppendChild(deliveryRow, copyBmBtn);
       }
       safeAppendChild(syncCard, deliveryRow);
     }

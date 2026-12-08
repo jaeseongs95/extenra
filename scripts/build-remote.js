@@ -41,7 +41,6 @@ const {
   EXTENSION_CONTENT_SCRIPT_FILENAME,
   buildMv3ExtensionManifest,
 } = require('../src/adapters/remote-web/extension-manifest');
-const { BOOKMARKLET_MAX_RUNNABLE_CHARS } = require('../src/runtime/shared/constants');
 const { serializeSafeInlineJson } = require('../src/runtime/shared/safe-json');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -148,9 +147,9 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
 function readPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '2.7.0';
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.0';
   } catch (_err) {
-    return '2.7.0';
+    return '5.0.0';
   }
 }
 
@@ -753,9 +752,9 @@ function buildAddonUserscript({
   }
 
   const pluginMeta = {
-    schemaVersion: manifest.schemaVersion || 2,
-    apiVersion: manifest.apiVersion || (manifest.sourceSchemaVersion === 3 || manifest.schemaVersion === 3 ? 3 : 2),
-    sourceSchemaVersion: manifest.sourceSchemaVersion || manifest.schemaVersion || 2,
+    schemaVersion: 3,
+    apiVersion: 3,
+    sourceSchemaVersion: 3,
     pluginId: manifest.pluginId,
     displayName: manifest.displayName || manifest.pluginId,
     version: manifest.version || '1.0.0',
@@ -775,7 +774,7 @@ function buildAddonUserscript({
       ? {
           fileName: manifest.settingsBridge.fileName,
           maxBytes: manifest.settingsBridge.maxBytes,
-          ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
+          rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
         }
       : null;
 
@@ -873,7 +872,7 @@ const USERSCRIPT_GRANTS = Object.freeze(['GM_getValue', 'GM_setValue', 'GM_delet
 
 function buildUserscriptMetaHeader({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  version = '2.7.0',
+  version = '5.0.0',
   updateBaseUrl = null,
   userscriptFileName = 'antigravity-remote.user.js',
   metaFileName = 'antigravity-remote.meta.js',
@@ -886,7 +885,7 @@ function buildUserscriptMetaHeader({
     `// @name         ${browserProfile.displayName} Addon Host`,
     `// @namespace    https://github.com/jaeseongs95/extenra`,
     `// @version      ${version}`,
-    `// @description  Unified AddonManifest.v2 renderer addon host for ${browserProfile.displayName}`,
+    `// @description  Unified AddonManifest.v3 renderer addon host for ${browserProfile.displayName}`,
     ...matchLines,
     '// @run-at       document-idle',
     '// @inject-into  content',
@@ -902,7 +901,7 @@ function buildUserscriptMetaHeader({
 
 function buildUserscriptSource(
   runtimeSource,
-  { profile = ANTIGRAVITY_REMOTE_WEB_PROFILE, version = '2.7.0', updateBaseUrl = null } = {}
+  { profile = ANTIGRAVITY_REMOTE_WEB_PROFILE, version = '5.0.0', updateBaseUrl = null } = {}
 ) {
   const header = buildUserscriptMetaHeader({ profile, version, updateBaseUrl });
   return `${header}${toLf(runtimeSource)}\n${buildAutoBootSnippet()}`;
@@ -929,40 +928,6 @@ function buildHostLibrarySource({
 
 function buildExtensionContentScriptSource(runtimeSource) {
   return `${toLf(runtimeSource)}\n${buildAutoBootSnippet()}`;
-}
-
-function stripJsCommentsWithAcorn(source) {
-  const text = toLf(source);
-  const comments = [];
-  acorn.parse(text, {
-    ecmaVersion: 'latest',
-    sourceType: 'script',
-    allowReturnOutsideFunction: true,
-    onComment: comments,
-  });
-  if (comments.length === 0) return text;
-  comments.sort((a, b) => a.start - b.start);
-  const parts = [];
-  let cursor = 0;
-  for (let i = 0; i < comments.length; i += 1) {
-    const c = comments[i];
-    if (c.start < cursor) continue;
-    parts.push(text.slice(cursor, c.start));
-    if (c.type === 'Block') {
-      const raw = text.slice(c.start, c.end);
-      parts.push(/[\r\n\u2028\u2029]/.test(raw) ? '\n' : ' ');
-    }
-    cursor = c.end;
-  }
-  parts.push(text.slice(cursor));
-  return parts.join('');
-}
-
-const BOOKMARKLET_URI_SCHEME = ['java', 'script'].join('');
-
-function buildBookmarkletText(userscriptBodyWithoutHeader) {
-  const stripped = stripJsCommentsWithAcorn(userscriptBodyWithoutHeader).trim();
-  return `${BOOKMARKLET_URI_SCHEME}:${encodeURIComponent(stripped)}\n`;
 }
 
 function getStaticMemberName(memberExpr) {
@@ -1323,22 +1288,6 @@ function buildDistRemote({
   });
   const extensionManifestJson = JSON.stringify(extensionManifestObj, null, 2) + '\n';
 
-  const bookmarkletText = buildBookmarkletText(
-    runtimeSource + '\nglobalThis.__addonHostRemoteRuntime&&globalThis.__addonHostRemoteRuntime.bootRemoteWebHost();'
-  );
-  const bookmarkletChars = bookmarkletText.trim().length;
-  const bookmarkletRunnable = bookmarkletChars > 0 && bookmarkletChars <= BOOKMARKLET_MAX_RUNNABLE_CHARS;
-  if (bookmarkletRunnable) {
-    if (!bookmarkletText.startsWith('javascript:')) {
-      throw new Error('REMOTE_BOOKMARKLET_INVALID_PREFIX');
-    }
-    const decodedBookmarklet = decodeURIComponent(bookmarkletText.trim().slice('javascript:'.length));
-    const bookmarkletAst = verifyRemoteBundleAst(decodedBookmarklet);
-    if (!bookmarkletAst.ok) {
-      throw new Error(`REMOTE_BOOKMARKLET_AST_VIOLATIONS:${JSON.stringify(bookmarkletAst.violations)}`);
-    }
-  }
-
   const extensionManifestRel = 'extension/manifest.json';
   const extensionContentScriptRel = `extension/${EXTENSION_CONTENT_SCRIPT_FILENAME}`;
 
@@ -1350,9 +1299,6 @@ function buildDistRemote({
     [extensionManifestRel]: extensionManifestJson,
     'remote-runtime.cjs': runtimeSource,
   };
-  if (bookmarkletRunnable) {
-    outputFiles['bookmarklet.txt'] = bookmarkletText;
-  }
 
   syncRemoteDistInPlace(targetDir, outputFiles);
 
@@ -1405,13 +1351,6 @@ function buildDistRemote({
       version: extensionManifestObj.version,
       versionName: extensionManifestObj.version_name,
       matches: extensionManifestObj.content_scripts[0].matches,
-    },
-    bookmarklet: {
-      emitted: bookmarkletRunnable,
-      runnable: bookmarkletRunnable,
-      reason: bookmarkletRunnable ? null : 'ERR_BOOKMARKLET_EXCEEDS_BROWSER_LIMIT',
-      charLength: bookmarkletChars,
-      maxChars: BOOKMARKLET_MAX_RUNNABLE_CHARS,
     },
     files: fileHashes,
   };
@@ -1608,9 +1547,6 @@ function main() {
       skippedMainHookPlugins: res.buildManifest.skippedMainHookPlugins,
       rejectedCount: res.buildManifest.rejectedCount,
       rejected: res.buildManifest.rejected,
-      bookmarkletEmitted: res.buildManifest.bookmarklet.emitted,
-      bookmarkletRunnable: res.buildManifest.bookmarklet.runnable,
-      bookmarkletChars: res.buildManifest.bookmarklet.charLength,
       astViolations: 0,
     }) + '\n'
   );
@@ -1622,7 +1558,6 @@ if (require.main === module) {
 
 module.exports = {
   REMOTE_BROWSER_MODULES,
-  BOOKMARKLET_MAX_RUNNABLE_CHARS,
   USERSCRIPT_GRANTS,
   normalizeUpdateBaseUrl,
   normalizeHostLibUrl,
@@ -1634,7 +1569,6 @@ module.exports = {
   buildModularAddonUserscriptMetaHeader,
   buildUserscriptSource,
   buildExtensionContentScriptSource,
-  buildBookmarkletText,
   verifyRemoteBundleAst,
   syncRemoteDistInPlace,
   buildDistRemote,
