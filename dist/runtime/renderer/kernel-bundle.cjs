@@ -69,8 +69,13 @@ const MAX_CONDITION_DEPTH = 4;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
+function ownProp(obj, key) {
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function arrayIncludesSafe(list, val) {
   for (let i = 0; i < list.length; i += 1) {
+    if (!_ObjectHasOwn(list, i)) continue;
     const item = list[i];
     if (item === val || (_NumberIsNaN(item) && _NumberIsNaN(val))) return true;
   }
@@ -116,21 +121,36 @@ function validateUiCondition(cond, depth = 0) {
   if (depth > MAX_CONDITION_DEPTH) {
     return { ok: false, reason: 'ERR_UI_CONDITION_TOO_DEEP' };
   }
-  if (_ArrayIsArray(cond.all)) {
-    for (let i = 0; i < cond.all.length; i += 1) {
-      const r = validateUiCondition(cond.all[i], depth + 1);
+  const allList = ownProp(cond, 'all');
+  if (allList !== undefined) {
+    if (!_ArrayIsArray(allList)) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+    }
+    for (let i = 0; i < allList.length; i += 1) {
+      if (!_ObjectHasOwn(allList, i)) {
+        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      }
+      const r = validateUiCondition(allList[i], depth + 1);
       if (!r.ok) return r;
     }
     return { ok: true };
   }
-  if (_ArrayIsArray(cond.any)) {
-    for (let i = 0; i < cond.any.length; i += 1) {
-      const r = validateUiCondition(cond.any[i], depth + 1);
+  const anyList = ownProp(cond, 'any');
+  if (anyList !== undefined) {
+    if (!_ArrayIsArray(anyList)) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+    }
+    for (let i = 0; i < anyList.length; i += 1) {
+      if (!_ObjectHasOwn(anyList, i)) {
+        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      }
+      const r = validateUiCondition(anyList[i], depth + 1);
       if (!r.ok) return r;
     }
     return { ok: true };
   }
-  if (typeof cond.field !== 'string' || !_StringTrim(cond.field)) {
+  const field = ownProp(cond, 'field');
+  if (typeof field !== 'string' || !_StringTrim(field)) {
     return { ok: false, reason: 'ERR_UI_CONDITION_FIELD_REQUIRED' };
   }
   const hasEq = _ObjectHasOwn(cond, 'eq');
@@ -161,23 +181,29 @@ function validateUiCondition(cond, depth = 0) {
 function evaluateUiCondition(cond, state, depth = 0) {
   if (cond === undefined || cond === null) return true;
   if (typeof cond !== 'object' || _ArrayIsArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
-  if (_ArrayIsArray(cond.all)) {
-    for (let i = 0; i < cond.all.length; i += 1) {
-      if (!evaluateUiCondition(cond.all[i], state, depth + 1)) return false;
+  const allList = ownProp(cond, 'all');
+  if (allList !== undefined) {
+    if (!_ArrayIsArray(allList)) return false;
+    for (let i = 0; i < allList.length; i += 1) {
+      if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, depth + 1)) return false;
     }
     return true;
   }
-  if (_ArrayIsArray(cond.any)) {
-    for (let i = 0; i < cond.any.length; i += 1) {
-      if (evaluateUiCondition(cond.any[i], state, depth + 1)) return true;
+  const anyList = ownProp(cond, 'any');
+  if (anyList !== undefined) {
+    if (!_ArrayIsArray(anyList)) return false;
+    for (let i = 0; i < anyList.length; i += 1) {
+      if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, depth + 1)) return true;
     }
     return false;
   }
-  const val = readStateField(state, cond.field);
+  const field = ownProp(cond, 'field');
+  const val = readStateField(state, field);
   if (_ObjectHasOwn(cond, 'eq')) return val === cond.eq;
   if (_ObjectHasOwn(cond, 'neq')) return val !== cond.neq;
   if (_ObjectHasOwn(cond, 'in')) {
-    return _ArrayIsArray(cond.in) && arrayIncludesSafe(cond.in, val);
+    const inList = cond.in;
+    return _ArrayIsArray(inList) && arrayIncludesSafe(inList, val);
   }
   if (_ObjectHasOwn(cond, 'truthy')) {
     return !!val === cond.truthy;
@@ -213,51 +239,60 @@ function validateUiTree(tree) {
       pushErrorSafe(errors, `${pathLabel}: ERR_UI_TREE_MAX_DEPTH_EXCEEDED (${MAX_TREE_DEPTH})`);
       return;
     }
-    if (typeof node.type !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, node.type)) {
-      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(node.type)}"`);
+    const nodeType = ownProp(node, 'type');
+    if (typeof nodeType !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, nodeType)) {
+      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(nodeType)}"`);
       return;
     }
-    if (node.id !== undefined) {
-      if (typeof node.id !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, node.id)) {
-        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(node.id)}"`);
-      } else if (_SetHas(seenIds, node.id)) {
-        pushErrorSafe(errors, `${pathLabel}: duplicate node id "${node.id}"`);
+    const nodeId = ownProp(node, 'id');
+    if (nodeId !== undefined) {
+      if (typeof nodeId !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, nodeId)) {
+        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(nodeId)}"`);
+      } else if (_SetHas(seenIds, nodeId)) {
+        pushErrorSafe(errors, `${pathLabel}: duplicate node id "${nodeId}"`);
       } else {
-        _SetAdd(seenIds, node.id);
+        _SetAdd(seenIds, nodeId);
       }
     }
-    if (node.visibleWhen !== undefined) {
-      const r = validateUiCondition(node.visibleWhen);
+    const visibleWhen = ownProp(node, 'visibleWhen');
+    if (visibleWhen !== undefined) {
+      const r = validateUiCondition(visibleWhen);
       if (!r.ok) pushErrorSafe(errors, `${pathLabel}.visibleWhen: ${r.reason}`);
     }
-    if (node.disabledWhen !== undefined) {
-      const r = validateUiCondition(node.disabledWhen);
+    const disabledWhen = ownProp(node, 'disabledWhen');
+    if (disabledWhen !== undefined) {
+      const r = validateUiCondition(disabledWhen);
       if (!r.ok) pushErrorSafe(errors, `${pathLabel}.disabledWhen: ${r.reason}`);
     }
-    if (node.tooltip !== undefined && typeof node.tooltip !== 'string') {
+    const tooltip = ownProp(node, 'tooltip');
+    if (tooltip !== undefined && typeof tooltip !== 'string') {
       pushErrorSafe(errors, `${pathLabel}.tooltip: must be a string`);
     }
-    if (node.error !== undefined && node.error !== null && typeof node.error !== 'string') {
+    const errorVal = ownProp(node, 'error');
+    if (errorVal !== undefined && errorVal !== null && typeof errorVal !== 'string') {
       pushErrorSafe(errors, `${pathLabel}.error: must be a string or null`);
     }
-    if (node.type === 'select' || node.type === 'segmented' || node.type === 'tabs') {
-      if (!_ArrayIsArray(node.options)) {
-        pushErrorSafe(errors, `${pathLabel}: ${node.type} node requires options array`);
+    if (nodeType === 'select' || nodeType === 'segmented' || nodeType === 'tabs') {
+      const optionsVal = ownProp(node, 'options');
+      if (!_ArrayIsArray(optionsVal)) {
+        pushErrorSafe(errors, `${pathLabel}: ${nodeType} node requires options array`);
       }
     }
-    if (node.type === 'list') {
-      if (node.items !== undefined && !_ArrayIsArray(node.items)) {
+    if (nodeType === 'list') {
+      const itemsVal = ownProp(node, 'items');
+      if (itemsVal !== undefined && !_ArrayIsArray(itemsVal)) {
         pushErrorSafe(errors, `${pathLabel}: list node items must be an array`);
       }
     }
-    if (node.children !== undefined) {
-      if (!_SetHas(CONTAINER_NODE_TYPES, node.type)) {
-        pushErrorSafe(errors, `${pathLabel}: non-container node "${node.type}" cannot have children`);
-      } else if (!_ArrayIsArray(node.children)) {
+    const childrenVal = ownProp(node, 'children');
+    if (childrenVal !== undefined) {
+      if (!_SetHas(CONTAINER_NODE_TYPES, nodeType)) {
+        pushErrorSafe(errors, `${pathLabel}: non-container node "${nodeType}" cannot have children`);
+      } else if (!_ArrayIsArray(childrenVal)) {
         pushErrorSafe(errors, `${pathLabel}: children must be an array`);
       } else {
-        for (let i = 0; i < node.children.length; i += 1) {
-          walk(node.children[i], depth + 1, `${pathLabel}.children[${i}]`);
+        for (let i = 0; i < childrenVal.length; i += 1) {
+          walk(ownProp(childrenVal, i), depth + 1, `${pathLabel}.children[${i}]`);
         }
       }
     }
@@ -696,10 +731,16 @@ function validateRawUrlSyntax(
     return { ok: false, reason: 'ERR_NET_URL_FRAGMENT_FORBIDDEN' };
   }
   const schemeEnd = _StringIndexOf(trimmed, '://');
-  if (schemeEnd === -1) {
+  if (schemeEnd <= 0) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
   const authStart = schemeEnd + 3;
+  if (authStart >= trimmed.length) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  if (_StringCharCodeAt(trimmed, authStart) === 0x2f) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  }
   let authEnd = trimmed.length;
   for (let i = authStart; i < trimmed.length; i += 1) {
     const c = _StringCharCodeAt(trimmed, i);
@@ -709,6 +750,9 @@ function validateRawUrlSyntax(
     }
   }
   const rawAuthority = _StringSlice(trimmed, authStart, authEnd);
+  if (!rawAuthority) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
   if (_StringIndexOf(rawAuthority, '@') !== -1) {
     return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
   }
@@ -876,6 +920,8 @@ function isPrivateOrReservedIp(rawIp) {
   }
   // RFC 8215 Local-Use NAT64 64:ff9b:1::/48
   if (v6[0] === 0x0064 && v6[1] === 0xff9b && v6[2] === 0x0001) return true;
+  // RFC 4291 / IANA Reserved 0000::/8 (e.g., 0000:0001::1 outside ::/96)
+  if ((v6[0] & 0xff00) === 0x0000) return true;
   // RFC 6666 Discard-Only 100::/64
   if (v6[0] === 0x0100 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0) return true;
   // 6to4 2002::/16 (always block to prevent tunneled SSRF)
@@ -1263,9 +1309,9 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{8,512})/i;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{8,512})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
-  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])([^&#\s"'<>]{4,512})/i;
+  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){4,512})/gi;
 
 function defineHeaderProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -1326,6 +1372,21 @@ function hasEmbeddedUrlUserinfo(str) {
   return false;
 }
 
+function hasNonSentinelRegexMatch(re, str) {
+  re.lastIndex = 0;
+  let match = _RegExpExec(re, str);
+  while (match !== null) {
+    if (!isSentinelMaskValue(match[1])) {
+      return true;
+    }
+    if (match[0].length === 0) {
+      re.lastIndex += 1;
+    }
+    match = _RegExpExec(re, str);
+  }
+  return false;
+}
+
 function containsPlaintextSecretSignature(str) {
   if (typeof str !== 'string' || str.length < 8) return false;
   const trimmed = _StringTrim(str);
@@ -1333,11 +1394,9 @@ function containsPlaintextSecretSignature(str) {
   if (_RegExpTest(PLAINTEXT_PEM_RE, trimmed)) return true;
   if (_RegExpTest(PLAINTEXT_KNOWN_TOKEN_RE, trimmed)) return true;
   if (_RegExpTest(PLAINTEXT_JWT_RE, trimmed)) return true;
-  const authMatch = _RegExpExec(PLAINTEXT_AUTH_SCHEME_RE, trimmed);
-  if (authMatch && !isSentinelMaskValue(authMatch[1])) return true;
+  if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
-  const queryMatch = _RegExpExec(PLAINTEXT_QUERY_SECRET_RE, trimmed);
-  if (queryMatch && !isSentinelMaskValue(queryMatch[1])) return true;
+  if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
   return false;
 }
 
@@ -1362,9 +1421,11 @@ function findPlaintextSecretInObject(data, { maxDepth = 32 } = {}) {
       return null;
     }
     if (typeof node !== 'object') return null;
-    if (depth > depthLimit) return null;
     for (let vi = 0; vi < visited.length; vi += 1) {
       if (visited[vi] === node) return null;
+    }
+    if (depth > depthLimit) {
+      return currentPath || '$';
     }
     visited[visited.length] = node;
 
@@ -1728,6 +1789,24 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Object.hasOwn;
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _ObjectPrototype = Object.prototype;
+const _ObjectToString = Function.prototype.call.bind(Object.prototype.toString);
+const _FunctionCall = Function.prototype.call.bind(Function.prototype.call);
+const _DOMExceptionPrototype = typeof DOMException === 'function' ? DOMException.prototype : null;
+const _domExNameDesc = _DOMExceptionPrototype ? _ObjectGetOwnPropertyDescriptor(_DOMExceptionPrototype, 'name') : null;
+const _domExNameGetter =
+  _domExNameDesc && typeof _domExNameDesc.get === 'function'
+    ? Function.prototype.call.bind(_domExNameDesc.get)
+    : null;
+const _domExMessageDesc = _DOMExceptionPrototype
+  ? _ObjectGetOwnPropertyDescriptor(_DOMExceptionPrototype, 'message')
+  : null;
+const _domExMessageGetter =
+  _domExMessageDesc && typeof _domExMessageDesc.get === 'function'
+    ? Function.prototype.call.bind(_domExMessageDesc.get)
+    : null;
 const _String = String;
 const _Number = Number;
 const _NumberIsInteger = Number.isInteger;
@@ -2090,9 +2169,59 @@ function buildFrozenDiagnostic(code, category, httpStatus, retryable, safeSummar
   defineDataProp(out, 'code', code);
   defineDataProp(out, 'category', validCat);
   defineDataProp(out, 'httpStatus', httpStatus);
-  defineDataProp(out, 'retryable', Boolean(retryable));
+  defineDataProp(out, 'retryable', !!retryable);
   defineDataProp(out, 'safeSummary', clampedSummary);
   return _ObjectFreeze(out);
+}
+
+function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
+  if (_ObjectHasOwn(input, prop)) {
+    return typeof input[prop] === 'string' ? input[prop] : null;
+  }
+  let proto = null;
+  try {
+    proto = _ObjectGetPrototypeOf(input);
+  } catch (_err) {
+    return null;
+  }
+  let depth = 0;
+  let isDomExceptionInstance = false;
+  while (proto !== null && proto !== _ObjectPrototype && depth < 8) {
+    if (_DOMExceptionPrototype && proto === _DOMExceptionPrototype) {
+      isDomExceptionInstance = true;
+      break;
+    }
+    const desc = _ObjectGetOwnPropertyDescriptor(proto, prop);
+    if (desc) {
+      if (typeof desc.value === 'string') {
+        return desc.value;
+      }
+      if (typeof desc.get === 'function' && _ObjectToString(input) === '[object DOMException]') {
+        try {
+          const val = _FunctionCall(desc.get, input);
+          if (typeof val === 'string') return val;
+        } catch (_getterErr) {
+          return null;
+        }
+      }
+      return null;
+    }
+    try {
+      proto = _ObjectGetPrototypeOf(proto);
+    } catch (_protoErr) {
+      return null;
+    }
+    depth += 1;
+  }
+  if (isDomExceptionInstance && capturedDomExGetter) {
+    try {
+      const val = capturedDomExGetter(input);
+      if (typeof val === 'string') return val;
+    } catch (_domErr) {
+      return null;
+    }
+  }
+  return null;
 }
 
 function resolveFallbackCode(opts) {
@@ -2154,14 +2283,18 @@ function normalizeHostDiagnostic(input, opts) {
     if (!code && _ObjectHasOwn(input, 'reason') && typeof input.reason === 'string') {
       code = extractBaseReasonCode(input.reason);
     }
-    if (!code && _ObjectHasOwn(input, 'name') && typeof input.name === 'string') {
-      if (input.name === 'AbortError') code = 'ERR_NET_ABORTED';
-      else if (input.name === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
+    if (!code) {
+      const errName = readSafeErrorStringProp(input, 'name', _domExNameGetter);
+      if (errName === 'AbortError') code = 'ERR_NET_ABORTED';
+      else if (errName === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
     }
-    if (!code && _ObjectHasOwn(input, 'message') && typeof input.message === 'string') {
-      const candidate = extractBaseReasonCode(input.message);
-      if (candidate && (_StringStartsWith(candidate, 'ERR_') || _ObjectHasOwn(EXACT_CODE_CATALOG, candidate))) {
-        code = candidate;
+    if (!code) {
+      const errMessage = readSafeErrorStringProp(input, 'message', _domExMessageGetter);
+      if (errMessage) {
+        const candidate = extractBaseReasonCode(errMessage);
+        if (candidate && (_StringStartsWith(candidate, 'ERR_') || _ObjectHasOwn(EXACT_CODE_CATALOG, candidate))) {
+          code = candidate;
+        }
       }
     }
     if (_ObjectHasOwn(input, 'category') && typeof input.category === 'string' && CATEGORY_MAP[input.category]) {
@@ -2343,6 +2476,291 @@ module.exports = {
   classifyRawRuntimeError,
   deepFreezeDiagnostic,
   normalizeSafeReasonCode,
+};
+
+  },
+  "../../core/text-redactor.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Pure Zero-Dependency Primordial-Safe Linear-Time Text Redactor (v4.1.0 — SOLID #0).
+ *
+ * Shared across Desktop Main (`renderer-injector.js`), Desktop Isolated World 998
+ * (`security-redactor.js`), and Remote Web (`remote-host-bridge.js`) without cross-layer
+ * Main -> Renderer dependencies.
+ *
+ * - `redactSensitiveText(input)`: strict O(N) best-effort redactor for diagnostics and
+ *   backward-compatible `ctx.security.redactText()`. Preserves `'REDACTED'`, `'[REDACTED]'`,
+ *   and `'••••••••'` sentinel idempotency. Never used as a substitute for Zero-Raw-Echo on
+ *   host IPC error boundaries.
+ */
+
+const _String = String;
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _ObjectCreate = Object.create;
+
+const REDACTED_MARKER = '[REDACTED]';
+const MAX_REDACT_INPUT_CHARS = 65536;
+
+const PEM_BEGIN_MARKER = '-----BEGIN ';
+const PEM_KEY_MARKER = 'PRIVATE KEY-----';
+const PEM_END_MARKER = '-----END ';
+const MAX_PEM_HEADER_LABEL_OFFSET = 64;
+
+const SENSITIVE_KEY_LIST = [
+  'api_key',
+  'apikey',
+  'api-key',
+  'access_token',
+  'access-token',
+  'refresh_token',
+  'refresh-token',
+  'id_token',
+  'id-token',
+  'auth_token',
+  'auth-token',
+  'client_secret',
+  'client-secret',
+  'secret_key',
+  'secret-key',
+  'private_key',
+  'private-key',
+  'authorization',
+  'proxy-authorization',
+  'x-api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-csrf-token',
+  'x-statusbar-token',
+  'x-addon-host-token',
+  'x-addon-host-lease-token',
+  'cookie',
+  'set-cookie',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'token',
+  'auth',
+  'key',
+  'signature',
+  'sig',
+  'session_id',
+  'session-id',
+];
+
+const SENSITIVE_KEY_MAP = _ObjectCreate(null);
+for (let i = 0; i < SENSITIVE_KEY_LIST.length; i += 1) {
+  SENSITIVE_KEY_MAP[SENSITIVE_KEY_LIST[i]] = true;
+}
+
+const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{4,512})/gi;
+const HEADER_SECRET_RE =
+  /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]{1,512})/gi;
+const QUERY_SECRET_RE =
+  /([?&]|%3[fF]|%26)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|session[_-]?id|token|secret|password|passwd|pwd|authorization|auth|signature|sig|key)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){1,512})/gi;
+const KV_QUOTED_RE =
+  /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)')([ \t]*[:=][ \t]*)("[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')/gi;
+const KV_UNQUOTED_RE =
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\]|[^\s&;,"'<>}\])]{4,512})/gi;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/g;
+const KNOWN_TOKEN_PREFIX_RE =
+  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
+
+function isSentinelValue(raw) {
+  if (!raw) return false;
+  if (raw === 'REDACTED' || raw === REDACTED_MARKER || raw === 'REDACTED:REDACTED' || raw === '[REDACTED]:[REDACTED]') {
+    return true;
+  }
+  if (raw.length >= 4) {
+    let allBullets = true;
+    for (let i = 0; i < raw.length; i += 1) {
+      if (_StringCharCodeAt(raw, i) !== 0x2022) {
+        allBullets = false;
+        break;
+      }
+    }
+    if (allBullets) return true;
+  }
+  return false;
+}
+
+function replaceWithRegexLinear(text, re, replacer) {
+  re.lastIndex = 0;
+  let out = '';
+  let lastIdx = 0;
+  let match = _RegExpExec(re, text);
+  while (match !== null) {
+    const start = match.index;
+    const matchedStr = match[0];
+    if (start > lastIdx) {
+      out += _StringSlice(text, lastIdx, start);
+    }
+    out += replacer(match);
+    lastIdx = start + matchedStr.length;
+    if (matchedStr.length === 0) {
+      re.lastIndex = lastIdx + 1;
+    }
+    match = _RegExpExec(re, text);
+  }
+  if (lastIdx === 0) return text;
+  if (lastIdx < text.length) {
+    out += _StringSlice(text, lastIdx);
+  }
+  return out;
+}
+
+function redactPemBlocksLinear(text) {
+  let pos = _StringIndexOf(text, PEM_BEGIN_MARKER);
+  if (pos === -1) return text;
+  let out = '';
+  let cursor = 0;
+  const maxHeaderSpan = MAX_PEM_HEADER_LABEL_OFFSET + PEM_KEY_MARKER.length;
+  while (pos !== -1) {
+    const windowEnd = pos + maxHeaderSpan < text.length ? pos + maxHeaderSpan : text.length;
+    const headerWindow = _StringSlice(text, pos, windowEnd);
+    const relHeaderEnd = _StringIndexOf(headerWindow, PEM_KEY_MARKER);
+    if (relHeaderEnd === -1 || relHeaderEnd > MAX_PEM_HEADER_LABEL_OFFSET) {
+      pos = _StringIndexOf(text, PEM_BEGIN_MARKER, pos + PEM_BEGIN_MARKER.length);
+      continue;
+    }
+    const headerEnd = pos + relHeaderEnd;
+    const endMarkerPos = _StringIndexOf(text, PEM_END_MARKER, headerEnd + PEM_KEY_MARKER.length);
+    const endClose = endMarkerPos !== -1 ? _StringIndexOf(text, '-----', endMarkerPos + PEM_END_MARKER.length) : -1;
+    if (pos > cursor) {
+      out += _StringSlice(text, cursor, pos);
+    }
+    out += REDACTED_MARKER;
+    if (endClose !== -1) {
+      cursor = endClose + 5;
+      pos = _StringIndexOf(text, PEM_BEGIN_MARKER, cursor);
+    } else {
+      cursor = text.length;
+      break;
+    }
+  }
+  if (cursor === 0) return text;
+  if (cursor < text.length) {
+    out += _StringSlice(text, cursor);
+  }
+  return out;
+}
+
+function isUrlDelimiter(chCode) {
+  return (
+    chCode <= 0x20 ||
+    chCode === 0x22 ||
+    chCode === 0x27 ||
+    chCode === 0x3c ||
+    chCode === 0x3e ||
+    chCode === 0x29 ||
+    chCode === 0x5d ||
+    chCode === 0x7d
+  );
+}
+
+function redactUrlUserinfoLinear(text) {
+  let schemeIdx = _StringIndexOf(text, '://');
+  if (schemeIdx === -1) return text;
+  let out = '';
+  let cursor = 0;
+  while (schemeIdx !== -1) {
+    const authStart = schemeIdx + 3;
+    let authEnd = authStart;
+    let atIdx = -1;
+    while (authEnd < text.length) {
+      const c = _StringCharCodeAt(text, authEnd);
+      if (isUrlDelimiter(c) || c === 0x2f || c === 0x3f || c === 0x23 || c === 0x5c) {
+        break;
+      }
+      if (c === 0x40) {
+        atIdx = authEnd;
+      }
+      authEnd += 1;
+    }
+    if (atIdx > authStart) {
+      const userinfo = _StringSlice(text, authStart, atIdx);
+      if (!isSentinelValue(userinfo)) {
+        out += _StringSlice(text, cursor, authStart);
+        const hasColon = _StringIndexOf(userinfo, ':') !== -1;
+        out += hasColon ? `${REDACTED_MARKER}:${REDACTED_MARKER}` : REDACTED_MARKER;
+        cursor = atIdx;
+      }
+    }
+    schemeIdx = _StringIndexOf(text, '://', authEnd);
+  }
+  if (cursor === 0) return text;
+  out += _StringSlice(text, cursor);
+  return out;
+}
+
+/**
+ * Best-effort strict O(N) linear-time redactor for diagnostic text (`ctx.security.redactText`).
+ * Preserves `'REDACTED'`, `'[REDACTED]'`, and bullet mask sentinel idempotency.
+ *
+ * @param {unknown} input
+ * @returns {string}
+ */
+function redactSensitiveText(input) {
+  if (input === null || input === undefined) return '';
+  let text = _String(input);
+  if (!text) return '';
+  if (text.length > MAX_REDACT_INPUT_CHARS) {
+    text = _StringSlice(text, 0, MAX_REDACT_INPUT_CHARS);
+  }
+
+  text = redactPemBlocksLinear(text);
+  text = redactUrlUserinfoLinear(text);
+
+  text = replaceWithRegexLinear(text, HEADER_SECRET_RE, (m) => {
+    const val = m[2];
+    if (isSentinelValue(val)) return m[0];
+    const lowerVal = _StringToLowerCase(val);
+    if (_StringIndexOf(lowerVal, 'bearer ') === 0) {
+      const rest = _StringSlice(val, 7);
+      return isSentinelValue(rest) ? m[0] : `${m[1]}: Bearer ${REDACTED_MARKER}`;
+    }
+    if (_StringIndexOf(lowerVal, 'basic ') === 0) {
+      const rest = _StringSlice(val, 6);
+      return isSentinelValue(rest) ? m[0] : `${m[1]}: Basic ${REDACTED_MARKER}`;
+    }
+    return `${m[1]}: ${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, BEARER_SCHEME_RE, (m) => {
+    return isSentinelValue(m[2]) ? m[0] : `${m[1]} ${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, QUERY_SECRET_RE, (m) => {
+    return isSentinelValue(m[3]) ? m[0] : `${m[1]}${m[2]}=${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, KV_QUOTED_RE, (m) => {
+    const quotedVal = m[3];
+    const quoteChar = _StringSlice(quotedVal, 0, 1);
+    const inner = _StringSlice(quotedVal, 1, quotedVal.length - 1);
+    if (isSentinelValue(inner)) return m[0];
+    return `${m[1]}${m[2]}${quoteChar}${REDACTED_MARKER}${quoteChar}`;
+  });
+
+  text = replaceWithRegexLinear(text, KV_UNQUOTED_RE, (m) => {
+    return isSentinelValue(m[2]) ? m[0] : `${m[1]}=${REDACTED_MARKER}`;
+  });
+
+  text = replaceWithRegexLinear(text, JWT_RE, () => REDACTED_MARKER);
+  text = replaceWithRegexLinear(text, KNOWN_TOKEN_PREFIX_RE, () => REDACTED_MARKER);
+
+  return text;
+}
+
+module.exports = {
+  REDACTED_MARKER,
+  SENSITIVE_KEY_MAP,
+  redactSensitiveText,
 };
 
   },
@@ -9846,273 +10264,14 @@ module.exports = {
 'use strict';
 
 /**
- * Primordial-Safe Linear-Time Security Redactor & Fail-Closed Error Sanitizer (v4.1.0 — SOLID #0).
+ * Renderer Security Redactor & Fail-Closed Error Sanitizer Facade (v4.1.0 — SOLID #0).
  *
- * - `redactSensitiveText(input)`: best-effort O(N) redactor for renderer diagnostics and
- *   backward-compatible `ctx.security.redactText()`. Preserves `'REDACTED'`, `'[REDACTED]'`,
- *   and `'••••••••'` sentinel idempotency. Never used as a substitute for Zero-Raw-Echo on
- *   host IPC error boundaries.
- * - `sanitizeError(err, opts?)`: Fail-Closed Allowlist error normalizer delegated to
- *   `src/core/diagnostic-normalizer.js`.
+ * Delegates linear-time text redaction to `src/core/text-redactor.js` and fail-closed
+ * error sanitization to `src/core/diagnostic-normalizer.js`.
  */
 
+const { REDACTED_MARKER, SENSITIVE_KEY_MAP, redactSensitiveText } = require('../../core/text-redactor');
 const { sanitizeError } = require('../../core/diagnostic-normalizer');
-
-const _String = String;
-const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
-const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
-const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
-const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _ObjectCreate = Object.create;
-
-const REDACTED_MARKER = '[REDACTED]';
-const MAX_REDACT_INPUT_CHARS = 65536;
-
-const PEM_BEGIN_MARKER = '-----BEGIN ';
-const PEM_KEY_MARKER = 'PRIVATE KEY-----';
-const PEM_END_MARKER = '-----END ';
-
-const SENSITIVE_KEY_LIST = [
-  'api_key',
-  'apikey',
-  'api-key',
-  'access_token',
-  'access-token',
-  'refresh_token',
-  'refresh-token',
-  'id_token',
-  'id-token',
-  'auth_token',
-  'auth-token',
-  'client_secret',
-  'client-secret',
-  'secret_key',
-  'secret-key',
-  'private_key',
-  'private-key',
-  'authorization',
-  'proxy-authorization',
-  'x-api-key',
-  'x-auth-token',
-  'x-access-token',
-  'x-csrf-token',
-  'x-statusbar-token',
-  'x-addon-host-token',
-  'x-addon-host-lease-token',
-  'cookie',
-  'set-cookie',
-  'password',
-  'passwd',
-  'pwd',
-  'secret',
-  'token',
-  'auth',
-  'key',
-  'signature',
-  'sig',
-  'session_id',
-  'session-id',
-];
-
-const SENSITIVE_KEY_MAP = _ObjectCreate(null);
-for (let i = 0; i < SENSITIVE_KEY_LIST.length; i += 1) {
-  SENSITIVE_KEY_MAP[SENSITIVE_KEY_LIST[i]] = true;
-}
-
-const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{4,512})/gi;
-const HEADER_SECRET_RE =
-  /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]{1,512})/gi;
-const QUERY_SECRET_RE =
-  /([?&]|%3[fF]|%26)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|session[_-]?id|token|secret|password|passwd|pwd|authorization|auth|signature|sig|key)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){1,512})/gi;
-const KV_QUOTED_RE =
-  /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)')([ \t]*[:=][ \t]*)("[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')/gi;
-const KV_UNQUOTED_RE =
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\]|[^\s&;,"'<>}\])]{4,512})/gi;
-const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/g;
-const KNOWN_TOKEN_PREFIX_RE =
-  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
-
-function isSentinelValue(raw) {
-  if (!raw) return false;
-  if (raw === 'REDACTED' || raw === REDACTED_MARKER || raw === 'REDACTED:REDACTED' || raw === '[REDACTED]:[REDACTED]') {
-    return true;
-  }
-  if (raw.length >= 4) {
-    let allBullets = true;
-    for (let i = 0; i < raw.length; i += 1) {
-      if (_StringCharCodeAt(raw, i) !== 0x2022) {
-        allBullets = false;
-        break;
-      }
-    }
-    if (allBullets) return true;
-  }
-  return false;
-}
-
-function replaceWithRegexLinear(text, re, replacer) {
-  re.lastIndex = 0;
-  let out = '';
-  let lastIdx = 0;
-  let match = _RegExpExec(re, text);
-  while (match !== null) {
-    const start = match.index;
-    const matchedStr = match[0];
-    if (start > lastIdx) {
-      out += _StringSlice(text, lastIdx, start);
-    }
-    out += replacer(match);
-    lastIdx = start + matchedStr.length;
-    if (matchedStr.length === 0) {
-      re.lastIndex = lastIdx + 1;
-    }
-    match = _RegExpExec(re, text);
-  }
-  if (lastIdx === 0) return text;
-  if (lastIdx < text.length) {
-    out += _StringSlice(text, lastIdx);
-  }
-  return out;
-}
-
-function redactPemBlocksLinear(text) {
-  let pos = _StringIndexOf(text, PEM_BEGIN_MARKER);
-  if (pos === -1) return text;
-  let out = '';
-  let cursor = 0;
-  while (pos !== -1) {
-    const headerEnd = _StringIndexOf(text, PEM_KEY_MARKER, pos);
-    if (headerEnd === -1 || headerEnd - pos > 64) {
-      pos = _StringIndexOf(text, PEM_BEGIN_MARKER, pos + PEM_BEGIN_MARKER.length);
-      continue;
-    }
-    const endMarkerPos = _StringIndexOf(text, PEM_END_MARKER, headerEnd + PEM_KEY_MARKER.length);
-    const endClose = endMarkerPos !== -1 ? _StringIndexOf(text, '-----', endMarkerPos + PEM_END_MARKER.length) : -1;
-    if (pos > cursor) {
-      out += _StringSlice(text, cursor, pos);
-    }
-    out += REDACTED_MARKER;
-    if (endClose !== -1) {
-      cursor = endClose + 5;
-      pos = _StringIndexOf(text, PEM_BEGIN_MARKER, cursor);
-    } else {
-      cursor = text.length;
-      break;
-    }
-  }
-  if (cursor < text.length) {
-    out += _StringSlice(text, cursor);
-  }
-  return out;
-}
-
-function isUrlDelimiter(chCode) {
-  return (
-    chCode <= 0x20 ||
-    chCode === 0x22 ||
-    chCode === 0x27 ||
-    chCode === 0x3c ||
-    chCode === 0x3e ||
-    chCode === 0x29 ||
-    chCode === 0x5d ||
-    chCode === 0x7d
-  );
-}
-
-function redactUrlUserinfoLinear(text) {
-  let schemeIdx = _StringIndexOf(text, '://');
-  if (schemeIdx === -1) return text;
-  let out = '';
-  let cursor = 0;
-  while (schemeIdx !== -1) {
-    const authStart = schemeIdx + 3;
-    let authEnd = authStart;
-    let atIdx = -1;
-    while (authEnd < text.length) {
-      const c = _StringCharCodeAt(text, authEnd);
-      if (isUrlDelimiter(c) || c === 0x2f || c === 0x3f || c === 0x23 || c === 0x5c) {
-        break;
-      }
-      if (c === 0x40) {
-        atIdx = authEnd;
-      }
-      authEnd += 1;
-    }
-    if (atIdx > authStart) {
-      const userinfo = _StringSlice(text, authStart, atIdx);
-      if (!isSentinelValue(userinfo)) {
-        out += _StringSlice(text, cursor, authStart);
-        const hasColon = _StringIndexOf(userinfo, ':') !== -1;
-        out += hasColon ? `${REDACTED_MARKER}:${REDACTED_MARKER}` : REDACTED_MARKER;
-        cursor = atIdx;
-      }
-    }
-    schemeIdx = _StringIndexOf(text, '://', authEnd);
-  }
-  if (cursor === 0) return text;
-  out += _StringSlice(text, cursor);
-  return out;
-}
-
-/**
- * Best-effort linear-time redactor for renderer text (`ctx.security.redactText`).
- * Preserves `'REDACTED'`, `'[REDACTED]'`, and bullet mask sentinel idempotency.
- *
- * @param {unknown} input
- * @returns {string}
- */
-function redactSensitiveText(input) {
-  if (input === null || input === undefined) return '';
-  let text = _String(input);
-  if (!text) return '';
-  if (text.length > MAX_REDACT_INPUT_CHARS) {
-    text = _StringSlice(text, 0, MAX_REDACT_INPUT_CHARS);
-  }
-
-  text = redactPemBlocksLinear(text);
-  text = redactUrlUserinfoLinear(text);
-
-  text = replaceWithRegexLinear(text, HEADER_SECRET_RE, (m) => {
-    const val = m[2];
-    if (isSentinelValue(val)) return m[0];
-    const lowerVal = _StringToLowerCase(val);
-    if (_StringIndexOf(lowerVal, 'bearer ') === 0) {
-      const rest = _StringSlice(val, 7);
-      return isSentinelValue(rest) ? m[0] : `${m[1]}: Bearer ${REDACTED_MARKER}`;
-    }
-    if (_StringIndexOf(lowerVal, 'basic ') === 0) {
-      const rest = _StringSlice(val, 6);
-      return isSentinelValue(rest) ? m[0] : `${m[1]}: Basic ${REDACTED_MARKER}`;
-    }
-    return `${m[1]}: ${REDACTED_MARKER}`;
-  });
-
-  text = replaceWithRegexLinear(text, BEARER_SCHEME_RE, (m) => {
-    return isSentinelValue(m[2]) ? m[0] : `${m[1]} ${REDACTED_MARKER}`;
-  });
-
-  text = replaceWithRegexLinear(text, QUERY_SECRET_RE, (m) => {
-    return isSentinelValue(m[3]) ? m[0] : `${m[1]}${m[2]}=${REDACTED_MARKER}`;
-  });
-
-  text = replaceWithRegexLinear(text, KV_QUOTED_RE, (m) => {
-    const quotedVal = m[3];
-    const quoteChar = _StringSlice(quotedVal, 0, 1);
-    const inner = _StringSlice(quotedVal, 1, quotedVal.length - 1);
-    if (isSentinelValue(inner)) return m[0];
-    return `${m[1]}${m[2]}${quoteChar}${REDACTED_MARKER}${quoteChar}`;
-  });
-
-  text = replaceWithRegexLinear(text, KV_UNQUOTED_RE, (m) => {
-    return isSentinelValue(m[2]) ? m[0] : `${m[1]}=${REDACTED_MARKER}`;
-  });
-
-  text = replaceWithRegexLinear(text, JWT_RE, () => REDACTED_MARKER);
-  text = replaceWithRegexLinear(text, KNOWN_TOKEN_PREFIX_RE, () => REDACTED_MARKER);
-
-  return text;
-}
 
 module.exports = {
   REDACTED_MARKER,
@@ -13621,7 +13780,11 @@ function createAddonContextV3({
       if (typeof openHostBridgeDialog === 'function') {
         return openHostBridgeDialog();
       }
-      return { ok: false, reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' };
+      return _ObjectFreeze({
+        ok: false,
+        reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
+        diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
+      });
     },
     registerSettingsPage(spec) {
       assertActive();
@@ -20541,6 +20704,48 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return _ReflectApply(a.run, undefined, args);
     };
 
+    function cloneWithMissingDiagnostics(res, includeHostRefresh = false) {
+      const needsDiag = res.ok === false && !_ObjectHasOwn(res, 'diagnostic');
+      const needsRefreshDiag =
+        includeHostRefresh &&
+        res.ok === false &&
+        res.hostRefreshed === false &&
+        typeof res.hostRefreshReason === 'string' &&
+        res.hostRefreshReason.length > 0 &&
+        !_ObjectHasOwn(res, 'hostRefreshDiagnostic');
+      if (!needsDiag && !needsRefreshDiag) {
+        return deepFreezeClone(res);
+      }
+      const enriched = {};
+      const keys = _ObjectKeys(res);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        const desc = _ObjectCreate(null);
+        desc.value = res[k];
+        desc.enumerable = true;
+        desc.writable = true;
+        desc.configurable = true;
+        _ObjectDefineProperty(enriched, k, desc);
+      }
+      if (needsDiag) {
+        const diagDesc = _ObjectCreate(null);
+        diagDesc.value = normalizeHostDiagnostic({ code: res.reason || res.hostRefreshReason });
+        diagDesc.enumerable = true;
+        diagDesc.writable = true;
+        diagDesc.configurable = true;
+        _ObjectDefineProperty(enriched, 'diagnostic', diagDesc);
+      }
+      if (needsRefreshDiag) {
+        const refDesc = _ObjectCreate(null);
+        refDesc.value = normalizeHostDiagnostic({ code: res.hostRefreshReason });
+        refDesc.enumerable = true;
+        refDesc.writable = true;
+        refDesc.configurable = true;
+        _ObjectDefineProperty(enriched, 'hostRefreshDiagnostic', refDesc);
+      }
+      return deepFreezeClone(enriched);
+    }
+
     const readConfigScope = (scopeId) => {
       assertActive();
       if (!hasConfigBridge) {
@@ -20558,10 +20763,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -20631,10 +20833,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -20669,17 +20868,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.refreshConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && (!res.diagnostic || (res.hostRefreshed === false && res.hostRefreshReason && !res.hostRefreshDiagnostic))) {
-            const enriched = { ...res };
-            if (!enriched.diagnostic) {
-              enriched.diagnostic = normalizeHostDiagnostic({ code: enriched.reason || enriched.hostRefreshReason });
-            }
-            if (enriched.hostRefreshed === false && enriched.hostRefreshReason && !enriched.hostRefreshDiagnostic) {
-              enriched.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: enriched.hostRefreshReason });
-            }
-            return deepFreezeClone(enriched);
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res, true);
         }
         const diag = deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_REQUEST_FAILED' }));
         return _ObjectFreeze(
@@ -20729,10 +20918,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.invokeConfigAction(pluginId, scopeId, actionId, cleanPayload), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -20773,10 +20959,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (guard.err) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -20807,10 +20990,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          if (res.ok === false && !res.diagnostic) {
-            return deepFreezeClone({ ...res, diagnostic: normalizeHostDiagnostic({ code: res.reason }) });
-          }
-          return deepFreezeClone(res);
+          return cloneWithMissingDiagnostics(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({

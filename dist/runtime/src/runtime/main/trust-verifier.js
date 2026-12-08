@@ -25,6 +25,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const { isUnsafePlatformPath, lstatSafeNoFollow, hasUnsafeAncestorDirectory } = require('./fs-safety');
 
@@ -349,7 +350,7 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} policy
  * @param {{ strictTrustPolicy?: boolean }} [options]
- * @returns {{ ok: boolean, exports?: unknown, bundleSha256?: string, effectiveTrustLevel?: string, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown> }}
+ * @returns {{ ok: boolean, exports?: unknown, bundleSha256?: string, effectiveTrustLevel?: string, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown>, diagnostic?: Record<string, unknown> }}
  */
 function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
   // S-3: Fail-fast default-deny BEFORE walking/reading disk for unapproved mainHook plugins
@@ -383,7 +384,9 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
   try {
     snapshot = snapshotPluginBundleInMemory(pluginRootDir);
   } catch (err) {
-    return { ok: false, reason: err && err.message ? err.message : 'ERR_BUNDLE_SNAPSHOT_FAILED' };
+    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_BUNDLE_SNAPSHOT_FAILED';
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
   }
 
   if (typeof entryPath !== 'string' || !entryPath.trim() || isUnsafePlatformPath(entryPath)) {

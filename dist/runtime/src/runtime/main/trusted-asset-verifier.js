@@ -25,6 +25,7 @@ const {
 } = require('./fs-safety');
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
 const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
@@ -372,15 +373,20 @@ function saveTrustedSourcesPolicyAtomic(policyPath, policy) {
   try {
     normalized = normalizeTrustedSourcesPolicy(policy);
   } catch (err) {
-    return { ok: false, reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_CORRUPTED', policy: null };
+    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_TRUSTED_SOURCES_CORRUPTED';
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null };
   }
   try {
     writeAtomicUtf8(policyPath, JSON.stringify(normalized, null, 2) + '\n', 'trusted-sources');
     return { ok: true, reason: null, policy: normalized };
   } catch (err) {
+    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_TRUSTED_SOURCES_WRITE_FAILED';
     return {
       ok: false,
-      reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_WRITE_FAILED',
+      reason,
+      diagnostic: normalizeHostDiagnostic({ code: reason }),
       policy: null,
     };
   }

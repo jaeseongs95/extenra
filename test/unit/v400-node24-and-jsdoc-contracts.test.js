@@ -622,6 +622,40 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
     /export\s+function\s+createTestHost\(\s*opts\?:\s*TestHostOptions\s*\):\s*TestHostHandle;/,
     'createTestHost signature in index.d.ts must return TestHostHandle'
   );
+
+  // 4) Runtime diagnostic-normalizer.js <-> SDK index.d.ts / browser.d.ts 1:1 contract parity
+  const { DIAGNOSTIC_CATEGORIES, sanitizeError } = require('../../src/core/diagnostic-normalizer');
+  const catTypeMatch = /export\s+type\s+HostDiagnosticCategory\s*=\s*([\s\S]*?);/.exec(sdkDts);
+  assert.ok(catTypeMatch, 'index.d.ts must export HostDiagnosticCategory union');
+  const dtsCategories = Array.from(catTypeMatch[1].matchAll(/'([a-z_]+)'/g), (m) => m[1]).sort();
+  assert.deepEqual(
+    dtsCategories,
+    [...DIAGNOSTIC_CATEGORIES].sort(),
+    'HostDiagnosticCategory in index.d.ts must match runtime DIAGNOSTIC_CATEGORIES 1:1'
+  );
+  assert.match(
+    sdkDts,
+    /export\s+interface\s+SanitizedError\s+extends\s+HostDiagnostic\s*\{\s*readonly\s+reason:\s*string;\s*\}/,
+    'SanitizedError in index.d.ts must extend HostDiagnostic with readonly reason: string'
+  );
+  const sanitizeOptsMatch = /export\s+interface\s+SanitizeErrorOptions\s*\{([\s\S]*?)\}/.exec(sdkDts);
+  assert.ok(sanitizeOptsMatch, 'index.d.ts must declare SanitizeErrorOptions');
+  assert.ok(
+    !/\bdefaultCategory\b/.test(sanitizeOptsMatch[1]),
+    'SanitizeErrorOptions must not declare unimplemented defaultCategory'
+  );
+  assert.match(
+    sdkDts,
+    /sanitizeError\(\s*err:\s*unknown,\s*opts\?:\s*SanitizeErrorOptions\s*\):\s*SanitizedError;/,
+    'ctx.security.sanitizeError in index.d.ts must return SanitizedError'
+  );
+  const browserDts = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'browser.d.ts'), 'utf8');
+  assert.match(browserDts, /\btype\s+HostDiagnosticCategory\b/, 'browser.d.ts must re-export HostDiagnosticCategory');
+  assert.match(browserDts, /\btype\s+SanitizedError\b/, 'browser.d.ts must re-export SanitizedError');
+  const sampleSanitized = sanitizeError(new Error('ERR_NET_TIMEOUT'));
+  assert.equal(sampleSanitized.reason, sampleSanitized.code);
+  assert.ok(DIAGNOSTIC_CATEGORIES.includes(sampleSanitized.category));
+
   // Runtime verification of both h() overloads and defineAddon()
   const def = sdkEntry.defineAddon({ setup() {} });
   assert.equal(def.apiVersion, 3);

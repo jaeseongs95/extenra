@@ -2,29 +2,34 @@ export type SurfaceKind = 'desktop' | 'remote-web';
 export type LayoutMode = 'desktop' | 'compact' | 'mobile';
 export type TrustLevel = 'trusted' | 'restricted';
 
-export type DiagnosticCategory =
+export type HostDiagnosticCategory =
   | 'auth'
-  | 'permission'
   | 'network'
   | 'timeout'
   | 'validation'
+  | 'permission'
   | 'conflict'
-  | 'storage'
-  | 'policy'
+  | 'filesystem'
   | 'unavailable'
+  | 'rate_limit'
   | 'internal';
+
+export type DiagnosticCategory = HostDiagnosticCategory;
 
 export interface HostDiagnostic {
   readonly code: string;
-  readonly category: DiagnosticCategory;
+  readonly category: HostDiagnosticCategory;
   readonly httpStatus: number | null;
   readonly retryable: boolean;
   readonly safeSummary: string;
 }
 
+export interface SanitizedError extends HostDiagnostic {
+  readonly reason: string;
+}
+
 export interface SanitizeErrorOptions {
   readonly fallbackCode?: string;
-  readonly defaultCategory?: DiagnosticCategory;
   readonly maxSummaryLength?: number;
 }
 
@@ -497,7 +502,7 @@ export interface AddonContextV3 {
   };
   readonly security: {
     redactText(text: string): string;
-    sanitizeError(err: unknown, opts?: SanitizeErrorOptions): HostDiagnostic;
+    sanitizeError(err: unknown, opts?: SanitizeErrorOptions): SanitizedError;
   };
   readonly updates: AddonUpdatesApi;
   readonly net?: {

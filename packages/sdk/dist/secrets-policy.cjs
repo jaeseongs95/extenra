@@ -106,9 +106,9 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{8,512})/i;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\]|[^\s"',;}\])]{8,512})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
-  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])([^&#\s"'<>]{4,512})/i;
+  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){4,512})/gi;
 
 function defineHeaderProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -169,6 +169,21 @@ function hasEmbeddedUrlUserinfo(str) {
   return false;
 }
 
+function hasNonSentinelRegexMatch(re, str) {
+  re.lastIndex = 0;
+  let match = _RegExpExec(re, str);
+  while (match !== null) {
+    if (!isSentinelMaskValue(match[1])) {
+      return true;
+    }
+    if (match[0].length === 0) {
+      re.lastIndex += 1;
+    }
+    match = _RegExpExec(re, str);
+  }
+  return false;
+}
+
 function containsPlaintextSecretSignature(str) {
   if (typeof str !== 'string' || str.length < 8) return false;
   const trimmed = _StringTrim(str);
@@ -176,11 +191,9 @@ function containsPlaintextSecretSignature(str) {
   if (_RegExpTest(PLAINTEXT_PEM_RE, trimmed)) return true;
   if (_RegExpTest(PLAINTEXT_KNOWN_TOKEN_RE, trimmed)) return true;
   if (_RegExpTest(PLAINTEXT_JWT_RE, trimmed)) return true;
-  const authMatch = _RegExpExec(PLAINTEXT_AUTH_SCHEME_RE, trimmed);
-  if (authMatch && !isSentinelMaskValue(authMatch[1])) return true;
+  if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
-  const queryMatch = _RegExpExec(PLAINTEXT_QUERY_SECRET_RE, trimmed);
-  if (queryMatch && !isSentinelMaskValue(queryMatch[1])) return true;
+  if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
   return false;
 }
 
@@ -205,9 +218,11 @@ function findPlaintextSecretInObject(data, { maxDepth = 32 } = {}) {
       return null;
     }
     if (typeof node !== 'object') return null;
-    if (depth > depthLimit) return null;
     for (let vi = 0; vi < visited.length; vi += 1) {
       if (visited[vi] === node) return null;
+    }
+    if (depth > depthLimit) {
+      return currentPath || '$';
     }
     visited[visited.length] = node;
 

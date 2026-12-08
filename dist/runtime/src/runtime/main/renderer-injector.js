@@ -17,6 +17,7 @@ const { ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared/constants');
 const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
+const { redactSensitiveText } = require('../../core/text-redactor');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -149,7 +150,6 @@ function createRendererInjector({
   }
 
   function recordRendererError(pluginId, detail) {
-    const { redactSensitiveText } = require('../renderer/security-redactor');
     rendererErrors.push({
       ts: new Date().toISOString(),
       pluginId: String(pluginId || 'unknown').slice(0, 128),

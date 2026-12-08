@@ -30,7 +30,7 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 | `lifecycle` | `signal`(`AbortSignal`), `isVisible`, `onVisibilityChange`, `whenDomReady`, 자동 정리 타이머(`setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`), `createDisposableStore` 및 `onDispose(fn)` |
 | `clipboard` | 권한 검증이 적용된 클립보드 쓰기 도우미(`writeText(text)`) |
 | `files` | DOM 우회 없는 텍스트 파일 내보내기·가져오기 도우미(`exportText(opts)`, `importText(opts)`) |
-| `security` | 상시 제공 Fail-Closed 오류 정규화기(`sanitizeError(err, opts?)` — 동결된 `HostDiagnostic`: `{ code, category, httpStatus, retryable, safeSummary }` 반환) 및 선형 시간 텍스트 마스킹 도우미(`redactText(text)`) |
+| `security` | 상시 제공 Fail-Closed 오류 정규화기(`sanitizeError(err, opts?)` — 동결된 `SanitizedError`: `{ code, reason, category, httpStatus, retryable, safeSummary }`, `reason === code` 반환) 및 선형 시간 텍스트 마스킹 도우미(`redactText(text)`) |
 | `updates` | 자기 자신 전용 업데이트 상태·검증 API(`getStatus()`, `check()`, `requestUpdate()`, `onStatusChange(cb)`); Desktop에서는 신뢰 소스 검증·스테이징을 수행하며 Remote Web에서는 `supported: false` (`ERR_UPDATE_DESKTOP_ONLY`) 반환 |
 
 ### `AddonManifest.v3` 선택적 업데이트 메타데이터
@@ -68,7 +68,7 @@ Extenra는 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추
 `settingsBridge`를 선언한 `trusted` 플러그인에 제공되며, 깊은 동결 설정 스냅샷과 원자적 호스트 파일 저장(`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, `save(data)` / `saveSettings(data)`)을 제공합니다. `settingsBridge.rejectSecrets: true`를 선언하면 Desktop IPC, Remote Host Bridge, 원격 웹 로컬 저장소 및 `@extenra/sdk` 테스트 호스트 전 경계에서 평문 시크릿 키·자격 증명 저장을 차단(`ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN`)합니다.
 
 #### 구조화 호스트 진단 (`diagnostic`)
-`ctx.net`, `ctx.secrets`, `ctx.configBridge`, `ctx.settingsBridge`, `ctx.clipboard`, `ctx.files`, `ctx.env.openExternal`, `ctx.ui.openHostBridgeDialog`, `ctx.updates`의 모든 실패 응답은 기존 `.reason` / `.hostRefreshReason` / `servers[name].error` 필드를 유지하면서 깊은 동결 `diagnostic` 객체(`{ code, category, httpStatus, retryable, safeSummary }`)를 함께 반환합니다(호스트 갱신 RPC 실패 시 `hostRefreshDiagnostic` 포함). 지원 여부는 `ctx.env.capabilities.hasStructuredDiagnostics`로 확인할 수 있습니다.
+`ctx.net`, `ctx.secrets`, `ctx.configBridge`, `ctx.settingsBridge`, `ctx.clipboard`, `ctx.files`, `ctx.env.openExternal`, `ctx.ui.openHostBridgeDialog`, `ctx.updates`의 모든 실패 응답은 기존 `.reason` / `.hostRefreshReason` / `servers[name].error` 필드를 유지하면서 깊은 동결 `diagnostic` 객체(`{ code, category, httpStatus, retryable, safeSummary }`, `category`: `'auth' | 'network' | 'timeout' | 'validation' | 'permission' | 'conflict' | 'filesystem' | 'unavailable' | 'rate_limit' | 'internal'`)를 함께 반환합니다(호스트 갱신 RPC 실패 시 `hostRefreshDiagnostic` 포함). 지원 여부는 `ctx.env.capabilities.hasStructuredDiagnostics`로 확인할 수 있습니다.
 
 #### `ctx.dom`
 매니페스트로 게이팅되는 DOM 도우미(`getNoTranslateSelector`, `observeRegion`, `pauseWhile`/`takeRecords`/`ignoreHostOwned`를 지원하는 `observeMutations`, `queryAnchor`, `listAnchors`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`)입니다.

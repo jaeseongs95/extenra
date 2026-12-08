@@ -30,7 +30,7 @@ Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifes
 | `lifecycle` | `signal` (`AbortSignal`), `isVisible`, `onVisibilityChange`, `whenDomReady`, managed timers (`setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`), `createDisposableStore`, and `onDispose(fn)` |
 | `clipboard` | Capability-checked clipboard write helper (`writeText(text)`) |
 | `files` | Clean browser text file export/import helpers (`exportText(opts)`, `importText(opts)`) |
-| `security` | Always-available Fail-Closed error normalizer (`sanitizeError(err, opts?)` returning a frozen `HostDiagnostic`: `{ code, category, httpStatus, retryable, safeSummary }`) and linear-time best-effort text redaction helper (`redactText(text)`) |
+| `security` | Always-available Fail-Closed error normalizer (`sanitizeError(err, opts?)` returning a frozen `SanitizedError`: `{ code, reason, category, httpStatus, retryable, safeSummary }` with `reason === code`) and linear-time best-effort text redaction helper (`redactText(text)`) |
 | `updates` | Self-scoped update status & verification API (`getStatus()`, `check()`, `requestUpdate()`, `onStatusChange(cb)`); on Desktop delegates to trusted-source verification & staging, on Remote Web returns `supported: false` (`ERR_UPDATE_DESKTOP_ONLY`) |
 
 ### `AddonManifest.v3` Optional Update Metadata
@@ -68,7 +68,7 @@ Available to `trusted` plugins declaring `permissions.configBridge.scopes` (Desk
 Available to `trusted` plugins declaring `settingsBridge`: provides deep-frozen settings snapshots and atomic host-file persistence (`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, and `save(data)` / `saveSettings(data)`). Declaring `settingsBridge.rejectSecrets: true` enforces fail-closed rejection (`ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN`) of plaintext secret keys or credential values across Desktop IPC, Remote Host Bridge, Remote Web local storage, and `@extenra/sdk` test host boundaries.
 
 #### Structured Host Diagnostics (`diagnostic`)
-Bridge failures across `ctx.net`, `ctx.secrets`, `ctx.configBridge`, `ctx.settingsBridge`, `ctx.clipboard`, `ctx.files`, `ctx.env.openExternal`, `ctx.ui.openHostBridgeDialog`, and `ctx.updates` attach a deeply frozen `diagnostic` object (`{ code, category, httpStatus, retryable, safeSummary }`) alongside existing `.reason` / `.hostRefreshReason` / `servers[name].error` fields (and `hostRefreshDiagnostic` when a host refresh RPC fails). Check `ctx.env.capabilities.hasStructuredDiagnostics` to detect support.
+Bridge failures across `ctx.net`, `ctx.secrets`, `ctx.configBridge`, `ctx.settingsBridge`, `ctx.clipboard`, `ctx.files`, `ctx.env.openExternal`, `ctx.ui.openHostBridgeDialog`, and `ctx.updates` attach a deeply frozen `diagnostic` object (`{ code, category, httpStatus, retryable, safeSummary }`, where `category` is one of `'auth' | 'network' | 'timeout' | 'validation' | 'permission' | 'conflict' | 'filesystem' | 'unavailable' | 'rate_limit' | 'internal'`) alongside existing `.reason` / `.hostRefreshReason` / `servers[name].error` fields (and `hostRefreshDiagnostic` when a host refresh RPC fails). Check `ctx.env.capabilities.hasStructuredDiagnostics` to detect support.
 
 #### `ctx.dom`
 Manifest-gated DOM helpers (`getNoTranslateSelector`, `observeRegion`, `observeMutations` with `pauseWhile`/`takeRecords`/`ignoreHostOwned`, `queryAnchor`, `listAnchors`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`).

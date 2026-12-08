@@ -143,10 +143,16 @@ function validateRawUrlSyntax(
     return { ok: false, reason: 'ERR_NET_URL_FRAGMENT_FORBIDDEN' };
   }
   const schemeEnd = _StringIndexOf(trimmed, '://');
-  if (schemeEnd === -1) {
+  if (schemeEnd <= 0) {
     return { ok: false, reason: 'ERR_NET_INVALID_URL' };
   }
   const authStart = schemeEnd + 3;
+  if (authStart >= trimmed.length) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
+  if (_StringCharCodeAt(trimmed, authStart) === 0x2f) {
+    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  }
   let authEnd = trimmed.length;
   for (let i = authStart; i < trimmed.length; i += 1) {
     const c = _StringCharCodeAt(trimmed, i);
@@ -156,6 +162,9 @@ function validateRawUrlSyntax(
     }
   }
   const rawAuthority = _StringSlice(trimmed, authStart, authEnd);
+  if (!rawAuthority) {
+    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+  }
   if (_StringIndexOf(rawAuthority, '@') !== -1) {
     return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
   }
@@ -323,6 +332,8 @@ function isPrivateOrReservedIp(rawIp) {
   }
   // RFC 8215 Local-Use NAT64 64:ff9b:1::/48
   if (v6[0] === 0x0064 && v6[1] === 0xff9b && v6[2] === 0x0001) return true;
+  // RFC 4291 / IANA Reserved 0000::/8 (e.g., 0000:0001::1 outside ::/96)
+  if ((v6[0] & 0xff00) === 0x0000) return true;
   // RFC 6666 Discard-Only 100::/64
   if (v6[0] === 0x0100 && v6[1] === 0 && v6[2] === 0 && v6[3] === 0) return true;
   // 6to4 2002::/16 (always block to prevent tunneled SSRF)
