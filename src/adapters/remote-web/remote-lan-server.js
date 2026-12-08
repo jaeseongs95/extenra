@@ -71,10 +71,10 @@ function isPrivateLanIpv4(addr) {
 }
 
 /**
- * Public adapter helper `pickLanIpv4Address`.
+ * Handles pick lan ipv4 address within remote lan server.
  *
  * @param {unknown} [networkInterfaces]
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function pickLanIpv4Address(networkInterfaces = null) {
   const ifaces = networkInterfaces || os.networkInterfaces();
@@ -116,10 +116,10 @@ function pickLanIpv4Address(networkInterfaces = null) {
 }
 
 /**
- * Public adapter helper `resolveDistAssets`.
+ * Resolves dist assets.
  *
- * @param {unknown} distDir
- * @returns {unknown}
+ * @param {string} distDir
+ * @returns {Record<string, unknown>}
  */
 function resolveDistAssets(distDir) {
   if (!distDir || typeof distDir !== 'string') {

@@ -9,6 +9,14 @@
  *   time using a shared visited set to avoid duplicate ancestor traversal.
  */
 
+/**
+ * Checks whether single node ignored.
+ *
+ * @param {unknown} cur
+ * @param {unknown[]} extraAttrs
+ * @param {unknown} ignoreSet
+ * @returns {boolean}
+ */
 function isSingleNodeIgnored(cur, extraAttrs, ignoreSet) {
   if (ignoreSet && ignoreSet.size > 0 && ignoreSet.has(cur)) return true;
   if (typeof cur.getAttribute === 'function') {
@@ -49,12 +57,27 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
   return false;
 }
 
+/**
+ * Checks whether node ignored.
+ *
+ * @param {Record<string, unknown>} node
+ * @param {unknown[]} [extraNoTranslateAttributes]
+ * @param {unknown[]} [ignoreElements]
+ * @returns {boolean}
+ */
 function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = []) {
   const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
   const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
   return walkAncestorsIgnored(node, extraAttrs, ignoreSet, null);
 }
 
+/**
+ * Checks whether element inside ignored.
+ *
+ * @param {Record<string, unknown>} nodeOrEvent
+ * @param {{ extraNoTranslateAttributes?: unknown[], ignoreElements?: unknown[] }} [options]
+ * @returns {boolean}
+ */
 function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], ignoreElements = [] } = {}) {
   if (!nodeOrEvent) return false;
   const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
@@ -83,6 +106,14 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
 
 const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*)")?\]$/;
 
+/**
+ * Returns whether dom selector.
+ *
+ * @param {Record<string, unknown>} el
+ * @param {Record<string, unknown>} sel
+ * @param {string | null} [getAttr]
+ * @returns {boolean}
+ */
 function matchesDomSelector(el, sel, getAttr = null) {
   if (!el || el.nodeType !== 1 || typeof sel !== 'string') return false;
   const trimmed = sel.trim();
@@ -110,6 +141,14 @@ function matchesDomSelector(el, sel, getAttr = null) {
   return String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
 }
 
+/**
+ * Checks whether inside selector list.
+ *
+ * @param {Record<string, unknown>} node
+ * @param {unknown[]} selectors
+ * @param {{ getAttr?: unknown | null, maxHops?: number }} [options]
+ * @returns {boolean}
+ */
 function isInsideSelectorList(node, selectors, { getAttr = null, maxHops = 128 } = {}) {
   if (!node || !Array.isArray(selectors) || selectors.length === 0) return false;
   let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;

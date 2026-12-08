@@ -72,14 +72,11 @@ const DEFAULT_EXCLUDED_PROTOCOLS = _ObjectFreeze([
   'chrome-extension:',
 ]);
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const LOOPBACK_HOST_LIST = _ObjectFreeze(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const LOOPBACK_HOST_MAP = _ObjectFreeze(
   (() => {
     const m = _ObjectCreate(null);
-    m['127.0.0.1'] = true;
-    m.localhost = true;
-    m['::1'] = true;
-    m['[::1]'] = true;
+    for (let i = 0; i < LOOPBACK_HOST_LIST.length; i += 1) m[LOOPBACK_HOST_LIST[i]] = true;
     return m;
   })()
 );
@@ -98,11 +95,11 @@ class SecurityPolicyError extends _Error {
 }
 
 /**
- * Public adapter helper `normalizeOrigin`.
+ * Normalizes a URL or origin string to a canonical lowercase origin, returning `null` if forbidden or invalid.
  *
- * @param {unknown} rawUrlOrOrigin
- * @param {unknown} opts
- * @returns {unknown}
+ * @param {string} rawUrlOrOrigin
+ * @param {{ allowLoopbackHttp?: boolean, excludedProtocols?: string[] }} [opts]
+ * @returns {string | null}
  */
 function normalizeOrigin(rawUrlOrOrigin, opts) {
   const allowLoopbackHttp = getOwn(opts, 'allowLoopbackHttp') === true;
@@ -160,11 +157,11 @@ function normalizeOrigin(rawUrlOrOrigin, opts) {
 }
 
 /**
- * Public adapter helper `isOriginAllowed`.
+ * Checks whether a URL or origin is permitted by an explicit origin allowlist policy.
  *
- * @param {unknown} currentUrlOrOrigin
- * @param {unknown} policy
- * @returns {unknown}
+ * @param {string} currentUrlOrOrigin
+ * @param {{ allowedOrigins?: string[], allowLoopbackHttp?: boolean, excludedProtocols?: string[] }} [policy]
+ * @returns {{ ok: boolean, origin: string | null, reason: string | null }}
  */
 function isOriginAllowed(currentUrlOrOrigin, policy) {
   const allowLoopbackHttp = getOwn(policy, 'allowLoopbackHttp') === true;
@@ -196,11 +193,11 @@ function isOriginAllowed(currentUrlOrOrigin, policy) {
 }
 
 /**
- * Public adapter helper `assertAllowedOrigin`.
+ * Asserts that a URL or origin is permitted by policy, throwing `SecurityPolicyError` otherwise.
  *
- * @param {unknown} currentUrlOrOrigin
- * @param {unknown} policy
- * @returns {unknown}
+ * @param {string} currentUrlOrOrigin
+ * @param {{ allowedOrigins?: string[], allowLoopbackHttp?: boolean, excludedProtocols?: string[] }} [policy]
+ * @returns {string | null}
  */
 function assertAllowedOrigin(currentUrlOrOrigin, policy) {
   const check = isOriginAllowed(currentUrlOrOrigin, policy);
@@ -214,12 +211,12 @@ function assertAllowedOrigin(currentUrlOrOrigin, policy) {
 }
 
 /**
- * Public adapter helper `isSameOriginUrl`.
+ * Returns whether `targetUrl` resolves to the exact same normalized origin as `expectedOrigin`.
  *
- * @param {unknown} targetUrl
- * @param {unknown} expectedOrigin
- * @param {unknown} opts
- * @returns {unknown}
+ * @param {string} targetUrl
+ * @param {string} expectedOrigin
+ * @param {{ allowLoopbackHttp?: boolean, excludedProtocols?: string[] }} [opts]
+ * @returns {boolean}
  */
 function isSameOriginUrl(targetUrl, expectedOrigin, opts) {
   const targetNorm = normalizeOrigin(targetUrl, opts);
@@ -228,12 +225,23 @@ function isSameOriginUrl(targetUrl, expectedOrigin, opts) {
   return targetNorm === expectedNorm;
 }
 
-module.exports = {
+const _Set = Set;
+const _ObjectDefineProperty = Object.defineProperty;
+
+const originGuardExports = {
   DEFAULT_EXCLUDED_PROTOCOLS,
-  LOOPBACK_HOSTS,
   SecurityPolicyError,
   normalizeOrigin,
   isOriginAllowed,
   assertAllowedOrigin,
   isSameOriginUrl,
 };
+
+_ObjectDefineProperty(originGuardExports, 'LOOPBACK_HOSTS', {
+  enumerable: true,
+  get() {
+    return new _Set(LOOPBACK_HOST_LIST);
+  },
+});
+
+module.exports = originGuardExports;

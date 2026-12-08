@@ -18,10 +18,10 @@ const MV3_NUMERIC_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 
 /**
- * Public adapter helper `normalizeMv3Version`.
+ * Normalizes mv3 version.
  *
- * @param {unknown} rawVersion
- * @returns {unknown}
+ * @param {number} rawVersion
+ * @returns {string}
  */
 function normalizeMv3Version(rawVersion) {
   if (typeof rawVersion !== 'string' || !rawVersion.trim()) {
@@ -57,10 +57,10 @@ function normalizeMv3Version(rawVersion) {
 }
 
 /**
- * Public adapter helper `buildExtensionMatchPatterns`.
+ * Builds extension match patterns.
  *
- * @param {unknown} allowedOrigins
- * @returns {unknown}
+ * @param {boolean} allowedOrigins
+ * @returns {Record<string, unknown>}
  */
 function buildExtensionMatchPatterns(allowedOrigins) {
   if (!Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {

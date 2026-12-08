@@ -720,6 +720,13 @@ function hasDisallowedOwnerAtRule(decoded) {
   return false;
 }
 
+/**
+ * Validates safe css text.
+ *
+ * @param {string} cssText
+ * @param {Record<string, unknown>} opts
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeCssText(cssText, opts) {
   const scope = opts && _ObjectHasOwn(opts, 'scope') && opts.scope !== undefined ? opts.scope : STYLE_SCOPES.OWNER;
   if (typeof cssText !== 'string') {
@@ -884,6 +891,13 @@ function escapeDoubleQuotes(str) {
   return out;
 }
 
+/**
+ * Scopes css to owner.
+ *
+ * @param {string} cssText
+ * @param {string} pluginId
+ * @returns {string}
+ */
 function scopeCssToOwner(cssText, pluginId) {
   const ownerPrefix = `[data-addon-host-owner="${escapeDoubleQuotes(pluginId)}"]`;
   const clean = stripCssComments(preprocessCssInput(cssText), ' ');
@@ -955,6 +969,12 @@ function scopeCssToOwner(cssText, pluginId) {
   return out;
 }
 
+/**
+ * Creates and returns a configured style manager instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @returns {Record<string, unknown>}
+ */
 function createStyleManager(doc) {
   const recordsByKey = new _Map(); // `${pluginId}:${styleId}` -> { pluginId, styleId, scope, slotId, finalCss, headEl, shadowEls: Map<ShadowRoot, Element> }
   const shadowRootsByOwner = new _Map(); // pluginId -> Map<slotId, Set<ShadowRoot>>

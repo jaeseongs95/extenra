@@ -107,6 +107,14 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
   };
 }
 
+/**
+ * Creates and returns a configured placement engine instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ surfaceGeometry?: unknown | null, uiAnchors?: Record<string, unknown> }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {} } = {}) {
   function resolveAnchorElement(spec) {
     if (!spec || typeof spec !== 'object') return null;

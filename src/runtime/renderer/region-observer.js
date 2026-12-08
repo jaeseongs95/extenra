@@ -21,6 +21,12 @@ function isEditableElement(el) {
   return false;
 }
 
+/**
+ * Checks whether node inside editable.
+ *
+ * @param {Record<string, unknown>} node
+ * @returns {boolean}
+ */
 function isNodeInsideEditable(node) {
   let cur = node;
   let guard = 0;
@@ -32,6 +38,14 @@ function isNodeInsideEditable(node) {
   return false;
 }
 
+/**
+ * Creates and returns a configured region observer instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ extraNoTranslateAttributes?: unknown[] }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
   const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
   const sharedRegionEntries = new Set();

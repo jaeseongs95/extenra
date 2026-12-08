@@ -96,6 +96,12 @@ const FORBIDDEN_CLONE_KEYS = new _Set(['__proto__', 'constructor', 'prototype'])
 const UI_GRID_MERGE_STYLE_ATTR = 'data-addon-host-ui-grid-merge';
 const UNSAFE_GRID_MERGE_SELECTOR_RE = /[{};@\r\n\\]|\/\*|\*\/|<\/style/i;
 
+/**
+ * Checks whether safe grid merge selector.
+ *
+ * @param {string} selector
+ * @returns {boolean}
+ */
 function isSafeGridMergeSelector(selector) {
   if (typeof selector !== 'string') return false;
   const trimmed = _StringTrim(selector);
@@ -103,6 +109,12 @@ function isSafeGridMergeSelector(selector) {
   return _RegExpExec(UNSAFE_GRID_MERGE_SELECTOR_RE, trimmed) === null;
 }
 
+/**
+ * Builds ui grid merge css.
+ *
+ * @param {unknown} uiGridMerges
+ * @returns {string}
+ */
 function buildUiGridMergeCss(uiGridMerges) {
   if (!_ArrayIsArray(uiGridMerges) || uiGridMerges.length === 0) return '';
   const blocks = [];
@@ -134,6 +146,13 @@ function buildUiGridMergeCss(uiGridMerges) {
   return _ArrayJoin(blocks, '\n');
 }
 
+/**
+ * Applies ui grid merges.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {unknown} uiGridMerges
+ * @returns {boolean}
+ */
 function applyUiGridMerges(doc, uiGridMerges) {
   const css = buildUiGridMergeCss(uiGridMerges);
   if (!css || !doc || typeof doc.createElement !== 'function') return false;

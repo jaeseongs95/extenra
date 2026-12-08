@@ -606,6 +606,14 @@ function setStateField(state, fieldPath, nextVal) {
   cur[last] = nextVal;
 }
 
+/**
+ * Creates and returns a configured schema ui controller instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} containerEl
+ * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSchemaUiController(doc, containerEl, {
   tree,
   state = {},
@@ -1329,6 +1337,13 @@ function normalizeHeaderLang(locale) {
   return String(locale || '').trim().toLowerCase().startsWith('ko') ? 'ko' : 'en';
 }
 
+/**
+ * Creates and returns a configured header locale switch instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {unknown} themeAndI18n
+ * @returns {Record<string, unknown>}
+ */
 function createHeaderLocaleSwitch(doc, themeAndI18n) {
   const group = doc.createElement('div');
   group.className = 'ag-ui-lang-switch';
@@ -1400,6 +1415,14 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
   });
 }
 
+/**
+ * Builds overlay chrome.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {unknown} shadowRoot
+ * @param {{ title?: unknown, displayName?: unknown, tokenCss?: unknown, closable?: boolean, closeLabel?: string, onClose?: unknown, showLocaleSwitch?: boolean, themeAndI18n?: unknown | null }} options
+ * @returns {Record<string, unknown>}
+ */
 function buildOverlayChrome(doc, shadowRoot, {
   title,
   displayName,

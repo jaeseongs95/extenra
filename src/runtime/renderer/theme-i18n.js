@@ -29,6 +29,12 @@ const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
 const _SAFE_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
 
+/**
+ * Normalizes host locale.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
 function normalizeHostLocale(value) {
   if (typeof value !== 'string') return null;
   const trimmed = _StringTrim(value);
@@ -180,10 +186,24 @@ const LIGHT_TOKEN_CSS = buildTokenCssRaw(THEME_MODES.LIGHT);
 const DARK_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.DARK, tokens: DARK_TOKENS });
 const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.LIGHT, tokens: LIGHT_TOKENS });
 
+/**
+ * Builds token css.
+ *
+ * @param {string} mode
+ * @returns {string}
+ */
 function buildTokenCss(mode) {
   return mode === THEME_MODES.LIGHT ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
+/**
+ * Creates and returns a configured theme and i18n instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Record<string, unknown>}
+ */
 function createThemeAndI18n(doc, win, opts = {}) {
   const listeners = new _Set();
   const localeListeners = new _Set();

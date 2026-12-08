@@ -12,6 +12,12 @@
  *   otherwise falls back cleanly to a host-managed modal/panel overlay (Command Palette / Remote Web).
  */
 
+/**
+ * Creates and returns a configured settings page coordinator instance.
+ *
+ * @param {{ settingsTabs?: unknown | null, openTier2Modal?: unknown | null, openTier3Modal?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = null, openTier3Modal = null } = {}) {
   const pagesByKey = new Map(); // `${pluginId}:${pageId}` -> record
   const changeListeners = new Set();

@@ -45,6 +45,7 @@ const {
   findPlaintextSecretInObject,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { redactSensitiveText } = require('../../core/text-redactor');
 const {
   _Promise,
@@ -60,9 +61,12 @@ const _FunctionCall = Function.prototype.call;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectKeys = Object.keys;
+const _ObjectEntries = Object.entries;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
+const _ArrayFrom = Array.from;
 const _Map = Map;
+const _MapEntries = _FunctionCall.bind(Map.prototype.entries);
 const _MapGet = _FunctionCall.bind(Map.prototype.get);
 const _MapSet = _FunctionCall.bind(Map.prototype.set);
 const _MapHas = _FunctionCall.bind(Map.prototype.has);
@@ -206,26 +210,26 @@ function utf8ByteLength(str) {
 }
 
 /**
- * Public adapter helper `parseSafeJsonObject`.
+ * Parses a JSON settings payload string and rejects non-object roots or dangerous prototype keys.
  *
  * @param {unknown} rawJson
- * @returns {unknown}
+ * @returns {{ ok: boolean, reason: string | null, data: Record<string, unknown> | null }}
  */
 function parseSafeJsonObject(rawJson) {
   if (typeof rawJson !== 'string') {
-    return { ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', data: null };
+    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_INVALID_JSON, data: null };
   }
   let parsed;
   try {
     parsed = _JsonParse(rawJson);
   } catch (_err) {
-    return { ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', data: null };
+    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_INVALID_JSON, data: null };
   }
   if (hasDangerousProtoKey(parsed)) {
-    return { ok: false, reason: 'ERR_SETTINGS_UNSAFE_PROTO_KEY', data: null };
+    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY, data: null };
   }
   if (!parsed || typeof parsed !== 'object' || _ArrayIsArray(parsed)) {
-    return { ok: false, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', data: null };
+    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT, data: null };
   }
   return { ok: true, reason: null, data: parsed };
 }
@@ -233,6 +237,9 @@ function parseSafeJsonObject(rawJson) {
 /**
  * Deterministic 64-hex-char fingerprint for browser-local snapshots when synchronous
  * Node crypto is unavailable (zero external deps, pure JS).
+ *
+ * @param {string} text
+ * @returns {string}
  */
 function deterministicHexDigest(text) {
   const s = _String(text || '');
@@ -260,10 +267,10 @@ function clampMaxBytes(raw) {
 }
 
 /**
- * Public adapter helper `createRemoteHostBridge`.
+ * Creates and returns a configured remote host bridge instance.
  *
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {{ doc?: unknown | null, win?: unknown | null, docGenId?: number, profileId?: string, storageNamespace?: string, storage?: unknown | null, remoteTransport?: unknown | null, capturedGm?: unknown | null, netTransport?: unknown | null, forbiddenNetHosts?: unknown[], settingsBindings?: unknown | null, netBindings?: unknown | null, configScopeSnapshots?: unknown | null, onSettingsSaved?: unknown | null, onError?: unknown | null, onPortalClaimsChanged?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
  */
 function createRemoteHostBridge({
   doc = null,
@@ -335,14 +342,20 @@ function createRemoteHostBridge({
     });
   }
 
+  function readBindingEntries(collection) {
+    return collection instanceof _Map ? _ArrayFrom(_MapEntries(collection)) : _ObjectEntries(collection);
+  }
+
   if (netBindings && typeof netBindings === 'object') {
-    const entries = netBindings instanceof Map ? Array.from(netBindings.entries()) : Object.entries(netBindings);
+    const entries = readBindingEntries(netBindings);
     for (let i = 0; i < entries.length; i += 1) {
       const [pid, spec] = entries[i];
       if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec && typeof spec === 'object') {
-        const hosts = _ArrayIsArray(spec.httpsHosts) ? copyArrayOwn(spec.httpsHosts) : [];
-        const userApprovedHttps = spec.userApprovedHttps === true;
-        const localLoopback = _ArrayIsArray(spec.localLoopback) ? copyArrayOwn(spec.localLoopback) : [];
+        const rawHosts = _ObjectHasOwn(spec, 'httpsHosts') ? spec.httpsHosts : null;
+        const hosts = _ArrayIsArray(rawHosts) ? copyArrayOwn(rawHosts) : [];
+        const userApprovedHttps = _ObjectHasOwn(spec, 'userApprovedHttps') && spec.userApprovedHttps === true;
+        const rawLoopback = _ObjectHasOwn(spec, 'localLoopback') ? spec.localLoopback : null;
+        const localLoopback = _ArrayIsArray(rawLoopback) ? copyArrayOwn(rawLoopback) : [];
         if (hosts.length > 0 || userApprovedHttps || localLoopback.length > 0) {
           _MapSet(allowedNet, pid, { httpsHosts: hosts, userApprovedHttps, localLoopback });
         }
@@ -351,24 +364,24 @@ function createRemoteHostBridge({
   }
 
   if (settingsBindings && typeof settingsBindings === 'object') {
-    const entries = settingsBindings instanceof Map ? Array.from(settingsBindings.entries()) : Object.entries(settingsBindings);
+    const entries = readBindingEntries(settingsBindings);
     for (let i = 0; i < entries.length; i += 1) {
       const [pid, spec] = entries[i];
-      if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec) {
+      if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec && typeof spec === 'object') {
+        const rawMaxBytes = _ObjectHasOwn(spec, 'maxBytes') ? spec.maxBytes : undefined;
+        const rawRevision = _ObjectHasOwn(spec, 'revision') ? spec.revision : undefined;
+        const rejectSecrets = _ObjectHasOwn(spec, 'rejectSecrets') ? spec.rejectSecrets !== false : true;
         _MapSet(allowedSettings, pid, {
-          maxBytes: clampMaxBytes(spec.maxBytes),
-          revision: _NumberIsInteger(spec.revision) && spec.revision >= 0 ? spec.revision : 0,
-          rejectSecrets: spec.rejectSecrets !== false,
+          maxBytes: clampMaxBytes(rawMaxBytes),
+          revision: _NumberIsInteger(rawRevision) && rawRevision >= 0 ? rawRevision : 0,
+          rejectSecrets,
         });
       }
     }
   }
 
   if (configScopeSnapshots && typeof configScopeSnapshots === 'object') {
-    const entries =
-      configScopeSnapshots instanceof Map
-        ? Array.from(configScopeSnapshots.entries())
-        : Object.entries(configScopeSnapshots);
+    const entries = readBindingEntries(configScopeSnapshots);
     for (let i = 0; i < entries.length; i += 1) {
       const [key, snap] = entries[i];
       if (typeof key === 'string' && snap && typeof snap === 'object') {
@@ -1003,12 +1016,15 @@ function createRemoteHostBridge({
     }
   }
 
-  function bindNetPlugin(pluginId, spec = {}) {
+  function bindNetPlugin(pluginId, spec) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return false;
-    const httpsHosts = _ArrayIsArray(spec && spec.httpsHosts) ? copyArrayOwn(spec.httpsHosts) : [];
-    const userApprovedHttps = !!(spec && spec.userApprovedHttps === true);
-    const localLoopback = _ArrayIsArray(spec && spec.localLoopback) ? copyArrayOwn(spec.localLoopback) : [];
-    const externalDynamic = !!(spec && spec.externalDynamic === true);
+    const netSpec = spec && typeof spec === 'object' ? spec : null;
+    const rawHosts = netSpec && _ObjectHasOwn(netSpec, 'httpsHosts') ? netSpec.httpsHosts : null;
+    const httpsHosts = _ArrayIsArray(rawHosts) ? copyArrayOwn(rawHosts) : [];
+    const userApprovedHttps = !!(netSpec && _ObjectHasOwn(netSpec, 'userApprovedHttps') && netSpec.userApprovedHttps === true);
+    const rawLoopback = netSpec && _ObjectHasOwn(netSpec, 'localLoopback') ? netSpec.localLoopback : null;
+    const localLoopback = _ArrayIsArray(rawLoopback) ? copyArrayOwn(rawLoopback) : [];
+    const externalDynamic = !!(netSpec && _ObjectHasOwn(netSpec, 'externalDynamic') && netSpec.externalDynamic === true);
     _MapSet(allowedNet, pluginId, { httpsHosts, userApprovedHttps, localLoopback, externalDynamic });
     return true;
   }
@@ -1519,8 +1535,13 @@ function createRemoteHostBridge({
                 finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
                 return;
               }
-              const nextMethod = status === 301 || status === 302 || status === 303 ? 'GET' : curMethod;
-              const nextBody = nextMethod === 'GET' ? undefined : curBody;
+              const nextMethod =
+                status === 301 || status === 302 || status === 303
+                  ? curMethod === 'HEAD'
+                    ? 'HEAD'
+                    : 'GET'
+                  : curMethod;
+              const nextBody = nextMethod === 'GET' || nextMethod === 'HEAD' ? undefined : curBody;
               const nextCheck = evaluateNetRequest(nextUrl, { method: nextMethod }, {
                 httpsHosts: effectiveHttpsHosts,
                 localLoopback: [],

@@ -104,6 +104,14 @@ function getOwn(obj, key) {
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
 }
 
+/**
+ * Creates and returns a configured status item registry instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} _win
+ * @param {{ serviceBus?: unknown | null, themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createStatusItemRegistry(
   doc,
   _win,

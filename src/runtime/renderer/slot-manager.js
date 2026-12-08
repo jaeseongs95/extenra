@@ -57,6 +57,13 @@ function pushOwnSafe(arr, value) {
   _ObjectDefineProperty(arr, arr.length, desc);
 }
 
+/**
+ * Creates and returns a configured slot manager instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {{ uiAnchors?: Record<string, unknown>, extraNoTranslateAttributes?: unknown[], styleManager?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [], styleManager = null } = {}) {
   const mountedByKey = new _Map(); // `${pluginId}:${slotId}` -> { hostEl, rootEl, shadowRoot, slotDef }
 

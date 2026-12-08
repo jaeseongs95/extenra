@@ -265,6 +265,12 @@ function isWindowsReservedExportName(name) {
   return !!(stem && _ObjectHasOwn(WINDOWS_RESERVED_EXPORT_MAP, toLowerAsciiSafe(stem)));
 }
 
+/**
+ * Returns whether active user gesture.
+ *
+ * @param {Record<string, unknown>} win
+ * @returns {boolean}
+ */
 function hasActiveUserGesture(win) {
   if (_NavigatorUserActivationGet) {
     try {
@@ -299,6 +305,12 @@ function hasActiveUserGesture(win) {
   }
 }
 
+/**
+ * Sanitizes download filename.
+ *
+ * @param {string} rawName
+ * @returns {string}
+ */
 function sanitizeDownloadFilename(rawName) {
   const base = typeof rawName === 'string' ? _StringTrim(rawName) : '';
   let cleaned = '';
@@ -322,6 +334,12 @@ function sanitizeDownloadFilename(rawName) {
   return capped || 'export.json';
 }
 
+/**
+ * Validates safe export filename.
+ *
+ * @param {string} rawName
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeExportFilename(rawName) {
   const safeName = sanitizeDownloadFilename(rawName);
   if (isWindowsReservedExportName(safeName)) {
@@ -339,6 +357,12 @@ function validateSafeExportFilename(rawName) {
   return { ok: true, filename: safeName };
 }
 
+/**
+ * Validates safe export mime.
+ *
+ * @param {string} rawMime
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeExportMime(rawMime) {
   const trimmed = typeof rawMime === 'string' ? _StringTrim(rawMime) : '';
   if (!trimmed) {
@@ -353,6 +377,12 @@ function validateSafeExportMime(rawMime) {
   return { ok: true, mimeType: `${base};charset=utf-8` };
 }
 
+/**
+ * Estimates utf8 length.
+ *
+ * @param {string} str
+ * @returns {number}
+ */
 function estimateUtf8Length(str) {
   let bytes = 0;
   for (let i = 0; i < str.length; i += 1) {
@@ -376,6 +406,14 @@ function estimateUtf8Length(str) {
   return bytes;
 }
 
+/**
+ * Creates and returns a configured browser io instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ hostBridge?: unknown | null, assertActive?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
   const isNativeWin = !!(_WindowProto && win && _ObjectIsPrototypeOf(_WindowProto, win));
   const isNativeDoc = !!(_DocumentProto && doc && _ObjectIsPrototypeOf(_DocumentProto, doc));

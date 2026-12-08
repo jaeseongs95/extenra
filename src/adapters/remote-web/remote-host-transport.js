@@ -72,6 +72,11 @@ const _capturedGlobalFetch =
     : null;
 const _Date = Date;
 const _dateToIso = _FunctionCall.bind(Date.prototype.toISOString);
+const _TypeError = TypeError;
+
+const MAX_JSON_SAFE_DEPTH = 64;
+const MAX_JSON_SAFE_NODES = 16384;
+const MAX_JSON_SAFE_ARRAY_LENGTH = 4096;
 
 function defineOwnDataProp(target, key, value, enumerable = true) {
   const desc = _ObjectCreate(null);
@@ -83,14 +88,18 @@ function defineOwnDataProp(target, key, value, enumerable = true) {
 }
 
 /**
- * Public adapter helper `copyArrayOwn`.
+ * Copies own elements of an array into a fresh array while failing closed on oversized or sparse arrays.
  *
  * @param {unknown} src
- * @returns {unknown}
+ * @param {number} [maxLength=MAX_JSON_SAFE_ARRAY_LENGTH]
+ * @returns {unknown[]}
  */
-function copyArrayOwn(src) {
+function copyArrayOwn(src, maxLength = MAX_JSON_SAFE_ARRAY_LENGTH) {
   const out = [];
   if (!_ArrayIsArray(src)) return out;
+  if (src.length > maxLength) {
+    throw new _TypeError('ERR_JSON_ARRAY_TOO_LARGE');
+  }
   for (let i = 0; i < src.length; i += 1) {
     if (_ObjectHasOwn(src, i)) {
       defineOwnDataProp(out, out.length, src[i]);
@@ -100,24 +109,34 @@ function copyArrayOwn(src) {
 }
 
 /**
- * Public adapter helper `toNullProtoJsonSafe`.
+ * Recursively clones a JSON-compatible payload into null-prototype objects with strict depth,
+ * visited-node (anti-DAG), and array-length budgets.
  *
  * @param {unknown} value
- * @param {unknown} [depth]
+ * @param {number} [depth=0]
+ * @param {{ nodes: number } | null} [budget=null]
  * @returns {unknown}
  */
-function toNullProtoJsonSafe(value, depth = 0) {
+function toNullProtoJsonSafe(value, depth = 0, budget = null) {
+  const activeBudget = budget || { nodes: 0 };
+  activeBudget.nodes += 1;
+  if (activeBudget.nodes > MAX_JSON_SAFE_NODES) {
+    throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+  }
   if (value === null || value === undefined || typeof value !== 'object') {
     return value;
   }
-  if (depth > 24) {
-    return null;
+  if (depth > MAX_JSON_SAFE_DEPTH) {
+    throw new _TypeError('ERR_JSON_MAX_DEPTH_EXCEEDED');
   }
   if (_ArrayIsArray(value)) {
+    if (value.length > MAX_JSON_SAFE_ARRAY_LENGTH || value.length > MAX_JSON_SAFE_NODES - activeBudget.nodes + 1) {
+      throw new _TypeError('ERR_JSON_ARRAY_TOO_LARGE');
+    }
     const arr = [];
     for (let i = 0; i < value.length; i += 1) {
       if (_ObjectHasOwn(value, i)) {
-        defineOwnDataProp(arr, arr.length, toNullProtoJsonSafe(value[i], depth + 1));
+        defineOwnDataProp(arr, arr.length, toNullProtoJsonSafe(value[i], depth + 1, activeBudget));
       }
     }
     // Shadow Array.prototype.toJSON without exposing an enumerable property.
@@ -131,7 +150,7 @@ function toNullProtoJsonSafe(value, depth = 0) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     const v = _ObjectHasOwn(value, k) ? value[k] : undefined;
     if (v !== undefined) {
-      defineOwnDataProp(copy, k, toNullProtoJsonSafe(v, depth + 1));
+      defineOwnDataProp(copy, k, toNullProtoJsonSafe(v, depth + 1, activeBudget));
     }
   }
   return copy;
@@ -194,23 +213,28 @@ function pushOwnSlot(arr, value) {
 }
 
 /**
- * Public adapter helper `hasDangerousProtoKey`.
+ * Iteratively checks whether an object graph contains dangerous prototype keys or exceeds
+ * safe node/array traversal bounds (failing closed by returning `true` on budget overflow).
  *
  * @param {unknown} value
- * @returns {unknown}
+ * @returns {boolean}
  */
 function hasDangerousProtoKey(value) {
   if (!value || typeof value !== 'object') return false;
   const stack = [];
   pushOwnSlot(stack, value);
   let sp = 1;
+  let visitedNodes = 0;
   const seen = new _Set();
   while (sp > 0) {
     sp -= 1;
     const cur = _ObjectHasOwn(stack, sp) ? stack[sp] : null;
     if (!cur || typeof cur !== 'object' || _SetHas(seen, cur)) continue;
+    visitedNodes += 1;
+    if (visitedNodes > MAX_JSON_SAFE_NODES) return true;
     _SetAdd(seen, cur);
     if (_ArrayIsArray(cur)) {
+      if (cur.length > MAX_JSON_SAFE_ARRAY_LENGTH) return true;
       for (let i = 0; i < cur.length; i += 1) {
         if (!_ObjectHasOwn(cur, i)) continue;
         const item = cur[i];
@@ -292,10 +316,10 @@ function decodeBase64UrlToUtf8(input) {
 }
 
 /**
- * Public adapter helper `normalizeBridgeBaseUrl`.
+ * Normalizes bridge base url.
  *
- * @param {unknown} rawUrl
- * @returns {unknown}
+ * @param {string} rawUrl
+ * @returns {Record<string, unknown>}
  */
 function normalizeBridgeBaseUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !_StringTrim(rawUrl)) {
@@ -331,10 +355,10 @@ function normalizeBridgeBaseUrl(rawUrl) {
 }
 
 /**
- * Public adapter helper `parsePairingCode`.
+ * Parses pairing code.
  *
- * @param {unknown} rawCode
- * @returns {unknown}
+ * @param {string} rawCode
+ * @returns {Record<string, unknown>}
  */
 function parsePairingCode(rawCode) {
   if (typeof rawCode !== 'string') {
@@ -365,9 +389,9 @@ function parsePairingCode(rawCode) {
 }
 
 /**
- * Public adapter helper `createMemoryStorageFallback`.
+ * Creates and returns a configured memory storage fallback instance.
  *
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function createMemoryStorageFallback() {
   const map = new _Map();
@@ -386,10 +410,10 @@ function createMemoryStorageFallback() {
 }
 
 /**
- * Public adapter helper `createChromeLocalStorageAdapter`.
+ * Creates and returns a configured chrome local storage adapter instance.
  *
  * @param {unknown} storageArea
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function createChromeLocalStorageAdapter(storageArea) {
   const cache = new _Map();
@@ -453,21 +477,23 @@ function createChromeLocalStorageAdapter(storageArea) {
 }
 
 /**
- * Public adapter helper `detectChromeLocalStorage`.
+ * Detects a genuine own-property extension `chrome.storage.local` or `browser.storage.local` area
+ * without consulting `Object.prototype` properties.
  *
- * @param {unknown} win
- * @returns {unknown}
+ * @param {Record<string, unknown> | null | undefined} win
+ * @returns {{ get: Function, set: Function, remove: Function } | null}
  */
 function detectChromeLocalStorage(win) {
+  const g = typeof globalThis !== 'undefined' ? globalThis : null;
   const candidates = [
-    win && win.chrome && win.chrome.storage && win.chrome.storage.local,
-    win && win.browser && win.browser.storage && win.browser.storage.local,
-    typeof globalThis !== 'undefined' && globalThis.chrome && globalThis.chrome.storage && globalThis.chrome.storage.local,
-    typeof globalThis !== 'undefined' && globalThis.browser && globalThis.browser.storage && globalThis.browser.storage.local,
+    getOwnObj(getOwnObj(getOwnObj(win, 'chrome'), 'storage'), 'local'),
+    getOwnObj(getOwnObj(getOwnObj(win, 'browser'), 'storage'), 'local'),
+    getOwnObj(getOwnObj(getOwnObj(g, 'chrome'), 'storage'), 'local'),
+    getOwnObj(getOwnObj(getOwnObj(g, 'browser'), 'storage'), 'local'),
   ];
   for (let i = 0; i < candidates.length; i += 1) {
     const area = candidates[i];
-    if (area && typeof area.get === 'function' && typeof area.set === 'function' && typeof area.remove === 'function') {
+    if (area && getOwnFn(area, 'get') && getOwnFn(area, 'set') && getOwnFn(area, 'remove')) {
       return area;
     }
   }
@@ -475,11 +501,11 @@ function detectChromeLocalStorage(win) {
 }
 
 /**
- * Public adapter helper `getOwnFn`.
+ * Returns an own function property from an object, ignoring prototype-chain properties.
  *
  * @param {unknown} obj
- * @param {unknown} key
- * @returns {unknown}
+ * @param {string} key
+ * @returns {Function | null}
  */
 function getOwnFn(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return null;
@@ -491,11 +517,11 @@ function getOwnFn(obj, key) {
 }
 
 /**
- * Public adapter helper `getOwnObj`.
+ * Returns an own object property from an object, ignoring prototype-chain properties.
  *
  * @param {unknown} obj
- * @param {unknown} key
- * @returns {unknown}
+ * @param {string} key
+ * @returns {Record<string, unknown> | null}
  */
 function getOwnObj(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return null;
@@ -604,12 +630,12 @@ function createGmAsyncStorageAdapter(gmObj) {
 }
 
 /**
- * Public adapter helper `resolveBrowserStorage`.
+ * Resolves browser storage.
  *
  * @param {unknown} storage
- * @param {unknown} win
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {Record<string, unknown>} win
+ * @param {{ allowLocalStorage?: boolean, capturedGm?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
  */
 function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capturedGm = null } = {}) {
   if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
@@ -658,10 +684,10 @@ function resolveTransportStorage(storage, win, capturedGm = null) {
 }
 
 /**
- * Public adapter helper `createRemoteHostTransport`.
+ * Creates and returns a configured remote host transport instance.
  *
- * @param {unknown} rawOpts
- * @returns {unknown}
+ * @param {Record<string, unknown>} rawOpts
+ * @returns {Record<string, unknown>}
  */
 function createRemoteHostTransport(rawOpts) {
   const optsObj = rawOpts && typeof rawOpts === 'object' ? rawOpts : null;
@@ -804,7 +830,15 @@ function createRemoteHostTransport(rawOpts) {
     let serializedBody = undefined;
     if (method !== 'GET' && method !== 'HEAD') {
       defineOwnDataProp(headers, 'Content-Type', 'application/json');
-      serializedBody = _JsonStringify(toNullProtoJsonSafe(bodyObj || {}));
+      try {
+        serializedBody = _JsonStringify(toNullProtoJsonSafe(bodyObj || {}));
+      } catch (serErr) {
+        const reason =
+          serErr && typeof serErr.message === 'string' && isStrictDiagnosticCode(serErr.message)
+            ? serErr.message
+            : 'ERR_REMOTE_REQUEST_FAILED';
+        return attachTransportDiagnostic({ ok: false, status: 0, reason, data: null });
+      }
     }
 
     const activeFetch = detectFetch();

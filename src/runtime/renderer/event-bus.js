@@ -58,6 +58,12 @@ function snapshotMapEntries(map) {
   return out;
 }
 
+/**
+ * Creates and returns a configured event bus instance.
+ *
+ * @param {{ reportPluginError?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createEventBus({ reportPluginError = () => {} } = {}) {
   const listenersByTopic = new _Map(); // topic -> Set<{ pluginId, handler, once }>
 

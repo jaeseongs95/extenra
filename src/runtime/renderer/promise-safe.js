@@ -109,6 +109,13 @@ function restoreOwnConstructor(target, saved) {
   }
 }
 
+/**
+ * Captures and pins safe promise constructor.
+ *
+ * @param {unknown} p
+ * @param {string} [errorCode]
+ * @returns {void}
+ */
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
     try {
@@ -125,6 +132,12 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
   throw new _Error(errorCode);
 }
 
+/**
+ * Shadows thenable on resolved value.
+ *
+ * @param {unknown} val
+ * @returns {Record<string, unknown>}
+ */
 function shadowThenableOnResolvedValue(val) {
   // Shadow non-enumerable own `then: undefined` on extensible objects so promise resolution
   // stays isolated from inherited Object.prototype.then without failing on frozen values.
@@ -160,6 +173,12 @@ function invokePromiseBrandProbe(target) {
   void _ReflectApply(_PromiseProtoThen, target, [undefined, undefined]);
 }
 
+/**
+ * Checks whether native promise.
+ *
+ * @param {unknown} val
+ * @returns {boolean}
+ */
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
   const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
@@ -291,6 +310,14 @@ function observeThenableChain(val, onFulfilled, onRejected, resolve, reject, dep
   );
 }
 
+/**
+ * Attaches native promise handlers.
+ *
+ * @param {unknown} nativePromise
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
   return hardenReturnedPromise(
     new _Promise((resolve, reject) => {
@@ -339,6 +366,12 @@ function createHardenedFinally(p, onFinally) {
   return hardenReturnedPromise(settled);
 }
 
+/**
+ * Hardens returned promise.
+ *
+ * @param {unknown} p
+ * @returns {Record<string, unknown>}
+ */
 function hardenReturnedPromise(p) {
   pinSafePromiseConstructor(p);
   _ObjectDefineProperty(
@@ -384,6 +417,12 @@ function hardenReturnedPromise(p) {
   return p;
 }
 
+/**
+ * Constructs resolved promise.
+ *
+ * @param {unknown} val
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function makeResolvedPromise(val) {
   return hardenReturnedPromise(
     new _Promise((resolve, reject) => {
@@ -392,6 +431,12 @@ function makeResolvedPromise(val) {
   );
 }
 
+/**
+ * Constructs rejected promise.
+ *
+ * @param {unknown} err
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function makeRejectedPromise(err) {
   return hardenReturnedPromise(
     new _Promise((_resolve, reject) => {
@@ -400,6 +445,14 @@ function makeRejectedPromise(err) {
   );
 }
 
+/**
+ * Observes async value.
+ *
+ * @param {unknown} val
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Record<string, unknown>}
+ */
 function observeAsyncValue(val, onFulfilled, onRejected) {
   if (isNativePromise(val)) {
     return { isAsync: true, promise: attachNativePromiseHandlers(val, onFulfilled, onRejected) };
@@ -435,6 +488,14 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
   return { isAsync: false, value: val };
 }
 
+/**
+ * Safely executes resolve and then.
+ *
+ * @param {unknown} val
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function safeResolveAndThen(val, onFulfilled, onRejected) {
   const obs = observeAsyncValue(val, onFulfilled, onRejected);
   if (obs.isAsync) {
@@ -457,6 +518,14 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
   return makeResolvedPromise(obs.value);
 }
 
+/**
+ * Invokes promise safe.
+ *
+ * @param {Function} invokeFn
+ * @param {unknown} onResolved
+ * @param {unknown} onFailed
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function invokePromiseSafe(invokeFn, onResolved, onFailed) {
   let callVal;
   try {

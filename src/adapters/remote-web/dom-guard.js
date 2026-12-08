@@ -26,11 +26,11 @@ const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWi
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
 
-const FORBIDDEN_TAGS = new Set(['script', 'iframe', 'object', 'embed', 'base', 'link', 'meta', 'style']);
+const FORBIDDEN_TAG_LIST = _ObjectFreeze(['script', 'iframe', 'object', 'embed', 'base', 'link', 'meta', 'style']);
 const FORBIDDEN_TAG_MAP = _ObjectFreeze(
   (() => {
     const m = _ObjectCreate(null);
-    for (const t of ['script', 'iframe', 'object', 'embed', 'base', 'link', 'meta', 'style']) m[t] = true;
+    for (let i = 0; i < FORBIDDEN_TAG_LIST.length; i += 1) m[FORBIDDEN_TAG_LIST[i]] = true;
     return m;
   })()
 );
@@ -47,10 +47,11 @@ const SAFE_TAG_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const closedShadowRootsByHost = new _WeakMap();
 
 /**
- * Public adapter helper `hasForbiddenUrlScheme`.
+ * Returns whether a URL string starts with a dangerous executable scheme (`javascript:`, `vbscript:`, `data:`),
+ * ignoring leading ASCII control/whitespace characters without invoking `String.prototype.replace`.
  *
  * @param {unknown} value
- * @returns {unknown}
+ * @returns {boolean}
  */
 function hasForbiddenUrlScheme(value) {
   const raw = _String(value || '');
@@ -65,10 +66,10 @@ function hasForbiddenUrlScheme(value) {
 }
 
 /**
- * Public adapter helper `isSafeExtraAttrName`.
+ * Checks whether an extra attribute name is syntactically safe and not an inline `on*` event handler.
  *
  * @param {unknown} attr
- * @returns {unknown}
+ * @returns {boolean}
  */
 function isSafeExtraAttrName(attr) {
   if (typeof attr !== 'string') return false;
@@ -79,13 +80,14 @@ function isSafeExtraAttrName(attr) {
 }
 
 /**
- * Public adapter helper `createElementSafe`.
+ * Safely creates a DOM element via `createElement` + validated `setAttribute` + `textContent`,
+ * rejecting forbidden tags, `on*` event attributes, and dangerous URL attribute schemes.
  *
- * @param {unknown} doc
- * @param {unknown} tagName
- * @param {unknown} [attrs]
- * @param {unknown} [text]
- * @returns {unknown}
+ * @param {Document} doc
+ * @param {string} tagName
+ * @param {Record<string, unknown> | null} [attrs=null]
+ * @param {string | null} [text=null]
+ * @returns {HTMLElement}
  */
 function createElementSafe(doc, tagName, attrs = null, text = null) {
   if (!doc || typeof doc.createElement !== 'function') {
@@ -120,10 +122,10 @@ function createElementSafe(doc, tagName, attrs = null, text = null) {
 }
 
 /**
- * Public adapter helper `clearChildrenSafe`.
+ * Removes all child nodes from a DOM element without touching `innerHTML`.
  *
- * @param {unknown} el
- * @returns {unknown}
+ * @param {Element | null | undefined} el
+ * @returns {void}
  */
 function clearChildrenSafe(el) {
   if (!el) return;
@@ -133,11 +135,11 @@ function clearChildrenSafe(el) {
 }
 
 /**
- * Public adapter helper `setTextSafe`.
+ * Safely assigns plain text content to a DOM element via `textContent`.
  *
- * @param {unknown} el
+ * @param {Element | null | undefined} el
  * @param {unknown} text
- * @returns {unknown}
+ * @returns {void}
  */
 function setTextSafe(el, text) {
   if (!el) return;
@@ -145,11 +147,11 @@ function setTextSafe(el, text) {
 }
 
 /**
- * Public adapter helper `createStyleElementSafe`.
+ * Creates a `<style>` element populated strictly via `textContent`.
  *
- * @param {unknown} doc
- * @param {unknown} cssText
- * @returns {unknown}
+ * @param {Document} doc
+ * @param {string} cssText
+ * @returns {HTMLStyleElement}
  */
 function createStyleElementSafe(doc, cssText) {
   if (!doc || typeof doc.createElement !== 'function') {
@@ -161,12 +163,12 @@ function createStyleElementSafe(doc, cssText) {
 }
 
 /**
- * Public adapter helper `createShadowContainer`.
+ * Mounts or reuses an isolated Shadow DOM host container with optional stylesheet and anti-translation attributes.
  *
- * @param {unknown} doc
- * @param {unknown} hostId
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {Document} doc
+ * @param {string} hostId
+ * @param {{ mode?: 'open' | 'closed', noTranslateAttrs?: string[], cssText?: string, parent?: Element | null }} [options]
+ * @returns {{ hostEl: HTMLElement, shadowRoot: ShadowRoot | HTMLElement, reused: boolean }}
  */
 function createShadowContainer(
   doc,
@@ -223,8 +225,10 @@ function createShadowContainer(
   return { hostEl, shadowRoot: shadowRoot || hostEl, reused: false };
 }
 
-module.exports = {
-  FORBIDDEN_TAGS,
+const _Set = Set;
+const _ObjectDefineProperty = Object.defineProperty;
+
+const domGuardExports = {
   hasForbiddenUrlScheme,
   isSafeExtraAttrName,
   createElementSafe,
@@ -233,3 +237,12 @@ module.exports = {
   createStyleElementSafe,
   createShadowContainer,
 };
+
+_ObjectDefineProperty(domGuardExports, 'FORBIDDEN_TAGS', {
+  enumerable: true,
+  get() {
+    return new _Set(FORBIDDEN_TAG_LIST);
+  },
+});
+
+module.exports = domGuardExports;

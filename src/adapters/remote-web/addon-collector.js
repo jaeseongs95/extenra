@@ -35,11 +35,11 @@ const {
 const { HOST_VERSION } = require('../../runtime/shared/constants');
 
 /**
- * Public adapter helper `buildPackedPluginMeta`.
+ * Builds packed plugin meta.
  *
  * @param {unknown} addon
  * @param {unknown} verified
- * @returns {unknown}
+ * @returns {Record<string, unknown>}
  */
 function buildPackedPluginMeta(addon, verified) {
   const manifest = addon.manifest;
@@ -128,11 +128,11 @@ function buildPackedPluginMeta(addon, verified) {
 }
 
 /**
- * Public adapter helper `isOfflineConfigBridgeAddon`.
+ * Checks whether offline config bridge addon.
  *
- * @param {unknown} manifest
- * @param {unknown} profileId
- * @returns {unknown}
+ * @param {Record<string, unknown>} manifest
+ * @param {string} profileId
+ * @returns {boolean}
  */
 function isOfflineConfigBridgeAddon(manifest, profileId) {
   if (!manifest || typeof manifest !== 'object') return false;

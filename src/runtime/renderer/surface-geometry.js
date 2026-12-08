@@ -61,6 +61,14 @@ function normalizeSafeInsets(raw) {
   });
 }
 
+/**
+ * Creates and returns a configured surface geometry instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ uiSurfaces?: Record<string, unknown>, uiAnchors?: Record<string, unknown> }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {}) {
   const surfaceSpecs = new Map();
   const orderedIds = [];

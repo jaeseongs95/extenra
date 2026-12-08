@@ -224,11 +224,11 @@ function deleteActiveControllerForProfile(host, profileId, controller) {
 }
 
 /**
- * Public adapter helper `registerAddon`.
+ * Registers addon.
  *
  * @param {unknown} descriptor
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {{ win?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
  */
 function registerAddon(descriptor, { win = null } = {}) {
   const check = validateAddonDescriptor(descriptor);
@@ -261,10 +261,10 @@ function registerAddon(descriptor, { win = null } = {}) {
 }
 
 /**
- * Public adapter helper `getRegisteredAddons`.
+ * Returns registered addons.
  *
- * @param {unknown} [win]
- * @returns {unknown}
+ * @param {Record<string, unknown> | null} [win]
+ * @returns {Record<string, unknown>}
  */
 function getRegisteredAddons(win = null) {
   const host = resolveRegistryHost(win || (typeof globalThis !== 'undefined' ? globalThis.window || globalThis : null));
@@ -681,12 +681,12 @@ function readElementRectSafe(el) {
 }
 
 /**
- * Public adapter helper `detectBottomComposerClearance`.
+ * Detects bottom composer clearance.
  *
- * @param {unknown} doc
- * @param {unknown} win
- * @param {unknown} [composerSelectors]
- * @returns {unknown}
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {unknown[]} [composerSelectors]
+ * @returns {Record<string, unknown>}
  */
 function detectBottomComposerClearance(doc, win, composerSelectors = []) {
   const vw = win && Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 1024;
@@ -744,10 +744,10 @@ function detectBottomComposerClearance(doc, win, composerSelectors = []) {
 }
 
 /**
- * Public adapter helper `hasMountedFallbackSlots`.
+ * Returns whether mounted fallback slots.
  *
- * @param {unknown} dockEl
- * @returns {unknown}
+ * @param {Record<string, unknown>} dockEl
+ * @returns {boolean}
  */
 function hasMountedFallbackSlots(dockEl) {
   if (!dockEl || !dockEl.children) return false;
@@ -762,11 +762,11 @@ function hasMountedFallbackSlots(dockEl) {
 }
 
 /**
- * Public adapter helper `hasDelegatedWorkspaceIframe`.
+ * Returns whether delegated workspace iframe.
  *
- * @param {unknown} doc
- * @param {unknown} selectors
- * @returns {unknown}
+ * @param {Record<string, unknown>} doc
+ * @param {unknown[]} selectors
+ * @returns {boolean}
  */
 function hasDelegatedWorkspaceIframe(doc, selectors) {
   if (!doc || typeof doc.querySelector !== 'function' || !Array.isArray(selectors) || selectors.length === 0) {
@@ -783,12 +783,12 @@ function hasDelegatedWorkspaceIframe(doc, selectors) {
 }
 
 /**
- * Public adapter helper `applyFallbackDockMode`.
+ * Applies fallback dock mode.
  *
- * @param {unknown} dockEl
- * @param {unknown} mode
- * @param {Record<string, unknown>} [options]
- * @returns {unknown}
+ * @param {Record<string, unknown>} dockEl
+ * @param {string} mode
+ * @param {{ drawerHostEl?: unknown | null, doc?: unknown | null, bottomPx?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
  */
 function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null, bottomPx = null } = {}) {
   if (!dockEl) return REMOTE_DOCK_MODES.DRAWER;
@@ -3076,10 +3076,10 @@ function attachPeerDrawerContributor({
 }
 
 /**
- * Public adapter helper `bootRemoteWebHost`.
+ * Handles boot remote web host within remote bootstrap.
  *
- * @param {Record<string, unknown>} [options]
- * @returns {Promise<unknown>}
+ * @param {{ doc?: unknown, win?: unknown, profile?: unknown, kernel?: unknown | null, packedAddons?: unknown[], docGenId?: number, storage?: unknown | null, remoteTransport?: unknown | null, capturedGm?: unknown | null, configScopeSnapshots?: unknown | null, allowedOrigins?: unknown | null, allowLoopbackHttp?: boolean, mountDrawer?: boolean, drawerShadowMode?: string, mountFallbackDock?: boolean }} [options]
+ * @returns {Promise<Record<string, unknown>>}
  */
 async function bootRemoteWebHost({
   doc = typeof globalThis !== 'undefined' ? globalThis.document : null,
@@ -3431,21 +3431,30 @@ async function bootRemoteWebHost({
     _SetAdd(mountedPluginIds, pluginId);
     claimMountedPlugin(docEl, pluginId);
 
-    const netPerm =
-      meta.permissions && meta.permissions.net && typeof meta.permissions.net === 'object' ? meta.permissions.net : null;
-    const staticHttpsHosts = netPerm && _ArrayIsArray(netPerm.httpsHosts) ? copyOwnArray(netPerm.httpsHosts) : [];
-    const allowUserHttps = Boolean(netPerm && netPerm.userApprovedHttps === true);
+    const perms =
+      _ObjectHasOwn(meta, 'permissions') && meta.permissions && typeof meta.permissions === 'object'
+        ? meta.permissions
+        : null;
+    const netPerm = perms && _ObjectHasOwn(perms, 'net') && perms.net && typeof perms.net === 'object' ? perms.net : null;
+    const rawHttpsHosts = netPerm && _ObjectHasOwn(netPerm, 'httpsHosts') ? netPerm.httpsHosts : null;
+    const staticHttpsHosts = _ArrayIsArray(rawHttpsHosts) ? copyOwnArray(rawHttpsHosts) : [];
+    const allowUserHttps = Boolean(
+      netPerm && _ObjectHasOwn(netPerm, 'userApprovedHttps') && netPerm.userApprovedHttps === true
+    );
+    const rawLocalLoopback = netPerm && _ObjectHasOwn(netPerm, 'localLoopback') ? netPerm.localLoopback : null;
+    const metaTrustLevel = _ObjectHasOwn(meta, 'trustLevel') ? meta.trustLevel : TRUST_LEVELS.RESTRICTED;
     const trustedLoopback =
-      meta.trustLevel === TRUST_LEVELS.TRUSTED && netPerm && _ArrayIsArray(netPerm.localLoopback)
-        ? copyOwnArray(netPerm.localLoopback)
+      metaTrustLevel === TRUST_LEVELS.TRUSTED && _ArrayIsArray(rawLocalLoopback)
+        ? copyOwnArray(rawLocalLoopback)
         : [];
 
+    const rawSkipped = _ObjectHasOwn(meta, 'skippedCapabilities') ? meta.skippedCapabilities : null;
     const record = {
       pluginId,
-      displayName: meta.displayName || pluginId,
-      version: meta.version || '0.0.0',
-      trustLevel: meta.trustLevel || TRUST_LEVELS.RESTRICTED,
-      skippedCapabilities: _ArrayIsArray(meta.skippedCapabilities) ? copyOwnArray(meta.skippedCapabilities) : [],
+      displayName: (_ObjectHasOwn(meta, 'displayName') && meta.displayName) || pluginId,
+      version: (_ObjectHasOwn(meta, 'version') && meta.version) || '0.0.0',
+      trustLevel: metaTrustLevel || TRUST_LEVELS.RESTRICTED,
+      skippedCapabilities: _ArrayIsArray(rawSkipped) ? copyOwnArray(rawSkipped) : [],
       userApprovedHttps: allowUserHttps,
       status: 'pending',
       error: null,

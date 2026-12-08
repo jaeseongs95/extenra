@@ -195,6 +195,14 @@ const DIALOG_STRINGS = Object.freeze({
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+/**
+ * Creates and returns a configured toast and dialog manager instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createToastAndDialogManager(
   doc,
   win,

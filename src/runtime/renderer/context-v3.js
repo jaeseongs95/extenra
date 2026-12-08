@@ -18,7 +18,7 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const { HOST_VERSION } = require('../shared/constants');
-const { TRUST_LEVELS, HOST_SURFACES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, PLACEMENT_ZONES } = require('../../core/domain-enums');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -390,7 +390,7 @@ function createAddonContextV3({
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
-  const effectiveTrustLevel = getOwn(pluginMeta, 'trustLevel') || 'restricted';
+  const effectiveTrustLevel = getOwn(pluginMeta, 'trustLevel') || TRUST_LEVELS.RESTRICTED;
   const rawPerms = getOwn(pluginMeta, 'permissions');
   const perms = rawPerms && typeof rawPerms === 'object' ? rawPerms : null;
   const rawNet = getOwn(perms, 'net');
@@ -733,7 +733,12 @@ function createAddonContextV3({
       } catch (_e) {}
     }
 
-    const defaultZone = kind === 'panel' ? 'drawer' : kind === 'modal' ? 'surface-center' : 'anchor';
+    const defaultZone =
+      kind === 'panel'
+        ? PLACEMENT_ZONES.DRAWER
+        : kind === 'modal'
+          ? PLACEMENT_ZONES.SURFACE_CENTER
+          : PLACEMENT_ZONES.ANCHOR;
     const placementSpec = {
       zone: defaultZone,
       ...(opts.placement && typeof opts.placement === 'object' ? opts.placement : {}),

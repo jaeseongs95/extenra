@@ -52,10 +52,10 @@ function getOwn(obj, key) {
 }
 
 /**
- * Public adapter helper `assertValidPolicyName`.
+ * Asserts that valid policy name.
  *
- * @param {unknown} policyName
- * @returns {unknown}
+ * @param {string} policyName
+ * @returns {void}
  */
 function assertValidPolicyName(policyName) {
   if (typeof policyName !== 'string') {
@@ -82,11 +82,11 @@ function assertValidPolicyName(policyName) {
 }
 
 /**
- * Public adapter helper `createScopedTrustedTypesGuard`.
+ * Creates and returns a configured scoped trusted types guard instance.
  *
- * @param {unknown} win
- * @param {unknown} opts
- * @returns {unknown}
+ * @param {Record<string, unknown>} win
+ * @param {Record<string, unknown>} opts
+ * @returns {Record<string, unknown>}
  */
 function createScopedTrustedTypesGuard(win, opts) {
   const rawPolicyName = getOwn(opts, 'policyName');

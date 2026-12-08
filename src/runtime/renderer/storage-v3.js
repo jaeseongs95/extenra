@@ -149,6 +149,13 @@ function populateMapFromObject(map, parsed) {
   }
 }
 
+/**
+ * Creates and returns a configured storage v3 instance.
+ *
+ * @param {Record<string, unknown>} win
+ * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null } = {}) {
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey, hydratedFromHost }
 

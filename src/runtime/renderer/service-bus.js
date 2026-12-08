@@ -106,6 +106,12 @@ function copyArrayPlain(src) {
   return out;
 }
 
+/**
+ * Creates and returns a configured service bus instance.
+ *
+ * @param {{ onServiceRegistryChange?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createServiceBus({ onServiceRegistryChange = null } = {}) {
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
   const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>

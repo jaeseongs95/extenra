@@ -428,6 +428,14 @@ function reconcileGroupChildren(grp, desiredButtons) {
   }
 }
 
+/**
+ * Creates and returns a configured section action registry instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: unknown[], themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: string }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSectionActionRegistry(
   doc,
   win,
