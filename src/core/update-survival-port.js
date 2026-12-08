@@ -10,9 +10,12 @@
  * - macOS (`darwin`) detect-only guardrail until code-signing/updater verification passes.
  */
 
+const { RECONCILE_STATUSES } = require('./domain-enums');
+
 const DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES = 1;
 const DEFAULT_ACK_TIMEOUT_MS = 250;
 const DEFAULT_WAIT_TIMEOUT_MS = 45000;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 
 const ALLOWED_PLATFORMS = Object.freeze(['win32', 'darwin', 'linux']);
 const TRANSIENT_LOCK_REASONS = new Set([
@@ -85,7 +88,7 @@ function normalizeReconcileState(raw) {
   }
   if (raw.failedBySha256 && typeof raw.failedBySha256 === 'object' && !Array.isArray(raw.failedBySha256)) {
     for (const [sha, entry] of Object.entries(raw.failedBySha256)) {
-      if (!/^[a-f0-9]{64}$/i.test(sha)) continue;
+      if (!SHA256_HEX_RE.test(sha)) continue;
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       const count = Number.isInteger(entry.count) && entry.count > 0 ? entry.count : 0;
       if (count <= 0) continue;
@@ -127,29 +130,33 @@ function evaluateReconcileEligibility({
   const hostDiag = diag && diag.host ? diag.host : diag;
 
   if (!hostDiag || typeof hostDiag !== 'object') {
-    return { eligible: false, reason: 'DIAG_MISSING', asarSha256: null };
+    return { eligible: false, reason: RECONCILE_STATUSES.DIAG_MISSING, asarSha256: null };
   }
-  if (!hostDiag.asarExists) {
-    return { eligible: false, reason: 'NO_ASAR', asarSha256: null };
+  const hasTarget = Object.hasOwn(hostDiag, 'targetExists') ? Boolean(hostDiag.targetExists) : Boolean(hostDiag.asarExists);
+  if (!hasTarget) {
+    return { eligible: false, reason: RECONCILE_STATUSES.NO_TARGET, asarSha256: null };
   }
-  const asarSha256 =
-    typeof hostDiag.asarSha256 === 'string' && hostDiag.asarSha256
-      ? hostDiag.asarSha256.toLowerCase()
-      : null;
+  const rawShaCandidate =
+    typeof hostDiag.targetSha256 === 'string' && hostDiag.targetSha256
+      ? hostDiag.targetSha256
+      : typeof hostDiag.asarSha256 === 'string' && hostDiag.asarSha256
+        ? hostDiag.asarSha256
+        : null;
+  const asarSha256 = rawShaCandidate && SHA256_HEX_RE.test(rawShaCandidate) ? rawShaCandidate.toLowerCase() : null;
 
   if (hostDiag.rolledBackAt) {
     return {
       eligible: false,
-      reason: 'INTENTIONAL_ROLLBACK_PRESERVED',
+      reason: RECONCILE_STATUSES.INTENTIONAL_ROLLBACK_PRESERVED,
       asarSha256,
       rolledBackAt: hostDiag.rolledBackAt,
     };
   }
 
-  if (hostDiag.status !== 'UPDATED_UNPATCHED' || !hostDiag.updatedUnpatched) {
+  if (hostDiag.status !== RECONCILE_STATUSES.UPDATED_UNPATCHED || !hostDiag.updatedUnpatched) {
     return {
       eligible: false,
-      reason: hostDiag.hostInstalled ? 'ALREADY_PATCHED' : 'NOT_UPDATED_UNPATCHED',
+      reason: hostDiag.hostInstalled ? RECONCILE_STATUSES.ALREADY_PATCHED : RECONCILE_STATUSES.NOT_UPDATED_UNPATCHED,
       status: hostDiag.status || null,
       asarSha256,
     };
@@ -158,7 +165,7 @@ function evaluateReconcileEligibility({
   if (platform === 'darwin' && !forceMacAutoRepatch) {
     return {
       eligible: false,
-      reason: 'MACOS_DETECT_ONLY',
+      reason: RECONCILE_STATUSES.MACOS_DETECT_ONLY,
       asarSha256,
       appVersion: hostDiag.appVersion || null,
     };
@@ -168,18 +175,22 @@ function evaluateReconcileEligibility({
     ? maxFailuresPerSha
     : DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES;
 
-  if (asarSha256 && normalized.failedBySha256[asarSha256] && normalized.failedBySha256[asarSha256].count >= limit) {
+  const priorFailure =
+    asarSha256 && Object.hasOwn(normalized.failedBySha256, asarSha256)
+      ? normalized.failedBySha256[asarSha256]
+      : null;
+  if (priorFailure && priorFailure.count >= limit) {
     return {
       eligible: false,
-      reason: 'CIRCUIT_BREAKER_TRIPPED',
+      reason: RECONCILE_STATUSES.CIRCUIT_BREAKER_TRIPPED,
       asarSha256,
-      priorFailure: normalized.failedBySha256[asarSha256],
+      priorFailure,
     };
   }
 
   return {
     eligible: true,
-    reason: 'ELIGIBLE_UPDATED_UNPATCHED',
+    reason: RECONCILE_STATUSES.ELIGIBLE_UPDATED_UNPATCHED,
     asarSha256,
     appVersion: hostDiag.appVersion || null,
   };
@@ -198,10 +209,10 @@ function recordReconcileOutcome(
 ) {
   const next = normalizeReconcileState(state);
   next.lastRunAt = nowIso;
-  const sha = typeof asarSha256 === 'string' && /^[a-f0-9]{64}$/i.test(asarSha256) ? asarSha256.toLowerCase() : null;
+  const sha = typeof asarSha256 === 'string' && SHA256_HEX_RE.test(asarSha256) ? asarSha256.toLowerCase() : null;
 
   if (ok) {
-    if (sha && next.failedBySha256[sha]) {
+    if (sha && Object.hasOwn(next.failedBySha256, sha)) {
       delete next.failedBySha256[sha];
     }
     next.lastSuccess = {
@@ -215,7 +226,7 @@ function recordReconcileOutcome(
   const errCode = typeof reason === 'string' && reason ? reason : 'ERR_RECONCILE_FAILED';
   // Transient Windows file locks do not permanently trip the per-SHA256 anchor circuit breaker.
   if (sha && !TRANSIENT_LOCK_REASONS.has(errCode)) {
-    const prev = next.failedBySha256[sha];
+    const prev = Object.hasOwn(next.failedBySha256, sha) ? next.failedBySha256[sha] : null;
     next.failedBySha256[sha] = {
       count: prev ? prev.count + 1 : 1,
       reason: errCode,

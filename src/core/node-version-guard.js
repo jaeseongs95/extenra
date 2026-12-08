@@ -21,6 +21,7 @@ const MAX_VERSION_LENGTH = 256;
 
 const STRICT_NODE_SEMVER_RE =
   /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const DIGITS_ONLY_RE = /^\d+$/;
 
 function parseStrictNodeSemver(versionStr) {
   if (typeof versionStr !== 'string') return null;
@@ -39,7 +40,7 @@ function parseStrictNodeSemver(versionStr) {
     prerelease = match[4].split('.');
     for (let i = 0; i < prerelease.length; i += 1) {
       const id = prerelease[i];
-      if (/^\d+$/.test(id)) {
+      if (DIGITS_ONLY_RE.test(id)) {
         if ((id.length > 1 && id.startsWith('0')) || !Number.isSafeInteger(Number(id))) {
           return null;
         }

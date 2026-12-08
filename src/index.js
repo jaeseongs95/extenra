@@ -6,6 +6,7 @@
  * update/trust verifiers, and the lazy host-agnostic CLI controller.
  */
 
+const domainEnums = require('./core/domain-enums');
 const hostProfilePort = require('./core/host-profile-port');
 const nodeVersionGuard = require('./core/node-version-guard');
 const hostPorts = require('./core/host-ports');
@@ -37,7 +38,7 @@ const hostSelfUpdater = require('./runtime/main/host-self-updater');
 const updateManager = require('./runtime/main/update-manager');
 const cliFactory = require('./cli/main');
 
-// NB3: Lazy default CLI app factory (zero side effects or eager instantiation at module import time)
+// Lazy default CLI app factory (zero side effects or eager instantiation at module import time)
 let cachedDefaultCliApp = null;
 function getDefaultCliApp() {
   if (!cachedDefaultCliApp) {
@@ -51,10 +52,25 @@ function getDefaultCliApp() {
   return cachedDefaultCliApp;
 }
 
+// Deduplicate re-exported facade symbols so every public key has a single authoritative source module.
+const {
+  TRUST_POLICY_PORT_METHODS: _hostPortsTrustMethods,
+  assertTrustPolicyPort: _hostPortsAssertTrust,
+  ...hostPortsUnique
+} = hostPorts;
+const {
+  acquireExclusiveLockDetailed: _asarLockDetailed,
+  acquireExclusiveLock: _asarLock,
+  releaseExclusiveLock: _asarUnlock,
+  writeAtomicSync: _asarWriteAtomic,
+  ...asarPatcherUnique
+} = asarPatcher;
+
 module.exports = {
+  ...domainEnums,
   ...hostProfilePort,
   ...nodeVersionGuard,
-  ...hostPorts,
+  ...hostPortsUnique,
   ...trustPolicyPort,
   ...fsPort,
   ...manifestNormalizer,
@@ -71,7 +87,7 @@ module.exports = {
   ...electronAddonStorePort,
   ...trustPolicyStore,
   ...configReader,
-  ...asarPatcher,
+  ...asarPatcherUnique,
   ...asarPatchTransport,
   ...envLauncherTransport,
   ...hostLoaderBuilder,

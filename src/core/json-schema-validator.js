@@ -1,15 +1,13 @@
 'use strict';
 
 /**
- * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest v1/v2/v3.
+ * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest.v3.
  *
  * Pure JavaScript with ZERO Node.js built-ins, ZERO external packages, and ZERO vendor literals.
- * Supports all validation keywords used by `schemas/addon-manifest.v{1,2,3}.schema.json`:
+ * Supports all validation keywords used by `schemas/addon-manifest.v3.schema.json`:
  *   type, const, enum, pattern, minLength, maxLength, minimum, maximum,
  *   items, minItems, maxItems, uniqueItems, required, properties, additionalProperties, oneOf.
  */
-
-const hasOwn = Object.prototype.hasOwnProperty;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -36,7 +34,7 @@ function deepEqualObjects(a, b) {
   const keysB = Object.keys(b);
   if (keysA.length !== keysB.length) return false;
   for (const k of keysA) {
-    if (!hasOwn.call(b, k) || !deepEqual(a[k], b[k])) return false;
+    if (!Object.hasOwn(b, k) || !deepEqual(a[k], b[k])) return false;
   }
   return true;
 }
@@ -119,7 +117,7 @@ function prepareNode(rawSchema) {
   const patternSource = optionalString(rawSchema.pattern);
   return {
     type: rawSchema.type,
-    hasConst: hasOwn.call(rawSchema, 'const'),
+    hasConst: Object.hasOwn(rawSchema, 'const'),
     constVal: rawSchema.const,
     enumVals: Array.isArray(rawSchema.enum) ? rawSchema.enum : null,
     pattern: patternSource === null ? null : new RegExp(patternSource, 'u'),
@@ -139,13 +137,30 @@ function prepareNode(rawSchema) {
   };
 }
 
-function validateStringKeywords(node, data, instancePath, errors) {
-  const codePointLen = [...data].length;
-  if (node.minLength !== null && codePointLen < node.minLength) {
-    pushError(errors, instancePath, 'minLength', `must NOT have fewer than ${node.minLength} characters`);
+function countUnicodeCodePoints(str) {
+  let count = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
   }
-  if (node.maxLength !== null && codePointLen > node.maxLength) {
-    pushError(errors, instancePath, 'maxLength', `must NOT have more than ${node.maxLength} characters`);
+  return count;
+}
+
+function validateStringKeywords(node, data, instancePath, errors) {
+  if (node.minLength !== null || node.maxLength !== null) {
+    const codePointLen = countUnicodeCodePoints(data);
+    if (node.minLength !== null && codePointLen < node.minLength) {
+      pushError(errors, instancePath, 'minLength', `must NOT have fewer than ${node.minLength} characters`);
+    }
+    if (node.maxLength !== null && codePointLen > node.maxLength) {
+      pushError(errors, instancePath, 'maxLength', `must NOT have more than ${node.maxLength} characters`);
+    }
   }
   if (node.pattern && !node.pattern.test(data)) {
     pushError(errors, instancePath, 'pattern', `must match pattern "${node.patternSource}"`);
@@ -161,26 +176,70 @@ function validateNumberKeywords(node, data, instancePath, errors) {
   }
 }
 
+function canonicalItemKey(val) {
+  if (val === null) return 'n:null';
+  const t = typeof val;
+  if (t === 'string') return `s:${val}`;
+  if (t === 'number') return `d:${Object.is(val, -0) ? '0' : String(val)}`;
+  if (t === 'boolean') return val ? 'b:1' : 'b:0';
+  if (t === 'undefined') return 'u:';
+  if (Array.isArray(val)) {
+    let acc = `a:${val.length}:`;
+    for (let i = 0; i < val.length; i += 1) {
+      if (i > 0) acc += ',';
+      acc += canonicalItemKey(val[i]);
+    }
+    return `${acc}]`;
+  }
+  const keys = Object.keys(val).sort();
+  let acc = `o:${keys.length}:`;
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (i > 0) acc += ',';
+    acc += `${JSON.stringify(k)}=${canonicalItemKey(val[k])}`;
+  }
+  return `${acc}}`;
+}
+
 function hasDuplicateItems(arr) {
+  const seenPrimitives = new Set();
+  const seenComplexBuckets = new Map();
   for (let i = 0; i < arr.length; i += 1) {
-    for (let j = i + 1; j < arr.length; j += 1) {
-      if (deepEqual(arr[i], arr[j])) return true;
+    const item = arr[i];
+    if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
+      const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
+      if (seenPrimitives.has(primKey)) return true;
+      seenPrimitives.add(primKey);
+    } else {
+      const bucketKey = canonicalItemKey(item);
+      const bucket = seenComplexBuckets.get(bucketKey);
+      if (bucket) {
+        for (let j = 0; j < bucket.length; j += 1) {
+          if (deepEqual(bucket[j], item)) return true;
+        }
+        bucket.push(item);
+      } else {
+        seenComplexBuckets.set(bucketKey, [item]);
+      }
     }
   }
   return false;
 }
 
+const MAX_UNIQUE_CHECK_ITEMS = 1024;
+
 function validateArrayKeywords(node, data, instancePath, errors) {
   if (node.minItems !== null && data.length < node.minItems) {
     pushError(errors, instancePath, 'minItems', `must NOT have fewer than ${node.minItems} items`);
   }
-  if (node.maxItems !== null && data.length > node.maxItems) {
+  const exceedsMaxItems = node.maxItems !== null && data.length > node.maxItems;
+  if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && hasDuplicateItems(data)) {
+  if (node.uniqueItems && data.length <= MAX_UNIQUE_CHECK_ITEMS && hasDuplicateItems(data)) {
     pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
   }
-  if (node.items) {
+  if (node.items && !exceedsMaxItems) {
     for (let i = 0; i < data.length; i += 1) {
       validateNode(node.items, data[i], appendPointer(instancePath, i), errors);
     }
@@ -189,7 +248,7 @@ function validateArrayKeywords(node, data, instancePath, errors) {
 
 function validateRequiredProps(required, data, instancePath, errors) {
   for (const reqKey of required) {
-    if (!hasOwn.call(data, reqKey)) {
+    if (!Object.hasOwn(data, reqKey) || data[reqKey] === undefined) {
       pushError(errors, instancePath, 'required', `must have required property '${reqKey}'`);
     }
   }
@@ -197,7 +256,7 @@ function validateRequiredProps(required, data, instancePath, errors) {
 
 function validateKnownProps(props, data, instancePath, errors) {
   for (const key of Object.keys(props)) {
-    if (hasOwn.call(data, key)) {
+    if (Object.hasOwn(data, key) && data[key] !== undefined) {
       validateNode(props[key], data[key], appendPointer(instancePath, key), errors);
     }
   }
@@ -205,7 +264,7 @@ function validateKnownProps(props, data, instancePath, errors) {
 
 function validateAdditionalProps(additionalSchema, props, data, instancePath, errors) {
   for (const key of Object.keys(data)) {
-    if (props && hasOwn.call(props, key)) continue;
+    if (props && Object.hasOwn(props, key)) continue;
     if (additionalSchema === false) {
       pushError(errors, instancePath, 'additionalProperties', `must NOT have additional properties (${key})`);
     } else {

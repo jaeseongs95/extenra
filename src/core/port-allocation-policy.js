@@ -47,7 +47,7 @@ const PORT_HEADER_LEASE_TOKEN = 'X-Addon-Host-Lease-Token';
 const FORBIDDEN_TARGET_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
 const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\..*)?$/i;
 
 /**
  * Validates whether a numeric TCP port lies within the unprivileged loopback allocation range.
@@ -98,14 +98,21 @@ function isValidPortTargetName(name) {
 function isPortDenied(port, extraDeniedPorts = null) {
   if (!isValidPortNumber(port)) return true;
   if (RESERVED_DENY_PORT_SET.has(port)) return true;
-  if (!extraDeniedPorts) return false;
+  if (extraDeniedPorts === null || extraDeniedPorts === undefined) return false;
   if (extraDeniedPorts instanceof Set) {
     return extraDeniedPorts.has(port);
   }
   if (Array.isArray(extraDeniedPorts)) {
     return extraDeniedPorts.includes(port);
   }
-  return false;
+  if (typeof extraDeniedPorts === 'object' && typeof extraDeniedPorts[Symbol.iterator] === 'function') {
+    for (const denied of extraDeniedPorts) {
+      if (denied === port) return true;
+    }
+    return false;
+  }
+  // Fail-closed on non-iterable malformed extraDeniedPorts argument
+  return true;
 }
 
 /**
@@ -151,7 +158,7 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
  * @returns {Readonly<Record<string, unknown>>}
  */
 function sanitizePublicLeaseView(lease) {
-  if (!lease || typeof lease !== 'object') {
+  if (!lease || typeof lease !== 'object' || !isValidPortNumber(lease.port)) {
     return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
   }
   return Object.freeze({

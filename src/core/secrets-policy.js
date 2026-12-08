@@ -9,6 +9,8 @@
  * cannot exfiltrate `allowRead: false` secrets or bypass header/settings validation.
  */
 
+const { TRUST_LEVELS, CORE_ERROR_CODES } = require('./domain-enums');
+
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
@@ -26,7 +28,6 @@ const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWi
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
 const _sharedTextEncoder = new TextEncoder();
@@ -106,11 +107,11 @@ const NORMALIZED_SECRET_FIELD_SET = new _Set(NORMALIZED_SECRET_FIELD_LIST);
 
 const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
-  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
-const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]{0,502}|[^\s"',;}\])]{8,512})/gi;
+  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/;
+const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
-  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){4,512})/gi;
+  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26)){4,})/gi;
 
 function defineHeaderProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -194,9 +195,9 @@ function containsPlaintextSecretSignature(str) {
   if (typeof str !== 'string' || str.length < 8) return false;
   const trimmed = _StringTrim(str);
   if (!trimmed || isSentinelMaskValue(trimmed)) return false;
-  if (_RegExpTest(PLAINTEXT_PEM_RE, trimmed)) return true;
-  if (_RegExpTest(PLAINTEXT_KNOWN_TOKEN_RE, trimmed)) return true;
-  if (_RegExpTest(PLAINTEXT_JWT_RE, trimmed)) return true;
+  if (_RegExpExec(PLAINTEXT_PEM_RE, trimmed) !== null) return true;
+  if (_RegExpExec(PLAINTEXT_KNOWN_TOKEN_RE, trimmed) !== null) return true;
+  if (_RegExpExec(PLAINTEXT_JWT_RE, trimmed) !== null) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
@@ -266,7 +267,7 @@ function findPlaintextSecretInObject(data, options) {
     return {
       found: true,
       path: hitPath,
-      reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+      reason: CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
     };
   }
   return { found: false, path: null, reason: null };
@@ -294,7 +295,7 @@ function validateSecretKey(rawKey) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
   const key = _StringTrim(rawKey);
-  if (!key || _SetHas(FORBIDDEN_SECRET_KEYS, key) || !_RegExpTest(SECRET_KEY_RE, key)) {
+  if (!key || _SetHas(FORBIDDEN_SECRET_KEYS, key) || _RegExpExec(SECRET_KEY_RE, key) === null) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
   return { ok: true, key };
@@ -339,7 +340,9 @@ function validateSecretValue(rawValue, options) {
  */
 function validateSecretsPermissions(secretsPerm, options) {
   const trustLevel =
-    options && typeof options === 'object' && _ObjectHasOwn(options, 'trustLevel') ? options.trustLevel : 'restricted';
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'trustLevel')
+      ? options.trustLevel
+      : TRUST_LEVELS.RESTRICTED;
   if (secretsPerm === null || secretsPerm === undefined) {
     return {
       ok: true,
@@ -356,10 +359,10 @@ function validateSecretsPermissions(secretsPerm, options) {
       errors: ['permissions.secrets must be an object'],
     };
   }
-  if (trustLevel !== 'trusted') {
+  if (trustLevel !== TRUST_LEVELS.TRUSTED) {
     return {
       ok: false,
-      reason: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+      reason: CORE_ERROR_CODES.RESTRICTED_SECRETS_FORBIDDEN,
       errors: ['permissions.secrets requires trustLevel: "trusted" and host trust approval'],
     };
   }
@@ -453,7 +456,7 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
   for (let i = 0; i < keys.length; i += 1) {
     const rawHeaderName = _StringTrim(_String(keys[i] || ''));
     const lower = _StringToLowerCase(rawHeaderName);
-    if (!rawHeaderName || !_RegExpTest(HEADER_NAME_RE, rawHeaderName) || isForbiddenSecretHeaderName(lower)) {
+    if (!rawHeaderName || _RegExpExec(HEADER_NAME_RE, rawHeaderName) === null || isForbiddenSecretHeaderName(lower)) {
       return { ok: false, reason: `ERR_NET_SECRET_HEADER_FORBIDDEN:${rawHeaderName || 'empty'}` };
     }
     if (_SetHas(seenLower, lower)) {
@@ -471,14 +474,14 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
       secretKeyRaw = _ObjectHasOwn(spec, 'secretKey') ? spec.secretKey : undefined;
       const rawPrefix = _ObjectHasOwn(spec, 'prefix') ? spec.prefix : undefined;
       if (rawPrefix !== undefined) {
-        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawPrefix)) {
+        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawPrefix) !== null) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_PREFIX' };
         }
         prefix = rawPrefix;
       }
       const rawSuffix = _ObjectHasOwn(spec, 'suffix') ? spec.suffix : undefined;
       if (rawSuffix !== undefined) {
-        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawSuffix)) {
+        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawSuffix) !== null) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_SUFFIX' };
         }
         suffix = rawSuffix;
@@ -542,7 +545,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpTest(HEADER_CTRL_RE, lookupVal)) {
+    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',

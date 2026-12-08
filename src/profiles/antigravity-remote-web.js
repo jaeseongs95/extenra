@@ -10,6 +10,7 @@
  */
 
 const path = require('node:path');
+const { CAPABILITIES, HOST_SURFACES } = require('../core/domain-enums');
 const {
   SHARED_UI_GRID_MERGES,
   SHARED_UI_SECTION_TARGETS,
@@ -72,9 +73,10 @@ const REMOTE_WEB_FORBIDDEN_NET_HOSTS = SHARED_FORBIDDEN_NET_HOSTS;
 
 const ANTIGRAVITY_REMOTE_WEB_PROFILE = Object.freeze({
   id: REMOTE_WEB_PROFILE_ID,
+  surface: HOST_SURFACES.REMOTE_WEB,
   displayName: 'Antigravity Remote Web',
   compatibleHostProfiles: Object.freeze(['antigravity-desktop']),
-  supportedCapabilities: Object.freeze(['renderer']),
+  supportedCapabilities: Object.freeze([CAPABILITIES.RENDERER]),
   allowedOrigins: DEFAULT_ALLOWED_ORIGINS,
   delegatedIframeSelectors: DEFAULT_DELEGATED_IFRAME_SELECTORS,
   settingsUi: DEFAULT_REMOTE_SETTINGS_UI,
@@ -104,7 +106,7 @@ function toBrowserRemoteWebProfile(profile = ANTIGRAVITY_REMOTE_WEB_PROFILE) {
       Array.isArray(profile.compatibleHostProfiles) ? profile.compatibleHostProfiles.slice() : []
     ),
     supportedCapabilities: Object.freeze(
-      Array.isArray(profile.supportedCapabilities) ? profile.supportedCapabilities.slice() : ['renderer']
+      Array.isArray(profile.supportedCapabilities) ? profile.supportedCapabilities.slice() : [CAPABILITIES.RENDERER]
     ),
     allowedOrigins: Object.freeze(
       Array.isArray(profile.allowedOrigins) ? profile.allowedOrigins.slice() : []

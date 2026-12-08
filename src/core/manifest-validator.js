@@ -18,8 +18,16 @@ const { getPrivilegedRequirements } = require('./trust-policy-port');
 const { validateNetPermissions } = require('./net-policy');
 const { validateServicePermissions } = require('./service-bus-policy');
 const { validateSecretsPermissions } = require('./secrets-policy');
+const {
+  TRUST_LEVELS,
+  CAPABILITIES,
+  HOST_SURFACES,
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  CORE_ERROR_CODES,
+} = require('./domain-enums');
 
-const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'trust-policy.json',
   'trusted-sources.json',
@@ -37,8 +45,9 @@ const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'package.json',
 ]);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?:\.|$))/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const DIGITS_ONLY_RE = /^\d+$/;
 const MAX_SEMVER_LENGTH = 256;
 
 /**
@@ -69,7 +78,10 @@ function validatePluginId(pluginId) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
     return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
-  if (FORBIDDEN_IDS.has(pluginId)) {
+  if (pluginId.includes('..') || pluginId.endsWith('.')) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+  }
+  if (FORBIDDEN_IDS.has(pluginId) || pluginId.startsWith('host.') || WINDOWS_DOS_DEVICE_RE.test(pluginId)) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
   }
   return { ok: true, pluginId };
@@ -97,7 +109,7 @@ function parseSemver(ver) {
   if (prerelease) {
     for (let i = 0; i < prerelease.length; i += 1) {
       const id = prerelease[i];
-      if (/^\d+$/.test(id)) {
+      if (DIGITS_ONLY_RE.test(id)) {
         if ((id.length > 1 && id.startsWith('0')) || !Number.isSafeInteger(Number(id))) {
           return null;
         }
@@ -138,8 +150,8 @@ function compareSemver(a, b) {
     if (ia === undefined) return -1;
     if (ib === undefined) return 1;
     if (ia === ib) continue;
-    const na = /^\d+$/.test(ia);
-    const nb = /^\d+$/.test(ib);
+    const na = DIGITS_ONLY_RE.test(ia);
+    const nb = DIGITS_ONLY_RE.test(ib);
     if (na && nb) return Number(ia) - Number(ib);
     if (na) return -1;
     if (nb) return 1;
@@ -180,7 +192,7 @@ function stripTrailingPathSeparators(rawPath) {
   return end === s.length ? s : s.slice(0, end);
 }
 
-const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 
 function trimRightDotsAndSpaces(s) {
   let end = s.length;
@@ -269,7 +281,7 @@ function resolveConfinedScriptPath(
 
   try {
     const realBase = io.realpathSync(resolvedBase);
-    if (pluginsRootDir && io.existsSync(pluginsRootDir)) {
+    if (pluginsRootDir) {
       const realRoot = io.realpathSync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
       if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
@@ -303,6 +315,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       pluginsRootDir = null,
       checkFilesExist = false,
       hostProfileId = null,
+      hostSurface = null,
       compatibleHostProfiles = null,
       supportedCapabilities = null,
       forbiddenNetHosts = null,
@@ -318,7 +331,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
     if (schemaVer !== 3) {
       return {
         ok: false,
-        reason: 'ERR_MANIFEST_SCHEMA_INVALID',
+        reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
         errors: [`/schemaVersion must be 3 (got ${String(schemaVer)})`],
       };
     }
@@ -326,15 +339,44 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
     const schemaOk = validateV3(manifest);
     if (!schemaOk) {
       const errors = (validateV3.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
-      return { ok: false, reason: 'ERR_MANIFEST_SCHEMA_INVALID', errors };
+      return { ok: false, reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID, errors };
     }
 
-    if (FORBIDDEN_IDS.has(manifest.pluginId)) {
-      return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID', errors: [`Forbidden pluginId: ${manifest.pluginId}`] };
+    const idCheck = validatePluginId(manifest.pluginId);
+    if (!idCheck.ok) {
+      return { ok: false, reason: idCheck.reason, errors: [`Invalid or forbidden pluginId: ${manifest.pluginId}`] };
+    }
+
+    if (manifest.version !== undefined && !parseSemver(manifest.version)) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+        errors: [`Invalid SemVer 2.0.0 version: ${String(manifest.version)}`],
+      };
     }
 
     if (manifest.compatibility) {
       const compat = manifest.compatibility;
+      const effectiveHostSurface =
+        typeof hostSurface === 'string' && hostSurface.trim()
+          ? hostSurface.trim()
+          : typeof hostProfileId === 'string' && hostProfileId.endsWith('-remote-web')
+            ? HOST_SURFACES.REMOTE_WEB
+            : typeof hostProfileId === 'string' && hostProfileId.endsWith('-desktop')
+              ? HOST_SURFACES.DESKTOP
+              : null;
+      if (
+        effectiveHostSurface &&
+        Array.isArray(compat.surfaces) &&
+        compat.surfaces.length > 0 &&
+        !compat.surfaces.includes(effectiveHostSurface)
+      ) {
+        return {
+          ok: false,
+          reason: 'ERR_INCOMPATIBLE_HOST_SURFACE',
+          errors: [`Requires host surface in [${compat.surfaces.join(', ')}], current is "${effectiveHostSurface}"`],
+        };
+      }
       if (hostProfileId) {
         if (Array.isArray(compat.excludeHostProfiles) && compat.excludeHostProfiles.includes(hostProfileId)) {
           return {
@@ -367,7 +409,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
         if (!parseSemver(compat.minHostVersion)) {
           return {
             ok: false,
-            reason: 'ERR_MANIFEST_SCHEMA_INVALID',
+            reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
             errors: [`Invalid SemVer 2.0.0 minHostVersion: ${compat.minHostVersion}`],
           };
         }
@@ -407,28 +449,28 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       }
     }
     const entry = manifest.entry || {};
-    if (caps.has('renderer') && !entry.rendererScript) {
+    if (caps.has(CAPABILITIES.RENDERER) && !entry.rendererScript) {
       return {
         ok: false,
         reason: 'ERR_MISSING_RENDERER_ENTRY',
         errors: ['Capability "renderer" requires entry.rendererScript'],
       };
     }
-    if (caps.has('mainHook') && !entry.mainHookScript) {
+    if (caps.has(CAPABILITIES.MAIN_HOOK) && !entry.mainHookScript) {
       return {
         ok: false,
         reason: 'ERR_MISSING_MAIN_HOOK_ENTRY',
         errors: ['Capability "mainHook" requires entry.mainHookScript'],
       };
     }
-    if (!caps.has('renderer') && entry.rendererScript) {
+    if (!caps.has(CAPABILITIES.RENDERER) && entry.rendererScript) {
       return {
         ok: false,
         reason: 'ERR_UNDECLARED_RENDERER_CAPABILITY',
         errors: ['entry.rendererScript declared without "renderer" capability'],
       };
     }
-    if (!caps.has('mainHook') && entry.mainHookScript) {
+    if (!caps.has(CAPABILITIES.MAIN_HOOK) && entry.mainHookScript) {
       return {
         ok: false,
         reason: 'ERR_UNDECLARED_MAIN_HOOK_CAPABILITY',
@@ -448,7 +490,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
         };
       }
       seenSlotIds.add(s.slotId);
-      if (s.slot === 'document-transform') {
+      if (s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) {
         hasDocumentTransformSlot = true;
         if (s.shadow === true) {
           return {
@@ -457,7 +499,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
             errors: ['document-transform slot cannot set shadow: true'],
           };
         }
-        if (s.scope !== 'native-host-only') {
+        if (s.scope !== SLOT_SCOPES.NATIVE_HOST_ONLY) {
           return {
             ok: false,
             reason: 'ERR_DOCUMENT_TRANSFORM_SCOPE_REQUIRED',
@@ -489,7 +531,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       ) {
         return {
           ok: false,
-          reason: 'ERR_INVALID_MANIFEST_SCHEMA',
+          reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
           errors: ['settingsBridge.rejectSecrets must be a boolean'],
         };
       }
@@ -533,9 +575,9 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
     //   actual runtime execution STILL requires host `trust-policy.json` SHA-256 pinning (TrustPolicyPort / TrustVerifier).
     const declaredTrust = manifest.trustLevel || null;
     const reqs = getPrivilegedRequirements(manifest);
-    const effectiveTrustLevel = declaredTrust || 'restricted';
-    if (effectiveTrustLevel === 'restricted') {
-      if (caps.has('mainHook')) {
+    const effectiveTrustLevel = declaredTrust || TRUST_LEVELS.RESTRICTED;
+    if (effectiveTrustLevel === TRUST_LEVELS.RESTRICTED) {
+      if (caps.has(CAPABILITIES.MAIN_HOOK)) {
         return {
           ok: false,
           reason: 'ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN',
@@ -566,7 +608,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       if (reqs.hasLocalLoopback) {
         return {
           ok: false,
-          reason: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
+          reason: CORE_ERROR_CODES.RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN,
           errors: ['Restricted plugins cannot declare "permissions.net.localLoopback"; requires trustLevel: "trusted" and host trust approval'],
         };
       }
@@ -580,7 +622,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       if (reqs.hasSecrets) {
         return {
           ok: false,
-          reason: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+          reason: CORE_ERROR_CODES.RESTRICTED_SECRETS_FORBIDDEN,
           errors: ['Restricted plugins cannot declare "permissions.secrets"; requires trustLevel: "trusted" and host trust approval'],
         };
       }
@@ -622,7 +664,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
         ? `${stripTrailingPathSeparators(pluginsRootDir)}/${manifest.pluginId}`
         : `plugins/${manifest.pluginId}`;
 
-    if (entry.rendererScript && !skippedCapabilities.includes('renderer')) {
+    if (entry.rendererScript && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
       const res = resolveConfinedScriptPath(entry.rendererScript, pluginDir, {
         pluginsRootDir,
         checkExists: Boolean(checkFilesExist && pluginsRootDir),
@@ -634,7 +676,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       resolvedEntries.rendererScript = res.resolvedPath;
     }
 
-    if (entry.mainHookScript && !skippedCapabilities.includes('mainHook')) {
+    if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
       const res = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
         pluginsRootDir,
         checkExists: Boolean(checkFilesExist && pluginsRootDir),

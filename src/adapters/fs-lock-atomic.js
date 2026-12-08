@@ -1,21 +1,141 @@
 'use strict';
 
 /**
- * Host-neutral file locking and atomic write utilities (SRP / DIP).
- * Depends ONLY on Node built-ins and `proper-lockfile` — zero Electron/ASAR/Acorn coupling.
+ * Host-neutral exclusive file locking and atomic write utilities (SRP / DIP).
+ * Zero external dependencies — built purely on Node.js 24 `node:fs` atomic directory
+ * creation (`mkdirSync`), token-verified ownership metadata, atomic stale-lock reclaim,
+ * and `O_NOFOLLOW`/hardlink/symlink defenses.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const lockfile = require('proper-lockfile');
-const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('../runtime/main/fs-safety');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
+const { LOCK_ERROR_CODES } = require('../core/domain-enums');
 
+const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const OWNER_METADATA_FILE = 'owner.json';
 const activeLockReleases = new Map();
+let exitCleanupRegistered = false;
 
+function ensureExitCleanupHook() {
+  if (exitCleanupRegistered) return;
+  exitCleanupRegistered = true;
+  process.once('exit', () => {
+    for (const [token, entry] of Array.from(activeLockReleases.entries())) {
+      releaseExclusiveLock(entry.lockPath, token);
+    }
+  });
+}
+
+function readLockOwnerTokenSafe(lockPath) {
+  const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+  try {
+    const st = lstatSafeNoFollow(ownerFile);
+    if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) {
+      return null;
+    }
+    const raw = fs.readFileSync(ownerFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed.token === 'string' ? parsed.token : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function getLockLastActivityMs(lockPath, dirStat) {
+  let latestMs = dirStat && Number.isFinite(dirStat.mtimeMs) ? dirStat.mtimeMs : 0;
+  try {
+    const ownerStat = lstatSafeNoFollow(path.join(lockPath, OWNER_METADATA_FILE));
+    if (ownerStat && Number.isFinite(ownerStat.mtimeMs) && ownerStat.mtimeMs > latestMs) {
+      latestMs = ownerStat.mtimeMs;
+    }
+  } catch (_err) {}
+  return latestMs;
+}
+
+function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
+  const existing = lstatSafeNoFollow(lockPath);
+  if (!existing) return 'RETRY';
+  if (existing.isSymbolicLink()) return 'SYMLINK';
+  if (!existing.isDirectory()) return 'BUSY';
+  const lastActivityMs = getLockLastActivityMs(lockPath, existing);
+  if (Date.now() - lastActivityMs <= effectiveStaleMs) {
+    return 'BUSY';
+  }
+  // Atomically rename the stale directory out of the way so at most one contender reclaims it.
+  const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.renameSync(lockPath, staleTmp);
+  } catch (_renameErr) {
+    return 'BUSY';
+  }
+  try {
+    fs.rmSync(staleTmp, { recursive: true, force: true });
+  } catch (_rmErr) {}
+  return 'RETRY';
+}
+
+function createLockHeartbeat(lockPath, token, effectiveStaleMs) {
+  const intervalMs = Math.max(500, Math.min(15000, Math.floor(effectiveStaleMs / 3)));
+  const timer = setInterval(() => {
+    const current = activeLockReleases.get(token);
+    if (!current) {
+      clearInterval(timer);
+      return;
+    }
+    try {
+      const st = lstatSafeNoFollow(lockPath);
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+        clearInterval(timer);
+        activeLockReleases.delete(token);
+        return;
+      }
+      const now = new Date();
+      fs.utimesSync(lockPath, now, now);
+    } catch (_err) {
+      // Lock directory compromised or removed externally — stop heartbeat without crashing process.
+      clearInterval(timer);
+      activeLockReleases.delete(token);
+    }
+  }, intervalMs);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+  return timer;
+}
+
+function cleanupOwnedLockDir(lockPath, token) {
+  try {
+    const st = lstatSafeNoFollow(lockPath);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
+    const diskToken = readLockOwnerTokenSafe(lockPath);
+    if (diskToken !== null && diskToken !== token) {
+      // Another process reclaimed the lock after staleness — never delete its directory.
+      return;
+    }
+    const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+    try {
+      const ownerStat = lstatSafeNoFollow(ownerFile);
+      if (ownerStat && !ownerStat.isSymbolicLink() && ownerStat.isFile()) {
+        fs.unlinkSync(ownerFile);
+      }
+    } catch (_unlinkErr) {}
+    fs.rmdirSync(lockPath);
+  } catch (_err) {}
+}
+
+/**
+ * Synchronously acquires an exclusive cross-process directory lock with symlink/hardlink checks,
+ * atomic stale-lock recovery, and structured failure codes.
+ *
+ * @param {string} lockPath
+ * @param {number} [staleMs=60000]
+ * @returns {{ ok: boolean, token?: string, code?: string, fsCode?: string, error?: string }}
+ */
 function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
   if (!lockPath || typeof lockPath !== 'string') {
-    return { ok: false, code: 'ERR_LOCK_PATH_MISSING', error: 'Missing lockPath' };
+    return { ok: false, code: LOCK_ERROR_CODES.PATH_MISSING, error: 'Missing lockPath' };
   }
   const effectiveStaleMs = Math.max(Number(staleMs) || 60000, 2000);
   try {
@@ -23,48 +143,101 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
       throw new Error('ERR_UNSAFE_PLATFORM_PATH');
     }
     if (hasUnsafeAncestorDirectory(lockPath)) {
-      return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Unsafe lock ancestor symlink or non-directory' };
+      return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Unsafe lock ancestor symlink or non-directory' };
     }
     fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
     if (hasUnsafeAncestorDirectory(lockPath)) {
-      return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Unsafe lock ancestor symlink or non-directory' };
+      return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Unsafe lock ancestor symlink or non-directory' };
     }
+
+    // Reject planted legacy sentinel symlinks, hardlinks (nlink > 1), or non-regular entries.
+    const sentinelPath = `${lockPath}.target`;
+    const sentinelStat = lstatSafeNoFollow(sentinelPath);
+    if (
+      sentinelStat &&
+      (sentinelStat.isSymbolicLink() ||
+        !sentinelStat.isFile() ||
+        (typeof sentinelStat.nlink === 'number' && sentinelStat.nlink > 1))
+    ) {
+      return {
+        ok: false,
+        code: LOCK_ERROR_CODES.SYMLINK_REJECTED,
+        error: 'Symlink, hardlink, or non-file sentinel forbidden',
+      };
+    }
+
     const st = lstatSafeNoFollow(lockPath);
     if (st) {
       if (st.isSymbolicLink()) {
-        return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Symlink lockPath forbidden' };
+        return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
       }
       if (st.isFile()) {
-        if (Date.now() - st.mtimeMs <= effectiveStaleMs) {
-          return { ok: false, code: 'LOCK_BUSY', error: 'Active legacy file lock present' };
+        if (typeof st.nlink === 'number' && st.nlink > 1) {
+          return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Hardlink lockPath forbidden' };
         }
-        fs.unlinkSync(lockPath);
+        if (Date.now() - st.mtimeMs <= effectiveStaleMs) {
+          return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Active legacy file lock present' };
+        }
+        try {
+          fs.unlinkSync(lockPath);
+        } catch (unlinkErr) {
+          if (!unlinkErr || unlinkErr.code !== 'ENOENT') throw unlinkErr;
+        }
       }
     }
-    const sentinelPath = `${lockPath}.target`;
-    const sentinelStat = lstatSafeNoFollow(sentinelPath);
-    if (sentinelStat) {
-      if (sentinelStat.isSymbolicLink() || !sentinelStat.isFile()) {
-        return { ok: false, code: 'ERR_LOCK_SYMLINK_REJECTED', error: 'Symlink or non-file sentinel forbidden' };
+
+    let acquired = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        fs.mkdirSync(lockPath, { mode: 0o700 });
+        acquired = true;
+        break;
+      } catch (mkErr) {
+        if (!mkErr || mkErr.code !== 'EEXIST') {
+          throw mkErr;
+        }
+        const outcome = tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs);
+        if (outcome === 'SYMLINK') {
+          return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
+        }
+        if (outcome === 'BUSY') {
+          return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Lock file is already being held' };
+        }
       }
-    } else {
-      fs.writeFileSync(sentinelPath, '', { encoding: 'utf8', mode: 0o600 });
     }
-    const release = lockfile.lockSync(sentinelPath, {
-      lockfilePath: lockPath,
-      stale: effectiveStaleMs,
-      realpath: false,
-    });
+    if (!acquired) {
+      return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Lock file is already being held' };
+    }
+
     const token = crypto.randomBytes(12).toString('hex');
-    activeLockReleases.set(token, { lockPath, release });
+    const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+    try {
+      fs.writeFileSync(
+        ownerFile,
+        JSON.stringify({ pid: process.pid, token, acquiredAt: Date.now() }),
+        { encoding: 'utf8', mode: 0o600, flag: 'wx' }
+      );
+    } catch (ownerErr) {
+      try {
+        fs.rmdirSync(lockPath);
+      } catch (_rmErr) {}
+      throw ownerErr;
+    }
+
+    const timer = createLockHeartbeat(lockPath, token, effectiveStaleMs);
+    ensureExitCleanupHook();
+    activeLockReleases.set(token, {
+      lockPath,
+      release() {
+        clearInterval(timer);
+        cleanupOwnedLockDir(lockPath, token);
+      },
+    });
     return { ok: true, token };
   } catch (err) {
-    if (err && err.code === 'ELOCKED') {
-      return { ok: false, code: 'LOCK_BUSY', error: err.message };
-    }
     return {
       ok: false,
-      code: 'ERR_LOCK_FS_ERROR',
+      code: LOCK_ERROR_CODES.FS_ERROR,
       fsCode: err && err.code ? err.code : 'UNKNOWN',
       error: err && err.message ? err.message : String(err),
     };
@@ -84,6 +257,13 @@ function acquireExclusiveLock(lockPath, staleMs = 60000) {
   return res.ok ? res.token : null;
 }
 
+/**
+ * Releases a previously acquired exclusive lock matching both `lockPath` and `token`.
+ *
+ * @param {string} lockPath
+ * @param {string | null | undefined} token
+ * @returns {void}
+ */
 function releaseExclusiveLock(lockPath, token) {
   if (!token) return;
   const entry = activeLockReleases.get(token);
@@ -96,14 +276,14 @@ function releaseExclusiveLock(lockPath, token) {
 }
 
 /**
- * Atomically writes text or binary data to `targetPath` via a sibling temp file and rename.
+ * Atomically writes text or binary data to `targetPath` via an exclusive sibling temp file (`O_EXCL`) and rename.
  *
  * @param {string} targetPath
  * @param {string | Buffer | Uint8Array} data
- * @param {{ isBinary?: boolean }} [options]
+ * @param {{ isBinary?: boolean, mode?: number, retryCount?: number }} [options]
  * @returns {void}
  */
-function writeAtomicSync(targetPath, data, { isBinary = false } = {}) {
+function writeAtomicSync(targetPath, data, { isBinary = false, mode = 0o600, retryCount = 4 } = {}) {
   if (!targetPath || typeof targetPath !== 'string' || isUnsafePlatformPath(targetPath) || hasUnsafeAncestorDirectory(targetPath)) {
     throw new Error('ERR_ATOMIC_WRITE_UNSAFE_PATH');
   }
@@ -116,13 +296,27 @@ function writeAtomicSync(targetPath, data, { isBinary = false } = {}) {
     throw new Error('ERR_ATOMIC_WRITE_UNSAFE_PATH');
   }
   const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const maxAttempts = Math.max(1, Number.isInteger(retryCount) ? retryCount : 1);
   try {
     if (isBinary) {
-      fs.writeFileSync(tmpPath, data);
+      fs.writeFileSync(tmpPath, data, { mode, flag: 'wx' });
     } else {
-      fs.writeFileSync(tmpPath, data, { encoding: 'utf8', mode: 0o600 });
+      fs.writeFileSync(tmpPath, data, { encoding: 'utf8', mode, flag: 'wx' });
     }
-    fs.renameSync(tmpPath, targetPath);
+    let lastErr = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        fs.renameSync(tmpPath, targetPath);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!err || !TRANSIENT_RENAME_CODES.has(err.code)) {
+          throw err;
+        }
+      }
+    }
+    if (lastErr) throw lastErr;
   } finally {
     try {
       if (lstatSafeNoFollow(tmpPath)) {

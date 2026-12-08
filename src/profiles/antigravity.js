@@ -10,6 +10,13 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const {
+  CAPABILITIES,
+  HOST_SURFACES,
+  ACCESS_MODES,
+  CONFIG_SCOPE_KINDS,
+  CONFIG_ACTION_KINDS,
+} = require('../core/domain-enums');
 
 const PATCH_MARKER = 'ADDON_HOST_LOADER_V2';
 const PRIOR_HOST_MARKERS = Object.freeze(['ADDON_HOST_LOADER_V1']);
@@ -104,8 +111,8 @@ function resolveAntigravityConfigScopes(paths = {}) {
 
   return Object.freeze({
     'antigravity:mcp-config': Object.freeze({
-      kind: 'file',
-      access: 'rw',
+      kind: CONFIG_SCOPE_KINDS.FILE,
+      access: ACCESS_MODES.READ_WRITE,
       maxBytes: 262144,
       path: mcpConfigPath,
       displayPath: '~/.gemini/config/mcp_config.json',
@@ -122,16 +129,16 @@ function resolveAntigravityConfigScopes(paths = {}) {
         body: Object.freeze({ shallow: false }),
       }),
       scopeActions: Object.freeze({
-        'get-states': Object.freeze({ access: 'ro', method: 'GetMcpServerStates', kind: 'state-map' }),
-        'start-oauth': Object.freeze({ method: 'StartMcpOAuthSignIn', kind: 'oauth-start', fallback: 'GetMcpServerStates' }),
-        'complete-oauth': Object.freeze({ method: 'CompleteMcpOAuth', kind: 'oauth-complete', refresh: true }),
-        'disconnect-oauth': Object.freeze({ method: 'DisconnectMcpOAuth', kind: 'oauth-disconnect', refresh: true }),
-        'refresh-server': Object.freeze({ method: 'RefreshMcpServers', kind: 'server-refresh' }),
+        'get-states': Object.freeze({ access: ACCESS_MODES.READ_ONLY, method: 'GetMcpServerStates', kind: CONFIG_ACTION_KINDS.STATE_MAP }),
+        'start-oauth': Object.freeze({ method: 'StartMcpOAuthSignIn', kind: CONFIG_ACTION_KINDS.OAUTH_START, fallback: 'GetMcpServerStates' }),
+        'complete-oauth': Object.freeze({ method: 'CompleteMcpOAuth', kind: CONFIG_ACTION_KINDS.OAUTH_COMPLETE, refresh: true }),
+        'disconnect-oauth': Object.freeze({ method: 'DisconnectMcpOAuth', kind: CONFIG_ACTION_KINDS.OAUTH_DISCONNECT, refresh: true }),
+        'refresh-server': Object.freeze({ method: 'RefreshMcpServers', kind: CONFIG_ACTION_KINDS.SERVER_REFRESH }),
       }),
     }),
     'antigravity:plugin-mcp-configs': Object.freeze({
-      kind: 'plugin-files',
-      access: 'ro',
+      kind: CONFIG_SCOPE_KINDS.PLUGIN_FILES,
+      access: ACCESS_MODES.READ_ONLY,
       maxBytes: 262144,
       rootDir: pluginsRootDir,
       fileName: 'mcp_config.json',
@@ -141,8 +148,8 @@ function resolveAntigravityConfigScopes(paths = {}) {
       allowRawRecovery: true,
     }),
     'antigravity:mcp-config-legacy': Object.freeze({
-      kind: 'file',
-      access: 'ro',
+      kind: CONFIG_SCOPE_KINDS.FILE,
+      access: ACCESS_MODES.READ_ONLY,
       maxBytes: 262144,
       path: mcpConfigLegacyPath,
       displayPath: '~/.gemini/antigravity/mcp_config.json',
@@ -282,9 +289,10 @@ function buildAntigravityUiSurfaces(topInset = 36) {
 
 const ANTIGRAVITY_HOST_PROFILE = Object.freeze({
   id: 'antigravity-desktop',
-  supportedCapabilities: Object.freeze(['renderer', 'mainHook']),
+  surface: HOST_SURFACES.DESKTOP,
+  supportedCapabilities: Object.freeze([CAPABILITIES.RENDERER, CAPABILITIES.MAIN_HOOK]),
   remoteProfileId: 'antigravity-remote-web',
-  remoteSupportedCapabilities: Object.freeze(['renderer']),
+  remoteSupportedCapabilities: Object.freeze([CAPABILITIES.RENDERER]),
   remoteAllowedOrigins: Object.freeze([
     'https://antigravity.google.com',
     'https://antigravity.static.usercontent.goog',
