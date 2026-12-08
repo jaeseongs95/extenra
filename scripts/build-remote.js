@@ -203,7 +203,8 @@ function writeFileLf(filePath, content) {
 }
 
 function syncRemoteDistInPlace(targetDir, fileMap) {
-  fs.mkdirSync(targetDir, { recursive: true });
+  const safeTargetDir = assertSafeLocalFilePath(targetDir, 'ERR_UNSAFE_OUTPUT_PATH');
+  fs.mkdirSync(safeTargetDir, { recursive: true });
   const desiredRelPaths = new Set(Object.keys(fileMap));
   const neededDirs = new Set(['']);
   for (const rel of desiredRelPaths) {
@@ -214,7 +215,7 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
   }
 
   for (const [rel, content] of Object.entries(fileMap)) {
-    const dest = path.join(targetDir, ...rel.split('/'));
+    const dest = path.join(safeTargetDir, ...rel.split('/'));
     writeFileLf(dest, content);
   }
 
@@ -249,7 +250,7 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
     }
   }
 
-  pruneStale(targetDir, '');
+  pruneStale(safeTargetDir, '');
 }
 
 function readPackageVersion() {
@@ -1469,6 +1470,7 @@ function buildDistRemote({
   drawerShadowMode = 'closed',
   allowLoopbackHttp = false,
 } = {}) {
+  const safeTargetDir = assertSafeLocalFilePath(targetDir, 'ERR_UNSAFE_OUT_DIR');
   const effectiveVersion = hostVersion || readPackageVersion();
   const safeUpdateBaseUrl = normalizeUpdateBaseUrl(updateBaseUrl);
   let collection = {
@@ -1573,13 +1575,13 @@ function buildDistRemote({
     'remote-runtime.cjs': runtimeSource,
   };
 
-  syncRemoteDistInPlace(targetDir, outputFiles);
+  syncRemoteDistInPlace(safeTargetDir, outputFiles);
 
   const fileNames = Object.keys(outputFiles).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const fileHashes = {};
   const rootHasher = crypto.createHash('sha256');
   for (const name of fileNames) {
-    const h = sha256Hex(fs.readFileSync(path.join(targetDir, ...name.split('/'))));
+    const h = sha256Hex(fs.readFileSync(path.join(safeTargetDir, ...name.split('/'))));
     fileHashes[name] = h;
     rootHasher.update(name + '\0' + h + '\n', 'utf8');
   }
@@ -1628,7 +1630,7 @@ function buildDistRemote({
     files: fileHashes,
   };
 
-  writeFileLf(path.join(targetDir, 'build-manifest.json'), JSON.stringify(buildManifest, null, 2) + '\n');
+  writeFileLf(path.join(safeTargetDir, 'build-manifest.json'), JSON.stringify(buildManifest, null, 2) + '\n');
   return {
     ok: true,
     buildManifest,

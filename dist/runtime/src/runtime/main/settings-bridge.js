@@ -20,7 +20,14 @@ const { isReservedSettingsFileName } = require('../../core/manifest-validator');
 const { findPlaintextSecretInObject } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
-const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  renameWithTransientRetrySync,
+  renameWithTransientRetryAsync,
+  unlinkTempNoFollowSafe,
+} = require('./fs-safety');
 
 const DEFAULT_MAX_BYTES = 65536;
 const MIN_MAX_BYTES = 1024;
@@ -395,30 +402,12 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
   const { formattedBuf, finalTarget, tmpPath } = prep;
   try {
     fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
-    let lastRenameErr = null;
-    for (let attempt = 0; attempt <= WRITE_RENAME_RETRY_DELAYS_MS.length; attempt += 1) {
-      try {
-        fsImpl.renameSync(tmpPath, finalTarget);
-        lastRenameErr = null;
-        break;
-      } catch (err) {
-        lastRenameErr = err;
-        if (isTransientLockError(err) && attempt < WRITE_RENAME_RETRY_DELAYS_MS.length) {
-          continue;
-        }
-        throw err;
-      }
-    }
-    if (lastRenameErr) throw lastRenameErr;
+    renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl, retryCount: WRITE_RENAME_RETRY_DELAYS_MS.length });
     return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
   } catch (_err) {
     return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
   } finally {
-    try {
-      if (lstatSafeNoFollow(tmpPath, fsImpl)) {
-        fsImpl.unlinkSync(tmpPath);
-      }
-    } catch (_cleanupErr) {}
+    unlinkTempNoFollowSafe(tmpPath, fsImpl);
   }
 }
 
@@ -428,31 +417,12 @@ async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { 
   const { formattedBuf, finalTarget, tmpPath } = prep;
   try {
     fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
-    let lastRenameErr = null;
-    for (let attempt = 0; attempt <= WRITE_RENAME_RETRY_DELAYS_MS.length; attempt += 1) {
-      try {
-        fsImpl.renameSync(tmpPath, finalTarget);
-        lastRenameErr = null;
-        break;
-      } catch (err) {
-        lastRenameErr = err;
-        if (isTransientLockError(err) && attempt < WRITE_RENAME_RETRY_DELAYS_MS.length) {
-          await sleepAsyncMs(WRITE_RENAME_RETRY_DELAYS_MS[attempt]);
-          continue;
-        }
-        throw err;
-      }
-    }
-    if (lastRenameErr) throw lastRenameErr;
+    await renameWithTransientRetryAsync(tmpPath, finalTarget, { fsImpl, retryDelaysMs: WRITE_RENAME_RETRY_DELAYS_MS });
     return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
   } catch (_err) {
     return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
   } finally {
-    try {
-      if (lstatSafeNoFollow(tmpPath, fsImpl)) {
-        fsImpl.unlinkSync(tmpPath);
-      }
-    } catch (_cleanupErr) {}
+    unlinkTempNoFollowSafe(tmpPath, fsImpl);
   }
 }
 

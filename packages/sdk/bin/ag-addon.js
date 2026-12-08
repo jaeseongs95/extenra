@@ -58,27 +58,14 @@ const STRICT_SDK_NODE_SEMVER_RE =
 
 function parseStrictSdkNodeSemver(versionStr) {
   if (typeof versionStr !== 'string') return null;
-  const trimmed = versionStr.trim();
-  if (!trimmed || trimmed.length > MAX_SDK_VERSION_LENGTH) return null;
-  const match = STRICT_SDK_NODE_SEMVER_RE.exec(trimmed);
+  const clean = versionStr.trim();
+  const match = clean && clean.length <= MAX_SDK_VERSION_LENGTH ? STRICT_SDK_NODE_SEMVER_RE.exec(clean) : null;
   if (!match) return null;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (![major, minor, patch].every(Number.isSafeInteger)) return null;
+  const prerelease = match[4] ? match[4].split('.') : null;
+  if (prerelease && prerelease.some((id) => DIGITS_ONLY_RE.test(id) && ((id.length > 1 && id[0] === '0') || !Number.isSafeInteger(Number(id))))) {
     return null;
-  }
-  let prerelease = null;
-  if (match[4]) {
-    prerelease = match[4].split('.');
-    for (let i = 0; i < prerelease.length; i += 1) {
-      const id = prerelease[i];
-      if (DIGITS_ONLY_RE.test(id)) {
-        if ((id.length > 1 && id.startsWith('0')) || !Number.isSafeInteger(Number(id))) {
-          return null;
-        }
-      }
-    }
   }
   return { major, minor, patch, prerelease };
 }

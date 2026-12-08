@@ -430,6 +430,54 @@ function resolveServeRemoteCommand(opts = {}) {
   return resolveCliSubcommand({ ...opts, subcommandFlag: '--serve-remote' });
 }
 
+function readSafePreferencesJsonObject(prefsPath, empty, {
+  maxBytes,
+  nonRegularCode,
+  tooLargeCode,
+  invalidRootCode,
+  readFailedCode,
+}) {
+  if (!prefsPath || typeof prefsPath !== 'string') {
+    return { done: true, result: empty };
+  }
+  if (isUnsafePlatformPath(prefsPath)) {
+    return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
+  }
+  try {
+    if (hasUnsafeAncestorDirectory(prefsPath)) {
+      return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
+    }
+    const lstat = lstatSafeNoFollow(prefsPath);
+    if (!lstat) {
+      return { done: true, result: empty };
+    }
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
+    }
+    if (lstat.size > maxBytes) {
+      return { done: true, result: { ...empty, ok: false, exists: true, error: tooLargeCode } };
+    }
+    const raw = fs.readFileSync(prefsPath, 'utf8');
+    const parsed = parseSafeJson(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { done: true, result: { ...empty, ok: false, exists: true, error: invalidRootCode } };
+    }
+    return { done: false, parsed };
+  } catch (err) {
+    const code = toSafeClosedCode(err && err.message, readFailedCode);
+    return {
+      done: true,
+      result: {
+        ...empty,
+        ok: false,
+        exists: true,
+        error: code,
+        diagnostic: normalizeHostDiagnostic({ code }),
+      },
+    };
+  }
+}
+
 function readRemotePreferencesFile(prefsPath) {
   const empty = {
     ok: true,
@@ -439,63 +487,37 @@ function readRemotePreferencesFile(prefsPath) {
     updatedAt: null,
     error: null,
   };
-  if (!prefsPath || typeof prefsPath !== 'string') {
-    return empty;
-  }
-  if (isUnsafePlatformPath(prefsPath)) {
-    return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK' };
-  }
-  try {
-    if (hasUnsafeAncestorDirectory(prefsPath)) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK' };
-    }
-    const lstat = lstatSafeNoFollow(prefsPath);
-    if (!lstat) {
-      return empty;
-    }
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK' };
-    }
-    if (lstat.size > MAX_REMOTE_PREFS_BYTES) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_TOO_LARGE' };
-    }
-    const raw = fs.readFileSync(prefsPath, 'utf8');
-    const parsed = parseSafeJson(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_REMOTE_PREFS_INVALID_ROOT' };
-    }
-    const addons = {};
-    if (parsed.addons && typeof parsed.addons === 'object' && !Array.isArray(parsed.addons)) {
-      for (const [id, rec] of Object.entries(parsed.addons)) {
-        if (!PLUGIN_ID_RE.test(id)) continue;
-        if (rec && typeof rec === 'object' && typeof rec.enabled === 'boolean') {
-          addons[id] = {
-            enabled: rec.enabled,
-            updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
-          };
-        } else if (typeof rec === 'boolean') {
-          addons[id] = { enabled: rec, updatedAt: null };
-        }
+  const loaded = readSafePreferencesJsonObject(prefsPath, empty, {
+    maxBytes: MAX_REMOTE_PREFS_BYTES,
+    nonRegularCode: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK',
+    tooLargeCode: 'ERR_REMOTE_PREFS_TOO_LARGE',
+    invalidRootCode: 'ERR_REMOTE_PREFS_INVALID_ROOT',
+    readFailedCode: 'ERR_REMOTE_PREFS_READ_FAILED',
+  });
+  if (loaded.done) return loaded.result;
+  const { parsed } = loaded;
+  const addons = {};
+  if (parsed.addons && typeof parsed.addons === 'object' && !Array.isArray(parsed.addons)) {
+    for (const [id, rec] of Object.entries(parsed.addons)) {
+      if (!PLUGIN_ID_RE.test(id)) continue;
+      if (rec && typeof rec === 'object' && typeof rec.enabled === 'boolean') {
+        addons[id] = {
+          enabled: rec.enabled,
+          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
+        };
+      } else if (typeof rec === 'boolean') {
+        addons[id] = { enabled: rec, updatedAt: null };
       }
     }
-    return {
-      ok: true,
-      exists: true,
-      path: prefsPath,
-      addons,
-      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-      error: null,
-    };
-  } catch (err) {
-    const code = toSafeClosedCode(err && err.message, 'ERR_REMOTE_PREFS_READ_FAILED');
-    return {
-      ...empty,
-      ok: false,
-      exists: true,
-      error: code,
-      diagnostic: normalizeHostDiagnostic({ code }),
-    };
   }
+  return {
+    ok: true,
+    exists: true,
+    path: prefsPath,
+    addons,
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    error: null,
+  };
 }
 
 function isAddonEnabledInRemotePreferences(prefs, pluginId) {
@@ -584,50 +606,24 @@ function readHostPreferencesFile(prefsPath, { forbiddenHosts = [] } = {}) {
     updatedAt: null,
     error: null,
   };
-  if (!prefsPath || typeof prefsPath !== 'string') {
-    return empty;
-  }
-  if (isUnsafePlatformPath(prefsPath)) {
-    return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK' };
-  }
-  try {
-    if (hasUnsafeAncestorDirectory(prefsPath)) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK' };
-    }
-    const lstat = lstatSafeNoFollow(prefsPath);
-    if (!lstat) {
-      return empty;
-    }
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK' };
-    }
-    if (lstat.size > MAX_HOST_PREFS_BYTES) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_TOO_LARGE' };
-    }
-    const raw = fs.readFileSync(prefsPath, 'utf8');
-    const parsed = parseSafeJson(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ...empty, ok: false, exists: true, error: 'ERR_HOST_PREFS_INVALID_ROOT' };
-    }
-    return {
-      ok: true,
-      exists: true,
-      path: prefsPath,
-      hostLocale: normalizeHostLocaleValue(parsed.hostLocale),
-      netApprovals: normalizeNetApprovalsMap(parsed.netApprovals, forbiddenHosts),
-      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-      error: null,
-    };
-  } catch (err) {
-    const code = toSafeClosedCode(err && err.message, 'ERR_HOST_PREFS_READ_FAILED');
-    return {
-      ...empty,
-      ok: false,
-      exists: true,
-      error: code,
-      diagnostic: normalizeHostDiagnostic({ code }),
-    };
-  }
+  const loaded = readSafePreferencesJsonObject(prefsPath, empty, {
+    maxBytes: MAX_HOST_PREFS_BYTES,
+    nonRegularCode: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK',
+    tooLargeCode: 'ERR_HOST_PREFS_TOO_LARGE',
+    invalidRootCode: 'ERR_HOST_PREFS_INVALID_ROOT',
+    readFailedCode: 'ERR_HOST_PREFS_READ_FAILED',
+  });
+  if (loaded.done) return loaded.result;
+  const { parsed } = loaded;
+  return {
+    ok: true,
+    exists: true,
+    path: prefsPath,
+    hostLocale: normalizeHostLocaleValue(parsed.hostLocale),
+    netApprovals: normalizeNetApprovalsMap(parsed.netApprovals, forbiddenHosts),
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    error: null,
+  };
 }
 
 function writeHostPreferencesFileAtomic(prefsPath, nextData) {
@@ -1365,12 +1361,11 @@ function createHostAdminService({
       (pathRes && pathRes.jsEntryPath ? pathRes.jsEntryPath : null);
     const args = effectiveRemoteDistDir ? ['--build-remote', '--out-dir', effectiveRemoteDistDir] : ['--build-remote'];
 
-    if (resolvedCli && !isUnsafePlatformPath(resolvedCli) && isRegularNonSymlinkFile(resolvedCli)) {
-      const nodeBin = resolveNodeExecForCli(cliMeta);
-      return new Promise((resolve) => {
+    const execBuildRemote = (command, execArgs) =>
+      new Promise((resolve) => {
         childProcess.execFile(
-          nodeBin,
-          [resolvedCli, ...args],
+          command,
+          execArgs,
           { shell: false, timeout: 60000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
           (err, stdout, stderr) => {
             if (err) {
@@ -1383,25 +1378,13 @@ function createHostAdminService({
           }
         );
       });
+
+    if (resolvedCli && !isUnsafePlatformPath(resolvedCli) && isRegularNonSymlinkFile(resolvedCli)) {
+      return execBuildRemote(resolveNodeExecForCli(cliMeta), [resolvedCli, ...args]);
     }
 
     if (pathRes && pathRes.found && pathRes.directlyExecutable) {
-      return new Promise((resolve) => {
-        childProcess.execFile(
-          pathRes.command,
-          args,
-          { shell: false, timeout: 60000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
-          (err, stdout, stderr) => {
-            if (err) {
-              const diagDetail = String(stderr || (err && err.message) || err).trim().slice(0, 200);
-              recordDiag('warn', 'BUILD_REMOTE_CLI_ERR', diagDetail || 'ERR_BUILD_REMOTE_EXEC_FAILED');
-              resolve(makeAdminFailure('ERR_BUILD_REMOTE_EXEC_FAILED', {}, 'ERR_BUILD_REMOTE_EXEC_FAILED'));
-              return;
-            }
-            resolve({ ok: true, stdout: String(stdout || '') });
-          }
-        );
-      });
+      return execBuildRemote(pathRes.command, args);
     }
 
     if (pathRes && pathRes.found) {

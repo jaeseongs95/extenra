@@ -697,8 +697,12 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
 }
 
 function hasDisallowedOwnerAtRule(decoded) {
-  for (let i = 0; i < decoded.length; i += 1) {
-    if (decoded[i] !== '@') continue;
+  let i = 0;
+  while (i < decoded.length) {
+    if (decoded[i] !== '@') {
+      i += 1;
+      continue;
+    }
     let end = i + 1;
     while (end < decoded.length && isAsciiAtRuleChar(decoded[end])) {
       end += 1;
@@ -708,7 +712,9 @@ function hasDisallowedOwnerAtRule(decoded) {
       if (!_ObjectHasOwn(ALLOWED_OWNER_AT_RULE_MAP, ruleName)) {
         return true;
       }
-      i = end - 1;
+      i = end;
+    } else {
+      i += 1;
     }
   }
   return false;

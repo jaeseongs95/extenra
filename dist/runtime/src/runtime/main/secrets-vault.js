@@ -23,6 +23,9 @@ const {
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
+  renameWithTransientRetrySync,
+  renameWithTransientRetryAsync,
+  unlinkTempNoFollowSafe,
 } = require('./fs-safety');
 const {
   DEFAULT_MAX_SECRET_KEYS,
@@ -37,19 +40,7 @@ const {
 const DEFAULT_SECRETS_VAULT_FILENAME = 'secrets-vault.json';
 const MAX_VAULT_FILE_BYTES = 2 * 1024 * 1024;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const TRANSIENT_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const WRITE_RETRY_DELAYS_MS = Object.freeze([30, 60, 120, 240]);
-
-function sleepAsyncMs(delayMs) {
-  const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    if (timer && typeof timer.unref === 'function') {
-      timer.unref();
-    }
-  });
-}
 
 function clampMaxKeys(raw) {
   if (!Number.isInteger(raw)) return DEFAULT_MAX_SECRET_KEYS;
@@ -429,31 +420,13 @@ function createSecretsVault({
     const { resolvedTarget, finalTarget, tmpPath, buf, plainPlugins } = prep;
     try {
       fsImpl.writeFileSync(tmpPath, buf, { mode: 0o600, flag: 'wx' });
-      let lastErr = null;
-      for (let attempt = 0; attempt <= WRITE_RETRY_DELAYS_MS.length; attempt += 1) {
-        try {
-          fsImpl.renameSync(tmpPath, finalTarget);
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (err && TRANSIENT_FS_CODES.has(err.code) && attempt < WRITE_RETRY_DELAYS_MS.length) {
-            continue;
-          }
-          throw err;
-        }
-      }
-      if (lastErr) throw lastErr;
+      renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl, retryCount: WRITE_RETRY_DELAYS_MS.length });
       return finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins);
     } catch (_err) {
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     } finally {
-      try {
-        if (lstatSafeNoFollow(tmpPath, fsImpl)) {
-          fsImpl.unlinkSync(tmpPath);
-        }
-      } catch (_cleanupErr) {}
+      unlinkTempNoFollowSafe(tmpPath, fsImpl);
     }
   }
 
@@ -463,32 +436,13 @@ function createSecretsVault({
     const { resolvedTarget, finalTarget, tmpPath, buf, plainPlugins } = prep;
     try {
       fsImpl.writeFileSync(tmpPath, buf, { mode: 0o600, flag: 'wx' });
-      let lastErr = null;
-      for (let attempt = 0; attempt <= WRITE_RETRY_DELAYS_MS.length; attempt += 1) {
-        try {
-          fsImpl.renameSync(tmpPath, finalTarget);
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (err && TRANSIENT_FS_CODES.has(err.code) && attempt < WRITE_RETRY_DELAYS_MS.length) {
-            await sleepAsyncMs(WRITE_RETRY_DELAYS_MS[attempt]);
-            continue;
-          }
-          throw err;
-        }
-      }
-      if (lastErr) throw lastErr;
+      await renameWithTransientRetryAsync(tmpPath, finalTarget, { fsImpl, retryDelaysMs: WRITE_RETRY_DELAYS_MS });
       return finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins);
     } catch (_err) {
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     } finally {
-      try {
-        if (lstatSafeNoFollow(tmpPath, fsImpl)) {
-          fsImpl.unlinkSync(tmpPath);
-        }
-      } catch (_cleanupErr) {}
+      unlinkTempNoFollowSafe(tmpPath, fsImpl);
     }
   }
 

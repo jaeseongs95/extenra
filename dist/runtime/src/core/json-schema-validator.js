@@ -191,7 +191,7 @@ function canonicalItemKey(val) {
     }
     return `${acc}]`;
   }
-  const keys = Object.keys(val).sort();
+  const keys = Object.keys(val).sort((a, b) => a.localeCompare(b));
   let acc = `o:${keys.length}:`;
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];

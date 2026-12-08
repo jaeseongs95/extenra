@@ -532,9 +532,16 @@ function extractTarGzSafe(
   if (!Buffer.isBuffer(gzBuffer) || gzBuffer.length === 0) {
     throw new Error('ERR_ARCHIVE_EMPTY');
   }
+  if (typeof targetDir !== 'string' || !targetDir.trim() || isUnsafePlatformPath(targetDir)) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
+  const resolvedTargetDir = path.resolve(targetDir);
+  if (hasUnsafeAncestorDirectory(resolvedTargetDir)) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
   const tarBuf = zlib.gunzipSync(gzBuffer, { maxOutputLength: maxTotalBytes + 1024 * 1024 });
-  fs.mkdirSync(targetDir, { recursive: true });
-  const realTarget = fs.realpathSync(targetDir);
+  fs.mkdirSync(resolvedTargetDir, { recursive: true });
+  const realTarget = fs.realpathSync(resolvedTargetDir);
 
   const parsedEntries = [];
   let offset = 0;

@@ -240,67 +240,21 @@ function readRemoteBridgeConfigFile(configPath) {
   if (!configPath || typeof configPath !== 'string') {
     return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
   }
-  if (isUnsafePlatformPath(configPath)) {
-    return {
-      ok: false,
-      exists: true,
-      config: fallback,
-      needsBundleTokenPersist: false,
-      error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
-    };
-  }
   try {
-    if (hasUnsafeAncestorDirectory(configPath)) {
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
-      };
-    }
-    const lstat = lstatSafeNoFollow(configPath);
-    if (!lstat) {
-      return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
-    }
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
-      };
-    }
-    if (typeof lstat.nlink === 'number' && lstat.nlink > 1) {
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN',
-      };
-    }
-    if (lstat.size > MAX_CONFIG_BYTES) {
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE',
-      };
-    }
     const readRes = readFileBoundedNoFollowSync(configPath, {
       maxBytes: MAX_CONFIG_BYTES,
       encoding: 'utf8',
     });
     if (!readRes.ok) {
+      if (readRes.kind === 'ENOENT') {
+        return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
+      }
       const code =
         readRes.kind === 'HARDLINK'
           ? 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN'
           : readRes.kind === 'TOO_LARGE'
             ? 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE'
-            : readRes.kind === 'SYMLINK' || readRes.kind === 'NOT_REGULAR'
+            : readRes.kind === 'SYMLINK' || readRes.kind === 'NOT_REGULAR' || readRes.kind === 'UNSAFE_PATH'
               ? 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE'
               : 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED';
       return {
