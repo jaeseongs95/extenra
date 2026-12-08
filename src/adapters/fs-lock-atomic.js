@@ -10,7 +10,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
+} = require('./fs-safety');
 const { LOCK_ERROR_CODES } = require('../core/domain-enums');
 
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
@@ -31,12 +36,11 @@ function ensureExitCleanupHook() {
 function readLockOwnerTokenSafe(lockPath) {
   const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
   try {
-    const st = lstatSafeNoFollow(ownerFile);
-    if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) {
+    const res = readFileBoundedNoFollowSync(ownerFile, { maxBytes: 4096, encoding: 'utf8' });
+    if (!res.ok || typeof res.text !== 'string') {
       return null;
     }
-    const raw = fs.readFileSync(ownerFile, 'utf8');
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(res.text);
     return parsed && typeof parsed.token === 'string' ? parsed.token : null;
   } catch (_err) {
     return null;
@@ -76,6 +80,47 @@ function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
   return 'RETRY';
 }
 
+function refreshOwnedLockActivitySafe(lockPath, token) {
+  const dirStat = lstatSafeNoFollow(lockPath);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return false;
+  }
+  const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+  let fd = null;
+  try {
+    const flags = (fs.constants.O_RDWR || 0) | (fs.constants.O_NOFOLLOW || 0);
+    fd = fs.openSync(ownerFile, flags);
+    const st = fs.fstatSync(fd);
+    if (!st || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1) || st.size > 4096) {
+      return false;
+    }
+    const buf = Buffer.allocUnsafe(Math.max(1, st.size));
+    const n = fs.readSync(fd, buf, 0, st.size, 0);
+    const parsed = JSON.parse(buf.subarray(0, n).toString('utf8'));
+    if (!parsed || parsed.token !== token) {
+      return false;
+    }
+    const now = new Date();
+    fs.futimesSync(fd, now, now);
+    if (typeof fs.lutimesSync === 'function') {
+      try {
+        fs.lutimesSync(lockPath, now, now);
+      } catch (_lutimesErr) {
+        // owner.json futimesSync already refreshed getLockLastActivityMs() without following symlinks.
+      }
+    }
+    return true;
+  } catch (_err) {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch (_closeErr) {}
+    }
+  }
+}
+
 function createLockHeartbeat(lockPath, token, effectiveStaleMs) {
   const intervalMs = Math.max(500, Math.min(15000, Math.floor(effectiveStaleMs / 3)));
   const timer = setInterval(() => {
@@ -84,17 +129,8 @@ function createLockHeartbeat(lockPath, token, effectiveStaleMs) {
       clearInterval(timer);
       return;
     }
-    try {
-      const st = lstatSafeNoFollow(lockPath);
-      if (!st || st.isSymbolicLink() || !st.isDirectory()) {
-        clearInterval(timer);
-        activeLockReleases.delete(token);
-        return;
-      }
-      const now = new Date();
-      fs.utimesSync(lockPath, now, now);
-    } catch (_err) {
-      // Lock directory compromised or removed externally — stop heartbeat without crashing process.
+    if (!refreshOwnedLockActivitySafe(lockPath, token)) {
+      // Lock directory reclaimed by another process, compromised, or removed — stop heartbeat safely.
       clearInterval(timer);
       activeLockReleases.delete(token);
     }
@@ -110,8 +146,9 @@ function cleanupOwnedLockDir(lockPath, token) {
     const st = lstatSafeNoFollow(lockPath);
     if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
     const diskToken = readLockOwnerTokenSafe(lockPath);
-    if (diskToken !== null && diskToken !== token) {
-      // Another process reclaimed the lock after staleness — never delete its directory.
+    if (diskToken !== token) {
+      // Strict equality required: if diskToken is null (another process just mkdirSync'd before writing
+      // owner.json) or belongs to another holder, NEVER delete the directory.
       return;
     }
     const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);

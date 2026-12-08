@@ -4,7 +4,8 @@
  * Iterative prototype-pollution-safe JSON parser & single-pass inline serializer (zero external dependencies).
  */
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DANGEROUS_KEY_LIST = Object.freeze(['__proto__', 'constructor', 'prototype']);
+const DANGEROUS_KEY_SET = new Set(DANGEROUS_KEY_LIST);
 const MAX_SCAN_ARRAY_LENGTH = 131072;
 const MAX_SCAN_NODES = 262144;
 const INLINE_JSON_ESCAPE_RE = /[<>&\u2028\u2029]/g;
@@ -42,7 +43,7 @@ function hasDangerousProtoKey(value) {
     const keys = Object.keys(cur);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
-      if (DANGEROUS_KEYS.has(k)) return true;
+      if (DANGEROUS_KEY_SET.has(k)) return true;
       const v = cur[k];
       if (v && typeof v === 'object') stack.push(v);
     }
@@ -79,7 +80,7 @@ function serializeSafeInlineJson(value) {
 }
 
 module.exports = {
-  DANGEROUS_KEYS,
+  DANGEROUS_KEYS: DANGEROUS_KEY_LIST,
   hasDangerousProtoKey,
   parseSafeJson,
   serializeSafeInlineJson,

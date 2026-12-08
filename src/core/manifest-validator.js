@@ -720,7 +720,26 @@ const defaultValidator = createManifestValidator();
  *
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown>} [opts={}]
- * @returns {{ ok: boolean, reason?: string, errors?: string[], pluginId?: string, loadOrder?: number, manifest?: import('./manifest-normalizer').NormalizedAddonManifest, resolvedEntries?: Record<string, string | null> }}
+ * @returns {{
+ *   ok: boolean,
+ *   reason?: string,
+ *   errors?: string[],
+ *   pluginId?: string,
+ *   sourceSchemaVersion?: number,
+ *   loadOrder?: number,
+ *   trustLevel?: string,
+ *   implicitTrustLevel?: boolean,
+ *   requiresTrustApproval?: boolean,
+ *   privilegedCapabilities?: string[],
+ *   hasDocumentTransformSlot?: boolean,
+ *   hasSettingsBridge?: boolean,
+ *   hasConfigBridge?: boolean,
+ *   hasSecrets?: boolean,
+ *   skippedCapabilities?: string[],
+ *   resolvedEntries?: Record<string, string | null>,
+ *   manifest?: import('./manifest-normalizer').NormalizedAddonManifest,
+ *   rawManifest?: Record<string, unknown>,
+ * }}
  */
 function validateAddonManifest(manifest, opts = {}) {
   return defaultValidator.validate(manifest, opts);

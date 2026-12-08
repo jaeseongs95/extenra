@@ -39,11 +39,15 @@ const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
 const _WeakSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
 // Capture RegExp.prototype.exec directly so shared-realm prototype hooks cannot intercept matches.
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpCtor = RegExp;
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
@@ -115,6 +119,14 @@ function validateServiceName(pluginId, serviceName, opts) {
   }
   if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.')) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
+  }
+  if (
+    _RegExpExec(PLUGIN_ID_RE, pluginId) === null ||
+    _StringIndexOf(pluginId, '..') !== -1 ||
+    _StringEndsWith(pluginId, '.') ||
+    _SetHas(FORBIDDEN_KEYS, pluginId)
+  ) {
+    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
   if (typeof serviceName !== 'string' || _RegExpExec(SERVICE_NAME_RE, serviceName) === null) {
     return { ok: false, reason: 'ERR_INVALID_SERVICE_NAME' };
@@ -324,10 +336,8 @@ function validateServicePermissions(pluginId, servicesPerm) {
   return { ok: true, provide, consume };
 }
 
-module.exports = {
+const serviceBusPolicyExports = {
   WELL_KNOWN_HOST_SERVICES,
-  SERVICE_NAME_RE,
-  ALLOWED_CALLER_RE,
   MAX_PAYLOAD_DEPTH,
   MAX_PAYLOAD_NODES,
   validateServiceName,
@@ -335,3 +345,18 @@ module.exports = {
   sanitizeBusPayload,
   validateServicePermissions,
 };
+
+_ObjectDefineProperty(serviceBusPolicyExports, 'SERVICE_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SERVICE_NAME_RE.source, SERVICE_NAME_RE.flags);
+  },
+});
+_ObjectDefineProperty(serviceBusPolicyExports, 'ALLOWED_CALLER_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(ALLOWED_CALLER_RE.source, ALLOWED_CALLER_RE.flags);
+  },
+});
+
+module.exports = serviceBusPolicyExports;

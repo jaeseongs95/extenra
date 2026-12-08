@@ -45,9 +45,10 @@ const PORT_HEADER_LEASE_ID = 'X-Addon-Host-Lease-Id';
 const PORT_HEADER_LEASE_TOKEN = 'X-Addon-Host-Lease-Token';
 
 const FORBIDDEN_TARGET_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
 const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\..*)?$/i;
+const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 
 /**
  * Validates whether a numeric TCP port lies within the unprivileged loopback allocation range.
@@ -68,7 +69,13 @@ function isValidPortNumber(port) {
 function isValidPortPluginId(pluginId) {
   if (typeof pluginId !== 'string') return false;
   const trimmed = pluginId.trim();
-  if (!trimmed || trimmed.includes('..') || FORBIDDEN_TARGET_NAMES.has(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.includes('..') ||
+    trimmed.endsWith('.') ||
+    FORBIDDEN_PLUGIN_IDS.has(trimmed) ||
+    trimmed.startsWith('host.')
+  ) {
     return false;
   }
   if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(trimmed)) return false;
@@ -158,21 +165,27 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
  * @returns {Readonly<Record<string, unknown>>}
  */
 function sanitizePublicLeaseView(lease) {
-  if (!lease || typeof lease !== 'object' || !isValidPortNumber(lease.port)) {
+  if (!lease || typeof lease !== 'object') {
     return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
   }
+  const port = lease.port;
+  if (!isValidPortNumber(port)) {
+    return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
+  }
+  const preferredPort = lease.preferredPort;
+  const hostPid = lease.hostPid;
   return Object.freeze({
     ok: true,
     pluginId: lease.pluginId,
     target: lease.target,
     host: '127.0.0.1',
-    port: lease.port,
-    origin: `http://127.0.0.1:${lease.port}`,
+    port,
+    origin: `http://127.0.0.1:${port}`,
     leaseId: lease.leaseId,
-    preferredPort: isValidPortNumber(lease.preferredPort) ? lease.preferredPort : null,
+    preferredPort: isValidPortNumber(preferredPort) ? preferredPort : null,
     fallbackUsed: Boolean(lease.fallbackUsed),
     allocatedAt: lease.allocatedAt,
-    hostPid: Number.isInteger(lease.hostPid) ? lease.hostPid : null,
+    hostPid: Number.isInteger(hostPid) ? hostPid : null,
     reason: null,
   });
 }
