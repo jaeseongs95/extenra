@@ -642,13 +642,14 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     // readFileScopeSnapshot: realTarget is reserved even though resolvedTarget wasn't
     const reservedTarget = path.join(tmpDir, 'secret-target.json');
     fs.writeFileSync(reservedTarget, '{"s":1}', 'utf8');
+    const realReservedTarget = fs.realpathSync(reservedTarget);
     const reservedKey = process.platform === 'win32' || process.platform === 'darwin'
-      ? path.resolve(reservedTarget).toLowerCase()
-      : path.resolve(reservedTarget);
+      ? realReservedTarget.toLowerCase()
+      : realReservedTarget;
     const reservedRealpathFs = {
       ...fs,
       realpathSync(p) {
-        if (path.resolve(p) === path.resolve(dataFile)) return path.resolve(reservedTarget);
+        if (path.resolve(p) === path.resolve(dataFile)) return realReservedTarget;
         return fs.realpathSync(p);
       },
     };

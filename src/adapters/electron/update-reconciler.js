@@ -102,7 +102,7 @@ function isAllowedExternalNodePath(
   if (!path.isAbsolute(candidatePath)) return false;
   if (!isNodeBinaryBasename(candidatePath, platform)) return false;
   try {
-    if (hasUnsafeAncestorDirectory(candidatePath, { platform })) return false;
+    if (hasUnsafeAncestorDirectory(candidatePath)) return false;
   } catch (_ancErr) {
     return false;
   }

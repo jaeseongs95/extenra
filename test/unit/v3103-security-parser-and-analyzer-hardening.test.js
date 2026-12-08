@@ -238,8 +238,13 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     const origRealpath = fs.realpathSync;
     try {
       const goodRenderer = path.join(validPluginDir, 'renderer.js');
+      const realGoodRenderer = path.join(origRealpath.call(fs, validPluginDir), 'renderer.js');
+      const isTargetRenderer = (p) =>
+        typeof p === 'string' &&
+        (path.resolve(p).toLowerCase() === goodRenderer.toLowerCase() ||
+          path.resolve(p).toLowerCase() === realGoodRenderer.toLowerCase());
       fs.realpathSync = (p, ...rest) => {
-        if (typeof p === 'string' && path.resolve(p).toLowerCase() === goodRenderer.toLowerCase()) {
+        if (isTargetRenderer(p)) {
           return secretPath;
         }
         return origRealpath.call(fs, p, ...rest);
@@ -249,7 +254,7 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
       assert.equal(escapedGood.liveRendererSha256, null, 'realpath escape on rendererScript must fail closed');
 
       fs.realpathSync = (p, ...rest) => {
-        if (typeof p === 'string' && path.resolve(p).toLowerCase() === goodRenderer.toLowerCase()) {
+        if (isTargetRenderer(p)) {
           const err = new Error('EACCES child realpath');
           err.code = 'EACCES';
           throw err;
@@ -259,8 +264,13 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
       const childErrState = svc.getState();
       assert.equal(childErrState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
 
+      const realValidPluginDir = origRealpath.call(fs, validPluginDir);
+      const isTargetPluginDir = (p) =>
+        typeof p === 'string' &&
+        (path.resolve(p).toLowerCase() === validPluginDir.toLowerCase() ||
+          path.resolve(p).toLowerCase() === realValidPluginDir.toLowerCase());
       fs.realpathSync = (p, ...rest) => {
-        if (typeof p === 'string' && path.resolve(p).toLowerCase() === validPluginDir.toLowerCase()) {
+        if (isTargetPluginDir(p)) {
           const err = new Error('EACCES realpath');
           err.code = 'EACCES';
           throw err;
@@ -271,7 +281,7 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
       assert.equal(errState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
 
       fs.realpathSync = (p, ...rest) => {
-        if (typeof p === 'string' && path.resolve(p).toLowerCase() === validPluginDir.toLowerCase()) {
+        if (isTargetPluginDir(p)) {
           return outsideAdminDir;
         }
         return origRealpath.call(fs, p, ...rest);
@@ -322,8 +332,13 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     const stubManifestDir = path.join(root, 'stub-manifest');
     fs.mkdirSync(stubManifestDir, { recursive: true });
     const targetManifest = path.join(stubManifestDir, 'addon-manifest.json');
+    const realTargetManifest = path.join(fs.realpathSync(stubManifestDir), 'addon-manifest.json');
     fs.lstatSync = (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p).toLowerCase() === targetManifest.toLowerCase()) {
+      if (
+        typeof p === 'string' &&
+        (path.resolve(p).toLowerCase() === targetManifest.toLowerCase() ||
+          path.resolve(p).toLowerCase() === realTargetManifest.toLowerCase())
+      ) {
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);
@@ -336,8 +351,13 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     const stubIndexDir = path.join(root, 'stub-index');
     fs.mkdirSync(path.join(stubIndexDir, 'src'), { recursive: true });
     const targetIndex = path.join(stubIndexDir, 'src', 'index.js');
+    const realTargetIndex = path.join(fs.realpathSync(stubIndexDir), 'src', 'index.js');
     fs.lstatSync = (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p).toLowerCase() === targetIndex.toLowerCase()) {
+      if (
+        typeof p === 'string' &&
+        (path.resolve(p).toLowerCase() === targetIndex.toLowerCase() ||
+          path.resolve(p).toLowerCase() === realTargetIndex.toLowerCase())
+      ) {
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);

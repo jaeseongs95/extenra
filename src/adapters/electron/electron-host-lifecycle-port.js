@@ -282,7 +282,20 @@ function createElectronHostLifecyclePort({
       };
     }
 
-    const prevLoaderStat = lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH);
+    let prevLoaderStat;
+    try {
+      prevLoaderStat = lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH);
+    } catch (statErr) {
+      releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+      return {
+        ok: false,
+        status: ASAR_PATCH_STATUSES.FAILED,
+        phase: 'LOADER_STAGE_FAILED',
+        reason: (statErr && statErr.code) || 'ERR_LOADER_STAGE_FAILED',
+        error: statErr ? statErr.message : String(statErr),
+        loaderScriptPath: paths.LOADER_SCRIPT_PATH,
+      };
+    }
     if (prevLoaderStat && (prevLoaderStat.isSymbolicLink() || !prevLoaderStat.isFile())) {
       releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
       return {

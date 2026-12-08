@@ -486,9 +486,13 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
 }
 
 function assertPathTreeNoSymlink(baseDir, candidatePath) {
-  const realBase = fs.realpathSync(baseDir);
+  const resolvedBase = path.resolve(baseDir);
+  const realBase = fs.realpathSync(resolvedBase);
   const resolved = path.resolve(candidatePath);
-  const rel = path.relative(realBase, resolved);
+  let rel = path.relative(realBase, resolved);
+  if ((!rel || rel.startsWith('..') || path.isAbsolute(rel)) && resolvedBase !== realBase) {
+    rel = path.relative(resolvedBase, resolved);
+  }
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error('ERR_PATH_ESCAPES_BASE_DIR');
   }
@@ -501,7 +505,7 @@ function assertPathTreeNoSymlink(baseDir, candidatePath) {
       throw new Error('ERR_SYMLINK_NOT_ALLOWED');
     }
   }
-  return { realBase, resolved };
+  return { realBase, resolved: cur };
 }
 
 function detectCommonRootPrefix(entries) {

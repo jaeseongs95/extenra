@@ -79,7 +79,10 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
     fs.mkdirSync(subDir, { recursive: true });
     fs.writeFileSync(reservedFile, '{"secret":1}', 'utf8');
 
-    const reservedKey = (process.platform === 'win32' ? reservedFile.toLowerCase() : reservedFile);
+    const reservedKey =
+      process.platform === 'win32' || process.platform === 'darwin'
+        ? path.resolve(reservedFile).toLowerCase()
+        : path.resolve(reservedFile);
     const reservedKeys = new Set([reservedKey]);
 
     // readFileScopeSnapshot error & edge branches

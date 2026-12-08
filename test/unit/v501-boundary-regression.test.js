@@ -2156,7 +2156,11 @@ test('host-admin-service: detects mainHook bundle drift and executes directly ru
     const binDir = path.join(tmp, 'direct-bin');
     fs.mkdirSync(binDir, { recursive: true });
     const directBinName = process.platform === 'win32' ? 'extenra.exe' : 'extenra';
-    fs.writeFileSync(path.join(binDir, directBinName), 'stub', 'utf8');
+    const directBinPath = path.join(binDir, directBinName);
+    fs.writeFileSync(directBinPath, 'stub', 'utf8');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(directBinPath, 0o755);
+    }
     const admin = createHostAdminService({
       profile: ANTIGRAVITY_HOST_PROFILE,
       addonsDir,
@@ -2728,4 +2732,71 @@ test('primordial-json & build-hub & github-addon-installer & remote-lan-server: 
     '192.168.1.50'
   );
   assert.equal(pickLanIpv4Address({}), '127.0.0.1');
+});
+
+test('cross-platform path & lifecycle safety: assertPathTreeNoSymlink canonical alias fallback and loader ENOTDIR lock release', () => {
+  const { assertPathTreeNoSymlink } = require('../../src/runtime/main/github-addon-installer');
+  const { createElectronHostLifecyclePort } = require('../../src/adapters/electron/electron-host-lifecycle-port');
+  const tmp = makeTempDir('extenra-xplat-');
+  const origRealpath = fs.realpathSync;
+  const origLstat = fs.lstatSync;
+  try {
+    // 1. Simulate macOS /var -> /private/var alias where realpathSync(baseDir) differs from path.resolve(baseDir)
+    const realRoot = path.join(tmp, 'private-base');
+    const aliasBase = path.join(tmp, 'alias-base');
+    fs.mkdirSync(path.join(realRoot, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(realRoot, 'sub', 'ok.txt'), 'ok', 'utf8');
+    fs.realpathSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(aliasBase)) {
+        return realRoot;
+      }
+      return origRealpath.call(fs, p, ...rest);
+    };
+    const res = assertPathTreeNoSymlink(aliasBase, path.join(aliasBase, 'sub', 'ok.txt'));
+    assert.equal(res.realBase, realRoot);
+    assert.equal(res.resolved, path.join(realRoot, 'sub', 'ok.txt'));
+    assert.throws(
+      () => assertPathTreeNoSymlink(aliasBase, path.join(tmp, 'outside', 'evil.txt')),
+      /ERR_PATH_ESCAPES_BASE_DIR/
+    );
+    fs.realpathSync = origRealpath;
+
+    // 2. Simulate POSIX ENOTDIR from lstatSync(LOADER_SCRIPT_PATH) and verify lock is released cleanly
+    const lockPath = path.join(tmp, 'addons.lock');
+    const loaderPath = path.join(tmp, 'blocker', 'addon-host-loader.js');
+    fs.lstatSync = (p, ...rest) => {
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(loaderPath)) {
+        const err = new Error('ENOTDIR: not a directory');
+        err.code = 'ENOTDIR';
+        throw err;
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    const port = createElectronHostLifecyclePort({
+      transport: { patchAsar: () => ({ ok: true }) },
+      distRuntimeDir: path.join(tmp, 'dist-rt'),
+      cliEntryPath: null,
+    });
+    const installRes = port.installHost({
+      activeProfile: ANTIGRAVITY_HOST_PROFILE,
+      paths: {
+        HOST_DATA_DIR: tmp,
+        ADDONS_DIR: path.join(tmp, 'addons.d'),
+        PLUGINS_ROOT_DIR: path.join(tmp, 'plugins'),
+        ADDONS_LOCK_PATH: lockPath,
+        LOADER_SCRIPT_PATH: loaderPath,
+        RUNTIME_DIR: path.join(tmp, 'runtime'),
+        ASAR_PATH: null,
+      },
+    });
+    fs.lstatSync = origLstat;
+    assert.equal(installRes.ok, false);
+    assert.equal(installRes.phase, 'LOADER_STAGE_FAILED');
+    assert.equal(installRes.reason, 'ENOTDIR');
+    assert.equal(fs.existsSync(lockPath), false, 'lock must be released after ENOTDIR');
+  } finally {
+    fs.realpathSync = origRealpath;
+    fs.lstatSync = origLstat;
+    cleanupDir(tmp);
+  }
 });

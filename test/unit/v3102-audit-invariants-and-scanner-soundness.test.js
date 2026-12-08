@@ -313,8 +313,13 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
     const addonDir = path.join(root, 'dangling-stub');
     fs.mkdirSync(addonDir, { recursive: true });
     const manifestPath = path.join(addonDir, 'addon-manifest.json');
+    const realManifestPath = path.join(fs.realpathSync(addonDir), 'addon-manifest.json');
     fs.lstatSync = (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p).toLowerCase() === manifestPath.toLowerCase()) {
+      if (
+        typeof p === 'string' &&
+        (path.resolve(p).toLowerCase() === manifestPath.toLowerCase() ||
+          path.resolve(p).toLowerCase() === realManifestPath.toLowerCase())
+      ) {
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);
