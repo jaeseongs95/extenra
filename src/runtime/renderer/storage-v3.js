@@ -28,9 +28,10 @@ const _NumberIsFinite = Number.isFinite;
 const _Error = Error;
 const _JSONStringify = JSON.stringify;
 const _JSONParse = JSON.parse;
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
-const _TextEncoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
-const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(TextEncoder.prototype.encode) : null;
+const _TextEncoder = new TextEncoder();
+const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
+const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
@@ -71,32 +72,9 @@ function makeStorageRecord(v, exp) {
   return rec;
 }
 
-function fallbackUtf8ByteLength(str) {
-  let bytes = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    const code = _StringCharCodeAt(str, i);
-    if (code <= 0x7f) {
-      bytes += 1;
-    } else if (code <= 0x7ff) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-      const next = _StringCharCodeAt(str, i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
 function utf8ByteLength(str) {
   if (typeof str !== 'string' || str.length === 0) return 0;
-  return _TextEncoder && _TextEncoderEncode ? _TextEncoderEncode(_TextEncoder, str).length : fallbackUtf8ByteLength(str);
+  return _getTypedArrayLength(_TextEncoderEncode(_TextEncoder, str));
 }
 
 function serializeLiveBucketMap(map, now) {

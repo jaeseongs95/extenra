@@ -56,7 +56,7 @@ function createRendererInjector({
   originResolver,
   profile = {},
   configScopes: hostConfigScopes = {},
-  hostVersion = '3.5.0',
+  hostVersion = '5.0.0',
   worldId = ISOLATED_WORLD_ID,
   strictTrustPolicy = true,
   rendererExecTimeoutMs = 10000,
@@ -418,8 +418,8 @@ function createRendererInjector({
           pluginId: addon.pluginId,
           displayName: addon.manifest.displayName || addon.pluginId,
           version: addon.manifest.version,
-          apiVersion: addon.manifest.apiVersion || (addon.manifest.sourceSchemaVersion === 3 ? 3 : 2),
-          sourceSchemaVersion: addon.manifest.sourceSchemaVersion || 2,
+          apiVersion: 3,
+          sourceSchemaVersion: 3,
           trustLevel: verified.effectiveTrustLevel,
           hasDocumentTransformSlot: Boolean(addon.hasDocumentTransformSlot),
           hasSettingsBridge,
@@ -551,7 +551,7 @@ ${verified.source}
                 pluginId: addon.pluginId,
                 fileName: settingsSpec.fileName,
                 maxBytes: settingsSpec.maxBytes,
-                rejectSecrets: settingsSpec.rejectSecrets === true,
+                rejectSecrets: settingsSpec.rejectSecrets !== false,
               });
               setDeliveredSettingsKey(wcId, addon.pluginId, initialSettingsSnapshot);
               // F1: Reconcile any settings file edit that arrived while async plugin startup ran
@@ -832,7 +832,7 @@ ${verified.source}
       pluginId: binding.pluginId,
       fileName: binding.fileName,
       maxBytes: binding.maxBytes,
-      rejectSecrets: binding.rejectSecrets === true,
+      rejectSecrets: binding.rejectSecrets !== false,
     };
   }
 

@@ -876,7 +876,8 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     fs.writeFileSync(
       path.join(addonsDir, 'ok-addon.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'ok-addon',
         displayName: 'OK Addon',
         version: '1.0.0',
@@ -890,7 +891,8 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     fs.writeFileSync(
       path.join(addonsDir, 'disabled-addon.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'disabled-addon',
         displayName: 'Disabled Addon',
         version: '1.0.0',
@@ -904,7 +906,8 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     fs.writeFileSync(
       path.join(addonsDir, 'mainhook-only.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'mainhook-only',
         displayName: 'MainHook Only',
         version: '1.0.0',
@@ -917,7 +920,7 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     );
     fs.writeFileSync(
       path.join(addonsDir, 'broken.json'),
-      JSON.stringify({ schemaVersion: 2, pluginId: 'BAD ID!!' }),
+      JSON.stringify({ schemaVersion: 3, pluginId: 'BAD ID!!' }),
       'utf8'
     );
 
@@ -1702,7 +1705,7 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
   assert.equal(fbRes.ok, false);
   assert.equal(fbRes.reason, 'ERR_MOCK_KERNEL_BOOT_DENIED');
 
-  // Minimal stub kernel (NO runStagedPlugin, NO listSettingsTabs, NO selectSettingsTab, NO invokeHostAction, NO getHostLocale/setHostLocale, NO reportPluginError)
+  // Minimal stub kernel (NO listSettingsTabs, NO selectSettingsTab, NO invokeHostAction, NO getHostLocale/setHostLocale, NO reportPluginError)
   // Also captures hostBridge to exercise EVERY method of createSwappableBridgePort before & after dispose!
   let capturedHostBridge = null;
   let stageBehavior = 'ok';
@@ -1716,13 +1719,15 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
       if (stageBehavior === 'fail') return { ok: false, reason: 'ERR_STAGE_DENIED' };
       return { ok: true, runNonce: `nonce-${meta.pluginId}` };
     },
-    consumeStagedHandle(nonce) {
-      return {
+    async runStagedPlugin(nonce, fn) {
+      const handle = {
         nonce,
         dispose() {
           throw new Error('handle_dispose_boom');
         },
       };
+      await fn(handle);
+      return { ok: true };
     },
     clearStagedHandle() {},
     disposePlugin() {},
@@ -2093,7 +2098,8 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'peer-addon-1',
           displayName: 'Peer Addon',
           version: '1.0.0',
@@ -2189,13 +2195,6 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarkle
   );
   assert.equal(safeRes.ok, true);
 
-  // buildBookmarkletText: multiline block comment, single-line block comment, and no comments
-  const bm1 = buildRemoteMod.buildBookmarkletText('/* line1\nline2 */ var a = 1; /* inline */ var b = 2;');
-  assert.ok(bm1.startsWith('javascript:'));
-  assert.ok(decodeURIComponent(bm1.slice('javascript:'.length)).includes('var a = 1;'));
-  const bm2 = buildRemoteMod.buildBookmarkletText('var x = 1;');
-  assert.equal(bm2, 'javascript:var%20x%20%3D%201%3B\n');
-
   // buildRemoteRuntimeBundleSource with packedAddons: null & closed shadow mode
   const closedBundle = buildRemoteMod.buildRemoteRuntimeBundleSource({
     packedAddons: null,
@@ -2263,7 +2262,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
 
     // Invalid manifest
     const badManifest = path.join(pluginDir, 'bad.json');
-    fs.writeFileSync(badManifest, JSON.stringify({ schemaVersion: 2, pluginId: 'INVALID!!' }), 'utf8');
+    fs.writeFileSync(badManifest, JSON.stringify({ schemaVersion: 3, pluginId: 'INVALID!!' }), 'utf8');
     assert.throws(
       () => buildRemoteMod.buildAddonUserscript({ manifestPath: badManifest, targetDir: outDir }),
       /ERR_INVALID_ADDON_MANIFEST/
@@ -2274,7 +2273,8 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.writeFileSync(
       hookOnlyManifest,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'hook-only-p',
         displayName: 'Hook Only',
         version: '1.0.0',
@@ -2314,7 +2314,8 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       fs.writeFileSync(
         escManifest,
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'escape-addon',
           displayName: 'Escape',
           version: '1.0.0',
@@ -2455,7 +2456,8 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.writeFileSync(
       path.join(badAddonsDir, 'evil-ast.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'evil-ast',
         displayName: 'Evil AST',
         version: '1.0.0',
@@ -2527,7 +2529,8 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     fs.writeFileSync(
       path.join(addonsDir, 'pref-off.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'pref-off',
         displayName: 'Pref Off',
         version: '1.0.0',
@@ -2541,7 +2544,8 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     fs.writeFileSync(
       path.join(addonsDir, 'dual-trusted.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'dual-trusted',
         displayName: 'Dual Trusted',
         version: '1.0.0',
@@ -2556,7 +2560,8 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     fs.writeFileSync(
       path.join(addonsDir, 'unapproved-trusted.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'unapproved-trusted',
         displayName: 'Unapproved Trusted',
         version: '1.0.0',
@@ -2812,7 +2817,8 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'trusted-persisted',
           displayName: 'Trusted Persisted',
           version: '1.0.0',
@@ -2824,7 +2830,10 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
         settingsSpec: { fileName: 'tp.json', maxBytes: 4096 },
         run(handle) {
           runCalled = true;
-          capturedInitSettings = handle && typeof handle.getSettings === 'function' ? handle.getSettings() : null;
+          capturedInitSettings =
+            handle && handle.settingsBridge && typeof handle.settingsBridge.getSettings === 'function'
+              ? handle.settingsBridge.getSettings()
+              : null;
         },
       },
     ],
@@ -2891,7 +2900,8 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'peer-tab-addon',
           displayName: 'Peer Tab Addon',
           version: '1.0.0',
@@ -2974,7 +2984,8 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'p-trust',
         displayName: 'P Trust',
         version: '1.0.0',
@@ -3020,7 +3031,8 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     fs.writeFileSync(
       badAstManifest,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'p-bad-ast',
         displayName: 'Bad AST',
         version: '1.0.0',
@@ -3045,7 +3057,8 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     fs.writeFileSync(
       path.join(packAddons, 'good-one.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
+        apiVersion: 3,
         pluginId: 'good-one',
         displayName: 'Good One',
         version: '1.0.0',

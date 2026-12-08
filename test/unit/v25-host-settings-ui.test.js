@@ -332,7 +332,7 @@ function setupFixtureEnv() {
   fs.writeFileSync(
     path.join(addonsDir, 'ko-translator.json'),
     JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       pluginId: 'ko-translator',
       displayName: 'Korean Translator',
       version: '2.3.0',
@@ -355,7 +355,7 @@ function setupFixtureEnv() {
   fs.writeFileSync(
     path.join(addonsDir, 'statusbar-ui.json'),
     JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       pluginId: 'statusbar-ui',
       displayName: 'Statusbar UI',
       version: '1.2.0',
@@ -378,7 +378,7 @@ function setupFixtureEnv() {
   fs.writeFileSync(
     path.join(addonsDir, 'desktop-hook-only.json'),
     JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       pluginId: 'desktop-hook-only',
       displayName: 'Desktop Hook Only',
       version: '1.0.0',
@@ -575,7 +575,7 @@ test('TC-V25-003: createHostAdminService aggregates desktop/remote status and to
     assert.equal(initial.remoteBundle.built, true);
     assert.equal(initial.remoteBundle.needsRebuild, false);
     assert.equal(initial.remoteBundle.hasUserscript, true);
-    assert.equal(initial.remoteBundle.hasBookmarklet, true);
+    assert.equal('hasBookmarklet' in initial.remoteBundle, false);
 
     const hookOnly = initial.addons.find((a) => a.pluginId === 'desktop-hook-only');
     assert.equal(hookOnly.desktopStatus, 'active');
@@ -1306,34 +1306,24 @@ test('TC-V25-009: createHostAdminService marks remoteBundle needsRebuild=true wh
   }
 });
 
-test('TC-V25-010: v2.7.0 universal Userscript + LAN QR status, 64KB bookmarklet IPC cap, !hasUserscript rebuild trigger, and dynamic Settings UI action hierarchy', async () => {
+test('TC-V25-010: universal Userscript + LAN QR status, !hasUserscript rebuild trigger, and dynamic Settings UI action hierarchy (bookmarklet retired in v5.0.0)', async () => {
   const fx = setupFixtureEnv();
   try {
-    // 1. Healthy dist reports userscriptPath, extensionDir, and small runnable bookmarklet
+    // 1. Healthy dist reports userscriptPath and extensionDir without retired bookmarklet fields
     const okStatus = readRemoteBundleStatus(fx.remoteDistDir);
     assert.equal(okStatus.hasExtension, true);
     assert.equal(okStatus.extensionDir, path.join(fx.remoteDistDir, 'extension'));
     assert.equal(okStatus.hasUserscript, true);
     assert.equal(okStatus.userscriptPath, path.join(fx.remoteDistDir, 'remote.user.js'));
-    assert.equal(okStatus.bookmarkletRunnable, true);
-    assert.equal(okStatus.bookmarkletMaxChars, 65536);
-    assert.equal(okStatus.bookmarkletText, 'javascript:void(0)');
+    assert.equal('hasBookmarklet' in okStatus, false);
+    assert.equal('bookmarkletText' in okStatus, false);
 
-    // 2. Oversized legacy bookmarklet.txt (> 65536 bytes) is NEVER returned over IPC
-    const oversizedText = 'javascript:' + 'a'.repeat(70000);
-    fs.writeFileSync(path.join(fx.remoteDistDir, 'bookmarklet.txt'), oversizedText, 'utf8');
-    const bigStatus = readRemoteBundleStatus(fx.remoteDistDir);
-    assert.equal(bigStatus.hasBookmarklet, false);
-    assert.equal(bigStatus.bookmarkletRunnable, false);
-    assert.equal(bigStatus.bookmarkletText, null);
-    assert.equal(bigStatus.bookmarkletChars, Buffer.byteLength(oversizedText, 'utf8'));
-
-    // 3. Removing userscript forces hasUserscript=false & needsRebuild=true; serveCommand is exposed
+    // 2. Removing userscript forces hasUserscript=false & needsRebuild=true; serveCommand is exposed
     fs.rmSync(path.join(fx.remoteDistDir, 'remote.user.js'), { force: true });
     const fsPort = createNodeFileSystemPort();
     const policy = JSON.parse(fs.readFileSync(fx.trustPolicyPath, 'utf8'));
     const svc = createHostAdminService({
-      hostVersion: '2.7.0',
+      hostVersion: '5.0.0',
       buildSha8: 'abcd1234',
       profile: ANTIGRAVITY_HOST_PROFILE,
       addonsDir: fx.addonsDir,
@@ -1356,7 +1346,7 @@ test('TC-V25-010: v2.7.0 universal Userscript + LAN QR status, 64KB bookmarklet 
     assert.equal(typeof missingUserState.remoteBundle.serveCommand, 'string');
     assert.ok(missingUserState.remoteBundle.serveCommand.includes('--serve-remote'));
 
-    // 4. Settings UI dynamic action hierarchy: Userscript primary + LAN QR serve button + secondary extension
+    // 3. Settings UI dynamic action hierarchy: Userscript primary + LAN QR serve button + secondary extension
     const { doc } = createFakeDom();
     const modal = doc.createElement('div');
     modal.className = 'settings-modal-container';
@@ -1388,9 +1378,6 @@ test('TC-V25-010: v2.7.0 universal Userscript + LAN QR status, 64KB bookmarklet 
       extensionDir: 'C:\\Users\\demo\\.gemini\\antigravity\\remote-dist\\extension',
       hasUserscript: true,
       userscriptPath: 'C:\\Users\\demo\\.gemini\\antigravity\\remote-dist\\antigravity-remote.user.js',
-      hasBookmarklet: false,
-      bookmarkletRunnable: false,
-      bookmarkletText: null,
       buildCommand: 'node "C:\\repo\\bin\\addon-host.js" --build-remote',
       serveCommand: 'node "C:\\repo\\bin\\addon-host.js" --serve-remote --once',
     };
@@ -1401,7 +1388,7 @@ test('TC-V25-010: v2.7.0 universal Userscript + LAN QR status, 64KB bookmarklet 
       hostBridge: {
         getHostAdminState: async () => ({
           ok: true,
-          host: { version: '2.7.0', buildSha8: '1234abcd', profileId: 'antigravity-desktop' },
+          host: { version: '5.0.0', buildSha8: '1234abcd', profileId: 'antigravity-desktop' },
           summary: { totalCount: 0, desktopActiveCount: 0, remoteEligibleCount: 0, remoteEnabledCount: 0 },
           addons: [],
           remoteBundle: bundleFixture,
@@ -1425,7 +1412,7 @@ test('TC-V25-010: v2.7.0 universal Userscript + LAN QR status, 64KB bookmarklet 
     assert.ok(userBtnUp);
     assert.ok(serveBtnUp);
     assert.ok(extBtnUp);
-    assert.equal(bmBtnHidden, null, 'Unrunnable bookmarklet button must be hidden');
+    assert.equal(bmBtnHidden, null, 'Retired bookmarklet button must never render');
     assert.ok(guideEl && guideEl.textContent.includes('.user.js'));
     assert.equal(userBtnUp.className.includes('ah-btn-primary'), true, 'Copy userscript path is primary when up to date');
     assert.equal(extBtnUp.className.includes('ah-btn-primary'), false, 'Copy extension path is secondary when userscript is present');
@@ -1435,17 +1422,13 @@ test('TC-V25-010: v2.7.0 universal Userscript + LAN QR status, 64KB bookmarklet 
     bundleFixture = {
       ...bundleFixture,
       needsRebuild: true,
-      hasBookmarklet: true,
-      bookmarkletRunnable: true,
-      bookmarkletText: 'javascript:void(0)',
     };
     await ui.refresh();
     const cmdBtnStale = sr.querySelector('[data-ah-action="copy-command"]');
     const userBtnStale = sr.querySelector('[data-ah-action="copy-userscript-path"]');
-    const bmBtnShown = sr.querySelector('[data-ah-action="copy-bookmarklet"]');
     assert.equal(cmdBtnStale.className.includes('ah-btn-primary'), true);
     assert.equal(userBtnStale.className.includes('ah-btn-primary'), false);
-    assert.ok(bmBtnShown, 'Runnable small bookmarklet button should render when bookmarkletRunnable=true');
+    assert.equal(sr.querySelector('[data-ah-action="copy-bookmarklet"]'), null);
     ui.dispose();
   } finally {
     fx.cleanup();

@@ -130,9 +130,7 @@ function cloneAndFreezeSecretsResult(res) {
     }
   } else {
     defineSafeDataProp(out, 'ok', false);
-  }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
+    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SECRETS_OPERATION_FAILED' })));
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -140,8 +138,34 @@ function cloneAndFreezeSecretsResult(res) {
 
 // NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
 const v3EscapeStack = [];
+const v3ActiveModals = [];
 let v3OverlaySeq = 0;
 let v3NetReqSeq = 0;
+
+function removeFromArraySafe(list, item) {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i] === item) {
+      for (let j = i; j < list.length - 1; j += 1) {
+        defineSafeDataProp(list, j, list[j + 1]);
+      }
+      list.length -= 1;
+      return true;
+    }
+  }
+  return false;
+}
+
+function findActiveModalHostForPopup(targetDoc, ownerPluginId) {
+  for (let i = v3ActiveModals.length - 1; i >= 0; i -= 1) {
+    const entry = v3ActiveModals[i];
+    if (!entry || entry.closing) continue;
+    if (entry.doc !== targetDoc || entry.pluginId !== ownerPluginId) continue;
+    if (entry.el && entry.el.isConnected !== false) {
+      return entry;
+    }
+  }
+  return null;
+}
 
 function attachNonEnumerableMethod(target, name, fn) {
   const desc = _ObjectCreate(null);
@@ -150,6 +174,10 @@ function attachNonEnumerableMethod(target, name, fn) {
   desc.configurable = true;
   desc.writable = true;
   _ObjectDefineProperty(target, name, desc);
+}
+
+function makeLocalDiag(code) {
+  return deepFreezeDiagnostic(normalizeHostDiagnostic({ code }));
 }
 
 function decorateNetResponse(res) {
@@ -164,15 +192,6 @@ function decorateNetResponse(res) {
     } else {
       defineSafeDataProp(out, k, v);
     }
-  }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    const rawStatus = getOwn(out, 'status');
-    const httpStatus = typeof rawStatus === 'number' && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
-    defineSafeDataProp(
-      out,
-      'diagnostic',
-      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason'), httpStatus }))
-    );
   }
   shadowThenableOnResolvedValue(out);
   attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
@@ -225,9 +244,6 @@ function freezePortResult(res) {
       defineSafeDataProp(out, k, v);
     }
   }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
-  }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
 }
@@ -255,13 +271,6 @@ function freezeUpdateResult(res, fallbackReason) {
     } else {
       defineSafeDataProp(out, k, v);
     }
-  }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    defineSafeDataProp(
-      out,
-      'diagnostic',
-      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') || fallbackReason }))
-    );
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -334,7 +343,7 @@ function createAddonContextV3({
   win,
   pluginMeta,
   surface = 'desktop',
-  hostVersion = '3.5.0',
+  hostVersion = '5.0.0',
   uiAnchors = {},
   hostBridge = null,
   extraNoTranslateAttributes = [],
@@ -342,7 +351,6 @@ function createAddonContextV3({
   slotManager,
   surfaceGeometry,
   placementEngine,
-  modalPortal,
   regionObserver,
   themeAndI18n,
   toastManager,
@@ -550,6 +558,8 @@ function createAddonContextV3({
     const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow({ mode: 'open' }) : shadowHost;
 
     let closed = false;
+    let modalEntry = null;
+    let parentModalEntry = null;
     let tracker = null;
     let outsideCleanup = null;
     let escCleanup = null;
@@ -569,6 +579,25 @@ function createAddonContextV3({
     const close = () => {
       if (closed) return false;
       closed = true;
+      if (modalEntry) {
+        modalEntry.closing = true;
+        removeFromArraySafe(v3ActiveModals, modalEntry);
+        const childClosers = [];
+        for (let i = 0; i < modalEntry.children.length; i += 1) {
+          pushSafe(childClosers, modalEntry.children[i]);
+        }
+        modalEntry.children.length = 0;
+        for (let i = childClosers.length - 1; i >= 0; i -= 1) {
+          try {
+            childClosers[i]();
+          } catch (_e) {}
+        }
+        modalEntry = null;
+      }
+      if (parentModalEntry) {
+        removeFromArraySafe(parentModalEntry.children, close);
+        parentModalEntry = null;
+      }
       _SetDelete(activeOverlays, close);
       removeFromEscapeStack(close);
       notifyPortalClaim(false);
@@ -652,9 +681,23 @@ function createAddonContextV3({
       });
     }
 
-    const parent = doc.body || doc.documentElement;
+    if (kind === 'popup') {
+      parentModalEntry = findActiveModalHostForPopup(doc, pluginId);
+    }
+    const parent = (parentModalEntry && parentModalEntry.el) || doc.body || doc.documentElement;
     if (parent && typeof parent.appendChild === 'function') {
       parent.appendChild(el);
+    }
+    if (isModal) {
+      modalEntry = _ObjectCreate(null);
+      modalEntry.doc = doc;
+      modalEntry.pluginId = pluginId;
+      modalEntry.el = el;
+      modalEntry.closing = false;
+      modalEntry.children = [];
+      pushSafe(v3ActiveModals, modalEntry);
+    } else if (parentModalEntry) {
+      pushSafe(parentModalEntry.children, close);
     }
 
     if (isModal && typeof el.showModal === 'function') {
@@ -850,7 +893,7 @@ function createAddonContextV3({
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
     surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
-    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.5.0',
+    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0',
     get layoutMode() {
       return detectLayoutMode(win);
     },
@@ -1254,7 +1297,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.1.0';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -1272,6 +1315,7 @@ function createAddonContextV3({
               latestVersion: pluginVersion,
               updateAvailable: false,
               reason: 'ERR_UPDATE_STATUS_FAILED',
+              diagnostic: makeLocalDiag('ERR_UPDATE_STATUS_FAILED'),
             },
             'ERR_UPDATE_STATUS_FAILED'
           );
@@ -1312,6 +1356,7 @@ function createAddonContextV3({
               pluginId,
               updateAvailable: false,
               reason: 'ERR_UPDATE_CHECK_FAILED',
+              diagnostic: makeLocalDiag('ERR_UPDATE_CHECK_FAILED'),
             },
             'ERR_UPDATE_CHECK_FAILED'
           );
@@ -1325,6 +1370,7 @@ function createAddonContextV3({
             pluginId,
             updateAvailable: false,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
+            diagnostic: makeLocalDiag('ERR_UPDATE_DESKTOP_ONLY'),
           },
           'ERR_UPDATE_DESKTOP_ONLY'
         )
@@ -1341,6 +1387,7 @@ function createAddonContextV3({
               applied: false,
               pluginId,
               reason: 'ERR_UPDATE_USER_GESTURE_REQUIRED',
+              diagnostic: makeLocalDiag('ERR_UPDATE_USER_GESTURE_REQUIRED'),
             },
             'ERR_UPDATE_USER_GESTURE_REQUIRED'
           )
@@ -1358,6 +1405,7 @@ function createAddonContextV3({
               applied: false,
               pluginId,
               reason: 'ERR_PLUGIN_UPDATE_FAILED',
+              diagnostic: makeLocalDiag('ERR_PLUGIN_UPDATE_FAILED'),
             },
             'ERR_PLUGIN_UPDATE_FAILED'
           );
@@ -1371,6 +1419,7 @@ function createAddonContextV3({
             applied: false,
             pluginId,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
+            diagnostic: makeLocalDiag('ERR_UPDATE_DESKTOP_ONLY'),
           },
           'ERR_UPDATE_DESKTOP_ONLY'
         )
@@ -1440,11 +1489,24 @@ function createAddonContextV3({
           const rawSignal = getOwn(rawInit, 'signal');
           const reqSignal = rawSignal && typeof rawSignal === 'object' ? rawSignal : null;
           if (reqSignal && reqSignal.aborted) {
-            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
+            return makeResolvedPromise(
+              decorateNetResponse({
+                ok: false,
+                reason: 'ERR_NET_ABORTED',
+                aborted: true,
+                diagnostic: makeLocalDiag('ERR_NET_ABORTED'),
+              })
+            );
           }
           const rawSecretHeaders = getOwn(rawInit, 'secretHeaders');
           if (!hasSecretsCapability && rawSecretHeaders !== undefined && rawSecretHeaders !== null) {
-            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              decorateNetResponse({
+                ok: false,
+                reason: 'ERR_SECRETS_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_SECRETS_NOT_DECLARED'),
+              })
+            );
           }
           v3NetReqSeq += 1;
           const requestId = `${pluginId}:${v3NetReqSeq}:${_DateNow()}`;
@@ -1481,7 +1543,7 @@ function createAddonContextV3({
                     observeAsyncValue(hostBridge.abortNetFetch(requestId), undefined, () => undefined);
                   } catch (_e) {}
                 }
-                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true, diagnostic: makeLocalDiag('ERR_NET_ABORTED') });
               };
               if (typeof reqSignal.addEventListener === 'function') {
                 reqSignal.addEventListener('abort', onAbort, { once: true });
@@ -1503,13 +1565,34 @@ function createAddonContextV3({
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: '',
+                reason: 'ERR_PORT_TARGET_INVALID',
+                diagnostic: makeLocalDiag('ERR_PORT_TARGET_INVALID'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.resolveNetPort !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           return safeResolveAndThen(hostBridge.resolveNetPort(pluginId, cleanTarget), (res) => freezePortResult(res));
         },
@@ -1517,16 +1600,44 @@ function createAddonContextV3({
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!hasDesktopLoopback) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY',
+                diagnostic: makeLocalDiag('ERR_PORT_MUTATION_DESKTOP_ONLY'),
+              })
+            );
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: '',
+                reason: 'ERR_PORT_TARGET_INVALID',
+                diagnostic: makeLocalDiag('ERR_PORT_TARGET_INVALID'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.allocateNetPort !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           const rawOpts = options && typeof options === 'object' ? options : {};
           return safeResolveAndThen(
@@ -1538,26 +1649,72 @@ function createAddonContextV3({
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                released: false,
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!hasDesktopLoopback) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                released: false,
+                reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY',
+                diagnostic: makeLocalDiag('ERR_PORT_MUTATION_DESKTOP_ONLY'),
+              })
+            );
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: '', released: false, reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: '',
+                released: false,
+                reason: 'ERR_PORT_TARGET_INVALID',
+                diagnostic: makeLocalDiag('ERR_PORT_TARGET_INVALID'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.releaseNetPort !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                released: false,
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           return safeResolveAndThen(hostBridge.releaseNetPort(pluginId, cleanTarget), (res) => freezePortResult(res));
         },
         listPorts() {
           assertActive();
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                ports: _ObjectFreeze([]),
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.listNetPorts !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                ports: _ObjectFreeze([]),
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           return safeResolveAndThen(hostBridge.listNetPorts(pluginId), (res) => freezePortResult(res));
         },

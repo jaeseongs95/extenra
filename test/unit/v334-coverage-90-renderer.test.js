@@ -14,7 +14,6 @@ const { createSectionActionRegistry } = require('../../src/runtime/renderer/sect
 const { createRegionObserver } = require('../../src/runtime/renderer/region-observer');
 const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
 const { createSurfaceGeometry } = require('../../src/runtime/renderer/surface-geometry');
-const { createModalPortal } = require('../../src/runtime/renderer/modal-portal');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { createServiceBus } = require('../../src/runtime/renderer/service-bus');
 const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
@@ -548,10 +547,11 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   const handle = kernel.createPluginHandle(
     {
       pluginId: 'p-k',
-      apiVersion: 2,
+      apiVersion: 3,
       trustLevel: 'trusted',
       hasConfigBridge: true,
       hasSettingsBridge: false,
+      permissions: { dom: { anchors: ['body'] } },
       configScopes: [
         { scopeId: 'rw', access: 'rw', maxBytes: 4096 },
         { scopeId: 'ro', access: 'ro', maxBytes: 4096 },
@@ -559,31 +559,31 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
     },
     'ht-k'
   );
-  // readConfigScope / writeConfigScope error branches
-  assert.equal((await handle.readConfigScope('rw')).reason, 'ERR_CONFIG_READ_FAILED');
-  await assert.rejects(() => handle.writeConfigScope('', {}), /ERR_INVALID_CONFIG_SCOPE_ID/);
-  await assert.rejects(() => handle.writeConfigScope('unknown', {}), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
-  await assert.rejects(() => handle.writeConfigScope('ro', {}), /ERR_CONFIG_SCOPE_READ_ONLY/);
-  await assert.rejects(() => handle.writeConfigScope('rw', 123), /ERR_CONFIG_MUST_BE_OBJECT/);
-  await assert.rejects(() => handle.writeConfigScope('rw', JSON.parse('{"__proto__":{"x":1}}')), /ERR_CONFIG_UNSAFE_PROTO_KEY/);
-  await assert.rejects(() => handle.writeConfigScope('rw', { a: 1 }, { expectedSha256: 123 }), /ERR_INVALID_EXPECTED_SHA256/);
-  assert.equal((await handle.writeConfigScope('rw', { a: 1 }, { expectedSha256: 'abc' })).reason, 'ERR_CONFIG_WRITE_FAILED');
-  assert.equal((await handle.writeConfigScope('rw', '{"a":1}')).reason, 'ERR_CONFIG_WRITE_FAILED');
-  assert.equal(handle.getSettings(), null);
+  // configBridge read / write error branches
+  assert.equal((await handle.configBridge.read('rw')).reason, 'ERR_CONFIG_READ_FAILED');
+  await assert.rejects(() => handle.configBridge.write('', {}), /ERR_INVALID_CONFIG_SCOPE_ID/);
+  await assert.rejects(() => handle.configBridge.write('unknown', {}), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
+  await assert.rejects(() => handle.configBridge.write('ro', {}), /ERR_CONFIG_SCOPE_READ_ONLY/);
+  await assert.rejects(() => handle.configBridge.write('rw', 123), /ERR_CONFIG_MUST_BE_OBJECT/);
+  await assert.rejects(() => handle.configBridge.write('rw', JSON.parse('{"__proto__":{"x":1}}')), /ERR_CONFIG_UNSAFE_PROTO_KEY/);
+  await assert.rejects(() => handle.configBridge.write('rw', { a: 1 }, { expectedSha256: 123 }), /ERR_INVALID_EXPECTED_SHA256/);
+  assert.equal((await handle.configBridge.write('rw', { a: 1 }, { expectedSha256: 'abc' })).reason, 'ERR_CONFIG_WRITE_FAILED');
+  assert.equal((await handle.configBridge.write('rw', '{"a":1}')).reason, 'ERR_CONFIG_WRITE_FAILED');
+  assert.equal(handle.settingsBridge, undefined);
 
   // addManagedListener & runSafe fault isolation
-  assert.throws(() => handle.addManagedListener(null, 'click', () => {}), /ERR_INVALID_EVENT_TARGET/);
+  assert.throws(() => handle.lifecycle.addManagedListener(null, 'click', () => {}), /ERR_INVALID_EVENT_TARGET/);
   const btn = doc.createElement('button');
-  const detach = handle.addManagedListener(btn, 'click', () => { throw new Error('SYNC_LISTENER_ERR'); });
+  const detach = handle.lifecycle.addManagedListener(btn, 'click', () => { throw new Error('SYNC_LISTENER_ERR'); });
   btn.dispatchEvent({ type: 'click' });
   detach();
-  handle.addManagedListener(btn, 'click', async () => { throw new Error('ASYNC_LISTENER_ERR'); });
+  handle.lifecycle.addManagedListener(btn, 'click', async () => { throw new Error('ASYNC_LISTENER_ERR'); });
   btn.dispatchEvent({ type: 'click' });
-  assert.equal(handle.runSafe(123), undefined);
-  assert.equal(handle.runSafe(() => { throw new Error('SYNC_RUNSAFE'); }), undefined);
-  await handle.runSafe(async () => { throw new Error('ASYNC_RUNSAFE'); });
-  assert.equal(typeof handle.isElementInsideIgnored(btn), 'boolean');
-  handle.dispose();
+  assert.equal(handle.lifecycle.runSafe(123), undefined);
+  assert.equal(handle.lifecycle.runSafe(() => { throw new Error('SYNC_RUNSAFE'); }), undefined);
+  await handle.lifecycle.runSafe(async () => { throw new Error('ASYNC_RUNSAFE'); });
+  assert.equal(typeof handle.dom.isElementInsideIgnored(btn), 'boolean');
+  handle.lifecycle.dispose();
 
   // 2. section-action-registry rootSelectors, containerSelectors, headingTexts, excludeAncestorSelectors
   const r2 = createRichMockDom();
@@ -905,27 +905,7 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
   assert.ok(Array.isArray(sg.listSurfaces()));
   assert.ok(sg.getActiveSurface());
 
-  // 2. modal-portal cancel/close/reposition/resize/invalid slot
-  const mp = createModalPortal(doc, win, { surfaceGeometry: sg });
-  const pMeta = {
-    pluginId: 'mp-p',
-    displayName: 'MP',
-    uiSlots: [
-      { slotId: 'mp-p.modal', slot: 'modal' },
-      { slotId: 'mp-p.inline', slot: 'inline' },
-    ],
-  };
-  const m1 = mp.openModal(pMeta, 'mp-p.modal', { surface: 'anchorOnly' });
-  m1.reposition('main');
-  m1.reposition({ surface: 'anchorOnly', anchorEl: anchorPanel });
-  m1.reposition();
-  win.dispatchEvent({ type: 'resize' });
-  m1.element.dispatchEvent({ type: 'cancel', cancelable: true, preventDefault() {} });
-  m1.element.dispatchEvent({ type: 'close' });
-  assert.throws(() => mp.openPopover(pMeta, 'mp-p.missing'), /ERR_UNDECLARED_SLOT/);
-  assert.throws(() => mp.openPopover(pMeta, 'mp-p.inline'), /ERR_INVALID_POPOVER_SLOT_KIND/);
-
-  // 3. host-settings-ui loading/DOMContentLoaded/MutationObserver/dispose + execCommand fallback (true / false / throw) + extraPages
+  // 2. host-settings-ui loading/DOMContentLoaded/MutationObserver/dispose + execCommand fallback (true / false / throw) + extraPages
   const hDom = createRichMockDom();
   hDom.doc.readyState = 'loading';
   hDom.win.navigator = {};
@@ -1225,20 +1205,16 @@ test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-g
   assert.equal(boot.ok, true);
   assert.equal(k.clearStagedHandle(123, 'ht-r07'), false);
   const h = k.createPluginHandle(
-    { pluginId: 'p-r07', apiVersion: 2, trustLevel: 'trusted', hasSettingsBridge: true },
+    { pluginId: 'p-r07', apiVersion: 3, trustLevel: 'trusted', hasSettingsBridge: true },
     'ht-r07',
     { status: 'ok', data: { v: 1 } }
   );
-  h.registerSettingsTab('tab-err', { label: 'ErrTab', onSelect: () => { throw new Error('TAB_BOOM'); } });
-  h.registerSettingsTab('tab-async', { label: 'AsyncTab', onSelect: async () => { throw new Error('TAB_ASYNC_BOOM'); } });
-  h.registerAction('act-throw', { label: 'Throw', run: () => { throw new Error('ACT_BOOM'); } });
-  h.registerAction('act-async', { label: 'Async', run: async () => { throw new Error('ACT_ASYNC_BOOM'); } });
-  h.registerAction('act-ok', { label: 'Ok', run: (x) => `ok:${x}` });
-  h.onSettingsChange(() => { throw new Error('SYNC_SET_ERR'); });
-  h.onSettingsChange(async () => { throw new Error('ASYNC_SET_ERR'); });
+  h.ui.registerCommand('act-throw', { label: 'Throw', run: () => { throw new Error('ACT_BOOM'); } });
+  h.ui.registerCommand('act-async', { label: 'Async', run: async () => { throw new Error('ACT_ASYNC_BOOM'); } });
+  h.ui.registerCommand('act-ok', { label: 'Ok', run: (x) => `ok:${x}` });
+  h.settingsBridge.onSettingsChange(() => { throw new Error('SYNC_SET_ERR'); });
+  h.settingsBridge.onSettingsChange(async () => { throw new Error('ASYNC_SET_ERR'); });
 
-  assert.equal(k.selectSettingsTab('p-r07', 'tab-err', 'ht-r07').reason, 'ERR_SETTINGS_TAB_SELECT_FAILED');
-  assert.equal(k.selectSettingsTab('p-r07', 'tab-async', 'ht-r07').ok, true);
   assert.ok(k.listHostActions('ht-r07').length >= 3);
   assert.equal(k.invokeHostAction('', '', [], 'ht-r07').reason, 'ERR_ACTION_NOT_FOUND');
   assert.equal(k.invokeHostAction('p-r07', 'nope', [], 'ht-r07').ok, false);

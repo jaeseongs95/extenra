@@ -30,7 +30,6 @@ const MAX_SERVER_NAME_LEN = 128;
 const MAX_AUTH_CODE_LEN = 2048;
 const MAX_ACCOUNT_LEN = 256;
 const MAX_OAUTH_URL_LEN = 4096;
-const MAX_ERROR_TEXT_LEN = 500;
 
 function hasControlChar(str) {
   for (let i = 0; i < str.length; i += 1) {
@@ -53,11 +52,6 @@ function isSafeOAuthUrl(rawUrl) {
     return true;
   }
   return false;
-}
-
-function redactErrorText(raw) {
-  const diag = classifyRawRuntimeError(raw);
-  return diag ? diag.safeSummary : null;
 }
 
 function normalizeServerName(payload) {
@@ -87,7 +81,6 @@ function projectServerStateEntry(entry) {
     toolCount: Array.isArray(entry.tools) ? entry.tools.length : 0,
     hasAuthToken,
     needsAuth,
-    error: diagnostic ? diagnostic.safeSummary : null,
     diagnostic,
   };
 }
@@ -572,7 +565,6 @@ async function executeScopeAction({
 
 module.exports = {
   isSafeOAuthUrl,
-  redactErrorText,
   projectStateMap,
   normalizeScopeActionSpec,
   executeScopeAction,

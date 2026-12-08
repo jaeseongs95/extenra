@@ -52,7 +52,7 @@ test(
       fs.mkdirSync(path.join(pluginsRoot, 'e2e-first'), { recursive: true });
       fs.mkdirSync(path.join(pluginsRoot, 'e2e-second'), { recursive: true });
 
-      // Plugin 1 (v2 restricted): pollutes Object.prototype.get in World 998, mounts Option B2 ShadowRoot + dangerous CSS rejection + native <dialog>/<popover>
+      // Plugin 1 (v3 restricted): pollutes Object.prototype.get in World 998, mounts Option B2 ShadowRoot + dangerous CSS rejection + native <dialog>/<popover>
       fs.writeFileSync(
         path.join(pluginsRoot, 'e2e-first', 'renderer.js'),
         `
@@ -61,16 +61,16 @@ test(
           writable: true,
           value() { return 'isolated-polluted'; },
         });
-        const barRoot = addonHost.mountSlot('e2e-first.bar');
+        const barRoot = addonHost.dom.mountSlot('e2e-first.bar');
         barRoot.textContent = 'E2E_FIRST_READY';
-        const autoSlot = addonHost.mountSlot('e2e-first.automation');
+        const autoSlot = addonHost.ui.mountCanvas('e2e-first.automation');
         if (autoSlot) {
           const inner = document.createElement('span');
           inner.className = 'auto-txt';
           inner.textContent = 'E2E_AUTO_SLOT';
           autoSlot.appendChild(inner);
         }
-        addonHost.injectStyle('s1', '.auto-txt { color: rgb(10, 120, 40); } body { background: rgb(255, 0, 0) !important; }', { slotId: 'e2e-first.automation' });
+        addonHost.ui.injectStyle('s1', '.auto-txt { color: rgb(10, 120, 40); } body { background: rgb(255, 0, 0) !important; }', { slotId: 'e2e-first.automation' });
         const blockedErrors = [];
         for (const badCss of [
           '[data-addon-host-owner="e2e-first"] ~ * { color: red }',
@@ -92,24 +92,24 @@ test(
           'body { ~ * { color: red } }',
           '[data-addon-host-owner="e2e-first"] { + * { color: red } }',
         ]) {
-          try { addonHost.injectStyle('bad', badCss); } catch (e) { blockedErrors.push(e.message); }
+          try { addonHost.ui.injectStyle('bad', badCss); } catch (e) { blockedErrors.push(e.message); }
         }
         // F8 & F11 live Chromium proof: inject into Light DOM head; owner scoping & space-replaced comment keep body rgb(255,255,255)
-        addonHost.injectStyle('f8-neutralized', '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }');
-        addonHost.injectStyle('f11-is-semi', ':is(body, a;) { background: rgb(255, 0, 0) !important; }');
-        addonHost.injectStyle('f11-where-bracket', ':where(*, [x=;]) { background: rgb(255, 0, 0) !important; }');
-        addonHost.injectStyle('f11-media-is', '@media all { :is(body, a;) { background: rgb(255, 0, 0) !important; } }');
+        addonHost.ui.injectStyle('f8-neutralized', '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }');
+        addonHost.ui.injectStyle('f11-is-semi', ':is(body, a;) { background: rgb(255, 0, 0) !important; }');
+        addonHost.ui.injectStyle('f11-where-bracket', ':where(*, [x=;]) { background: rgb(255, 0, 0) !important; }');
+        addonHost.ui.injectStyle('f11-media-is', '@media all { :is(body, a;) { background: rgb(255, 0, 0) !important; } }');
         document.documentElement.setAttribute('data-e2e-f1-blocked', String(blockedErrors.length));
-        addonHost.registerAction('e2e-act', {
+        addonHost.ui.registerCommand('e2e-act', {
           label: 'E2E_ACT',
           run() {
             document.documentElement.setAttribute('data-e2e-action-fired', 'yes');
             return 'OK';
           },
         });
-        const modal = addonHost.openModal('e2e-first.modal');
+        const modal = addonHost.ui.openModal({ title: 'E2E Modal' });
         modal.bodyEl.textContent = 'MODAL_BODY_OK';
-        const pop = addonHost.openPopover('e2e-first.popover');
+        const pop = addonHost.ui.openPopup({ title: 'E2E Popover' });
         const popBtn = document.createElement('button');
         popBtn.id = 'e2e-pop-btn';
         popBtn.textContent = 'POPOVER_OK';
@@ -123,12 +123,13 @@ test(
       fs.writeFileSync(
         path.join(addonsDir, 'e2e-first.json'),
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'e2e-first',
           displayName: 'E2E First',
           version: '2.0.0',
           capabilities: ['renderer'],
           entry: { rendererScript: 'renderer.js' },
+          permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [
             { slot: 'status-bar', slotId: 'e2e-first.bar', anchor: 'status-bar', exclusive: true, shadow: false },
             { slot: 'page-section', slotId: 'e2e-first.automation', anchor: 'automation-page' },
@@ -141,16 +142,16 @@ test(
         'utf8'
       );
 
-      // Plugin 2 (v2 trusted): SHA-256 pinned renderer + mainHook, invokes e2e-first action, then disabled & disposed
+      // Plugin 2 (v3 trusted): SHA-256 pinned renderer + mainHook, invokes e2e-first action, then disabled & disposed
       const p2RendererPath = path.join(pluginsRoot, 'e2e-second', 'renderer.js');
       fs.writeFileSync(
         p2RendererPath,
         `
-        const el = addonHost.mountSlot('e2e-second.overlay', { fallbackToBody: true });
+        const el = addonHost.dom.mountSlot('e2e-second.overlay', { fallbackToBody: true });
         el.textContent = 'E2E_SECOND_READY';
-        addonHost.injectStyle('s2', '.e2e-second{color:blue}');
-        addonHost.invokeAction('e2e-first', 'e2e-act');
-        addonHost.onDispose(() => {
+        addonHost.ui.injectStyle('s2', '.e2e-second{color:blue}');
+        addonHost.ui.invokeCommand('e2e-first', 'e2e-act');
+        addonHost.lifecycle.onDispose(() => {
           document.documentElement.setAttribute('data-e2e-second-disposed', 'yes');
         });
         `,
@@ -176,13 +177,14 @@ test(
       fs.writeFileSync(
         path.join(addonsDir, 'e2e-second.json'),
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'e2e-second',
           displayName: 'E2E Second',
           version: '2.0.0',
           trustLevel: 'trusted',
           capabilities: ['mainHook', 'renderer'],
           entry: { rendererScript: 'renderer.js', mainHookScript: 'hook.cjs' },
+          permissions: { dom: { anchors: ['overlay'] } },
           uiSlots: [{ slot: 'overlay', slotId: 'e2e-second.overlay', shadow: false }],
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: 20,

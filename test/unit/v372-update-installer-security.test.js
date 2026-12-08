@@ -254,41 +254,39 @@ function writeValidLoaderShim(hostDataDir, { hostVersion = '3.7.0', buildSha8 = 
 // =============================================================================
 // 1. detectManifestPermissionExpansion Security Tests
 // =============================================================================
-test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every expansion vector and allows identical/shrinking manifests', () => {
+test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every AddonManifest.v3 expansion vector and allows identical/shrinking manifests', () => {
   const base = {
     schemaVersion: 3,
+    apiVersion: 3,
     pluginId: 'perm-test',
     version: '1.0.0',
     trustLevel: 'restricted',
-    capabilities: ['renderer', 'ui'],
+    capabilities: ['renderer'],
     compatibility: { hostProfiles: ['antigravity-desktop'] },
     entry: { rendererScript: 'renderer.js' },
     permissions: {
       net: {
-        allowLoopback: false,
-        allowUserApprovedHttps: false,
+        userApprovedHttps: false,
         httpsHosts: ['api.example.com'],
-        localLoopback: ['127.0.0.1:8080'],
-        namedLoopbackTargets: ['local-a'],
+        localLoopback: [8080],
+      },
+      secrets: {
+        maxKeys: 8,
+        maxBytes: 4096,
+        allowRead: false,
+      },
+      services: {
+        provide: [{ name: 'perm-test.svc', allowedCallers: ['caller-a'] }],
+        consume: ['other.svc'],
+      },
+      configBridge: {
+        scopes: [
+          { scopeId: 'antigravity:scope-ro', access: 'ro', maxBytes: 8192 },
+          { scopeId: 'antigravity:scope-rw', access: 'rw', maxBytes: 16384 },
+        ],
       },
     },
-    settingsBridge: { fileName: 'my-settings.json', writable: false },
-    configBridge: {
-      scopes: [
-        { id: 'scope-ro', mode: 'ro' },
-        { id: 'scope-rw', mode: 'rw' },
-      ],
-      actions: [{ id: 'act-1' }],
-    },
-    secrets: {
-      keys: ['API_KEY'],
-      secretHeaders: { Authorization: 'API_KEY' },
-    },
-    serviceBus: {
-      provides: ['svc.a'],
-      consumes: ['svc.b'],
-      allowedCallers: ['caller-a'],
-    },
+    settingsBridge: { fileName: 'my-settings.json', maxBytes: 8192, rejectSecrets: true },
   };
 
   // Identical, empty, and shrinking manifests must NOT report expansion
@@ -297,20 +295,20 @@ test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every expansion
 
   const shrunk = {
     schemaVersion: 3,
+    apiVersion: 3,
     pluginId: 'perm-test',
     version: '1.1.0',
     trustLevel: 'restricted',
     capabilities: ['renderer'],
     compatibility: { hostProfile: 'antigravity-desktop' },
     entry: { rendererScript: 'renderer.js' },
-    permissions: { net: { httpsHosts: [] } },
-    settingsBridge: { fileName: 'my-settings.json', writable: false },
-    configBridge: {
-      scopes: [{ id: 'scope-rw', mode: 'ro' }],
-      actions: [],
+    permissions: {
+      net: { httpsHosts: [] },
+      secrets: { maxKeys: 4, maxBytes: 2048, allowRead: false },
+      services: { provide: [], consume: [] },
+      configBridge: { scopes: [{ scopeId: 'antigravity:scope-rw', access: 'ro', maxBytes: 4096 }] },
     },
-    secrets: { keys: [], secretHeaders: {} },
-    serviceBus: { provides: [], consumes: [], allowedCallers: [] },
+    settingsBridge: { fileName: 'my-settings.json', maxBytes: 4096, rejectSecrets: true },
   };
   assert.deepEqual(detectManifestPermissionExpansion(base, shrunk), { expanded: false, details: [] });
 
@@ -332,7 +330,7 @@ test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every expansion
   assert.deepEqual(rMain.details, ['entry.mainHookScript']);
 
   // 3. new capabilities
-  const rCap = detectManifestPermissionExpansion(base, { ...base, capabilities: ['renderer', 'ui', 'mainHook'] });
+  const rCap = detectManifestPermissionExpansion(base, { ...base, capabilities: ['renderer', 'mainHook'] });
   assert.equal(rCap.expanded, true);
   assert.deepEqual(rCap.details, ['capability:mainHook']);
 
@@ -351,101 +349,92 @@ test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every expansion
   assert.equal(rProfSingular.expanded, true);
   assert.deepEqual(rProfSingular.details, ['hostProfile:other-host']);
 
-  // 5. permissions.net & legacy top-level net expansions
+  // 5. permissions.net expansions
   const rNet = detectManifestPermissionExpansion(base, {
     ...base,
     permissions: {
+      ...base.permissions,
       net: {
-        allowLoopback: true,
-        allowUserApprovedHttps: true,
+        userApprovedHttps: true,
         httpsHosts: ['api.example.com', 'evil.example.net'],
-        localLoopback: ['127.0.0.1:8080', '127.0.0.1:9090'],
-        namedLoopbackTargets: ['local-a', 'local-b'],
+        localLoopback: [8080, 9090, 'local-b'],
       },
     },
   });
   assert.equal(rNet.expanded, true);
   assert.deepEqual(rNet.details, [
-    'net.allowLoopback',
-    'net.allowUserApprovedHttps',
+    'net.userApprovedHttps',
     'net.httpsHosts:evil.example.net',
-    'net.localLoopback:127.0.0.1:9090',
-    'net.namedLoopbackTargets:local-b',
+    'net.localLoopback:9090',
+    'net.localLoopback:local-b',
   ]);
 
-  const rTopNet = detectManifestPermissionExpansion(
-    { net: { httpsHosts: ['a.com'] } },
-    { net: { httpsHosts: ['a.com', 'b.com'] } }
-  );
-  assert.equal(rTopNet.expanded, true);
-  assert.deepEqual(rTopNet.details, ['net.httpsHosts:b.com']);
-
-  // 6. settingsBridge new/changed fileName and writable upgrade
+  // 6. settingsBridge new/changed fileName, maxBytes increase, and rejectSecrets:false relaxation
   const rSbFile = detectManifestPermissionExpansion(base, {
     ...base,
-    settingsBridge: { fileName: 'other.json', writable: false },
+    settingsBridge: { fileName: 'other.json', maxBytes: 8192, rejectSecrets: true },
   });
   assert.equal(rSbFile.expanded, true);
   assert.deepEqual(rSbFile.details, ['settingsBridge:other.json']);
 
-  const rSbWrite = detectManifestPermissionExpansion(base, {
+  const rSbRelax = detectManifestPermissionExpansion(base, {
     ...base,
-    settingsBridge: { fileName: 'my-settings.json', writable: true },
+    settingsBridge: { fileName: 'my-settings.json', maxBytes: 16384, rejectSecrets: false },
   });
-  assert.equal(rSbWrite.expanded, true);
-  assert.deepEqual(rSbWrite.details, ['settingsBridge.writable']);
+  assert.equal(rSbRelax.expanded, true);
+  assert.deepEqual(rSbRelax.details, ['settingsBridge.rejectSecrets:false', 'settingsBridge.maxBytes']);
 
-  // 7. configBridge: new scope, ro -> rw upgrade, new action
+  // 7. configBridge: new scope, ro -> rw upgrade, maxBytes increase
   const rCb = detectManifestPermissionExpansion(base, {
     ...base,
-    configBridge: {
-      scopes: [
-        { id: 'scope-ro', mode: 'rw' },
-        { id: 'scope-rw', mode: 'rw' },
-        { id: 'scope-new', mode: 'ro' },
-      ],
-      actions: [{ id: 'act-1' }, { id: 'act-new' }],
+    permissions: {
+      ...base.permissions,
+      configBridge: {
+        scopes: [
+          { scopeId: 'antigravity:scope-ro', access: 'rw', maxBytes: 16384 },
+          { scopeId: 'antigravity:scope-rw', access: 'rw', maxBytes: 16384 },
+          { scopeId: 'antigravity:scope-new', access: 'ro', maxBytes: 8192 },
+        ],
+      },
     },
   });
   assert.equal(rCb.expanded, true);
   assert.deepEqual(rCb.details, [
-    'configBridge.scopeRw:scope-ro',
-    'configBridge.scope:scope-new',
-    'configBridge.action:act-new',
+    'configBridge.scopeRw:antigravity:scope-ro',
+    'configBridge.scopeMaxBytes:antigravity:scope-ro',
+    'configBridge.scope:antigravity:scope-new',
   ]);
 
-  // 8. secrets & secretsBinding (keys / allowedKeys / secretHeaders)
+  // 8. permissions.secrets expansions
   const rSec = detectManifestPermissionExpansion(base, {
     ...base,
-    secrets: {
-      keys: ['API_KEY', 'NEW_SECRET'],
-      secretHeaders: { Authorization: 'API_KEY', 'X-Api-Token': 'NEW_SECRET' },
+    permissions: {
+      ...base.permissions,
+      secrets: { maxKeys: 16, maxBytes: 8192, allowRead: true },
     },
   });
   assert.equal(rSec.expanded, true);
-  assert.deepEqual(rSec.details, ['secrets.key:NEW_SECRET', 'secrets.header:X-Api-Token']);
+  assert.deepEqual(rSec.details, ['secrets.allowRead', 'secrets.maxKeys', 'secrets.maxBytes']);
 
-  const rSecBinding = detectManifestPermissionExpansion(
-    { secretsBinding: { allowedKeys: ['K1'] } },
-    { secretsBinding: { allowedKeys: ['K1', 'K2'] } }
-  );
-  assert.equal(rSecBinding.expanded, true);
-  assert.deepEqual(rSecBinding.details, ['secrets.key:K2']);
-
-  // 9. serviceBus channels
+  // 9. permissions.services expansions
   const rBus = detectManifestPermissionExpansion(base, {
     ...base,
-    serviceBus: {
-      provides: ['svc.a', 'svc.extra'],
-      consumes: ['svc.b', 'svc.c'],
-      allowedCallers: ['caller-a', 'caller-b'],
+    permissions: {
+      ...base.permissions,
+      services: {
+        provide: [
+          { name: 'perm-test.svc', allowedCallers: ['caller-a', 'caller-b'] },
+          { name: 'perm-test.extra', allowedCallers: ['*'] },
+        ],
+        consume: ['other.svc', 'third.svc'],
+      },
     },
   });
   assert.equal(rBus.expanded, true);
   assert.deepEqual(rBus.details, [
-    'serviceBus.provides:svc.extra',
-    'serviceBus.consumes:svc.c',
-    'serviceBus.allowedCallers:caller-b',
+    'services.provide.caller:perm-test.svc:caller-b',
+    'services.provide:perm-test.extra',
+    'services.consume:third.svc',
   ]);
 });
 

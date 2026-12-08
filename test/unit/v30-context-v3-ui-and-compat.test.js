@@ -836,18 +836,17 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v2 co
     delete Object.prototype.dom;
   }
 
-  // v2 plugin mounted on the SAME v3 kernel receives full v2 compat adapter
-  const v2Handle = await host.mountPlugin({
-    schemaVersion: 2,
-    pluginId: 'legacy-v2',
-    displayName: 'Legacy V2',
-    version: '2.0.0',
+  // In v5.0.0+, kernel always returns AddonContextV3 (retired v2 compat adapter removed)
+  const v3OnlyHandle = await host.mountPlugin({
+    schemaVersion: 3,
+    apiVersion: 3,
+    pluginId: 'v3-only-check',
+    displayName: 'V3 Only Check',
+    version: '5.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'v2.js' },
+    entry: { rendererScript: 'v3.js' },
   });
-  assert.equal(v2Handle.schemaVersion, 2);
-  assert.equal(v2Handle.pluginId, 'legacy-v2');
-  assert.equal(typeof v2Handle.mountSlot, 'function');
-  assert.equal(typeof v2Handle.registerAction, 'function');
-  assert.equal(v2Handle.v3.apiVersion, 3);
+  assert.equal(v3OnlyHandle.apiVersion, 3);
+  assert.equal(v3OnlyHandle.meta.pluginId, 'v3-only-check');
+  assert.equal(v3OnlyHandle.meta.sourceSchemaVersion, 3);
 });

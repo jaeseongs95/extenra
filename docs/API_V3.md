@@ -2,7 +2,7 @@
 
 [한국어](API_V3.ko.md) · [Documentation Index](guide.md)
 
-Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifest.v3` + `AddonContextV3`) with strict capability gating while preserving backward compatibility across `v3.x` for `AddonManifest.v1` and `AddonManifest.v2` plugins via `createV2CompatAdapter(v3)`.
+Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifest.v3` + `AddonContextV3`) with strict capability gating on the unified `schemaVersion: 3` contract.
 
 ## 1. 3-Tier Host UI Architecture
 
@@ -65,10 +65,10 @@ Available to `trusted` plugins declaring `permissions.configBridge.scopes` (Desk
 | `restoreBackup(scopeId, opts?)` | `rw` | Restore a named (or latest) backup with CAS `expectedSha256` checking and optional host refresh |
 
 #### `ctx.settingsBridge`
-Available to `trusted` plugins declaring `settingsBridge`: provides deep-frozen settings snapshots and atomic host-file persistence (`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, and `save(data)` / `saveSettings(data)`). Declaring `settingsBridge.rejectSecrets: true` enforces fail-closed rejection (`ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN`) of plaintext secret keys or credential values across Desktop IPC, Remote Host Bridge, Remote Web local storage, and `@extenra/sdk` test host boundaries.
+Available to `trusted` plugins declaring `settingsBridge`: provides deep-frozen settings snapshots and atomic host-file persistence (`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, and `save(data)` / `saveSettings(data)`). Starting in `v5.0.0`, `settingsBridge.rejectSecrets` defaults to `true` (default-deny), enforcing fail-closed rejection (`ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN`) of plaintext secret keys or credential values across Desktop IPC, Remote Host Bridge, Remote Web local storage, and `@extenra/sdk` test host boundaries unless explicitly opted out with `rejectSecrets: false`.
 
 #### Structured Host Diagnostics (`diagnostic`)
-Bridge failures across `ctx.net`, `ctx.secrets`, `ctx.configBridge`, `ctx.settingsBridge`, `ctx.clipboard`, `ctx.files`, `ctx.env.openExternal`, `ctx.ui.openHostBridgeDialog`, and `ctx.updates` attach a deeply frozen `diagnostic` object (`{ code, category, httpStatus, retryable, safeSummary }`, where `category` is one of `'auth' | 'network' | 'timeout' | 'validation' | 'permission' | 'conflict' | 'filesystem' | 'unavailable' | 'rate_limit' | 'internal'`) alongside existing `.reason` / `.hostRefreshReason` / `servers[name].error` fields (and `hostRefreshDiagnostic` when a host refresh RPC fails). Check `ctx.env.capabilities.hasStructuredDiagnostics` to detect support.
+Bridge failures across `ctx.net`, `ctx.secrets`, `ctx.configBridge`, `ctx.settingsBridge`, `ctx.clipboard`, `ctx.files`, `ctx.env.openExternal`, `ctx.ui.openHostBridgeDialog`, and `ctx.updates` attach a deeply frozen `diagnostic` object (`{ code, category, httpStatus, retryable, safeSummary }`, where `category` is one of `'auth' | 'network' | 'timeout' | 'validation' | 'permission' | 'conflict' | 'filesystem' | 'unavailable' | 'rate_limit' | 'internal'`) alongside existing `.reason` / `.hostRefreshReason` fields (and `hostRefreshDiagnostic` when a host refresh RPC fails). For `get-states` scope actions, server failure projections use the canonical `servers[name].diagnostic` object (with `needsAuth`). Check `ctx.env.capabilities.hasStructuredDiagnostics` to detect support.
 
 #### `ctx.dom`
 Manifest-gated DOM helpers (`getNoTranslateSelector`, `observeRegion`, `observeMutations` with `pauseWhile`/`takeRecords`/`ignoreHostOwned`, `queryAnchor`, `listAnchors`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`).

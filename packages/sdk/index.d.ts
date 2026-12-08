@@ -372,7 +372,7 @@ export interface AddonContextV3 {
     readonly displayName: string;
     readonly version: string;
     readonly trustLevel: TrustLevel;
-    readonly sourceSchemaVersion: number;
+    readonly sourceSchemaVersion: 3;
   };
   readonly env: {
     readonly surface: SurfaceKind;
@@ -626,7 +626,12 @@ export interface AddonManifestV3 {
       scopes: Array<{ scopeId: string; access: 'ro' | 'rw'; maxBytes?: number }>;
     };
   };
-  settingsBridge?: { fileName: string; maxBytes?: number; rejectSecrets?: boolean };
+  settingsBridge?: {
+    fileName: string;
+    maxBytes?: number;
+    /** Reject plaintext secret-like keys/values in settings files (default: true). */
+    rejectSecrets?: boolean;
+  };
   update?: AddonManifestUpdateSpec;
   uiSlots?: Array<Record<string, unknown>>;
   isolation?: Record<string, unknown>;

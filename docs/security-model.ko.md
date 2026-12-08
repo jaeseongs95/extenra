@@ -21,7 +21,7 @@ Extenra는 모든 애드온을 두 가지 명시적 신뢰 등급으로 구분�
 ### 2. UI 및 관리자 제어 격리
 - **데스크톱 애드온 관리 UI**: closed Shadow DOM 내부에 렌더링되며, 모든 관리자 조작에서 실제 사용자 입력을 검증하고, 렌더러 상태 스냅샷에서 평문 브리지 시크릿을 제외하며, 페어링 코드 복사를 메인 프로세스 전용 IPC로 처리합니다.
 - **원격 호스트 드로어**: 유저스크립트와 MV3 확장 빌드 모두에서 기본 closed Shadow DOM을 사용해 페이지 스크립트가 브리지 페어링 입력값을 읽지 못하도록 차단하며, 비민감 카드의 다중 애드온 통합 표시는 슬롯 기반 투영으로 지원합니다.
-- **애드온 UI 및 CSS**: 애드온 슬롯은 기본 Shadow DOM 컨테이너(`AddonManifest.v2`/`v3`)에 마운트되며, 이스케이프 디코딩 기반 CSS 정제, 엄격한 `@`-규칙 허용 목록 및 제거 불가 Tier-2 출처 배지를 적용합니다.
+- **애드온 UI 및 CSS**: 애드온 슬롯은 기본 Shadow DOM 컨테이너(`AddonManifest.v3`)에 마운트되며, 이스케이프 디코딩 기반 CSS 정제, 엄격한 `@`-규칙 허용 목록 및 제거 불가 Tier-2 출처 배지를 적용합니다.
 
 ### 3. 무결성 및 공급망 보장
 - **기본 거부 SHA-256 핀닝**: `trusted` 플러그인은 실행 전 `trust-policy.json`과 정확한 SHA-256 해시가 일치해야 하며, 번들이 변경되면 `extenra trust approve <pluginId>`로 재승인하기 전까지 실행이 차단됩니다.
@@ -36,7 +36,7 @@ Extenra는 모든 애드온을 두 가지 명시적 신뢰 등급으로 구분�
 - **공개 HTTPS (`permissions.net.httpsHosts`) 및 업데이터**: 엄격한 사전 URL 구문 게이트를 적용해 공개 FQDN만 허용하고 브라우저 자격증명을 생략하며, 최대 3홉 수동 리다이렉트마다 허용 목록 재검증 및 교차 출처 민감 헤더 제거를 수행합니다. 데스크톱에서는 GitHub 릴리즈 설치기 및 호스트·플러그인 업데이터를 포함해 사전 DNS 조회로 사설·루프백·링크로컬·IMDS 및 IPv4 내장 IPv6 대역을 차단하고 조회 IP + TLS SNI로 고정 연결합니다.
 - **로컬 루프백 (`permissions.net.localLoopback`)**: 명시적 포트 허용 목록을 선언한 `trusted` 플러그인에 한정하며 `127.0.0.1` 정규화, 리다이렉트 0회, 예약 파일 `host-preferences.json`의 호스트 소유 동적 승인을 적용합니다.
 - **구조화 Fail-Closed 진단 경계**: 호스트 IPC와 Remote Host Bridge 오류 응답은 내부 원시 예외 메시지나 미정제 원격 오류 본문을 되돌려주지 않고, 폐쇄형 허용 목록 진단 코드와 안전 요약만 전달합니다.
-- **선언적 설정·환경설정 브리지 (`ctx.configBridge`, `ctx.settingsBridge`)**: 명명된 스코프 경로 격리, 무추적 정규 파일·하드링크 차단, CAS 동시성 검증, 백업 순환, 데스크톱 전용 손상 설정 복구(Remote Host Bridge 원문 비노출), 옵트인 평문 시크릿 저장 차단(`settingsBridge.rejectSecrets: true`) 및 액션별 읽기/쓰기 권한 교집합을 강제합니다.
+- **선언적 설정·환경설정 브리지 (`ctx.configBridge`, `ctx.settingsBridge`)**: 명명된 스코프 경로 격리, 무추적 정규 파일·하드링크 차단, CAS 동시성 검증, 백업 순환, 데스크톱 전용 손상 설정 복구(Remote Host Bridge 원문 비노출), 기본 거부 평문 시크릿 저장 차단(`settingsBridge.rejectSecrets` 기본값 `true`) 및 액션별 읽기/쓰기 권한 교집합을 강제합니다.
 
 ## 안전한 운영 지침
 

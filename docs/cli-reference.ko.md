@@ -2,7 +2,7 @@
 
 [English](cli-reference.md) · [문서 목차](guide.ko.md)
 
-이 문서는 `extenra`(`addon-host`, `antigravity-addons`) 호스트 CLI와 `@extenra/sdk`(`extenra-addon`, `ag-addon`) 개발자 CLI의 명령, 옵션, 설정 파일 및 주요 오류 코드 정본입니다.
+이 문서는 `extenra`(`addon-host`) 호스트 CLI와 `@extenra/sdk`(`extenra-addon`, `ag-addon`) 개발자 CLI의 명령, 옵션, 설정 파일 및 주요 오류 코드 정본입니다.
 
 ## 호스트 CLI (`extenra` / `addon-host`)
 
@@ -20,7 +20,7 @@ node bin/addon-host.js [options] <command>
 | --- | :---: | --- |
 | `--status` | 아니오 | 선택한 호스트 프로필의 읽기 전용 JSON 상태 리포트 출력 |
 | `--doctor` | 아니오 | 호스트 무결성, 레거시 충돌, 신뢰 정책을 읽기 전용으로 진단 |
-| `--validate <manifest.json>` | 아니오 | `AddonManifest` (v1/v2/v3) 스키마·경로·정책 검증 |
+| `--validate <manifest.json>` | 아니오 | `AddonManifest.v3` 스키마·경로·정책 검증 |
 | `--register <manifest.json>` | 예 | 매니페스트 검증 후 `addons.d/`에 원자적 등록 |
 | `--unregister <pluginId>` | 예 | `addons.d/`에서 플러그인 매니페스트 등록 해제 |
 | `--install-github <url> [--ref <ref>]` | 예 | `trusted-sources.json` 및 릴리즈 체크섬/서명 검증 후 GitHub 저장소에서 Extenra 호환 플러그인 설치·등록 |
@@ -33,8 +33,8 @@ node bin/addon-host.js [options] <command>
 | `trust-source remove-owner <owner>` | 예 | `trusted-sources.json`에서 GitHub 소유자/조직 제거 |
 | `trust-source add-repo <owner/repo> [opts]` | 예 | 저장소 항목 추가(`--pubkey <pem>`, `--require-sig`, `--plugin-ids <a,b>`) |
 | `trust-source remove-repo <owner/repo>` | 예 | `trusted-sources.json`에서 저장소 항목 제거 |
-| `--install [--replace-legacy] [--refresh-orig]` | 예 | 스테이징 런타임 배치 및 공유 데스크톱 부트스트랩 훅 설치 |
-| `--upgrade [--replace-legacy] [--refresh-orig]` | 예 | 이전 버전에서 스테이징 런타임 및 로더 심 업그레이드 |
+| `--install [--refresh-orig]` | 예 | 스테이징 런타임 배치 및 공유 데스크톱 부트스트랩 훅 설치 |
+| `--upgrade [--refresh-orig]` | 예 | 이전 버전에서 스테이징 런타임 및 로더 심 업그레이드 |
 | `--reconcile [--handoff] [--relaunch]` | 예 | 네이티브 앱 자동 업데이트 이후 호스트 부트스트랩 멱등 복구 |
 | `--launch` | 예 | 종료 상태에서 `--reconcile` 실행 후 대상 데스크톱 앱 실행 |
 | `--rollback [--force]` | 예 | 백업에서 원본 `app.asar`를 바이트 단위로 복원 |
@@ -52,7 +52,6 @@ node bin/addon-host.js [options] <command>
 | 옵션 | 기본값 | 적용 대상 | 설명 |
 | --- | --- | --- | --- |
 | `--profile <alias\|path>` | `desktop` | 전체 명령 | 내장 별칭(`desktop`, `remote-web`) 또는 사용자 정의 `HostProfile` 모듈 경로 |
-| `--replace-legacy` | `false` | `--install`, `--upgrade` | 설치 시 기존 비관리 레거시 직접 패치 대체 |
 | `--refresh-orig` | `false` | `--install`, `--upgrade` | 동일 버전의 빌드 해시 변경 시 기존 `.orig`를 보관 후 새로 갱신 |
 | `--force` | `false` | `--rollback` | 패치 후 `app.asar` 해시가 달라진 경우에도 강제 복원 |
 | `--out-dir <path>` | 프로필 기본 경로 | `--build-remote`, `--build-addon-userscript` | 원격 웹 빌드 산출물 출력 디렉터리 |
@@ -109,7 +108,7 @@ node packages/sdk/bin/ag-addon.js <command> [dir] [pluginId]
 | --- | --- | --- |
 | `ERR_TARGET_LOCKED_APP_RUNNING` | 데스크톱 생명주기 | 대상 데스크톱 앱이 `app.asar` 파일 락을 점유 중 |
 | `ERR_ORIG_BUILD_MISMATCH` | 데스크톱 생명주기 | 동일 버전 문자열 내에서 `app.asar` 빌드 해시가 변경됨 |
-| `ERR_LEGACY_CONFLICT` | 데스크톱 생명주기 | `--replace-legacy` 없이 비관리 레거시 패치 감지됨 |
+| `ERR_LEGACY_DIRECT_PATCH_DETECTED` | 데스크톱 생명주기 | `app.asar`에 비관리 직접 패치가 감지됨 — 순정 호스트 번들로 복원 후 설치 필요 |
 | `ERR_TRUST_APPROVAL_REQUIRED` | 신뢰 정책 | `trusted` 플러그인에 일치하는 SHA-256 핀이 없음 |
 | `ERR_TRUST_POLICY_READ_FAILED` | 신뢰 정책 | `trust-policy.json` 손상 또는 읽기 실패 |
 | `ERR_UNTRUSTED_ASSET_SOURCE` | 신뢰 업데이트 | 저장소 소유자/이름이 `trusted-sources.json`에 허용되지 않음 |

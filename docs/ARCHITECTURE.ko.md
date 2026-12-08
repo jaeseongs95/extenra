@@ -6,7 +6,7 @@ Extenra는 벤더 중립 애드온 정책을 데스크톱 Electron/ASAR 패키�
 
 ## 설계 배경
 
-데스크톱 앱은 자동 업데이트 시 번들 리소스를 교체하는 경우가 많고, 사용자는 데스크톱 앱과 모바일·원격 웹 브라우저를 오가며 작업합니다. Extenra는 데스크톱의 콘텐츠 주소 기반 스테이징 런타임과 원격 웹의 격리된 유저스크립트/MV3 확장에서 동일한 애드온 런타임(`AddonManifest.v3`, v1/v2 하위 호환 포함)을 실행하도록 설계되었습니다.
+데스크톱 앱은 자동 업데이트 시 번들 리소스를 교체하는 경우가 많고, 사용자는 데스크톱 앱과 모바일·원격 웹 브라우저를 오가며 작업합니다. Extenra는 데스크톱의 콘텐츠 주소 기반 스테이징 런타임과 원격 웹의 격리된 유저스크립트/MV3 확장에서 동일한 애드온 런타임(`AddonManifest.v3`)을 실행하도록 설계되었습니다.
 
 ## 구성요소 개요
 
@@ -29,7 +29,7 @@ flowchart LR
 
 ### 1. 핵심 정책 (`src/core/`)
 - **벤더·런타임 중립**: Electron, ASAR, 특정 앱 리터럴 및 직접적인 Node.js `fs`/`path` import가 전혀 없습니다(`FileSystemPort` 의존성 주입).
-- **매니페스트 검증 및 정규화**: 순수 무의존성 JSON Schema Draft-07 검증기(`json-schema-validator.js`)로 `AddonManifest` v1/v2/v3 스키마, SemVer 2.0.0 호환성, 명시적 `trustLevel`(`trusted` \| `restricted`) 및 realpath 경로 격리를 검증합니다.
+- **매니페스트 검증 및 정규화**: 순수 무의존성 JSON Schema Draft-07 검증기(`json-schema-validator.js`)로 `AddonManifest.v3` 스키마, SemVer 2.0.0 호환성, 명시적 `trustLevel`(`trusted` \| `restricted`) 및 realpath 경로 격리를 검증합니다.
 - **정책 및 조율**: 기본 거부 SHA-256 신뢰 평가기(`trust-policy-port.js`), 슬롯·네임스페이스 충돌 감지기(`slot-registry.js`), 네트워크 송신 정책(`net-policy.js`), Tier-2 UI 스키마 검증기(`ui-schema-validator.js`), 서비스 ACL 정제기(`service-bus-policy.js`) 및 결정적 `loadOrder` 생명주기 계획기(`lifecycle-coordinator.js`)를 포함합니다.
 
 ### 2. 호스트 무관 CLI (`src/cli/`)
@@ -43,7 +43,7 @@ flowchart LR
 ### 4. 무의존성 스테이징 런타임 (`src/runtime/` -> `dist/runtime/`)
 - **메인 프로세스 (`src/runtime/main/`)**: `session.defaultSession` 전용 프리로드 등록, 단일 사용 프레임·출처·논스 검증, `PortalArbiter`, `TrustVerifier`, `mainHook` 동결 브로커(`fs`, `electron`, `node_modules`, 절대 경로, `file://`, `.mjs`에 대한 `require()` 호출을 차단하는 경계·TOCTOU 보호 계층이며 OS 프로세스 샌드박스는 아님), `settingsBridge`, `configBridge`(`postWriteRpc` 갱신 및 선언적 `scopeActions` 포함), `netFetchBroker`(사전 DNS 조회 및 고정 IP/SNI 연결), `hostAdminService` 및 선택적 `remoteBridgeServer`를 제공합니다.
 - **프리로드 (`src/runtime/preload/`)**: 단일 파일 샌드박스 프리로드(`preload-bridge.cjs`)가 Page World `0`에 전혀 노출하지 않고 Isolated World `998`에만 IPC를 연결합니다.
-- **렌더러 커널 (`src/runtime/renderer/`)**: 단일 번들 커널(`kernel-bundle.cjs`)이 `AddonContextV3`, v2 호환 어댑터, Shadow DOM 슬롯 격리, CSS 스코핑·정제, Tier 1/2/3 UI 매니저, 정제된 이벤트·서비스 버스 및 내장 closed Shadow DOM 애드온 관리 UI를 제공합니다.
+- **렌더러 커널 (`src/runtime/renderer/`)**: 단일 번들 커널(`kernel-bundle.cjs`)이 `AddonContextV3`, Shadow DOM 슬롯 격리, CSS 스코핑·정제, Tier 1/2/3 UI 매니저, 정제된 이벤트·서비스 버스 및 내장 closed Shadow DOM 애드온 관리 UI를 제공합니다.
 
 ### 5. 원격 웹 어댑터 (`src/adapters/remote-web/` & `scripts/build-remote.js`)
 - 공유 렌더러 커널(`kernel.js`)과 `HostBridgePort` 계약을 공개 HTTPS `@require` 모듈형 유저스크립트, 단일 파일 유저스크립트 및 MV3 확장(`world: "ISOLATED"`)으로 패키징합니다.

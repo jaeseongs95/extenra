@@ -1092,7 +1092,7 @@ function validateNetPermissions(netPerm, opts) {
 }
 
 function sanitizeNetHeaders(rawHeaders) {
-  const clean = {};
+  const clean = _ObjectCreate(null);
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
   const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
   for (let i = 0; i < entries.length; i += 1) {
@@ -1318,15 +1318,10 @@ const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCode
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _TextEncoder = typeof TextEncoder === 'function' ? TextEncoder : null;
-const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(_TextEncoder.prototype.encode) : null;
-const _sharedTextEncoder = _TextEncoder ? new _TextEncoder() : null;
-const _TypedArrayProto = typeof Uint8Array === 'function' ? Object.getPrototypeOf(Uint8Array.prototype) : null;
-const _typedArrayLenDesc = _TypedArrayProto ? Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length') : null;
-const _getTypedArrayLength =
-  _typedArrayLenDesc && typeof _typedArrayLenDesc.get === 'function'
-    ? Function.prototype.call.bind(_typedArrayLenDesc.get)
-    : null;
+const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
+const _sharedTextEncoder = new TextEncoder();
+const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
@@ -1575,23 +1570,7 @@ function findPlaintextSecretInObject(data, options) {
  */
 function utf8ByteLength(str) {
   const s = _String(str || '');
-  if (_sharedTextEncoder && _TextEncoderEncode && _getTypedArrayLength) {
-    return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
-  }
-  if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
-    return Buffer.byteLength(s, 'utf8');
-  }
-  let bytes = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const code = _StringCharCodeAt(s, i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i += 1;
-    } else bytes += 3;
-  }
-  return bytes;
+  return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
 /**
@@ -4398,7 +4377,7 @@ function createStyleManager(doc) {
       return firstEl;
     }
 
-    // Inject into document.head (for light DOM / global / v1 slots) AND sync to any open owner ShadowRoots
+    // Inject into document.head (for light DOM / global slots) AND sync to any open owner ShadowRoots
     const head = doc.head || doc.documentElement || doc.body;
     rec.headEl = upsertStyleElement(head, rec.headEl, pluginId, styleId, scope, finalCss);
     if (ownerShadows && scope === 'owner') {
@@ -5731,496 +5710,6 @@ module.exports = {
   DEFAULT_VIEWPORT_MARGIN_PX,
   DEFAULT_MOBILE_BREAKPOINT_PX,
   createPlacementEngine,
-};
-
-  },
-  "./modal-portal.js": function(module, exports, require) {
-'use strict';
-
-/**
- * Host Modal & Popover Portal Stack (FV4 / P1-5 / Option B2 / T-C).
- *
- * - Validates `openModal` slot kind is strictly `'modal'` or `'overlay'` (FV4 fix).
- * - Uses native `<dialog>.showModal()` + `popover="manual"` when available (with safe
- *   degradation for lightweight unit-test DOM mocks).
- * - Capture-phase `Escape` keydown listener + `<dialog>` `cancel` `preventDefault()` LIFO stack
- *   (empirically verified on Electron 45.4.1 `sendInputEvent('Escape')` in P1-5!).
- * - Option B2 `bodyEl`: `<div class="addon-host-slot-root">` inside `ShadowRoot` when `shadow !== false`.
- * - Applies `titleBarOverlay` safe top inset (`env(titlebar-area-height, 36px)`).
- * - Emits `onPortalClaimChange(claimId, active)` ONLY on stack `0 -> 1` and `1 -> 0` transitions.
- */
-
-// Capture Array primordials at module load so World 998 Array.prototype tampering cannot crash portal cleanup.
-const _ArrayIsArray = Array.isArray;
-const _ArrayPush = Function.prototype.call.bind(Array.prototype.push);
-const _ArraySplice = Function.prototype.call.bind(Array.prototype.splice);
-
-function isEventInsideElements(ev, elements) {
-  if (!ev || !Array.isArray(elements) || elements.length === 0) return false;
-  const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
-  for (let i = 0; i < path.length; i++) {
-    const node = path[i];
-    if (!node) continue;
-    for (let j = 0; j < elements.length; j++) {
-      const target = elements[j];
-      if (!target) continue;
-      if (node === target) return true;
-      if (typeof target.contains === 'function' && target.contains(node)) return true;
-    }
-  }
-  return false;
-}
-
-function createModalPortal(
-  doc,
-  win,
-  { extraNoTranslateAttributes = [], styleManager = null, surfaceGeometry = null, onPortalClaimChange = () => {} } = {}
-) {
-  const stack = []; // LIFO: { id, kind: 'modal'|'popover', pluginId, slotId, el, bodyEl, shadowRoot, prevFocus, ignoreOutsideClickEls, onClose }
-  let seq = 0;
-  let globalListenersInstalled = false;
-  let portalClaimActive = false;
-
-  function notifyPortalState(_prevCount, nextCount) {
-    const nextActive = nextCount > 0;
-    if (nextActive === portalClaimActive) return;
-    portalClaimActive = nextActive;
-    try {
-      onPortalClaimChange('host-modal-portal-stack', nextActive);
-    } catch (_e) {}
-  }
-
-  function isNestedInside(parentEl, childEl) {
-    if (!parentEl || !childEl || parentEl === childEl) return false;
-    if (childEl.parentNode === parentEl) return true;
-    if (typeof parentEl.contains === 'function') {
-      try {
-        return Boolean(parentEl.contains(childEl));
-      } catch (_e) {}
-    }
-    let cur = childEl.parentNode;
-    let guard = 0;
-    while (cur && guard < 64) {
-      guard++;
-      if (cur === parentEl) return true;
-      cur = cur.parentNode;
-    }
-    return false;
-  }
-
-  function stackIndexOf(target) {
-    for (let i = 0; i < stack.length; i += 1) {
-      if (stack[i] === target) return i;
-    }
-    return -1;
-  }
-
-  function closeEntry(entry) {
-    const idx = stackIndexOf(entry);
-    if (idx === -1) return false;
-    // NB-4: Mark closing before cascading so any popover opened inside a child onClose() will not mount into this dying <dialog>
-    entry.closing = true;
-    const prevCount = stack.length;
-
-    // F2 / World 998: Index-based reverse snapshot avoids Array.prototype.toReversed/Symbol.iterator tampering
-    const snapshot = [];
-    for (let i = stack.length - 1; i >= 0; i -= 1) {
-      snapshot[snapshot.length] = stack[i];
-    }
-    for (let i = 0; i < snapshot.length; i += 1) {
-      const candidate = snapshot[i];
-      if (candidate && candidate !== entry && stackIndexOf(candidate) !== -1 && isNestedInside(entry.el, candidate.el)) {
-        closeEntry(candidate);
-      }
-    }
-
-    const curIdx = stackIndexOf(entry);
-    if (curIdx === -1) return true;
-    _ArraySplice(stack, curIdx, 1);
-
-    if (entry.shadowRoot && styleManager) {
-      styleManager.unregisterShadowRoot(entry.pluginId, entry.slotId, entry.shadowRoot);
-    }
-    if (typeof entry.onResizeCleanup === 'function') {
-      try {
-        entry.onResizeCleanup();
-      } catch (_e) {}
-      entry.onResizeCleanup = null;
-    }
-    try {
-      if (entry.kind === 'modal' && typeof entry.el.close === 'function' && entry.el.open) {
-        entry.el.close();
-      } else if (entry.kind === 'popover' && typeof entry.el.hidePopover === 'function') {
-        entry.el.hidePopover();
-      }
-    } catch (_e) {}
-
-    if (entry.el && entry.el.parentNode && typeof entry.el.parentNode.removeChild === 'function') {
-      try {
-        entry.el.parentNode.removeChild(entry.el);
-      } catch (_e) {}
-    }
-    if (entry.prevFocus && typeof entry.prevFocus.focus === 'function') {
-      try {
-        entry.prevFocus.focus();
-      } catch (_e) {}
-    }
-    if (typeof entry.onClose === 'function') {
-      try {
-        entry.onClose();
-      } catch (_e) {}
-    }
-    notifyPortalState(prevCount, stack.length);
-    return true;
-  }
-
-  function closeTop() {
-    if (stack.length === 0) return false;
-    return closeEntry(stack[stack.length - 1]);
-  }
-
-  function ensureGlobalListeners() {
-    if (globalListenersInstalled) return;
-    globalListenersInstalled = true;
-
-    if (win && typeof win.addEventListener === 'function') {
-      // Capture-phase Escape intercepts BEFORE Chromium CloseWatcher closes underlying <dialog> (P1-5)
-      win.addEventListener(
-        'keydown',
-        (ev) => {
-          if (!ev || ev.key !== 'Escape' || stack.length === 0) return;
-          // R-6c: Do not intercept CJK IME composition cancellation or already-handled Escape events
-          if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          closeTop();
-        },
-        true
-      );
-    }
-
-    if (doc && typeof doc.addEventListener === 'function') {
-      doc.addEventListener(
-        'pointerdown',
-        (ev) => {
-          if (stack.length === 0) return;
-          const top = stack[stack.length - 1];
-          if (top.kind !== 'popover') return;
-          const ignoreEls = [top.el];
-          const extraIgnore = _ArrayIsArray(top.ignoreOutsideClickEls) ? top.ignoreOutsideClickEls : [];
-          for (let i = 0; i < extraIgnore.length; i += 1) {
-            ignoreEls[ignoreEls.length] = extraIgnore[i];
-          }
-          if (isEventInsideElements(ev, ignoreEls)) {
-            return;
-          }
-          closeEntry(top);
-        },
-        true
-      );
-    }
-  }
-
-  function findSlotDef(pluginMeta, slotId) {
-    const slots = Array.isArray(pluginMeta && pluginMeta.uiSlots) ? pluginMeta.uiSlots : [];
-    return slots.find((s) => s && s.slotId === slotId) || null;
-  }
-
-  function createSurfaceBody(el, pluginMeta, slotId, useShadow) {
-    if (useShadow) {
-      // WHATWG DOM: <dialog> cannot call attachShadow() directly; attach open ShadowRoot to an inner host <div>.
-      const shadowHost =
-        String(el.tagName || '').toLowerCase() === 'dialog'
-          ? (() => {
-              const wrap = doc.createElement('div');
-              wrap.className = 'addon-host-modal-shadow-host';
-              wrap.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
-              wrap.setAttribute('data-addon-host-slot', slotId);
-              el.appendChild(wrap);
-              return wrap;
-            })()
-          : el;
-      if (typeof shadowHost.attachShadow === 'function') {
-        const sr = shadowHost.attachShadow({ mode: 'open' });
-        const inner = doc.createElement('div');
-        inner.className = 'addon-host-slot-root';
-        inner.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
-        inner.setAttribute('data-addon-host-slot', slotId);
-        if (typeof sr.appendChild === 'function') sr.appendChild(inner);
-        if (styleManager) styleManager.registerShadowRoot(pluginMeta.pluginId, slotId, sr);
-        return { bodyEl: inner, shadowRoot: sr };
-      }
-    }
-    return { bodyEl: el, shadowRoot: null };
-  }
-
-  function resolveUseShadow(pluginMeta, slotDef, opts = {}) {
-    // R-6a: Match slot-manager.js shadow guard — restricted v2 plugins cannot downgrade shadow: true to false
-    return typeof opts.shadow === 'boolean' && (opts.shadow === true || pluginMeta.trustLevel === 'trusted' || !slotDef.shadow)
-      ? opts.shadow
-      : Boolean(slotDef.shadow);
-  }
-
-  function openModal(pluginMeta, slotId, opts = {}) {
-    const slotDef = findSlotDef(pluginMeta, slotId);
-    if (!slotDef) {
-      throw new Error(`ERR_UNDECLARED_SLOT:${pluginMeta.pluginId}:${slotId}`);
-    }
-    if (slotDef.slot !== 'modal' && slotDef.slot !== 'overlay') {
-      throw new Error(`ERR_INVALID_MODAL_SLOT_KIND:${slotDef.slot}`);
-    }
-
-    ensureGlobalListeners();
-    const prevCount = stack.length;
-    const prevFocus = doc.activeElement || null;
-    const dlg = doc.createElement('dialog');
-    dlg.setAttribute('data-addon-host-modal-dialog', '1');
-    dlg.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
-    dlg.setAttribute('data-addon-host-slot', slotId);
-    dlg.setAttribute('role', 'dialog');
-    dlg.setAttribute('aria-modal', 'true');
-    dlg.setAttribute('translate', 'no');
-    dlg.setAttribute('data-addon-host-no-translate', 'true');
-    for (let i = 0; i < extraNoTranslateAttributes.length; i++) {
-      dlg.setAttribute(extraNoTranslateAttributes[i], 'true');
-    }
-    if (dlg.style) {
-      // Center <dialog> inside the safe viewport region below the titlebar even under app CSS resets (* { margin: 0 }).
-      dlg.style.position = 'fixed';
-      dlg.style.inset = '0';
-      dlg.style.top = '36px';
-      dlg.style.top = 'max(env(titlebar-area-height, 36px), 36px)';
-      dlg.style.right = '0';
-      dlg.style.bottom = '0';
-      dlg.style.left = '0';
-      dlg.style.margin = 'auto';
-      dlg.style.width = 'fit-content';
-      dlg.style.height = 'fit-content';
-      dlg.style.maxWidth = 'calc(100vw - 24px)';
-      dlg.style.maxHeight = 'calc(100vh - 56px)';
-      dlg.style.maxHeight = 'calc(100dvh - 56px - env(safe-area-inset-bottom, 0px))';
-      dlg.style.zIndex = String(2147483000 + stack.length + 1);
-    }
-
-    const useShadow = resolveUseShadow(pluginMeta, slotDef, opts);
-    const { bodyEl, shadowRoot } = createSurfaceBody(dlg, pluginMeta, slotId, useShadow);
-
-    const hostBody = doc.body || doc.documentElement;
-    hostBody.appendChild(dlg);
-
-    const requestedSurface =
-      typeof opts.surface === 'string' && opts.surface.trim()
-        ? opts.surface.trim()
-        : opts.align === 'surface'
-          ? 'auto'
-          : null;
-
-    const applySurfaceBounds = (targetSurface, anchorEl = null) => {
-      if (!surfaceGeometry || typeof surfaceGeometry.getSurfaceBounds !== 'function') {
-        return null;
-      }
-      const queryArg = anchorEl ? { surface: targetSurface || 'auto', anchorEl } : targetSurface || 'auto';
-      const bounds = surfaceGeometry.getSurfaceBounds(queryArg);
-      if (bounds && dlg.style) {
-        dlg.setAttribute('data-addon-host-modal-surface', bounds.surfaceId);
-        if (typeof bounds.source === 'string' && bounds.source) {
-          dlg.setAttribute('data-addon-host-modal-surface-source', bounds.source);
-        }
-        dlg.setAttribute('data-addon-host-modal-surface-matched', bounds.matched ? 'true' : 'false');
-        if (bounds.viewport && bounds.viewport.width > 0 && bounds.viewport.height > 0) {
-          dlg.style.position = 'fixed';
-          dlg.style.inset = '';
-          dlg.style.left = `${bounds.insetLeft}px`;
-          dlg.style.top = `${bounds.insetTop}px`;
-          dlg.style.right = `${bounds.insetRight}px`;
-          dlg.style.bottom = `${bounds.insetBottom}px`;
-          dlg.style.margin = 'auto';
-          dlg.style.maxWidth = `${Math.max(120, Math.floor(bounds.width - 24))}px`;
-          dlg.style.maxHeight = `${Math.max(120, Math.floor(bounds.height - 24))}px`;
-        }
-      }
-      return bounds;
-    };
-
-    const entry = {
-      id: `modal-${++seq}`,
-      kind: 'modal',
-      pluginId: pluginMeta.pluginId,
-      slotId,
-      el: dlg,
-      bodyEl,
-      shadowRoot,
-      prevFocus,
-      surfaceTarget: requestedSurface,
-      anchorEl: opts.anchorEl && typeof opts.anchorEl === 'object' ? opts.anchorEl : null,
-      onResizeCleanup: null,
-      ignoreOutsideClickEls: Array.isArray(opts.ignoreOutsideClickEls) ? opts.ignoreOutsideClickEls : [],
-      onClose: opts.onClose || null,
-    };
-
-    if (requestedSurface && surfaceGeometry) {
-      applySurfaceBounds(requestedSurface, entry.anchorEl);
-      if (win && typeof win.addEventListener === 'function') {
-        const handleResize = () => {
-          if (entry.closing || stackIndexOf(entry) === -1) return;
-          applySurfaceBounds(entry.surfaceTarget, entry.anchorEl);
-        };
-        win.addEventListener('resize', handleResize);
-        entry.onResizeCleanup = () => {
-          if (typeof win.removeEventListener === 'function') {
-            win.removeEventListener('resize', handleResize);
-          }
-        };
-      }
-    }
-
-    if (typeof dlg.addEventListener === 'function') {
-      dlg.addEventListener('cancel', (ev) => {
-        if (ev && ev.cancelable && typeof ev.preventDefault === 'function') {
-          ev.preventDefault();
-        }
-        closeTop();
-      });
-      // R-6b: Sync stack if <dialog> is closed programmatically or via <form method="dialog">
-      dlg.addEventListener('close', () => {
-        closeEntry(entry);
-      });
-    }
-
-    _ArrayPush(stack, entry);
-    if (typeof dlg.showModal === 'function') {
-      try {
-        dlg.showModal();
-      } catch (_e) {}
-    }
-    notifyPortalState(prevCount, stack.length);
-
-    return Object.freeze({
-      id: entry.id,
-      element: dlg,
-      bodyEl,
-      close: () => closeEntry(entry),
-      reposition: (nextSurface) => {
-        if (entry.closing || stackIndexOf(entry) === -1) return null;
-        if (typeof nextSurface === 'string' && nextSurface.trim()) {
-          entry.surfaceTarget = nextSurface.trim();
-        } else if (nextSurface && typeof nextSurface === 'object') {
-          if (typeof nextSurface.surface === 'string' && nextSurface.surface.trim()) {
-            entry.surfaceTarget = nextSurface.surface.trim();
-          }
-          if (nextSurface.anchorEl !== undefined) {
-            entry.anchorEl = nextSurface.anchorEl && typeof nextSurface.anchorEl === 'object' ? nextSurface.anchorEl : null;
-          }
-        } else if (!entry.surfaceTarget) {
-          entry.surfaceTarget = 'auto';
-        }
-        return applySurfaceBounds(entry.surfaceTarget, entry.anchorEl);
-      },
-    });
-  }
-
-  function openPopover(pluginMeta, slotId, opts = {}) {
-    const slotDef = findSlotDef(pluginMeta, slotId);
-    if (!slotDef) {
-      throw new Error(`ERR_UNDECLARED_SLOT:${pluginMeta.pluginId}:${slotId}`);
-    }
-    if (slotDef.slot !== 'overlay' && slotDef.slot !== 'modal') {
-      throw new Error(`ERR_INVALID_POPOVER_SLOT_KIND:${slotDef.slot}`);
-    }
-
-    ensureGlobalListeners();
-    const prevCount = stack.length;
-    const prevFocus = doc.activeElement || null;
-    const pop = doc.createElement('div');
-    pop.setAttribute('popover', 'manual');
-    pop.setAttribute('data-addon-host-popover', '1');
-    pop.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
-    pop.setAttribute('data-addon-host-slot', slotId);
-    pop.setAttribute('role', 'dialog');
-    pop.setAttribute('translate', 'no');
-    pop.setAttribute('data-addon-host-no-translate', 'true');
-    for (let i = 0; i < extraNoTranslateAttributes.length; i++) {
-      pop.setAttribute(extraNoTranslateAttributes[i], 'true');
-    }
-    if (pop.style) {
-      pop.style.zIndex = String(2147483000 + stack.length + 1);
-    }
-
-    const useShadow = resolveUseShadow(pluginMeta, slotDef, opts);
-    const { bodyEl, shadowRoot } = createSurfaceBody(pop, pluginMeta, slotId, useShadow);
-
-    // R-2 + NB-4: Mount inside topmost non-closing connected modal <dialog> when active
-    let mountParent = doc.body || doc.documentElement;
-    for (let i = stack.length - 1; i >= 0; i--) {
-      if (stack[i].kind === 'modal' && !stack[i].closing && stack[i].el && stack[i].el.isConnected !== false) {
-        mountParent = stack[i].el;
-        break;
-      }
-    }
-    mountParent.appendChild(pop);
-
-    const entry = {
-      id: `popover-${++seq}`,
-      kind: 'popover',
-      pluginId: pluginMeta.pluginId,
-      slotId,
-      el: pop,
-      bodyEl,
-      shadowRoot,
-      prevFocus,
-      ignoreOutsideClickEls: Array.isArray(opts.ignoreOutsideClickEls) ? opts.ignoreOutsideClickEls : [],
-      onClose: opts.onClose || null,
-    };
-
-    if (typeof pop.addEventListener === 'function') {
-      // R-6b: Sync stack if popover is hidden externally via hidePopover()
-      pop.addEventListener('toggle', (ev) => {
-        if (ev && ev.newState === 'closed') {
-          closeEntry(entry);
-        }
-      });
-    }
-
-    _ArrayPush(stack, entry);
-    if (typeof pop.showPopover === 'function') {
-      try {
-        pop.showPopover();
-      } catch (_e) {}
-    }
-    notifyPortalState(prevCount, stack.length);
-
-    return Object.freeze({
-      id: entry.id,
-      element: pop,
-      bodyEl,
-      close: () => closeEntry(entry),
-    });
-  }
-
-  function disposePluginPortals(pluginId) {
-    const snapshot = [];
-    for (let i = 0; i < stack.length; i += 1) {
-      snapshot[snapshot.length] = stack[i];
-    }
-    for (let i = 0; i < snapshot.length; i += 1) {
-      const entry = snapshot[i];
-      if (entry && entry.pluginId === pluginId) {
-        closeEntry(entry);
-      }
-    }
-  }
-
-  return Object.freeze({
-    openModal,
-    openPopover,
-    closeTop,
-    disposePluginPortals,
-    getStackSize: () => stack.length,
-  });
-}
-
-module.exports = {
-  createModalPortal,
 };
 
   },
@@ -9330,7 +8819,6 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     // R3-BLK-03: Read every metadata/permission/opts property via own-property lookup only.
     const pluginId = getOwn(pluginMeta, 'pluginId');
     const trustLevel = getOwn(pluginMeta, 'trustLevel') || 'restricted';
-    const isV3 = !!(getOwn(pluginMeta, 'sourceSchemaVersion') === 3 || getOwn(pluginMeta, 'apiVersion') === 3);
     const perms = getOwn(pluginMeta, 'permissions');
     const svcPerms = getOwn(perms, 'services');
     const rawProvide = getOwn(svcPerms, 'provide');
@@ -9359,8 +8847,8 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     if (!nameCheck.ok) {
       throw new _Error(`${nameCheck.reason}:${serviceName}`);
     }
-    // Enforce manifest declaration on v3 manifests
-    if (isV3 && !declaredEntry) {
+    // Unconditionally enforce manifest declaration of provided services (v5.0.0 v3-only)
+    if (!declaredEntry) {
       throw new _Error(`ERR_SERVICE_NOT_DECLARED:${serviceName}`);
     }
     if (!impl || typeof impl !== 'object') {
@@ -9377,29 +8865,25 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     const optVisibility = getOwn(opts, 'visibility');
     const rawOptCallers = optVisibility === 'host-only' ? [] : getOwn(opts, 'allowedCallers');
     let allowedCallers;
-    if (declaredEntry) {
-      if (_ArrayIsArray(rawOptCallers)) {
-        let hasWildcard = false;
-        const allowedSet = new _Set();
-        for (let i = 0; i < manifestCallers.length; i += 1) {
-          if (manifestCallers[i] === '*') hasWildcard = true;
-          _SetAdd(allowedSet, manifestCallers[i]);
-        }
-        if (hasWildcard) {
-          allowedCallers = copyArrayPlain(rawOptCallers);
-        } else {
-          allowedCallers = [];
-          for (let i = 0; i < rawOptCallers.length; i += 1) {
-            if (!_ObjectHasOwn(rawOptCallers, i)) continue;
-            const c = rawOptCallers[i];
-            if (_SetHas(allowedSet, c)) pushSafe(allowedCallers, c);
-          }
-        }
+    if (_ArrayIsArray(rawOptCallers)) {
+      let hasWildcard = false;
+      const allowedSet = new _Set();
+      for (let i = 0; i < manifestCallers.length; i += 1) {
+        if (manifestCallers[i] === '*') hasWildcard = true;
+        _SetAdd(allowedSet, manifestCallers[i]);
+      }
+      if (hasWildcard) {
+        allowedCallers = copyArrayPlain(rawOptCallers);
       } else {
-        allowedCallers = manifestCallers;
+        allowedCallers = [];
+        for (let i = 0; i < rawOptCallers.length; i += 1) {
+          if (!_ObjectHasOwn(rawOptCallers, i)) continue;
+          const c = rawOptCallers[i];
+          if (_SetHas(allowedSet, c)) pushSafe(allowedCallers, c);
+        }
       }
     } else {
-      allowedCallers = _ArrayIsArray(rawOptCallers) ? copyArrayPlain(rawOptCallers) : [];
+      allowedCallers = manifestCallers;
     }
 
     const record = _ObjectCreate(null);
@@ -9793,9 +9277,10 @@ const _NumberIsFinite = Number.isFinite;
 const _Error = Error;
 const _JSONStringify = JSON.stringify;
 const _JSONParse = JSON.parse;
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
-const _TextEncoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
-const _TextEncoderEncode = _TextEncoder ? Function.prototype.call.bind(TextEncoder.prototype.encode) : null;
+const _TextEncoder = new TextEncoder();
+const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
+const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
@@ -9836,32 +9321,9 @@ function makeStorageRecord(v, exp) {
   return rec;
 }
 
-function fallbackUtf8ByteLength(str) {
-  let bytes = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    const code = _StringCharCodeAt(str, i);
-    if (code <= 0x7f) {
-      bytes += 1;
-    } else if (code <= 0x7ff) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-      const next = _StringCharCodeAt(str, i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
 function utf8ByteLength(str) {
   if (typeof str !== 'string' || str.length === 0) return 0;
-  return _TextEncoder && _TextEncoderEncode ? _TextEncoderEncode(_TextEncoder, str).length : fallbackUtf8ByteLength(str);
+  return _getTypedArrayLength(_TextEncoderEncode(_TextEncoder, str));
 }
 
 function serializeLiveBucketMap(map, now) {
@@ -13070,9 +12532,7 @@ function cloneAndFreezeSecretsResult(res) {
     }
   } else {
     defineSafeDataProp(out, 'ok', false);
-  }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
+    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SECRETS_OPERATION_FAILED' })));
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -13080,8 +12540,34 @@ function cloneAndFreezeSecretsResult(res) {
 
 // NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
 const v3EscapeStack = [];
+const v3ActiveModals = [];
 let v3OverlaySeq = 0;
 let v3NetReqSeq = 0;
+
+function removeFromArraySafe(list, item) {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i] === item) {
+      for (let j = i; j < list.length - 1; j += 1) {
+        defineSafeDataProp(list, j, list[j + 1]);
+      }
+      list.length -= 1;
+      return true;
+    }
+  }
+  return false;
+}
+
+function findActiveModalHostForPopup(targetDoc, ownerPluginId) {
+  for (let i = v3ActiveModals.length - 1; i >= 0; i -= 1) {
+    const entry = v3ActiveModals[i];
+    if (!entry || entry.closing) continue;
+    if (entry.doc !== targetDoc || entry.pluginId !== ownerPluginId) continue;
+    if (entry.el && entry.el.isConnected !== false) {
+      return entry;
+    }
+  }
+  return null;
+}
 
 function attachNonEnumerableMethod(target, name, fn) {
   const desc = _ObjectCreate(null);
@@ -13090,6 +12576,10 @@ function attachNonEnumerableMethod(target, name, fn) {
   desc.configurable = true;
   desc.writable = true;
   _ObjectDefineProperty(target, name, desc);
+}
+
+function makeLocalDiag(code) {
+  return deepFreezeDiagnostic(normalizeHostDiagnostic({ code }));
 }
 
 function decorateNetResponse(res) {
@@ -13104,15 +12594,6 @@ function decorateNetResponse(res) {
     } else {
       defineSafeDataProp(out, k, v);
     }
-  }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    const rawStatus = getOwn(out, 'status');
-    const httpStatus = typeof rawStatus === 'number' && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
-    defineSafeDataProp(
-      out,
-      'diagnostic',
-      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason'), httpStatus }))
-    );
   }
   shadowThenableOnResolvedValue(out);
   attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
@@ -13165,9 +12646,6 @@ function freezePortResult(res) {
       defineSafeDataProp(out, k, v);
     }
   }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') })));
-  }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
 }
@@ -13195,13 +12673,6 @@ function freezeUpdateResult(res, fallbackReason) {
     } else {
       defineSafeDataProp(out, k, v);
     }
-  }
-  if (getOwn(out, 'ok') === false && !getOwn(out, 'diagnostic')) {
-    defineSafeDataProp(
-      out,
-      'diagnostic',
-      deepFreezeDiagnostic(normalizeHostDiagnostic({ code: getOwn(out, 'reason') || fallbackReason }))
-    );
   }
   shadowThenableOnResolvedValue(out);
   return _ObjectFreeze(out);
@@ -13274,7 +12745,7 @@ function createAddonContextV3({
   win,
   pluginMeta,
   surface = 'desktop',
-  hostVersion = '3.5.0',
+  hostVersion = '5.0.0',
   uiAnchors = {},
   hostBridge = null,
   extraNoTranslateAttributes = [],
@@ -13282,7 +12753,6 @@ function createAddonContextV3({
   slotManager,
   surfaceGeometry,
   placementEngine,
-  modalPortal,
   regionObserver,
   themeAndI18n,
   toastManager,
@@ -13490,6 +12960,8 @@ function createAddonContextV3({
     const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow({ mode: 'open' }) : shadowHost;
 
     let closed = false;
+    let modalEntry = null;
+    let parentModalEntry = null;
     let tracker = null;
     let outsideCleanup = null;
     let escCleanup = null;
@@ -13509,6 +12981,25 @@ function createAddonContextV3({
     const close = () => {
       if (closed) return false;
       closed = true;
+      if (modalEntry) {
+        modalEntry.closing = true;
+        removeFromArraySafe(v3ActiveModals, modalEntry);
+        const childClosers = [];
+        for (let i = 0; i < modalEntry.children.length; i += 1) {
+          pushSafe(childClosers, modalEntry.children[i]);
+        }
+        modalEntry.children.length = 0;
+        for (let i = childClosers.length - 1; i >= 0; i -= 1) {
+          try {
+            childClosers[i]();
+          } catch (_e) {}
+        }
+        modalEntry = null;
+      }
+      if (parentModalEntry) {
+        removeFromArraySafe(parentModalEntry.children, close);
+        parentModalEntry = null;
+      }
       _SetDelete(activeOverlays, close);
       removeFromEscapeStack(close);
       notifyPortalClaim(false);
@@ -13592,9 +13083,23 @@ function createAddonContextV3({
       });
     }
 
-    const parent = doc.body || doc.documentElement;
+    if (kind === 'popup') {
+      parentModalEntry = findActiveModalHostForPopup(doc, pluginId);
+    }
+    const parent = (parentModalEntry && parentModalEntry.el) || doc.body || doc.documentElement;
     if (parent && typeof parent.appendChild === 'function') {
       parent.appendChild(el);
+    }
+    if (isModal) {
+      modalEntry = _ObjectCreate(null);
+      modalEntry.doc = doc;
+      modalEntry.pluginId = pluginId;
+      modalEntry.el = el;
+      modalEntry.closing = false;
+      modalEntry.children = [];
+      pushSafe(v3ActiveModals, modalEntry);
+    } else if (parentModalEntry) {
+      pushSafe(parentModalEntry.children, close);
     }
 
     if (isModal && typeof el.showModal === 'function') {
@@ -13790,7 +13295,7 @@ function createAddonContextV3({
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
     surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
-    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '3.5.0',
+    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0',
     get layoutMode() {
       return detectLayoutMode(win);
     },
@@ -14194,7 +13699,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '4.1.0';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0';
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -14212,6 +13717,7 @@ function createAddonContextV3({
               latestVersion: pluginVersion,
               updateAvailable: false,
               reason: 'ERR_UPDATE_STATUS_FAILED',
+              diagnostic: makeLocalDiag('ERR_UPDATE_STATUS_FAILED'),
             },
             'ERR_UPDATE_STATUS_FAILED'
           );
@@ -14252,6 +13758,7 @@ function createAddonContextV3({
               pluginId,
               updateAvailable: false,
               reason: 'ERR_UPDATE_CHECK_FAILED',
+              diagnostic: makeLocalDiag('ERR_UPDATE_CHECK_FAILED'),
             },
             'ERR_UPDATE_CHECK_FAILED'
           );
@@ -14265,6 +13772,7 @@ function createAddonContextV3({
             pluginId,
             updateAvailable: false,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
+            diagnostic: makeLocalDiag('ERR_UPDATE_DESKTOP_ONLY'),
           },
           'ERR_UPDATE_DESKTOP_ONLY'
         )
@@ -14281,6 +13789,7 @@ function createAddonContextV3({
               applied: false,
               pluginId,
               reason: 'ERR_UPDATE_USER_GESTURE_REQUIRED',
+              diagnostic: makeLocalDiag('ERR_UPDATE_USER_GESTURE_REQUIRED'),
             },
             'ERR_UPDATE_USER_GESTURE_REQUIRED'
           )
@@ -14298,6 +13807,7 @@ function createAddonContextV3({
               applied: false,
               pluginId,
               reason: 'ERR_PLUGIN_UPDATE_FAILED',
+              diagnostic: makeLocalDiag('ERR_PLUGIN_UPDATE_FAILED'),
             },
             'ERR_PLUGIN_UPDATE_FAILED'
           );
@@ -14311,6 +13821,7 @@ function createAddonContextV3({
             applied: false,
             pluginId,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
+            diagnostic: makeLocalDiag('ERR_UPDATE_DESKTOP_ONLY'),
           },
           'ERR_UPDATE_DESKTOP_ONLY'
         )
@@ -14380,11 +13891,24 @@ function createAddonContextV3({
           const rawSignal = getOwn(rawInit, 'signal');
           const reqSignal = rawSignal && typeof rawSignal === 'object' ? rawSignal : null;
           if (reqSignal && reqSignal.aborted) {
-            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
+            return makeResolvedPromise(
+              decorateNetResponse({
+                ok: false,
+                reason: 'ERR_NET_ABORTED',
+                aborted: true,
+                diagnostic: makeLocalDiag('ERR_NET_ABORTED'),
+              })
+            );
           }
           const rawSecretHeaders = getOwn(rawInit, 'secretHeaders');
           if (!hasSecretsCapability && rawSecretHeaders !== undefined && rawSecretHeaders !== null) {
-            return makeResolvedPromise(decorateNetResponse({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              decorateNetResponse({
+                ok: false,
+                reason: 'ERR_SECRETS_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_SECRETS_NOT_DECLARED'),
+              })
+            );
           }
           v3NetReqSeq += 1;
           const requestId = `${pluginId}:${v3NetReqSeq}:${_DateNow()}`;
@@ -14421,7 +13945,7 @@ function createAddonContextV3({
                     observeAsyncValue(hostBridge.abortNetFetch(requestId), undefined, () => undefined);
                   } catch (_e) {}
                 }
-                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true, diagnostic: makeLocalDiag('ERR_NET_ABORTED') });
               };
               if (typeof reqSignal.addEventListener === 'function') {
                 reqSignal.addEventListener('abort', onAbort, { once: true });
@@ -14443,13 +13967,34 @@ function createAddonContextV3({
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: '',
+                reason: 'ERR_PORT_TARGET_INVALID',
+                diagnostic: makeLocalDiag('ERR_PORT_TARGET_INVALID'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.resolveNetPort !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           return safeResolveAndThen(hostBridge.resolveNetPort(pluginId, cleanTarget), (res) => freezePortResult(res));
         },
@@ -14457,16 +14002,44 @@ function createAddonContextV3({
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!hasDesktopLoopback) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY',
+                diagnostic: makeLocalDiag('ERR_PORT_MUTATION_DESKTOP_ONLY'),
+              })
+            );
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: '', reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: '',
+                reason: 'ERR_PORT_TARGET_INVALID',
+                diagnostic: makeLocalDiag('ERR_PORT_TARGET_INVALID'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.allocateNetPort !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           const rawOpts = options && typeof options === 'object' ? options : {};
           return safeResolveAndThen(
@@ -14478,26 +14051,72 @@ function createAddonContextV3({
           assertActive();
           const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                released: false,
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!hasDesktopLoopback) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                released: false,
+                reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY',
+                diagnostic: makeLocalDiag('ERR_PORT_MUTATION_DESKTOP_ONLY'),
+              })
+            );
           }
           if (!cleanTarget) {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: '', released: false, reason: 'ERR_PORT_TARGET_INVALID' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: '',
+                released: false,
+                reason: 'ERR_PORT_TARGET_INVALID',
+                diagnostic: makeLocalDiag('ERR_PORT_TARGET_INVALID'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.releaseNetPort !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, target: cleanTarget, released: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                target: cleanTarget,
+                released: false,
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           return safeResolveAndThen(hostBridge.releaseNetPort(pluginId, cleanTarget), (res) => freezePortResult(res));
         },
         listPorts() {
           assertActive();
           if (!hasDesktopLoopback && !hasRemoteLoopbackViaBridge) {
-            return makeResolvedPromise(freezePortResult({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                ports: _ObjectFreeze([]),
+                reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
+              })
+            );
           }
           if (!hostBridge || typeof hostBridge.listNetPorts !== 'function') {
-            return makeResolvedPromise(freezePortResult({ ok: false, ports: _ObjectFreeze([]), reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }));
+            return makeResolvedPromise(
+              freezePortResult({
+                ok: false,
+                ports: _ObjectFreeze([]),
+                reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
+                diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
+              })
+            );
           }
           return safeResolveAndThen(hostBridge.listNetPorts(pluginId), (res) => freezePortResult(res));
         },
@@ -14729,133 +14348,6 @@ function createAddonContextV3({
 
 module.exports = {
   createAddonContextV3,
-};
-
-  },
-  "./v2-compat-adapter.js": function(module, exports, require) {
-'use strict';
-
-/**
- * 1-Major Backward-Compatibility Adapter (`createV2CompatAdapter(v3, legacy)`) — v3.0.0.
- *
- * Preserves 100% of the v2.x flat 21-method `addonHost` API contract for existing
- * AddonManifest v1/v2 plugins throughout `v3.x` (planned removal: `v4.0.0`), while
- * delegating shared primitives directly to `AddonContextV3`.
- */
-
-const _ObjectFreeze = Object.freeze;
-const _ReflectApply = Reflect.apply;
-
-function createV2CompatAdapter(v3Context, legacy = {}) {
-  const {
-    hostProfileId = null,
-    hasSettingsBridge = false,
-    hasConfigBridge = false,
-    configScopes = _ObjectFreeze([]),
-    mountSlot,
-    unmountSlot,
-    openModal,
-    openPopover,
-    observeRegion,
-    registerSettingsTab,
-    isElementInsideIgnored,
-    getSettings,
-    onSettingsChange,
-    saveSettings,
-    readConfigScope,
-    writeConfigScope,
-  } = legacy;
-
-  return _ObjectFreeze({
-    pluginId: v3Context.meta.pluginId,
-    version: v3Context.meta.version,
-    trustLevel: v3Context.meta.trustLevel,
-    hostProfileId,
-    schemaVersion: 2,
-    sourceSchemaVersion: v3Context.meta.sourceSchemaVersion,
-    hasSettingsBridge,
-    hasConfigBridge,
-    configScopes,
-    // Opt-in bridge allowing v2 plugins to adopt v3 APIs incrementally during migration
-    v3: v3Context,
-
-    mountSlot(slotId, opts) {
-      return mountSlot(slotId, opts);
-    },
-    unmountSlot(slotId) {
-      return unmountSlot(slotId);
-    },
-    injectStyle(styleId, cssText, opts) {
-      return v3Context.ui.injectStyle(styleId, cssText, opts);
-    },
-    removeStyle(styleId) {
-      return v3Context.ui.removeStyle(styleId);
-    },
-    openModal(slotId, opts) {
-      return openModal(slotId, opts);
-    },
-    openPopover(slotId, opts) {
-      return openPopover(slotId, opts);
-    },
-    getSurfaceBounds(surfaceIdOrOpts) {
-      return v3Context.ui.getSurfaceBounds(surfaceIdOrOpts);
-    },
-    getActiveSurface() {
-      return v3Context.ui.getActiveSurface();
-    },
-    listSurfaces() {
-      return v3Context.ui.listSurfaces();
-    },
-    observeRegion(selector, callback, opts) {
-      return observeRegion(selector, callback, opts);
-    },
-    registerSettingsTab(tabId, opts) {
-      return registerSettingsTab(tabId, opts);
-    },
-    registerAction(actionId, spec) {
-      return v3Context.ui.registerCommand(actionId, spec);
-    },
-    listActions() {
-      return v3Context.ui.listCommands();
-    },
-    invokeAction() {
-      return _ReflectApply(v3Context.ui.invokeCommand, v3Context.ui, arguments);
-    },
-    isElementInsideIgnored(nodeOrEvent, opts) {
-      return isElementInsideIgnored(nodeOrEvent, opts);
-    },
-    getSettings() {
-      return getSettings();
-    },
-    onSettingsChange(callback) {
-      return onSettingsChange(callback);
-    },
-    saveSettings(nextData) {
-      return saveSettings(nextData);
-    },
-    readConfigScope(scopeId) {
-      return readConfigScope(scopeId);
-    },
-    writeConfigScope(scopeId, nextDataOrRawJson, opts) {
-      return writeConfigScope(scopeId, nextDataOrRawJson, opts);
-    },
-    addManagedListener(target, type, listener, opts) {
-      return v3Context.lifecycle.addManagedListener(target, type, listener, opts);
-    },
-    runSafe(fn) {
-      return v3Context.lifecycle.runSafe(fn);
-    },
-    onDispose(fn) {
-      return v3Context.lifecycle.onDispose(fn);
-    },
-    dispose() {
-      return v3Context.lifecycle.dispose();
-    },
-  });
-}
-
-module.exports = {
-  createV2CompatAdapter,
 };
 
   },
@@ -15266,12 +14758,12 @@ module.exports = {
 'use strict';
 
 /**
- * Isolated World 998 Renderer Kernel (v2.0.0 — T-A Option A1 + T-B Option B2).
+ * Isolated World 998 Renderer Kernel (v5.0.0 — AddonManifest.v3 only).
  *
  * - Claims `window.__addonHostBootstrap.claim(cfg.claimNonce)` ONCE per document generation.
- * - Composes modular `ignore-guard`, `style-manager`, `slot-manager`, `modal-portal`,
- *   `region-observer`, and `settings-tab-coordinator`.
- * - Provides each plugin an isolated, capability-scoped `addonHost` API handle with
+ * - Composes modular `ignore-guard`, `style-manager`, `slot-manager`, `surface-geometry`,
+ *   `placement-engine`, `region-observer`, `settings-tab-coordinator`, and `context-v3`.
+ * - Provides each plugin an isolated, capability-scoped `AddonContextV3` handle with
  *   deterministic `dispose()` cleanup.
  */
 
@@ -15280,7 +14772,6 @@ const { createStyleManager } = require('./style-manager');
 const { createSlotManager } = require('./slot-manager');
 const { createSurfaceGeometry } = require('./surface-geometry');
 const { createPlacementEngine } = require('./placement-engine');
-const { createModalPortal } = require('./modal-portal');
 const { createRegionObserver } = require('./region-observer');
 const { createSettingsTabCoordinator } = require('./settings-tab-coordinator');
 const { createThemeAndI18n } = require('./theme-i18n');
@@ -15292,7 +14783,6 @@ const { createStatusItemRegistry } = require('./status-item-registry');
 const { createSectionActionRegistry } = require('./section-action-registry');
 const { createSettingsPageCoordinator } = require('./settings-page-coordinator');
 const { createAddonContextV3 } = require('./context-v3');
-const { createV2CompatAdapter } = require('./v2-compat-adapter');
 const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -15523,8 +15013,8 @@ function parseCommandShortcut(shortcut) {
 }
 
 /**
- * Creates the Isolated World 998 renderer kernel hosting UI portals, Shadow DOM isolation,
- * AddonContextV3/v2 adapters, event/service buses, and host settings UI.
+ * Creates the Isolated World 998 renderer kernel hosting UI overlays, Shadow DOM isolation,
+ * `AddonContextV3`, event/service buses, and host settings UI.
  *
  * @param {Document} [doc=globalThis.document]
  * @param {Window & typeof globalThis} [win=globalThis.window || globalThis]
@@ -15534,7 +15024,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let booted = false;
   let docGenId = 0;
   let hostProfileId = null;
-  let hostVersion = '3.5.0';
+  let hostVersion = '5.0.0';
   let hostSurface = 'desktop';
   let hostToken = null;
   let hostBridge = null;
@@ -15545,7 +15035,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let slotManager = null;
   let surfaceGeometry = null;
   let placementEngine = null;
-  let modalPortal = null;
   let regionObserver = null;
   let settingsTabs = null;
   let themeAndI18n = null;
@@ -15684,12 +15173,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         } catch (_e) {}
       }
     };
-    modalPortal = createModalPortal(doc, win, {
-      extraNoTranslateAttributes,
-      styleManager,
-      surfaceGeometry,
-      onPortalClaimChange,
-    });
     regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
     settingsTabs = createSettingsTabCoordinator();
     themeAndI18n = createThemeAndI18n(doc, win, {
@@ -15827,7 +15310,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       if (slotManager) slotManager.disposePluginSlots(pluginId);
       if (styleManager) styleManager.disposePluginStyles(pluginId);
-      if (modalPortal) modalPortal.disposePluginPortals(pluginId);
       if (regionObserver) regionObserver.disposePluginObservers(pluginId);
       if (settingsTabs) settingsTabs.disposePluginTabs(pluginId);
       if (toastManager) toastManager.disposePlugin(pluginId);
@@ -16045,48 +15527,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return _ReflectApply(a.run, undefined, args);
     };
 
-    function cloneWithMissingDiagnostics(res, includeHostRefresh = false) {
-      const needsDiag = res.ok === false && (!_ObjectHasOwn(res, 'diagnostic') || !res.diagnostic);
-      const needsRefreshDiag =
-        includeHostRefresh &&
-        res.ok === false &&
-        res.hostRefreshed === false &&
-        typeof res.hostRefreshReason === 'string' &&
-        res.hostRefreshReason.length > 0 &&
-        (!_ObjectHasOwn(res, 'hostRefreshDiagnostic') || !res.hostRefreshDiagnostic);
-      if (!needsDiag && !needsRefreshDiag) {
-        return deepFreezeClone(res);
-      }
-      const enriched = {};
-      const keys = _ObjectKeys(res);
-      for (let i = 0; i < keys.length; i += 1) {
-        const k = keys[i];
-        const desc = _ObjectCreate(null);
-        desc.value = res[k];
-        desc.enumerable = true;
-        desc.writable = true;
-        desc.configurable = true;
-        _ObjectDefineProperty(enriched, k, desc);
-      }
-      if (needsDiag) {
-        const diagDesc = _ObjectCreate(null);
-        diagDesc.value = normalizeHostDiagnostic({ code: res.reason || res.hostRefreshReason });
-        diagDesc.enumerable = true;
-        diagDesc.writable = true;
-        diagDesc.configurable = true;
-        _ObjectDefineProperty(enriched, 'diagnostic', diagDesc);
-      }
-      if (needsRefreshDiag) {
-        const refDesc = _ObjectCreate(null);
-        refDesc.value = normalizeHostDiagnostic({ code: res.hostRefreshReason });
-        refDesc.enumerable = true;
-        refDesc.writable = true;
-        refDesc.configurable = true;
-        _ObjectDefineProperty(enriched, 'hostRefreshDiagnostic', refDesc);
-      }
-      return deepFreezeClone(enriched);
-    }
-
     const readConfigScope = (scopeId) => {
       assertActive();
       if (!hasConfigBridge) {
@@ -16104,7 +15544,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.readConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -16174,7 +15614,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -16209,7 +15649,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.refreshConfigScope(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res, true);
+          return deepFreezeClone(res);
         }
         const diag = deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_REQUEST_FAILED' }));
         return _ObjectFreeze(
@@ -16259,7 +15699,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.invokeConfigAction(pluginId, scopeId, actionId, cleanPayload), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -16300,7 +15740,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (guard.err) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -16331,7 +15771,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
         if (res && typeof res === 'object') {
-          return cloneWithMissingDiagnostics(res);
+          return deepFreezeClone(res);
         }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
@@ -16539,17 +15979,27 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           const frozen = deepFreezeClone(res.snapshot);
           return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
         }
-        const reason = res?.reason || 'ERR_SETTINGS_SAVE_FAILED';
-        const diag =
-          res && res.diagnostic && typeof res.diagnostic === 'object'
-            ? deepFreezeDiagnostic(res.diagnostic)
-            : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: reason }));
+        if (res && typeof res === 'object') {
+          const reason = _ObjectHasOwn(res, 'reason') && res.reason ? res.reason : 'ERR_SETTINGS_SAVE_FAILED';
+          const diag =
+            _ObjectHasOwn(res, 'diagnostic') && res.diagnostic && typeof res.diagnostic === 'object'
+              ? deepFreezeDiagnostic(res.diagnostic)
+              : null;
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({
+              ok: false,
+              reason,
+              snapshot: null,
+              diagnostic: diag,
+            })
+          );
+        }
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
-            reason,
+            reason: 'ERR_SETTINGS_SAVE_FAILED',
             snapshot: null,
-            diagnostic: diag,
+            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SETTINGS_SAVE_FAILED' })),
           })
         );
       });
@@ -16568,7 +16018,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       slotManager,
       surfaceGeometry,
       placementEngine,
-      modalPortal,
       regionObserver,
       themeAndI18n,
       toastManager,
@@ -16606,50 +16055,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 
-    if (pluginMeta.sourceSchemaVersion === 3 || pluginMeta.apiVersion === 3) {
-      return v3Context;
-    }
-
-    const handle = createV2CompatAdapter(v3Context, {
-      hostProfileId,
-      hasSettingsBridge,
-      hasConfigBridge,
-      configScopes: frozenConfigScopes,
-      mountSlot(slotId, opts) {
-        assertActive();
-        return slotManager.mountSlot(pluginMeta, slotId, opts);
-      },
-      unmountSlot(slotId) {
-        assertActive();
-        return slotManager.unmountSlot(pluginId, slotId);
-      },
-      openModal(slotId, opts) {
-        assertActive();
-        return modalPortal.openModal(pluginMeta, slotId, opts);
-      },
-      openPopover(slotId, opts) {
-        assertActive();
-        return modalPortal.openPopover(pluginMeta, slotId, opts);
-      },
-      observeRegion(selector, callback, opts) {
-        assertActive();
-        return regionObserver.observeRegion(pluginId, selector, callback, opts);
-      },
-      registerSettingsTab(tabId, opts) {
-        assertActive();
-        return settingsTabs.registerSettingsTab(pluginId, tabId, opts);
-      },
-      isElementInsideIgnored: isIgnoredFn,
-      getSettings: getSettingsFn,
-      onSettingsChange: onSettingsChangeFn,
-      saveSettings: saveSettingsFn,
-      readConfigScope,
-      writeConfigScope,
-      refreshConfigScope,
-      invokeConfigAction,
-    });
-
-    return handle;
+    return v3Context;
   }
 
   function stagePluginHandle(pluginMeta, token, initialSettingsSnapshot = null, initialStorageSnapshot = null) {

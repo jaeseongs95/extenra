@@ -1,24 +1,18 @@
 'use strict';
 
 /**
- * Deterministic Zero-Dependency Runtime Builder & AST Verifier (F4 / D-R4-5).
+ * Deterministic Zero-Dependency Runtime Builder & AST Verifier (v5.0.0 — AddonManifest.v3 only).
  *
- * Uses ONLY existing dependencies (`ajv`, `acorn`, Node built-ins — ZERO new npm deps):
- * 1. Compiles `addon-manifest.v1.schema.json` and `addon-manifest.v2.schema.json` using
- *    separate `new Ajv(...)` instances into `src/core/generated/validate-v{1,2}.cjs`.
- * 2. Localizes `fast-deep-equal/index.js` wrapped as `exports.default = equal;` into
- *    `src/core/generated/runtime/equal.cjs` and `ajv/dist/runtime/ucs2length.js` into
- *    `src/core/generated/runtime/ucs2length.cjs`.
- * 3. Packages complete 0-dep `dist/runtime/` (core, generated validators, schemas,
+ * Uses ONLY `acorn` and Node built-ins:
+ * 1. Packages complete 0-dep `dist/runtime/` (core, `addon-manifest.v3.schema.json`,
  *    node-fs-port, config-reader, shared/main runtime, single self-contained
  *    `preload/preload-bridge.cjs`, and single self-contained World 998
  *    `renderer/kernel-bundle.cjs`) with LF line endings and deterministic `build-manifest.json`.
- * 4. Runs full `acorn` AST 0-dep verification across ALL `.js`/`.cjs` files in `dist/runtime/`
- *    and `src/core/generated/` (blocking external `node_modules`, absolute paths, dynamic
- *    `require(expr)`, `import()`, `createRequire`, `process.dlopen`; enforcing ONLY
- *    `require('electron')` inside `preload-bridge.cjs`).
- * 5. `--check` mode rebuilds into `os.tmpdir()` and verifies byte-exact equality against
- *    committed `src/core/generated/` and `dist/runtime/`.
+ * 2. Runs full `acorn` AST 0-dep verification across ALL `.js`/`.cjs` files in `dist/runtime/`
+ *    (blocking external `node_modules`, absolute paths, dynamic `require(expr)`, `import()`,
+ *    `createRequire`, `process.dlopen`; enforcing ONLY `require('electron')` inside `preload-bridge.cjs`).
+ * 3. `--check` mode rebuilds into `os.tmpdir()` and verifies byte-exact equality against
+ *    committed `dist/runtime/`.
  */
 
 const fs = require('node:fs');
@@ -26,8 +20,6 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const moduleBuiltin = require('node:module');
-const Ajv = require('ajv');
-const standaloneCode = require('ajv/dist/standalone').default;
 const acorn = require('acorn');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -48,44 +40,6 @@ function sha256Hex(bufOrStr) {
 function writeFileLf(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, toLf(content), 'utf8');
-}
-
-/**
- * Compiles standalone Ajv v1/v2/v3 manifest validators and localized zero-dependency helpers into `targetGenDir`.
- *
- * @param {string} targetGenDir
- * @returns {void}
- */
-function buildGeneratedValidators(targetGenDir) {
-  const runtimeDir = path.join(targetGenDir, 'runtime');
-  fs.mkdirSync(runtimeDir, { recursive: true });
-
-  // Wrap fast-deep-equal (46-line 0-dep module) with exports.default = equal
-  const fdeSrc = toLf(fs.readFileSync(require.resolve('fast-deep-equal'), 'utf8'));
-  const equalWrapped = `'use strict';\n// Localized 0-dep fast-deep-equal wrapper for ajv standalone runtime\nconst _m = { exports: {} };\n(function(module, exports) {\n${fdeSrc}\n})(_m, _m.exports);\nexports.default = _m.exports;\n`;
-  writeFileLf(path.join(runtimeDir, 'equal.cjs'), equalWrapped);
-
-  // Localize ucs2length (0-dep helper)
-  const ucsSrc = toLf(fs.readFileSync(require.resolve('ajv/dist/runtime/ucs2length'), 'utf8'));
-  writeFileLf(path.join(runtimeDir, 'ucs2length.cjs'), ucsSrc);
-
-  const schemas = [
-    { version: 1, file: path.join(REPO_ROOT, 'schemas', 'addon-manifest.v1.schema.json'), out: 'validate-v1.cjs' },
-    { version: 2, file: path.join(REPO_ROOT, 'schemas', 'addon-manifest.v2.schema.json'), out: 'validate-v2.cjs' },
-    { version: 3, file: path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json'), out: 'validate-v3.cjs' },
-  ];
-
-  for (const spec of schemas) {
-    const schema = JSON.parse(fs.readFileSync(spec.file, 'utf8'));
-    // Separate Ajv instance per schema for deterministic output
-    const ajv = new Ajv({ allErrors: true, strict: true, code: { source: true } });
-    const validate = ajv.compile(schema);
-    let code = standaloneCode(ajv, validate);
-    code = code
-      .replace(/require\(["']ajv\/dist\/runtime\/equal["']\)/g, 'require("./runtime/equal.cjs")')
-      .replace(/require\(["']ajv\/dist\/runtime\/ucs2length["']\)/g, 'require("./runtime/ucs2length.cjs")');
-    writeFileLf(path.join(targetGenDir, spec.out), code);
-  }
 }
 
 /**
@@ -111,7 +65,6 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
     { id: './slot-manager.js', abs: path.join(rendererDir, 'slot-manager.js') },
     { id: './surface-geometry.js', abs: path.join(rendererDir, 'surface-geometry.js') },
     { id: './placement-engine.js', abs: path.join(rendererDir, 'placement-engine.js') },
-    { id: './modal-portal.js', abs: path.join(rendererDir, 'modal-portal.js') },
     { id: './region-observer.js', abs: path.join(rendererDir, 'region-observer.js') },
     { id: './settings-tab-coordinator.js', abs: path.join(rendererDir, 'settings-tab-coordinator.js') },
     { id: './theme-i18n.js', abs: path.join(rendererDir, 'theme-i18n.js') },
@@ -126,7 +79,6 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
     { id: './section-action-registry.js', abs: path.join(rendererDir, 'section-action-registry.js') },
     { id: './settings-page-coordinator.js', abs: path.join(rendererDir, 'settings-page-coordinator.js') },
     { id: './context-v3.js', abs: path.join(rendererDir, 'context-v3.js') },
-    { id: './v2-compat-adapter.js', abs: path.join(rendererDir, 'v2-compat-adapter.js') },
     { id: './host-bridge-port.js', abs: path.join(rendererDir, 'host-bridge-port.js') },
     { id: './host-settings-ui.js', abs: path.join(rendererDir, 'host-settings-ui.js') },
     { id: './kernel.js', abs: path.join(rendererDir, 'kernel.js') },
@@ -199,13 +151,11 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
   fs.rmSync(targetDistDir, { recursive: true, force: true });
   fs.mkdirSync(targetDistDir, { recursive: true });
 
-  // 1. Copy schemas (needed by manifest-validator.js relative require '../../schemas/...')
-  for (const name of ['addon-manifest.v1.schema.json', 'addon-manifest.v2.schema.json', 'addon-manifest.v3.schema.json']) {
-    writeFileLf(
-      path.join(targetDistDir, 'schemas', name),
-      fs.readFileSync(path.join(REPO_ROOT, 'schemas', name), 'utf8')
-    );
-  }
+  // 1. Copy AddonManifest.v3 schema (needed by manifest-validator.js relative require '../../schemas/...')
+  writeFileLf(
+    path.join(targetDistDir, 'schemas', 'addon-manifest.v3.schema.json'),
+    fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json'), 'utf8')
+  );
 
   // 2. Copy pure src/core/*.js (including zero-dep json-schema-validator.js)
   copyTreeFiltered(path.join(REPO_ROOT, 'src', 'core'), path.join(targetDistDir, 'src', 'core'), (_p, name) =>
@@ -537,7 +487,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  buildGeneratedValidators,
   buildRendererKernelBundleSource,
   buildDistRuntime,
   scanAstZeroDepFile,

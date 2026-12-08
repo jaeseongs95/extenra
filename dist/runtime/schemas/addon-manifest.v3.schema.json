@@ -416,7 +416,9 @@
           "maximum": 262144
         },
         "rejectSecrets": {
-          "type": "boolean"
+          "type": "boolean",
+          "default": true,
+          "description": "Reject plaintext secret-like keys or values in settings files (default: true; set explicitly to false only for intentional opt-out)."
         }
       }
     },

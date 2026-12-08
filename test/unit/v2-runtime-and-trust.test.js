@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const { normalizeManifestToV2 } = require('../../src/core/manifest-normalizer');
+const { normalizeManifest } = require('../../src/core/manifest-normalizer');
 const { validateAddonManifest } = require('../../src/core/manifest-validator');
 const {
   snapshotPluginBundleInMemory,
@@ -83,26 +83,39 @@ function buildSyntheticAsar(asarPath, { version = '2.34.0', extraLines = [], anc
   return out;
 }
 
-test('TC-V2-001: normalizeManifestToV2 enforces v1 light-DOM default, v2 Shadow DOM default, and document-transform shadow:false', () => {
-  const v1 = normalizeManifestToV2({
-    schemaVersion: 1,
-    pluginId: 'legacy-bar',
-    displayName: 'Legacy Bar',
-    version: '1.0.0',
-    capabilities: ['renderer'],
-    entry: { rendererScript: 'r.js', mainHookScript: null },
-    uiSlots: [{ slot: 'status-bar', slotId: 'legacy.bar' }],
-    isolation: { noTranslate: true, i18nSelfManaged: true },
-  });
-  assert.equal(v1.schemaVersion, 2);
-  assert.equal(v1.sourceSchemaVersion, 1);
-  assert.equal(v1.uiSlots[0].shadow, false, 'v1 manifests default shadow: false');
+test('TC-V2-001: normalizeManifest rejects v1/v2 and enforces v3 Shadow DOM default & document-transform shadow:false', () => {
+  assert.throws(
+    () =>
+      normalizeManifest({
+        schemaVersion: 1,
+        pluginId: 'legacy-bar',
+        displayName: 'Legacy Bar',
+        version: '1.0.0',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'r.js', mainHookScript: null },
+        uiSlots: [{ slot: 'status-bar', slotId: 'legacy.bar' }],
+        isolation: { noTranslate: true, i18nSelfManaged: true },
+      }),
+    /ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION/
+  );
+  assert.throws(
+    () =>
+      normalizeManifest({
+        schemaVersion: 2,
+        pluginId: 'legacy-v2',
+        displayName: 'Legacy V2',
+        version: '2.0.0',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'r.js' },
+      }),
+    /ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION/
+  );
 
-  const v2 = normalizeManifestToV2({
-    schemaVersion: 2,
+  const v3 = normalizeManifest({
+    schemaVersion: 3,
     pluginId: 'modern-panel',
     displayName: 'Modern Panel',
-    version: '2.0.0',
+    version: '3.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
     entry: { rendererScript: 'r.js' },
@@ -112,19 +125,19 @@ test('TC-V2-001: normalizeManifestToV2 enforces v1 light-DOM default, v2 Shadow 
     ],
     isolation: { noTranslate: true, i18nSelfManaged: true },
   });
-  assert.equal(v2.schemaVersion, 2);
-  assert.equal(v2.sourceSchemaVersion, 2);
-  assert.equal(v2.uiSlots[0].shadow, true, 'v2 UI slots default shadow: true');
-  assert.equal(v2.uiSlots[1].shadow, false, 'document-transform MUST always force shadow: false');
+  assert.equal(v3.schemaVersion, 3);
+  assert.equal(v3.sourceSchemaVersion, 3);
+  assert.equal(v3.uiSlots[0].shadow, true, 'v3 UI slots default shadow: true');
+  assert.equal(v3.uiSlots[1].shadow, false, 'document-transform MUST always force shadow: false');
 
   const val = validateAddonManifest({
-    schemaVersion: 2,
-    pluginId: 'modern-v2-ui',
-    displayName: 'Modern V2 UI',
-    version: '2.0.0',
+    schemaVersion: 3,
+    pluginId: 'modern-v3-ui',
+    displayName: 'Modern V3 UI',
+    version: '3.0.0',
     capabilities: ['renderer'],
     entry: { rendererScript: 'r.js' },
-    uiSlots: [{ slot: 'overview-pane', slotId: 'modern-v2-ui.pane', anchor: 'overview-pane', shadow: true }],
+    uiSlots: [{ slot: 'overview-pane', slotId: 'modern-v3-ui.pane', anchor: 'overview-pane', shadow: true }],
     isolation: { noTranslate: true, i18nSelfManaged: true },
     loadOrder: 10,
   });
@@ -442,7 +455,7 @@ test('TC-V2-006: ElectronAddonStorePort performs zero addon-host-loader.js rewri
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'trusted-cli-addon',
         displayName: 'Trusted CLI Addon',
         version: '2.0.0',
@@ -576,22 +589,42 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   const makeEl = (tag) => {
     const attrs = {};
     return {
+      nodeType: 1,
       tagName: tag.toUpperCase(),
       style: {},
       children: [],
       setAttribute(k, v2) { attrs[k] = String(v2); },
       getAttribute(k) { return attrs[k] || null; },
-      appendChild(c) { c.parentNode = this; this.children.push(c); },
-      removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; },
+      removeAttribute(k) { delete attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      addEventListener() {},
+      removeEventListener() {},
+      focus() {},
+      remove() {
+        if (this.parentNode && typeof this.parentNode.removeChild === 'function') {
+          this.parentNode.removeChild(this);
+        }
+      },
+      attachShadow() {
+        const sr = makeEl('#shadow-root');
+        sr.host = this;
+        this.shadowRoot = sr;
+        return sr;
+      },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+      removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; },
     };
   };
   const mockDoc = {
     body,
     head: body,
+    documentElement: body,
     createElement: makeEl,
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
     addEventListener(t, fn) { docListeners[t] = fn; },
+    removeEventListener() {},
   };
-  const mockWin = { addEventListener() {} };
+  const mockWin = { addEventListener() {}, removeEventListener() {} };
   const kernel = createRendererKernel(mockDoc, mockWin);
   const hostToken = 'a'.repeat(48);
   assert.equal(kernel.boot({ docGenId: 1, hostToken }).ok, true);
@@ -600,18 +633,24 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
 
   const meta = {
     pluginId: 'p1',
-    version: '2.0.0',
+    version: '3.0.0',
     trustLevel: 'restricted',
     uiSlots: [
-      { slot: 'overlay', slotId: 'p1.pop', shadow: false },
-      { slot: 'status-bar', slotId: 'p1.bar', shadow: false },
+      { slot: 'overlay', slotId: 'p1.pop', shadow: true },
+      { slot: 'status-bar', slotId: 'p1.bar', shadow: true },
     ],
   };
   const handle = kernel.createPluginHandle(meta, hostToken);
-  assert.throws(() => handle.openPopover('p1.bar'), /ERR_INVALID_POPOVER_SLOT_KIND/);
   let popClosed = 0;
-  handle.openPopover('p1.pop', { onClose: () => { popClosed++; } });
-  // Clicking a sibling element carrying translate="no" MUST still dismiss popover (D-07)
+  handle.ui.openPopup({
+    title: 'Test Popup',
+    closeOnOutsideClick: true,
+    onClose: () => {
+      popClosed++;
+    },
+    tree: { type: 'text', text: 'hello' },
+  });
+  // Clicking a sibling element carrying translate="no" MUST still dismiss overlay (D-07)
   const sibling = makeEl('div');
   sibling.setAttribute('translate', 'no');
   docListeners.pointerdown({ target: sibling, composedPath: () => [sibling, body] });
@@ -619,7 +658,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
 
   // kernel.disposePlugin(id, token) must immediately invalidate handle (D-04)
   kernel.disposePlugin('p1', hostToken);
-  assert.throws(() => handle.mountSlot('p1.bar'), /ERR_PLUGIN_HANDLE_DISPOSED/);
+  assert.throws(() => handle.ui.listCommands(), /ERR_PLUGIN_HANDLE_DISPOSED/);
 
   // 4) D-03: Corrupt trust-policy.json fails closed on approvePlugin & revokePlugin without wiping file
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v2-corrupt-'));

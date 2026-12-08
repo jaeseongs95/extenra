@@ -42,7 +42,6 @@ const sdkEntry = require('../../packages/sdk/src/index');
 const sdkBrowser = require('../../packages/sdk/src/browser');
 const { runSdkCli, checkSdkNodeVersion, cmdCheck, cmdBuildOrPack, scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
 const { isLinearTimeSafeRegex } = require('../../packages/sdk/src/js-sink-analyzer');
-const { parseJsFallbackToEstree } = require('../../packages/sdk/src/js-fallback-parser');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -499,7 +498,14 @@ test('TC-V410-B01: settingsBridge.rejectSecrets blocks plaintext secrets with ze
     settingsBridge: { fileName: 'prefs.json', maxBytes: 8192 },
   };
   const normDefault = normalizeManifest(defaultManifest);
-  assert.equal(normDefault.settingsBridge.rejectSecrets, undefined);
+  assert.equal(normDefault.settingsBridge.rejectSecrets, true);
+
+  const optOutManifest = {
+    ...baseManifest,
+    settingsBridge: { fileName: 'prefs.json', maxBytes: 8192, rejectSecrets: false },
+  };
+  const normOptOut = normalizeManifest(optOutManifest);
+  assert.equal(normOptOut.settingsBridge.rejectSecrets, false);
 
   // 3. Desktop settings-bridge enforcement (write + read)
   const tmpDir = makeTempDir('extenra-v410-b01-');
@@ -519,10 +525,15 @@ test('TC-V410-B01: settingsBridge.rejectSecrets blocks plaintext secrets with ze
     assert.equal(readBlocked.status, 'error');
     assert.equal(readBlocked.reason, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
 
-    // Default (rejectSecrets omitted) stays backward compatible
-    const legacySpec = { fileName: 'legacy.json', maxBytes: 8192 };
-    const legacyOk = writeSettingsFileSnapshot(tmpDir, legacySpec, JSON.stringify({ apiKey: 'legacy-compat-val' }));
-    assert.equal(legacyOk.ok, true);
+    // Default (rejectSecrets omitted) is default-deny in v5.0.0; explicit rejectSecrets: false opts out
+    const defaultDenySpec = { fileName: 'default-deny.json', maxBytes: 8192 };
+    const defaultBlocked = writeSettingsFileSnapshot(tmpDir, defaultDenySpec, JSON.stringify({ apiKey: 'sk-proj-defaultDeny12345' }));
+    assert.equal(defaultBlocked.ok, false);
+    assert.equal(defaultBlocked.reason, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
+
+    const optOutSpec = { fileName: 'opt-out.json', maxBytes: 8192, rejectSecrets: false };
+    const optOutOk = writeSettingsFileSnapshot(tmpDir, optOutSpec, JSON.stringify({ apiKey: 'explicit-opt-out-val' }));
+    assert.equal(optOutOk.ok, true);
   } finally {
     rmSafe(tmpDir);
   }
@@ -914,7 +925,7 @@ test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-add
     assert.ok(drifted.extra.includes('unexpected-extra.cjs'));
     const missingDir = checkSdkDist(path.join(sdkTmp, 'does-not-exist'));
     assert.equal(missingDir.ok, false);
-    assert.equal(missingDir.missing.length, 8);
+    assert.equal(missingDir.missing.length, 7);
   } finally {
     rmSafe(sdkTmp);
   }
@@ -1244,17 +1255,14 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     'const rx3 = /innerHTML/; el[("" + rx3).slice(1, -1)] = x;',
   ];
   for (const code of bypassVectors) {
-    const acornRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const acornRes = scanUnsafeSinksAst(code);
     assert.equal(acornRes.ok, false, `Acorn must block: ${code}`);
-    assert.equal(fbRes.ok, false, `Fallback must block: ${code}`);
   }
   const benignSinkExpr =
     'const s = /safe_pat/.source + /safe_pat/.toString() + String(/safe_pat/) + new RegExp("").toString() + encodeURIComponent("hello") + encodeURIComponent("\\uD800") + JSON.stringify([unknownVar]) + JSON.stringify({ a: unknownVar });';
-  assert.equal(scanUnsafeSinksAst(benignSinkExpr, { forceFallback: false }).ok, true);
-  assert.equal(scanUnsafeSinksAst(benignSinkExpr, { forceFallback: true }).ok, true);
+  assert.equal(scanUnsafeSinksAst(benignSinkExpr).ok, true);
 
-  // 7. ReDoS exponential-branching & ES2024 /v unicodeSets string disjunctions rejected in < 50ms in both modes
+  // 7. ReDoS exponential-branching & ES2024 /v unicodeSets string disjunctions rejected in < 50ms
   assert.equal(isLinearTimeSafeRegex('^abc$', ''), true, 'Positive control: simple linear regex must be allowed');
   assert.equal(isLinearTimeSafeRegex('[a-z]+', 'i'), true, 'Positive control: simple char class repeat must be allowed');
   const evilRegex1 = 'a?'.repeat(28) + 'a{28}b';
@@ -1272,12 +1280,11 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     `const s4 = "${'a'.repeat(40)}b".replace(/${evilRegexV2}/v, "");`,
   ].join('\n');
   const rt0 = Date.now();
-  scanUnsafeSinksAst(redosCode, { forceFallback: false });
-  scanUnsafeSinksAst(redosCode, { forceFallback: true });
-  assert.ok(Date.now() - rt0 < 150, 'ReDoS payloads with backtracking inputs must complete quickly in both modes');
+  scanUnsafeSinksAst(redosCode);
+  assert.ok(Date.now() - rt0 < 150, 'ReDoS payloads with backtracking inputs must complete quickly');
 
-  // 8. Fallback parser Acorn 8.19 parity: parenthesized arrow params, yield/await scoping, valid nested arrow defaults, and rest constraints
-  const acorn = require('acorn');
+  // 8. Standalone bundled Acorn 8.19 parser validates strict ECMAScript arrow params, yield/await scoping, and rest constraints
+  const bundledAcorn = require('../../packages/sdk/dist/acorn.cjs');
   const invalidArrows = [
     '((a)) => a;',
     '((a) = 1) => a;',
@@ -1307,12 +1314,8 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     '({...a,} = x);',
   ];
   for (const badArrow of invalidArrows) {
-    assert.throws(() => acorn.parse(badArrow, { ecmaVersion: 'latest', sourceType: 'script' }), SyntaxError);
-    assert.throws(
-      () => parseJsFallbackToEstree(badArrow),
-      SyntaxError,
-      `Fallback parser must match Acorn SyntaxError for: ${badArrow}`
-    );
+    assert.throws(() => bundledAcorn.parse(badArrow, { ecmaVersion: 'latest', sourceType: 'script' }), SyntaxError);
+    assert.equal(scanUnsafeSinksAst(badArrow).ok, false, `SDK scanner must reject invalid syntax: ${badArrow}`);
   }
   const validArrows = [
     'const f = (a = (1), b = function() { return 2; }, c = obj.prop) => a;',
@@ -1329,36 +1332,62 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     'const y = {...a,};',
   ];
   for (const goodCode of validArrows) {
-    assert.equal(acorn.parse(goodCode, { ecmaVersion: 'latest', sourceType: 'script' }).type, 'Program');
-    assert.equal(parseJsFallbackToEstree(goodCode).type, 'Program', `Fallback parser must accept valid JS: ${goodCode}`);
+    assert.equal(bundledAcorn.parse(goodCode, { ecmaVersion: 'latest', sourceType: 'script' }).type, 'Program');
+    assert.equal(scanUnsafeSinksAst(goodCode).ok, true, `SDK scanner must accept valid JS: ${goodCode}`);
   }
 });
 
 // ============================================================================
-// TC-V410-A04: Kernel configBridge & context-v3 secrets/updates diagnostic synthesis & deep-freeze
+// TC-V410-A04: Kernel configBridge & context-v3 secrets/updates direct diagnostics & deep-freeze
 // ============================================================================
-test('TC-V410-A04: kernel configBridge and context-v3 synthesize and deep-freeze diagnostics for legacy/null bridge replies', async () => {
+test('TC-V410-A04: kernel configBridge and context-v3 deep-freeze direct diagnostics and synthesize on null bridge replies', async () => {
   const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 
-  let replyMode = 'legacy';
-  const legacyHostBridge = {
+  let replyMode = 'direct';
+  const mockHostBridge = {
     docGenId: 1,
     profileId: 'test-desktop',
     setPortalClaim: () => ({ ok: true }),
-    saveSettings: async () => (replyMode === 'legacy' ? { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED' } : null),
+    saveSettings: async () =>
+      replyMode === 'direct'
+        ? { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', diagnostic: normalizeHostDiagnostic({ code: 'ERR_SETTINGS_WRITE_FAILED' }) }
+        : null,
     reportError: () => {},
     ping: () => ({ ok: true }),
-    readConfigScope: async () => (replyMode === 'legacy' ? { ok: false, status: 'error', reason: 'ERR_CONFIG_READ_FAILED' } : null),
-    writeConfigScope: async () => (replyMode === 'legacy' ? { ok: false, reason: 'ERR_CONFIG_CAS_CONFLICT' } : null),
-    refreshConfigScope: async () =>
-      replyMode === 'legacy'
-        ? { ok: false, scopeId: 's1', hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT', reason: 'ERR_HOST_REFRESH_TIMEOUT' }
+    readConfigScope: async () =>
+      replyMode === 'direct'
+        ? { ok: false, status: 'error', reason: 'ERR_CONFIG_READ_FAILED', diagnostic: normalizeHostDiagnostic({ code: 'ERR_CONFIG_READ_FAILED' }) }
         : null,
-    invokeConfigAction: async () => (replyMode === 'legacy' ? { ok: false, reason: 'ERR_HOST_ACTION_FAILED' } : null),
-    listConfigBackups: async () => (replyMode === 'legacy' ? { ok: false, reason: 'ERR_CONFIG_BACKUP_LIST_FAILED' } : null),
-    restoreConfigBackup: async () => (replyMode === 'legacy' ? { ok: false, reason: 'ERR_CONFIG_BACKUP_RESTORE_FAILED' } : null),
+    writeConfigScope: async () =>
+      replyMode === 'direct'
+        ? { ok: false, reason: 'ERR_CONFIG_CAS_CONFLICT', diagnostic: normalizeHostDiagnostic({ code: 'ERR_CONFIG_CAS_CONFLICT' }) }
+        : null,
+    refreshConfigScope: async () =>
+      replyMode === 'direct'
+        ? {
+            ok: false,
+            scopeId: 's1',
+            hostRefreshed: false,
+            hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT',
+            reason: 'ERR_HOST_REFRESH_TIMEOUT',
+            diagnostic: normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_TIMEOUT' }),
+            hostRefreshDiagnostic: normalizeHostDiagnostic({ code: 'ERR_HOST_REFRESH_TIMEOUT' }),
+          }
+        : null,
+    invokeConfigAction: async () =>
+      replyMode === 'direct'
+        ? { ok: false, reason: 'ERR_HOST_ACTION_FAILED', diagnostic: normalizeHostDiagnostic({ code: 'ERR_HOST_ACTION_FAILED' }) }
+        : null,
+    listConfigBackups: async () =>
+      replyMode === 'direct'
+        ? { ok: false, reason: 'ERR_CONFIG_BACKUP_LIST_FAILED', diagnostic: normalizeHostDiagnostic({ code: 'ERR_CONFIG_BACKUP_LIST_FAILED' }) }
+        : null,
+    restoreConfigBackup: async () =>
+      replyMode === 'direct'
+        ? { ok: false, reason: 'ERR_CONFIG_BACKUP_RESTORE_FAILED', diagnostic: normalizeHostDiagnostic({ code: 'ERR_CONFIG_BACKUP_RESTORE_FAILED' }) }
+        : null,
     secretsSet: async () =>
-      replyMode === 'legacy'
+      replyMode === 'direct'
         ? {
             ok: false,
             reason: 'ERR_SECRET_TOO_LARGE',
@@ -1387,6 +1416,7 @@ test('TC-V410-A04: kernel configBridge and context-v3 synthesize and deep-freeze
       applied: false,
       pluginId: 'diag-kernel-test',
       reason: 'ERR_PLUGIN_UPDATE_FAILED',
+      diagnostic: normalizeHostDiagnostic({ code: 'ERR_PLUGIN_UPDATE_FAILED' }),
     }),
   };
 
@@ -1409,7 +1439,7 @@ test('TC-V410-A04: kernel configBridge and context-v3 synthesize and deep-freeze
   };
   const hostToken = 'tok-v410-a04';
   const kernel = createRendererKernel({ doc, win });
-  kernel.boot({ hostBridge: legacyHostBridge, docGenId: 1, hostToken, surface: 'desktop' });
+  kernel.boot({ hostBridge: mockHostBridge, docGenId: 1, hostToken, surface: 'desktop' });
   const capturedCtx = kernel.createPluginHandle(
     {
       pluginId: 'diag-kernel-test',
@@ -1425,8 +1455,8 @@ test('TC-V410-A04: kernel configBridge and context-v3 synthesize and deep-freeze
   );
   assert.ok(capturedCtx);
 
-  // 1. Kernel configBridge & settingsBridge fallback synthesis (legacy without diagnostic & null replies)
-  for (const mode of ['legacy', 'null']) {
+  // 1. Kernel configBridge & settingsBridge direct diagnostic deep-freeze & null-reply fail-closed
+  for (const mode of ['direct', 'null']) {
     replyMode = mode;
     const s = await capturedCtx.settingsBridge.save({ a: 1 });
     assert.equal(s.ok, false);
@@ -1468,7 +1498,7 @@ test('TC-V410-A04: kernel configBridge and context-v3 synthesize and deep-freeze
   assert.equal(Object.isFrozen(dlgThrow.diagnostic), true);
 
   // 2. context-v3 deep-freezes nested arrays/objects & diagnostic in secrets and updates responses
-  replyMode = 'legacy';
+  replyMode = 'direct';
   const secFail = await capturedCtx.secrets.set('k1', 'v1');
   assert.equal(secFail.ok, false);
   assert.equal(Object.isFrozen(secFail.diagnostic), true);
@@ -1960,7 +1990,11 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
         saveSettings: async () => ({ ok: true }),
         reportError: () => {},
         ping: () => ({ ok: true }),
-        readConfigScope: async () => ({ ok: false, reason: 'ERR_CONFIG_READ_FAILED' }),
+        readConfigScope: async () => ({
+          ok: false,
+          reason: 'ERR_CONFIG_READ_FAILED',
+          diagnostic: normalizeHostDiagnostic({ code: 'ERR_CONFIG_READ_FAILED' }),
+        }),
       },
       docGenId: 1,
       hostToken: tok,
@@ -2004,8 +2038,7 @@ test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbo
   } = require('../../src/core/secrets-policy');
   const { evaluateUiCondition } = require('../../src/core/ui-schema-validator');
   const { isPrivateOrReservedIp } = require('../../src/core/net-policy');
-  const { parseJsFallbackToEstree } = require('../../packages/sdk/src/js-fallback-parser');
-  const acorn = require('acorn');
+  const bundledAcorn = require('../../packages/sdk/dist/acorn.cjs');
 
   const masterToken = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 
@@ -2349,7 +2382,7 @@ test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbo
   cyclic.self = cyclic;
   assert.equal(findPlaintextSecretInObject(cyclic).found, false);
 
-  // 8. js-fallback-parser ClassExpression heritage/computed keys & object rest Acorn 8.19 1:1 parity
+  // 8. Standalone bundled Acorn 8.19 ClassExpression heritage/computed keys & object rest strict rules
   const invalidClassAndRest = [
     'const f = async (a = class extends (await 1) {}) => a;',
     'function* g() { const f = (a = class extends (yield 1) {}) => a; }',
@@ -2385,8 +2418,8 @@ test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbo
     'const f = ({...obj.a} = {}) => a;',
   ];
   for (const src of invalidClassAndRest) {
-    assert.throws(() => acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' }), SyntaxError);
-    assert.throws(() => parseJsFallbackToEstree(src), SyntaxError, `Fallback parser must reject: ${src}`);
+    assert.throws(() => bundledAcorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' }), SyntaxError);
+    assert.equal(scanUnsafeSinksAst(src).ok, false, `SDK scanner must reject: ${src}`);
   }
   const validClassAndRest = [
     'const f = async (a = class { m() { let await = 1; return await; } }) => a;',
@@ -2402,8 +2435,8 @@ test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbo
     'const f = ([...{a}]) => a;',
   ];
   for (const src of validClassAndRest) {
-    assert.equal(acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' }).type, 'Program');
-    assert.equal(parseJsFallbackToEstree(src).type, 'Program', `Fallback parser must accept: ${src}`);
+    assert.equal(bundledAcorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' }).type, 'Program');
+    assert.equal(scanUnsafeSinksAst(src).ok, true, `SDK scanner must accept: ${src}`);
   }
 
   // 9. makeBridgeFailure & attachTransportDiagnostic ignore Object.prototype.diagnostic pollution

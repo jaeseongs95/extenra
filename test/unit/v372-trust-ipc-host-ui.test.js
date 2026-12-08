@@ -467,20 +467,20 @@ test('TC-V372-ADM-03: lstatSafeNoFollow & NTFS junction/non-regular file safety 
     fs.writeFileSync(path.join(badJsonDist, 'build-manifest.json'), '{broken', 'utf8');
     assert.equal(readRemoteBundleStatus(badJsonDist).built, false);
 
-    // Bookmarklet fallback to manifest charLength & extension manifest parse error
+    // Extension manifest parse error leaves hasExtension=false and omits retired bookmarklet metadata
     const bmDist = path.join(root, 'bm-dist');
     fs.mkdirSync(path.join(bmDist, 'extension'), { recursive: true });
     fs.writeFileSync(path.join(bmDist, 'extension', 'manifest.json'), '{bad', 'utf8');
     fs.writeFileSync(path.join(bmDist, 'extension', 'content-script.js'), '// cs', 'utf8');
     fs.writeFileSync(
       path.join(bmDist, 'build-manifest.json'),
-      JSON.stringify({ buildSha8: 'abcd1234', addons: [], bookmarklet: { charLength: 4321 } }),
+      JSON.stringify({ buildSha8: 'abcd1234', addons: [] }),
       'utf8'
     );
     const bmStatus = readRemoteBundleStatus(bmDist);
     assert.equal(bmStatus.built, true);
     assert.equal(bmStatus.hasExtension, false);
-    assert.equal(bmStatus.bookmarkletChars, 4321);
+    assert.equal(bmStatus.hasBookmarklet, undefined);
 
     // approveAddonTrust rejects junction plugin directory
     const addonsDir = path.join(root, 'addons.d');

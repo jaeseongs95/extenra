@@ -492,7 +492,7 @@ function validateNetPermissions(netPerm, opts) {
 }
 
 function sanitizeNetHeaders(rawHeaders) {
-  const clean = {};
+  const clean = _ObjectCreate(null);
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
   const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
   for (let i = 0; i < entries.length; i += 1) {

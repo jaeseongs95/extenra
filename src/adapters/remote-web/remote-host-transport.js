@@ -50,11 +50,8 @@ const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
 const _Uint8Array = Uint8Array;
-const _TextDecoder = typeof TextDecoder === 'function' ? TextDecoder : null;
-const _textDecoderDecode =
-  _TextDecoder && _TextDecoder.prototype && typeof _TextDecoder.prototype.decode === 'function'
-    ? _FunctionCall.bind(_TextDecoder.prototype.decode)
-    : null;
+const _TextDecoder = TextDecoder;
+const _textDecoderDecode = _FunctionCall.bind(_TextDecoder.prototype.decode);
 const _URL = typeof URL === 'function' ? URL : null;
 const _getUrlGetter = (prop) => {
   const desc = _URL && _URL.prototype ? Object.getOwnPropertyDescriptor(_URL.prototype, prop) : null;
@@ -261,18 +258,7 @@ function decodeBase64UrlToUtf8(input) {
   for (let i = 0; i < bytes.length; i += 1) {
     u8[i] = bytes[i];
   }
-  if (_TextDecoder && _textDecoderDecode) {
-    return _textDecoderDecode(new _TextDecoder('utf-8'), u8);
-  }
-  let out = '';
-  for (let i = 0; i < u8.length; i += 1) {
-    out += _StringFromCharCode(u8[i]);
-  }
-  try {
-    return decodeURIComponent(escape(out));
-  } catch (_err) {
-    return out;
-  }
+  return _textDecoderDecode(new _TextDecoder('utf-8'), u8);
 }
 
 function normalizeBridgeBaseUrl(rawUrl) {

@@ -321,25 +321,25 @@ test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on wri
   await store.setMany({ ttlKeep: 'yes' });
   assert.equal(await store.get('ttlKey4'), undefined);
 
-  // 5. Fallback UTF-8 byte calculation when TextEncoder is unavailable (ASCII + 2/3/4-byte surrogate + lone surrogate)
-  const fallbackScript = [
-    'const origTE = globalThis.TextEncoder; globalThis.TextEncoder = undefined;',
+  // 5. Primordial TextEncoder UTF-8 byte calculation stays immune even if globalThis.TextEncoder is tampered after load
+  const primordialEncScript = [
     "const { createStorageV3 } = require('./src/runtime/renderer/storage-v3');",
-    'globalThis.TextEncoder = origTE;',
+    'const origTE = globalThis.TextEncoder; globalThis.TextEncoder = function() { throw new Error("TAMPERED"); };',
     "const api = createStorageV3(null, { getHostBridge: () => ({ writePluginStorage: () => ({ ok: true }) }) });",
     "const s = api.createPluginStorage('fb', { maxBytes: 128 });",
     'const sample = "a\\u00e9\\uac00\\ud83d\\ude00\\ud800\\u0061";',
     's.set("k", sample).then(() => s.getQuota()).then((q) => {',
+    '  globalThis.TextEncoder = origTE;',
     '  if (q.usedBytes <= 10) process.exit(1);',
-    '  console.log("OK:FB:" + q.usedBytes);',
+    '  console.log("OK:TE:" + q.usedBytes);',
     '});',
   ].join('\n');
-  const fbOut = require('node:child_process').execFileSync(process.execPath, ['-e', fallbackScript], {
+  const fbOut = require('node:child_process').execFileSync(process.execPath, ['-e', primordialEncScript], {
     cwd: path.join(__dirname, '..', '..'),
     encoding: 'utf8',
     timeout: 5000,
   });
-  assert.match(fbOut, /OK:FB:\d+/);
+  assert.match(fbOut, /OK:TE:\d+/);
 });
 
 // ============================================================================

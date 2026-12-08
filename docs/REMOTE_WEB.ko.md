@@ -2,9 +2,9 @@
 
 [English](REMOTE_WEB.md) · [문서 목차](guide.ko.md)
 
-**Extenra** (`extenra`, 구 `antigravity-addons`)는 공용 렌더러 커널(`src/runtime/renderer/kernel.js`)과 `HostBridgePort` 계약 위에 통합된 **범용 원격 웹 호스트**(`antigravity-remote-web`)를 제공합니다.
+**Extenra** (`extenra`)는 공용 렌더러 커널(`src/runtime/renderer/kernel.js`)과 `HostBridgePort` 계약 위에 통합된 **범용 원격 웹 호스트**(`antigravity-remote-web`)를 제공합니다.
 
-핵심 목표는 **외부 네트워크(LTE/5G, 타 기기, 사설 IP 불필요)를 포함한 모든 브라우저 환경에서 공개 HTTPS 1클릭 Userscript 설치 및 다중 애드온 공존**입니다. `antigravity-desktop`용으로 개발된 `AddonManifest.v2` 준수 렌더러 플러그인은 `addon-host --build-addon-userscript` 한 번으로 공개 HTTPS `@require` Userscript로 배포할 수 있습니다.
+핵심 목표는 **외부 네트워크(LTE/5G, 타 기기, 사설 IP 불필요)를 포함한 모든 브라우저 환경에서 공개 HTTPS 1클릭 Userscript 설치 및 다중 애드온 공존**입니다. `antigravity-desktop`용으로 개발된 `AddonManifest.v3` 준수 렌더러 플러그인은 `addon-host --build-addon-userscript` 한 번으로 공개 HTTPS `@require` Userscript로 배포할 수 있습니다.
 
 ## 배포 방식 비교 (공개 HTTPS 1차)
 
@@ -23,7 +23,7 @@
 | **Android Firefox / Edge** | **Violentmonkey** (Firefox) / **Tampermonkey** (Edge) | 공식 모바일 확장 스토어에서 설치 가능. *순정 Android Chrome은 확장·Userscript를 지원하지 않습니다.* |
 | **macOS / Windows / Linux 브라우저** (Chrome, Edge, Firefox, Safari, Brave, Arc) | **Violentmonkey / Tampermonkey / Userscripts** | `@inject-into content` 격리 실행, `GM_getValue`/`GM_setValue` 영속 저장, `@updateURL`/`@downloadURL` HTTPS 자동 갱신 및 다중 애드온 단일 드로어 공존 지원 |
 
-> **참고 (검증 경계)**: 북마클릿(`javascript:`)은 `antigravity.google.com`의 3중 교차 CSP(`script-src 'nonce-...'` + `require-trusted-types-for 'script'`) 및 브라우저 길이 상한 때문에 차단되므로 1차 수단이 아닙니다. 또한 로그인 후 동적 DOM 셀렉터와 브라우저 내 외부 번역 API CORS 정책은 실제 로그인 세션에 따라 달라질 수 있습니다.
+> **참고 (검증 경계)**: 로그인 후 동적 DOM 셀렉터와 브라우저 내 외부 번역 API CORS 정책은 실제 로그인 세션에 따라 달라질 수 있습니다.
 
 ## 통합 원격 호스트 브리지 (`v3.1.0+`)
 
@@ -57,7 +57,7 @@
 
 ## 플러그인 호환성 규칙
 
-1. **매니페스트 수정 없는 자동 포함**: `compatibility.hostProfile: "antigravity-desktop"`을 선언하거나 생략한 기존 `AddonManifest.v2` 렌더러 애드온은 원격 웹 패킹 시 기본으로 자동 포함됩니다.
+1. **매니페스트 수정 없는 자동 포함**: `compatibility.hostProfile: "antigravity-desktop"`을 선언하거나 생략한 `AddonManifest.v3` 렌더러 애드온은 원격 웹 패킹 시 기본으로 자동 포함됩니다.
 2. **데스크톱 로컬 `configBridge` 애드온 기본 제외 (`v2.7.0`)**:
    - `configBridge.scopes`를 선언한 애드온(예: 로컬 `~/.gemini/config/mcp_config.json` 편집기)은 원격 웹에서 로컬 파일시스템에 접근할 수 없으므로 기본 제외(`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`)됩니다.
    - `compatibility.hostProfiles`에 `"antigravity-remote-web"`을 명시하거나 CLI에 `--include-offline-config-bridge`를 지정하면 포함할 수 있습니다.
@@ -104,20 +104,19 @@ node ./bin/addon-host.js --build-addon-userscript \
   if (!rt) return;
   rt.registerAddon({
     pluginMeta: {
-      schemaVersion: 2,
+      schemaVersion: 3,
       pluginId: 'my-remote-addon',
       displayName: 'My Remote Addon',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      uiSlots: [{ slot: 'status-bar', slotId: 'my-remote-addon.bar', anchor: 'status-bar', shadow: true }],
+      permissions: { ui: { settingsPages: true } },
     },
-    run(addonHost) {
-      addonHost.registerSettingsTab('settings', {
-        label: 'My Addon Settings',
-        onSelect() {
-          /* 설정 모달 열기 */
-        },
+    run(ctx) {
+      ctx.ui.registerSettingsPage({
+        id: 'settings',
+        title: 'My Addon Settings',
+        schema: { type: 'stack', children: [{ type: 'text', text: 'AddonContextV3 기반 설정 화면입니다.' }] },
       });
     },
   });
@@ -164,7 +163,7 @@ node ./bin/addon-host.js --serve-remote --once
 - `antigravity-remote-host.lib.js`: `@require` 조합용 0-애드온 순수 호스트 런타임 라이브러리 (자동 부팅 없음).
 - `extension/manifest.json` + `extension/content-script.js`: **2차 데스크톱 보조 산출물** — Chrome/Edge 압축해제형 MV3 확장 (`world: "ISOLATED"`).
 - `remote-runtime.cjs`: 테스트 및 임베딩용 자립형 브라우저/Node 런타임 번들.
-- `build-manifest.json`: 결정적 SHA-256 파일 목록, `userscript`·`extension`·`bookmarklet` 메타데이터, 패킹된 애드온 및 제외 사유(`rejected`) 요약.
+- `build-manifest.json`: 결정적 SHA-256 파일 목록, `userscript`·`extension` 메타데이터, 패킹된 애드온 및 제외 사유(`rejected`) 요약.
 
 ## 원격 웹 테스트 실행
 

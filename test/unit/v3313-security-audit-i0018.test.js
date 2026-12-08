@@ -478,9 +478,13 @@ test('TC-SEC-02: Remote Web removes window.__remoteAddonHost_*, seals registerAd
   });
   const { doc: vmDoc, win: vmWin } = makeFakeSettingsDom();
   vmWin.URL = URL;
+  vmWin.TextEncoder = TextEncoder;
+  vmWin.TextDecoder = TextDecoder;
   vmWin.crypto = globalThis.crypto;
   vmWin.setTimeout = setTimeout;
   vmWin.clearTimeout = clearTimeout;
+  vmWin.TextEncoder = TextEncoder;
+  vmWin.TextDecoder = TextDecoder;
   vmWin.console = console;
   vmWin.GM_getValue = (k, def) => (gmStore.has(k) ? gmStore.get(k) : def);
   vmWin.GM_setValue = (k, v) => gmStore.set(k, String(v));
@@ -1185,9 +1189,13 @@ test('TC-W6-02 & TC-W6-03 & TC-W6-04: Remote Web seals publicFacade.bootRemoteWe
   const { doc: vmDoc, win: vmWin } = makeFakeSettingsDom();
   vmWin.location = { href: 'https://antigravity.google.com/workspace', origin: 'https://antigravity.google.com' };
   vmWin.URL = URL;
+  vmWin.TextEncoder = TextEncoder;
+  vmWin.TextDecoder = TextDecoder;
   vmWin.crypto = globalThis.crypto;
   vmWin.setTimeout = setTimeout;
   vmWin.clearTimeout = clearTimeout;
+  vmWin.TextEncoder = TextEncoder;
+  vmWin.TextDecoder = TextDecoder;
   vmWin.console = console;
   vmWin.__gmProto = gmProto;
   vmWin.window = vmWin;

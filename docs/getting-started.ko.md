@@ -27,7 +27,7 @@ node bin/addon-host.js --version
 예상 출력:
 
 ```text
-4.1.0
+5.0.0
 ```
 
 ## 2단계: 호스트 상태 진단 (읽기 전용)

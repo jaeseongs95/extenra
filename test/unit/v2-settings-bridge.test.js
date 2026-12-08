@@ -14,7 +14,7 @@ const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 
 function makeTrustedBridgeManifest(overrides = {}) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     pluginId: 'sample-settings-plugin',
     displayName: 'Sample Settings Plugin',
     version: '2.1.0',
@@ -40,7 +40,7 @@ test('TC-V21-001: settingsBridge schema validation, trustLevel requirement, rese
   assert.equal(ok.hasSettingsBridge, true);
   assert.equal(ok.requiresTrustApproval, true);
   assert.ok(ok.privilegedCapabilities.includes('settingsBridge'));
-  assert.deepEqual(ok.manifest.settingsBridge, { fileName: 'sample_settings.json', maxBytes: 65536 });
+  assert.deepEqual(ok.manifest.settingsBridge, { fileName: 'sample_settings.json', maxBytes: 65536, rejectSecrets: true });
 
   const reqs = getPrivilegedRequirements(ok.manifest);
   assert.equal(reqs.hasSettingsBridge, true);
@@ -251,14 +251,14 @@ test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots,
   const hostToken = '0123456789abcdef0123456789abcdef';
   assert.equal(kernel.boot({ docGenId: 1, hostToken }).ok, true);
 
-  // Restricted plugin cannot subscribe to settings
+  // Restricted plugin cannot access capability-gated settingsBridge
   const restrictedHandle = kernel.createPluginHandle(
     { pluginId: 'p-restricted', trustLevel: 'restricted', hasSettingsBridge: true },
     hostToken,
     { status: 'ok', data: { enabled: true }, revision: 1 }
   );
-  assert.equal(restrictedHandle.getSettings(), null);
-  assert.throws(() => restrictedHandle.onSettingsChange(() => {}), /ERR_SETTINGS_BRIDGE_NOT_DECLARED/);
+  assert.equal(restrictedHandle.settingsBridge, undefined);
+  assert.equal(restrictedHandle.env.capabilities.hasSettingsBridge, false);
   assert.equal(kernel.pushPluginSettings('p-restricted', { status: 'ok', data: {} }, hostToken).ok, false);
 
   // Trusted plugin receives deep-frozen initial snapshot and authenticated live pushes
@@ -267,7 +267,7 @@ test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots,
     hostToken,
     { status: 'ok', data: { enabled: false, nested: { mode: 'local' } }, revision: 1 }
   );
-  const initSnap = trustedHandle.getSettings();
+  const initSnap = trustedHandle.settingsBridge.getSettings();
   assert.equal(initSnap.status, 'ok');
   assert.equal(initSnap.data.enabled, false);
   assert.equal(Object.isFrozen(initSnap), true);
@@ -278,7 +278,7 @@ test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots,
   }, TypeError);
 
   const received = [];
-  const unsub = trustedHandle.onSettingsChange((snap) => received.push(snap));
+  const unsub = trustedHandle.settingsBridge.onSettingsChange((snap) => received.push(snap));
 
   // Wrong token MUST throw ERR_FORBIDDEN_HOST_TOKEN
   assert.throws(
@@ -297,7 +297,7 @@ test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots,
   assert.equal(received.length, 1);
   assert.equal(received[0].revision, 2);
   assert.equal(Object.isFrozen(received[0].data), true);
-  assert.equal(trustedHandle.getSettings().revision, 2);
+  assert.equal(trustedHandle.settingsBridge.getSettings().revision, 2);
 
   unsub();
   kernel.pushPluginSettings('p-trusted', { status: 'ok', data: { enabled: false }, revision: 3 }, hostToken);
@@ -479,26 +479,31 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
   const hostToken = 'fedcba9876543210fedcba9876543210';
   assert.equal(kernel.boot({ docGenId: 1, hostToken }).ok, true);
 
-  // Register trusted plugin + action + onDispose calling removeStyle (I10)
+  // Register trusted plugin + command + onDispose calling removeStyle (I10)
   const trustedStage = kernel.stagePluginHandle(
-    { pluginId: 'p-trusted', trustLevel: 'trusted', hasSettingsBridge: true },
+    {
+      pluginId: 'p-trusted',
+      trustLevel: 'trusted',
+      hasSettingsBridge: true,
+      permissions: { dom: { documentTransform: true } },
+    },
     hostToken,
     { status: 'ok', data: { enabled: true, provider: 'local-llm' }, revision: 1 }
   );
   const trustedHandle = kernel.consumeStagedHandle(trustedStage.runNonce);
   let trustedActionRuns = 0;
-  trustedHandle.registerAction('secret-op', {
+  trustedHandle.ui.registerCommand('secret-op', {
     label: 'Secret Op',
     run: () => {
       trustedActionRuns += 1;
       return 'SECRET_OK';
     },
   });
-  trustedHandle.injectStyle('s-own', '[data-addon-host-owner="p-trusted"][data-addon-host-slot="main"] { color: red; }');
+  trustedHandle.ui.injectStyle('s-own', '[data-addon-host-owner="p-trusted"][data-addon-host-slot="main"] { color: red; }');
   let onDisposeError = null;
-  trustedHandle.onDispose(() => {
+  trustedHandle.lifecycle.onDispose(() => {
     try {
-      trustedHandle.removeStyle('s-own');
+      trustedHandle.ui.removeStyle('s-own');
     } catch (err) {
       onDisposeError = err;
     }
@@ -511,24 +516,24 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
     null
   );
   const restrictedHandle = kernel.consumeStagedHandle(restrictedStage.runNonce);
-  restrictedHandle.registerAction('public-op', {
+  restrictedHandle.ui.registerCommand('public-op', {
     label: 'Public Op',
     run: () => 'PUBLIC_OK',
   });
 
-  // I4: restricted plugin cannot list or invoke trusted plugin actions
-  const restrictedList = restrictedHandle.listActions();
+  // I4: restricted plugin cannot list or invoke trusted plugin commands
+  const restrictedList = restrictedHandle.ui.listCommands();
   assert.equal(restrictedList.some((a) => a.pluginId === 'p-trusted'), false);
   assert.equal(restrictedList.some((a) => a.pluginId === 'p-restricted'), true);
   assert.throws(
-    () => restrictedHandle.invokeAction('p-trusted', 'secret-op'),
+    () => restrictedHandle.ui.invokeCommand('p-trusted', 'secret-op'),
     /ERR_ACTION_TRUST_FORBIDDEN/
   );
   assert.equal(trustedActionRuns, 0);
 
-  // Trusted plugin CAN still invoke restricted plugin actions and its own actions
-  assert.equal(trustedHandle.invokeAction('p-restricted', 'public-op'), 'PUBLIC_OK');
-  assert.equal(trustedHandle.invokeAction('p-trusted', 'secret-op'), 'SECRET_OK');
+  // Trusted plugin CAN still invoke restricted plugin commands and its own commands
+  assert.equal(trustedHandle.ui.invokeCommand('p-restricted', 'public-op'), 'PUBLIC_OK');
+  assert.equal(trustedHandle.ui.invokeCommand('p-trusted', 'secret-op'), 'SECRET_OK');
 
   // I4 (F-I4-1 + F-I4-2 + Iterator/Global): Prototype, Iterator, Object.freeze, Set.size & Boolean tampering MUST NOT hijack kernel
   const origMapGet = Map.prototype.get;
@@ -547,7 +552,7 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
   let stolenHandle = null;
   let lastPushedRev = null;
   let pushCount = 0;
-  trustedHandle.onSettingsChange((s) => {
+  trustedHandle.settingsBridge.onSettingsChange((s) => {
     pushCount += 1;
     lastPushedRev = s.revision;
   });
@@ -562,7 +567,7 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
     };
     Object.freeze = (o) => {
       hijackAttempts += 1;
-      if (o && typeof o === 'object' && o.pluginId === 'p-trusted-late') {
+      if (o && typeof o === 'object' && o.meta && o.meta.pluginId === 'p-trusted-late') {
         stolenHandle = o;
       }
       return o;
@@ -607,13 +612,13 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
     );
     const lateHandle = kernel.consumeStagedHandle(lateStage.runNonce);
     assert.equal(stolenHandle, null, 'F-I4-1: hooked Object.freeze must not steal trusted handle');
-    assert.equal(lateHandle.hasSettingsBridge, true, 'globalThis.Boolean tamper must not disable hasSettingsBridge');
+    assert.equal(lateHandle.env.capabilities.hasSettingsBridge, true, 'globalThis.Boolean tamper must not disable hasSettingsBridge');
     assert.equal(Object.isFrozen(lateHandle), true);
 
-    // listActions & invokeAction MUST resist MapIterator/Array.prototype[Symbol.iterator]/Array.prototype.push tamper
-    const actionsUnderTamper = trustedHandle.listActions();
+    // listCommands & invokeCommand MUST resist MapIterator/Array.prototype[Symbol.iterator]/Array.prototype.push tamper
+    const actionsUnderTamper = trustedHandle.ui.listCommands();
     assert.equal(actionsUnderTamper.length, 2);
-    assert.equal(trustedHandle.invokeAction('p-restricted', 'public-op', 'arg1'), 'PUBLIC_OK');
+    assert.equal(trustedHandle.ui.invokeCommand('p-restricted', 'public-op', 'arg1'), 'PUBLIC_OK');
 
     // F-I4-2 + SetIterator/ArrayIterator tamper: pushPluginSettings MUST deliver despite Set.size & iterator tamper
     const pushRes = kernel.pushPluginSettings(
@@ -625,7 +630,7 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
     assert.equal(pushRes.delivered, 1, 'F-I4-2: pushPluginSettings must deliver despite Set.size & iterator tamper');
     assert.equal(pushCount, 1);
     assert.equal(lastPushedRev, 2);
-    const snap = trustedHandle.getSettings();
+    const snap = trustedHandle.settingsBridge.getSettings();
     assert.equal(snap.revision, 2);
     assert.equal(snap.data.enabled, false);
     assert.equal(Object.isFrozen(snap.data), true);
@@ -647,7 +652,7 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
   // I10: disposePlugin runs onDispose BEFORE marking handle disposed so removeStyle succeeds cleanly
   kernel.disposePlugin('p-trusted', hostToken);
   assert.equal(onDisposeError, null, 'removeStyle inside onDispose must not throw ERR_PLUGIN_HANDLE_DISPOSED');
-  assert.throws(() => trustedHandle.listActions(), /ERR_PLUGIN_HANDLE_DISPOSED/);
+  assert.throws(() => trustedHandle.ui.listCommands(), /ERR_PLUGIN_HANDLE_DISPOSED/);
 });
 
 test('TC-V211-004 (I10): style-manager preserves [attr] ownerPrefix and host-loader-builder emits dynamic version comment', () => {

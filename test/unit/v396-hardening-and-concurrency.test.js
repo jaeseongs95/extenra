@@ -768,22 +768,20 @@ test('TC-V396-09: storage-v3 serializes TTL expiry persistence through enqueueBu
 });
 
 // ============================================================================
-// TC-V396-10: Bilingual reference docs (SPEC_ADDON_MANIFEST_V1.ko.md, TEST_CASES.ko.md, guide links)
+// TC-V396-10: Bilingual reference docs (TEST_CASES.ko.md & guide links; retired V1 spec removed)
 // ============================================================================
-test('TC-V396-10: SPEC_ADDON_MANIFEST_V1 and TEST_CASES have Korean counterparts linked cleanly from guide indexes', () => {
-  const specKo = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'SPEC_ADDON_MANIFEST_V1.ko.md'), 'utf8');
-  const specEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'SPEC_ADDON_MANIFEST_V1.md'), 'utf8');
+test('TC-V396-10: TEST_CASES has Korean counterpart linked cleanly from guide indexes without retired V1 spec', () => {
   const tcKo = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TEST_CASES.ko.md'), 'utf8');
   const tcEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TEST_CASES.md'), 'utf8');
   const guideEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'guide.md'), 'utf8');
   const guideKo = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'guide.ko.md'), 'utf8');
 
-  assert.ok(specEn.includes('[한국어](SPEC_ADDON_MANIFEST_V1.ko.md)'));
-  assert.ok(specKo.includes('[English](SPEC_ADDON_MANIFEST_V1.md)'));
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs', 'SPEC_ADDON_MANIFEST_V1.md')), false);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'docs', 'SPEC_ADDON_MANIFEST_V1.ko.md')), false);
   assert.ok(tcEn.includes('[한국어](TEST_CASES.ko.md)'));
   assert.ok(tcKo.includes('[English](TEST_CASES.md)'));
   assert.ok(guideEn.includes('(TEST_CASES.md)'));
-  assert.ok(guideKo.includes('(SPEC_ADDON_MANIFEST_V1.ko.md)'));
   assert.ok(guideKo.includes('(TEST_CASES.ko.md)'));
-  assert.equal(guideKo.includes('(SPEC_ADDON_MANIFEST_V1.md)'), false);
+  assert.equal(guideEn.includes('SPEC_ADDON_MANIFEST_V1'), false);
+  assert.equal(guideKo.includes('SPEC_ADDON_MANIFEST_V1'), false);
 });

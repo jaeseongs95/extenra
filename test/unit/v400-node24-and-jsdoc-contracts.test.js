@@ -19,7 +19,6 @@ const {
 } = require('../../src/core/node-version-guard');
 const { evaluateNetRequest } = require('../../src/core/net-policy');
 const { readStateField, validateUiCondition, evaluateUiCondition } = require('../../src/core/ui-schema-validator');
-const { createModalPortal } = require('../../src/runtime/renderer/modal-portal');
 const { isAllowedRendererUrl, createHostOriginResolver } = require('../../src/runtime/main/host-origin-resolver');
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { buildMv3ExtensionManifest } = require('../../src/adapters/remote-web/extension-manifest');
@@ -748,97 +747,7 @@ test('TC-V400-04: World 998 net-policy, ui-schema-validator, modal-portal, and R
     Set.prototype.has = origSetHas;
   }
 
-  // 2) modal-portal resists Array.prototype.toReversed & Symbol.iterator tampering
-  const makeEl = (tag) => {
-    const el = {
-      tagName: tag.toUpperCase(),
-      style: {},
-      children: [],
-      parentNode: null,
-      open: false,
-      isConnected: true,
-      attrs: {},
-      setAttribute(k, v) {
-        this.attrs[k] = v;
-      },
-      appendChild(c) {
-        c.parentNode = this;
-        this.children.push(c);
-        return c;
-      },
-      removeChild(c) {
-        const i = this.children.indexOf(c);
-        if (i !== -1) this.children.splice(i, 1);
-        c.parentNode = null;
-      },
-      contains(other) {
-        let cur = other;
-        while (cur) {
-          if (cur === this) return true;
-          cur = cur.parentNode;
-        }
-        return false;
-      },
-      showModal() {
-        this.open = true;
-      },
-      close() {
-        this.open = false;
-      },
-      showPopover() {},
-      hidePopover() {},
-      addEventListener() {},
-    };
-    return el;
-  };
-  const body = makeEl('body');
-  const mockDoc = { body, createElement: makeEl, addEventListener() {} };
-  const mockWin = { addEventListener() {}, removeEventListener() {} };
-  const claims = [];
-  const portal = createModalPortal(mockDoc, mockWin, {
-    onPortalClaimChange(_id, active) {
-      claims.push(active);
-    },
-  });
-  const pluginMeta = {
-    pluginId: 'test.portal',
-    trustLevel: 'restricted',
-    uiSlots: [
-      { slotId: 'm1', slot: 'modal', shadow: false },
-      { slotId: 'p1', slot: 'overlay', shadow: false },
-    ],
-  };
-  let closedModal = 0;
-  let closedPop = 0;
-  const mh = portal.openModal(pluginMeta, 'm1', { onClose: () => { closedModal += 1; } });
-  portal.openPopover(pluginMeta, 'p1', { onClose: () => { closedPop += 1; } });
-  assert.equal(portal.getStackSize(), 2);
-
-  const origToReversed = Array.prototype.toReversed;
-  const origIterator = Array.prototype[Symbol.iterator];
-  try {
-    Array.prototype.toReversed = () => {
-      throw new Error('POISONED_TO_REVERSED');
-    };
-    Array.prototype[Symbol.iterator] = () => {
-      throw new Error('POISONED_ITERATOR');
-    };
-    assert.equal(mh.close(), true);
-    assert.equal(portal.getStackSize(), 0);
-    assert.equal(closedModal, 1);
-    assert.equal(closedPop, 1);
-    assert.deepEqual(claims, [true, false]);
-
-    // Also test disposePluginPortals under same poisoning
-    portal.openModal(pluginMeta, 'm1');
-    portal.disposePluginPortals('test.portal');
-    assert.equal(portal.getStackSize(), 0);
-  } finally {
-    Array.prototype.toReversed = origToReversed;
-    Array.prototype[Symbol.iterator] = origIterator;
-  }
-
-  // 3) Remote Web captureAndMaskGm() masks prototype-chain GM_* even when Object.hasOwn is missing or false
+  // 2) Remote Web captureAndMaskGm() masks prototype-chain GM_* even when Object.hasOwn is missing or false
   const hostLibSrc = buildHostLibrarySource();
   assert.doesNotMatch(hostLibSrc, /\bObject\.hasOwn\s*\(/, 'Remote Web host library must not call uncaptured Object.hasOwn()');
   assert.doesNotMatch(hostLibSrc, /\bURL\.parse\s*\(/, 'Remote Web host library must not call uncaptured URL.parse()');
@@ -852,7 +761,7 @@ test('TC-V400-04: World 998 net-policy, ui-schema-validator, modal-portal, and R
       unsafeWindow: { secret: 1 },
     };
     const fakeWin = Object.create(gmProto);
-    const ctx = vm.createContext({ window: fakeWin });
+    const ctx = vm.createContext({ window: fakeWin, TextEncoder, TextDecoder });
     if (mode === 'missing') {
       vm.runInContext('delete Object.hasOwn;', ctx);
     } else {

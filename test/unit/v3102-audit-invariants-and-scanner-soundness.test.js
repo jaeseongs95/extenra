@@ -17,7 +17,7 @@ const {
   cmdCheck,
   cmdBuildOrPack,
 } = require('../../packages/sdk/bin/ag-addon');
-const { decodeEscape, parseJsFallbackToEstree } = require('../../packages/sdk/src/js-fallback-parser');
+const bundledAcorn = require('../../packages/sdk/dist/acorn.cjs');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -34,11 +34,9 @@ function rmSafe(dirPath) {
 }
 
 function assertBothModes(code, expectedOk, label) {
-  const ac = scanUnsafeSinksAst(code, { forceFallback: false });
-  const fb = scanUnsafeSinksAst(code, { forceFallback: true });
+  const ac = scanUnsafeSinksAst(code);
   assert.equal(ac.ok, expectedOk, `Acorn expected ok=${expectedOk} for ${label}: ${JSON.stringify(ac.violations)}`);
-  assert.equal(fb.ok, expectedOk, `Fallback expected ok=${expectedOk} for ${label}: ${JSON.stringify(fb.violations)}`);
-  return { ac, fb };
+  return { ac };
 }
 
 // ============================================================================
@@ -605,13 +603,9 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
     'function f() { const a = 1; ',
   ];
   for (const bad of syntaxErrors) {
-    assert.equal(scanUnsafeSinksAst(bad, { forceFallback: true }).ok, false, `Fallback must fail closed on syntax error: ${bad}`);
+    assert.equal(scanUnsafeSinksAst(bad).ok, false, `Scanner must fail closed on syntax error: ${bad}`);
   }
 
-  // Direct decodeEscape unit checks for LineContinuation + octal + simple escapes
-  assert.deepEqual(decodeEscape('a\\\nb', 1), { ch: '', step: 2 });
-  assert.deepEqual(decodeEscape('a\\\r\nb', 1), { ch: '', step: 3 });
-  assert.deepEqual(decodeEscape('a\\145', 1), { ch: 'e', step: 4 });
-  assert.deepEqual(decodeEscape('a\\b', 1), { ch: '\b', step: 2 });
-  assert.equal(parseJsFallbackToEstree('const ok = 1;').type, 'Program');
+  // Standalone bundled Acorn sanity check
+  assert.equal(bundledAcorn.parse('const ok = 1;', { ecmaVersion: 'latest', sourceType: 'script' }).type, 'Program');
 });

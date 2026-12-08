@@ -17,7 +17,6 @@ This index organizes Extenra documentation by task intent using the Diátaxis fr
 
 - [CLI and Configuration Reference](cli-reference.md) — Authoritative command flags, update & trusted-source commands, configuration files, environment directories, and error codes for `extenra` (`addon-host`) and `@extenra/sdk` (`extenra-addon`).
 - [AddonManifest.v3 & `AddonContextV3` API Reference](API_V3.md) — 3-Tier UI APIs, `ctx.updates`, capability-gated namespaces (`net.fetch`, `configBridge`, `dom`), and `@extenra/sdk` harness reference.
-- [AddonManifest.v1 Legacy Contract](SPEC_ADDON_MANIFEST_V1.md) — Frozen v1.x compatibility contract preserved by the v3 runtime adapter.
 - [Test Cases](TEST_CASES.md) — Core verification matrix covering contracts, runtime isolation, and browser/Electron end-to-end flows.
 - [Release Notes Archive](releases/README.md) — Versioned bilingual release history, upgrade notes, and compatibility summaries.
 

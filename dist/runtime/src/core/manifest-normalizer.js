@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * Pure vendor- & runtime-neutral AddonManifest v1/v2 -> normalized v2 converter (SRP / DIP).
+ * Pure vendor- & runtime-neutral `AddonManifest.v3` normalizer (SRP / DIP).
  *
  * Rules:
- * - v1 manifests preserve `shadow: false` on all slots (non-breaking v1 compat).
- * - v2 manifests default `shadow: true` on UI slots unless explicitly `shadow: false`.
+ * - Requires `schemaVersion === 3` (Extenra v5.0.0 dropped v1/v2 manifest support).
+ * - UI slots default `shadow: true` unless explicitly `shadow: false`.
  * - `document-transform` slots are ALWAYS forced to `shadow: false`.
- * - Downstream registries and runtimes consume ONLY the normalized v2 shape.
+ * - `settingsBridge.rejectSecrets` defaults to `true` (Default-Deny) unless explicitly `false`.
  */
 
 /**
@@ -21,7 +21,9 @@
 
 /**
  * @typedef {object} NormalizedAddonManifest
- * @property {1 | 2 | 3} schemaVersion
+ * @property {3} schemaVersion
+ * @property {3} apiVersion
+ * @property {3} sourceSchemaVersion
  * @property {string} pluginId
  * @property {string} displayName
  * @property {string} version
@@ -32,28 +34,20 @@
  * @property {Record<string, unknown>} isolation
  * @property {Record<string, unknown> | null} settingsBridge
  * @property {Record<string, unknown> | null} configBridge
- * @property {Record<string, unknown>} [permissions]
- * @property {Record<string, unknown> | null} [update]
+ * @property {Record<string, unknown>} permissions
+ * @property {Record<string, unknown> | null} update
  * @property {{ rendererSha256: string | null, mainHookBundleSha256: string | null }} integrity
  */
 
 /**
- * Normalizes a single UI slot definition into the unified v2 slot shape.
+ * Normalizes a single UI slot definition into the canonical v3 slot shape.
  *
  * @param {Record<string, unknown>} slot
- * @param {1 | 2 | 3} sourceSchemaVersion
  * @returns {NormalizedUiSlot}
  */
-function normalizeSlotToV2(slot, sourceSchemaVersion) {
+function normalizeSlot(slot) {
   const isDocTransform = slot.slot === 'document-transform';
-  let shadow;
-  if (isDocTransform) {
-    shadow = false;
-  } else if (sourceSchemaVersion === 1) {
-    shadow = false;
-  } else {
-    shadow = slot.shadow !== false;
-  }
+  const shadow = isDocTransform ? false : slot.shadow !== false;
   return {
     ...slot,
     exclusive: Boolean(slot.exclusive),
@@ -143,16 +137,18 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
 }
 
 /**
- * Normalizes a validated v1, v2, or v3 addon manifest into the unified runtime manifest shape.
+ * Normalizes a validated `AddonManifest.v3` object into the canonical runtime manifest shape.
  *
  * @param {Record<string, unknown>} manifest
  * @returns {NormalizedAddonManifest}
  */
-function normalizeManifestToV2(manifest) {
+function normalizeManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('ERR_INVALID_MANIFEST_FOR_NORMALIZATION');
   }
-  const sourceSchemaVersion = manifest.schemaVersion === 3 ? 3 : manifest.schemaVersion === 2 ? 2 : 1;
+  if (manifest.schemaVersion !== 3) {
+    throw new Error('ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION');
+  }
   const rawSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
   const rawIsolation = manifest.isolation && typeof manifest.isolation === 'object' ? manifest.isolation : {};
   const rawSettingsBridge =
@@ -168,7 +164,7 @@ function normalizeManifestToV2(manifest) {
             manifest.settingsBridge.maxBytes <= 262144
               ? manifest.settingsBridge.maxBytes
               : 65536,
-          ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
+          rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
         }
       : null;
 
@@ -192,10 +188,10 @@ function normalizeManifestToV2(manifest) {
         }
       : null;
 
-  const normalizedSlots = rawSlots.map((s) => normalizeSlotToV2(s, sourceSchemaVersion));
-  const normalizedPermissions = sourceSchemaVersion === 3 ? normalizePermissionsV3(manifest, rawConfigBridge) : null;
+  const normalizedSlots = rawSlots.map((s) => normalizeSlot(s));
+  const normalizedPermissions = normalizePermissionsV3(manifest, rawConfigBridge);
   const rawUpdate =
-    sourceSchemaVersion === 3 && manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)
+    manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)
       ? {
           github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
           assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
@@ -206,9 +202,9 @@ function normalizeManifestToV2(manifest) {
 
   return {
     ...manifest,
-    schemaVersion: sourceSchemaVersion === 3 ? 3 : 2,
-    apiVersion: sourceSchemaVersion === 3 ? 3 : 2,
-    sourceSchemaVersion,
+    schemaVersion: 3,
+    apiVersion: 3,
+    sourceSchemaVersion: 3,
     loadOrder: typeof manifest.loadOrder === 'number' ? manifest.loadOrder : 100,
     uiSlots: normalizedSlots,
     isolation: {
@@ -219,8 +215,8 @@ function normalizeManifestToV2(manifest) {
     },
     settingsBridge: rawSettingsBridge,
     configBridge: rawConfigBridge && rawConfigBridge.scopes.length > 0 ? rawConfigBridge : null,
-    ...(normalizedPermissions ? { permissions: normalizedPermissions } : {}),
-    ...(sourceSchemaVersion === 3 ? { update: rawUpdate } : {}),
+    permissions: normalizedPermissions,
+    update: rawUpdate,
     integrity:
       manifest.integrity && typeof manifest.integrity === 'object'
         ? {
@@ -235,8 +231,7 @@ function normalizeManifestToV2(manifest) {
 }
 
 module.exports = {
-  normalizeSlotToV2,
+  normalizeSlot,
   normalizePermissionsV3,
-  normalizeManifestToV2,
-  normalizeManifest: normalizeManifestToV2,
+  normalizeManifest,
 };

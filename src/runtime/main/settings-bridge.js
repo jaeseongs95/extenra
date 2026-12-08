@@ -241,7 +241,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_MUST_BE_OBJECT'), updatedAt };
   }
 
-  if (spec && spec.rejectSecrets === true) {
+  if (!spec || spec.rejectSecrets !== false) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
       return {
@@ -292,7 +292,7 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_MUST_BE_OBJECT'), sha256: null };
   }
-  if (spec && spec.rejectSecrets === true) {
+  if (!spec || spec.rejectSecrets !== false) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
       return {
@@ -656,11 +656,11 @@ function createSettingsBridge({
     }
   }
 
-  function createBindingEntry(fileName, maxBytes, revision = 0, rejectSecrets = false) {
+  function createBindingEntry(fileName, maxBytes, revision = 0, rejectSecrets = true) {
     return {
       fileName,
       maxBytes,
-      rejectSecrets: Boolean(rejectSecrets),
+      rejectSecrets: rejectSecrets !== false,
       revision,
       lastKey: null,
       lastSnapshot: null,
@@ -685,7 +685,7 @@ function createSettingsBridge({
     const existing = bindings.get(pluginId);
     const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
     const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = Boolean(spec && spec.rejectSecrets === true);
+    const rejectSecrets = !spec || spec.rejectSecrets !== false;
     if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {
       // I1: Propagate detected file changes to already-bound windows instead of silently advancing lastKey
       const shouldEmit = existing.lastKey !== null;
@@ -710,7 +710,7 @@ function createSettingsBridge({
     }
     const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
     const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = Boolean(spec && spec.rejectSecrets === true);
+    const rejectSecrets = !spec || spec.rejectSecrets !== false;
     const writeRes = writeSettingsFileSnapshot(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
       reservedFilePaths,
       fsImpl,
@@ -746,7 +746,7 @@ function createSettingsBridge({
       const pluginId = item.pluginId;
       const fileName = item.fileName.trim();
       const maxBytes = clampMaxBytes(item.maxBytes);
-      const rejectSecrets = Boolean(item.rejectSecrets === true);
+      const rejectSecrets = item.rejectSecrets !== false;
       nextIds.add(pluginId);
       const existing = bindings.get(pluginId);
       if (!existing || existing.fileName !== fileName || existing.maxBytes !== maxBytes || existing.rejectSecrets !== rejectSecrets) {

@@ -8,7 +8,7 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 
-const { normalizeManifestToV2 } = require('../../src/core/manifest-normalizer');
+const { normalizeManifest } = require('../../src/core/manifest-normalizer');
 const { validateAddonManifest, isReservedSettingsFileName } = require('../../src/core/manifest-validator');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
@@ -302,7 +302,7 @@ test('TC-V310-01: manifest-normalizer preserves permissions.net.userApprovedHttp
       },
     },
   };
-  const normalized = normalizeManifestToV2(raw);
+  const normalized = normalizeManifest(raw);
   assert.equal(normalized.permissions.net.userApprovedHttps, true);
   assert.deepEqual(normalized.permissions.net.httpsHosts, ['api.example.com']);
 
@@ -310,7 +310,7 @@ test('TC-V310-01: manifest-normalizer preserves permissions.net.userApprovedHttp
   assert.equal(validated.ok, true);
   assert.equal(validated.manifest.permissions.net.userApprovedHttps, true);
 
-  const withoutFlag = normalizeManifestToV2({
+  const withoutFlag = normalizeManifest({
     ...raw,
     permissions: { net: { httpsHosts: ['api.example.com'] } },
   });
@@ -448,7 +448,7 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
   const mcpConfigPath = path.join(tmpDir, 'mcp_config.json');
   fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { demo: { command: 'node' } } }, null, 2), 'utf8');
 
-  const manifest = normalizeManifestToV2({
+  const manifest = normalizeManifest({
     schemaVersion: 3,
     pluginId: 'unified-demo',
     displayName: 'Unified Demo',

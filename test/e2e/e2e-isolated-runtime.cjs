@@ -90,17 +90,17 @@ function main() {
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsDir, { recursive: true });
 
-    // Plugin 1: v1 restricted renderer addon (light DOM, shadow: false)
+    // Plugin 1: v3 restricted renderer addon (with permissions.dom light-DOM slot mount)
     const p1Dir = path.join(pluginsDir, 'mock-v1-addon');
     fs.mkdirSync(p1Dir, { recursive: true });
     const p1Renderer = path.join(p1Dir, 'renderer.js');
     fs.writeFileSync(
       p1Renderer,
       `'use strict';
-const el = addonHost.mountSlot('mock-v1.bar');
+const el = addonHost.dom.mountSlot('mock-v1.bar');
 if (el) {
   el.textContent = 'V1_LIGHT_OK';
-  addonHost.injectStyle('s1', '.tag { color: rgb(1, 2, 3); }');
+  addonHost.ui.injectStyle('s1', '.tag { color: rgb(1, 2, 3); }');
 }
 `,
       'utf8'
@@ -109,14 +109,15 @@ if (el) {
       path.join(addonsDir, 'mock-v1-addon.json'),
       JSON.stringify(
         {
-          schemaVersion: 1,
+          schemaVersion: 3,
           pluginId: 'mock-v1-addon',
           displayName: 'Mock V1 Addon',
           version: '1.0.0',
           trustLevel: 'restricted',
           capabilities: ['renderer'],
           entry: { rendererScript: 'renderer.js' },
-          uiSlots: [{ slot: 'status-bar', slotId: 'mock-v1.bar', anchor: 'status-bar' }],
+          permissions: { dom: { anchors: ['status-bar'] } },
+          uiSlots: [{ slot: 'status-bar', slotId: 'mock-v1.bar', anchor: 'status-bar', shadow: false }],
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: 10,
         },
@@ -126,7 +127,7 @@ if (el) {
       'utf8'
     );
 
-    // Plugin 2: v2 trusted addon (Option B2 Shadow DOM + modal + memory-backed CJS mainHook)
+    // Plugin 2: v3 trusted addon (Option B2 Shadow DOM + modal/popup + settingsBridge + memory-backed CJS mainHook)
     const p2Dir = path.join(pluginsDir, 'mock-v2-addon');
     fs.mkdirSync(p2Dir, { recursive: true });
     fs.writeFileSync(path.join(p2Dir, 'helper.js'), `exports.TOKEN = 'MEM_CJS_OK';\n`, 'utf8');
@@ -145,13 +146,13 @@ exports.onMainReady = (broker) => {
     fs.writeFileSync(
       p2Renderer,
       `'use strict';
-const initSettings = addonHost.getSettings();
+const initSettings = addonHost.settingsBridge.getSettings();
 window.__E2E_SETTINGS_HISTORY = [initSettings];
 window.__E2E_SETTINGS_FROZEN = Boolean(initSettings && Object.isFrozen(initSettings) && Object.isFrozen(initSettings.data));
-addonHost.onSettingsChange((snap) => {
+addonHost.settingsBridge.onSettingsChange((snap) => {
   window.__E2E_SETTINGS_HISTORY.push(snap);
 });
-const root = addonHost.mountSlot('mock-v2.panel');
+const root = addonHost.ui.mountCanvas('mock-v2.panel');
 if (root) {
   root.style.padding = '2px';
   root.classList.add('v2-mounted');
@@ -159,15 +160,15 @@ if (root) {
   btn.className = 'v2-btn';
   btn.textContent = 'V2_SHADOW_OK';
   root.appendChild(btn);
-  addonHost.injectStyle('v2s', '.v2-btn { color: rgb(20, 40, 60); } body { background: rgb(255, 0, 0) !important; }', { slotId: 'mock-v2.panel' });
+  addonHost.ui.injectStyle('v2s', '.v2-btn { color: rgb(20, 40, 60); } body { background: rgb(255, 0, 0) !important; }', { slotId: 'mock-v2.panel' });
   window.__E2E_V2_META = {
     isHTMLElement: root instanceof HTMLElement,
     isShadowRoot: root.getRootNode() instanceof ShadowRoot,
-    anchorMissIsNull: addonHost.mountSlot('mock-v2.missing') === null,
+    anchorMissIsNull: addonHost.ui.mountCanvas('mock-v2.missing') === null,
   };
-  const modal = addonHost.openModal('mock-v2.modal');
+  const modal = addonHost.ui.openModal({ title: 'E2E Modal' });
   modal.bodyEl.textContent = 'MODAL_BODY';
-  const pop = addonHost.openPopover('mock-v2.popover');
+  const pop = addonHost.ui.openPopup({ title: 'E2E Popup' });
   pop.bodyEl.textContent = 'POP_BODY';
   window.__E2E_MODAL_META = {
     bodyIsHTMLElement: modal.bodyEl instanceof HTMLElement,
@@ -183,7 +184,7 @@ if (root) {
       path.join(addonsDir, 'mock-v2-addon.json'),
       JSON.stringify(
         {
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'mock-v2-addon',
           displayName: 'Mock V2 Addon',
           version: '2.1.0',
@@ -218,7 +219,7 @@ if (root) {
       path.join(addonsDir, 'unapproved-trusted.json'),
       JSON.stringify(
         {
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: 'unapproved-trusted',
           displayName: 'Unapproved Trusted',
           version: '1.0.0',

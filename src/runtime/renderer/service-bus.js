@@ -141,7 +141,6 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     // R3-BLK-03: Read every metadata/permission/opts property via own-property lookup only.
     const pluginId = getOwn(pluginMeta, 'pluginId');
     const trustLevel = getOwn(pluginMeta, 'trustLevel') || 'restricted';
-    const isV3 = !!(getOwn(pluginMeta, 'sourceSchemaVersion') === 3 || getOwn(pluginMeta, 'apiVersion') === 3);
     const perms = getOwn(pluginMeta, 'permissions');
     const svcPerms = getOwn(perms, 'services');
     const rawProvide = getOwn(svcPerms, 'provide');
@@ -170,8 +169,8 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     if (!nameCheck.ok) {
       throw new _Error(`${nameCheck.reason}:${serviceName}`);
     }
-    // Enforce manifest declaration on v3 manifests
-    if (isV3 && !declaredEntry) {
+    // Unconditionally enforce manifest declaration of provided services (v5.0.0 v3-only)
+    if (!declaredEntry) {
       throw new _Error(`ERR_SERVICE_NOT_DECLARED:${serviceName}`);
     }
     if (!impl || typeof impl !== 'object') {
@@ -188,29 +187,25 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     const optVisibility = getOwn(opts, 'visibility');
     const rawOptCallers = optVisibility === 'host-only' ? [] : getOwn(opts, 'allowedCallers');
     let allowedCallers;
-    if (declaredEntry) {
-      if (_ArrayIsArray(rawOptCallers)) {
-        let hasWildcard = false;
-        const allowedSet = new _Set();
-        for (let i = 0; i < manifestCallers.length; i += 1) {
-          if (manifestCallers[i] === '*') hasWildcard = true;
-          _SetAdd(allowedSet, manifestCallers[i]);
-        }
-        if (hasWildcard) {
-          allowedCallers = copyArrayPlain(rawOptCallers);
-        } else {
-          allowedCallers = [];
-          for (let i = 0; i < rawOptCallers.length; i += 1) {
-            if (!_ObjectHasOwn(rawOptCallers, i)) continue;
-            const c = rawOptCallers[i];
-            if (_SetHas(allowedSet, c)) pushSafe(allowedCallers, c);
-          }
-        }
+    if (_ArrayIsArray(rawOptCallers)) {
+      let hasWildcard = false;
+      const allowedSet = new _Set();
+      for (let i = 0; i < manifestCallers.length; i += 1) {
+        if (manifestCallers[i] === '*') hasWildcard = true;
+        _SetAdd(allowedSet, manifestCallers[i]);
+      }
+      if (hasWildcard) {
+        allowedCallers = copyArrayPlain(rawOptCallers);
       } else {
-        allowedCallers = manifestCallers;
+        allowedCallers = [];
+        for (let i = 0; i < rawOptCallers.length; i += 1) {
+          if (!_ObjectHasOwn(rawOptCallers, i)) continue;
+          const c = rawOptCallers[i];
+          if (_SetHas(allowedSet, c)) pushSafe(allowedCallers, c);
+        }
       }
     } else {
-      allowedCallers = _ArrayIsArray(rawOptCallers) ? copyArrayPlain(rawOptCallers) : [];
+      allowedCallers = manifestCallers;
     }
 
     const record = _ObjectCreate(null);

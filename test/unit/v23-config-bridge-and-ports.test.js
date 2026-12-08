@@ -36,7 +36,7 @@ function sha256(str) {
 function makeBaseManifest(overrides = {}) {
   const { compatibility, entry, ...rest } = overrides;
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     pluginId: 'test-v23-addon',
     displayName: 'Test v2.3 Addon',
     version: '1.0.0',
@@ -339,9 +339,9 @@ test('v2.3.0 HostBridgePort direct injection & kernel readConfigScope/writeConfi
     },
     token
   );
-  assert.equal(trustedHandle.hostProfileId, 'antigravity-remote-web');
-  assert.equal(trustedHandle.hasConfigBridge, true);
-  assert.equal(trustedHandle.configScopes.length, 2);
+  assert.equal(trustedHandle.env.surface, 'remote-web');
+  assert.equal(trustedHandle.env.capabilities.hasConfigBridge, true);
+  assert.equal(trustedHandle.configBridge.scopes.length, 2);
 
   // Restricted handle gets ZERO config bridge capabilities even if meta claims hasConfigBridge
   const restrictedHandle = kernel.createPluginHandle(
@@ -355,18 +355,18 @@ test('v2.3.0 HostBridgePort direct injection & kernel readConfigScope/writeConfi
     },
     token
   );
-  assert.equal(restrictedHandle.hasConfigBridge, false);
-  await assert.rejects(() => restrictedHandle.readConfigScope('antigravity:mcp-config'), /ERR_CONFIG_BRIDGE_NOT_DECLARED/);
+  assert.equal(restrictedHandle.env.capabilities.hasConfigBridge, false);
+  assert.equal(restrictedHandle.configBridge, undefined);
 
   // Undeclared scope & ro write are rejected in kernel
-  await assert.rejects(() => trustedHandle.readConfigScope('unknown:scope'), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
+  await assert.rejects(() => trustedHandle.configBridge.read('unknown:scope'), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
   await assert.rejects(
-    () => trustedHandle.writeConfigScope('antigravity:mcp-config-legacy', { a: 1 }),
+    () => trustedHandle.configBridge.write('antigravity:mcp-config-legacy', { a: 1 }),
     /ERR_CONFIG_SCOPE_READ_ONLY/
   );
 
   // Read & deeply frozen return
-  const snap = await trustedHandle.readConfigScope('antigravity:mcp-config');
+  const snap = await trustedHandle.configBridge.read('antigravity:mcp-config');
   assert.equal(snap.ok, true);
   assert.equal(Object.isFrozen(snap), true);
   assert.equal(Object.isFrozen(snap.data.mcpServers), true);
@@ -380,7 +380,7 @@ test('v2.3.0 HostBridgePort direct injection & kernel readConfigScope/writeConfi
   });
   JSON.stringify = () => '{"hijacked":true}';
   try {
-    const writeRes = await trustedHandle.writeConfigScope('antigravity:mcp-config', { mcpServers: {} }, {});
+    const writeRes = await trustedHandle.configBridge.write('antigravity:mcp-config', { mcpServers: {} }, {});
     assert.equal(writeRes.ok, true);
     const lastCall = calls[calls.length - 1];
     assert.equal(lastCall.rawJson, '{"mcpServers":{}}');
@@ -393,13 +393,13 @@ test('v2.3.0 HostBridgePort direct injection & kernel readConfigScope/writeConfi
   // Proto-pollution key in object write rejected
   const protoPayload = JSON.parse('{"__proto__":{"polluted":true}}');
   await assert.rejects(
-    () => trustedHandle.writeConfigScope('antigravity:mcp-config', protoPayload),
+    () => trustedHandle.configBridge.write('antigravity:mcp-config', protoPayload),
     /ERR_CONFIG_UNSAFE_PROTO_KEY/
   );
 
   // Dispose revokes handle
-  trustedHandle.dispose();
-  assert.throws(() => trustedHandle.readConfigScope('antigravity:mcp-config'), /ERR_PLUGIN_HANDLE_DISPOSED/);
+  trustedHandle.lifecycle.dispose();
+  assert.throws(() => trustedHandle.configBridge.read('antigravity:mcp-config'), /ERR_PLUGIN_HANDLE_DISPOSED/);
 });
 
 test('v2.3.0 config-bridge.js CAS concurrency, raw recovery, backup rotation, lock contention, symlink/jail guards, and plugin-files scan', () => {

@@ -13,7 +13,6 @@ const {
 const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
 const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
 const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
-const { createModalPortal } = require('../../src/runtime/renderer/modal-portal');
 const { createSurfaceGeometry } = require('../../src/runtime/renderer/surface-geometry');
 const {
   validateSafeCssText,
@@ -1040,114 +1039,6 @@ test('TC-COV95-R05: toast-manager covers shadow toast actions/close, confirm & p
 });
 
 // ============================================================================
-// 6. modal-portal.js
-// ============================================================================
-test('TC-COV95-R06: modal-portal covers shadow modal/popover, Escape LIFO, outside click ignore, cascade close, error guards, and disposePluginPortals', () => {
-  const { doc, win, body } = createFullMockDom({ withShadow: true });
-  const sm = createStyleManager(doc);
-  let claimCalls = 0;
-  const mp = createModalPortal(doc, win, {
-    extraNoTranslateAttributes: ['data-mp-nt'],
-    styleManager: sm,
-    onPortalClaimChange() {
-      claimCalls += 1;
-      throw new Error('CLAIM_ERR');
-    },
-  });
-
-  const restrictedMeta = {
-    pluginId: 'p-res',
-    trustLevel: 'restricted',
-    uiSlots: [
-      { slotId: 'm1', slot: 'modal', shadow: true },
-      { slotId: 'p1', slot: 'overlay', shadow: true },
-      { slotId: 'bad', slot: 'inline' },
-    ],
-  };
-
-  assert.equal(mp.closeTop(), false);
-  assert.throws(() => mp.openModal(restrictedMeta, 'missing'), /ERR_UNDECLARED_SLOT/);
-  assert.throws(() => mp.openModal(restrictedMeta, 'bad'), /ERR_INVALID_MODAL_SLOT_KIND/);
-
-  let focusedBack = 0;
-  doc.activeElement = {
-    focus() {
-      focusedBack += 1;
-      if (focusedBack === 2) throw new Error('FOCUS_ERR');
-    },
-  };
-
-  // Restricted plugin cannot downgrade shadow: true to false; reposition without surfaceGeometry returns null
-  const m1 = mp.openModal(restrictedMeta, 'm1', { shadow: false, align: 'surface' });
-  assert.equal(m1.element.getAttribute('data-mp-nt'), 'true');
-  assert.equal(m1.reposition(), null);
-
-  // Open popover nested inside active modal with ignoreOutsideClickEls
-  const anchorBtn = doc.createElement('button');
-  const innerSpan = doc.createElement('span');
-  anchorBtn.appendChild(innerSpan);
-  body.appendChild(anchorBtn);
-
-  const pop1 = mp.openPopover(restrictedMeta, 'p1', {
-    ignoreOutsideClickEls: [null, anchorBtn],
-  });
-  assert.equal(pop1.element.getAttribute('data-mp-nt'), 'true');
-  assert.equal(mp.getStackSize(), 2);
-
-  // pointerdown inside anchor (via composedPath with null entry AND via ev.target fallback) -> stays open
-  doc.dispatchEvent({ type: 'pointerdown', composedPath: () => [null, innerSpan] });
-  assert.equal(mp.getStackSize(), 2);
-  doc.dispatchEvent({ type: 'pointerdown', target: anchorBtn });
-  assert.equal(mp.getStackSize(), 2);
-
-  // Escape with isComposing / defaultPrevented -> ignored; real Escape -> closes top (pop1)
-  win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true });
-  win.dispatchEvent({ type: 'keydown', key: 'Escape', defaultPrevented: true });
-  assert.equal(mp.getStackSize(), 2);
-  let escPrevented = false;
-  let escStopped = false;
-  win.dispatchEvent({
-    type: 'keydown',
-    key: 'Escape',
-    preventDefault: () => { escPrevented = true; },
-    stopImmediatePropagation: () => { escStopped = true; },
-  });
-  assert.equal(escPrevented, true);
-  assert.equal(escStopped, true);
-  assert.equal(mp.getStackSize(), 1);
-
-  // Open second popover nested inside m1, then test cascade close when m1 closes (with contains throwing -> parentNode walk)
-  const pop2 = mp.openPopover(restrictedMeta, 'p1', {});
-  m1.element.contains = () => {
-    throw new Error('CONTAINS_ERR');
-  };
-  pop2.element.hidePopover = () => {
-    throw new Error('HIDE_ERR');
-  };
-  m1.close();
-  assert.equal(mp.getStackSize(), 0);
-  assert.ok(focusedBack >= 1);
-  assert.ok(claimCalls >= 2);
-
-  // pointerdown outside closes popover; toggle closed event syncs stack; disposePluginPortals isolates by pluginId
-  const p2Meta = { pluginId: 'p-other', trustLevel: 'trusted', uiSlots: [{ slotId: 'o1', slot: 'overlay' }] };
-  const popA = mp.openPopover(restrictedMeta, 'p1', {});
-  const outside = doc.createElement('div');
-  doc.dispatchEvent({ type: 'pointerdown', target: outside });
-  assert.equal(mp.getStackSize(), 0);
-  popA.close();
-
-  const popB = mp.openPopover(restrictedMeta, 'p1', {});
-  const popOther = mp.openPopover(p2Meta, 'o1', {});
-  assert.equal(mp.getStackSize(), 2);
-  popOther.element.dispatchEvent({ type: 'toggle', newState: 'closed' });
-  assert.equal(mp.getStackSize(), 1);
-  mp.disposePluginPortals('p-res');
-  assert.equal(mp.getStackSize(), 0);
-  popB.close();
-});
-
-// ============================================================================
 // 7. surface-geometry.js
 // ============================================================================
 test('TC-COV95-R07: surface-geometry covers clientWidth fallback, invalid rects, querySelector fallback, top/bottom chrome subtraction, and anchor-container', () => {
@@ -1891,7 +1782,6 @@ test('TC-COV95-R11: context-v3 covers layoutModes, remote bridge secrets persist
   const slotManager = createSlotManager(doc, { styleManager });
   const surfaceGeometry = createSurfaceGeometry(doc, win);
   const placementEngine = createPlacementEngine(doc, win, { surfaceGeometry });
-  const modalPortal = createModalPortal(doc, win, { styleManager, surfaceGeometry });
   const regionObserver = createRegionObserver(doc, win);
   const themeAndI18n = createThemeAndI18n(doc, win);
   const toastManager = createToastAndDialogManager(doc, win, { themeAndI18n });
@@ -1942,7 +1832,6 @@ test('TC-COV95-R11: context-v3 covers layoutModes, remote bridge secrets persist
     slotManager,
     surfaceGeometry,
     placementEngine,
-    modalPortal,
     regionObserver,
     themeAndI18n,
     toastManager,
@@ -2122,20 +2011,20 @@ test('TC-COV95-R12: kernel covers grid merge CSS, pre-boot guards, deepFreezeClo
   assert.equal(kNoBridge.boot({ docGenId: 0 }).ok, true);
   const hNoBridge = kNoBridge.createPluginHandle({
     pluginId: 'p-nb',
-    apiVersion: 2,
+    apiVersion: 3,
     trustLevel: 'trusted',
     hasSettingsBridge: true,
     hasConfigBridge: true,
     configScopes: [{ scopeId: 'rw', access: 'rw' }],
     uiSlots: [{ slotId: 's1', slot: 'overlay' }],
   });
-  await assert.rejects(() => hNoBridge.readConfigScope(''), /ERR_INVALID_CONFIG_SCOPE_ID/);
-  await assert.rejects(() => hNoBridge.readConfigScope('rw'), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
-  await assert.rejects(() => hNoBridge.writeConfigScope('rw', { a: 1 }), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
-  await assert.rejects(() => hNoBridge.saveSettings({ a: 1 }), /ERR_SETTINGS_SAVE_UNAVAILABLE/);
-  assert.throws(() => hNoBridge.onSettingsChange('not-fn'), /ERR_INVALID_SETTINGS_CALLBACK/);
-  const hNoCfg = kNoBridge.createPluginHandle({ pluginId: 'p-nocfg', apiVersion: 2, trustLevel: 'trusted' });
-  await assert.rejects(() => hNoCfg.writeConfigScope('rw', { a: 1 }), /ERR_CONFIG_BRIDGE_NOT_DECLARED/);
+  await assert.rejects(() => hNoBridge.configBridge.read(''), /ERR_INVALID_CONFIG_SCOPE_ID/);
+  await assert.rejects(() => hNoBridge.configBridge.read('rw'), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
+  await assert.rejects(() => hNoBridge.configBridge.write('rw', { a: 1 }), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
+  await assert.rejects(() => hNoBridge.settingsBridge.saveSettings({ a: 1 }), /ERR_SETTINGS_SAVE_UNAVAILABLE/);
+  assert.throws(() => hNoBridge.settingsBridge.onSettingsChange('not-fn'), /ERR_INVALID_SETTINGS_CALLBACK/);
+  const hNoCfg = kNoBridge.createPluginHandle({ pluginId: 'p-nocfg', apiVersion: 3, trustLevel: 'trusted' });
+  assert.equal(hNoCfg.configBridge, undefined);
   kNoBridge.disposePlugin('p-nb');
   kNoBridge.disposePlugin('p-nocfg');
 
@@ -2177,12 +2066,13 @@ test('TC-COV95-R12: kernel covers grid merge CSS, pre-boot guards, deepFreezeClo
   Object.defineProperty(cyclicSnap, '__proto__', { value: { evil: 1 }, enumerable: true });
   cyclicSnap.self = cyclicSnap;
 
-  const v2h = k.createPluginHandle(
+  const v3h = k.createPluginHandle(
     {
       pluginId: 'p-v2',
-      apiVersion: 2,
+      apiVersion: 3,
       trustLevel: 'trusted',
       hasSettingsBridge: true,
+      permissions: { ui: { overlays: true }, dom: { anchors: ['body'] } },
       uiSlots: [
         { slotId: 'm1', slot: 'modal' },
         { slotId: 'sl1', slot: 'overlay' },
@@ -2191,35 +2081,35 @@ test('TC-COV95-R12: kernel covers grid merge CSS, pre-boot guards, deepFreezeClo
     tok,
     cyclicSnap
   );
-  assert.equal(Array.isArray(v2h.getSettings().arr), true);
-  assert.equal(v2h.getSettings().self, v2h.getSettings());
+  assert.equal(Array.isArray(v3h.settingsBridge.getSettings().arr), true);
+  assert.equal(v3h.settingsBridge.getSettings().self, v3h.settingsBridge.getSettings());
 
-  // Trigger modalPortal -> onPortalClaimChange (lines 372-376)
-  const m = v2h.openModal('m1');
+  // Trigger v3 overlay -> onPortalClaimChange
+  const m = v3h.ui.openModal({ title: 'Modal Claim Test' });
   assert.ok(portalClaimAttempted >= 1);
   m.close();
 
-  // V2 unmountSlot & observeRegion & registerAction unregister/dispose
-  v2h.mountSlot('sl1', { container: body });
-  assert.equal(v2h.unmountSlot('sl1'), true);
-  const rObs = v2h.observeRegion('body', () => {});
+  // V3 unmountSlot & observeRegion & registerCommand unregister/dispose
+  v3h.dom.mountSlot('sl1', { container: body });
+  assert.equal(v3h.dom.unmountSlot('sl1'), true);
+  const rObs = v3h.dom.observeRegion('body', () => {});
   rObs.disconnect();
-  const cmd1 = v2h.registerAction('c1', { run: () => 1 });
+  const cmd1 = v3h.ui.registerCommand('c1', { run: () => 1 });
   cmd1.unregister();
-  const cmd2 = v2h.registerAction('c2', { run: () => 2 });
+  const cmd2 = v3h.ui.registerCommand('c2', { run: () => 2 });
   cmd2.dispose();
-  assert.throws(() => v2h.registerAction('', {}), /ERR_INVALID_ACTION_ID/);
+  assert.throws(() => v3h.ui.registerCommand('', {}), /ERR_INVALID_ACTION_ID/);
 
   // sanitizeJsonPayload: cyclic object -> ERR_SETTINGS_INVALID_JSON, array with undefined/fn/Infinity -> sanitized + saveSettings failure DTO
   const cycSave = {};
   cycSave.self = cycSave;
-  await assert.rejects(() => v2h.saveSettings(cycSave), /ERR_SETTINGS_INVALID_JSON/);
-  const saveFailRes = await v2h.saveSettings({ list: [1, undefined, () => {}, Infinity], ok: true });
+  await assert.rejects(() => v3h.settingsBridge.saveSettings(cycSave), /ERR_SETTINGS_INVALID_JSON/);
+  const saveFailRes = await v3h.settingsBridge.saveSettings({ list: [1, undefined, () => {}, Infinity], ok: true });
   assert.equal(saveFailRes.ok, false);
   assert.equal(saveFailRes.reason, 'CUSTOM_SAVE_FAIL');
 
-  // Re-entrant dispose + throwing onDispose (lines 473-475, 488-490)
-  v2h.onDispose(() => {
+  // Re-entrant dispose + throwing onDispose
+  v3h.lifecycle.onDispose(() => {
     k.disposePlugin('p-v2', tok); // re-entrant!
     throw new Error('DISPOSE_BOOM');
   });
@@ -2849,17 +2739,15 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
     spcH.openSettingsPage('extra-only', 'pg-e');
     assert.equal(extraClicked, 2);
 
-    // Switch to up-to-date extension-only bundle state & click language + refresh + copy extension/bookmarklet buttons
+    // Switch to up-to-date extension-only bundle state & click language + refresh + copy extension button
     stateVariant = 'ext-only';
     uiH.openPanel();
     await uiH.refresh();
     srH.querySelector('[data-ah-lang="en"]').dispatchEvent({ type: 'click', isTrusted: true });
     const extBtn = srH.querySelector('[data-ah-action="copy-extension-path"]');
-    const bmBtn = srH.querySelector('[data-ah-action="copy-bookmarklet"]');
     assert.ok(extBtn);
-    assert.ok(bmBtn);
+    assert.equal(srH.querySelector('[data-ah-action="copy-bookmarklet"]'), null);
     extBtn.dispatchEvent({ type: 'click', isTrusted: true });
-    bmBtn.dispatchEvent({ type: 'click', isTrusted: true });
     t.mock.timers.tick(1600);
   } finally {
     uiH.dispose();
@@ -2882,7 +2770,6 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
     },
     surfaceGeometry: createSurfaceGeometry(domC.doc, domC.win),
     placementEngine: peC,
-    modalPortal: createModalPortal(domC.doc, domC.win),
     regionObserver: createRegionObserver(domC.doc, domC.win),
     themeAndI18n: {
       ...tiC,
@@ -2920,7 +2807,7 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
     onClose: () => closedOrder.push('ov2'),
   });
   assert.equal(ov1.element.parentNode === domC.body, true);
-  assert.equal(ov2.element.parentNode === domC.body, true);
+  assert.equal(ov2.element.parentNode === ov1.element, true);
   // First Escape closes topmost overlay (ov2) while underlying overlay (ov1) remains open (LIFO)
   let esc1Prevented = false;
   let esc1Stopped = false;
@@ -3004,21 +2891,8 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
   regS.dispose();
   assert.equal(box2.querySelector('button'), null);
 
-  // D. modal-portal & toast-manager & surface-geometry remaining branches
+  // D. toast-manager & surface-geometry remaining branches
   const domM = createFullMockDom({ withShadow: false });
-  const mpM = createModalPortal(domM.doc, domM.win);
-  const pMetaM = { pluginId: 'pm', trustLevel: 'trusted', uiSlots: [{ slotId: 'm', slot: 'modal' }, { slotId: 'o', slot: 'overlay' }] };
-  // pointerdown on empty stack (line 152) and with modal on top (line 154)
-  const mm = mpM.openModal(pMetaM, 'm');
-  assert.equal(mm.element.parentNode === domM.body, true);
-  domM.doc.dispatchEvent({ type: 'pointerdown', target: domM.body });
-  assert.equal(mm.element.parentNode === domM.body, true);
-  mm.close();
-  assert.equal(mm.element.parentNode, null);
-  domM.doc.dispatchEvent({ type: 'pointerdown', target: domM.body });
-  domM.win.dispatchEvent({ type: 'keydown', key: 'Escape' });
-  assert.equal(domM.body.childNodes.length, 0);
-
   const tmNoShadow = createToastAndDialogManager(domM.doc, domM.win);
   domM.doc.body = null; // falls back to documentElement (lines 202, 452)
   const cfP = tmNoShadow.confirm({ pluginId: 'pm' }, { message: 'Hi' });
@@ -3042,16 +2916,16 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
   const domK = createFullMockDom();
   const kern = createRendererKernel(domK.doc, domK.win);
   kern.boot({ docGenId: 1 });
-  const hTrust = kern.createPluginHandle({ pluginId: 'p-trust', apiVersion: 2, trustLevel: 'trusted' });
-  const hRestr = kern.createPluginHandle({ pluginId: 'p-restr', apiVersion: 2, trustLevel: 'restricted' });
-  hTrust.registerAction('secret-act', { run: () => 'secret' });
-  assert.equal(hRestr.listActions().some((a) => a.pluginId === 'p-trust'), false);
-  assert.throws(() => hRestr.invokeAction('p-trust', 'secret-act'), /ERR_ACTION_TRUST_FORBIDDEN/);
+  const hTrust = kern.createPluginHandle({ pluginId: 'p-trust', apiVersion: 3, trustLevel: 'trusted' });
+  const hRestr = kern.createPluginHandle({ pluginId: 'p-restr', apiVersion: 3, trustLevel: 'restricted' });
+  hTrust.ui.registerCommand('secret-act', { run: () => 'secret' });
+  assert.equal(hRestr.ui.listCommands().some((a) => a.pluginId === 'p-trust'), false);
+  assert.throws(() => hRestr.ui.invokeCommand('p-trust', 'secret-act'), /ERR_ACTION_TRUST_FORBIDDEN/);
   assert.equal(kern.invokeHostAction('p-trust', 'secret-act', null).result, 'secret');
-  hTrust.registerAction('async-str-rej', { run: () => Promise.reject('str-err') });
+  hTrust.ui.registerCommand('async-str-rej', { run: () => Promise.reject('str-err') });
   kern.invokeHostAction('p-trust', 'async-str-rej', null);
 
-  const st1 = kern.stagePluginHandle({ pluginId: 'p-st1', apiVersion: 2 });
+  const st1 = kern.stagePluginHandle({ pluginId: 'p-st1', apiVersion: 3 });
   assert.equal(kern.runStagedPlugin(st1.runNonce, () => 'sync-ok').ok, true);
   const st2 = kern.stagePluginHandle({ pluginId: 'p-st2', apiVersion: 2 });
   assert.equal((await kern.runStagedPlugin(st2.runNonce, async () => 'async-ok')).ok, true);
@@ -3063,7 +2937,7 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
   const targetEl = domK.makeEl('button');
   targetEl.removeEventListener = () => { throw new Error('RM_L_ERR'); };
   let firedAfterDispose = 0;
-  hTrust.addManagedListener(targetEl, 'click', () => { firedAfterDispose += 1; });
+  hTrust.lifecycle.addManagedListener(targetEl, 'click', () => { firedAfterDispose += 1; });
   kern.disposePlugin('p-trust');
   targetEl.dispatchEvent({ type: 'click' }); // disposed -> ignored (line 754)
   assert.equal(firedAfterDispose, 0);

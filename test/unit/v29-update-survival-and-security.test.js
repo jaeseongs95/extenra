@@ -733,7 +733,7 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
   try {
     const pluginDir = path.join(tmp, 'p');
     fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
-    const rendererSrc = `addonHost.registerAction('ping', { label: 'Ping', run: () => ({ ok: true }) });\n`;
+    const rendererSrc = `addonHost.ui.registerCommand('ping', { label: 'Ping', run: () => ({ ok: true }) });\n`;
     fs.writeFileSync(path.join(pluginDir, 'dist', 'renderer.js'), rendererSrc);
     const rendererSha = crypto.createHash('sha256').update(Buffer.from(rendererSrc, 'utf8')).digest('hex');
 
@@ -741,7 +741,7 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'trusted-sample',
         displayName: 'Trusted Sample',
         version: '1.0.0',
@@ -907,7 +907,7 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
   registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'trusted-click-check',
         displayName: 'Click Check',
         version: '1.0.0',
@@ -916,8 +916,8 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
         uiSlots: [],
       },
       run(addonHost) {
-        addonHost.registerAction('do-it', { label: 'Do It', run() { actionCalls += 1; } });
-        addonHost.registerSettingsTab('cfg', { label: 'Cfg', onSelect() { tabCalls += 1; } });
+        addonHost.ui.registerCommand('do-it', { label: 'Do It', run() { actionCalls += 1; } });
+        addonHost.ui.registerSettingsPage({ id: 'cfg', title: 'Cfg', render() { tabCalls += 1; } });
       },
     },
     { win }

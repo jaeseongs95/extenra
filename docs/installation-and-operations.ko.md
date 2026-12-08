@@ -26,11 +26,7 @@
    node bin/addon-host.js --install
    ```
 
-   `--doctor`에서 레거시 직접 패치 충돌이 감지된 경우 `--replace-legacy` 옵션을 사용합니다:
-
-   ```bash
-   node bin/addon-host.js --install --replace-legacy
-   ```
+   `--doctor`에서 `app.asar` 내 비관리 직접 패치가 감지된 경우, 순정 데스크톱 호스트 번들을 복원하거나 재설치한 뒤 `--install`을 실행합니다.
 
 4. 설치 상태를 검증합니다:
 
@@ -132,6 +128,6 @@ node bin/addon-host.js --install --refresh-orig
 | --- | --- | --- |
 | `ERR_TARGET_LOCKED_APP_RUNNING` | 대상 데스크톱 앱이 `app.asar` 파일 락을 점유 중 | 대상 데스크톱 앱 프로세스를 모두 종료한 뒤 명령을 다시 실행합니다 |
 | `ERR_ORIG_BUILD_MISMATCH` | 동일 버전 문자열이지만 앱 빌드 해시가 변경됨 | `node bin/addon-host.js --install --refresh-orig`로 기존 `.orig`를 보관 후 재패치합니다 |
-| `ERR_LEGACY_CONFLICT` | `app.asar`에 비관리 레거시 직접 패치가 남아 있음 | `node bin/addon-host.js --install --replace-legacy`를 실행합니다 |
+| `ERR_LEGACY_DIRECT_PATCH_DETECTED` | `app.asar`에 비관리 직접 패치가 남아 있음 | 순정 데스크톱 호스트 번들을 복원·재설치한 뒤 `node bin/addon-host.js --install`을 실행합니다 |
 | `--doctor`에 `unapprovedTrustedAddons` 표시 | `trusted` 플러그인이 새로 등록되거나 번들 해시가 변경됨 | 플러그인 번들을 확인한 뒤 `node bin/addon-host.js trust approve <pluginId>`를 실행합니다 |
 | `ERR_TRUST_POLICY_READ_FAILED` | `trust-policy.json` 손상 또는 읽기 실패 | 호스트 데이터 디렉터리의 `trust-policy.json`을 복구한 뒤 `--doctor`를 다시 실행합니다 |

@@ -8,7 +8,7 @@
  * and read-only config/settings readers — ZERO duplicated manifest or trust logic.
  *
  * Guarantees:
- * - Auto-includes existing AddonManifest.v2 renderer addons declaring a profile listed
+ * - Auto-includes existing AddonManifest.v3 renderer addons declaring a profile listed
  *   in `profile.compatibleHostProfiles`, unless opted out via `excludeHostProfiles`
  *   or an explicit `hostProfiles` list omitting `profile.id`.
  * - Fail-closed excludes `mainHook`: dual-capability (`['renderer', 'mainHook']`) addons
@@ -42,7 +42,7 @@ function buildPackedPluginMeta(addon, verified) {
       ? {
           fileName: manifest.settingsBridge.fileName,
           maxBytes: manifest.settingsBridge.maxBytes,
-          ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
+          rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
         }
       : null;
   const hasSettingsBridge = Boolean(settingsSpec && verified.effectiveTrustLevel === 'trusted');
@@ -102,8 +102,8 @@ function buildPackedPluginMeta(addon, verified) {
       pluginId: addon.pluginId,
       displayName: typeof manifest.displayName === 'string' && manifest.displayName.trim() ? manifest.displayName.trim() : addon.pluginId,
       version: manifest.version || '0.0.0',
-      apiVersion: manifest.apiVersion || (manifest.sourceSchemaVersion === 3 || manifest.schemaVersion === 3 ? 3 : 2),
-      sourceSchemaVersion: manifest.sourceSchemaVersion || 2,
+      apiVersion: 3,
+      sourceSchemaVersion: 3,
       trustLevel: verified.effectiveTrustLevel,
       hasDocumentTransformSlot: Boolean(addon.hasDocumentTransformSlot),
       hasSettingsBridge,
@@ -150,7 +150,7 @@ function collectRemoteWebAddons({
   trustPolicyPath = undefined,
   remotePrefsPath = undefined,
   settingsDataDir = null,
-  hostVersion = '3.0.0',
+  hostVersion = '5.0.0',
   strictTrustPolicy = true,
   includeSettingsSnapshots = false,
   includeOfflineConfigBridge = false,

@@ -26,11 +26,7 @@ For the full list of CLI commands and flags, see [CLI and Configuration Referenc
    node bin/addon-host.js --install
    ```
 
-   If `--doctor` reports legacy direct patches, pass `--replace-legacy`:
-
-   ```bash
-   node bin/addon-host.js --install --replace-legacy
-   ```
+   If `--doctor` reports unmanaged direct patches in `app.asar`, reinstall or restore the clean desktop host bundle before running `--install`.
 
 4. Verify installation health:
 
@@ -132,6 +128,6 @@ node bin/addon-host.js --install --refresh-orig
 | --- | --- | --- |
 | `ERR_TARGET_LOCKED_APP_RUNNING` | Target desktop application still holds a file lock on `app.asar` | Quit all processes of the target desktop app and re-run the command |
 | `ERR_ORIG_BUILD_MISMATCH` | Host app updated to a different build under the same version string | Run `node bin/addon-host.js --install --refresh-orig` to archive the prior `.orig` backup and re-patch |
-| `ERR_LEGACY_CONFLICT` | Unmanaged legacy direct patches exist in `app.asar` | Run `node bin/addon-host.js --install --replace-legacy` |
+| `ERR_LEGACY_DIRECT_PATCH_DETECTED` | Unmanaged direct patches exist in `app.asar` | Reinstall or restore the unmodified desktop host bundle, then run `node bin/addon-host.js --install` |
 | `unapprovedTrustedAddons` non-empty in `--doctor` | A `trusted` plugin was registered or updated without a matching SHA-256 pin | Inspect the plugin bundle, then run `node bin/addon-host.js trust approve <pluginId>` |
 | `ERR_TRUST_POLICY_READ_FAILED` | `trust-policy.json` is malformed or unreadable | Restore or repair `trust-policy.json` in the host data directory and re-run `--doctor` |

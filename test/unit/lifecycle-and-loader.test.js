@@ -45,6 +45,14 @@ function createFakeDomEnv({ url = 'http://127.0.0.1:4173/home', anchors = {} } =
       hasAttribute(k) {
         return Object.prototype.hasOwnProperty.call(attrs, k);
       },
+      removeAttribute(k) {
+        delete attrs[k];
+      },
+      remove() {
+        if (this.parentNode && typeof this.parentNode.removeChild === 'function') {
+          this.parentNode.removeChild(this);
+        }
+      },
       appendChild(ch) {
         ch.parentNode = this;
         this.children.push(ch);
@@ -121,6 +129,7 @@ function createFakeDomEnv({ url = 'http://127.0.0.1:4173/home', anchors = {} } =
     documentElement: body,
     activeElement: null,
     createElement: makeNode,
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
     querySelector(sel) {
       if (Object.prototype.hasOwnProperty.call(anchorNodes, sel)) return anchorNodes[sel];
       if (sel === 'body') return body;
@@ -160,6 +169,8 @@ function createFakeDomEnv({ url = 'http://127.0.0.1:4173/home', anchors = {} } =
     globalThis: win,
     document: doc,
     crypto: globalThis.crypto,
+    TextEncoder,
+    TextDecoder,
     setTimeout,
     clearTimeout,
   });
@@ -258,7 +269,7 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'b.json',
         manifest: {
-          schemaVersion: 1,
+          schemaVersion: 3,
           pluginId: 'plugin-b',
           displayName: 'B',
           version: '1.0.0',
@@ -271,7 +282,7 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'a.json',
         manifest: {
-          schemaVersion: 1,
+          schemaVersion: 3,
           pluginId: 'plugin-a',
           displayName: 'A',
           version: '1.0.0',
@@ -284,7 +295,7 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'disabled.json',
         manifest: {
-          schemaVersion: 1,
+          schemaVersion: 3,
           pluginId: 'plugin-disabled',
           displayName: 'Disabled',
           version: '1.0.0',
@@ -298,7 +309,7 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'a-duplicate.json',
         manifest: {
-          schemaVersion: 1,
+          schemaVersion: 3,
           pluginId: 'plugin-a',
           displayName: 'A Dup',
           version: '1.0.0',
@@ -353,7 +364,7 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.writeFileSync(
       path.join(addonsDir, '00-evil.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: '../../outside',
         displayName: 'Evil',
         version: '1.0.0',
@@ -373,17 +384,17 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
       `
       window.__ORDER__ = window.__ORDER__ || [];
       window.__ORDER__.push('first');
-      const el = addonHost.mountSlot('plugin-first.bar');
+      const el = addonHost.dom.mountSlot('plugin-first.bar');
       el.textContent = 'FIRST';
-      addonHost.injectStyle('theme', '.p1{color:green}');
-      window.__STYLE_REMOVED__ = addonHost.removeStyle('theme');
-      window.__SLOT_UNMOUNTED__ = addonHost.unmountSlot('plugin-first.bar');
-      const el2 = addonHost.mountSlot('plugin-first.bar');
+      addonHost.ui.injectStyle('theme', '.p1{color:green}');
+      window.__STYLE_REMOVED__ = addonHost.ui.removeStyle('theme');
+      window.__SLOT_UNMOUNTED__ = addonHost.dom.unmountSlot('plugin-first.bar');
+      const el2 = addonHost.dom.mountSlot('plugin-first.bar');
       el2.textContent = 'FIRST_REMOUNTED';
-      addonHost.injectStyle('theme', '.p1{color:blue}');
-      addonHost.onDispose(() => { window.__FIRST_DISPOSED__ = true; });
+      addonHost.ui.injectStyle('theme', '.p1{color:blue}');
+      addonHost.lifecycle.onDispose(() => { window.__FIRST_DISPOSED__ = true; });
       try {
-        addonHost.mountSlot('undeclared.slot');
+        addonHost.dom.mountSlot('undeclared.slot');
         window.__UNDECLARED_ALLOWED__ = true;
       } catch (e) {
         window.__UNDECLARED_ERR__ = e.message;
@@ -394,12 +405,13 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.writeFileSync(
       path.join(addonsDir, 'plugin-first.json'),
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 3,
         pluginId: 'plugin-first',
         displayName: 'First',
         version: '1.0.0',
         capabilities: ['renderer'],
         entry: { rendererScript: 'entry.js', mainHookScript: null },
+        permissions: { dom: { anchors: ['status-bar'] } },
         uiSlots: [{ slot: 'status-bar', slotId: 'plugin-first.bar', anchor: 'status-bar', exclusive: true }],
         isolation: { noTranslate: true, i18nSelfManaged: true, storageNamespace: 'plugin-first' },
         loadOrder: 10,
@@ -414,8 +426,8 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
       path.join(p2Dir, 'entry.js'),
       `
       window.__BOOM_RUN_COUNT__ = (window.__BOOM_RUN_COUNT__ || 0) + 1;
-      addonHost.mountSlot('plugin-boom.partial', { fallbackToBody: true });
-      addonHost.injectStyle('partial-css', '.boom{display:none}');
+      addonHost.ui.mountCanvas('plugin-boom.partial', { fallbackToBody: true });
+      addonHost.ui.injectStyle('partial-css', '.boom{display:none}');
       throw new Error('BOOM_PEER');
       `,
       'utf8'
@@ -423,7 +435,7 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.writeFileSync(
       path.join(addonsDir, 'plugin-boom.json'),
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 3,
         pluginId: 'plugin-boom',
         displayName: 'Boom',
         version: '1.0.0',
@@ -445,13 +457,13 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
       `
       window.__ORDER__ = window.__ORDER__ || [];
       window.__ORDER__.push('second');
-      const s2 = addonHost.mountSlot('plugin-second.overlay', { fallbackToBody: true });
+      const s2 = addonHost.dom.mountSlot('plugin-second.overlay', { fallbackToBody: true });
       s2.textContent = 'SECOND';
-      addonHost.injectStyle('overlay-css', '.p2{color:red}');
+      addonHost.ui.injectStyle('overlay-css', '.p2{color:red}');
       window.__SECOND_HANDLE__ = addonHost;
-      addonHost.onDispose(() => { window.__SECOND_DISPOSED__ = true; });
+      addonHost.lifecycle.onDispose(() => { window.__SECOND_DISPOSED__ = true; });
       try {
-        addonHost.unmountSlot('plugin-first.bar');
+        addonHost.dom.unmountSlot('plugin-first.bar');
         window.__CROSS_UNMOUNT_ALLOWED__ = true;
       } catch (e) {
         window.__CROSS_UNMOUNT_ERR__ = e.message;
@@ -479,13 +491,14 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.writeFileSync(
       path.join(addonsDir, 'plugin-second.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'plugin-second',
         displayName: 'Second',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['mainHook', 'renderer'],
         entry: { rendererScript: 'entry.js', mainHookScript: 'hook.cjs' },
+        permissions: { dom: { anchors: ['overlay'] } },
         uiSlots: [{ slot: 'overlay', slotId: 'plugin-second.overlay', shadow: false }],
         isolation: { noTranslate: true, i18nSelfManaged: true, storageNamespace: 'plugin-second' },
         loadOrder: 30,
@@ -617,7 +630,7 @@ test('TC-015 (TOCTOU Navigation Guard): mid-loop redirect to disallowed origin a
       fs.writeFileSync(
         path.join(addonsDir, `${id}.json`),
         JSON.stringify({
-          schemaVersion: 2,
+          schemaVersion: 3,
           pluginId: id,
           displayName: id,
           version: '1.0.0',
@@ -684,7 +697,7 @@ test('TC-017 (Custom Protocol & Document Generation Rotation): custom scheme pas
     fs.writeFileSync(
       path.join(addonsDir, 'custom-p1.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'custom-p1',
         displayName: 'Custom P1',
         version: '1.0.0',
@@ -832,24 +845,24 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     fs.mkdirSync(path.join(pluginsRoot, 'restricted-ui'), { recursive: true });
     fs.mkdirSync(path.join(pluginsRoot, 'trusted-transform'), { recursive: true });
 
-    // 1) Restricted v2 UI addon (default shadow: true -> Option B2 HTMLElement inside ShadowRoot)
+    // 1) Restricted v3 UI addon (default shadow: true -> Option B2 HTMLElement inside ShadowRoot)
     fs.writeFileSync(
       path.join(pluginsRoot, 'restricted-ui', 'entry.js'),
       `
-      const rootEl = addonHost.mountSlot('restricted-ui.panel', { fallbackToBody: true });
+      const rootEl = addonHost.ui.mountCanvas('restricted-ui.panel', { fallbackToBody: true });
       rootEl.style.padding = '4px';
       window.__ROOT_IS_SHADOW_CHILD__ = Boolean(rootEl.getRootNode() && rootEl.getRootNode()._isShadowRoot);
       window.__ROOT_TAG__ = rootEl.tagName;
-      const st = addonHost.injectStyle('base', 'body { margin: 0 } .btn, #id { color: red } @media (min-width: 1px) { .m { display: flex } }', { slotId: 'restricted-ui.panel' });
+      const st = addonHost.ui.injectStyle('base', 'body { margin: 0 } .btn, #id { color: red } @media (min-width: 1px) { .m { display: flex } }', { slotId: 'restricted-ui.panel' });
       window.__SCOPED_CSS__ = st.textContent;
       window.__SCOPED_ATTR__ = st.getAttribute('data-addon-host-style-scope');
       window.__STYLE_IN_SHADOW__ = Boolean(st.parentNode && st.parentNode._isShadowRoot);
       const errs = {};
       for (const [k, fn] of [
-        ['import', () => addonHost.injectStyle('bad1', '@import url("https://evil.example/x.css");')],
-        ['jsUrl', () => addonHost.injectStyle('bad2', '.a{background:url(javascript:alert(1))}')],
-        ['expr', () => addonHost.injectStyle('bad3', '.a{width:expression(alert(1))}')],
-        ['globalDenied', () => addonHost.injectStyle('bad4', 'body{display:none}', { scope: 'global' })],
+        ['import', () => addonHost.ui.injectStyle('bad1', '@import url("https://evil.example/x.css");')],
+        ['jsUrl', () => addonHost.ui.injectStyle('bad2', '.a{background:url(javascript:alert(1))}')],
+        ['expr', () => addonHost.ui.injectStyle('bad3', '.a{width:expression(alert(1))}')],
+        ['globalDenied', () => addonHost.ui.injectStyle('bad4', 'body{display:none}', { scope: 'global' })],
       ]) {
         try { fn(); errs[k] = 'ALLOWED'; } catch (e) { errs[k] = e.message; }
       }
@@ -860,7 +873,7 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     fs.writeFileSync(
       path.join(addonsDir, 'restricted-ui.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'restricted-ui',
         displayName: 'Restricted UI',
         version: '1.0.0',
@@ -879,11 +892,11 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     fs.writeFileSync(
       transformScript,
       `
-      const st = addonHost.injectStyle('overlay', '.cursor-edit { display: block }');
+      const st = addonHost.ui.injectStyle('overlay', '.cursor-edit { display: block }');
       window.__GLOBAL_CSS__ = st.textContent;
       window.__GLOBAL_SCOPE__ = st.getAttribute('data-addon-host-style-scope');
       try {
-        addonHost.injectStyle('bad-global', '@import url("x.css");');
+        addonHost.ui.injectStyle('bad-global', '@import url("x.css");');
         window.__GLOBAL_IMPORT_ERR__ = 'ALLOWED';
       } catch (e) {
         window.__GLOBAL_IMPORT_ERR__ = e.message;
@@ -894,7 +907,7 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     fs.writeFileSync(
       path.join(addonsDir, 'trusted-transform.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'trusted-transform',
         displayName: 'Trusted Transform',
         version: '1.0.0',
@@ -1004,7 +1017,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     fs.writeFileSync(
       path.join(pluginsRoot, 'async-fail-renderer', 'entry.js'),
       `
-      addonHost.mountSlot('async-fail-renderer.slot', { fallbackToBody: true });
+      addonHost.ui.mountCanvas('async-fail-renderer.slot', { fallbackToBody: true });
       return Promise.reject(new Error('ASYNC_RENDERER_BOOM'));
       `,
       'utf8'
@@ -1012,10 +1025,10 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     fs.writeFileSync(
       path.join(pluginsRoot, 'healthy-peer', 'entry.js'),
       `
-      const el = addonHost.mountSlot('healthy-peer.slot', { fallbackToBody: true });
+      const el = addonHost.ui.mountCanvas('healthy-peer.slot', { fallbackToBody: true });
       el.textContent = 'HEALTHY_OK';
-      addonHost.runSafe(async () => { throw new Error('CONTAINED_ASYNC_ERROR'); });
-      addonHost.addManagedListener(window.__FAKE_TARGET__, 'ping', async () => {
+      addonHost.lifecycle.runSafe(async () => { throw new Error('CONTAINED_ASYNC_ERROR'); });
+      addonHost.lifecycle.addManagedListener(window.__FAKE_TARGET__, 'ping', async () => {
         window.__PING_COUNT__ = (window.__PING_COUNT__ || 0) + 1;
         throw new Error('CONTAINED_LISTENER_ERROR');
       });
@@ -1025,7 +1038,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
 
     const manifests = [
       {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'async-reject-hook',
         displayName: 'Reject Hook',
         version: '1.0.0',
@@ -1036,7 +1049,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
         loadOrder: 10,
       },
       {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'async-timeout-hook',
         displayName: 'Timeout Hook',
         version: '1.0.0',
@@ -1047,7 +1060,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
         loadOrder: 20,
       },
       {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'async-fail-renderer',
         displayName: 'Fail Renderer',
         version: '1.0.0',
@@ -1058,7 +1071,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
         loadOrder: 30,
       },
       {
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'healthy-peer',
         displayName: 'Healthy Peer',
         version: '1.0.0',
@@ -1200,7 +1213,7 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
         ['nestingBodyHas', '[data-addon-host-owner="css-attacker"] { body:has(&) { color: red } }'],
       ];
       for (const [k, css] of payloads) {
-        try { addonHost.injectStyle('b_' + k, css); blocked[k] = 'ALLOWED'; } catch (e) { blocked[k] = e.message; }
+        try { addonHost.ui.injectStyle('b_' + k, css); blocked[k] = 'ALLOWED'; } catch (e) { blocked[k] = e.message; }
       }
       window.__TC024_CSS_BLOCKED__ = blocked;
       // D-0013 / R1-F2 / R2-F3: Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
@@ -1220,7 +1233,7 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
     fs.writeFileSync(
       path.join(pluginsRoot, 'async-victim-after-poison', 'entry.js'),
       `
-      const el = addonHost.mountSlot('async-victim-after-poison.slot', { fallbackToBody: true });
+      const el = addonHost.ui.mountCanvas('async-victim-after-poison.slot', { fallbackToBody: true });
       el.textContent = 'LEAKED_PARTIAL_DOM';
       return new Promise((_, reject) => setTimeout(() => reject(new Error('VICTIM_ASYNC_REJECT_AFTER_POISON')), 10));
       `,
@@ -1229,7 +1242,7 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
     fs.writeFileSync(
       path.join(pluginsRoot, 'hanging-addon', 'entry.js'),
       `
-      addonHost.mountSlot('hanging-addon.slot', { fallbackToBody: true });
+      addonHost.ui.mountCanvas('hanging-addon.slot', { fallbackToBody: true });
       return new Promise(() => {});
       `,
       'utf8'
@@ -1237,21 +1250,22 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
     fs.writeFileSync(
       path.join(pluginsRoot, 'after-hang-peer', 'entry.js'),
       `
-      const el = addonHost.mountSlot('after-hang-peer.slot', { fallbackToBody: true });
+      const el = addonHost.ui.mountCanvas('after-hang-peer.slot', { fallbackToBody: true });
       el.textContent = 'SURVIVED_HANG';
-      addonHost.runSafe(() => new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_RUNSAFE_ERR')), 5)));
-      addonHost.addManagedListener(window.__POISON_TARGET__, 'boom', () =>
+      addonHost.lifecycle.runSafe(() => new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_RUNSAFE_ERR')), 5)));
+      addonHost.lifecycle.addManagedListener(window.__POISON_TARGET__, 'boom', () =>
         new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_LISTENER_ERR')), 5))
       );
-      addonHost.registerAction('async-boom', {
+      addonHost.ui.registerCommand('async-boom', {
         label: 'Async Boom',
         run() {
           return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_ACTION_ERR')), 5));
         },
       });
-      addonHost.registerSettingsTab('async-tab', {
-        label: 'Async Tab',
-        onSelect() {
+      addonHost.ui.registerSettingsPage({
+        id: 'async-tab',
+        title: 'Async Tab',
+        render() {
           return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_TAB_ERR')), 5));
         },
       });
@@ -1272,11 +1286,11 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
     );
 
     const manifests = [
-      { schemaVersion: 2, pluginId: 'css-attacker', displayName: 'CSS', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 10 },
-      { schemaVersion: 2, pluginId: 'async-victim-after-poison', displayName: 'Victim', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'async-victim-after-poison.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 15 },
-      { schemaVersion: 2, pluginId: 'hanging-addon', displayName: 'Hang', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'hanging-addon.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 20 },
-      { schemaVersion: 2, pluginId: 'after-hang-peer', displayName: 'Peer', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'status-bar', slotId: 'after-hang-peer.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 30 },
-      { schemaVersion: 2, pluginId: 'slow-dispose-hook', displayName: 'Slow', version: '1.0.0', trustLevel: 'trusted', capabilities: ['mainHook'], entry: { mainHookScript: 'hook.cjs' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 40 },
+      { schemaVersion: 3, pluginId: 'css-attacker', displayName: 'CSS', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 10 },
+      { schemaVersion: 3, pluginId: 'async-victim-after-poison', displayName: 'Victim', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'async-victim-after-poison.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 15 },
+      { schemaVersion: 3, pluginId: 'hanging-addon', displayName: 'Hang', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'hanging-addon.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 20 },
+      { schemaVersion: 3, pluginId: 'after-hang-peer', displayName: 'Peer', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'status-bar', slotId: 'after-hang-peer.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 30 },
+      { schemaVersion: 3, pluginId: 'slow-dispose-hook', displayName: 'Slow', version: '1.0.0', trustLevel: 'trusted', capabilities: ['mainHook'], entry: { mainHookScript: 'hook.cjs' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 40 },
     ];
     for (const m of manifests) {
       fs.writeFileSync(path.join(addonsDir, `${m.pluginId}.json`), JSON.stringify(m), 'utf8');
@@ -1418,10 +1432,10 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     fs.writeFileSync(
       path.join(pluginsRoot, 'ko-contributor', 'entry.js'),
       `
-      window.__MISSING_ANCHOR__ = addonHost.mountSlot('ko-contributor.overview');
-      const autoSlot = addonHost.mountSlot('ko-contributor.automation');
+      window.__MISSING_ANCHOR__ = addonHost.ui.mountCanvas('ko-contributor.overview');
+      const autoSlot = addonHost.ui.mountCanvas('ko-contributor.automation');
       autoSlot.textContent = 'KO_AUTO';
-      addonHost.registerAction('engine-btn', {
+      addonHost.ui.registerCommand('engine-btn', {
         label: 'Toggle Engine',
         run(arg) { window.__ACTION_ARG__ = arg; return 'RAN_OK'; },
       });
@@ -1432,7 +1446,7 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     fs.writeFileSync(
       path.join(addonsDir, '01-ko-contributor.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'ko-contributor',
         displayName: 'KO Contributor',
         version: '1.0.0',
@@ -1453,17 +1467,17 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     fs.writeFileSync(
       path.join(pluginsRoot, 'surface-bar', 'entry.js'),
       `
-      const s2 = addonHost.mountSlot('surface-bar.automation');
+      const s2 = addonHost.ui.mountCanvas('surface-bar.automation');
       s2.textContent = 'SB_AUTO';
-      window.__ACTIONS__ = addonHost.listActions();
-      window.__ACTION_RESULT__ = addonHost.invokeAction('ko-contributor', 'engine-btn', 'hello');
+      window.__ACTIONS__ = addonHost.ui.listCommands();
+      window.__ACTION_RESULT__ = addonHost.ui.invokeCommand('ko-contributor', 'engine-btn', 'hello');
       `,
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, '02-surface-bar.json'),
       JSON.stringify({
-        schemaVersion: 2,
+        schemaVersion: 3,
         pluginId: 'surface-bar',
         displayName: 'Surface Bar',
         version: '1.0.0',
@@ -1512,34 +1526,33 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     assert.equal(env.win.__ACTION_RESULT__, 'RAN_OK');
     assert.equal(env.win.__ACTION_ARG__, 'hello');
 
-    // Invalid slot kind rejected by openModal (FV4)
-    assert.throws(
-      () => env.win.__KO_HANDLE__.openModal('ko-contributor.automation'),
-      /ERR_INVALID_MODAL_SLOT_KIND/
-    );
-
-    // Native <dialog> + popover LIFO Escape stack & composedPath outside-click guard
+    // v3 overlay modal + popover LIFO Escape stack & composedPath outside-click guard
     let modalClosed = 0;
     let popClosed = 0;
-    const modal = env.win.__KO_HANDLE__.openModal('ko-contributor.dialog', { onClose: () => { modalClosed++; } });
-    const pop = env.win.__KO_HANDLE__.openPopover('ko-contributor.popover', {
-      ignoreOutsideClickEls: [triggerBtn],
+    const modal = env.win.__KO_HANDLE__.ui.openModal({
+      title: 'Test Modal',
+      tree: { type: 'text', text: 'Modal Body' },
+      onClose: () => { modalClosed++; },
+    });
+    const pop = env.win.__KO_HANDLE__.ui.openPopup({
+      title: 'Test Popup',
+      placement: { anchorEl: triggerBtn },
+      tree: { type: 'text', text: 'Popup Body' },
       onClose: () => { popClosed++; },
     });
-    assert.equal(modal.element.open, true);
-    assert.equal(pop.element.popoverOpen, true);
+    assert.ok(modal && typeof modal.close === 'function');
+    assert.ok(pop && typeof pop.close === 'function');
 
-    // Pointerdown inside ignored triggerBtn via composedPath does NOT dismiss popover
+    // Pointerdown inside anchor triggerBtn via composedPath does NOT dismiss popover
     env.doc.dispatch('pointerdown', { target: triggerBtn, composedPath: () => [triggerBtn, env.body] });
     assert.equal(popClosed, 0);
 
-    // First Escape closes popover only; dialog stays open
+    // First Escape closes popover only; modal stays open
     env.win.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
     assert.equal(popClosed, 1);
     assert.equal(modalClosed, 0);
-    assert.equal(modal.element.open, true);
 
-    // Second Escape closes dialog and restores focus to triggerBtn
+    // Second Escape closes modal and restores focus to triggerBtn
     triggerBtn.focused = false;
     env.win.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
     assert.equal(modalClosed, 1);

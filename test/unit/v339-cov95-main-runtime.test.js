@@ -1930,7 +1930,8 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
       {
         source: 'cb-local.json',
         manifest: {
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'cb-local',
           displayName: 'CB Local',
           version: '1.0.0',
@@ -1944,7 +1945,8 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
       {
         source: 'cb-remote.json',
         manifest: {
-          schemaVersion: 2,
+          schemaVersion: 3,
+          apiVersion: 3,
           pluginId: 'cb-remote',
           displayName: 'CB Remote',
           version: '1.0.0',

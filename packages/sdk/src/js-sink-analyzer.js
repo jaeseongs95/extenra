@@ -2,8 +2,7 @@
 
 /**
  * Unified ES2023+ ESTree static sink analyzer for `@extenra/sdk`.
- * Consumes ESTree ASTs produced by either Acorn or `js-fallback-parser.js` so both
- * verification modes execute the exact same scope, fixed-point, folding, and sink logic.
+ * Consumes standard Acorn ESTree ASTs for scope, fixed-point, folding, and sink verification.
  */
 
 const FORBIDDEN_DOM_PROPS = new Set([

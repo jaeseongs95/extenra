@@ -537,7 +537,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
  */
 function createRemoteBridgeServer({
   configPath = null,
-  hostVersion = '3.1.1',
+  hostVersion = '5.0.0',
   buildSha8 = 'dev',
   profileId = null,
   remoteDistDir = null,
@@ -724,7 +724,7 @@ function createRemoteBridgeServer({
             pluginId: cleanId,
             fileName: manifest.settingsBridge.fileName.trim(),
             maxBytes: manifest.settingsBridge.maxBytes,
-            ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
+            rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
           }
         : null;
     const configScopes =

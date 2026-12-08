@@ -101,10 +101,6 @@ function getVersionedBackupPath(backupsDir, safeVer, sha256) {
   return path.join(backupsDir, `app.asar.v${safeVer}.${String(sha256).slice(0, 8)}.orig`);
 }
 
-function getLegacyBackupPath(asarPath, safeVer) {
-  return `${asarPath}.v${safeVer}.orig`;
-}
-
 function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) {
   if (!fs.existsSync(backupsDir)) return;
   const protectedShas = new Set(indexObj.pinnedShas || []);
@@ -382,7 +378,7 @@ function transformExactSize(origBuf, targetStr, replacementStr, marker) {
   return outBuf;
 }
 
-function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile, { backfillMeta = false } = {}) {
+function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) {
   assertValidElectronHostProfile(profile);
   if (!backupPath || !fs.existsSync(backupPath)) return { ok: false, status: 'ERR_ORIG_MISSING' };
   let archive;
@@ -401,28 +397,19 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile, 
     return { ok: false, status: 'ERR_ORIG_INTEGRITY_MISMATCH' };
   }
   const actualHash = sha256Hex(archive.buf);
-  let parsedMeta = null;
-  if (metaPath && fs.existsSync(metaPath)) {
-    try {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-      const expectedBytes = typeof meta.bytes === 'number' ? meta.bytes : meta.size;
-      if (!meta || meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
-        return { ok: false, status: 'ERR_ORIG_META_MISMATCH' };
-      }
-      parsedMeta = meta;
-    } catch (_err) {
-      return { ok: false, status: 'ERR_ORIG_META_CORRUPTED' };
-    }
-  } else if (backfillMeta && metaPath) {
-    // O-4: Synthesize metadata strictly in memory — NEVER write .json into vendor resources/ during legacy migration
-    parsedMeta = {
-      appVersion: archive.appVersion,
-      bytes: archive.buf.length,
-      sha256: actualHash,
-      createdAt: new Date().toISOString(),
-    };
-  } else {
+  if (!metaPath || !fs.existsSync(metaPath)) {
     return { ok: false, status: 'ERR_ORIG_META_MISSING' };
+  }
+  let parsedMeta = null;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const expectedBytes = typeof meta.bytes === 'number' ? meta.bytes : meta.size;
+    if (!meta || meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
+      return { ok: false, status: 'ERR_ORIG_META_MISMATCH' };
+    }
+    parsedMeta = meta;
+  } catch (_err) {
+    return { ok: false, status: 'ERR_ORIG_META_CORRUPTED' };
   }
   return { ok: true, archive, sha256: actualHash, meta: parsedMeta, backupPath, metaPath };
 }
@@ -431,7 +418,6 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile, 
  * Finds the best candidate .orig backup for `appVersion` across:
  * 1) Active index pointer in BACKUPS_DIR
  * 2) Matching versioned `.orig` files in BACKUPS_DIR (preferring matching patchedSha256 or sha256)
- * 3) Legacy `${ASAR_PATH}.v<ver>.orig` for seamless V1 -> V2 migration
  */
 function isPathConfinedToDir(dirPath, candidatePath) {
   if (!dirPath || !candidatePath) return false;
@@ -464,11 +450,6 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
       if (candidates.some((c) => path.resolve(c.backupPath) === path.resolve(bp))) continue;
       candidates.push({ backupPath: bp, metaPath: `${bp}.json`, source: 'backupsDir' });
     }
-  }
-
-  const legacyPath = getLegacyBackupPath(paths.ASAR_PATH, safeVer);
-  if (fs.existsSync(legacyPath) && !candidates.some((c) => path.resolve(c.backupPath) === path.resolve(legacyPath))) {
-    candidates.push({ backupPath: legacyPath, metaPath: `${legacyPath}.json`, source: 'legacy' });
   }
 
   if (candidates.length === 0) return null;
@@ -570,7 +551,7 @@ function installAsarAddonHost(paths, profile) {
     if (curMarkers.hostInstalled) {
       return { status: 'ALREADY_INSTALLED', appVersion: archive.appVersion, sha256: currentSha256 };
     }
-    if (curMarkers.legacyMarkers.length > 0 && !paths.ALLOW_REPLACE_LEGACY) {
+    if (curMarkers.legacyMarkers.length > 0) {
       return {
         status: 'ERR_LEGACY_DIRECT_PATCH_DETECTED',
         appVersion: archive.appVersion,
@@ -591,10 +572,7 @@ function installAsarAddonHost(paths, profile) {
     let pendingOrigCommit = null;
 
     if (existingCandidate) {
-      // SEC-06: Only allow legacy resources/*.orig migration to backfill missing .json metadata
-      const check = verifyOrigBackupStrict(existingCandidate.backupPath, existingCandidate.metaPath, archive.appVersion, profile, {
-        backfillMeta: existingCandidate.source === 'legacy',
-      });
+      const check = verifyOrigBackupStrict(existingCandidate.backupPath, existingCandidate.metaPath, archive.appVersion, profile);
       if (!check.ok) {
         return { status: check.status, appVersion: archive.appVersion };
       }
@@ -784,9 +762,7 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
       return { status: 'ERR_ORIG_MISSING', appVersion: cur.appVersion };
     }
 
-    const check = verifyOrigBackupStrict(candidate.backupPath, candidate.metaPath, cur.appVersion, profile, {
-      backfillMeta: false,
-    });
+    const check = verifyOrigBackupStrict(candidate.backupPath, candidate.metaPath, cur.appVersion, profile);
     if (!check.ok) {
       return { status: check.status, appVersion: cur.appVersion };
     }
@@ -866,7 +842,7 @@ function diagnoseAsarState(paths, profile) {
 
   const candidate = findCandidateBackup(paths, safeVer, asarSha256, { preferPatchedMatch: !pure });
   const origCheck = candidate
-    ? verifyOrigBackupStrict(candidate.backupPath, candidate.metaPath, archive.appVersion, profile, { backfillMeta: false })
+    ? verifyOrigBackupStrict(candidate.backupPath, candidate.metaPath, archive.appVersion, profile)
     : { ok: false, status: 'ORIG_NOT_CREATED_YET' };
   const origBackupSha256 = origCheck.ok ? origCheck.sha256 : null;
   const expectedPatchedSha256 =

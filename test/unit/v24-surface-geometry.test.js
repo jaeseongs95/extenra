@@ -276,66 +276,49 @@ test('TC-SG-006: Kernel addonHost exposes getSurfaceBounds/getActiveSurface/list
   const handle = kernel.createPluginHandle(
     {
       pluginId: 'mcp-manager-test',
-      version: '3.0.0',
+      version: '5.0.0',
+      apiVersion: 3,
       trustLevel: 'restricted',
-      uiSlots: [{ slot: 'modal', slotId: 'mcp.overlay', shadow: false }],
+      permissions: { ui: { overlays: true } },
     },
     token
   );
 
-  // 1. Direct query APIs on addonHost
-  const bounds = handle.getSurfaceBounds('customizations-page');
+  // 1. Direct query APIs on AddonContextV3 ctx.ui
+  const bounds = handle.ui.getSurfaceBounds('customizations-page');
   assert.equal(bounds.left, 280);
   assert.equal(bounds.width, 1160);
   assert.equal(bounds.centerX, 860);
   assert.equal(bounds.centerY, 468);
-  assert.equal(handle.getActiveSurface().centerX, 860);
-  assert.ok(handle.listSurfaces().includes('customizations-page'));
+  assert.equal(handle.ui.getActiveSurface().centerX, 860);
+  assert.ok(handle.ui.listSurfaces().includes('customizations-page'));
 
-  // 2. openModal({ surface: 'customizations-page' }) aligns dialog insets to surface & tracks resize
-  const modal = handle.openModal('mcp.overlay', { surface: 'customizations-page' });
-  assert.equal(modal.element.getAttribute('data-addon-host-modal-surface'), 'customizations-page');
-  assert.equal(modal.element.style.left, '280px');
-  assert.equal(modal.element.style.top, '36px');
-  assert.equal(modal.element.style.right, '0px');
-  assert.equal(modal.element.style.bottom, '0px');
-  assert.equal(modal.element.style.margin, 'auto');
-  assert.equal(win.getResizeListenerCount(), 1);
+  // 2. openModal({ placement: { zone: 'surface-center', surface: 'customizations-page' } }) aligns dialog to surface & tracks resize
+  const modal = handle.ui.openModal({
+    title: 'Surface Modal',
+    placement: { zone: 'surface-center', surface: 'customizations-page', width: 400, height: 300 },
+  });
+  const initPlace = modal.getPlacement();
+  assert.equal(initPlace.surfaceId, 'customizations-page');
+  assert.equal(initPlace.zone, 'surface-center');
+  assert.ok(win.getResizeListenerCount() >= 1);
 
-  // Window resize recalculates insets cleanly
+  // Window resize recalculates placement cleanly
   const settingsPanel = makeEl('div', { left: 300, top: 100, right: 1100, bottom: 700, width: 800, height: 600 });
   selectorMatches['.settings-modal-container'] = [settingsPanel];
   win.emitResize(1600, 900);
-  assert.equal(modal.element.style.left, '280px');
-  assert.equal(modal.element.style.maxWidth, '1296px');
-
-  // On-demand reposition('settings-pane') switches alignment cleanly
-  const rep = modal.reposition('settings-pane');
-  assert.equal(rep.surfaceId, 'settings-pane');
-  assert.equal(modal.element.getAttribute('data-addon-host-modal-surface'), 'settings-pane');
-  assert.equal(modal.element.style.left, '300px');
-  assert.equal(modal.element.style.right, '500px');
-  assert.equal(modal.element.style.top, '100px');
-  assert.equal(modal.element.style.bottom, '200px');
+  assert.equal(handle.ui.getSurfaceBounds('settings-pane').centerX, 700);
+  assert.equal(handle.ui.getSurfaceBounds('settings-pane').centerY, 400);
 
   // Closing detaches resize listener cleanly
   modal.close();
   assert.equal(win.getResizeListenerCount(), 0);
-  assert.equal(modal.reposition('workspace'), null);
 
-  // 3. Legacy openModal without surface/align keeps original full-viewport centering
-  const legacyModal = handle.openModal('mcp.overlay');
-  assert.equal(legacyModal.element.getAttribute('data-addon-host-modal-surface'), null);
-  assert.equal(legacyModal.element.style.left, '0');
-  assert.equal(legacyModal.element.style.right, '0');
-  assert.equal(legacyModal.element.style.margin, 'auto');
-  legacyModal.close();
-
-  // 4. Disposed handle throws ERR_PLUGIN_HANDLE_DISPOSED
-  handle.dispose();
-  assert.throws(() => handle.getSurfaceBounds(), /ERR_PLUGIN_HANDLE_DISPOSED/);
-  assert.throws(() => handle.getActiveSurface(), /ERR_PLUGIN_HANDLE_DISPOSED/);
-  assert.throws(() => handle.listSurfaces(), /ERR_PLUGIN_HANDLE_DISPOSED/);
+  // 3. Disposed handle throws ERR_PLUGIN_HANDLE_DISPOSED
+  handle.lifecycle.dispose();
+  assert.throws(() => handle.ui.getSurfaceBounds(), /ERR_PLUGIN_HANDLE_DISPOSED/);
+  assert.throws(() => handle.ui.getActiveSurface(), /ERR_PLUGIN_HANDLE_DISPOSED/);
+  assert.throws(() => handle.ui.listSurfaces(), /ERR_PLUGIN_HANDLE_DISPOSED/);
 });
 
 test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversation-list-sidebar / layout-status-bar / sidecars-view / conversation-view) and anchorEl container fallback center modals accurately', () => {
@@ -365,14 +348,15 @@ test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversatio
   const handle = kernel.createPluginHandle(
     {
       pluginId: 'mcp-manager-real-dom',
-      version: '3.0.1',
+      version: '5.0.0',
+      apiVersion: 3,
       trustLevel: 'trusted',
-      uiSlots: [{ slot: 'modal', slotId: 'mcp.overlay', shadow: false }],
+      permissions: { ui: { overlays: true } },
     },
     token
   );
 
-  const bounds = handle.getSurfaceBounds('customizations-page');
+  const bounds = handle.ui.getSurfaceBounds('customizations-page');
   assert.equal(bounds.surfaceId, 'customizations-page');
   assert.equal(bounds.matched, true);
   assert.equal(bounds.source, 'chrome-subtracted');
@@ -387,19 +371,19 @@ test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversatio
   assert.equal(bounds.insetLeft, 260);
   assert.equal(bounds.insetBottom, 28);
 
-  const modal = handle.openModal('mcp.overlay', { surface: 'customizations-page' });
-  assert.equal(modal.element.getAttribute('data-addon-host-modal-surface'), 'customizations-page');
-  assert.equal(modal.element.getAttribute('data-addon-host-modal-surface-source'), 'chrome-subtracted');
-  assert.equal(modal.element.getAttribute('data-addon-host-modal-surface-matched'), 'true');
-  assert.equal(modal.element.style.left, '260px');
-  assert.equal(modal.element.style.bottom, '28px');
+  const modal = handle.ui.openModal({
+    title: 'Real DOM Modal',
+    placement: { zone: 'surface-center', surface: 'customizations-page', width: 400, height: 300 },
+  });
+  const mPlace = modal.getPlacement();
+  assert.equal(mPlace.surfaceId, 'customizations-page');
   modal.close();
 
   // 2. Real Antigravity 2.0 Automations (sidecars-view) and Conversation (conversation-view) direct matches
   selectorMatches['[data-testid="sidecars-view"]'] = [
     makeEl('div', { left: 260, top: 36, right: 1440, bottom: 872, width: 1180, height: 836 }),
   ];
-  const autoBounds = handle.getSurfaceBounds('automation-page');
+  const autoBounds = handle.ui.getSurfaceBounds('automation-page');
   assert.equal(autoBounds.matched, true);
   assert.equal(autoBounds.source, 'selector');
   assert.equal(autoBounds.centerX, 850);
@@ -407,7 +391,7 @@ test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversatio
   selectorMatches['[data-testid="conversation-view"]'] = [
     makeEl('div', { left: 260, top: 36, right: 1120, bottom: 872, width: 860, height: 836 }),
   ];
-  const wsBounds = handle.getSurfaceBounds('workspace');
+  const wsBounds = handle.ui.getSurfaceBounds('workspace');
   assert.equal(wsBounds.matched, true);
   assert.equal(wsBounds.source, 'selector');
   assert.equal(wsBounds.centerX, 690);
@@ -456,32 +440,35 @@ test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversatio
   const renamedHandle = renamedKernel.createPluginHandle(
     {
       pluginId: 'mcp-manager-anchor-fallback',
-      version: '3.0.1',
+      version: '5.0.0',
+      apiVersion: 3,
       trustLevel: 'trusted',
-      uiSlots: [{ slot: 'modal', slotId: 'mcp.overlay', shadow: false }],
+      permissions: { ui: { overlays: true } },
     },
     token
   );
 
   // Without anchorEl -> viewport fallback
-  const noAnchorBounds = renamedHandle.getSurfaceBounds('customizations-page');
+  const noAnchorBounds = renamedHandle.ui.getSurfaceBounds('customizations-page');
   assert.equal(noAnchorBounds.matched, false);
   assert.equal(noAnchorBounds.source, 'viewport');
 
   // With anchorEl -> picks right-hand contentPane (ignoring full-viewport rootWrapper and tiny innerCard)
-  const anchorModal = renamedHandle.openModal('mcp.overlay', {
-    surface: 'customizations-page',
-    anchorEl: triggerBtn,
+  const anchorBounds = renamedHandle.ui.getSurfaceBounds({ surface: 'customizations-page', anchorEl: triggerBtn });
+  assert.equal(anchorBounds.source, 'anchor-container');
+  assert.equal(anchorBounds.matched, true);
+  assert.equal(anchorBounds.left, 280);
+  assert.equal(anchorBounds.insetBottom, 28);
+
+  const anchorModal = renamedHandle.ui.openModal({
+    title: 'Anchor Modal',
+    placement: { zone: 'surface-center', surface: 'customizations-page', anchorEl: triggerBtn, width: 400, height: 300 },
   });
-  assert.equal(anchorModal.element.getAttribute('data-addon-host-modal-surface'), 'customizations-page');
-  assert.equal(anchorModal.element.getAttribute('data-addon-host-modal-surface-source'), 'anchor-container');
-  assert.equal(anchorModal.element.getAttribute('data-addon-host-modal-surface-matched'), 'true');
-  assert.equal(anchorModal.element.style.left, '280px');
-  assert.equal(anchorModal.element.style.bottom, '28px');
+  assert.equal(anchorModal.getPlacement().surfaceId, 'customizations-page');
   anchorModal.close();
 
-  handle.dispose();
-  renamedHandle.dispose();
+  handle.lifecycle.dispose();
+  renamedHandle.lifecycle.dispose();
 });
 
 test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pure CSS generation, SOLID #0, and <4096B Linux/Windows thin shim budget', () => {

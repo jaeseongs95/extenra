@@ -1328,16 +1328,16 @@ test('asar-patcher: covers backup index/pruning, exact-size errors, strict orig 
     const noOrigRb = asarPatcher.rollbackAsarAddonHost(paths, ANTIGRAVITY_HOST_PROFILE);
     assert.equal(noOrigRb.status, 'ERR_ORIG_MISSING');
 
-    // Restore backup, test legacy backup + ALLOW_REFRESH_ORIG archiving previous orig (lines 688-694)
+    // Restore backup into BACKUPS_DIR, test ALLOW_REFRESH_ORIG archiving previous orig on new build hash
     const paths2 = makeIsolatedPaths(path.join(tmpDir, 'refresh-case'));
     const pureAsarV1b = await createTempAsar(path.join(tmpDir, 'refresh-case'), {
       'package.json': JSON.stringify({ name: 'test-app', version: '1.0.0' }),
       'dist/main.js': makePureMainJs() + '// build-2\n',
     }, 'pure-v1b.asar');
+    fs.copyFileSync(pureAsarV1, paths2.ASAR_PATH);
+    assert.equal(asarPatcher.installAsarAddonHost(paths2, ANTIGRAVITY_HOST_PROFILE).status, 'INSTALLED');
+    // Simulate vendor same-version update with a different build hash
     fs.copyFileSync(pureAsarV1b, paths2.ASAR_PATH);
-    // Place legacy backup at `${ASAR_PATH}.v1.0.0.orig` (not yet in BACKUPS_DIR)
-    const legacyOrigPath = `${paths2.ASAR_PATH}.v1.0.0.orig`;
-    fs.writeFileSync(legacyOrigPath, savedBackupBuf);
     const refreshRes = asarPatcher.installAsarAddonHost(
       { ...paths2, ALLOW_REFRESH_ORIG: true },
       ANTIGRAVITY_HOST_PROFILE
@@ -1987,11 +1987,9 @@ test('scripts/build-runtime: covers AST 0-dep violations, preloadStrict, kernel 
     const slimKernel = buildRuntime.buildRendererKernelBundleSource({ includeHostSettingsUi: false });
     assert.ok(slimKernel.includes('exports.createHostSettingsUi = null;'));
 
-    // Isolated buildGeneratedValidators + buildDistRuntime in tmpDir
-    const tmpGen = path.join(tmpDir, 'gen');
+    // Isolated buildDistRuntime in tmpDir
     const tmpDist = path.join(tmpDir, 'dist');
-    buildRuntime.buildGeneratedValidators(tmpGen);
-    const manifest = buildRuntime.buildDistRuntime(tmpDist, tmpGen);
+    const manifest = buildRuntime.buildDistRuntime(tmpDist);
     assert.match(manifest.buildSha8, /^[a-f0-9]{8}$/);
     assert.equal(buildRuntime.verifyZeroDepTree(tmpDist).ok, true);
 
