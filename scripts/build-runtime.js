@@ -33,7 +33,7 @@ const NODE_BUILTINS = new Set(
 );
 
 const PUBLIC_HYGIENE_FORBIDDEN_RE =
-  /\b(?:SEC-\d+|Wave\s*\d+|R(?:10|[1-9])-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|I-\d{4}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|sonar\.jaeseong\.dev/i;
+  /\b(?:SEC-\d+|Wave\s*\d+|R(?:10|[1-9])-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|I-\d{4}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:sonar|sonarqube)\.[a-z0-9-]+\.(?:dev|internal|local|lan)\b/i;
 
 /**
  * Scans public release artifact text for forbidden internal audit/ledger identifiers or internal URLs.

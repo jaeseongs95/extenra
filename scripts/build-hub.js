@@ -132,7 +132,7 @@ function buildCuratedAllInOneUserscript({
   // Append auto-boot snippet so installing the Curated All-in-One bundle boots automatically,
   // and verify the complete output with the Acorn AST security gate.
   const out = toLf(header + runtimeSource + buildAutoBootSnippet());
-  const astRes = verifyRemoteBundleAst(out);
+  const astRes = verifyRemoteBundleAst(out, { isHostBundle: true });
   if (!astRes.ok) {
     throw new Error(`CURATED_BUNDLE_AST_VIOLATIONS:${JSON.stringify(astRes.violations)}`);
   }
@@ -161,8 +161,8 @@ function buildHubFiles({
   const hostLibUrl = `${releaseBaseUrl}/antigravity-remote-host.lib.js#sha256=${resolvedHostLibSha256}`;
   const curatedUrl = `${releaseBaseUrl}/antigravity-curated-all-in-one.user.js`;
   const hostOnlyUrl = `${releaseBaseUrl}/antigravity-remote-host.user.js`;
-  const desktopInstallCmd = 'node bin/antigravity-addon-host.js --install';
-  const desktopReconcileCmd = 'node bin/antigravity-addon-host.js --reconcile --handoff --relaunch';
+  const desktopInstallCmd = 'node bin/addon-host.js --install';
+  const desktopReconcileCmd = 'node bin/addon-host.js --reconcile --handoff --relaunch';
 
   const manifest = {
     schemaVersion: 1,
@@ -228,8 +228,8 @@ function buildHubFiles({
         --muted: #475569;
         --accent: #0369a1;
         --accent-fg: #ffffff;
-        --warn-bg: rgba(217, 119, 6, 0.12);
-        --warn-fg: #b45309;
+        --warn-bg: rgba(180, 83, 9, 0.1);
+        --warn-fg: #92400e;
       }
     }
     * { box-sizing: border-box; }

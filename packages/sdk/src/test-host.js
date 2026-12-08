@@ -1,5 +1,9 @@
 'use strict';
 
+const TEST_HOST_TRUST_LEVELS = Object.freeze({ RESTRICTED: 'restricted', TRUSTED: 'trusted' });
+const TEST_HOST_ACCESS_MODES = Object.freeze({ READ_ONLY: 'ro', READ_WRITE: 'rw' });
+const TEST_HOST_THEME_MODES = Object.freeze({ DARK: 'dark', LIGHT: 'light' });
+
 /**
  * `@extenra/sdk` Real-Kernel Desktop/Remote Parity Test Host (v5.0.1).
  *
@@ -146,7 +150,7 @@ async function handleDefaultRefreshServerAction({
   scopeStore,
 }) {
   const accessMap = pluginConfigScopeAccess.get(pid);
-  if (!accessMap || accessMap.get(scopeId) !== 'rw') {
+  if (!accessMap || accessMap.get(scopeId) !== TEST_HOST_ACCESS_MODES.READ_WRITE) {
     return withTestDiagnostic({
       ok: false,
       scopeId,
@@ -611,7 +615,7 @@ function createTestHost({
     },
     writeConfigScope: async (pid, scopeId, rawJson, opts = {}) => {
       const accessMap = pluginConfigScopeAccess.get(pid);
-      if (!accessMap || accessMap.get(scopeId) !== 'rw') {
+      if (!accessMap || accessMap.get(scopeId) !== TEST_HOST_ACCESS_MODES.READ_WRITE) {
         return withTestDiagnostic({
           ok: false,
           scopeId,
@@ -703,7 +707,7 @@ function createTestHost({
     },
     restoreConfigBackup: async (pid, scopeId, opts = {}) => {
       const accessMap = pluginConfigScopeAccess.get(pid);
-      if (!accessMap || accessMap.get(scopeId) !== 'rw') {
+      if (!accessMap || accessMap.get(scopeId) !== TEST_HOST_ACCESS_MODES.READ_WRITE) {
         return withTestDiagnostic({
           ok: false,
           reason: TEST_HOST_ERROR.CONFIG_SCOPE_READ_ONLY,
@@ -1033,7 +1037,7 @@ function createTestHost({
   async function mountPlugin(manifest, setupFn) {
     const pluginId = manifest.pluginId;
     pluginVersions.set(pluginId, manifest.version || '1.0.0');
-    const isTrusted = manifest.trustLevel === 'trusted';
+    const isTrusted = manifest.trustLevel === TEST_HOST_TRUST_LEVELS.TRUSTED;
     const cbScopes =
       (manifest.permissions && manifest.permissions.configBridge && manifest.permissions.configBridge.scopes) ||
       (manifest.configBridge && manifest.configBridge.scopes) ||
@@ -1043,7 +1047,7 @@ function createTestHost({
       (effectiveSurface === TEST_HOST_SURFACE.DESKTOP || hasLiveRemoteBridge) && isTrusted
         ? cbScopes.map((s) => {
             if (!s || typeof s !== 'object') return s;
-            const access = s.access === 'rw' ? 'rw' : 'ro';
+            const access = s.access === TEST_HOST_ACCESS_MODES.READ_WRITE ? 'rw' : 'ro';
             if (typeof s.scopeId === 'string' && s.scopeId) {
               scopeAccessMap.set(s.scopeId, access);
             }
