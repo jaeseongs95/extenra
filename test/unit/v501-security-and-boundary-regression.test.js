@@ -615,20 +615,36 @@ test('js-sink-analyzer catches non-static string timers, deep object/class folds
 
   const classGetter = `
     class Box {
-      constructor() { this.k = "inner" + "HTML"; }
+      ["fi" + "eld"] = "innerHTML";
+      constructor(arg) { this.k = arg; }
       get prop() { return this.k; }
+      getSink() { return "outerHTML"; }
     }
-    const b = new Box();
+    const b = new Box("inner" + "HTML");
     el[b.prop] = "x";
+    el[b.field] = "x";
+    el[b.getSink()] = "x";
   `;
   assert.equal(parseAndScan(classGetter).ok, false);
 
   const setSpread = `
-    const s = new Set(["scr", "ipt"]);
+    const s = new Set(["scr"]);
+    s.add("ipt");
     const tag = [...s].reduceRight((acc, cur) => cur + acc, "");
     document.createElement(tag);
   `;
   assert.equal(parseAndScan(setSpread).ok, false);
+
+  // Over-128-statement function triggers statement budget overflow -> FOLD_OVERFLOW fail-closed
+  const padStmts = Array.from({ length: 135 }, (_, i) => `const p${i} = ${i};`).join('\n');
+  const paddedFn = `
+    function padded() {
+      ${padStmts}
+      return "innerHTML";
+    }
+    el[padded()] = "x";
+  `;
+  assert.equal(parseAndScan(paddedFn).ok, false);
 
   // Performance budget: test-host.js full scan & cyclic graph stay bounded even under parallel CI contention
   const testHostSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'test-host.js'), 'utf8');
