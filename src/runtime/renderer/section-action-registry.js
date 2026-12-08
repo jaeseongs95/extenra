@@ -431,9 +431,9 @@ function reconcileGroupChildren(grp, desiredButtons) {
 /**
  * Creates and returns a configured section action registry instance.
  *
- * @param {Record<string, unknown>} doc
- * @param {Record<string, unknown>} win
- * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: unknown[], themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: string }} [options]
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: string[], themeAndI18n?: Record<string, unknown> | null, extraNoTranslateAttributes?: string[], surface?: string }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSectionActionRegistry(
@@ -569,7 +569,7 @@ function createSectionActionRegistry(
     if (disposed || observer || items.size === 0) return;
     const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
     const observeTarget = doc && (doc.body || doc.documentElement);
-    if (!MO || !observeTarget) return;
+    if (typeof MO !== 'function' || !observeTarget) return;
     observer = new MO((mutations) => {
       if (disposed || syncTimer || isSelfOnlyMutations(mutations)) return;
       syncTimer = setTimeout(() => {

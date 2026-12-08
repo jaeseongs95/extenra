@@ -1046,7 +1046,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
     const listConfigBackups = (scopeId) => {
       const guard = resolveRwConfigBridgeScope(scopeId, 'listConfigBackups', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
-      if (guard.err) return guard.err;
+      if (guard.err !== null) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
@@ -1065,7 +1065,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
     const restoreConfigBackup = (scopeId, opts = {}) => {
       const guard = resolveRwConfigBridgeScope(scopeId, 'restoreConfigBackup', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
-      if (guard.err) return guard.err;
+      if (guard.err !== null) return guard.err;
       const forwardOpts = _ObjectCreate(null);
       if (opts && typeof opts === 'object') {
         if (_ObjectHasOwn(opts, 'backupFileName') && typeof opts.backupFileName === 'string' && _StringTrim(opts.backupFileName)) {

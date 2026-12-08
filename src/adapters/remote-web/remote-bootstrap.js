@@ -1670,7 +1670,7 @@ function runBridgeConnectCall({ btn, inputToClear, arg, controls, errEl, onUpdat
     errEl.removeAttribute('hidden');
     setTextSafe(errEl, formatRemoteUiError(err?.message || 'ERR_REMOTE_BRIDGE_UNREACHABLE', copy));
   };
-  invokePromiseSafe(
+  void invokePromiseSafe(
     () => controls.connect(arg),
     (res) => {
       btn.disabled = false;
@@ -1694,7 +1694,7 @@ function runBridgePingCall(testBtn, controls, onUpdated) {
     testBtn.disabled = false;
     if (typeof onUpdated === 'function') onUpdated();
   };
-  invokePromiseSafe(() => controls.ping(), finishPing, finishPing);
+  void invokePromiseSafe(() => controls.ping(), finishPing, finishPing);
 }
 
 function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated, copy = DRAWER_COPY.en) {

@@ -409,9 +409,9 @@ function estimateUtf8Length(str) {
 /**
  * Creates and returns a configured browser io instance.
  *
- * @param {Record<string, unknown>} doc
- * @param {Record<string, unknown>} win
- * @param {{ hostBridge?: unknown | null, assertActive?: unknown }} [options]
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {{ hostBridge?: Record<string, unknown> | null, assertActive?: () => void }} [options]
  * @returns {Record<string, unknown>}
  */
 function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
@@ -495,7 +495,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     const UrlCtor = isNativeWin ? _URL : _URL || (win && win.URL) || null;
-    if (!UrlCtor) {
+    if (typeof UrlCtor !== 'function') {
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     let parsed;
@@ -582,7 +582,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     const UrlApi = isNativeWin ? (hasNativeUrl ? _URL : null) : (win && win.URL) || _URL;
     const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
     const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
-    if (!canCreateDoc || !BlobCtor || !canCreateUrl) {
+    if (!canCreateDoc || typeof BlobCtor !== 'function' || !canCreateUrl) {
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' }));
     }
     const nameCheck = validateSafeExportFilename(filename);
@@ -654,7 +654,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       return file.text();
     }
     const FileReaderCtor = isNativeWin ? _FileReader : (win && win.FileReader) || _FileReader;
-    if (!FileReaderCtor) {
+    if (typeof FileReaderCtor !== 'function') {
       return _Promise.reject(new Error('ERR_FILE_READ_UNAVAILABLE'));
     }
     return new _Promise((resolve, reject) => {
@@ -765,7 +765,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
             finish({ ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' });
             return;
           }
-          invokePromiseSafe(
+          void invokePromiseSafe(
             () => readFileAsText(file),
             (text) => {
               const safeText = typeof text === 'string' ? text : '';

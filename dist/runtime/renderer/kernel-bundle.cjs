@@ -12915,9 +12915,9 @@ function estimateUtf8Length(str) {
 /**
  * Creates and returns a configured browser io instance.
  *
- * @param {Record<string, unknown>} doc
- * @param {Record<string, unknown>} win
- * @param {{ hostBridge?: unknown | null, assertActive?: unknown }} [options]
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {{ hostBridge?: Record<string, unknown> | null, assertActive?: () => void }} [options]
  * @returns {Record<string, unknown>}
  */
 function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
@@ -13001,7 +13001,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     const UrlCtor = isNativeWin ? _URL : _URL || (win && win.URL) || null;
-    if (!UrlCtor) {
+    if (typeof UrlCtor !== 'function') {
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     let parsed;
@@ -13088,7 +13088,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     const UrlApi = isNativeWin ? (hasNativeUrl ? _URL : null) : (win && win.URL) || _URL;
     const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
     const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
-    if (!canCreateDoc || !BlobCtor || !canCreateUrl) {
+    if (!canCreateDoc || typeof BlobCtor !== 'function' || !canCreateUrl) {
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' }));
     }
     const nameCheck = validateSafeExportFilename(filename);
@@ -13160,7 +13160,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       return file.text();
     }
     const FileReaderCtor = isNativeWin ? _FileReader : (win && win.FileReader) || _FileReader;
-    if (!FileReaderCtor) {
+    if (typeof FileReaderCtor !== 'function') {
       return _Promise.reject(new Error('ERR_FILE_READ_UNAVAILABLE'));
     }
     return new _Promise((resolve, reject) => {
@@ -13271,7 +13271,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
             finish({ ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' });
             return;
           }
-          invokePromiseSafe(
+          void invokePromiseSafe(
             () => readFileAsText(file),
             (text) => {
               const safeText = typeof text === 'string' ? text : '';
@@ -14364,9 +14364,9 @@ function reconcileGroupChildren(grp, desiredButtons) {
 /**
  * Creates and returns a configured section action registry instance.
  *
- * @param {Record<string, unknown>} doc
- * @param {Record<string, unknown>} win
- * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: unknown[], themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: string }} [options]
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: string[], themeAndI18n?: Record<string, unknown> | null, extraNoTranslateAttributes?: string[], surface?: string }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSectionActionRegistry(
@@ -14502,7 +14502,7 @@ function createSectionActionRegistry(
     if (disposed || observer || items.size === 0) return;
     const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
     const observeTarget = doc && (doc.body || doc.documentElement);
-    if (!MO || !observeTarget) return;
+    if (typeof MO !== 'function' || !observeTarget) return;
     observer = new MO((mutations) => {
       if (disposed || syncTimer || isSelfOnlyMutations(mutations)) return;
       syncTimer = setTimeout(() => {
@@ -23234,7 +23234,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
     const listConfigBackups = (scopeId) => {
       const guard = resolveRwConfigBridgeScope(scopeId, 'listConfigBackups', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
-      if (guard.err) return guard.err;
+      if (guard.err !== null) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
@@ -23253,7 +23253,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
     const restoreConfigBackup = (scopeId, opts = {}) => {
       const guard = resolveRwConfigBridgeScope(scopeId, 'restoreConfigBackup', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
-      if (guard.err) return guard.err;
+      if (guard.err !== null) return guard.err;
       const forwardOpts = _ObjectCreate(null);
       if (opts && typeof opts === 'object') {
         if (_ObjectHasOwn(opts, 'backupFileName') && typeof opts.backupFileName === 'string' && _StringTrim(opts.backupFileName)) {
