@@ -397,9 +397,15 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     // (5b) EACCES during subdir preparation and relative path inspection fails closed cleanly
     const eaccesSubDir = path.join(root, 'eacces-sub');
     fs.mkdirSync(eaccesSubDir, { recursive: true });
+    const realEaccesSubDir = fs.realpathSync(eaccesSubDir);
     const srcTarget = path.join(eaccesSubDir, 'src');
+    const realSrcTarget = path.join(realEaccesSubDir, 'src');
     fs.lstatSync = (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p).toLowerCase() === srcTarget.toLowerCase()) {
+      if (
+        typeof p === 'string' &&
+        (path.resolve(p).toLowerCase() === srcTarget.toLowerCase() ||
+          path.resolve(p).toLowerCase() === realSrcTarget.toLowerCase())
+      ) {
         const err = new Error('EACCES src inspect');
         err.code = 'EACCES';
         throw err;
@@ -411,8 +417,13 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     assert.match(resSubErr.errors[0], /Cannot prepare init src directory/i);
 
     const manifestTarget = path.join(eaccesSubDir, 'addon-manifest.json');
+    const realManifestTarget = path.join(realEaccesSubDir, 'addon-manifest.json');
     fs.lstatSync = (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p).toLowerCase() === manifestTarget.toLowerCase()) {
+      if (
+        typeof p === 'string' &&
+        (path.resolve(p).toLowerCase() === manifestTarget.toLowerCase() ||
+          path.resolve(p).toLowerCase() === realManifestTarget.toLowerCase())
+      ) {
         const err = new Error('EACCES manifest inspect');
         err.code = 'EACCES';
         throw err;

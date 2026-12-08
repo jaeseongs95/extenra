@@ -662,11 +662,13 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     );
 
     // readRegularFileBounded TOCTOU branches via 2nd lstatSync / fstatSync / readSync / openSync
+    const realDataFile = fs.realpathSync(dataFile);
+    const isDataFilePath = (p) => path.resolve(p) === path.resolve(dataFile) || path.resolve(p) === realDataFile;
     let lstatCalls = 0;
     const toctouSymlinkFs = {
       ...fs,
       lstatSync(p) {
-        if (path.resolve(p) === path.resolve(dataFile)) {
+        if (isDataFilePath(p)) {
           lstatCalls += 1;
           if (lstatCalls === 2) {
             return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, size: 10 };
@@ -681,7 +683,7 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     const toctouNonFileFs = {
       ...fs,
       lstatSync(p) {
-        if (path.resolve(p) === path.resolve(dataFile)) {
+        if (isDataFilePath(p)) {
           lstatCalls += 1;
           if (lstatCalls === 2) {
             return { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true, size: 10 };

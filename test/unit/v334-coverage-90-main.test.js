@@ -213,7 +213,7 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
       'ERR_CONFIG_READ_FAILED'
     );
     const mockEntries = ['sym-dir', 'esc-dir', 'res-dir', 'stat-err', 'sym-file', 'dir-as-file', 'rp-fail', 'rp-esc', 'big-file'];
-    const reservedPfKey = (process.platform === 'win32'
+    const reservedPfKey = (process.platform === 'win32' || process.platform === 'darwin'
       ? path.join(pfRootRes, 'res-dir', 'mcp.json').toLowerCase()
       : path.join(pfRootRes, 'res-dir', 'mcp.json'));
     const fakeDirStat = { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
