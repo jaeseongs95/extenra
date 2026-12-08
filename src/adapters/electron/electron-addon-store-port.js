@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * Electron implementation of `AddonStorePort` (ISP / DIP / SRP — v2.0.0).
+ * Electron implementation of `AddonStorePort` (ISP / DIP / SRP).
  *
  * - Owns manifest directory planning, locked atomic registration/unregistration,
  *   and duplicate non-canonical manifest cleanup with strict ADDONS_DIR confinement.
- * - Default `strictTrustPolicy = true` (D-R4-7).
- * - ZERO host loader / runtime file rewrites during register/unregister (D-R4-6):
+ * - Default `strictTrustPolicy = true`.
+ * - ZERO host loader / runtime file rewrites during register/unregister:
  *   `HostLifecyclePort` is the single writer of `LOADER_SCRIPT_PATH` & `RUNTIME_DIR`.
- * - Strictly decoupled from archive patching and AST parsing (`TC-001d`).
+ * - Strictly decoupled from archive patching and AST parsing.
  */
 
 const fs = require('node:fs');
@@ -29,6 +29,29 @@ const {
 const { installAddonFromGitHub } = require('../../runtime/main/github-addon-installer');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('../../runtime/main/trusted-asset-verifier');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
+const { lstatSafeNoFollow } = require('../../runtime/main/fs-safety');
+
+function removeManifestEntryNoFollow(filePath) {
+  const st = lstatSafeNoFollow(filePath);
+  if (!st) return false;
+  if (st.isSymbolicLink()) {
+    try {
+      fs.unlinkSync(filePath);
+      return true;
+    } catch (unlinkErr) {
+      if (unlinkErr && (unlinkErr.code === 'EPERM' || unlinkErr.code === 'EISDIR')) {
+        fs.rmdirSync(filePath);
+        return true;
+      }
+      throw unlinkErr;
+    }
+  }
+  if (st.isFile()) {
+    fs.unlinkSync(filePath);
+    return true;
+  }
+  return false;
+}
 
 function isDirectChildOfDir(dirPath, candidatePath) {
   const resolvedDir = path.resolve(dirPath);
@@ -148,9 +171,9 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
             entry.manifest.pluginId === manifest.pluginId &&
             path.resolve(entry.source) !== path.resolve(targetPath) &&
             isDirectChildOfDir(paths.ADDONS_DIR, entry.source) &&
-            fs.existsSync(entry.source)
+            lstatSafeNoFollow(entry.source)
           ) {
-            fs.unlinkSync(entry.source);
+            removeManifestEntryNoFollow(entry.source);
           }
         }
 
@@ -184,7 +207,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       }
       try {
         const toDelete = new Set();
-        if (fs.existsSync(targetPath)) {
+        if (lstatSafeNoFollow(targetPath)) {
           toDelete.add(path.resolve(targetPath));
         }
         for (const entry of loadRawManifestsFromDir(paths.ADDONS_DIR)) {
@@ -192,7 +215,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
             entry.manifest &&
             entry.manifest.pluginId === pluginId &&
             isDirectChildOfDir(paths.ADDONS_DIR, entry.source) &&
-            fs.existsSync(entry.source)
+            lstatSafeNoFollow(entry.source)
           ) {
             toDelete.add(path.resolve(entry.source));
           }
@@ -200,10 +223,13 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
         if (toDelete.size === 0) {
           return { ok: true, removed: false, pluginId };
         }
+        let removedCount = 0;
         for (const filePath of toDelete) {
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          if (removeManifestEntryNoFollow(filePath)) {
+            removedCount += 1;
+          }
         }
-        return { ok: true, removed: true, removedCount: toDelete.size, pluginId };
+        return { ok: true, removed: removedCount > 0, removedCount, pluginId };
       } finally {
         releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
       }

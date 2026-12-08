@@ -248,7 +248,7 @@ function createCliApp({
       args.splice(profIdx, 2);
     }
 
-    // R7-F1: Resolve opaque host context strictly ONCE per CLI invocation
+    // Resolve opaque host context strictly ONCE per CLI invocation
     const ctx = resolveContext(overrides, effectiveProfile);
 
     function readFlagVal(flag) {

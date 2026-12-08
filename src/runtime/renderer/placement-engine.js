@@ -12,9 +12,17 @@
  * - Live `resize` + `scroll` repositioning with deterministic disposer cleanup.
  */
 
+const { PLACEMENT_ZONES, PLACEMENT_SIDES } = require('../../core/domain-enums');
+
 const DEFAULT_OFFSET_PX = 8;
 const DEFAULT_VIEWPORT_MARGIN_PX = 8;
 const DEFAULT_MOBILE_BREAKPOINT_PX = 640;
+const VALID_PLACEMENT_SIDES = new Set([
+  PLACEMENT_SIDES.TOP,
+  PLACEMENT_SIDES.BOTTOM,
+  PLACEMENT_SIDES.LEFT,
+  PLACEMENT_SIDES.RIGHT,
+]);
 
 function toFiniteNumber(value, fallback) {
   const n = Number(value);
@@ -29,7 +37,7 @@ function clamp(val, min, max) {
 function parsePrefer(rawPrefer) {
   const raw = typeof rawPrefer === 'string' ? rawPrefer.trim().toLowerCase() : 'bottom-start';
   const [sideRaw, alignRaw] = raw.split('-');
-  const side = ['top', 'bottom', 'left', 'right'].includes(sideRaw) ? sideRaw : 'bottom';
+  const side = VALID_PLACEMENT_SIDES.has(sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
   const align = ['start', 'center', 'end'].includes(alignRaw) ? alignRaw : 'start';
   return { side, align };
 }
@@ -49,25 +57,25 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
   const spaceLeft = anchorRect.left - (bounds.left + margin);
   const spaceRight = bounds.right - margin - anchorRect.right;
 
-  if (side === 'bottom' && spaceBottom < boxHeight + offset && spaceTop > spaceBottom) {
-    resolvedSide = 'top';
+  if (side === PLACEMENT_SIDES.BOTTOM && spaceBottom < boxHeight + offset && spaceTop > spaceBottom) {
+    resolvedSide = PLACEMENT_SIDES.TOP;
     flipped = true;
-  } else if (side === 'top' && spaceTop < boxHeight + offset && spaceBottom > spaceTop) {
-    resolvedSide = 'bottom';
+  } else if (side === PLACEMENT_SIDES.TOP && spaceTop < boxHeight + offset && spaceBottom > spaceTop) {
+    resolvedSide = PLACEMENT_SIDES.BOTTOM;
     flipped = true;
-  } else if (side === 'right' && spaceRight < boxWidth + offset && spaceLeft > spaceRight) {
-    resolvedSide = 'left';
+  } else if (side === PLACEMENT_SIDES.RIGHT && spaceRight < boxWidth + offset && spaceLeft > spaceRight) {
+    resolvedSide = PLACEMENT_SIDES.LEFT;
     flipped = true;
-  } else if (side === 'left' && spaceLeft < boxWidth + offset && spaceRight > spaceLeft) {
-    resolvedSide = 'right';
+  } else if (side === PLACEMENT_SIDES.LEFT && spaceLeft < boxWidth + offset && spaceRight > spaceLeft) {
+    resolvedSide = PLACEMENT_SIDES.RIGHT;
     flipped = true;
   }
 
   let rawLeft = minLeft;
   let rawTop = minTop;
 
-  if (resolvedSide === 'bottom' || resolvedSide === 'top') {
-    rawTop = resolvedSide === 'bottom' ? anchorRect.bottom + offset : anchorRect.top - offset - boxHeight;
+  if (resolvedSide === PLACEMENT_SIDES.BOTTOM || resolvedSide === PLACEMENT_SIDES.TOP) {
+    rawTop = resolvedSide === PLACEMENT_SIDES.BOTTOM ? anchorRect.bottom + offset : anchorRect.top - offset - boxHeight;
     if (align === 'end') {
       rawLeft = anchorRect.right - boxWidth;
     } else if (align === 'center') {
@@ -76,7 +84,7 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
       rawLeft = anchorRect.left;
     }
   } else {
-    rawLeft = resolvedSide === 'right' ? anchorRect.right + offset : anchorRect.left - offset - boxWidth;
+    rawLeft = resolvedSide === PLACEMENT_SIDES.RIGHT ? anchorRect.right + offset : anchorRect.left - offset - boxWidth;
     if (align === 'end') {
       rawTop = anchorRect.bottom - boxHeight;
     } else if (align === 'center') {
@@ -142,7 +150,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
   }
 
   function computePlacement(spec = {}, overlaySize = {}) {
-    const requestedZone = typeof spec.zone === 'string' ? spec.zone.trim().toLowerCase() : 'surface-center';
+    const requestedZone = typeof spec.zone === 'string' ? spec.zone.trim().toLowerCase() : PLACEMENT_ZONES.SURFACE_CENTER;
     const margin = Math.max(0, toFiniteNumber(spec.margin, DEFAULT_VIEWPORT_MARGIN_PX));
     const offset = Math.max(0, toFiniteNumber(spec.offset, DEFAULT_OFFSET_PX));
     const mobileBp = Math.max(0, toFiniteNumber(spec.mobileBreakpointPx, DEFAULT_MOBILE_BREAKPOINT_PX));
@@ -174,11 +182,17 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
     // Responsive mobile bottom-sheet auto-switch
     const isMobileViewport = vw > 0 && vw <= mobileBp && spec.disableMobileSheet !== true;
-    if (requestedZone === 'sheet' || (isMobileViewport && (requestedZone === 'anchor' || requestedZone === 'corner' || requestedZone === 'drawer'))) {
+    if (
+      requestedZone === PLACEMENT_ZONES.SHEET ||
+      (isMobileViewport &&
+        (requestedZone === PLACEMENT_ZONES.ANCHOR ||
+          requestedZone === PLACEMENT_ZONES.CORNER ||
+          requestedZone === PLACEMENT_ZONES.DRAWER))
+    ) {
       return Object.freeze({
-        zone: 'sheet',
+        zone: PLACEMENT_ZONES.SHEET,
         requestedZone,
-        autoMobileSheet: requestedZone !== 'sheet',
+        autoMobileSheet: requestedZone !== PLACEMENT_ZONES.SHEET,
         surfaceId: bounds.surfaceId,
         left: 0,
         right: 0,
@@ -192,16 +206,16 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       });
     }
 
-    if (requestedZone === 'drawer') {
-      const side = spec.side === 'left' ? 'left' : 'right';
+    if (requestedZone === PLACEMENT_ZONES.DRAWER) {
+      const side = spec.side === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
       const drawerWidth = Math.min(Math.max(260, toFiniteNumber(spec.width, 380)), Math.max(260, vw - 24));
       return Object.freeze({
-        zone: 'drawer',
+        zone: PLACEMENT_ZONES.DRAWER,
         requestedZone,
         autoMobileSheet: false,
         side,
         surfaceId: bounds.surfaceId,
-        left: side === 'left' ? Math.round(bounds.left) : Math.round(bounds.right - drawerWidth),
+        left: side === PLACEMENT_SIDES.LEFT ? Math.round(bounds.left) : Math.round(bounds.right - drawerWidth),
         top: Math.round(bounds.top),
         width: Math.round(drawerWidth),
         height: Math.round(bounds.height),
@@ -212,14 +226,14 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       });
     }
 
-    if (requestedZone === 'corner') {
+    if (requestedZone === PLACEMENT_ZONES.CORNER) {
       const corner = typeof spec.corner === 'string' ? spec.corner.toLowerCase() : 'bottom-right';
-      const isLeft = corner.includes('left');
-      const isTop = corner.includes('top');
+      const isLeft = corner.includes(PLACEMENT_SIDES.LEFT);
+      const isTop = corner.includes(PLACEMENT_SIDES.TOP);
       const left = isLeft ? bounds.left + margin : bounds.right - margin - boxWidth;
       const top = isTop ? bounds.top + margin : bounds.bottom - margin - boxHeight;
       return Object.freeze({
-        zone: 'corner',
+        zone: PLACEMENT_ZONES.CORNER,
         requestedZone,
         autoMobileSheet: false,
         corner,
@@ -233,7 +247,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       });
     }
 
-    if (requestedZone === 'anchor') {
+    if (requestedZone === PLACEMENT_ZONES.ANCHOR) {
       let rect = null;
       if (anchorEl) {
         try {
@@ -265,7 +279,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           margin,
         });
         return Object.freeze({
-          zone: 'anchor',
+          zone: PLACEMENT_ZONES.ANCHOR,
           requestedZone,
           autoMobileSheet: false,
           surfaceId: bounds.surfaceId,
@@ -290,7 +304,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       clamp(effectiveCenterY - boxHeight / 2, minSafeTop, Math.max(minSafeTop, maxSafeBottom - boxHeight))
     );
     return Object.freeze({
-      zone: 'surface-center',
+      zone: PLACEMENT_ZONES.SURFACE_CENTER,
       requestedZone,
       autoMobileSheet: false,
       surfaceId: bounds.surfaceId,
@@ -310,7 +324,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     el.style.position = 'fixed';
     el.style.margin = '0';
     el.setAttribute('data-addon-host-placement-zone', placement.zone);
-    if (placement.zone === 'sheet') {
+    if (placement.zone === PLACEMENT_ZONES.SHEET) {
       el.style.left = '0px';
       el.style.right = '0px';
       el.style.bottom = '0px';
@@ -326,7 +340,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       if (placement.width) {
         el.style.width = `${placement.width}px`;
       }
-      if (placement.zone === 'drawer' && placement.height) {
+      if (placement.zone === PLACEMENT_ZONES.DRAWER && placement.height) {
         el.style.height = `${placement.height}px`;
       }
       el.style.maxWidth = `${placement.maxWidth}px`;
@@ -359,7 +373,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         } catch (_e) {}
         let placement = computePlacement(spec, measured);
         applyPlacementStyles(el, placement);
-        if (placement.zone === 'surface-center' && el && typeof el.getBoundingClientRect === 'function') {
+        if (placement.zone === PLACEMENT_ZONES.SURFACE_CENTER && el && typeof el.getBoundingClientRect === 'function') {
           try {
             const postRect = el.getBoundingClientRect();
             const safeMaxBottom = Number.isFinite(placement.safeBottom) ? placement.safeBottom : null;
@@ -382,14 +396,34 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
     };
 
+    const scheduleSync = () => {
+      if (disposed) return;
+      if (win && typeof win.requestAnimationFrame === 'function') {
+        if (rafId !== null) return;
+        try {
+          rafId = win.requestAnimationFrame(() => {
+            rafId = null;
+            if (!disposed) sync();
+          });
+          return;
+        } catch (_e) {
+          rafId = null;
+        }
+      }
+      sync();
+    };
+
+    const scrollListenerOpts = { capture: true, passive: true };
+    const resizeListenerOpts = { passive: true };
+
     const initial = sync();
     if (win && typeof win.addEventListener === 'function') {
-      win.addEventListener('resize', sync);
-      win.addEventListener('scroll', sync, true);
+      win.addEventListener('resize', scheduleSync, resizeListenerOpts);
+      win.addEventListener('scroll', scheduleSync, scrollListenerOpts);
     }
     if (win && win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
       try {
-        win.visualViewport.addEventListener('resize', sync);
+        win.visualViewport.addEventListener('resize', scheduleSync, resizeListenerOpts);
       } catch (_e) {}
     }
 
@@ -410,14 +444,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     }
 
     if (win && typeof win.requestAnimationFrame === 'function') {
-      try {
-        rafId = win.requestAnimationFrame(() => {
-          rafId = null;
-          if (!disposed) sync();
-        });
-      } catch (_e) {
-        rafId = null;
-      }
+      scheduleSync();
     }
 
     return Object.freeze({
@@ -440,13 +467,13 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         }
         if (win && typeof win.removeEventListener === 'function') {
           try {
-            win.removeEventListener('resize', sync);
-            win.removeEventListener('scroll', sync, true);
+            win.removeEventListener('resize', scheduleSync, resizeListenerOpts);
+            win.removeEventListener('scroll', scheduleSync, scrollListenerOpts);
           } catch (_e) {}
         }
         if (win && win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
           try {
-            win.visualViewport.removeEventListener('resize', sync);
+            win.visualViewport.removeEventListener('resize', scheduleSync, resizeListenerOpts);
           } catch (_e) {}
         }
       },

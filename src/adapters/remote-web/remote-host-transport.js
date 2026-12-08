@@ -133,27 +133,37 @@ function sanitizeTransportReason(rawReason, status) {
 
 function attachTransportDiagnostic(obj, httpStatus = null) {
   if (!obj || typeof obj !== 'object') return obj;
-  if (!_ObjectHasOwn(obj, 'ok') || obj.ok !== false) {
+  const isFailure = _ObjectHasOwn(obj, 'ok') && obj.ok === false;
+  const ownRefreshed = _ObjectHasOwn(obj, 'hostRefreshed') ? obj.hostRefreshed : undefined;
+  const ownRefreshReason = _ObjectHasOwn(obj, 'hostRefreshReason') ? obj.hostRefreshReason : null;
+  const ownRefreshDiag = _ObjectHasOwn(obj, 'hostRefreshDiagnostic') ? obj.hostRefreshDiagnostic : null;
+  const needsRefreshDiag = ownRefreshed === false && Boolean(ownRefreshReason || ownRefreshDiag);
+  if (!isFailure && !needsRefreshDiag) {
     return shadowThenableOnResolvedValue(obj);
   }
-  const ownDiag = _ObjectHasOwn(obj, 'diagnostic') ? obj.diagnostic : null;
-  const ownReason = _ObjectHasOwn(obj, 'reason') ? obj.reason : null;
-  const ownRefreshReason = _ObjectHasOwn(obj, 'hostRefreshReason') ? obj.hostRefreshReason : null;
-  const diag =
-    ownDiag && typeof ownDiag === 'object'
-      ? ownDiag
-      : normalizeHostDiagnostic({ code: ownReason || ownRefreshReason, httpStatus });
   const out = {};
   const keys = _ObjectKeys(obj);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
     defineOwnDataProp(out, k, obj[k]);
   }
-  defineOwnDataProp(out, 'diagnostic', diag);
-  const ownRefreshed = _ObjectHasOwn(out, 'hostRefreshed') ? out.hostRefreshed : undefined;
-  const ownRefreshDiag = _ObjectHasOwn(out, 'hostRefreshDiagnostic') ? out.hostRefreshDiagnostic : null;
-  if (ownRefreshed === false && ownRefreshReason && !ownRefreshDiag) {
-    defineOwnDataProp(out, 'hostRefreshDiagnostic', normalizeHostDiagnostic({ code: ownRefreshReason, httpStatus }));
+  if (isFailure) {
+    const ownDiag = _ObjectHasOwn(obj, 'diagnostic') ? obj.diagnostic : null;
+    const ownReason = _ObjectHasOwn(obj, 'reason') ? obj.reason : null;
+    const fallbackCode = ownReason || ownRefreshReason || 'ERR_REMOTE_REQUEST_FAILED';
+    const diag =
+      ownDiag && typeof ownDiag === 'object'
+        ? normalizeHostDiagnostic(ownDiag, { fallbackCode, httpStatus })
+        : normalizeHostDiagnostic({ code: fallbackCode, httpStatus });
+    defineOwnDataProp(out, 'diagnostic', diag);
+  }
+  if (needsRefreshDiag) {
+    const refreshFallback = ownRefreshReason || 'ERR_REMOTE_CONFIG_REFRESH_FAILED';
+    const refreshDiag =
+      ownRefreshDiag && typeof ownRefreshDiag === 'object'
+        ? normalizeHostDiagnostic(ownRefreshDiag, { fallbackCode: refreshFallback, httpStatus })
+        : normalizeHostDiagnostic({ code: refreshFallback, httpStatus });
+    defineOwnDataProp(out, 'hostRefreshDiagnostic', refreshDiag);
   }
   return shadowThenableOnResolvedValue(out);
 }
@@ -571,7 +581,7 @@ function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capture
 }
 
 function resolveTransportStorage(storage, win, capturedGm = null) {
-  // SEC-03: NEVER persist Bearer tokens into page-shared window.localStorage.
+  // Never persist Bearer tokens into page-shared window.localStorage.
   // Fail closed to ephemeral in-memory storage when neither GM_* nor chrome.storage.local is available.
   return resolveBrowserStorage(storage, win, { allowLocalStorage: false, capturedGm }).store;
 }

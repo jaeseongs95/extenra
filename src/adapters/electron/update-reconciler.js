@@ -22,7 +22,6 @@ const {
   evaluateReconcileEligibility,
   recordReconcileOutcome,
 } = require('../../core/update-survival-port');
-const { writeAtomicSync } = require('../fs-lock-atomic');
 const { readAsarArchive, verifyAllAsarIntegrity, sha256Hex } = require('./asar-patcher');
 const {
   isUnsafePlatformPath,

@@ -22,6 +22,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSemver, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { ASSET_VERIFICATION_TIERS } = require('../../core/domain-enums');
+const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const { sha256Hex } = require('./trust-verifier');
 const {
@@ -135,7 +137,7 @@ async function checkHostUpdate({
   const { fetchJsonFn } = createGitHubFetchers({
     httpsModule,
     lookupFn,
-    hostVersion: currentHostVersion || '5.0.0',
+    hostVersion: currentHostVersion || HOST_VERSION,
     fetchJson,
   });
 
@@ -363,8 +365,8 @@ function replaceJsKeyValue(line, keyName, nextValue) {
 }
 
 function replaceRuntimeDirSegment(line, nextBuildSha8) {
-  if (!line.includes('RUNTIME_DIR')) return line;
-  const markers = ['runtime/', 'runtime\\'];
+  if (!line.includes('RUNTIME_DIR')) return { line, replaced: false };
+  const markers = ['runtime/', 'runtime\\\\', 'runtime\\'];
   for (let m = 0; m < markers.length; m += 1) {
     const marker = markers[m];
     const idx = line.lastIndexOf(marker);
@@ -375,10 +377,13 @@ function replaceRuntimeDirSegment(line, nextBuildSha8) {
     if (quoteIdx <= 0) continue;
     const oldSeg = rest.slice(0, quoteIdx);
     if (oldSeg === 'dev' || /^[a-f0-9]{8}$/.test(oldSeg)) {
-      return `${line.slice(0, segStart)}${nextBuildSha8}${line.slice(segStart + quoteIdx)}`;
+      return {
+        line: `${line.slice(0, segStart)}${nextBuildSha8}${line.slice(segStart + quoteIdx)}`,
+        replaced: true,
+      };
     }
   }
-  return line;
+  return { line, replaced: false };
 }
 
 function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSha8 } = {}) {
@@ -396,6 +401,8 @@ function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSh
   }
 
   const lines = shimSource.split(/\r?\n/);
+  let runtimeDirLineFound = false;
+  let runtimeDirUpdated = false;
   for (let i = 0; i < lines.length; i += 1) {
     let line = lines[i];
     if (line.startsWith('// Auto-generated thin v') && line.endsWith('entry shim.')) {
@@ -403,12 +410,27 @@ function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSh
     }
     line = replaceJsKeyValue(line, 'hostVersion', nextVersion);
     line = replaceJsKeyValue(line, 'buildSha8', nextBuildSha8);
-    line = replaceRuntimeDirSegment(line, nextBuildSha8);
+    if (line.includes('const RUNTIME_DIR')) {
+      runtimeDirLineFound = true;
+      const rep = replaceRuntimeDirSegment(line, nextBuildSha8);
+      line = rep.line;
+      if (rep.replaced) runtimeDirUpdated = true;
+    } else if (line.includes('RUNTIME_DIR')) {
+      const rep = replaceRuntimeDirSegment(line, nextBuildSha8);
+      line = rep.line;
+      if (rep.replaced) runtimeDirUpdated = true;
+    }
     lines[i] = line;
   }
 
   const updated = lines.join('\n');
-  if (!updated.includes(nextVersion) || !updated.includes(nextBuildSha8) || !updated.includes('module.exports=')) {
+  if (
+    !runtimeDirLineFound ||
+    !runtimeDirUpdated ||
+    !updated.includes(nextVersion) ||
+    !updated.includes(nextBuildSha8) ||
+    !updated.includes('module.exports=')
+  ) {
     return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
@@ -496,7 +518,7 @@ async function applyHostUpdate({
   const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({
     httpsModule,
     lookupFn,
-    hostVersion: currentHostVersion || '5.0.0',
+    hostVersion: currentHostVersion || HOST_VERSION,
     fetchJson,
     fetchBuffer,
   });
@@ -543,7 +565,7 @@ async function applyHostUpdate({
   const archiveAsset = findHostRuntimeArchiveAsset(relMeta.assets, targetVersion, relMeta.tagName);
   let archiveBuffer = null;
   let archiveSha256 = null;
-  let verifiedTier = 'trusted-release-tag';
+  let verifiedTier = ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG;
 
   if (archiveAsset) {
     const dlRes = await fetchBufferFn(archiveAsset.browser_download_url);
@@ -564,9 +586,11 @@ async function applyHostUpdate({
     archiveBuffer = dlRes.buffer;
     archiveSha256 = integrity.sha256;
     if (integrity.verifiedByChecksums) {
-      verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
+      verifiedTier = releaseVerify.signatureVerified
+        ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
+        : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
     } else if (integrity.verifiedByDigest) {
-      verifiedTier = 'release-digest-verified';
+      verifiedTier = ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
     }
   } else {
     if (sourceEval.requireSignature || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)) {

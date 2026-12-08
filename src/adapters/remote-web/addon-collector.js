@@ -31,6 +31,7 @@ const {
   readRemotePreferencesFile,
   isAddonEnabledInRemotePreferences,
 } = require('../../runtime/main/host-admin-service');
+const { HOST_VERSION } = require('../../runtime/shared/constants');
 
 function buildPackedPluginMeta(addon, verified) {
   const manifest = addon.manifest;
@@ -63,7 +64,7 @@ function buildPackedPluginMeta(addon, verified) {
       }))
     : [];
 
-  // BLK-06: Forward apiVersion & Remote-Web-sanitized permissions (strictly stripping localLoopback & desktop-only configBridge)
+  // Forward apiVersion and Remote-Web-sanitized permissions (omitting desktop-only bindings).
   const rawPerms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
   let remotePermissions = null;
   if (rawPerms) {
@@ -150,7 +151,7 @@ function collectRemoteWebAddons({
   trustPolicyPath = undefined,
   remotePrefsPath = undefined,
   settingsDataDir = null,
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   strictTrustPolicy = true,
   includeSettingsSnapshots = false,
   includeOfflineConfigBridge = false,

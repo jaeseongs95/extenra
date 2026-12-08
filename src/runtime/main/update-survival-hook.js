@@ -375,8 +375,8 @@ function createUpdateSurvivalHook({
       return;
     }
 
-    const wrapped = function updateSurvivalWrappedMethod(isSilent, isForceRunAfter) {
-      const args = Array.prototype.slice.call(arguments);
+    const wrapped = function updateSurvivalWrappedMethod(...args) {
+      const isForceRunAfter = args[1];
       // Only intercept when upstream intends immediate force-run-after relaunch.
       if (isForceRunAfter === true) {
         const armed = trySpawnHandoffHelper();
@@ -408,8 +408,9 @@ function createUpdateSurvivalHook({
     }
 
     origLoad = moduleApi._load;
-    const hookLoad = function updateSurvivalModuleLoad(request, parent, isMain) {
-      const res = origLoad.apply(this, arguments);
+    const hookLoad = function updateSurvivalModuleLoad(...args) {
+      const request = args[0];
+      const res = origLoad.apply(this, args);
       if (request === config.updaterModule) {
         try {
           wrapUpdaterExport(res);
@@ -419,7 +420,7 @@ function createUpdateSurvivalHook({
     };
     moduleApi._load = hookLoad;
 
-    // F1: Also wrap already-cached updater modules loaded before initMain() ran.
+    // Also wrap already-cached updater modules loaded before initMain() ran.
     if (moduleApi._cache && typeof moduleApi._cache === 'object') {
       const cacheKeys = Object.keys(moduleApi._cache);
       for (let i = 0; i < cacheKeys.length; i += 1) {

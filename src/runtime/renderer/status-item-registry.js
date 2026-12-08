@@ -16,6 +16,8 @@
  *   to `onClick` and enforces `ev.isTrusted !== false`.
  */
 
+const { HOST_SURFACES, THEME_MODES } = require('../../core/domain-enums');
+
 const FALLBACK_BAR_CSS = `
 .ag-fallback-bar {
   position: fixed;
@@ -39,18 +41,24 @@ const FALLBACK_BAR_CSS = `
   background: transparent;
   color: var(--ag-text, #f0f6fc);
   border-radius: 999px;
-  padding: 4px 9px;
-  min-height: 28px;
+  padding: 6px 12px;
+  min-width: 44px;
+  min-height: 44px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
 }
-.ag-status-btn:hover { background: rgba(255, 255, 255, 0.08); }
+.ag-status-btn:hover { background: var(--ag-surface-hover, rgba(255, 255, 255, 0.08)); }
+.ag-status-btn:focus-visible {
+  outline: 2px solid var(--ag-primary, #2563eb);
+  outline-offset: 2px;
+}
 .ag-status-badge {
-  background: rgba(56, 189, 248, 0.18);
+  background: var(--ag-accent-subtle, rgba(56, 189, 248, 0.18));
   color: var(--ag-accent, #38bdf8);
   border-radius: 999px;
   padding: 1px 6px;
@@ -58,7 +66,7 @@ const FALLBACK_BAR_CSS = `
 }
 `;
 
-// NEW-BLK-01 / R3-BLK-01..02 / R3-NB-03: Capture JS primordials at module load so World 998 prototype tampering cannot hijack statusbar items or delegation.
+// Capture JS primordials at module load so shared-world prototype tampering cannot hijack statusbar items or delegation.
 const _Error = Error;
 const _String = String;
 const _Number = Number;
@@ -99,15 +107,16 @@ function getOwn(obj, key) {
 function createStatusItemRegistry(
   doc,
   _win,
-  { serviceBus = null, themeAndI18n = null, extraNoTranslateAttributes = [], surface = 'desktop' } = {}
+  { serviceBus = null, themeAndI18n = null, extraNoTranslateAttributes = [], surface = HOST_SURFACES.DESKTOP } = {}
 ) {
-  const allowFallbackBar = surface === 'remote-web';
+  const allowFallbackBar = surface === HOST_SURFACES.REMOTE_WEB;
   const itemsByKey = new _Map(); // `${pluginId}:${itemId}` -> itemRecord
   const delegatedByKey = new _Map(); // `${pluginId}:${itemId}` -> { unregister }
   let fallbackHostEl = null;
   let fallbackBarEl = null;
   let fallbackStyleEl = null;
   let lastFallbackThemeMode = null;
+  let unsubFallbackTheme = null;
 
   function getDelegatedService() {
     if (!serviceBus || typeof serviceBus.getInternalService !== 'function') return null;
@@ -119,13 +128,25 @@ function createStatusItemRegistry(
     return null;
   }
 
-  function syncFallbackThemeCss() {
+  function syncFallbackThemeCss(explicitMode = null) {
     if (!fallbackStyleEl) return;
-    const mode = themeAndI18n ? themeAndI18n.getSnapshot().mode : 'dark';
+    const mode = explicitMode || (themeAndI18n ? themeAndI18n.getSnapshot().mode : THEME_MODES.DARK);
     if (mode === lastFallbackThemeMode) return;
     lastFallbackThemeMode = mode;
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(mode) : '';
     fallbackStyleEl.textContent = `${tokenCss}\n${FALLBACK_BAR_CSS}`;
+  }
+
+  function ensureFallbackThemeSubscription() {
+    if (unsubFallbackTheme || !themeAndI18n || typeof themeAndI18n.createThemeHandle !== 'function') return;
+    try {
+      const th = themeAndI18n.createThemeHandle();
+      if (th && typeof th.onDidChange === 'function') {
+        unsubFallbackTheme = th.onDidChange((snap) => {
+          syncFallbackThemeCss(snap && snap.mode ? snap.mode : null);
+        });
+      }
+    } catch (_e) {}
   }
 
   function ensureFallbackBar() {
@@ -148,6 +169,7 @@ function createStatusItemRegistry(
       fallbackStyleEl = styleEl;
       lastFallbackThemeMode = null;
       syncFallbackThemeCss();
+      ensureFallbackThemeSubscription();
       sr.appendChild(styleEl);
       fallbackBarEl = doc.createElement('div');
       fallbackBarEl.className = 'ag-fallback-bar';
@@ -200,7 +222,7 @@ function createStatusItemRegistry(
     _MapForEach(itemsByKey, (rec) => {
       pushSafe(sorted, rec);
     });
-    // R3-BLK-02: Local insertion sort using defineSafeDataProp — never invokes Array.prototype.sort or Array.prototype[idx] setters.
+    // Local insertion sort using defineSafeDataProp — avoids prototype array mutators.
     for (let i = 1; i < sorted.length; i += 1) {
       const cur = sorted[i];
       let j = i - 1;

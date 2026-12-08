@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Shared-world (World 998) Promise & Thenable Primordial Guard (D-0013 / R1-F2 / R2-F3 / R3-F1).
+ * Shared-world (World 998) Promise & Thenable Primordial Guard.
  *
  * Captures native Promise & Object/Reflect primordials at module load BEFORE any plugin
  * executes, so host async runners, service-bus calls, event/settings callbacks, and bridge
@@ -39,9 +39,8 @@ function makeDataDesc(value, writable, enumerable, configurable) {
   return desc;
 }
 
-// F1-b: Unforgeable [[PromiseState]] brand probe via ECMA-262 27.2.5.4 Step 2 (IsPromise) ->
-// Step 3 (SpeciesConstructor) -> Step 4 (NewPromiseCapability) BEFORE Step 5 (PerformPromiseThen).
-// Throws _PROMISE_BRAND_SENTINEL before any reaction is attached, immune to Symbol.toStringTag spoofing.
+// Unforgeable [[PromiseState]] brand probe via ECMA-262 Promise.prototype.then species lookup
+// before reaction attachment, avoiding Symbol.toStringTag spoofing.
 const _PROMISE_BRAND_SENTINEL = new _Error('PROMISE_BRAND_PROBE');
 const _PROMISE_BRAND_PROBE_CTOR = _ObjectCreate(null);
 if (_SymbolSpecies) {
@@ -119,7 +118,7 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
       // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
     }
   }
-  // R4-BLK-01: Non-extensible or non-configurable Promise — fail closed unless species is provably unpoisoned.
+  // Non-extensible or non-configurable Promise — fail closed unless species is provably unpoisoned.
   if (isNonExtensiblePromiseSpeciesSafe(p)) {
     return;
   }
@@ -127,9 +126,8 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
 }
 
 function shadowThenableOnResolvedValue(val) {
-  // R5-BLK-01 / R6-BLK-01 / F1-d: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
-  // so ECMA-262 Promise Resolve Functions & caller `await` never walk `Object.prototype.then`,
-  // without throwing TypeError on frozen/sealed/non-extensible values.
+  // Shadow non-enumerable own `then: undefined` on extensible objects so promise resolution
+  // stays isolated from inherited Object.prototype.then without failing on frozen values.
   if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
     _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
   }
@@ -148,8 +146,8 @@ function hasCustomProtoThen(val) {
 }
 
 function readThenableFn(val) {
-  // F1-d: When Object.prototype.then is polluted, ignore inheritance solely from Object.prototype
-  // so normal host/plugin objects are never misclassified as hanging/throwing thenables.
+  // Ignore thenable properties inherited solely from Object.prototype so plain objects
+  // are never misclassified as custom thenables.
   if (_ObjectHasOwn(_ObjectPrototype, 'then') && !hasCustomProtoThen(val)) {
     return null;
   }
@@ -221,9 +219,8 @@ function invokeThenableOnce(val, thenFn, onFulfill, onReject) {
   }
 }
 
-// F1-a & F1-c: Unified recursive unwrapper for native Promises and custom thenables.
-// Never passes an unhardened native Promise or Object.prototype.then-inherited object to resolve(),
-// and recursively observes rejecting native Promises resolved inside custom thenables.
+// Unified recursive unwrapper for native Promises and custom thenables.
+// Keeps resolution isolated from unhardened Promises and inherited thenables.
 function unwrapThenableChain(val, onValue, onError, depth = 0) {
   if (depth > MAX_RESOLVE_DEPTH) {
     onError(new _Error('ERR_PROMISE_RESOLUTION_DEPTH'));
@@ -357,7 +354,7 @@ function hardenReturnedPromise(p) {
     )
   );
 
-  // R5-BLK-02: Pin own non-enumerable `catch` and `finally` so poisoned Promise.prototype.catch/finally cannot hijack chains.
+  // Pin own non-enumerable `catch` and `finally` to isolate chained handlers from prototype overrides.
   _ObjectDefineProperty(
     p,
     'catch',

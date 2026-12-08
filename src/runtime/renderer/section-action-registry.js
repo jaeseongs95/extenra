@@ -12,11 +12,13 @@
  */
 
 const { isInsideSelectorList } = require('./ignore-guard');
+const { THEME_MODES } = require('../../core/domain-enums');
 
 const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = Object.hasOwn || Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _ArrayFrom = Array.from;
 const _Map = Map;
@@ -56,7 +58,7 @@ function normalizeText(value) {
 }
 
 function buildSectionActionCss(mode) {
-  const isLight = mode === 'light';
+  const isLight = mode === THEME_MODES.LIGHT;
   const bg = isLight ? 'rgba(15, 23, 42, 0.05)' : 'rgba(255, 255, 255, 0.06)';
   const hoverBg = isLight ? 'rgba(15, 23, 42, 0.1)' : 'rgba(255, 255, 255, 0.12)';
   const border = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.14)';
@@ -510,7 +512,7 @@ function createSectionActionRegistry(
       _SetAdd(seenTargets, target);
       const grp = _MapGet(mountedGroups, target);
       if (isMountedGroupLive(grp)) return;
-      const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+      const cfg = _ObjectHasOwn(targetsConfig, target) ? targetsConfig[target] : null;
       pushSafe(excludeLists, buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors));
     });
     return excludeLists;
@@ -691,7 +693,7 @@ function createSectionActionRegistry(
 
         let grp = _MapGet(mountedGroups, target);
         if (!isMountedGroupLive(grp)) {
-          const targetCfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+          const targetCfg = _ObjectHasOwn(targetsConfig, target) ? targetsConfig[target] : null;
           const mount = resolveTargetMountPoint(doc, targetCfg, baseExcludeSelectors);
           if (!mount || !mount.container) {
             removeGroupForTarget(target);
@@ -776,7 +778,7 @@ function createSectionActionRegistry(
 
   function hasTarget(targetId) {
     if (typeof targetId !== 'string' || !targetId.trim()) return false;
-    return Object.prototype.hasOwnProperty.call(targetsConfig, targetId.trim());
+    return _ObjectHasOwn(targetsConfig, targetId.trim());
   }
 
   function registerSectionAction(pluginId, spec = {}) {

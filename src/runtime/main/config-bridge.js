@@ -23,11 +23,12 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
-const { syncSleepMs, isTransientLockError, normalizePathKey, sha256Hex } = require('./settings-bridge');
+const { sleepAsyncMs, isTransientLockError, normalizePathKey, sha256Hex } = require('./settings-bridge');
 const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
 const { invokePostWriteRpc, invokeLoopbackConnectRpcJson } = require('./config-post-write-rpc');
 const { normalizeScopeActionSpec, executeScopeAction } = require('./config-scope-actions');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 
 const DEFAULT_MAX_BYTES = 262144;
 const MIN_MAX_BYTES = 1024;
@@ -47,16 +48,16 @@ function makeParseResult(ok, status, { data = null, rawText = null, sha256 = nul
 function makeFileScopeSnapshot(
   scopeId,
   updatedAt,
-  { ok = false, status = 'error', data = null, rawText = null, sha256 = null, reason = null, displayPath = null } = {}
+  { ok = false, status = CONFIG_SNAPSHOT_STATUSES.ERROR, data = null, rawText = null, sha256 = null, reason = null, displayPath = null } = {}
 ) {
   const diagnostic =
-    reason || !ok || status === 'error' || status === 'corrupt'
+    reason || !ok || status === CONFIG_SNAPSHOT_STATUSES.ERROR || status === CONFIG_SNAPSHOT_STATUSES.CORRUPT
       ? normalizeHostDiagnostic(reason || 'ERR_CONFIG_READ_FAILED', { fallbackCode: 'ERR_CONFIG_READ_FAILED' })
       : null;
   return {
     ok,
     scopeId,
-    kind: 'file',
+    kind: CONFIG_SCOPE_KINDS.FILE,
     status,
     data,
     rawText,
@@ -71,16 +72,16 @@ function makeFileScopeSnapshot(
 function makePluginFilesScopeSnapshot(
   scopeId,
   updatedAt,
-  { ok = false, status = 'error', items = [], truncated = false, reason = null, displayPath = null } = {}
+  { ok = false, status = CONFIG_SNAPSHOT_STATUSES.ERROR, items = [], truncated = false, reason = null, displayPath = null } = {}
 ) {
   const diagnostic =
-    reason || !ok || status === 'error'
+    reason || !ok || status === CONFIG_SNAPSHOT_STATUSES.ERROR
       ? normalizeHostDiagnostic(reason || 'ERR_CONFIG_READ_FAILED', { fallbackCode: 'ERR_CONFIG_READ_FAILED' })
       : null;
   return {
     ok,
     scopeId,
-    kind: 'plugin-files',
+    kind: CONFIG_SCOPE_KINDS.PLUGIN_FILES,
     status,
     items,
     truncated,
@@ -93,10 +94,10 @@ function makePluginFilesScopeSnapshot(
 
 function makePluginFileItem(
   pluginId,
-  { status = 'error', data = null, rawText = null, sha256 = null, reason = null, meta = null } = {}
+  { status = CONFIG_SNAPSHOT_STATUSES.ERROR, data = null, rawText = null, sha256 = null, reason = null, meta = null } = {}
 ) {
   const diagnostic =
-    reason || status === 'error' || status === 'corrupt'
+    reason || status === CONFIG_SNAPSHOT_STATUSES.ERROR || status === CONFIG_SNAPSHOT_STATUSES.CORRUPT
       ? normalizeHostDiagnostic(reason || 'ERR_CONFIG_READ_FAILED', { fallbackCode: 'ERR_CONFIG_READ_FAILED' })
       : null;
   return { pluginId, status, data, rawText, sha256, reason, ...(diagnostic ? { diagnostic } : {}), ...(meta ? { meta } : {}) };
@@ -141,11 +142,11 @@ function deriveScopeDisplayPath(spec) {
   if (typeof spec.displayPath === 'string' && spec.displayPath.trim()) {
     return spec.displayPath.trim();
   }
-  if (spec.kind === 'file' && typeof spec.path === 'string' && spec.path.trim()) {
+  if (spec.kind === CONFIG_SCOPE_KINDS.FILE && typeof spec.path === 'string' && spec.path.trim()) {
     return shortenHomePath(spec.path);
   }
   if (
-    spec.kind === 'plugin-files' &&
+    spec.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES &&
     typeof spec.rootDir === 'string' &&
     spec.rootDir.trim() &&
     typeof spec.fileName === 'string' &&
@@ -575,13 +576,55 @@ function acquireAdvisoryLock(lockPath, { staleLockMs = DEFAULT_STALE_LOCK_MS, fs
           }
         } catch (_stErr) {}
         if (attempt < ADVISORY_LOCK_RETRY_DELAYS_MS.length) {
-          syncSleepMs(ADVISORY_LOCK_RETRY_DELAYS_MS[attempt]);
           continue;
         }
         return { ok: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
       }
       if (isTransientLockError(err) && attempt < ADVISORY_LOCK_RETRY_DELAYS_MS.length) {
-        syncSleepMs(ADVISORY_LOCK_RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      return { ok: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
+    }
+  }
+  return { ok: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
+}
+
+async function acquireAdvisoryLockAsync(lockPath, { staleLockMs = DEFAULT_STALE_LOCK_MS, fsImpl = fs } = {}) {
+  for (let attempt = 0; attempt <= ADVISORY_LOCK_RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      const fd = fsImpl.openSync(lockPath, 'wx', 0o600);
+      try {
+        const meta = Buffer.from(`${process.pid}:${Date.now()}\n`, 'utf8');
+        fsImpl.writeSync(fd, meta, 0, meta.length, 0);
+      } catch (_writeErr) {}
+      return {
+        ok: true,
+        release() {
+          try {
+            fsImpl.closeSync(fd);
+          } catch (_c) {}
+          try {
+            fsImpl.unlinkSync(lockPath);
+          } catch (_u) {}
+        },
+      };
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        try {
+          const st = fsImpl.lstatSync(lockPath);
+          if (!st.isSymbolicLink() && Date.now() - st.mtimeMs > staleLockMs) {
+            fsImpl.unlinkSync(lockPath);
+            continue;
+          }
+        } catch (_stErr) {}
+        if (attempt < ADVISORY_LOCK_RETRY_DELAYS_MS.length) {
+          await sleepAsyncMs(ADVISORY_LOCK_RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        return { ok: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
+      }
+      if (isTransientLockError(err) && attempt < ADVISORY_LOCK_RETRY_DELAYS_MS.length) {
+        await sleepAsyncMs(ADVISORY_LOCK_RETRY_DELAYS_MS[attempt]);
         continue;
       }
       return { ok: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
@@ -820,7 +863,6 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
       } catch (err) {
         lastRenameErr = err;
         if (isTransientLockError(err) && attempt < WRITE_RENAME_RETRY_DELAYS_MS.length) {
-          syncSleepMs(WRITE_RENAME_RETRY_DELAYS_MS[attempt]);
           continue;
         }
         throw err;
@@ -836,7 +878,164 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
       reason: null,
       backupFileName: backupRes.backupFileName,
       currentSha256: newSha,
-      snapshot: makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: 'ok', data: parsed, sha256: newSha, displayPath }),
+      snapshot: makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.OK, data: parsed, sha256: newSha, displayPath }),
+    };
+  } catch (_writeErr) {
+    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
+  } finally {
+    try {
+      if (lstatSafeNoFollow(tmpPath, fsImpl)) {
+        fsImpl.unlinkSync(tmpPath);
+      }
+    } catch (_tmpCleanupErr) {}
+    lock.release();
+  }
+}
+
+async function writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
+  const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
+  if (!targetPath) return makeWriteFailureResult('ERR_CONFIG_SCOPE_PATH_MISSING');
+  if (isUnsafePlatformPath(targetPath)) return makeWriteFailureResult('ERR_CONFIG_UNSAFE_PATH');
+  if (hostScope.backupDir && typeof hostScope.backupDir === 'string' && isUnsafePlatformPath(hostScope.backupDir)) {
+    return makeWriteFailureResult('ERR_CONFIG_UNSAFE_PATH');
+  }
+  if (typeof rawJson !== 'string') return makeWriteFailureResult('ERR_CONFIG_INVALID_JSON');
+  if (Buffer.byteLength(rawJson, 'utf8') > effectiveMaxBytes) return makeWriteFailureResult('ERR_CONFIG_FILE_TOO_LARGE');
+
+  let parsed;
+  try {
+    parsed = parseSafeJson(rawJson);
+  } catch (err) {
+    const code =
+      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? 'ERR_CONFIG_UNSAFE_PROTO_KEY' : 'ERR_CONFIG_INVALID_JSON';
+    return makeWriteFailureResult(code);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return makeWriteFailureResult('ERR_CONFIG_MUST_BE_OBJECT');
+  }
+
+  const formatted = JSON.stringify(parsed, null, 2) + '\n';
+  const formattedBuf = Buffer.from(formatted, 'utf8');
+  if (formattedBuf.length > effectiveMaxBytes) return makeWriteFailureResult('ERR_CONFIG_FILE_TOO_LARGE');
+
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedParent = path.dirname(resolvedTarget);
+  const baseName = path.basename(resolvedTarget);
+
+  if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget))) {
+    return makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH');
+  }
+
+  const preAncestor = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
+  if (!preAncestor.ok) return makeWriteFailureResult(preAncestor.reason);
+
+  try {
+    fsImpl.mkdirSync(resolvedParent, { recursive: true, mode: 0o700 });
+    if (typeof fsImpl.chmodSync === 'function') {
+      try {
+        fsImpl.chmodSync(resolvedParent, 0o700);
+      } catch (_dirChmodErr) {}
+    }
+  } catch (_mkErr) {
+    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED');
+  }
+
+  const postAncestor = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
+  if (!postAncestor.ok) return makeWriteFailureResult(postAncestor.reason);
+
+  let realParent;
+  try {
+    realParent = fsImpl.realpathSync(resolvedParent);
+  } catch (_rpErr) {
+    return makeWriteFailureResult('ERR_CONFIG_REALPATH_FAILED');
+  }
+
+  const finalTarget = path.join(realParent, baseName);
+  if (reservedKeys && reservedKeys.has(normalizePathKey(finalTarget))) {
+    return makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH');
+  }
+
+  const lockPath = path.join(realParent, `.${baseName}.addon-host.lock`);
+  const lock = await acquireAdvisoryLockAsync(lockPath, { staleLockMs: hostScope.staleLockMs, fsImpl });
+  if (!lock.ok) return makeWriteFailureResult(lock.reason);
+
+  const tmpPath = path.join(realParent, `.${baseName}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`);
+  let currentSnap = null;
+  try {
+    currentSnap = readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
+    if (currentSnap.status === CONFIG_SNAPSHOT_STATUSES.ERROR) {
+      return makeWriteFailureResult(currentSnap.reason || 'ERR_CONFIG_READ_FAILED', currentSnap);
+    }
+
+    const hasExpected =
+      opts &&
+      typeof opts === 'object' &&
+      Object.hasOwn(opts, 'expectedSha256') &&
+      opts.expectedSha256 !== undefined;
+    if (hasExpected) {
+      const expected = opts.expectedSha256;
+      if (expected !== null && typeof expected !== 'string') {
+        return makeWriteFailureResult('ERR_INVALID_EXPECTED_SHA256', currentSnap);
+      }
+      if (currentSnap.sha256 !== expected) {
+        return makeWriteFailureResult('ERR_CONFIG_CAS_CONFLICT', currentSnap);
+      }
+    }
+
+    const backupRes = writePrivateBackup(
+      finalTarget,
+      baseName,
+      hostScope.backupDir || null,
+      hostScope.maxBackups,
+      effectiveMaxBytes,
+      fsImpl,
+      hostScope.ancestorSymlinkDepth
+    );
+    if (!backupRes.ok) {
+      return makeWriteFailureResult(backupRes.reason || 'ERR_CONFIG_BACKUP_FAILED', currentSnap);
+    }
+
+    let tmpFd = null;
+    try {
+      tmpFd = fsImpl.openSync(tmpPath, 'wx', 0o600);
+      fsImpl.writeSync(tmpFd, formattedBuf, 0, formattedBuf.length, 0);
+      try {
+        fsImpl.fsyncSync(tmpFd);
+      } catch (_fsyncErr) {}
+    } finally {
+      if (tmpFd !== null) {
+        try {
+          fsImpl.closeSync(tmpFd);
+        } catch (_closeErr) {}
+      }
+    }
+
+    let lastRenameErr = null;
+    for (let attempt = 0; attempt <= WRITE_RENAME_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        fsImpl.renameSync(tmpPath, finalTarget);
+        lastRenameErr = null;
+        break;
+      } catch (err) {
+        lastRenameErr = err;
+        if (isTransientLockError(err) && attempt < WRITE_RENAME_RETRY_DELAYS_MS.length) {
+          await sleepAsyncMs(WRITE_RENAME_RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (lastRenameErr) throw lastRenameErr;
+
+    const updatedAt = new Date().toISOString();
+    const newSha = sha256Hex(formattedBuf);
+    const displayPath = deriveScopeDisplayPath(hostScope);
+    return {
+      ok: true,
+      reason: null,
+      backupFileName: backupRes.backupFileName,
+      currentSha256: newSha,
+      snapshot: makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.OK, data: parsed, sha256: newSha, displayPath }),
     };
   } catch (_writeErr) {
     return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
@@ -869,7 +1068,7 @@ function createConfigBridge({
   if (configScopes && typeof configScopes === 'object') {
     for (const [scopeId, spec] of Object.entries(configScopes)) {
       if (!scopeId || !spec || typeof spec !== 'object') continue;
-      if (spec.kind !== 'file' && spec.kind !== 'plugin-files') continue;
+      if (spec.kind !== CONFIG_SCOPE_KINDS.FILE && spec.kind !== CONFIG_SCOPE_KINDS.PLUGIN_FILES) continue;
       scopeMap.set(scopeId, Object.freeze({ ...spec }));
     }
   }
@@ -929,7 +1128,7 @@ function createConfigBridge({
     const effectiveMaxBytes = clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes);
     const reservedKeys = buildReservedSet(reservedFilePaths, fsImpl);
     try {
-      if (hostScope.kind === 'plugin-files') {
+      if (hostScope.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES) {
         return readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
       }
       return readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
@@ -958,14 +1157,14 @@ function createConfigBridge({
     if (!pluginScope) {
       return makeWriteFailureResult('ERR_CONFIG_SCOPE_NOT_DECLARED');
     }
-    if (pluginScope.access !== 'rw') {
+    if (pluginScope.access !== ACCESS_MODES.READ_WRITE) {
       return makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY');
     }
     const hostScope = scopeMap.get(scopeId);
     if (!hostScope) {
       return makeWriteFailureResult('ERR_CONFIG_SCOPE_NOT_SUPPORTED');
     }
-    if (hostScope.kind !== 'file' || hostScope.access !== 'rw') {
+    if (hostScope.kind !== CONFIG_SCOPE_KINDS.FILE || hostScope.access !== ACCESS_MODES.READ_WRITE) {
       return makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY');
     }
 
@@ -973,6 +1172,36 @@ function createConfigBridge({
     const reservedKeys = buildReservedSet(reservedFilePaths, fsImpl);
     try {
       return writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, opts, { reservedKeys, fsImpl });
+    } catch (err) {
+      const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_CONFIG_WRITE_FAILED' });
+      recordDiag('warn', 'CONFIG_BRIDGE_WRITE_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
+      return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED');
+    }
+  }
+
+  async function writeScopeForPluginAsync(pluginId, binding, scopeId, rawJson, opts = {}) {
+    if (typeof scopeId !== 'string' || !scopeId) {
+      return makeWriteFailureResult('ERR_INVALID_CONFIG_SCOPE_ID');
+    }
+    const pluginScope = resolvePluginScopeBinding(binding, scopeId);
+    if (!pluginScope) {
+      return makeWriteFailureResult('ERR_CONFIG_SCOPE_NOT_DECLARED');
+    }
+    if (pluginScope.access !== ACCESS_MODES.READ_WRITE) {
+      return makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY');
+    }
+    const hostScope = scopeMap.get(scopeId);
+    if (!hostScope) {
+      return makeWriteFailureResult('ERR_CONFIG_SCOPE_NOT_SUPPORTED');
+    }
+    if (hostScope.kind !== CONFIG_SCOPE_KINDS.FILE || hostScope.access !== ACCESS_MODES.READ_WRITE) {
+      return makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY');
+    }
+
+    const effectiveMaxBytes = clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes);
+    const reservedKeys = buildReservedSet(reservedFilePaths, fsImpl);
+    try {
+      return await writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, rawJson, opts, { reservedKeys, fsImpl });
     } catch (err) {
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_CONFIG_WRITE_FAILED' });
       recordDiag('warn', 'CONFIG_BRIDGE_WRITE_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
@@ -1015,7 +1244,7 @@ function createConfigBridge({
   }
 
   async function writeScopeForPluginWithRefresh(pluginId, binding, scopeId, rawJson, opts = {}) {
-    const writeRes = writeScopeForPlugin(pluginId, binding, scopeId, rawJson, opts);
+    const writeRes = await writeScopeForPluginAsync(pluginId, binding, scopeId, rawJson, opts);
     if (!writeRes || writeRes.ok !== true) {
       return writeRes;
     }
@@ -1090,8 +1319,8 @@ function createConfigBridge({
     if (!actionSpec) {
       return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED', diagnostic: normalizeHostDiagnostic('ERR_CONFIG_ACTION_NOT_SUPPORTED') };
     }
-    const requiredAccess = actionSpec.access === 'ro' ? 'ro' : 'rw';
-    if (requiredAccess === 'rw' && (pluginScope.access !== 'rw' || hostScope.access !== 'rw')) {
+    const requiredAccess = actionSpec.access === ACCESS_MODES.READ_ONLY ? ACCESS_MODES.READ_ONLY : ACCESS_MODES.READ_WRITE;
+    if (requiredAccess === ACCESS_MODES.READ_WRITE && (pluginScope.access !== ACCESS_MODES.READ_WRITE || hostScope.access !== ACCESS_MODES.READ_WRITE)) {
       return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_SCOPE_READ_ONLY', diagnostic: normalizeHostDiagnostic('ERR_CONFIG_SCOPE_READ_ONLY') };
     }
     try {
@@ -1322,6 +1551,7 @@ function createConfigBridge({
   return Object.freeze({
     readScopeForPlugin,
     writeScopeForPlugin,
+    writeScopeForPluginAsync,
     writeScopeForPluginWithRefresh,
     refreshScopeForPlugin,
     invokeActionForPlugin,
@@ -1342,5 +1572,6 @@ module.exports = {
   readFileScopeSnapshot,
   readPluginFilesScopeSnapshot,
   writeFileScopeSnapshot,
+  writeFileScopeSnapshotAsync,
   createConfigBridge,
 };

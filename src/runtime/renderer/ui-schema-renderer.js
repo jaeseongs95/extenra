@@ -17,6 +17,7 @@ const {
   evaluateUiCondition,
   readStateField,
 } = require('../../core/ui-schema-validator');
+const { UI_NODE_TYPE } = require('../../core/domain-enums');
 
 const SCHEMA_UI_CSS = `
 :host {
@@ -306,6 +307,16 @@ const SCHEMA_UI_CSS = `
   color: #ffffff;
   border-color: transparent;
 }
+.ag-btn[data-variant="warning"] {
+  background: var(--ag-warning-subtle, rgba(245, 158, 11, 0.14));
+  color: var(--ag-warning, #fbbf24);
+  border-color: rgba(245, 158, 11, 0.36);
+}
+.ag-btn[data-variant="warning"]:hover:not(:disabled) {
+  background: var(--ag-warning, #fbbf24);
+  color: #ffffff;
+  border-color: transparent;
+}
 .ag-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .ag-field { display: flex; flex-direction: column; gap: 6px; }
 .ag-field-label { font-size: 12px; font-weight: 500; color: var(--ag-text-muted, #94a3b8); }
@@ -494,6 +505,10 @@ const SCHEMA_UI_CSS = `
   border-color: rgba(56, 189, 248, 0.28);
   font-weight: 600;
 }
+.ag-tab-btn:focus-visible {
+  outline: 2px solid var(--ag-primary, #2563eb);
+  outline-offset: 2px;
+}
 .ag-field-error {
   font-size: 11.5px;
   color: var(--ag-danger, #ef4444);
@@ -560,6 +575,7 @@ const SCHEMA_UI_CSS = `
   flex-shrink: 0;
 }
 @media (prefers-reduced-motion: reduce) {
+  .ag-ui-lang-btn,
   .ag-ui-close,
   .ag-btn,
   .ag-toggle-row input[type="checkbox"],
@@ -567,7 +583,8 @@ const SCHEMA_UI_CSS = `
   .ag-input,
   .ag-textarea,
   .ag-select,
-  .ag-segmented-btn {
+  .ag-segmented-btn,
+  .ag-tab-btn {
     transition: none;
   }
 }
@@ -603,6 +620,7 @@ function createSchemaUiController(doc, containerEl, {
   let currentTree = tree;
   let currentState = state && typeof state === 'object' ? { ...state } : {};
   const elementsById = new Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
+  const refsByNode = new WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
   function emitChange(field, value) {
     if (field) {
@@ -803,9 +821,9 @@ function createSchemaUiController(doc, containerEl, {
 
   function syncVisibilityAndDisabled(node) {
     if (!node || typeof node !== 'object') return;
-    if (node.id && elementsById.has(node.id)) {
-      const ref = elementsById.get(node.id);
-      applyCommonFlags(ref.wrapperEl, ref.controlEl, node);
+    const ref = (node.id && elementsById.get(node.id)) || refsByNode.get(node) || null;
+    if (ref) {
+      patchExistingNode(ref, node);
     }
     if (Array.isArray(node.children)) {
       for (let i = 0; i < node.children.length; i += 1) {
@@ -913,10 +931,12 @@ function createSchemaUiController(doc, containerEl, {
           ref.controlEl.value = String(val);
         }
         return true;
-      case 'progress':
+      case UI_NODE_TYPE.PROGRESS:
         if (ref.controlEl) {
-          ref.controlEl.value = Number.isFinite(Number(node.value)) ? Number(node.value) : 0;
+          const progVal = node.field ? val : node.value;
+          ref.controlEl.value = Number.isFinite(Number(progVal)) ? Number(progVal) : 0;
           ref.controlEl.max = Number.isFinite(Number(node.max)) ? Number(node.max) : 100;
+          ref.controlEl.setAttribute('aria-label', String(node.label || node.id || 'Progress'));
           if (node.variant) ref.controlEl.setAttribute('data-variant', String(node.variant));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         }
@@ -1141,12 +1161,14 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.appendChild(controlEl);
         break;
       }
-      case 'progress': {
+      case UI_NODE_TYPE.PROGRESS: {
         ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('progress');
         controlEl.className = 'ag-progress';
+        controlEl.setAttribute('aria-label', String(node.label || node.id || 'Progress'));
         if (node.variant) controlEl.setAttribute('data-variant', String(node.variant));
-        controlEl.value = Number.isFinite(Number(node.value)) ? Number(node.value) : 0;
+        const progVal = node.field ? stateVal : node.value;
+        controlEl.value = Number.isFinite(Number(progVal)) ? Number(progVal) : 0;
         controlEl.max = Number.isFinite(Number(node.max)) ? Number(node.max) : 100;
         wrapperEl.appendChild(controlEl);
         break;
@@ -1161,17 +1183,19 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl = doc.createElement('div');
     }
 
+    const nodeRef = {
+      nodeType: node.type,
+      wrapperEl,
+      controlEl,
+      labelEl,
+      errorEl,
+      childrenMountEl,
+      optSig,
+    };
+    refsByNode.set(node, nodeRef);
     if (node.id) {
       wrapperEl.setAttribute('data-ag-node-id', node.id);
-      elementsById.set(node.id, {
-        nodeType: node.type,
-        wrapperEl,
-        controlEl,
-        labelEl,
-        errorEl,
-        childrenMountEl,
-        optSig,
-      });
+      elementsById.set(node.id, nodeRef);
     }
     applyCommonFlags(wrapperEl, controlEl, node);
 
@@ -1188,6 +1212,7 @@ function createSchemaUiController(doc, containerEl, {
       const ref = elementsById.get(node.id);
       if (ref.nodeType === node.type) {
         nextSeenIds.add(node.id);
+        refsByNode.set(node, ref);
         patchExistingNode(ref, node);
         if (ref.childrenMountEl && Array.isArray(node.children)) {
           const desiredChildren = [];
@@ -1380,13 +1405,30 @@ function buildOverlayChrome(doc, shadowRoot, {
   displayName,
   tokenCss,
   closable = true,
+  closeLabel = 'Close',
   onClose,
   showLocaleSwitch = false,
   themeAndI18n = null,
 }) {
   const styleEl = doc.createElement('style');
-  styleEl.textContent = `${tokenCss || ''}\n${SCHEMA_UI_CSS}`;
+  const updateTokenCss = (nextTokenCss) => {
+    styleEl.textContent = `${nextTokenCss || ''}\n${SCHEMA_UI_CSS}`;
+  };
+  updateTokenCss(tokenCss);
   shadowRoot.appendChild(styleEl);
+
+  let unsubTheme = null;
+  if (themeAndI18n && typeof themeAndI18n.createThemeHandle === 'function') {
+    try {
+      const th = themeAndI18n.createThemeHandle();
+      if (th && typeof th.onDidChange === 'function') {
+        unsubTheme = th.onDidChange((snap) => {
+          const nextMode = snap && snap.mode ? snap.mode : themeAndI18n.getSnapshot().mode;
+          updateTokenCss(themeAndI18n.buildTokenCss(nextMode));
+        });
+      }
+    } catch (_e) {}
+  }
 
   const shell = doc.createElement('div');
   shell.className = 'ag-ui-shell';
@@ -1425,7 +1467,7 @@ function buildOverlayChrome(doc, shadowRoot, {
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ag-ui-close';
-    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.setAttribute('aria-label', String(closeLabel || 'Close'));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
@@ -1462,13 +1504,19 @@ function buildOverlayChrome(doc, shadowRoot, {
   };
 
   const disposeChrome = () => {
+    if (typeof unsubTheme === 'function') {
+      try {
+        unsubTheme();
+      } catch (_e) {}
+      unsubTheme = null;
+    }
     if (localeSwitch && typeof localeSwitch.dispose === 'function') {
       localeSwitch.dispose();
       localeSwitch = null;
     }
   };
 
-  return { shell, header, body, badge, titleEl, setTitle, disposeChrome };
+  return { shell, header, body, badge, titleEl, styleEl, updateTokenCss, setTitle, disposeChrome };
 }
 
 module.exports = {

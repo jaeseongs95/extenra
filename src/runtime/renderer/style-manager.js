@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * ShadowRoot-aware & Owner-Scoped CSS Style Manager (FV4 / D-R4-8 / TC-021 / TC-024).
+ * ShadowRoot-aware & Owner-Scoped CSS Style Manager.
  *
  * - Rejects dangerous CSS constructs (`@import`, `expression(`, `javascript:`,
  *   `behavior:`, `-moz-binding`, `</style`, `url(javascript:...)`, unicode escapes hiding them).
@@ -9,9 +9,116 @@
  * - Restricts `scope: 'global'` strictly to trusted plugins.
  * - Routes styles into ShadowRoot (`<style>` inside ShadowRoot, compatible with strict CSP
  *   and mock DOMs) AND syncs owner styles automatically when Shadow slots mount later.
+ * - Captures primordials at module load time so shared-world prototype tampering cannot
+ *   bypass CSS validation, owner scoping, or ShadowRoot routing.
  */
 
-const DANGEROUS_CSS_PATTERNS = [
+const { TRUST_LEVELS, STYLE_SCOPES } = require('../../core/domain-enums');
+
+const _FunctionCall = Function.prototype.call;
+const _Error = Error;
+const _String = String;
+const _StringFromCodePoint = String.fromCodePoint;
+const _StringSlice = _FunctionCall.bind(String.prototype.slice);
+const _StringTrim = _FunctionCall.bind(String.prototype.trim);
+const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
+const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
+const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
+const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
+const _NumberParseInt = Number.parseInt;
+const _NumberIsFinite = Number.isFinite;
+const _ObjectCreate = Object.create;
+const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
+const _ObjectDefineProperty = Object.defineProperty;
+const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
+const _Map = Map;
+const _MapGet = _FunctionCall.bind(Map.prototype.get);
+const _MapSet = _FunctionCall.bind(Map.prototype.set);
+const _MapDelete = _FunctionCall.bind(Map.prototype.delete);
+const _MapForEach = _FunctionCall.bind(Map.prototype.forEach);
+const _MapSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
+const _Set = Set;
+const _SetHas = _FunctionCall.bind(Set.prototype.has);
+const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+const _SetDelete = _FunctionCall.bind(Set.prototype.delete);
+const _SetForEach = _FunctionCall.bind(Set.prototype.forEach);
+const _SetSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+
+function defineOwnDataProp(target, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(target, key, desc);
+}
+
+function pushOwnSafe(arr, value) {
+  defineOwnDataProp(arr, arr.length, value);
+}
+
+function createLookupMap(keys) {
+  const map = _ObjectCreate(null);
+  for (let i = 0; i < keys.length; i += 1) {
+    map[keys[i]] = true;
+  }
+  return _ObjectFreeze(map);
+}
+
+function testRegexSafe(re, str) {
+  return _RegExpExec(re, str) !== null;
+}
+
+function isWhitespaceChar(ch) {
+  if (!ch) return false;
+  const code = _StringCharCodeAt(ch, 0);
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d;
+}
+
+function isHexDigitChar(ch) {
+  if (!ch) return false;
+  const c = _StringCharCodeAt(ch, 0);
+  return (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
+}
+
+function isAsciiIdentChar(ch) {
+  if (!ch) return false;
+  const c = _StringCharCodeAt(ch, 0);
+  return (
+    (c >= 0x30 && c <= 0x39) ||
+    (c >= 0x41 && c <= 0x5a) ||
+    (c >= 0x61 && c <= 0x7a) ||
+    c === 0x5f ||
+    c === 0x2d
+  );
+}
+
+function isAsciiAtRuleChar(ch) {
+  if (!ch) return false;
+  const c = _StringCharCodeAt(ch, 0);
+  return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x2d;
+}
+
+function readCssHexEscape(str, startIdx) {
+  let end = startIdx;
+  const maxEnd = startIdx + 6 < str.length ? startIdx + 6 : str.length;
+  while (end < maxEnd && isHexDigitChar(str[end])) {
+    end += 1;
+  }
+  if (end === startIdx) return null;
+  const hex = _StringSlice(str, startIdx, end);
+  let consumed = end - startIdx;
+  if (end < str.length) {
+    const trail = str[end];
+    if (trail === ' ' || trail === '\t' || trail === '\n') {
+      consumed += 1;
+    }
+  }
+  return { hex, consumed };
+}
+
+const DANGEROUS_CSS_PATTERNS = _ObjectFreeze([
   /@import\b/i,
   /expression\s*\(/i,
   /javascript\s*:/i,
@@ -20,9 +127,15 @@ const DANGEROUS_CSS_PATTERNS = [
   /behavior\s*:/i,
   /<\s*\/\s*style/i,
   /@charset\b/i,
-];
+]);
 
-const ALLOWED_OWNER_AT_RULES = new Set([
+const AT_RULE_ESCAPE_RE = /@[^@;{}\s"'()]*\\/;
+const OWNER_OR_ROOT_SELECTOR_RE = /^(?:\[\s*data-addon-host-owner\b|(?:html|body|:root)(?![a-z0-9_-]))/i;
+const ROOT_SELECTOR_PREFIX_RE = /^(?:html|body|:root)(?![a-z0-9_-])/i;
+const FORBIDDEN_NESTING_RE = /(?:&[^&;{}]*[+~]|:\s*has\s*\()/i;
+const URL_CALL_RE = /url\(/i;
+
+const ALLOWED_OWNER_AT_RULE_MAP = createLookupMap([
   '@media',
   '@supports',
   '@keyframes',
@@ -30,211 +143,7 @@ const ALLOWED_OWNER_AT_RULES = new Set([
   '@layer',
 ]);
 
-function preprocessCssInput(css) {
-  // F4 (W3C CSS Syntax L3 §3.3): normalize CRLF -> LF, stray CR/FF -> LF, NUL -> U+FFFD
-  const s = String(css || '');
-  if (!s.includes('\r') && !s.includes('\f') && !s.includes('\0')) return s;
-  return s
-    .replace(/\r\n/g, '\n')
-    .replace(/[\r\f]/g, '\n')
-    .replaceAll('\0', '\uFFFD');
-}
-
-function stripCssComments(css, replacement = ' ') {
-  // F8: Default to `' '` (token separator) so `//**/*` NEVER coalesces into a live `/*` comment.
-  // Callers checking keyword smuggling (`@im/**/port`) explicitly pass `''`.
-  const s = preprocessCssInput(css);
-  if (!s.includes('/*')) return s;
-  let out = '';
-  let quote = null;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    const next = s[i + 1];
-    if (quote) {
-      out += ch;
-      if (ch === '\\' && i + 1 < s.length) {
-        out += s[++i];
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    // F6: Respect unquoted CSS backslash escapes so `\"` never desynchronizes quote state
-    if (ch === '\\' && i + 1 < s.length) {
-      out += ch + s[++i];
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      out += ch;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++;
-      i += 1;
-      out += replacement;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
-}
-
-function decodeCssEscapesRaw(s) {
-  const normalized = preprocessCssInput(s);
-  if (!normalized.includes('\\')) return normalized;
-  return normalized
-    .replace(/\\\n/g, '')
-    .replace(/\\([0-9a-fA-F]{1,6})[ \t\n]?/g, (_m, hex) => {
-      const cp = Number.parseInt(hex, 16);
-      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return '';
-      try {
-        return String.fromCodePoint(cp);
-      } catch (_e) {
-        return '';
-      }
-    })
-    .replace(/\\([^\n0-9a-fA-F])/g, '$1');
-}
-
-function decodeIdentEscapesForUrlCheck(css) {
-  // F9: Decode ONLY ASCII ident escapes ([a-zA-Z0-9_-]) outside strings so hex quotes (\22/\27) NEVER synthesize string delimiters
-  const s = preprocessCssInput(css);
-  if (!s.includes('\\')) return s;
-  let out = '';
-  let quote = null;
-  let inComment = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    const next = s[i + 1];
-    if (inComment) {
-      out += ch;
-      if (ch === '*' && next === '/') {
-        out += '/';
-        inComment = false;
-        i++;
-      }
-      continue;
-    }
-    if (quote) {
-      out += ch;
-      if (ch === '\\' && i + 1 < s.length) {
-        out += s[++i];
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      out += '/*';
-      inComment = true;
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      out += ch;
-      continue;
-    }
-    if (ch === '\\') {
-      const hexMatch = s.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
-      if (hexMatch) {
-        const cp = Number.parseInt(hexMatch[1], 16);
-        const decodedCh = Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-        if (/^[a-zA-Z0-9_-]$/.test(decodedCh)) {
-          out += decodedCh;
-          i += hexMatch[0].length;
-          continue;
-        }
-        out += ' ';
-        i += hexMatch[0].length;
-        continue;
-      }
-      if (i + 1 < s.length) {
-        out += /^[a-zA-Z0-9_-]$/.test(next) ? next : ' ';
-        i++;
-        continue;
-      }
-    }
-    out += ch;
-  }
-  return out;
-}
-
-function scanCssUnquotedStream(s, onUnquoted, onUnclosedStringError = null) {
-  let quote = null;
-  let inComment = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    const next = s[i + 1];
-    if (inComment) {
-      if (ch === '*' && next === '/') {
-        inComment = false;
-        i++;
-      }
-      continue;
-    }
-    if (quote) {
-      if (ch === '\\') {
-        if (onUnclosedStringError && i + 1 >= s.length) return onUnclosedStringError();
-        i++;
-        continue;
-      }
-      if (onUnclosedStringError && ch === '\n') {
-        return onUnclosedStringError();
-      }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      inComment = true;
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    const step = onUnquoted(s, i, ch, next);
-    if (step === false) return { aborted: true, quote, inComment };
-    if (typeof step === 'number' && step > 0) {
-      i += step;
-    }
-  }
-  return { aborted: false, quote, inComment };
-}
-
-function validateCssSyntaxBalanced(cssText) {
-  const s = preprocessCssInput(cssText);
-  // F11: Enforce full W3C CSS Syntax L3 LIFO block stack (`{}`, `()`, `[]`) and reject unquoted CDO/CDC (`<!--`/`-->`)
-  const stack = [];
-  const res = scanCssUnquotedStream(
-    s,
-    (str, i, ch, next) => {
-      // F6: Respect unquoted backslash escapes (reject trailing EOF `\` or unquoted `\<newline>`)
-      if (ch === '\\') {
-        if (i + 1 >= str.length || next === '\n') return false;
-        return 1;
-      }
-      if ((ch === '<' && str.slice(i, i + 4) === '<!--') || (ch === '-' && str.slice(i, i + 3) === '-->')) {
-        return false;
-      }
-      if (ch === '{') stack.push('}');
-      else if (ch === '(') stack.push(')');
-      else if (ch === '[') stack.push(']');
-      else if (ch === '}' || ch === ')' || ch === ']') {
-        if (stack.length === 0 || stack[stack.length - 1] !== ch) return false;
-        stack.pop();
-      }
-      return 0;
-    },
-    () => ({ aborted: true, quote: null, inComment: false })
-  );
-  return !res.aborted && !res.quote && !res.inComment && stack.length === 0;
-}
-
-const DANGEROUS_UNQUOTED_ESCAPED_CHARS = new Set([
+const DANGEROUS_UNQUOTED_ESCAPED_CHAR_MAP = createLookupMap([
   '"',
   "'",
   '{',
@@ -256,22 +165,255 @@ const DANGEROUS_UNQUOTED_ESCAPED_CHARS = new Set([
   '<',
 ]);
 
-function hasDangerousUnquotedEscape(cssText) {
-  // F6 + F9: Reject both literal (`\"`) and hex (`\22`, `\27`, `\2f`, `\7b`, etc.) unquoted escapes
-  // that decode to syntax/delimiter/control characters.
+function preprocessCssInput(css) {
+  // W3C CSS Syntax L3 §3.3: normalize CRLF -> LF, stray CR/FF -> LF, NUL -> U+FFFD
+  const s = _String(css || '');
+  if (!_StringIncludes(s, '\r') && !_StringIncludes(s, '\f') && !_StringIncludes(s, '\0')) return s;
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\r') {
+      if (s[i + 1] === '\n') i += 1;
+      out += '\n';
+    } else if (ch === '\f') {
+      out += '\n';
+    } else if (ch === '\0') {
+      out += '\uFFFD';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function stripCssComments(css, replacement = ' ') {
+  // Default to `' '` (token separator) so adjacent slashes/stars never coalesce into a live comment.
+  // Callers checking keyword smuggling explicitly pass `''`.
+  const s = preprocessCssInput(css);
+  if (!_StringIncludes(s, '/*')) return s;
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < s.length) {
+        out += s[++i];
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < s.length) {
+      out += ch + s[++i];
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) i += 1;
+      i += 1;
+      out += replacement;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function decodeCssEscapesRaw(s) {
+  const normalized = preprocessCssInput(s);
+  if (!_StringIncludes(normalized, '\\')) return normalized;
+  let out = '';
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (ch !== '\\') {
+      out += ch;
+      continue;
+    }
+    if (i + 1 >= normalized.length) {
+      out += '\\';
+      break;
+    }
+    const next = normalized[i + 1];
+    if (next === '\n') {
+      i += 1;
+      continue;
+    }
+    const hexEsc = readCssHexEscape(normalized, i + 1);
+    if (hexEsc) {
+      const cp = _NumberParseInt(hexEsc.hex, 16);
+      if (_NumberIsFinite(cp) && cp > 0 && cp <= 0x10ffff) {
+        try {
+          out += _StringFromCodePoint(cp);
+        } catch (_e) {}
+      }
+      i += hexEsc.consumed;
+      continue;
+    }
+    out += next;
+    i += 1;
+  }
+  return out;
+}
+
+function decodeIdentEscapesForUrlCheck(css) {
+  // Decode ONLY ASCII ident escapes ([a-zA-Z0-9_-]) outside strings so hex quotes never synthesize string delimiters
+  const s = preprocessCssInput(css);
+  if (!_StringIncludes(s, '\\')) return s;
+  let out = '';
+  let quote = null;
+  let inComment = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (inComment) {
+      out += ch;
+      if (ch === '*' && next === '/') {
+        out += '/';
+        inComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < s.length) {
+        out += s[++i];
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '/*';
+      inComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      const hexEsc = readCssHexEscape(s, i + 1);
+      if (hexEsc) {
+        const cp = _NumberParseInt(hexEsc.hex, 16);
+        const decodedCh = _NumberIsFinite(cp) && cp > 0 && cp <= 0x10ffff ? _StringFromCodePoint(cp) : '';
+        out += isAsciiIdentChar(decodedCh) ? decodedCh : ' ';
+        i += hexEsc.consumed;
+        continue;
+      }
+      if (i + 1 < s.length) {
+        out += isAsciiIdentChar(next) ? next : ' ';
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function scanCssUnquotedStream(s, onUnquoted, onUnclosedStringError = null) {
+  let quote = null;
+  let inComment = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (inComment) {
+      if (ch === '*' && next === '/') {
+        inComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === '\\') {
+        if (onUnclosedStringError && i + 1 >= s.length) return onUnclosedStringError();
+        i += 1;
+        continue;
+      }
+      if (onUnclosedStringError && ch === '\n') {
+        return onUnclosedStringError();
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    const step = onUnquoted(s, i, ch, next);
+    if (step === false) return { aborted: true, quote, inComment };
+    if (typeof step === 'number' && step > 0) {
+      i += step;
+    }
+  }
+  return { aborted: false, quote, inComment };
+}
+
+function validateCssSyntaxBalanced(cssText) {
   const s = preprocessCssInput(cssText);
-  if (!s.includes('\\')) return false;
+  // Enforce full W3C CSS Syntax L3 LIFO block stack (`{}`, `()`, `[]`) and reject unquoted CDO/CDC (`<!--`/`-->`)
+  const stack = [];
+  let stackLen = 0;
+  const res = scanCssUnquotedStream(
+    s,
+    (str, i, ch, next) => {
+      if (ch === '\\') {
+        if (i + 1 >= str.length || next === '\n') return false;
+        return 1;
+      }
+      if ((ch === '<' && _StringSlice(str, i, i + 4) === '<!--') || (ch === '-' && _StringSlice(str, i, i + 3) === '-->')) {
+        return false;
+      }
+      if (ch === '{') {
+        defineOwnDataProp(stack, stackLen, '}');
+        stackLen += 1;
+      } else if (ch === '(') {
+        defineOwnDataProp(stack, stackLen, ')');
+        stackLen += 1;
+      } else if (ch === '[') {
+        defineOwnDataProp(stack, stackLen, ']');
+        stackLen += 1;
+      } else if (ch === '}' || ch === ')' || ch === ']') {
+        if (stackLen === 0 || stack[stackLen - 1] !== ch) return false;
+        stackLen -= 1;
+      }
+      return 0;
+    },
+    () => ({ aborted: true, quote: null, inComment: false })
+  );
+  return !res.aborted && !res.quote && !res.inComment && stackLen === 0;
+}
+
+function hasDangerousUnquotedEscape(cssText) {
+  // Reject both literal and hex unquoted escapes that decode to syntax/delimiter/control characters.
+  const s = preprocessCssInput(cssText);
+  if (!_StringIncludes(s, '\\')) return false;
   const res = scanCssUnquotedStream(s, (str, i, ch, next) => {
     if (ch !== '\\') return 0;
-    const hexMatch = str.slice(i + 1, i + 8).match(/^([0-9a-fA-F]{1,6})[ \t\n]?/);
-    if (hexMatch) {
-      const cp = Number.parseInt(hexMatch[1], 16);
-      if (!Number.isFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return false;
-      const decodedCh = String.fromCodePoint(cp);
-      if (DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(decodedCh)) return false;
-      return hexMatch[0].length;
+    const hexEsc = readCssHexEscape(str, i + 1);
+    if (hexEsc) {
+      const cp = _NumberParseInt(hexEsc.hex, 16);
+      if (!_NumberIsFinite(cp) || cp <= 0x20 || cp === 0x7f || cp > 0x10ffff) return false;
+      const decodedCh = _StringFromCodePoint(cp);
+      if (_ObjectHasOwn(DANGEROUS_UNQUOTED_ESCAPED_CHAR_MAP, decodedCh)) return false;
+      return hexEsc.consumed;
     }
-    if (i + 1 >= str.length || next === '\n' || DANGEROUS_UNQUOTED_ESCAPED_CHARS.has(next)) {
+    if (i + 1 >= str.length || next === '\n' || _ObjectHasOwn(DANGEROUS_UNQUOTED_ESCAPED_CHAR_MAP, next)) {
       return false;
     }
     return 1;
@@ -281,7 +423,7 @@ function hasDangerousUnquotedEscape(cssText) {
 
 function hasInvalidUnquotedUrlToken(str) {
   const s = preprocessCssInput(str);
-  if (!/url\(/i.test(s)) return false;
+  if (!testRegexSafe(URL_CALL_RE, s)) return false;
   let quote = null;
   let inComment = false;
   let i = 0;
@@ -322,34 +464,33 @@ function hasInvalidUnquotedUrlToken(str) {
     }
     if (
       (ch === 'u' || ch === 'U') &&
-      s.slice(i, i + 4).toLowerCase() === 'url(' &&
-      (i === 0 || !/[a-z0-9_-]/i.test(s[i - 1]))
+      _StringToLowerCase(_StringSlice(s, i, i + 4)) === 'url(' &&
+      (i === 0 || !isAsciiIdentChar(s[i - 1]))
     ) {
       let k = i + 4;
-      while (k < s.length && /\s/.test(s[k])) k++;
+      while (k < s.length && isWhitespaceChar(s[k])) k += 1;
       if (k >= s.length) return true;
       if (s[k] === '"' || s[k] === "'") {
         i += 4;
         continue;
       }
-      // F4: W3C CSS Syntax L3 §4.3.6 unquoted <url-token> — reject any <bad-url-token> / quote / brace desync chars
+      // W3C CSS Syntax L3 §4.3.6 unquoted <url-token> — reject any <bad-url-token> / quote / brace desync chars
       let closed = false;
-      for (; k < s.length; k++) {
+      for (; k < s.length; k += 1) {
         const c = s[k];
         if (c === ')') {
           closed = true;
           break;
         }
-        if (/\s/.test(c)) {
-          while (k < s.length && /\s/.test(s[k])) k++;
+        if (isWhitespaceChar(c)) {
+          while (k < s.length && isWhitespaceChar(s[k])) k += 1;
           if (k < s.length && s[k] === ')') {
             closed = true;
             break;
           }
-          return true; // whitespace-split remnant inside unquoted url(...)
+          return true;
         }
-        const code = c.charCodeAt(0);
-        // F10: Also reject `/*` inside unquoted url(...) so comment stripping cannot desync from CSS Syntax L3 §4.3.6
+        const code = _StringCharCodeAt(c, 0);
         if (
           (c === '/' && s[k + 1] === '*') ||
           c === '"' ||
@@ -374,59 +515,59 @@ function hasInvalidUnquotedUrlToken(str) {
 }
 
 function splitTopLevelSelectorList(selList) {
-  // F7 + F11: Split on top-level commas ONLY (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0, quote & backslash safe)
+  // Split on top-level commas ONLY (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0, quote & backslash safe)
   const out = [];
   let start = 0;
   let quote = null;
   let parenDepth = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
-  for (let i = 0; i < selList.length; i++) {
+  for (let i = 0; i < selList.length; i += 1) {
     const ch = selList[i];
     if (quote) {
       if (ch === '\\') {
-        i++;
+        i += 1;
         continue;
       }
       if (ch === quote) quote = null;
       continue;
     }
     if (ch === '\\') {
-      i++;
+      i += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
       continue;
     }
-    if (ch === '(') parenDepth++;
-    else if (ch === ')' && parenDepth > 0) parenDepth--;
-    else if (ch === '[') bracketDepth++;
-    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}' && braceDepth > 0) braceDepth--;
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === '{') braceDepth += 1;
+    else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
     else if (ch === ',' && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-      out.push(selList.slice(start, i));
+      pushOwnSafe(out, _StringSlice(selList, start, i));
       start = i + 1;
     }
   }
-  out.push(selList.slice(start));
+  pushOwnSafe(out, _StringSlice(selList, start));
   return out;
 }
 
 function getFirstTopLevelCombinator(selector) {
-  // F7 + F11: Return the first top-level combinator ('+', '~', '>', ' ') outside quotes/parens/brackets/braces
-  const s = selector.trim();
+  // Return the first top-level combinator ('+', '~', '>', ' ') outside quotes/parens/brackets/braces
+  const s = _StringTrim(selector);
   let quote = null;
   let parenDepth = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
   let sawSpace = false;
-  for (let i = 0; i < s.length; i++) {
+  for (let i = 0; i < s.length; i += 1) {
     const ch = s[i];
     if (quote) {
       if (ch === '\\') {
-        i++;
+        i += 1;
         continue;
       }
       if (ch === quote) quote = null;
@@ -434,7 +575,7 @@ function getFirstTopLevelCombinator(selector) {
     }
     if (ch === '\\') {
       if (sawSpace && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) return ' ';
-      i++;
+      i += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -444,33 +585,33 @@ function getFirstTopLevelCombinator(selector) {
     }
     if (ch === '(') {
       if (sawSpace && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) return ' ';
-      parenDepth++;
+      parenDepth += 1;
       continue;
     }
     if (ch === ')' && parenDepth > 0) {
-      parenDepth--;
+      parenDepth -= 1;
       continue;
     }
     if (ch === '[') {
       if (sawSpace && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) return ' ';
-      bracketDepth++;
+      bracketDepth += 1;
       continue;
     }
     if (ch === ']' && bracketDepth > 0) {
-      bracketDepth--;
+      bracketDepth -= 1;
       continue;
     }
     if (ch === '{') {
       if (sawSpace && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) return ' ';
-      braceDepth++;
+      braceDepth += 1;
       continue;
     }
     if (ch === '}' && braceDepth > 0) {
-      braceDepth--;
+      braceDepth -= 1;
       continue;
     }
     if (parenDepth > 0 || bracketDepth > 0 || braceDepth > 0) continue;
-    if (/\s/.test(ch)) {
+    if (isWhitespaceChar(ch)) {
       sawSpace = true;
       continue;
     }
@@ -495,19 +636,23 @@ function hasForbiddenOwnerSiblingSelector(cleanCss) {
       continue;
     }
     const braceIdx = delim.idx;
-    const prelude = cleanCss.slice(i, braceIdx);
+    const prelude = _StringSlice(cleanCss, i, braceIdx);
     const closeIdx = findMatchingCloseBrace(cleanCss, braceIdx);
-    const body = cleanCss.slice(braceIdx + 1, closeIdx);
-    const lowerPrelude = prelude.trim().toLowerCase();
-    if (lowerPrelude.startsWith('@media') || lowerPrelude.startsWith('@supports') || lowerPrelude.startsWith('@layer')) {
+    const body = _StringSlice(cleanCss, braceIdx + 1, closeIdx);
+    const lowerPrelude = _StringToLowerCase(_StringTrim(prelude));
+    if (
+      _StringStartsWith(lowerPrelude, '@media') ||
+      _StringStartsWith(lowerPrelude, '@supports') ||
+      _StringStartsWith(lowerPrelude, '@layer')
+    ) {
       if (hasForbiddenOwnerSiblingSelector(body)) return true;
-    } else if (!lowerPrelude.startsWith('@')) {
+    } else if (!_StringStartsWith(lowerPrelude, '@')) {
       const selectors = splitTopLevelSelectorList(prelude);
-      for (let sIdx = 0; sIdx < selectors.length; sIdx++) {
-        const trimmed = selectors[sIdx].trim();
+      for (let sIdx = 0; sIdx < selectors.length; sIdx += 1) {
+        const trimmed = _StringTrim(selectors[sIdx]);
         if (!trimmed) continue;
         if (trimmed[0] === '+' || trimmed[0] === '~') return true;
-        if (/^(?:\[\s*data-addon-host-owner\b|(?:html|body|:root)(?![a-z0-9_-]))/i.test(trimmed)) {
+        if (testRegexSafe(OWNER_OR_ROOT_SELECTOR_RE, trimmed)) {
           const firstComb = getFirstTopLevelCombinator(trimmed);
           if (firstComb === '+' || firstComb === '~') return true;
         }
@@ -529,17 +674,21 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
       continue;
     }
     const braceIdx = delim.idx;
-    const prelude = cleanCss.slice(i, braceIdx).trim().toLowerCase();
+    const prelude = _StringToLowerCase(_StringTrim(_StringSlice(cleanCss, i, braceIdx)));
     const closeIdx = findMatchingCloseBrace(cleanCss, braceIdx);
-    const body = cleanCss.slice(braceIdx + 1, closeIdx);
+    const body = _StringSlice(cleanCss, braceIdx + 1, closeIdx);
     if (inKeyframes) {
       if (findNextTopLevelChar(body, 0, '{') !== -1) return true;
-    } else if (prelude.startsWith('@media') || prelude.startsWith('@supports') || prelude.startsWith('@layer')) {
+    } else if (
+      _StringStartsWith(prelude, '@media') ||
+      _StringStartsWith(prelude, '@supports') ||
+      _StringStartsWith(prelude, '@layer')
+    ) {
       if (hasForbiddenOwnerNesting(body, false)) return true;
-    } else if (prelude.startsWith('@keyframes') || prelude.startsWith('@-webkit-keyframes')) {
+    } else if (_StringStartsWith(prelude, '@keyframes') || _StringStartsWith(prelude, '@-webkit-keyframes')) {
       if (hasForbiddenOwnerNesting(body, true)) return true;
     } else {
-      // F5: Structurally disallow CSS Nesting Level 1 (`{` inside any non-@ style rule body) in owner scope
+      // Structurally disallow CSS Nesting Level 1 (`{` inside any non-@ style rule body) in owner scope
       if (findNextTopLevelChar(body, 0, '{') !== -1) return true;
     }
     i = closeIdx + 1;
@@ -547,32 +696,47 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
   return false;
 }
 
-function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
+function hasDisallowedOwnerAtRule(decoded) {
+  for (let i = 0; i < decoded.length; i += 1) {
+    if (decoded[i] !== '@') continue;
+    let end = i + 1;
+    while (end < decoded.length && isAsciiAtRuleChar(decoded[end])) {
+      end += 1;
+    }
+    if (end > i + 1) {
+      const ruleName = _StringToLowerCase(_StringSlice(decoded, i, end));
+      if (!_ObjectHasOwn(ALLOWED_OWNER_AT_RULE_MAP, ruleName)) {
+        return true;
+      }
+      i = end - 1;
+    }
+  }
+  return false;
+}
+
+function validateSafeCssText(cssText, opts) {
+  const scope = opts && _ObjectHasOwn(opts, 'scope') && opts.scope !== undefined ? opts.scope : STYLE_SCOPES.OWNER;
   if (typeof cssText !== 'string') {
     return { ok: false, reason: 'ERR_CSS_NOT_STRING' };
   }
   const normalized = preprocessCssInput(cssText);
   const strippedSpace = stripCssComments(normalized, ' ');
-  // F8: Verify BOTH pre-strip and space-stripped CSS are syntax-balanced (blocks `//**/*` comment synthesis)
   if (!validateCssSyntaxBalanced(normalized) || (strippedSpace !== normalized && !validateCssSyntaxBalanced(strippedSpace))) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
   const strippedCollapsed = stripCssComments(normalized, '');
   const decoded = decodeCssEscapesRaw(strippedCollapsed);
-  // F10: Also check escape-decoded text WITHOUT comment stripping so unquoted `url(http://x/*)` cannot mask escaped keywords
   const decodedNoStrip = strippedCollapsed === normalized ? decoded : decodeCssEscapesRaw(normalized);
-  for (let i = 0; i < DANGEROUS_CSS_PATTERNS.length; i++) {
+  for (let i = 0; i < DANGEROUS_CSS_PATTERNS.length; i += 1) {
     const pat = DANGEROUS_CSS_PATTERNS[i];
     if (
-      pat.test(decoded) ||
-      (decodedNoStrip !== decoded && pat.test(decodedNoStrip)) ||
-      (normalized !== decoded && pat.test(normalized))
+      testRegexSafe(pat, decoded) ||
+      (decodedNoStrip !== decoded && testRegexSafe(pat, decodedNoStrip)) ||
+      (normalized !== decoded && testRegexSafe(pat, normalized))
     ) {
       return { ok: false, reason: 'ERR_UNSAFE_CSS_CONSTRUCT' };
     }
   }
-  // F4 + F6 + F9 + F10: Reject unquoted <bad-url-token> (using ident-only decode so \22/\27 never open fake quotes),
-  // unquoted `url(.../*...)`, and dangerous literal/hex unquoted escapes.
   const identDecoded = decodeIdentEscapesForUrlCheck(normalized);
   if (
     hasInvalidUnquotedUrlToken(normalized) ||
@@ -582,19 +746,16 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
   ) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
-  if (scope === 'owner') {
-    // S-2: Reject backslash escapes inside @-rule identifiers (prevents @\media / @\6d edia scoping bypass)
-    if (/@[^@;{}\s"'()]*\\/.test(strippedSpace) || (strippedCollapsed !== strippedSpace && /@[^@;{}\s"'()]*\\/.test(strippedCollapsed))) {
+  if (scope === STYLE_SCOPES.OWNER) {
+    if (
+      testRegexSafe(AT_RULE_ESCAPE_RE, strippedSpace) ||
+      (strippedCollapsed !== strippedSpace && testRegexSafe(AT_RULE_ESCAPE_RE, strippedCollapsed))
+    ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
-    // Enforce strict lowercased @-rule allowlist (rejects @scope, @property, @starting-style, @font-face, @container, etc.)
-    const atMatches = decoded.match(/@[a-z-]+/gi) || [];
-    for (let i = 0; i < atMatches.length; i++) {
-      if (!ALLOWED_OWNER_AT_RULES.has(atMatches[i].toLowerCase())) {
-        return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
-      }
+    if (hasDisallowedOwnerAtRule(decoded)) {
+      return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
-    // F7: Paren/bracket-aware sibling-combinator escape check out of owner/body/root (blocks `:is(*, .x) ~ *`)
     if (
       hasForbiddenOwnerSiblingSelector(strippedSpace) ||
       (decoded !== strippedSpace && hasForbiddenOwnerSiblingSelector(decoded))
@@ -602,7 +763,7 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SELECTOR' };
     }
     if (
-      /(?:&[^&;{}]*[+~]|:\s*has\s*\()/i.test(decoded) ||
+      testRegexSafe(FORBIDDEN_NESTING_RE, decoded) ||
       hasForbiddenOwnerNesting(strippedSpace) ||
       (decoded !== strippedSpace && hasForbiddenOwnerNesting(decoded))
     ) {
@@ -613,23 +774,22 @@ function validateSafeCssText(cssText, { scope = 'owner' } = {}) {
 }
 
 function findNextTopLevelMatch(str, startIdx, charA, charB) {
-  // F11: Match charA (or optional charB) ONLY at top level (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0)
   let quote = null;
   let parenDepth = 0;
   let bracketDepth = 0;
   let braceDepth = 0;
-  for (let i = startIdx; i < str.length; i++) {
+  for (let i = startIdx; i < str.length; i += 1) {
     const ch = str[i];
     if (quote) {
       if (ch === '\\') {
-        i++;
+        i += 1;
         continue;
       }
       if (ch === quote) quote = null;
       continue;
     }
     if (ch === '\\') {
-      i++;
+      i += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -639,12 +799,12 @@ function findNextTopLevelMatch(str, startIdx, charA, charB) {
     if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && (ch === charA || (charB !== null && ch === charB))) {
       return { idx: i, ch };
     }
-    if (ch === '(') parenDepth++;
-    else if (ch === ')' && parenDepth > 0) parenDepth--;
-    else if (ch === '[') bracketDepth++;
-    else if (ch === ']' && bracketDepth > 0) bracketDepth--;
-    else if (ch === '{') braceDepth++;
-    else if (ch === '}' && braceDepth > 0) braceDepth--;
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === '{') braceDepth += 1;
+    else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
   }
   return null;
 }
@@ -659,23 +819,22 @@ function findNextTopLevelChar(str, startIdx, targetChar) {
 }
 
 function findMatchingCloseBrace(str, openBraceIdx) {
-  // F11: Track parenDepth & bracketDepth so braces inside `(...)` or `[...]` never desync block matching
   let depth = 1;
   let parenDepth = 0;
   let bracketDepth = 0;
   let quote = null;
-  for (let j = openBraceIdx + 1; j < str.length; j++) {
+  for (let j = openBraceIdx + 1; j < str.length; j += 1) {
     const ch = str[j];
     if (quote) {
       if (ch === '\\') {
-        j++;
+        j += 1;
         continue;
       }
       if (ch === quote) quote = null;
       continue;
     }
     if (ch === '\\') {
-      j++;
+      j += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -683,25 +842,25 @@ function findMatchingCloseBrace(str, openBraceIdx) {
       continue;
     }
     if (ch === '(') {
-      parenDepth++;
+      parenDepth += 1;
       continue;
     }
     if (ch === ')' && parenDepth > 0) {
-      parenDepth--;
+      parenDepth -= 1;
       continue;
     }
     if (ch === '[') {
-      bracketDepth++;
+      bracketDepth += 1;
       continue;
     }
     if (ch === ']' && bracketDepth > 0) {
-      bracketDepth--;
+      bracketDepth -= 1;
       continue;
     }
     if (parenDepth === 0 && bracketDepth === 0) {
-      if (ch === '{') depth++;
+      if (ch === '{') depth += 1;
       else if (ch === '}') {
-        depth--;
+        depth -= 1;
         if (depth === 0) return j;
       }
     }
@@ -709,61 +868,78 @@ function findMatchingCloseBrace(str, openBraceIdx) {
   return str.length;
 }
 
+function escapeDoubleQuotes(str) {
+  const s = _String(str);
+  if (!_StringIncludes(s, '"')) return s;
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    out += s[i] === '"' ? '\\"' : s[i];
+  }
+  return out;
+}
+
 function scopeCssToOwner(cssText, pluginId) {
-  const ownerPrefix = `[data-addon-host-owner="${String(pluginId).replace(/"/g, '\\"')}"]`;
-  // F8: Replace comments with a token-separating space (' ') so emitted CSS can NEVER synthesize `/*`
+  const ownerPrefix = `[data-addon-host-owner="${escapeDoubleQuotes(pluginId)}"]`;
   const clean = stripCssComments(preprocessCssInput(cssText), ' ');
   let out = '';
   let i = 0;
   const len = clean.length;
 
   function prefixSelectorList(selList) {
-    return splitTopLevelSelectorList(selList)
-      .map((s) => {
-        const trimmed = s.trim();
-        if (!trimmed) return '';
-        if (trimmed.startsWith(':host')) return trimmed;
-        // Only treat exact leading ownerPrefix as already rooted (NEVER `includes(ownerPrefix)` which allows `body:not([owner])`)
-        if (
-          trimmed === ownerPrefix ||
-          trimmed.startsWith(`${ownerPrefix} `) ||
-          trimmed.startsWith(`${ownerPrefix}>`) ||
-          trimmed.startsWith(`${ownerPrefix}.`) ||
-          trimmed.startsWith(`${ownerPrefix}#`) ||
-          trimmed.startsWith(`${ownerPrefix}:`) ||
-          trimmed.startsWith(`${ownerPrefix}[`)
-        ) {
-          return trimmed;
+    const parts = splitTopLevelSelectorList(selList);
+    let result = '';
+    for (let idx = 0; idx < parts.length; idx += 1) {
+      const trimmed = _StringTrim(parts[idx]);
+      if (!trimmed) continue;
+      let scoped;
+      if (_StringStartsWith(trimmed, ':host')) {
+        scoped = trimmed;
+      } else if (
+        trimmed === ownerPrefix ||
+        _StringStartsWith(trimmed, `${ownerPrefix} `) ||
+        _StringStartsWith(trimmed, `${ownerPrefix}>`) ||
+        _StringStartsWith(trimmed, `${ownerPrefix}.`) ||
+        _StringStartsWith(trimmed, `${ownerPrefix}#`) ||
+        _StringStartsWith(trimmed, `${ownerPrefix}:`) ||
+        _StringStartsWith(trimmed, `${ownerPrefix}[`)
+      ) {
+        scoped = trimmed;
+      } else {
+        const rootMatch = _RegExpExec(ROOT_SELECTOR_PREFIX_RE, trimmed);
+        if (rootMatch) {
+          scoped = `${ownerPrefix}${_StringSlice(trimmed, rootMatch[0].length)}`;
+        } else {
+          scoped = `${ownerPrefix} ${trimmed}`;
         }
-        if (/^(?:html|body|:root)(?![a-z0-9_-])/i.test(trimmed)) {
-          return trimmed.replace(/^(?:html|body|:root)(?![a-z0-9_-])/i, ownerPrefix);
-        }
-        return `${ownerPrefix} ${trimmed}`;
-      })
-      .filter(Boolean)
-      .join(', ');
+      }
+      result = result ? `${result}, ${scoped}` : scoped;
+    }
+    return result;
   }
 
   while (i < len) {
     const delim = findNextTopLevelDelimiter(clean, i);
     if (!delim) {
-      out += clean.slice(i);
+      out += _StringSlice(clean, i);
       break;
     }
-    // S-2: Split top-level `;`-terminated statements (e.g. `@layer a;`) before `{` so subsequent selectors are scoped
     if (delim.ch === ';') {
-      out += clean.slice(i, delim.idx + 1);
+      out += _StringSlice(clean, i, delim.idx + 1);
       i = delim.idx + 1;
       continue;
     }
     const braceIdx = delim.idx;
-    const prelude = clean.slice(i, braceIdx);
+    const prelude = _StringSlice(clean, i, braceIdx);
     const closeIdx = findMatchingCloseBrace(clean, braceIdx);
-    const body = clean.slice(braceIdx + 1, closeIdx);
-    const lowerPrelude = prelude.trim().toLowerCase();
-    if (lowerPrelude.startsWith('@media') || lowerPrelude.startsWith('@supports') || lowerPrelude.startsWith('@layer')) {
+    const body = _StringSlice(clean, braceIdx + 1, closeIdx);
+    const lowerPrelude = _StringToLowerCase(_StringTrim(prelude));
+    if (
+      _StringStartsWith(lowerPrelude, '@media') ||
+      _StringStartsWith(lowerPrelude, '@supports') ||
+      _StringStartsWith(lowerPrelude, '@layer')
+    ) {
       out += `${prelude}{${scopeCssToOwner(body, pluginId)}}`;
-    } else if (lowerPrelude.startsWith('@')) {
+    } else if (_StringStartsWith(lowerPrelude, '@')) {
       out += `${prelude}{${body}}`;
     } else {
       out += `${prefixSelectorList(prelude)} {${body}}`;
@@ -774,8 +950,8 @@ function scopeCssToOwner(cssText, pluginId) {
 }
 
 function createStyleManager(doc) {
-  const recordsByKey = new Map(); // `${pluginId}:${styleId}` -> { pluginId, styleId, scope, slotId, finalCss, headEl, shadowEls: Map<ShadowRoot, Element> }
-  const shadowRootsByOwner = new Map(); // pluginId -> Map<slotId, Set<ShadowRoot>> (R-6d Ruling 1)
+  const recordsByKey = new _Map(); // `${pluginId}:${styleId}` -> { pluginId, styleId, scope, slotId, finalCss, headEl, shadowEls: Map<ShadowRoot, Element> }
+  const shadowRootsByOwner = new _Map(); // pluginId -> Map<slotId, Set<ShadowRoot>>
 
   function upsertStyleElement(parentNode, existingEl, pluginId, styleId, scope, finalCss) {
     if (!parentNode || typeof parentNode.appendChild !== 'function') return null;
@@ -802,119 +978,134 @@ function createStyleManager(doc) {
 
   function registerShadowRoot(pluginId, slotId, shadowRoot) {
     if (!shadowRoot) return;
-    let map = shadowRootsByOwner.get(pluginId);
+    let map = _MapGet(shadowRootsByOwner, pluginId);
     if (!map) {
-      map = new Map();
-      shadowRootsByOwner.set(pluginId, map);
+      map = new _Map();
+      _MapSet(shadowRootsByOwner, pluginId, map);
     }
-    let srSet = map.get(slotId);
+    let srSet = _MapGet(map, slotId);
     if (!srSet) {
-      srSet = new Set();
-      map.set(slotId, srSet);
+      srSet = new _Set();
+      _MapSet(map, slotId, srSet);
     }
-    srSet.add(shadowRoot);
-    // Sync all existing owner-scoped styles (and matching slotId styles) into this newly mounted ShadowRoot
-    for (const rec of recordsByKey.values()) {
-      if (rec.pluginId !== pluginId) continue;
-      if (rec.slotId && rec.slotId !== slotId) continue;
-      const el = upsertStyleElement(shadowRoot, rec.shadowEls.get(shadowRoot), pluginId, rec.styleId, rec.scope, rec.finalCss);
-      if (el) rec.shadowEls.set(shadowRoot, el);
-      // D-11: If this style was specifically targeted to this slotId and previously fell back to document.head, clean up headEl
+    _SetAdd(srSet, shadowRoot);
+    _MapForEach(recordsByKey, (rec) => {
+      if (rec.pluginId !== pluginId) return;
+      if (rec.slotId && rec.slotId !== slotId) return;
+      const el = upsertStyleElement(
+        shadowRoot,
+        _MapGet(rec.shadowEls, shadowRoot),
+        pluginId,
+        rec.styleId,
+        rec.scope,
+        rec.finalCss
+      );
+      if (el) _MapSet(rec.shadowEls, shadowRoot, el);
       if (rec.slotId === slotId && rec.headEl) {
         removeHeadStyle(rec);
       }
-    }
+    });
   }
 
   function unregisterShadowRoot(pluginId, slotId, shadowRoot = null) {
-    const map = shadowRootsByOwner.get(pluginId);
+    const map = _MapGet(shadowRootsByOwner, pluginId);
     if (!map) return;
-    const srSet = map.get(slotId);
+    const srSet = _MapGet(map, slotId);
     if (!srSet) return;
-    const targets = shadowRoot ? (srSet.has(shadowRoot) ? [shadowRoot] : []) : Array.from(srSet);
-    for (const sr of targets) {
-      srSet.delete(sr);
-      for (const rec of recordsByKey.values()) {
-        if (rec.pluginId !== pluginId) continue;
-        const el = rec.shadowEls.get(sr);
+    const targets = [];
+    if (shadowRoot) {
+      if (_SetHas(srSet, shadowRoot)) {
+        pushOwnSafe(targets, shadowRoot);
+      }
+    } else {
+      _SetForEach(srSet, (sr) => {
+        pushOwnSafe(targets, sr);
+      });
+    }
+    for (let t = 0; t < targets.length; t += 1) {
+      const sr = targets[t];
+      _SetDelete(srSet, sr);
+      _MapForEach(recordsByKey, (rec) => {
+        if (rec.pluginId !== pluginId) return;
+        const el = _MapGet(rec.shadowEls, sr);
         if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
           try {
             el.parentNode.removeChild(el);
           } catch (_e) {}
         }
-        rec.shadowEls.delete(sr);
-      }
+        _MapDelete(rec.shadowEls, sr);
+      });
     }
-    if (srSet.size === 0) {
-      map.delete(slotId);
+    if (_SetSize(srSet) === 0) {
+      _MapDelete(map, slotId);
     }
-    if (map.size === 0) {
-      shadowRootsByOwner.delete(pluginId);
+    if (_MapSize(map) === 0) {
+      _MapDelete(shadowRootsByOwner, pluginId);
     }
   }
 
-  function injectStyle(pluginMeta, styleId, cssText, opts = {}) {
+  function injectStyle(pluginMeta, styleId, cssText, opts) {
     const pluginId = pluginMeta.pluginId;
     if (!styleId || typeof styleId !== 'string') {
-      throw new Error('ERR_INVALID_STYLE_ID');
+      throw new _Error('ERR_INVALID_STYLE_ID');
     }
     const defaultScope =
-      pluginMeta.trustLevel === 'trusted' && pluginMeta.hasDocumentTransformSlot ? 'global' : 'owner';
-    const scope = opts && opts.scope ? String(opts.scope) : defaultScope;
-    if (scope !== 'owner' && scope !== 'global') {
-      throw new Error(`ERR_INVALID_STYLE_SCOPE:${scope}`);
+      pluginMeta.trustLevel === TRUST_LEVELS.TRUSTED && pluginMeta.hasDocumentTransformSlot
+        ? STYLE_SCOPES.GLOBAL
+        : STYLE_SCOPES.OWNER;
+    const ownScope = opts && _ObjectHasOwn(opts, 'scope') && opts.scope ? _String(opts.scope) : defaultScope;
+    if (ownScope !== STYLE_SCOPES.OWNER && ownScope !== STYLE_SCOPES.GLOBAL) {
+      throw new _Error(`ERR_INVALID_STYLE_SCOPE:${ownScope}`);
     }
-    if (scope === 'global' && pluginMeta.trustLevel !== 'trusted') {
-      throw new Error('ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN');
+    if (ownScope === STYLE_SCOPES.GLOBAL && pluginMeta.trustLevel !== TRUST_LEVELS.TRUSTED) {
+      throw new _Error('ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN');
     }
 
-    const safeCheck = validateSafeCssText(cssText, { scope });
+    const safeCheck = validateSafeCssText(cssText, { scope: ownScope });
     if (!safeCheck.ok) {
-      throw new Error(safeCheck.reason);
+      throw new _Error(safeCheck.reason);
     }
 
-    const slotId = opts && typeof opts.slotId === 'string' && opts.slotId ? opts.slotId : null;
-    const finalCss = scope === 'global' ? cssText : scopeCssToOwner(cssText, pluginId);
+    const slotId = opts && _ObjectHasOwn(opts, 'slotId') && typeof opts.slotId === 'string' && opts.slotId ? opts.slotId : null;
+    const finalCss = ownScope === STYLE_SCOPES.GLOBAL ? cssText : scopeCssToOwner(cssText, pluginId);
     const key = `${pluginId}:${styleId}`;
-    let rec = recordsByKey.get(key);
+    let rec = _MapGet(recordsByKey, key);
     if (!rec) {
-      rec = { pluginId, styleId, scope, slotId, finalCss, headEl: null, shadowEls: new Map() };
-      recordsByKey.set(key, rec);
+      rec = { pluginId, styleId, scope: ownScope, slotId, finalCss, headEl: null, shadowEls: new _Map() };
+      _MapSet(recordsByKey, key, rec);
     } else {
-      rec.scope = scope;
+      rec.scope = ownScope;
       rec.slotId = slotId;
       rec.finalCss = finalCss;
     }
 
-    const ownerShadows = shadowRootsByOwner.get(pluginId);
-    const specificSet = slotId && ownerShadows ? ownerShadows.get(slotId) : null;
-    const hasSpecificShadow = Boolean(specificSet && specificSet.size > 0);
+    const ownerShadows = _MapGet(shadowRootsByOwner, pluginId);
+    const specificSet = slotId && ownerShadows ? _MapGet(ownerShadows, slotId) : null;
+    const hasSpecificShadow = Boolean(specificSet && _SetSize(specificSet) > 0);
 
     if (hasSpecificShadow) {
-      // Targeted shadow slot(s): inject directly into every open ShadowRoot for this slotId (zero document.head pollution!)
       removeHeadStyle(rec);
       let firstEl = null;
-      for (const sr of specificSet) {
-        const el = upsertStyleElement(sr, rec.shadowEls.get(sr), pluginId, styleId, scope, finalCss);
+      _SetForEach(specificSet, (sr) => {
+        const el = upsertStyleElement(sr, _MapGet(rec.shadowEls, sr), pluginId, styleId, ownScope, finalCss);
         if (el) {
-          rec.shadowEls.set(sr, el);
+          _MapSet(rec.shadowEls, sr, el);
           if (!firstEl) firstEl = el;
         }
-      }
+      });
       return firstEl;
     }
 
-    // Inject into document.head (for light DOM / global slots) AND sync to any open owner ShadowRoots
     const head = doc.head || doc.documentElement || doc.body;
-    rec.headEl = upsertStyleElement(head, rec.headEl, pluginId, styleId, scope, finalCss);
-    if (ownerShadows && scope === 'owner') {
-      for (const [sId, srSet] of ownerShadows.entries()) {
-        if (slotId && slotId !== sId) continue;
-        for (const sr of srSet) {
-          const el = upsertStyleElement(sr, rec.shadowEls.get(sr), pluginId, styleId, scope, finalCss);
-          if (el) rec.shadowEls.set(sr, el);
-        }
-      }
+    rec.headEl = upsertStyleElement(head, rec.headEl, pluginId, styleId, ownScope, finalCss);
+    if (ownerShadows && ownScope === STYLE_SCOPES.OWNER) {
+      _MapForEach(ownerShadows, (srSet, sId) => {
+        if (slotId && slotId !== sId) return;
+        _SetForEach(srSet, (sr) => {
+          const el = upsertStyleElement(sr, _MapGet(rec.shadowEls, sr), pluginId, styleId, ownScope, finalCss);
+          if (el) _MapSet(rec.shadowEls, sr, el);
+        });
+      });
     }
 
     return rec.headEl;
@@ -922,34 +1113,38 @@ function createStyleManager(doc) {
 
   function removeStyle(pluginId, styleId) {
     const key = `${pluginId}:${styleId}`;
-    const rec = recordsByKey.get(key);
+    const rec = _MapGet(recordsByKey, key);
     if (!rec) return false;
     if (rec.headEl && rec.headEl.parentNode && typeof rec.headEl.parentNode.removeChild === 'function') {
       try {
         rec.headEl.parentNode.removeChild(rec.headEl);
       } catch (_e) {}
     }
-    for (const el of rec.shadowEls.values()) {
+    _MapForEach(rec.shadowEls, (el) => {
       if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
         try {
           el.parentNode.removeChild(el);
         } catch (_e) {}
       }
-    }
-    recordsByKey.delete(key);
+    });
+    _MapDelete(recordsByKey, key);
     return true;
   }
 
   function disposePluginStyles(pluginId) {
-    for (const [key, rec] of Array.from(recordsByKey.entries())) {
+    const styleIds = [];
+    _MapForEach(recordsByKey, (rec) => {
       if (rec.pluginId === pluginId) {
-        removeStyle(pluginId, rec.styleId);
+        pushOwnSafe(styleIds, rec.styleId);
       }
+    });
+    for (let i = 0; i < styleIds.length; i += 1) {
+      removeStyle(pluginId, styleIds[i]);
     }
-    shadowRootsByOwner.delete(pluginId);
+    _MapDelete(shadowRootsByOwner, pluginId);
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     registerShadowRoot,
     unregisterShadowRoot,
     injectStyle,

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Zero-TOCTOU TrustVerifier & Memory-Backed Isolated CJS Loader (D-R4-7).
+ * Zero-TOCTOU TrustVerifier & Memory-Backed Isolated CJS Loader.
  *
  * - Single-Buffer Read-Then-Execute for `rendererScript`: reads disk ONCE, computes SHA-256,
  *   evaluates Default-Deny `trust-policy.json`, and returns that EXACT buffer string.
@@ -107,7 +107,7 @@ function loadTrustPolicyFile(trustPolicyPath) {
 
 /**
  * Single-pass realpath-confined snapshot of plugin JS/CJS/JSON tree for mainHook bundle hashing.
- * Tracks `visitedDirs` to prevent symlink/junction directory cycle DoS (D-05 / SEC-07).
+ * Tracks `visitedDirs` to prevent symlink/junction directory cycle DoS.
  */
 function snapshotPluginBundleInMemory(pluginRootDir) {
   if (typeof pluginRootDir !== 'string' || !pluginRootDir.trim() || isUnsafePlatformPath(pluginRootDir)) {
@@ -163,7 +163,7 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
         if (files.size >= MAX_BUNDLE_FILES) {
           throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
         }
-        // S-3: Enforce byte budget via stat BEFORE allocating memory with readFileSync
+        // Enforce byte budget via stat BEFORE allocating memory with readFileSync
         if (st.size > MAX_BUNDLE_TOTAL_BYTES || totalBytes + st.size > MAX_BUNDLE_TOTAL_BYTES) {
           throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
         }
@@ -256,9 +256,9 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
     };
 
     const source = rec.buf.toString('utf8').replace(/^#![^\r\n]*/, '');
-    // Trust boundary (SEC-01): executes explicitly SHA-256-approved trusted Node code in Main
+    // Trust boundary: executes explicitly SHA-256-approved trusted Node code in Main
     // strictly from the verified in-memory bundle (eliminating post-hash TOCTOU & casual external requires,
-    // shadowing `process` as defense-in-depth; full OS process isolation belongs to SidecarBridge in v2.1.0).
+    // shadowing `process` as defense-in-depth).
     const fn = vm.compileFunction(
       source,
       ['exports', 'require', 'module', '__filename', '__dirname', 'process'],

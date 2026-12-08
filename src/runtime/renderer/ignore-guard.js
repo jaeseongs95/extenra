@@ -1,36 +1,45 @@
 'use strict';
 
 /**
- * Shadow-DOM-aware Ignore & No-Translate Guard (FV4 / D-R4-8 / TC-025).
+ * Shadow-DOM-aware Ignore & No-Translate Guard.
  *
  * - Safely uses `evt.composedPath()` when available (handles real ShadowRoot events
  *   as well as mock unit-test events that omit `composedPath`).
- * - Walks across ShadowRoot host boundaries (`node.parentNode || node.host`).
+ * - Walks across ShadowRoot host boundaries (`node.parentNode || node.host`) in linear O(D)
+ *   time using a shared visited set to avoid duplicate ancestor traversal.
  */
 
-function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = []) {
-  const ignoreSet = new Set(Array.isArray(ignoreElements) ? ignoreElements : []);
-  const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
+function isSingleNodeIgnored(cur, extraAttrs, ignoreSet) {
+  if (ignoreSet && ignoreSet.size > 0 && ignoreSet.has(cur)) return true;
+  if (typeof cur.getAttribute === 'function') {
+    if (
+      cur.getAttribute('translate') === 'no' ||
+      cur.getAttribute('data-addon-host-no-translate') === 'true' ||
+      cur.getAttribute('data-addon-host-slot') !== null
+    ) {
+      return true;
+    }
+    for (let i = 0; i < extraAttrs.length; i += 1) {
+      const attrVal = cur.getAttribute(extraAttrs[i]);
+      if (attrVal !== null && attrVal !== 'false') return true;
+    }
+  }
+  return false;
+}
+
+function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
   let cur = node;
   let guard = 0;
   while (cur && guard < 128) {
-    guard++;
-    if (ignoreSet.has(cur)) return true;
-    if (typeof cur.getAttribute === 'function') {
-      if (
-        cur.getAttribute('translate') === 'no' ||
-        cur.getAttribute('data-addon-host-no-translate') === 'true' ||
-        cur.getAttribute('data-addon-host-slot') !== null
-      ) {
-        return true;
-      }
-      for (let i = 0; i < extraAttrs.length; i++) {
-        const attrVal = cur.getAttribute(extraAttrs[i]);
-        if (attrVal !== null && attrVal !== 'false') return true;
-      }
+    if (visited) {
+      if (visited.has(cur)) return false;
+      visited.add(cur);
     }
-    if (cur.parentNode) {
-      cur = cur.parentNode;
+    guard += 1;
+    if (isSingleNodeIgnored(cur, extraAttrs, ignoreSet)) return true;
+    const nextParent = cur.parentNode;
+    if (nextParent) {
+      cur = nextParent;
     } else if (cur.host) {
       cur = cur.host;
     } else {
@@ -40,11 +49,18 @@ function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = [
   return false;
 }
 
+function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = []) {
+  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
+  const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
+  return walkAncestorsIgnored(node, extraAttrs, ignoreSet, null);
+}
+
 function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], ignoreElements = [] } = {}) {
   if (!nodeOrEvent) return false;
-  const ignoreSet = new Set(Array.isArray(ignoreElements) ? ignoreElements : []);
+  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
+  const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
 
-  // R-5: Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events
+  // Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events
   const isDomNode = typeof nodeOrEvent.nodeType === 'number';
   if (!isDomNode && typeof nodeOrEvent === 'object' && ('target' in nodeOrEvent || typeof nodeOrEvent.composedPath === 'function')) {
     const pathNodes =
@@ -53,16 +69,16 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
         : nodeOrEvent.target
           ? [nodeOrEvent.target]
           : [];
-    for (let i = 0; i < pathNodes.length; i++) {
+    const visited = new Set();
+    for (let i = 0; i < pathNodes.length; i += 1) {
       const n = pathNodes[i];
       if (!n) continue;
-      if (ignoreSet.has(n)) return true;
-      if (isNodeIgnored(n, extraNoTranslateAttributes, ignoreElements)) return true;
+      if (walkAncestorsIgnored(n, extraAttrs, ignoreSet, visited)) return true;
     }
     return false;
   }
 
-  return isNodeIgnored(nodeOrEvent, extraNoTranslateAttributes, ignoreElements);
+  return walkAncestorsIgnored(nodeOrEvent, extraAttrs, ignoreSet, null);
 }
 
 const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*)")?\]$/;

@@ -14,6 +14,7 @@ const {
   isCallerAllowed,
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
+const { TRUST_LEVELS } = require('../../core/domain-enums');
 const {
   _Promise,
   _PromisePrototype,
@@ -23,9 +24,11 @@ const {
   hardenReturnedPromise,
 } = require('./promise-safe');
 
-// NEW-BLK-01 / R3-BLK-01..03: Capture JS primordials at module load so shared World 998 prototype tampering cannot hijack host.statusbar, ACLs, or bus payloads.
+// Capture JS primordials at module load so shared-world prototype tampering cannot hijack host services, ACLs, or bus payloads.
 const _Error = Error;
 const _String = String;
+const _Number = Number;
+const _NumberIsFinite = Number.isFinite;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
@@ -44,11 +47,12 @@ const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _SetSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _ReflectApply = Reflect.apply;
 
 function shadowThenableDeep(val) {
-  // R6-BLK-02: Recursively shadow non-enumerable own `then: undefined` across the entire freshly
+  // Recursively shadow non-enumerable own `then: undefined` across the entire freshly
   // sanitized payload tree (objects, Arrays, Dates) so nested `.then(r => r.nested)`, awaited sync
   // `serviceBus.call`, and awaited service args cannot trigger a poisoned `Object.prototype.then`.
   if (val === null || typeof val !== 'object') {
@@ -138,9 +142,9 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
   }
 
   function provide(pluginMeta, serviceName, impl, opts) {
-    // R3-BLK-03: Read every metadata/permission/opts property via own-property lookup only.
+    // Read every metadata/permission/opts property via own-property lookup only.
     const pluginId = getOwn(pluginMeta, 'pluginId');
-    const trustLevel = getOwn(pluginMeta, 'trustLevel') || 'restricted';
+    const trustLevel = getOwn(pluginMeta, 'trustLevel') || TRUST_LEVELS.RESTRICTED;
     const perms = getOwn(pluginMeta, 'permissions');
     const svcPerms = getOwn(perms, 'services');
     const rawProvide = getOwn(svcPerms, 'provide');
@@ -156,12 +160,12 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     }
     const isHostWellKnown = typeof serviceName === 'string' && _StringStartsWith(serviceName, 'host.');
 
-    // BLK-01: Well-known `host.*` services strictly require trusted + manifest declaration.
+    // Well-known `host.*` services strictly require trusted + manifest declaration.
     // Never honor plugin-supplied `opts.allowWellKnownHostServices`.
-    if (isHostWellKnown && (trustLevel !== 'trusted' || !declaredEntry)) {
+    if (isHostWellKnown && (trustLevel !== TRUST_LEVELS.TRUSTED || !declaredEntry)) {
       throw new _Error(`ERR_SERVICE_HOST_TRUST_FORBIDDEN:${serviceName}`);
     }
-    const allowWellKnown = isHostWellKnown && trustLevel === 'trusted' && !!declaredEntry;
+    const allowWellKnown = isHostWellKnown && trustLevel === TRUST_LEVELS.TRUSTED && !!declaredEntry;
 
     const nameOpts = _ObjectCreate(null);
     nameOpts.allowWellKnownHostServices = allowWellKnown;
@@ -275,13 +279,13 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     if (typeof fn !== 'function') {
       throw new _Error(`ERR_SERVICE_METHOD_NOT_FOUND:${serviceName}.${methodName}`);
     }
-    // R3-BLK-01 / R6-BLK-02: Populate cleanArgs via defineSafeDataProp & deep-shadow own `then: undefined`.
+    // Populate cleanArgs via defineSafeDataProp & deep-shadow own `then: undefined`.
     const cleanArgs = [];
     for (let i = 3; i < arguments.length; i += 1) {
       pushSafe(cleanArgs, shadowThenableDeep(sanitizeBusPayload(arguments[i])));
     }
     const ret = _ReflectApply(fn, undefined, cleanArgs);
-    // R3-BLK-03 / R4-BLK-01: Only treat genuine native Promises as async, pin own constructor=undefined
+    // Only treat genuine native Promises as async, pin own constructor=undefined
     // before invoking _PromiseThen (defeating Promise[Symbol.species] & Promise.prototype.constructor),
     // and return a fresh hardened Promise immune to Promise.prototype.then / species tampering.
     if (ret !== null && typeof ret === 'object' && _ObjectGetPrototypeOf(ret) === _PromisePrototype) {
@@ -316,13 +320,15 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       set = new _Set();
       _MapSet(serviceListeners, serviceName, set);
     }
-    const entry = { callerPluginId, cb };
+    const entry = _ObjectCreate(null);
+    entry.callerPluginId = callerPluginId;
+    entry.cb = cb;
     _SetAdd(set, entry);
     return () => {
       const curSet = _MapGet(serviceListeners, serviceName);
       if (!curSet) return;
       _SetDelete(curSet, entry);
-      if (curSet.size === 0) {
+      if (_SetSize(curSet) === 0) {
         _MapDelete(serviceListeners, serviceName);
       }
     };
@@ -341,8 +347,8 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       const p = new _Promise((resolve) => resolve(false));
       return hardenReturnedPromise(p);
     }
-    const rawTimeout = Number(getOwn(opts, 'timeoutMs'));
-    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
+    const rawTimeout = _Number(getOwn(opts, 'timeoutMs'));
+    const timeoutMs = _NumberIsFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
     const p = new _Promise((resolve) => {
       let settled = false;
       let timer = null;
@@ -406,7 +412,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       for (let i = 0; i < dead.length; i += 1) {
         _SetDelete(set, dead[i]);
       }
-      if (set.size === 0) pushSafe(listenerTopics, svcName);
+      if (_SetSize(set) === 0) pushSafe(listenerTopics, svcName);
     });
     for (let i = 0; i < listenerTopics.length; i += 1) {
       _MapDelete(serviceListeners, listenerTopics[i]);

@@ -17,6 +17,8 @@ const { evaluateNetRequest } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
+const { HOST_VERSION } = require('../shared/constants');
+const { HOST_SURFACES } = require('../../core/domain-enums');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -48,8 +50,7 @@ const _WeakMap = WeakMap;
 const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
 
-// BLK-02: Null-prototype descriptor avoids both Object.prototype.<prop> setter theft
-// AND Object.prototype.get/set descriptor collision throws in shared World 998.
+// Null-prototype descriptor isolates property definition from inherited Object.prototype accessors.
 function defineSafeReadOnlyProp(target, key, value) {
   const desc = _ObjectCreate(null);
   desc.value = value;
@@ -136,7 +137,7 @@ function cloneAndFreezeSecretsResult(res) {
   return _ObjectFreeze(out);
 }
 
-// NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
+// Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
 const v3EscapeStack = [];
 const v3ActiveModals = [];
 let v3OverlaySeq = 0;
@@ -342,8 +343,8 @@ function createAddonContextV3({
   doc,
   win,
   pluginMeta,
-  surface = 'desktop',
-  hostVersion = '5.0.0',
+  surface = HOST_SURFACES.DESKTOP,
+  hostVersion = HOST_VERSION,
   uiAnchors = {},
   hostBridge = null,
   extraNoTranslateAttributes = [],
@@ -386,7 +387,7 @@ function createAddonContextV3({
   runSafe,
   addManagedListener,
 }) {
-  // R4-NB-02: Use own-property lookups so inherited Object.prototype.net/dom/trustLevel cannot expose undeclared capabilities.
+  // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
   const effectiveTrustLevel = getOwn(pluginMeta, 'trustLevel') || 'restricted';
@@ -648,6 +649,7 @@ function createAddonContextV3({
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
     const resolvedTitle =
       typeof opts.getTitle === 'function' ? String(opts.getTitle() || opts.title || '') : opts.title || '';
+    el.setAttribute('aria-label', String(resolvedTitle || displayName || pluginId));
     const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
@@ -658,12 +660,33 @@ function createAddonContextV3({
       themeAndI18n,
     });
     chromeCleanup = disposeChrome;
+    if (isModal && typeof el.addEventListener === 'function') {
+      el.addEventListener('keydown', (ev) => {
+        if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+        const focusables = sr.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        if (!focusables || focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = sr.activeElement || doc.activeElement;
+        if (ev.shiftKey && active === first) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof last.focus === 'function') last.focus();
+        } else if (!ev.shiftKey && active === last) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof first.focus === 'function') first.focus();
+        }
+      });
+    }
     if (typeof opts.getTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       try {
         titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
           if (closed) return;
           try {
-            setTitle(String(opts.getTitle() || opts.title || ''));
+            const nextTitle = String(opts.getTitle() || opts.title || '');
+            setTitle(nextTitle);
+            el.setAttribute('aria-label', nextTitle || displayName || pluginId);
           } catch (_e) {}
         });
       } catch (_e) {
@@ -893,7 +916,7 @@ function createAddonContextV3({
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
     surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
-    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0',
+    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION,
     get layoutMode() {
       return detectLayoutMode(win);
     },
@@ -1097,7 +1120,7 @@ function createAddonContextV3({
       assertActive();
       return serviceBus.list(pluginId);
     },
-    // R3-BLK-01: Avoid `...args` spread (which invokes Array.prototype[Symbol.iterator]) and element assignment setters.
+    // Avoid rest/spread iteration over Array.prototype[Symbol.iterator] when forwarding arguments.
     call() {
       assertActive();
       const callArgs = [];
@@ -1297,7 +1320,7 @@ function createAddonContextV3({
 
   const isDesktopSurface = surface === 'desktop';
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION;
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -1454,8 +1477,7 @@ function createAddonContextV3({
   defineSafeReadOnlyProp(ctx, 'updates', updates);
 
   // Capability-gated namespaces: strictly omitted when not declared/permitted/supported.
-  // BLK-02: defineSafeReadOnlyProp uses a null-prototype descriptor so neither
-  // Object.prototype.<prop> setters nor Object.prototype.get/set can hijack or crash World 998.
+  // Uses null-prototype property descriptors to isolate capability registration in shared World 998.
   if (hasNetCapability) {
     const baseNetHttps = _ArrayIsArray(netHttpsHosts) ? netHttpsHosts : [];
     const baseNetLoopback = _ArrayIsArray(netLocalLoopback) ? netLocalLoopback : [];
@@ -1540,7 +1562,7 @@ function createAddonContextV3({
               const onAbort = () => {
                 if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
                   try {
-                    observeAsyncValue(hostBridge.abortNetFetch(requestId), undefined, () => undefined);
+                    observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
                   } catch (_e) {}
                 }
                 finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true, diagnostic: makeLocalDiag('ERR_NET_ABORTED') });

@@ -73,7 +73,10 @@ const _MapSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Map.prototyp
 const _Set = Set;
 const _SetHas = _FunctionCall.bind(Set.prototype.has);
 const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+const _SetDelete = _FunctionCall.bind(Set.prototype.delete);
 const _SetClear = _FunctionCall.bind(Set.prototype.clear);
+const _SetForEach = _FunctionCall.bind(Set.prototype.forEach);
+const _SetSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
 const _ArrayIsArray = Array.isArray;
 const _ArraySort = _FunctionCall.bind(Array.prototype.sort);
 const _JsonParse = JSON.parse;
@@ -81,12 +84,21 @@ const _JsonStringify = JSON.stringify;
 const _Number = Number;
 const _NumberIsInteger = Number.isInteger;
 const _NumberIsFinite = Number.isFinite;
+const _NumberNaN = Number.NaN;
+const _MathMin = Math.min;
+const _MathMax = Math.max;
+const _MathImul = Math.imul;
+const _Date = Date;
+const _DateToIso = _FunctionCall.bind(Date.prototype.toISOString);
 const _String = String;
 const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
 const _StringIndexOf = _FunctionCall.bind(String.prototype.indexOf);
 const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
 const _StringSlice = _FunctionCall.bind(String.prototype.slice);
 const _StringTrim = _FunctionCall.bind(String.prototype.trim);
+const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
+const _StringPadStart = _FunctionCall.bind(String.prototype.padStart);
+const _NumberToString = _FunctionCall.bind(Number.prototype.toString);
 const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
 const _TextEncoderEncode = _FunctionCall.bind(TextEncoder.prototype.encode);
 const _sharedTextEncoder = new TextEncoder();
@@ -153,25 +165,36 @@ function arrayIncludesOwn(arr, target) {
 }
 
 function makeBridgeFailure(payload) {
-  if (!payload || typeof payload !== 'object' || !_ObjectHasOwn(payload, 'ok') || payload.ok !== false) return payload;
-  const ownDiag = _ObjectHasOwn(payload, 'diagnostic') ? payload.diagnostic : null;
-  const ownReason = _ObjectHasOwn(payload, 'reason') ? payload.reason : null;
+  if (!payload || typeof payload !== 'object') return payload;
+  const isFailure = _ObjectHasOwn(payload, 'ok') && payload.ok === false;
+  const ownRefreshed = _ObjectHasOwn(payload, 'hostRefreshed') ? payload.hostRefreshed : undefined;
   const ownRefreshReason = _ObjectHasOwn(payload, 'hostRefreshReason') ? payload.hostRefreshReason : null;
-  const diag =
-    ownDiag && typeof ownDiag === 'object'
-      ? ownDiag
-      : normalizeHostDiagnostic({ code: ownReason || ownRefreshReason });
+  const ownRefreshDiag = _ObjectHasOwn(payload, 'hostRefreshDiagnostic') ? payload.hostRefreshDiagnostic : null;
+  const needsRefreshDiag = ownRefreshed === false && Boolean(ownRefreshReason || ownRefreshDiag);
+  if (!isFailure && !needsRefreshDiag) return payload;
   const out = {};
   const keys = _ObjectKeys(payload);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
     defineOwnDataProperty(out, k, payload[k]);
   }
-  defineOwnDataProperty(out, 'diagnostic', diag);
-  const ownRefreshed = _ObjectHasOwn(out, 'hostRefreshed') ? out.hostRefreshed : undefined;
-  const ownRefreshDiag = _ObjectHasOwn(out, 'hostRefreshDiagnostic') ? out.hostRefreshDiagnostic : null;
-  if (ownRefreshed === false && ownRefreshReason && !ownRefreshDiag) {
-    defineOwnDataProperty(out, 'hostRefreshDiagnostic', normalizeHostDiagnostic({ code: ownRefreshReason }));
+  if (isFailure) {
+    const ownDiag = _ObjectHasOwn(payload, 'diagnostic') ? payload.diagnostic : null;
+    const ownReason = _ObjectHasOwn(payload, 'reason') ? payload.reason : null;
+    const fallbackCode = ownReason || ownRefreshReason || 'ERR_REMOTE_REQUEST_FAILED';
+    const diag =
+      ownDiag && typeof ownDiag === 'object'
+        ? normalizeHostDiagnostic(ownDiag, { fallbackCode })
+        : normalizeHostDiagnostic({ code: fallbackCode });
+    defineOwnDataProperty(out, 'diagnostic', diag);
+  }
+  if (needsRefreshDiag) {
+    const refreshFallback = ownRefreshReason || 'ERR_REMOTE_CONFIG_REFRESH_FAILED';
+    const refreshDiag =
+      ownRefreshDiag && typeof ownRefreshDiag === 'object'
+        ? normalizeHostDiagnostic(ownRefreshDiag, { fallbackCode: refreshFallback })
+        : normalizeHostDiagnostic({ code: refreshFallback });
+    defineOwnDataProperty(out, 'hostRefreshDiagnostic', refreshDiag);
   }
   return out;
 }
@@ -205,21 +228,25 @@ function parseSafeJsonObject(rawJson) {
  * Node crypto is unavailable (zero external deps, pure JS).
  */
 function deterministicHexDigest(text) {
-  const s = String(text || '');
+  const s = _String(text || '');
   const seeds = [0x811c9dc5, 0x01000193, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1, 0xd3a2646c];
   for (let i = 0; i < s.length; i += 1) {
-    const c = s.charCodeAt(i);
+    const c = _StringCharCodeAt(s, i);
     for (let k = 0; k < seeds.length; k += 1) {
       let h = seeds[k] ^ (c + ((i + 1) * (k + 3)));
-      h = Math.imul(h, 0x01000193) >>> 0;
+      h = _MathImul(h, 0x01000193) >>> 0;
       seeds[k] = ((h << ((k % 7) + 1)) | (h >>> (32 - ((k % 7) + 1)))) >>> 0;
     }
   }
-  return seeds.map((n) => n.toString(16).padStart(8, '0')).join('');
+  let hex = '';
+  for (let k = 0; k < seeds.length; k += 1) {
+    hex += _StringPadStart(_NumberToString(seeds[k], 16), 8, '0');
+  }
+  return hex;
 }
 
 function clampMaxBytes(raw) {
-  if (!Number.isInteger(raw)) return DEFAULT_MAX_SETTINGS_BYTES;
+  if (!_NumberIsInteger(raw)) return DEFAULT_MAX_SETTINGS_BYTES;
   if (raw < MIN_SETTINGS_BYTES) return MIN_SETTINGS_BYTES;
   if (raw > MAX_SETTINGS_BYTES) return MAX_SETTINGS_BYTES;
   return raw;
@@ -246,7 +273,7 @@ function createRemoteHostBridge({
   const resolved = resolveBrowserStorage(storage, win, { allowLocalStorage: true, capturedGm });
   const store = resolved.store;
   const storageKind = resolved.kind;
-  // SEC-03: Security policy allowlists (user-allowed-https-hosts) MUST NEVER be stored in
+  // Security policy allowlists (user-allowed-https-hosts) MUST NEVER be stored in
   // page-shared window.localStorage. Use GM_* / chrome.storage.local or fail closed to memory.
   const policyResolved =
     storageKind === 'localStorage'
@@ -317,7 +344,7 @@ function createRemoteHostBridge({
       if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec) {
         _MapSet(allowedSettings, pid, {
           maxBytes: clampMaxBytes(spec.maxBytes),
-          revision: Number.isInteger(spec.revision) && spec.revision >= 0 ? spec.revision : 0,
+          revision: _NumberIsInteger(spec.revision) && spec.revision >= 0 ? spec.revision : 0,
           rejectSecrets: spec.rejectSecrets !== false,
         });
       }
@@ -332,7 +359,7 @@ function createRemoteHostBridge({
     for (let i = 0; i < entries.length; i += 1) {
       const [key, snap] = entries[i];
       if (typeof key === 'string' && snap && typeof snap === 'object') {
-        packedConfigScopes.set(key, snap);
+        _MapSet(packedConfigScopes, key, snap);
       }
     }
   }
@@ -589,8 +616,8 @@ function createRemoteHostBridge({
     if (!doc || !doc.documentElement || typeof doc.documentElement.setAttribute !== 'function') {
       return;
     }
-    if (activePortalClaims.size > 0) {
-      doc.documentElement.setAttribute('data-remote-addon-host-portal-claims', String(activePortalClaims.size));
+    if (_SetSize(activePortalClaims) > 0) {
+      doc.documentElement.setAttribute('data-remote-addon-host-portal-claims', _String(_SetSize(activePortalClaims)));
     } else if (typeof doc.documentElement.removeAttribute === 'function') {
       doc.documentElement.removeAttribute('data-remote-addon-host-portal-claims');
     }
@@ -598,13 +625,16 @@ function createRemoteHostBridge({
 
   function recordErrorInternal(pluginId, detail) {
     const entry = _ObjectFreeze({
-      ts: new Date().toISOString(),
-      pluginId: String(pluginId || 'unknown').slice(0, 128),
-      detail: redactSensitiveText(detail).slice(0, 2048),
+      ts: _DateToIso(new _Date()),
+      pluginId: _StringSlice(_String(pluginId || 'unknown'), 0, 128),
+      detail: _StringSlice(redactSensitiveText(detail), 0, 2048),
     });
-    recordedErrors.push(entry);
+    defineOwnDataProperty(recordedErrors, recordedErrors.length, entry);
     if (recordedErrors.length > MAX_RECORDED_ERRORS) {
-      recordedErrors.shift();
+      for (let i = 1; i < recordedErrors.length; i += 1) {
+        defineOwnDataProperty(recordedErrors, i - 1, recordedErrors[i]);
+      }
+      recordedErrors.length -= 1;
     }
     if (typeof onError === 'function') {
       try {
@@ -616,25 +646,33 @@ function createRemoteHostBridge({
     return entry;
   }
 
+  function listActivePortalClaims() {
+    const out = [];
+    _SetForEach(activePortalClaims, (item) => {
+      defineOwnDataProperty(out, out.length, item);
+    });
+    return out;
+  }
+
   function setPortalClaim(claimId, active) {
-    const key = String(claimId || '').trim();
+    const key = _StringTrim(_String(claimId || ''));
     if (!key) {
-      return makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PORTAL_CLAIM_ID', claimCount: activePortalClaims.size });
+      return makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PORTAL_CLAIM_ID', claimCount: _SetSize(activePortalClaims) });
     }
     if (active) {
-      activePortalClaims.add(key);
+      _SetAdd(activePortalClaims, key);
     } else {
-      activePortalClaims.delete(key);
+      _SetDelete(activePortalClaims, key);
     }
     syncPortalAttribute();
     if (typeof onPortalClaimsChanged === 'function') {
       try {
-        onPortalClaimsChanged(Array.from(activePortalClaims));
+        onPortalClaimsChanged(listActivePortalClaims());
       } catch (err) {
-        recordErrorInternal('remote-host-bridge', `portal_claim_listener_failed: ${err && err.message ? err.message : String(err)}`);
+        recordErrorInternal('remote-host-bridge', `portal_claim_listener_failed: ${err && err.message ? err.message : _String(err)}`);
       }
     }
-    return { ok: true, claimCount: activePortalClaims.size };
+    return { ok: true, claimCount: _SetSize(activePortalClaims) };
   }
 
   function saveSettings(pluginId, rawJson) {
@@ -966,11 +1004,11 @@ function createRemoteHostBridge({
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return false;
     const rawKeys = _Number(spec && _ObjectHasOwn(spec, 'maxKeys') ? spec.maxKeys : undefined);
     const maxKeys = _NumberIsInteger(rawKeys)
-      ? Math.max(1, Math.min(MAX_SECRET_KEYS_LIMIT, rawKeys))
+      ? _MathMax(1, _MathMin(MAX_SECRET_KEYS_LIMIT, rawKeys))
       : DEFAULT_MAX_SECRET_KEYS;
     const rawBytes = _Number(spec && _ObjectHasOwn(spec, 'maxBytes') ? spec.maxBytes : undefined);
     const maxBytes = _NumberIsInteger(rawBytes)
-      ? Math.max(MIN_MAX_SECRET_BYTES, Math.min(MAX_SECRET_BYTES_LIMIT, rawBytes))
+      ? _MathMax(MIN_MAX_SECRET_BYTES, _MathMin(MAX_SECRET_BYTES_LIMIT, rawBytes))
       : DEFAULT_MAX_SECRET_BYTES;
     _MapSet(allowedSecrets, pluginId, {
       maxKeys,
@@ -1021,7 +1059,7 @@ function createRemoteHostBridge({
     if (projectedBytes > binding.maxBytes) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SECRETS_QUOTA_EXCEEDED' }));
     }
-    const updatedAt = new Date().toISOString();
+    const updatedAt = _DateToIso(new _Date());
     _MapSet(bucket, kc.key, { value: vc.value, byteLength: vc.byteLength, updatedAt });
     return makeResolvedPromise({ ok: true, key: kc.key, persistence: 'session-memory', updatedAt, reason: null });
   }
@@ -1212,7 +1250,7 @@ function createRemoteHostBridge({
   }
 
   function handleNetXhrLoad(resp, currentUrl, currentHeaders, injectedNamesSet, init, effectiveHttpsHosts, resolve) {
-    // NB-03 / SEC-05: Defense-in-depth re-validation if a legacy userscript engine ignored redirect:'manual'.
+    // Defense-in-depth re-validation if a userscript engine ignored redirect:'manual'.
     const finalUrl = typeof resp?.finalUrl === 'string' && resp.finalUrl ? resp.finalUrl : currentUrl;
     if (finalUrl !== currentUrl) {
       const finalCheck = evaluateNetRequest(finalUrl, { method: 'GET' }, {
@@ -1253,8 +1291,12 @@ function createRemoteHostBridge({
       }
     }
     const bodyText = _String(resp?.responseText || '');
-    const maxBytes = Number.isFinite(Number(init.maxResponseBytes))
-      ? Math.min(4 * 1024 * 1024, Math.max(1024, Number(init.maxResponseBytes)))
+    const rawMaxBytes =
+      init && typeof init === 'object' && _ObjectHasOwn(init, 'maxResponseBytes')
+        ? _Number(init.maxResponseBytes)
+        : _NumberNaN;
+    const maxBytes = _NumberIsFinite(rawMaxBytes)
+      ? _MathMin(4 * 1024 * 1024, _MathMax(1024, rawMaxBytes))
       : 2 * 1024 * 1024;
     if (utf8ByteLength(bodyText) > maxBytes) {
       resolve(shadowThenableOnResolvedValue(makeBridgeFailure({ ok: false, reason: 'ERR_NET_RESPONSE_TOO_LARGE' })));
@@ -1262,7 +1304,7 @@ function createRemoteHostBridge({
     }
     resolve(shadowThenableOnResolvedValue({
       ok: true,
-      status: Number(resp?.status) || 0,
+      status: _Number(resp?.status) || 0,
       statusText: _String(resp?.statusText || ''),
       headers: {},
       bodyText,
@@ -1397,9 +1439,9 @@ function createRemoteHostBridge({
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' }));
     }
     const initObj = init && typeof init === 'object' ? init : null;
-    const rawTimeoutVal = initObj && _ObjectHasOwn(initObj, 'timeoutMs') ? _Number(initObj.timeoutMs) : Number.NaN;
+    const rawTimeoutVal = initObj && _ObjectHasOwn(initObj, 'timeoutMs') ? _Number(initObj.timeoutMs) : _NumberNaN;
     const timeoutVal = _NumberIsFinite(rawTimeoutVal)
-      ? Math.min(30000, Math.max(500, rawTimeoutVal))
+      ? _MathMin(30000, _MathMax(500, rawTimeoutVal))
       : 15000;
     const initialBody =
       initObj && _ObjectHasOwn(initObj, 'body') && typeof initObj.body === 'string' ? initObj.body : undefined;
@@ -1450,7 +1492,7 @@ function createRemoteHostBridge({
           defineOwnDataProperty(xhrOpts, 'redirect', 'manual');
           defineOwnDataProperty(xhrOpts, 'timeout', timeoutVal);
           defineOwnDataProperty(xhrOpts, 'onload', (resp) => {
-            const status = Number(resp?.status) || 0;
+            const status = _Number(resp?.status) || 0;
             const loc = extractResponseHeaderValue(resp?.responseHeaders, 'location');
             if (_SetHas(REDIRECT_STATUS_CODES, status) && loc) {
               if (hop >= MAX_HTTPS_REDIRECTS) {
@@ -1681,17 +1723,23 @@ function createRemoteHostBridge({
     removeUserAllowedHttpsHost,
     getRemoteBridgeStatus,
     getErrors: () => copyArrayOwn(recordedErrors),
-    getPortalClaims: () => Array.from(activePortalClaims),
-    getStatus: () => ({
-      docGenId: port.docGenId,
-      profileId: port.profileId,
-      mode: isRemoteTransportConnected() ? 'remote-sync' : 'browser-local',
-      storageKind,
-      remoteBridge: getRemoteBridgeStatus(),
-      boundSettingsPlugins: Array.from(allowedSettings.keys()),
-      portalClaimCount: activePortalClaims.size,
-      errorCount: recordedErrors.length,
-    }),
+    getPortalClaims: () => listActivePortalClaims(),
+    getStatus: () => {
+      const boundSettingsPlugins = [];
+      _MapForEach(allowedSettings, (_v, k) => {
+        defineOwnDataProperty(boundSettingsPlugins, boundSettingsPlugins.length, k);
+      });
+      return {
+        docGenId: port.docGenId,
+        profileId: port.profileId,
+        mode: isRemoteTransportConnected() ? 'remote-sync' : 'browser-local',
+        storageKind,
+        remoteBridge: getRemoteBridgeStatus(),
+        boundSettingsPlugins,
+        portalClaimCount: _SetSize(activePortalClaims),
+        errorCount: recordedErrors.length,
+      };
+    },
     dispose,
   });
 }

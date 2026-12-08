@@ -311,8 +311,10 @@ function wrapHostBridgePort(candidate) {
     };
   }
   if (fnAbortNetFetch) {
-    wrapped.abortNetFetch = function abortNetFetch(requestId) {
-      return _ReflectApply(fnAbortNetFetch, candidate, [requestId]);
+    wrapped.abortNetFetch = function abortNetFetch(requestId, pluginId) {
+      return pluginId !== undefined
+        ? _ReflectApply(fnAbortNetFetch, candidate, [requestId, pluginId])
+        : _ReflectApply(fnAbortNetFetch, candidate, [requestId]);
     };
   }
   if (fnResolveNetPort) {

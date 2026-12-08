@@ -26,6 +26,7 @@ const {
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { ASSET_VERIFICATION_TIERS } = require('../../core/domain-enums');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
 const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
@@ -698,7 +699,7 @@ async function verifyReleaseChecksumsAndSignature({
       checksumsMap: null,
       checksumAssetName: null,
       signatureVerified: false,
-      verifiedTier: 'trusted-release-tag',
+      verifiedTier: ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG,
     };
   }
 
@@ -727,9 +728,12 @@ async function verifyReleaseChecksumsAndSignature({
     return { ok: false, reason: 'ERR_ASSET_SIGNATURE_MISSING' };
   }
 
-  let verifiedTier = checksumsMap.size > 0 ? 'release-checksum-verified' : 'trusted-release-tag';
+  let verifiedTier =
+    checksumsMap.size > 0
+      ? ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED
+      : ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG;
   if (signatureVerified) {
-    verifiedTier = 'ed25519-signed';
+    verifiedTier = ASSET_VERIFICATION_TIERS.ED25519_SIGNED;
   }
 
   return {

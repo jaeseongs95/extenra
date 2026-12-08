@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * Internal Unpackaged Electron Dev/CI/Test Boot Strategy: EnvLauncherTransport (D-R4-1).
+ * Internal Unpackaged Electron Dev/CI/Test Boot Strategy: EnvLauncherTransport.
  *
  * STRICT SCOPE: Unpackaged Electron (`node_modules/electron`) CI, test, and dev harnesses ONLY.
  * Packaged Electron apps block `NODE_OPTIONS=--require` inside `NodeBindings::Initialize`.
  *
- * Guarantees (verified empirically in Phase 1 P1-1):
+ * Guarantees:
  * - Always uses `shell: false`.
  * - Formats Windows paths inside double-quoted `NODE_OPTIONS` with forward slashes (`/`) so
  *   Node's C-style escape parser never strips backslashes.
@@ -113,11 +113,22 @@ function createEnvLauncherTransport() {
     buildNodeOptionsWithRequire,
     buildUnpackagedBootstrapSource,
     launchUnpackaged({ electronExecPath, appArgs = [], bootstrapFilePath, env = process.env, cwd = undefined }) {
-      const nextEnv = {
-        ...env,
-        NODE_OPTIONS: buildNodeOptionsWithRequire(env.NODE_OPTIONS, bootstrapFilePath),
-      };
-      delete nextEnv.ELECTRON_RUN_AS_NODE;
+      const nextEnv = {};
+      let existingNodeOptions = '';
+      if (env && typeof env === 'object') {
+        for (const [k, v] of Object.entries(env)) {
+          const upper = k.toUpperCase();
+          if (upper === 'ELECTRON_RUN_AS_NODE') continue;
+          if (upper === 'NODE_OPTIONS') {
+            if (typeof v === 'string' && v.trim()) {
+              existingNodeOptions = existingNodeOptions ? `${existingNodeOptions} ${v.trim()}` : v.trim();
+            }
+            continue;
+          }
+          nextEnv[k] = v;
+        }
+      }
+      nextEnv.NODE_OPTIONS = buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath);
       return spawn(electronExecPath, appArgs, {
         cwd,
         env: nextEnv,

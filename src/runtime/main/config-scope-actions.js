@@ -18,6 +18,7 @@ const {
   classifyRawRuntimeError,
   normalizeHostDiagnostic,
 } = require('../../core/diagnostic-normalizer');
+const { ACCESS_MODES, CONFIG_ACTION_KINDS } = require('../../core/domain-enums');
 
 const ALLOWED_OAUTH_MODES = new Set([
   'PLUGIN_AUTH_SIGN_IN_MODE_REDIRECT',
@@ -474,19 +475,19 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
 }
 
 const COMPACT_ACTION_KIND_MAP = Object.freeze({
-  s: 'state-map',
-  a: 'oauth-start',
-  c: 'oauth-complete',
-  d: 'oauth-disconnect',
-  r: 'server-refresh',
+  s: CONFIG_ACTION_KINDS.STATE_MAP,
+  a: CONFIG_ACTION_KINDS.OAUTH_START,
+  c: CONFIG_ACTION_KINDS.OAUTH_COMPLETE,
+  d: CONFIG_ACTION_KINDS.OAUTH_DISCONNECT,
+  r: CONFIG_ACTION_KINDS.SERVER_REFRESH,
 });
 
 function normalizeScopeActionSpec(raw) {
   if (typeof raw === 'string') {
     const parts = raw.split(':');
-    let access = 'rw';
+    let access = ACCESS_MODES.READ_WRITE;
     let idx = 0;
-    if (parts[0] === 'ro' || parts[0] === 'rw') {
+    if (parts[0] === ACCESS_MODES.READ_ONLY || parts[0] === ACCESS_MODES.READ_WRITE) {
       access = parts[0];
       idx = 1;
     }
@@ -494,22 +495,22 @@ function normalizeScopeActionSpec(raw) {
     const kind = COMPACT_ACTION_KIND_MAP[rawKind] || rawKind;
     const method = parts[idx + 1] || '';
     const fallback = parts[idx + 2] || '';
-    if (!kind || (!method && kind !== 'server-refresh')) return null;
+    if (!kind || (!method && kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH)) return null;
     return {
       access,
       kind,
       method,
       fallback,
-      refresh: kind === 'oauth-complete' || kind === 'oauth-disconnect',
+      refresh: kind === CONFIG_ACTION_KINDS.OAUTH_COMPLETE || kind === CONFIG_ACTION_KINDS.OAUTH_DISCONNECT,
     };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (typeof raw.kind !== 'string' || !raw.kind) return null;
   const method = typeof raw.method === 'string' ? raw.method : '';
-  if (!method && raw.kind !== 'server-refresh') return null;
-  const defaultRefresh = raw.kind === 'oauth-complete' || raw.kind === 'oauth-disconnect';
+  if (!method && raw.kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH) return null;
+  const defaultRefresh = raw.kind === CONFIG_ACTION_KINDS.OAUTH_COMPLETE || raw.kind === CONFIG_ACTION_KINDS.OAUTH_DISCONNECT;
   return {
-    access: raw.access === 'ro' ? 'ro' : 'rw',
+    access: raw.access === ACCESS_MODES.READ_ONLY ? ACCESS_MODES.READ_ONLY : ACCESS_MODES.READ_WRITE,
     kind: raw.kind,
     method,
     fallback: typeof raw.fallback === 'string' ? raw.fallback : '',
@@ -549,11 +550,11 @@ async function executeScopeAction({
     rpcJsonRunner,
     postWriteRpcRunner,
   };
-  if (normalizedSpec.kind === 'state-map') return runStateMapAction(ctx);
-  if (normalizedSpec.kind === 'oauth-start') return runOAuthStartAction(ctx);
-  if (normalizedSpec.kind === 'oauth-complete') return runOAuthCompleteAction(ctx);
-  if (normalizedSpec.kind === 'oauth-disconnect') return runOAuthDisconnectAction(ctx);
-  if (normalizedSpec.kind === 'server-refresh') return runServerRefreshAction(ctx);
+  if (normalizedSpec.kind === CONFIG_ACTION_KINDS.STATE_MAP) return runStateMapAction(ctx);
+  if (normalizedSpec.kind === CONFIG_ACTION_KINDS.OAUTH_START) return runOAuthStartAction(ctx);
+  if (normalizedSpec.kind === CONFIG_ACTION_KINDS.OAUTH_COMPLETE) return runOAuthCompleteAction(ctx);
+  if (normalizedSpec.kind === CONFIG_ACTION_KINDS.OAUTH_DISCONNECT) return runOAuthDisconnectAction(ctx);
+  if (normalizedSpec.kind === CONFIG_ACTION_KINDS.SERVER_REFRESH) return runServerRefreshAction(ctx);
   return {
     ok: false,
     scopeId,

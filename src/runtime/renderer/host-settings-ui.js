@@ -14,6 +14,8 @@
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 const { isInsideSelectorList } = require('./ignore-guard');
+const { TRUST_LEVELS, THEME_MODES } = require('../../core/domain-enums');
+const { HOST_VERSION } = require('../shared/constants');
 
 // Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
 // using pre-uncurried bound functions so mutating Function.prototype.call, Symbol.hasInstance,
@@ -538,29 +540,27 @@ const PANEL_CSS = `
   --focus-ring: #38bdf8;
 }
 
-@media (prefers-color-scheme: light) {
-  :host([data-theme="light"]) {
-    color: #0f172a;
-    --card-bg: rgba(15, 23, 42, 0.03);
-    --card-bg-hover: rgba(15, 23, 42, 0.055);
-    --card-border: rgba(15, 23, 42, 0.12);
-    --text-primary: #0f172a;
-    --text-secondary: #475569;
-    --text-muted: #64748b;
-    --ok-bg: rgba(22, 163, 74, 0.12);
-    --ok-fg: #15803d;
-    --ok-border: rgba(22, 163, 74, 0.28);
-    --warn-bg: rgba(217, 119, 6, 0.12);
-    --warn-fg: #b45309;
-    --warn-border: rgba(217, 119, 6, 0.3);
-    --err-bg: rgba(220, 38, 38, 0.12);
-    --err-fg: #b91c1c;
-    --err-border: rgba(220, 38, 38, 0.28);
-    --chip-bg: rgba(15, 23, 42, 0.07);
-    --chip-fg: #334155;
-    --switch-off: rgba(100, 116, 139, 0.35);
-    --switch-on: #16a34a;
-  }
+:host([data-theme="light"]) {
+  color: #0f172a;
+  --card-bg: rgba(15, 23, 42, 0.03);
+  --card-bg-hover: rgba(15, 23, 42, 0.055);
+  --card-border: rgba(15, 23, 42, 0.12);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --ok-bg: rgba(22, 163, 74, 0.12);
+  --ok-fg: #15803d;
+  --ok-border: rgba(22, 163, 74, 0.28);
+  --warn-bg: rgba(217, 119, 6, 0.12);
+  --warn-fg: #b45309;
+  --warn-border: rgba(217, 119, 6, 0.3);
+  --err-bg: rgba(220, 38, 38, 0.12);
+  --err-fg: #b91c1c;
+  --err-border: rgba(220, 38, 38, 0.28);
+  --chip-bg: rgba(15, 23, 42, 0.07);
+  --chip-fg: #334155;
+  --switch-off: rgba(100, 116, 139, 0.35);
+  --switch-on: #15803d;
 }
 
 * {
@@ -1698,6 +1698,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   let observer = null;
   let domReadyHandler = null;
   let mountTimer = null;
+  let unsubTheme = null;
 
   let mountedListParent = null;
   let mountedOuterSidebar = null;
@@ -2344,28 +2345,48 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }, 1500);
   }
 
+  function resolveCurrentThemeMode(explicitMode = null) {
+    if (explicitMode === THEME_MODES.LIGHT || explicitMode === THEME_MODES.DARK) {
+      return explicitMode;
+    }
+    if (themeAndI18n && typeof themeAndI18n.getSnapshot === 'function') {
+      try {
+        const snap = themeAndI18n.getSnapshot();
+        if (snap && (snap.mode === THEME_MODES.LIGHT || snap.mode === THEME_MODES.DARK)) {
+          return snap.mode;
+        }
+      } catch (_e) {}
+    }
+    return THEME_MODES.DARK;
+  }
+
+  function syncHostThemeAttribute(explicitMode = null) {
+    const mode = resolveCurrentThemeMode(explicitMode);
+    if (paneHostElement) {
+      safeSetAttribute(paneHostElement, 'data-theme', mode);
+    }
+    if (pluginPaneHostElement) {
+      safeSetAttribute(pluginPaneHostElement, 'data-theme', mode);
+    }
+  }
+
   async function copyText(text, triggerBtn, t) {
     let ok = false;
-    try {
-      if (win && win.navigator && win.navigator.clipboard && typeof win.navigator.clipboard.writeText === 'function') {
-        await win.navigator.clipboard.writeText(text);
-        ok = true;
-      }
-    } catch (_err) {
-      ok = false;
-    }
-    if (!ok && doc && typeof doc.createElement === 'function' && typeof doc.execCommand === 'function') {
+    if (hostBridge && typeof hostBridge.writeClipboardText === 'function') {
       try {
-        const ta = safeCreateElement('textarea');
-        ta.value = text;
-        safeSetAttribute(ta, 'readonly', 'true');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        safeAppendChild(doc.body, ta);
-        ta.select();
-        ok = Boolean(doc.execCommand('copy'));
-        ta.remove();
-      } catch (_err2) {
+        const res = await hostBridge.writeClipboardText(text);
+        ok = Boolean(res && res.ok === true);
+      } catch (_bridgeErr) {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      try {
+        if (win && win.navigator && win.navigator.clipboard && typeof win.navigator.clipboard.writeText === 'function') {
+          await win.navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch (_err) {
         ok = false;
       }
     }
@@ -2866,7 +2887,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || '5.0.0';
+    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || HOST_VERSION;
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
     if (hostUpd.source) {
       safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
@@ -2937,6 +2958,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       ownerInput.value = trustedOwnerInput;
       ownerInput.disabled = trustedSourcesBusy;
       safeSetAttribute(ownerInput, 'placeholder', t.addOwnerPlaceholder);
+      safeSetAttribute(ownerInput, 'aria-label', t.trustedOwnersLabel || t.addOwnerPlaceholder);
       safeSetAttribute(ownerInput, 'data-ah-add-owner-input', '1');
       onTrusted(ownerInput, 'input', () => {
         trustedOwnerInput = ownerInput.value;
@@ -2987,6 +3009,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       repoInput.value = trustedRepoInput;
       repoInput.disabled = trustedSourcesBusy;
       safeSetAttribute(repoInput, 'placeholder', t.addRepoPlaceholder);
+      safeSetAttribute(repoInput, 'aria-label', t.trustedReposLabel || t.addRepoPlaceholder);
       safeSetAttribute(repoInput, 'data-ah-add-repo-input', '1');
       onTrusted(repoInput, 'input', () => {
         trustedRepoInput = repoInput.value;
@@ -2999,6 +3022,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       pemInput.value = trustedRepoPemInput;
       pemInput.disabled = trustedSourcesBusy;
       safeSetAttribute(pemInput, 'placeholder', t.addRepoPemPlaceholder);
+      safeSetAttribute(pemInput, 'aria-label', t.addRepoPemPlaceholder);
       safeSetAttribute(pemInput, 'data-ah-add-repo-pem', '1');
       onTrusted(pemInput, 'input', () => {
         trustedRepoPemInput = pemInput.value;
@@ -3035,6 +3059,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     input.value = bindSourceInput;
     input.disabled = bindSourceBusy;
     safeSetAttribute(input, 'placeholder', t.bindSourcePlaceholder);
+    safeSetAttribute(input, 'aria-label', t.bindSourcePlaceholder);
     safeSetAttribute(input, 'data-ah-bind-input', addon.pluginId);
     onTrusted(input, 'input', () => {
       bindSourceInput = input.value;
@@ -3376,7 +3401,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const actions = createEl('div', 'ah-header-actions');
     if (lastState && lastState.host) {
       safeAppendChild(actions, 
-        createEl('span', 'ah-meta-pill', `${t.hostLabel} v${lastState.host.version || '3.0.1'}`)
+        createEl('span', 'ah-meta-pill', `${t.hostLabel} v${lastState.host.version || HOST_VERSION}`)
       );
       if (lastState.host.buildSha8) {
         safeAppendChild(actions, createEl('span', 'ah-meta-pill', `${t.buildLabel} ${lastState.host.buildSha8}`));
@@ -3526,7 +3551,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         const badges = createEl('div', 'ah-badge-row');
         safeAppendChild(badges, buildDesktopStatusBadge(addon, t, createBadge, safeSetAttribute));
 
-        if (addon.trustLevel === 'trusted') {
+        if (addon.trustLevel === TRUST_LEVELS.TRUSTED) {
           safeAppendChild(badges, 
             createBadge(addon.trustApproved ? t.trustApproved : t.trustUnapproved, addon.trustApproved ? 'neutral' : 'warn')
           );
@@ -3557,11 +3582,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
         const canBindSource =
           !addon.updateSource && typeof hostBridge?.bindPluginUpdateSource === 'function';
         const canApprove =
-          addon.trustLevel === 'trusted' &&
+          addon.trustLevel === TRUST_LEVELS.TRUSTED &&
           addon.trustApproved === false &&
           typeof hostBridge?.approveAddonTrust === 'function';
         const canRevoke =
-          addon.trustLevel === 'trusted' &&
+          addon.trustLevel === TRUST_LEVELS.TRUSTED &&
           addon.trustApproved === true &&
           typeof hostBridge?.revokeAddonTrust === 'function';
         const hasSettingsBtns =
@@ -3672,9 +3697,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
           safeAppendChild(card, buildBindSourceStrip(addon, t));
         }
 
-        if (addon.trustLevel === 'trusted' && addon.trustApproved === false && confirmTrustPluginId === addon.pluginId) {
+        if (addon.trustLevel === TRUST_LEVELS.TRUSTED && addon.trustApproved === false && confirmTrustPluginId === addon.pluginId) {
           safeAppendChild(card, buildTrustReviewStrip(addon, t));
-        } else if (addon.trustLevel === 'trusted' && addon.trustApproved === true && confirmRevokePluginId === addon.pluginId) {
+        } else if (addon.trustLevel === TRUST_LEVELS.TRUSTED && addon.trustApproved === true && confirmRevokePluginId === addon.pluginId) {
           safeAppendChild(card, buildRevokeReviewStrip(addon, t));
         }
 
@@ -3749,6 +3774,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeAppendChild(bridgeCard, createEl('p', 'ah-sync-desc', t.bridgeDesc));
       if (rb.error) {
         const bErr = createEl('div', 'ah-banner ah-banner--error', String(rb.error));
+        safeSetAttribute(bErr, 'role', 'alert');
         safeAppendChild(bridgeCard, bErr);
       }
 
@@ -4225,6 +4251,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       shadowRoot = safeAttachShadow(paneHostElement, 'closed');
       safeAppendChild(mountedContentPane, paneHostElement);
     }
+    syncHostThemeAttribute();
     paneHostElement.style.display = 'block';
     isOpen = true;
     updateNavVisualState(true, activeTheme);
@@ -4590,6 +4617,19 @@ function createHostSettingsUi(doc, win, opts = {}) {
         if (isOpen) renderPanel();
       });
     }
+    if (themeAndI18n && typeof themeAndI18n.createThemeHandle === 'function') {
+      try {
+        const th = themeAndI18n.createThemeHandle();
+        if (th && typeof th.onDidChange === 'function') {
+          unsubTheme = th.onDidChange((snap) => {
+            if (disposed) return;
+            syncHostThemeAttribute(snap && snap.mode ? snap.mode : null);
+          });
+        }
+      } catch (_e) {
+        unsubTheme = null;
+      }
+    }
     if (themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       unsubLocale = themeAndI18n.onLocaleDidChange((nextLoc) => {
         if (disposed) return;
@@ -4664,6 +4704,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
       } catch (_err) {}
       unsubSettingsPages = null;
     }
+    if (unsubTheme) {
+      try {
+        unsubTheme();
+      } catch (_err) {}
+      unsubTheme = null;
+    }
     if (unsubLocale) {
       try {
         unsubLocale();
@@ -4712,7 +4758,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!opened || !shadowRoot) return false;
     try {
       const bridgeEl =
-        typeof shadowRoot.querySelector === 'function' ? shadowRoot.querySelector('.ah-bridge-card') : null;
+        typeof shadowRoot.querySelector === 'function'
+          ? shadowRoot.querySelector('[data-ah-section="remote-bridge"]')
+          : null;
       if (bridgeEl && typeof bridgeEl.scrollIntoView === 'function') {
         bridgeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }

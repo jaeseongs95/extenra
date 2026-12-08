@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Internal Electron Production Boot Strategy: AsarPatchTransport (Option B-Clean, D-R4-1).
+ * Internal Electron Production Boot Strategy: AsarPatchTransport.
  *
  * The ONLY production boot transport for packaged Electron applications
  * (`Antigravity.exe` / `Antigravity.app`), because Electron's `NodeBindings::Initialize`

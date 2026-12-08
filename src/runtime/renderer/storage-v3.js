@@ -13,6 +13,7 @@
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
+const { safeJsonStringify } = require('../../core/primordial-json');
 const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
 
 const _ObjectFreeze = Object.freeze;
@@ -26,7 +27,6 @@ const _DateNow = Date.now;
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
 const _Error = Error;
-const _JSONStringify = JSON.stringify;
 const _JSONParse = JSON.parse;
 const _TextEncoder = new TextEncoder();
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
@@ -251,7 +251,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
 
   function persistBucketDurable(pluginId, bucket, returnValue) {
     const obj = serializeLiveBucketMap(bucket.map, _DateNow());
-    const rawJson = _JSONStringify(obj) || '{}';
+    const rawJson = safeJsonStringify(obj) || '{}';
     return persistRawJsonDurable(pluginId, bucket, rawJson, returnValue);
   }
 
@@ -347,7 +347,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         const key = pair[0];
         assertValidKey(key);
         const cleanVal = sanitizeBusPayload(pair[1]);
-        const serialized = _JSONStringify(cleanVal);
+        const serialized = safeJsonStringify(cleanVal);
         if (serialized && utf8ByteLength(serialized) > maxBytes) {
           throw new _Error('ERR_STORAGE_QUOTA_EXCEEDED');
         }
@@ -358,7 +358,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         pushSafe(normalized, entry);
       }
       const projected = buildProjectedStorageMap(bucket.map, normalized, now);
-      const totalSerialized = _JSONStringify(projected) || '{}';
+      const totalSerialized = safeJsonStringify(projected) || '{}';
       if (utf8ByteLength(totalSerialized) > maxBytes) {
         throw new _Error('ERR_STORAGE_QUOTA_EXCEEDED');
       }
@@ -423,7 +423,14 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       },
 
       set(key, value, opts = {}) {
-        return runSerializedWriteOp(() => applyBatchWriteCore([[key, value]], opts));
+        return runSerializedWriteOp(() => {
+          const pair = [];
+          pushSafe(pair, key);
+          pushSafe(pair, value);
+          const pairs = [];
+          pushSafe(pairs, pair);
+          return applyBatchWriteCore(pairs, opts);
+        });
       },
 
       setMany(entriesObj, opts = {}) {
@@ -452,7 +459,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             return false;
           }
           const projected = buildProjectedMapExcludingKey(bucket.map, key, now);
-          const rawJson = _JSONStringify(projected) || '{}';
+          const rawJson = safeJsonStringify(projected) || '{}';
           const change = buildSafeChangeEvent(
             key,
             prev.exp === null || prev.exp > now ? sanitizeBusPayload(prev.v) : undefined,
@@ -519,7 +526,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
               keyCount += 1;
             }
           });
-          const serialized = _JSONStringify(liveObj) || '{}';
+          const serialized = safeJsonStringify(liveObj) || '{}';
           const usedBytes = utf8ByteLength(serialized);
           const remainingBytes = usedBytes >= maxBytes ? 0 : maxBytes - usedBytes;
           const summary = {};
@@ -552,12 +559,17 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             }
           }
           const cleanExpected = expectedValue === undefined ? undefined : sanitizeBusPayload(expectedValue);
-          const curJson = currentLive === undefined ? undefined : _JSONStringify(currentLive);
-          const expJson = cleanExpected === undefined ? undefined : _JSONStringify(cleanExpected);
+          const curJson = currentLive === undefined ? undefined : safeJsonStringify(currentLive);
+          const expJson = cleanExpected === undefined ? undefined : safeJsonStringify(cleanExpected);
           if (curJson !== expJson) {
             throw new _Error('ERR_STORAGE_CONFLICT');
           }
-          return applyBatchWriteCore([[key, nextValue]], opts);
+          const pair = [];
+          pushSafe(pair, key);
+          pushSafe(pair, nextValue);
+          const pairs = [];
+          pushSafe(pairs, pair);
+          return applyBatchWriteCore(pairs, opts);
         });
       },
 

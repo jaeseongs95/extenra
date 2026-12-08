@@ -25,12 +25,15 @@ const { validateAddonManifest, validatePluginId, compareSemver } = require('../.
 const { detectSlotConflicts } = require('../../core/slot-registry');
 const { isPrivateOrReservedIp, validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { TRUST_LEVELS, HOST_SURFACES, UPDATE_CHANNELS, ASSET_VERIFICATION_TIERS } = require('../../core/domain-enums');
+const { HOST_VERSION } = require('../shared/constants');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { parseSafeJson } = require('../shared/safe-json');
-const { syncSleepMs, isTransientLockError } = require('./settings-bridge');
+const { isTransientLockError } = require('./settings-bridge');
 const { sha256Hex, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
+  hasTrailingDotOrSpaceSegment,
   lstatSafeNoFollow,
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
@@ -254,7 +257,7 @@ async function requestGitHubUrl(
   {
     httpsModule = https,
     lookupFn = null,
-    hostVersion = '5.0.0',
+    hostVersion = HOST_VERSION,
     accept = '*/*',
     maxBytes = DEFAULT_MAX_DOWNLOAD_BYTES,
     timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
@@ -315,7 +318,7 @@ async function requestGitHubUrl(
         ...(dnsCheck.family ? { family: dnsCheck.family } : {}),
         headers: {
           Host: hostHeader,
-          'User-Agent': `Extenra/${String(hostVersion || '5.0.0')}`,
+          'User-Agent': `Extenra/${String(hostVersion || HOST_VERSION)}`,
           Accept: accept,
         },
         timeout: timeoutMs,
@@ -414,18 +417,24 @@ function normalizeSlashesTrimEnd(raw) {
 }
 
 function parsePaxPathAttribute(payloadBuf) {
-  const text = payloadBuf.toString('utf8');
+  if (!Buffer.isBuffer(payloadBuf) || payloadBuf.length === 0) return null;
   let offset = 0;
   let paxPath = null;
-  while (offset < text.length) {
-    const sp = text.indexOf(' ', offset);
+  while (offset < payloadBuf.length) {
+    const sp = payloadBuf.indexOf(0x20, offset);
     if (sp === -1) break;
-    const recLen = Number.parseInt(text.slice(offset, sp), 10);
-    if (!Number.isFinite(recLen) || recLen <= 0 || offset + recLen > text.length) break;
-    const rec = text.slice(sp + 1, offset + recLen).replace(/\n$/, '');
-    const eq = rec.indexOf('=');
-    if (eq !== -1 && rec.slice(0, eq) === 'path') {
-      paxPath = rec.slice(eq + 1);
+    const lenText = payloadBuf.toString('ascii', offset, sp);
+    if (!/^\d+$/.test(lenText)) break;
+    const recLen = Number.parseInt(lenText, 10);
+    if (!Number.isFinite(recLen) || recLen <= sp - offset + 1 || offset + recLen > payloadBuf.length) break;
+    let recEnd = offset + recLen;
+    if (recEnd > sp + 1 && payloadBuf[recEnd - 1] === 0x0a) {
+      recEnd -= 1;
+    }
+    const recBuf = payloadBuf.subarray(sp + 1, recEnd);
+    const eq = recBuf.indexOf(0x3d);
+    if (eq !== -1 && recBuf.toString('ascii', 0, eq) === 'path') {
+      paxPath = recBuf.toString('utf8', eq + 1);
     }
     offset += recLen;
   }
@@ -444,7 +453,9 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
     rawEntryPath.startsWith('\\') ||
     rawEntryPath.includes(':') ||
     /^[\\/]/.test(rawEntryPath) ||
-    /^[A-Za-z]:/.test(rawEntryPath)
+    /^[A-Za-z]:/.test(rawEntryPath) ||
+    isUnsafePlatformPath(rawEntryPath) ||
+    hasTrailingDotOrSpaceSegment(rawEntryPath)
   ) {
     throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
   }
@@ -461,7 +472,11 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
   if (!rel) return { skip: true, relPath: null };
 
   const segments = rel.split('/');
-  if (segments.some((s) => !s || s === '.' || s === '..' || WINDOWS_RESERVED_NAME_RE.test(s))) {
+  if (
+    segments.some(
+      (s) => !s || s === '.' || s === '..' || /[. ]$/.test(s) || WINDOWS_RESERVED_NAME_RE.test(s)
+    )
+  ) {
     throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
   }
   if (DEV_SKIP_TOP_DIRS.has(segments[0].toLowerCase())) {
@@ -624,10 +639,25 @@ function discoverManifestFile(rootDir) {
 
 function resolveContainedRelativeFile(rootDir, relPath) {
   if (typeof relPath !== 'string' || !relPath.trim()) return null;
-  if (relPath.includes('\0') || relPath.includes('\\') || relPath.includes(':') || path.isAbsolute(relPath)) return null;
+  if (
+    relPath.includes('\0') ||
+    relPath.includes('\\') ||
+    relPath.includes(':') ||
+    path.isAbsolute(relPath) ||
+    isUnsafePlatformPath(relPath) ||
+    hasTrailingDotOrSpaceSegment(relPath)
+  ) {
+    return null;
+  }
   const clean = relPath.replace(/^\.\//, '');
   const segs = clean.split('/');
-  if (segs.some((s) => !s || s === '.' || s === '..' || WINDOWS_RESERVED_NAME_RE.test(s))) return null;
+  if (
+    segs.some(
+      (s) => !s || s === '.' || s === '..' || /[. ]$/.test(s) || WINDOWS_RESERVED_NAME_RE.test(s)
+    )
+  ) {
+    return null;
+  }
   const realRoot = fs.realpathSync(rootDir);
   const full = path.join(realRoot, ...segs);
   const rel = path.relative(realRoot, full);
@@ -742,7 +772,6 @@ function retrySyncOnTransientLock(fn, retryDelaysMs = DEFAULT_SYNC_RENAME_RETRY_
     } catch (err) {
       lastErr = err;
       if (isTransientFsLockError(err) && attempt < retryDelaysMs.length) {
-        syncSleepMs(retryDelaysMs[attempt]);
         continue;
       }
       throw err;
@@ -1247,7 +1276,7 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
  * @param {{ httpsModule?: object | null, lookupFn?: Function | null, hostVersion?: string, fetchJson?: Function | null, fetchBuffer?: Function | null }} [options]
  * @returns {{ activeHttps: object, fetchJsonFn: Function, fetchBufferFn: Function }}
  */
-function createGitHubFetchers({ httpsModule = null, lookupFn = null, hostVersion = '5.0.0', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, lookupFn = null, hostVersion = HOST_VERSION, fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1577,7 +1606,9 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   const nextPerms = next.permissions && typeof next.permissions === 'object' ? next.permissions : {};
   const details = [];
 
-  if (cur.trustLevel !== 'trusted' && next.trustLevel === 'trusted') details.push('trustLevel:trusted');
+  if (cur.trustLevel !== TRUST_LEVELS.TRUSTED && next.trustLevel === TRUST_LEVELS.TRUSTED) {
+    details.push('trustLevel:trusted');
+  }
   const curRenderer = cur.entry && typeof cur.entry.rendererScript === 'string' ? cur.entry.rendererScript.trim() : '';
   const nextRenderer = next.entry && typeof next.entry.rendererScript === 'string' ? next.entry.rendererScript.trim() : '';
   if (!curRenderer && nextRenderer) details.push('entry.rendererScript');
@@ -1594,7 +1625,7 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   if (Array.isArray(curProfiles) && curProfiles.length > 0 && (!Array.isArray(nextProfiles) || nextProfiles.length === 0)) {
     details.push('compatibility.hostProfiles:unrestricted');
   }
-  const ALL_SURFACES = ['desktop', 'remote-web'];
+  const ALL_SURFACES = [HOST_SURFACES.DESKTOP, HOST_SURFACES.REMOTE_WEB];
   const curSurfaces = Array.isArray(curCompat.surfaces) && curCompat.surfaces.length > 0 ? curCompat.surfaces : ALL_SURFACES;
   const nextSurfaces = Array.isArray(nextCompat.surfaces) && nextCompat.surfaces.length > 0 ? nextCompat.surfaces : ALL_SURFACES;
   collectAddedEntries(curSurfaces, nextSurfaces, 'compatibility.surfaces', details);
@@ -1614,9 +1645,13 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
 
   const curUpdate = cur.update && typeof cur.update === 'object' ? cur.update : {};
   const nextUpdate = next.update && typeof next.update === 'object' ? next.update : {};
-  const curChannel = curUpdate.channel === 'prerelease' ? 'prerelease' : 'stable';
-  const nextChannel = nextUpdate.channel === 'prerelease' ? 'prerelease' : 'stable';
-  if (curChannel !== 'prerelease' && nextChannel === 'prerelease') details.push('update.channel:prerelease');
+  const curChannel =
+    curUpdate.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE;
+  const nextChannel =
+    nextUpdate.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE;
+  if (curChannel !== UPDATE_CHANNELS.PRERELEASE && nextChannel === UPDATE_CHANNELS.PRERELEASE) {
+    details.push('update.channel:prerelease');
+  }
 
   collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, details);
   collectServiceExpansions(curPerms, nextPerms, details);
@@ -1631,7 +1666,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
@@ -1730,7 +1765,9 @@ async function installAddonFromGitHub({
   const hasPublishedChecksums = Boolean(releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0);
   let archiveBuffer = null;
   let archiveSha256 = null;
-  let verifiedTier = resolvedRefInfo.isRelease ? 'trusted-release-tag' : 'branch-tarball';
+  let verifiedTier = resolvedRefInfo.isRelease
+    ? ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG
+    : ASSET_VERIFICATION_TIERS.BRANCH_TARBALL;
 
   if (archiveAsset) {
     const assetArchiveRes = await fetchBufferFn(archiveAsset.browser_download_url);
@@ -1750,9 +1787,11 @@ async function installAddonFromGitHub({
     archiveBuffer = assetArchiveRes.buffer;
     archiveSha256 = integrityRes.sha256;
     if (integrityRes.verifiedByChecksums) {
-      verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
+      verifiedTier = releaseVerify.signatureVerified
+        ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
+        : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
     } else if (integrityRes.verifiedByDigest) {
-      verifiedTier = 'release-digest-verified';
+      verifiedTier = ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
     }
   } else {
     const codeloadCandidates = [`${parsed.repo}-${resolvedRef}.tar.gz`, `${resolvedRef}.tar.gz`];
@@ -1777,7 +1816,9 @@ async function installAddonFromGitHub({
         return { ok: false, reason: integrityRes.reason };
       }
       archiveSha256 = integrityRes.sha256;
-      verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
+      verifiedTier = releaseVerify.signatureVerified
+        ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
+        : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
     } else {
       archiveSha256 = sha256Hex(archiveRes.buffer);
     }
@@ -1944,10 +1985,18 @@ async function installAddonFromGitHub({
             if (!rendererAssetIntegrity.ok) {
               return { ok: false, reason: rendererAssetIntegrity.reason, pluginId };
             }
-            if (rendererAssetIntegrity.verifiedByDigest && verifiedTier === 'trusted-release-tag') {
-              verifiedTier = 'release-digest-verified';
-            } else if (rendererAssetIntegrity.verifiedByChecksums && verifiedTier === 'trusted-release-tag') {
-              verifiedTier = releaseVerify.signatureVerified ? 'ed25519-signed' : 'release-checksum-verified';
+            if (
+              rendererAssetIntegrity.verifiedByDigest &&
+              verifiedTier === ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG
+            ) {
+              verifiedTier = ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
+            } else if (
+              rendererAssetIntegrity.verifiedByChecksums &&
+              verifiedTier === ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG
+            ) {
+              verifiedTier = releaseVerify.signatureVerified
+                ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
+                : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
             }
             fs.mkdirSync(path.dirname(targetRendererPath), { recursive: true });
             assertPathTreeNoSymlink(extractDir, targetRendererPath);

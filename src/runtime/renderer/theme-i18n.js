@@ -8,8 +8,11 @@
  * - Zero vendor literals, zero Node built-ins.
  */
 
+const { THEME_MODES } = require('../../core/domain-enums');
+
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = Object.hasOwn || Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _DateNow = Date.now;
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
@@ -84,7 +87,7 @@ function detectModeFromComputedBackground(doc, win) {
       const rgb = parseOpaqueRgb(style && style.backgroundColor);
       if (rgb) {
         const luminance = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
-        return luminance < 128 ? 'dark' : 'light';
+        return luminance < 128 ? THEME_MODES.DARK : THEME_MODES.LIGHT;
       }
     } catch (_e) {}
   }
@@ -135,9 +138,9 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-border-strong': 'rgba(15, 23, 42, 0.2)',
   '--ag-text': '#0f172a',
   '--ag-text-muted': '#475569',
-  '--ag-accent': '#0284c7',
+  '--ag-accent': '#0369a1',
   '--ag-accent-fg': '#ffffff',
-  '--ag-accent-subtle': 'rgba(2, 132, 199, 0.12)',
+  '--ag-accent-subtle': 'rgba(3, 105, 161, 0.12)',
   '--ag-primary': '#2563eb',
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
@@ -146,33 +149,33 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-scrollbar-thumb-hover': 'rgba(100, 116, 139, 0.5)',
   '--ag-danger': '#dc2626',
   '--ag-danger-subtle': 'rgba(220, 38, 38, 0.1)',
-  '--ag-success': '#16a34a',
-  '--ag-success-subtle': 'rgba(22, 163, 74, 0.1)',
-  '--ag-warning': '#d97706',
-  '--ag-warning-subtle': 'rgba(217, 119, 6, 0.1)',
+  '--ag-success': '#15803d',
+  '--ag-success-subtle': 'rgba(21, 128, 61, 0.1)',
+  '--ag-warning': '#b45309',
+  '--ag-warning-subtle': 'rgba(180, 83, 9, 0.1)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 16px 40px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06)',
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
 });
 
 function buildTokenCssRaw(mode) {
-  const isLight = mode === 'light';
+  const isLight = mode === THEME_MODES.LIGHT;
   const tokens = isLight ? LIGHT_TOKENS : DARK_TOKENS;
   const keys = _ObjectKeys(tokens);
-  const lines = [`  color-scheme: ${isLight ? 'light' : 'dark'};`];
+  const lines = [`  color-scheme: ${isLight ? THEME_MODES.LIGHT : THEME_MODES.DARK};`];
   for (let i = 0; i < keys.length; i += 1) {
     lines[lines.length] = `  ${keys[i]}: ${tokens[keys[i]]};`;
   }
   return `:host {\n${lines.join('\n')}\n}`;
 }
 
-const DARK_TOKEN_CSS = buildTokenCssRaw('dark');
-const LIGHT_TOKEN_CSS = buildTokenCssRaw('light');
-const DARK_SNAPSHOT = _ObjectFreeze({ mode: 'dark', tokens: DARK_TOKENS });
-const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: 'light', tokens: LIGHT_TOKENS });
+const DARK_TOKEN_CSS = buildTokenCssRaw(THEME_MODES.DARK);
+const LIGHT_TOKEN_CSS = buildTokenCssRaw(THEME_MODES.LIGHT);
+const DARK_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.DARK, tokens: DARK_TOKENS });
+const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.LIGHT, tokens: LIGHT_TOKENS });
 
 function buildTokenCss(mode) {
-  return mode === 'light' ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
+  return mode === THEME_MODES.LIGHT ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
 function createThemeAndI18n(doc, win, opts = {}) {
@@ -207,10 +210,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
         docEl && typeof docEl.getAttribute === 'function'
           ? String(docEl.getAttribute('data-theme') || docEl.getAttribute('data-color-scheme') || '').toLowerCase()
           : '';
-      if (explicit === 'light' || explicit === 'dark') return explicit;
+      if (explicit === THEME_MODES.LIGHT || explicit === THEME_MODES.DARK) return explicit;
       if (docEl && docEl.className && typeof docEl.className === 'string') {
-        if (/\blight\b/i.test(docEl.className) && !/\bdark\b/i.test(docEl.className)) return 'light';
-        if (/\bdark\b/i.test(docEl.className)) return 'dark';
+        if (/\blight\b/i.test(docEl.className) && !/\bdark\b/i.test(docEl.className)) return THEME_MODES.LIGHT;
+        if (/\bdark\b/i.test(docEl.className)) return THEME_MODES.DARK;
       }
       const now = _DateNow();
       let bgMode;
@@ -225,10 +228,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
       if (bgMode) return bgMode;
       if (win && typeof win.matchMedia === 'function') {
         const mq = win.matchMedia('(prefers-color-scheme: light)');
-        if (mq && mq.matches) return 'light';
+        if (mq && mq.matches) return THEME_MODES.LIGHT;
       }
     } catch (_e) {}
-    return 'dark';
+    return THEME_MODES.DARK;
   }
 
   let currentMode = detectMode();
@@ -368,7 +371,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
     }
     if (vars && typeof vars === 'object') {
       template = template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, k) => {
-        if (Object.prototype.hasOwnProperty.call(vars, k) && vars[k] !== undefined && vars[k] !== null) {
+        if (_ObjectHasOwn(vars, k) && vars[k] !== undefined && vars[k] !== null) {
           return String(vars[k]);
         }
         return '';
@@ -410,10 +413,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
         (safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
       const enDict = safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
       const tpl =
-        (langDict && Object.prototype.hasOwnProperty.call(langDict, k) && typeof langDict[k] === 'string'
+        (langDict && _ObjectHasOwn(langDict, k) && typeof langDict[k] === 'string'
           ? langDict[k]
           : null) ||
-        (enDict && Object.prototype.hasOwnProperty.call(enDict, k) && typeof enDict[k] === 'string'
+        (enDict && _ObjectHasOwn(enDict, k) && typeof enDict[k] === 'string'
           ? enDict[k]
           : k);
       return translate(tpl, params);

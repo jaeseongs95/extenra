@@ -169,9 +169,13 @@ function makeIoFailure(payload) {
     }
   }
   defineSafeIoProp(out, 'ok', false);
+  const rawOwnDiag =
+    payload && typeof payload === 'object' && _ObjectHasOwn(payload, 'diagnostic')
+      ? payload.diagnostic
+      : null;
   const diag =
-    payload && payload.diagnostic && typeof payload.diagnostic === 'object'
-      ? deepFreezeDiagnostic(payload.diagnostic)
+    rawOwnDiag && typeof rawOwnDiag === 'object'
+      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: out.reason || 'ERR_UNKNOWN' }))
       : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: out.reason }));
   defineSafeIoProp(out, 'diagnostic', diag);
   shadowThenableOnResolvedValue(out);
@@ -182,7 +186,7 @@ function normalizeIoResult(res, fallbackReason) {
   if (!res || typeof res !== 'object') {
     return makeIoFailure({ ok: false, reason: fallbackReason });
   }
-  if (res.ok === false) {
+  if (_ObjectHasOwn(res, 'ok') && res.ok === false) {
     return makeIoFailure(res);
   }
   return res;

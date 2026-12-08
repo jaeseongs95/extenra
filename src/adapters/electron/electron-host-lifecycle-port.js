@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * Electron implementation of `HostLifecyclePort` (ISP / DIP / SRP — v2.0.0).
+ * Electron implementation of `HostLifecyclePort` (ISP / DIP / SRP).
  *
  * - Uses internal `AsarPatchTransport` (the ONLY production boot transport for packaged apps).
  * - Immutable content-addressed runtime staging (`${RUNTIME_DIR}/${buildSha8}/`) +
  *   single-file atomic swap of `addon-host-loader.js` shim (`writeAtomicSync`).
  * - Full compensation rollback on ASAR failure (restores prior shim + removes staged immutable dir).
- * - Default `strictTrustPolicy = true` (D-R4-7).
+ * - Default `strictTrustPolicy = true`.
  */
 
 const fs = require('node:fs');
@@ -24,6 +24,7 @@ const {
   writeAtomicSync,
 } = require('../fs-lock-atomic');
 const { createAsarPatchTransport } = require('./asar-patch-transport');
+const { ASAR_PATCH_STATUSES } = require('./asar-patcher');
 const { buildHostLoaderScriptSource } = require('./host-loader-builder');
 const {
   resolveExternalNodeExecutable,
@@ -32,6 +33,7 @@ const {
   launchHostWithReconcile,
 } = require('./update-reconciler');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
+const { lstatSafeNoFollow } = require('../../runtime/main/fs-safety');
 
 const DIST_RUNTIME_DIR = path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime');
 const DEFAULT_CLI_ENTRY_PATH = path.resolve(__dirname, '..', '..', '..', 'bin', 'addon-host.js');
@@ -49,15 +51,14 @@ function writeHostCliMetaIfAvailable(hostDataDir, cliEntryPath, paths = null, as
   }
   try {
     const resolvedCli = path.resolve(cliEntryPath);
-    if (!fs.existsSync(resolvedCli) || !fs.statSync(resolvedCli).isFile()) {
+    const cliStat = lstatSafeNoFollow(resolvedCli);
+    if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile()) {
       return null;
     }
     const metaPath = path.join(hostDataDir, HOST_CLI_META_FILENAME);
-    if (fs.existsSync(metaPath)) {
-      const lstat = fs.lstatSync(metaPath);
-      if (lstat.isSymbolicLink() || !lstat.isFile()) {
-        return null;
-      }
+    const metaStat = lstatSafeNoFollow(metaPath);
+    if (metaStat && (metaStat.isSymbolicLink() || !metaStat.isFile())) {
+      return null;
     }
     const appExecutablePath = paths && typeof paths.APP_EXECUTABLE_PATH === 'string' ? paths.APP_EXECUTABLE_PATH : null;
     const asarPath = paths && typeof paths.ASAR_PATH === 'string' ? paths.ASAR_PATH : null;
@@ -106,10 +107,11 @@ function copyDirRecursive(srcDir, dstDir) {
 
 function readDistRuntimeBuildInfo(distRuntimeDir = DIST_RUNTIME_DIR) {
   const manifestPath = path.join(distRuntimeDir, 'build-manifest.json');
-  if (!fs.existsSync(manifestPath)) {
-    return null;
-  }
   try {
+    const manStat = lstatSafeNoFollow(manifestPath);
+    if (!manStat || manStat.isSymbolicLink() || !manStat.isFile()) {
+      return null;
+    }
     const data = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     if (data && typeof data.buildSha8 === 'string' && /^[a-f0-9]{8}$/.test(data.buildSha8)) {
       return { distRuntimeDir, buildSha8: data.buildSha8, manifest: data };
@@ -119,7 +121,13 @@ function readDistRuntimeBuildInfo(distRuntimeDir = DIST_RUNTIME_DIR) {
 }
 
 function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
-  if (!runtimeDir || !fs.existsSync(runtimeDir)) {
+  let dirStat = null;
+  try {
+    dirStat = runtimeDir ? lstatSafeNoFollow(runtimeDir) : null;
+  } catch (_err) {
+    dirStat = null;
+  }
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: 'ERR_STAGED_RUNTIME_MISSING' };
   }
   const info = readDistRuntimeBuildInfo(runtimeDir);
@@ -132,7 +140,8 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
   for (const rel of REQUIRED_RUNTIME_FILES) {
     const full = path.join(runtimeDir, ...rel.split('/'));
     try {
-      if (!fs.statSync(full).isFile()) {
+      const fileStat = lstatSafeNoFollow(full);
+      if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) {
         return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
       }
     } catch (_err) {
@@ -143,13 +152,28 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
 }
 
 function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
-  if (!loaderScriptPath || !fs.existsSync(loaderScriptPath)) {
+  let loaderStat = null;
+  try {
+    loaderStat = loaderScriptPath ? lstatSafeNoFollow(loaderScriptPath) : null;
+  } catch (_err) {
+    loaderStat = null;
+  }
+  if (!loaderStat) {
     return {
       loaderScriptPresent: false,
       installedBuildSha8: null,
       stagedRuntimeDir: null,
       stagedRuntimePresent: false,
       stagedRuntimeReason: 'ERR_LOADER_SCRIPT_MISSING',
+    };
+  }
+  if (loaderStat.isSymbolicLink() || !loaderStat.isFile()) {
+    return {
+      loaderScriptPresent: false,
+      installedBuildSha8: null,
+      stagedRuntimeDir: null,
+      stagedRuntimePresent: false,
+      stagedRuntimeReason: 'ERR_LOADER_SCRIPT_UNREADABLE',
     };
   }
   let src = '';
@@ -165,7 +189,7 @@ function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
     };
   }
   const shaMatch =
-    src.match(/"buildSha8"\s*:\s*"([a-f0-9]{8})"/) || src.match(/,\s*build\s+([a-f0-9]{8})\)/);
+    src.match(/(?:["']?buildSha8["']?)\s*:\s*["']([a-f0-9]{8})["']/) || src.match(/,\s*build\s+([a-f0-9]{8})\)/);
   const installedBuildSha8 = shaMatch ? shaMatch[1] : null;
   const loaderDir = path.dirname(loaderScriptPath);
   let stagedRuntimeDir = null;
@@ -250,7 +274,7 @@ function createElectronHostLifecyclePort({
     if (!lockRes.ok) {
       return {
         ok: false,
-        status: 'FAILED',
+        status: ASAR_PATCH_STATUSES.FAILED,
         phase: 'LOADER_LOCK_FAILED',
         reason: lockRes.code,
         error: lockRes.error,
@@ -258,7 +282,18 @@ function createElectronHostLifecyclePort({
       };
     }
 
-    const hadPrevLoader = fs.existsSync(paths.LOADER_SCRIPT_PATH);
+    const prevLoaderStat = lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH);
+    if (prevLoaderStat && (prevLoaderStat.isSymbolicLink() || !prevLoaderStat.isFile())) {
+      releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+      return {
+        ok: false,
+        status: ASAR_PATCH_STATUSES.FAILED,
+        phase: 'LOADER_UNSAFE_SYMLINK',
+        reason: 'ERR_LOADER_SYMLINK_FORBIDDEN',
+        loaderScriptPath: paths.LOADER_SCRIPT_PATH,
+      };
+    }
+    const hadPrevLoader = Boolean(prevLoaderStat);
     let prevLoaderContent = null;
     let loaderStaged = false;
     let stagedRuntimeDir = null;
@@ -270,14 +305,14 @@ function createElectronHostLifecyclePort({
         try {
           if (hadPrevLoader && prevLoaderContent !== null) {
             writeAtomicSync(paths.LOADER_SCRIPT_PATH, prevLoaderContent);
-          } else if (fs.existsSync(paths.LOADER_SCRIPT_PATH)) {
+          } else if (lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH)) {
             fs.unlinkSync(paths.LOADER_SCRIPT_PATH);
           }
         } catch (_compErr) {
           ok = false;
         }
       }
-      if (createdNewRuntimeDir && stagedRuntimeDir && fs.existsSync(stagedRuntimeDir)) {
+      if (createdNewRuntimeDir && stagedRuntimeDir && lstatSafeNoFollow(stagedRuntimeDir)) {
         try {
           fs.rmSync(stagedRuntimeDir, { recursive: true, force: true });
         } catch (_rmErr) {
@@ -292,7 +327,7 @@ function createElectronHostLifecyclePort({
         prevLoaderContent = fs.readFileSync(paths.LOADER_SCRIPT_PATH, 'utf8');
       }
 
-      // O-2: Fail closed when dist/runtime build-manifest.json or required files are missing (never embed 'dev' repo path)
+      // Fail closed when dist/runtime build-manifest.json or required files are missing (never embed 'dev' repo path)
       const buildInfo = readDistRuntimeBuildInfo(distRuntimeDir);
       const sourceIntegrity = buildInfo
         ? verifyStagedRuntimeIntegrity(buildInfo.distRuntimeDir, buildInfo.buildSha8)
@@ -300,7 +335,7 @@ function createElectronHostLifecyclePort({
       if (!buildInfo || !sourceIntegrity.ok) {
         return {
           ok: false,
-          status: 'FAILED',
+          status: ASAR_PATCH_STATUSES.FAILED,
           phase: 'DIST_RUNTIME_MISSING',
           reason: 'ERR_DIST_RUNTIME_MISSING',
           error: `Missing or invalid dist/runtime bundle in ${distRuntimeDir} (${sourceIntegrity.reason})`,
@@ -319,7 +354,7 @@ function createElectronHostLifecyclePort({
           let displacedCorruptDir = null;
           try {
             copyDirRecursive(buildInfo.distRuntimeDir, tmpStage);
-            if (fs.existsSync(stagedRuntimeDir)) {
+            if (lstatSafeNoFollow(stagedRuntimeDir)) {
               displacedCorruptDir = `${stagedRuntimeDir}.corrupt-${process.pid}-${Date.now()}`;
               fs.renameSync(stagedRuntimeDir, displacedCorruptDir);
             }
@@ -334,14 +369,14 @@ function createElectronHostLifecyclePort({
             try {
               fs.rmSync(tmpStage, { recursive: true, force: true });
             } catch (_e) {}
-            if (displacedCorruptDir && fs.existsSync(displacedCorruptDir) && !fs.existsSync(stagedRuntimeDir)) {
+            if (displacedCorruptDir && lstatSafeNoFollow(displacedCorruptDir) && !lstatSafeNoFollow(stagedRuntimeDir)) {
               try {
                 fs.renameSync(displacedCorruptDir, stagedRuntimeDir);
               } catch (_restoreErr) {}
             }
             return {
               ok: false,
-              status: 'FAILED',
+              status: ASAR_PATCH_STATUSES.FAILED,
               phase: 'RUNTIME_STAGE_FAILED',
               reason: 'ERR_RUNTIME_STAGE_FAILED',
               error: stageErr && stageErr.message ? stageErr.message : String(stageErr),
@@ -369,7 +404,7 @@ function createElectronHostLifecyclePort({
         compensateStaged();
         return {
           ok: false,
-          status: 'FAILED',
+          status: ASAR_PATCH_STATUSES.FAILED,
           phase: 'LOADER_STAGE_FAILED',
           reason: 'ERR_LOADER_WRITE_FAILED',
           error: err && err.message ? err.message : String(err),
@@ -387,7 +422,7 @@ function createElectronHostLifecyclePort({
         const compensated = compensateStaged();
         return {
           ok: false,
-          status: 'FAILED',
+          status: ASAR_PATCH_STATUSES.FAILED,
           phase: 'ASAR_PATCH_THREW',
           compensated,
           error: err && err.message ? err.message : String(err),
@@ -396,16 +431,16 @@ function createElectronHostLifecyclePort({
       }
 
       const asarOk =
-        asar.status === 'INSTALLED' ||
-        asar.status === 'UPGRADED' ||
-        asar.status === 'ALREADY_INSTALLED' ||
-        asar.status === 'SKIPPED_NO_ASAR';
+        asar.status === ASAR_PATCH_STATUSES.INSTALLED ||
+        asar.status === ASAR_PATCH_STATUSES.UPGRADED ||
+        asar.status === ASAR_PATCH_STATUSES.ALREADY_INSTALLED ||
+        asar.status === ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR;
 
       if (!asarOk) {
         const compensated = compensateStaged();
         return {
           ok: false,
-          status: 'FAILED',
+          status: ASAR_PATCH_STATUSES.FAILED,
           phase: 'ASAR_PATCH_FAILED',
           compensated,
           loaderScriptPath: paths.LOADER_SCRIPT_PATH,
@@ -416,11 +451,11 @@ function createElectronHostLifecyclePort({
       writeHostCliMetaIfAvailable(paths.HOST_DATA_DIR, cliEntryPath, paths, asar);
 
       const status =
-        asar.status === 'SKIPPED_NO_ASAR'
-          ? 'SKIPPED_NO_ASAR'
-          : asar.status === 'UPGRADED'
-            ? 'UPGRADED'
-            : 'INSTALLED';
+        asar.status === ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR
+          ? ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR
+          : asar.status === ASAR_PATCH_STATUSES.UPGRADED
+            ? ASAR_PATCH_STATUSES.UPGRADED
+            : ASAR_PATCH_STATUSES.INSTALLED;
       return {
         ok: true,
         status,
@@ -549,9 +584,9 @@ function createElectronHostLifecyclePort({
       const { activeProfile, paths } = ctx;
       const out = activeTransport.rollback(paths, activeProfile, { force: Boolean(force) });
       const ok =
-        out.status === 'ROLLED_BACK' ||
-        out.status === 'ALREADY_UNPATCHED' ||
-        out.status === 'SKIPPED_NO_ASAR';
+        out.status === ASAR_PATCH_STATUSES.ROLLED_BACK ||
+        out.status === ASAR_PATCH_STATUSES.ALREADY_UNPATCHED ||
+        out.status === ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR;
       return { ok, ...out };
     },
 

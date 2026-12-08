@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * Electron ASAR Single-Owner Patcher, Integrity Verifier, V1->V2 Upgrader,
+ * Electron ASAR Single-Owner Patcher, Integrity Verifier, Upgrader,
  * External Backup Manager (N=3 pinned-active pruning), Rollback, and Legacy Conflict Doctor.
  *
  * Uses official `@electron/asar`, `acorn`, and `proper-lockfile`.
  * Strictly vendor-independent: all paths, anchors, and markers come from the injected `HostProfile`.
  * Strict exact-size invariant ONLY (outBuf.length === archive.buf.length).
- * Fail-fast on Windows EBUSY/EPERM (ERR_TARGET_LOCKED_APP_RUNNING — Option B-Clean).
+ * Fail-fast on Windows EBUSY/EPERM (ERR_TARGET_LOCKED_APP_RUNNING).
  */
 
 const fs = require('node:fs');
@@ -23,8 +23,43 @@ const {
   writeAtomicSync,
 } = require('../fs-lock-atomic');
 const { assertValidElectronHostProfile } = require('./electron-host-profile-port');
+const { lstatSafeNoFollow } = require('../../runtime/main/fs-safety');
 
 const DEFAULT_BACKUP_RETENTION = 3;
+
+const ASAR_PATCH_STATUSES = Object.freeze({
+  INSTALLED: 'INSTALLED',
+  UPGRADED: 'UPGRADED',
+  ALREADY_INSTALLED: 'ALREADY_INSTALLED',
+  SKIPPED_NO_ASAR: 'SKIPPED_NO_ASAR',
+  ROLLED_BACK: 'ROLLED_BACK',
+  ALREADY_UNPATCHED: 'ALREADY_UNPATCHED',
+  FAILED: 'FAILED',
+  NO_ASAR: 'NO_ASAR',
+  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
+  NEEDS_UPGRADE: 'NEEDS_UPGRADE',
+  UNPATCHED: 'UNPATCHED',
+});
+
+function isRegularFileNoFollow(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  try {
+    const st = lstatSafeNoFollow(filePath);
+    return Boolean(st && !st.isSymbolicLink() && st.isFile());
+  } catch (_err) {
+    return false;
+  }
+}
+
+function isRegularDirNoFollow(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string') return false;
+  try {
+    const st = lstatSafeNoFollow(dirPath);
+    return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
+  } catch (_err) {
+    return false;
+  }
+}
 
 function sha256Hex(buf) {
   return crypto.hash('sha256', buf, 'hex');
@@ -57,7 +92,7 @@ function getBackupIndexPath(backupsDir) {
 
 function readBackupIndex(backupsDir) {
   const idxPath = getBackupIndexPath(backupsDir);
-  if (!fs.existsSync(idxPath)) {
+  if (!isRegularFileNoFollow(idxPath)) {
     return {
       schemaVersion: 1,
       activeOrigSha256: null,
@@ -102,7 +137,7 @@ function getVersionedBackupPath(backupsDir, safeVer, sha256) {
 }
 
 function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) {
-  if (!fs.existsSync(backupsDir)) return;
+  if (!isRegularDirNoFollow(backupsDir)) return;
   const protectedShas = new Set(indexObj.pinnedShas || []);
   if (indexObj.activeOrigSha256) protectedShas.add(indexObj.activeOrigSha256);
 
@@ -114,8 +149,10 @@ function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) 
     let sha = null;
     let mtimeMs = 0;
     try {
-      mtimeMs = fs.statSync(origPath).mtimeMs;
-      if (fs.existsSync(metaPath)) {
+      const origStat = lstatSafeNoFollow(origPath);
+      if (!origStat || origStat.isSymbolicLink() || !origStat.isFile()) continue;
+      mtimeMs = origStat.mtimeMs;
+      if (isRegularFileNoFollow(metaPath)) {
         const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
         if (meta && typeof meta.sha256 === 'string') sha = meta.sha256;
       }
@@ -137,8 +174,10 @@ function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) 
       continue;
     }
     try {
-      if (fs.existsSync(item.origPath)) fs.unlinkSync(item.origPath);
-      if (fs.existsSync(item.metaPath)) fs.unlinkSync(item.metaPath);
+      const stOrig = lstatSafeNoFollow(item.origPath);
+      if (stOrig && !stOrig.isSymbolicLink() && stOrig.isFile()) fs.unlinkSync(item.origPath);
+      const stMeta = lstatSafeNoFollow(item.metaPath);
+      if (stMeta && !stMeta.isSymbolicLink() && stMeta.isFile()) fs.unlinkSync(item.metaPath);
     } catch (_e) {}
   }
 }
@@ -235,7 +274,7 @@ function isPureUnpatchedArchive(archive, profile) {
 function isAsarHostInstalled(asarPath, profile) {
   assertValidElectronHostProfile(profile);
   try {
-    if (!asarPath || !fs.existsSync(asarPath)) return false;
+    if (!isRegularFileNoFollow(asarPath)) return false;
     const archive = readAsarArchive(asarPath);
     return detectArchiveMarkers(archive, profile).hostInstalled;
   } catch (_err) {
@@ -380,7 +419,7 @@ function transformExactSize(origBuf, targetStr, replacementStr, marker) {
 
 function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) {
   assertValidElectronHostProfile(profile);
-  if (!backupPath || !fs.existsSync(backupPath)) return { ok: false, status: 'ERR_ORIG_MISSING' };
+  if (!isRegularFileNoFollow(backupPath)) return { ok: false, status: 'ERR_ORIG_MISSING' };
   let archive;
   try {
     archive = readAsarArchive(backupPath);
@@ -397,7 +436,7 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) 
     return { ok: false, status: 'ERR_ORIG_INTEGRITY_MISMATCH' };
   }
   const actualHash = sha256Hex(archive.buf);
-  if (!metaPath || !fs.existsSync(metaPath)) {
+  if (!isRegularFileNoFollow(metaPath)) {
     return { ok: false, status: 'ERR_ORIG_META_MISSING' };
   }
   let parsedMeta = null;
@@ -432,17 +471,17 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
   const index = readBackupIndex(backupsDir);
   const candidates = [];
 
-  // SEC-06: Confine index.activeBackupPath strictly inside backupsDir before touching it
+  // Confine index.activeBackupPath strictly inside backupsDir before touching it
   if (
     index.activeBackupPath &&
     isPathConfinedToDir(backupsDir, index.activeBackupPath) &&
-    fs.existsSync(index.activeBackupPath) &&
+    isRegularFileNoFollow(index.activeBackupPath) &&
     (!index.activeVersion || index.activeVersion === safeVer)
   ) {
     candidates.push({ backupPath: index.activeBackupPath, metaPath: `${index.activeBackupPath}.json`, source: 'index' });
   }
 
-  if (fs.existsSync(backupsDir)) {
+  if (isRegularDirNoFollow(backupsDir)) {
     const prefix = `app.asar.v${safeVer}.`;
     for (const name of fs.readdirSync(backupsDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
       if (!name.startsWith(prefix) || !name.endsWith('.orig')) continue;
@@ -456,7 +495,7 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
 
   // Prefer candidate whose metadata matches currentSha256 (either as patchedSha256 or orig sha256)
   for (const c of candidates) {
-    if (!fs.existsSync(c.metaPath)) continue;
+    if (!isRegularFileNoFollow(c.metaPath)) continue;
     try {
       const m = JSON.parse(fs.readFileSync(c.metaPath, 'utf8'));
       if (preferPatchedMatch && m.patchedSha256 && m.patchedSha256 === currentSha256) return c;
@@ -536,8 +575,12 @@ function rebuildArchiveExactSize(archive, profile) {
 
 function installAsarAddonHost(paths, profile) {
   assertValidElectronHostProfile(profile);
-  if (!fs.existsSync(paths.ASAR_PATH)) {
-    return { status: 'SKIPPED_NO_ASAR' };
+  const asarStat = paths && paths.ASAR_PATH ? lstatSafeNoFollow(paths.ASAR_PATH) : null;
+  if (!asarStat) {
+    return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
+  }
+  if (asarStat.isSymbolicLink() || !asarStat.isFile()) {
+    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
   }
   const lockRes = acquireExclusiveLockDetailed(paths.ASAR_LOCK_PATH, 60000);
   if (!lockRes.ok) return { status: lockRes.code, error: lockRes.error, fsCode: lockRes.fsCode };
@@ -549,7 +592,7 @@ function installAsarAddonHost(paths, profile) {
     const curMarkers = detectArchiveMarkers(archive, profile);
 
     if (curMarkers.hostInstalled) {
-      return { status: 'ALREADY_INSTALLED', appVersion: archive.appVersion, sha256: currentSha256 };
+      return { status: ASAR_PATCH_STATUSES.ALREADY_INSTALLED, appVersion: archive.appVersion, sha256: currentSha256 };
     }
     if (curMarkers.legacyMarkers.length > 0) {
       return {
@@ -577,7 +620,7 @@ function installAsarAddonHost(paths, profile) {
         return { status: check.status, appVersion: archive.appVersion };
       }
 
-      // P0 Build-Hash Identity Guard: NEVER overwrite a newer pure build of the same appVersion with an older .orig backup!
+      // Build-Hash Identity Guard: NEVER overwrite a newer pure build of the same appVersion with an older .orig backup!
       if (currentIsPure && currentSha256 !== check.sha256) {
         if (!paths.ALLOW_REFRESH_ORIG) {
           return {
@@ -610,7 +653,7 @@ function installAsarAddonHost(paths, profile) {
           nextBuf: archive.buf,
         };
       } else {
-        // Use verified .orig (migrating legacy resources/*.orig into BACKUPS_DIR if needed!)
+        // Use verified .orig backup strictly within BACKUPS_DIR
         archive = check.archive;
         backupPath = getVersionedBackupPath(backupsDir, safeVer, check.sha256);
         metaPath = `${backupPath}.json`;
@@ -663,7 +706,7 @@ function installAsarAddonHost(paths, profile) {
 
     fs.mkdirSync(backupsDir, { recursive: true });
     if (pendingOrigCommit) {
-      if (pendingOrigCommit.archivedPrevPath && !fs.existsSync(pendingOrigCommit.archivedPrevPath)) {
+      if (pendingOrigCommit.archivedPrevPath && !lstatSafeNoFollow(pendingOrigCommit.archivedPrevPath)) {
         writeAtomicSync(pendingOrigCommit.archivedPrevPath, pendingOrigCommit.prevBuf, { isBinary: true });
         writeAtomicSync(
           pendingOrigCommit.archivedPrevMetaPath,
@@ -705,7 +748,10 @@ function installAsarAddonHost(paths, profile) {
     pruneBackups(backupsDir, nextIndex, paths.BACKUP_RETENTION || DEFAULT_BACKUP_RETENTION);
 
     return {
-      status: curMarkers.priorHostMarkersInstalled.length > 0 ? 'UPGRADED' : 'INSTALLED',
+      status:
+        curMarkers.priorHostMarkersInstalled.length > 0
+          ? ASAR_PATCH_STATUSES.UPGRADED
+          : ASAR_PATCH_STATUSES.INSTALLED,
       upgradedFrom: curMarkers.priorHostMarkersInstalled,
       patchMarker: profile.patchMarker,
       appVersion: archive.appVersion,
@@ -724,8 +770,12 @@ function upgradeAsarAddonHost(paths, profile) {
 
 function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
   assertValidElectronHostProfile(profile);
-  if (!fs.existsSync(paths.ASAR_PATH)) {
-    return { status: 'SKIPPED_NO_ASAR' };
+  const asarStat = paths && paths.ASAR_PATH ? lstatSafeNoFollow(paths.ASAR_PATH) : null;
+  if (!asarStat) {
+    return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
+  }
+  if (asarStat.isSymbolicLink() || !asarStat.isFile()) {
+    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
   }
 
   const addonsLockRes = paths.ADDONS_LOCK_PATH
@@ -740,7 +790,7 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
     return { status: lockRes.code, error: lockRes.error, fsCode: lockRes.fsCode };
   }
   try {
-    const remainingManifests = fs.existsSync(paths.ADDONS_DIR)
+    const remainingManifests = isRegularDirNoFollow(paths.ADDONS_DIR)
       ? fs.readdirSync(paths.ADDONS_DIR).filter((f) => f.endsWith('.json'))
       : [];
     if (remainingManifests.length > 0 && !force) {
@@ -752,7 +802,7 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
 
     const cur = readAsarArchive(paths.ASAR_PATH);
     if (isPureUnpatchedArchive(cur, profile)) {
-      return { status: 'ALREADY_UNPATCHED', appVersion: cur.appVersion };
+      return { status: ASAR_PATCH_STATUSES.ALREADY_UNPATCHED, appVersion: cur.appVersion };
     }
     const curMarkers = detectArchiveMarkers(cur, profile);
     const curSha256 = sha256Hex(cur.buf);
@@ -809,7 +859,7 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
     });
 
     return {
-      status: 'ROLLED_BACK',
+      status: ASAR_PATCH_STATUSES.ROLLED_BACK,
       appVersion: cur.appVersion,
       sha256: check.sha256,
       rolledBackAt,
@@ -822,10 +872,10 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
 
 function diagnoseAsarState(paths, profile) {
   assertValidElectronHostProfile(profile);
-  if (!fs.existsSync(paths.ASAR_PATH)) {
+  if (!isRegularFileNoFollow(paths && paths.ASAR_PATH)) {
     return {
       asarExists: false,
-      status: 'NO_ASAR',
+      status: ASAR_PATCH_STATUSES.NO_ASAR,
       legacyMarkers: [],
       priorHostMarkersInstalled: [],
       origBackupValid: false,
@@ -880,12 +930,12 @@ function diagnoseAsarState(paths, profile) {
     rolledBackAt: index.rolledBackAt || null,
     updatedUnpatched,
     status: updatedUnpatched
-      ? 'UPDATED_UNPATCHED'
+      ? ASAR_PATCH_STATUSES.UPDATED_UNPATCHED
       : needsUpgrade
-        ? 'NEEDS_UPGRADE'
+        ? ASAR_PATCH_STATUSES.NEEDS_UPGRADE
         : markers.hostInstalled
-          ? 'INSTALLED'
-          : 'UNPATCHED',
+          ? ASAR_PATCH_STATUSES.INSTALLED
+          : ASAR_PATCH_STATUSES.UNPATCHED,
     origBuildMismatch,
     patchedShaMismatch,
   };
@@ -893,6 +943,7 @@ function diagnoseAsarState(paths, profile) {
 
 module.exports = {
   DEFAULT_BACKUP_RETENTION,
+  ASAR_PATCH_STATUSES,
   sha256Hex,
   sanitizeVersionForFilename,
   resolveBackupsDir,

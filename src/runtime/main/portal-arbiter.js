@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Dual-Source Portal Arbiter (T-C, D-R4-4).
+ * Dual-Source Portal Arbiter.
  *
  * - Isolated behind `HostProfile.portalBridge` (`{ channel, allowDegradedLocal }`).
  * - Keyed strictly by `webContents.id` (NEVER calls `BrowserWindow.fromWebContents` which
