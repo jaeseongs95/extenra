@@ -9,6 +9,12 @@
  *   items, minItems, maxItems, uniqueItems, required, properties, additionalProperties, oneOf.
  */
 
+/**
+ * Checks whether plain object.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

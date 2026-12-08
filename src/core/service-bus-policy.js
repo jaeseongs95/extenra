@@ -48,12 +48,16 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 12;
 const MAX_PAYLOAD_NODES = 4096;
+const MAX_PROVIDED_SERVICES = 64;
+const MAX_CONSUMED_SERVICES = 128;
+const MAX_ALLOWED_CALLERS = 128;
 
 function defineSafeDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -117,7 +121,7 @@ function validateServiceName(pluginId, serviceName, opts) {
   if (typeof pluginId !== 'string' || !pluginId) {
     return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
   }
-  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.')) {
+  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.') || _RegExpExec(WINDOWS_DOS_DEVICE_RE, pluginId) !== null) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
   }
   if (
@@ -157,8 +161,8 @@ function validateServiceName(pluginId, serviceName, opts) {
 function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   if (typeof callerPluginId !== 'string' || !callerPluginId) return false;
   if (callerPluginId === providerPluginId) return true;
-  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0) {
-    return false; // Default-deny
+  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0 || allowedCallers.length > MAX_ALLOWED_CALLERS) {
+    return false; // Default-deny / fail-closed on oversized or sparse arrays
   }
   for (let i = 0; i < allowedCallers.length; i += 1) {
     if (!_ObjectHasOwn(allowedCallers, i)) continue;
@@ -269,47 +273,58 @@ function validateServicePermissions(pluginId, servicesPerm) {
   if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
     pushSafe(errors, 'permissions.services.provide must be an array');
   } else if (_ArrayIsArray(rawProvide)) {
-    for (let i = 0; i < rawProvide.length; i += 1) {
-      const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
-      if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
-        pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
-        continue;
-      }
-      const entryName = getOwn(entry, 'name');
-      const nameOpts = _ObjectCreate(null);
-      nameOpts.allowWellKnownHostServices = true;
-      const check = validateServiceName(pluginId, entryName, nameOpts);
-      if (!check.ok) {
-        pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
-        continue;
-      }
-      if (_SetHas(seenProvide, entryName)) {
-        pushSafe(errors, `Duplicate provided service "${entryName}"`);
-        continue;
-      }
-      _SetAdd(seenProvide, entryName);
-      const callersCopy = [];
-      const seenCallers = new _Set();
-      const rawCallers = getOwn(entry, 'allowedCallers');
-      if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
-        pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
-        continue;
-      }
-      if (_ArrayIsArray(rawCallers)) {
-        for (let j = 0; j < rawCallers.length; j += 1) {
-          const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
-          if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
-            pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
-          } else if (!_SetHas(seenCallers, caller)) {
-            _SetAdd(seenCallers, caller);
-            pushSafe(callersCopy, caller);
+    if (rawProvide.length > MAX_PROVIDED_SERVICES) {
+      pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawProvide.length; i += 1) {
+        const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
+        if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
+          pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
+          continue;
+        }
+        const entryName = getOwn(entry, 'name');
+        const nameOpts = _ObjectCreate(null);
+        nameOpts.allowWellKnownHostServices = true;
+        const check = validateServiceName(pluginId, entryName, nameOpts);
+        if (!check.ok) {
+          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          continue;
+        }
+        if (_SetHas(seenProvide, entryName)) {
+          pushSafe(errors, `Duplicate provided service "${entryName}"`);
+          continue;
+        }
+        _SetAdd(seenProvide, entryName);
+        const callersCopy = [];
+        const seenCallers = new _Set();
+        const rawCallers = getOwn(entry, 'allowedCallers');
+        if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
+          pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
+          continue;
+        }
+        if (_ArrayIsArray(rawCallers)) {
+          if (rawCallers.length > MAX_ALLOWED_CALLERS) {
+            pushSafe(
+              errors,
+              `permissions.services.provide[${i}].allowedCallers exceeds maximum entries (${MAX_ALLOWED_CALLERS})`
+            );
+            continue;
+          }
+          for (let j = 0; j < rawCallers.length; j += 1) {
+            const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
+            if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+            } else if (!_SetHas(seenCallers, caller)) {
+              _SetAdd(seenCallers, caller);
+              pushSafe(callersCopy, caller);
+            }
           }
         }
+        pushSafe(provide, {
+          name: entryName,
+          allowedCallers: callersCopy,
+        });
       }
-      pushSafe(provide, {
-        name: entryName,
-        allowedCallers: callersCopy,
-      });
     }
   }
 
@@ -319,13 +334,17 @@ function validateServicePermissions(pluginId, servicesPerm) {
   if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
     pushSafe(errors, 'permissions.services.consume must be an array');
   } else if (_ArrayIsArray(rawConsume)) {
-    for (let i = 0; i < rawConsume.length; i += 1) {
-      const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
-      if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-        pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
-      } else if (!_SetHas(seenConsume, name)) {
-        _SetAdd(seenConsume, name);
-        pushSafe(consume, name);
+    if (rawConsume.length > MAX_CONSUMED_SERVICES) {
+      pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawConsume.length; i += 1) {
+        const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
+        if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
+          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+        } else if (!_SetHas(seenConsume, name)) {
+          _SetAdd(seenConsume, name);
+          pushSafe(consume, name);
+        }
       }
     }
   }

@@ -241,14 +241,20 @@ function normalizeHostName(raw) {
   return s;
 }
 
-function isForbiddenHostMatch(host, forbiddenHosts = []) {
+const MAX_FORBIDDEN_HOSTS = 256;
+
+function isForbiddenHostMatch(host, forbiddenHosts) {
   if (!host) return true;
   if (host === 'localhost') return true;
   for (let i = 0; i < FORBIDDEN_INTERNAL_SUFFIXES.length; i += 1) {
     if (_StringEndsWith(host, FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
   }
   if (_ArrayIsArray(forbiddenHosts)) {
+    if (forbiddenHosts.length > MAX_FORBIDDEN_HOSTS) {
+      return true;
+    }
     for (let i = 0; i < forbiddenHosts.length; i += 1) {
+      if (!_ObjectHasOwn(forbiddenHosts, i)) continue;
       const f = normalizeHostName(forbiddenHosts[i]);
       if (!f) continue;
       if (host === f || _StringEndsWith(host, `.${f}`)) return true;

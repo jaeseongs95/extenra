@@ -204,10 +204,18 @@ function evaluateTrustDecision(
   };
 }
 
-module.exports = {
-  SHA256_HEX_RE,
+const trustPolicyPortExports = {
   TRUST_POLICY_PORT_METHODS,
   assertTrustPolicyPort,
   getPrivilegedRequirements,
   evaluateTrustDecision,
 };
+
+Object.defineProperty(trustPolicyPortExports, 'SHA256_HEX_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(SHA256_HEX_RE.source, SHA256_HEX_RE.flags);
+  },
+});
+
+module.exports = trustPolicyPortExports;

@@ -41,9 +41,9 @@ const cliFactory = require('./cli/main');
 // Lazy default CLI app factory (zero side effects or eager instantiation at module import time)
 let cachedDefaultCliApp = null;
 /**
- * Public adapter helper `getDefaultCliApp`.
+ * Lazily instantiates and caches the default Electron host CLI application controller.
  *
- * @returns {unknown}
+ * @returns {ReturnType<typeof cliFactory.createCliApp>}
  */
 function getDefaultCliApp() {
   if (!cachedDefaultCliApp) {
@@ -55,6 +55,104 @@ function getDefaultCliApp() {
     });
   }
   return cachedDefaultCliApp;
+}
+
+/**
+ * Loads and validates a host profile definition JSON file using the default CLI controller.
+ *
+ * @param {string} filePath
+ * @returns {Record<string, unknown>}
+ */
+function loadHostProfileFromFile(filePath) {
+  return getDefaultCliApp().loadHostProfileFromFile(filePath);
+}
+
+/**
+ * Resolves the active host profile and filesystem paths from CLI flags and environment variables.
+ *
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function resolveContext(flags, env) {
+  return getDefaultCliApp().resolveContext(flags, env);
+}
+
+/**
+ * Builds a structured installation, patch, and addon inventory status report for the target host.
+ *
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function buildStatusReport(flags, env) {
+  return getDefaultCliApp().buildStatusReport(flags, env);
+}
+
+/**
+ * Runs host diagnostic checks and returns a structured doctor report.
+ *
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function buildDoctorReport(flags, env) {
+  return getDefaultCliApp().buildDoctorReport(flags, env);
+}
+
+/**
+ * Validates an addon manifest JSON file on disk against `AddonManifest.v3` and host constraints.
+ *
+ * @param {string} manifestPath
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Record<string, unknown>}
+ */
+function validateAddonManifestFile(manifestPath, opts) {
+  return getDefaultCliApp().validateAddonManifestFile(manifestPath, opts);
+}
+
+/**
+ * Registers a validated addon manifest JSON file into the host addon registry directory.
+ *
+ * @param {string} manifestPath
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function registerAddonManifestFile(manifestPath, flags, env) {
+  return getDefaultCliApp().registerAddonManifestFile(manifestPath, flags, env);
+}
+
+/**
+ * Removes an addon manifest registration by plugin identifier from the host addon directory.
+ *
+ * @param {string} pluginId
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function unregisterAddonManifest(pluginId, flags, env) {
+  return getDefaultCliApp().unregisterAddonManifest(pluginId, flags, env);
+}
+
+/**
+ * Returns formatted CLI usage and command reference help text.
+ *
+ * @returns {string}
+ */
+function getHelpText() {
+  return getDefaultCliApp().getHelpText();
+}
+
+/**
+ * Executes the Extenra host CLI with the given command-line arguments and I/O streams.
+ *
+ * @param {string[]} [argv]
+ * @param {Record<string, unknown>} [io]
+ * @returns {Promise<number>}
+ */
+function runCli(argv, io) {
+  return getDefaultCliApp().runCli(argv, io);
 }
 
 // Deduplicate re-exported facade symbols so every public key has a single authoritative source module.
@@ -104,13 +202,13 @@ module.exports = {
   ...updateManager,
   ...cliFactory,
   getDefaultCliApp,
-  loadHostProfileFromFile: (...args) => getDefaultCliApp().loadHostProfileFromFile(...args),
-  resolveContext: (...args) => getDefaultCliApp().resolveContext(...args),
-  buildStatusReport: (...args) => getDefaultCliApp().buildStatusReport(...args),
-  buildDoctorReport: (...args) => getDefaultCliApp().buildDoctorReport(...args),
-  validateAddonManifestFile: (...args) => getDefaultCliApp().validateAddonManifestFile(...args),
-  registerAddonManifestFile: (...args) => getDefaultCliApp().registerAddonManifestFile(...args),
-  unregisterAddonManifest: (...args) => getDefaultCliApp().unregisterAddonManifest(...args),
-  getHelpText: (...args) => getDefaultCliApp().getHelpText(...args),
-  runCli: (...args) => getDefaultCliApp().runCli(...args),
+  loadHostProfileFromFile,
+  resolveContext,
+  buildStatusReport,
+  buildDoctorReport,
+  validateAddonManifestFile,
+  registerAddonManifestFile,
+  unregisterAddonManifest,
+  getHelpText,
+  runCli,
 };

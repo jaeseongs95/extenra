@@ -9,7 +9,9 @@
 
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectToString = Function.prototype.call.bind(Object.prototype.toString);
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
+const _ObjectPrototype = Object.prototype;
+const _ArrayPrototype = Array.prototype;
 const _ArrayIsArray = Array.isArray;
 const _NumberIsFinite = Number.isFinite;
 const _String = String;
@@ -23,9 +25,12 @@ const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
 const _DateToISOString = Function.prototype.call.bind(Date.prototype.toISOString);
 
 function isNativeDate(val) {
-  // Fast pre-check avoids throwing a V8 TypeError on every plain object/array in large DAGs.
-  // If Symbol.toStringTag is spoofed as 'Date', _DateGetTime still verifies the real [[DateValue]] slot.
-  if (_ObjectToString(val) !== '[object Date]') return false;
+  // Fast prototype check skips plain objects/arrays without V8 TypeError overhead
+  // and without calling Object.prototype.toString (which reads Symbol.toStringTag).
+  const proto = _ObjectGetPrototypeOf(val);
+  if (proto === _ObjectPrototype || proto === _ArrayPrototype || proto === null) {
+    return false;
+  }
   try {
     _DateGetTime(val);
     return true;

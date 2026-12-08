@@ -27,8 +27,9 @@ const {
   CORE_ERROR_CODES,
 } = require('./domain-enums');
 
-const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
-const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
+const FORBIDDEN_ID_LIST = Object.freeze(['__proto__', 'constructor', 'prototype', 'host']);
+const FORBIDDEN_IDS = new Set(FORBIDDEN_ID_LIST);
+const RESERVED_SETTINGS_BRIDGE_FILE_LIST = Object.freeze([
   'trust-policy.json',
   'trusted-sources.json',
   'plugin-sources.json',
@@ -44,6 +45,7 @@ const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'build-manifest.json',
   'package.json',
 ]);
+const RESERVED_SETTINGS_BRIDGE_FILES = new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
 const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -162,6 +164,9 @@ function compareSemver(a, b) {
 
 /**
  * Pure JS portable path-only fallback used when `checkExists` is false and no `fsPort` was supplied.
+ *
+ * @param {string} rawPath
+ * @returns {Record<string, unknown>}
  */
 function normalizePortableSegments(rawPath) {
   const slashNorm = String(rawPath || '').replace(/\\/g, '/');
@@ -745,12 +750,8 @@ function validateAddonManifest(manifest, opts = {}) {
   return defaultValidator.validate(manifest, opts);
 }
 
-module.exports = {
+const manifestValidatorExports = {
   MANIFEST_SCHEMA_V3,
-  FORBIDDEN_IDS,
-  RESERVED_SETTINGS_BRIDGE_FILES,
-  SETTINGS_FILE_RE,
-  PLUGIN_ID_RE,
   isReservedSettingsFileName,
   validatePluginId,
   parseSemver,
@@ -759,3 +760,30 @@ module.exports = {
   createManifestValidator,
   validateAddonManifest,
 };
+
+Object.defineProperty(manifestValidatorExports, 'FORBIDDEN_IDS', {
+  enumerable: true,
+  get() {
+    return new Set(FORBIDDEN_ID_LIST);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'RESERVED_SETTINGS_BRIDGE_FILES', {
+  enumerable: true,
+  get() {
+    return new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'SETTINGS_FILE_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(SETTINGS_FILE_RE.source, SETTINGS_FILE_RE.flags);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'PLUGIN_ID_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(PLUGIN_ID_RE.source, PLUGIN_ID_RE.flags);
+  },
+});
+
+module.exports = manifestValidatorExports;

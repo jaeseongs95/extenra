@@ -247,14 +247,22 @@ function recordReconcileOutcome(
   return next;
 }
 
-module.exports = {
+const updateSurvivalPortExports = {
   DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES,
   DEFAULT_ACK_TIMEOUT_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
   ALLOWED_PLATFORMS,
-  TRANSIENT_LOCK_REASONS,
   assertValidUpdateSurvivalConfig,
   normalizeReconcileState,
   evaluateReconcileEligibility,
   recordReconcileOutcome,
 };
+
+Object.defineProperty(updateSurvivalPortExports, 'TRANSIENT_LOCK_REASONS', {
+  enumerable: true,
+  get() {
+    return new Set(TRANSIENT_LOCK_REASONS);
+  },
+});
+
+module.exports = updateSurvivalPortExports;
