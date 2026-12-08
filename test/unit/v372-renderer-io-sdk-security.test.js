@@ -1163,10 +1163,6 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
     const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `Acorn AST MUST reject: ${code}`);
     assert.ok(astRes.violations.length > 0);
-
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
-    assert.equal(fbRes.ok, false, `Fallback lexer MUST reject: ${code}`);
-    assert.ok(fbRes.violations.length > 0);
   }
 
   // 2. AST ObjectPattern catches nested destructuring and computed/string destructuring keys
@@ -1190,7 +1186,6 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
   ];
   for (const code of fallbackSafeEdge) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `AST must accept safe code: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback must accept safe code: ${code}`);
   }
 
   const syntaxErrorCases = [
@@ -1202,7 +1197,6 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
   ];
   for (const bad of syntaxErrorCases) {
     assert.equal(scanUnsafeSinksAst(bad).ok, false, `AST must reject syntax error: ${bad}`);
-    assert.equal(scanUnsafeSinksAst(bad, { forceFallback: true }).ok, false, `Fallback must reject syntax error: ${bad}`);
   }
 
   // 4. Benign code MUST produce ZERO false positives in BOTH scanners
@@ -1215,11 +1209,6 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
   ];
   for (const code of benignCases) {
     assert.deepEqual(scanUnsafeSinksAst(code), { ok: true, violations: [] }, `AST false positive on: ${code}`);
-    assert.deepEqual(
-      scanUnsafeSinksAst(code, { forceFallback: true }),
-      { ok: true, violations: [] },
-      `Fallback false positive on: ${code}`
-    );
   }
 });
 
@@ -1404,8 +1393,8 @@ test('TC-V372-CI-01: ci.yml, sonarqube.yml, and addon-release.yml enforce persis
   );
   assert.match(templateContent, /ADDON_DIR:\s*\$\{\{\s*inputs\.addon-dir\s*\}\}/);
   assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*-\*\|\*\.\.\*[\s\S]*exit\s+1/);
-  assert.match(templateContent, /@extenra\/sdk@[0-9]+\.[0-9]+\.[0-9]+\s+check\s+--\s+"\$ADDON_DIR"/);
-  assert.match(templateContent, /@extenra\/sdk@[0-9]+\.[0-9]+\.[0-9]+\s+pack\s+--\s+"\$ADDON_DIR"/);
+  assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+check\s+--\s+"\$ADDON_DIR"/);
+  assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+pack\s+--\s+"\$ADDON_DIR"/);
   // Ensure run: block does not directly interpolate ${{ inputs.addon-dir }}
   const runMatch = templateContent.match(/run:\s*\|([\s\S]*?)(?:\r?\n\s*-\s+name:|\r?\n\s*-\s+uses:|$)/);
   assert.ok(runMatch, 'addon-release.yml must have a run: | block');

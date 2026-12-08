@@ -881,7 +881,7 @@ test('TC-COV90-R04: region-observer and status-item-registry (delegated & fallba
   assert.ok(delLog.some((x) => x[0] === 'update' && x[3] === 'Busy'));
 });
 
-test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/reposition, and host-settings-ui observer/loading/execCommand/extraPages', async () => {
+test('TC-COV90-R05: surface-geometry anchor fallback and host-settings-ui observer/loading/clipboard/extraPages', async () => {
   // 1. surface-geometry anchor fallback + excludeSelectors + safeInsets
   const { doc, win, body } = createRichMockDom();
   const anchorPanel = doc.createElement('div');
@@ -936,14 +936,20 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
   settingsWrap.appendChild(contentPane);
   hDom.body.appendChild(settingsWrap);
 
-  let execMode = 'ok';
+  let clipMode = 'ok';
   const copiedPayloads = [];
-  hDom.doc.execCommand = (cmd) => {
-    if (cmd !== 'copy') return false;
-    const ta = hDom.body.childNodes.find((n) => n && n.tagName === 'TEXTAREA');
-    copiedPayloads.push(ta ? ta.value : null);
-    if (execMode === 'throw') throw new Error('EXEC_COPY_BOOM');
-    return execMode === 'ok';
+  let execCommandCalls = 0;
+  hDom.win.navigator = {
+    clipboard: {
+      async writeText(txt) {
+        copiedPayloads.push(txt);
+        if (clipMode === 'throw') throw new Error('CLIPBOARD_WRITE_BOOM');
+      },
+    },
+  };
+  hDom.doc.execCommand = () => {
+    execCommandCalls += 1;
+    return true;
   };
   const moList = [];
   hDom.win.MutationObserver = class FakeHMO {
@@ -1037,28 +1043,22 @@ test('TC-COV90-R05: surface-geometry anchor fallback, modal-portal cancel/close/
   assert.equal(copyPairCalls, 3);
   assert.equal(copyPairBtn.textContent, 'Copy failed');
 
-  // Non-secret CLI command copy exercises execCommand('copy') ok / false / throw
+  // Non-secret CLI command copy uses navigator.clipboard.writeText and never falls back to deprecated execCommand('copy')
   const copyCmdBtn = srUi.querySelector('[data-ah-action="copy-command"]');
   assert.ok(copyCmdBtn);
-  execMode = 'ok';
+  clipMode = 'ok';
   copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(copiedPayloads, ['addon-host --build-remote']);
   assert.equal(copyCmdBtn.textContent, 'Copied');
 
-  execMode = 'false';
+  clipMode = 'throw';
   copyCmdBtn.textContent = 'Copy Command';
   copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(copiedPayloads.length, 2);
   assert.equal(copyCmdBtn.textContent, 'Copy failed');
-
-  execMode = 'throw';
-  copyCmdBtn.textContent = 'Copy Command';
-  copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(copiedPayloads.length, 3);
-  assert.equal(copyCmdBtn.textContent, 'Copy failed');
+  assert.equal(execCommandCalls, 0, 'Deprecated document.execCommand must never be invoked');
 
   // Clicking extra settings page button invokes settingsPageCoordinator.openSettingsPage
   const extraPageBtn = srUi.querySelector('[data-ah-settings-page="ext-p:pg1"]');

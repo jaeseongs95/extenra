@@ -187,8 +187,7 @@ test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional
     'function runStr(k = "eval") { globalThis[k]("1"); }',
   ];
   for (const code of dangerousVectors) {
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: false }).ok, false, `Acorn AST must reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
   }
 
   const benignVectors = [
@@ -200,8 +199,7 @@ test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional
     'const obj = { if: 1, else: 2, while: 3, function: 4 };',
   ];
   for (const code of benignVectors) {
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: false }).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
   }
 });
 
@@ -698,11 +696,15 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
 // ============================================================================
 // TC-V396-08: addon-release.yml blocks empty string "" addon-dir & pins current SDK version
 // ============================================================================
-test('TC-V396-08: addon-release.yml rejects empty string addon-dir and pins current @extenra/sdk version', () => {
-  const pkgVer = require('../../package.json').version;
+test('TC-V396-08: addon-release.yml rejects empty string addon-dir, pins Node 24 upload-artifact, and uses lockfile-installed SDK CLI', () => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
   assert.ok(wf.includes('""|-*|*..*|/*'));
-  assert.ok(wf.includes(`@extenra/sdk@${pkgVer}`));
+  assert.ok(wf.includes('timeout-minutes:'));
+  assert.ok(wf.includes('npm ci'));
+  assert.ok(wf.includes('npm exec --no -- extenra-addon check -- "$ADDON_DIR"'));
+  assert.ok(wf.includes('npm exec --no -- extenra-addon pack -- "$ADDON_DIR"'));
+  assert.ok(wf.includes('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'));
+  assert.equal(wf.includes('npx --yes @extenra/sdk'), false);
 });
 
 // ============================================================================

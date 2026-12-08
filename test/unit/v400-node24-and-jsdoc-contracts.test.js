@@ -438,10 +438,6 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
 
   const sinkCheck = scanUnsafeSinksAst('const a = ["HTML", "inner"]; a.reverse(); el[a.join("")] = x;');
   assert.equal(sinkCheck.ok, false);
-  const sinkFallback = scanUnsafeSinksAst('const a = ["HTML", "inner"]; a.reverse(); el[a.join("")] = x;', {
-    forceFallback: true,
-  });
-  assert.equal(sinkFallback.ok, false);
 });
 
 // ============================================================================
@@ -585,6 +581,40 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
   assert.ok(auditedFunctions >= 100, `Expected >= 100 audited JSDoc functions, got ${auditedFunctions}`);
   assert.deepEqual(violations, [], `JSDoc AST contract mismatches:\n${violations.join('\n')}`);
 
+  // 1b) Every exported top-level function in src/core/, src/adapters/ (root), and src/runtime/shared/safe-json.js must carry JSDoc
+  const requiredJsDocFiles = [
+    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'core')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'core', f)),
+    ...fs.readdirSync(path.join(REPO_ROOT, 'src', 'adapters')).filter((f) => f.endsWith('.js')).map((f) => path.join(REPO_ROOT, 'src', 'adapters', f)),
+    path.join(REPO_ROOT, 'src', 'runtime', 'shared', 'safe-json.js'),
+  ];
+  const missingPublicJsDoc = [];
+  for (const file of requiredJsDocFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    const comments = [];
+    const ast = acorn.parse(src, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+      locations: true,
+      onComment: comments,
+    });
+    const jsdocs = comments.filter((c) => c.type === 'Block' && c.value.startsWith('*'));
+    const declMap = new Map();
+    for (const node of ast.body) {
+      if (node.type === 'FunctionDeclaration' && node.id) {
+        const hasDoc = jsdocs.some((c) => c.end <= node.start && src.slice(c.end, node.start).trim() === '');
+        declMap.set(node.id.name, hasDoc);
+      }
+    }
+    const modExports = require(file);
+    for (const key of Object.keys(modExports)) {
+      if (declMap.has(key) && !declMap.get(key)) {
+        missingPublicJsDoc.push(`${path.relative(REPO_ROOT, file).replace(/\\/g, '/')}:${key}`);
+      }
+    }
+  }
+  assert.deepEqual(missingPublicJsDoc, [], `Exported functions missing JSDoc:\n${missingPublicJsDoc.join('\n')}`);
+
   // 2) Core Port @typedef sync/parameter contract parity (kills M9-ADV)
   const hostPortsSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'core', 'host-ports.js'), 'utf8');
   const installHostLine = hostPortsSrc.split('\n').find((l) => /@property\b.*\binstallHost\b/.test(l));
@@ -668,7 +698,7 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
 // ============================================================================
 // TC-V400-04: World 998 & Remote Web prototype-tampering security
 // ============================================================================
-test('TC-V400-04: World 998 net-policy, ui-schema-validator, modal-portal, and Remote Web GM masking resist prototype tampering', () => {
+test('TC-V400-04: World 998 net-policy, ui-schema-validator, native overlays, and Remote Web GM masking resist prototype tampering', () => {
   // 1) net-policy resists URL.parse, global URL, URL.prototype getter, Object.hasOwn, and Set.prototype.has tampering
   const origGlobalUrl = globalThis.URL;
   const origUrlParse = origGlobalUrl.parse;

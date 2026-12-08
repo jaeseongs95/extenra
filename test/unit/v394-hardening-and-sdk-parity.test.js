@@ -885,7 +885,6 @@ test('TC-V394-09: packages/sdk ag-addon Acorn AST & fallback lexer parity for re
   ];
   for (const code of dangerous) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
   }
 
   const benign = [
@@ -900,7 +899,6 @@ test('TC-V394-09: packages/sdk ag-addon Acorn AST & fallback lexer parity for re
   ];
   for (const code of benign) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
   }
 });
 

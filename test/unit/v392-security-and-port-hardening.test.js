@@ -712,7 +712,6 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   ];
   for (const code of parityVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
   }
 
   const benignVectors = [
@@ -723,7 +722,6 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   ];
   for (const code of benignVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
   }
 
   const dts = fs.readFileSync(path.resolve(__dirname, '../../packages/sdk/index.d.ts'), 'utf8');
@@ -901,7 +899,6 @@ test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaini
   ];
   for (const code of dangerousVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
   }
 
   const benignVectors = [
@@ -912,7 +909,6 @@ test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaini
   ];
   for (const code of benignVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
   }
 });
 
@@ -932,7 +928,6 @@ test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignm
   ];
   for (const code of dangerousVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
   }
 
   const benignVectors = [
@@ -942,7 +937,6 @@ test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignm
   ];
   for (const code of benignVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
   }
 
   assert.equal(acquireExclusiveLockDetailed('').ok, false);
@@ -1102,16 +1096,12 @@ test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/m
   // 5. packages/sdk/bin/ag-addon.js: block-closing const folding (valid JS scope), nested Reflect destructuring, & non-document CallExpression.write
   const noSemiDangerous = 'function f() { const k = "ev" + "al"\n return globalThis[k]("1") }';
   assert.equal(scanUnsafeSinksAst(noSemiDangerous).ok, false);
-  assert.equal(scanUnsafeSinksAst(noSemiDangerous, { forceFallback: true }).ok, false);
   const blockScopedVarDangerous = '{ var k = "ev" + "al" } globalThis[k]("1")';
   assert.equal(scanUnsafeSinksAst(blockScopedVarDangerous).ok, false);
-  assert.equal(scanUnsafeSinksAst(blockScopedVarDangerous, { forceFallback: true }).ok, false);
 
   const nestedReflect = 'const { a: { get: rg } } = Reflect; rg(globalThis, "eval")';
   assert.equal(scanUnsafeSinksAst(nestedReflect).ok, false);
-  assert.equal(scanUnsafeSinksAst(nestedReflect, { forceFallback: true }).ok, false);
 
   const benignCallDoc = 'getDoc().write("ok")';
   assert.equal(scanUnsafeSinksAst(benignCallDoc).ok, true);
-  assert.equal(scanUnsafeSinksAst(benignCallDoc, { forceFallback: true }).ok, true);
 });

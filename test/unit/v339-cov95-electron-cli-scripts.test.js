@@ -1046,13 +1046,13 @@ test('host-loader-builder: covers directory/corrupt manifest entries, compactUiS
       }
     );
     acorn.parse(shimSrc, { ecmaVersion: 'latest', sourceType: 'script' });
-    assert.ok(shimSrc.includes('strictTrustPolicy:false'));
+    assert.match(shimSrc, /strictTrustPolicy:(?:false|!1)/);
     assert.ok(shimSrc.includes('mainHookTimeoutMs:7500'));
     assert.ok(shimSrc.includes('rendererExecTimeoutMs:15000'));
     assert.ok(shimSrc.includes('isolatedWorldId:500'));
     assert.ok(shimSrc.includes('excludeTopSelectors'));
-    assert.ok(shimSrc.includes('strictWindowOrigin:true'));
-    assert.ok(shimSrc.includes('defaultSessionOnly:false'));
+    assert.match(shimSrc, /strictWindowOrigin:(?:true|!0)/);
+    assert.match(shimSrc, /defaultSessionOnly:(?:false|!1)/);
 
     // Also test invalid timeouts & default worldId=998 fallback and zero-def minimal profile
     const bareProfile = makeTestProfile({
@@ -2031,7 +2031,7 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
     });
     assert.ok(emptyAddonCurated.includes('GM_xmlhttpRequest'));
 
-    // AST violation throws CURATED_BUNDLE_AST_VIOLATIONS
+    // AST violation throws PACKED_ADDON_AST_VIOLATIONS / CURATED_BUNDLE_AST_VIOLATIONS
     assert.throws(
       () =>
         buildHub.buildCuratedAllInOneUserscript({
@@ -2042,7 +2042,7 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
             },
           ],
         }),
-      /CURATED_BUNDLE_AST_VIOLATIONS/
+      /PACKED_ADDON_AST_VIOLATIONS|CURATED_BUNDLE_AST_VIOLATIONS/
     );
 
     // buildHubFiles with & without hostLibSha256 + buildHubToDir

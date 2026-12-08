@@ -1018,17 +1018,34 @@ test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enfor
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(activeHttpsReqs.length, 1);
 
-      // Cross-window abort from wc20 with same requestId MUST NOT abort wc10 request
+      // Cross-window abort from wc20 with same pluginId+requestId MUST NOT abort wc10 request
       const crossAbort = netAbort(doc20.ev, {
         docGenId: doc20.docGenId,
+        pluginId: 'net-plug',
         requestId: 'shared-req-1',
       });
       assert.equal(crossAbort.ok, true);
       assert.equal(crossAbort.aborted, false);
 
-      // Owner window wc10 abort succeeds
+      // Missing pluginId or unbound pluginId on owner window MUST fail closed
+      const noPluginAbort = netAbort(doc10.ev, {
+        docGenId: doc10.docGenId,
+        requestId: 'shared-req-1',
+      });
+      assert.equal(noPluginAbort.ok, false);
+      assert.equal(noPluginAbort.reason, 'ERR_INVALID_PAYLOAD');
+      const otherPluginAbort = netAbort(doc10.ev, {
+        docGenId: doc10.docGenId,
+        pluginId: 'other-plug',
+        requestId: 'shared-req-1',
+      });
+      assert.equal(otherPluginAbort.ok, false);
+      assert.equal(otherPluginAbort.reason, 'ERR_NET_NOT_DECLARED');
+
+      // Owner window wc10 + owner pluginId abort succeeds
       const ownerAbort = netAbort(doc10.ev, {
         docGenId: doc10.docGenId,
+        pluginId: 'net-plug',
         requestId: 'shared-req-1',
       });
       assert.equal(ownerAbort.ok, true);
@@ -1452,6 +1469,10 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     let justRenamedVault = false;
     const spyVaultFs = {
       ...fs,
+      openSync(p, ...rest) {
+        if (String(p).includes('secrets-vault.json')) vaultReads += 1;
+        return fs.openSync(p, ...rest);
+      },
       readFileSync(p, ...rest) {
         if (String(p).includes('secrets-vault.json')) vaultReads += 1;
         return fs.readFileSync(p, ...rest);
@@ -1617,16 +1638,13 @@ test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point c
   ];
 
   for (const tc of bypassCases) {
-    const astRes = scanUnsafeSinksAst(tc.code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(tc.code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(tc.code);
     assert.equal(astRes.ok, false, `Acorn AST must block ${tc.label}`);
-    assert.equal(fbRes.ok, false, `Fallback lexer must block ${tc.label}`);
   }
 
   // Benign string-keyed destructuring must pass cleanly without ReferenceError
   const benign = 'const { "get": g } = myMap; g("k");';
-  assert.equal(scanUnsafeSinksAst(benign, { forceFallback: false }).ok, true);
-  assert.equal(scanUnsafeSinksAst(benign, { forceFallback: true }).ok, true);
+  assert.equal(scanUnsafeSinksAst(benign).ok, true);
 
   // Reusable GitHub Actions template checks
   const wf = fs.readFileSync(path.join(__dirname, '..', '..', 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');

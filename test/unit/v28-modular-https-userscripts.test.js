@@ -289,7 +289,7 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
     fs.writeFileSync(path.join(badPluginDir, 'bad.js'), `document.body.innerHTML = '<b>x</b>';\n`);
     assert.throws(
       () => buildAddonUserscript({ manifestPath: badManifestPath, targetDir: path.join(tmp, 'bad-out') }),
-      /MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
+      /PACKED_ADDON_AST_VIOLATIONS|MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
     );
 
     // Real CLI --build-addon-userscript --check determinism

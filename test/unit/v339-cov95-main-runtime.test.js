@@ -383,12 +383,12 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
 
     assert.ok(diags.some((d) => d.c === 'REMOTE_BRIDGE_CONFIG_READ_ERR'));
 
-    // Startup error path (with close throwing too)
+    // Startup error path (with close throwing too) enforces Zero-Raw-Echo closed code
     fake.setListenBehavior('error');
     fake.setCloseThrows(true);
     const failStart = await bridge.start();
     assert.equal(failStart.ok, false);
-    assert.equal(failStart.reason, 'EADDRINUSE_FAKE');
+    assert.equal(failStart.reason, 'ERR_REMOTE_BRIDGE_LISTEN_FAILED');
 
     // Now start cleanly with address() returning null so port falls back to config.port
     fake.setListenBehavior('ok');
@@ -397,9 +397,9 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const okStart = await bridge.start();
     assert.equal(okStart.ok, true);
 
-    // Runtime server error event after listen
+    // Runtime server error event after listen enforces Zero-Raw-Echo closed code
     fake.getLastServer().emit('error', new Error('RUNTIME_SRV_ERR'));
-    assert.equal(bridge.getStatus().error, 'RUNTIME_SRV_ERR');
+    assert.equal(bridge.getStatus().error, 'ERR_REMOTE_BRIDGE_SERVER_ERROR');
 
     const token = bridge.getStatus({ includeSecrets: true }).token;
 
@@ -1223,7 +1223,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
     );
     assert.equal(
       mkVaultWithFs({
-        readFileSync() {
+        openSync() {
           const e = new Error('GONE');
           e.code = 'ENOENT';
           throw e;
@@ -1233,7 +1233,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
     );
     assert.equal(
       mkVaultWithFs({
-        readFileSync() {
+        openSync() {
           const e = new Error('IO');
           e.code = 'EIO';
           throw e;
@@ -1749,8 +1749,10 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     fs.mkdirSync(binDir, { recursive: true });
     const fakeLinuxBin = path.join(binDir, 'my-cli');
     fs.writeFileSync(fakeLinuxBin, '#!/bin/sh\n', { mode: 0o755 });
+    const fakeWinEntry = path.join(binDir, 'my-cli-entry.js');
+    fs.writeFileSync(fakeWinEntry, "'use strict';\n", 'utf8');
     const fakeWinBin = path.join(binDir, 'my-cli.cmd');
-    fs.writeFileSync(fakeWinBin, '@echo off\n', 'utf8');
+    fs.writeFileSync(fakeWinBin, '@echo off\r\n"%_prog%" "%dp0%\\my-cli-entry.js" %*\r\n', 'utf8');
     fs.mkdirSync(path.join(binDir, 'dir-as-cmd.cmd'), { recursive: true });
 
     if (process.platform === 'win32') {
@@ -2006,12 +2008,12 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
       childProcess.execFile = (_file, _args, _opts, cb) => cb(new Error('CMD_FAIL'), '', 'stderr msg');
       const rebErr = await svc.rebuildRemoteBundle();
       assert.equal(rebErr.ok, false);
-      assert.equal(rebErr.reason, 'stderr msg');
+      assert.equal(rebErr.reason, 'ERR_BUILD_REMOTE_EXEC_FAILED');
     } finally {
       childProcess.execFile = origExecFile;
     }
 
-    // rebuildRemoteBundle when runBuildRemote throws
+    // rebuildRemoteBundle when runBuildRemote throws enforces Zero-Raw-Echo closed code
     const svcThrow = createHostAdminService({
       runBuildRemote: async () => {
         throw new Error('REBUILD_BOOM');
@@ -2020,7 +2022,7 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     });
     const rebThrow = await svcThrow.rebuildRemoteBundle();
     assert.equal(rebThrow.ok, false);
-    assert.equal(rebThrow.reason, 'REBUILD_BOOM');
+    assert.equal(rebThrow.reason, 'ERR_BUILD_REMOTE_FAILED');
   } finally {
     rmDirSafe(tmpDir);
   }
@@ -3245,7 +3247,7 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
       childProcess.execFile = (_bin, _args, _opts, cb) => cb(new Error('EXEC_ERR'), '', '');
       const failCli = await svcCli.rebuildRemoteBundle();
       assert.equal(failCli.ok, false);
-      assert.equal(failCli.reason, 'EXEC_ERR');
+      assert.equal(failCli.reason, 'ERR_BUILD_REMOTE_EXEC_FAILED');
     } finally {
       childProcess.execFile = origExecFile;
     }

@@ -210,7 +210,7 @@ test('TC-V332-SONAR-02: section-action-registry linear stripCountSuffix covers a
   }
 });
 
-test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, comment stripper, bookmarklet, and vm.compileFunction', () => {
+test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, comment stripper, and vm.compileFunction', () => {
   // Trailing slashes (no backtracking) across remote-bridge-server, remote-host-transport, build-remote
   const pub = normalizePublicUrl('https://bridge.example.com///');
   assert.equal(pub.ok, true);

@@ -638,7 +638,7 @@ test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and r
   okRes.controller.dispose();
 });
 
-test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 extension, omits oversized bookmarklet, and enforces expanded Acorn AST security gate', () => {
+test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 extension, and enforces expanded Acorn AST security gate', () => {
   // Negative AST security checks (direct + computed + global/Reflect + v2.6.0 TrustedTypes/CSP sinks)
   assert.equal(verifyRemoteBundleAst('el.innerHTML = "<b>x</b>";').ok, false);
   assert.equal(verifyRemoteBundleAst('el["outerHTML"] = "x";').ok, false);

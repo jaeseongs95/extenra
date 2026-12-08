@@ -255,10 +255,8 @@ test('TC-V384-SDK-01: AST and token fallback both catch all Wave 16 obfuscated s
   ];
 
   for (const code of wave16Bad) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `AST must reject: ${code}`);
-    assert.equal(fbRes.ok, false, `Fallback must reject: ${code}`);
   }
 
   const wave16Safe = [
@@ -271,10 +269,8 @@ test('TC-V384-SDK-01: AST and token fallback both catch all Wave 16 obfuscated s
   ];
 
   for (const code of wave16Safe) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(code);
     assert.deepEqual(astRes, { ok: true, violations: [] }, `AST false positive: ${code}`);
-    assert.deepEqual(fbRes, { ok: true, violations: [] }, `Fallback false positive: ${code}`);
   }
 });
 

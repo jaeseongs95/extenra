@@ -455,13 +455,13 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
 
   // 2. Retired exports & CLI bins
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(rootPkg.version, '5.0.0');
+  assert.match(rootPkg.version, /^5\.0\.\d+$/);
   assert.equal('antigravity-addons' in rootPkg.bin, false, 'antigravity-addons bin alias must be removed');
   assert.equal(rootPkg.bin.extenra, 'bin/addon-host.js');
   assert.equal(rootPkg.bin['addon-host'], 'bin/addon-host.js');
 
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'package.json'), 'utf8'));
-  assert.equal(sdkPkg.version, '5.0.0');
+  assert.equal(sdkPkg.version, rootPkg.version);
   assert.equal(sdkPkg.bin['extenra-addon'], 'bin/ag-addon.js');
   assert.equal(sdkPkg.bin['ag-addon'], 'bin/ag-addon.js');
 

@@ -1571,7 +1571,7 @@ test('TC-V372-UPDMGR-02: update-manager handles corrupted stores, untrusted/fail
     });
     const throwChk = await throwMgr.checkAllUpdates({ target: 'host' });
     assert.equal(throwChk.ok, false);
-    assert.equal(throwChk.reason, 'ERR_UNEXPECTED_NETWORK_CRASH');
+    assert.equal(throwChk.reason, 'ERR_UPDATE_CHECK_FAILED');
     assert.ok(throwDiags.some((d) => d.code === 'UPDATE_CHECK_ERR'));
     throwMgr.dispose();
 

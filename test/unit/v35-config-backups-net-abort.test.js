@@ -364,9 +364,13 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
       assert.equal((await handlers.get(ch)(okEv, null)).reason, 'ERR_INVALID_PAYLOAD');
     }
 
-    // Claimed frame success & validation paths
+    // Claimed frame success & validation paths (NET_FETCH_ABORT enforces pluginId + net binding)
     assert.equal(handlers.get(IPC_CHANNELS.NET_FETCH_ABORT)(okEv, { docGenId, requestId: '' }).reason, 'ERR_INVALID_PAYLOAD');
-    assert.deepEqual(handlers.get(IPC_CHANNELS.NET_FETCH_ABORT)(okEv, { docGenId, requestId: 'missing' }), { ok: true, aborted: false });
+    assert.equal(handlers.get(IPC_CHANNELS.NET_FETCH_ABORT)(okEv, { docGenId, requestId: 'missing' }).reason, 'ERR_INVALID_PAYLOAD');
+    const unboundAbort = handlers.get(IPC_CHANNELS.NET_FETCH_ABORT)(okEv, { docGenId, pluginId: 'ipc-p1', requestId: 'missing' });
+    assert.equal(unboundAbort.ok, false);
+    assert.equal(unboundAbort.aborted, false);
+    assert.equal(unboundAbort.reason, 'ERR_NET_NOT_DECLARED');
 
     assert.equal(handlers.get(IPC_CHANNELS.CLIPBOARD_WRITE)(okEv, { docGenId, text: 123 }).reason, 'ERR_INVALID_CLIPBOARD_TEXT');
     assert.equal(handlers.get(IPC_CHANNELS.CLIPBOARD_WRITE)(okEv, { docGenId, text: 'hello-ipc' }).ok, true);

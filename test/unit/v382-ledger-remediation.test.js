@@ -218,10 +218,8 @@ test('TC-V382-I0028: ag-addon AST & token fallback both block indirect sequence 
     'window["set" + "Interval"](`alert(1)`, 0);',
   ];
   for (const code of maliciousSnippets) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `Acorn AST must block: ${code}`);
-    assert.equal(fbRes.ok, false, `Token fallback must block: ${code}`);
   }
 
   const benignCode = [
@@ -229,8 +227,7 @@ test('TC-V382-I0028: ag-addon AST & token fallback both block indirect sequence 
     'function render(ctx) { const d = ctx.dom; const { panel, title } = d; return { panel, title }; }',
     'setTimeout(() => console.log("ok"), 10);',
   ].join('\n');
-  assert.equal(scanUnsafeSinksAst(benignCode, { forceFallback: false }).ok, true);
-  assert.equal(scanUnsafeSinksAst(benignCode, { forceFallback: true }).ok, true);
+  assert.equal(scanUnsafeSinksAst(benignCode).ok, true);
 });
 
 test('TC-V382-I0034-I0035: remote-bridge config & trust-policy reject non-regular files, NTFS junctions, dangling symlinks, and oversized policy files', async (t) => {

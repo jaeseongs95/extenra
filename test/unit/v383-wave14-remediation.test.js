@@ -148,10 +148,8 @@ test('TC-V383-I0028: AST and token fallback detect string-key/array destructurin
   ];
 
   for (const code of badSnippets) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `AST must reject: ${code}`);
-    assert.equal(fbRes.ok, false, `Fallback must reject: ${code}`);
   }
 
   const benignSnippets = [
@@ -164,10 +162,8 @@ test('TC-V383-I0028: AST and token fallback detect string-key/array destructurin
     'el.setAttribute.call(el, "data-safe", "1");',
   ];
   for (const code of benignSnippets) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(code);
     assert.deepEqual(astRes, { ok: true, violations: [] }, `AST false positive: ${code}`);
-    assert.deepEqual(fbRes, { ok: true, violations: [] }, `Fallback false positive: ${code}`);
   }
 });
 

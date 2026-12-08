@@ -133,7 +133,7 @@ async function clickShadowTrusted(win, _worldId, selector, index = 0) {
 `;
 
 test(
-  'TC-RW-E2E (Real Chromium): packed AddonManifest.v2 plugins + ShadowRoot CSS isolation + Drawer Escape + settingsBridge persistence across reload + disallowed-origin abort',
+  'TC-RW-E2E (Real Chromium): packed AddonManifest.v3 plugins + ShadowRoot CSS isolation + Drawer Escape + settingsBridge persistence across reload + disallowed-origin abort',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
   () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v23-rw-e2e-'));
@@ -634,8 +634,11 @@ app.whenReady().then(async () => {
   });
 
   const consoleErrors = [];
-  win.webContents.on('console-message', (_ev, level, message) => {
-    if (level >= 2) consoleErrors.push(String(message));
+  win.webContents.on('console-message', (details) => {
+    const lvl = details && details.level;
+    if (lvl === 'warning' || lvl === 'error' || (typeof lvl === 'number' && lvl >= 2)) {
+      consoleErrors.push(String((details && details.message) || ''));
+    }
   });
 
   try {
@@ -968,8 +971,11 @@ app.whenReady().then(async () => {
   });
 
   const consoleErrors = [];
-  win.webContents.on('console-message', (_ev, level, message) => {
-    if (level >= 2) consoleErrors.push(String(message));
+  win.webContents.on('console-message', (details) => {
+    const lvl = details && details.level;
+    if (lvl === 'warning' || lvl === 'error' || (typeof lvl === 'number' && lvl >= 2)) {
+      consoleErrors.push(String((details && details.message) || ''));
+    }
   });
 
   try {
@@ -1175,8 +1181,11 @@ app.whenReady().then(async () => {
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   const consoleErrors = [];
-  win.webContents.on('console-message', (_ev, level, message) => {
-    if (level >= 2) consoleErrors.push(String(message));
+  win.webContents.on('console-message', (details) => {
+    const lvl = details && details.level;
+    if (lvl === 'warning' || lvl === 'error' || (typeof lvl === 'number' && lvl >= 2)) {
+      consoleErrors.push(String((details && details.message) || ''));
+    }
   });
   try {
     await win.loadURL(target.origin + '/workspace');
@@ -1476,8 +1485,11 @@ app.whenReady().then(async () => {
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   const consoleErrors = [];
-  win.webContents.on('console-message', (_ev, level, message) => {
-    if (level >= 2) consoleErrors.push(String(message));
+  win.webContents.on('console-message', (details) => {
+    const lvl = details && details.level;
+    if (lvl === 'warning' || lvl === 'error' || (typeof lvl === 'number' && lvl >= 2)) {
+      consoleErrors.push(String((details && details.message) || ''));
+    }
   });
   try {
     await win.loadURL(target.origin + '/web/2.36.0/?iframe=true');
@@ -1710,8 +1722,11 @@ app.whenReady().then(async () => {
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   const consoleErrors = [];
-  win.webContents.on('console-message', (_ev, level, message) => {
-    if (level >= 2) consoleErrors.push(String(message));
+  win.webContents.on('console-message', (details) => {
+    const lvl = details && details.level;
+    if (lvl === 'warning' || lvl === 'error' || (typeof lvl === 'number' && lvl >= 2)) {
+      consoleErrors.push(String((details && details.message) || ''));
+    }
   });
   try {
     await win.loadURL(target.origin + '/web/2.36.0/?iframe=true');

@@ -13,7 +13,7 @@ const { buildUserscriptMetaHeader } = require('../../scripts/build-remote');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-test('TC-V320-01: Extenra v3.2.0 rebranding preserves 100% Antigravity runtime, CLI alias, and plugin backward compatibility', () => {
+test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, and v3 plugin contracts', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'package.json'), 'utf8'));
   const v3Schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json'), 'utf8'));
@@ -50,15 +50,16 @@ test('TC-V320-01: Extenra v3.2.0 rebranding preserves 100% Antigravity runtime, 
   const hubFiles = buildHubFiles({ version: rootPkg.version });
   const hubManifest = JSON.parse(hubFiles['hub-manifest.json']);
   assert.equal(hubManifest.releaseBaseUrl, 'https://github.com/jaeseongs95/extenra/releases/latest/download');
-  assert.equal(
+  assert.match(
     hubManifest.channels.modularHostLib.url,
-    'https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js'
+    /^https:\/\/github\.com\/jaeseongs95\/extenra\/releases\/latest\/download\/antigravity-remote-host\.lib\.js#sha256=[a-f0-9]{64}$/
   );
+  assert.match(hubManifest.channels.modularHostLib.hostLibSha256, /^[a-f0-9]{64}$/);
   assert.equal(
     hubManifest.channels.curatedAllInOne.url,
     'https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-curated-all-in-one.user.js'
   );
-  assert.equal(hubManifest.channels.desktopCli.installCommand, 'npx extenra --install');
+  assert.equal(hubManifest.channels.desktopCli.installCommand, 'node bin/antigravity-addon-host.js --install');
   assert.ok(hubFiles['index.html'].includes(`<title>Extenra — 1-Click Install Hub (v${rootPkg.version})</title>`));
   assert.ok(hubFiles['index.html'].includes('<h1>Extenra — 1-Click Install Hub</h1>'));
 

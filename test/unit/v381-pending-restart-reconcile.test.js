@@ -115,8 +115,8 @@ test('TC-V381-02: createUpdateManager clears stale pendingHostRestart and update
         ANTIGRAVITY_HOST_PROFILE,
         {
           hostVersion: '99.0.0',
-          buildSha8: 'old99000',
-          runtimeEntryDir: path.join(root, 'runtime', 'old99000'),
+          buildSha8: '01d99000',
+          runtimeEntryDir: path.join(root, 'runtime', '01d99000'),
         }
       ),
       'utf8'
@@ -205,7 +205,7 @@ test('TC-V381-02: createUpdateManager clears stale pendingHostRestart and update
 
     const mgrPreRestart = createUpdateManager({
       hostVersion: '99.0.0',
-      buildSha8: 'old99000',
+      buildSha8: '01d99000',
       hostDataDir: root,
       loaderScriptPath: loaderPath,
       runtimeBaseDir: path.join(root, 'runtime'),
@@ -224,14 +224,14 @@ test('TC-V381-02: createUpdateManager clears stale pendingHostRestart and update
     assert.equal(applied.ok, true, `applyHostUpdate failed: ${applied.reason}`);
     assert.equal(applied.applied, true);
     assert.equal(applied.state.pendingHostRestart.allowDowngrade, true);
-    assert.equal(applied.state.pendingHostRestart.fromBuildSha8, 'old99000');
+    assert.equal(applied.state.pendingHostRestart.fromBuildSha8, '01d99000');
     assert.equal(applied.state.host.restartRequired, true);
     mgrPreRestart.dispose();
 
     // Restarting on old buildSha8 STILL keeps pendingHostRestart
     const mgrStillOld = createUpdateManager({
       hostVersion: '99.0.0',
-      buildSha8: 'old99000',
+      buildSha8: '01d99000',
       hostDataDir: root,
       loaderScriptPath: loaderPath,
       runtimeBaseDir: path.join(root, 'runtime'),

@@ -233,7 +233,7 @@ test('TC-V30-07: Tier 2 openPopup placement flip/shift, mobile bottom-sheet swit
   popup.close();
 });
 
-test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v2 compat adapter coexistence', async () => {
+test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 isolation', async () => {
   const host = createTestHost({ surface: 'desktop' });
   const ctxA = await host.mountPlugin({
     schemaVersion: 3,

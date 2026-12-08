@@ -560,6 +560,11 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
     ['optional chain document.write', '(window?.document).write("x");'],
     ['Document.prototype.write', 'Document.prototype.write.call(document, "x");'],
     ['aliased createElement', 'const ce = document.createElement; ce("script");'],
+    ['static import declaration', 'import def, { a as b } from "mod";'],
+    ['static namespace import', 'import * as ns from "ns";'],
+    ['side-effect import', 'import "side";'],
+    ['re-export from external module', 'export { b as out } from "mod";'],
+    ['export all from external module', 'export * as all from "mod";'],
   ];
 
   for (const [label, code] of mustBlock) {
@@ -569,7 +574,7 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
   // Benign ES2023+ syntax and non-sink APIs must produce ZERO false positives in BOTH modes
   const mustAllow = [
     '#!/usr/bin/env node\nexport default async function main({ a = 1, ...rest } = {}) { return a; }',
-    'import def, { a as b } from "mod"; import * as ns from "ns"; import "side"; export { b as out } from "mod"; export * as all from "mod";',
+    'const a = 1; const b = 2; export { a, b as out };',
     'export default class Base { #v = 1n; static async *gen(xs) { for await (const x of xs) { yield* x; } } }',
     'const obj = { async m(a, b = 2, ...c) { return await a?.b?.(c) ?? (x ? .5 : 1); }, get p() { return 1; }, set p(v) {} };',
     'function ctl(v) { outer: do { switch (v) { case 1: continue outer; default: break outer; } } while (false); try { throw new Error("e"); } catch { return; } finally { debugger; } }',

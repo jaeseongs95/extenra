@@ -667,7 +667,7 @@ test('LAN-SERVER: pickLanIpv4Address edge branches and resolveDistAssets validat
 test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit token, throwing callbacks, and once mode', async () => {
   const tmpDir = makeTmpDir('extenra-lan-http-');
   let srv = null;
-  const origReadFileSync = fs.readFileSync;
+  const origPromisesOpen = fs.promises.open;
   try {
     const usPath = path.join(tmpDir, 'demo.user.js');
     fs.writeFileSync(usPath, '// ==UserScript==\nconsole.log("ok");\n', 'utf8');
@@ -723,20 +723,20 @@ test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit toke
     const trav2 = await httpRequest(`http://127.0.0.1:${srv.port}/wrongtoken/demo.user.js`, 'GET');
     assert.equal(trav2.statusCode, 404);
 
-    // Simulate fs.readFileSync failure -> HTTP 500
+    // Simulate fs.promises.open failure (readFileBoundedNoFollowAsync) -> HTTP 500
     let err500;
     try {
-      fs.readFileSync = function patchedRead(p, ...args) {
-        if (String(p) === usPath) {
+      fs.promises.open = async function patchedOpenAsync(p, ...args) {
+        if (path.resolve(String(p)) === path.resolve(usPath)) {
           const err = new Error('EACCES mock');
           err.code = 'EACCES';
           throw err;
         }
-        return origReadFileSync.call(fs, p, ...args);
+        return origPromisesOpen.call(fs.promises, p, ...args);
       };
       err500 = await httpRequest(srv.userscriptUrl, 'GET');
     } finally {
-      fs.readFileSync = origReadFileSync;
+      fs.promises.open = origPromisesOpen;
     }
     assert.equal(err500.statusCode, 500);
 
@@ -753,7 +753,7 @@ test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit toke
     const secondClose = await srv.close('already');
     assert.equal(secondClose.ok, true);
   } finally {
-    fs.readFileSync = origReadFileSync;
+    fs.promises.open = origPromisesOpen;
     if (srv) await srv.close('cleanup');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2030,10 +2030,10 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   assert.ok(bridgeErrEl);
 
   pairInput.value = '';
-  pairBtn.click({ isTrusted: true }); // ERR_INVALID_PAIRING_CODE
+  pairBtn.click({ isTrusted: true }); // localized ERR_INVALID_PAIRING_CODE (ko)
   assert.equal(transportCalls.pair.length, 0);
   assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
-  assert.equal(bridgeErrEl.textContent, 'ERR_INVALID_PAIRING_CODE');
+  assert.equal(bridgeErrEl.textContent, '올바른 페어링 코드를 입력하세요.');
 
   rejectConnect = true;
   pairInput.value = 'ag-bridge-v1:abc';
@@ -2127,7 +2127,7 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
 // 8. scripts/build-remote.js
 // ============================================================================
 
-test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarklet comment stripping, and CLI parser', () => {
+test('BUILD-REMOTE: URL/connect normalization, AST security verifier, and CLI parser', () => {
   // normalizeUpdateBaseUrl
   assert.equal(buildRemoteMod.normalizeUpdateBaseUrl(null), null);
   assert.equal(buildRemoteMod.normalizeUpdateBaseUrl('https://cdn.example.com/dist///'), 'https://cdn.example.com/dist');
@@ -2204,7 +2204,7 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarkle
 
   // buildModularAddonUserscriptMetaHeader with minimal manifest fields
   const minMeta = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-    manifest: { pluginId: 'min-p' },
+    manifest: { schemaVersion: 3, pluginId: 'min-p' },
     hostLibUrl: 'https://cdn.example.com/lib.js',
   });
   assert.ok(minMeta.includes('@version      1.0.0'));
@@ -2480,7 +2480,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
           remotePrefsPath: null,
           strictTrustPolicy: false,
         }),
-      /REMOTE_RUNTIME_AST_VIOLATIONS/
+      /PACKED_ADDON_AST_VIOLATIONS|REMOTE_RUNTIME_AST_VIOLATIONS/
     );
   } finally {
     fs.writeFileSync = origWriteFileSync;
@@ -2961,7 +2961,7 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
 
     // 2. buildModularAddonUserscriptMetaHeader with updateBaseUrl
     const withUpd = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-      manifest: { pluginId: 'upd-p', displayName: 'Upd', version: '1.0.0' },
+      manifest: { schemaVersion: 3, pluginId: 'upd-p', displayName: 'Upd', version: '1.0.0' },
       hostLibUrl: 'https://cdn.example.com/lib.js',
       updateBaseUrl: 'https://upd.example.com/rel/',
     });
@@ -3045,7 +3045,7 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     );
     assert.throws(
       () => buildRemoteMod.buildAddonUserscript({ manifestPath: badAstManifest, pluginDir: badAstDir, targetDir: outDir }),
-      /MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
+      /PACKED_ADDON_AST_VIOLATIONS|MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
     );
 
     // 5. buildDistRemote packed mode with 1 valid addon + 1 rejected addon

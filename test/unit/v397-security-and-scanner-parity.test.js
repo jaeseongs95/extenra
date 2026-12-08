@@ -593,7 +593,6 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
   ];
   for (const code of dangerousVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must block: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must block: ${code}`);
   }
 
   // Minified esbuild-style scope isolation & parameter shadowing must NOT produce false positives
@@ -609,7 +608,6 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
   ];
   for (const code of benignMinifiedVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
   }
 });
 
@@ -832,8 +830,12 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
     fs.mkdirSync(fakeBinDir, { recursive: true });
     const extenraBinName = process.platform === 'win32' ? 'extenra.cmd' : 'extenra';
     const extenraBinPath = path.join(fakeBinDir, extenraBinName);
-    fs.writeFileSync(extenraBinPath, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', 'utf8');
-    if (process.platform !== 'win32') {
+    const extenraJsEntry = path.join(fakeBinDir, 'extenra-entry.js');
+    if (process.platform === 'win32') {
+      fs.writeFileSync(extenraJsEntry, "'use strict';\n", 'utf8');
+      fs.writeFileSync(extenraBinPath, '@echo off\r\n"%_prog%" "%dp0%\\extenra-entry.js" %*\r\n', 'utf8');
+    } else {
+      fs.writeFileSync(extenraBinPath, '#!/bin/sh\n', 'utf8');
       fs.chmodSync(extenraBinPath, 0o755);
     }
     const resolvedAlias = resolveBuildRemoteCommand({
@@ -848,12 +850,16 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
     assert.equal(resolvedAlias.cliMetaError, null);
     assert.ok(resolvedAlias.command.startsWith('extenra --build-remote'));
 
-    // execBuildRemoteCli uses the resolved alias (`extenra`)
+    // execBuildRemoteCli uses the resolved alias (`extenra` on POSIX, node + resolved JS entry on Windows with shell:false)
     const cpMod = require('node:child_process');
     const origExecFile = cpMod.execFile;
     let spawnedBin = null;
+    let spawnedArgs = null;
+    let spawnedOpts = null;
     cpMod.execFile = (bin, args, opts, cb) => {
       spawnedBin = bin;
+      spawnedArgs = args;
+      spawnedOpts = opts;
       cb(null, 'ok', '');
     };
     try {
@@ -871,7 +877,13 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
       assert.equal(stAlias.remoteBundle.canRebuildInApp, true);
       const rebAlias = await svcAlias.rebuildRemoteBundle();
       assert.equal(rebAlias.ok, true);
-      assert.equal(spawnedBin, 'extenra');
+      assert.equal(spawnedOpts && spawnedOpts.shell, false);
+      if (process.platform === 'win32') {
+        assert.equal(spawnedBin, process.execPath);
+        assert.equal(path.resolve(spawnedArgs[0]), path.resolve(extenraJsEntry));
+      } else {
+        assert.equal(spawnedBin, 'extenra');
+      }
     } finally {
       cpMod.execFile = origExecFile;
     }

@@ -534,14 +534,14 @@ test('TC-COV90-RC04: remote-bootstrap drawer bridge connect/manual-connect/disco
   pairInput.value = '';
   connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
   assert.equal(errEl.hasAttribute('hidden'), false);
-  assert.equal(errEl.textContent, 'ERR_INVALID_PAIRING_CODE');
+  assert.equal(errEl.textContent, 'Enter a valid pairing code.');
 
   mode = 'fail';
   pairInput.value = 'agb1.invalid';
   connectBtn.dispatchEvent({ type: 'click', isTrusted: true });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').hasAttribute('hidden'), false);
-  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').textContent, 'ERR_INVALID_PAIRING_CODE');
+  assert.equal(sr.querySelector('[data-rah-bridge-error="1"]').textContent, 'Enter a valid pairing code.');
   assert.equal(connected, false);
 
   const sampleHexA = 'a'.repeat(64);

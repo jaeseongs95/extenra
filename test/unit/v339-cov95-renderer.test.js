@@ -2454,22 +2454,29 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     await Promise.resolve();
     assert.equal(bridgeCalls.copyPairing, 1);
 
-    // Copy userscript path -> clipboard throws -> execCommand('copy') succeeds (lines 1600-1616)
+    // Copy userscript path -> clipboard throws -> fails closed without calling deprecated execCommand('copy')
     const copyUserBtn = sr.querySelector('[data-ah-action="copy-userscript-path"]');
+    const prevCopyUserLabel = copyUserBtn.textContent;
     copyUserBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();
     await Promise.resolve();
-    assert.ok(execCopyCalls >= 1);
+    assert.equal(execCopyCalls, 0, 'Deprecated document.execCommand must never be invoked');
+    assert.notEqual(copyUserBtn.textContent, prevCopyUserLabel);
 
-    // Copy command with execCommand throwing -> copyFailed branch
+    // Copy command with clipboard throwing -> copyFailed branch without execCommand
     execCopyShouldThrow = true;
     const copyCmdBtn = sr.querySelector('[data-ah-action="copy-command"]');
     const prevCopyCmdLabel = copyCmdBtn.textContent;
     copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();
     await Promise.resolve();
+    assert.equal(execCopyCalls, 0);
     assert.notEqual(copyCmdBtn.textContent, prevCopyCmdLabel);
     execCopyShouldThrow = false;
+
+    const getActionErrorBanner = () =>
+      sr.querySelectorAll('.ah-banner--error').find((el) => el.textContent !== 'Previous warning') || null;
+    assert.ok(sr.querySelectorAll('[role="alert"]').some((el) => el.textContent === 'Previous warning'));
 
     // Exercise failure, throw, and success for configureRemoteBridge, rotateRemoteBridgeToken, rebuildRemoteBundle, setRemoteAddonPreference
     const saveBridgeBtn = sr.querySelector('[data-ah-bridge-save="1"]');
@@ -2482,85 +2489,85 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
       port: 19999,
       publicUrl: 'https://new.example',
     });
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('CFG_FAIL'));
 
     configBridgeMode = 'throw';
     sr.querySelector('[data-ah-bridge-toggle="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 2);
     assert.equal(bridgeCalls.configure[1].enabled, false);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('CFG_THROW'));
 
     configBridgeMode = 'ok';
     sr.querySelector('[data-ah-bridge-save="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 3);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), true);
 
     // Rotate token fail -> throw -> ok
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 1);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('ROT_FAIL'));
 
     rotateMode = 'throw';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 2);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('ROT_THROW'));
 
     rotateMode = 'ok';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 3);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), true);
 
     // Rebuild bundle fail -> throw -> ok
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 1);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('REBUILD_FAIL'));
 
     rebuildMode = 'throw';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 2);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('REBUILD_THROW'));
 
     rebuildMode = 'ok';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 3);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.ok(sr.querySelector('[role="status"]').textContent.includes('deadbeef'));
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.ok(sr.querySelector('.ah-banner--ok').textContent.includes('deadbeef'));
 
     // Toggle remote addon fail -> throw -> ok
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 1);
     assert.deepEqual(bridgeCalls.toggle[0], ['p-act', true]);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('TOG_FAIL'));
 
     toggleMode = 'throw';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 2);
     assert.deepEqual(bridgeCalls.toggle[1], ['p-act', true]);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('TOG_THROW'));
 
     toggleMode = 'ok';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 3);
     assert.deepEqual(bridgeCalls.toggle[2], ['p-act', true]);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), true);
 
     // Tick mocked timers to fire flashTimer (lines 1585-1589) & copyText restore timer (lines 1620-1624)!
     t.mock.timers.tick(3000);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), false);
 
     // Refresh fail, throw, and minimal state (lines 1827-1840, 2312-2318)
     adminMode = 'fail';
@@ -2651,7 +2658,7 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
 // ============================================================================
 // 14. Additional branch & edge-case polish across renderer modules
 // ============================================================================
-test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, section-action-registry, modal-portal, toast-manager, surface-geometry, and kernel', async (t) => {
+test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, section-action-registry, toast-manager, surface-geometry, and kernel', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
   // A. host-settings-ui: without themeAndI18n (writeStoredLanguage catch, resolveLanguage 'en', no setProperty/removeProperty, SVG nav clone, not-built & extension-only bundle, extraPage click)

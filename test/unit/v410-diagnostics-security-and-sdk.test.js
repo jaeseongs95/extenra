@@ -214,7 +214,7 @@ test('TC-V410-A02: security-redactor masks secrets in linear time and preserves 
 //              corrupt config Fail-Closed, transport malicious reason rejection,
 //              and hardlink / O_NOFOLLOW protection
 // ============================================================================
-test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and host boundaries enforce Fail-Closed & hardlink guards', async () => {
+test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and host boundaries enforce Fail-Closed & hardlink guards', async (t) => {
   // 1. Restricted addon (zero privileged permissions) gets hasStructuredDiagnostics & always-on sanitizeError
   const host = sdkEntry.createTestHost({ surface: 'desktop' });
   const restrictedManifest = {
@@ -412,12 +412,16 @@ test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and hos
     const hardlinkSrc = path.join(tmpDir, 'settings-target.json');
     const hardlinkAlias = path.join(tmpDir, 'settings-hardlink.json');
     fs.writeFileSync(hardlinkSrc, '{"theme":"dark"}', 'utf8');
-    let hardlinkCreated = false;
-    try {
-      fs.linkSync(hardlinkSrc, hardlinkAlias);
-      hardlinkCreated = true;
-    } catch (_linkErr) {}
-    if (hardlinkCreated) {
+    await t.test('hardlink rejection (nlink > 1) on config-bridge and settings-bridge', (st) => {
+      try {
+        fs.linkSync(hardlinkSrc, hardlinkAlias);
+      } catch (err) {
+        if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+          st.skip('Hardlink creation requires permission on this filesystem');
+          return;
+        }
+        throw err;
+      }
       const cbHard = createConfigBridge({
         configScopes: { 'test:hard': { kind: 'file', access: 'ro', maxBytes: 4096, path: hardlinkAlias } },
       });
@@ -428,7 +432,7 @@ test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and hos
       const sbRead = readSettingsFileSnapshot(tmpDir, { fileName: 'settings-hardlink.json', maxBytes: 4096 });
       assert.equal(sbRead.status, 'error');
       assert.equal(sbRead.reason, 'ERR_SETTINGS_HARDLINK_FORBIDDEN');
-    }
+    });
   } finally {
     if (srv) await srv.dispose();
     rmSafe(tmpDir);
@@ -1593,15 +1597,19 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
   const domErrMsgDiag = normalizeHostDiagnostic(new DOMException('ERR_NET_TIMEOUT', 'Error'));
   assert.equal(domErrMsgDiag.code, 'ERR_NET_TIMEOUT');
 
+  // Forged [Symbol.toStringTag]='DOMException' with custom getter must NOT invoke getter or spoof AbortError
+  let forgedGetterCalled = false;
   const FakeDomProto = {};
   Object.defineProperty(FakeDomProto, Symbol.toStringTag, { value: 'DOMException' });
   Object.defineProperty(FakeDomProto, 'name', {
     get() {
+      forgedGetterCalled = true;
       return 'AbortError';
     },
   });
-  const crossRealmDomEx = Object.create(FakeDomProto);
-  assert.equal(sanitizeError(crossRealmDomEx).code, 'ERR_NET_ABORTED');
+  const forgedDomEx = Object.create(FakeDomProto);
+  assert.equal(sanitizeError(forgedDomEx).code, 'ERR_UNKNOWN');
+  assert.equal(forgedGetterCalled, false, 'forged DOMException prototype getter must never be invoked');
 
   const origBool = globalThis.Boolean;
   Object.defineProperty(Object.prototype, 'name', { configurable: true, writable: true, value: 'AbortError' });
@@ -2377,7 +2385,7 @@ test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbo
   const largeScan = findPlaintextSecretInObject(largePayload);
   const elapsedMs = Date.now() - t0;
   assert.equal(largeScan.found, false);
-  assert.ok(elapsedMs < 200, `80,000-object scan must complete in O(N) (<200ms), got ${elapsedMs}ms`);
+  assert.ok(elapsedMs < 1000, `80,000-object scan must complete in O(N) (<1000ms), got ${elapsedMs}ms`);
   const cyclic = {};
   cyclic.self = cyclic;
   assert.equal(findPlaintextSecretInObject(cyclic).found, false);

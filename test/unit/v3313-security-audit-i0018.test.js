@@ -665,10 +665,9 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
       assert.ok(symCheck.errors.some((e) => /symlink/i.test(e)));
     });
 
-    // 4. SEC-09 AST & fallback token sink scanner catches obfuscated computed/indirect sinks and ignores comments
+    // 4. AST sink scanner catches obfuscated computed/indirect sinks and ignores comments
     const cleanWithComment = '// innerHTML eval() new Function() document.write()\n/* eval() */\nconst msg = "safe\\"ok";\n';
     assert.equal(scanUnsafeSinksAst(cleanWithComment).ok, true);
-    assert.equal(scanUnsafeSinksAst(cleanWithComment, { forceFallback: true }).ok, true);
 
     for (const badCode of [
       'el["inner" + "HTML"] = "<b>x</b>";',
@@ -683,7 +682,6 @@ test('TC-SEC-04 & TC-SEC-09(AST): @extenra/sdk ag-addon blocks path traversal/sy
       'const extra = );',
     ]) {
       assert.equal(scanUnsafeSinksAst(badCode).ok, false, `Acorn AST must reject: ${badCode}`);
-      assert.equal(scanUnsafeSinksAst(badCode, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${badCode}`);
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -787,13 +785,13 @@ test('TC-SEC-06: GitHub Actions workflows prevent shell injection, pin action SH
   // No direct ${{ inputs.* }} interpolation inside any run: shell command line
   const runBlockLines = addonReleaseYml
     .split(/\r?\n/)
-    .filter((line) => /^\s*(?:run:|npx\b)/.test(line));
+    .filter((line) => /^\s*(?:run:|npm\s+exec\b)/.test(line));
   assert.ok(runBlockLines.length >= 2);
   for (const line of runBlockLines) {
     assert.equal(line.includes('${{ inputs.'), false, `Shell line must not interpolate inputs directly: ${line}`);
   }
   assert.ok(addonReleaseYml.includes('ADDON_DIR: ${{ inputs.addon-dir }}'));
-  assert.match(addonReleaseYml, /@extenra\/sdk@\d+\.\d+\.\d+/);
+  assert.match(addonReleaseYml, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+check/);
   assert.match(addonReleaseYml, /permissions:\s*\r?\n\s*contents:\s*read/);
   assert.match(ciYml, /permissions:\s*\r?\n\s*contents:\s*read/);
 
@@ -1371,13 +1369,11 @@ test('TC-W6-05 & TC-W6-06 & TC-W6-07: dangling symlink rejection, event-bus Stri
     'const re = /\'/; eval("1+1");',
   ];
   for (const code of wave6Payloads) {
-    assert.equal(scanUnsafeSinksAst(code).ok, false, `W6-07 Acorn AST MUST reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `W6-07 Fallback lexer MUST reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST MUST reject: ${code}`);
   }
-  // Safe regex + template literal + callback setTimeout MUST still pass both scanners
+  // Safe regex + template literal + callback setTimeout MUST still pass
   const safeCode = 'const re = /\'\\//g;\nconst s = `hello ${name}`;\nsetTimeout(() => console.log(s, re), 50);\n';
   assert.equal(scanUnsafeSinksAst(safeCode).ok, true);
-  assert.equal(scanUnsafeSinksAst(safeCode, { forceFallback: true }).ok, true);
 });
 
 // ============================================================================
@@ -1820,10 +1816,8 @@ test('TC-W7-04: ag-addon AST & fallback lexer catch Unicode escapes, parens, seq
     'new SharedWorker("evil.js");',
   ];
   for (const code of wave7Payloads) {
-    assert.equal(scanUnsafeSinksAst(code).ok, false, `W7-04 Acorn AST MUST reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `W7-04 Fallback lexer MUST reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST MUST reject: ${code}`);
   }
   const safeCode = 'const el = document.createElement("div"); el.setAttribute("data-safe", "1"); const obj = { eval: 1 };\n';
   assert.equal(scanUnsafeSinksAst(safeCode).ok, true);
-  assert.equal(scanUnsafeSinksAst(safeCode, { forceFallback: true }).ok, true);
 });

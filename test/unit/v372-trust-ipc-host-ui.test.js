@@ -268,7 +268,7 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
       });
       assert.equal(snapFailApprove.ok, false);
       assert.equal(snapFailApprove.reason, 'ERR_MAIN_HOOK_SNAPSHOT_FAILED');
-      assert.match(String(snapFailApprove.error || ''), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+      assert.equal(snapFailApprove.error, undefined, 'Zero-Raw-Echo must not expose raw internal error details');
     } finally {
       fs.unlinkSync(escapeLink);
     }
@@ -750,13 +750,13 @@ test('TC-V372-ADM-04: host preferences, net approvals, remote bridge, rebuild de
     const errBuildSvc = createHostAdminService({
       runBuildRemote: async () => ({ ok: false, reason: 'ERR_SYNTH_FAIL' }),
     });
-    assert.equal((await errBuildSvc.rebuildRemoteBundle()).reason, 'ERR_SYNTH_FAIL');
+    assert.equal((await errBuildSvc.rebuildRemoteBundle()).reason, 'ERR_BUILD_REMOTE_FAILED');
     const throwBuildSvc = createHostAdminService({
       runBuildRemote: async () => {
         throw new Error('BUILD_THREW');
       },
     });
-    assert.equal((await throwBuildSvc.rebuildRemoteBundle()).reason, 'BUILD_THREW');
+    assert.equal((await throwBuildSvc.rebuildRemoteBundle()).reason, 'ERR_BUILD_REMOTE_FAILED');
 
     // 4. installAddonFromGitHub busy guard, restricted notify, trusted no-auto-notify, throw path
     const pGh1 = svc.installAddonFromGitHub('acme/restricted-addon', { ref: 'v1.0.0' });
@@ -779,7 +779,7 @@ test('TC-V372-ADM-04: host preferences, net approvals, remote bridge, rebuild de
     releaseGh.reject(new Error('GH_NETWORK_CRASH'));
     const ghErrRes = await pGhErr;
     assert.equal(ghErrRes.ok, false);
-    assert.equal(ghErrRes.reason, 'GH_NETWORK_CRASH');
+    assert.equal(ghErrRes.reason, 'ERR_GITHUB_INSTALL_FAILED');
 
     // 5. Update manager delegation
     assert.equal((await svc.checkUpdates({ target: 'all' })).ok, true);
@@ -1374,10 +1374,15 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
 
     assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_FETCH_ABORT)(ev, null)).reason, 'ERR_INVALID_PAYLOAD');
     assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_FETCH_ABORT)(ev, { docGenId, requestId: '' })).reason, 'ERR_INVALID_PAYLOAD');
-    assert.deepEqual(await ipcHandle.get(IPC_CHANNELS.NET_FETCH_ABORT)(ev, { docGenId, requestId: 'missing-req' }), {
-      ok: true,
-      aborted: false,
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_FETCH_ABORT)(ev, { docGenId, requestId: 'missing-req' })).reason, 'ERR_INVALID_PAYLOAD');
+    const unboundAbortRes = await ipcHandle.get(IPC_CHANNELS.NET_FETCH_ABORT)(ev, {
+      docGenId,
+      pluginId: 'active-ui',
+      requestId: 'missing-req',
     });
+    assert.equal(unboundAbortRes.ok, false);
+    assert.equal(unboundAbortRes.aborted, false);
+    assert.equal(unboundAbortRes.reason, 'ERR_NET_NOT_DECLARED');
 
     for (const ch of [
       IPC_CHANNELS.CONFIG_REFRESH,
@@ -2182,9 +2187,11 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
       if (tag === 'textarea') el.select = () => {};
       return el;
     };
-    findByAttr(shadow, 'data-ah-action', 'copy-userscript-path').click();
+    const copyUserBtn = findByAttr(shadow, 'data-ah-action', 'copy-userscript-path');
+    copyUserBtn.click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.equal(execCopied, true);
+    assert.equal(execCopied, false, 'Deprecated document.execCommand must never be invoked');
+    assert.equal(copyUserBtn.textContent, 'Copy failed');
 
     // Language switch button updates language to ko
     findByAttr(shadow, 'data-ah-lang', 'ko').click();
