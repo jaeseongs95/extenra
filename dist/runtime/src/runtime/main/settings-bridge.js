@@ -19,6 +19,7 @@ const { parseSafeJson } = require('../shared/safe-json');
 const { isReservedSettingsFileName } = require('../../core/manifest-validator');
 const { findPlaintextSecretInObject } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = require('./fs-safety');
 
 const DEFAULT_MAX_BYTES = 65536;
@@ -32,15 +33,15 @@ const WRITE_RENAME_RETRY_DELAYS_MS = Object.freeze([30, 60, 120, 240]);
 const DEFAULT_WATCHER_RECONNECT_BASE_MS = 500;
 const DEFAULT_WATCHER_RECONNECT_MAX_MS = 5000;
 
-function syncSleepMs(delayMs) {
+function sleepAsyncMs(delayMs) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
-  if (ms <= 0) return;
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch (_err) {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {}
-  }
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (timer && typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  });
 }
 
 function isTransientLockError(err) {
@@ -132,7 +133,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     lstat = fsImpl.lstatSync(resolvedTarget);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { status: 'missing', data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.MISSING, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
     }
     return {
       status: 'error',
@@ -206,7 +207,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     buf = readBuf.subarray(0, totalRead);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { status: 'missing', data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
+      return { status: CONFIG_SNAPSHOT_STATUSES.MISSING, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
     }
     if (err && err.code === 'ELOOP') {
       return { status: 'error', data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_SYMLINK_FORBIDDEN'), updatedAt };
@@ -256,7 +257,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   }
 
   return {
-    status: 'ok',
+    status: CONFIG_SNAPSHOT_STATUSES.OK,
     data: parsed,
     sha256: sha256Hex(buf),
     reason: null,
@@ -264,7 +265,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   };
 }
 
-function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
+function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
   const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
   const maxBytes = clampMaxBytes(spec && spec.maxBytes);
 
@@ -385,6 +386,13 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
 
   const finalTarget = path.join(realBase, fileName);
   const tmpPath = path.join(realBase, `.${fileName}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`);
+  return { ok: true, formattedBuf, finalTarget, tmpPath };
+}
+
+function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
+  const prep = prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
+  if (!prep.ok) return prep;
+  const { formattedBuf, finalTarget, tmpPath } = prep;
   try {
     fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
     let lastRenameErr = null;
@@ -396,7 +404,40 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
       } catch (err) {
         lastRenameErr = err;
         if (isTransientLockError(err) && attempt < WRITE_RENAME_RETRY_DELAYS_MS.length) {
-          syncSleepMs(WRITE_RENAME_RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (lastRenameErr) throw lastRenameErr;
+    return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
+  } finally {
+    try {
+      if (lstatSafeNoFollow(tmpPath, fsImpl)) {
+        fsImpl.unlinkSync(tmpPath);
+      }
+    } catch (_cleanupErr) {}
+  }
+}
+
+async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
+  const prep = prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
+  if (!prep.ok) return prep;
+  const { formattedBuf, finalTarget, tmpPath } = prep;
+  try {
+    fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
+    let lastRenameErr = null;
+    for (let attempt = 0; attempt <= WRITE_RENAME_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        fsImpl.renameSync(tmpPath, finalTarget);
+        lastRenameErr = null;
+        break;
+      } catch (err) {
+        lastRenameErr = err;
+        if (isTransientLockError(err) && attempt < WRITE_RENAME_RETRY_DELAYS_MS.length) {
+          await sleepAsyncMs(WRITE_RENAME_RETRY_DELAYS_MS[attempt]);
           continue;
         }
         throw err;
@@ -499,7 +540,7 @@ function createSettingsBridge({
   function evaluateBinding(pluginId, entry, { emitIfChanged = true, isScheduledRetry = false } = {}) {
     const raw = readSettingsFileSnapshot(settingsDataDir, entry, { reservedFilePaths, fsImpl });
 
-    // I2: Gracefully retry transient Windows file locks (EBUSY/EPERM/EACCES) before tripping Fail-Closed
+    // Gracefully retry transient Windows file locks (EBUSY/EPERM/EACCES) before tripping Fail-Closed
     if (raw.transient) {
       const preErrorIdx = entry.transientRetries || 0;
       if (entry.lastSnapshot && preErrorIdx < effectiveTransientDelays.length) {
@@ -531,7 +572,7 @@ function createSettingsBridge({
       data: raw.data,
       sha256: raw.sha256,
       reason: raw.reason,
-      ...(raw.status === 'error'
+      ...(raw.status === CONFIG_SNAPSHOT_STATUSES.ERROR
         ? { diagnostic: raw.diagnostic || normalizeHostDiagnostic(raw.reason || 'ERR_SETTINGS_READ_FAILED', { fallbackCode: 'ERR_SETTINGS_READ_FAILED' }) }
         : {}),
       revision: entry.revision,
@@ -687,7 +728,7 @@ function createSettingsBridge({
     const maxBytes = clampMaxBytes(spec && spec.maxBytes);
     const rejectSecrets = !spec || spec.rejectSecrets !== false;
     if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {
-      // I1: Propagate detected file changes to already-bound windows instead of silently advancing lastKey
+      // Propagate detected file changes to already-bound windows instead of silently advancing lastKey
       const shouldEmit = existing.lastKey !== null;
       const res = evaluateBinding(pluginId, existing, { emitIfChanged: shouldEmit });
       ensureWatcher();
@@ -701,20 +742,7 @@ function createSettingsBridge({
     return res.snapshot;
   }
 
-  function writeSnapshotForPlugin(pluginId, spec, rawJson) {
-    if (disposed) {
-      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_DISPOSED', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'), snapshot: null };
-    }
-    if (!pluginId || typeof pluginId !== 'string') {
-      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'), snapshot: null };
-    }
-    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
-    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
-    const writeRes = writeSettingsFileSnapshot(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
-      reservedFilePaths,
-      fsImpl,
-    });
+  function finalizePluginWrite(pluginId, fileName, maxBytes, rejectSecrets, writeRes) {
     if (!writeRes.ok) {
       return {
         ok: false,
@@ -736,6 +764,40 @@ function createSettingsBridge({
       reason: null,
       snapshot: evalRes.snapshot,
     };
+  }
+
+  function writeSnapshotForPlugin(pluginId, spec, rawJson) {
+    if (disposed) {
+      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_DISPOSED', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'), snapshot: null };
+    }
+    if (!pluginId || typeof pluginId !== 'string') {
+      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'), snapshot: null };
+    }
+    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
+    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
+    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const writeRes = writeSettingsFileSnapshot(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
+      reservedFilePaths,
+      fsImpl,
+    });
+    return finalizePluginWrite(pluginId, fileName, maxBytes, rejectSecrets, writeRes);
+  }
+
+  async function writeSnapshotForPluginAsync(pluginId, spec, rawJson) {
+    if (disposed) {
+      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_DISPOSED', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'), snapshot: null };
+    }
+    if (!pluginId || typeof pluginId !== 'string') {
+      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'), snapshot: null };
+    }
+    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
+    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
+    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const writeRes = await writeSettingsFileSnapshotAsync(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
+      reservedFilePaths,
+      fsImpl,
+    });
+    return finalizePluginWrite(pluginId, fileName, maxBytes, rejectSecrets, writeRes);
   }
 
   function syncPlugins(activeTrustedBindings = []) {
@@ -801,6 +863,7 @@ function createSettingsBridge({
   return Object.freeze({
     readSnapshotForPlugin,
     writeSnapshotForPlugin,
+    writeSnapshotForPluginAsync,
     getLastSnapshot,
     syncPlugins,
     refreshNow,
@@ -814,11 +877,12 @@ module.exports = {
   MIN_MAX_BYTES,
   MAX_MAX_BYTES,
   DEFAULT_DEBOUNCE_MS,
-  syncSleepMs,
+  sleepAsyncMs,
   isTransientLockError,
   normalizePathKey,
   sha256Hex,
   readSettingsFileSnapshot,
   writeSettingsFileSnapshot,
+  writeSettingsFileSnapshotAsync,
   createSettingsBridge,
 };

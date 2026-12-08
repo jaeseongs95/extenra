@@ -1,5 +1,7 @@
 /*
- * Bundled Acorn parser (MIT License)
+ * Bundled Acorn parser v8.19.0 (MIT License)
+ * Homepage: https://github.com/acornjs/acorn
+ * Maintainers / Authors: Marijn Haverbeke, Ingvar Stepanyan, Adrian Heine and upstream contributors (https://github.com/acornjs/acorn/blob/master/acorn/AUTHORS)
  *
  * MIT License
  *

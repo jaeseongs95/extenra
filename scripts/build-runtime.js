@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic Zero-Dependency Runtime Builder & AST Verifier (v5.0.0 — AddonManifest.v3 only).
+ * Deterministic Zero-Dependency Runtime Builder & AST Verifier (v5.0.1 — AddonManifest.v3 only).
  *
  * Uses ONLY `acorn` and Node built-ins:
  * 1. Packages complete 0-dep `dist/runtime/` (core, `addon-manifest.v3.schema.json`,
@@ -26,8 +26,33 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_RUNTIME_DIR = path.join(REPO_ROOT, 'dist', 'runtime');
 
 const NODE_BUILTINS = new Set(
-  moduleBuiltin.builtinModules.flatMap((m) => [m, m.replace(/^node:/, '')])
+  moduleBuiltin.builtinModules.flatMap((m) => {
+    const bare = m.replace(/^node:/, '');
+    return m.startsWith('node:') ? [m] : [bare, `node:${bare}`];
+  })
 );
+
+const PUBLIC_HYGIENE_FORBIDDEN_RE =
+  /\b(?:SEC-\d+|Wave\s*\d+|R(?:10|[1-9])-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|I-\d{4}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|sonar\.jaeseong\.dev/i;
+
+/**
+ * Scans public release artifact text for forbidden internal audit/ledger identifiers or internal URLs.
+ *
+ * @param {string} text
+ * @param {string} [label='<input>']
+ * @returns {Array<{ label: string, line: number, match: string }>}
+ */
+function scanPublicHygiene(text, label = '<input>') {
+  const violations = [];
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = PUBLIC_HYGIENE_FORBIDDEN_RE.exec(lines[i]);
+    if (m) {
+      violations.push({ label, line: i + 1, match: m[0] });
+    }
+  }
+  return violations;
+}
 
 function toLf(text) {
   return String(text || '').replace(/\r\n/g, '\n');
@@ -51,8 +76,15 @@ function writeFileLf(filePath, content) {
  */
 function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) {
   const rendererDir = path.join(REPO_ROOT, 'src', 'runtime', 'renderer');
+  const sharedDir = path.join(REPO_ROOT, 'src', 'runtime', 'shared');
   const coreDir = path.join(REPO_ROOT, 'src', 'core');
   const modules = [
+    { id: '../shared/constants.js', abs: path.join(sharedDir, 'constants.js') },
+    { id: '../../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+    { id: '../../core/diagnostic-code-allowlist.js', abs: path.join(coreDir, 'diagnostic-code-allowlist.js') },
+    { id: '../../core/primordial-json.js', abs: path.join(coreDir, 'primordial-json.js') },
+    { id: './domain-enums.js', aliasTarget: '../../core/domain-enums.js' },
+    { id: './diagnostic-code-allowlist.js', aliasTarget: '../../core/diagnostic-code-allowlist.js' },
     { id: '../../core/ui-schema-validator.js', abs: path.join(coreDir, 'ui-schema-validator.js') },
     { id: '../../core/service-bus-policy.js', abs: path.join(coreDir, 'service-bus-policy.js') },
     { id: '../../core/net-policy.js', abs: path.join(coreDir, 'net-policy.js') },
@@ -85,6 +117,9 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
   ];
 
   const entries = modules.map((mod) => {
+    if (mod.aliasTarget) {
+      return `  ${JSON.stringify(mod.id)}: function(module, exports, require) {\n    module.exports = require(${JSON.stringify(mod.aliasTarget)});\n  }`;
+    }
     if (mod.id === './host-settings-ui.js' && includeHostSettingsUi === false) {
       return `  ${JSON.stringify(mod.id)}: function(module, exports) {\n    exports.createHostSettingsUi = null;\n  }`;
     }
@@ -100,7 +135,7 @@ ${entries.join(',\n')}
   };
   const __cache = Object.create(null);
   function __req(id) {
-    const key = id.endsWith('.js') ? id : id + '.js';
+    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_KERNEL_BUNDLE_MISSING_MOD:' + key);
@@ -165,7 +200,11 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
     copyTreeFiltered(sourceGenDir, path.join(targetDistDir, 'src', 'core', 'generated'));
   }
 
-  // 3. Copy runtime-shared adapters (`node-fs-port.js`, `config-reader.js`)
+  // 3. Copy runtime-shared adapters (`fs-safety.js`, `node-fs-port.js`, `config-reader.js`)
+  writeFileLf(
+    path.join(targetDistDir, 'src', 'adapters', 'fs-safety.js'),
+    fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'fs-safety.js'), 'utf8')
+  );
   writeFileLf(
     path.join(targetDistDir, 'src', 'adapters', 'node-fs-port.js'),
     fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'node-fs-port.js'), 'utf8')
@@ -310,9 +349,22 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false, rootDir = null, i
     if (node.type === 'ImportExpression') {
       violations.push('FORBIDDEN_DYNAMIC_IMPORT');
     }
-    if (node.type === 'MemberExpression' && !node.computed && node.property) {
-      if (node.property.name === 'createRequire' || node.property.name === 'dlopen') {
-        violations.push(`FORBIDDEN_MEMBER:${node.property.name}`);
+    if (node.type === 'MemberExpression' && node.property) {
+      let propName = null;
+      if (!node.computed && node.property.type === 'Identifier') {
+        propName = node.property.name;
+      } else if (node.computed && node.property.type === 'Literal' && typeof node.property.value === 'string') {
+        propName = node.property.value;
+      } else if (
+        node.computed &&
+        node.property.type === 'TemplateLiteral' &&
+        node.property.expressions.length === 0 &&
+        node.property.quasis.length === 1
+      ) {
+        propName = node.property.quasis[0].value.cooked;
+      }
+      if (propName === 'createRequire' || propName === 'dlopen') {
+        violations.push(`FORBIDDEN_MEMBER:${propName}`);
       }
     }
     if (
@@ -332,11 +384,11 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false, rootDir = null, i
           }
         } else {
           const isRel = spec.startsWith('./') || spec.startsWith('../');
-          const isNode = spec.startsWith('node:') || NODE_BUILTINS.has(spec);
+          const isNode = NODE_BUILTINS.has(spec);
           if (!isRel && !isNode && spec !== 'electron') {
             violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${spec}`);
           } else if (isRel && isSelfContainedBundle && bundleModuleKeys) {
-            const normKey = spec.endsWith('.js') ? spec : `${spec}.js`;
+            const normKey = spec.endsWith('.js') || spec.endsWith('.json') ? spec : `${spec}.js`;
             if (!bundleModuleKeys.has(normKey)) {
               violations.push(`MISSING_BUNDLE_REQUIRE:${spec}`);
             }
@@ -427,6 +479,25 @@ function compareTrees(label, expectedDir, actualDir) {
   return diffs;
 }
 
+function verifyPublicHygieneTree(rootDir) {
+  const violations = [];
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile() && /\.(?:js|cjs|json|html|md|txt)$/.test(ent.name)) {
+        const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+        const hits = scanPublicHygiene(fs.readFileSync(full, 'utf8'), rel);
+        if (hits.length > 0) violations.push(...hits);
+      }
+    }
+  }
+  walk(rootDir);
+  return { ok: violations.length === 0, violations };
+}
+
 function main() {
   const checkOnly = process.argv.includes('--check');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-build-runtime-'));
@@ -438,6 +509,10 @@ function main() {
     const distAst = verifyZeroDepTree(tmpDistDir);
     if (!distAst.ok) {
       throw new Error(`AST 0-dep failure in dist/runtime: ${JSON.stringify(distAst.errors)}`);
+    }
+    const hygiene = verifyPublicHygieneTree(tmpDistDir);
+    if (!hygiene.ok) {
+      throw new Error(`PUBLIC_HYGIENE_VIOLATIONS:${JSON.stringify(hygiene.violations)}`);
     }
 
     if (checkOnly) {
@@ -487,6 +562,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  PUBLIC_HYGIENE_FORBIDDEN_RE,
+  scanPublicHygiene,
+  verifyPublicHygieneTree,
   buildRendererKernelBundleSource,
   buildDistRuntime,
   scanAstZeroDepFile,

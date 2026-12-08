@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic Standalone `@extenra/sdk` Dist Builder & Sync Verifier (v5.0.0).
+ * Deterministic Standalone `@extenra/sdk` Dist Builder & Sync Verifier (v5.0.1).
  *
  * Syncs self-contained, zero-dependency CJS modules and the `AddonManifest.v3` schema into
  * `packages/sdk/dist/` so `@extenra/sdk` works cleanly when installed via `npm pack` / npm registry
@@ -17,7 +17,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { buildRendererKernelBundleSource } = require('./build-runtime');
+const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_SDK_DIST_DIR = path.join(REPO_ROOT, 'packages', 'sdk', 'dist');
@@ -74,9 +74,29 @@ function buildSdkDistFileMap() {
   const coreDir = path.join(REPO_ROOT, 'src', 'core');
   const schemasDir = path.join(REPO_ROOT, 'schemas');
 
+  const secretsPolicyBundle = buildSelfContainedCjsBundle(
+    './secrets-policy.js',
+    [
+      { id: './domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+      { id: './secrets-policy.js', abs: path.join(coreDir, 'secrets-policy.js') },
+    ],
+    'Auto-generated @extenra/sdk standalone secrets-policy bundle (zero external dependencies).'
+  );
+
+  const diagnosticNormalizerBundle = buildSelfContainedCjsBundle(
+    './diagnostic-normalizer.js',
+    [
+      { id: './domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+      { id: './diagnostic-code-allowlist.js', abs: path.join(coreDir, 'diagnostic-code-allowlist.js') },
+      { id: './diagnostic-normalizer.js', abs: path.join(coreDir, 'diagnostic-normalizer.js') },
+    ],
+    'Auto-generated @extenra/sdk standalone diagnostic-normalizer bundle (zero external dependencies).'
+  );
+
   const portPolicyBundle = buildSelfContainedCjsBundle(
     './port-allocation-policy.js',
     [
+      { id: './domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
       { id: './net-policy.js', abs: path.join(coreDir, 'net-policy.js') },
       { id: './port-allocation-policy.js', abs: path.join(coreDir, 'port-allocation-policy.js') },
     ],
@@ -87,6 +107,7 @@ function buildSdkDistFileMap() {
     './manifest-validator.js',
     [
       { id: '../../schemas/addon-manifest.v3.schema.json', abs: path.join(schemasDir, 'addon-manifest.v3.schema.json'), json: true },
+      { id: './domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
       { id: './json-schema-validator.js', abs: path.join(coreDir, 'json-schema-validator.js') },
       { id: './fs-port.js', abs: path.join(coreDir, 'fs-port.js') },
       { id: './manifest-normalizer.js', abs: path.join(coreDir, 'manifest-normalizer.js') },
@@ -100,19 +121,33 @@ function buildSdkDistFileMap() {
   );
 
   const acornDistPath = require.resolve('acorn');
-  const acornLicensePath = path.resolve(path.dirname(acornDistPath), '..', 'LICENSE');
+  const acornPkgDir = path.resolve(path.dirname(acornDistPath), '..');
+  const acornPkg = JSON.parse(readLf(path.join(acornPkgDir, 'package.json')));
+  const acornMaintainers = Array.isArray(acornPkg.maintainers)
+    ? acornPkg.maintainers.map((m) => (m && m.name ? m.name : '')).filter(Boolean).join(', ')
+    : 'Acorn contributors';
+  const acornLicensePath = path.join(acornPkgDir, 'LICENSE');
   const acornLicenseLines = readLf(acornLicensePath)
     .trimEnd()
     .split('\n')
     .map((line) => (line ? ` * ${line}` : ' *'))
     .join('\n');
-  const acornBanner = `/*\n * Bundled Acorn parser (MIT License)\n *\n${acornLicenseLines}\n */\n`;
+  const acornBanner = [
+    '/*',
+    ` * Bundled Acorn parser v${acornPkg.version || '8.19.0'} (MIT License)`,
+    ` * Homepage: ${acornPkg.homepage || 'https://github.com/acornjs/acorn'}`,
+    ` * Maintainers / Authors: ${acornMaintainers} and upstream contributors (https://github.com/acornjs/acorn/blob/master/acorn/AUTHORS)`,
+    ' *',
+    acornLicenseLines,
+    ' */',
+    '',
+  ].join('\n');
 
   return {
     'acorn.cjs': acornBanner + readLf(acornDistPath),
     'kernel-bundle.cjs': toLf(buildRendererKernelBundleSource({ includeHostSettingsUi: false })),
-    'secrets-policy.cjs': readLf(path.join(coreDir, 'secrets-policy.js')),
-    'diagnostic-normalizer.cjs': readLf(path.join(coreDir, 'diagnostic-normalizer.js')),
+    'secrets-policy.cjs': secretsPolicyBundle,
+    'diagnostic-normalizer.cjs': diagnosticNormalizerBundle,
     'port-allocation-policy.cjs': portPolicyBundle,
     'manifest-validator.cjs': manifestValidatorBundle,
     'schemas/addon-manifest.v3.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v3.schema.json')),
@@ -144,6 +179,13 @@ function listFilesRecursive(dir, relPrefix = '') {
  */
 function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
   const fileMap = buildSdkDistFileMap();
+  const hygieneViolations = [];
+  for (const [rel, content] of Object.entries(fileMap)) {
+    hygieneViolations.push(...scanPublicHygiene(content, rel));
+  }
+  if (hygieneViolations.length > 0) {
+    throw new Error(`SDK_DIST_PUBLIC_HYGIENE_VIOLATIONS:${JSON.stringify(hygieneViolations)}`);
+  }
   fs.rmSync(targetDir, { recursive: true, force: true });
   fs.mkdirSync(targetDir, { recursive: true });
   const files = Object.keys(fileMap).sort((a, b) => (a < b ? -1 : 1));
@@ -158,7 +200,7 @@ function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
  * Verifies that `targetDir` matches the freshly generated deterministic SDK dist tree byte-for-byte.
  *
  * @param {string} [targetDir=DEFAULT_SDK_DIST_DIR]
- * @returns {{ ok: boolean, mismatches: string[], missing: string[], extra: string[] }}
+ * @returns {{ ok: boolean, mismatches: string[], missing: string[], extra: string[], hygieneViolations: Array<{ label: string, line: number, match: string }> }}
  */
 function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
   const expectedMap = buildSdkDistFileMap();
@@ -167,10 +209,12 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
   const expectedSet = new Set(expectedFiles);
   const missing = [];
   const mismatches = [];
+  const hygieneViolations = [];
   const extra = actualFiles.filter((rel) => !expectedSet.has(rel));
 
   for (let i = 0; i < expectedFiles.length; i += 1) {
     const rel = expectedFiles[i];
+    hygieneViolations.push(...scanPublicHygiene(expectedMap[rel], rel));
     const abs = path.join(targetDir, ...rel.split('/'));
     if (!fs.existsSync(abs)) {
       missing.push(rel);
@@ -182,10 +226,11 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
     }
   }
   return {
-    ok: missing.length === 0 && mismatches.length === 0 && extra.length === 0,
+    ok: missing.length === 0 && mismatches.length === 0 && extra.length === 0 && hygieneViolations.length === 0,
     mismatches,
     missing,
     extra,
+    hygieneViolations,
   };
 }
 

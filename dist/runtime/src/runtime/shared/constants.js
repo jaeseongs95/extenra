@@ -1,11 +1,12 @@
 'use strict';
 
 /**
- * Shared v2.0.0 runtime constants (zero external dependencies).
+ * Shared Extenra v5.0.1 runtime constants (zero external dependencies).
  * NOTE: preload-bridge.js is built as a single self-contained file by scripts/build-runtime.js
  * and inlines these IPC names so it has ZERO relative requires under `sandbox: true`.
  */
 
+const HOST_VERSION = '5.0.1';
 const ISOLATED_WORLD_ID = 998;
 const MAIN_INIT_SYMBOL = Symbol.for('antigravity.addonHost.v2.mainInitialized');
 const PRELOAD_SCRIPT_ID = 'antigravity-addon-host-v2-preload';
@@ -70,6 +71,7 @@ const LIFECYCLE_STATES = Object.freeze({
 });
 
 module.exports = {
+  HOST_VERSION,
   ISOLATED_WORLD_ID,
   MAIN_INIT_SYMBOL,
   PRELOAD_SCRIPT_ID,

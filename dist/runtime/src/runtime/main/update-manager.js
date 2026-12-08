@@ -16,6 +16,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { UPDATE_CHANNELS } = require('../../core/domain-enums');
+const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
   DEFAULT_TRUSTED_SOURCES_FILENAME,
@@ -190,7 +192,7 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
  * @returns {Record<string, Function>}
  */
 function createUpdateManager({
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,
@@ -408,7 +410,10 @@ function createUpdateManager({
         repo: pinned.repo,
         url: pinned.url,
         boundBy: pinned.boundBy || 'installed',
-        channel: manifest && manifest.update && manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+        channel:
+          manifest && manifest.update && manifest.update.channel === UPDATE_CHANNELS.PRERELEASE
+            ? UPDATE_CHANNELS.PRERELEASE
+            : UPDATE_CHANNELS.STABLE,
         assetName: manifest && manifest.update && manifest.update.assetName ? manifest.update.assetName : null,
         checksumAsset: manifest && manifest.update && manifest.update.checksumAsset ? manifest.update.checksumAsset : null,
       };
@@ -424,7 +429,10 @@ function createUpdateManager({
           repo: parsed.repo,
           url: parsed.repoUrl,
           boundBy: 'manifest',
-          channel: manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+          channel:
+            manifest.update.channel === UPDATE_CHANNELS.PRERELEASE
+              ? UPDATE_CHANNELS.PRERELEASE
+              : UPDATE_CHANNELS.STABLE,
           assetName: manifest.update.assetName || null,
           checksumAsset: manifest.update.checksumAsset || null,
         };

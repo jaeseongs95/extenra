@@ -5,6 +5,59 @@
  * Consumes standard Acorn ESTree ASTs for scope, fixed-point, folding, and sink verification.
  */
 
+const OBJ_FLAG = Object.freeze({
+  GLOBAL: 'Global',
+  REFLECT: 'Reflect',
+  STRING: 'String',
+  ARRAY: 'Array',
+  OBJECT: 'Object',
+  JSON: 'JSON',
+  DOCUMENT_CTOR: 'DocumentCtor',
+  DOCUMENT: 'Document',
+  FUNCTION: 'Function',
+  STRING_PROTO: 'StringProto',
+  ARRAY_PROTO: 'ArrayProto',
+  FUNCTION_PROTO: 'FunctionProto',
+  NAVIGATOR: 'Navigator',
+  LOCATION: 'Location',
+  SERVICE_WORKER: 'ServiceWorker',
+  MAP_CTOR: 'MapCtor',
+  MAP_INSTANCE: 'MapInstance',
+  TEXT_DECODER_CTOR: 'TextDecoderCtor',
+  TEXT_DECODER: 'TextDecoder',
+  UINT8_ARRAY_CTOR: 'Uint8ArrayCtor',
+  BYTE_ARRAY: 'ByteArray',
+  DYNAMIC_STRING: 'DynamicString',
+  FOLD_OVERFLOW: 'FoldOverflow',
+});
+
+const SCOPE_KIND = Object.freeze({
+  PROGRAM: 'program',
+  FUNCTION: 'function',
+  DEFERRED: 'deferred',
+  CATCH: 'catch',
+  STATIC_BLOCK: 'static-block',
+  BLOCK: 'block',
+  LOOP: 'loop',
+});
+
+const TAG_PREFIX = Object.freeze({
+  GLOBAL: 'Global.',
+  STRING: 'String.',
+  ARRAY: 'Array.',
+  REFLECT: 'Reflect.',
+  OBJECT: 'Object.',
+  JSON: 'JSON.',
+  DOCUMENT: 'Document.',
+  DOM: 'DOM.',
+  TIMER: 'Timer.',
+  STR_PROTO: 'StrProto.',
+  ARR_PROTO: 'ArrProto.',
+  META: 'Meta.',
+  LOCATION: 'Location.',
+  SERVICE_WORKER: 'ServiceWorker.',
+});
+
 const FORBIDDEN_DOM_PROPS = new Set([
   'innerHTML',
   'outerHTML',
@@ -43,7 +96,31 @@ const OBJECT_SPECIAL_METHODS = new Set([
   'entries',
 ]);
 const ARRAY_SPECIAL_METHODS = new Set(['from', 'of']);
-const DOM_CALL_METHODS = new Set(['createElement', 'createElementNS', 'setAttribute', 'setAttributeNS']);
+const DOM_CALL_METHODS = new Set([
+  'createElement',
+  'createElementNS',
+  'setAttribute',
+  'setAttributeNS',
+  'createAttribute',
+  'createAttributeNS',
+  'setAttributeNode',
+  'setAttributeNodeNS',
+]);
+const URL_ATTR_NAMES = new Set([
+  'href',
+  'src',
+  'xlink:href',
+  'action',
+  'formaction',
+  'data',
+  'poster',
+  'codebase',
+  'background',
+  'cite',
+  'longdesc',
+]);
+const URL_PROP_NAMES = new Set(['href', 'src', 'action', 'formAction', 'formaction', 'data']);
+const LOCATION_NAV_METHODS = new Set(['assign', 'replace']);
 const STRING_SPECIAL_METHODS = new Set(['fromCharCode', 'fromCodePoint', 'raw']);
 const GLOBAL_OBJ_NAMES = new Set(['globalThis', 'window', 'self', 'global', 'frames', 'top', 'parent']);
 const DOCUMENT_CTOR_NAMES = new Set(['Document', 'HTMLDocument']);
@@ -97,6 +174,8 @@ const ARR_PROTO_METHODS = new Set([
   'pop',
   'shift',
   'toString',
+  'map',
+  'reduce',
 ]);
 
 const MAX_CONST_CANDIDATES = 24;
@@ -107,11 +186,32 @@ const MAX_ARR_CANDIDATES = 12;
 const MAX_BOUND_CALLS = 32;
 const MAX_REGEX_VALS = 4;
 const MAX_FN_NODES = 16;
-const MAX_REC_STRUCT_DEPTH = 6;
+const MAX_REC_STRUCT_DEPTH = 12;
+const MAX_GRAPH_NODES = 256;
 const MAX_FIXED_POINT_ROUNDS = 16;
-const MAX_FOLD_STRING_LEN = 256;
+const MAX_FOLD_STRING_LEN = 4096;
+const MAX_EXPAND_DEPTH = 32;
+const MAX_EVAL_STRING_DEPTH = 48;
 const MAX_SAFE_REGEX_LEN = 64;
 const MAX_SAFE_QUANT_REPEAT = 32;
+const DANGEROUS_URI_SCHEME_RE = /^(?:javascript|vbscript):|^data:text\/html/i;
+const ASCII_CONTROL_OR_SPACE_RE = /[\x00-\x20]+/g;
+
+let nextRecId = 1;
+
+function isDangerousUriString(val) {
+  if (typeof val !== 'string' || !val) return false;
+  const cleaned = val.replace(ASCII_CONTROL_OR_SPACE_RE, '');
+  return DANGEROUS_URI_SCHEME_RE.test(cleaned);
+}
+
+function markFoldOverflow(state) {
+  if (state && typeof state === 'object') {
+    let root = state;
+    while (root.parent) root = root.parent;
+    root.foldOverflow = true;
+  }
+}
 
 const DANGEROUS_LOWER_TOKENS = Array.from(
   new Set([
@@ -177,7 +277,10 @@ function isDangerousDescriptorProp(name) {
 }
 
 function createEmptyRec() {
+  const id = nextRecId;
+  nextRecId += 1;
   return {
+    _id: id,
     constVals: new Set(),
     numVals: new Set(),
     flags: new Set(),
@@ -199,35 +302,46 @@ function makeStringRec(str) {
   return rec;
 }
 
-function isRecEmpty(rec) {
-  return (
-    !rec ||
-    (rec.constVals.size === 0 &&
-      rec.numVals.size === 0 &&
-      rec.flags.size === 0 &&
-      rec.specialTags.size === 0 &&
-      rec.boundCalls.length === 0 &&
-      rec.regexVals.length === 0 &&
-      rec.fnNodes.length === 0 &&
-      rec.boundFnNodes.length === 0 &&
-      rec.objProps.size === 0 &&
-      rec.arrItems.length === 0 &&
-      isRecEmpty(rec.objOverflow) &&
-      isRecEmpty(rec.arrOverflow))
-  );
+function makeNumRec(num) {
+  const rec = createEmptyRec();
+  if (typeof num === 'number' && Number.isFinite(num)) rec.numVals.add(num);
+  return rec;
 }
 
-function cloneBoundCall(bc, depth) {
+function isRecEmpty(rec, seen = null) {
+  if (!rec) return true;
+  if (
+    rec.constVals.size > 0 ||
+    rec.numVals.size > 0 ||
+    rec.flags.size > 0 ||
+    rec.specialTags.size > 0 ||
+    rec.boundCalls.length > 0 ||
+    rec.regexVals.length > 0 ||
+    rec.fnNodes.length > 0 ||
+    rec.boundFnNodes.length > 0 ||
+    rec.objProps.size > 0 ||
+    rec.arrItems.length > 0
+  ) {
+    return false;
+  }
+  if (!rec.objOverflow && !rec.arrOverflow) return true;
+  const visited = seen || new Set();
+  if (visited.has(rec)) return true;
+  visited.add(rec);
+  return isRecEmpty(rec.objOverflow, visited) && isRecEmpty(rec.arrOverflow, visited);
+}
+
+function cloneBoundCall(bc, depth, memo, budget) {
   return {
     tag: bc.tag,
-    thisArg: bc.thisArg ? cloneRec(bc.thisArg, depth + 1) : null,
-    args: bc.args.map((a) => cloneRec(a, depth + 1)),
+    thisArg: bc.thisArg ? cloneRec(bc.thisArg, depth + 1, memo, budget) : null,
+    args: bc.args.map((a) => cloneRec(a, depth + 1, memo, budget)),
   };
 }
 
-function cloneRecMetaCollections(rec, out, depth) {
+function cloneRecMetaCollections(rec, out, depth, memo, budget) {
   for (let i = 0; i < rec.boundCalls.length && i < MAX_BOUND_CALLS; i += 1) {
-    out.boundCalls.push(cloneBoundCall(rec.boundCalls[i], depth));
+    out.boundCalls.push(cloneBoundCall(rec.boundCalls[i], depth, memo, budget));
   }
   for (let i = 0; i < rec.regexVals.length && i < MAX_REGEX_VALS; i += 1) {
     out.regexVals.push({ pattern: rec.regexVals[i].pattern, flags: rec.regexVals[i].flags });
@@ -236,26 +350,40 @@ function cloneRecMetaCollections(rec, out, depth) {
   for (let i = 0; i < rec.boundFnNodes.length && i < MAX_FN_NODES; i += 1) {
     out.boundFnNodes.push({
       fnNode: rec.boundFnNodes[i].fnNode,
-      args: rec.boundFnNodes[i].args.map((a) => cloneRec(a, depth + 1)),
+      args: rec.boundFnNodes[i].args.map((a) => cloneRec(a, depth + 1, memo, budget)),
     });
   }
 }
 
-function cloneRec(rec, depth = 0) {
+function cloneRec(rec, depth = 0, memo = null, budget = null) {
+  if (!rec || depth > MAX_REC_STRUCT_DEPTH) return createEmptyRec();
+  const seen = memo || new Map();
+  if (seen.has(rec)) return seen.get(rec);
+  const tracker = budget || { count: 0 };
+  if (tracker.count >= MAX_GRAPH_NODES) return createEmptyRec();
+  tracker.count += 1;
   const out = createEmptyRec();
-  if (!rec || depth > MAX_REC_STRUCT_DEPTH) return out;
+  seen.set(rec, out);
   for (const s of rec.constVals) out.constVals.add(s);
   for (const n of rec.numVals) out.numVals.add(n);
   for (const f of rec.flags) out.flags.add(f);
   for (const t of rec.specialTags) out.specialTags.add(t);
-  cloneRecMetaCollections(rec, out, depth);
+  cloneRecMetaCollections(rec, out, depth, seen, tracker);
   if (depth < MAX_REC_STRUCT_DEPTH) {
-    for (const [k, v] of rec.objProps.entries()) out.objProps.set(k, cloneRec(v, depth + 1));
-    for (let i = 0; i < rec.arrItems.length && i < MAX_ARR_ITEMS; i += 1) {
-      out.arrItems.push(cloneRec(rec.arrItems[i], depth + 1));
+    for (const [k, v] of rec.objProps.entries()) {
+      if (tracker.count >= MAX_GRAPH_NODES && !seen.has(v)) break;
+      out.objProps.set(k, cloneRec(v, depth + 1, seen, tracker));
     }
-    if (rec.objOverflow) out.objOverflow = cloneRec(rec.objOverflow, depth + 1);
-    if (rec.arrOverflow) out.arrOverflow = cloneRec(rec.arrOverflow, depth + 1);
+    for (let i = 0; i < rec.arrItems.length && i < MAX_ARR_ITEMS; i += 1) {
+      if (tracker.count >= MAX_GRAPH_NODES && !seen.has(rec.arrItems[i])) break;
+      out.arrItems.push(cloneRec(rec.arrItems[i], depth + 1, seen, tracker));
+    }
+    if (rec.objOverflow) {
+      out.objOverflow = cloneRec(rec.objOverflow, depth + 1, seen, { count: 0 });
+    }
+    if (rec.arrOverflow) {
+      out.arrOverflow = cloneRec(rec.arrOverflow, depth + 1, seen, { count: 0 });
+    }
   }
   return out;
 }
@@ -330,32 +458,39 @@ function compareUniqueStrings(a, b) {
   return a < b ? -1 : 1;
 }
 
-function recFlatSig(a, depth = 0, fnIdxMap = null) {
+function recFlatSig(a, depth = 0, fnIdxMap = null, seen = null) {
   if (!a || depth > 4) return '';
-  const map = fnIdxMap || new Map();
-  const base = `${Array.from(a.constVals).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.numVals).toSorted((x, y) => x - y).join('|')}:${Array.from(a.flags).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.specialTags).toSorted(compareUniqueStrings).join('|')}`;
-  if (depth >= 4) return base;
-  const arrSig = a.arrItems.length > 0 ? `[${a.arrItems.map((it) => recFlatSig(it, depth + 1, map)).join(',')}]` : '';
-  let objSig = '';
-  if (a.objProps.size > 0) {
-    const keys = Array.from(a.objProps.keys()).toSorted(compareUniqueStrings);
-    objSig = `{${keys.map((k) => `${k}=${recFlatSig(a.objProps.get(k), depth + 1, map)}`).join(',')}}`;
+  const visited = seen || new Set();
+  if (visited.has(a)) return '@';
+  visited.add(a);
+  try {
+    const map = fnIdxMap || new Map();
+    const base = `${Array.from(a.constVals).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.numVals).toSorted((x, y) => x - y).join('|')}:${Array.from(a.flags).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.specialTags).toSorted(compareUniqueStrings).join('|')}`;
+    if (depth >= 4) return base;
+    const arrSig = a.arrItems.length > 0 ? `[${a.arrItems.map((it) => recFlatSig(it, depth + 1, map, visited)).join(',')}]` : '';
+    let objSig = '';
+    if (a.objProps.size > 0) {
+      const keys = Array.from(a.objProps.keys()).toSorted(compareUniqueStrings);
+      objSig = `{${keys.map((k) => `${k}=${recFlatSig(a.objProps.get(k), depth + 1, map, visited)}`).join(',')}}`;
+    }
+    const ovSig = `${a.objOverflow ? recFlatSig(a.objOverflow, depth + 1, map, visited) : ''}/${a.arrOverflow ? recFlatSig(a.arrOverflow, depth + 1, map, visited) : ''}`;
+    const fnSig = a.fnNodes.length > 0 ? a.fnNodes.map((fn) => `f${getFnNodeId(fn, map)}`).join(',') : '';
+    const bcSig = depth < 2 && a.boundCalls.length > 0 ? a.boundCalls.map((bc) => boundCallSignature(bc, depth + 1, map, visited)).join(';') : '';
+    const bfSig = depth < 2 && a.boundFnNodes.length > 0 ? a.boundFnNodes.map((bf) => boundFnSig(bf, map, depth + 1, visited)).join(';') : '';
+    return `${base}:${arrSig}:${objSig}:${ovSig}:${fnSig}:${bcSig}:${bfSig}`;
+  } finally {
+    visited.delete(a);
   }
-  const ovSig = `${a.objOverflow ? recFlatSig(a.objOverflow, depth + 1, map) : ''}/${a.arrOverflow ? recFlatSig(a.arrOverflow, depth + 1, map) : ''}`;
-  const fnSig = a.fnNodes.length > 0 ? a.fnNodes.map((fn) => `f${getFnNodeId(fn, map)}`).join(',') : '';
-  const bcSig = depth < 2 && a.boundCalls.length > 0 ? a.boundCalls.map((bc) => boundCallSignature(bc, depth + 1, map)).join(';') : '';
-  const bfSig = depth < 2 && a.boundFnNodes.length > 0 ? a.boundFnNodes.map((bf) => boundFnSig(bf, map, depth + 1)).join(';') : '';
-  return `${base}:${arrSig}:${objSig}:${ovSig}:${fnSig}:${bcSig}:${bfSig}`;
 }
 
-function boundCallSignature(bc, depth = 0, fnIdxMap = null) {
+function boundCallSignature(bc, depth = 0, fnIdxMap = null, seen = null) {
   const map = fnIdxMap || new Map();
-  const thisSig = bc.thisArg ? recFlatSig(bc.thisArg, depth, map) : '';
-  const argSig = bc.args.map((a) => recFlatSig(a, depth, map)).join(',');
+  const thisSig = bc.thisArg ? recFlatSig(bc.thisArg, depth, map, seen) : '';
+  const argSig = bc.args.map((a) => recFlatSig(a, depth, map, seen)).join(',');
   return `${bc.tag}@${thisSig}(${argSig})`;
 }
 
-function mergeBoundCalls(target, source, depth) {
+function mergeBoundCalls(target, source, depth, srcToTarget, budget) {
   if (source.length === 0 || target.length >= MAX_BOUND_CALLS) return false;
   const fnIdxMap = new Map();
   const seen = new Set(target.map((bc) => boundCallSignature(bc, 0, fnIdxMap)));
@@ -364,7 +499,7 @@ function mergeBoundCalls(target, source, depth) {
     const sig = boundCallSignature(source[i], 0, fnIdxMap);
     if (!seen.has(sig)) {
       seen.add(sig);
-      target.push(cloneBoundCall(source[i], depth));
+      target.push(cloneBoundCall(source[i], depth, srcToTarget, budget));
       changed = true;
     }
   }
@@ -398,12 +533,12 @@ function mergeFnNodes(target, source) {
   return changed;
 }
 
-function boundFnSig(bf, idxMap, depth = 0) {
+function boundFnSig(bf, idxMap, depth = 0, seen = null) {
   const fnId = getFnNodeId(bf.fnNode, idxMap);
-  return `${fnId}(${bf.args.map((a) => recFlatSig(a, depth, idxMap)).join(',')})`;
+  return `${fnId}(${bf.args.map((a) => recFlatSig(a, depth, idxMap, seen)).join(',')})`;
 }
 
-function mergeBoundFnNodes(target, source, depth) {
+function mergeBoundFnNodes(target, source, depth, srcToTarget, budget) {
   if (source.length === 0 || target.length >= MAX_FN_NODES) return false;
   const idxMap = new Map();
   const seen = new Set(target.map((bf) => boundFnSig(bf, idxMap, 0)));
@@ -412,62 +547,84 @@ function mergeBoundFnNodes(target, source, depth) {
     const sig = boundFnSig(source[i], idxMap, 0);
     if (!seen.has(sig)) {
       seen.add(sig);
-      target.push({ fnNode: source[i].fnNode, args: source[i].args.map((a) => cloneRec(a, depth + 1)) });
+      target.push({
+        fnNode: source[i].fnNode,
+        args: source[i].args.map((a) => cloneRec(a, depth + 1, srcToTarget, budget)),
+      });
       changed = true;
     }
   }
   return changed;
 }
 
-function mergeIntoOverflowSlot(target, fieldName, valRec, depth) {
+function mergeIntoOverflowSlot(target, fieldName, valRec, depth, seen = null, srcToTarget = null, budget = null) {
   if (isRecEmpty(valRec)) return false;
   if (!target[fieldName]) {
-    target[fieldName] = cloneRec(valRec, depth + 1);
+    const mapped = srcToTarget && srcToTarget.has(valRec) ? srcToTarget.get(valRec) : cloneRec(valRec, depth + 1, srcToTarget, budget);
+    target[fieldName] = mapped;
     return true;
   }
-  return mergeRecInto(target[fieldName], valRec, depth + 1);
+  return mergeRecInto(target[fieldName], valRec, depth + 1, seen, srcToTarget, budget);
 }
 
-function mergeRecStructChildren(target, source, depth) {
+function mergeRecStructChildren(target, source, depth, seen, srcToTarget, budget) {
   let changed = false;
   for (const [k, v] of source.objProps.entries()) {
+    if (budget.count >= MAX_GRAPH_NODES) break;
     if (!target.objProps.has(k)) {
       if (target.objProps.size >= MAX_OBJ_KEYS && !isDangerousDescriptorProp(k)) {
-        if (mergeIntoOverflowSlot(target, 'objOverflow', v, depth)) changed = true;
+        if (mergeIntoOverflowSlot(target, 'objOverflow', v, depth, seen, srcToTarget, budget)) changed = true;
         continue;
       }
-      target.objProps.set(k, cloneRec(v, depth + 1));
+      const mapped = srcToTarget.has(v) ? srcToTarget.get(v) : cloneRec(v, depth + 1, srcToTarget, budget);
+      target.objProps.set(k, mapped);
       changed = true;
-    } else if (mergeRecInto(target.objProps.get(k), v, depth + 1)) {
+    } else if (mergeRecInto(target.objProps.get(k), v, depth + 1, seen, srcToTarget, budget)) {
       changed = true;
     }
   }
-  if (source.objOverflow && mergeIntoOverflowSlot(target, 'objOverflow', source.objOverflow, depth)) changed = true;
+  if (source.objOverflow && mergeIntoOverflowSlot(target, 'objOverflow', source.objOverflow, depth, seen, srcToTarget, { count: 0 })) {
+    changed = true;
+  }
   const maxLen = Math.min(source.arrItems.length, MAX_ARR_ITEMS);
   for (let i = 0; i < maxLen; i += 1) {
+    if (budget.count >= MAX_GRAPH_NODES) break;
     if (i >= target.arrItems.length) {
-      target.arrItems.push(cloneRec(source.arrItems[i], depth + 1));
+      const item = source.arrItems[i];
+      const mapped = srcToTarget.has(item) ? srcToTarget.get(item) : cloneRec(item, depth + 1, srcToTarget, budget);
+      target.arrItems.push(mapped);
       changed = true;
-    } else if (mergeRecInto(target.arrItems[i], source.arrItems[i], depth + 1)) {
+    } else if (mergeRecInto(target.arrItems[i], source.arrItems[i], depth + 1, seen, srcToTarget, budget)) {
       changed = true;
     }
   }
-  if (source.arrOverflow && mergeIntoOverflowSlot(target, 'arrOverflow', source.arrOverflow, depth)) changed = true;
+  if (source.arrOverflow && mergeIntoOverflowSlot(target, 'arrOverflow', source.arrOverflow, depth, seen, srcToTarget, { count: 0 })) {
+    changed = true;
+  }
   return changed;
 }
 
-function mergeRecInto(target, source, depth = 0) {
-  if (!target || !source || depth > MAX_REC_STRUCT_DEPTH) return false;
+function mergeRecInto(target, source, depth = 0, seen = null, srcToTarget = null, budget = null) {
+  if (!target || !source || target === source || depth > MAX_REC_STRUCT_DEPTH) return false;
+  const visited = seen || new Set();
+  const pairKey = `${target._id}:${source._id}`;
+  if (visited.has(pairKey)) return false;
+  const tracker = budget || { count: 0 };
+  if (tracker.count >= MAX_GRAPH_NODES) return false;
+  visited.add(pairKey);
+  tracker.count += 1;
+  const mapping = srcToTarget || new Map();
+  if (!mapping.has(source)) mapping.set(source, target);
   let changed = false;
   if (addConstValItems(target.constVals, source.constVals, MAX_CONST_CANDIDATES)) changed = true;
   if (addSetItems(target.numVals, source.numVals, MAX_NUM_CANDIDATES)) changed = true;
-  if (addSetItems(target.flags, source.flags, 16)) changed = true;
+  if (addSetItems(target.flags, source.flags, 24)) changed = true;
   if (addSetItems(target.specialTags, source.specialTags, MAX_CONST_CANDIDATES)) changed = true;
-  if (mergeBoundCalls(target.boundCalls, source.boundCalls, depth)) changed = true;
+  if (mergeBoundCalls(target.boundCalls, source.boundCalls, depth, mapping, tracker)) changed = true;
   if (mergeRegexVals(target.regexVals, source.regexVals)) changed = true;
   if (mergeFnNodes(target.fnNodes, source.fnNodes)) changed = true;
-  if (mergeBoundFnNodes(target.boundFnNodes, source.boundFnNodes, depth)) changed = true;
-  if (depth < MAX_REC_STRUCT_DEPTH && mergeRecStructChildren(target, source, depth)) changed = true;
+  if (mergeBoundFnNodes(target.boundFnNodes, source.boundFnNodes, depth, mapping, tracker)) changed = true;
+  if (depth < MAX_REC_STRUCT_DEPTH && mergeRecStructChildren(target, source, depth, visited, mapping, tracker)) changed = true;
   return changed;
 }
 
@@ -487,32 +644,32 @@ function isSetSubset(sub, sup) {
   return sub.isSubsetOf(sup);
 }
 
-function isArgRecListSubset(subArgs, supArgs, depth) {
+function isArgRecListSubset(subArgs, supArgs, depth, seen, budget) {
   if (subArgs.length !== supArgs.length) return false;
   for (let i = 0; i < subArgs.length; i += 1) {
-    if (!isRecSubset(subArgs[i], supArgs[i], depth + 1)) return false;
+    if (!isRecSubset(subArgs[i], supArgs[i], depth + 1, seen, budget)) return false;
   }
   return true;
 }
 
-function isBoundCallListSubset(subList, supList, depth = 0) {
+function isBoundCallListSubset(subList, supList, depth = 0, seen = null, budget = null) {
   if (subList.length === 0) return true;
   if (supList.length === 0) return false;
   return subList.every((subBc) =>
     supList.some(
       (supBc) =>
         supBc.tag === subBc.tag &&
-        isRecSubset(subBc.thisArg, supBc.thisArg, depth + 1) &&
-        isArgRecListSubset(subBc.args, supBc.args, depth)
+        isRecSubset(subBc.thisArg, supBc.thisArg, depth + 1, seen, budget) &&
+        isArgRecListSubset(subBc.args, supBc.args, depth, seen, budget)
     )
   );
 }
 
-function isBoundFnListSubset(subList, supList, depth = 0) {
+function isBoundFnListSubset(subList, supList, depth = 0, seen = null, budget = null) {
   if (subList.length === 0) return true;
   if (supList.length === 0) return false;
   return subList.every((subBf) =>
-    supList.some((supBf) => supBf.fnNode === subBf.fnNode && isArgRecListSubset(subBf.args, supBf.args, depth))
+    supList.some((supBf) => supBf.fnNode === subBf.fnNode && isArgRecListSubset(subBf.args, supBf.args, depth, seen, budget))
   );
 }
 
@@ -523,21 +680,28 @@ function isRegexListSubset(subList, supList) {
   return subList.every((r) => supKeys.has(`${r.pattern}/${r.flags}`));
 }
 
-function isRecChildrenSubset(sub, sup, depth) {
+function isRecChildrenSubset(sub, sup, depth, seen, budget) {
   for (const [k, v] of sub.objProps.entries()) {
-    if (!sup.objProps.has(k) || !isRecSubset(v, sup.objProps.get(k), depth + 1)) return false;
+    if (!sup.objProps.has(k) || !isRecSubset(v, sup.objProps.get(k), depth + 1, seen, budget)) return false;
   }
-  if (!isRecSubset(sub.objOverflow, sup.objOverflow, depth + 1)) return false;
+  if (!isRecSubset(sub.objOverflow, sup.objOverflow, depth + 1, seen, budget)) return false;
   if (sub.arrItems.length > sup.arrItems.length) return false;
   for (let i = 0; i < sub.arrItems.length; i += 1) {
-    if (!isRecSubset(sub.arrItems[i], sup.arrItems[i], depth + 1)) return false;
+    if (!isRecSubset(sub.arrItems[i], sup.arrItems[i], depth + 1, seen, budget)) return false;
   }
-  return isRecSubset(sub.arrOverflow, sup.arrOverflow, depth + 1);
+  return isRecSubset(sub.arrOverflow, sup.arrOverflow, depth + 1, seen, budget);
 }
 
-function isRecSubset(sub, sup, depth = 0) {
+function isRecSubset(sub, sup, depth = 0, seen = null, budget = null) {
   if (!sub || sub === sup || depth > MAX_REC_STRUCT_DEPTH) return true;
   if (!sup) return isRecEmpty(sub);
+  const visited = seen || new Set();
+  const pairKey = `${sub._id}:${sup._id}`;
+  if (visited.has(pairKey)) return true;
+  const tracker = budget || { count: 0 };
+  if (tracker.count >= MAX_GRAPH_NODES) return true;
+  visited.add(pairKey);
+  tracker.count += 1;
   if (
     !isSetSubset(sub.constVals, sup.constVals) ||
     !isSetSubset(sub.numVals, sup.numVals) ||
@@ -546,11 +710,11 @@ function isRecSubset(sub, sup, depth = 0) {
   ) {
     return false;
   }
-  if (!isBoundCallListSubset(sub.boundCalls, sup.boundCalls, depth)) return false;
+  if (!isBoundCallListSubset(sub.boundCalls, sup.boundCalls, depth, visited, tracker)) return false;
   if (!isRegexListSubset(sub.regexVals, sup.regexVals)) return false;
   if (!sub.fnNodes.every((fn) => sup.fnNodes.includes(fn))) return false;
-  if (!isBoundFnListSubset(sub.boundFnNodes, sup.boundFnNodes, depth)) return false;
-  return depth < MAX_REC_STRUCT_DEPTH ? isRecChildrenSubset(sub, sup, depth) : true;
+  if (!isBoundFnListSubset(sub.boundFnNodes, sup.boundFnNodes, depth, visited, tracker)) return false;
+  return depth < MAX_REC_STRUCT_DEPTH ? isRecChildrenSubset(sub, sup, depth, visited, tracker) : true;
 }
 
 function seedBuiltinBinding(bindings, name, { flag = null, tag = null } = {}) {
@@ -562,30 +726,52 @@ function seedBuiltinBinding(bindings, name, { flag = null, tag = null } = {}) {
 
 function createScannerState() {
   const bindings = new Map();
-  for (const g of GLOBAL_OBJ_NAMES) seedBuiltinBinding(bindings, g, { flag: 'Global' });
-  for (const dc of DOCUMENT_CTOR_NAMES) seedBuiltinBinding(bindings, dc, { flag: 'DocumentCtor' });
-  for (const dec of GLOBAL_DECODER_NAMES) seedBuiltinBinding(bindings, dec, { tag: `Global.${dec}` });
-  seedBuiltinBinding(bindings, 'Reflect', { flag: 'Reflect' });
-  seedBuiltinBinding(bindings, 'String', { flag: 'String' });
-  seedBuiltinBinding(bindings, 'Array', { flag: 'Array' });
-  seedBuiltinBinding(bindings, 'Object', { flag: 'Object' });
-  seedBuiltinBinding(bindings, 'JSON', { flag: 'JSON' });
-  seedBuiltinBinding(bindings, 'document', { flag: 'Document' });
-  seedBuiltinBinding(bindings, 'setTimeout', { tag: 'Timer.setTimeout' });
-  seedBuiltinBinding(bindings, 'setInterval', { tag: 'Timer.setInterval' });
-  seedBuiltinBinding(bindings, 'eval', { tag: 'Global.eval' });
-  seedBuiltinBinding(bindings, 'Function', { flag: 'Function', tag: 'Global.Function' });
-  seedBuiltinBinding(bindings, 'Worker', { tag: 'Global.Worker' });
-  seedBuiltinBinding(bindings, 'SharedWorker', { tag: 'Global.SharedWorker' });
-  return { bindings };
+  for (const g of GLOBAL_OBJ_NAMES) seedBuiltinBinding(bindings, g, { flag: OBJ_FLAG.GLOBAL });
+  for (const dc of DOCUMENT_CTOR_NAMES) seedBuiltinBinding(bindings, dc, { flag: OBJ_FLAG.DOCUMENT_CTOR });
+  for (const dec of GLOBAL_DECODER_NAMES) seedBuiltinBinding(bindings, dec, { tag: `${TAG_PREFIX.GLOBAL}${dec}` });
+  seedBuiltinBinding(bindings, 'Reflect', { flag: OBJ_FLAG.REFLECT });
+  seedBuiltinBinding(bindings, 'String', { flag: OBJ_FLAG.STRING });
+  seedBuiltinBinding(bindings, 'Array', { flag: OBJ_FLAG.ARRAY });
+  seedBuiltinBinding(bindings, 'Object', { flag: OBJ_FLAG.OBJECT });
+  seedBuiltinBinding(bindings, 'JSON', { flag: OBJ_FLAG.JSON });
+  seedBuiltinBinding(bindings, 'document', { flag: OBJ_FLAG.DOCUMENT });
+  seedBuiltinBinding(bindings, 'navigator', { flag: OBJ_FLAG.NAVIGATOR });
+  seedBuiltinBinding(bindings, 'location', { flag: OBJ_FLAG.LOCATION });
+  seedBuiltinBinding(bindings, 'Map', { flag: OBJ_FLAG.MAP_CTOR });
+  seedBuiltinBinding(bindings, 'TextDecoder', { flag: OBJ_FLAG.TEXT_DECODER_CTOR });
+  seedBuiltinBinding(bindings, 'Uint8Array', { flag: OBJ_FLAG.UINT8_ARRAY_CTOR });
+  seedBuiltinBinding(bindings, 'setTimeout', { tag: `${TAG_PREFIX.TIMER}setTimeout` });
+  seedBuiltinBinding(bindings, 'setInterval', { tag: `${TAG_PREFIX.TIMER}setInterval` });
+  seedBuiltinBinding(bindings, 'eval', { tag: `${TAG_PREFIX.GLOBAL}eval` });
+  seedBuiltinBinding(bindings, 'Function', { flag: OBJ_FLAG.FUNCTION, tag: `${TAG_PREFIX.GLOBAL}Function` });
+  seedBuiltinBinding(bindings, 'Worker', { tag: `${TAG_PREFIX.GLOBAL}Worker` });
+  seedBuiltinBinding(bindings, 'SharedWorker', { tag: `${TAG_PREFIX.GLOBAL}SharedWorker` });
+  return { bindings, parent: null, activeFnCalls: new Set(), foldOverflow: false, callRetCache: new WeakMap() };
 }
 
 function getBindingRec(state, name) {
-  return state && state.bindings && typeof name === 'string' ? state.bindings.get(name) || null : null;
+  if (!state || typeof name !== 'string') return null;
+  let cur = state;
+  while (cur) {
+    if (cur.bindings && cur.bindings.has(name)) return cur.bindings.get(name) || null;
+    cur = cur.parent || null;
+  }
+  return null;
+}
+
+function createChildEvalState(parentState) {
+  return {
+    bindings: new Map(),
+    parent: parentState || null,
+    activeFnCalls: parentState && parentState.activeFnCalls ? parentState.activeFnCalls : new Set(),
+    foldOverflow: false,
+    callRetCache: new WeakMap(),
+  };
 }
 
 function applyBindingRec(name, rec, state, preserveExisting = false) {
   if (!name || !state || !state.bindings) return;
+  state.callRetCache = new WeakMap();
   if (preserveExisting) {
     if (isRecEmpty(rec)) return;
     const prev = state.bindings.get(name);
@@ -632,7 +818,7 @@ function dedupeNumbers(arr, limit = MAX_NUM_CANDIDATES) {
   return out;
 }
 
-function combineCandidateLists(leftList, rightList, limit = MAX_CONST_CANDIDATES) {
+function combineCandidateLists(leftList, rightList, limit = MAX_CONST_CANDIDATES, state = null) {
   if (!leftList.length || !rightList.length) return [];
   const out = [];
   const seen = new Set();
@@ -640,7 +826,11 @@ function combineCandidateLists(leftList, rightList, limit = MAX_CONST_CANDIDATES
   for (let i = 0; i < leftList.length; i += 1) {
     for (let j = 0; j < rightList.length; j += 1) {
       const val = leftList[i] + rightList[j];
-      if (val.length > MAX_FOLD_STRING_LEN || seen.has(val)) continue;
+      if (val.length > MAX_FOLD_STRING_LEN) {
+        markFoldOverflow(state);
+        continue;
+      }
+      if (seen.has(val)) continue;
       if (out.length >= limit && !isSinkRelevantConstString(val)) continue;
       seen.add(val);
       out.push(val);
@@ -795,10 +985,10 @@ function isLinearTimeSafeRegex(pattern, flags) {
 // 3. Candidate Expansion, Identity Resolution, and Pure Built-in Folding
 // ============================================================================
 
-function expandAssignmentCandidates(node, depth) {
-  if (node.operator === '=') return expandAstCandidates(node.right, depth + 1);
+function expandAssignmentCandidates(node, depth, state = null) {
+  if (node.operator === '=') return expandAstCandidates(node.right, depth + 1, state);
   if (node.operator === '||=' || node.operator === '??=' || node.operator === '&&=') {
-    return [...expandAstCandidates(node.left, depth + 1), ...expandAstCandidates(node.right, depth + 1)].slice(
+    return [...expandAstCandidates(node.left, depth + 1, state), ...expandAstCandidates(node.right, depth + 1, state)].slice(
       0,
       MAX_CONST_CANDIDATES
     );
@@ -806,30 +996,34 @@ function expandAssignmentCandidates(node, depth) {
   return [node];
 }
 
-function expandAstCandidates(node, depth = 0) {
-  if (!node || typeof node !== 'object' || depth > 12) return [];
-  if (node.type === 'ChainExpression' && node.expression) return expandAstCandidates(node.expression, depth + 1);
+function expandAstCandidates(node, depth = 0, state = null) {
+  if (!node || typeof node !== 'object') return [];
+  if (depth > MAX_EXPAND_DEPTH) {
+    markFoldOverflow(state);
+    return [];
+  }
+  if (node.type === 'ChainExpression' && node.expression) return expandAstCandidates(node.expression, depth + 1, state);
   if (node.type === 'SequenceExpression' && Array.isArray(node.expressions) && node.expressions.length > 0) {
-    return expandAstCandidates(node.expressions[node.expressions.length - 1], depth + 1);
+    return expandAstCandidates(node.expressions[node.expressions.length - 1], depth + 1, state);
   }
   if (node.type === 'ConditionalExpression') {
-    return [...expandAstCandidates(node.consequent, depth + 1), ...expandAstCandidates(node.alternate, depth + 1)].slice(
-      0,
-      MAX_CONST_CANDIDATES
-    );
+    return [
+      ...expandAstCandidates(node.consequent, depth + 1, state),
+      ...expandAstCandidates(node.alternate, depth + 1, state),
+    ].slice(0, MAX_CONST_CANDIDATES);
   }
   if (node.type === 'LogicalExpression' && (node.operator === '||' || node.operator === '&&' || node.operator === '??')) {
-    return [...expandAstCandidates(node.left, depth + 1), ...expandAstCandidates(node.right, depth + 1)].slice(
+    return [...expandAstCandidates(node.left, depth + 1, state), ...expandAstCandidates(node.right, depth + 1, state)].slice(
       0,
       MAX_CONST_CANDIDATES
     );
   }
-  if (node.type === 'AssignmentExpression' && node.right) return expandAssignmentCandidates(node, depth);
+  if (node.type === 'AssignmentExpression' && node.right) return expandAssignmentCandidates(node, depth, state);
   return [node];
 }
 
 const IN_PLACE_ARR_MUTATION_METHODS = new Set(['reverse', 'sort', 'push', 'unshift', 'splice', 'fill']);
-const DIRECT_ARR_STR_METHODS = new Set(['join', 'toString', 'at', 'pop', 'shift']);
+const DIRECT_ARR_STR_METHODS = new Set(['join', 'toString', 'at', 'pop', 'shift', 'reduce']);
 const DIRECT_ARR_TRANSFORM_METHODS = new Set([
   'reverse',
   'toReversed',
@@ -840,25 +1034,32 @@ const DIRECT_ARR_TRANSFORM_METHODS = new Set([
   'flat',
   'toSpliced',
   'with',
+  'map',
 ]);
 
 function addBuiltinPropFlags(prop, out) {
-  if (GLOBAL_OBJ_NAMES.has(prop)) out.add('Global');
-  else if (prop === 'Reflect') out.add('Reflect');
-  else if (prop === 'String') out.add('String');
-  else if (prop === 'Array') out.add('Array');
-  else if (prop === 'Object') out.add('Object');
-  else if (prop === 'JSON') out.add('JSON');
-  else if (DOCUMENT_CTOR_NAMES.has(prop)) out.add('DocumentCtor');
-  else if (prop === 'document') out.add('Document');
-  else if (prop === 'Function') out.add('Function');
+  if (GLOBAL_OBJ_NAMES.has(prop)) out.add(OBJ_FLAG.GLOBAL);
+  else if (prop === 'Reflect') out.add(OBJ_FLAG.REFLECT);
+  else if (prop === 'String') out.add(OBJ_FLAG.STRING);
+  else if (prop === 'Array') out.add(OBJ_FLAG.ARRAY);
+  else if (prop === 'Object') out.add(OBJ_FLAG.OBJECT);
+  else if (prop === 'JSON') out.add(OBJ_FLAG.JSON);
+  else if (DOCUMENT_CTOR_NAMES.has(prop)) out.add(OBJ_FLAG.DOCUMENT_CTOR);
+  else if (prop === 'document') out.add(OBJ_FLAG.DOCUMENT);
+  else if (prop === 'Function') out.add(OBJ_FLAG.FUNCTION);
+  else if (prop === 'navigator') out.add(OBJ_FLAG.NAVIGATOR);
+  else if (prop === 'location') out.add(OBJ_FLAG.LOCATION);
+  else if (prop === 'serviceWorker') out.add(OBJ_FLAG.SERVICE_WORKER);
+  else if (prop === 'Map') out.add(OBJ_FLAG.MAP_CTOR);
+  else if (prop === 'TextDecoder') out.add(OBJ_FLAG.TEXT_DECODER_CTOR);
+  else if (prop === 'Uint8Array') out.add(OBJ_FLAG.UINT8_ARRAY_CTOR);
 }
 
 function addProtoFlagsFromBase(baseFlags, out) {
-  if (baseFlags.has('DocumentCtor')) out.add('Document');
-  if (baseFlags.has('String')) out.add('StringProto');
-  if (baseFlags.has('Array')) out.add('ArrayProto');
-  if (baseFlags.has('Function')) out.add('FunctionProto');
+  if (baseFlags.has(OBJ_FLAG.DOCUMENT_CTOR)) out.add(OBJ_FLAG.DOCUMENT);
+  if (baseFlags.has(OBJ_FLAG.STRING)) out.add(OBJ_FLAG.STRING_PROTO);
+  if (baseFlags.has(OBJ_FLAG.ARRAY)) out.add(OBJ_FLAG.ARRAY_PROTO);
+  if (baseFlags.has(OBJ_FLAG.FUNCTION)) out.add(OBJ_FLAG.FUNCTION_PROTO);
 }
 
 function collectMemberObjectFlags(memberNode, state, out, depth) {
@@ -876,7 +1077,7 @@ function collectMemberObjectFlags(memberNode, state, out, depth) {
 function collectObjectFlags(node, state, depth = 0) {
   const out = new Set();
   if (!node || typeof node !== 'object' || depth > 6) return out;
-  for (const c of expandAstCandidates(node)) {
+  for (const c of expandAstCandidates(node, 0, state)) {
     if (c.type === 'Identifier') {
       const rec = getBindingRec(state, c.name);
       if (rec) {
@@ -884,35 +1085,45 @@ function collectObjectFlags(node, state, depth = 0) {
       }
     } else if (c.type === 'MemberExpression') {
       collectMemberObjectFlags(c, state, out, depth);
+    } else if (c.type === 'NewExpression') {
+      const calleeFlags = collectObjectFlags(c.callee, state, depth + 1);
+      if (calleeFlags.has(OBJ_FLAG.TEXT_DECODER_CTOR)) out.add(OBJ_FLAG.TEXT_DECODER);
+      if (calleeFlags.has(OBJ_FLAG.MAP_CTOR)) out.add(OBJ_FLAG.MAP_INSTANCE);
+      if (calleeFlags.has(OBJ_FLAG.UINT8_ARRAY_CTOR)) out.add(OBJ_FLAG.BYTE_ARRAY);
     }
   }
   return out;
 }
 
 function isStringCtorNode(node, state) {
-  return collectObjectFlags(node, state).has('String');
+  return collectObjectFlags(node, state).has(OBJ_FLAG.STRING);
 }
 function isDocumentNode(node, state) {
-  return collectObjectFlags(node, state).has('Document');
+  return collectObjectFlags(node, state).has(OBJ_FLAG.DOCUMENT);
 }
 
 function collectProtoMemberTag(prop, objFlags, isLitStrProto, isLitArrProto, isMetaReceiver, out) {
-  if ((objFlags.has('StringProto') || isLitStrProto) && STR_PROTO_METHODS.has(prop)) out.push(`StrProto.${prop}`);
-  if ((objFlags.has('ArrayProto') || isLitArrProto) && ARR_PROTO_METHODS.has(prop)) out.push(`ArrProto.${prop}`);
-  if ((objFlags.has('FunctionProto') || isMetaReceiver) && META_CALL_NAMES.has(prop)) out.push(`Meta.${prop}`);
+  if ((objFlags.has(OBJ_FLAG.STRING_PROTO) || isLitStrProto) && STR_PROTO_METHODS.has(prop)) out.push(`${TAG_PREFIX.STR_PROTO}${prop}`);
+  if ((objFlags.has(OBJ_FLAG.ARRAY_PROTO) || isLitArrProto) && ARR_PROTO_METHODS.has(prop)) out.push(`${TAG_PREFIX.ARR_PROTO}${prop}`);
+  if ((objFlags.has(OBJ_FLAG.FUNCTION_PROTO) || isMetaReceiver) && META_CALL_NAMES.has(prop)) out.push(`${TAG_PREFIX.META}${prop}`);
 }
 
 function collectMemberTagForProp(prop, objFlags, isLitStrProto, isLitArrProto, isMetaReceiver, out) {
-  if (objFlags.has('String') && STRING_SPECIAL_METHODS.has(prop)) out.push(`String.${prop}`);
-  if (objFlags.has('Array') && ARRAY_SPECIAL_METHODS.has(prop)) out.push(`Array.${prop}`);
-  if (objFlags.has('Reflect') && REFLECT_DANGEROUS_METHODS.has(prop)) out.push(`Reflect.${prop}`);
-  if (objFlags.has('Object') && OBJECT_SPECIAL_METHODS.has(prop)) out.push(`Object.${prop}`);
-  if (objFlags.has('JSON') && (prop === 'parse' || prop === 'stringify')) out.push(`JSON.${prop}`);
-  if (objFlags.has('Document') && FORBIDDEN_DOC_METHODS.has(prop)) out.push(`Document.${prop}`);
-  if (DOM_CALL_METHODS.has(prop)) out.push(`DOM.${prop}`);
-  if (TIMER_CALL_NAMES.has(prop)) out.push(`Timer.${prop}`);
-  if (objFlags.has('Global') && (GLOBAL_DECODER_NAMES.has(prop) || FORBIDDEN_CALL_NAMES.has(prop) || FORBIDDEN_WORKER_NAMES.has(prop))) {
-    out.push(`Global.${prop}`);
+  if (objFlags.has(OBJ_FLAG.STRING) && STRING_SPECIAL_METHODS.has(prop)) out.push(`${TAG_PREFIX.STRING}${prop}`);
+  if (objFlags.has(OBJ_FLAG.ARRAY) && ARRAY_SPECIAL_METHODS.has(prop)) out.push(`${TAG_PREFIX.ARRAY}${prop}`);
+  if (objFlags.has(OBJ_FLAG.REFLECT) && REFLECT_DANGEROUS_METHODS.has(prop)) out.push(`${TAG_PREFIX.REFLECT}${prop}`);
+  if (objFlags.has(OBJ_FLAG.OBJECT) && OBJECT_SPECIAL_METHODS.has(prop)) out.push(`${TAG_PREFIX.OBJECT}${prop}`);
+  if (objFlags.has(OBJ_FLAG.JSON) && (prop === 'parse' || prop === 'stringify')) out.push(`${TAG_PREFIX.JSON}${prop}`);
+  if (objFlags.has(OBJ_FLAG.DOCUMENT) && FORBIDDEN_DOC_METHODS.has(prop)) out.push(`${TAG_PREFIX.DOCUMENT}${prop}`);
+  if (objFlags.has(OBJ_FLAG.LOCATION) && LOCATION_NAV_METHODS.has(prop)) out.push(`${TAG_PREFIX.LOCATION}${prop}`);
+  if (objFlags.has(OBJ_FLAG.SERVICE_WORKER) && prop === 'register') out.push(`${TAG_PREFIX.SERVICE_WORKER}register`);
+  if (DOM_CALL_METHODS.has(prop)) out.push(`${TAG_PREFIX.DOM}${prop}`);
+  if (TIMER_CALL_NAMES.has(prop)) out.push(`${TAG_PREFIX.TIMER}${prop}`);
+  if (
+    objFlags.has(OBJ_FLAG.GLOBAL) &&
+    (GLOBAL_DECODER_NAMES.has(prop) || FORBIDDEN_CALL_NAMES.has(prop) || FORBIDDEN_WORKER_NAMES.has(prop) || prop === 'open')
+  ) {
+    out.push(`${TAG_PREFIX.GLOBAL}${prop}`);
   }
   collectProtoMemberTag(prop, objFlags, isLitStrProto, isLitArrProto, isMetaReceiver, out);
 }
@@ -920,7 +1131,7 @@ function collectMemberTagForProp(prop, objFlags, isLitStrProto, isLitArrProto, i
 function isFunctionMetaReceiver(obj, state, depth) {
   for (const c of expandAstCandidates(obj)) {
     if (AST_FUNCTION_TYPES.has(c.type)) return true;
-    if (depth < 6 && resolveAstSpecialFnTags(c, state, depth + 1).some((t) => t.startsWith('Meta.'))) return true;
+    if (depth < 6 && resolveAstSpecialFnTags(c, state, depth + 1).some((t) => t.startsWith(TAG_PREFIX.META))) return true;
   }
   return false;
 }
@@ -1113,53 +1324,60 @@ function decodeNumericCharCandidates(argRec, isCharCode) {
   return dedupeStrings(chars);
 }
 
-function foldCharCodesFromRecs(argRecs, isCharCode) {
+function foldCharCodesFromRecs(argRecs, isCharCode, state = null) {
   if (!Array.isArray(argRecs) || argRecs.length === 0) return [];
   let acc = [''];
   for (const argRec of argRecs) {
     const chars = decodeNumericCharCandidates(argRec, isCharCode);
     if (chars.length === 0) return [];
-    acc = combineCandidateLists(acc, chars);
+    acc = combineCandidateLists(acc, chars, MAX_CONST_CANDIDATES, state);
   }
   return acc;
 }
 
-function recToCoercibleStrings(rec) {
+function recToCoercibleStrings(rec, seen = null) {
   if (!rec) return [];
-  const out = Array.from(rec.constVals);
-  for (const n of rec.numVals) out.push(String(n));
-  if (rec.arrItems.length > 0) {
-    out.push(...joinStaticPartCandidateLists(rec.arrItems.map(recToCoercibleStrings), [',']));
+  const visited = seen instanceof Set ? seen : new Set();
+  if (visited.has(rec)) return [];
+  visited.add(rec);
+  try {
+    const out = Array.from(rec.constVals);
+    for (const n of rec.numVals) out.push(String(n));
+    if (rec.arrItems.length > 0) {
+      out.push(...joinStaticPartCandidateLists(rec.arrItems.map((it) => recToCoercibleStrings(it, visited)), [',']));
+    }
+    return dedupeStrings(out);
+  } finally {
+    visited.delete(rec);
   }
-  return dedupeStrings(out);
 }
 
-function foldSingleStringRawParts(rawParts, argRecs) {
+function foldSingleStringRawParts(rawParts, argRecs, state = null) {
   if (!rawParts || rawParts.length === 0) return [];
   let acc = [''];
   for (let i = 0; i < rawParts.length; i += 1) {
     if (rawParts[i].length === 0) return [];
-    acc = combineCandidateLists(acc, rawParts[i]);
+    acc = combineCandidateLists(acc, rawParts[i], MAX_CONST_CANDIDATES, state);
     if (i < rawParts.length - 1 && i + 1 < argRecs.length) {
       const subParts = recToCoercibleStrings(argRecs[i + 1]);
       if (subParts.length === 0) return [];
-      acc = combineCandidateLists(acc, subParts);
+      acc = combineCandidateLists(acc, subParts, MAX_CONST_CANDIDATES, state);
     }
   }
   return acc;
 }
 
-function foldStringRawCall(argRecs) {
+function foldStringRawCall(argRecs, state = null) {
   if (!Array.isArray(argRecs) || argRecs.length === 0) return [];
   const rawProp = argRecs[0].objProps.get('raw');
   if (!rawProp) return [];
   const out = [];
   if (rawProp.arrItems.length > 0) {
-    out.push(...foldSingleStringRawParts(rawProp.arrItems.map(recToCoercibleStrings), argRecs));
+    out.push(...foldSingleStringRawParts(rawProp.arrItems.map((it) => recToCoercibleStrings(it)), argRecs, state));
   }
   for (const rawStr of rawProp.constVals) {
     const charParts = Array.from(rawStr.slice(0, MAX_ARR_ITEMS), (ch) => [ch]);
-    out.push(...foldSingleStringRawParts(charParts, argRecs));
+    out.push(...foldSingleStringRawParts(charParts, argRecs, state));
   }
   return dedupeStrings(out);
 }
@@ -1233,44 +1451,51 @@ function encodeLegacyEscape(rawStr) {
   return out.length <= MAX_FOLD_STRING_LEN ? out : null;
 }
 
-function recToConstJsonValues(rec, depth = 0) {
+function recToConstJsonValues(rec, depth = 0, seen = null) {
   if (!rec || depth > 3) return [];
-  const out = [];
-  for (const s of rec.constVals) {
-    out.push(s);
-    if (out.length >= 4) return out;
-  }
-  for (const n of rec.numVals) {
-    out.push(n);
-    if (out.length >= 4) return out;
-  }
-  if (rec.arrItems.length > 0 && rec.arrItems.length <= 8) {
-    const arr = [];
-    let ok = true;
-    for (let i = 0; i < rec.arrItems.length; i += 1) {
-      const itemVals = recToConstJsonValues(rec.arrItems[i], depth + 1);
-      if (itemVals.length === 0) {
-        ok = false;
-        break;
-      }
-      arr.push(itemVals[0]);
+  const visited = seen || new Set();
+  if (visited.has(rec)) return [];
+  visited.add(rec);
+  try {
+    const out = [];
+    for (const s of rec.constVals) {
+      out.push(s);
+      if (out.length >= 4) return out;
     }
-    if (ok) out.push(arr);
-  }
-  if (rec.objProps.size > 0 && rec.objProps.size <= 8 && !rec.objOverflow) {
-    const obj = Object.create(null);
-    let ok = true;
-    for (const [k, vRec] of rec.objProps.entries()) {
-      const propVals = recToConstJsonValues(vRec, depth + 1);
-      if (propVals.length === 0) {
-        ok = false;
-        break;
-      }
-      obj[k] = propVals[0];
+    for (const n of rec.numVals) {
+      out.push(n);
+      if (out.length >= 4) return out;
     }
-    if (ok) out.push(obj);
+    if (rec.arrItems.length > 0 && rec.arrItems.length <= 8) {
+      const arr = [];
+      let ok = true;
+      for (let i = 0; i < rec.arrItems.length; i += 1) {
+        const itemVals = recToConstJsonValues(rec.arrItems[i], depth + 1, visited);
+        if (itemVals.length === 0) {
+          ok = false;
+          break;
+        }
+        arr.push(itemVals[0]);
+      }
+      if (ok) out.push(arr);
+    }
+    if (rec.objProps.size > 0 && rec.objProps.size <= 8 && !rec.objOverflow) {
+      const obj = Object.create(null);
+      let ok = true;
+      for (const [k, vRec] of rec.objProps.entries()) {
+        const propVals = recToConstJsonValues(vRec, depth + 1, visited);
+        if (propVals.length === 0) {
+          ok = false;
+          break;
+        }
+        obj[k] = propVals[0];
+      }
+      if (ok) out.push(obj);
+    }
+    return out;
+  } finally {
+    visited.delete(rec);
   }
-  return out;
 }
 
 function evalJsonStringifyStrings(argRecs) {
@@ -1366,10 +1591,21 @@ function applyStringZeroArgMethod(prop, str) {
   }
 }
 
+function emulateGuestSubstr(str, start, length) {
+  const len = str.length;
+  let intStart = Number.isFinite(start) ? Math.trunc(start) : 0;
+  if (intStart < 0) intStart = Math.max(len + intStart, 0);
+  else if (intStart >= len) return '';
+  if (length === undefined) return str.slice(intStart);
+  const intLen = Number.isFinite(length) ? Math.trunc(length) : 0;
+  if (intLen <= 0) return '';
+  return str.slice(intStart, Math.min(len, intStart + intLen));
+}
+
 function applySliceOp(prop, str, s, e) {
   if (prop === 'slice') return str.slice(s, e);
   if (prop === 'substring') return str.substring(s, e);
-  return str.substr(s, e);
+  return emulateGuestSubstr(str, s, e);
 }
 
 function evalStringSliceLikeFromRecs(prop, baseVals, argRecs) {
@@ -1416,7 +1652,7 @@ function evalStringReplaceLikeFromRecs(prop, baseVals, argRecs) {
   return dedupeStrings(out);
 }
 
-function evalStringCharOrRepeat(prop, baseVals, nums) {
+function evalStringCharOrRepeat(prop, baseVals, nums, state = null) {
   const out = [];
   for (const base of baseVals) {
     for (const n of nums) {
@@ -1424,8 +1660,12 @@ function evalStringCharOrRepeat(prop, baseVals, nums) {
       else if (prop === 'at') {
         const ch = base.at(n);
         if (typeof ch === 'string') out.push(ch);
-      } else if (Number.isInteger(n) && n >= 0 && n <= 64 && base.length * n <= MAX_FOLD_STRING_LEN) {
-        out.push(base.repeat(n));
+      } else if (Number.isInteger(n) && n >= 0) {
+        if (n <= MAX_FOLD_STRING_LEN && base.length * n <= MAX_FOLD_STRING_LEN) {
+          out.push(base.repeat(n));
+        } else if (base.length > 0) {
+          markFoldOverflow(state);
+        }
       }
     }
   }
@@ -1455,7 +1695,7 @@ function evalStringNormalizeMethod(baseVals, argRecs) {
   return dedupeStrings(out);
 }
 
-function evalStringPrototypeMethodFromRecs(prop, baseVals, argRecs) {
+function evalStringPrototypeMethodFromRecs(prop, baseVals, argRecs, state = null) {
   if (baseVals.length === 0) return [];
   switch (prop) {
     case 'concat': {
@@ -1463,7 +1703,7 @@ function evalStringPrototypeMethodFromRecs(prop, baseVals, argRecs) {
       for (const aRec of argRecs) {
         const part = recToCoercibleStrings(aRec);
         if (part.length === 0) return [];
-        acc = combineCandidateLists(acc, part);
+        acc = combineCandidateLists(acc, part, MAX_CONST_CANDIDATES, state);
       }
       return acc;
     }
@@ -1478,7 +1718,7 @@ function evalStringPrototypeMethodFromRecs(prop, baseVals, argRecs) {
     case 'at':
     case 'repeat': {
       const parsedNums = argRecs[0] ? recToCoercibleNumbers(argRecs[0]) : [];
-      return evalStringCharOrRepeat(prop, baseVals, parsedNums.length > 0 ? parsedNums : [0]);
+      return evalStringCharOrRepeat(prop, baseVals, parsedNums.length > 0 ? parsedNums : [0], state);
     }
     case 'padStart':
     case 'padEnd': {
@@ -1589,6 +1829,261 @@ function evalArraySortCopy(baseItems) {
   return keyed.map((entry) => entry.rec);
 }
 
+function makeNumRec(n) {
+  const rec = createEmptyRec();
+  if (typeof n === 'number' && Number.isFinite(n)) rec.numVals.add(n);
+  return rec;
+}
+
+function collectReturnExprsFromStmt(stmt, childState, retRec, depth, budget) {
+  if (!stmt || typeof stmt !== 'object' || budget.steps >= 24) return;
+  budget.steps += 1;
+  if (stmt.type === 'BlockStatement' && Array.isArray(stmt.body)) {
+    for (const s of stmt.body) {
+      collectReturnExprsFromStmt(s, childState, retRec, depth, budget);
+      if (budget.steps >= 24) break;
+    }
+    return;
+  }
+  if (stmt.type === 'ReturnStatement') {
+    if (stmt.argument) mergeRecInto(retRec, extractAstRhsRec(stmt.argument, childState, depth + 1), 0);
+    return;
+  }
+  if (stmt.type === 'VariableDeclaration' && Array.isArray(stmt.declarations)) {
+    for (const d of stmt.declarations) {
+      if (d && d.id && d.init) {
+        applyAstPatternBindings(d.id, d.init, childState, (n, r, preserve) => applyBindingRec(n, r, childState, preserve));
+      }
+    }
+    return;
+  }
+  if (stmt.type === 'ExpressionStatement' && stmt.expression) {
+    const expr = stmt.expression;
+    if (expr.type === 'AssignmentExpression' && expr.left && expr.right && TRACKED_ASSIGN_OPS.has(expr.operator)) {
+      applyAstPatternBindings(expr.left, expr.right, childState, (n, r, preserve) => applyBindingRec(n, r, childState, preserve), {
+        operator: expr.operator,
+      });
+    } else if (expr.type === 'CallExpression') {
+      const mut = getInPlaceContainerMutation(expr, childState);
+      if (mut) applyBindingRec(mut.name, mut.rec, childState, true);
+    }
+    return;
+  }
+  if (stmt.type === 'IfStatement') {
+    collectReturnExprsFromStmt(stmt.consequent, childState, retRec, depth, budget);
+    if (stmt.alternate) collectReturnExprsFromStmt(stmt.alternate, childState, retRec, depth, budget);
+    return;
+  }
+  if (stmt.type === 'SwitchStatement' && Array.isArray(stmt.cases)) {
+    for (const c of stmt.cases) {
+      for (const s of (c && c.consequent) || []) {
+        collectReturnExprsFromStmt(s, childState, retRec, depth, budget);
+      }
+    }
+    return;
+  }
+  if (stmt.type === 'TryStatement') {
+    collectReturnExprsFromStmt(stmt.block, childState, retRec, depth, budget);
+    if (stmt.handler && stmt.handler.body) collectReturnExprsFromStmt(stmt.handler.body, childState, retRec, depth, budget);
+    if (stmt.finalizer) collectReturnExprsFromStmt(stmt.finalizer, childState, retRec, depth, budget);
+    return;
+  }
+  if (stmt.type === 'LabeledStatement' && stmt.body) {
+    collectReturnExprsFromStmt(stmt.body, childState, retRec, depth, budget);
+  }
+}
+
+function evalUserFnCallReturnRec(fnNode, argRecs, state, depth = 0) {
+  if (!fnNode || !AST_FUNCTION_TYPES.has(fnNode.type) || !fnNode.body || depth > 8) {
+    return createEmptyRec();
+  }
+  const active = state && state.activeFnCalls ? state.activeFnCalls : new Set();
+  if (active.has(fnNode) || active.size >= 6) return createEmptyRec();
+  const childState = createChildEvalState(state);
+  childState.activeFnCalls = active;
+  const params = Array.isArray(fnNode.params) ? fnNode.params : [];
+  for (let i = 0; i < params.length; i += 1) {
+    const param = params[i];
+    if (!param) continue;
+    if (param.type === 'RestElement') {
+      const restRec = createEmptyRec();
+      restRec.arrItems = argRecs.slice(i, MAX_ARR_ITEMS).map((r) => cloneRec(r));
+      applyPatternFromRec(param.argument, restRec, childState, (n, r, p) => applyBindingRec(n, r, childState, p));
+      break;
+    }
+    const argRec = i < argRecs.length ? argRecs[i] : createEmptyRec();
+    applyPatternFromRec(param, argRec, childState, (n, r, p) => applyBindingRec(n, r, childState, p));
+  }
+  active.add(fnNode);
+  try {
+    if (fnNode.body.type !== 'BlockStatement') {
+      return extractAstRhsRec(fnNode.body, childState, depth + 1);
+    }
+    const retRec = createEmptyRec();
+    collectReturnExprsFromStmt(fnNode.body, childState, retRec, depth, { steps: 0 });
+    return retRec;
+  } finally {
+    active.delete(fnNode);
+  }
+}
+
+function resolveUserCallTargets(callee, state, depth = 0) {
+  const fnNodes = [];
+  const boundFns = [];
+  if (!callee || depth > 8) return { fnNodes, boundFns };
+  for (const c of expandAstCandidates(callee, 0, state)) {
+    if (AST_FUNCTION_TYPES.has(c.type)) {
+      if (fnNodes.length < MAX_FN_NODES) fnNodes.push(c);
+    } else if (c.type === 'Identifier') {
+      const r = getBindingRec(state, c.name);
+      if (r) {
+        mergeFnNodes(fnNodes, r.fnNodes);
+        for (const bf of r.boundFnNodes) {
+          if (boundFns.length < MAX_BOUND_CALLS) boundFns.push(bf);
+        }
+      }
+    } else if (c.type === 'MemberExpression') {
+      const subRec = evalMemberAccessRec(c, state, depth + 1);
+      if (subRec) {
+        mergeFnNodes(fnNodes, subRec.fnNodes);
+        for (const bf of subRec.boundFnNodes) {
+          if (boundFns.length < MAX_BOUND_CALLS) boundFns.push(bf);
+        }
+      }
+    } else if (c.type === 'CallExpression') {
+      collectBoundUserFnCalls(c, state, depth + 1, boundFns);
+    }
+  }
+  return { fnNodes, boundFns };
+}
+
+function evalUserCallCombinedRec(callee, safeArgs, state, depth = 0, cacheKeyNode = null) {
+  if (cacheKeyNode && state && state.callRetCache && state.callRetCache.has(cacheKeyNode)) {
+    return state.callRetCache.get(cacheKeyNode);
+  }
+  const out = createEmptyRec();
+  if (!callee || depth > 8) return out;
+  const { fnNodes, boundFns } = resolveUserCallTargets(callee, state, depth + 1);
+  if (fnNodes.length === 0 && boundFns.length === 0) {
+    if (cacheKeyNode && state && state.callRetCache) state.callRetCache.set(cacheKeyNode, out);
+    return out;
+  }
+  const argRecs = expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
+  for (const fnNode of fnNodes) {
+    mergeRecInto(out, evalUserFnCallReturnRec(fnNode, argRecs, state, depth + 1), 0);
+  }
+  for (const bf of boundFns) {
+    mergeRecInto(out, evalUserFnCallReturnRec(bf.fnNode, bf.args.concat(argRecs), state, depth + 1), 0);
+  }
+  if (cacheKeyNode && state && state.callRetCache) state.callRetCache.set(cacheKeyNode, out);
+  return out;
+}
+
+function evalClassStaticRec(classNode, state, depth = 0) {
+  const out = createEmptyRec();
+  if (!classNode || !classNode.body || !Array.isArray(classNode.body.body) || depth > 8) return out;
+  for (const member of classNode.body.body) {
+    if (!member || !member.static) continue;
+    const keys =
+      !member.computed && member.key && member.key.type === 'Identifier'
+        ? [member.key.name]
+        : member.key
+          ? evalCoercibleStringCandidates(member.key, state, depth + 1)
+          : [];
+    if (keys.length === 0) continue;
+    let valRec = null;
+    if (member.type === 'PropertyDefinition' && member.value) {
+      valRec = extractAstRhsRec(member.value, state, depth + 1);
+    } else if (member.type === 'MethodDefinition' && member.value && AST_FUNCTION_TYPES.has(member.value.type)) {
+      if (member.kind === 'get') {
+        valRec = evalUserFnCallReturnRec(member.value, [], state, depth + 1);
+      } else if (member.kind === 'method') {
+        valRec = createEmptyRec();
+        valRec.fnNodes.push(member.value);
+      }
+    }
+    if (!valRec || isRecEmpty(valRec)) continue;
+    for (const k of keys) setPropOnTargetRec(out, k, valRec);
+  }
+  return out;
+}
+
+function decodeTextDecoderBytes(argRec) {
+  if (!argRec || argRec.arrItems.length === 0) return [];
+  const bytes = [];
+  for (let i = 0; i < argRec.arrItems.length && bytes.length < MAX_FOLD_STRING_LEN; i += 1) {
+    const nums = recToCoercibleNumbers(argRec.arrItems[i]);
+    if (nums.length === 0) return [];
+    const b = nums[0];
+    if (!Number.isInteger(b) || b < 0 || b > 255) return [];
+    bytes.push(b);
+  }
+  if (bytes.length === 0) return [];
+  try {
+    const decoded = new TextDecoder().decode(Uint8Array.from(bytes));
+    return decoded.length <= MAX_FOLD_STRING_LEN ? [decoded] : [];
+  } catch (_err) {
+    return [];
+  }
+}
+
+function evalArrayMapTransform(baseItems, safeArgs, state, depth) {
+  if (!safeArgs || safeArgs.length === 0) return [];
+  const { fnNodes, boundFns } = resolveUserCallTargets(safeArgs[0], state, depth + 1);
+  const directTags = resolveAstSpecialFnTags(safeArgs[0], state, depth + 1);
+  if (fnNodes.length === 0 && boundFns.length === 0 && directTags.length === 0) return [];
+  const mapped = [];
+  for (let i = 0; i < baseItems.length && i < MAX_ARR_ITEMS; i += 1) {
+    const slot = createEmptyRec();
+    const callArgs = [baseItems[i], makeNumRec(i)];
+    for (const fnNode of fnNodes) {
+      mergeRecInto(slot, evalUserFnCallReturnRec(fnNode, callArgs, state, depth + 1), 0);
+    }
+    for (const bf of boundFns) {
+      mergeRecInto(slot, evalUserFnCallReturnRec(bf.fnNode, bf.args.concat(callArgs), state, depth + 1), 0);
+    }
+    for (const tag of directTags) {
+      for (const s of evalTaggedStringCall(tag, [baseItems[i]], null, depth + 1, state)) slot.constVals.add(s);
+    }
+    mapped.push(slot);
+  }
+  return [mapped];
+}
+
+function evalArrayReduceRec(baseArrays, safeArgs, state, depth) {
+  const out = createEmptyRec();
+  if (!safeArgs || safeArgs.length === 0 || depth > 8) return out;
+  const { fnNodes, boundFns } = resolveUserCallTargets(safeArgs[0], state, depth + 1);
+  if (fnNodes.length === 0 && boundFns.length === 0) return out;
+  const hasInit = safeArgs.length >= 2 && Boolean(safeArgs[1]);
+  const initRec = hasInit ? extractAstRhsRec(safeArgs[1], state, depth + 1) : null;
+  for (const baseItems of baseArrays) {
+    if (baseItems.length === 0) {
+      if (initRec) mergeRecInto(out, initRec, 0);
+      continue;
+    }
+    let acc = hasInit ? cloneRec(initRec) : cloneRec(baseItems[0]);
+    const startIdx = hasInit ? 0 : 1;
+    for (let i = startIdx; i < baseItems.length && i < MAX_ARR_ITEMS; i += 1) {
+      const nextAcc = createEmptyRec();
+      const stepArgs = [acc, baseItems[i], makeNumRec(i)];
+      for (const fnNode of fnNodes) {
+        mergeRecInto(nextAcc, evalUserFnCallReturnRec(fnNode, stepArgs, state, depth + 1), 0);
+      }
+      for (const bf of boundFns) {
+        mergeRecInto(nextAcc, evalUserFnCallReturnRec(bf.fnNode, bf.args.concat(stepArgs), state, depth + 1), 0);
+      }
+      if (isRecEmpty(nextAcc)) {
+        acc = createEmptyRec();
+        break;
+      }
+      acc = nextAcc;
+    }
+    mergeRecInto(out, acc, 0);
+  }
+  return out;
+}
+
 function evalArrayMethodTransformSingle(props, baseItems, safeArgs, state, depth) {
   if (props.includes('reverse') || props.includes('toReversed')) return [baseItems.toReversed()];
   if (props.includes('sort') || props.includes('toSorted')) return [evalArraySortCopy(baseItems)];
@@ -1603,6 +2098,9 @@ function evalArrayMethodTransformSingle(props, baseItems, safeArgs, state, depth
   }
   if (props.includes('with')) {
     return evalArrayWithCopies(baseItems, expandCallArgRecsBestEffort(safeArgs, state, depth + 1));
+  }
+  if (props.includes('map')) {
+    return evalArrayMapTransform(baseItems, safeArgs, state, depth);
   }
   return [];
 }
@@ -1673,7 +2171,7 @@ function evalArrayMetaTagSingle(tag, thisArgNode, fwdRecs, safeArgs, state, dept
     out.push(...evalStringSplitToArrays(bases, seps, sepRec ? sepRec.regexVals : []));
     return;
   }
-  if (tag.startsWith('ArrProto.')) {
+  if (tag.startsWith(TAG_PREFIX.ARR_PROTO)) {
     const method = tag.slice(9);
     let baseArrays = collectThisArgArrayLike(thisArgNode, state, depth);
     if (method === 'concat' && baseArrays.length === 0 && thisArgNode) {
@@ -1775,7 +2273,7 @@ const ARRAY_BUILDER_TAGS = new Set(['Array.from', 'Array.of', 'Object.keys', 'Ob
 function evalArrayCallCandidates(callNode, state, depth) {
   const safeArgs = Array.isArray(callNode.arguments) ? callNode.arguments : [];
   const out = [];
-  if (collectObjectFlags(callNode.callee, state, depth + 1).has('Array')) {
+  if (collectObjectFlags(callNode.callee, state, depth + 1).has(OBJ_FLAG.ARRAY)) {
     evalArrayCtorCall(safeArgs, state, depth, out);
   }
   const tags = resolveAstSpecialFnTags(callNode.callee, state, depth + 1);
@@ -1794,9 +2292,11 @@ function evalArrayCallCandidates(callNode, state, depth) {
     for (const bt of builderTags) evalTaggedArrayBuilderCall(bt, argRecs, safeArgs, state, depth, out);
     for (const bc of bcs) evalTaggedArrayBuilderCall(bc.tag, bc.args.concat(argRecs), [], state, depth, out);
   }
-  for (const cc of expandAstCandidates(callNode.callee)) {
+  for (const cc of expandAstCandidates(callNode.callee, 0, state)) {
     if (cc.type === 'MemberExpression') evalArrayMemberCallCand(cc, safeArgs, state, depth, out);
   }
+  const userRet = evalUserCallCombinedRec(callNode.callee, safeArgs, state, depth, callNode);
+  if (userRet.arrItems.length > 0) out.push(userRet.arrItems);
   return out.slice(0, MAX_ARR_CANDIDATES);
 }
 
@@ -1836,7 +2336,7 @@ function collectSingleArrayCand(c, state, depth, out) {
     if (subRec && subRec.arrItems.length > 0) out.push(subRec.arrItems);
   } else if (c.type === 'CallExpression') {
     out.push(...evalArrayCallCandidates(c, state, depth));
-  } else if (c.type === 'NewExpression' && collectObjectFlags(c.callee, state, depth + 1).has('Array')) {
+  } else if (c.type === 'NewExpression' && collectObjectFlags(c.callee, state, depth + 1).has(OBJ_FLAG.ARRAY)) {
     evalArrayCtorCall(Array.isArray(c.arguments) ? c.arguments : [], state, depth, out);
   }
 }
@@ -1892,13 +2392,13 @@ function evalArrayElementSelectRec(prop, baseArrays, argRecs) {
   return out;
 }
 
-function evalArrayProtoStringMethod(prop, baseArrays, argRecs) {
+function evalArrayProtoStringMethod(prop, baseArrays, argRecs, state = null) {
   if (baseArrays.length === 0) return [];
   const out = [];
   if (prop === 'join' || prop === 'toString') {
     const seps = prop === 'join' && argRecs.length > 0 ? recToCoercibleStrings(argRecs[0]) : [','];
     for (const arr of baseArrays) {
-      out.push(...joinStaticPartCandidateLists(arr.map(recToCoercibleStrings), seps.length > 0 ? seps : [',']));
+      out.push(...joinStaticPartCandidateLists(arr.map((it) => recToCoercibleStrings(it)), seps.length > 0 ? seps : [','], state));
     }
     return dedupeStrings(out);
   }
@@ -1939,7 +2439,10 @@ function collectSingleObjectExprProp(p, merged, state, depth) {
   }
   if (p.type !== 'Property') return;
   const keys = extractPatternPropKeys(p, state);
-  const valRec = extractAstRhsRec(p.value, state, depth + 1);
+  const valRec =
+    p.kind === 'get' && p.value && AST_FUNCTION_TYPES.has(p.value.type)
+      ? evalUserFnCallReturnRec(p.value, [], state, depth + 1)
+      : extractAstRhsRec(p.value, state, depth + 1);
   if (keys.length === 0) {
     if (!isRecEmpty(valRec)) mergeObjPropKeyPreserving(merged, OBJ_OVERFLOW_KEY, valRec);
     return;
@@ -2024,6 +2527,8 @@ function evalObjectCallPropMap(callNode, merged, state, depth) {
   if (hasTag('JSON.parse')) {
     if (mergeRecObjPropsIntoMap(evalJsonParseRec(expandCallArgRecsBestEffort(safeArgs, state, depth + 1)), merged)) found = true;
   }
+  const userRet = evalUserCallCombinedRec(callNode.callee, safeArgs, state, depth, callNode);
+  if (mergeRecObjPropsIntoMap(userRet, merged)) found = true;
   return evalObjectMetaFromEntriesCall(callNode, safeArgs, merged, state, depth) || found;
 }
 
@@ -2142,17 +2647,17 @@ function evalAstTemplateQuasis(quasi, state, depth, useRaw = false) {
   let acc = [''];
   for (let i = 0; i < quasi.quasis.length; i += 1) {
     const qVal = quasi.quasis[i].value || {};
-    acc = combineCandidateLists(acc, [useRaw ? String(qVal.raw || '') : String(qVal.cooked || '')]);
+    acc = combineCandidateLists(acc, [useRaw ? String(qVal.raw || '') : String(qVal.cooked || '')], MAX_CONST_CANDIDATES, state);
     if (Array.isArray(quasi.expressions) && i < quasi.expressions.length) {
       const parts = evalCoercibleStringCandidates(quasi.expressions[i], state, depth + 1, { includeNumbers: true });
       if (parts.length === 0) return [];
-      acc = combineCandidateLists(acc, parts);
+      acc = combineCandidateLists(acc, parts, MAX_CONST_CANDIDATES, state);
     }
   }
   return acc;
 }
 
-function joinStaticPartCandidateLists(partLists, seps) {
+function joinStaticPartCandidateLists(partLists, seps, state = null) {
   if (!Array.isArray(seps) || seps.length === 0) return [];
   const out = [];
   for (const sep of seps) {
@@ -2163,8 +2668,8 @@ function joinStaticPartCandidateLists(partLists, seps) {
         ok = false;
         break;
       }
-      if (i > 0) sepAcc = combineCandidateLists(sepAcc, [sep]);
-      sepAcc = combineCandidateLists(sepAcc, partLists[i]);
+      if (i > 0) sepAcc = combineCandidateLists(sepAcc, [sep], MAX_CONST_CANDIDATES, state);
+      sepAcc = combineCandidateLists(sepAcc, partLists[i], MAX_CONST_CANDIDATES, state);
     }
     if (ok) out.push(...sepAcc);
   }
@@ -2209,28 +2714,28 @@ function evalMetaTaggedStringCall(op, argRecs, thisArgRec, depth) {
   return dedupeStrings(out);
 }
 
-function evalTaggedStringCall(tag, argRecs, thisArgRec = null, depth = 0) {
+function evalTaggedStringCall(tag, argRecs, thisArgRec = null, depth = 0, state = null) {
   if (depth > 6) return [];
   if (tag === 'Meta.call') return evalMetaTaggedStringCall('call', argRecs, thisArgRec, depth);
   if (tag === 'Meta.apply') return evalMetaTaggedStringCall('apply', argRecs, thisArgRec, depth);
-  if (tag === 'String.fromCharCode') return foldCharCodesFromRecs(argRecs, true);
-  if (tag === 'String.fromCodePoint') return foldCharCodesFromRecs(argRecs, false);
-  if (tag === 'String.raw') return foldStringRawCall(argRecs);
-  if (tag.startsWith('Global.')) return evalDecoderStringTag(tag, argRecs);
+  if (tag === 'String.fromCharCode') return foldCharCodesFromRecs(argRecs, true, state);
+  if (tag === 'String.fromCodePoint') return foldCharCodesFromRecs(argRecs, false, state);
+  if (tag === 'String.raw') return foldStringRawCall(argRecs, state);
+  if (tag.startsWith(TAG_PREFIX.GLOBAL)) return evalDecoderStringTag(tag, argRecs);
   if (tag === 'JSON.parse') return Array.from(evalJsonParseRec(argRecs).constVals);
   if (tag === 'JSON.stringify') return evalJsonStringifyStrings(argRecs);
   if (tag === 'Reflect.apply') return evalReflectApplyStringCall(argRecs, depth);
-  if (tag.startsWith('StrProto.') && thisArgRec) {
-    return evalStringPrototypeMethodFromRecs(tag.slice(9), recToCoercibleStrings(thisArgRec), argRecs);
+  if (tag.startsWith(TAG_PREFIX.STR_PROTO) && thisArgRec) {
+    return evalStringPrototypeMethodFromRecs(tag.slice(9), recToCoercibleStrings(thisArgRec), argRecs, state);
   }
-  if (tag.startsWith('ArrProto.') && thisArgRec) {
+  if (tag.startsWith(TAG_PREFIX.ARR_PROTO) && thisArgRec) {
     const baseArrays = [];
     if (thisArgRec.arrItems.length > 0) baseArrays.push(thisArgRec.arrItems);
     for (const s of thisArgRec.constVals) {
       baseArrays.push(Array.from(s.slice(0, MAX_ARR_ITEMS), makeStringRec));
       if (baseArrays.length >= MAX_ARR_CANDIDATES) break;
     }
-    if (baseArrays.length > 0) return evalArrayProtoStringMethod(tag.slice(9), baseArrays, argRecs);
+    if (baseArrays.length > 0) return evalArrayProtoStringMethod(tag.slice(9), baseArrays, argRecs, state);
   }
   return [];
 }
@@ -2243,10 +2748,10 @@ function evalMemberMetaStringCall(cc, props, safeArgs, state, depth, out) {
     : expandCallArgRecs(safeArgs.slice(1), state, depth + 1);
   if (!fwdRecs) return;
   for (const tag of resolveAstSpecialFnTags(cc.object, state, depth + 1)) {
-    out.push(...evalTaggedStringCall(tag, fwdRecs, thisArgRec));
+    out.push(...evalTaggedStringCall(tag, fwdRecs, thisArgRec, 0, state));
   }
   for (const bc of resolveAstBoundCalls(cc.object, state, depth + 1)) {
-    out.push(...evalTaggedStringCall(bc.tag, bc.args.concat(fwdRecs), bc.thisArg || thisArgRec));
+    out.push(...evalTaggedStringCall(bc.tag, bc.args.concat(fwdRecs), bc.thisArg || thisArgRec, 0, state));
   }
 }
 
@@ -2255,22 +2760,45 @@ function evalMemberStringCall(cc, safeArgs, state, depth, out) {
   const hasMeta = props.includes('call') || props.includes('apply');
   const hasArrStr = props.some((p) => DIRECT_ARR_STR_METHODS.has(p));
   const hasStrProto = props.some((p) => STR_PROTO_METHODS.has(p));
-  if (!hasMeta && !hasArrStr && !hasStrProto) return;
+  const hasMapGet = props.includes('get');
+  const hasDecode = props.includes('decode');
+  if (!hasMeta && !hasArrStr && !hasStrProto && !hasMapGet && !hasDecode) return;
   if (hasMeta) evalMemberMetaStringCall(cc, props, safeArgs, state, depth, out);
   let argRecs = null;
   if (hasArrStr) {
     const baseArrays = evalStaticArrayCandidates(cc.object, state, depth + 1);
     if (baseArrays.length > 0) {
+      if (props.includes('reduce')) {
+        out.push(...recToCoercibleStrings(evalArrayReduceRec(baseArrays, safeArgs, state, depth + 1)));
+      }
       argRecs = expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
-      for (const prop of props) out.push(...evalArrayProtoStringMethod(prop, baseArrays, argRecs));
+      for (const prop of props) {
+        if (prop !== 'reduce') out.push(...evalArrayProtoStringMethod(prop, baseArrays, argRecs, state));
+      }
     }
   }
   if (hasStrProto) {
     const baseStrings = evalStaticStringCandidates(cc.object, state, depth + 1);
     if (baseStrings.length > 0) {
       argRecs = argRecs || expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
-      for (const prop of props) out.push(...evalStringPrototypeMethodFromRecs(prop, baseStrings, argRecs));
+      for (const prop of props) out.push(...evalStringPrototypeMethodFromRecs(prop, baseStrings, argRecs, state));
     }
+  }
+  if (hasMapGet && safeArgs.length > 0) {
+    const recvRec = extractAstRhsRec(cc.object, state, depth + 1);
+    if (recvRec.flags.has(OBJ_FLAG.MAP_INSTANCE)) {
+      argRecs = argRecs || expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
+      if (argRecs[0]) {
+        for (const k of recToCoercibleStrings(argRecs[0])) {
+          const entry = recvRec.objProps.get(k);
+          if (entry) out.push(...recToCoercibleStrings(entry));
+        }
+      }
+    }
+  }
+  if (hasDecode && safeArgs.length > 0 && collectObjectFlags(cc.object, state, depth + 1).has(OBJ_FLAG.TEXT_DECODER)) {
+    argRecs = argRecs || expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
+    if (argRecs[0]) out.push(...decodeTextDecoderBytes(argRecs[0]));
   }
   if (props.includes('toString')) {
     out.push(...collectRegexToStringsFromNode(cc.object, state, depth + 1));
@@ -2289,12 +2817,17 @@ function evalAstStringCallCandidates(node, state, depth) {
   if (directTags.length > 0 || boundCalls.length > 0) {
     const argRecs = expandCallArgRecs(safeArgs, state, depth + 1);
     if (argRecs) {
-      for (const tag of directTags) out.push(...evalTaggedStringCall(tag, argRecs));
-      for (const bc of boundCalls) out.push(...evalTaggedStringCall(bc.tag, bc.args.concat(argRecs), bc.thisArg));
+      for (const tag of directTags) out.push(...evalTaggedStringCall(tag, argRecs, null, 0, state));
+      for (const bc of boundCalls) out.push(...evalTaggedStringCall(bc.tag, bc.args.concat(argRecs), bc.thisArg, 0, state));
     }
   }
-  for (const cc of expandAstCandidates(node.callee)) {
+  for (const cc of expandAstCandidates(node.callee, 0, state)) {
     if (cc.type === 'MemberExpression') evalMemberStringCall(cc, safeArgs, state, depth, out);
+  }
+  const userRet = evalUserCallCombinedRec(node.callee, safeArgs, state, depth, node);
+  if (!isRecEmpty(userRet)) {
+    out.push(...recToCoercibleStrings(userRet));
+    if (userRet.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) markFoldOverflow(state);
   }
   return dedupeStrings(out);
 }
@@ -2302,14 +2835,19 @@ function evalAstStringCallCandidates(node, state, depth) {
 function evalBinaryAddStrings(binNode, state, depth) {
   const lStr = evalStaticStringCandidates(binNode.left, state, depth + 1);
   const rStr = evalStaticStringCandidates(binNode.right, state, depth + 1);
-  const lArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.left, state, depth + 1), []);
-  const rArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.right, state, depth + 1), []);
+  const lArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.left, state, depth + 1), [], state);
+  const rArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.right, state, depth + 1), [], state);
   const lReg = collectRegexToStringsFromNode(binNode.left, state, depth + 1);
   const rReg = collectRegexToStringsFromNode(binNode.right, state, depth + 1);
   if (lStr.length === 0 && rStr.length === 0 && lArr.length === 0 && rArr.length === 0 && lReg.length === 0 && rReg.length === 0) return [];
   const lNum = evalStaticNumberCandidates(binNode.left, state, depth + 1).map(String);
   const rNum = evalStaticNumberCandidates(binNode.right, state, depth + 1).map(String);
-  return combineCandidateLists(dedupeStrings([...lStr, ...lArr, ...lReg, ...lNum]), dedupeStrings([...rStr, ...rArr, ...rReg, ...rNum]));
+  return combineCandidateLists(
+    dedupeStrings([...lStr, ...lArr, ...lReg, ...lNum]),
+    dedupeStrings([...rStr, ...rArr, ...rReg, ...rNum]),
+    MAX_CONST_CANDIDATES,
+    state
+  );
 }
 
 function evalCoercibleStringCandidates(node, state, depth, { includeNumbers = false } = {}) {
@@ -2377,10 +2915,15 @@ function collectRegexToStringsFromNode(objNode, state, depth) {
 }
 
 function evalSingleStringCandidate(c, state, depth, out) {
-  if (c.type === 'Literal' && typeof c.value === 'string') out.push(c.value);
-  else if (c.type === 'Identifier') {
+  if (c.type === 'Literal' && typeof c.value === 'string') {
+    if (c.value.length > MAX_FOLD_STRING_LEN) markFoldOverflow(state);
+    else out.push(c.value);
+  } else if (c.type === 'Identifier') {
     const rec = getBindingRec(state, c.name);
-    if (rec) out.push(...rec.constVals);
+    if (rec) {
+      out.push(...rec.constVals);
+      if (rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) markFoldOverflow(state);
+    }
   } else if (c.type === 'TemplateLiteral') out.push(...evalAstTemplateQuasis(c, state, depth + 1, false));
   else if (c.type === 'TaggedTemplateExpression' && resolveAstSpecialFnTags(c.tag, state, depth + 1).includes('String.raw')) {
     out.push(...evalAstTemplateQuasis(c.quasi, state, depth + 1, true));
@@ -2393,7 +2936,10 @@ function evalSingleStringCandidate(c, state, depth, out) {
     else out.push(...evalCoercibleStringCandidates(safeArgs[0], state, depth + 1, { includeNumbers: true }));
   } else if (c.type === 'MemberExpression') {
     const subRec = evalMemberAccessRec(c, state, depth + 1);
-    if (subRec) out.push(...subRec.constVals);
+    if (subRec) {
+      out.push(...subRec.constVals);
+      if (subRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) markFoldOverflow(state);
+    }
     const props = extractMemberPropertyCandidates(c, state);
     if (props.includes('source')) {
       out.push(...collectRegexPatternsFromNode(c.object, state, depth + 1));
@@ -2402,13 +2948,23 @@ function evalSingleStringCandidate(c, state, depth, out) {
 }
 
 function evalStaticStringCandidates(node, state = null, depth = 0) {
-  if (!node || typeof node !== 'object' || depth > 16) return [];
+  if (!node || typeof node !== 'object') return [];
+  if (depth > MAX_EVAL_STRING_DEPTH) {
+    markFoldOverflow(state);
+    return [];
+  }
   if (node.type === 'AssignmentExpression' && node.operator === '+=' && node.left && node.left.type === 'Identifier') {
     const rec = getBindingRec(state, node.left.name);
-    return combineCandidateLists(rec ? Array.from(rec.constVals) : [], evalCoercibleStringCandidates(node.right, state, depth + 1, { includeNumbers: true }));
+    if (rec && rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) markFoldOverflow(state);
+    return combineCandidateLists(
+      rec ? Array.from(rec.constVals) : [],
+      evalCoercibleStringCandidates(node.right, state, depth + 1, { includeNumbers: true }),
+      MAX_CONST_CANDIDATES,
+      state
+    );
   }
   const out = [];
-  for (const c of expandAstCandidates(node)) evalSingleStringCandidate(c, state, depth, out);
+  for (const c of expandAstCandidates(node, 0, state)) evalSingleStringCandidate(c, state, depth, out);
   return dedupeStrings(out);
 }
 
@@ -2469,6 +3025,34 @@ function isPotentialJsonParseCallee(callee, state) {
   return true;
 }
 
+function populateNewMapOrTypedArrayRec(rec, newNode, state, depth) {
+  const calleeFlags = collectObjectFlags(newNode.callee, state, depth + 1);
+  const safeArgs = Array.isArray(newNode.arguments) ? newNode.arguments : [];
+  if (calleeFlags.has(OBJ_FLAG.MAP_CTOR)) {
+    rec.flags.add(OBJ_FLAG.MAP_INSTANCE);
+    if (safeArgs[0]) {
+      const entriesRec = extractAstRhsRec(safeArgs[0], state, depth + 1);
+      for (const pairRec of entriesRec.arrItems) {
+        if (!pairRec || pairRec.arrItems.length < 1) continue;
+        const valRec = pairRec.arrItems[1] || createEmptyRec();
+        for (const k of recToCoercibleStrings(pairRec.arrItems[0])) {
+          setPropOnTargetRec(rec, k, valRec);
+        }
+      }
+    }
+  }
+  if (calleeFlags.has(OBJ_FLAG.UINT8_ARRAY_CTOR)) {
+    rec.flags.add(OBJ_FLAG.BYTE_ARRAY);
+    if (safeArgs[0]) {
+      const items = evalStaticArrayItemRecs(safeArgs[0], state, depth + 1);
+      if (items) rec.arrItems.push(...items.slice(0, MAX_ARR_ITEMS));
+    }
+  }
+  if (calleeFlags.has(OBJ_FLAG.TEXT_DECODER_CTOR)) {
+    rec.flags.add(OBJ_FLAG.TEXT_DECODER);
+  }
+}
+
 function populateCallResultRec(rec, callNode, state, depth) {
   const safeArgs = Array.isArray(callNode.arguments) ? callNode.arguments : [];
   populateNewRegExpRec(rec, callNode, state, depth);
@@ -2479,7 +3063,7 @@ function populateCallResultRec(rec, callNode, state, depth) {
   ) {
     mergeRecInto(rec, evalJsonParseRec(expandCallArgRecsBestEffort(safeArgs, state, depth + 1)), 0);
   }
-  for (const cc of expandAstCandidates(callNode.callee)) {
+  for (const cc of expandAstCandidates(callNode.callee, 0, state)) {
     if (cc.type !== 'MemberExpression') continue;
     const props = extractMemberPropertyCandidates(cc, state);
     if (props.some((p) => p === 'at' || p === 'pop' || p === 'shift')) {
@@ -2491,7 +3075,39 @@ function populateCallResultRec(rec, callNode, state, depth) {
         }
       }
     }
+    if (props.includes('reduce')) {
+      const baseArrays = evalStaticArrayCandidates(cc.object, state, depth + 1);
+      if (baseArrays.length > 0) {
+        mergeRecInto(rec, evalArrayReduceRec(baseArrays, safeArgs, state, depth + 1), 0);
+      }
+    }
+    if (props.includes('get') && safeArgs.length > 0) {
+      const recvRec = extractAstRhsRec(cc.object, state, depth + 1);
+      if (recvRec.flags.has(OBJ_FLAG.MAP_INSTANCE)) {
+        const keyRec = extractAstRhsRec(safeArgs[0], state, depth + 1);
+        for (const k of recToCoercibleStrings(keyRec)) {
+          const entry = recvRec.objProps.get(k);
+          if (entry) mergeRecInto(rec, entry, 0);
+        }
+      }
+    }
+    if (props.includes('decode') && safeArgs.length > 0 && collectObjectFlags(cc.object, state, depth + 1).has(OBJ_FLAG.TEXT_DECODER)) {
+      rec.flags.add(OBJ_FLAG.DYNAMIC_STRING);
+      const bytesRec = extractAstRhsRec(safeArgs[0], state, depth + 1);
+      for (const s of decodeTextDecoderBytes(bytesRec)) rec.constVals.add(s);
+    }
+    if ((props.includes('from') || props.includes('of')) && collectObjectFlags(cc.object, state, depth + 1).has(OBJ_FLAG.UINT8_ARRAY_CTOR)) {
+      rec.flags.add(OBJ_FLAG.BYTE_ARRAY);
+      if (props.includes('of')) {
+        rec.arrItems.push(...expandCallArgRecsBestEffort(safeArgs, state, depth + 1).slice(0, MAX_ARR_ITEMS));
+      } else if (safeArgs[0]) {
+        const items = evalStaticArrayItemRecs(safeArgs[0], state, depth + 1);
+        if (items) rec.arrItems.push(...items.slice(0, MAX_ARR_ITEMS));
+      }
+    }
   }
+  const userRet = evalUserCallCombinedRec(callNode.callee, safeArgs, state, depth, callNode);
+  if (!isRecEmpty(userRet)) mergeRecInto(rec, userRet, 0);
   collectBoundUserFnCalls(callNode, state, depth, rec.boundFnNodes);
 }
 
@@ -2519,6 +3135,9 @@ function populateComplexCandidate(rec, c, state, depth) {
     rec.regexVals.push({ pattern: c.regex.pattern, flags: c.regex.flags });
   } else if (c.type === 'NewExpression') {
     populateNewRegExpRec(rec, c, state, depth);
+    populateNewMapOrTypedArrayRec(rec, c, state, depth);
+  } else if (c.type === 'ClassExpression') {
+    mergeRecInto(rec, evalClassStaticRec(c, state, depth + 1), 0);
   } else if (AST_FUNCTION_TYPES.has(c.type) && rec.fnNodes.length < MAX_FN_NODES) {
     rec.fnNodes.push(c);
   } else if (c.type === 'Identifier') {
@@ -2575,12 +3194,54 @@ function populateComplexRecFields(rec, rhsNode, state, depth) {
   if (arrOv) mergeIntoOverflowSlot(rec, 'arrOverflow', arrOv, 0);
 }
 
+function isPureNumericExpr(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'Literal') return typeof node.value === 'number';
+  if (node.type === 'UnaryExpression' && (node.operator === '+' || node.operator === '-' || node.operator === '~')) {
+    return isPureNumericExpr(node.argument);
+  }
+  return false;
+}
+
+function isStringProducingExpr(node, state = null, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 8) return false;
+  for (const c of expandAstCandidates(node, 0, state)) {
+    if (c.type === 'Literal' && typeof c.value === 'string') return true;
+    if (c.type === 'TemplateLiteral' || c.type === 'TaggedTemplateExpression') return true;
+    if (c.type === 'BinaryExpression' && c.operator === '+') {
+      if (!(isPureNumericExpr(c.left) && isPureNumericExpr(c.right))) return true;
+    }
+    if ((c.type === 'CallExpression' || c.type === 'NewExpression') && isStringCtorNode(c.callee, state)) {
+      return true;
+    }
+    if (c.type === 'CallExpression' && c.callee && c.callee.type === 'MemberExpression') {
+      const props = extractMemberPropertyCandidates(c.callee, state);
+      if (props.includes('decode') && collectObjectFlags(c.callee.object, state, depth + 1).has(OBJ_FLAG.TEXT_DECODER)) {
+        return true;
+      }
+      if (props.some((p) => STR_PROTO_METHODS.has(p) && p !== 'split') && evalStaticStringCandidates(c.callee.object, state, depth + 1).length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function getRootEvalState(state) {
+  if (!state || typeof state !== 'object') return null;
+  let root = state;
+  while (root.parent) root = root.parent;
+  return root;
+}
+
 function extractAstRhsRec(rhsNode, state, depth = 0) {
   if (!rhsNode || depth > 16) return createEmptyRec();
   if (rhsNode.type === 'Literal') {
     const rec = createEmptyRec();
-    if (typeof rhsNode.value === 'string' && rhsNode.value.length <= MAX_FOLD_STRING_LEN) rec.constVals.add(rhsNode.value);
-    else if (typeof rhsNode.value === 'number' && Number.isFinite(rhsNode.value)) rec.numVals.add(rhsNode.value);
+    if (typeof rhsNode.value === 'string') {
+      if (rhsNode.value.length <= MAX_FOLD_STRING_LEN) rec.constVals.add(rhsNode.value);
+      else rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    } else if (typeof rhsNode.value === 'number' && Number.isFinite(rhsNode.value)) rec.numVals.add(rhsNode.value);
     else if (rhsNode.regex) rec.regexVals.push({ pattern: rhsNode.regex.pattern, flags: rhsNode.regex.flags });
     return rec;
   }
@@ -2590,11 +3251,20 @@ function extractAstRhsRec(rhsNode, state, depth = 0) {
     rec.fnNodes.push(rhsNode);
     return rec;
   }
-  if (rhsNode.type === 'ClassExpression' || rhsNode.type === 'ThisExpression') return createEmptyRec();
+  if (rhsNode.type === 'ClassExpression') return evalClassStaticRec(rhsNode, state, depth + 1);
+  if (rhsNode.type === 'ThisExpression') return createEmptyRec();
+  const rootState = getRootEvalState(state);
+  const prevOverflow = rootState ? rootState.foldOverflow : false;
+  if (rootState) rootState.foldOverflow = false;
   const rec = createEmptyRec();
   for (const s of evalStaticStringCandidates(rhsNode, state, depth + 1)) rec.constVals.add(s);
   for (const n of evalStaticNumberCandidates(rhsNode, state, depth + 1)) rec.numVals.add(n);
   populateComplexRecFields(rec, rhsNode, state, depth);
+  if (isStringProducingExpr(rhsNode, state, 0)) rec.flags.add(OBJ_FLAG.DYNAMIC_STRING);
+  if (rootState) {
+    if (rootState.foldOverflow) rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    rootState.foldOverflow = prevOverflow || rootState.foldOverflow;
+  }
   return rec;
 }
 
@@ -2622,35 +3292,42 @@ function collectPatternBindingNames(pattern, out = [], depth = 0) {
 }
 
 function populateGlobalDestructKey(key, out) {
-  if (key === 'Reflect') out.flags.add('Reflect');
-  else if (key === 'String') out.flags.add('String');
-  else if (key === 'Array') out.flags.add('Array');
-  else if (key === 'Object') out.flags.add('Object');
-  else if (key === 'JSON') out.flags.add('JSON');
-  else if (DOCUMENT_CTOR_NAMES.has(key)) out.flags.add('DocumentCtor');
-  else if (key === 'document') out.flags.add('Document');
-  else if (GLOBAL_DECODER_NAMES.has(key)) out.specialTags.add(`Global.${key}`);
-  else if (TIMER_CALL_NAMES.has(key)) out.specialTags.add(`Timer.${key}`);
-  else if (FORBIDDEN_CALL_NAMES.has(key) || FORBIDDEN_WORKER_NAMES.has(key)) out.specialTags.add(`Global.${key}`);
+  if (key === 'Reflect') out.flags.add(OBJ_FLAG.REFLECT);
+  else if (key === 'String') out.flags.add(OBJ_FLAG.STRING);
+  else if (key === 'Array') out.flags.add(OBJ_FLAG.ARRAY);
+  else if (key === 'Object') out.flags.add(OBJ_FLAG.OBJECT);
+  else if (key === 'JSON') out.flags.add(OBJ_FLAG.JSON);
+  else if (DOCUMENT_CTOR_NAMES.has(key)) out.flags.add(OBJ_FLAG.DOCUMENT_CTOR);
+  else if (key === 'document') out.flags.add(OBJ_FLAG.DOCUMENT);
+  else if (key === 'navigator') out.flags.add(OBJ_FLAG.NAVIGATOR);
+  else if (key === 'location') out.flags.add(OBJ_FLAG.LOCATION);
+  else if (GLOBAL_DECODER_NAMES.has(key)) out.specialTags.add(`${TAG_PREFIX.GLOBAL}${key}`);
+  else if (TIMER_CALL_NAMES.has(key)) out.specialTags.add(`${TAG_PREFIX.TIMER}${key}`);
+  else if (FORBIDDEN_CALL_NAMES.has(key) || FORBIDDEN_WORKER_NAMES.has(key) || key === 'open') {
+    out.specialTags.add(`${TAG_PREFIX.GLOBAL}${key}`);
+  }
 }
 
 function populateProtoDestructKey(key, flags, out) {
-  if (flags.has('DocumentCtor') && key === 'prototype') out.flags.add('Document');
-  if (flags.has('String') && key === 'prototype') out.flags.add('StringProto');
-  if (flags.has('Array') && key === 'prototype') out.flags.add('ArrayProto');
-  if (flags.has('StringProto') && STR_PROTO_METHODS.has(key)) out.specialTags.add(`StrProto.${key}`);
-  if (flags.has('ArrayProto') && ARR_PROTO_METHODS.has(key)) out.specialTags.add(`ArrProto.${key}`);
+  if (flags.has(OBJ_FLAG.DOCUMENT_CTOR) && key === 'prototype') out.flags.add(OBJ_FLAG.DOCUMENT);
+  if (flags.has(OBJ_FLAG.STRING) && key === 'prototype') out.flags.add(OBJ_FLAG.STRING_PROTO);
+  if (flags.has(OBJ_FLAG.ARRAY) && key === 'prototype') out.flags.add(OBJ_FLAG.ARRAY_PROTO);
+  if (flags.has(OBJ_FLAG.STRING_PROTO) && STR_PROTO_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.STR_PROTO}${key}`);
+  if (flags.has(OBJ_FLAG.ARRAY_PROTO) && ARR_PROTO_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.ARR_PROTO}${key}`);
 }
 
 function populateNamespaceDestructKey(key, flags, out) {
-  if (flags.has('Global')) populateGlobalDestructKey(key, out);
-  if (flags.has('String') && STRING_SPECIAL_METHODS.has(key)) out.specialTags.add(`String.${key}`);
-  if (flags.has('Array') && ARRAY_SPECIAL_METHODS.has(key)) out.specialTags.add(`Array.${key}`);
-  if (flags.has('Reflect') && REFLECT_DANGEROUS_METHODS.has(key)) out.specialTags.add(`Reflect.${key}`);
-  if (flags.has('Object') && OBJECT_SPECIAL_METHODS.has(key)) out.specialTags.add(`Object.${key}`);
-  if (flags.has('JSON') && (key === 'parse' || key === 'stringify')) out.specialTags.add(`JSON.${key}`);
-  if (flags.has('Document') && FORBIDDEN_DOC_METHODS.has(key)) out.specialTags.add(`Document.${key}`);
-  if (flags.has('Document') && DOM_CALL_METHODS.has(key)) out.specialTags.add(`DOM.${key}`);
+  if (flags.has(OBJ_FLAG.GLOBAL)) populateGlobalDestructKey(key, out);
+  if (flags.has(OBJ_FLAG.STRING) && STRING_SPECIAL_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.STRING}${key}`);
+  if (flags.has(OBJ_FLAG.ARRAY) && ARRAY_SPECIAL_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.ARRAY}${key}`);
+  if (flags.has(OBJ_FLAG.REFLECT) && REFLECT_DANGEROUS_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.REFLECT}${key}`);
+  if (flags.has(OBJ_FLAG.OBJECT) && OBJECT_SPECIAL_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.OBJECT}${key}`);
+  if (flags.has(OBJ_FLAG.JSON) && (key === 'parse' || key === 'stringify')) out.specialTags.add(`${TAG_PREFIX.JSON}${key}`);
+  if (flags.has(OBJ_FLAG.DOCUMENT) && FORBIDDEN_DOC_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.DOCUMENT}${key}`);
+  if (flags.has(OBJ_FLAG.DOCUMENT) && DOM_CALL_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.DOM}${key}`);
+  if (flags.has(OBJ_FLAG.NAVIGATOR) && key === 'serviceWorker') out.flags.add(OBJ_FLAG.SERVICE_WORKER);
+  if (flags.has(OBJ_FLAG.SERVICE_WORKER) && key === 'register') out.specialTags.add(`${TAG_PREFIX.SERVICE_WORKER}register`);
+  if (flags.has(OBJ_FLAG.LOCATION) && LOCATION_NAV_METHODS.has(key)) out.specialTags.add(`${TAG_PREFIX.LOCATION}${key}`);
   populateProtoDestructKey(key, flags, out);
 }
 
@@ -2814,9 +3491,13 @@ function applyMemberAssignment(lhs, rhsNode, state, emitFn, operator, depth) {
   if (!pathInfo) return;
   const rhsRec = extractAstRhsRec(rhsNode, state, depth + 1);
   const prevRoot = getBindingRec(state, pathInfo.rootName);
-  const nextRoot = prevRoot ? cloneRec(prevRoot) : createEmptyRec();
+  // Pre-seed cycle-breaking memo so self-referential assignments (`a.p1 = a`) create a compact self-loop
+  // instead of exponentially duplicating object subgraphs across rounds.
+  const rootMemo = new Map();
+  const nextRoot = prevRoot ? cloneRec(prevRoot, 0, rootMemo, { count: 0 }) : createEmptyRec();
+  const effectiveRhs = prevRoot && rootMemo.has(rhsRec) ? rootMemo.get(rhsRec) : rhsRec;
   const mutated = mutateAtContainerPath(nextRoot, pathInfo.segments, 0, (leafRec) =>
-    applyMemberWriteToRec(leafRec, lhs, rhsRec, state, operator)
+    applyMemberWriteToRec(leafRec, lhs, effectiveRhs, state, operator)
   );
   if (mutated) emitFn(pathInfo.rootName, nextRoot, true);
 }
@@ -2919,13 +3600,35 @@ function getInPlaceObjectAssignMutation(callNode, safeArgs, state) {
   return mutated ? { name: pathInfo.rootName, rec: nextRoot } : null;
 }
 
+function getInPlaceMapMutation(callee, props, safeArgs, state) {
+  if (!props.includes('set') || safeArgs.length < 2) return null;
+  const pathInfo = extractContainerAccessPath(callee.object, state);
+  if (!pathInfo) return null;
+  const prevRoot = getBindingRec(state, pathInfo.rootName);
+  if (!prevRoot) return null;
+  const keyRec = extractAstRhsRec(safeArgs[0], state, 1);
+  const valRec = extractAstRhsRec(safeArgs[1], state, 1);
+  const keys = recToCoercibleStrings(keyRec);
+  if (keys.length === 0) return null;
+  const nextRoot = cloneRec(prevRoot);
+  const mutated = mutateAtContainerPath(nextRoot, pathInfo.segments, 0, (leafRec) => {
+    if (!leafRec.flags.has(OBJ_FLAG.MAP_INSTANCE)) return false;
+    for (const k of keys) setPropOnTargetRec(leafRec, k, valRec);
+    return true;
+  });
+  return mutated ? { name: pathInfo.rootName, rec: nextRoot } : null;
+}
+
 function getInPlaceContainerMutation(callNode, state) {
   const safeArgs = Array.isArray(callNode.arguments) ? callNode.arguments : [];
   const objMut = getInPlaceObjectAssignMutation(callNode, safeArgs, state);
   if (objMut) return objMut;
-  const callee = expandAstCandidates(callNode.callee)[0];
+  const callee = expandAstCandidates(callNode.callee, 0, state)[0];
   if (!callee || callee.type !== 'MemberExpression') return null;
-  return getInPlaceArrayMutation(callee, extractMemberPropertyCandidates(callee, state), safeArgs, state);
+  const props = extractMemberPropertyCandidates(callee, state);
+  const mapMut = getInPlaceMapMutation(callee, props, safeArgs, state);
+  if (mapMut) return mapMut;
+  return getInPlaceArrayMutation(callee, props, safeArgs, state);
 }
 
 function extractForOfSourceRecs(rightNode, state) {
@@ -2976,7 +3679,7 @@ function getAstForIterTargetPattern(forNode) {
   return forNode.left;
 }
 
-function createScopeFrame(kind = 'function') {
+function createScopeFrame(kind = SCOPE_KIND.FUNCTION) {
   return { kind, locals: new Set(), saved: new Map() };
 }
 
@@ -2992,7 +3695,10 @@ function declareLocalInFrame(frame, name, state, { clearNow = false } = {}) {
   if (!frame || typeof name !== 'string' || !name) return;
   snapshotNameInFrame(frame, name, state);
   frame.locals.add(name);
-  if (clearNow) state.bindings.delete(name);
+  if (clearNow) {
+    state.bindings.delete(name);
+    state.callRetCache = new WeakMap();
+  }
 }
 
 function restoreScopeFrame(frame, state) {
@@ -3001,10 +3707,11 @@ function restoreScopeFrame(frame, state) {
     if (snap.had) state.bindings.set(name, snap.rec);
     else state.bindings.delete(name);
   }
+  if (frame.saved.size > 0) state.callRetCache = new WeakMap();
 }
 
 function isVarBoundaryKind(kind) {
-  return kind === 'function' || kind === 'static-block' || kind === 'program';
+  return kind === SCOPE_KIND.FUNCTION || kind === SCOPE_KIND.STATIC_BLOCK || kind === SCOPE_KIND.PROGRAM;
 }
 
 function findNearestVarFrame(scopeStack) {
@@ -3024,7 +3731,7 @@ function shouldPreserveInScopeStack(scopeStack, name, isBranch, isLocalDecl) {
   if (isLocalDecl) return false;
   let fnIdx = -1;
   for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-    if (scopeStack[i].kind === 'function' || scopeStack[i].kind === 'deferred') {
+    if (scopeStack[i].kind === SCOPE_KIND.FUNCTION || scopeStack[i].kind === SCOPE_KIND.DEFERRED) {
       fnIdx = i;
       break;
     }
@@ -3066,11 +3773,14 @@ function checkIndirectTargetName(target, violations, labelPrefix = 'indirect') {
   }
 }
 
-function checkAstTimerArgRecs(methodName, argRecs, rawFirstArg, violations) {
+function checkAstTimerArgRecs(methodName, argRecs, rawFirstArg, violations, state = null) {
   if (!TIMER_CALL_NAMES.has(methodName)) return;
   const firstRec = argRecs && argRecs[0] ? argRecs[0] : null;
   const hasStaticStr = Boolean(firstRec && recToCoercibleStrings(firstRec).length > 0);
-  if (hasStaticStr || (rawFirstArg && rawFirstArg.type === 'TemplateLiteral')) {
+  const hasDynamicStr = Boolean(
+    (firstRec && firstRec.flags.has(OBJ_FLAG.DYNAMIC_STRING)) || isStringProducingExpr(rawFirstArg, state, 0)
+  );
+  if (hasStaticStr || hasDynamicStr) {
     violations.push(`Forbidden string timer sink: ${methodName}`);
   }
 }
@@ -3083,11 +3793,19 @@ function checkCreateTagArgs(methodName, tagRec, violations) {
   }
 }
 
-function checkSetAttrArgs(methodName, attrRec, violations) {
+function checkSetAttrArgs(methodName, attrRec, valRec, violations) {
   if (!attrRec) return;
   for (const v of recToCoercibleStrings(attrRec)) {
     const lower = v.trim().toLowerCase();
-    if (lower.startsWith('on') || lower === 'srcdoc') violations.push(`Forbidden attribute sink: ${methodName}(${lower})`);
+    if (lower.startsWith('on') || lower === 'srcdoc') {
+      violations.push(`Forbidden attribute sink: ${methodName}(${lower})`);
+    } else if (valRec && URL_ATTR_NAMES.has(lower)) {
+      for (const attrVal of recToCoercibleStrings(valRec)) {
+        if (isDangerousUriString(attrVal)) {
+          violations.push(`Forbidden dangerous URI attribute sink: ${methodName}(${lower})`);
+        }
+      }
+    }
   }
 }
 
@@ -3097,7 +3815,17 @@ function checkCreateOrAttrArgs(methodName, argRecs, violations) {
     return true;
   }
   if (methodName === 'setAttribute' || methodName === 'setAttributeNS') {
-    checkSetAttrArgs(methodName, methodName === 'setAttributeNS' ? argRecs[1] : argRecs[0], violations);
+    const attrRec = methodName === 'setAttributeNS' ? argRecs[1] : argRecs[0];
+    const valRec = methodName === 'setAttributeNS' ? argRecs[2] : argRecs[1];
+    checkSetAttrArgs(methodName, attrRec, valRec, violations);
+    return true;
+  }
+  if (methodName === 'createAttribute' || methodName === 'createAttributeNS') {
+    checkSetAttrArgs(methodName, methodName === 'createAttributeNS' ? argRecs[1] : argRecs[0], null, violations);
+    return true;
+  }
+  if (methodName === 'setAttributeNode' || methodName === 'setAttributeNodeNS') {
+    violations.push(`Forbidden attribute node sink: ${methodName}`);
     return true;
   }
   return false;
@@ -3166,7 +3894,7 @@ function getCalleeMethodCandidates(callee, state) {
 
 function invokeBoundCallSink(bc, extraArgs, violations, labelPrefix, state, depth = 0) {
   const mergedArgs = bc.args.concat(extraArgs);
-  const effectiveArgs = bc.tag.startsWith('Meta.') && bc.thisArg ? [bc.thisArg, ...mergedArgs] : mergedArgs;
+  const effectiveArgs = bc.tag.startsWith(TAG_PREFIX.META) && bc.thisArg ? [bc.thisArg, ...mergedArgs] : mergedArgs;
   checkSpecialTagCall(bc.tag, effectiveArgs, null, violations, labelPrefix, state, depth);
 }
 
@@ -3180,32 +3908,53 @@ function checkMetaTagCall(op, argRecs, violations, labelPrefix, state, depth) {
   }
 }
 
+function checkDangerousUriArg(label, uriRec, violations) {
+  if (!uriRec) return;
+  for (const val of recToCoercibleStrings(uriRec)) {
+    if (isDangerousUriString(val)) {
+      violations.push(`Forbidden dangerous URI navigation sink: ${label}`);
+    }
+  }
+}
+
 function checkSpecialTagCall(tag, argRecs, rawArgs, violations, labelPrefix, state, depth = 0) {
   if (depth > 6) return false;
-  if (tag.startsWith('Reflect.')) return checkAstReflectCall(tag.slice(8), argRecs, rawArgs, violations, state, depth);
-  if (tag.startsWith('Meta.')) {
+  if (tag.startsWith(TAG_PREFIX.REFLECT)) return checkAstReflectCall(tag.slice(8), argRecs, rawArgs, violations, state, depth);
+  if (tag.startsWith(TAG_PREFIX.META)) {
     checkMetaTagCall(tag.slice(5), argRecs, violations, labelPrefix, state, depth);
     return true;
   }
-  if (tag.startsWith('Timer.')) {
-    checkAstTimerArgRecs(tag.slice(6), argRecs, rawArgs ? rawArgs[0] : null, violations);
+  if (tag.startsWith(TAG_PREFIX.TIMER)) {
+    checkAstTimerArgRecs(tag.slice(6), argRecs, rawArgs ? rawArgs[0] : null, violations, state);
     return true;
   }
-  if (tag.startsWith('DOM.')) {
+  if (tag.startsWith(TAG_PREFIX.DOM)) {
     checkAstDomOrObjArgRecs(tag.slice(4), argRecs, rawArgs, violations, state);
     return true;
   }
-  if (tag.startsWith('Object.')) {
+  if (tag.startsWith(TAG_PREFIX.OBJECT)) {
     checkAstDomOrObjArgRecs(tag.slice(7), argRecs, rawArgs, violations, state);
     return true;
   }
-  if (tag.startsWith('Document.')) {
+  if (tag.startsWith(TAG_PREFIX.DOCUMENT)) {
     violations.push(`Forbidden ${labelPrefix} document.${tag.slice(9)} sink`);
     return true;
   }
-  if (tag.startsWith('Global.')) {
+  if (tag.startsWith(TAG_PREFIX.SERVICE_WORKER)) {
+    violations.push('Forbidden serviceWorker.register sink');
+    return true;
+  }
+  if (tag.startsWith(TAG_PREFIX.LOCATION)) {
+    checkDangerousUriArg(`location.${tag.slice(9)}`, argRecs && argRecs[0], violations);
+    return true;
+  }
+  if (tag.startsWith(TAG_PREFIX.GLOBAL)) {
     const name = tag.slice(7);
-    if (!GLOBAL_DECODER_NAMES.has(name)) checkIndirectTargetName(name, violations, labelPrefix);
+    if (name === 'open') {
+      checkDangerousUriArg('open', argRecs && argRecs[0], violations);
+    } else if (!GLOBAL_DECODER_NAMES.has(name)) {
+      checkIndirectTargetName(name, violations, labelPrefix);
+    }
     return true;
   }
   return false;
@@ -3214,8 +3963,9 @@ function checkSpecialTagCall(tag, argRecs, rawArgs, violations, labelPrefix, sta
 function checkAstResolvedCall(targetName, argRecs, rawArgs, violations, labelPrefix, state) {
   if (!targetName) return;
   checkIndirectTargetName(targetName, violations, labelPrefix);
-  checkAstTimerArgRecs(targetName, argRecs, rawArgs ? rawArgs[0] : null, violations);
+  checkAstTimerArgRecs(targetName, argRecs, rawArgs ? rawArgs[0] : null, violations, state);
   checkAstDomOrObjArgRecs(targetName, argRecs, rawArgs, violations, state);
+  if (targetName === 'open') checkDangerousUriArg('open', argRecs && argRecs[0], violations);
 }
 
 function extractMetaForwardedRecs(metaOp, fwdRecs, offset) {
@@ -3255,7 +4005,7 @@ function checkReflectApplyMetaTarget(target, thisRaw, thisRec, arrRaw, fwdRecs, 
 
 function checkReflectApplyTagList(allTags, ctx, violations, state, depth) {
   for (const tag of allTags) {
-    if (tag.startsWith('Meta.')) {
+    if (tag.startsWith(TAG_PREFIX.META)) {
       checkReflectApplyMetaTarget(tag.slice(5), ctx.thisRaw, ctx.thisRec, ctx.arrRaw, ctx.fwdRecs, violations, state, depth);
     } else {
       checkSpecialTagCall(tag, ctx.fwdRecs, null, violations, 'Reflect.apply', state, depth + 1);
@@ -3312,7 +4062,7 @@ function checkReflectConstructCall(argRecs, rawArgs, violations, state) {
   const ctorRec = argRecs && argRecs[0] ? argRecs[0] : null;
   if (!ctorRec) return;
   for (const tag of ctorRec.specialTags) {
-    if (tag.startsWith('Global.')) checkIndirectTargetName(tag.slice(7), violations, 'Reflect.construct');
+    if (tag.startsWith(TAG_PREFIX.GLOBAL)) checkIndirectTargetName(tag.slice(7), violations, 'Reflect.construct');
   }
 }
 
@@ -3369,7 +4119,7 @@ function resolveFinalBindArgs(outerArgs, metaMode, needsThisArg, state) {
 }
 
 function applyBindChainLayer(ctx, op, args, violations, state) {
-  const metaTagRoot = ctx.rootTags.find((rt) => rt.startsWith('Meta.'));
+  const metaTagRoot = ctx.rootTags.find((rt) => rt.startsWith(TAG_PREFIX.META));
   const metaRoot = ctx.rootTargets.find((rt) => META_CALL_NAMES.has(rt)) || (metaTagRoot ? metaTagRoot.slice(5) : null);
   if (metaRoot && META_CALL_NAMES.has(op)) {
     stepMetaRootBindLayer(ctx, op, args, metaRoot, state);
@@ -3454,7 +4204,7 @@ function checkAstMetaMemberCall(calleeCand, safeArgs, violations, state) {
   const rawFwdArgs = metaProp === 'apply' ? null : safeArgs.slice(1);
   const thisArgRec = safeArgs[0] ? extractAstRhsRec(safeArgs[0], state, 1) : createEmptyRec();
   for (const tag of resolveAstSpecialFnTags(calleeCand.object, state)) {
-    const tagArgs = tag.startsWith('Meta.') ? [thisArgRec, ...fwdRecs] : fwdRecs;
+    const tagArgs = tag.startsWith(TAG_PREFIX.META) ? [thisArgRec, ...fwdRecs] : fwdRecs;
     checkSpecialTagCall(tag, tagArgs, rawFwdArgs, violations, 'indirect', state);
   }
   if (metaProp === 'call' || metaProp === 'apply') {
@@ -3466,7 +4216,7 @@ function checkAstMetaMemberCall(calleeCand, safeArgs, violations, state) {
 }
 
 function isPotentialSinkMethodName(name) {
-  return TIMER_CALL_NAMES.has(name) || DOM_CALL_METHODS.has(name) || OBJECT_SPECIAL_METHODS.has(name);
+  return TIMER_CALL_NAMES.has(name) || DOM_CALL_METHODS.has(name) || OBJECT_SPECIAL_METHODS.has(name) || name === 'open';
 }
 
 function checkCallCalleeCandidate(callee, node, safeArgs, wasSequence, violations, state) {
@@ -3505,8 +4255,9 @@ function checkAstCallNode(node, violations, state) {
   for (const tag of directTags) checkSpecialTagCall(tag, argRecs, safeArgs, violations, 'indirect', state);
   for (const bc of boundCalls) invokeBoundCallSink(bc, argRecs, violations, 'bound indirect', state);
   for (const name of methodNames) {
-    checkAstTimerArgRecs(name, argRecs, safeArgs[0] || null, violations);
+    checkAstTimerArgRecs(name, argRecs, safeArgs[0] || null, violations, state);
     checkAstDomOrObjArgRecs(name, argRecs, safeArgs, violations, state);
+    if (name === 'open') checkDangerousUriArg('open', argRecs[0] || null, violations);
   }
 }
 
@@ -3527,7 +4278,7 @@ function buildTaggedTemplateArgRecs(quasi, state) {
 }
 
 function checkTaggedTemplateTag(tag, argRecs, violations, labelPrefix, state) {
-  if (tag.startsWith('Timer.')) {
+  if (tag.startsWith(TAG_PREFIX.TIMER)) {
     violations.push(`Forbidden string timer sink: ${tag.slice(6)}`);
     return;
   }
@@ -3593,7 +4344,7 @@ function markReflectObjectPattern(lhs, rhsRec, state, reflectPatterns, depth) {
 
 function markReflectPatternsFromRec(lhs, rhsRec, state, reflectPatterns, depth = 0) {
   if (!lhs || !rhsRec || depth > 16) return;
-  if (rhsRec.flags.has('Reflect')) {
+  if (rhsRec.flags.has(OBJ_FLAG.REFLECT)) {
     markAllNestedObjectPatterns(lhs, reflectPatterns, depth);
   } else if (lhs.type === 'AssignmentPattern') {
     markReflectPatternsFromRec(lhs.left, rhsRec, state, reflectPatterns, depth + 1);
@@ -3702,7 +4453,7 @@ class AstScopeSummaryBuilder {
   constructor(ast) {
     this.ast = ast;
     this.scopeByNode = new Map();
-    this.programScope = createAstScopeInfo(ast, null, 'program');
+    this.programScope = createAstScopeInfo(ast, null, SCOPE_KIND.PROGRAM);
     this.scopeByNode.set(ast, this.programScope);
     this.roundMutated = false;
     this.mutatedLoops = new Set();
@@ -3727,7 +4478,7 @@ class AstScopeSummaryBuilder {
       fnRec.fnNodes.push(node);
       mergeRecIntoMap(curScope.bindings, node.id.name, fnRec);
     }
-    const fnScope = createAstScopeInfo(node, curScope, 'function');
+    const fnScope = createAstScopeInfo(node, curScope, SCOPE_KIND.FUNCTION);
     this.scopeByNode.set(node, fnScope);
     if (node.type !== 'FunctionDeclaration' && node.id && node.id.type === 'Identifier') {
       fnScope.declared.add(node.id.name);
@@ -3741,7 +4492,7 @@ class AstScopeSummaryBuilder {
   createChildScopeIfNeeded(node, curScope) {
     if (AST_FUNCTION_TYPES.has(node.type)) return this.createFunctionScope(node, curScope);
     if (node.type === 'CatchClause') {
-      const catchScope = createAstScopeInfo(node, curScope, 'catch');
+      const catchScope = createAstScopeInfo(node, curScope, SCOPE_KIND.CATCH);
       this.scopeByNode.set(node, catchScope);
       if (node.param) {
         for (const name of collectPatternBindingNames(node.param)) catchScope.declared.add(name);
@@ -3749,12 +4500,12 @@ class AstScopeSummaryBuilder {
       return catchScope;
     }
     if (node.type === 'StaticBlock' || AST_BLOCK_SCOPE_TYPES.has(node.type)) {
-      const scope = createAstScopeInfo(node, curScope, node.type === 'StaticBlock' ? 'static-block' : 'block');
+      const scope = createAstScopeInfo(node, curScope, node.type === 'StaticBlock' ? SCOPE_KIND.STATIC_BLOCK : SCOPE_KIND.BLOCK);
       this.scopeByNode.set(node, scope);
       return scope;
     }
     if (node.type === 'WhileStatement' || node.type === 'DoWhileStatement') {
-      const lpScope = createAstScopeInfo(node, curScope, 'loop');
+      const lpScope = createAstScopeInfo(node, curScope, SCOPE_KIND.LOOP);
       this.scopeByNode.set(node, lpScope);
       return lpScope;
     }
@@ -3785,7 +4536,7 @@ class AstScopeSummaryBuilder {
     }
     if (node.type === 'PropertyDefinition' && !node.static && node.value) {
       this.collectDecls(node.key, curScope);
-      const fieldScope = createAstScopeInfo(node.value, curScope, 'deferred');
+      const fieldScope = createAstScopeInfo(node.value, curScope, SCOPE_KIND.DEFERRED);
       this.scopeByNode.set(node.value, fieldScope);
       this.collectDecls(node.value, fieldScope);
       return;
@@ -3800,7 +4551,7 @@ class AstScopeSummaryBuilder {
 
   enterPassScope(scopeInfo, passState) {
     const frame = createScopeFrame(scopeInfo.kind);
-    if (scopeInfo.kind === 'function' || scopeInfo.kind === 'deferred') {
+    if (scopeInfo.kind === SCOPE_KIND.FUNCTION || scopeInfo.kind === SCOPE_KIND.DEFERRED) {
       injectOuterLexicalBindings(frame, scopeInfo, passState);
     }
     for (const declName of scopeInfo.declared) declareLocalInFrame(frame, declName, passState, { clearNow: true });
@@ -3960,6 +4711,9 @@ class AstScopeSummaryBuilder {
       applyAstPatternBindings(node.left, node.right, passState, emit, { operator: node.operator });
     } else if (node.type === 'AssignmentPattern' && node.left && node.right) {
       applyAstPatternBindings(node.left, node.right, passState, emit);
+    } else if (node.type === 'ClassDeclaration' && node.id && node.id.type === 'Identifier') {
+      const clsRec = evalClassStaticRec(node, passState, 0);
+      if (!isRecEmpty(clsRec)) this.recordBinding(activeScope, node.id.name, clsRec, passState, loopStack);
     } else if (node.type === 'CallExpression') {
       this.propagateCallArgs(node, activeScope, passState);
       const mut = getInPlaceContainerMutation(node, passState);
@@ -3999,9 +4753,10 @@ class AstScopeSummaryBuilder {
 }
 
 class AstSinkAnalyzer {
-  constructor(ast, scopeByNode) {
+  constructor(ast, scopeByNode, programScope = null) {
     this.ast = ast;
     this.scopeByNode = scopeByNode;
+    this.programScope = programScope || scopeByNode.get(ast) || null;
     this.state = createScannerState();
     this.violations = [];
     this.reflectPatterns = new Set();
@@ -4010,13 +4765,26 @@ class AstSinkAnalyzer {
     this.branchDepth = 0;
   }
 
+  seedHoistedFunctions(scopeInfo) {
+    if (!scopeInfo || !scopeInfo.fnNodesByName || scopeInfo.fnNodesByName.size === 0) return;
+    for (const [fnName, fnList] of scopeInfo.fnNodesByName.entries()) {
+      const fnRec = createEmptyRec();
+      for (const fnNode of fnList) {
+        if (fnNode && fnNode.type === 'FunctionDeclaration' && fnRec.fnNodes.length < MAX_FN_NODES) {
+          fnRec.fnNodes.push(fnNode);
+        }
+      }
+      if (fnRec.fnNodes.length > 0) applyBindingRec(fnName, fnRec, this.state, true);
+    }
+  }
+
   seedLoopAssigned(loopInfo) {
     if (!loopInfo || loopInfo.loopAssigned.size === 0) return;
     for (const [name, rec] of loopInfo.loopAssigned.entries()) applyBindingRec(name, rec, this.state, true);
   }
 
   enterFunctionScope(node, ownScopeInfo) {
-    const frame = createScopeFrame('function');
+    const frame = createScopeFrame(SCOPE_KIND.FUNCTION);
     this.scopeStack.push(frame);
     this.branchDepth = 0;
     injectOuterLexicalBindings(frame, ownScopeInfo, this.state);
@@ -4026,6 +4794,7 @@ class AstSinkAnalyzer {
     }
     if (ownScopeInfo) {
       for (const [pName, pRec] of ownScopeInfo.paramArgs.entries()) applyBindingRec(pName, pRec, this.state, true);
+      this.seedHoistedFunctions(ownScopeInfo);
     }
   }
 
@@ -4034,31 +4803,55 @@ class AstSinkAnalyzer {
       this.enterFunctionScope(node, ownScopeInfo);
       return true;
     }
-    if (ownScopeInfo && ownScopeInfo.kind === 'deferred') {
-      const frame = createScopeFrame('deferred');
+    if (ownScopeInfo && ownScopeInfo.kind === SCOPE_KIND.DEFERRED) {
+      const frame = createScopeFrame(SCOPE_KIND.DEFERRED);
       this.scopeStack.push(frame);
       this.branchDepth = 0;
       injectOuterLexicalBindings(frame, ownScopeInfo, this.state);
+      this.seedHoistedFunctions(ownScopeInfo);
       return true;
     }
     if (node.type === 'CatchClause') {
-      const cFrame = createScopeFrame('catch');
+      const cFrame = createScopeFrame(SCOPE_KIND.CATCH);
       this.scopeStack.push(cFrame);
       if (node.param) {
         for (const name of collectPatternBindingNames(node.param)) declareLocalInFrame(cFrame, name, this.state, { clearNow: true });
       }
+      this.seedHoistedFunctions(ownScopeInfo);
       return true;
     }
     if (node.type === 'StaticBlock' || AST_BLOCK_SCOPE_TYPES.has(node.type)) {
-      this.scopeStack.push(createScopeFrame(node.type === 'StaticBlock' ? 'static-block' : 'block'));
+      this.scopeStack.push(createScopeFrame(node.type === 'StaticBlock' ? SCOPE_KIND.STATIC_BLOCK : SCOPE_KIND.BLOCK));
+      this.seedHoistedFunctions(ownScopeInfo);
       return true;
     }
     return false;
   }
 
+  checkDangerousUriAssignment(node) {
+    if (!node.left || !node.right) return;
+    let matchedTarget = null;
+    if (node.left.type === 'Identifier' && node.left.name === 'location') {
+      matchedTarget = 'location';
+    } else if (node.left.type === 'MemberExpression') {
+      const props = extractMemberPropertyCandidates(node.left, this.state);
+      matchedTarget = props.find((p) => URL_PROP_NAMES.has(p) || p === 'location') || null;
+    }
+    if (!matchedTarget) return;
+    for (const rhsVal of evalCoercibleStringCandidates(node.right, this.state, 0)) {
+      if (isDangerousUriString(rhsVal)) {
+        this.violations.push(`Forbidden dangerous URI assignment sink: ${matchedTarget}`);
+      }
+    }
+  }
+
   checkCurrentNodeSinks(node, parent, parentKey) {
     if (node.type === 'WithStatement') {
       this.violations.push('Forbidden with statement sink');
+    } else if (node.type === 'ImportDeclaration') {
+      this.violations.push('Forbidden static import declaration sink');
+    } else if ((node.type === 'ExportNamedDeclaration' && node.source) || node.type === 'ExportAllDeclaration') {
+      this.violations.push('Forbidden static module re-export sink');
     } else if (node.type === 'ObjectPattern') {
       checkAstObjectPattern(node, this.violations, { isReflectTarget: this.reflectPatterns.has(node), state: this.state });
     } else if (node.type === 'Identifier' && !isNonValueIdentPosition(parent, parentKey)) {
@@ -4066,7 +4859,13 @@ class AstSinkAnalyzer {
         this.violations.push(`Forbidden dynamic code reference: ${node.name}`);
       }
     } else if (node.type === 'MemberExpression') {
+      if (node.computed) this.state.foldOverflow = false;
       checkAstMemberNode(node, this.violations, this.state);
+      if (node.computed && this.state.foldOverflow) {
+        this.violations.push('Forbidden truncated computed property sink');
+      }
+    } else if (node.type === 'AssignmentExpression') {
+      this.checkDangerousUriAssignment(node);
     } else if (node.type === 'CallExpression' || node.type === 'NewExpression') {
       checkAstCallNode(node, this.violations, this.state);
     } else if (node.type === 'TaggedTemplateExpression') {
@@ -4149,6 +4948,9 @@ class AstSinkAnalyzer {
       this.applyPostVisitAssign(node);
     } else if (node.type === 'AssignmentPattern' && node.left) {
       this.applyPostVisitAssignPattern(node);
+    } else if (node.type === 'ClassDeclaration' && node.id && node.id.type === 'Identifier') {
+      const clsRec = evalClassStaticRec(node, this.state, 0);
+      if (!isRecEmpty(clsRec)) applyBindingRec(node.id.name, clsRec, this.state, this.branchDepth > 0);
     } else if (node.type === 'CallExpression') {
       const mut = getInPlaceContainerMutation(node, this.state);
       if (mut) applyBindingRec(mut.name, mut.rec, this.state, true);
@@ -4197,6 +4999,7 @@ class AstSinkAnalyzer {
   }
 
   run() {
+    this.seedHoistedFunctions(this.programScope);
     this.visit(this.ast, null, null);
     return { ok: this.violations.length === 0, violations: this.violations };
   }
@@ -4209,8 +5012,8 @@ class AstSinkAnalyzer {
  * @returns {{ ok: boolean, violations: string[] }}
  */
 function analyzeEstreeProgram(ast) {
-  const { scopeByNode } = new AstScopeSummaryBuilder(ast).build();
-  return new AstSinkAnalyzer(ast, scopeByNode).run();
+  const { scopeByNode, programScope } = new AstScopeSummaryBuilder(ast).build();
+  return new AstSinkAnalyzer(ast, scopeByNode, programScope).run();
 }
 
 module.exports = {

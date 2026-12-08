@@ -9,15 +9,16 @@
  * tampering cannot leak raw text or hijack returned properties.
  */
 
+const { DIAGNOSTIC_CATEGORY, CORE_ERROR_CODES } = require('./domain-enums');
+const { isRegisteredDiagnosticCode } = require('./diagnostic-code-allowlist');
+
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Object.hasOwn;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectPrototype = Object.prototype;
-const _ObjectToString = Function.prototype.call.bind(Object.prototype.toString);
-const _FunctionCall = Function.prototype.call.bind(Function.prototype.call);
 const _DOMExceptionPrototype = typeof DOMException === 'function' ? DOMException.prototype : null;
 const _domExNameDesc = _DOMExceptionPrototype ? _ObjectGetOwnPropertyDescriptor(_DOMExceptionPrototype, 'name') : null;
 const _domExNameGetter =
@@ -31,7 +32,6 @@ const _domExMessageGetter =
   _domExMessageDesc && typeof _domExMessageDesc.get === 'function'
     ? Function.prototype.call.bind(_domExMessageDesc.get)
     : null;
-const _String = String;
 const _Number = Number;
 const _NumberIsInteger = Number.isInteger;
 const _MathMin = Math.min;
@@ -41,10 +41,10 @@ const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringToUpperCase = Function.prototype.call.bind(String.prototype.toUpperCase);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 
-const STRICT_DIAGNOSTIC_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const STRICT_DIAGNOSTIC_CODE_RE = /^ERR_[A-Z][A-Z0-9_]{1,59}$/;
+const STRICT_HTTP_DIAGNOSTIC_CODE_RE = /^ERR_(?:(?:REMOTE_BRIDGE|REMOTE|NET|HOST_REFRESH|UPDATE|GITHUB|MCP)_)?HTTP_[1-5][0-9]{2}$/;
 const HTTP_STATUS_IN_CODE_RE = /_HTTP_([1-5][0-9]{2})$/;
 const RAW_HTTP_STATUS_RE = /\b(?:http[ \t]+status|status(?:[ \t]+code)?|http)(?:[ \t]*[:=][ \t]*|[ \t]+)([45][0-9]{2})\b/i;
 
@@ -56,23 +56,23 @@ const RAW_PROCESS_RE = /\b(?:enoent|eacces|eperm|spawn|exited|crashed|process\s+
 const RAW_VALIDATION_RE = /\b(?:invalid\s+(?:json|config|argument|request|url|parameter)|syntaxerror|bad\s+request|malformed|unprocessable)\b/i;
 const RAW_UPSTREAM_RE = /\b(?:internal\s+server\s+error|service\s+unavailable|bad\s+gateway|gateway\s+timeout|upstream)\b/i;
 
-const DEFAULT_FALLBACK_CODE = 'ERR_UNKNOWN';
+const DEFAULT_FALLBACK_CODE = CORE_ERROR_CODES.UNKNOWN;
 const DEFAULT_MAX_SUMMARY_LENGTH = 160;
 const MIN_SUMMARY_LENGTH = 32;
 const MAX_SUMMARY_LENGTH = 240;
 const MAX_INSPECT_TEXT_LEN = 4096;
 
 const DIAGNOSTIC_CATEGORIES = _ObjectFreeze([
-  'auth',
-  'network',
-  'timeout',
-  'validation',
-  'permission',
-  'conflict',
-  'filesystem',
-  'unavailable',
-  'rate_limit',
-  'internal',
+  DIAGNOSTIC_CATEGORY.AUTH,
+  DIAGNOSTIC_CATEGORY.NETWORK,
+  DIAGNOSTIC_CATEGORY.TIMEOUT,
+  DIAGNOSTIC_CATEGORY.VALIDATION,
+  DIAGNOSTIC_CATEGORY.PERMISSION,
+  DIAGNOSTIC_CATEGORY.CONFLICT,
+  DIAGNOSTIC_CATEGORY.FILESYSTEM,
+  DIAGNOSTIC_CATEGORY.UNAVAILABLE,
+  DIAGNOSTIC_CATEGORY.RATE_LIMIT,
+  DIAGNOSTIC_CATEGORY.INTERNAL,
 ]);
 
 const CATEGORY_MAP = _ObjectCreate(null);
@@ -121,125 +121,155 @@ function makeMeta(category, retryable, safeSummary) {
 }
 
 const CATEGORY_DEFAULT_SUMMARY = _ObjectCreate(null);
-CATEGORY_DEFAULT_SUMMARY.auth = 'Authentication is required or credentials were rejected.';
-CATEGORY_DEFAULT_SUMMARY.network = 'Network request failed.';
-CATEGORY_DEFAULT_SUMMARY.timeout = 'The operation timed out or was aborted.';
-CATEGORY_DEFAULT_SUMMARY.validation = 'The request or input did not pass validation.';
-CATEGORY_DEFAULT_SUMMARY.permission = 'The operation is not permitted by host policy.';
-CATEGORY_DEFAULT_SUMMARY.conflict = 'A state or version conflict prevented completion.';
-CATEGORY_DEFAULT_SUMMARY.filesystem = 'A host filesystem operation failed.';
-CATEGORY_DEFAULT_SUMMARY.unavailable = 'The requested host capability or service is unavailable.';
-CATEGORY_DEFAULT_SUMMARY.rate_limit = 'Rate limit exceeded. Retry later.';
-CATEGORY_DEFAULT_SUMMARY.internal = 'An internal host error occurred.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.AUTH] = 'Authentication is required or credentials were rejected.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.NETWORK] = 'Network request failed.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.TIMEOUT] = 'The operation timed out or was aborted.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.VALIDATION] = 'The request or input did not pass validation.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.PERMISSION] = 'The operation is not permitted by host policy.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.CONFLICT] = 'A state or version conflict prevented completion.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.FILESYSTEM] = 'A host filesystem operation failed.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.UNAVAILABLE] = 'The requested host capability or service is unavailable.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.RATE_LIMIT] = 'Rate limit exceeded. Retry later.';
+CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.INTERNAL] = 'An internal host error occurred.';
 
 const EXACT_CODE_CATALOG = _ObjectCreate(null);
 // Auth / OAuth / Trust
-EXACT_CODE_CATALOG.ERR_AUTH_REQUIRED = makeMeta('auth', false, 'Authentication is required.');
-EXACT_CODE_CATALOG.ERR_MCP_AUTH_REQUIRED = makeMeta('auth', false, 'Authentication required for this server.');
-EXACT_CODE_CATALOG.ERR_OAUTH_URL_MISSING = makeMeta('auth', false, 'OAuth sign-in URL was not provided by the host.');
-EXACT_CODE_CATALOG.ERR_OAUTH_INVALID_URL = makeMeta('validation', false, 'OAuth sign-in URL failed host URL validation.');
-EXACT_CODE_CATALOG.ERR_REMOTE_AUTH_REQUIRED = makeMeta('auth', false, 'Remote host bridge authentication is required.');
-EXACT_CODE_CATALOG.ERR_REMOTE_PAIRING_REQUIRED = makeMeta('auth', false, 'Remote host bridge pairing is required.');
-EXACT_CODE_CATALOG.ERR_REMOTE_TOKEN_INVALID = makeMeta('auth', false, 'Remote host bridge token is invalid or expired.');
+EXACT_CODE_CATALOG.ERR_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication is required.');
+EXACT_CODE_CATALOG.ERR_MCP_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication required for this server.');
+EXACT_CODE_CATALOG.ERR_OAUTH_URL_MISSING = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'OAuth sign-in URL was not provided by the host.');
+EXACT_CODE_CATALOG.ERR_OAUTH_INVALID_URL = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'OAuth sign-in URL failed host URL validation.');
+EXACT_CODE_CATALOG.ERR_REMOTE_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Remote host bridge authentication is required.');
+EXACT_CODE_CATALOG.ERR_REMOTE_PAIRING_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Remote host bridge pairing is required.');
+EXACT_CODE_CATALOG.ERR_REMOTE_TOKEN_INVALID = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Remote host bridge token is invalid or expired.');
 
 // Network / SSRF / Timeout
-EXACT_CODE_CATALOG.ERR_NET_ABORTED = makeMeta('timeout', true, 'Network request was aborted.');
-EXACT_CODE_CATALOG.ERR_NET_TIMEOUT = makeMeta('timeout', true, 'Network request timed out.');
-EXACT_CODE_CATALOG.ERR_TIMEOUT = makeMeta('timeout', true, 'Operation timed out.');
-EXACT_CODE_CATALOG.ERR_NET_DNS_RESOLUTION_FAILED = makeMeta('network', true, 'DNS lookup failed for the target host.');
-EXACT_CODE_CATALOG.ERR_NET_DNS_NO_RECORDS = makeMeta('network', true, 'DNS lookup returned no usable IP addresses.');
-EXACT_CODE_CATALOG.ERR_NET_PRIVATE_IP_BLOCKED = makeMeta('permission', false, 'Target resolved to a blocked private or reserved IP address.');
-EXACT_CODE_CATALOG.ERR_NET_RESPONSE_TOO_LARGE = makeMeta('validation', false, 'Network response exceeded the host size limit.');
-EXACT_CODE_CATALOG.ERR_NET_REQUEST_BODY_TOO_LARGE = makeMeta('validation', false, 'Network request body exceeded the host size limit.');
-EXACT_CODE_CATALOG.ERR_NET_RESPONSE_ERROR = makeMeta('network', true, 'Network response stream failed.');
-EXACT_CODE_CATALOG.ERR_NET_REQUEST_FAILED = makeMeta('network', true, 'Network request could not be completed.');
-EXACT_CODE_CATALOG.ERR_NET_NOT_DECLARED = makeMeta('permission', false, 'Network permission is not declared in the addon manifest.');
-EXACT_CODE_CATALOG.ERR_NET_UNAVAILABLE = makeMeta('unavailable', true, 'Host network broker is unavailable.');
-EXACT_CODE_CATALOG.ERR_NET_HOST_FORBIDDEN = makeMeta('permission', false, 'Target host is blocked by host security policy.');
-EXACT_CODE_CATALOG.ERR_NET_HOST_NOT_ALLOWED = makeMeta('permission', false, 'Target host is not in the addon allowlist.');
-EXACT_CODE_CATALOG.ERR_NET_METHOD_FORBIDDEN = makeMeta('permission', false, 'HTTP method is not allowed by host network policy.');
-EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_NOT_ALLOWED = makeMeta('permission', false, 'Loopback port is not allowed by the addon manifest.');
-EXACT_CODE_CATALOG.ERR_NET_REDIRECT_FORBIDDEN = makeMeta('permission', false, 'HTTP redirect target was blocked by host policy.');
-EXACT_CODE_CATALOG.ERR_NET_REDIRECT_LIMIT = makeMeta('network', false, 'Maximum number of HTTP redirects exceeded.');
-EXACT_CODE_CATALOG.ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE = makeMeta('permission', false, 'Cross-origin redirect with sensitive headers was blocked.');
-EXACT_CODE_CATALOG.ERR_NET_INVALID_URL = makeMeta('validation', false, 'Request URL failed strict host URL validation.');
-EXACT_CODE_CATALOG.ERR_NET_URL_SYNTAX_FORBIDDEN = makeMeta('validation', false, 'Request URL contains forbidden syntax or control characters.');
-EXACT_CODE_CATALOG.ERR_NET_URL_USERINFO_FORBIDDEN = makeMeta('validation', false, 'Embedded credentials in URLs are not allowed.');
-EXACT_CODE_CATALOG.ERR_NET_URL_FRAGMENT_FORBIDDEN = makeMeta('validation', false, 'URL fragments are not allowed in brokered requests.');
-EXACT_CODE_CATALOG.ERR_NET_URL_MATRIX_FORBIDDEN = makeMeta('validation', false, 'Matrix path parameters are not allowed in brokered requests.');
-EXACT_CODE_CATALOG.ERR_MCP_CONNECTION_FAILED = makeMeta('network', true, 'Failed to connect to the server.');
-EXACT_CODE_CATALOG.ERR_MCP_TIMEOUT = makeMeta('timeout', true, 'Server request timed out.');
-EXACT_CODE_CATALOG.ERR_MCP_RATE_LIMITED = makeMeta('rate_limit', true, 'Server rate limit exceeded. Retry later.');
-EXACT_CODE_CATALOG.ERR_MCP_PROCESS_UNAVAILABLE = makeMeta('unavailable', true, 'Server process is unavailable.');
-EXACT_CODE_CATALOG.ERR_MCP_PROTOCOL_ERROR = makeMeta('validation', false, 'Server configuration or protocol error.');
-EXACT_CODE_CATALOG.ERR_MCP_UPSTREAM_UNAVAILABLE = makeMeta('unavailable', true, 'Upstream server is temporarily unavailable.');
-EXACT_CODE_CATALOG.ERR_MCP_RUNTIME_ERROR = makeMeta('internal', false, 'Server reported a runtime error.');
+EXACT_CODE_CATALOG.ERR_NET_ABORTED = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request was aborted.');
+EXACT_CODE_CATALOG.ERR_NET_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request timed out.');
+EXACT_CODE_CATALOG.ERR_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Operation timed out.');
+EXACT_CODE_CATALOG.ERR_NET_DNS_RESOLUTION_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup failed for the target host.');
+EXACT_CODE_CATALOG.ERR_NET_DNS_NO_RECORDS = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup returned no usable IP addresses.');
+EXACT_CODE_CATALOG.ERR_NET_PRIVATE_IP_BLOCKED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target resolved to a blocked private or reserved IP address.');
+EXACT_CODE_CATALOG.ERR_NET_RESPONSE_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Network response exceeded the host size limit.');
+EXACT_CODE_CATALOG.ERR_NET_REQUEST_BODY_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Network request body exceeded the host size limit.');
+EXACT_CODE_CATALOG.ERR_NET_RESPONSE_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Network response stream failed.');
+EXACT_CODE_CATALOG.ERR_NET_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Network request could not be completed.');
+EXACT_CODE_CATALOG.ERR_NET_NOT_DECLARED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Network permission is not declared in the addon manifest.');
+EXACT_CODE_CATALOG.ERR_NET_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host network broker is unavailable.');
+EXACT_CODE_CATALOG.ERR_NET_HOST_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is blocked by host security policy.');
+EXACT_CODE_CATALOG.ERR_NET_HOST_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is not in the addon allowlist.');
+EXACT_CODE_CATALOG.ERR_NET_METHOD_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP method is not allowed by host network policy.');
+EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is not allowed by the addon manifest.');
+EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_NOT_SUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Loopback network access is not supported on this host surface.');
+EXACT_CODE_CATALOG.ERR_NET_LOOPBACK_PORT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port is outside the permitted non-privileged range.');
+EXACT_CODE_CATALOG.ERR_NET_SCHEME_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'URL scheme is not allowed by host network policy.');
+EXACT_CODE_CATALOG.ERR_NET_HTTPS_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'HTTPS is required for public network requests.');
+EXACT_CODE_CATALOG.ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Only standard HTTPS port 443 is permitted for public requests.');
+EXACT_CODE_CATALOG.ERR_NET_URL_TOO_LONG = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL exceeded the maximum allowed length.');
+EXACT_CODE_CATALOG.ERR_NET_REDIRECT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'HTTP redirect target was blocked by host policy.');
+EXACT_CODE_CATALOG.ERR_NET_REDIRECT_LIMIT = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, false, 'Maximum number of HTTP redirects exceeded.');
+EXACT_CODE_CATALOG.ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Cross-origin redirect with sensitive headers was blocked.');
+EXACT_CODE_CATALOG.ERR_NET_INVALID_URL = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL failed strict host URL validation.');
+EXACT_CODE_CATALOG.ERR_NET_URL_SYNTAX_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request URL contains forbidden syntax or control characters.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN] = makeMeta(
+  DIAGNOSTIC_CATEGORY.VALIDATION,
+  false,
+  'Embedded credentials in URLs are not allowed.'
+);
+EXACT_CODE_CATALOG.ERR_NET_URL_USERINFO_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Embedded credentials in URLs are not allowed.');
+EXACT_CODE_CATALOG.ERR_NET_URL_FRAGMENT_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'URL fragments are not allowed in brokered requests.');
+EXACT_CODE_CATALOG.ERR_NET_URL_MATRIX_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Matrix path parameters are not allowed in brokered requests.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_NOT_FOUND] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, false, 'The requested host file or path was not found.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_PERMISSION_DENIED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Host filesystem permission denied.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_ALREADY_EXISTS] = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, false, 'Target host file or directory already exists.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_NO_SPACE] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, false, 'Insufficient disk space on host filesystem.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_TOO_MANY_OPEN_FILES] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Host reached the open file descriptor limit.');
+EXACT_CODE_CATALOG.ERR_MCP_CONNECTION_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Failed to connect to the server.');
+EXACT_CODE_CATALOG.ERR_MCP_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Server request timed out.');
+EXACT_CODE_CATALOG.ERR_MCP_RATE_LIMITED = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Server rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG.ERR_MCP_PROCESS_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Server process is unavailable.');
+EXACT_CODE_CATALOG.ERR_MCP_PROTOCOL_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Server configuration or protocol error.');
+EXACT_CODE_CATALOG.ERR_MCP_UPSTREAM_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Upstream server is temporarily unavailable.');
+EXACT_CODE_CATALOG.ERR_MCP_RUNTIME_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'Server reported a runtime error.');
 
 // Config Bridge
 EXACT_CODE_CATALOG.ERR_CONFIG_CORRUPT_DESKTOP_RECOVERY_REQUIRED = makeMeta(
-  'validation',
+  DIAGNOSTIC_CATEGORY.VALIDATION,
   false,
   'Configuration file is corrupt and must be recovered in the Desktop application.'
 );
-EXACT_CODE_CATALOG.ERR_CONFIG_CAS_CONFLICT = makeMeta('conflict', true, 'Configuration changed concurrently. Reload and retry.');
-EXACT_CODE_CATALOG.ERR_CONFIG_LOCK_BUSY = makeMeta('conflict', true, 'Configuration lock is currently busy. Retry shortly.');
-EXACT_CODE_CATALOG.ERR_CONFIG_INVALID_JSON = makeMeta('validation', false, 'Configuration file does not contain valid JSON.');
-EXACT_CODE_CATALOG.ERR_CONFIG_MUST_BE_OBJECT = makeMeta('validation', false, 'Configuration root value must be a JSON object.');
-EXACT_CODE_CATALOG.ERR_CONFIG_UNSAFE_PROTO_KEY = makeMeta('validation', false, 'Configuration contains forbidden prototype keys.');
-EXACT_CODE_CATALOG.ERR_CONFIG_HARDLINK_FORBIDDEN = makeMeta('permission', false, 'Hardlinked configuration files are rejected by host security policy.');
-EXACT_CODE_CATALOG.ERR_CONFIG_SYMLINK_FORBIDDEN = makeMeta('permission', false, 'Symlinked configuration files are rejected by host security policy.');
-EXACT_CODE_CATALOG.ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN = makeMeta('permission', false, 'Symlinked parent directories are rejected by host security policy.');
-EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_READ_ONLY = makeMeta('permission', false, 'Configuration scope is read-only.');
-EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_NOT_DECLARED = makeMeta('permission', false, 'Configuration scope is not declared in the addon manifest.');
-EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_NOT_SUPPORTED = makeMeta('unavailable', false, 'Configuration scope is not supported by this host.');
-EXACT_CODE_CATALOG.ERR_CONFIG_BRIDGE_UNAVAILABLE = makeMeta('unavailable', true, 'Host configuration bridge is unavailable.');
-EXACT_CODE_CATALOG.ERR_CONFIG_ACTION_NOT_SUPPORTED = makeMeta('unavailable', false, 'Requested configuration action is not supported.');
-EXACT_CODE_CATALOG.ERR_CONFIG_ACTION_FAILED = makeMeta('internal', true, 'Configuration action failed.');
-EXACT_CODE_CATALOG.ERR_CONFIG_NO_BACKUPS_AVAILABLE = makeMeta('filesystem', false, 'No configuration backups are available.');
-EXACT_CODE_CATALOG.ERR_CONFIG_FILE_TOO_LARGE = makeMeta('validation', false, 'Configuration file exceeds the maximum allowed byte limit.');
+EXACT_CODE_CATALOG.ERR_CONFIG_CAS_CONFLICT = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Configuration changed concurrently. Reload and retry.');
+EXACT_CODE_CATALOG.ERR_CONFIG_LOCK_BUSY = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Configuration lock is currently busy. Retry shortly.');
+EXACT_CODE_CATALOG.ERR_CONFIG_INVALID_JSON = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Configuration file does not contain valid JSON.');
+EXACT_CODE_CATALOG.ERR_CONFIG_MUST_BE_OBJECT = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Configuration root value must be a JSON object.');
+EXACT_CODE_CATALOG.ERR_CONFIG_UNSAFE_PROTO_KEY = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Configuration contains forbidden prototype keys.');
+EXACT_CODE_CATALOG.ERR_CONFIG_HARDLINK_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Hardlinked configuration files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SYMLINK_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Symlinked configuration files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Symlinked parent directories are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_READ_ONLY = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Configuration scope is read-only.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_NOT_DECLARED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Configuration scope is not declared in the addon manifest.');
+EXACT_CODE_CATALOG.ERR_CONFIG_SCOPE_NOT_SUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Configuration scope is not supported by this host.');
+EXACT_CODE_CATALOG.ERR_CONFIG_BRIDGE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host configuration bridge is unavailable.');
+EXACT_CODE_CATALOG.ERR_CONFIG_ACTION_NOT_SUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Requested configuration action is not supported.');
+EXACT_CODE_CATALOG.ERR_CONFIG_ACTION_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, true, 'Configuration action failed.');
+EXACT_CODE_CATALOG.ERR_CONFIG_NO_BACKUPS_AVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, false, 'No configuration backups are available.');
+EXACT_CODE_CATALOG.ERR_CONFIG_FILE_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Configuration file exceeds the maximum allowed byte limit.');
 
 // Settings Bridge
 EXACT_CODE_CATALOG.ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN = makeMeta(
-  'permission',
+  DIAGNOSTIC_CATEGORY.PERMISSION,
   false,
   'Plaintext secrets are forbidden in settingsBridge payloads.'
 );
-EXACT_CODE_CATALOG.ERR_SETTINGS_UNSAFE_PROTO_KEY = makeMeta('validation', false, 'Settings payload contains forbidden prototype keys.');
-EXACT_CODE_CATALOG.ERR_SETTINGS_HARDLINK_FORBIDDEN = makeMeta('permission', false, 'Hardlinked settings files are rejected by host security policy.');
-EXACT_CODE_CATALOG.ERR_SETTINGS_SYMLINK_FORBIDDEN = makeMeta('permission', false, 'Symlinked settings files are rejected by host security policy.');
-EXACT_CODE_CATALOG.ERR_SETTINGS_FILE_TOO_LARGE = makeMeta('validation', false, 'Settings file exceeds the maximum allowed byte limit.');
-EXACT_CODE_CATALOG.ERR_SETTINGS_BRIDGE_UNAVAILABLE = makeMeta('unavailable', true, 'Host settings bridge is unavailable.');
-EXACT_CODE_CATALOG.ERR_SETTINGS_SAVE_UNAVAILABLE = makeMeta('unavailable', true, 'Host settings save operation is unavailable.');
-EXACT_CODE_CATALOG.ERR_SETTINGS_WRITE_FAILED = makeMeta('filesystem', true, 'Failed to write settings file.');
-EXACT_CODE_CATALOG.ERR_SETTINGS_READ_FAILED = makeMeta('filesystem', true, 'Failed to read settings file.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_UNSAFE_PROTO_KEY = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Settings payload contains forbidden prototype keys.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_HARDLINK_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Hardlinked settings files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_SYMLINK_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Symlinked settings files are rejected by host security policy.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_FILE_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Settings file exceeds the maximum allowed byte limit.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_BRIDGE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host settings bridge is unavailable.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_SAVE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host settings save operation is unavailable.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_WRITE_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Failed to write settings file.');
+EXACT_CODE_CATALOG.ERR_SETTINGS_READ_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Failed to read settings file.');
 
 // Secrets / Ports / Updates / Remote / Host Dialog
-EXACT_CODE_CATALOG.ERR_SECRETS_READ_NOT_ALLOWED = makeMeta('permission', false, 'Reading secret values is disallowed by addon manifest policy.');
-EXACT_CODE_CATALOG.ERR_SECRETS_NOT_DECLARED = makeMeta('permission', false, 'Secrets permission is not declared in the addon manifest.');
-EXACT_CODE_CATALOG.ERR_SECRETS_UNAVAILABLE = makeMeta('unavailable', true, 'Host secrets store is unavailable.');
-EXACT_CODE_CATALOG.ERR_PORT_ROTATE_COOLDOWN = makeMeta('rate_limit', true, 'Port rotation is cooling down. Retry shortly.');
-EXACT_CODE_CATALOG.ERR_PORT_TARGET_NOT_ALLOWED = makeMeta('permission', false, 'Loopback port target is not permitted by the addon manifest.');
-EXACT_CODE_CATALOG.ERR_UPDATE_DESKTOP_ONLY = makeMeta('unavailable', false, 'Self-updates are only available on the Desktop host.');
-EXACT_CODE_CATALOG.ERR_UPDATE_USER_GESTURE_REQUIRED = makeMeta('permission', false, 'A direct user gesture is required to request an update.');
-EXACT_CODE_CATALOG.ERR_UPDATE_STATUS_FAILED = makeMeta('unavailable', true, 'Failed to retrieve update status.');
-EXACT_CODE_CATALOG.ERR_UPDATE_CHECK_FAILED = makeMeta('network', true, 'Failed to check for updates.');
-EXACT_CODE_CATALOG.ERR_PLUGIN_UPDATE_FAILED = makeMeta('internal', true, 'Addon update operation failed.');
-EXACT_CODE_CATALOG.ERR_UPDATE_RATE_LIMITED = makeMeta('rate_limit', true, 'Update check rate limit exceeded. Retry later.');
-EXACT_CODE_CATALOG.ERR_REMOTE_HOST_DISPOSED = makeMeta('unavailable', false, 'Remote host bridge has been disposed.');
-EXACT_CODE_CATALOG.ERR_REMOTE_HOST_NOT_CONNECTED = makeMeta('unavailable', true, 'Remote host bridge is not connected.');
-EXACT_CODE_CATALOG.ERR_REMOTE_REQUEST_FAILED = makeMeta('network', true, 'Remote host bridge request failed.');
-EXACT_CODE_CATALOG.ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE = makeMeta('unavailable', false, 'Host bridge pairing dialog is unavailable.');
-EXACT_CODE_CATALOG.ERR_HOST_BRIDGE_DIALOG_FAILED = makeMeta('internal', false, 'Failed to open host bridge dialog.');
-EXACT_CODE_CATALOG.ERR_HOST_REFRESH_TIMEOUT = makeMeta('timeout', true, 'Host configuration refresh timed out.');
-EXACT_CODE_CATALOG.ERR_HOST_REFRESH_REQUEST_FAILED = makeMeta('network', true, 'Host configuration refresh request failed.');
-EXACT_CODE_CATALOG.ERR_HOST_REFRESH_UNSUPPORTED = makeMeta('unavailable', false, 'Host configuration refresh is not supported for this scope.');
-EXACT_CODE_CATALOG.ERR_HOST_REFRESH_LS_UNAVAILABLE = makeMeta('unavailable', true, 'Host language server endpoint is unavailable.');
-EXACT_CODE_CATALOG.ERR_RATE_LIMITED = makeMeta('rate_limit', true, 'Rate limit exceeded. Retry later.');
-EXACT_CODE_CATALOG.ERR_PERMISSION_DENIED = makeMeta('permission', false, 'Permission denied.');
-EXACT_CODE_CATALOG.ERR_CONFLICT = makeMeta('conflict', true, 'Resource conflict occurred.');
-EXACT_CODE_CATALOG.ERR_INVALID_REQUEST = makeMeta('validation', false, 'Request parameters are invalid.');
-EXACT_CODE_CATALOG.ERR_SERVICE_UNAVAILABLE = makeMeta('unavailable', true, 'Service is temporarily unavailable.');
-EXACT_CODE_CATALOG.ERR_UNKNOWN = makeMeta('internal', false, 'An unexpected host error occurred.');
+EXACT_CODE_CATALOG.ERR_SECRETS_READ_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Reading secret values is disallowed by addon manifest policy.');
+EXACT_CODE_CATALOG.ERR_SECRETS_NOT_DECLARED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Secrets permission is not declared in the addon manifest.');
+EXACT_CODE_CATALOG.ERR_SECRETS_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host secrets store is unavailable.');
+EXACT_CODE_CATALOG.ERR_SECRETS_EMPTY_VALUE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secret value must not be empty.');
+EXACT_CODE_CATALOG.ERR_SECRETS_INVALID_KEY = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secret key name is invalid.');
+EXACT_CODE_CATALOG.ERR_SECRETS_INVALID_VALUE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secret value is invalid.');
+EXACT_CODE_CATALOG.ERR_SECRETS_VALUE_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secret value exceeds the maximum allowed byte limit.');
+EXACT_CODE_CATALOG.ERR_SECRETS_QUOTA_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secrets storage quota exceeded.');
+EXACT_CODE_CATALOG.ERR_NET_TOO_MANY_SECRET_HEADERS = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request exceeded the maximum number of secret headers.');
+EXACT_CODE_CATALOG.ERR_NET_SECRET_HEADER_DUPLICATE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Duplicate secret header name is not allowed.');
+EXACT_CODE_CATALOG.ERR_NET_INVALID_SECRET_HEADERS = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secret headers specification is invalid.');
+EXACT_CODE_CATALOG.ERR_NET_SECRET_HEADER_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Secret header name is forbidden by host policy.');
+EXACT_CODE_CATALOG.ERR_NET_INVALID_SECRET_HEADER_PREFIX = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secret header prefix is invalid.');
+EXACT_CODE_CATALOG.ERR_NET_INVALID_SECRET_HEADER_SUFFIX = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Secret header suffix is invalid.');
+EXACT_CODE_CATALOG.ERR_SECRET_NOT_FOUND = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Referenced secret key was not found.');
+EXACT_CODE_CATALOG.ERR_SECRET_INVALID_HEADER_VALUE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Resolved secret header value contains forbidden characters.');
+EXACT_CODE_CATALOG.ERR_INCOMPATIBLE_HOST_SURFACE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Addon does not support the current host surface.');
+EXACT_CODE_CATALOG.ERR_PORT_ROTATE_COOLDOWN = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Port rotation is cooling down. Retry shortly.');
+EXACT_CODE_CATALOG.ERR_PORT_TARGET_NOT_ALLOWED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Loopback port target is not permitted by the addon manifest.');
+EXACT_CODE_CATALOG.ERR_UPDATE_DESKTOP_ONLY = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Self-updates are only available on the Desktop host.');
+EXACT_CODE_CATALOG.ERR_UPDATE_USER_GESTURE_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'A direct user gesture is required to request an update.');
+EXACT_CODE_CATALOG.ERR_UPDATE_STATUS_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Failed to retrieve update status.');
+EXACT_CODE_CATALOG.ERR_UPDATE_CHECK_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Failed to check for updates.');
+EXACT_CODE_CATALOG.ERR_PLUGIN_UPDATE_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, true, 'Addon update operation failed.');
+EXACT_CODE_CATALOG.ERR_UPDATE_RATE_LIMITED = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Update check rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG.ERR_REMOTE_HOST_DISPOSED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Remote host bridge has been disposed.');
+EXACT_CODE_CATALOG.ERR_REMOTE_HOST_NOT_CONNECTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Remote host bridge is not connected.');
+EXACT_CODE_CATALOG.ERR_REMOTE_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Remote host bridge request failed.');
+EXACT_CODE_CATALOG.ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Host bridge pairing dialog is unavailable.');
+EXACT_CODE_CATALOG.ERR_HOST_BRIDGE_DIALOG_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'Failed to open host bridge dialog.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Host configuration refresh timed out.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Host configuration refresh request failed.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_UNSUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Host configuration refresh is not supported for this scope.');
+EXACT_CODE_CATALOG.ERR_HOST_REFRESH_LS_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host language server endpoint is unavailable.');
+EXACT_CODE_CATALOG.ERR_RATE_LIMITED = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG.ERR_PERMISSION_DENIED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Permission denied.');
+EXACT_CODE_CATALOG.ERR_CONFLICT = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Resource conflict occurred.');
+EXACT_CODE_CATALOG.ERR_INVALID_REQUEST = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request parameters are invalid.');
+EXACT_CODE_CATALOG.ERR_SERVICE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Service is temporarily unavailable.');
+EXACT_CODE_CATALOG.ERR_UNKNOWN = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
 
 const SYS_ERR_CODE_MAP = _ObjectCreate(null);
 SYS_ERR_CODE_MAP.ECONNREFUSED = 'ERR_NET_CONNECTION_REFUSED';
@@ -264,24 +294,35 @@ function clampSummaryLength(raw) {
 }
 
 function normalizeHttpStatus(raw) {
-  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
   const n = _Number(raw);
   if (_NumberIsInteger(n) && n >= 100 && n <= 599) return n;
   return null;
 }
 
+function isAllowedDiagnosticCode(code) {
+  if (typeof code !== 'string' || _RegExpExec(STRICT_DIAGNOSTIC_CODE_RE, code) === null) {
+    return false;
+  }
+  return (
+    _ObjectHasOwn(EXACT_CODE_CATALOG, code) ||
+    isRegisteredDiagnosticCode(code) ||
+    _RegExpExec(STRICT_HTTP_DIAGNOSTIC_CODE_RE, code) !== null
+  );
+}
+
 /**
- * Checks whether a value is a strict closed diagnostic code (`/^[A-Z][A-Z0-9_]{1,63}$/`).
+ * Checks whether a value is a strict closed official Extenra diagnostic code.
  *
  * @param {unknown} code
  * @returns {boolean}
  */
 function isStrictDiagnosticCode(code) {
-  return typeof code === 'string' && _RegExpTest(STRICT_DIAGNOSTIC_CODE_RE, code);
+  return isAllowedDiagnosticCode(code);
 }
 
 /**
- * Extracts a strict closed base reason code, stripping any dynamic `:suffix` payload.
+ * Extracts a strict closed base reason code from the official allowlist, stripping any dynamic `:suffix` payload.
  *
  * @param {unknown} reason
  * @returns {string | null}
@@ -292,20 +333,20 @@ function extractBaseReasonCode(reason) {
   if (!trimmed) return null;
   const colonIdx = _StringIndexOf(trimmed, ':');
   const candidate = colonIdx > 0 ? _StringSlice(trimmed, 0, colonIdx) : trimmed;
-  if (_RegExpTest(STRICT_DIAGNOSTIC_CODE_RE, candidate)) {
+  if (isAllowedDiagnosticCode(candidate)) {
     return candidate;
   }
   return null;
 }
 
 function classifyByHttpStatus(status) {
-  if (status === 401) return { code: 'ERR_AUTH_REQUIRED', category: 'auth', retryable: false };
-  if (status === 403) return { code: 'ERR_PERMISSION_DENIED', category: 'permission', retryable: false };
-  if (status === 408 || status === 504) return { code: 'ERR_TIMEOUT', category: 'timeout', retryable: true };
-  if (status === 409 || status === 412) return { code: 'ERR_CONFLICT', category: 'conflict', retryable: true };
-  if (status === 429) return { code: 'ERR_RATE_LIMITED', category: 'rate_limit', retryable: true };
-  if (status >= 400 && status < 500) return { code: 'ERR_INVALID_REQUEST', category: 'validation', retryable: false };
-  if (status >= 500 && status <= 599) return { code: 'ERR_SERVICE_UNAVAILABLE', category: 'unavailable', retryable: true };
+  if (status === 401) return { code: 'ERR_AUTH_REQUIRED', category: DIAGNOSTIC_CATEGORY.AUTH, retryable: false };
+  if (status === 403) return { code: 'ERR_PERMISSION_DENIED', category: DIAGNOSTIC_CATEGORY.PERMISSION, retryable: false };
+  if (status === 408 || status === 504) return { code: 'ERR_TIMEOUT', category: DIAGNOSTIC_CATEGORY.TIMEOUT, retryable: true };
+  if (status === 409 || status === 412) return { code: 'ERR_CONFLICT', category: DIAGNOSTIC_CATEGORY.CONFLICT, retryable: true };
+  if (status === 429) return { code: 'ERR_RATE_LIMITED', category: DIAGNOSTIC_CATEGORY.RATE_LIMIT, retryable: true };
+  if (status >= 400 && status < 500) return { code: 'ERR_INVALID_REQUEST', category: DIAGNOSTIC_CATEGORY.VALIDATION, retryable: false };
+  if (status >= 500 && status <= 599) return { code: 'ERR_SERVICE_UNAVAILABLE', category: DIAGNOSTIC_CATEGORY.UNAVAILABLE, retryable: true };
   return null;
 }
 
@@ -320,16 +361,16 @@ function inferMetaFromCode(code, httpStatus) {
     }
   }
   if (_StringIndexOf(code, 'TIMEOUT') !== -1 || _StringIndexOf(code, 'ABORTED') !== -1) {
-    return makeMeta('timeout', true, CATEGORY_DEFAULT_SUMMARY.timeout);
+    return makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.TIMEOUT]);
   }
   if (_StringIndexOf(code, 'RATE_LIMIT') !== -1 || _StringIndexOf(code, 'COOLDOWN') !== -1) {
-    return makeMeta('rate_limit', true, CATEGORY_DEFAULT_SUMMARY.rate_limit);
+    return makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.RATE_LIMIT]);
   }
   if (_StringIndexOf(code, 'AUTH') !== -1 || _StringIndexOf(code, 'TOKEN') !== -1 || _StringIndexOf(code, 'PAIRING') !== -1) {
-    return makeMeta('auth', false, CATEGORY_DEFAULT_SUMMARY.auth);
+    return makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.AUTH]);
   }
   if (_StringIndexOf(code, 'CONFLICT') !== -1 || _StringIndexOf(code, 'BUSY') !== -1 || _StringIndexOf(code, 'LOCK') !== -1) {
-    return makeMeta('conflict', true, CATEGORY_DEFAULT_SUMMARY.conflict);
+    return makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.CONFLICT]);
   }
   if (
     _StringIndexOf(code, 'FORBIDDEN') !== -1 ||
@@ -343,11 +384,12 @@ function inferMetaFromCode(code, httpStatus) {
     _StringIndexOf(code, 'UNTRUSTED') !== -1 ||
     _StringIndexOf(code, 'GESTURE') !== -1
   ) {
-    return makeMeta('permission', false, CATEGORY_DEFAULT_SUMMARY.permission);
+    return makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.PERMISSION]);
   }
   if (
     _StringIndexOf(code, 'INVALID') !== -1 ||
     _StringIndexOf(code, 'TOO_LARGE') !== -1 ||
+    _StringIndexOf(code, 'TOO_LONG') !== -1 ||
     _StringIndexOf(code, 'PROTO_KEY') !== -1 ||
     _StringIndexOf(code, 'MUST_BE_') !== -1 ||
     _StringIndexOf(code, 'MISSING') !== -1 ||
@@ -356,7 +398,18 @@ function inferMetaFromCode(code, httpStatus) {
     _StringIndexOf(code, 'DIGEST') !== -1 ||
     _StringIndexOf(code, 'SCHEMA') !== -1
   ) {
-    return makeMeta('validation', false, CATEGORY_DEFAULT_SUMMARY.validation);
+    return makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.VALIDATION]);
+  }
+  if (
+    _StringStartsWith(code, 'ERR_FS_') ||
+    _StringIndexOf(code, 'WRITE_FAILED') !== -1 ||
+    _StringIndexOf(code, 'READ_FAILED') !== -1 ||
+    _StringIndexOf(code, 'STAT_FAILED') !== -1 ||
+    _StringIndexOf(code, 'REALPATH') !== -1 ||
+    _StringIndexOf(code, 'BACKUP') !== -1
+  ) {
+    const fsRetryable = _StringIndexOf(code, 'NOT_FOUND') === -1;
+    return makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, fsRetryable, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.FILESYSTEM]);
   }
   if (
     _StringIndexOf(code, 'UNAVAILABLE') !== -1 ||
@@ -367,26 +420,21 @@ function inferMetaFromCode(code, httpStatus) {
     _StringIndexOf(code, 'DESKTOP_ONLY') !== -1 ||
     _StringIndexOf(code, 'NOT_FOUND') !== -1
   ) {
-    return makeMeta('unavailable', true, CATEGORY_DEFAULT_SUMMARY.unavailable);
-  }
-  if (
-    _StringStartsWith(code, 'ERR_FS_') ||
-    _StringIndexOf(code, 'WRITE_FAILED') !== -1 ||
-    _StringIndexOf(code, 'READ_FAILED') !== -1 ||
-    _StringIndexOf(code, 'STAT_FAILED') !== -1 ||
-    _StringIndexOf(code, 'REALPATH') !== -1 ||
-    _StringIndexOf(code, 'BACKUP') !== -1
-  ) {
-    return makeMeta('filesystem', true, CATEGORY_DEFAULT_SUMMARY.filesystem);
+    const unavailRetryable =
+      _StringIndexOf(code, 'NOT_SUPPORTED') === -1 &&
+      _StringIndexOf(code, 'UNSUPPORTED') === -1 &&
+      _StringIndexOf(code, 'DESKTOP_ONLY') === -1 &&
+      _StringIndexOf(code, 'DISPOSED') === -1;
+    return makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, unavailRetryable, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.UNAVAILABLE]);
   }
   if (_StringStartsWith(code, 'ERR_NET_') || _StringIndexOf(code, 'REQUEST_FAILED') !== -1 || _StringIndexOf(code, 'REMOTE_') !== -1) {
-    return makeMeta('network', true, CATEGORY_DEFAULT_SUMMARY.network);
+    return makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.NETWORK]);
   }
-  return makeMeta('internal', false, CATEGORY_DEFAULT_SUMMARY.internal);
+  return makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.INTERNAL]);
 }
 
 function buildFrozenDiagnostic(code, category, httpStatus, retryable, safeSummary, maxSummaryLength) {
-  const validCat = typeof category === 'string' && CATEGORY_MAP[category] ? category : 'internal';
+  const validCat = typeof category === 'string' && CATEGORY_MAP[category] ? category : DIAGNOSTIC_CATEGORY.INTERNAL;
   const rawSummary = typeof safeSummary === 'string' && safeSummary ? safeSummary : CATEGORY_DEFAULT_SUMMARY[validCat];
   const clampedSummary = rawSummary.length > maxSummaryLength ? _StringSlice(rawSummary, 0, maxSummaryLength) : rawSummary;
   const out = {};
@@ -398,9 +446,33 @@ function buildFrozenDiagnostic(code, category, httpStatus, retryable, safeSummar
   return _ObjectFreeze(out);
 }
 
+function readOwnPropSafe(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  try {
+    return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+  } catch (_err) {
+    return undefined;
+  }
+}
+
 function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
-  if (_ObjectHasOwn(input, prop)) {
-    return typeof input[prop] === 'string' ? input[prop] : null;
+  try {
+    if (_ObjectHasOwn(input, prop)) {
+      const ownVal = input[prop];
+      return typeof ownVal === 'string' ? ownVal : null;
+    }
+  } catch (_ownErr) {
+    return null;
+  }
+  // Use only the load-time captured native DOMException brand getter (never Symbol.toStringTag
+  // or arbitrary prototype descriptors) so forged objects cannot invoke untrusted getters.
+  if (capturedDomExGetter) {
+    try {
+      const val = capturedDomExGetter(input);
+      if (typeof val === 'string') return val;
+    } catch (_domErr) {
+      // Not a genuine DOMException instance
+    }
   }
   let proto = null;
   try {
@@ -409,24 +481,16 @@ function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
     return null;
   }
   let depth = 0;
-  let isDomExceptionInstance = false;
   while (proto !== null && proto !== _ObjectPrototype && depth < 8) {
-    if (_DOMExceptionPrototype && proto === _DOMExceptionPrototype) {
-      isDomExceptionInstance = true;
-      break;
+    let desc = null;
+    try {
+      desc = _ObjectGetOwnPropertyDescriptor(proto, prop);
+    } catch (_descErr) {
+      return null;
     }
-    const desc = _ObjectGetOwnPropertyDescriptor(proto, prop);
     if (desc) {
       if (typeof desc.value === 'string') {
         return desc.value;
-      }
-      if (typeof desc.get === 'function' && _ObjectToString(input) === '[object DOMException]') {
-        try {
-          const val = _FunctionCall(desc.get, input);
-          if (typeof val === 'string') return val;
-        } catch (_getterErr) {
-          return null;
-        }
       }
       return null;
     }
@@ -437,28 +501,19 @@ function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
     }
     depth += 1;
   }
-  if (isDomExceptionInstance && capturedDomExGetter) {
-    try {
-      const val = capturedDomExGetter(input);
-      if (typeof val === 'string') return val;
-    } catch (_domErr) {
-      return null;
-    }
-  }
   return null;
 }
 
 function resolveFallbackCode(opts) {
-  if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'fallbackCode')) {
-    const candidate = opts.fallbackCode;
-    if (isStrictDiagnosticCode(candidate)) return candidate;
-  }
+  const candidate = readOwnPropSafe(opts, 'fallbackCode');
+  if (isStrictDiagnosticCode(candidate)) return candidate;
   return DEFAULT_FALLBACK_CODE;
 }
 
 function resolveMaxSummaryLen(opts) {
-  if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'maxSummaryLength')) {
-    return clampSummaryLength(opts.maxSummaryLength);
+  const raw = readOwnPropSafe(opts, 'maxSummaryLength');
+  if (raw !== undefined) {
+    return clampSummaryLength(raw);
   }
   return DEFAULT_MAX_SUMMARY_LENGTH;
 }
@@ -474,10 +529,8 @@ function resolveMaxSummaryLen(opts) {
 function normalizeHostDiagnostic(input, opts) {
   const fallbackCode = resolveFallbackCode(opts);
   const maxSummaryLength = resolveMaxSummaryLen(opts);
-  let explicitHttpStatus =
-    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'httpStatus')
-      ? normalizeHttpStatus(opts.httpStatus)
-      : null;
+  const optHttpStatus = readOwnPropSafe(opts, 'httpStatus');
+  let explicitHttpStatus = optHttpStatus !== undefined ? normalizeHttpStatus(optHttpStatus) : null;
 
   let code = null;
   let explicitCategory = null;
@@ -486,26 +539,33 @@ function normalizeHostDiagnostic(input, opts) {
   if (typeof input === 'string') {
     code = extractBaseReasonCode(input);
   } else if (input && typeof input === 'object') {
-    if (_ObjectHasOwn(input, 'httpStatus') && explicitHttpStatus === null) {
-      explicitHttpStatus = normalizeHttpStatus(input.httpStatus);
+    if (explicitHttpStatus === null) {
+      const rawHttpStatus = readOwnPropSafe(input, 'httpStatus');
+      if (rawHttpStatus !== undefined) explicitHttpStatus = normalizeHttpStatus(rawHttpStatus);
     }
-    if (_ObjectHasOwn(input, 'status') && explicitHttpStatus === null) {
-      explicitHttpStatus = normalizeHttpStatus(input.status);
+    if (explicitHttpStatus === null) {
+      const rawStatus = readOwnPropSafe(input, 'status');
+      if (rawStatus !== undefined) explicitHttpStatus = normalizeHttpStatus(rawStatus);
     }
-    if (_ObjectHasOwn(input, 'statusCode') && explicitHttpStatus === null) {
-      explicitHttpStatus = normalizeHttpStatus(input.statusCode);
+    if (explicitHttpStatus === null) {
+      const rawStatusCode = readOwnPropSafe(input, 'statusCode');
+      if (rawStatusCode !== undefined) explicitHttpStatus = normalizeHttpStatus(rawStatusCode);
     }
 
-    if (_ObjectHasOwn(input, 'code') && typeof input.code === 'string') {
-      const upper = _StringToUpperCase(_StringTrim(input.code));
+    const rawCode = readOwnPropSafe(input, 'code');
+    if (typeof rawCode === 'string') {
+      const upper = _StringToUpperCase(_StringTrim(rawCode));
       if (_ObjectHasOwn(SYS_ERR_CODE_MAP, upper)) {
         code = SYS_ERR_CODE_MAP[upper];
       } else {
-        code = extractBaseReasonCode(input.code);
+        code = extractBaseReasonCode(rawCode);
       }
     }
-    if (!code && _ObjectHasOwn(input, 'reason') && typeof input.reason === 'string') {
-      code = extractBaseReasonCode(input.reason);
+    if (!code) {
+      const rawReason = readOwnPropSafe(input, 'reason');
+      if (typeof rawReason === 'string') {
+        code = extractBaseReasonCode(rawReason);
+      }
     }
     if (!code) {
       const errName = readSafeErrorStringProp(input, 'name', _domExNameGetter);
@@ -521,11 +581,13 @@ function normalizeHostDiagnostic(input, opts) {
         }
       }
     }
-    if (_ObjectHasOwn(input, 'category') && typeof input.category === 'string' && CATEGORY_MAP[input.category]) {
-      explicitCategory = input.category;
+    const rawCategory = readOwnPropSafe(input, 'category');
+    if (typeof rawCategory === 'string' && CATEGORY_MAP[rawCategory]) {
+      explicitCategory = rawCategory;
     }
-    if (_ObjectHasOwn(input, 'retryable') && typeof input.retryable === 'boolean') {
-      explicitRetryable = input.retryable;
+    const rawRetryable = readOwnPropSafe(input, 'retryable');
+    if (typeof rawRetryable === 'boolean') {
+      explicitRetryable = rawRetryable;
     }
   }
 
@@ -568,8 +630,9 @@ function normalizeHostDiagnostic(input, opts) {
  */
 function sanitizeError(err, opts) {
   let target = err;
-  if (err && typeof err === 'object' && _ObjectHasOwn(err, 'diagnostic') && err.diagnostic && typeof err.diagnostic === 'object') {
-    target = err.diagnostic;
+  const ownDiag = readOwnPropSafe(err, 'diagnostic');
+  if (ownDiag && typeof ownDiag === 'object') {
+    target = ownDiag;
   }
   const diag = normalizeHostDiagnostic(target, opts);
   const out = {};
@@ -596,10 +659,8 @@ function classifyRawRuntimeError(rawText, opts) {
   if (!trimmed) return null;
   const bounded = trimmed.length > MAX_INSPECT_TEXT_LEN ? _StringSlice(trimmed, 0, MAX_INSPECT_TEXT_LEN) : trimmed;
   const maxSummaryLength = resolveMaxSummaryLen(opts);
-  const fallbackCode =
-    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'fallbackCode') && isStrictDiagnosticCode(opts.fallbackCode)
-      ? opts.fallbackCode
-      : 'ERR_MCP_RUNTIME_ERROR';
+  const rawFallback = readOwnPropSafe(opts, 'fallbackCode');
+  const fallbackCode = isStrictDiagnosticCode(rawFallback) ? rawFallback : 'ERR_MCP_RUNTIME_ERROR';
 
   // If raw text is already a pure strict ERR_* code, normalize directly.
   const exactCode = extractBaseReasonCode(bounded);
@@ -613,43 +674,43 @@ function classifyRawRuntimeError(rawText, opts) {
     detectedHttp = normalizeHttpStatus(_Number(httpMatch[1]));
   }
 
-  if (_RegExpTest(RAW_AUTH_HINT_RE, bounded) || detectedHttp === 401 || detectedHttp === 403) {
+  if (_RegExpExec(RAW_AUTH_HINT_RE, bounded) !== null || detectedHttp === 401 || detectedHttp === 403) {
     return normalizeHostDiagnostic('ERR_MCP_AUTH_REQUIRED', {
       httpStatus: detectedHttp === 401 || detectedHttp === 403 ? detectedHttp : null,
       maxSummaryLength,
     });
   }
-  if (_RegExpTest(RAW_RATE_LIMIT_RE, bounded) || detectedHttp === 429) {
+  if (_RegExpExec(RAW_RATE_LIMIT_RE, bounded) !== null || detectedHttp === 429) {
     return normalizeHostDiagnostic('ERR_MCP_RATE_LIMITED', {
       httpStatus: detectedHttp === 429 ? 429 : null,
       maxSummaryLength,
     });
   }
-  if (_RegExpTest(RAW_TIMEOUT_RE, bounded) || detectedHttp === 504 || detectedHttp === 408) {
+  if (_RegExpExec(RAW_TIMEOUT_RE, bounded) !== null || detectedHttp === 504 || detectedHttp === 408) {
     return normalizeHostDiagnostic('ERR_MCP_TIMEOUT', {
       httpStatus: detectedHttp === 504 || detectedHttp === 408 ? detectedHttp : null,
       maxSummaryLength,
     });
   }
-  if (_RegExpTest(RAW_NETWORK_RE, bounded)) {
+  if (_RegExpExec(RAW_NETWORK_RE, bounded) !== null) {
     return normalizeHostDiagnostic('ERR_MCP_CONNECTION_FAILED', {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
-  if (_RegExpTest(RAW_UPSTREAM_RE, bounded) || (detectedHttp !== null && detectedHttp >= 500)) {
+  if (_RegExpExec(RAW_UPSTREAM_RE, bounded) !== null || (detectedHttp !== null && detectedHttp >= 500)) {
     return normalizeHostDiagnostic('ERR_MCP_UPSTREAM_UNAVAILABLE', {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
-  if (_RegExpTest(RAW_PROCESS_RE, bounded)) {
+  if (_RegExpExec(RAW_PROCESS_RE, bounded) !== null) {
     return normalizeHostDiagnostic('ERR_MCP_PROCESS_UNAVAILABLE', {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
-  if (_RegExpTest(RAW_VALIDATION_RE, bounded) || detectedHttp === 400 || detectedHttp === 422) {
+  if (_RegExpExec(RAW_VALIDATION_RE, bounded) !== null || detectedHttp === 400 || detectedHttp === 422) {
     return normalizeHostDiagnostic('ERR_MCP_PROTOCOL_ERROR', {
       httpStatus: detectedHttp === 400 || detectedHttp === 422 ? detectedHttp : null,
       maxSummaryLength,

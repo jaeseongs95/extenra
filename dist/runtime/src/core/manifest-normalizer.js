@@ -10,6 +10,14 @@
  * - `settingsBridge.rejectSecrets` defaults to `true` (Default-Deny) unless explicitly `false`.
  */
 
+const {
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  ACCESS_MODES,
+  UPDATE_CHANNELS,
+  CORE_ERROR_CODES,
+} = require('./domain-enums');
+
 /**
  * @typedef {object} NormalizedUiSlot
  * @property {string} slot
@@ -27,6 +35,7 @@
  * @property {string} pluginId
  * @property {string} displayName
  * @property {string} version
+ * @property {number} loadOrder
  * @property {'restricted' | 'trusted'} trustLevel
  * @property {string[]} capabilities
  * @property {Record<string, unknown>} entry
@@ -46,12 +55,12 @@
  * @returns {NormalizedUiSlot}
  */
 function normalizeSlot(slot) {
-  const isDocTransform = slot.slot === 'document-transform';
+  const isDocTransform = slot.slot === SLOT_KINDS.DOCUMENT_TRANSFORM;
   const shadow = isDocTransform ? false : slot.shadow !== false;
   return {
     ...slot,
     exclusive: Boolean(slot.exclusive),
-    scope: slot.scope || 'addon-owned-slot',
+    scope: slot.scope || SLOT_SCOPES.ADDON_OWNED,
     shadow,
   };
 }
@@ -147,10 +156,13 @@ function normalizeManifest(manifest) {
     throw new Error('ERR_INVALID_MANIFEST_FOR_NORMALIZATION');
   }
   if (manifest.schemaVersion !== 3) {
-    throw new Error('ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION');
+    throw new Error(CORE_ERROR_CODES.UNSUPPORTED_MANIFEST_SCHEMA_VERSION);
   }
   const rawSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
-  const rawIsolation = manifest.isolation && typeof manifest.isolation === 'object' ? manifest.isolation : {};
+  const rawIsolation =
+    manifest.isolation && typeof manifest.isolation === 'object' && !Array.isArray(manifest.isolation)
+      ? manifest.isolation
+      : {};
   const rawSettingsBridge =
     manifest.settingsBridge &&
     typeof manifest.settingsBridge === 'object' &&
@@ -181,7 +193,7 @@ function normalizeManifest(manifest) {
             .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
             .map((s) => ({
               scopeId: s.scopeId,
-              access: s.access === 'rw' ? 'rw' : 'ro',
+              access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
               maxBytes:
                 Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
             })),
@@ -196,7 +208,7 @@ function normalizeManifest(manifest) {
           github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
           assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
           checksumAsset: typeof manifest.update.checksumAsset === 'string' ? manifest.update.checksumAsset.trim() : null,
-          channel: manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+          channel: manifest.update.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE,
         }
       : null;
 
@@ -208,9 +220,14 @@ function normalizeManifest(manifest) {
     loadOrder: typeof manifest.loadOrder === 'number' ? manifest.loadOrder : 100,
     uiSlots: normalizedSlots,
     isolation: {
+      ...(typeof rawIsolation.storageNamespace === 'string' && rawIsolation.storageNamespace.length > 0
+        ? { storageNamespace: rawIsolation.storageNamespace }
+        : {}),
+      ...(typeof rawIsolation.ipcChannelPrefix === 'string' && rawIsolation.ipcChannelPrefix.length > 0
+        ? { ipcChannelPrefix: rawIsolation.ipcChannelPrefix }
+        : {}),
       noTranslate: rawIsolation.noTranslate !== false,
       i18nSelfManaged: Boolean(rawIsolation.i18nSelfManaged),
-      ...rawIsolation,
       respectsNoTranslate: rawIsolation.respectsNoTranslate !== false,
     },
     settingsBridge: rawSettingsBridge,

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Renderer Injector (T-A Option A1 + D-R4-2 Document-Generation Single-Claim).
+ * Renderer Injector (Document-Generation Single-Claim).
  *
  * - Separates ONCE-per-document-generation kernel injection & `claim(nonce)` from
  *   idempotent plugin reconciliation (`did-finish-load`, `did-navigate-in-page`).
@@ -11,13 +11,13 @@
  *   `getAddonLifecycleStates`).
  */
 
-const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared/constants');
+const { HOST_VERSION, ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared/constants');
 const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
 const { redactSensitiveText } = require('../../core/text-redactor');
+const { TRUST_LEVELS, ACCESS_MODES } = require('../../core/domain-enums');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -56,7 +56,7 @@ function createRendererInjector({
   originResolver,
   profile = {},
   configScopes: hostConfigScopes = {},
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   worldId = ISOLATED_WORLD_ID,
   strictTrustPolicy = true,
   rendererExecTimeoutMs = 10000,
@@ -71,16 +71,16 @@ function createRendererInjector({
   const queuesByWcId = new Map();
   const webContentsByWcId = new Map();
   const kernelGenByWcId = new Map(); // wcId -> claimed docGenId
-  const hostTokensByWcId = new Map(); // wcId -> per-document-generation CSPRNG kernel auth token (SEC-02)
+  const hostTokensByWcId = new Map(); // wcId -> per-document-generation CSPRNG kernel auth token
   const injectedPluginsByWcId = new Map(); // wcId -> Set<pluginId>
   const trustedSettingsByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, fileName, maxBytes }>
   const trustedConfigByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, scopes }>
   const trustedSecretsByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, maxKeys, maxBytes, allowRead }>
   const pluginNetByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, httpsHosts, userApprovedHttps, localLoopback, allowLoopback }>
   const pluginStorageByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, maxBytes }>
-  const deliveredSettingsKeyByWcId = new Map(); // wcId -> Map<pluginId, string> (I1: per-window delivery dedup)
-  const lifecycleStatesByWcId = new Map(); // wcId -> Map<pluginId, state> (I10: multi-window state isolation)
-  const navAttemptSeqByWcId = new Map(); // wcId -> incremented on did-start-navigation to abort in-flight loops without bricking live doc (R-1)
+  const deliveredSettingsKeyByWcId = new Map(); // wcId -> Map<pluginId, string> (per-window delivery dedup)
+  const lifecycleStatesByWcId = new Map(); // wcId -> Map<pluginId, state> (multi-window state isolation)
+  const navAttemptSeqByWcId = new Map(); // wcId -> incremented on did-start-navigation to abort in-flight loops without bricking live doc
 
   function settingsDeliveryKey(snap) {
     if (!snap || typeof snap !== 'object') return 'null';
@@ -292,6 +292,16 @@ function createRendererInjector({
       pluginStorageByWcId.set(wcId, pluginStorageMap);
     }
 
+    const clearPluginBindings = (targetPluginId) => {
+      trustedSettingsMap.delete(targetPluginId);
+      trustedConfigMap.delete(targetPluginId);
+      trustedSecretsMap.delete(targetPluginId);
+      pluginNetMap.delete(targetPluginId);
+      pluginStorageMap.delete(targetPluginId);
+      const delivMap = deliveredSettingsKeyByWcId.get(wcId);
+      if (delivMap) delivMap.delete(targetPluginId);
+    };
+
     // Dispose any previously injected plugins that are now disabled/unregistered
     const hostToken = hostTokensByWcId.get(wcId) || null;
     try {
@@ -305,13 +315,7 @@ function createRendererInjector({
               `dispose:${oldId}`
             );
             injectedSet.delete(oldId);
-            trustedSettingsMap.delete(oldId);
-            trustedConfigMap.delete(oldId);
-            trustedSecretsMap.delete(oldId);
-            pluginNetMap.delete(oldId);
-            pluginStorageMap.delete(oldId);
-            const delivMap = deliveredSettingsKeyByWcId.get(wcId);
-            if (delivMap) delivMap.delete(oldId);
+            clearPluginBindings(oldId);
             setWindowLifecycleState(wcId, oldId, LIFECYCLE_STATES.DISPOSED);
           } catch (err) {
             if (!isStillCurrent()) return;
@@ -320,7 +324,7 @@ function createRendererInjector({
         }
       }
 
-      // Inject active plugins in deterministic loadOrder (Single-Buffer Read-Then-Execute + S-1 CSP-safe two-phase staged handle)
+      // Inject active plugins in deterministic loadOrder (Single-Buffer Read-Then-Execute + CSP-safe two-phase staged handle)
       for (const addon of activeRendererAddons) {
         if (!isStillCurrent()) return;
         if (injectedSet.has(addon.pluginId)) continue;
@@ -351,7 +355,7 @@ function createRendererInjector({
           addon.manifest.settingsBridge.fileName.length > 0
             ? addon.manifest.settingsBridge
             : null;
-        const hasSettingsBridge = Boolean(settingsSpec && verified.effectiveTrustLevel === 'trusted');
+        const hasSettingsBridge = Boolean(settingsSpec && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
         const initialSettingsSnapshot =
           hasSettingsBridge && settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function'
             ? settingsBridge.readSnapshotForPlugin(addon.pluginId, settingsSpec)
@@ -364,7 +368,7 @@ function createRendererInjector({
           addon.manifest.configBridge.scopes.length > 0
             ? addon.manifest.configBridge
             : null;
-        const hasConfigBridge = Boolean(configSpec && verified.effectiveTrustLevel === 'trusted');
+        const hasConfigBridge = Boolean(configSpec && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
         const configScopes = hasConfigBridge
           ? configSpec.scopes.map((s) => {
               const hostSpec =
@@ -379,7 +383,7 @@ function createRendererInjector({
                 maxBytes: s.maxBytes,
                 displayPath: hostSpec ? deriveScopeDisplayPath(hostSpec) : null,
                 supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
-                supportsBackups: Boolean(hostSpec && hostSpec.backupDir && hostSpec.access === 'rw' && s.access === 'rw'),
+                supportsBackups: Boolean(hostSpec && hostSpec.backupDir && hostSpec.access === ACCESS_MODES.READ_WRITE && s.access === ACCESS_MODES.READ_WRITE),
                 actions:
                   hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
                     ? Object.keys(hostSpec.scopeActions)
@@ -395,14 +399,14 @@ function createRendererInjector({
             ? addon.manifest.permissions.net
             : null;
         const httpsHosts = netSpec && Array.isArray(netSpec.httpsHosts) ? netSpec.httpsHosts.slice() : [];
-        const userApprovedHttps = Boolean(netSpec && netSpec.userApprovedHttps === true && verified.effectiveTrustLevel === 'trusted');
-        const allowLoopback = verified.effectiveTrustLevel === 'trusted';
+        const userApprovedHttps = Boolean(netSpec && netSpec.userApprovedHttps === true && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
+        const allowLoopback = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
         const localLoopback =
           allowLoopback && netSpec && Array.isArray(netSpec.localLoopback) ? netSpec.localLoopback.slice() : [];
         const hasNetBinding = httpsHosts.length > 0 || userApprovedHttps || localLoopback.length > 0;
 
         const secretsSpec =
-          verified.effectiveTrustLevel === 'trusted' &&
+          verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
           addon.manifest.permissions &&
           addon.manifest.permissions.secrets &&
           typeof addon.manifest.permissions.secrets === 'object'
@@ -539,9 +543,7 @@ ${verified.source}
         try {
           const execRes = await execInWorld(contents, runCode, `plugin:${addon.pluginId}`);
           if (!isStillCurrent()) {
-            trustedConfigMap.delete(addon.pluginId);
-            trustedSecretsMap.delete(addon.pluginId);
-            pluginNetMap.delete(addon.pluginId);
+            clearPluginBindings(addon.pluginId);
             return;
           }
           if (execRes && execRes.ok) {
@@ -554,7 +556,7 @@ ${verified.source}
                 rejectSecrets: settingsSpec.rejectSecrets !== false,
               });
               setDeliveredSettingsKey(wcId, addon.pluginId, initialSettingsSnapshot);
-              // F1: Reconcile any settings file edit that arrived while async plugin startup ran
+              // Reconcile any settings file edit that arrived while async plugin startup ran
               if (settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function') {
                 const postSnap = settingsBridge.readSnapshotForPlugin(addon.pluginId, settingsSpec);
                 if (
@@ -573,10 +575,7 @@ ${verified.source}
             setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.ACTIVE);
           } else {
             injectedSet.add(addon.pluginId);
-            trustedSettingsMap.delete(addon.pluginId);
-            trustedConfigMap.delete(addon.pluginId);
-            trustedSecretsMap.delete(addon.pluginId);
-            pluginNetMap.delete(addon.pluginId);
+            clearPluginBindings(addon.pluginId);
             setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
             recordRendererError(addon.pluginId, (execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
             try {
@@ -588,12 +587,9 @@ ${verified.source}
             } catch (_disposeErr) {}
           }
         } catch (err) {
-          trustedConfigMap.delete(addon.pluginId);
-          trustedSecretsMap.delete(addon.pluginId);
-          pluginNetMap.delete(addon.pluginId);
+          clearPluginBindings(addon.pluginId);
           if (!isStillCurrent()) return;
           injectedSet.add(addon.pluginId);
-          trustedSettingsMap.delete(addon.pluginId);
           setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
           recordRendererError(addon.pluginId, err && err.message ? err.message : String(err));
           try {
@@ -748,13 +744,13 @@ ${verified.source}
 
     contents.on('did-start-navigation', (_ev, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) {
-        // R-1: Abort in-flight injection loops without destroying the live document's bridge/kernel before commit
+        // Abort in-flight injection loops without destroying the live document's bridge/kernel before commit
         navAttemptSeqByWcId.set(wcId, (navAttemptSeqByWcId.get(wcId) || 0) + 1);
       }
     });
 
     contents.on('did-navigate', (_ev, url) => {
-      // R-1: Unconditionally rotate on committed navigation (including same-URL reload())
+      // Unconditionally rotate on committed navigation (including same-URL reload())
       navAttemptSeqByWcId.set(wcId, (navAttemptSeqByWcId.get(wcId) || 0) + 1);
       kernelGenByWcId.delete(wcId);
       hostTokensByWcId.delete(wcId);

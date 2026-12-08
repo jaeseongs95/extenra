@@ -4,11 +4,13 @@
  * Pure vendor- & runtime-neutral Tier-2 Declarative UI Schema Validator &
  * Static JSON Predicate Evaluator (v3.0.0 — SOLID #0).
  *
- * - Closed set of 17 semantic UI primitives (zero raw HTML, zero script tags, zero eval).
+ * - Closed set of 18 semantic UI primitives (zero raw HTML, zero script tags, zero eval).
  * - Static JSON `visibleWhen` / `disabledWhen` predicates (`{ field, eq | neq | in | truthy }`
  *   plus bounded `{ all }` / `{ any }` combinators).
  * - Enforces max tree depth (12) and max node count (256) to prevent DoS.
  */
+
+const { UI_NODE_TYPE } = require('./domain-enums');
 
 // Capture JS primordials at module load so shared World 998 prototype tampering
 // cannot leak Object.prototype properties or break declarative UI predicate evaluation.
@@ -37,28 +39,28 @@ function pushErrorSafe(errors, msg) {
 }
 
 const ALLOWED_UI_NODE_TYPES = _ObjectFreeze([
-  'stack',
-  'row',
-  'section',
-  'heading',
-  'text',
-  'badge',
-  'divider',
-  'alert',
-  'button',
-  'toggle',
-  'input',
-  'textarea',
-  'select',
-  'segmented',
-  'tabs',
-  'slider',
-  'progress',
-  'list',
+  UI_NODE_TYPE.STACK,
+  UI_NODE_TYPE.ROW,
+  UI_NODE_TYPE.SECTION,
+  UI_NODE_TYPE.HEADING,
+  UI_NODE_TYPE.TEXT,
+  UI_NODE_TYPE.BADGE,
+  UI_NODE_TYPE.DIVIDER,
+  UI_NODE_TYPE.ALERT,
+  UI_NODE_TYPE.BUTTON,
+  UI_NODE_TYPE.TOGGLE,
+  UI_NODE_TYPE.INPUT,
+  UI_NODE_TYPE.TEXTAREA,
+  UI_NODE_TYPE.SELECT,
+  UI_NODE_TYPE.SEGMENTED,
+  UI_NODE_TYPE.TABS,
+  UI_NODE_TYPE.SLIDER,
+  UI_NODE_TYPE.PROGRESS,
+  UI_NODE_TYPE.LIST,
 ]);
 
 const ALLOWED_UI_NODE_TYPE_SET = new _Set(ALLOWED_UI_NODE_TYPES);
-const CONTAINER_NODE_TYPES = new _Set(['stack', 'row', 'section']);
+const CONTAINER_NODE_TYPES = new _Set([UI_NODE_TYPE.STACK, UI_NODE_TYPE.ROW, UI_NODE_TYPE.SECTION]);
 const MAX_TREE_DEPTH = 12;
 const MAX_TREE_NODES = 256;
 const MAX_CONDITION_DEPTH = 4;
@@ -227,13 +229,13 @@ function validateUiTree(tree) {
   const seenIds = new _Set();
 
   function walk(node, depth, pathLabel) {
-    if (!node || typeof node !== 'object' || _ArrayIsArray(node)) {
-      pushErrorSafe(errors, `${pathLabel}: node must be an object`);
-      return;
-    }
     nodeCount += 1;
     if (nodeCount > MAX_TREE_NODES) {
       pushErrorSafe(errors, `ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
+      return;
+    }
+    if (!node || typeof node !== 'object' || _ArrayIsArray(node)) {
+      pushErrorSafe(errors, `${pathLabel}: node must be an object`);
       return;
     }
     if (depth > MAX_TREE_DEPTH) {
@@ -273,13 +275,17 @@ function validateUiTree(tree) {
     if (errorVal !== undefined && errorVal !== null && typeof errorVal !== 'string') {
       pushErrorSafe(errors, `${pathLabel}.error: must be a string or null`);
     }
-    if (nodeType === 'select' || nodeType === 'segmented' || nodeType === 'tabs') {
+    if (
+      nodeType === UI_NODE_TYPE.SELECT ||
+      nodeType === UI_NODE_TYPE.SEGMENTED ||
+      nodeType === UI_NODE_TYPE.TABS
+    ) {
       const optionsVal = ownProp(node, 'options');
       if (!_ArrayIsArray(optionsVal)) {
         pushErrorSafe(errors, `${pathLabel}: ${nodeType} node requires options array`);
       }
     }
-    if (nodeType === 'list') {
+    if (nodeType === UI_NODE_TYPE.LIST) {
       const itemsVal = ownProp(node, 'items');
       if (itemsVal !== undefined && !_ArrayIsArray(itemsVal)) {
         pushErrorSafe(errors, `${pathLabel}: list node items must be an array`);
@@ -291,6 +297,9 @@ function validateUiTree(tree) {
         pushErrorSafe(errors, `${pathLabel}: non-container node "${nodeType}" cannot have children`);
       } else if (!_ArrayIsArray(childrenVal)) {
         pushErrorSafe(errors, `${pathLabel}: children must be an array`);
+      } else if (childrenVal.length > MAX_TREE_NODES - nodeCount) {
+        nodeCount = MAX_TREE_NODES + 1;
+        pushErrorSafe(errors, `ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
       } else {
         for (let i = 0; i < childrenVal.length; i += 1) {
           if (nodeCount > MAX_TREE_NODES) break;

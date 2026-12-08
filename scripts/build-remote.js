@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic Remote Web Bundle Builder & Acorn AST Security Verifier (v2.3.0).
+ * Deterministic Remote Web Bundle Builder & Acorn AST Security Verifier (v5.0.1 — AddonManifest.v3 only).
  *
  * Uses ONLY Node built-ins + existing `acorn` + `scripts/build-runtime.js` (ZERO new npm deps):
  * 1. Bundles the shared renderer kernel (`buildRendererKernelBundleSource()`) alongside
@@ -9,17 +9,16 @@
  *    `ANTIGRAVITY_REMOTE_WEB_PROFILE`.
  * 2. In `--no-addons` mode (CI / deterministic verification), emits a 0-addon host-only
  *    bundle with zero machine paths and zero personal data.
- * 3. In local packing mode, collects verified `AddonManifest.v2` renderer addons via
+ * 3. In local packing mode, collects verified `AddonManifest.v3` renderer addons via
  *    `collectRemoteWebAddons` (auto-including `antigravity-desktop` renderer addons,
  *    fail-closed skipping `mainHook`, verifying single-read SHA-256 & trust policy) and
  *    embeds each verified renderer script as a static `'use strict'` closure (ZERO `eval`
  *    or `new Function`).
- * 4. Runs full `acorn` AST verification blocking HTML sinks (`innerHTML`, `outerHTML`,
- *    `insertAdjacentHTML`, `document.write`/`writeln`), dynamic code execution (`eval`,
- *    `new Function`), external `require`/`import()`, and forbidden `'default'` TrustedTypes
- *    policy creation.
+ * 4. Runs unified sound Acorn AST sink analysis (`packages/sdk/src/js-sink-analyzer.js`)
+ *    on every packed third-party addon renderer script and full AST + public hygiene verification
+ *    across generated bundles.
  * 5. `--check` builds twice into clean `os.tmpdir()` directories to prove byte-exact
- *    reproducibility, runs full AST verification, and compares against `dist/remote/`
+ *    reproducibility, runs full AST & hygiene verification, and compares against `dist/remote/`
  *    when committed outputs exist on disk.
  */
 
@@ -29,7 +28,14 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const acorn = require('acorn');
 
-const { buildRendererKernelBundleSource } = require('./build-runtime');
+const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
+const { analyzeEstreeProgram } = require('../packages/sdk/src/js-sink-analyzer');
+const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  readFileBoundedNoFollowSync,
+} = require('../src/adapters/fs-safety');
 const {
   ANTIGRAVITY_REMOTE_WEB_PROFILE,
   toBrowserRemoteWebProfile,
@@ -45,6 +51,15 @@ const { serializeSafeInlineJson } = require('../src/runtime/shared/safe-json');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_DIST_REMOTE_DIR = path.join(REPO_ROOT, 'dist', 'remote');
+
+const TRUST_LEVEL = Object.freeze({
+  TRUSTED: 'trusted',
+  RESTRICTED: 'restricted',
+});
+const BUILD_MODE = Object.freeze({
+  CHECK: 'check',
+  BUILD: 'build',
+});
 
 const REMOTE_BROWSER_MODULES = Object.freeze([
   './origin-guard.js',
@@ -62,11 +77,93 @@ const FORBIDDEN_HTML_SINK_PROPERTIES = new Set([
   'setHTMLUnsafe',
   'srcdoc',
 ]);
-const FORBIDDEN_DOM_PARSER_METHODS = new Set(['createContextualFragment', 'parseFromString']);
+const FORBIDDEN_DOM_PARSER_METHODS = new Set(['createContextualFragment', 'parseFromString', 'parseHTMLUnsafe']);
+const FORBIDDEN_CREATE_ELEMENT_TAGS = new Set(['script', 'iframe', 'object', 'embed']);
 const FORBIDDEN_WORKER_CONSTRUCTORS = new Set(['Worker', 'SharedWorker']);
 const FORBIDDEN_STRING_TIMER_CALLS = new Set(['setTimeout', 'setInterval']);
 const FORBIDDEN_DOC_METHODS = new Set(['write', 'writeln']);
 const FORBIDDEN_GLOBAL_CALLS = new Set(['eval']);
+const USERSCRIPT_HEADER_CONTROL_RE = /[\r\n\0\u2028\u2029\x00-\x1f\x7f]/;
+
+/**
+ * Validates that a Userscript metadata header field is a single line with no CR/LF/NUL/control injection.
+ *
+ * @param {string} rawValue
+ * @param {string} fieldName
+ * @param {{ maxLen?: number }} [options]
+ * @returns {string}
+ */
+function sanitizeUserscriptHeaderValue(rawValue, fieldName, { maxLen = 256 } = {}) {
+  if (typeof rawValue !== 'string') {
+    throw new Error(`ERR_UNSAFE_USERSCRIPT_HEADER:${fieldName}`);
+  }
+  if (USERSCRIPT_HEADER_CONTROL_RE.test(rawValue)) {
+    throw new Error(`ERR_UNSAFE_USERSCRIPT_HEADER:${fieldName}`);
+  }
+  const trimmed = rawValue.trim();
+  if (!trimmed || trimmed.length > maxLen) {
+    throw new Error(`ERR_UNSAFE_USERSCRIPT_HEADER:${fieldName}`);
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a Userscript `@namespace` URI as a single-line HTTP(S) URL without control characters or credentials.
+ *
+ * @param {string} rawNamespace
+ * @returns {string}
+ */
+function normalizeUserscriptNamespace(rawNamespace) {
+  const cleaned = sanitizeUserscriptHeaderValue(rawNamespace, 'namespace', { maxLen: 512 });
+  const parsed = URL.parse(cleaned);
+  if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+    throw new Error(`ERR_INVALID_USERSCRIPT_NAMESPACE:${rawNamespace}`);
+  }
+  return cleaned;
+}
+
+/**
+ * Runs the unified sound ESTree sink analyzer on a third-party addon renderer source before bundling.
+ *
+ * @param {string} source
+ * @param {string} [pluginId='addon']
+ * @returns {{ ok: boolean, violations: string[] }}
+ */
+function verifyAddonRendererAst(source, pluginId = 'addon') {
+  const code = toLf(source || '');
+  let ast;
+  try {
+    ast = acorn.parse(code, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+    });
+  } catch (scriptErr) {
+    try {
+      ast = acorn.parse(code, {
+        ecmaVersion: 'latest',
+        sourceType: 'module',
+      });
+    } catch (_modErr) {
+      return {
+        ok: false,
+        violations: [`ADDON_AST_PARSE_ERROR:${pluginId}:${scriptErr && scriptErr.message ? scriptErr.message : String(scriptErr)}`],
+      };
+    }
+  }
+  return analyzeEstreeProgram(ast);
+}
+
+function assertSafeLocalFilePath(rawPath, errorCode) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || isUnsafePlatformPath(rawPath)) {
+    throw new Error(`${errorCode}:${String(rawPath || '')}`);
+  }
+  const resolved = path.resolve(rawPath.trim());
+  if (hasUnsafeAncestorDirectory(resolved)) {
+    throw new Error(`${errorCode}:SYMLINK_ANCESTOR`);
+  }
+  return resolved;
+}
 
 function toLf(text) {
   return String(text || '').replace(/\r\n/g, '\n');
@@ -77,12 +174,23 @@ function sha256Hex(bufOrStr) {
 }
 
 function writeFileLf(filePath, content) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (isUnsafePlatformPath(filePath)) {
+    throw new Error(`ERR_UNSAFE_OUTPUT_PATH:${String(filePath)}`);
+  }
+  const resolved = path.resolve(filePath);
+  if (hasUnsafeAncestorDirectory(resolved)) {
+    throw new Error(`ERR_UNSAFE_OUTPUT_PATH:SYMLINK_ANCESTOR`);
+  }
+  const existing = lstatSafeNoFollow(resolved);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || (typeof existing.nlink === 'number' && existing.nlink > 1))) {
+    throw new Error(`ERR_UNSAFE_OUTPUT_PATH:SYMLINK_OR_HARDLINK`);
+  }
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
   const data = toLf(content);
   let lastErr = null;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      fs.writeFileSync(filePath, data, 'utf8');
+      fs.writeFileSync(resolved, data, 'utf8');
       return;
     } catch (err) {
       lastErr = err;
@@ -147,9 +255,9 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
 function readPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.0';
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.1';
   } catch (_err) {
-    return '5.0.0';
+    return '5.0.1';
   }
 }
 
@@ -171,12 +279,17 @@ const GM_SHADOW_PARAMS = [
 ];
 
 function serializePackedAddonLiteral(addon) {
+  const pluginId = addon && addon.pluginMeta && addon.pluginMeta.pluginId ? addon.pluginMeta.pluginId : 'addon';
+  const source = toLf((addon && addon.rendererSource) || '');
+  const addonAst = verifyAddonRendererAst(source, pluginId);
+  if (!addonAst.ok) {
+    throw new Error(`PACKED_ADDON_AST_VIOLATIONS:${pluginId}:${JSON.stringify(addonAst.violations)}`);
+  }
   const metaJson = serializeSafeInlineJson(addon.pluginMeta);
   const settingsSpecJson = serializeSafeInlineJson(addon.settingsSpec || null);
   const initSnapJson = serializeSafeInlineJson(addon.initialSettingsSnapshot || null);
   const shaJson = serializeSafeInlineJson(addon.rendererSha256 || null);
-  const source = toLf(addon.rendererSource || '');
-  // SEC-02: Shadow all GM_* / unsafeWindow / __addonHostRemoteRuntime bindings inside every packed addon closure
+  // Shadow GM_* / unsafeWindow / __addonHostRemoteRuntime bindings inside every packed addon closure.
   const shadowParams = [...GM_SHADOW_PARAMS, '__addonHostRemoteRuntime'].join(', ');
   const shadowArgs = new Array(GM_SHADOW_PARAMS.length + 1).fill('undefined').join(', ');
   return `{
@@ -203,13 +316,20 @@ function buildRemoteRuntimeBundleSource({
   const browserProfile = toBrowserRemoteWebProfile(profile);
   const kernelSrc = toLf(buildRendererKernelBundleSource({ includeHostSettingsUi: false }));
   const remoteAdapterDir = path.join(REPO_ROOT, 'src', 'adapters', 'remote-web');
-  const netPolicyAbs = path.join(REPO_ROOT, 'src', 'core', 'net-policy.js');
-  const secretsPolicyAbs = path.join(REPO_ROOT, 'src', 'core', 'secrets-policy.js');
-  const diagnosticNormalizerAbs = path.join(REPO_ROOT, 'src', 'core', 'diagnostic-normalizer.js');
-  const textRedactorAbs = path.join(REPO_ROOT, 'src', 'core', 'text-redactor.js');
+  const coreDir = path.join(REPO_ROOT, 'src', 'core');
+  const domainEnumsAbs = path.join(coreDir, 'domain-enums.js');
+  const diagAllowlistAbs = path.join(coreDir, 'diagnostic-code-allowlist.js');
+  const netPolicyAbs = path.join(coreDir, 'net-policy.js');
+  const secretsPolicyAbs = path.join(coreDir, 'secrets-policy.js');
+  const diagnosticNormalizerAbs = path.join(coreDir, 'diagnostic-normalizer.js');
+  const textRedactorAbs = path.join(coreDir, 'text-redactor.js');
   const promiseSafeAbs = path.join(REPO_ROOT, 'src', 'runtime', 'renderer', 'promise-safe.js');
 
   const moduleEntries = [
+    `  ${JSON.stringify('../../core/domain-enums.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(domainEnumsAbs, 'utf8'))}\n  }`,
+    `  ${JSON.stringify('../../core/diagnostic-code-allowlist.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(diagAllowlistAbs, 'utf8'))}\n  }`,
+    `  ${JSON.stringify('./domain-enums.js')}: function(module, exports, require) {\n    module.exports = require('../../core/domain-enums.js');\n  }`,
+    `  ${JSON.stringify('./diagnostic-code-allowlist.js')}: function(module, exports, require) {\n    module.exports = require('../../core/diagnostic-code-allowlist.js');\n  }`,
     `  ${JSON.stringify('../../core/net-policy.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(netPolicyAbs, 'utf8'))}\n  }`,
     `  ${JSON.stringify('../../core/secrets-policy.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(secretsPolicyAbs, 'utf8'))}\n  }`,
     `  ${JSON.stringify('../../core/diagnostic-normalizer.js')}: function(module, exports, require) {\n${toLf(fs.readFileSync(diagnosticNormalizerAbs, 'utf8'))}\n  }`,
@@ -227,8 +347,8 @@ function buildRemoteRuntimeBundleSource({
   return `'use strict';
 // Auto-generated Remote Web Addon Host Runtime Bundle (zero external dependencies, zero HTML sinks).
 (function(root) {
-  // SEC-02: Capture GM_* APIs into private closure bindings before any addon executes,
-  // then mask them on globalThis/window so neither lexical nor globalThis.GM_* access leaks tokens.
+  // Capture GM_* APIs into private closure bindings before any addon executes,
+  // then mask them on globalThis/window to prevent ambient token access.
   const __capturedGm = (function captureAndMaskGm(g) {
     const _hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
     const bag = {};
@@ -333,9 +453,8 @@ ${addonLiterals.join(',\n')}
     });
   }
 
-  // W6-02: Public browser facade NEVER accepts untrusted overrides (packedAddons, win, doc, docGenId,
-  // capturedGm, drawerShadowMode, etc.), NEVER returns the privileged controller handle, and is sealed
-  // to a single boot execution per runtime instance.
+  // Public browser facade never accepts untrusted overrides or exposes the privileged controller handle,
+  // and is sealed to a single boot execution per runtime instance.
   let __publicBootPromise = null;
   let __publicBootDone = false;
   function bootPublicRemoteWebHost() {
@@ -509,11 +628,12 @@ function normalizeHostLibUrl(
     computedSha = cleaned;
   }
   if (typeof hostLibFile === 'string' && hostLibFile.trim()) {
-    const absLib = path.resolve(hostLibFile.trim());
-    if (!fs.existsSync(absLib) || !fs.statSync(absLib).isFile()) {
+    const absLib = assertSafeLocalFilePath(hostLibFile, 'ERR_HOST_LIB_FILE_UNSAFE');
+    const readRes = readFileBoundedNoFollowSync(absLib, { maxBytes: 16 * 1024 * 1024, encoding: null });
+    if (!readRes.ok || !readRes.buffer) {
       throw new Error(`ERR_HOST_LIB_FILE_NOT_FOUND:${absLib}`);
     }
-    const fileSha = sha256Hex(fs.readFileSync(absLib));
+    const fileSha = sha256Hex(readRes.buffer);
     if (computedSha && computedSha !== fileSha) {
       throw new Error(`ERR_HOST_LIB_SHA256_MISMATCH:${computedSha}:${fileSha}`);
     }
@@ -591,22 +711,29 @@ function buildModularAddonUserscriptMetaHeader({
   namespace = 'https://github.com/jaeseongs95/extenra',
 } = {}) {
   const browserProfile = toBrowserRemoteWebProfile(profile);
-  const matchLines = (browserProfile.allowedOrigins || []).map((origin) => `// @match        ${origin}/*`);
+  const safeProfileName = sanitizeUserscriptHeaderValue(browserProfile.displayName || 'Remote Web', 'profileDisplayName');
+  const matchLines = (browserProfile.allowedOrigins || []).map(
+    (origin) => `// @match        ${sanitizeUserscriptHeaderValue(origin, 'matchOrigin')}/*`
+  );
   const safeHostLibUrl = normalizeHostLibUrl(hostLibUrl, profile);
   const safeBaseUrl = normalizeUpdateBaseUrl(updateBaseUrl);
   const safeConnects = normalizeConnectHosts(connectHosts);
+  const safeNamespace = normalizeUserscriptNamespace(namespace);
   const grants = grantXhr ? [...USERSCRIPT_GRANTS, 'GM_xmlhttpRequest'] : USERSCRIPT_GRANTS.slice();
-  const pluginId = manifest.pluginId;
-  const displayName = String(manifest.displayName || pluginId).replace(/[\r\n]+/g, ' ').trim();
-  const version = String(manifest.version || '1.0.0').replace(/[\r\n]+/g, ' ').trim();
+  const pluginId = sanitizeUserscriptHeaderValue(manifest.pluginId, 'pluginId', { maxLen: 64 });
+  const displayName = sanitizeUserscriptHeaderValue(String(manifest.displayName || pluginId), 'displayName');
+  const version = sanitizeUserscriptHeaderValue(String(manifest.version || '1.0.0'), 'version', { maxLen: 128 });
   const userscriptFileName = `${pluginId}.user.js`;
   const metaFileName = `${pluginId}.meta.js`;
 
-  const manifestSchemaVer = manifest.schemaVersion || manifest.sourceSchemaVersion || 2;
+  const manifestSchemaVer = manifest.schemaVersion === 3 ? 3 : null;
+  if (manifestSchemaVer !== 3) {
+    throw new Error(`ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION:${String(manifest.schemaVersion)}`);
+  }
   const lines = [
     '// ==UserScript==',
-    `// @name         ${displayName} (${browserProfile.displayName})`,
-    `// @namespace    ${namespace}`,
+    `// @name         ${displayName} (${safeProfileName})`,
+    `// @namespace    ${safeNamespace}`,
     `// @version      ${version}`,
     `// @description  Modular AddonManifest.v${manifestSchemaVer} Remote Web Userscript for ${displayName}`,
     ...matchLines,
@@ -651,14 +778,18 @@ function buildAddonUserscript({
   if (typeof targetDir !== 'string' || !targetDir.trim()) {
     throw new Error('ERR_TARGET_DIR_REQUIRED');
   }
-  const absManifest = path.resolve(manifestPath);
-  const rawManifest = JSON.parse(fs.readFileSync(absManifest, 'utf8'));
+  const absManifest = assertSafeLocalFilePath(manifestPath, 'ERR_UNSAFE_MANIFEST_PATH');
+  assertSafeLocalFilePath(targetDir, 'ERR_UNSAFE_TARGET_DIR');
+  const manifestRead = readFileBoundedNoFollowSync(absManifest, { maxBytes: 1024 * 1024, encoding: 'utf8' });
+  if (!manifestRead.ok || typeof manifestRead.text !== 'string') {
+    throw new Error(`ERR_MANIFEST_READ_FAILED:${manifestRead.kind || 'UNREADABLE'}`);
+  }
+  const rawManifest = JSON.parse(manifestRead.text);
   const validation = validateAddonManifest(rawManifest, {
     hostProfileId: profile.id,
     compatibleHostProfiles: profile.compatibleHostProfiles,
     supportedCapabilities: profile.supportedCapabilities,
     forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [],
-    strictTrustPolicy: true,
     checkFilesExist: false,
   });
   if (!validation.ok) {
@@ -675,10 +806,15 @@ function buildAddonUserscript({
   if (!relRenderer) {
     throw new Error(`ERR_RENDERER_SCRIPT_REQUIRED:${manifest.pluginId}`);
   }
-  const resolvedPluginDir = pluginDir ? path.resolve(pluginDir) : path.dirname(absManifest);
+  const resolvedPluginDir = pluginDir
+    ? assertSafeLocalFilePath(pluginDir, 'ERR_UNSAFE_PLUGIN_DIR')
+    : path.dirname(absManifest);
   const absRenderer = path.resolve(resolvedPluginDir, relRenderer);
   const relCheck = path.relative(resolvedPluginDir, absRenderer);
   if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    throw new Error(`ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR:${relRenderer}`);
+  }
+  if (hasUnsafeAncestorDirectory(absRenderer)) {
     throw new Error(`ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR:${relRenderer}`);
   }
   const realPluginDir = fs.realpathSync(resolvedPluginDir);
@@ -687,7 +823,11 @@ function buildAddonUserscript({
   if (realRelCheck.startsWith('..') || path.isAbsolute(realRelCheck)) {
     throw new Error(`ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR:${relRenderer}`);
   }
-  const rendererBuf = fs.readFileSync(realRenderer);
+  const rendererRead = readFileBoundedNoFollowSync(absRenderer, { maxBytes: 8 * 1024 * 1024, encoding: null });
+  if (!rendererRead.ok || !rendererRead.buffer) {
+    throw new Error(`ERR_RENDERER_SCRIPT_UNSAFE:${rendererRead.kind || relRenderer}`);
+  }
+  const rendererBuf = rendererRead.buffer;
   const rendererSha256 = sha256Hex(rendererBuf);
   const rendererSource = toLf(rendererBuf.toString('utf8'));
 
@@ -698,11 +838,11 @@ function buildAddonUserscript({
   const skippedCapabilities = Array.isArray(validation.skippedCapabilities)
     ? validation.skippedCapabilities.slice()
     : caps.filter((c) => c !== 'renderer');
-  const effectiveTrustLevel = validation.trustLevel || manifest.trustLevel || 'restricted';
+  const effectiveTrustLevel = validation.trustLevel || manifest.trustLevel || TRUST_LEVEL.RESTRICTED;
 
-  // Phase-0 Security Fix: gate hasSettingsBridge on explicit trust-policy SHA-256 verification.
+  // Gate hasSettingsBridge on explicit trust-policy SHA-256 verification.
   let trustPinned = false;
-  if (effectiveTrustLevel === 'trusted') {
+  if (effectiveTrustLevel === TRUST_LEVEL.TRUSTED) {
     if (typeof trustPolicyPath === 'string' && trustPolicyPath.trim()) {
       const loaded = loadTrustPolicyFile(trustPolicyPath.trim());
       if (!loaded || !loaded.ok || !loaded.policy) {
@@ -722,9 +862,10 @@ function buildAddonUserscript({
 
   // Fail closed on unpinned trusted manifests: downgrade effective trustLevel to restricted
   // so unpinned modular userscripts cannot gain privileged renderer capabilities.
-  const finalTrustLevel = effectiveTrustLevel === 'trusted' && trustPinned ? 'trusted' : 'restricted';
+  const finalTrustLevel =
+    effectiveTrustLevel === TRUST_LEVEL.TRUSTED && trustPinned ? TRUST_LEVEL.TRUSTED : TRUST_LEVEL.RESTRICTED;
 
-  // BLK-06: Forward apiVersion & Remote-Web-sanitized permissions (strictly stripping localLoopback & desktop-only configBridge)
+  // Forward apiVersion and Remote-Web-sanitized permissions (omitting desktop-only bindings).
   const rawPerms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
   let remotePermissions = null;
   if (rawPerms) {
@@ -737,7 +878,7 @@ function buildAddonUserscript({
       remotePermissions.net = {
         httpsHosts: Array.isArray(rawPerms.net.httpsHosts) ? rawPerms.net.httpsHosts.slice() : [],
         localLoopback:
-          finalTrustLevel === 'trusted' && Array.isArray(rawPerms.net.localLoopback)
+          finalTrustLevel === TRUST_LEVEL.TRUSTED && Array.isArray(rawPerms.net.localLoopback)
             ? rawPerms.net.localLoopback.slice()
             : [],
         ...(rawPerms.net.userApprovedHttps === true ? { userApprovedHttps: true } : {}),
@@ -746,7 +887,7 @@ function buildAddonUserscript({
     if (rawPerms.dom && typeof rawPerms.dom === 'object') {
       remotePermissions.dom = {
         anchors: Array.isArray(rawPerms.dom.anchors) ? rawPerms.dom.anchors.slice() : [],
-        documentTransform: Boolean(rawPerms.dom.documentTransform && finalTrustLevel === 'trusted'),
+        documentTransform: Boolean(rawPerms.dom.documentTransform && finalTrustLevel === TRUST_LEVEL.TRUSTED),
       };
     }
   }
@@ -761,8 +902,8 @@ function buildAddonUserscript({
     trustLevel: finalTrustLevel,
     capabilities: ['renderer'],
     skippedCapabilities,
-    hasDocumentTransformSlot: Boolean(validation.hasDocumentTransformSlot && finalTrustLevel === 'trusted'),
-    hasSettingsBridge: Boolean(validation.hasSettingsBridge && finalTrustLevel === 'trusted'),
+    hasDocumentTransformSlot: Boolean(validation.hasDocumentTransformSlot && finalTrustLevel === TRUST_LEVEL.TRUSTED),
+    hasSettingsBridge: Boolean(validation.hasSettingsBridge && finalTrustLevel === TRUST_LEVEL.TRUSTED),
     hasConfigBridge: false,
     configScopes: [],
     uiSlots: Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [],
@@ -798,7 +939,7 @@ function buildAddonUserscript({
 
   const bodySource = `'use strict';
 (function() {
-  var rt = typeof globalThis !== 'undefined' ? globalThis.__addonHostRemoteRuntime : null;
+  const rt = typeof globalThis !== 'undefined' ? globalThis.__addonHostRemoteRuntime : null;
   if (!rt || typeof rt.registerAddon !== 'function' || typeof rt.bootRemoteWebHost !== 'function') {
     if (typeof console !== 'undefined' && typeof console.warn === 'function') {
       console.warn('[addon-host-remote] @require host library missing for ${manifest.pluginId}');
@@ -872,28 +1013,36 @@ const USERSCRIPT_GRANTS = Object.freeze(['GM_getValue', 'GM_setValue', 'GM_delet
 
 function buildUserscriptMetaHeader({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  version = '5.0.0',
+  version = '5.0.1',
   updateBaseUrl = null,
   userscriptFileName = 'antigravity-remote.user.js',
   metaFileName = 'antigravity-remote.meta.js',
+  namespace = 'https://github.com/jaeseongs95/extenra',
 } = {}) {
   const browserProfile = toBrowserRemoteWebProfile(profile);
-  const matchLines = (browserProfile.allowedOrigins || []).map((origin) => `// @match        ${origin}/*`);
+  const safeProfileName = sanitizeUserscriptHeaderValue(browserProfile.displayName || 'Remote Web', 'profileDisplayName');
+  const safeVersion = sanitizeUserscriptHeaderValue(String(version || '5.0.1'), 'version', { maxLen: 128 });
+  const safeNamespace = normalizeUserscriptNamespace(namespace);
+  const safeUserscriptFile = sanitizeUserscriptHeaderValue(userscriptFileName, 'userscriptFileName', { maxLen: 128 });
+  const safeMetaFile = sanitizeUserscriptHeaderValue(metaFileName, 'metaFileName', { maxLen: 128 });
+  const matchLines = (browserProfile.allowedOrigins || []).map(
+    (origin) => `// @match        ${sanitizeUserscriptHeaderValue(origin, 'matchOrigin')}/*`
+  );
   const safeBaseUrl = normalizeUpdateBaseUrl(updateBaseUrl);
   const lines = [
     '// ==UserScript==',
-    `// @name         ${browserProfile.displayName} Addon Host`,
-    `// @namespace    https://github.com/jaeseongs95/extenra`,
-    `// @version      ${version}`,
-    `// @description  Unified AddonManifest.v3 renderer addon host for ${browserProfile.displayName}`,
+    `// @name         ${safeProfileName} Addon Host`,
+    `// @namespace    ${safeNamespace}`,
+    `// @version      ${safeVersion}`,
+    `// @description  Unified AddonManifest.v3 renderer addon host for ${safeProfileName}`,
     ...matchLines,
     '// @run-at       document-idle',
     '// @inject-into  content',
     ...USERSCRIPT_GRANTS.map((grant) => `// @grant        ${grant}`),
   ];
   if (safeBaseUrl) {
-    lines.push(`// @updateURL    ${safeBaseUrl}/${metaFileName}`);
-    lines.push(`// @downloadURL  ${safeBaseUrl}/${userscriptFileName}`);
+    lines.push(`// @updateURL    ${safeBaseUrl}/${safeMetaFile}`);
+    lines.push(`// @downloadURL  ${safeBaseUrl}/${safeUserscriptFile}`);
   }
   lines.push('// ==/UserScript==', '');
   return lines.join('\n');
@@ -901,9 +1050,23 @@ function buildUserscriptMetaHeader({
 
 function buildUserscriptSource(
   runtimeSource,
-  { profile = ANTIGRAVITY_REMOTE_WEB_PROFILE, version = '5.0.0', updateBaseUrl = null } = {}
+  {
+    profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    version = '5.0.1',
+    updateBaseUrl = null,
+    userscriptFileName = 'antigravity-remote.user.js',
+    metaFileName = 'antigravity-remote.meta.js',
+    namespace = 'https://github.com/jaeseongs95/extenra',
+  } = {}
 ) {
-  const header = buildUserscriptMetaHeader({ profile, version, updateBaseUrl });
+  const header = buildUserscriptMetaHeader({
+    profile,
+    version,
+    updateBaseUrl,
+    userscriptFileName,
+    metaFileName,
+    namespace,
+  });
   return `${header}${toLf(runtimeSource)}\n${buildAutoBootSnippet()}`;
 }
 
@@ -930,21 +1093,30 @@ function buildExtensionContentScriptSource(runtimeSource) {
   return `${toLf(runtimeSource)}\n${buildAutoBootSnippet()}`;
 }
 
-function getStaticMemberName(memberExpr) {
+function evalSimpleConstString(node, constStrings, depth = 0) {
+  if (!node || depth > 16) return null;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis.length === 1) {
+    return node.quasis[0].value.cooked;
+  }
+  if (node.type === 'Identifier' && constStrings && constStrings.has(node.name)) {
+    return constStrings.get(node.name);
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    const left = evalSimpleConstString(node.left, constStrings, depth + 1);
+    const right = evalSimpleConstString(node.right, constStrings, depth + 1);
+    if (typeof left === 'string' && typeof right === 'string') return left + right;
+  }
+  return null;
+}
+
+function getStaticMemberName(memberExpr, constStrings = null) {
   if (!memberExpr || memberExpr.type !== 'MemberExpression' || !memberExpr.property) return null;
   if (!memberExpr.computed && memberExpr.property.type === 'Identifier') {
     return memberExpr.property.name;
   }
-  if (memberExpr.computed && memberExpr.property.type === 'Literal' && typeof memberExpr.property.value === 'string') {
-    return memberExpr.property.value;
-  }
-  if (
-    memberExpr.computed &&
-    memberExpr.property.type === 'TemplateLiteral' &&
-    memberExpr.property.expressions.length === 0 &&
-    memberExpr.property.quasis.length === 1
-  ) {
-    return memberExpr.property.quasis[0].value.cooked;
+  if (memberExpr.computed) {
+    return evalSimpleConstString(memberExpr.property, constStrings);
   }
   return null;
 }
@@ -955,55 +1127,63 @@ function isGlobalScopeObject(node) {
   return Boolean(node && node.type === 'Identifier' && GLOBAL_SCOPE_IDENTIFIERS.has(node.name));
 }
 
-function isDocumentObject(node) {
+function isReflectObject(node, constStrings = null) {
+  if (!node) return false;
+  if (node.type === 'Identifier' && node.name === 'Reflect') return true;
+  if (node.type === 'MemberExpression' && isGlobalScopeObject(node.object) && getStaticMemberName(node, constStrings) === 'Reflect') {
+    return true;
+  }
+  return false;
+}
+
+function isDocumentObject(node, constStrings = null) {
   if (!node) return false;
   if (node.type === 'Identifier' && node.name === 'document') return true;
-  if (node.type === 'MemberExpression' && isGlobalScopeObject(node.object) && getStaticMemberName(node) === 'document') {
+  if (node.type === 'MemberExpression' && isGlobalScopeObject(node.object) && getStaticMemberName(node, constStrings) === 'document') {
     return true;
   }
   return false;
 }
 
-function isFunctionConstructorRef(node) {
+function isFunctionConstructorRef(node, constStrings = null) {
   if (!node) return false;
   if (node.type === 'Identifier' && node.name === 'Function') return true;
-  if (node.type === 'MemberExpression' && getStaticMemberName(node) === 'Function') return true;
+  if (node.type === 'MemberExpression' && getStaticMemberName(node, constStrings) === 'Function') return true;
   return false;
 }
 
-function isEvalRef(node) {
+function isEvalRef(node, constStrings = null) {
   if (!node) return false;
   if (node.type === 'Identifier' && node.name === 'eval') return true;
-  if (node.type === 'MemberExpression' && isGlobalScopeObject(node.object) && getStaticMemberName(node) === 'eval') {
+  if (node.type === 'MemberExpression' && isGlobalScopeObject(node.object) && getStaticMemberName(node, constStrings) === 'eval') {
     return true;
   }
   return false;
 }
 
-function getStaticStringLiteral(node) {
-  if (!node) return null;
-  if (node.type === 'Literal' && typeof node.value === 'string') {
-    return node.value;
-  }
-  if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis.length === 1) {
-    return node.quasis[0].value.cooked;
-  }
-  return null;
+function getStaticStringLiteral(node, constStrings = null) {
+  return evalSimpleConstString(node, constStrings);
 }
 
-function isStringOrTemplateNode(node) {
-  return Boolean(
-    node && ((node.type === 'Literal' && typeof node.value === 'string') || node.type === 'TemplateLiteral')
-  );
+function isStringOrTemplateNode(node, constStrings = null) {
+  if (!node) return false;
+  if ((node.type === 'Literal' && typeof node.value === 'string') || node.type === 'TemplateLiteral') {
+    return true;
+  }
+  if (evalSimpleConstString(node, constStrings) !== null) return true;
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    return isStringOrTemplateNode(node.left, constStrings) || isStringOrTemplateNode(node.right, constStrings);
+  }
+  return false;
 }
 
-function getWorkerConstructorName(node) {
+function getWorkerConstructorName(node, constStrings = null) {
   if (!node) return null;
   if (node.type === 'Identifier' && FORBIDDEN_WORKER_CONSTRUCTORS.has(node.name)) {
     return node.name;
   }
   if (node.type === 'MemberExpression' && isGlobalScopeObject(node.object)) {
-    const prop = getStaticMemberName(node);
+    const prop = getStaticMemberName(node, constStrings);
     if (prop && FORBIDDEN_WORKER_CONSTRUCTORS.has(prop)) {
       return prop;
     }
@@ -1011,14 +1191,34 @@ function getWorkerConstructorName(node) {
   return null;
 }
 
+function inspectPackedAddonObjectNode(objNode, violations) {
+  if (!objNode || objNode.type !== 'ObjectExpression') return;
+  for (let i = 0; i < objNode.properties.length; i += 1) {
+    const prop = objNode.properties[i];
+    if (!prop || prop.type !== 'Property') continue;
+    const keyName =
+      !prop.computed && prop.key && prop.key.type === 'Identifier'
+        ? prop.key.name
+        : prop.key && prop.key.type === 'Literal'
+          ? String(prop.key.value)
+          : null;
+    if (keyName !== 'run') continue;
+    if (prop.value && (prop.value.type === 'FunctionExpression' || prop.value.type === 'ArrowFunctionExpression')) {
+      const bodyNodes =
+        prop.value.body && prop.value.body.type === 'BlockStatement'
+          ? prop.value.body.body
+          : [{ type: 'ExpressionStatement', expression: prop.value.body }];
+      const res = analyzeEstreeProgram({ type: 'Program', body: bodyNodes, sourceType: 'script' });
+      if (!res.ok) {
+        violations.push(...res.violations);
+      }
+    }
+  }
+}
+
 /**
- * Full Acorn AST security verifier for generated Remote Web bundles.
- * Checks syntax, zero HTML/TrustedTypes sinks, zero dynamic eval/Function/string timers,
- * zero Worker constructors, zero script element creation or inline on* handlers,
- * zero external Node requires, and zero forbidden 'default' TrustedTypes policy creation.
- */
-/**
- * Runs Acorn AST security verification over a generated Remote Web bundle, blocking HTML sinks and dynamic code execution.
+ * Runs Acorn AST security verification over a generated Remote Web bundle, blocking HTML sinks,
+ * indirect eval/constructor escapes, dynamic code execution, and unmodeled DOM sinks.
  *
  * @param {string} code
  * @returns {{ ok: boolean, violations: string[] }}
@@ -1032,32 +1232,78 @@ function verifyRemoteBundleAst(code) {
       sourceType: 'script',
       allowReturnOutsideFunction: true,
     });
-  } catch (err) {
-    return {
-      ok: false,
-      violations: [`AST_PARSE_ERROR:${err && err.message ? err.message : String(err)}`],
-    };
+  } catch (scriptErr) {
+    try {
+      ast = acorn.parse(code, {
+        ecmaVersion: 'latest',
+        sourceType: 'module',
+      });
+    } catch (_modErr) {
+      return {
+        ok: false,
+        violations: [`AST_PARSE_ERROR:${scriptErr && scriptErr.message ? scriptErr.message : String(scriptErr)}`],
+      };
+    }
   }
 
-  function walk(node) {
+  const constStrings = new Map();
+  const evalAliases = new Set();
+
+  function walk(node, parent = null) {
     if (!node || typeof node !== 'object') return;
+
+    if (node.type === 'VariableDeclarator' && node.id && node.id.type === 'Identifier' && node.init) {
+      const strVal = evalSimpleConstString(node.init, constStrings);
+      if (typeof strVal === 'string') constStrings.set(node.id.name, strVal);
+      if (isEvalRef(node.init, constStrings) || (node.init.type === 'Identifier' && evalAliases.has(node.init.name))) {
+        evalAliases.add(node.id.name);
+        violations.push(`FORBIDDEN_EVAL_ALIAS:${node.id.name}`);
+      }
+      if (
+        node.id.name === 'PACKED_ADDONS' &&
+        node.init.type === 'CallExpression' &&
+        node.init.arguments[0] &&
+        node.init.arguments[0].type === 'ArrayExpression'
+      ) {
+        for (const el of node.init.arguments[0].elements) {
+          inspectPackedAddonObjectNode(el, violations);
+        }
+      }
+    }
 
     if (node.type === 'ImportExpression') {
       violations.push('FORBIDDEN_DYNAMIC_IMPORT');
     }
+    if (node.type === 'ImportDeclaration') {
+      violations.push('FORBIDDEN_STATIC_IMPORT');
+    }
+    if (node.type === 'WithStatement') {
+      violations.push('FORBIDDEN_WITH_STATEMENT');
+    }
+    if (
+      node.type === 'Identifier' &&
+      node.name === 'eval' &&
+      !(parent && parent.type === 'MemberExpression' && !parent.computed && parent.property === node) &&
+      !(parent && parent.type === 'Property' && !parent.computed && parent.key === node)
+    ) {
+      violations.push('FORBIDDEN_GLOBAL_CALL:eval');
+    }
 
     if (node.type === 'NewExpression') {
-      if (isFunctionConstructorRef(node.callee)) {
+      if (isFunctionConstructorRef(node.callee, constStrings)) {
         violations.push('FORBIDDEN_NEW_FUNCTION');
       }
-      const workerName = getWorkerConstructorName(node.callee);
+      if (node.callee && node.callee.type === 'MemberExpression' && getStaticMemberName(node.callee, constStrings) === 'constructor') {
+        violations.push('FORBIDDEN_CONSTRUCTOR_CALL');
+      }
+      const workerName = getWorkerConstructorName(node.callee, constStrings);
       if (workerName) {
         violations.push(`FORBIDDEN_WORKER_CONSTRUCTOR:${workerName}`);
       }
     }
 
     if (node.type === 'MemberExpression') {
-      const prop = getStaticMemberName(node);
+      const prop = getStaticMemberName(node, constStrings);
       if (prop) {
         if (FORBIDDEN_HTML_SINK_PROPERTIES.has(prop)) {
           violations.push(`FORBIDDEN_HTML_SINK:${prop}`);
@@ -1069,31 +1315,48 @@ function verifyRemoteBundleAst(code) {
     }
 
     if (node.type === 'CallExpression') {
+      if (node.callee && node.callee.type === 'SequenceExpression') {
+        const lastExpr = node.callee.expressions[node.callee.expressions.length - 1];
+        if (isEvalRef(lastExpr, constStrings) || isFunctionConstructorRef(lastExpr, constStrings)) {
+          violations.push('FORBIDDEN_INDIRECT_EVAL');
+        }
+      }
+
       if (node.callee && node.callee.type === 'Identifier') {
         const fnName = node.callee.name;
-        if (FORBIDDEN_GLOBAL_CALLS.has(fnName)) {
+        if (FORBIDDEN_GLOBAL_CALLS.has(fnName) || evalAliases.has(fnName)) {
           violations.push(`FORBIDDEN_GLOBAL_CALL:${fnName}`);
         }
         if (fnName === 'Function') {
           violations.push('FORBIDDEN_FUNCTION_CONSTRUCTOR');
         }
-        if (FORBIDDEN_STRING_TIMER_CALLS.has(fnName) && isStringOrTemplateNode(node.arguments[0])) {
+        if (FORBIDDEN_STRING_TIMER_CALLS.has(fnName) && isStringOrTemplateNode(node.arguments[0], constStrings)) {
           violations.push(`FORBIDDEN_STRING_TIMER:${fnName}`);
         }
         if (fnName === 'require') {
           const arg = node.arguments[0];
           if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'string') {
             violations.push('FORBIDDEN_DYNAMIC_REQUIRE');
-          } else if (!/^(?:\.\/[\w-]+(?:\.js)?|\.\.\/\.\.\/core\/[\w-]+(?:\.js)?|\.\.\/\.\.\/runtime\/renderer\/promise-safe(?:\.js)?)$/i.test(arg.value)) {
+          } else if (
+            !/^(?:\.\/[\w-]+(?:\.js)?|\.\.\/shared\/constants(?:\.js)?|\.\.\/\.\.\/core\/[\w-]+(?:\.js)?|\.\.\/\.\.\/runtime\/renderer\/promise-safe(?:\.js)?)$/i.test(
+              arg.value
+            )
+          ) {
             violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${arg.value}`);
           }
         }
       }
 
       if (node.callee && node.callee.type === 'MemberExpression') {
-        const methodName = getStaticMemberName(node.callee);
+        const methodName = getStaticMemberName(node.callee, constStrings);
+        if (methodName === 'registerAddon' && node.arguments[0]) {
+          inspectPackedAddonObjectNode(node.arguments[0], violations);
+        }
+        if (methodName === 'constructor') {
+          violations.push('FORBIDDEN_CONSTRUCTOR_CALL');
+        }
         if (methodName) {
-          if (FORBIDDEN_DOC_METHODS.has(methodName) && isDocumentObject(node.callee.object)) {
+          if (FORBIDDEN_DOC_METHODS.has(methodName) && isDocumentObject(node.callee.object, constStrings)) {
             violations.push(`FORBIDDEN_DOCUMENT_SINK:document.${methodName}`);
           }
           if (FORBIDDEN_DOM_PARSER_METHODS.has(methodName)) {
@@ -1105,7 +1368,7 @@ function verifyRemoteBundleAst(code) {
           if (
             FORBIDDEN_STRING_TIMER_CALLS.has(methodName) &&
             isGlobalScopeObject(node.callee.object) &&
-            isStringOrTemplateNode(node.arguments[0])
+            isStringOrTemplateNode(node.arguments[0], constStrings)
           ) {
             violations.push(`FORBIDDEN_STRING_TIMER:${methodName}`);
           }
@@ -1113,49 +1376,51 @@ function verifyRemoteBundleAst(code) {
             violations.push('FORBIDDEN_FUNCTION_CONSTRUCTOR');
           }
           if (methodName === 'createElement') {
-            const tagLit = getStaticStringLiteral(node.arguments[0]);
-            if (typeof tagLit === 'string' && tagLit.trim().toLowerCase() === 'script') {
-              violations.push('FORBIDDEN_SCRIPT_ELEMENT_CREATE');
+            const tagLit = getStaticStringLiteral(node.arguments[0], constStrings);
+            const normTag = typeof tagLit === 'string' ? tagLit.trim().toLowerCase() : '';
+            if (normTag && FORBIDDEN_CREATE_ELEMENT_TAGS.has(normTag)) {
+              violations.push(
+                normTag === 'script' ? 'FORBIDDEN_SCRIPT_ELEMENT_CREATE' : `FORBIDDEN_ELEMENT_CREATE:${normTag}`
+              );
             }
           }
           if (methodName === 'createElementNS') {
-            const tagLit = getStaticStringLiteral(node.arguments[1]);
-            if (typeof tagLit === 'string' && tagLit.trim().toLowerCase() === 'script') {
-              violations.push('FORBIDDEN_SCRIPT_ELEMENT_CREATE');
+            const tagLit = getStaticStringLiteral(node.arguments[1], constStrings);
+            const normTag = typeof tagLit === 'string' ? tagLit.trim().toLowerCase() : '';
+            if (normTag && FORBIDDEN_CREATE_ELEMENT_TAGS.has(normTag)) {
+              violations.push(
+                normTag === 'script' ? 'FORBIDDEN_SCRIPT_ELEMENT_CREATE' : `FORBIDDEN_ELEMENT_CREATE:${normTag}`
+              );
             }
           }
           if (methodName === 'setAttribute') {
-            const attrLit = getStaticStringLiteral(node.arguments[0]);
-            if (typeof attrLit === 'string' && /^on/i.test(attrLit.trim())) {
+            const attrLit = getStaticStringLiteral(node.arguments[0], constStrings);
+            if (typeof attrLit === 'string' && (/^on/i.test(attrLit.trim()) || attrLit.trim().toLowerCase() === 'srcdoc')) {
               violations.push('FORBIDDEN_INLINE_EVENT_ATTR');
             }
           }
           if (methodName === 'setAttributeNS') {
-            const attrLit = getStaticStringLiteral(node.arguments[1]);
-            if (typeof attrLit === 'string' && /^on/i.test(attrLit.trim())) {
+            const attrLit = getStaticStringLiteral(node.arguments[1], constStrings);
+            if (typeof attrLit === 'string' && (/^on/i.test(attrLit.trim()) || attrLit.trim().toLowerCase() === 'srcdoc')) {
               violations.push('FORBIDDEN_INLINE_EVENT_ATTR');
             }
           }
           if (
             methodName === 'construct' &&
-            node.callee.object &&
-            node.callee.object.type === 'Identifier' &&
-            node.callee.object.name === 'Reflect' &&
-            isFunctionConstructorRef(node.arguments[0])
+            isReflectObject(node.callee.object, constStrings) &&
+            isFunctionConstructorRef(node.arguments[0], constStrings)
           ) {
             violations.push('FORBIDDEN_REFLECT_CONSTRUCT_FUNCTION');
           }
           if (
             methodName === 'apply' &&
-            node.callee.object &&
-            node.callee.object.type === 'Identifier' &&
-            node.callee.object.name === 'Reflect' &&
-            (isEvalRef(node.arguments[0]) || isFunctionConstructorRef(node.arguments[0]))
+            isReflectObject(node.callee.object, constStrings) &&
+            (isEvalRef(node.arguments[0], constStrings) || isFunctionConstructorRef(node.arguments[0], constStrings))
           ) {
             violations.push('FORBIDDEN_REFLECT_APPLY_EVAL');
           }
           if (methodName === 'createPolicy' && node.arguments[0]) {
-            const polName = getStaticStringLiteral(node.arguments[0]);
+            const polName = getStaticStringLiteral(node.arguments[0], constStrings);
             if (typeof polName === 'string' && polName.toLowerCase() === 'default') {
               violations.push('FORBIDDEN_DEFAULT_TRUSTED_TYPES_POLICY');
             }
@@ -1168,14 +1433,14 @@ function verifyRemoteBundleAst(code) {
     for (let i = 0; i < keys.length; i += 1) {
       const val = node[keys[i]];
       if (Array.isArray(val)) {
-        for (let j = 0; j < val.length; j += 1) walk(val[j]);
+        for (let j = 0; j < val.length; j += 1) walk(val[j], node);
       } else if (val && typeof val.type === 'string') {
-        walk(val);
+        walk(val, node);
       }
     }
   }
 
-  walk(ast);
+  walk(ast, null);
   return { ok: violations.length === 0, violations };
 }
 
@@ -1277,6 +1542,14 @@ function buildDistRemote({
   const extensionAst = verifyRemoteBundleAst(extensionContentScriptSource);
   if (!extensionAst.ok) {
     throw new Error(`REMOTE_EXTENSION_AST_VIOLATIONS:${JSON.stringify(extensionAst.violations)}`);
+  }
+  const hygieneViolations = [
+    ...scanPublicHygiene(runtimeSource, 'remote-runtime.cjs'),
+    ...scanPublicHygiene(hostLibSource, 'antigravity-remote-host.lib.js'),
+    ...scanPublicHygiene(userscriptSource, 'antigravity-remote.user.js'),
+  ];
+  if (hygieneViolations.length > 0) {
+    throw new Error(`REMOTE_PUBLIC_HYGIENE_VIOLATIONS:${JSON.stringify(hygieneViolations)}`);
   }
 
   const contentSha8 = sha256Hex(toLf(extensionContentScriptSource)).slice(0, 8);
@@ -1436,7 +1709,7 @@ function main() {
         process.stdout.write(
           JSON.stringify({
             ok: true,
-            mode: 'check',
+            mode: BUILD_MODE.CHECK,
             bundleMode: resA.buildManifest.mode,
             pluginId: resA.buildManifest.pluginId,
             buildSha8: resA.buildManifest.buildSha8,
@@ -1458,7 +1731,7 @@ function main() {
     process.stdout.write(
       JSON.stringify({
         ok: true,
-        mode: 'build',
+        mode: BUILD_MODE.BUILD,
         bundleMode: built.buildManifest.mode,
         pluginId: built.buildManifest.pluginId,
         version: built.buildManifest.version,
@@ -1490,7 +1763,8 @@ function main() {
 
       const committedManifestPath = path.join(opts.outDir, 'build-manifest.json');
       let comparedCommittedManifest = false;
-      if (fs.existsSync(committedManifestPath)) {
+      const committedStat = lstatSafeNoFollow(committedManifestPath);
+      if (committedStat && !committedStat.isSymbolicLink() && committedStat.isFile()) {
         const committed = JSON.parse(fs.readFileSync(committedManifestPath, 'utf8'));
         if (committed && committed.mode === resA.buildManifest.mode) {
           comparedCommittedManifest = true;
@@ -1507,7 +1781,7 @@ function main() {
       process.stdout.write(
         JSON.stringify({
           ok: true,
-          mode: 'check',
+          mode: BUILD_MODE.CHECK,
           bundleMode: resA.buildManifest.mode,
           buildSha8: resA.buildManifest.buildSha8,
           buildSha256: resA.buildManifest.buildSha256,
@@ -1535,7 +1809,7 @@ function main() {
   process.stdout.write(
     JSON.stringify({
       ok: true,
-      mode: 'build',
+      mode: BUILD_MODE.BUILD,
       outDir: opts.outDir,
       userscriptPath: path.join(opts.outDir, 'antigravity-remote.user.js'),
       hostLibPath: path.join(opts.outDir, 'antigravity-remote-host.lib.js'),
@@ -1557,8 +1831,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  TRUST_LEVEL,
+  BUILD_MODE,
   REMOTE_BROWSER_MODULES,
   USERSCRIPT_GRANTS,
+  sanitizeUserscriptHeaderValue,
+  normalizeUserscriptNamespace,
+  verifyAddonRendererAst,
   normalizeUpdateBaseUrl,
   normalizeHostLibUrl,
   normalizeConnectHosts,

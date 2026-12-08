@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic GitHub Pages 1-Click Hub & Curated All-in-One Userscript Builder (v3.0.0).
+ * Deterministic GitHub Pages 1-Click Hub & Curated All-in-One Userscript Builder (v5.0.1).
  *
  * - Builds static 1-Click Hub (`docs/hub/index.html`, `docs/hub/hub.js`, `docs/hub/hub-manifest.json`).
  * - Zero inline `<script>` tags (external `hub.js` only, clean CSP compatibility).
@@ -25,10 +25,14 @@ const {
 } = require('../src/profiles/antigravity-remote-web');
 const {
   buildRemoteRuntimeBundleSource,
+  buildHostLibrarySource,
   buildAutoBootSnippet,
   normalizeConnectHosts,
+  normalizeUpdateBaseUrl,
+  sanitizeUserscriptHeaderValue,
   verifyRemoteBundleAst,
 } = require('./build-remote');
+const { scanPublicHygiene } = require('./build-runtime');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_HUB_DIR = path.join(REPO_ROOT, 'docs', 'hub');
@@ -45,10 +49,53 @@ function sha256Hex(data) {
 function readHostVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.0';
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.1';
   } catch (_e) {
-    return '5.0.0';
+    return '5.0.1';
   }
+}
+
+/**
+ * Builds the validated `// ==UserScript==` metadata header for the Official Curated All-in-One bundle.
+ *
+ * @param {{ profile?: Record<string, unknown>, connectHosts?: string[], version?: string, updateBaseUrl?: string, bundleName?: string }} [options]
+ * @returns {string}
+ */
+function buildCuratedAllInOneMetaHeader({
+  profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  connectHosts = [],
+  version = readHostVersion(),
+  updateBaseUrl = DEFAULT_RELEASE_BASE,
+  bundleName = 'Extenra — Curated All-in-One',
+} = {}) {
+  const browserProfile = toBrowserRemoteWebProfile(profile);
+  const safeBundleName = sanitizeUserscriptHeaderValue(bundleName, 'bundleName');
+  const safeVersion = sanitizeUserscriptHeaderValue(String(version || readHostVersion()), 'version', { maxLen: 128 });
+  const safeUpdateBaseUrl = normalizeUpdateBaseUrl(updateBaseUrl) || DEFAULT_RELEASE_BASE;
+  const safeConnects = normalizeConnectHosts(connectHosts);
+  const matchLines = (browserProfile.allowedOrigins || []).map(
+    (o) => `// @match        ${sanitizeUserscriptHeaderValue(o, 'matchOrigin')}/*`
+  );
+  const grants = ['GM_getValue', 'GM_setValue', 'GM_deleteValue'];
+  if (safeConnects.length > 0) grants.push('GM_xmlhttpRequest');
+
+  const headerLines = [
+    '// ==UserScript==',
+    `// @name         ${safeBundleName}`,
+    '// @namespace    https://github.com/jaeseongs95/extenra',
+    `// @version      ${safeVersion}`,
+    '// @description  Official Curated All-in-One Remote Web Userscript (closed Shadow DOM, GM_* closure shadowing, Safari-compatible).',
+    ...matchLines,
+    '// @run-at       document-idle',
+    '// @inject-into  content',
+    ...grants.map((g) => `// @grant        ${g}`),
+    ...safeConnects.map((h) => `// @connect      ${h}`),
+    `// @updateURL    ${safeUpdateBaseUrl}/antigravity-curated-all-in-one.meta.js`,
+    `// @downloadURL  ${safeUpdateBaseUrl}/antigravity-curated-all-in-one.user.js`,
+    '// ==/UserScript==',
+    '',
+  ];
+  return toLf(headerLines.join('\n'));
 }
 
 /**
@@ -66,13 +113,15 @@ function buildCuratedAllInOneUserscript({
   updateBaseUrl = DEFAULT_RELEASE_BASE,
   bundleName = 'Extenra — Curated All-in-One',
 } = {}) {
-  const browserProfile = toBrowserRemoteWebProfile(profile);
-  const safeConnects = normalizeConnectHosts(connectHosts);
-  const matchLines = (browserProfile.allowedOrigins || []).map((o) => `// @match        ${o}/*`);
-  const grants = ['GM_getValue', 'GM_setValue', 'GM_deleteValue'];
-  if (safeConnects.length > 0) grants.push('GM_xmlhttpRequest');
+  const header = buildCuratedAllInOneMetaHeader({
+    profile,
+    connectHosts,
+    version,
+    updateBaseUrl,
+    bundleName,
+  });
 
-  // SEC-02: GM_* & unsafeWindow closure shadowing + global masking are enforced centrally by
+  // GM_* & unsafeWindow closure shadowing and global masking are enforced centrally by
   // buildRemoteRuntimeBundleSource (serializePackedAddonLiteral + captureAndMaskGm).
   const runtimeSource = buildRemoteRuntimeBundleSource({
     profile,
@@ -80,29 +129,16 @@ function buildCuratedAllInOneUserscript({
     drawerShadowMode: 'closed',
   });
 
-  const headerLines = [
-    '// ==UserScript==',
-    `// @name         ${bundleName}`,
-    '// @namespace    https://github.com/jaeseongs95/extenra',
-    `// @version      ${version}`,
-    '// @description  Official Curated All-in-One Remote Web Userscript (closed Shadow DOM, GM_* closure shadowing, Safari-compatible).',
-    ...matchLines,
-    '// @run-at       document-idle',
-    '// @inject-into  content',
-    ...grants.map((g) => `// @grant        ${g}`),
-    ...safeConnects.map((h) => `// @connect      ${h}`),
-    `// @updateURL    ${updateBaseUrl}/antigravity-curated-all-in-one.meta.js`,
-    `// @downloadURL  ${updateBaseUrl}/antigravity-curated-all-in-one.user.js`,
-    '// ==/UserScript==',
-    '',
-  ];
-
-  // BLK-05: Append auto-boot snippet so installing the Curated All-in-One bundle boots automatically,
+  // Append auto-boot snippet so installing the Curated All-in-One bundle boots automatically,
   // and verify the complete output with the Acorn AST security gate.
-  const out = toLf(headerLines.join('\n') + runtimeSource + buildAutoBootSnippet());
+  const out = toLf(header + runtimeSource + buildAutoBootSnippet());
   const astRes = verifyRemoteBundleAst(out);
   if (!astRes.ok) {
     throw new Error(`CURATED_BUNDLE_AST_VIOLATIONS:${JSON.stringify(astRes.violations)}`);
+  }
+  const hygieneViolations = scanPublicHygiene(out, 'antigravity-curated-all-in-one.user.js');
+  if (hygieneViolations.length > 0) {
+    throw new Error(`CURATED_BUNDLE_PUBLIC_HYGIENE_VIOLATIONS:${JSON.stringify(hygieneViolations)}`);
   }
   return out;
 }
@@ -118,11 +154,15 @@ function buildHubFiles({
   releaseBaseUrl = DEFAULT_RELEASE_BASE,
   hostLibSha256 = null,
 } = {}) {
-  const hostLibUrl = hostLibSha256
-    ? `${releaseBaseUrl}/antigravity-remote-host.lib.js#sha256=${hostLibSha256}`
-    : `${releaseBaseUrl}/antigravity-remote-host.lib.js`;
+  const resolvedHostLibSha256 =
+    typeof hostLibSha256 === 'string' && hostLibSha256.trim()
+      ? hostLibSha256.trim()
+      : sha256Hex(buildHostLibrarySource());
+  const hostLibUrl = `${releaseBaseUrl}/antigravity-remote-host.lib.js#sha256=${resolvedHostLibSha256}`;
   const curatedUrl = `${releaseBaseUrl}/antigravity-curated-all-in-one.user.js`;
   const hostOnlyUrl = `${releaseBaseUrl}/antigravity-remote-host.user.js`;
+  const desktopInstallCmd = 'node bin/antigravity-addon-host.js --install';
+  const desktopReconcileCmd = 'node bin/antigravity-addon-host.js --reconcile --handoff --relaunch';
 
   const manifest = {
     schemaVersion: 1,
@@ -143,7 +183,7 @@ function buildHubFiles({
         id: 'modular-host-lib',
         title: 'Modular @require Host Library (SRI-Pinned)',
         url: hostLibUrl,
-        hostLibSha256: hostLibSha256 || null,
+        hostLibSha256: resolvedHostLibSha256,
         requiresExternalSri: true,
         safariSupported: false,
       },
@@ -154,8 +194,8 @@ function buildHubFiles({
         safariSupported: true,
       },
       desktopCli: {
-        installCommand: 'npx extenra --install',
-        reconcileCommand: 'npx extenra --reconcile --handoff --relaunch',
+        installCommand: desktopInstallCmd,
+        reconcileCommand: desktopReconcileCmd,
       },
     },
   };
@@ -186,13 +226,14 @@ function buildHubFiles({
         --border: rgba(15, 23, 42, 0.14);
         --text: #0f172a;
         --muted: #475569;
-        --accent: #0284c7;
+        --accent: #0369a1;
         --accent-fg: #ffffff;
         --warn-bg: rgba(217, 119, 6, 0.12);
         --warn-fg: #b45309;
       }
     }
     * { box-sizing: border-box; }
+    [hidden], .card[hidden], .notice[hidden] { display: none !important; }
     body {
       margin: 0;
       padding: 32px 20px;
@@ -230,7 +271,6 @@ function buildHubFiles({
       color: var(--warn-fg);
       font-size: 13px;
     }
-    .notice[hidden] { display: none; }
     .actions { display: flex; flex-wrap: wrap; gap: 10px; }
     a.btn, button.btn {
       display: inline-flex;
@@ -296,9 +336,9 @@ function buildHubFiles({
 
     <section class="card" id="hub-desktop">
       <h2>3. Native Desktop App (Windows / macOS / Linux)</h2>
-      <p>Install or recover the native Desktop host after an app auto-update without losing addons or trust pins.</p>
-      <pre><code>npx extenra --install
-npx extenra --reconcile --handoff --relaunch</code></pre>
+      <p>Install or recover the native Desktop host after an app auto-update without losing addons or trust pins (run from the cloned Extenra repository).</p>
+      <pre><code>${desktopInstallCmd}
+${desktopReconcileCmd}</code></pre>
     </section>
   </main>
   <script src="./hub.js" defer></script>
@@ -309,18 +349,18 @@ npx extenra --reconcile --handoff --relaunch</code></pre>
   const hubJs = `'use strict';
 (function initAddonHub() {
   function detectBrowserEnv(ua) {
-    var s = String(ua || '');
-    var isSafari = /Safari\\//i.test(s) && !/Chrome\\/|Chromium\\/|Edg\\/|Firefox\\/|OPR\\//i.test(s);
-    var isMobile = /iPhone|iPad|iPod|Android/i.test(s);
-    return { isSafari: isSafari, isMobile: isMobile };
+    const s = String(ua || '');
+    const isSafari = /Safari\\//i.test(s) && !/Chrome\\/|Chromium\\/|Edg\\/|Firefox\\/|OPR\\//i.test(s);
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(s);
+    return { isSafari, isMobile };
   }
 
   function applyHubRouting(doc, nav) {
-    var env = detectBrowserEnv(nav && nav.userAgent);
-    var badge = doc.getElementById('hub-env-badge');
-    var safariNotice = doc.getElementById('hub-safari-notice');
-    var modularSection = doc.getElementById('hub-remote-modular');
-    var modularBtn = doc.getElementById('btn-modular-lib');
+    const env = detectBrowserEnv(nav && nav.userAgent);
+    const badge = doc.getElementById('hub-env-badge');
+    const safariNotice = doc.getElementById('hub-safari-notice');
+    const modularSection = doc.getElementById('hub-remote-modular');
+    const modularBtn = doc.getElementById('btn-modular-lib');
 
     if (badge) {
       badge.textContent = env.isSafari
@@ -331,8 +371,16 @@ npx extenra --reconcile --handoff --relaunch</code></pre>
     }
     if (env.isSafari) {
       if (safariNotice) safariNotice.removeAttribute('hidden');
-      if (modularSection) modularSection.setAttribute('hidden', 'true');
-      if (modularBtn) modularBtn.setAttribute('aria-disabled', 'true');
+      if (modularSection) {
+        modularSection.setAttribute('hidden', '');
+        modularSection.setAttribute('aria-hidden', 'true');
+      }
+      if (modularBtn) {
+        modularBtn.setAttribute('aria-disabled', 'true');
+        modularBtn.setAttribute('aria-hidden', 'true');
+        modularBtn.setAttribute('tabindex', '-1');
+        if (typeof modularBtn.removeAttribute === 'function') modularBtn.removeAttribute('href');
+      }
     }
     return env;
   }
@@ -341,7 +389,7 @@ npx extenra --reconcile --handoff --relaunch</code></pre>
     applyHubRouting(document, navigator);
   }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { detectBrowserEnv: detectBrowserEnv, applyHubRouting: applyHubRouting };
+    module.exports = { detectBrowserEnv, applyHubRouting };
   }
 })();
 `;
@@ -372,6 +420,15 @@ function buildHubToDir(targetDir = DEFAULT_HUB_DIR, opts = {}) {
 function main() {
   const checkOnly = process.argv.includes('--check');
   const files = buildHubFiles();
+  const hygieneViolations = [];
+  for (const [rel, content] of Object.entries(files)) {
+    hygieneViolations.push(...scanPublicHygiene(content, `docs/hub/${rel}`));
+  }
+  if (hygieneViolations.length > 0) {
+    process.stderr.write(`HUB_PUBLIC_HYGIENE_VIOLATIONS:\n${JSON.stringify(hygieneViolations)}\n`);
+    process.exitCode = 1;
+    return;
+  }
   if (checkOnly) {
     const diffs = [];
     for (const [rel, expected] of Object.entries(files)) {
@@ -411,6 +468,7 @@ if (require.main === module) {
 
 module.exports = {
   DEFAULT_HUB_DIR,
+  buildCuratedAllInOneMetaHeader,
   buildCuratedAllInOneUserscript,
   buildHubFiles,
   buildHubToDir,

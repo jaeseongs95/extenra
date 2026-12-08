@@ -2,6 +2,271 @@
 // Auto-generated @extenra/sdk standalone port-allocation-policy bundle (zero external dependencies).
 (function() {
   const __mods = {
+  "./domain-enums.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Pure vendor- & runtime-neutral frozen domain enumerations (Single Source of Truth).
+ *
+ * ZERO Node.js built-in imports, ZERO external dependencies, ZERO vendor literals.
+ * All enumerations are deeply frozen at module load time for safe use across Main,
+ * Isolated World 998, Remote Web, SDK, and build tooling.
+ */
+
+const _ObjectFreeze = Object.freeze;
+const _ObjectCreate = Object.create;
+const _ObjectKeys = Object.keys;
+
+/**
+ * Creates a null-prototype deeply frozen enum dictionary from a literal map.
+ *
+ * @template {Record<string, string>} T
+ * @param {T} entries
+ * @returns {Readonly<T>}
+ */
+function freezeEnum(entries) {
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    out[k] = entries[k];
+  }
+  return _ObjectFreeze(out);
+}
+
+const TRUST_LEVELS = freezeEnum({
+  RESTRICTED: 'restricted',
+  TRUSTED: 'trusted',
+});
+
+const CAPABILITIES = freezeEnum({
+  RENDERER: 'renderer',
+  MAIN_HOOK: 'mainHook',
+});
+
+const HOST_SURFACES = freezeEnum({
+  DESKTOP: 'desktop',
+  REMOTE_WEB: 'remote-web',
+});
+
+const ACCESS_MODES = freezeEnum({
+  READ_ONLY: 'ro',
+  READ_WRITE: 'rw',
+});
+
+const SLOT_KINDS = freezeEnum({
+  TITLE_BAR: 'title-bar',
+  SIDEBAR: 'sidebar',
+  OVERVIEW_PANE: 'overview-pane',
+  STATUS_BAR: 'status-bar',
+  COMPOSER_TOOLBAR: 'composer-toolbar',
+  SETTINGS_PANE: 'settings-pane',
+  PAGE_SECTION: 'page-section',
+  AUX_PANE: 'aux-pane',
+  MODAL: 'modal',
+  OVERLAY: 'overlay',
+  THEME: 'theme',
+  DOCUMENT_TRANSFORM: 'document-transform',
+  CUSTOM: 'custom',
+});
+
+const SLOT_SCOPES = freezeEnum({
+  ADDON_OWNED: 'addon-owned-slot',
+  NATIVE_HOST_ONLY: 'native-host-only',
+});
+
+const DIAGNOSTIC_CATEGORY = freezeEnum({
+  AUTH: 'auth',
+  NETWORK: 'network',
+  TIMEOUT: 'timeout',
+  VALIDATION: 'validation',
+  PERMISSION: 'permission',
+  CONFLICT: 'conflict',
+  FILESYSTEM: 'filesystem',
+  UNAVAILABLE: 'unavailable',
+  RATE_LIMIT: 'rate_limit',
+  INTERNAL: 'internal',
+});
+
+const UI_NODE_TYPE = freezeEnum({
+  STACK: 'stack',
+  ROW: 'row',
+  SECTION: 'section',
+  HEADING: 'heading',
+  TEXT: 'text',
+  BADGE: 'badge',
+  DIVIDER: 'divider',
+  ALERT: 'alert',
+  BUTTON: 'button',
+  TOGGLE: 'toggle',
+  INPUT: 'input',
+  TEXTAREA: 'textarea',
+  SELECT: 'select',
+  SEGMENTED: 'segmented',
+  TABS: 'tabs',
+  SLIDER: 'slider',
+  PROGRESS: 'progress',
+  LIST: 'list',
+});
+
+const STYLE_SCOPES = freezeEnum({
+  OWNER: 'owner',
+  GLOBAL: 'global',
+});
+
+const DIALOG_MODES = freezeEnum({
+  CONFIRM: 'confirm',
+  PROMPT: 'prompt',
+});
+
+const UI_BUTTON_VARIANTS = freezeEnum({
+  DEFAULT: 'default',
+  PRIMARY: 'primary',
+  SECONDARY: 'secondary',
+  DANGER: 'danger',
+  WARNING: 'warning',
+  GHOST: 'ghost',
+});
+
+const THEME_MODES = freezeEnum({
+  DARK: 'dark',
+  LIGHT: 'light',
+});
+
+const PLACEMENT_ZONES = freezeEnum({
+  SHEET: 'sheet',
+  ANCHOR: 'anchor',
+  CORNER: 'corner',
+  DRAWER: 'drawer',
+  SURFACE_CENTER: 'surface-center',
+});
+
+const PLACEMENT_SIDES = freezeEnum({
+  TOP: 'top',
+  BOTTOM: 'bottom',
+  LEFT: 'left',
+  RIGHT: 'right',
+});
+
+const REMOTE_DOCK_MODES = freezeEnum({
+  DRAWER: 'drawer',
+  PINNED: 'pinned',
+});
+
+const REMOTE_ADDON_STATUSES = freezeEnum({
+  ACTIVE: 'active',
+  FAILED: 'failed',
+});
+
+const CONFIG_SCOPE_KINDS = freezeEnum({
+  FILE: 'file',
+  PLUGIN_FILES: 'plugin-files',
+});
+
+const CONFIG_SNAPSHOT_STATUSES = freezeEnum({
+  OK: 'ok',
+  MISSING: 'missing',
+  CORRUPT: 'corrupt',
+  ERROR: 'error',
+});
+
+const CONFIG_ACTION_KINDS = freezeEnum({
+  STATE_MAP: 'state-map',
+  OAUTH_START: 'oauth-start',
+  OAUTH_COMPLETE: 'oauth-complete',
+  OAUTH_DISCONNECT: 'oauth-disconnect',
+  SERVER_REFRESH: 'server-refresh',
+});
+
+const UPDATE_CHANNELS = freezeEnum({
+  STABLE: 'stable',
+  PRERELEASE: 'prerelease',
+});
+
+const ASSET_VERIFICATION_TIERS = freezeEnum({
+  ED25519_SIGNED: 'ed25519-signed',
+  RELEASE_CHECKSUM_VERIFIED: 'release-checksum-verified',
+  RELEASE_DIGEST_VERIFIED: 'release-digest-verified',
+  TRUSTED_RELEASE_TAG: 'trusted-release-tag',
+  BRANCH_TARBALL: 'branch-tarball',
+});
+
+const LOCK_ERROR_CODES = freezeEnum({
+  PATH_MISSING: 'ERR_LOCK_PATH_MISSING',
+  SYMLINK_REJECTED: 'ERR_LOCK_SYMLINK_REJECTED',
+  LOCK_BUSY: 'LOCK_BUSY',
+  FS_ERROR: 'ERR_LOCK_FS_ERROR',
+});
+
+const CORE_ERROR_CODES = freezeEnum({
+  MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
+  UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
+  NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
+  NET_URL_TOO_LONG: 'ERR_NET_URL_TOO_LONG',
+  NET_HTTPS_REQUIRED: 'ERR_NET_HTTPS_REQUIRED',
+  NET_INVALID_URL: 'ERR_NET_INVALID_URL',
+  NET_URL_SYNTAX_FORBIDDEN: 'ERR_NET_URL_SYNTAX_FORBIDDEN',
+  NET_URL_FRAGMENT_FORBIDDEN: 'ERR_NET_URL_FRAGMENT_FORBIDDEN',
+  NET_URL_MATRIX_FORBIDDEN: 'ERR_NET_URL_MATRIX_FORBIDDEN',
+  NET_HOST_FORBIDDEN: 'ERR_NET_HOST_FORBIDDEN',
+  NET_HOST_NOT_ALLOWED: 'ERR_NET_HOST_NOT_ALLOWED',
+  NET_METHOD_FORBIDDEN: 'ERR_NET_METHOD_FORBIDDEN',
+  NET_LOOPBACK_PORT_NOT_ALLOWED: 'ERR_NET_LOOPBACK_PORT_NOT_ALLOWED',
+  NET_LOOPBACK_NOT_SUPPORTED: 'ERR_NET_LOOPBACK_NOT_SUPPORTED',
+  NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
+  NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
+  NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
+  RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
+  RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
+  FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
+  FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
+  FS_NO_SPACE: 'ERR_FS_NO_SPACE',
+  FS_TOO_MANY_OPEN_FILES: 'ERR_FS_TOO_MANY_OPEN_FILES',
+  UNKNOWN: 'ERR_UNKNOWN',
+});
+
+const RECONCILE_STATUSES = freezeEnum({
+  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
+  DIAG_MISSING: 'DIAG_MISSING',
+  NO_TARGET: 'NO_ASAR',
+  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
+  ALREADY_PATCHED: 'ALREADY_PATCHED',
+  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
+  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
+  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
+  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
+});
+
+module.exports = _ObjectFreeze({
+  TRUST_LEVELS,
+  CAPABILITIES,
+  HOST_SURFACES,
+  ACCESS_MODES,
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  DIAGNOSTIC_CATEGORY,
+  UI_NODE_TYPE,
+  STYLE_SCOPES,
+  DIALOG_MODES,
+  UI_BUTTON_VARIANTS,
+  THEME_MODES,
+  PLACEMENT_ZONES,
+  PLACEMENT_SIDES,
+  REMOTE_DOCK_MODES,
+  REMOTE_ADDON_STATUSES,
+  CONFIG_SCOPE_KINDS,
+  CONFIG_SNAPSHOT_STATUSES,
+  CONFIG_ACTION_KINDS,
+  UPDATE_CHANNELS,
+  ASSET_VERIFICATION_TIERS,
+  LOCK_ERROR_CODES,
+  CORE_ERROR_CODES,
+  RECONCILE_STATUSES,
+});
+
+  },
   "./net-policy.js": function(module, exports, require) {
 'use strict';
 
@@ -25,9 +290,13 @@
  *    - Strictly omitted / denied on Remote Web.
  */
 
+const { TRUST_LEVELS, CORE_ERROR_CODES } = require('./domain-enums');
+
 // Capture JS & WHATWG URL primordials at module load so shared World 998 prototype/global tampering
 // cannot bypass httpsHosts/secretHeaders policy gates, and browsers without URL.parse remain supported.
 const _URL = typeof URL === 'function' ? URL : null;
+const _Headers = typeof Headers === 'function' ? Headers : null;
+const _HeadersForEach = _Headers ? Function.prototype.call.bind(_Headers.prototype.forEach) : null;
 const _urlGetters = _URL
   ? {
       href: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'href').get),
@@ -65,9 +334,10 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 
 const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
+const IPV4_OCTET_RE = /^\d{1,3}$/;
+const IPV6_GROUP_RE = /^[0-9a-f]{1,4}$/;
 
 const MAX_FQDN_LENGTH = 253;
 const MAX_URL_LENGTH = 8192;
@@ -125,69 +395,74 @@ function validateRawUrlSyntax(rawUrl, options) {
   const allowBackslash =
     options && typeof options === 'object' && _ObjectHasOwn(options, 'allowBackslash') ? options.allowBackslash === true : false;
   if (typeof rawUrl !== 'string') {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   if (rawUrl.length > MAX_URL_LENGTH) {
-    return { ok: false, reason: 'ERR_NET_URL_TOO_LONG' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_TOO_LONG };
   }
   for (let i = 0; i < rawUrl.length; i += 1) {
     const code = _StringCharCodeAt(rawUrl, i);
     if (code <= 0x1f || code === 0x7f) {
-      return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
     }
   }
   const trimmed = _StringTrim(rawUrl);
   if (!trimmed) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
-  if (_RegExpTest(FORBIDDEN_URL_BIDI_ZW_RE, trimmed)) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  if (_RegExpExec(FORBIDDEN_URL_BIDI_ZW_RE, trimmed) !== null) {
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   if (!allowBackslash && _StringIndexOf(trimmed, '\\') !== -1) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   const hashIdx = _StringIndexOf(trimmed, '#');
   if (!allowFragment && hashIdx !== -1) {
-    return { ok: false, reason: 'ERR_NET_URL_FRAGMENT_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_FRAGMENT_FORBIDDEN };
   }
   const schemeEnd = _StringIndexOf(trimmed, '://');
   if (schemeEnd <= 0) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   const rawScheme = _StringSlice(trimmed, 0, schemeEnd);
-  if (!_RegExpTest(STRICT_URL_SCHEME_RE, rawScheme)) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  if (_RegExpExec(STRICT_URL_SCHEME_RE, rawScheme) === null) {
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   const authStart = schemeEnd + 3;
   if (authStart >= trimmed.length) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
-  if (_StringCharCodeAt(trimmed, authStart) === 0x2f) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  const firstAuthChar = _StringCharCodeAt(trimmed, authStart);
+  if (firstAuthChar === 0x2f || firstAuthChar === 0x5c) {
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   let authEnd = trimmed.length;
   for (let i = authStart; i < trimmed.length; i += 1) {
     const c = _StringCharCodeAt(trimmed, i);
-    if (c === 0x2f || c === 0x3f || c === 0x23) {
+    if (c === 0x2f || c === 0x5c || c === 0x3f || c === 0x23) {
       authEnd = i;
       break;
     }
   }
   const rawAuthority = _StringSlice(trimmed, authStart, authEnd);
   if (!rawAuthority) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   if (_StringIndexOf(rawAuthority, '@') !== -1) {
-    return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN };
   }
-  if (!allowMatrixParams && authEnd < trimmed.length && _StringCharCodeAt(trimmed, authEnd) === 0x2f) {
+  if (
+    !allowMatrixParams &&
+    authEnd < trimmed.length &&
+    (_StringCharCodeAt(trimmed, authEnd) === 0x2f || _StringCharCodeAt(trimmed, authEnd) === 0x5c)
+  ) {
     const queryIdx = _StringIndexOf(trimmed, '?', authEnd);
     let pathEnd = trimmed.length;
     if (queryIdx !== -1 && queryIdx < pathEnd) pathEnd = queryIdx;
     if (hashIdx !== -1 && hashIdx > authEnd && hashIdx < pathEnd) pathEnd = hashIdx;
     const rawPathname = _StringSlice(trimmed, authEnd, pathEnd);
     if (_StringIndexOf(rawPathname, ';') !== -1) {
-      return { ok: false, reason: 'ERR_NET_URL_MATRIX_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_URL_MATRIX_FORBIDDEN };
     }
   }
   return { ok: true, url: trimmed };
@@ -214,9 +489,16 @@ function parseUrlSafe(rawStr) {
   };
 }
 
+/**
+ * Normalizes a hostname string to lowercase without a trailing FQDN dot, returning `''` on invalid inputs.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
 function normalizeHostName(raw) {
   if (typeof raw !== 'string') return '';
   let s = _StringToLowerCase(_StringTrim(raw));
+  if (_StringIncludes(s, '..')) return '';
   if (_StringEndsWith(s, '.')) s = _StringSlice(s, 0, -1);
   return s;
 }
@@ -237,6 +519,13 @@ function isForbiddenHostMatch(host, forbiddenHosts = []) {
   return false;
 }
 
+/**
+ * Checks whether a hostname is a valid public HTTPS FQDN permitted by host network policy.
+ *
+ * @param {unknown} rawHost
+ * @param {{ forbiddenHosts?: string[] }} [opts]
+ * @returns {boolean}
+ */
 function isPublicFqdnHost(rawHost, opts) {
   const forbiddenHosts =
     opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'forbiddenHosts') ? opts.forbiddenHosts : [];
@@ -280,7 +569,7 @@ function parseIpv4Octets(ip) {
   if (parts.length !== 4) return null;
   const out = [];
   for (let i = 0; i < 4; i += 1) {
-    if (!_RegExpTest(/^\d{1,3}$/, parts[i])) return null;
+    if (_RegExpExec(IPV4_OCTET_RE, parts[i]) === null) return null;
     if (parts[i].length > 1 && _StringCharCodeAt(parts[i], 0) === 0x30) return null;
     const n = _Number(parts[i]);
     if (!_NumberIsInteger(n) || n < 0 || n > 255) return null;
@@ -301,6 +590,7 @@ function isPrivateOrReservedIpv4Octets(octets) {
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
   if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
   if (a === 192 && b === 0 && (octets[2] === 0 || octets[2] === 2)) return true; // IETF / TEST-NET-1
+  if (a === 192 && b === 88 && octets[2] === 99) return true; // 192.88.99.0/24 (6to4 Relay Anycast, RFC 7526)
   if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
   if (a === 198 && b === 51 && octets[2] === 100) return true; // TEST-NET-2
   if (a === 203 && b === 0 && octets[2] === 113) return true; // TEST-NET-3
@@ -339,7 +629,7 @@ function expandIpv6Groups(rawIp) {
   const left = halves[0] ? splitLiteralSafe(halves[0], ':') : [];
   const right = halves.length === 2 && halves[1] ? splitLiteralSafe(halves[1], ':') : [];
   const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
-  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  if ((halves.length === 2 && missing < 1) || (halves.length === 1 && left.length !== 8)) return null;
 
   const groups = [];
   for (let i = 0; i < left.length; i += 1) pushOwnSlot(groups, left[i]);
@@ -348,15 +638,18 @@ function expandIpv6Groups(rawIp) {
   if (groups.length !== 8) return null;
   const nums = [];
   for (let i = 0; i < 8; i += 1) {
-    if (!_RegExpTest(/^[0-9a-f]{1,4}$/, groups[i])) return null;
+    if (_RegExpExec(IPV6_GROUP_RE, groups[i]) === null) return null;
     pushOwnSlot(nums, _NumberParseInt(groups[i], 16));
   }
   return nums;
 }
 
 /**
- * Returns true if the IP address is private, loopback, link-local, IMDS, multicast,
- * reserved, IPv4-mapped private IPv6, or unparseable (fail-closed).
+ * Returns `true` if the IP address is private, loopback, link-local, IMDS, multicast,
+ * reserved, IPv4-mapped/translated IPv6, NAT64, or unparseable (fail-closed).
+ *
+ * @param {unknown} rawIp
+ * @returns {boolean}
  */
 function isPrivateOrReservedIp(rawIp) {
   if (typeof rawIp !== 'string') return true;
@@ -392,6 +685,10 @@ function isPrivateOrReservedIp(rawIp) {
   if (v6[0] === 0x2002) return true;
   // Teredo 2001:0000::/32
   if (v6[0] === 0x2001 && v6[1] === 0x0000) return true;
+  // Benchmarking 2001:2::/48 (RFC 5180)
+  if (v6[0] === 0x2001 && v6[1] === 0x0002 && v6[2] === 0x0000) return true;
+  // ORCHID 2001:10::/28 (RFC 4843) & ORCHIDv2 2001:20::/28 (RFC 7343)
+  if (v6[0] === 0x2001 && ((v6[1] & 0xfff0) === 0x0010 || (v6[1] & 0xfff0) === 0x0020)) return true;
   // Unique Local fc00::/7
   if ((v6[0] & 0xfe00) === 0xfc00) return true;
   // Link-Local fe80::/10
@@ -405,22 +702,37 @@ function isPrivateOrReservedIp(rawIp) {
   return false;
 }
 
+/**
+ * Parses a single `permissions.net.localLoopback` entry into a port or named target descriptor.
+ *
+ * @param {unknown} entry
+ * @returns {{ kind: 'port', port: number } | { kind: 'named', name: string } | null}
+ */
 function normalizeLoopbackTarget(entry) {
   if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
     return { kind: 'port', port: entry };
   }
   if (typeof entry === 'string') {
     const trimmed = _StringTrim(entry);
-    if (_RegExpTest(NAMED_LOOPBACK_TARGET_RE, trimmed)) {
+    if (_RegExpExec(NAMED_LOOPBACK_TARGET_RE, trimmed) !== null) {
       return { kind: 'named', name: trimmed };
     }
   }
   return null;
 }
 
+/**
+ * Validates and normalizes a manifest `permissions.net` policy declaration.
+ *
+ * @param {Record<string, unknown> | null | undefined} netPerm
+ * @param {{ trustLevel?: 'restricted' | 'trusted', forbiddenHosts?: string[] }} [opts]
+ * @returns {{ ok: boolean, httpsHosts?: string[], localLoopback?: Array<number | string>, userApprovedHttps?: boolean, reason?: string, errors?: string[] }}
+ */
 function validateNetPermissions(netPerm, opts) {
   const trustLevel =
-    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'trustLevel') ? opts.trustLevel : 'restricted';
+    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'trustLevel')
+      ? opts.trustLevel
+      : TRUST_LEVELS.RESTRICTED;
   const forbiddenHosts =
     opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'forbiddenHosts') ? opts.forbiddenHosts : [];
   if (netPerm === null || netPerm === undefined) {
@@ -439,12 +751,14 @@ function validateNetPermissions(netPerm, opts) {
     } else {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
-        const norm = normalizeHostName(raw);
-        if (!isPublicFqdnHost(norm, { forbiddenHosts })) {
+        if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
           pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
-        } else if (!_SetHas(seenHosts, norm)) {
-          _SetAdd(seenHosts, norm);
-          pushOwnSlot(httpsHosts, norm);
+        } else {
+          const norm = normalizeHostName(raw);
+          if (!_SetHas(seenHosts, norm)) {
+            _SetAdd(seenHosts, norm);
+            pushOwnSlot(httpsHosts, norm);
+          }
         }
       }
     }
@@ -467,10 +781,10 @@ function validateNetPermissions(netPerm, opts) {
     if (!_ArrayIsArray(rawLocalLoopback)) {
       pushOwnSlot(errors, 'permissions.net.localLoopback must be an array');
     } else {
-      if (rawLocalLoopback.length > 0 && trustLevel !== 'trusted') {
+      if (rawLocalLoopback.length > 0 && trustLevel !== TRUST_LEVELS.TRUSTED) {
         return {
           ok: false,
-          reason: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
+          reason: CORE_ERROR_CODES.RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN,
           errors: ['permissions.net.localLoopback requires trustLevel: "trusted" and Desktop host trust approval'],
         };
       }
@@ -496,10 +810,35 @@ function validateNetPermissions(netPerm, opts) {
   return { ok: true, httpsHosts, localLoopback, userApprovedHttps };
 }
 
+/**
+ * Sanitizes outbound HTTP request headers (plain object, entry tuples, or WHATWG `Headers`)
+ * into a null-prototype map, stripping forbidden headers and control-character values.
+ *
+ * @param {Headers | Array<[string, unknown]> | Record<string, unknown> | null | undefined} rawHeaders
+ * @returns {Record<string, string>}
+ */
 function sanitizeNetHeaders(rawHeaders) {
   const clean = _ObjectCreate(null);
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
-  const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
+  let entries = null;
+  if (_HeadersForEach) {
+    const headerPairs = [];
+    let isHeadersInstance = false;
+    try {
+      _HeadersForEach(rawHeaders, (val, key) => {
+        pushOwnSlot(headerPairs, [key, val]);
+      });
+      isHeadersInstance = true;
+    } catch (_notHeaders) {
+      isHeadersInstance = false;
+    }
+    if (isHeadersInstance) {
+      entries = headerPairs;
+    }
+  }
+  if (entries === null) {
+    entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
+  }
   for (let i = 0; i < entries.length; i += 1) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
@@ -551,10 +890,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   }
   const parsed = parseUrlSafe(syntaxCheck.url);
   if (!parsed) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   if (parsed.username || parsed.password) {
-    return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN };
   }
 
   const rawInit = init && typeof init === 'object' ? init : null;
@@ -567,20 +906,21 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
 
   const initHeaders = rawInit && _ObjectHasOwn(rawInit, 'headers') ? rawInit.headers : null;
   const headers = sanitizeNetHeaders(initHeaders);
-  const rawHost = normalizeHostName(parsed.hostname);
+  const rawParsedHostname = parsed.hostname;
+  const rawHost = normalizeHostName(rawParsedHostname);
   const isLoopbackHost = rawHost === 'localhost' || rawHost === '127.0.0.1' || rawHost === '[::1]' || rawHost === '::1';
 
   if (isLoopbackHost) {
     const allowLoopback = rawPolicy && _ObjectHasOwn(rawPolicy, 'allowLoopback') ? rawPolicy.allowLoopback === true : false;
     if (!allowLoopback) {
-      return { ok: false, reason: 'ERR_NET_LOOPBACK_NOT_SUPPORTED' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED };
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { ok: false, reason: 'ERR_NET_SCHEME_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_SCHEME_FORBIDDEN };
     }
     const explicitPort = parsed.port ? _Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
     if (!_NumberIsInteger(explicitPort) || explicitPort < 1024 || explicitPort > 65535) {
-      return { ok: false, reason: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_PORT_FORBIDDEN };
     }
     const allowedPorts = new _Set();
     const rawDeclared = rawPolicy && _ObjectHasOwn(rawPolicy, 'localLoopback') ? rawPolicy.localLoopback : null;
@@ -635,16 +975,16 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
 
   // Public HTTPS FQDN channel
   if (parsed.protocol !== 'https:') {
-    return { ok: false, reason: 'ERR_NET_HTTPS_REQUIRED' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_HTTPS_REQUIRED };
   }
   const port = parsed.port ? _Number(parsed.port) : 443;
   if (!_NumberIsInteger(port) || port !== 443) {
-    return { ok: false, reason: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN };
   }
   const rawForbidden = rawPolicy && _ObjectHasOwn(rawPolicy, 'forbiddenHosts') ? rawPolicy.forbiddenHosts : null;
   const forbiddenHosts = _ArrayIsArray(rawForbidden) ? rawForbidden : [];
-  if (!isPublicFqdnHost(rawHost, { forbiddenHosts })) {
-    return { ok: false, reason: `ERR_NET_HOST_FORBIDDEN:${rawHost}` };
+  if (!rawHost || !isPublicFqdnHost(rawParsedHostname, { forbiddenHosts })) {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_HOST_FORBIDDEN}:${rawHost || _StringToLowerCase(_StringTrim(_String(rawParsedHostname || '')))}` };
   }
   const allowSet = new _Set();
   const rawHttpsPolicy = rawPolicy && _ObjectHasOwn(rawPolicy, 'httpsHosts') ? rawPolicy.httpsHosts : null;
@@ -662,7 +1002,7 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     ok: true,
     channel: 'https',
     method,
-    url: `${parsed.origin}${parsed.pathname}${parsed.search}`,
+    url: `https://${rawHost}${parsed.pathname}${parsed.search}`,
     hostname: rawHost,
     port: 443,
     protocol: 'https:',
@@ -742,7 +1082,7 @@ const PORT_HEADER_LEASE_TOKEN = 'X-Addon-Host-Lease-Token';
 const FORBIDDEN_TARGET_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
 const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\..*)?$/i;
 
 /**
  * Validates whether a numeric TCP port lies within the unprivileged loopback allocation range.
@@ -793,14 +1133,21 @@ function isValidPortTargetName(name) {
 function isPortDenied(port, extraDeniedPorts = null) {
   if (!isValidPortNumber(port)) return true;
   if (RESERVED_DENY_PORT_SET.has(port)) return true;
-  if (!extraDeniedPorts) return false;
+  if (extraDeniedPorts === null || extraDeniedPorts === undefined) return false;
   if (extraDeniedPorts instanceof Set) {
     return extraDeniedPorts.has(port);
   }
   if (Array.isArray(extraDeniedPorts)) {
     return extraDeniedPorts.includes(port);
   }
-  return false;
+  if (typeof extraDeniedPorts === 'object' && typeof extraDeniedPorts[Symbol.iterator] === 'function') {
+    for (const denied of extraDeniedPorts) {
+      if (denied === port) return true;
+    }
+    return false;
+  }
+  // Fail-closed on non-iterable malformed extraDeniedPorts argument
+  return true;
 }
 
 /**
@@ -846,7 +1193,7 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
  * @returns {Readonly<Record<string, unknown>>}
  */
 function sanitizePublicLeaseView(lease) {
-  if (!lease || typeof lease !== 'object') {
+  if (!lease || typeof lease !== 'object' || !isValidPortNumber(lease.port)) {
     return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
   }
   return Object.freeze({

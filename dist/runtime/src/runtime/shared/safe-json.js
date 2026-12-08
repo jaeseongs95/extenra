@@ -1,37 +1,61 @@
 'use strict';
 
 /**
- * Iterative prototype-pollution-safe JSON parser (zero external dependencies).
+ * Iterative prototype-pollution-safe JSON parser & single-pass inline serializer (zero external dependencies).
  */
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SCAN_ARRAY_LENGTH = 131072;
+const MAX_SCAN_NODES = 262144;
+const INLINE_JSON_ESCAPE_RE = /[<>&\u2028\u2029]/g;
+const INLINE_JSON_ESCAPE_MAP = Object.freeze({
+  '<': '\\u003c',
+  '>': '\\u003e',
+  '&': '\\u0026',
+  '\u2028': '\\u2028',
+  '\u2029': '\\u2029',
+});
 
+/**
+ * Iteratively checks whether an arbitrary value graph contains any own dangerous prototype-pollution key
+ * (`__proto__`, `constructor`, `prototype`), failing closed when sparse/oversized arrays or total node
+ * budgets exceed safe bounds (`MAX_SCAN_ARRAY_LENGTH`, `MAX_SCAN_NODES`).
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
 function hasDangerousProtoKey(value) {
   if (!value || typeof value !== 'object') return false;
   const stack = [value];
   const seen = new Set();
+  let visited = 0;
   while (stack.length > 0) {
     const cur = stack.pop();
     if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
     seen.add(cur);
-    if (Array.isArray(cur)) {
-      for (let i = 0; i < cur.length; i++) {
-        const item = cur[i];
-        if (item && typeof item === 'object') stack.push(item);
-      }
-    } else {
-      const keys = Object.keys(cur);
-      for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
-        if (DANGEROUS_KEYS.has(k)) return true;
-        const v = cur[k];
-        if (v && typeof v === 'object') stack.push(v);
-      }
+    visited += 1;
+    if (visited > MAX_SCAN_NODES) return true;
+    if (Array.isArray(cur) && cur.length > MAX_SCAN_ARRAY_LENGTH) {
+      return true;
+    }
+    // Object.keys skips unallocated sparse-array holes while also catching non-index dangerous keys on arrays.
+    const keys = Object.keys(cur);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (DANGEROUS_KEYS.has(k)) return true;
+      const v = cur[k];
+      if (v && typeof v === 'object') stack.push(v);
     }
   }
   return false;
 }
 
+/**
+ * Parses raw JSON text and throws `ERR_UNSAFE_JSON_PROTO_KEY` if any dangerous prototype key is present.
+ *
+ * @param {string} rawText
+ * @returns {unknown}
+ */
 function parseSafeJson(rawText) {
   const parsed = JSON.parse(rawText);
   if (hasDangerousProtoKey(parsed)) {
@@ -40,14 +64,18 @@ function parseSafeJson(rawText) {
   return parsed;
 }
 
+/**
+ * Serializes a value into script/HTML-safe inline JSON in a single regex pass.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
 function serializeSafeInlineJson(value) {
   const raw = JSON.stringify(value === undefined ? null : value);
-  return String(raw === undefined ? 'null' : raw)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+  return String(raw === undefined ? 'null' : raw).replace(
+    INLINE_JSON_ESCAPE_RE,
+    (ch) => INLINE_JSON_ESCAPE_MAP[ch]
+  );
 }
 
 module.exports = {

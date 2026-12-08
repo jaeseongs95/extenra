@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Pre-Ready-safe Electron Preload Registrar (D-R4-2).
+ * Pre-Ready-safe Electron Preload Registrar.
  *
  * STRICT INVARIANTS:
  * - NEVER accesses `session.defaultSession` before `app.isReady()`.

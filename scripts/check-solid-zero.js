@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * SOLID #0 Zero-Vendor-Literal CI Gate (v3.0.0).
+ * SOLID #0 Zero-Vendor-Literal CI Gate (v5.0.1).
  *
  * Scans `src/core/`, `src/runtime/`, `src/cli/`, and `src/adapters/remote-web/`
  * (excluding generated files) to ensure ZERO host-vendor-specific literals,
@@ -34,7 +34,7 @@ const FORBIDDEN_PATTERNS = [
 ];
 
 // Explicit allowlist for Symbol.for / preload ID constants in src/runtime/shared/constants.js
-// (kept strictly for backwards-compatible Symbol identity across v2/v3).
+// (kept strictly for stable runtime host/preload Symbol identity).
 const ALLOWLIST_REL_PATHS = new Set(['src/runtime/shared/constants.js']);
 
 /**

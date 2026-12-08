@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * `@extenra/sdk` Real-Kernel Desktop/Remote Parity Test Host (v3.2.0).
+ * `@extenra/sdk` Real-Kernel Desktop/Remote Parity Test Host (v5.0.1).
  *
  * Boots the actual `createRendererKernel` inside a lightweight built-in DOM harness
  * so plugin authors can verify Desktop vs. Remote Web behavior, ISP namespace gating,
@@ -42,6 +42,63 @@ const { normalizeHostDiagnostic } = loadMonorepoOrDist(
 );
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const TEST_HOST_SURFACE = Object.freeze({
+  DESKTOP: 'desktop',
+  REMOTE_WEB: 'remote-web',
+});
+const TEST_HOST_ERROR = Object.freeze({
+  CONFIG_SCOPE_READ_ONLY: 'ERR_CONFIG_SCOPE_READ_ONLY',
+  CONFIG_ACTION_NOT_SUPPORTED: 'ERR_CONFIG_ACTION_NOT_SUPPORTED',
+  CONFIG_ACTION_FAILED: 'ERR_CONFIG_ACTION_FAILED',
+  CONFIG_SCOPE_NOT_FOUND: 'ERR_CONFIG_SCOPE_NOT_FOUND',
+  CONFIG_INVALID_JSON: 'ERR_CONFIG_INVALID_JSON',
+  CONFIG_MUST_BE_OBJECT: 'ERR_CONFIG_MUST_BE_OBJECT',
+  CONFIG_UNSAFE_PROTO_KEY: 'ERR_CONFIG_UNSAFE_PROTO_KEY',
+  CONFIG_CAS_CONFLICT: 'ERR_CONFIG_CAS_CONFLICT',
+  CONFIG_NO_BACKUPS_AVAILABLE: 'ERR_CONFIG_NO_BACKUPS_AVAILABLE',
+  CONFIG_BACKUP_NOT_FOUND: 'ERR_CONFIG_BACKUP_NOT_FOUND',
+  INVALID_SERVER_NAME: 'ERR_INVALID_SERVER_NAME',
+  HOST_REFRESH_REQUEST_FAILED: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
+  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
+  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SECRETS_NOT_DECLARED: 'ERR_SECRETS_NOT_DECLARED',
+  SECRETS_MAX_KEYS_EXCEEDED: 'ERR_SECRETS_MAX_KEYS_EXCEEDED',
+  SECRETS_QUOTA_EXCEEDED: 'ERR_SECRETS_QUOTA_EXCEEDED',
+  SECRETS_READ_NOT_ALLOWED: 'ERR_SECRETS_READ_NOT_ALLOWED',
+  TEST_HOST_NET_HANDLER_NOT_CONFIGURED: 'ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED',
+  REMOTE_HOST_NOT_CONNECTED: 'ERR_REMOTE_HOST_NOT_CONNECTED',
+  PORT_LEASE_NOT_FOUND: 'ERR_PORT_LEASE_NOT_FOUND',
+  PORT_MUTATION_DESKTOP_ONLY: 'ERR_PORT_MUTATION_DESKTOP_ONLY',
+  PORT_ALLOC_TRUSTED_REQUIRED: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED',
+  ALREADY_UP_TO_DATE: 'ERR_ALREADY_UP_TO_DATE',
+  UPDATE_CHECK_FAILED: 'ERR_UPDATE_CHECK_FAILED',
+});
+
+function hasDangerousProtoKeyInValue(value) {
+  const stack = [value];
+  const seen = new Set();
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    if (Array.isArray(cur)) {
+      for (let i = 0; i < cur.length; i += 1) {
+        stack.push(cur[i]);
+      }
+      continue;
+    }
+    const keys = Object.keys(cur);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (DANGEROUS_PROTO_KEYS.has(k)) return true;
+      stack.push(cur[k]);
+    }
+  }
+  return false;
+}
 
 function withTestDiagnostic(res) {
   if (!res || typeof res !== 'object') return res;
@@ -97,12 +154,12 @@ async function handleDefaultRefreshServerAction({
       serverName: '',
       hostRefreshed: false,
       hostRefreshReason: null,
-      reason: 'ERR_CONFIG_SCOPE_READ_ONLY',
+      reason: TEST_HOST_ERROR.CONFIG_SCOPE_READ_ONLY,
     });
   }
   const rec = scopeStore.get(scopeId);
   if (rec && Array.isArray(rec.actions) && !rec.actions.includes(actionId)) {
-    return withTestDiagnostic({ ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' });
+    return withTestDiagnostic({ ok: false, scopeId, actionId, reason: TEST_HOST_ERROR.CONFIG_ACTION_NOT_SUPPORTED });
   }
   const serverName = normalizeTestServerName(payload);
   if (!serverName) {
@@ -113,17 +170,17 @@ async function handleDefaultRefreshServerAction({
       serverName: '',
       hostRefreshed: false,
       hostRefreshReason: null,
-      reason: 'ERR_INVALID_SERVER_NAME',
+      reason: TEST_HOST_ERROR.INVALID_SERVER_NAME,
     });
   }
   if (typeof onConfigScopeRefresh === 'function') {
     const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh-server', serverName });
     const ok = Boolean(rr && rr.hostRefreshed === true);
-    const reason = ok ? null : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
+    const reason = ok ? null : ((rr && rr.hostRefreshReason) || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED);
     return withTestDiagnostic({ ok, scopeId, actionId, serverName, hostRefreshed: ok, hostRefreshReason: reason, reason });
   }
   if (rec && rec.hostRefreshed === false) {
-    const reason = rec.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    const reason = rec.hostRefreshReason || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED;
     return withTestDiagnostic({ ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: reason, reason });
   }
   return { ok: true, scopeId, actionId, serverName, hostRefreshed: true, hostRefreshReason: null, reason: null };
@@ -405,8 +462,8 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
  * @returns {import('../index').TestHostHandle}
  */
 function createTestHost({
-  surface = 'desktop',
-  hostVersion = '5.0.0',
+  surface = TEST_HOST_SURFACE.DESKTOP,
+  hostVersion = '5.0.1',
   viewport = { width: 1280, height: 800 },
   locale = 'en',
   themeMode = 'dark',
@@ -425,8 +482,9 @@ function createTestHost({
   updateState = {},
   onPluginUpdateRequest = null,
 } = {}) {
-  const effectiveSurface = surface === 'remote-web' ? 'remote-web' : 'desktop';
-  const hasLiveRemoteBridge = effectiveSurface === 'remote-web' && remoteBridgeConnected === true;
+  const effectiveSurface =
+    surface === TEST_HOST_SURFACE.REMOTE_WEB ? TEST_HOST_SURFACE.REMOTE_WEB : TEST_HOST_SURFACE.DESKTOP;
+  const hasLiveRemoteBridge = effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB && remoteBridgeConnected === true;
   const { doc, win } = createMockDocumentAndWindow({ viewport, locale, themeMode });
   const kernel = createRendererKernel(doc, win);
   const hostToken = 'sdk-test-host-token-0123456789abcdef';
@@ -481,7 +539,11 @@ function createTestHost({
   }
   const abortedNetRequests = new Set();
   const defaultPersistence =
-    effectiveSurface === 'remote-web' ? (hasLiveRemoteBridge ? 'remote-bridge' : 'session-memory') : 'os-encrypted';
+    effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB
+      ? hasLiveRemoteBridge
+        ? 'remote-bridge'
+        : 'session-memory'
+      : 'os-encrypted';
 
   function getSecretBucket(pid, create = false) {
     let b = secretsStore.get(pid);
@@ -494,7 +556,7 @@ function createTestHost({
 
   const hostBridge = {
     docGenId: 1,
-    profileId: effectiveSurface === 'remote-web' ? 'sdk-test-remote-web' : 'sdk-test-desktop',
+    profileId: effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB ? 'sdk-test-remote-web' : 'sdk-test-desktop',
     setPortalClaim: () => ({ ok: true }),
     saveSettings: (pid, rawJson) => {
       let parsed;
@@ -503,26 +565,26 @@ function createTestHost({
       } catch (_parseErr) {
         return Promise.resolve({
           ok: false,
-          reason: 'ERR_SETTINGS_INVALID_JSON',
+          reason: TEST_HOST_ERROR.SETTINGS_INVALID_JSON,
           snapshot: null,
-          diagnostic: normalizeHostDiagnostic({ code: 'ERR_SETTINGS_INVALID_JSON' }),
+          diagnostic: normalizeHostDiagnostic({ code: TEST_HOST_ERROR.SETTINGS_INVALID_JSON }),
         });
       }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return Promise.resolve({
           ok: false,
-          reason: 'ERR_SETTINGS_MUST_BE_OBJECT',
+          reason: TEST_HOST_ERROR.SETTINGS_MUST_BE_OBJECT,
           snapshot: null,
-          diagnostic: normalizeHostDiagnostic({ code: 'ERR_SETTINGS_MUST_BE_OBJECT' }),
+          diagnostic: normalizeHostDiagnostic({ code: TEST_HOST_ERROR.SETTINGS_MUST_BE_OBJECT }),
         });
       }
       const binding = settingsBindings.get(pid);
       if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(parsed).found) {
         return Promise.resolve({
           ok: false,
-          reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+          reason: TEST_HOST_ERROR.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
           snapshot: null,
-          diagnostic: normalizeHostDiagnostic({ code: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN' }),
+          diagnostic: normalizeHostDiagnostic({ code: TEST_HOST_ERROR.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN }),
         });
       }
       const snapshot = { status: 'ok', data: parsed };
@@ -536,14 +598,61 @@ function createTestHost({
       const rec = scopeStore.get(scopeId);
       if (!rec) {
         return Promise.resolve(
-          withTestDiagnostic({ ok: false, scopeId, status: 'missing', data: null, reason: 'ERR_CONFIG_SCOPE_NOT_FOUND' })
+          withTestDiagnostic({
+            ok: false,
+            scopeId,
+            status: 'missing',
+            data: null,
+            reason: TEST_HOST_ERROR.CONFIG_SCOPE_NOT_FOUND,
+          })
         );
       }
       return Promise.resolve({ ok: true, scopeId, status: 'ok', data: rec.data, sha256: rec.sha256 || 'mock-sha' });
     },
-    writeConfigScope: async (pid, scopeId, rawJson) => {
-      const data = JSON.parse(rawJson);
+    writeConfigScope: async (pid, scopeId, rawJson, opts = {}) => {
+      const accessMap = pluginConfigScopeAccess.get(pid);
+      if (!accessMap || accessMap.get(scopeId) !== 'rw') {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          reason: TEST_HOST_ERROR.CONFIG_SCOPE_READ_ONLY,
+        });
+      }
+      let data;
+      try {
+        data = JSON.parse(rawJson);
+      } catch (_parseErr) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          reason: TEST_HOST_ERROR.CONFIG_INVALID_JSON,
+        });
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          reason: TEST_HOST_ERROR.CONFIG_MUST_BE_OBJECT,
+        });
+      }
+      if (hasDangerousProtoKeyInValue(data)) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          reason: TEST_HOST_ERROR.CONFIG_UNSAFE_PROTO_KEY,
+        });
+      }
       const prev = scopeStore.get(scopeId);
+      const currentSha = (prev && prev.sha256) || 'mock-sha';
+      const expectedSha = opts && typeof opts.expectedSha256 === 'string' ? opts.expectedSha256.trim() : '';
+      if (expectedSha && expectedSha !== currentSha) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          currentSha256: currentSha,
+          reason: TEST_HOST_ERROR.CONFIG_CAS_CONFLICT,
+        });
+      }
       let backupFileName = null;
       if (prev && prev.data !== undefined) {
         const list = backupStore.get(scopeId) || [];
@@ -565,7 +674,9 @@ function createTestHost({
           return withTestDiagnostic({
             ...baseRes,
             hostRefreshed: rr.hostRefreshed,
-            hostRefreshReason: rr.hostRefreshed ? null : (rr.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED'),
+            hostRefreshReason: rr.hostRefreshed
+              ? null
+              : rr.hostRefreshReason || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED,
           });
         }
         return baseRes;
@@ -574,7 +685,9 @@ function createTestHost({
         return withTestDiagnostic({
           ...baseRes,
           hostRefreshed: prev.hostRefreshed,
-          hostRefreshReason: prev.hostRefreshed ? null : (prev.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED'),
+          hostRefreshReason: prev.hostRefreshed
+            ? null
+            : prev.hostRefreshReason || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED,
         });
       }
       return baseRes;
@@ -589,11 +702,20 @@ function createTestHost({
       };
     },
     restoreConfigBackup: async (pid, scopeId, opts = {}) => {
+      const accessMap = pluginConfigScopeAccess.get(pid);
+      if (!accessMap || accessMap.get(scopeId) !== 'rw') {
+        return withTestDiagnostic({
+          ok: false,
+          reason: TEST_HOST_ERROR.CONFIG_SCOPE_READ_ONLY,
+          currentSha256: null,
+          snapshot: null,
+        });
+      }
       const list = backupStore.get(scopeId) || [];
       if (list.length === 0) {
         return withTestDiagnostic({
           ok: false,
-          reason: 'ERR_CONFIG_NO_BACKUPS_AVAILABLE',
+          reason: TEST_HOST_ERROR.CONFIG_NO_BACKUPS_AVAILABLE,
           currentSha256: null,
           snapshot: null,
         });
@@ -605,12 +727,15 @@ function createTestHost({
       if (!chosen) {
         return withTestDiagnostic({
           ok: false,
-          reason: 'ERR_CONFIG_BACKUP_NOT_FOUND',
+          reason: TEST_HOST_ERROR.CONFIG_BACKUP_NOT_FOUND,
           currentSha256: null,
           snapshot: null,
         });
       }
-      const writeRes = await hostBridge.writeConfigScope(pid, scopeId, JSON.stringify(chosen.data));
+      const writeRes = await hostBridge.writeConfigScope(pid, scopeId, JSON.stringify(chosen.data), {
+        expectedSha256: opts && typeof opts.expectedSha256 === 'string' ? opts.expectedSha256 : null,
+      });
+      if (!writeRes || !writeRes.ok) return writeRes;
       return { ...writeRes, restoredFrom: chosen.fileName };
     },
     writeClipboardText: (text) =>
@@ -629,12 +754,12 @@ function createTestHost({
       if (typeof onConfigScopeRefresh === 'function') {
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh' });
         const ok = Boolean(rr && rr.hostRefreshed === true);
-        const reason = ok ? null : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
+        const reason = ok ? null : ((rr && rr.hostRefreshReason) || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED);
         return withTestDiagnostic({ ok, scopeId, hostRefreshed: ok, hostRefreshReason: reason, reason });
       }
       const rec = scopeStore.get(scopeId);
       if (rec && rec.hostRefreshed === false) {
-        const reason = rec.hostRefreshReason || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+        const reason = rec.hostRefreshReason || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED;
         return withTestDiagnostic({ ok: false, scopeId, hostRefreshed: false, hostRefreshReason: reason, reason });
       }
       return { ok: true, scopeId, hostRefreshed: true, hostRefreshReason: null, reason: null };
@@ -645,7 +770,7 @@ function createTestHost({
         if (res && typeof res === 'object') {
           return withTestDiagnostic({ scopeId, actionId, ...res });
         }
-        return withTestDiagnostic({ ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_FAILED' });
+        return withTestDiagnostic({ ok: false, scopeId, actionId, reason: TEST_HOST_ERROR.CONFIG_ACTION_FAILED });
       }
       if (actionId === 'get-states') {
         return { ok: true, scopeId, actionId, isLoading: false, servers: {}, reason: null };
@@ -661,7 +786,7 @@ function createTestHost({
           scopeStore,
         });
       }
-      return withTestDiagnostic({ ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' });
+      return withTestDiagnostic({ ok: false, scopeId, actionId, reason: TEST_HOST_ERROR.CONFIG_ACTION_NOT_SUPPORTED });
     },
     ...(hasLiveRemoteBridge
       ? {
@@ -679,21 +804,30 @@ function createTestHost({
       : {}),
     secretsSet: (pid, key, value) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, reason: TEST_HOST_ERROR.SECRETS_NOT_DECLARED }));
       const kc = validateSecretKey(key);
       if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, reason: kc.reason }));
       const vc = validateSecretValue(value);
       if (!vc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, reason: vc.reason }));
       const bucket = getSecretBucket(pid, true);
       if (!bucket.has(kc.key) && bucket.size >= binding.maxKeys) {
-        return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_SECRETS_MAX_KEYS_EXCEEDED' }));
+        return Promise.resolve(withTestDiagnostic({ ok: false, reason: TEST_HOST_ERROR.SECRETS_MAX_KEYS_EXCEEDED }));
+      }
+      let projectedBytes =
+        typeof vc.byteLength === 'number' ? vc.byteLength : Buffer.byteLength(vc.value, 'utf8');
+      for (const [existingKey, existingVal] of bucket.entries()) {
+        if (existingKey === kc.key) continue;
+        projectedBytes += Buffer.byteLength(String(existingVal), 'utf8');
+      }
+      if (projectedBytes > binding.maxBytes) {
+        return Promise.resolve(withTestDiagnostic({ ok: false, reason: TEST_HOST_ERROR.SECRETS_QUOTA_EXCEEDED }));
       }
       bucket.set(kc.key, vc.value);
       return Promise.resolve({ ok: true, key: kc.key, persistence: defaultPersistence, updatedAt: new Date().toISOString(), reason: null });
     },
     secretsHas: (pid, key) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, reason: TEST_HOST_ERROR.SECRETS_NOT_DECLARED }));
       const kc = validateSecretKey(key);
       if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, reason: kc.reason }));
       const bucket = getSecretBucket(pid, false);
@@ -701,8 +835,8 @@ function createTestHost({
     },
     secretsGet: (pid, key) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_NOT_DECLARED' }));
-      if (!binding.allowRead) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_READ_NOT_ALLOWED' }));
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: TEST_HOST_ERROR.SECRETS_NOT_DECLARED }));
+      if (!binding.allowRead) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: TEST_HOST_ERROR.SECRETS_READ_NOT_ALLOWED }));
       const kc = validateSecretKey(key);
       if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, exists: false, value: undefined, reason: kc.reason }));
       const bucket = getSecretBucket(pid, false);
@@ -711,7 +845,7 @@ function createTestHost({
     },
     secretsDelete: (pid, key) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, deleted: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, deleted: false, reason: TEST_HOST_ERROR.SECRETS_NOT_DECLARED }));
       const kc = validateSecretKey(key);
       if (!kc.ok) return Promise.resolve(withTestDiagnostic({ ok: false, deleted: false, reason: kc.reason }));
       const bucket = getSecretBucket(pid, false);
@@ -719,7 +853,7 @@ function createTestHost({
     },
     secretsList: (pid) => {
       const binding = secretsBindings.get(pid);
-      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, keys: [], reason: 'ERR_SECRETS_NOT_DECLARED' }));
+      if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, keys: [], reason: TEST_HOST_ERROR.SECRETS_NOT_DECLARED }));
       const bucket = getSecretBucket(pid, false);
       return Promise.resolve({ ok: true, keys: bucket ? Array.from(bucket.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : [], persistence: defaultPersistence, reason: null });
     },
@@ -727,7 +861,7 @@ function createTestHost({
       const safeInit = init && typeof init === 'object' ? { ...init } : {};
       if (safeInit.secretHeaders && typeof safeInit.secretHeaders === 'object') {
         const binding = secretsBindings.get(pluginId);
-        if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+        if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, reason: TEST_HOST_ERROR.SECRETS_NOT_DECLARED }));
         const bucket = getSecretBucket(pluginId, false);
         const res = resolveSecretHeaders(safeInit.secretHeaders, (secretKey) => {
           if (!bucket || !bucket.has(secretKey)) return { ok: false, reason: `ERR_SECRET_NOT_FOUND:${secretKey}` };
@@ -739,20 +873,20 @@ function createTestHost({
       if (typeof netHandler === 'function') {
         return Promise.resolve(netHandler(pluginId, url, safeInit)).then(withTestDiagnostic);
       }
-      return Promise.resolve(withTestDiagnostic({ ok: false, reason: 'ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED' }));
+      return Promise.resolve(withTestDiagnostic({ ok: false, reason: TEST_HOST_ERROR.TEST_HOST_NET_HANDLER_NOT_CONFIGURED }));
     },
     resolveNetPort: (pid, target) => {
       const binding = netBindings.get(pid);
       const auth = authorizePluginPortTarget(binding, target);
       if (!auth.ok) return Promise.resolve(withTestDiagnostic({ ok: false, target: String(target || ''), reason: auth.reason }));
-      if (effectiveSurface === 'remote-web' && !hasLiveRemoteBridge) {
-        return Promise.resolve(withTestDiagnostic({ ok: false, target: auth.target, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
+      if (effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB && !hasLiveRemoteBridge) {
+        return Promise.resolve(withTestDiagnostic({ ok: false, target: auth.target, reason: TEST_HOST_ERROR.REMOTE_HOST_NOT_CONNECTED }));
       }
       const key = `${auth.pluginId}\0${auth.target}`;
       let lease = portLeaseStore.get(key);
       if (!lease) {
-        if (effectiveSurface === 'remote-web') {
-          return Promise.resolve(withTestDiagnostic({ ok: false, target: auth.target, reason: 'ERR_PORT_LEASE_NOT_FOUND' }));
+        if (effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB) {
+          return Promise.resolve(withTestDiagnostic({ ok: false, target: auth.target, reason: TEST_HOST_ERROR.PORT_LEASE_NOT_FOUND }));
         }
         const port = mockPortSeq++;
         lease = {
@@ -770,8 +904,8 @@ function createTestHost({
       return Promise.resolve(sanitizePublicLeaseView(lease));
     },
     allocateNetPort: (pid, target, opts = {}) => {
-      if (effectiveSurface === 'remote-web') {
-        return Promise.resolve(withTestDiagnostic({ ok: false, target: String(target || ''), reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' }));
+      if (effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB) {
+        return Promise.resolve(withTestDiagnostic({ ok: false, target: String(target || ''), reason: TEST_HOST_ERROR.PORT_MUTATION_DESKTOP_ONLY }));
       }
       const binding = netBindings.get(pid);
       const auth = authorizePluginPortTarget(binding, target);
@@ -795,9 +929,9 @@ function createTestHost({
       return Promise.resolve(sanitizePublicLeaseView(lease));
     },
     releaseNetPort: (pid, target) => {
-      if (effectiveSurface === 'remote-web') {
+      if (effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB) {
         return Promise.resolve(
-          withTestDiagnostic({ ok: false, target: String(target || ''), released: false, reason: 'ERR_PORT_MUTATION_DESKTOP_ONLY' })
+          withTestDiagnostic({ ok: false, target: String(target || ''), released: false, reason: TEST_HOST_ERROR.PORT_MUTATION_DESKTOP_ONLY })
         );
       }
       const binding = netBindings.get(pid);
@@ -812,12 +946,12 @@ function createTestHost({
       const binding = netBindings.get(pid);
       if (!binding || binding.allowLoopback !== true) {
         return Promise.resolve(
-          withTestDiagnostic({ ok: false, ports: Object.freeze([]), reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' })
+          withTestDiagnostic({ ok: false, ports: Object.freeze([]), reason: TEST_HOST_ERROR.PORT_ALLOC_TRUSTED_REQUIRED })
         );
       }
-      if (effectiveSurface === 'remote-web' && !hasLiveRemoteBridge) {
+      if (effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB && !hasLiveRemoteBridge) {
         return Promise.resolve(
-          withTestDiagnostic({ ok: false, ports: Object.freeze([]), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' })
+          withTestDiagnostic({ ok: false, ports: Object.freeze([]), reason: TEST_HOST_ERROR.REMOTE_HOST_NOT_CONNECTED })
         );
       }
       const ports = [];
@@ -829,34 +963,38 @@ function createTestHost({
       ports.sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
       return Promise.resolve({ ok: true, ports: Object.freeze(ports), reason: null });
     },
-    ...(effectiveSurface === 'desktop'
+    ...(effectiveSurface === TEST_HOST_SURFACE.DESKTOP
       ? {
           getPluginUpdateStatus: (pid) => {
             const curVer = pluginVersions.get(pid) || null;
             const rec = pluginUpdatesStore.get(pid) || {};
-            return Promise.resolve({
-              ok: true,
-              supported: true,
-              pluginId: pid,
-              currentVersion: rec.currentVersion || curVer,
-              latestVersion: rec.latestVersion || curVer,
-              updateAvailable: Boolean(rec.updateAvailable),
-              releaseTag: rec.releaseTag || null,
-              releaseUrl: rec.releaseUrl || null,
-              publishedAt: rec.publishedAt || null,
-              source: rec.source || null,
-              trustedSource: rec.trustedSource !== false,
-              reason: rec.reason || null,
-              checkedAt: rec.checkedAt || null,
-              pendingTrustApproval: Boolean(rec.pendingTrustApproval),
-              host: rec.host || {
-                currentVersion: hostVersion,
-                latestVersion: hostVersion,
-                updateAvailable: false,
-                restartRequired: false,
-                stagedVersion: null,
-              },
-            });
+            const isOk = rec.ok !== false;
+            const reason = rec.reason || (isOk ? null : TEST_HOST_ERROR.UPDATE_CHECK_FAILED);
+            return Promise.resolve(
+              withTestDiagnostic({
+                ok: isOk,
+                supported: rec.supported !== false,
+                pluginId: pid,
+                currentVersion: rec.currentVersion || curVer,
+                latestVersion: rec.latestVersion || curVer,
+                updateAvailable: Boolean(rec.updateAvailable),
+                releaseTag: rec.releaseTag || null,
+                releaseUrl: rec.releaseUrl || null,
+                publishedAt: rec.publishedAt || null,
+                source: rec.source || null,
+                trustedSource: rec.trustedSource !== false,
+                reason,
+                checkedAt: rec.checkedAt || null,
+                pendingTrustApproval: Boolean(rec.pendingTrustApproval),
+                host: rec.host || {
+                  currentVersion: hostVersion,
+                  latestVersion: hostVersion,
+                  updateAvailable: false,
+                  restartRequired: false,
+                  stagedVersion: null,
+                },
+              })
+            );
           },
           checkPluginUpdate: (pid) => hostBridge.getPluginUpdateStatus(pid),
           requestPluginUpdate: async (pid) => {
@@ -871,7 +1009,7 @@ function createTestHost({
               applied: Boolean(cur.updateAvailable),
               pluginId: pid,
               version: cur.latestVersion || pluginVersions.get(pid) || null,
-              reason: cur.updateAvailable ? null : 'ERR_ALREADY_UP_TO_DATE',
+              reason: cur.updateAvailable ? null : TEST_HOST_ERROR.ALREADY_UP_TO_DATE,
             });
           },
         }
@@ -902,7 +1040,7 @@ function createTestHost({
       [];
     const scopeAccessMap = new Map();
     const resolvedConfigScopes =
-      (effectiveSurface === 'desktop' || hasLiveRemoteBridge) && isTrusted
+      (effectiveSurface === TEST_HOST_SURFACE.DESKTOP || hasLiveRemoteBridge) && isTrusted
         ? cbScopes.map((s) => {
             if (!s || typeof s !== 'object') return s;
             const access = s.access === 'rw' ? 'rw' : 'ro';
@@ -994,5 +1132,7 @@ function createTestHost({
 }
 
 module.exports = {
+  TEST_HOST_SURFACE,
+  TEST_HOST_ERROR,
   createTestHost,
 };

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * HostOriginResolver (D-R4-3): Session/Surface Isolation + Per-Document-Generation Navigation Pinning.
+ * HostOriginResolver: Session/Surface Isolation + Per-Document-Generation Navigation Pinning.
  *
  * - Zero dependency on private Antigravity internals (`_activeLsPort`, `LS_RESTART_EXIT_CODE = 42`).
  * - Enforces defaultSession isolation when `defaultSessionOnly !== false` (excludes scriptJail,
@@ -121,7 +121,7 @@ function createHostOriginResolver({
     if (!contents) return false;
     if (profile.defaultSessionOnly === false) return true;
     const defaultSes = getDefaultSession();
-    // Narrow mock bypass strictly to unit-test mocks that lack BOTH defaultSes and contents.session (SEC-04)
+    // Narrow mock bypass strictly to unit-test mocks that lack BOTH defaultSes and contents.session
     if (!defaultSes && !contents.session) return true;
     if (!defaultSes) return false;
     return contents.session === defaultSes;
@@ -179,7 +179,7 @@ function createHostOriginResolver({
       return { ok: false, reason: 'ERR_INVALID_FRAME_URL' };
     }
 
-    // Reject opaque 'null' frameOrigin on standard HTTP/HTTPS documents (sandboxed/opaque origin bypass, SEC-04)
+    // Reject opaque 'null' frameOrigin on standard HTTP/HTTPS documents (sandboxed/opaque origin guard)
     const frameOrigin = typeof frame.origin === 'string' ? frame.origin : '';
     const isStandardHttp = parsedFrame.protocol === 'http:' || parsedFrame.protocol === 'https:';
     if (frameOrigin === 'null' && isStandardHttp) {

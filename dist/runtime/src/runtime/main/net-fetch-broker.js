@@ -50,6 +50,13 @@ const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const BODY_RELATED_HEADER_NAMES = new Set([
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'transfer-encoding',
+]);
 
 function normalizeRequestId(raw) {
   return typeof raw === 'string' && raw ? raw.slice(0, 128) : null;
@@ -83,9 +90,35 @@ function createNetFetchBroker({
 
   const activeControllers = new Map(); // requestId -> AbortController
 
-  async function executeSingleHop(plan, { body, timeoutMs, maxResponseBytes, pluginId = null, leaseHeaders = null, abortSignal = null }) {
-    if (abortSignal && abortSignal.aborted) {
+  async function executeSingleHop(
+    plan,
+    {
+      body,
+      timeoutMs,
+      deadlineAt = null,
+      maxResponseBytes,
+      pluginId = null,
+      leaseHeaders = null,
+      abortSignal = null,
+      timeoutSignal = null,
+      isUserAborted = () => false,
+    }
+  ) {
+    const failOnSignal = () => {
+      if (timeoutSignal && timeoutSignal.aborted && !isUserAborted()) {
+        return makeNetFailure('ERR_NET_TIMEOUT');
+      }
       return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
+    };
+    if (abortSignal && abortSignal.aborted) {
+      return failOnSignal();
+    }
+    const computeRemainingMs = () => {
+      if (typeof deadlineAt !== 'number') return timeoutMs;
+      return Math.max(1, deadlineAt - Date.now());
+    };
+    if (typeof deadlineAt === 'number' && Date.now() >= deadlineAt) {
+      return makeNetFailure('ERR_NET_TIMEOUT');
     }
     let connectHost = plan.hostname;
     let family;
@@ -94,9 +127,36 @@ function createNetFetchBroker({
     if (plan.channel === 'https') {
       let records;
       try {
-        records = await resolveDnsAll(plan.hostname);
-      } catch (_dnsErr) {
+        if (abortSignal && typeof abortSignal.addEventListener === 'function') {
+          let onDnsAbort = null;
+          const dnsAbortPromise = new Promise((_, reject) => {
+            if (abortSignal.aborted) {
+              reject(new Error('ERR_NET_SIGNAL_ABORTED'));
+              return;
+            }
+            onDnsAbort = () => reject(new Error('ERR_NET_SIGNAL_ABORTED'));
+            abortSignal.addEventListener('abort', onDnsAbort, { once: true });
+          });
+          try {
+            records = await Promise.race([Promise.resolve(resolveDnsAll(plan.hostname)), dnsAbortPromise]);
+          } finally {
+            if (onDnsAbort && typeof abortSignal.removeEventListener === 'function') {
+              try {
+                abortSignal.removeEventListener('abort', onDnsAbort);
+              } catch (_e) {}
+            }
+          }
+        } else {
+          records = await resolveDnsAll(plan.hostname);
+        }
+      } catch (dnsErr) {
+        if (dnsErr && dnsErr.message === 'ERR_NET_SIGNAL_ABORTED') {
+          return failOnSignal();
+        }
         return makeNetFailure('ERR_NET_DNS_RESOLUTION_FAILED');
+      }
+      if (abortSignal && abortSignal.aborted) {
+        return failOnSignal();
       }
       if (!Array.isArray(records) || records.length === 0) {
         return makeNetFailure('ERR_NET_DNS_NO_RECORDS');
@@ -169,10 +229,10 @@ function createNetFetchBroker({
               req.destroy();
             } catch (_e) {}
           }
-          done(makeNetFailure('ERR_NET_ABORTED', { aborted: true }));
+          done(failOnSignal());
         };
         if (abortSignal.aborted) {
-          done(makeNetFailure('ERR_NET_ABORTED', { aborted: true }));
+          done(failOnSignal());
           return;
         }
         abortSignal.addEventListener('abort', onAbort, { once: true });
@@ -239,7 +299,7 @@ function createNetFetchBroker({
         });
       });
 
-      req.setTimeout(timeoutMs, () => {
+      req.setTimeout(computeRemainingMs(), () => {
         req.destroy();
         done(makeNetFailure('ERR_NET_TIMEOUT'));
       });
@@ -337,14 +397,18 @@ function createNetFetchBroker({
     if (externalSignal && externalSignal.aborted) {
       return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
     }
-    let activeSignal = reqAbortController.signal;
+    const deadlineAt = Date.now() + timeoutMs;
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const isUserAborted = () => Boolean(reqAbortController.signal.aborted || (externalSignal && externalSignal.aborted));
     let onExternalAbort = null;
+    const combinedSignals = [reqAbortController.signal, timeoutSignal];
     if (externalSignal instanceof AbortSignal) {
-      activeSignal = AbortSignal.any([reqAbortController.signal, externalSignal]);
+      combinedSignals.push(externalSignal);
     } else if (externalSignal && typeof externalSignal.addEventListener === 'function') {
       onExternalAbort = () => reqAbortController.abort();
       externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
+    const activeSignal = AbortSignal.any(combinedSignals);
     if (requestId) {
       activeControllers.set(requestId, reqAbortController);
     }
@@ -358,6 +422,9 @@ function createNetFetchBroker({
     try {
       while (true) {
         if (activeSignal && activeSignal.aborted) {
+          if (timeoutSignal.aborted && !isUserAborted()) {
+            return makeNetFailure('ERR_NET_TIMEOUT');
+          }
           return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
         }
         let plan = evaluateNetRequest(currentUrl, { method: currentMethod, headers: currentHeaders }, policy);
@@ -412,10 +479,13 @@ function createNetFetchBroker({
         const hop = await executeSingleHop(plan, {
           body: currentBody,
           timeoutMs,
+          deadlineAt,
           maxResponseBytes,
           pluginId: typeof pluginBinding.pluginId === 'string' ? pluginBinding.pluginId : null,
           leaseHeaders,
           abortSignal: activeSignal,
+          timeoutSignal,
+          isUserAborted,
         });
         if (!hop.ok) {
           return hop;
@@ -444,7 +514,7 @@ function createNetFetchBroker({
         if (!nextParsed) {
           return makeNetFailure('ERR_NET_INVALID_REDIRECT_URL');
         }
-        // BLK-07 + v3.3.0: Strip Authorization, API-key headers, and all injected secretHeaders on cross-origin redirects
+        // Strip Authorization, API-key headers, and all injected secretHeaders on cross-origin redirects
         const prevParsed = URL.parse(plan.url);
         const sameOrigin =
           prevParsed !== null &&
@@ -464,13 +534,24 @@ function createNetFetchBroker({
         }
         redirectsUsed += 1;
         currentUrl = nextParsed.href;
-        if (hop.status === 303) {
+        const normalizedMethod = String(currentMethod || 'GET').toUpperCase();
+        const shouldDowngradeToGet =
+          hop.status === 303 || ((hop.status === 301 || hop.status === 302) && normalizedMethod === 'POST');
+        if (shouldDowngradeToGet) {
           currentMethod = 'GET';
           currentBody = null;
+          const strippedBodyHeaders = {};
+          for (const [k, v] of Object.entries(currentHeaders)) {
+            if (BODY_RELATED_HEADER_NAMES.has(k.toLowerCase())) continue;
+            strippedBodyHeaders[k] = v;
+          }
+          currentHeaders = strippedBodyHeaders;
         }
       }
     } finally {
-      if (requestId) activeControllers.delete(requestId);
+      if (requestId && activeControllers.get(requestId) === reqAbortController) {
+        activeControllers.delete(requestId);
+      }
       if (onExternalAbort && externalSignal && typeof externalSignal.removeEventListener === 'function') {
         try {
           externalSignal.removeEventListener('abort', onExternalAbort);

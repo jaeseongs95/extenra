@@ -6,6 +6,8 @@
  * ZERO Node.js fs/path/os/child_process or vendor imports (TC-001 / TC-023).
  */
 
+const { TRUST_LEVELS, CAPABILITIES, SLOT_KINDS } = require('./domain-enums');
+
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 const TRUST_POLICY_PORT_METHODS = Object.freeze([
@@ -16,6 +18,12 @@ const TRUST_POLICY_PORT_METHODS = Object.freeze([
   'listApproved',
 ]);
 
+/**
+ * Verifies that an injected object implements all required `TrustPolicyPort` methods.
+ *
+ * @param {Record<string, unknown>} port
+ * @returns {Record<string, Function>}
+ */
 function assertTrustPolicyPort(port) {
   if (!port || typeof port !== 'object') {
     throw new Error('ERR_TRUST_POLICY_PORT:INVALID_PORT');
@@ -28,13 +36,29 @@ function assertTrustPolicyPort(port) {
   return port;
 }
 
+/**
+ * Inspects an addon manifest to enumerate privileged capabilities requiring host trust approval.
+ *
+ * @param {Record<string, unknown> | null | undefined} manifest
+ * @returns {{
+ *   hasMainHook: boolean,
+ *   hasDocumentTransform: boolean,
+ *   hasSettingsBridge: boolean,
+ *   hasConfigBridge: boolean,
+ *   hasLocalLoopback: boolean,
+ *   hasHostServiceProvide: boolean,
+ *   hasSecrets: boolean,
+ *   requiresTrustApproval: boolean,
+ *   privilegedCapabilities: string[],
+ * }}
+ */
 function getPrivilegedRequirements(manifest) {
   const caps = new Set(Array.isArray(manifest && manifest.capabilities) ? manifest.capabilities : []);
   const slots = Array.isArray(manifest && manifest.uiSlots) ? manifest.uiSlots : [];
   const perms = manifest && manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
-  const hasMainHook = caps.has('mainHook');
+  const hasMainHook = caps.has(CAPABILITIES.MAIN_HOOK);
   const hasDocumentTransform =
-    slots.some((s) => s && s.slot === 'document-transform') ||
+    slots.some((s) => s && s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) ||
     Boolean(perms && perms.dom && perms.dom.documentTransform === true);
   const hasSettingsBridge = Boolean(
     manifest &&
@@ -69,8 +93,8 @@ function getPrivilegedRequirements(manifest) {
     perms && perms.secrets && typeof perms.secrets === 'object' && !Array.isArray(perms.secrets)
   );
   const required = [];
-  if (hasMainHook) required.push('mainHook');
-  if (hasDocumentTransform) required.push('document-transform');
+  if (hasMainHook) required.push(CAPABILITIES.MAIN_HOOK);
+  if (hasDocumentTransform) required.push(SLOT_KINDS.DOCUMENT_TRANSFORM);
   if (hasSettingsBridge) required.push('settingsBridge');
   if (hasConfigBridge) required.push('configBridge');
   if (hasLocalLoopback) required.push('net.localLoopback');
@@ -84,7 +108,7 @@ function getPrivilegedRequirements(manifest) {
     hasLocalLoopback,
     hasHostServiceProvide,
     hasSecrets,
-    requiresTrustApproval: required.length > 0 || (manifest && manifest.trustLevel === 'trusted'),
+    requiresTrustApproval: required.length > 0 || (manifest && manifest.trustLevel === TRUST_LEVELS.TRUSTED),
     privilegedCapabilities: required,
   };
 }
@@ -110,7 +134,7 @@ function evaluateTrustDecision(
   if (!reqs.requiresTrustApproval) {
     return {
       ok: true,
-      effectiveTrustLevel: 'restricted',
+      effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
       pinned: false,
       privilegedCapabilities: [],
     };
@@ -119,7 +143,7 @@ function evaluateTrustDecision(
   if (!strictTrustPolicy) {
     return {
       ok: true,
-      effectiveTrustLevel: manifest.trustLevel === 'restricted' ? 'restricted' : 'trusted',
+      effectiveTrustLevel: manifest.trustLevel === TRUST_LEVELS.RESTRICTED ? TRUST_LEVELS.RESTRICTED : TRUST_LEVELS.TRUSTED,
       pinned: false,
       privilegedCapabilities: reqs.privilegedCapabilities,
     };
@@ -134,23 +158,23 @@ function evaluateTrustDecision(
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_NOT_APPROVED',
-      effectiveTrustLevel: 'restricted',
+      effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
       privilegedCapabilities: reqs.privilegedCapabilities,
     };
   }
 
-  const shouldCheckRenderer = checkTarget === 'all' || checkTarget === 'renderer';
-  const shouldCheckMainHook = checkTarget === 'all' || checkTarget === 'mainHook';
+  const shouldCheckRenderer = checkTarget === 'all' || checkTarget === CAPABILITIES.RENDERER;
+  const shouldCheckMainHook = checkTarget === 'all' || checkTarget === CAPABILITIES.MAIN_HOOK;
 
   if (shouldCheckRenderer && manifest.entry && manifest.entry.rendererScript) {
     if (!record.rendererSha256 || !SHA256_HEX_RE.test(record.rendererSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN', effectiveTrustLevel: 'restricted' };
+      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
     }
     if (!digests.rendererSha256 || digests.rendererSha256 !== record.rendererSha256) {
       return {
         ok: false,
         reason: 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH',
-        effectiveTrustLevel: 'restricted',
+        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         expectedSha256: record.rendererSha256,
         actualSha256: digests.rendererSha256 || null,
       };
@@ -159,13 +183,13 @@ function evaluateTrustDecision(
 
   if (shouldCheckMainHook && reqs.hasMainHook) {
     if (!record.mainHookBundleSha256 || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: 'restricted' };
+      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
     }
     if (!digests.mainHookBundleSha256 || digests.mainHookBundleSha256 !== record.mainHookBundleSha256) {
       return {
         ok: false,
         reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
-        effectiveTrustLevel: 'restricted',
+        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         expectedSha256: record.mainHookBundleSha256,
         actualSha256: digests.mainHookBundleSha256 || null,
       };
@@ -174,7 +198,7 @@ function evaluateTrustDecision(
 
   return {
     ok: true,
-    effectiveTrustLevel: 'trusted',
+    effectiveTrustLevel: TRUST_LEVELS.TRUSTED,
     pinned: true,
     privilegedCapabilities: reqs.privilegedCapabilities,
   };

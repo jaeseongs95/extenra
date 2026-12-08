@@ -24,13 +24,16 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
+const { HOST_VERSION } = require('../shared/constants');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
   hasUnsafeAncestorDirectory,
+  readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
 
@@ -42,6 +45,9 @@ const MAX_CONFIG_BYTES = 32768;
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_BUNDLE_MANIFEST_BYTES = 256 * 1024;
 const MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024;
+const AUTH_FAILURE_WINDOW_MS = 60 * 1000;
+const MAX_AUTH_FAILURES_PER_WINDOW = 20;
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$/i;
@@ -50,13 +56,13 @@ const EXTENSION_ORIGIN_RE = /^(?:chrome-extension|extension|moz-extension|safari
 
 function sanitizeRemoteConfigEntry(entry, fallbackScopeId, { forceRawTextNull = false } = {}) {
   if (!entry || typeof entry !== 'object') return entry;
-  if (entry.status === 'corrupt') {
+  if (entry.status === CONFIG_SNAPSHOT_STATUSES.CORRUPT) {
     const corruptCode = 'ERR_CONFIG_CORRUPT_DESKTOP_RECOVERY_REQUIRED';
     return {
       ...entry,
       ok: false,
       ...(fallbackScopeId && !entry.scopeId ? { scopeId: fallbackScopeId } : {}),
-      status: 'error',
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
       data: null,
       rawText: null,
       sha256: typeof entry.sha256 === 'string' ? entry.sha256 : null,
@@ -266,6 +272,15 @@ function readRemoteBridgeConfigFile(configPath) {
         error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
       };
     }
+    if (typeof lstat.nlink === 'number' && lstat.nlink > 1) {
+      return {
+        ok: false,
+        exists: true,
+        config: fallback,
+        needsBundleTokenPersist: false,
+        error: 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN',
+      };
+    }
     if (lstat.size > MAX_CONFIG_BYTES) {
       return {
         ok: false,
@@ -275,7 +290,28 @@ function readRemoteBridgeConfigFile(configPath) {
         error: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE',
       };
     }
-    const parsed = parseSafeJson(fs.readFileSync(configPath, 'utf8'));
+    const readRes = readFileBoundedNoFollowSync(configPath, {
+      maxBytes: MAX_CONFIG_BYTES,
+      encoding: 'utf8',
+    });
+    if (!readRes.ok) {
+      const code =
+        readRes.kind === 'HARDLINK'
+          ? 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN'
+          : readRes.kind === 'TOO_LARGE'
+            ? 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE'
+            : readRes.kind === 'SYMLINK' || readRes.kind === 'NOT_REGULAR'
+              ? 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE'
+              : 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED';
+      return {
+        ok: false,
+        exists: true,
+        config: fallback,
+        needsBundleTokenPersist: false,
+        error: code,
+      };
+    }
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return {
         ok: false,
@@ -309,13 +345,13 @@ function readRemoteBridgeConfigFile(configPath) {
       },
       error: null,
     };
-  } catch (err) {
+  } catch (_err) {
     return {
       ok: false,
       exists: true,
       needsBundleTokenPersist: false,
       config: fallback,
-      error: err && err.message ? err.message : String(err),
+      error: 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED',
     };
   }
 }
@@ -348,10 +384,24 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
     }
     const manifestPath = path.join(absDir, 'build-manifest.json');
     const manStat = lstatSafeNoFollow(manifestPath);
-    if (!manStat || manStat.isSymbolicLink() || !manStat.isFile() || manStat.size <= 0 || manStat.size > MAX_BUNDLE_MANIFEST_BYTES) {
+    if (
+      !manStat ||
+      manStat.isSymbolicLink() ||
+      !manStat.isFile() ||
+      (typeof manStat.nlink === 'number' && manStat.nlink > 1) ||
+      manStat.size <= 0 ||
+      manStat.size > MAX_BUNDLE_MANIFEST_BYTES
+    ) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
     }
-    const parsed = parseSafeJson(fs.readFileSync(manifestPath, 'utf8'));
+    const manRead = readFileBoundedNoFollowSync(manifestPath, {
+      maxBytes: MAX_BUNDLE_MANIFEST_BYTES,
+      encoding: 'utf8',
+    });
+    if (!manRead.ok || typeof manRead.text !== 'string') {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+    }
+    const parsed = parseSafeJson(manRead.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
     }
@@ -369,7 +419,14 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
     }
     const userscriptPath = path.join(absDir, userscriptFile);
     const scriptStat = lstatSafeNoFollow(userscriptPath);
-    if (!scriptStat || scriptStat.isSymbolicLink() || !scriptStat.isFile() || scriptStat.size <= 0 || scriptStat.size > MAX_BUNDLE_FILE_BYTES) {
+    if (
+      !scriptStat ||
+      scriptStat.isSymbolicLink() ||
+      !scriptStat.isFile() ||
+      (typeof scriptStat.nlink === 'number' && scriptStat.nlink > 1) ||
+      scriptStat.size <= 0 ||
+      scriptStat.size > MAX_BUNDLE_FILE_BYTES
+    ) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
     }
     const mtimeMs = Number.isFinite(scriptStat.mtimeMs) ? scriptStat.mtimeMs : 1000;
@@ -523,6 +580,14 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
         finish({ ok: false, status: 400, reason });
       }
     });
+    req.on('aborted', () => {
+      finish({ ok: false, status: 400, reason: 'ERR_REMOTE_BRIDGE_READ_ABORTED' });
+    });
+    req.on('close', () => {
+      if (!req.complete) {
+        finish({ ok: false, status: 400, reason: 'ERR_REMOTE_BRIDGE_READ_ABORTED' });
+      }
+    });
     req.on('error', () => {
       finish({ ok: false, status: 400, reason: 'ERR_REMOTE_BRIDGE_READ_FAILED' });
     });
@@ -537,7 +602,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
  */
 function createRemoteBridgeServer({
   configPath = null,
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   buildSha8 = 'dev',
   profileId = null,
   remoteDistDir = null,
@@ -570,6 +635,60 @@ function createRemoteBridgeServer({
   let lastError = null;
   let disposed = false;
   const verifiedPluginCache = new Map();
+  const authFailuresByClient = new Map();
+
+  function getClientRateLimitKey(req) {
+    const addr = req && req.socket && typeof req.socket.remoteAddress === 'string' ? req.socket.remoteAddress : 'local';
+    return addr || 'local';
+  }
+
+  function isClientRateLimited(req) {
+    const key = getClientRateLimitKey(req);
+    const rec = authFailuresByClient.get(key);
+    if (!rec) return false;
+    const now = Date.now();
+    if (now - rec.windowStart > AUTH_FAILURE_WINDOW_MS) {
+      authFailuresByClient.delete(key);
+      return false;
+    }
+    return rec.count >= MAX_AUTH_FAILURES_PER_WINDOW;
+  }
+
+  function recordAuthFailure(req) {
+    const key = getClientRateLimitKey(req);
+    const now = Date.now();
+    const rec = authFailuresByClient.get(key);
+    if (!rec || now - rec.windowStart > AUTH_FAILURE_WINDOW_MS) {
+      if (authFailuresByClient.size >= 256) authFailuresByClient.clear();
+      authFailuresByClient.set(key, { count: 1, windowStart: now });
+      return;
+    }
+    rec.count += 1;
+  }
+
+  function clearAuthFailures(req) {
+    authFailuresByClient.delete(getClientRateLimitKey(req));
+  }
+
+  function isHostHeaderAllowed(req) {
+    const rawHost = req && req.headers && typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+    if (!rawHost) return true;
+    if (/[\s\r\n\0/\\@]/.test(rawHost)) return false;
+    const parsedHost = URL.parse(`http://${rawHost}`);
+    if (!parsedHost || !parsedHost.hostname) return false;
+    const hostname = String(parsedHost.hostname).toLowerCase();
+    if (LOOPBACK_HOSTNAMES.has(hostname)) return true;
+    if (config.publicUrl) {
+      const pubParsed = URL.parse(config.publicUrl);
+      if (pubParsed && String(pubParsed.hostname || '').toLowerCase() === hostname) {
+        return true;
+      }
+    }
+    if (config.bindHost === '0.0.0.0') {
+      return true;
+    }
+    return false;
+  }
 
   function statSignature(filePath) {
     if (!filePath || typeof filePath !== 'string') return 'NONE';
@@ -618,14 +737,22 @@ function createRemoteBridgeServer({
   function writeJsonResponse(res, statusCode, payload, corsOrigin = null) {
     let outPayload = payload;
     if (outPayload && typeof outPayload === 'object' && !Array.isArray(outPayload)) {
-      if (outPayload.ok === false && !outPayload.diagnostic) {
-        const httpStatus = statusCode >= 400 ? statusCode : null;
-        const diag = normalizeHostDiagnostic({
-          code: outPayload.reason || outPayload.hostRefreshReason,
-          httpStatus,
-        });
-        outPayload = { ...outPayload, diagnostic: diag };
-        if (outPayload.hostRefreshed === false && outPayload.hostRefreshReason && !outPayload.hostRefreshDiagnostic) {
+      const httpStatus = statusCode >= 400 ? statusCode : null;
+      const needDiag = outPayload.ok === false && !outPayload.diagnostic;
+      const needRefreshDiag =
+        outPayload.hostRefreshed === false &&
+        typeof outPayload.hostRefreshReason === 'string' &&
+        outPayload.hostRefreshReason.length > 0 &&
+        !outPayload.hostRefreshDiagnostic;
+      if (needDiag || needRefreshDiag) {
+        outPayload = { ...outPayload };
+        if (needDiag) {
+          outPayload.diagnostic = normalizeHostDiagnostic({
+            code: outPayload.reason || outPayload.hostRefreshReason,
+            httpStatus,
+          });
+        }
+        if (needRefreshDiag) {
           outPayload.hostRefreshDiagnostic = normalizeHostDiagnostic({
             code: outPayload.hostRefreshReason,
             httpStatus,
@@ -713,7 +840,7 @@ function createRemoteBridgeServer({
       verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: verified.reason || 'ERR_TRUST_POLICY_NOT_APPROVED' };
     }
-    const isTrusted = verified.effectiveTrustLevel === 'trusted';
+    const isTrusted = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
     const settingsSpec =
       isTrusted &&
       manifest.settingsBridge &&
@@ -898,10 +1025,16 @@ function createRemoteBridgeServer({
       return;
     }
     const routeMatch = pathname.match(BUNDLE_ROUTE_RE);
+    if (isClientRateLimited(req)) {
+      writeJsonResponse(res, 429, { ok: false, reason: 'ERR_REMOTE_BRIDGE_RATE_LIMITED' });
+      return;
+    }
     if (!routeMatch || !constantTimeTokenMatch(config.bundleToken, routeMatch[1])) {
+      recordAuthFailure(req);
       writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BRIDGE_NOT_FOUND' });
       return;
     }
+    clearAuthFailures(req);
     const requestedFile = routeMatch[2];
     const desc = resolveRemoteBundleDescriptor(remoteDistDir);
     if (!desc.ok || (requestedFile !== desc.userscriptFile && requestedFile !== desc.metaFile)) {
@@ -923,10 +1056,12 @@ function createRemoteBridgeServer({
     const baseUrl = config.publicUrl || (activePort ? `http://127.0.0.1:${activePort}` : '');
     let rewritten = null;
     try {
-      const stat = fs.lstatSync(desc.userscriptPath);
-      if (!stat.isSymbolicLink() && stat.isFile() && stat.size > 0 && stat.size <= MAX_BUNDLE_FILE_BYTES) {
-        const rawSource = fs.readFileSync(desc.userscriptPath, 'utf8');
-        rewritten = rewriteUserscriptForAutoUpdate(rawSource, {
+      const bundleRead = readFileBoundedNoFollowSync(desc.userscriptPath, {
+        maxBytes: MAX_BUNDLE_FILE_BYTES,
+        encoding: 'utf8',
+      });
+      if (bundleRead.ok && typeof bundleRead.text === 'string' && bundleRead.text.length > 0) {
+        rewritten = rewriteUserscriptForAutoUpdate(bundleRead.text, {
           baseUrl,
           bundleToken: config.bundleToken,
           userscriptFile: desc.userscriptFile,
@@ -955,6 +1090,10 @@ function createRemoteBridgeServer({
   }
 
   async function handleRequest(req, res) {
+    if (!isHostHeaderAllowed(req)) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_HOST_FORBIDDEN' });
+      return;
+    }
     const rawOrigin = req && req.headers ? req.headers.origin : null;
     const hasOriginHeader = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
     const method = String((req && req.method) || 'GET').toUpperCase();
@@ -1000,13 +1139,19 @@ function createRemoteBridgeServer({
       return;
     }
 
+    if (isClientRateLimited(req)) {
+      writeJsonResponse(res, 429, { ok: false, reason: 'ERR_REMOTE_BRIDGE_RATE_LIMITED' }, allowedCorsOrigin);
+      return;
+    }
     const authHeader = req && req.headers && typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
     const bearerPrefix = 'Bearer ';
     const providedToken = authHeader.startsWith(bearerPrefix) ? authHeader.slice(bearerPrefix.length).trim() : '';
     if (!constantTimeTokenMatch(config.token, providedToken)) {
+      recordAuthFailure(req);
       writeJsonResponse(res, 401, { ok: false, reason: 'ERR_REMOTE_BRIDGE_UNAUTHORIZED' }, allowedCorsOrigin);
       return;
     }
+    clearAuthFailures(req);
 
     if (method === 'GET' && pathname === '/v1/ping') {
       const plan = planCurrentAddons();
@@ -1077,7 +1222,11 @@ function createRemoteBridgeServer({
         writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null }, allowedCorsOrigin);
         return;
       }
-      const result = settingsBridge.writeSnapshotForPlugin(verified.pluginId, verified.settingsSpec, rawJson);
+      const writeFn =
+        typeof settingsBridge.writeSnapshotForPluginAsync === 'function'
+          ? settingsBridge.writeSnapshotForPluginAsync
+          : settingsBridge.writeSnapshotForPlugin;
+      const result = await writeFn(verified.pluginId, verified.settingsSpec, rawJson);
       writeJsonResponse(res, 200, result, allowedCorsOrigin);
       return;
     }
@@ -1279,13 +1428,19 @@ function createRemoteBridgeServer({
       }
       let result;
       if (pathname === '/v1/secrets/set') {
-        result = secretsVault.setSecret(verified.pluginId, verified.secretsBinding, payload.key, payload.value);
+        const setFn =
+          typeof secretsVault.setSecretAsync === 'function' ? secretsVault.setSecretAsync : secretsVault.setSecret;
+        result = await setFn(verified.pluginId, verified.secretsBinding, payload.key, payload.value);
       } else if (pathname === '/v1/secrets/get') {
         result = secretsVault.getSecret(verified.pluginId, verified.secretsBinding, payload.key);
       } else if (pathname === '/v1/secrets/has') {
         result = secretsVault.hasSecret(verified.pluginId, verified.secretsBinding, payload.key);
       } else if (pathname === '/v1/secrets/delete') {
-        result = secretsVault.deleteSecret(verified.pluginId, verified.secretsBinding, payload.key);
+        const delFn =
+          typeof secretsVault.deleteSecretAsync === 'function'
+            ? secretsVault.deleteSecretAsync
+            : secretsVault.deleteSecret;
+        result = await delFn(verified.pluginId, verified.secretsBinding, payload.key);
       } else {
         result = secretsVault.listSecretKeys(verified.pluginId, verified.secretsBinding);
       }

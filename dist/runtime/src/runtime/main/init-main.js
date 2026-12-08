@@ -12,7 +12,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAIN_INIT_SYMBOL, ISOLATED_WORLD_ID, IPC_CHANNELS } = require('../shared/constants');
+const { HOST_VERSION, MAIN_INIT_SYMBOL, ISOLATED_WORLD_ID, IPC_CHANNELS } = require('../shared/constants');
+const { TRUST_LEVELS } = require('../../core/domain-enums');
 const { parseSafeJson } = require('../shared/safe-json');
 const { createPreloadRegistrar } = require('./preload-registrar');
 const { createHostOriginResolver } = require('./host-origin-resolver');
@@ -154,7 +155,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       hostProfileId: profile.id || null,
       compatibleHostProfiles: profile.compatibleHostProfiles || null,
       supportedCapabilities: profile.supportedCapabilities || null,
-      hostVersion: cfg.hostVersion || '5.0.0',
+      hostVersion: cfg.hostVersion || HOST_VERSION,
       strictTrustPolicy,
       forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [],
       fsPort,
@@ -291,7 +292,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '5.0.0',
+    hostVersion: cfg.hostVersion || HOST_VERSION,
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -358,7 +359,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       profile.namedLoopbackTargets && typeof profile.namedLoopbackTargets === 'object'
         ? profile.namedLoopbackTargets
         : {},
-    // SEC-07: Dynamic loopback ports and user-approved HTTPS hosts are read strictly
+    // Dynamic loopback ports and user-approved HTTPS hosts are read strictly
     // from host-owned host-preferences.json (never from plugin-writable settingsBridge).
     resolveNamedLoopbackTargets: (binding) => portAllocator.getNamedTargetPortMapForPlugin(binding),
     resolveLoopbackLeaseHeaders: (binding, port) => {
@@ -398,7 +399,7 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   const remoteBridgeServer = createRemoteBridgeServer({
     configPath: remoteBridgeConfigPath,
-    hostVersion: cfg.hostVersion || '5.0.0',
+    hostVersion: cfg.hostVersion || HOST_VERSION,
     buildSha8: cfg.buildSha8 || 'dev',
     profileId: profile.id || null,
     remoteDistDir,
@@ -428,7 +429,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '5.0.0',
+    hostVersion: cfg.hostVersion || HOST_VERSION,
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir,
@@ -462,7 +463,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     originResolver,
     profile,
     configScopes: cfg.configScopes || {},
-    hostVersion: cfg.hostVersion || '5.0.0',
+    hostVersion: cfg.hostVersion || HOST_VERSION,
     worldId,
     strictTrustPolicy,
     rendererExecTimeoutMs: cfg.rendererExecTimeoutMs || 10000,
@@ -510,13 +511,6 @@ function createHostRuntimeController(cfg, deps = {}) {
     }
 
     if (typeof ipcMain.handle === 'function') {
-      ipcMain.handle(IPC_CHANNELS.PORTAL_CLAIM, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        return portalArbiter.setPluginClaim(ev.sender, payload.claimId, Boolean(payload.active));
-      });
-
       const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
       const { validateRawUrlSyntax } = require('../../core/net-policy');
       const withFailDiag = (res, fallbackCode = 'ERR_INVALID_PAYLOAD') => {
@@ -547,6 +541,13 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       };
 
+      handleIpcWithDiag(IPC_CHANNELS.PORTAL_CLAIM, (ev, payload) => {
+        if (!payload || typeof payload !== 'object') return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
+        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+        if (!check.ok) return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
+        return portalArbiter.setPluginClaim(ev.sender, payload.claimId, Boolean(payload.active));
+      });
+
       handleIpcWithDiag(IPC_CHANNELS.SAVE_SETTINGS, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null };
@@ -565,7 +566,11 @@ function createHostRuntimeController(cfg, deps = {}) {
         if (!binding) {
           return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null };
         }
-        return settingsBridge.writeSnapshotForPlugin(binding.pluginId, binding, rawJson);
+        const writeFn =
+          typeof settingsBridge.writeSnapshotForPluginAsync === 'function'
+            ? settingsBridge.writeSnapshotForPluginAsync
+            : settingsBridge.writeSnapshotForPlugin;
+        return writeFn(binding.pluginId, binding, rawJson);
       });
 
       handleIpcWithDiag(IPC_CHANNELS.CONFIG_READ, (ev, payload) => {
@@ -690,7 +695,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return configBridge.restoreBackupForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, restoreOpts);
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_STATE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_STATE, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
@@ -698,7 +703,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.getState();
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_SET_REMOTE_PREF, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_SET_REMOTE_PREF, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -709,7 +714,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.setRemoteAddonPreference(payload.pluginId, Boolean(payload.enabled));
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_SET_HOST_LOCALE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_SET_HOST_LOCALE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', hostLocale: null };
         }
@@ -727,7 +732,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return res;
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -738,7 +743,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.configureRemoteBridge(payload.patch || {});
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
@@ -746,7 +751,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.rotateRemoteBridgeToken();
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
@@ -754,7 +759,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.copyRemotePairingCode();
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
@@ -762,7 +767,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.copyRemoteBundleUpdateUrl();
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) {
           return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
@@ -770,7 +775,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.rebuildRemoteBundle();
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -789,7 +794,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_REVOKE_ADDON, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_REVOKE_ADDON, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -800,7 +805,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.revokeAddonTrust(payload.pluginId);
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_INSTALL_GITHUB, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_INSTALL_GITHUB, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -813,7 +818,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_CHECK_UPDATES, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_CHECK_UPDATES, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -827,7 +832,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_APPLY_HOST_UPDATE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_APPLY_HOST_UPDATE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -840,7 +845,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_APPLY_PLUGIN_UPDATE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_APPLY_PLUGIN_UPDATE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -853,7 +858,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_BIND_PLUGIN_SOURCE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_BIND_PLUGIN_SOURCE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -864,7 +869,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return hostAdminService.bindPluginUpdateSource(payload.pluginId, payload.repoUrl);
       });
 
-      ipcMain.handle(IPC_CHANNELS.HOST_ADMIN_UPDATE_TRUSTED_SOURCES, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_UPDATE_TRUSTED_SOURCES, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
         }
@@ -888,9 +893,16 @@ function createHostRuntimeController(cfg, deps = {}) {
         if (!pluginId || wcId === null || !rendererInjector.isPluginActiveInWindow(wcId, pluginId)) {
           return { ok: false, error: { ok: false, supported: true, reason: 'ERR_PLUGIN_UPDATES_NOT_BOUND' } };
         }
-        const adminState = hostAdminService.getState();
-        const addonRec = Array.isArray(adminState.addons) ? adminState.addons.find((a) => a.pluginId === pluginId) : null;
-        const pendingTrustApproval = Boolean(addonRec && addonRec.trustLevel === 'trusted' && addonRec.trustApproved === false);
+        let pendingTrustApproval = false;
+        if (typeof hostAdminService.isPluginPendingTrustApproval === 'function') {
+          pendingTrustApproval = Boolean(hostAdminService.isPluginPendingTrustApproval(pluginId));
+        } else {
+          const adminState = hostAdminService.getState();
+          const addonRec = Array.isArray(adminState.addons) ? adminState.addons.find((a) => a.pluginId === pluginId) : null;
+          pendingTrustApproval = Boolean(
+            addonRec && addonRec.trustLevel === TRUST_LEVELS.TRUSTED && addonRec.trustApproved === false
+          );
+        }
         return { ok: true, pluginId, pendingTrustApproval };
       }
 
@@ -936,7 +948,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         }
         const secretsBinding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
         const rawReqId = typeof payload.requestId === 'string' && payload.requestId ? payload.requestId : null;
-        const scopedRequestId = wcId !== null && rawReqId ? `${wcId}:${rawReqId}` : rawReqId || undefined;
+        const scopedRequestId = wcId !== null && rawReqId ? `${wcId}:${binding.pluginId}:${rawReqId}` : rawReqId || undefined;
         return netFetchBroker.fetchForPlugin(
           { ...binding, secretsBinding },
           url,
@@ -966,11 +978,16 @@ function createHostRuntimeController(cfg, deps = {}) {
         const verified = verifyClaimedIpcPayload(ev, payload, { aborted: false });
         if (!verified.ok) return verified.error;
         const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
         const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-        if (wcId === null || !requestId) {
+        if (wcId === null || !pluginId || !requestId) {
           return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
         }
-        return { ok: true, aborted: netFetchBroker.abortRequest(`${wcId}:${requestId}`) };
+        const binding = rendererInjector.getPluginNetBinding(wcId, pluginId);
+        if (!binding) {
+          return { ok: false, aborted: false, reason: 'ERR_NET_NOT_DECLARED' };
+        }
+        return { ok: true, aborted: netFetchBroker.abortRequest(`${wcId}:${binding.pluginId}:${requestId}`) };
       });
 
       function resolveVerifiedLoopbackNetContext(ev, payload, extraFailure = {}) {
@@ -1075,7 +1092,9 @@ function createHostRuntimeController(cfg, deps = {}) {
         if (!binding) {
           return { ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' };
         }
-        return secretsVault.setSecret(binding.pluginId, binding, payload.key, payload.value);
+        const setFn =
+          typeof secretsVault.setSecretAsync === 'function' ? secretsVault.setSecretAsync : secretsVault.setSecret;
+        return setFn(binding.pluginId, binding, payload.key, payload.value);
       });
 
       handleIpcWithDiag(IPC_CHANNELS.SECRETS_GET, (ev, payload) => {
@@ -1126,7 +1145,11 @@ function createHostRuntimeController(cfg, deps = {}) {
         if (!binding) {
           return { ok: false, deleted: false, reason: 'ERR_SECRETS_NOT_DECLARED' };
         }
-        return secretsVault.deleteSecret(binding.pluginId, binding, payload.key);
+        const delFn =
+          typeof secretsVault.deleteSecretAsync === 'function'
+            ? secretsVault.deleteSecretAsync
+            : secretsVault.deleteSecret;
+        return delFn(binding.pluginId, binding, payload.key);
       });
 
       handleIpcWithDiag(IPC_CHANNELS.SECRETS_LIST, (ev, payload) => {
@@ -1180,7 +1203,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return pluginStorageStore.writeBucket(binding.pluginId, payload.rawJson, { maxBytes: binding.maxBytes });
       });
 
-      ipcMain.handle(IPC_CHANNELS.PING, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.PING, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
         if (!check.ok) return { ok: false, reason: check.reason };
         return { ok: true, docGenId: check.docGenId, worldId };

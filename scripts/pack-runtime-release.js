@@ -1,14 +1,16 @@
 'use strict';
 
 /**
- * Deterministic Extenra Runtime Release Packager (v3.7.0).
+ * Deterministic Extenra Runtime Release Packager (v5.0.1).
  *
- * Produces release artifacts ready for trusted auto-update verification:
+ * Produces release artifacts ready for trusted auto-update verification and 1-Click Hub parity:
  *   1. `extenra-runtime-v<version>.tar.gz` — deterministic USTAR archive containing
  *      `package.json` + verified `dist/runtime/` tree (zero external tar binary needed).
- *   2. `antigravity-remote-host.lib.js` — host-only remote bundle from `build-remote.js`.
- *   3. `SHA256SUMS.txt` — canonical lowercase SHA-256 sums for all release assets.
- *   4. Optional `SHA256SUMS.txt.sig` — detached Ed25519 signature (base64) when
+ *   2. `antigravity-remote-host.lib.js` — host-only remote library from `build-remote.js`.
+ *   3. `antigravity-remote-host.user.js` & `.meta.js` — host-only Remote Web Userscript.
+ *   4. `antigravity-curated-all-in-one.user.js` & `.meta.js` — Safari-compatible curated Userscript.
+ *   5. `SHA256SUMS.txt` — canonical lowercase SHA-256 sums for all release assets.
+ *   6. Optional `SHA256SUMS.txt.sig` — detached Ed25519 signature (base64) when
  *      `--sign-key <ed25519-private-pem>` is provided.
  */
 
@@ -16,21 +18,83 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
-const { buildHostLibrarySource } = require('./build-remote');
+const {
+  buildHostLibrarySource,
+  buildUserscriptMetaHeader,
+  buildUserscriptSource,
+} = require('./build-remote');
+const {
+  buildCuratedAllInOneMetaHeader,
+  buildCuratedAllInOneUserscript,
+} = require('./build-hub');
 const { verifyDistRuntimeTreeIntegrity } = require('../src/runtime/main/host-self-updater');
+const {
+  isUnsafePlatformPath,
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  readFileBoundedNoFollowSync,
+} = require('../src/adapters/fs-safety');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_RELEASE_BASE = 'https://github.com/jaeseongs95/extenra/releases/latest/download';
+const WIN_RESERVED_TAR_SEG_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|LPT[1-9])$/i;
 
-function writeTarHeader({ name, size = 0, typeflag = '0', mode = '0000644' }) {
-  let tarName = name;
-  let tarPrefix = '';
-  if (Buffer.byteLength(tarName, 'utf8') > 100) {
-    const slash = tarName.lastIndexOf('/');
-    if (slash > 0 && slash <= 155 && Buffer.byteLength(tarName.slice(slash + 1), 'utf8') <= 100) {
-      tarPrefix = tarName.slice(0, slash);
-      tarName = tarName.slice(slash + 1);
+function isReservedTarSegment(seg) {
+  let end = seg.length;
+  while (end > 0 && (seg[end - 1] === '.' || seg[end - 1] === ' ')) end -= 1;
+  const dot = seg.slice(0, end).indexOf('.');
+  let baseEnd = dot === -1 ? end : dot;
+  while (baseEnd > 0 && (seg[baseEnd - 1] === '.' || seg[baseEnd - 1] === ' ')) baseEnd -= 1;
+  return WIN_RESERVED_TAR_SEG_RE.test(seg.slice(0, baseEnd));
+}
+
+function validateTarEntryName(rawName, seenNames) {
+  if (typeof rawName !== 'string' || !rawName) {
+    throw new Error('ERR_INVALID_TAR_ENTRY_NAME:empty');
+  }
+  if (rawName.includes('\0') || rawName.includes('\\') || rawName.startsWith('/') || rawName.endsWith('/')) {
+    throw new Error(`ERR_INVALID_TAR_ENTRY_NAME:${rawName}`);
+  }
+  if (/^[a-zA-Z]:/.test(rawName)) {
+    throw new Error(`ERR_INVALID_TAR_ENTRY_NAME:${rawName}`);
+  }
+  const segments = rawName.split('/');
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (!seg || seg === '.' || seg === '..' || isReservedTarSegment(seg)) {
+      throw new Error(`ERR_INVALID_TAR_ENTRY_NAME:${rawName}`);
     }
   }
+  if (seenNames.has(rawName)) {
+    throw new Error(`ERR_DUPLICATE_TAR_ENTRY:${rawName}`);
+  }
+  seenNames.add(rawName);
+  return rawName;
+}
+
+function splitUstarPathUtf8(name) {
+  const totalBytes = Buffer.byteLength(name, 'utf8');
+  if (totalBytes <= 100) {
+    return { tarPrefix: '', tarName: name };
+  }
+  let searchEnd = name.length - 1;
+  while (searchEnd > 0) {
+    const slash = name.lastIndexOf('/', searchEnd);
+    if (slash <= 0) break;
+    const prefix = name.slice(0, slash);
+    const suffix = name.slice(slash + 1);
+    const prefixBytes = Buffer.byteLength(prefix, 'utf8');
+    const suffixBytes = Buffer.byteLength(suffix, 'utf8');
+    if (prefixBytes > 0 && prefixBytes <= 155 && suffixBytes > 0 && suffixBytes <= 100) {
+      return { tarPrefix: prefix, tarName: suffix };
+    }
+    searchEnd = slash - 1;
+  }
+  throw new Error(`ERR_TAR_PATH_TOO_LONG:${name}`);
+}
+
+function writeTarHeader({ name, size = 0, typeflag = '0', mode = '0000644' }) {
+  const { tarPrefix, tarName } = splitUstarPathUtf8(name);
   const hdr = Buffer.alloc(512, 0);
   hdr.write(tarName, 0, 100, 'utf8');
   hdr.write(`${mode}\0`, 100, 'ascii');
@@ -51,13 +115,28 @@ function writeTarHeader({ name, size = 0, typeflag = '0', mode = '0000644' }) {
 
 /**
  * Builds a deterministic gzip-compressed USTAR archive buffer from in-memory `{ name, content }` entries.
+ * Fails closed on traversal, absolute paths, backslashes, NUL bytes, reserved Windows names,
+ * duplicate names, or UTF-8 paths that cannot fit within POSIX USTAR 155+100 byte bounds.
  *
  * @param {Array<{ name: string, content: Buffer | string }>} entries
  * @returns {Buffer}
  */
 function buildDeterministicTarGz(entries) {
+  if (!Array.isArray(entries)) {
+    throw new Error('ERR_INVALID_TAR_ENTRIES');
+  }
+  const seenNames = new Set();
+  const validated = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const ent = entries[i];
+    if (!ent || typeof ent !== 'object') {
+      throw new Error('ERR_INVALID_TAR_ENTRY');
+    }
+    const safeName = validateTarEntryName(ent.name, seenNames);
+    validated.push({ name: safeName, content: ent.content });
+  }
   const chunks = [];
-  const sorted = entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const sorted = validated.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (let i = 0; i < sorted.length; i += 1) {
     const ent = sorted[i];
     const data = ent.content ? (Buffer.isBuffer(ent.content) ? ent.content : Buffer.from(ent.content, 'utf8')) : Buffer.alloc(0);
@@ -80,6 +159,36 @@ function buildDeterministicTarGz(entries) {
   return gz;
 }
 
+function writeReleaseFileSafe(filePath, data) {
+  if (isUnsafePlatformPath(filePath)) {
+    throw new Error(`ERR_UNSAFE_RELEASE_OUTPUT_PATH:${String(filePath)}`);
+  }
+  const resolved = path.resolve(filePath);
+  if (hasUnsafeAncestorDirectory(resolved)) {
+    throw new Error(`ERR_UNSAFE_RELEASE_OUTPUT_PATH:SYMLINK_ANCESTOR`);
+  }
+  const existing = lstatSafeNoFollow(resolved);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || (typeof existing.nlink === 'number' && existing.nlink > 1))) {
+    throw new Error(`ERR_UNSAFE_RELEASE_OUTPUT_PATH:SYMLINK_OR_HARDLINK`);
+  }
+  const tmpPath = `${resolved}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+  try {
+    fs.writeFileSync(fd, data);
+  } catch (err) {
+    try { fs.closeSync(fd); } catch (_c) {}
+    try { fs.unlinkSync(tmpPath); } catch (_u) {}
+    throw err;
+  }
+  fs.closeSync(fd);
+  try {
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch (_u) {}
+    throw err;
+  }
+}
+
 function collectRuntimeEntries(distRuntimeDir, prefix) {
   const out = [];
   function walk(dir) {
@@ -87,9 +196,16 @@ function collectRuntimeEntries(distRuntimeDir, prefix) {
     for (let i = 0; i < items.length; i += 1) {
       const ent = items[i];
       const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
+      const st = lstatSafeNoFollow(full);
+      if (!st || st.isSymbolicLink()) {
+        throw new Error(`ERR_UNSAFE_RUNTIME_ENTRY:SYMLINK:${ent.name}`);
+      }
+      if (st.isDirectory()) {
         walk(full);
-      } else if (ent.isFile()) {
+      } else if (st.isFile()) {
+        if (typeof st.nlink === 'number' && st.nlink > 1) {
+          throw new Error(`ERR_UNSAFE_RUNTIME_ENTRY:HARDLINK:${ent.name}`);
+        }
         const rel = path.relative(distRuntimeDir, full).replace(/\\/g, '/');
         out.push({
           name: `${prefix}/dist/runtime/${rel}`,
@@ -103,29 +219,51 @@ function collectRuntimeEntries(distRuntimeDir, prefix) {
 }
 
 /**
- * Verifies `dist/runtime/` integrity and emits release tarball, host-only remote library, `SHA256SUMS.txt`, and optional signature.
+ * Verifies `dist/runtime/` integrity and emits release tarball, host-only remote library & userscript,
+ * curated all-in-one userscript, `SHA256SUMS.txt`, and optional Ed25519 signature.
  *
- * @param {{ repoRoot?: string, outDir: string, privateKeyPem?: string | null }} [options]
- * @returns {{ ok: boolean, version: string, buildSha8: string, buildSha256: string, outDir: string, tarballName: string, tarballPath: string, tarballSha256: string, remoteLibName: string, remoteLibPath: string, remoteLibSha256: string, checksumPath: string, sigPath: string | null }}
+ * @param {{ repoRoot?: string, outDir: string, privateKeyPem?: string | null, releaseBaseUrl?: string }} [options]
+ * @returns {Record<string, unknown>}
  */
 function packRuntimeRelease({
   repoRoot = REPO_ROOT,
   outDir,
   privateKeyPem = null,
+  releaseBaseUrl = DEFAULT_RELEASE_BASE,
 } = {}) {
-  if (!outDir) {
+  if (!outDir || typeof outDir !== 'string' || !outDir.trim()) {
     throw new Error('ERR_MISSING_OUT_DIR');
   }
-  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  if (isUnsafePlatformPath(outDir) || isUnsafePlatformPath(repoRoot)) {
+    throw new Error('ERR_UNSAFE_RELEASE_PATH');
+  }
+  const resolvedOutDir = path.resolve(outDir);
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  if (hasUnsafeAncestorDirectory(resolvedOutDir) || hasUnsafeAncestorDirectory(resolvedRepoRoot)) {
+    throw new Error('ERR_UNSAFE_RELEASE_PATH:SYMLINK_ANCESTOR');
+  }
+  const pkgRead = readFileBoundedNoFollowSync(path.join(resolvedRepoRoot, 'package.json'), {
+    maxBytes: 1024 * 1024,
+    encoding: 'utf8',
+  });
+  if (!pkgRead.ok || typeof pkgRead.text !== 'string') {
+    throw new Error(`ERR_PACKAGE_JSON_READ_FAILED:${pkgRead.kind || 'UNREADABLE'}`);
+  }
+  const pkg = JSON.parse(pkgRead.text);
   const version = String(pkg.version || '').trim();
-  const distRuntimeDir = path.join(repoRoot, 'dist', 'runtime');
+  const distRuntimeDir = path.join(resolvedRepoRoot, 'dist', 'runtime');
 
   const integrity = verifyDistRuntimeTreeIntegrity(distRuntimeDir);
   if (!integrity.ok) {
     throw new Error(`ERR_DIST_RUNTIME_INTEGRITY:${integrity.reason}`);
   }
 
-  fs.mkdirSync(outDir, { recursive: true });
+  const outStat = lstatSafeNoFollow(resolvedOutDir);
+  if (outStat && (outStat.isSymbolicLink() || !outStat.isDirectory())) {
+    throw new Error('ERR_UNSAFE_RELEASE_PATH:OUT_DIR_INVALID');
+  }
+  fs.mkdirSync(resolvedOutDir, { recursive: true });
+
   const rootPrefix = `extenra-runtime-v${version}`;
   const entries = [
     {
@@ -136,32 +274,75 @@ function packRuntimeRelease({
   ];
 
   const tarballName = `extenra-runtime-v${version}.tar.gz`;
-  const tarballPath = path.join(outDir, tarballName);
+  const tarballPath = path.join(resolvedOutDir, tarballName);
   const tarGzBuf = buildDeterministicTarGz(entries);
-  fs.writeFileSync(tarballPath, tarGzBuf);
+  writeReleaseFileSafe(tarballPath, tarGzBuf);
 
   const remoteLibName = 'antigravity-remote-host.lib.js';
-  const remoteLibPath = path.join(outDir, remoteLibName);
+  const remoteLibPath = path.join(resolvedOutDir, remoteLibName);
   const remoteLibSrc = buildHostLibrarySource();
-  fs.writeFileSync(remoteLibPath, remoteLibSrc, 'utf8');
+  writeReleaseFileSafe(remoteLibPath, Buffer.from(remoteLibSrc, 'utf8'));
+
+  const hostOnlyUserscriptName = 'antigravity-remote-host.user.js';
+  const hostOnlyUserscriptPath = path.join(resolvedOutDir, hostOnlyUserscriptName);
+  const hostOnlyMetaName = 'antigravity-remote-host.meta.js';
+  const hostOnlyMetaPath = path.join(resolvedOutDir, hostOnlyMetaName);
+  const hostOnlyMetaSrc = buildUserscriptMetaHeader({
+    version,
+    updateBaseUrl: releaseBaseUrl,
+    userscriptFileName: hostOnlyUserscriptName,
+    metaFileName: hostOnlyMetaName,
+  });
+  const hostOnlyUserscriptSrc = buildUserscriptSource(remoteLibSrc, {
+    version,
+    updateBaseUrl: releaseBaseUrl,
+    userscriptFileName: hostOnlyUserscriptName,
+    metaFileName: hostOnlyMetaName,
+  });
+  writeReleaseFileSafe(hostOnlyUserscriptPath, Buffer.from(hostOnlyUserscriptSrc, 'utf8'));
+  writeReleaseFileSafe(hostOnlyMetaPath, Buffer.from(hostOnlyMetaSrc, 'utf8'));
+
+  const curatedUserscriptName = 'antigravity-curated-all-in-one.user.js';
+  const curatedUserscriptPath = path.join(resolvedOutDir, curatedUserscriptName);
+  const curatedMetaName = 'antigravity-curated-all-in-one.meta.js';
+  const curatedMetaPath = path.join(resolvedOutDir, curatedMetaName);
+  const curatedMetaSrc = buildCuratedAllInOneMetaHeader({
+    version,
+    updateBaseUrl: releaseBaseUrl,
+  });
+  const curatedUserscriptSrc = buildCuratedAllInOneUserscript({
+    version,
+    updateBaseUrl: releaseBaseUrl,
+  });
+  writeReleaseFileSafe(curatedUserscriptPath, Buffer.from(curatedUserscriptSrc, 'utf8'));
+  writeReleaseFileSafe(curatedMetaPath, Buffer.from(curatedMetaSrc, 'utf8'));
 
   const shaTar = crypto.hash('sha256', tarGzBuf, 'hex');
   const shaRemote = crypto.hash('sha256', remoteLibSrc, 'hex');
+  const shaHostOnlyUser = crypto.hash('sha256', hostOnlyUserscriptSrc, 'hex');
+  const shaHostOnlyMeta = crypto.hash('sha256', hostOnlyMetaSrc, 'hex');
+  const shaCuratedUser = crypto.hash('sha256', curatedUserscriptSrc, 'hex');
+  const shaCuratedMeta = crypto.hash('sha256', curatedMetaSrc, 'hex');
 
-  const checksumLines = [
-    `${shaRemote}  ${remoteLibName}`,
-    `${shaTar}  ${tarballName}`,
-  ].join('\n') + '\n';
+  const assetShas = [
+    { name: curatedMetaName, sha256: shaCuratedMeta },
+    { name: curatedUserscriptName, sha256: shaCuratedUser },
+    { name: remoteLibName, sha256: shaRemote },
+    { name: hostOnlyMetaName, sha256: shaHostOnlyMeta },
+    { name: hostOnlyUserscriptName, sha256: shaHostOnlyUser },
+    { name: tarballName, sha256: shaTar },
+  ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
-  const checksumPath = path.join(outDir, 'SHA256SUMS.txt');
-  fs.writeFileSync(checksumPath, checksumLines, 'utf8');
+  const checksumLines = assetShas.map((a) => `${a.sha256}  ${a.name}`).join('\n') + '\n';
+  const checksumPath = path.join(resolvedOutDir, 'SHA256SUMS.txt');
+  writeReleaseFileSafe(checksumPath, Buffer.from(checksumLines, 'utf8'));
 
   let sigPath = null;
   if (privateKeyPem) {
     const keyObj = crypto.createPrivateKey(privateKeyPem);
     const sig = crypto.sign(null, Buffer.from(checksumLines, 'utf8'), keyObj);
-    sigPath = path.join(outDir, 'SHA256SUMS.txt.sig');
-    fs.writeFileSync(sigPath, sig.toString('base64') + '\n', 'utf8');
+    sigPath = path.join(resolvedOutDir, 'SHA256SUMS.txt.sig');
+    writeReleaseFileSafe(sigPath, Buffer.from(sig.toString('base64') + '\n', 'utf8'));
   }
 
   return {
@@ -169,13 +350,26 @@ function packRuntimeRelease({
     version,
     buildSha8: integrity.buildSha8,
     buildSha256: integrity.buildSha256,
-    outDir,
+    outDir: resolvedOutDir,
     tarballName,
     tarballPath,
     tarballSha256: shaTar,
     remoteLibName,
     remoteLibPath,
     remoteLibSha256: shaRemote,
+    hostOnlyUserscriptName,
+    hostOnlyUserscriptPath,
+    hostOnlyUserscriptSha256: shaHostOnlyUser,
+    hostOnlyMetaName,
+    hostOnlyMetaPath,
+    hostOnlyMetaSha256: shaHostOnlyMeta,
+    curatedUserscriptName,
+    curatedUserscriptPath,
+    curatedUserscriptSha256: shaCuratedUser,
+    curatedMetaName,
+    curatedMetaPath,
+    curatedMetaSha256: shaCuratedMeta,
+    assets: assetShas,
     checksumPath,
     sigPath,
   };
@@ -186,10 +380,24 @@ function main() {
   let outDir = path.join(REPO_ROOT, 'dist', 'release');
   let signKeyPath = null;
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === '--out-dir' && args[i + 1]) outDir = path.resolve(args[++i]);
-    else if (args[i] === '--sign-key' && args[i + 1]) signKeyPath = path.resolve(args[++i]);
+    if (args[i] === '--out-dir' && args[i + 1]) outDir = args[++i];
+    else if (args[i] === '--sign-key' && args[i + 1]) signKeyPath = args[++i];
   }
-  const privateKeyPem = signKeyPath ? fs.readFileSync(signKeyPath, 'utf8') : null;
+  let privateKeyPem = null;
+  if (signKeyPath) {
+    if (isUnsafePlatformPath(signKeyPath)) {
+      throw new Error('ERR_UNSAFE_SIGN_KEY_PATH');
+    }
+    const resolvedKey = path.resolve(signKeyPath);
+    if (hasUnsafeAncestorDirectory(resolvedKey)) {
+      throw new Error('ERR_UNSAFE_SIGN_KEY_PATH:SYMLINK_ANCESTOR');
+    }
+    const keyRead = readFileBoundedNoFollowSync(resolvedKey, { maxBytes: 64 * 1024, encoding: 'utf8' });
+    if (!keyRead.ok || typeof keyRead.text !== 'string') {
+      throw new Error(`ERR_SIGN_KEY_READ_FAILED:${keyRead.kind || 'UNREADABLE'}`);
+    }
+    privateKeyPem = keyRead.text;
+  }
   const res = packRuntimeRelease({ outDir, privateKeyPem });
   process.stdout.write(JSON.stringify(res, null, 2) + '\n');
 }

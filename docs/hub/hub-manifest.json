@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "hostVersion": "5.0.0",
+  "hostVersion": "5.0.1",
   "releaseBaseUrl": "https://github.com/jaeseongs95/extenra/releases/latest/download",
   "safariRequiresCuratedBundle": true,
   "channels": {
@@ -16,8 +16,8 @@
     "modularHostLib": {
       "id": "modular-host-lib",
       "title": "Modular @require Host Library (SRI-Pinned)",
-      "url": "https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js",
-      "hostLibSha256": null,
+      "url": "https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js#sha256=931f5c46dd6f9e792a6034fe630cc1a617355bdaf8d30a579516abc439d4965d",
+      "hostLibSha256": "931f5c46dd6f9e792a6034fe630cc1a617355bdaf8d30a579516abc439d4965d",
       "requiresExternalSri": true,
       "safariSupported": false
     },
@@ -28,8 +28,8 @@
       "safariSupported": true
     },
     "desktopCli": {
-      "installCommand": "npx extenra --install",
-      "reconcileCommand": "npx extenra --reconcile --handoff --relaunch"
+      "installCommand": "node bin/antigravity-addon-host.js --install",
+      "reconcileCommand": "node bin/antigravity-addon-host.js --reconcile --handoff --relaunch"
     }
   }
 }
