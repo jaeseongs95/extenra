@@ -107,6 +107,7 @@ const DOM_CALL_METHODS = new Set([
   'createAttributeNS',
   'setAttributeNode',
   'setAttributeNodeNS',
+  'execCommand',
 ]);
 const URL_ATTR_NAMES = new Set([
   'href',
@@ -128,6 +129,7 @@ const GLOBAL_OBJ_NAMES = new Set(['globalThis', 'window', 'self', 'global', 'fra
 const DOCUMENT_CTOR_NAMES = new Set(['Document', 'HTMLDocument']);
 const GLOBAL_DECODER_NAMES = new Set([
   'atob',
+  'btoa',
   'decodeURIComponent',
   'decodeURI',
   'unescape',
@@ -1051,7 +1053,7 @@ function expandAstCandidates(node, depth = 0, state = null) {
 }
 
 const IN_PLACE_ARR_MUTATION_METHODS = new Set(['reverse', 'sort', 'push', 'unshift', 'splice', 'fill']);
-const DIRECT_ARR_STR_METHODS = new Set(['join', 'toString', 'at', 'pop', 'shift', 'reduce']);
+const DIRECT_ARR_STR_METHODS = new Set(['join', 'toString', 'at', 'pop', 'shift', 'reduce', 'reduceRight']);
 const DIRECT_ARR_TRANSFORM_METHODS = new Set([
   'reverse',
   'toReversed',
@@ -1922,7 +1924,7 @@ function collectReturnExprsFromStmt(stmt, childState, retRec, depth, budget) {
   }
 }
 
-function evalUserFnCallReturnRec(fnNode, argRecs, state, depth = 0) {
+function evalUserFnCallReturnRec(fnNode, argRecs, state, depth = 0, thisRec = null) {
   if (!fnNode || !AST_FUNCTION_TYPES.has(fnNode.type) || !fnNode.body || depth > 8) {
     return createEmptyRec();
   }
@@ -1930,6 +1932,7 @@ function evalUserFnCallReturnRec(fnNode, argRecs, state, depth = 0) {
   if (active.has(fnNode) || active.size >= 6) return createEmptyRec();
   const childState = createChildEvalState(state);
   childState.activeFnCalls = active;
+  if (thisRec) childState.thisRec = thisRec;
   const params = Array.isArray(fnNode.params) ? fnNode.params : [];
   for (let i = 0; i < params.length; i += 1) {
     const param = params[i];
@@ -1951,7 +1954,7 @@ function evalUserFnCallReturnRec(fnNode, argRecs, state, depth = 0) {
     const retRec = createEmptyRec();
     const stmtBudget = { steps: 0, overflow: false };
     collectReturnExprsFromStmt(fnNode.body, childState, retRec, depth, stmtBudget);
-    if (stmtBudget.overflow && isRecEmpty(retRec)) {
+    if (stmtBudget.overflow) {
       retRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
     }
     return retRec;
@@ -2001,85 +2004,148 @@ function evalUserCallCombinedRec(callee, safeArgs, state, depth = 0, cacheKeyNod
     if (cacheKeyNode && state && state.callRetCache) state.callRetCache.set(cacheKeyNode, out);
     return out;
   }
+  let recvThisRec = null;
+  if (callee.type === 'MemberExpression' && callee.object) {
+    recvThisRec = extractAstRhsRec(callee.object, state, depth + 1);
+    if (isRecEmpty(recvThisRec)) recvThisRec = null;
+  }
   const argRecs = expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
   for (const fnNode of fnNodes) {
-    mergeRecInto(out, evalUserFnCallReturnRec(fnNode, argRecs, state, depth + 1), 0);
+    mergeRecInto(out, evalUserFnCallReturnRec(fnNode, argRecs, state, depth + 1, recvThisRec), 0);
   }
   for (const bf of boundFns) {
-    mergeRecInto(out, evalUserFnCallReturnRec(bf.fnNode, bf.args.concat(argRecs), state, depth + 1), 0);
+    mergeRecInto(out, evalUserFnCallReturnRec(bf.fnNode, bf.args.concat(argRecs), state, depth + 1, recvThisRec), 0);
   }
   if (cacheKeyNode && state && state.callRetCache) state.callRetCache.set(cacheKeyNode, out);
   return out;
 }
 
+function extractClassMemberKeys(member, state, depth) {
+  if (!member || !member.key) return [];
+  if (!member.computed && member.key.type === 'Identifier') return [member.key.name];
+  if (!member.computed && member.key.type === 'PrivateIdentifier') return [`#${member.key.name}`];
+  return evalCoercibleStringCandidates(member.key, state, depth + 1);
+}
+
+function collectThisAssignmentsFromStmt(stmt, childState, targetRec, depth, budget, selfClassName = null) {
+  if (!stmt || typeof stmt !== 'object') return;
+  if (budget.steps >= 128) {
+    budget.overflow = true;
+    return;
+  }
+  budget.steps += 1;
+  if (stmt.type === 'BlockStatement' && Array.isArray(stmt.body)) {
+    for (const s of stmt.body) {
+      collectThisAssignmentsFromStmt(s, childState, targetRec, depth, budget, selfClassName);
+      if (budget.steps >= 128) {
+        budget.overflow = true;
+        break;
+      }
+    }
+    return;
+  }
+  if (stmt.type === 'VariableDeclaration' && Array.isArray(stmt.declarations)) {
+    for (const d of stmt.declarations) {
+      if (d && d.id && d.init) {
+        applyAstPatternBindings(d.id, d.init, childState, (n, r, preserve) => applyBindingRec(n, r, childState, preserve));
+      }
+    }
+    return;
+  }
+  if (stmt.type === 'ExpressionStatement' && stmt.expression) {
+    const expr = stmt.expression;
+    if (expr.type === 'AssignmentExpression' && expr.left && expr.right && TRACKED_ASSIGN_OPS.has(expr.operator)) {
+      if (
+        expr.left.type === 'MemberExpression' &&
+        expr.left.object &&
+        (expr.left.object.type === 'ThisExpression' ||
+          (selfClassName && expr.left.object.type === 'Identifier' && expr.left.object.name === selfClassName))
+      ) {
+        const rhsRec = extractAstRhsRec(expr.right, childState, depth + 1);
+        applyMemberWriteToRec(targetRec, expr.left, rhsRec, childState, expr.operator);
+      } else {
+        applyAstPatternBindings(
+          expr.left,
+          expr.right,
+          childState,
+          (n, r, preserve) => applyBindingRec(n, r, childState, preserve),
+          { operator: expr.operator }
+        );
+      }
+    } else if (expr.type === 'CallExpression') {
+      const mut = getInPlaceContainerMutation(expr, childState);
+      if (mut) applyBindingRec(mut.name, mut.rec, childState, true);
+    }
+    return;
+  }
+  if (stmt.type === 'IfStatement') {
+    collectThisAssignmentsFromStmt(stmt.consequent, childState, targetRec, depth, budget, selfClassName);
+    if (stmt.alternate) collectThisAssignmentsFromStmt(stmt.alternate, childState, targetRec, depth, budget, selfClassName);
+    return;
+  }
+  if (stmt.type === 'SwitchStatement' && Array.isArray(stmt.cases)) {
+    for (const c of stmt.cases) {
+      for (const s of (c && c.consequent) || []) {
+        collectThisAssignmentsFromStmt(s, childState, targetRec, depth, budget, selfClassName);
+      }
+    }
+    return;
+  }
+  if (stmt.type === 'TryStatement') {
+    collectThisAssignmentsFromStmt(stmt.block, childState, targetRec, depth, budget, selfClassName);
+    if (stmt.handler && stmt.handler.body) {
+      collectThisAssignmentsFromStmt(stmt.handler.body, childState, targetRec, depth, budget, selfClassName);
+    }
+    if (stmt.finalizer) collectThisAssignmentsFromStmt(stmt.finalizer, childState, targetRec, depth, budget, selfClassName);
+    return;
+  }
+  if (
+    (stmt.type === 'ForStatement' ||
+      stmt.type === 'WhileStatement' ||
+      stmt.type === 'DoWhileStatement' ||
+      stmt.type === 'ForInStatement' ||
+      stmt.type === 'ForOfStatement' ||
+      stmt.type === 'LabeledStatement') &&
+    stmt.body
+  ) {
+    collectThisAssignmentsFromStmt(stmt.body, childState, targetRec, depth, budget, selfClassName);
+  }
+}
+
+function resolveSuperClassNodes(classNode, state, depth) {
+  if (!classNode || !classNode.superClass || depth > 8) return [];
+  const superRec = extractAstRhsRec(classNode.superClass, state, depth + 1);
+  return superRec && Array.isArray(superRec.classNodes) ? superRec.classNodes.slice(0, 4) : [];
+}
+
 function evalClassStaticRec(classNode, state, depth = 0) {
   const out = createEmptyRec();
   if (!classNode || !classNode.body || !Array.isArray(classNode.body.body) || depth > 8) return out;
-  out.classNodes.push(classNode);
-  for (const member of classNode.body.body) {
-    if (!member || !member.static) continue;
-    const keys =
-      !member.computed && member.key && member.key.type === 'Identifier'
-        ? [member.key.name]
-        : member.key
-          ? evalCoercibleStringCandidates(member.key, state, depth + 1)
-          : [];
-    if (keys.length === 0) continue;
-    let valRec = null;
-    if (member.type === 'PropertyDefinition' && member.value) {
-      valRec = extractAstRhsRec(member.value, state, depth + 1);
-    } else if (member.type === 'MethodDefinition' && member.value && AST_FUNCTION_TYPES.has(member.value.type)) {
-      if (member.kind === 'get') {
-        valRec = evalUserFnCallReturnRec(member.value, [], state, depth + 1);
-      } else if (member.kind === 'method') {
-        valRec = createEmptyRec();
-        valRec.fnNodes.push(member.value);
-      }
+  for (const superNode of resolveSuperClassNodes(classNode, state, depth + 1)) {
+    if (superNode !== classNode) {
+      const superStatic = evalClassStaticRec(superNode, state, depth + 1);
+      for (const [k, v] of superStatic.objProps.entries()) setPropOnTargetRec(out, k, v);
+      if (superStatic.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) out.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
     }
-    if (!valRec || isRecEmpty(valRec)) continue;
-    for (const k of keys) setPropOnTargetRec(out, k, valRec);
   }
-  return out;
-}
-
-function evalClassInstanceRec(classNode, argRecs, state, depth = 0) {
-  const out = createEmptyRec();
-  if (!classNode || !classNode.body || !Array.isArray(classNode.body.body) || depth > 8) return out;
+  out.classNodes.push(classNode);
+  const className = classNode.id && classNode.id.type === 'Identifier' ? classNode.id.name : null;
   const deferredGetters = [];
   for (const member of classNode.body.body) {
-    if (!member || member.static) continue;
-    if (member.type === 'MethodDefinition' && member.kind === 'constructor' && member.value && member.value.body && Array.isArray(member.value.body.body)) {
-      const childState = createChildEvalState(state);
-      childState.thisRec = out;
-      const params = Array.isArray(member.value.params) ? member.value.params : [];
-      for (let i = 0; i < params.length; i += 1) {
-        const argRec = i < argRecs.length ? argRecs[i] : createEmptyRec();
-        applyPatternFromRec(params[i], argRec, childState, (n, r, p) => applyBindingRec(n, r, childState, p));
+    if (!member) continue;
+    if (member.type === 'StaticBlock' && Array.isArray(member.body)) {
+      const staticState = createChildEvalState(state);
+      staticState.thisRec = out;
+      if (className) applyBindingRec(className, out, staticState, false);
+      const budget = { steps: 0, overflow: false };
+      for (const stmt of member.body) {
+        collectThisAssignmentsFromStmt(stmt, staticState, out, depth + 1, budget, className);
       }
-      for (const stmt of member.value.body.body) {
-        if (
-          stmt &&
-          stmt.type === 'ExpressionStatement' &&
-          stmt.expression &&
-          stmt.expression.type === 'AssignmentExpression' &&
-          stmt.expression.left &&
-          stmt.expression.left.type === 'MemberExpression' &&
-          stmt.expression.left.object &&
-          stmt.expression.left.object.type === 'ThisExpression'
-        ) {
-          const propKeys = extractMemberPropertyCandidates(stmt.expression.left, childState);
-          const rhsRec = extractAstRhsRec(stmt.expression.right, childState, depth + 1);
-          for (const k of propKeys) setPropOnTargetRec(out, k, rhsRec);
-        }
-      }
+      if (budget.overflow) out.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
       continue;
     }
-    const keys =
-      !member.computed && member.key && member.key.type === 'Identifier'
-        ? [member.key.name]
-        : member.key
-          ? evalCoercibleStringCandidates(member.key, state, depth + 1)
-          : [];
+    if (!member.static) continue;
+    const keys = extractClassMemberKeys(member, state, depth);
     if (keys.length === 0) continue;
     let valRec = null;
     if (member.type === 'PropertyDefinition' && member.value) {
@@ -2099,8 +2165,68 @@ function evalClassInstanceRec(classNode, argRecs, state, depth = 0) {
   if (deferredGetters.length > 0) {
     const getterState = createChildEvalState(state);
     getterState.thisRec = out;
+    if (className) applyBindingRec(className, out, getterState, false);
     for (const { keys, fn } of deferredGetters) {
-      const valRec = evalUserFnCallReturnRec(fn, [], getterState, depth + 1);
+      const valRec = evalUserFnCallReturnRec(fn, [], getterState, depth + 1, out);
+      if (!valRec || isRecEmpty(valRec)) continue;
+      for (const k of keys) setPropOnTargetRec(out, k, valRec);
+    }
+  }
+  return out;
+}
+
+function evalClassInstanceRec(classNode, argRecs, state, depth = 0) {
+  const out = createEmptyRec();
+  if (!classNode || !classNode.body || !Array.isArray(classNode.body.body) || depth > 8) return out;
+  for (const superNode of resolveSuperClassNodes(classNode, state, depth + 1)) {
+    if (superNode !== classNode) {
+      mergeRecInto(out, evalClassInstanceRec(superNode, argRecs, state, depth + 1), 0);
+    }
+  }
+  const deferredGetters = [];
+  let ctorMember = null;
+  for (const member of classNode.body.body) {
+    if (!member || member.static || member.type === 'StaticBlock') continue;
+    if (member.type === 'MethodDefinition' && member.kind === 'constructor') {
+      ctorMember = member;
+      continue;
+    }
+    const keys = extractClassMemberKeys(member, state, depth);
+    if (keys.length === 0) continue;
+    let valRec = null;
+    if (member.type === 'PropertyDefinition' && member.value) {
+      valRec = extractAstRhsRec(member.value, state, depth + 1);
+    } else if (member.type === 'MethodDefinition' && member.value && AST_FUNCTION_TYPES.has(member.value.type)) {
+      if (member.kind === 'get') {
+        deferredGetters.push({ keys, fn: member.value });
+        continue;
+      } else if (member.kind === 'method') {
+        valRec = createEmptyRec();
+        valRec.fnNodes.push(member.value);
+      }
+    }
+    if (!valRec || isRecEmpty(valRec)) continue;
+    for (const k of keys) setPropOnTargetRec(out, k, valRec);
+  }
+  if (ctorMember && ctorMember.value && ctorMember.value.body && Array.isArray(ctorMember.value.body.body)) {
+    const childState = createChildEvalState(state);
+    childState.thisRec = out;
+    const params = Array.isArray(ctorMember.value.params) ? ctorMember.value.params : [];
+    for (let i = 0; i < params.length; i += 1) {
+      const argRec = i < argRecs.length ? argRecs[i] : createEmptyRec();
+      applyPatternFromRec(params[i], argRec, childState, (n, r, p) => applyBindingRec(n, r, childState, p));
+    }
+    const budget = { steps: 0, overflow: false };
+    for (const stmt of ctorMember.value.body.body) {
+      collectThisAssignmentsFromStmt(stmt, childState, out, depth + 1, budget);
+    }
+    if (budget.overflow) out.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+  }
+  if (deferredGetters.length > 0) {
+    const getterState = createChildEvalState(state);
+    getterState.thisRec = out;
+    for (const { keys, fn } of deferredGetters) {
+      const valRec = evalUserFnCallReturnRec(fn, [], getterState, depth + 1, out);
       if (!valRec || isRecEmpty(valRec)) continue;
       for (const k of keys) setPropOnTargetRec(out, k, valRec);
     }
@@ -2313,6 +2439,14 @@ function evalArrayMemberCallCand(cc, safeArgs, state, depth, out) {
   if (props.some((p) => DIRECT_ARR_TRANSFORM_METHODS.has(p))) {
     for (const baseItems of evalStaticArrayCandidates(cc.object, state, depth + 1)) {
       out.push(...evalArrayMethodTransformSingle(props, baseItems, safeArgs, state, depth));
+    }
+  }
+  if (props.includes('add') && safeArgs.length > 0) {
+    const recvRec = extractAstRhsRec(cc.object, state, depth + 1);
+    if (recvRec.flags.has(OBJ_FLAG.SET_INSTANCE)) {
+      const nextItems = recvRec.arrItems.slice(0, MAX_ARR_ITEMS - 1).map((item) => cloneRec(item, 0));
+      nextItems.push(extractAstRhsRec(safeArgs[0], state, depth + 1));
+      out.push(nextItems);
     }
   }
 }
@@ -2747,10 +2881,16 @@ function evalMemberAccessRec(memberNode, state, depth = 0) {
     return null;
   }
   const obj = memberNode.object;
-  if (!memberNode.computed && obj.type === 'ThisExpression' && memberNode.property && memberNode.property.type === 'Identifier') {
+  if (
+    !memberNode.computed &&
+    obj.type === 'ThisExpression' &&
+    memberNode.property &&
+    (memberNode.property.type === 'Identifier' || memberNode.property.type === 'PrivateIdentifier')
+  ) {
     const thisRec = state && state.thisRec ? state.thisRec : null;
     if (!thisRec) return null;
-    if (thisRec.objProps.has(memberNode.property.name)) return thisRec.objProps.get(memberNode.property.name);
+    const key = memberNode.property.type === 'PrivateIdentifier' ? `#${memberNode.property.name}` : memberNode.property.name;
+    if (thisRec.objProps.has(key)) return thisRec.objProps.get(key);
     return thisRec.objOverflow || null;
   }
   if (!memberNode.computed && obj.type === 'Identifier' && memberNode.property && memberNode.property.type === 'Identifier') {
@@ -2902,11 +3042,16 @@ function evalMemberStringCall(cc, safeArgs, state, depth, out) {
     const baseArrays = evalStaticArrayCandidates(cc.object, state, depth + 1);
     if (baseArrays.length > 0) {
       if (props.includes('reduce')) {
-        out.push(...recToCoercibleStrings(evalArrayReduceRec(baseArrays, safeArgs, state, depth + 1)));
+        out.push(...recToCoercibleStrings(evalArrayReduceRec(baseArrays, safeArgs, state, depth + 1, { rightToLeft: false })));
+      }
+      if (props.includes('reduceRight')) {
+        out.push(...recToCoercibleStrings(evalArrayReduceRec(baseArrays, safeArgs, state, depth + 1, { rightToLeft: true })));
       }
       argRecs = expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
       for (const prop of props) {
-        if (prop !== 'reduce') out.push(...evalArrayProtoStringMethod(prop, baseArrays, argRecs, state));
+        if (prop !== 'reduce' && prop !== 'reduceRight') {
+          out.push(...evalArrayProtoStringMethod(prop, baseArrays, argRecs, state));
+        }
       }
     }
   }
@@ -3104,6 +3249,7 @@ function evalStaticStringCandidates(node, state = null, depth = 0) {
 function extractMemberPropertyCandidates(node, state = null) {
   if (!node || node.type !== 'MemberExpression') return [];
   if (!node.computed && node.property && node.property.type === 'Identifier') return [node.property.name];
+  if (!node.computed && node.property && node.property.type === 'PrivateIdentifier') return [`#${node.property.name}`];
   return node.computed ? evalCoercibleStringCandidates(node.property, state, 0) : [];
 }
 
@@ -3228,6 +3374,24 @@ function populateCallResultRec(rec, callNode, state, depth) {
         if (props.includes('reduceRight')) {
           mergeRecInto(rec, evalArrayReduceRec(baseArrays, safeArgs, state, depth + 1, { rightToLeft: true }), 0);
         }
+      }
+    }
+    if (props.includes('set') && safeArgs.length >= 2) {
+      const recvRec = extractAstRhsRec(cc.object, state, depth + 1);
+      if (recvRec.flags.has(OBJ_FLAG.MAP_INSTANCE)) {
+        const nextMapRec = cloneRec(recvRec, 0);
+        const keyRec = extractAstRhsRec(safeArgs[0], state, depth + 1);
+        const valRec = extractAstRhsRec(safeArgs[1], state, depth + 1);
+        for (const k of recToCoercibleStrings(keyRec)) {
+          setPropOnTargetRec(nextMapRec, k, valRec);
+        }
+        mergeRecInto(rec, nextMapRec, 0);
+      }
+    }
+    if (props.includes('add') && safeArgs.length >= 1) {
+      const recvRec = extractAstRhsRec(cc.object, state, depth + 1);
+      if (recvRec.flags.has(OBJ_FLAG.SET_INSTANCE)) {
+        rec.flags.add(OBJ_FLAG.SET_INSTANCE);
       }
     }
     if (props.includes('get') && safeArgs.length > 0) {
@@ -3363,13 +3527,40 @@ function isStringProducingExpr(node, state = null, depth = 0) {
     if ((c.type === 'CallExpression' || c.type === 'NewExpression') && isStringCtorNode(c.callee, state)) {
       return true;
     }
-    if (c.type === 'CallExpression' && c.callee && c.callee.type === 'MemberExpression') {
-      const props = extractMemberPropertyCandidates(c.callee, state);
-      if (props.includes('decode') && collectObjectFlags(c.callee.object, state, depth + 1).has(OBJ_FLAG.TEXT_DECODER)) {
+    if (c.type === 'CallExpression' && c.callee) {
+      if (c.callee.type === 'Identifier' && GLOBAL_DECODER_NAMES.has(c.callee.name)) {
         return true;
       }
-      if (props.some((p) => (STR_PROTO_METHODS.has(p) && p !== 'split') || p === 'toString' || p === 'join')) {
+      const tags = resolveAstSpecialFnTags(c.callee, state, depth + 1);
+      if (
+        tags.some(
+          (t) =>
+            t === 'JSON.stringify' ||
+            t.startsWith(TAG_PREFIX.STRING) ||
+            (t.startsWith(TAG_PREFIX.GLOBAL) && GLOBAL_DECODER_NAMES.has(t.slice(TAG_PREFIX.GLOBAL.length))) ||
+            (t.startsWith(TAG_PREFIX.STR_PROTO) && t !== `${TAG_PREFIX.STR_PROTO}split`)
+        )
+      ) {
         return true;
+      }
+      if (c.callee.type === 'MemberExpression') {
+        const props = extractMemberPropertyCandidates(c.callee, state);
+        const objFlags = collectObjectFlags(c.callee.object, state, depth + 1);
+        if (props.includes('decode') && objFlags.has(OBJ_FLAG.TEXT_DECODER)) {
+          return true;
+        }
+        if (props.includes('stringify') && objFlags.has(OBJ_FLAG.JSON)) {
+          return true;
+        }
+        if (props.some((p) => STRING_SPECIAL_METHODS.has(p)) && objFlags.has(OBJ_FLAG.STRING)) {
+          return true;
+        }
+        if (props.some((p) => GLOBAL_DECODER_NAMES.has(p)) && objFlags.has(OBJ_FLAG.GLOBAL)) {
+          return true;
+        }
+        if (props.some((p) => (STR_PROTO_METHODS.has(p) && p !== 'split') || p === 'toString' || p === 'join')) {
+          return true;
+        }
       }
     }
   }
@@ -3954,7 +4145,8 @@ function checkAstTimerArgRecs(methodName, argRecs, rawFirstArg, violations, stat
   const hasDynamicStr = Boolean(
     (firstRec && firstRec.flags.has(OBJ_FLAG.DYNAMIC_STRING)) || isStringProducingExpr(rawFirstArg, state, 0)
   );
-  if (hasStaticStr || hasDynamicStr) {
+  const hasOverflow = Boolean(firstRec && firstRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW));
+  if (hasStaticStr || hasDynamicStr || hasOverflow) {
     violations.push(`Forbidden string timer sink: ${methodName}`);
   }
 }
@@ -4013,6 +4205,24 @@ function checkCreateOrAttrArgs(methodName, argRecs, violations) {
     violations.push(`Forbidden attribute node sink: ${methodName}`);
     return true;
   }
+  if (methodName === 'execCommand') {
+    const cmdRec = argRecs[0];
+    if (!cmdRec || cmdRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) || cmdRec.flags.has(OBJ_FLAG.DYNAMIC_STRING)) {
+      violations.push('Forbidden dynamic document.execCommand sink');
+      return true;
+    }
+    const cmds = recToCoercibleStrings(cmdRec);
+    if (cmds.length === 0) {
+      violations.push('Forbidden dynamic document.execCommand sink');
+      return true;
+    }
+    for (const cmd of cmds) {
+      if (cmd.trim().toLowerCase() === 'inserthtml') {
+        violations.push('Forbidden HTML injection sink: execCommand(insertHTML)');
+      }
+    }
+    return true;
+  }
   return false;
 }
 
@@ -4037,7 +4247,12 @@ function checkGetOwnPropertyDescriptorsArg(argRec, rawArg, violations, state) {
 
 function checkObjectAssignSources(argRecs, violations) {
   for (let i = 1; i < argRecs.length; i += 1) {
-    for (const k of argRecs[i].objProps.keys()) {
+    const src = argRecs[i];
+    if (!src) continue;
+    if (src.flags.has(OBJ_FLAG.FOLD_OVERFLOW) || src.objOverflow) {
+      violations.push('Forbidden truncated Object.assign sink');
+    }
+    for (const k of src.objProps.keys()) {
       if (isDangerousDescriptorProp(k)) violations.push(`Forbidden Object.assign sink: ${k}`);
     }
   }
@@ -4051,8 +4266,14 @@ function checkSinglePropDescriptorSink(methodName, keyIterable, violations) {
 
 function checkObjectDescriptorOrAssignArgs(methodName, argRecs, rawArgs, violations, state) {
   if (DESCRIPTOR_CALL_NAMES.has(methodName) && argRecs.length >= 2) {
+    if (argRecs[1] && argRecs[1].flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
+      violations.push(`Forbidden truncated descriptor sink: ${methodName}`);
+    }
     checkSinglePropDescriptorSink(methodName, recToCoercibleStrings(argRecs[1]), violations);
   } else if ((methodName === 'defineProperties' || methodName === 'create') && argRecs.length >= 2) {
+    if (argRecs[1] && (argRecs[1].flags.has(OBJ_FLAG.FOLD_OVERFLOW) || argRecs[1].objOverflow)) {
+      violations.push(`Forbidden truncated descriptor sink: ${methodName}`);
+    }
     checkSinglePropDescriptorSink(methodName, argRecs[1].objProps.keys(), violations);
   } else if (methodName === 'getOwnPropertyDescriptors') {
     checkGetOwnPropertyDescriptorsArg(argRecs[0], rawArgs && rawArgs[0], violations, state);

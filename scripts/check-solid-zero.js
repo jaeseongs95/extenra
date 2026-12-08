@@ -14,12 +14,12 @@ const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-const SCAN_DIRS = [
-  path.join(REPO_ROOT, 'src', 'core'),
-  path.join(REPO_ROOT, 'src', 'runtime'),
-  path.join(REPO_ROOT, 'src', 'cli'),
-  path.join(REPO_ROOT, 'src', 'adapters', 'remote-web'),
-];
+const SCAN_REL_DIRS = Object.freeze([
+  ['src', 'core'],
+  ['src', 'runtime'],
+  ['src', 'cli'],
+  ['src', 'adapters', 'remote-web'],
+]);
 
 const FORBIDDEN_PATTERNS = [
   { id: 'VENDOR_DOMAIN', re: /antigravity\.google\.com/i },
@@ -78,7 +78,8 @@ function scanSolidZero(rootDir = REPO_ROOT) {
     }
   }
 
-  for (const dir of SCAN_DIRS) {
+  const scanDirs = SCAN_REL_DIRS.map((segs) => path.join(rootDir, ...segs));
+  for (const dir of scanDirs) {
     walk(dir);
   }
 
