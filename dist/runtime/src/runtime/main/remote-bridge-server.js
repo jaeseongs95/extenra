@@ -24,6 +24,8 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
@@ -46,13 +48,46 @@ const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$
 const BUNDLE_ROUTE_RE = /^\/bundle\/([^\s/]{32,256})\/([a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js)$/i;
 const EXTENSION_ORIGIN_RE = /^(?:chrome-extension|extension|moz-extension|safari-web-extension):\/\/[a-z0-9][a-z0-9._-]{0,127}$/i;
 
+function sanitizeRemoteConfigEntry(entry, fallbackScopeId, { forceRawTextNull = false } = {}) {
+  if (!entry || typeof entry !== 'object') return entry;
+  if (entry.status === 'corrupt') {
+    const corruptCode = 'ERR_CONFIG_CORRUPT_DESKTOP_RECOVERY_REQUIRED';
+    return {
+      ...entry,
+      ok: false,
+      ...(fallbackScopeId && !entry.scopeId ? { scopeId: fallbackScopeId } : {}),
+      status: 'error',
+      data: null,
+      rawText: null,
+      sha256: typeof entry.sha256 === 'string' ? entry.sha256 : null,
+      reason: corruptCode,
+      diagnostic: normalizeHostDiagnostic({ code: corruptCode }),
+    };
+  }
+  const sanitized = { ...entry };
+  if (forceRawTextNull || Object.hasOwn(sanitized, 'rawText')) {
+    sanitized.rawText = null;
+  }
+  if (Array.isArray(sanitized.items)) {
+    sanitized.items = sanitized.items.map((item) =>
+      sanitizeRemoteConfigEntry(item, null, { forceRawTextNull: true })
+    );
+  }
+  if (sanitized.snapshot && typeof sanitized.snapshot === 'object') {
+    sanitized.snapshot = sanitizeRemoteConfigEntry(sanitized.snapshot, fallbackScopeId, { forceRawTextNull: true });
+  }
+  return sanitized;
+}
+
 function generateBridgeToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
 function normalizeOrigin(rawOrigin) {
   if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return null;
-  const parsed = URL.parse(rawOrigin.trim());
+  const trimmed = rawOrigin.trim();
+  if (!validateRawUrlSyntax(trimmed, { allowFragment: true, allowMatrixParams: true }).ok) return null;
+  const parsed = URL.parse(trimmed);
   if (!parsed) return null;
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (parsed.username || parsed.password) return null;
@@ -70,6 +105,9 @@ function normalizePublicUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PUBLIC_URL' };
   const trimmed = rawUrl.trim();
   if (!trimmed) return { ok: true, value: '' };
+  if (!validateRawUrlSyntax(trimmed).ok) {
+    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PUBLIC_URL' };
+  }
   const parsed = URL.parse(trimmed);
   if (!parsed) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PUBLIC_URL' };
@@ -578,7 +616,24 @@ function createRemoteBridgeServer({
   }
 
   function writeJsonResponse(res, statusCode, payload, corsOrigin = null) {
-    const body = JSON.stringify(payload);
+    let outPayload = payload;
+    if (outPayload && typeof outPayload === 'object' && !Array.isArray(outPayload)) {
+      if (outPayload.ok === false && !outPayload.diagnostic) {
+        const httpStatus = statusCode >= 400 ? statusCode : null;
+        const diag = normalizeHostDiagnostic({
+          code: outPayload.reason || outPayload.hostRefreshReason,
+          httpStatus,
+        });
+        outPayload = { ...outPayload, diagnostic: diag };
+        if (outPayload.hostRefreshed === false && outPayload.hostRefreshReason && !outPayload.hostRefreshDiagnostic) {
+          outPayload.hostRefreshDiagnostic = normalizeHostDiagnostic({
+            code: outPayload.hostRefreshReason,
+            httpStatus,
+          });
+        }
+      }
+    }
+    const body = JSON.stringify(outPayload);
     const headers = {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': String(Buffer.byteLength(body, 'utf8')),
@@ -669,6 +724,7 @@ function createRemoteBridgeServer({
             pluginId: cleanId,
             fileName: manifest.settingsBridge.fileName.trim(),
             maxBytes: manifest.settingsBridge.maxBytes,
+            ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
           }
         : null;
     const configScopes =
@@ -1046,7 +1102,12 @@ function createRemoteBridgeServer({
         return;
       }
       const result = configBridge.readScopeForPlugin(verified.pluginId, verified.configBinding, scopeId);
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      writeJsonResponse(
+        res,
+        200,
+        sanitizeRemoteConfigEntry(result, scopeId, { forceRawTextNull: true }),
+        allowedCorsOrigin
+      );
       return;
     }
 
@@ -1079,7 +1140,7 @@ function createRemoteBridgeServer({
           ? configBridge.writeScopeForPluginWithRefresh
           : configBridge.writeScopeForPlugin;
       const result = await writeFn(verified.pluginId, verified.configBinding, scopeId, rawJson, opts);
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      writeJsonResponse(res, 200, sanitizeRemoteConfigEntry(result, scopeId), allowedCorsOrigin);
       return;
     }
 
@@ -1127,7 +1188,7 @@ function createRemoteBridgeServer({
         checked.scopeId,
         restoreOpts
       );
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      writeJsonResponse(res, 200, sanitizeRemoteConfigEntry(result, checked.scopeId), allowedCorsOrigin);
       return;
     }
 
@@ -1288,20 +1349,34 @@ function createRemoteBridgeServer({
       });
 
       const onStartupError = (err) => {
-        lastError = err && err.message ? err.message : String(err);
-        recordDiag('warn', 'REMOTE_BRIDGE_LISTEN_ERR', lastError);
+        const rawMsg = err && err.message ? err.message : String(err);
+        const safeReason =
+          err && typeof err.message === 'string' && isStrictDiagnosticCode(err.message.trim())
+            ? err.message.trim()
+            : 'ERR_REMOTE_BRIDGE_LISTEN_FAILED';
+        lastError = safeReason;
+        recordDiag('warn', 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
         try {
           nextServer.close();
         } catch (_closeErr) {}
-        resolve({ ok: false, reason: lastError });
+        resolve({
+          ok: false,
+          reason: safeReason,
+          diagnostic: normalizeHostDiagnostic({ code: safeReason }),
+        });
       };
 
       nextServer.once('error', onStartupError);
       nextServer.listen(config.port, config.bindHost, () => {
         nextServer.removeListener('error', onStartupError);
         nextServer.on('error', (err) => {
-          lastError = err && err.message ? err.message : String(err);
-          recordDiag('warn', 'REMOTE_BRIDGE_SERVER_ERR', lastError);
+          const rawMsg = err && err.message ? err.message : String(err);
+          const safeReason =
+            err && typeof err.message === 'string' && isStrictDiagnosticCode(err.message.trim())
+              ? err.message.trim()
+              : 'ERR_REMOTE_BRIDGE_SERVER_ERROR';
+          lastError = safeReason;
+          recordDiag('warn', 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
         });
         const addr = nextServer.address();
         server = nextServer;
@@ -1403,7 +1478,12 @@ function createRemoteBridgeServer({
     }
     const startRes = await start();
     if (!startRes.ok) {
-      return { ok: false, reason: startRes.reason, status: getStatus({ includeSecrets: true }) };
+      return {
+        ok: false,
+        reason: startRes.reason,
+        diagnostic: startRes.diagnostic || normalizeHostDiagnostic({ code: startRes.reason }),
+        status: getStatus({ includeSecrets: true }),
+      };
     }
     return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
   }

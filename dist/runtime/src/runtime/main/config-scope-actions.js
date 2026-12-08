@@ -13,6 +13,11 @@ const {
   invokePostWriteRpc,
   invokeLoopbackConnectRpcJson,
 } = require('./config-post-write-rpc');
+const { validateRawUrlSyntax } = require('../../core/net-policy');
+const {
+  classifyRawRuntimeError,
+  normalizeHostDiagnostic,
+} = require('../../core/diagnostic-normalizer');
 
 const ALLOWED_OAUTH_MODES = new Set([
   'PLUGIN_AUTH_SIGN_IN_MODE_REDIRECT',
@@ -37,10 +42,12 @@ function hasControlChar(str) {
 
 function isSafeOAuthUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return false;
-  const trimmed = rawUrl.trim();
+  const syntax = validateRawUrlSyntax(rawUrl);
+  if (!syntax.ok) return false;
+  const trimmed = syntax.url;
   if (!trimmed || trimmed.length > MAX_OAUTH_URL_LEN || hasControlChar(trimmed)) return false;
   const parsed = URL.parse(trimmed);
-  if (!parsed) return false;
+  if (!parsed || parsed.username || parsed.password) return false;
   if (parsed.protocol === 'https:') return true;
   if (parsed.protocol === 'http:' && ALLOWED_HTTP_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
     return true;
@@ -49,13 +56,8 @@ function isSafeOAuthUrl(rawUrl) {
 }
 
 function redactErrorText(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const scrubbed = trimmed
-    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/((?:token|code|secret|password|key)\s*[:=]\s*)\S+/gi, '$1[REDACTED]');
-  return scrubbed.slice(0, MAX_ERROR_TEXT_LEN);
+  const diag = classifyRawRuntimeError(raw);
+  return diag ? diag.safeSummary : null;
 }
 
 function normalizeServerName(payload) {
@@ -77,13 +79,16 @@ function projectServerStateEntry(entry) {
   const hasAuthToken = Boolean(entry.hasAuthToken);
   const rawAuthUrl = typeof entry.authUrl === 'string' ? entry.authUrl.trim() : '';
   const rawErr = typeof entry.error === 'string' ? entry.error.trim() : '';
+  // Pre-compute needsAuth strictly inside Main before discarding raw error text (Zero-Raw-Echo)
   const needsAuth = Boolean(rawAuthUrl || (!hasAuthToken && rawErr && AUTH_ERROR_HINT_RE.test(rawErr)));
+  const diagnostic = classifyRawRuntimeError(rawErr);
   return {
     status: typeof entry.status === 'string' ? entry.status : '',
     toolCount: Array.isArray(entry.tools) ? entry.tools.length : 0,
     hasAuthToken,
     needsAuth,
-    error: redactErrorText(rawErr),
+    error: diagnostic ? diagnostic.safeSummary : null,
+    diagnostic,
   };
 }
 
@@ -118,17 +123,27 @@ function extractFallbackAuthUrl(rawData, serverName) {
 async function runStateMapAction({ scopeId, actionId, actionSpec, baseRpcSpec, rpcJsonRunner }) {
   const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, {});
   if (!spec) {
-    return { ok: false, scopeId, actionId, isLoading: false, servers: {}, reason: 'ERR_HOST_ACTION_INVALID_SPEC' };
-  }
-  const rpcRes = await rpcJsonRunner(spec);
-  if (!rpcRes || !rpcRes.ok) {
     return {
       ok: false,
       scopeId,
       actionId,
       isLoading: false,
       servers: {},
-      reason: (rpcRes && rpcRes.reason) || 'ERR_HOST_REFRESH_REQUEST_FAILED',
+      reason: 'ERR_HOST_ACTION_INVALID_SPEC',
+      diagnostic: normalizeHostDiagnostic('ERR_HOST_ACTION_INVALID_SPEC'),
+    };
+  }
+  const rpcRes = await rpcJsonRunner(spec);
+  if (!rpcRes || !rpcRes.ok) {
+    const reason = (rpcRes && rpcRes.reason) || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      isLoading: false,
+      servers: {},
+      reason,
+      diagnostic: normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' }),
     };
   }
   const projected = projectStateMap(rpcRes.data);
@@ -154,15 +169,21 @@ async function runOAuthStartAction({
 }) {
   const serverName = normalizeServerName(payload);
   if (!serverName) {
-    return { ok: false, scopeId, actionId, serverName: '', mode: null, authUrl: null, opened: false, reason: 'ERR_INVALID_SERVER_NAME' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName: '',
+      mode: null,
+      authUrl: null,
+      opened: false,
+      reason: 'ERR_INVALID_SERVER_NAME',
+      diagnostic: normalizeHostDiagnostic('ERR_INVALID_SERVER_NAME'),
+    };
   }
   const requestedMode = normalizeOAuthMode(payload && payload.mode);
   const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, { serverName, mode: requestedMode });
   if (!spec) {
-    return { ok: false, scopeId, actionId, serverName, mode: null, authUrl: null, opened: false, reason: 'ERR_HOST_ACTION_INVALID_SPEC' };
-  }
-  const rpcRes = await rpcJsonRunner(spec);
-  if (!rpcRes || !rpcRes.ok) {
     return {
       ok: false,
       scopeId,
@@ -171,7 +192,23 @@ async function runOAuthStartAction({
       mode: null,
       authUrl: null,
       opened: false,
-      reason: (rpcRes && rpcRes.reason) || 'ERR_HOST_REFRESH_REQUEST_FAILED',
+      reason: 'ERR_HOST_ACTION_INVALID_SPEC',
+      diagnostic: normalizeHostDiagnostic('ERR_HOST_ACTION_INVALID_SPEC'),
+    };
+  }
+  const rpcRes = await rpcJsonRunner(spec);
+  if (!rpcRes || !rpcRes.ok) {
+    const reason = (rpcRes && rpcRes.reason) || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      mode: null,
+      authUrl: null,
+      opened: false,
+      reason,
+      diagnostic: normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' }),
     };
   }
   const data = rpcRes.data && typeof rpcRes.data === 'object' ? rpcRes.data : {};
@@ -189,10 +226,30 @@ async function runOAuthStartAction({
   }
 
   if (!authUrl) {
-    return { ok: false, scopeId, actionId, serverName, mode: resolvedMode, authUrl: null, opened: false, reason: 'ERR_OAUTH_URL_MISSING' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      mode: resolvedMode,
+      authUrl: null,
+      opened: false,
+      reason: 'ERR_OAUTH_URL_MISSING',
+      diagnostic: normalizeHostDiagnostic('ERR_OAUTH_URL_MISSING'),
+    };
   }
   if (!isSafeOAuthUrl(authUrl)) {
-    return { ok: false, scopeId, actionId, serverName, mode: resolvedMode, authUrl: null, opened: false, reason: 'ERR_OAUTH_INVALID_URL' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      mode: resolvedMode,
+      authUrl: null,
+      opened: false,
+      reason: 'ERR_OAUTH_INVALID_URL',
+      diagnostic: normalizeHostDiagnostic('ERR_OAUTH_INVALID_URL'),
+    };
   }
 
   let opened = false;
@@ -225,9 +282,17 @@ async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner)
     const rr = await postWriteRpcRunner(refreshSpec);
     const refreshed = Boolean(rr && rr.hostRefreshed === true);
     const reason = refreshed ? null : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
-    return { hostRefreshed: refreshed, hostRefreshReason: reason };
+    return {
+      hostRefreshed: refreshed,
+      hostRefreshReason: reason,
+      ...(refreshed ? {} : { hostRefreshDiagnostic: normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' }) }),
+    };
   } catch (_err) {
-    return { hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED' };
+    return {
+      hostRefreshed: false,
+      hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+      hostRefreshDiagnostic: normalizeHostDiagnostic('ERR_HOST_REFRESH_REQUEST_FAILED'),
+    };
   }
 }
 
@@ -243,10 +308,6 @@ async function runOAuthMutationAction({
 }) {
   const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, rpcBody);
   if (!spec) {
-    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_HOST_ACTION_INVALID_SPEC' };
-  }
-  const rpcRes = await rpcJsonRunner(spec);
-  if (!rpcRes || !rpcRes.ok) {
     return {
       ok: false,
       scopeId,
@@ -254,7 +315,22 @@ async function runOAuthMutationAction({
       serverName,
       hostRefreshed: false,
       hostRefreshReason: null,
-      reason: (rpcRes && rpcRes.reason) || 'ERR_HOST_REFRESH_REQUEST_FAILED',
+      reason: 'ERR_HOST_ACTION_INVALID_SPEC',
+      diagnostic: normalizeHostDiagnostic('ERR_HOST_ACTION_INVALID_SPEC'),
+    };
+  }
+  const rpcRes = await rpcJsonRunner(spec);
+  if (!rpcRes || !rpcRes.ok) {
+    const reason = (rpcRes && rpcRes.reason) || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason,
+      diagnostic: normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' }),
     };
   }
   const ref = actionSpec.refresh
@@ -267,6 +343,7 @@ async function runOAuthMutationAction({
     serverName,
     hostRefreshed: ref.hostRefreshed,
     hostRefreshReason: ref.hostRefreshReason,
+    ...(ref.hostRefreshDiagnostic ? { hostRefreshDiagnostic: ref.hostRefreshDiagnostic } : {}),
     reason: null,
   };
 }
@@ -275,11 +352,29 @@ async function runOAuthCompleteAction(ctx) {
   const { scopeId, actionId, payload } = ctx;
   const serverName = normalizeServerName(payload);
   if (!serverName) {
-    return { ok: false, scopeId, actionId, serverName: '', hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_SERVER_NAME' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName: '',
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_INVALID_SERVER_NAME',
+      diagnostic: normalizeHostDiagnostic('ERR_INVALID_SERVER_NAME'),
+    };
   }
   const rawCode = payload && typeof payload.authorizationCode === 'string' ? payload.authorizationCode.trim() : '';
   if (!rawCode || rawCode.length > MAX_AUTH_CODE_LEN || hasControlChar(rawCode)) {
-    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_AUTHORIZATION_CODE' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_INVALID_AUTHORIZATION_CODE',
+      diagnostic: normalizeHostDiagnostic('ERR_INVALID_AUTHORIZATION_CODE'),
+    };
   }
   return runOAuthMutationAction({ ...ctx, serverName, rpcBody: { serverName, authorizationCode: rawCode } });
 }
@@ -288,11 +383,29 @@ async function runOAuthDisconnectAction(ctx) {
   const { scopeId, actionId, payload } = ctx;
   const serverName = normalizeServerName(payload);
   if (!serverName) {
-    return { ok: false, scopeId, actionId, serverName: '', hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_SERVER_NAME' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName: '',
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_INVALID_SERVER_NAME',
+      diagnostic: normalizeHostDiagnostic('ERR_INVALID_SERVER_NAME'),
+    };
   }
   const rawAccount = payload && typeof payload.account === 'string' ? payload.account.trim() : '';
   if (rawAccount.length > MAX_ACCOUNT_LEN || hasControlChar(rawAccount)) {
-    return { ok: false, scopeId, actionId, serverName, hostRefreshed: false, hostRefreshReason: null, reason: 'ERR_INVALID_ACCOUNT' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      hostRefreshed: false,
+      hostRefreshReason: null,
+      reason: 'ERR_INVALID_ACCOUNT',
+      diagnostic: normalizeHostDiagnostic('ERR_INVALID_ACCOUNT'),
+    };
   }
   return runOAuthMutationAction({ ...ctx, serverName, rpcBody: { serverName, account: rawAccount } });
 }
@@ -314,6 +427,7 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
       hostRefreshed: false,
       hostRefreshReason: null,
       reason: 'ERR_INVALID_SERVER_NAME',
+      diagnostic: normalizeHostDiagnostic('ERR_INVALID_SERVER_NAME'),
     };
   }
   const refreshBody = { ...(baseRpcSpec && baseRpcSpec.body ? baseRpcSpec.body : { shallow: false }), serverName };
@@ -328,6 +442,7 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
       hostRefreshed: false,
       hostRefreshReason: null,
       reason: 'ERR_HOST_ACTION_INVALID_SPEC',
+      diagnostic: normalizeHostDiagnostic('ERR_HOST_ACTION_INVALID_SPEC'),
     };
   }
   try {
@@ -336,6 +451,9 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
     const hostRefreshReason = hostRefreshed
       ? null
       : ((rr && rr.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED');
+    const diag = hostRefreshed
+      ? null
+      : normalizeHostDiagnostic(hostRefreshReason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' });
     return {
       ok: hostRefreshed,
       scopeId,
@@ -343,9 +461,11 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
       serverName,
       hostRefreshed,
       hostRefreshReason,
+      ...(diag ? { hostRefreshDiagnostic: diag, diagnostic: diag } : {}),
       reason: hostRefreshed ? null : hostRefreshReason,
     };
   } catch (_err) {
+    const diag = normalizeHostDiagnostic('ERR_HOST_REFRESH_REQUEST_FAILED');
     return {
       ok: false,
       scopeId,
@@ -353,7 +473,9 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
       serverName,
       hostRefreshed: false,
       hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+      hostRefreshDiagnostic: diag,
       reason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
+      diagnostic: diag,
     };
   }
 }
@@ -415,7 +537,13 @@ async function executeScopeAction({
 }) {
   const normalizedSpec = normalizeScopeActionSpec(actionSpec);
   if (!normalizedSpec || !baseRpcSpec) {
-    return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED',
+      diagnostic: normalizeHostDiagnostic('ERR_CONFIG_ACTION_NOT_SUPPORTED'),
+    };
   }
   const ctx = {
     scopeId,
@@ -433,7 +561,13 @@ async function executeScopeAction({
   if (normalizedSpec.kind === 'oauth-complete') return runOAuthCompleteAction(ctx);
   if (normalizedSpec.kind === 'oauth-disconnect') return runOAuthDisconnectAction(ctx);
   if (normalizedSpec.kind === 'server-refresh') return runServerRefreshAction(ctx);
-  return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED' };
+  return {
+    ok: false,
+    scopeId,
+    actionId,
+    reason: 'ERR_CONFIG_ACTION_NOT_SUPPORTED',
+    diagnostic: normalizeHostDiagnostic('ERR_CONFIG_ACTION_NOT_SUPPORTED'),
+  };
 }
 
 module.exports = {

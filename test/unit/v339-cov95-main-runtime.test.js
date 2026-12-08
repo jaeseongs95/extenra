@@ -304,7 +304,8 @@ test('TC-COV95-RBS-01: remote-bridge-server origin, publicUrl, pairingCode, and 
       };
       const w2 = writeRemoteBridgeConfigFileAtomic(cfgPath, { schemaVersion: 1, enabled: false });
       assert.equal(w2.ok, false);
-      assert.equal(w2.reason, 'PERM_LOCK');
+      assert.equal(w2.reason, 'ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED');
+      assert.equal(w2.reason.includes('PERM_LOCK'), false);
 
       // Non-transient error
       fs.renameSync = () => {
@@ -314,7 +315,8 @@ test('TC-COV95-RBS-01: remote-bridge-server origin, publicUrl, pairingCode, and 
       };
       const w3 = writeRemoteBridgeConfigFileAtomic(cfgPath, { schemaVersion: 1, enabled: false });
       assert.equal(w3.ok, false);
-      assert.equal(w3.reason, 'EXDEV_FAIL');
+      assert.equal(w3.reason, 'ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED');
+      assert.equal(w3.reason.includes('EXDEV_FAIL'), false);
     } finally {
       fs.renameSync = origRename;
     }
@@ -1859,7 +1861,8 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
       };
       const failW = writeHostPreferencesFileAtomic(path.join(tmpDir, 'hp-out.json'), { schemaVersion: 1 });
       assert.equal(failW.ok, false);
-      assert.equal(failW.reason, 'EXDEV_PREF');
+      assert.equal(failW.reason, 'ERR_HOST_PREFS_WRITE_FAILED');
+      assert.equal(failW.reason.includes('EXDEV_PREF'), false);
     } finally {
       fs.renameSync = origRename;
     }
@@ -2997,11 +3000,12 @@ test('TC-COV95-NFB-01: net-fetch-broker error, timeout, response size, 303 redir
   assert.equal(overRes.ok, false);
   assert.equal(overRes.reason, 'ERR_NET_RESPONSE_TOO_LARGE');
 
-  // Response stream error
+  // Response stream error (Zero-Raw-Echo: closed code + structured diagnostic)
   scenarios.push({ type: 'resError', statusCode: 200 });
   const resErr = await broker.fetchForPlugin(binding, 'https://api.example.com/err');
   assert.equal(resErr.ok, false);
-  assert.ok(resErr.reason.startsWith('ERR_NET_RESPONSE_ERROR:'));
+  assert.equal(resErr.reason, 'ERR_NET_RESPONSE_ERROR');
+  assert.equal(resErr.diagnostic && resErr.diagnostic.code, 'ERR_NET_RESPONSE_ERROR');
 
   // Request timeout (and settled guard on follow-up error)
   scenarios.push({ type: 'timeout' });
@@ -3009,11 +3013,12 @@ test('TC-COV95-NFB-01: net-fetch-broker error, timeout, response size, 303 redir
   assert.equal(toRes.ok, false);
   assert.equal(toRes.reason, 'ERR_NET_TIMEOUT');
 
-  // Request error
+  // Request error (Zero-Raw-Echo: closed code + structured diagnostic)
   scenarios.push({ type: 'reqError' });
   const reqErr = await broker.fetchForPlugin(binding, 'https://api.example.com/down');
   assert.equal(reqErr.ok, false);
-  assert.ok(reqErr.reason.startsWith('ERR_NET_REQUEST_FAILED:'));
+  assert.equal(reqErr.reason, 'ERR_NET_REQUEST_FAILED');
+  assert.equal(reqErr.diagnostic && reqErr.diagnostic.code, 'ERR_NET_REQUEST_FAILED');
 
   // Invalid redirect URL
   scenarios.push({ type: 'ok', statusCode: 302, headers: { location: 'http://[invalid' } });

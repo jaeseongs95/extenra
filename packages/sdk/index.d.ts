@@ -2,6 +2,37 @@ export type SurfaceKind = 'desktop' | 'remote-web';
 export type LayoutMode = 'desktop' | 'compact' | 'mobile';
 export type TrustLevel = 'trusted' | 'restricted';
 
+export type HostDiagnosticCategory =
+  | 'auth'
+  | 'network'
+  | 'timeout'
+  | 'validation'
+  | 'permission'
+  | 'conflict'
+  | 'filesystem'
+  | 'unavailable'
+  | 'rate_limit'
+  | 'internal';
+
+export type DiagnosticCategory = HostDiagnosticCategory;
+
+export interface HostDiagnostic {
+  readonly code: string;
+  readonly category: HostDiagnosticCategory;
+  readonly httpStatus: number | null;
+  readonly retryable: boolean;
+  readonly safeSummary: string;
+}
+
+export interface SanitizedError extends HostDiagnostic {
+  readonly reason: string;
+}
+
+export interface SanitizeErrorOptions {
+  readonly fallbackCode?: string;
+  readonly maxSummaryLength?: number;
+}
+
 export interface UiCondition {
   field?: string;
   eq?: unknown;
@@ -225,6 +256,7 @@ export interface NetFetchResponse {
   url?: string;
   channel?: 'https' | 'localLoopback';
   reason?: string;
+  diagnostic?: HostDiagnostic;
   aborted?: boolean;
   text?(): Promise<string>;
   json?(): Promise<unknown>;
@@ -243,6 +275,7 @@ export interface NetPortLease {
   readonly allocatedAt?: string;
   readonly hostPid?: number | null;
   readonly reason: string | null;
+  readonly diagnostic?: HostDiagnostic;
 }
 
 export interface NetPortAllocateOptions {
@@ -255,12 +288,14 @@ export interface NetPortReleaseResult {
   readonly target?: string;
   readonly released: boolean;
   readonly reason: string | null;
+  readonly diagnostic?: HostDiagnostic;
 }
 
 export interface NetPortListResult {
   readonly ok: boolean;
   readonly ports: readonly NetPortLease[];
   readonly reason: string | null;
+  readonly diagnostic?: HostDiagnostic;
 }
 
 export interface RemoteBridgeState {
@@ -303,6 +338,7 @@ export interface PluginUpdateStatus {
   readonly source: string | null;
   readonly trustedSource: boolean;
   readonly reason: string | null;
+  readonly diagnostic?: HostDiagnostic;
   readonly checkedAt: string | null;
   readonly pendingTrustApproval?: boolean;
   readonly host?: HostUpdateSummary;
@@ -319,6 +355,7 @@ export interface PluginUpdateRequestResult {
   readonly verifiedTier?: string | null;
   readonly signatureVerified?: boolean;
   readonly reason: string | null;
+  readonly diagnostic?: HostDiagnostic;
 }
 
 export interface AddonUpdatesApi {
@@ -351,10 +388,11 @@ export interface AddonContextV3 {
       readonly hasConfigBackups?: boolean;
       readonly hasSettingsBridge: boolean;
       readonly hasDocumentTransform: boolean;
+      readonly hasStructuredDiagnostics: boolean;
     };
     getRemoteBridgeState(): RemoteBridgeState;
     onRemoteBridgeChange(cb: (state: RemoteBridgeState) => void): () => void;
-    openExternal(url: string): Promise<{ ok: boolean; reason: string | null }>;
+    openExternal(url: string): Promise<{ ok: boolean; reason: string | null; diagnostic?: HostDiagnostic }>;
   };
   readonly theme: {
     getMode(): 'dark' | 'light';
@@ -396,7 +434,7 @@ export interface AddonContextV3 {
     registerStatusItem(spec: StatusItemSpec): StatusItemHandle;
     registerSectionAction(spec: SectionActionSpec): SectionActionHandle;
     hasSectionTarget(targetId: string): boolean;
-    openHostBridgeDialog(): { ok: boolean; reason: string | null };
+    openHostBridgeDialog(): { ok: boolean; reason: string | null; diagnostic?: HostDiagnostic };
     registerSettingsPage(spec: SettingsPageSpec): { readonly id: string; open(): OverlayHandle | null; update(nextSchema?: UiNode, nextState?: Record<string, unknown>): void; dispose(): void };
     openPopup(opts: OverlayOptions): OverlayHandle;
     openModal(opts: OverlayOptions): OverlayHandle;
@@ -456,14 +494,15 @@ export interface AddonContextV3 {
     dispose(): void;
   };
   readonly clipboard: {
-    writeText(text: string): Promise<{ ok: boolean; reason: string | null }>;
+    writeText(text: string): Promise<{ ok: boolean; reason: string | null; diagnostic?: HostDiagnostic }>;
   };
   readonly files: {
-    exportText(opts: { filename?: string; content: string; mimeType?: string }): Promise<{ ok: boolean; filename?: string; reason: string | null }>;
-    importText(opts?: { accept?: string; maxBytes?: number }): Promise<{ ok: boolean; cancelled?: boolean; name?: string; size?: number; text?: string; reason: string | null }>;
+    exportText(opts: { filename?: string; content: string; mimeType?: string }): Promise<{ ok: boolean; filename?: string; reason: string | null; diagnostic?: HostDiagnostic }>;
+    importText(opts?: { accept?: string; maxBytes?: number }): Promise<{ ok: boolean; cancelled?: boolean; name?: string; size?: number; text?: string; reason: string | null; diagnostic?: HostDiagnostic }>;
   };
   readonly security: {
     redactText(text: string): string;
+    sanitizeError(err: unknown, opts?: SanitizeErrorOptions): SanitizedError;
   };
   readonly updates: AddonUpdatesApi;
   readonly net?: {
@@ -485,7 +524,7 @@ export interface AddonContextV3 {
     listPorts(): Promise<NetPortListResult>;
   };
   readonly secrets?: {
-    set(key: string, value: string): Promise<{ ok: boolean; key?: string; persistence?: SecretsPersistenceMode; updatedAt?: string; reason?: string | null }>;
+    set(key: string, value: string): Promise<{ ok: boolean; key?: string; persistence?: SecretsPersistenceMode; updatedAt?: string; reason?: string | null; diagnostic?: HostDiagnostic }>;
     has(key: string): Promise<boolean>;
     delete(key: string): Promise<boolean>;
     keys(): Promise<string[]>;
@@ -523,22 +562,22 @@ export interface AddonContextV3 {
       scopeId: string,
       nextDataOrRawJson: Record<string, unknown> | string,
       opts?: { expectedSha256?: string | null }
-    ): Promise<Record<string, unknown> & { hostRefreshed?: boolean; hostRefreshReason?: string | null }>;
+    ): Promise<Record<string, unknown> & { hostRefreshed?: boolean; hostRefreshReason?: string | null; diagnostic?: HostDiagnostic; hostRefreshDiagnostic?: HostDiagnostic }>;
     refresh?(
       scopeId: string
-    ): Promise<{ ok: boolean; scopeId: string; hostRefreshed: boolean; hostRefreshReason: string | null; reason: string | null }>;
+    ): Promise<{ ok: boolean; scopeId: string; hostRefreshed: boolean; hostRefreshReason: string | null; reason: string | null; diagnostic?: HostDiagnostic; hostRefreshDiagnostic?: HostDiagnostic }>;
     invokeAction?(
       scopeId: string,
       actionId: string,
       payload?: Record<string, unknown>
-    ): Promise<Record<string, unknown> & { ok: boolean; scopeId?: string; actionId?: string; reason?: string | null }>;
+    ): Promise<Record<string, unknown> & { ok: boolean; scopeId?: string; actionId?: string; reason?: string | null; diagnostic?: HostDiagnostic; hostRefreshDiagnostic?: HostDiagnostic }>;
     listBackups?(
       scopeId: string
-    ): Promise<{ ok: boolean; scopeId: string; backups: Array<{ fileName: string; sizeBytes: number; modifiedAt: string }>; reason: string | null }>;
+    ): Promise<{ ok: boolean; scopeId: string; backups: Array<{ fileName: string; sizeBytes: number; modifiedAt: string }>; reason: string | null; diagnostic?: HostDiagnostic }>;
     restoreBackup?(
       scopeId: string,
       opts?: { backupFileName?: string | null; expectedSha256?: string | null }
-    ): Promise<Record<string, unknown> & { restoredFrom?: string }>;
+    ): Promise<Record<string, unknown> & { restoredFrom?: string; diagnostic?: HostDiagnostic; hostRefreshDiagnostic?: HostDiagnostic }>;
   };
   readonly settingsBridge?: {
     get(): Record<string, unknown> | null;
@@ -547,8 +586,8 @@ export interface AddonContextV3 {
     onChange(cb: (snapshot: Record<string, unknown> | null) => void): () => void;
     onSettingsChange(cb: (snapshot: Record<string, unknown> | null) => void): () => void;
     onDidChange(cb: (snapshot: Record<string, unknown> | null) => void): () => void;
-    saveSettings(nextData: Record<string, unknown>): Promise<{ ok: boolean; reason: string | null; snapshot: Record<string, unknown> | null }>;
-    save(nextData: Record<string, unknown>): Promise<{ ok: boolean; reason: string | null; snapshot: Record<string, unknown> | null }>;
+    saveSettings(nextData: Record<string, unknown>): Promise<{ ok: boolean; reason: string | null; snapshot: Record<string, unknown> | null; diagnostic?: HostDiagnostic }>;
+    save(nextData: Record<string, unknown>): Promise<{ ok: boolean; reason: string | null; snapshot: Record<string, unknown> | null; diagnostic?: HostDiagnostic }>;
   };
 }
 
@@ -587,7 +626,7 @@ export interface AddonManifestV3 {
       scopes: Array<{ scopeId: string; access: 'ro' | 'rw'; maxBytes?: number }>;
     };
   };
-  settingsBridge?: { fileName: string; maxBytes?: number };
+  settingsBridge?: { fileName: string; maxBytes?: number; rejectSecrets?: boolean };
   update?: AddonManifestUpdateSpec;
   uiSlots?: Array<Record<string, unknown>>;
   isolation?: Record<string, unknown>;

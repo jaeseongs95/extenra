@@ -20,7 +20,7 @@ Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifes
 | --- | --- |
 | `apiVersion` | Constant `3` |
 | `meta` | Frozen plugin metadata (`pluginId`, `displayName`, `version`, `trustLevel`) |
-| `env` | Active `surface` (`desktop` \| `remote-web`), `hostVersion`, `layoutMode`, capability flags (`hasRemoteHostBridge`, `hasConfigBackups`, etc.; `hostProfileId` is never exposed), `getRemoteBridgeState()`, `onRemoteBridgeChange()`, and `openExternal(url)` (`https:` only, no userinfo) |
+| `env` | Active `surface` (`desktop` \| `remote-web`), `hostVersion`, `layoutMode`, capability flags (`hasRemoteHostBridge`, `hasConfigBackups`, `hasStructuredDiagnostics`, etc.; `hostProfileId` is never exposed), `getRemoteBridgeState()`, `onRemoteBridgeChange()`, and `openExternal(url)` (`https:` only, no userinfo) |
 | `theme` | Host theme mode, `--ag-*` design tokens (including `--ag-accent-subtle`, `--ag-success-subtle`, `--ag-warning-subtle`, `--ag-danger-subtle`, `--ag-hover-bg`, `--ag-surface-alt`), and `onDidChange` |
 | `i18n` | Host locale state, normalized `getLanguage()`, `createTranslator(bundles)`, and change subscription |
 | `ui` | Tier 1/2/3 UI surfaces governed by `permissions.ui` (including `ui.openHostBridgeDialog()` and `ui.hasSectionTarget()`) |
@@ -30,7 +30,7 @@ Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifes
 | `lifecycle` | `signal` (`AbortSignal`), `isVisible`, `onVisibilityChange`, `whenDomReady`, managed timers (`setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`), `createDisposableStore`, and `onDispose(fn)` |
 | `clipboard` | Capability-checked clipboard write helper (`writeText(text)`) |
 | `files` | Clean browser text file export/import helpers (`exportText(opts)`, `importText(opts)`) |
-| `security` | Shared token/credential text redaction helper (`redactText(text)`) |
+| `security` | Always-available Fail-Closed error normalizer (`sanitizeError(err, opts?)` returning a frozen `SanitizedError`: `{ code, reason, category, httpStatus, retryable, safeSummary }` with `reason === code`) and linear-time best-effort text redaction helper (`redactText(text)`) |
 | `updates` | Self-scoped update status & verification API (`getStatus()`, `check()`, `requestUpdate()`, `onStatusChange(cb)`); on Desktop delegates to trusted-source verification & staging, on Remote Web returns `supported: false` (`ERR_UPDATE_DESKTOP_ONLY`) |
 
 ### `AddonManifest.v3` Optional Update Metadata
@@ -65,7 +65,10 @@ Available to `trusted` plugins declaring `permissions.configBridge.scopes` (Desk
 | `restoreBackup(scopeId, opts?)` | `rw` | Restore a named (or latest) backup with CAS `expectedSha256` checking and optional host refresh |
 
 #### `ctx.settingsBridge`
-Available to `trusted` plugins declaring `settingsBridge`: provides deep-frozen settings snapshots and atomic host-file persistence (`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, and `save(data)` / `saveSettings(data)`).
+Available to `trusted` plugins declaring `settingsBridge`: provides deep-frozen settings snapshots and atomic host-file persistence (`get()` / `getSettings()` / `getSnapshot()`, `onChange(cb)` / `onSettingsChange(cb)` / `onDidChange(cb)`, and `save(data)` / `saveSettings(data)`). Declaring `settingsBridge.rejectSecrets: true` enforces fail-closed rejection (`ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN`) of plaintext secret keys or credential values across Desktop IPC, Remote Host Bridge, Remote Web local storage, and `@extenra/sdk` test host boundaries.
+
+#### Structured Host Diagnostics (`diagnostic`)
+Bridge failures across `ctx.net`, `ctx.secrets`, `ctx.configBridge`, `ctx.settingsBridge`, `ctx.clipboard`, `ctx.files`, `ctx.env.openExternal`, `ctx.ui.openHostBridgeDialog`, and `ctx.updates` attach a deeply frozen `diagnostic` object (`{ code, category, httpStatus, retryable, safeSummary }`, where `category` is one of `'auth' | 'network' | 'timeout' | 'validation' | 'permission' | 'conflict' | 'filesystem' | 'unavailable' | 'rate_limit' | 'internal'`) alongside existing `.reason` / `.hostRefreshReason` / `servers[name].error` fields (and `hostRefreshDiagnostic` when a host refresh RPC fails). Check `ctx.env.capabilities.hasStructuredDiagnostics` to detect support.
 
 #### `ctx.dom`
 Manifest-gated DOM helpers (`getNoTranslateSelector`, `observeRegion`, `observeMutations` with `pauseWhile`/`takeRecords`/`ignoreHostOwned`, `queryAnchor`, `listAnchors`, `isElementInsideIgnored`, `mountSlot`, `unmountSlot`).
@@ -74,8 +77,8 @@ Manifest-gated DOM helpers (`getNoTranslateSelector`, `observeRegion`, `observeM
 
 Located in `packages/sdk/` as a separate `devDependency` so the Extenra runtime keeps zero added runtime dependencies:
 
-- Full TypeScript definitions (`packages/sdk/index.d.ts`)
+- Full TypeScript definitions (`packages/sdk/index.d.ts`, `browser.d.ts`, `test-host.d.ts`) and dual entrypoints (`@extenra/sdk`, `@extenra/sdk/browser`, `@extenra/sdk/test-host`, `@extenra/sdk/cli`)
 - `defineAddon()` and `h()` declarative UI tree builder
-- `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` parity test harness
-- `extenra-addon` / `ag-addon` CLI (`init`, `check`, `dev`, `build`, `pack`) — see [CLI and Configuration Reference](cli-reference.md)
+- Standalone zero-dependency `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` parity test harness
+- `extenra-addon` / `ag-addon` CLI (`init`, `check`, `dev`, `build`, `pack`) with `--manifest <path>` support and automatic `addon-manifest.v3.json` / `addon-manifest.json` discovery — see [CLI and Configuration Reference](cli-reference.md)
 - Reusable GitHub Actions workflow template (`packages/sdk/templates/addon-release.yml`)

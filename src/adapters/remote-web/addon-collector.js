@@ -42,6 +42,7 @@ function buildPackedPluginMeta(addon, verified) {
       ? {
           fileName: manifest.settingsBridge.fileName,
           maxBytes: manifest.settingsBridge.maxBytes,
+          ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
         }
       : null;
   const hasSettingsBridge = Boolean(settingsSpec && verified.effectiveTrustLevel === 'trusted');

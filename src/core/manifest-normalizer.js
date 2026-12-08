@@ -168,6 +168,7 @@ function normalizeManifestToV2(manifest) {
             manifest.settingsBridge.maxBytes <= 262144
               ? manifest.settingsBridge.maxBytes
               : 65536,
+          ...(manifest.settingsBridge.rejectSecrets === true ? { rejectSecrets: true } : {}),
         }
       : null;
 

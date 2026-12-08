@@ -61,7 +61,7 @@ function parseBracedTypeExpr(text, startIdx) {
   return null;
 }
 
-function parseTopLevelObjectTypeKeys(typeStr) {
+function parseTopLevelObjectTypeKeySpecs(typeStr) {
   let s = typeStr.trim();
   if (s.startsWith('Readonly<') && s.endsWith('>')) s = s.slice(9, -1).trim();
   s = s.replace(/\s*\|\s*(?:null|undefined)\b/g, '').trim();
@@ -90,12 +90,21 @@ function parseTopLevelObjectTypeKeys(typeStr) {
     cur += ch;
   }
   if (cur.trim()) parts.push(cur.trim());
-  const keys = [];
+  const allKeys = [];
+  const requiredKeys = [];
   for (const part of parts) {
-    const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:/.exec(part);
-    if (m) keys.push(m[1]);
+    const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*(\??)\s*:/.exec(part);
+    if (m) {
+      allKeys.push(m[1]);
+      if (!m[2]) requiredKeys.push(m[1]);
+    }
   }
-  return keys.length > 0 ? keys : null;
+  return allKeys.length > 0 ? { allKeys, requiredKeys } : null;
+}
+
+function parseTopLevelObjectTypeKeys(typeStr) {
+  const spec = parseTopLevelObjectTypeKeySpecs(typeStr);
+  return spec ? spec.allKeys : null;
 }
 
 function parseJsDocTags(commentVal) {
@@ -216,14 +225,30 @@ test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0
     assert.equal(sdkRes.major, null);
   }
 
-  for (const okVer of ['24.0.0', 'v24.19.0', '24.0.0-nightly', '24.22.3', '25.0.0']) {
+  for (const okVer of ['24.0.0', 'v24.19.0', '24.0.1-nightly', '24.22.3', '25.0.0']) {
     const res = checkNodeVersion(okVer);
     assert.equal(res.ok, true, `Expected ${okVer} to pass`);
     assert.equal(res.reason, null);
     assert.equal(res.message, null);
     assert.equal(checkSdkNodeVersion(okVer).ok, true, `SDK guard expected ${okVer} to pass`);
   }
-  for (const badVer of ['18.20.0', '20.19.0', '22.18.0', '23.11.0', '24.0.0foo', '999999999999999999999.0.0', '', null]) {
+  for (const badVer of [
+    '18.20.0',
+    '20.19.0',
+    '22.18.0',
+    '23.11.0',
+    '24.0.0-nightly',
+    '24.0.0-pre',
+    '24.0.0-rc.1',
+    '024.0.0',
+    '24.00.0',
+    '24.0.1-01',
+    '24.0.0-..',
+    '24.0.0foo',
+    '999999999999999999999.0.0',
+    '',
+    null,
+  ]) {
     const res = checkNodeVersion(badVer);
     assert.equal(res.ok, false, `Expected ${String(badVer)} to fail`);
     assert.equal(res.reason, 'ERR_UNSUPPORTED_NODE_VERSION');
@@ -533,16 +558,17 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
             if (retInfo.returnsNull && !/\bnull\b|\bunknown\b|\bany\b/.test(doc.returnsType)) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): returns null omitted from @returns`);
             }
-            const docRetKeys = parseTopLevelObjectTypeKeys(doc.returnsType);
-            if (docRetKeys && retInfo.objKeySets.length > 0 && !retInfo.returnsNonObj) {
+            const docRetSpec = parseTopLevelObjectTypeKeySpecs(doc.returnsType);
+            if (docRetSpec && retInfo.objKeySets.length > 0 && !retInfo.returnsNonObj) {
               const unionActual = new Set();
               for (const s of retInfo.objKeySets) for (const k of s) unionActual.add(k);
-              const docKeySet = new Set(docRetKeys);
-              const extraInDoc = docRetKeys.filter((k) => !unionActual.has(k));
+              const docKeySet = new Set(docRetSpec.allKeys);
+              const extraInDoc = docRetSpec.allKeys.filter((k) => !unionActual.has(k));
               const missingInDoc = Array.from(unionActual).filter((k) => !docKeySet.has(k));
-              if (extraInDoc.length > 0 || missingInDoc.length > 0) {
+              const missingRequired = docRetSpec.requiredKeys.filter((k) => retInfo.objKeySets.some((s) => !s.has(k)));
+              if (extraInDoc.length > 0 || missingInDoc.length > 0 || missingRequired.length > 0) {
                 violations.push(
-                  `${relFile}:${fnLine} ${fnName}(): @returns keys mismatch extra=[${extraInDoc}] missing=[${missingInDoc}]`
+                  `${relFile}:${fnLine} ${fnName}(): @returns keys mismatch extra=[${extraInDoc}] missing=[${missingInDoc}] requiredMissingInBranch=[${missingRequired}]`
                 );
               }
             }
@@ -596,6 +622,40 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
     /export\s+function\s+createTestHost\(\s*opts\?:\s*TestHostOptions\s*\):\s*TestHostHandle;/,
     'createTestHost signature in index.d.ts must return TestHostHandle'
   );
+
+  // 4) Runtime diagnostic-normalizer.js <-> SDK index.d.ts / browser.d.ts 1:1 contract parity
+  const { DIAGNOSTIC_CATEGORIES, sanitizeError } = require('../../src/core/diagnostic-normalizer');
+  const catTypeMatch = /export\s+type\s+HostDiagnosticCategory\s*=\s*([\s\S]*?);/.exec(sdkDts);
+  assert.ok(catTypeMatch, 'index.d.ts must export HostDiagnosticCategory union');
+  const dtsCategories = Array.from(catTypeMatch[1].matchAll(/'([a-z_]+)'/g), (m) => m[1]).sort();
+  assert.deepEqual(
+    dtsCategories,
+    [...DIAGNOSTIC_CATEGORIES].sort(),
+    'HostDiagnosticCategory in index.d.ts must match runtime DIAGNOSTIC_CATEGORIES 1:1'
+  );
+  assert.match(
+    sdkDts,
+    /export\s+interface\s+SanitizedError\s+extends\s+HostDiagnostic\s*\{\s*readonly\s+reason:\s*string;\s*\}/,
+    'SanitizedError in index.d.ts must extend HostDiagnostic with readonly reason: string'
+  );
+  const sanitizeOptsMatch = /export\s+interface\s+SanitizeErrorOptions\s*\{([\s\S]*?)\}/.exec(sdkDts);
+  assert.ok(sanitizeOptsMatch, 'index.d.ts must declare SanitizeErrorOptions');
+  assert.ok(
+    !/\bdefaultCategory\b/.test(sanitizeOptsMatch[1]),
+    'SanitizeErrorOptions must not declare unimplemented defaultCategory'
+  );
+  assert.match(
+    sdkDts,
+    /sanitizeError\(\s*err:\s*unknown,\s*opts\?:\s*SanitizeErrorOptions\s*\):\s*SanitizedError;/,
+    'ctx.security.sanitizeError in index.d.ts must return SanitizedError'
+  );
+  const browserDts = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'browser.d.ts'), 'utf8');
+  assert.match(browserDts, /\btype\s+HostDiagnosticCategory\b/, 'browser.d.ts must re-export HostDiagnosticCategory');
+  assert.match(browserDts, /\btype\s+SanitizedError\b/, 'browser.d.ts must re-export SanitizedError');
+  const sampleSanitized = sanitizeError(new Error('ERR_NET_TIMEOUT'));
+  assert.equal(sampleSanitized.reason, sampleSanitized.code);
+  assert.ok(DIAGNOSTIC_CATEGORIES.includes(sampleSanitized.category));
+
   // Runtime verification of both h() overloads and defineAddon()
   const def = sdkEntry.defineAddon({ setup() {} });
   assert.equal(def.apiVersion, 3);

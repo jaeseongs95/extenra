@@ -116,7 +116,9 @@ test('TC-V383-I0025: estimateUtf8Length & exportText size limits remain immune t
       { navigator: { userActivation: { isActive: true } }, Blob: class {}, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} } }
     );
     const res = await bio.exportText({ filename: 'big.txt', content: oversizedEmoji, mimeType: 'text/plain' });
-    assert.deepEqual(res, { ok: false, reason: 'ERR_FILE_TOO_LARGE' });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'ERR_FILE_TOO_LARGE');
+    assert.equal(res.diagnostic && res.diagnostic.code, 'ERR_FILE_TOO_LARGE');
   } finally {
     globalThis.TextEncoder = origTextEncoder;
   }
@@ -394,7 +396,9 @@ test('TC-V383-NATIVE-PRIMORDIALS: browser-io resists Navigator/Blob/Element/Node
 
     openThrows = true;
     const openFail = await io.openExternal('https://example.com');
-    assert.deepEqual(openFail, { ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' });
+    assert.equal(openFail.ok, false);
+    assert.equal(openFail.reason, 'ERR_OPEN_EXTERNAL_FAILED');
+    assert.equal(openFail.diagnostic && openFail.diagnostic.code, 'ERR_OPEN_EXTERNAL_FAILED');
 
     // Poison Array.prototype[Symbol.iterator] strictly across exportText execution
     let expOk;

@@ -32,10 +32,11 @@ Extenra classifies every addon into one of two explicit trust levels:
 - **MV3 Browser Extension**: Stores Remote Host Bridge connection credentials and allowlists in isolated `chrome.storage.local` rather than page-shared browser storage, falling back to ephemeral in-memory storage when isolated storage is unavailable.
 - **Remote Host Bridge**: Disabled by default, bound to `127.0.0.1`, authenticated with a 256-bit CSPRNG Bearer token stored in reserved `remote-bridge.json`, and guarded by strict `Origin` CORS allowlisting.
 
-### 5. Network Egress and Host Config Boundaries
-- **Public HTTPS (`permissions.net.httpsHosts`)**: Restricts targets to public FQDNs, omits browser credentials, validates every manual redirect hop (maximum 3 hops) while stripping sensitive headers across origins, and pre-resolves DNS on Desktop to block private/loopback/link-local/IMDS addresses with pinned IP + TLS SNI connections.
+### 5. Network Egress, Diagnostics, and Host Config Boundaries
+- **Public HTTPS (`permissions.net.httpsHosts`) & Updaters**: Applies a strict pre-parse URL syntax gate, restricts targets to public FQDNs, omits browser credentials, validates every manual redirect hop (maximum 3 hops) while stripping sensitive headers across origins, and pre-resolves DNS on Desktop (including GitHub release installers and host/plugin updaters) to block private/loopback/link-local/IMDS and IPv4-embedded IPv6 ranges with pinned IP + TLS SNI connections.
 - **Local Loopback (`permissions.net.localLoopback`)**: Restricted to `trusted` plugins with explicit port allowlists, normalized to `127.0.0.1`, zero redirects, and host-owned dynamic approvals stored in reserved `host-preferences.json`.
-- **Declarative Config Scopes (`ctx.configBridge`)**: Enforces named-scope path confinement, CAS concurrency checks, backup rotation, per-action read/write permission intersection, and redacted state projections.
+- **Structured Fail-Closed Diagnostics**: Host IPC and Remote Host Bridge error boundaries return closed allowlisted diagnostic codes and safe summaries without echoing raw internal exception text or unredacted upstream error strings.
+- **Declarative Config & Settings Bridges (`ctx.configBridge`, `ctx.settingsBridge`)**: Enforces named-scope path confinement, no-follow regular-file and hardlink guards, CAS concurrency checks, backup rotation, desktop-only raw corrupt recovery (never exposed over Remote Host Bridge), opt-in plaintext secret rejection (`settingsBridge.rejectSecrets: true`), and per-action read/write permission intersection.
 
 ## Safe Deployment Guidelines
 

@@ -25,7 +25,10 @@ test('TC-V30-09: Main-process net-fetch-broker blocks DNS-rebinding/IMDS and enf
     'https://rebind.example.com/latest/meta-data/'
   );
   assert.equal(imdsRes.ok, false);
-  assert.match(imdsRes.reason, /ERR_NET_PRIVATE_IP_BLOCKED:169\.254\.169\.254/);
+  assert.equal(imdsRes.reason, 'ERR_NET_PRIVATE_IP_BLOCKED');
+  assert.equal(imdsRes.reason.includes('169.254.169.254'), false);
+  assert.equal(imdsRes.diagnostic && imdsRes.diagnostic.code, 'ERR_NET_PRIVATE_IP_BLOCKED');
+  assert.equal(imdsRes.diagnostic && imdsRes.diagnostic.category, 'permission');
 
   // 2. Real local loopback HTTP server verifies explicit port allowlist & 0-redirect enforcement
   const server = http.createServer((req, res) => {
@@ -153,7 +156,8 @@ test('TC-V30-10: Remote Web host bridge netFetch allows httpsHosts via GM_xmlhtt
   assert.equal(ok.ok, true);
   assert.equal(seen.length, 1);
   assert.equal(seen[0].anonymous, true);
-  assert.deepEqual(seen[0].headers, { 'X-Safe': '1' });
+  assert.equal(Object.getPrototypeOf(seen[0].headers), null);
+  assert.deepEqual({ ...seen[0].headers }, { 'X-Safe': '1' });
 
   // NB-03: Redirect finalUrl to disallowed host MUST fail closed, and oversized body MUST fail
   mockResp = { status: 200, statusText: 'OK', responseText: 'secret', finalUrl: 'https://evil.example.com/leak' };

@@ -1160,7 +1160,8 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
     }
 
     assert.equal(recFail.ok, false);
-    assert.match(recFail.reason, /EACCES/);
+    assert.equal(recFail.reason, 'ERR_PORT_LEASE_WRITE_FAILED');
+    assert.equal(recFail.reason.includes('EACCES'), false);
     assert.equal(fs.readFileSync(path.join(root, 'port-allocations.json'), 'utf8'), prevAllocDisk);
     assert.equal(fs.readFileSync(path.join(root, 'port-leases', 'plug-a.json'), 'utf8'), prevLeaseDisk);
     assert.equal(fs.existsSync(path.join(root, 'port-leases', 'plug-c.json')), false, 'newly created plug-c lease must be unlinked on rollback');

@@ -17,6 +17,7 @@ const { ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared/constants');
 const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
+const { redactSensitiveText } = require('../../core/text-redactor');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -152,7 +153,7 @@ function createRendererInjector({
     rendererErrors.push({
       ts: new Date().toISOString(),
       pluginId: String(pluginId || 'unknown').slice(0, 128),
-      detail: String(detail || '').slice(0, 2048),
+      detail: redactSensitiveText(String(detail || '').slice(0, 2048)).slice(0, 2048),
     });
     if (rendererErrors.length > 200) rendererErrors.shift();
   }
@@ -550,6 +551,7 @@ ${verified.source}
                 pluginId: addon.pluginId,
                 fileName: settingsSpec.fileName,
                 maxBytes: settingsSpec.maxBytes,
+                rejectSecrets: settingsSpec.rejectSecrets === true,
               });
               setDeliveredSettingsKey(wcId, addon.pluginId, initialSettingsSnapshot);
               // F1: Reconcile any settings file edit that arrived while async plugin startup ran
@@ -830,6 +832,7 @@ ${verified.source}
       pluginId: binding.pluginId,
       fileName: binding.fileName,
       maxBytes: binding.maxBytes,
+      rejectSecrets: binding.rejectSecrets === true,
     };
   }
 

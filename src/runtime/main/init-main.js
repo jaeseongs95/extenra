@@ -291,7 +291,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   };
 
   const updateManager = createUpdateManager({
-    hostVersion: cfg.hostVersion || '4.0.1',
+    hostVersion: cfg.hostVersion || '4.1.0',
     buildSha8: cfg.buildSha8 || 'dev',
     hostDataDir: settingsDataDir,
     trustedSourcesPath,
@@ -313,6 +313,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     },
     trustedSourcesPolicy: deps.trustedSourcesPolicy || null,
     httpsModule: deps.httpsModule || null,
+    lookupFn: deps.netLookupFn || null,
     fetchJson: deps.fetchJson || null,
     fetchBuffer: deps.fetchBuffer || null,
     recordDiag,
@@ -427,7 +428,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   const hostAdminService = createHostAdminService({
-    hostVersion: cfg.hostVersion || '4.0.1',
+    hostVersion: cfg.hostVersion || '4.1.0',
     buildSha8: cfg.buildSha8 || 'dev',
     profile,
     addonsDir,
@@ -448,6 +449,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     onPolicyOrAddonsChanged: triggerPolicyOrAddonsChanged,
     githubInstaller: deps.githubInstaller || null,
     httpsModule: deps.httpsModule || null,
+    lookupFn: deps.netLookupFn || null,
     remoteBridgeServer,
     runBuildRemote: deps.runBuildRemote || null,
     writeClipboardText,
@@ -515,7 +517,26 @@ function createHostRuntimeController(cfg, deps = {}) {
         return portalArbiter.setPluginClaim(ev.sender, payload.claimId, Boolean(payload.active));
       });
 
-      ipcMain.handle(IPC_CHANNELS.SAVE_SETTINGS, (ev, payload) => {
+      const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+      const { validateRawUrlSyntax } = require('../../core/net-policy');
+      const withFailDiag = (res, fallbackCode = 'ERR_INVALID_PAYLOAD') => {
+        if (!res || typeof res !== 'object' || res.ok !== false || res.diagnostic) return res;
+        return {
+          ...res,
+          diagnostic: normalizeHostDiagnostic(res.reason || fallbackCode, { fallbackCode }),
+        };
+      };
+      const handleIpcWithDiag = (channel, handler) => {
+        ipcMain.handle(channel, (ev, payload) => {
+          const res = handler(ev, payload);
+          if (res && typeof res.then === 'function') {
+            return res.then((resolved) => withFailDiag(resolved));
+          }
+          return withFailDiag(res);
+        });
+      };
+
+      handleIpcWithDiag(IPC_CHANNELS.SAVE_SETTINGS, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null };
         }
@@ -536,7 +557,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return settingsBridge.writeSnapshotForPlugin(binding.pluginId, binding, rawJson);
       });
 
-      ipcMain.handle(IPC_CHANNELS.CONFIG_READ, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.CONFIG_READ, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, scopeId: '', status: 'error', data: null, rawText: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -565,7 +586,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return configBridge.readScopeForPlugin(binding.pluginId, binding, scopeId);
       });
 
-      ipcMain.handle(IPC_CHANNELS.CONFIG_WRITE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.CONFIG_WRITE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD', currentSha256: null, snapshot: null };
         }
@@ -612,7 +633,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return { ok: true, scopeId, binding };
       }
 
-      ipcMain.handle(IPC_CHANNELS.CONFIG_REFRESH, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.CONFIG_REFRESH, (ev, payload) => {
         const ctx = resolveConfigIpcContext(ev, payload);
         if (!ctx.ok) {
           return { ok: false, scopeId: ctx.scopeId, hostRefreshed: false, hostRefreshReason: ctx.reason, reason: ctx.reason };
@@ -620,7 +641,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return configBridge.refreshScopeForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
       });
 
-      ipcMain.handle(IPC_CHANNELS.CONFIG_ACTION, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.CONFIG_ACTION, (ev, payload) => {
         const actionId = payload && typeof payload.actionId === 'string' ? payload.actionId : '';
         const ctx = resolveConfigIpcContext(ev, payload);
         if (!ctx.ok) {
@@ -635,7 +656,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.CONFIG_LIST_BACKUPS, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.CONFIG_LIST_BACKUPS, (ev, payload) => {
         const ctx = resolveConfigIpcContext(ev, payload);
         if (!ctx.ok) {
           return { ok: false, scopeId: ctx.scopeId, backups: [], reason: ctx.reason };
@@ -643,7 +664,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return configBridge.listBackupsForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
       });
 
-      ipcMain.handle(IPC_CHANNELS.CONFIG_RESTORE_BACKUP, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.CONFIG_RESTORE_BACKUP, (ev, payload) => {
         const ctx = resolveConfigIpcContext(ev, payload);
         if (!ctx.ok) {
           return { ok: false, reason: ctx.reason, currentSha256: null, snapshot: null };
@@ -862,7 +883,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return { ok: true, pluginId, pendingTrustApproval };
       }
 
-      ipcMain.handle(IPC_CHANNELS.PLUGIN_UPDATES_STATUS, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_STATUS, (ev, payload) => {
         const resolved = resolveActivePluginForUpdateIpc(ev, payload);
         if (!resolved.ok) return resolved.error;
         return updateManager.getPluginSelfUpdateStatus(resolved.pluginId, {
@@ -870,7 +891,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.PLUGIN_UPDATES_CHECK, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_CHECK, (ev, payload) => {
         const resolved = resolveActivePluginForUpdateIpc(ev, payload);
         if (!resolved.ok) return resolved.error;
         return updateManager.checkPluginSelfUpdate(resolved.pluginId, {
@@ -878,13 +899,13 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST, (ev, payload) => {
         const resolved = resolveActivePluginForUpdateIpc(ev, payload);
         if (!resolved.ok) return resolved.error;
         return updateManager.requestPluginSelfUpdate(resolved.pluginId);
       });
 
-      ipcMain.handle(IPC_CHANNELS.NET_FETCH, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.NET_FETCH, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -930,7 +951,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return { ok: true, check };
       }
 
-      ipcMain.handle(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
         const verified = verifyClaimedIpcPayload(ev, payload, { aborted: false });
         if (!verified.ok) return verified.error;
         const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
@@ -959,13 +980,13 @@ function createHostRuntimeController(cfg, deps = {}) {
         return { ok: true, binding };
       }
 
-      ipcMain.handle(IPC_CHANNELS.NET_PORT_RESOLVE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_RESOLVE, (ev, payload) => {
         const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
         if (!ctx.ok) return ctx.error;
         return portAllocator.resolveForPlugin(ctx.binding, payload.target, { includeToken: false });
       });
 
-      ipcMain.handle(IPC_CHANNELS.NET_PORT_ALLOCATE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_ALLOCATE, (ev, payload) => {
         const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
         if (!ctx.ok) return ctx.error;
         const opts = payload.options && typeof payload.options === 'object' ? payload.options : {};
@@ -975,19 +996,19 @@ function createHostRuntimeController(cfg, deps = {}) {
         });
       });
 
-      ipcMain.handle(IPC_CHANNELS.NET_PORT_RELEASE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_RELEASE, (ev, payload) => {
         const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { released: false });
         if (!ctx.ok) return ctx.error;
         return portAllocator.releaseForPlugin(ctx.binding, payload.target);
       });
 
-      ipcMain.handle(IPC_CHANNELS.NET_PORT_LIST, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_LIST, (ev, payload) => {
         const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { ports: [] });
         if (!ctx.ok) return ctx.error;
         return portAllocator.listForPlugin(ctx.binding, { includeToken: false });
       });
 
-      ipcMain.handle(IPC_CHANNELS.CLIPBOARD_WRITE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.CLIPBOARD_WRITE, (ev, payload) => {
         const verified = verifyClaimedIpcPayload(ev, payload);
         if (!verified.ok) return verified.error;
         if (typeof payload.text !== 'string' || Buffer.byteLength(payload.text, 'utf8') > 262144) {
@@ -1004,10 +1025,14 @@ function createHostRuntimeController(cfg, deps = {}) {
         }
       });
 
-      ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.OPEN_EXTERNAL, async (ev, payload) => {
         const verified = verifyClaimedIpcPayload(ev, payload);
         if (!verified.ok) return verified.error;
-        const parsed = URL.parse(typeof payload.url === 'string' ? payload.url.trim() : '');
+        const syntax = validateRawUrlSyntax(typeof payload.url === 'string' ? payload.url : '');
+        if (!syntax.ok) {
+          return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
+        }
+        const parsed = URL.parse(syntax.url);
         if (!parsed) {
           return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
         }
@@ -1018,14 +1043,14 @@ function createHostRuntimeController(cfg, deps = {}) {
           return { ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' };
         }
         try {
-          await Promise.resolve(openExternalUrl(parsed.href));
+          await Promise.resolve(openExternalUrl(`${parsed.origin}${parsed.pathname}${parsed.search}`));
           return { ok: true, reason: null };
         } catch (_err) {
           return { ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' };
         }
       });
 
-      ipcMain.handle(IPC_CHANNELS.SECRETS_SET, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.SECRETS_SET, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -1042,7 +1067,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return secretsVault.setSecret(binding.pluginId, binding, payload.key, payload.value);
       });
 
-      ipcMain.handle(IPC_CHANNELS.SECRETS_GET, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.SECRETS_GET, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, exists: false, value: undefined, reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -1059,7 +1084,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return secretsVault.getSecret(binding.pluginId, binding, payload.key);
       });
 
-      ipcMain.handle(IPC_CHANNELS.SECRETS_HAS, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.SECRETS_HAS, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, exists: false, reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -1076,7 +1101,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return secretsVault.hasSecret(binding.pluginId, binding, payload.key);
       });
 
-      ipcMain.handle(IPC_CHANNELS.SECRETS_DELETE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.SECRETS_DELETE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, deleted: false, reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -1093,7 +1118,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return secretsVault.deleteSecret(binding.pluginId, binding, payload.key);
       });
 
-      ipcMain.handle(IPC_CHANNELS.SECRETS_LIST, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.SECRETS_LIST, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, keys: [], reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -1110,7 +1135,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return secretsVault.listSecretKeys(binding.pluginId, binding);
       });
 
-      ipcMain.handle(IPC_CHANNELS.STORAGE_READ, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.STORAGE_READ, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, data: null, reason: 'ERR_INVALID_PAYLOAD' };
         }
@@ -1127,7 +1152,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         return pluginStorageStore.readBucket(binding.pluginId, { maxBytes: binding.maxBytes });
       });
 
-      ipcMain.handle(IPC_CHANNELS.STORAGE_WRITE, (ev, payload) => {
+      handleIpcWithDiag(IPC_CHANNELS.STORAGE_WRITE, (ev, payload) => {
         if (!payload || typeof payload !== 'object') {
           return { ok: false, data: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
         }

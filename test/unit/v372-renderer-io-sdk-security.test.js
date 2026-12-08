@@ -419,28 +419,28 @@ test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists
 
     // 1. Without active user gesture -> rejected with ERR_FILE_EXPORT_USER_GESTURE_REQUIRED, no blob/click created
     const noGestureRes = await bio.exportText({ filename: 'cfg.json', content: '{}' });
-    assert.deepEqual(noGestureRes, { ok: false, reason: 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED' });
+    assert.equal(noGestureRes.ok, false);
+    assert.equal(noGestureRes.reason, 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED');
+    assert.equal(noGestureRes.diagnostic && noGestureRes.diagnostic.code, 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED');
+    assert.equal(Object.isFrozen(noGestureRes.diagnostic), true);
     assert.equal(createdBlobs.length, 0);
     assert.equal(clickedDownloads.length, 0);
 
     // 2. With active user gesture -> unsafe filename & unsafe MIME are rejected before creating any Blob
     userGestureActive = true;
-    assert.deepEqual(
-      await bio.exportText({ filename: 'evil.html', content: '<script>1</script>', mimeType: 'text/plain' }),
-      { ok: false, reason: 'ERR_UNSAFE_EXPORT_FILENAME' }
-    );
-    assert.deepEqual(
-      await bio.exportText({ filename: 'CON.txt', content: 'x', mimeType: 'text/plain' }),
-      { ok: false, reason: 'ERR_UNSAFE_EXPORT_FILENAME' }
-    );
-    assert.deepEqual(
-      await bio.exportText({ filename: 'safe.txt', content: 'x', mimeType: 'text/html' }),
-      { ok: false, reason: 'ERR_UNSAFE_EXPORT_MIME' }
-    );
-    assert.deepEqual(
-      await bio.exportText({ filename: 'safe.txt', content: 'x', mimeType: 'image/svg+xml' }),
-      { ok: false, reason: 'ERR_UNSAFE_EXPORT_MIME' }
-    );
+    const unsafeHtml = await bio.exportText({ filename: 'evil.html', content: '<script>1</script>', mimeType: 'text/plain' });
+    assert.equal(unsafeHtml.ok, false);
+    assert.equal(unsafeHtml.reason, 'ERR_UNSAFE_EXPORT_FILENAME');
+    assert.equal(unsafeHtml.diagnostic && unsafeHtml.diagnostic.code, 'ERR_UNSAFE_EXPORT_FILENAME');
+    const unsafeDos = await bio.exportText({ filename: 'CON.txt', content: 'x', mimeType: 'text/plain' });
+    assert.equal(unsafeDos.ok, false);
+    assert.equal(unsafeDos.reason, 'ERR_UNSAFE_EXPORT_FILENAME');
+    const unsafeMimeHtml = await bio.exportText({ filename: 'safe.txt', content: 'x', mimeType: 'text/html' });
+    assert.equal(unsafeMimeHtml.ok, false);
+    assert.equal(unsafeMimeHtml.reason, 'ERR_UNSAFE_EXPORT_MIME');
+    const unsafeMimeSvg = await bio.exportText({ filename: 'safe.txt', content: 'x', mimeType: 'image/svg+xml' });
+    assert.equal(unsafeMimeSvg.ok, false);
+    assert.equal(unsafeMimeSvg.reason, 'ERR_UNSAFE_EXPORT_MIME');
     assert.equal(createdBlobs.length, 0);
 
     // 3. With active gesture and safe inputs -> exports, appends .txt when extensionless, normalizes MIME, revokes URL
@@ -457,11 +457,11 @@ test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists
 
     // 4. importText click throw -> ERR_FILE_IMPORT_FAILED
     importClickBehavior = 'throw';
-    assert.deepEqual(await bio.importText({ accept: '   ' }), {
-      ok: false,
-      cancelled: false,
-      reason: 'ERR_FILE_IMPORT_FAILED',
-    });
+    const impThrow = await bio.importText({ accept: '   ' });
+    assert.equal(impThrow.ok, false);
+    assert.equal(impThrow.cancelled, false);
+    assert.equal(impThrow.reason, 'ERR_FILE_IMPORT_FAILED');
+    assert.equal(impThrow.diagnostic && impThrow.diagnostic.code, 'ERR_FILE_IMPORT_FAILED');
 
     // 5. importText maxBytes lower clamp to 1024 bytes
     importClickBehavior = 'exact-1024';
@@ -572,14 +572,14 @@ test('TC-V372-CTX-01: ctx.updates enforces user gesture on Desktop requestUpdate
 
     // 1. Desktop requestUpdate MUST fail closed without active user gesture (and MUST NOT call hostBridge)
     const blockedRes = await desk.ctx.updates.requestUpdate();
-    assert.deepEqual(blockedRes, {
-      ok: false,
-      supported: true,
-      applied: false,
-      pluginId: 'v372-direct',
-      reason: 'ERR_UPDATE_USER_GESTURE_REQUIRED',
-    });
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.supported, true);
+    assert.equal(blockedRes.applied, false);
+    assert.equal(blockedRes.pluginId, 'v372-direct');
+    assert.equal(blockedRes.reason, 'ERR_UPDATE_USER_GESTURE_REQUIRED');
+    assert.equal(blockedRes.diagnostic && blockedRes.diagnostic.code, 'ERR_UPDATE_USER_GESTURE_REQUIRED');
     assert.equal(Object.isFrozen(blockedRes), true);
+    assert.equal(Object.isFrozen(blockedRes.diagnostic), true);
     assert.equal(requestCalls, 0);
 
     // 2. Desktop requestUpdate succeeds via hostBridge once user gesture is active
@@ -611,33 +611,33 @@ test('TC-V372-CTX-01: ctx.updates enforces user gesture on Desktop requestUpdate
 
     // 4. Bridge returns null/non-object -> normalized failure payloads
     statusReturn = null;
-    assert.deepEqual(await desk.ctx.updates.getStatus(), {
-      ok: false,
-      supported: true,
-      pluginId: 'v372-direct',
-      currentVersion: '1.2.3',
-      latestVersion: '1.2.3',
-      updateAvailable: false,
-      reason: 'ERR_UPDATE_STATUS_FAILED',
-    });
+    const stNull = await desk.ctx.updates.getStatus();
+    assert.equal(stNull.ok, false);
+    assert.equal(stNull.supported, true);
+    assert.equal(stNull.pluginId, 'v372-direct');
+    assert.equal(stNull.currentVersion, '1.2.3');
+    assert.equal(stNull.latestVersion, '1.2.3');
+    assert.equal(stNull.updateAvailable, false);
+    assert.equal(stNull.reason, 'ERR_UPDATE_STATUS_FAILED');
+    assert.equal(stNull.diagnostic && stNull.diagnostic.code, 'ERR_UPDATE_STATUS_FAILED');
 
     checkReturn = null;
-    assert.deepEqual(await desk.ctx.updates.check(), {
-      ok: false,
-      supported: true,
-      pluginId: 'v372-direct',
-      updateAvailable: false,
-      reason: 'ERR_UPDATE_CHECK_FAILED',
-    });
+    const chkNull = await desk.ctx.updates.check();
+    assert.equal(chkNull.ok, false);
+    assert.equal(chkNull.supported, true);
+    assert.equal(chkNull.pluginId, 'v372-direct');
+    assert.equal(chkNull.updateAvailable, false);
+    assert.equal(chkNull.reason, 'ERR_UPDATE_CHECK_FAILED');
+    assert.equal(chkNull.diagnostic && chkNull.diagnostic.code, 'ERR_UPDATE_CHECK_FAILED');
 
     requestReturn = null;
-    assert.deepEqual(await desk.ctx.updates.requestUpdate(), {
-      ok: false,
-      supported: true,
-      applied: false,
-      pluginId: 'v372-direct',
-      reason: 'ERR_PLUGIN_UPDATE_FAILED',
-    });
+    const reqNull = await desk.ctx.updates.requestUpdate();
+    assert.equal(reqNull.ok, false);
+    assert.equal(reqNull.supported, true);
+    assert.equal(reqNull.applied, false);
+    assert.equal(reqNull.pluginId, 'v372-direct');
+    assert.equal(reqNull.reason, 'ERR_PLUGIN_UPDATE_FAILED');
+    assert.equal(reqNull.diagnostic && reqNull.diagnostic.code, 'ERR_PLUGIN_UPDATE_FAILED');
 
     // 5. Bridge rejection propagates cleanly
     statusReturn = new Error('IPC_UPDATE_DOWN');
@@ -673,22 +673,20 @@ test('TC-V372-CTX-01: ctx.updates enforces user gesture on Desktop requestUpdate
     assert.equal(Object.isFrozen(remStatus.host), true);
 
     const remCheck = await rem.ctx.updates.check();
-    assert.deepEqual(remCheck, {
-      ok: false,
-      supported: false,
-      pluginId: 'v372-direct',
-      updateAvailable: false,
-      reason: 'ERR_UPDATE_DESKTOP_ONLY',
-    });
+    assert.equal(remCheck.ok, false);
+    assert.equal(remCheck.supported, false);
+    assert.equal(remCheck.pluginId, 'v372-direct');
+    assert.equal(remCheck.updateAvailable, false);
+    assert.equal(remCheck.reason, 'ERR_UPDATE_DESKTOP_ONLY');
+    assert.equal(remCheck.diagnostic && remCheck.diagnostic.code, 'ERR_UPDATE_DESKTOP_ONLY');
 
     const remReq = await rem.ctx.updates.requestUpdate();
-    assert.deepEqual(remReq, {
-      ok: false,
-      supported: false,
-      applied: false,
-      pluginId: 'v372-direct',
-      reason: 'ERR_UPDATE_DESKTOP_ONLY',
-    });
+    assert.equal(remReq.ok, false);
+    assert.equal(remReq.supported, false);
+    assert.equal(remReq.applied, false);
+    assert.equal(remReq.pluginId, 'v372-direct');
+    assert.equal(remReq.reason, 'ERR_UPDATE_DESKTOP_ONLY');
+    assert.equal(remReq.diagnostic && remReq.diagnostic.code, 'ERR_UPDATE_DESKTOP_ONLY');
 
     const noopUnsub = rem.ctx.updates.onStatusChange(() => {});
     assert.equal(typeof noopUnsub, 'function');

@@ -186,7 +186,7 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     tmpPath = path.join(dir, tmpName);
     const maxAttempts = Math.max(1, Number.isInteger(retryCount) ? retryCount : 1);
 
-    fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode });
+    fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
     let lastErr = null;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
@@ -214,7 +214,7 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
       } catch (_cleanupErr) {}
     }
     if (throwOnError) throw err;
-    return { ok: false, reason: err && err.message ? err.message : writeFailedCode };
+    return { ok: false, reason: writeFailedCode };
   }
 }
 

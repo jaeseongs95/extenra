@@ -17,11 +17,14 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const dns = require('node:dns');
 const https = require('node:https');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const { validateAddonManifest, validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { detectSlotConflicts } = require('../../core/slot-registry');
+const { isPrivateOrReservedIp, validateRawUrlSyntax } = require('../../core/net-policy');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { parseSafeJson } = require('../shared/safe-json');
 const { syncSleepMs, isTransientLockError } = require('./settings-bridge');
@@ -65,8 +68,13 @@ function readManifestsInDir(addonsDir) {
 const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_REF_RE = /^[A-Za-z0-9._/-]{1,128}$/;
-const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?:\.|$))/i;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+function toSafeClosedErrorCode(rawErr, fallbackCode) {
+  const msg = rawErr && typeof rawErr.message === 'string' ? rawErr.message : '';
+  return isStrictDiagnosticCode(msg) ? msg : fallbackCode;
+}
 
 const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
   'api.github.com',
@@ -190,7 +198,11 @@ function parseGitHubRepoUrl(rawInput, explicitRef = null) {
 }
 
 function validateAllowedGitHubUrl(rawUrl) {
-  const u = URL.parse(String(rawUrl || ''));
+  const rawStr = String(rawUrl || '');
+  if (!validateRawUrlSyntax(rawStr).ok) {
+    return { ok: false, reason: 'ERR_GITHUB_UNSAFE_URL' };
+  }
+  const u = URL.parse(rawStr);
   if (!u) {
     return { ok: false, reason: 'ERR_GITHUB_UNSAFE_URL' };
   }
@@ -203,31 +215,109 @@ function validateAllowedGitHubUrl(rawUrl) {
   return { ok: true, url: u };
 }
 
-function requestGitHubUrl(rawUrl, { httpsModule = https, hostVersion = '3.6.0', accept = '*/*', maxBytes = DEFAULT_MAX_DOWNLOAD_BYTES, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, hops = 0 } = {}) {
+async function resolveAndValidateGitHubHost(hostname, lookupFn) {
+  const resolver =
+    typeof lookupFn === 'function'
+      ? lookupFn
+      : (h) => dns.promises.lookup(h, { all: true, verbatim: true });
+  let resolved;
+  try {
+    resolved = await resolver(hostname);
+  } catch (_dnsErr) {
+    return { ok: false, reason: 'ERR_GITHUB_DNS_LOOKUP_FAILED' };
+  }
+  const entries = Array.isArray(resolved)
+    ? resolved
+    : resolved && typeof resolved === 'object' && typeof resolved.address === 'string'
+      ? [resolved]
+      : [];
+  if (entries.length === 0) {
+    return { ok: false, reason: 'ERR_GITHUB_DNS_LOOKUP_FAILED' };
+  }
+  let pinnedIp = null;
+  let pinnedFamily = null;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const addr = typeof entry === 'string' ? entry : entry && typeof entry.address === 'string' ? entry.address : '';
+    if (!addr || isPrivateOrReservedIp(addr)) {
+      return { ok: false, reason: 'ERR_GITHUB_PRIVATE_IP_BLOCKED' };
+    }
+    if (!pinnedIp) {
+      pinnedIp = addr;
+      const fam = entry && typeof entry === 'object' ? Number(entry.family) : 0;
+      pinnedFamily = fam === 4 || fam === 6 ? fam : addr.includes(':') ? 6 : 4;
+    }
+  }
+  return { ok: true, ip: pinnedIp, family: pinnedFamily };
+}
+
+async function requestGitHubUrl(
+  rawUrl,
+  {
+    httpsModule = https,
+    lookupFn = null,
+    hostVersion = '4.1.0',
+    accept = '*/*',
+    maxBytes = DEFAULT_MAX_DOWNLOAD_BYTES,
+    timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+    hops = 0,
+  } = {}
+) {
   const urlCheck = validateAllowedGitHubUrl(rawUrl);
   if (!urlCheck.ok) {
-    return Promise.resolve({ ok: false, status: 0, reason: urlCheck.reason, buffer: null });
+    return {
+      ok: false,
+      status: 0,
+      reason: urlCheck.reason,
+      buffer: null,
+      diagnostic: normalizeHostDiagnostic({ code: urlCheck.reason }),
+    };
   }
   const u = urlCheck.url;
+  const dnsCheck = await resolveAndValidateGitHubHost(u.hostname, lookupFn);
+  if (!dnsCheck.ok) {
+    return {
+      ok: false,
+      status: 0,
+      reason: dnsCheck.reason,
+      buffer: null,
+      diagnostic: normalizeHostDiagnostic({ code: dnsCheck.reason }),
+    };
+  }
   const activeHttps = httpsModule || https;
+  const port = u.port ? Number(u.port) : 443;
+  const hostHeader = port !== 443 ? `${u.hostname}:${port}` : u.hostname;
 
   return new Promise((resolve) => {
     let settled = false;
     const done = (res) => {
       if (settled) return;
       settled = true;
+      if (res && res.ok === false && !res.diagnostic) {
+        resolve({
+          ...res,
+          diagnostic: normalizeHostDiagnostic({
+            code: res.reason,
+            httpStatus: typeof res.status === 'number' && res.status >= 100 && res.status <= 599 ? res.status : null,
+          }),
+        });
+        return;
+      }
       resolve(res);
     };
 
     const req = activeHttps.request(
       {
         protocol: 'https:',
-        hostname: u.hostname,
-        port: u.port ? Number(u.port) : 443,
+        host: dnsCheck.ip,
+        port,
         path: `${u.pathname}${u.search}`,
         method: 'GET',
+        servername: u.hostname,
+        ...(dnsCheck.family ? { family: dnsCheck.family } : {}),
         headers: {
-          'User-Agent': `Extenra/${String(hostVersion || '3.6.0')}`,
+          Host: hostHeader,
+          'User-Agent': `Extenra/${String(hostVersion || '4.1.0')}`,
           Accept: accept,
         },
         timeout: timeoutMs,
@@ -249,6 +339,7 @@ function requestGitHubUrl(rawUrl, { httpsModule = https, hostVersion = '3.6.0', 
           const nextUrl = nextUrlObj.toString();
           void requestGitHubUrl(nextUrl, {
             httpsModule: activeHttps,
+            lookupFn,
             hostVersion,
             accept,
             maxBytes,
@@ -515,7 +606,7 @@ function extractTarGzSafe(
 
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     assertPathTreeNoSymlink(realTarget, destPath);
-    fs.writeFileSync(destPath, fileBuf);
+    fs.writeFileSync(destPath, fileBuf, { flag: 'wx' });
   }
 
   return { fileCount: writtenFiles, totalBytes: totalWrittenBytes };
@@ -1156,10 +1247,10 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
 /**
  * Creates HTTPS JSON/buffer fetchers pinned to allowed GitHub API/release hosts with redirect validation.
  *
- * @param {{ httpsModule?: object | null, hostVersion?: string, fetchJson?: Function | null, fetchBuffer?: Function | null }} [options]
+ * @param {{ httpsModule?: object | null, lookupFn?: Function | null, hostVersion?: string, fetchJson?: Function | null, fetchBuffer?: Function | null }} [options]
  * @returns {{ activeHttps: object, fetchJsonFn: Function, fetchBufferFn: Function }}
  */
-function createGitHubFetchers({ httpsModule = null, hostVersion = '4.0.1', fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers({ httpsModule = null, lookupFn = null, hostVersion = '4.1.0', fetchJson = null, fetchBuffer = null } = {}) {
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -1167,15 +1258,22 @@ function createGitHubFetchers({ httpsModule = null, hostVersion = '4.0.1', fetch
       : async (url) => {
           const r = await requestGitHubUrl(url, {
             httpsModule: activeHttps,
+            lookupFn,
             hostVersion,
             accept: 'application/vnd.github+json',
             maxBytes: 2 * 1024 * 1024,
           });
-          if (!r.ok || !r.buffer) return { ok: false, status: r.status, reason: r.reason, data: null };
+          if (!r.ok || !r.buffer) return { ok: false, status: r.status, reason: r.reason, data: null, diagnostic: r.diagnostic };
           try {
             return { ok: true, status: r.status, reason: null, data: parseSafeJson(r.buffer.toString('utf8')) };
           } catch (_err) {
-            return { ok: false, status: r.status, reason: 'ERR_GITHUB_INVALID_JSON', data: null };
+            return {
+              ok: false,
+              status: r.status,
+              reason: 'ERR_GITHUB_INVALID_JSON',
+              data: null,
+              diagnostic: normalizeHostDiagnostic({ code: 'ERR_GITHUB_INVALID_JSON' }),
+            };
           }
         };
 
@@ -1185,6 +1283,7 @@ function createGitHubFetchers({ httpsModule = null, hostVersion = '4.0.1', fetch
       : async (url) =>
           requestGitHubUrl(url, {
             httpsModule: activeHttps,
+            lookupFn,
             hostVersion,
             accept: 'application/octet-stream',
             maxBytes: DEFAULT_MAX_DOWNLOAD_BYTES,
@@ -1544,7 +1643,7 @@ async function installAddonFromGitHub({
   addonsDir,
   pluginsRootDir,
   profile = {},
-  hostVersion = '4.0.1',
+  hostVersion = '4.1.0',
   strictTrustPolicy = true,
   trustedSourcesPath = null,
   trustedSourcesPolicy = null,
@@ -1555,6 +1654,7 @@ async function installAddonFromGitHub({
   disallowPermissionExpansionFrom = null,
   fsPort = null,
   httpsModule = null,
+  lookupFn = null,
   fetchJson = null,
   fetchBuffer = null,
   loadRawManifests = null,
@@ -1589,12 +1689,14 @@ async function installAddonFromGitHub({
     try {
       activePolicy = normalizeTrustedSourcesPolicy(trustedSourcesPolicy);
     } catch (err) {
-      return { ok: false, reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_CORRUPTED' };
+      const code = toSafeClosedErrorCode(err, 'ERR_TRUSTED_SOURCES_CORRUPTED');
+      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
     }
   } else {
     const loadedPolicy = loadTrustedSourcesPolicy(trustedSourcesPath);
     if (!loadedPolicy.ok || !loadedPolicy.policy) {
-      return { ok: false, reason: loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED' };
+      const code = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
+      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
     }
     activePolicy = loadedPolicy.policy;
   }
@@ -1602,11 +1704,16 @@ async function installAddonFromGitHub({
   const sourceEval = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo }, activePolicy);
   if (!sourceEval.ok) {
     recordDiag('warn', 'GITHUB_UNTRUSTED_SOURCE_BLOCKED', `${parsed.owner}/${parsed.repo}: ${sourceEval.reason}`);
-    return { ok: false, reason: sourceEval.reason, source: { owner: parsed.owner, repo: parsed.repo, url: parsed.repoUrl } };
+    return {
+      ok: false,
+      reason: sourceEval.reason,
+      diagnostic: normalizeHostDiagnostic({ code: sourceEval.reason }),
+      source: { owner: parsed.owner, repo: parsed.repo, url: parsed.repoUrl },
+    };
   }
 
   const activeFsPort = fsPort || createNodeFileSystemPort();
-  const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({ httpsModule, hostVersion, fetchJson, fetchBuffer });
+  const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({ httpsModule, lookupFn, hostVersion, fetchJson, fetchBuffer });
 
   const resolvedRefInfo = await resolveGitHubSourceRefAndAssets(parsed, {
     fetchJsonFn,
@@ -1695,7 +1802,8 @@ async function installAddonFromGitHub({
     try {
       extractTarGzSafe(archiveBuffer, extractDir);
     } catch (err) {
-      return { ok: false, reason: (err && err.message) || 'ERR_ARCHIVE_EXTRACT_FAILED' };
+      const code = toSafeClosedErrorCode(err, 'ERR_ARCHIVE_EXTRACT_FAILED');
+      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
     }
 
     const foundManifest = discoverManifestFile(extractDir);
@@ -1855,7 +1963,7 @@ async function installAddonFromGitHub({
             }
             fs.mkdirSync(path.dirname(targetRendererPath), { recursive: true });
             assertPathTreeNoSymlink(extractDir, targetRendererPath);
-            fs.writeFileSync(targetRendererPath, assetRes.buffer);
+            fs.writeFileSync(targetRendererPath, assetRes.buffer, { flag: 'wx' });
           }
         }
         const afterAssetStat = lstatSafeNoFollow(targetRendererPath);
@@ -1952,9 +2060,11 @@ async function installAddonFromGitHub({
     try {
       syncLock = acquirePluginSyncLock(pluginsRootDir, pluginId);
     } catch (lockErr) {
+      const code = toSafeClosedErrorCode(lockErr, 'ERR_PLUGIN_SYNC_LOCK_BUSY');
       return {
         ok: false,
-        reason: (lockErr && lockErr.message) || 'ERR_PLUGIN_SYNC_LOCK_BUSY',
+        reason: code,
+        diagnostic: normalizeHostDiagnostic({ code }),
         pluginId,
       };
     }
@@ -1967,7 +2077,8 @@ async function installAddonFromGitHub({
         await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
         assertPathTreeNoSymlink(pluginsRootDir, targetPluginDir);
       } catch (err) {
-        return { ok: false, reason: (err && err.message) || 'ERR_PLUGIN_INSTALL_COPY_FAILED', pluginId };
+        const code = toSafeClosedErrorCode(err, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
+        return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
       }
 
       if (isUnsafePlatformPath(addonsDir) || hasUnsafeAncestorDirectory(addonsDir)) {

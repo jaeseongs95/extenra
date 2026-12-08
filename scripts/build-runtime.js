@@ -103,6 +103,8 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
     { id: '../../core/service-bus-policy.js', abs: path.join(coreDir, 'service-bus-policy.js') },
     { id: '../../core/net-policy.js', abs: path.join(coreDir, 'net-policy.js') },
     { id: '../../core/secrets-policy.js', abs: path.join(coreDir, 'secrets-policy.js') },
+    { id: '../../core/diagnostic-normalizer.js', abs: path.join(coreDir, 'diagnostic-normalizer.js') },
+    { id: '../../core/text-redactor.js', abs: path.join(coreDir, 'text-redactor.js') },
     { id: './promise-safe.js', abs: path.join(rendererDir, 'promise-safe.js') },
     { id: './ignore-guard.js', abs: path.join(rendererDir, 'ignore-guard.js') },
     { id: './style-manager.js', abs: path.join(rendererDir, 'style-manager.js') },
@@ -278,14 +280,72 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
   return buildManifest;
 }
 
+function resolveExistingRelativeModule(fromFilePath, spec, rootDir) {
+  const baseDir = path.dirname(fromFilePath);
+  const rawTarget = path.resolve(baseDir, spec);
+  const resolvedRoot = path.resolve(rootDir);
+  const candidates = [
+    rawTarget,
+    `${rawTarget}.js`,
+    `${rawTarget}.cjs`,
+    `${rawTarget}.json`,
+    path.join(rawTarget, 'index.js'),
+    path.join(rawTarget, 'index.cjs'),
+  ];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
+    const relFromRoot = path.relative(resolvedRoot, cand);
+    if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+      continue;
+    }
+    try {
+      const st = fs.statSync(cand);
+      if (st.isFile()) return cand;
+    } catch (_statErr) {
+      // Try next candidate extension.
+    }
+  }
+  return null;
+}
+
+function collectBundledModuleKeys(ast) {
+  const keys = new Set();
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (
+      node.type === 'VariableDeclarator' &&
+      node.id &&
+      node.id.type === 'Identifier' &&
+      node.id.name === '__mods' &&
+      node.init &&
+      node.init.type === 'ObjectExpression'
+    ) {
+      for (const prop of node.init.properties) {
+        if (prop && prop.type === 'Property' && prop.key && prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
+          keys.add(prop.key.value);
+        }
+      }
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      const val = node[key];
+      if (Array.isArray(val)) val.forEach(walk);
+      else if (val && typeof val.type === 'string') walk(val);
+    }
+  }
+  walk(ast);
+  return keys;
+}
+
 /**
- * Parses a single runtime JS/CJS file with Acorn and reports any disallowed external dependency or dynamic loader usage.
+ * Parses a single runtime JS/CJS file with Acorn and reports any disallowed external dependency,
+ * dynamic loader usage, or broken relative `require()` target outside/missing from `rootDir`.
  *
  * @param {string} filePath
- * @param {{ preloadStrict?: boolean }} [options]
+ * @param {{ preloadStrict?: boolean, rootDir?: string | null, isSelfContainedBundle?: boolean }} [options]
  * @returns {string[]}
  */
-function scanAstZeroDepFile(filePath, { preloadStrict = false } = {}) {
+function scanAstZeroDepFile(filePath, { preloadStrict = false, rootDir = null, isSelfContainedBundle = false } = {}) {
   const src = fs.readFileSync(filePath, 'utf8');
   const ast = acorn.parse(src, {
     ecmaVersion: 'latest',
@@ -293,6 +353,7 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false } = {}) {
     allowReturnOutsideFunction: true,
   });
   const violations = [];
+  const bundleModuleKeys = isSelfContainedBundle ? collectBundledModuleKeys(ast) : null;
 
   function walk(node) {
     if (!node || typeof node !== 'object') return;
@@ -324,6 +385,16 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false } = {}) {
           const isNode = spec.startsWith('node:') || NODE_BUILTINS.has(spec);
           if (!isRel && !isNode && spec !== 'electron') {
             violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${spec}`);
+          } else if (isRel && isSelfContainedBundle && bundleModuleKeys) {
+            const normKey = spec.endsWith('.js') ? spec : `${spec}.js`;
+            if (!bundleModuleKeys.has(normKey)) {
+              violations.push(`MISSING_BUNDLE_REQUIRE:${spec}`);
+            }
+          } else if (isRel && rootDir) {
+            const resolvedTarget = resolveExistingRelativeModule(filePath, spec, rootDir);
+            if (!resolvedTarget) {
+              violations.push(`MISSING_RELATIVE_REQUIRE:${spec}`);
+            }
           }
         }
       }
@@ -340,7 +411,8 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false } = {}) {
 }
 
 /**
- * Recursively verifies that every JS/CJS file under `rootDir` passes zero-dependency AST inspection.
+ * Recursively verifies that every JS/CJS file under `rootDir` passes zero-dependency AST inspection
+ * and that every relative `require()` target exists inside `rootDir`.
  *
  * @param {string} rootDir
  * @returns {{ ok: boolean, checkedCount: number, errors: string[] }}
@@ -359,7 +431,8 @@ function verifyZeroDepTree(rootDir) {
         checkedCount++;
         const rel = path.relative(rootDir, full).replace(/\\/g, '/');
         const preloadStrict = rel === 'preload/preload-bridge.cjs';
-        const viols = scanAstZeroDepFile(full, { preloadStrict });
+        const isSelfContainedBundle = rel === 'renderer/kernel-bundle.cjs';
+        const viols = scanAstZeroDepFile(full, { preloadStrict, rootDir, isSelfContainedBundle });
         if (viols.length > 0) {
           errors.push({ file: rel, violations: viols });
         }

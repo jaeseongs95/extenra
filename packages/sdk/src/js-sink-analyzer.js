@@ -48,7 +48,15 @@ const DOM_CALL_METHODS = new Set(['createElement', 'createElementNS', 'setAttrib
 const STRING_SPECIAL_METHODS = new Set(['fromCharCode', 'fromCodePoint', 'raw']);
 const GLOBAL_OBJ_NAMES = new Set(['globalThis', 'window', 'self', 'global', 'frames', 'top', 'parent']);
 const DOCUMENT_CTOR_NAMES = new Set(['Document', 'HTMLDocument']);
-const GLOBAL_DECODER_NAMES = new Set(['atob', 'decodeURIComponent', 'decodeURI', 'unescape']);
+const GLOBAL_DECODER_NAMES = new Set([
+  'atob',
+  'decodeURIComponent',
+  'decodeURI',
+  'unescape',
+  'encodeURIComponent',
+  'encodeURI',
+  'escape',
+]);
 const STR_PROTO_METHODS = new Set([
   'concat',
   'slice',
@@ -647,6 +655,8 @@ function combineCandidateLists(leftList, rightList, limit = MAX_CONST_CANDIDATES
 // 2. Linear-Time Safe Regex Validator (ReDoS Prevention)
 // ============================================================================
 
+const MAX_SAFE_REGEX_BRANCHES = 6;
+
 function parseBraceQuantifier(pattern, pos) {
   const close = pattern.indexOf('}', pos + 1);
   if (close === -1) return null;
@@ -657,20 +667,21 @@ function parseBraceQuantifier(pattern, pos) {
   const hasComma = m[2] !== undefined;
   const max = !hasComma ? min : m[2] === '' ? Number.POSITIVE_INFINITY : Number.parseInt(m[2], 10);
   const tooLarge = min > MAX_SAFE_QUANT_REPEAT || (Number.isFinite(max) && max > MAX_SAFE_QUANT_REPEAT);
-  return { end: close + 1, repeating: max > 1, tooLarge };
+  const invalidRange = Number.isFinite(max) && max < min;
+  return { end: close + 1, repeating: max > 1, optional: min < max, tooLarge: tooLarge || invalidRange };
 }
 
 function readRegexQuantifier(pattern, pos) {
   const ch = pattern[pos];
   if (ch === '*' || ch === '+' || ch === '?') {
     const next = pattern[pos + 1] === '?' ? pos + 2 : pos + 1;
-    return { end: next, repeating: ch !== '?', tooLarge: false };
+    return { end: next, repeating: ch !== '?', optional: ch === '?' || ch === '*', tooLarge: false };
   }
   if (ch === '{') {
     const parsed = parseBraceQuantifier(pattern, pos);
     if (!parsed) return null;
     const end = pattern[parsed.end] === '?' ? parsed.end + 1 : parsed.end;
-    return { end, repeating: parsed.repeating, tooLarge: parsed.tooLarge };
+    return { end, repeating: parsed.repeating, optional: parsed.optional, tooLarge: parsed.tooLarge };
   }
   return null;
 }
@@ -701,9 +712,13 @@ function isLookaroundGroupStart(pattern, idx) {
   return c2 === '=' || c2 === '!' || c2 === '<';
 }
 
-function applyQuantifierToFrame(frame, quant) {
+function applyQuantifierToFrame(frame, quant, budget) {
   if (quant.tooLarge) return false;
   frame.hasQuant = true;
+  if (quant.optional) {
+    budget.branches += 1;
+    if (budget.branches > MAX_SAFE_REGEX_BRANCHES) return false;
+  }
   if (quant.repeating) {
     frame.branchRepeats += 1;
     if (frame.branchRepeats > 1) return false;
@@ -712,14 +727,14 @@ function applyQuantifierToFrame(frame, quant) {
   return true;
 }
 
-function handleRegexCloseParen(pattern, idx, stack) {
+function handleRegexCloseParen(pattern, idx, stack, budget) {
   if (stack.length <= 1) return -1;
   const closed = stack.pop();
   const parent = stack[stack.length - 1];
   const closedMaxRepeats = Math.max(closed.maxBranchRepeats, closed.branchRepeats);
   const q = readRegexQuantifier(pattern, idx + 1);
   if (q) {
-    if (closed.hasQuant || closed.hasAlt || closedMaxRepeats > 0 || !applyQuantifierToFrame(parent, q)) return -1;
+    if (closed.hasQuant || closed.hasAlt || closedMaxRepeats > 0 || !applyQuantifierToFrame(parent, q, budget)) return -1;
     return q.end;
   }
   if (closed.hasQuant) parent.hasQuant = true;
@@ -732,7 +747,7 @@ function handleRegexCloseParen(pattern, idx, stack) {
   return idx + 1;
 }
 
-function stepRegexSafetyToken(pattern, i, stack) {
+function stepRegexSafetyToken(pattern, i, stack, budget) {
   const ch = pattern[i];
   const frame = stack[stack.length - 1];
   if (ch === '\\') return isDangerousRegexEscape(pattern, i) ? -1 : i + 2;
@@ -742,15 +757,17 @@ function stepRegexSafetyToken(pattern, i, stack) {
     stack.push({ hasQuant: false, hasAlt: false, branchRepeats: 0, maxBranchRepeats: 0 });
     return pattern[i + 1] === '?' && pattern[i + 2] === ':' ? i + 3 : i + 1;
   }
-  if (ch === ')') return handleRegexCloseParen(pattern, i, stack);
+  if (ch === ')') return handleRegexCloseParen(pattern, i, stack, budget);
   if (ch === '|') {
     frame.hasAlt = true;
+    budget.branches += 1;
+    if (budget.branches > MAX_SAFE_REGEX_BRANCHES) return -1;
     if (frame.branchRepeats > frame.maxBranchRepeats) frame.maxBranchRepeats = frame.branchRepeats;
     frame.branchRepeats = 0;
     return i + 1;
   }
   const q = readRegexQuantifier(pattern, i);
-  if (q) return applyQuantifierToFrame(frame, q) ? q.end : -1;
+  if (q) return applyQuantifierToFrame(frame, q, budget) ? q.end : -1;
   return i + 1;
 }
 
@@ -764,11 +781,12 @@ function stepRegexSafetyToken(pattern, i, stack) {
  */
 function isLinearTimeSafeRegex(pattern, flags) {
   if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > MAX_SAFE_REGEX_LEN) return false;
-  if (typeof flags !== 'string' || !/^[dgimsuvy]*$/.test(flags)) return false;
+  if (typeof flags !== 'string' || !/^[dgimsuy]*$/.test(flags)) return false;
   const stack = [{ hasQuant: false, hasAlt: false, branchRepeats: 0, maxBranchRepeats: 0 }];
+  const budget = { branches: 0 };
   let i = 0;
   while (i < pattern.length) {
-    i = stepRegexSafetyToken(pattern, i, stack);
+    i = stepRegexSafetyToken(pattern, i, stack, budget);
     if (i < 0) return false;
   }
   return stack.length === 1;
@@ -890,7 +908,7 @@ function collectMemberTagForProp(prop, objFlags, isLitStrProto, isLitArrProto, i
   if (objFlags.has('Array') && ARRAY_SPECIAL_METHODS.has(prop)) out.push(`Array.${prop}`);
   if (objFlags.has('Reflect') && REFLECT_DANGEROUS_METHODS.has(prop)) out.push(`Reflect.${prop}`);
   if (objFlags.has('Object') && OBJECT_SPECIAL_METHODS.has(prop)) out.push(`Object.${prop}`);
-  if (objFlags.has('JSON') && prop === 'parse') out.push('JSON.parse');
+  if (objFlags.has('JSON') && (prop === 'parse' || prop === 'stringify')) out.push(`JSON.${prop}`);
   if (objFlags.has('Document') && FORBIDDEN_DOC_METHODS.has(prop)) out.push(`Document.${prop}`);
   if (DOM_CALL_METHODS.has(prop)) out.push(`DOM.${prop}`);
   if (TIMER_CALL_NAMES.has(prop)) out.push(`Timer.${prop}`);
@@ -1185,6 +1203,90 @@ function safeDecodeUri(rawStr, isComponent) {
   } catch (_err) {
     return null;
   }
+}
+
+function safeEncodeUri(rawStr, isComponent) {
+  try {
+    const encoded = isComponent ? encodeURIComponent(rawStr) : encodeURI(rawStr);
+    return encoded.length <= MAX_FOLD_STRING_LEN ? encoded : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+const LEGACY_ESCAPE_SAFE_RE = /^[A-Za-z0-9@*_+\-./]$/;
+
+function encodeLegacyEscape(rawStr) {
+  let out = '';
+  for (let i = 0; i < rawStr.length && out.length <= MAX_FOLD_STRING_LEN; i += 1) {
+    const ch = rawStr[i];
+    if (LEGACY_ESCAPE_SAFE_RE.test(ch)) {
+      out += ch;
+    } else {
+      const code = rawStr.charCodeAt(i);
+      if (code < 256) {
+        out += `%${code.toString(16).toUpperCase().padStart(2, '0')}`;
+      } else {
+        out += `%u${code.toString(16).toUpperCase().padStart(4, '0')}`;
+      }
+    }
+  }
+  return out.length <= MAX_FOLD_STRING_LEN ? out : null;
+}
+
+function recToConstJsonValues(rec, depth = 0) {
+  if (!rec || depth > 3) return [];
+  const out = [];
+  for (const s of rec.constVals) {
+    out.push(s);
+    if (out.length >= 4) return out;
+  }
+  for (const n of rec.numVals) {
+    out.push(n);
+    if (out.length >= 4) return out;
+  }
+  if (rec.arrItems.length > 0 && rec.arrItems.length <= 8) {
+    const arr = [];
+    let ok = true;
+    for (let i = 0; i < rec.arrItems.length; i += 1) {
+      const itemVals = recToConstJsonValues(rec.arrItems[i], depth + 1);
+      if (itemVals.length === 0) {
+        ok = false;
+        break;
+      }
+      arr.push(itemVals[0]);
+    }
+    if (ok) out.push(arr);
+  }
+  if (rec.objProps.size > 0 && rec.objProps.size <= 8 && !rec.objOverflow) {
+    const obj = Object.create(null);
+    let ok = true;
+    for (const [k, vRec] of rec.objProps.entries()) {
+      const propVals = recToConstJsonValues(vRec, depth + 1);
+      if (propVals.length === 0) {
+        ok = false;
+        break;
+      }
+      obj[k] = propVals[0];
+    }
+    if (ok) out.push(obj);
+  }
+  return out;
+}
+
+function evalJsonStringifyStrings(argRecs) {
+  if (!Array.isArray(argRecs) || argRecs.length === 0) return [];
+  const vals = recToConstJsonValues(argRecs[0], 0);
+  const out = [];
+  for (let i = 0; i < vals.length; i += 1) {
+    try {
+      const s = JSON.stringify(vals[i]);
+      if (typeof s === 'string' && s.length <= MAX_FOLD_STRING_LEN) out.push(s);
+    } catch (_err) {
+      // ignore unserializable value
+    }
+  }
+  return dedupeStrings(out);
 }
 
 function decodeLegacyUnescape(rawStr) {
@@ -2077,6 +2179,9 @@ function evalDecoderStringTag(tag, argRecs) {
   if (tag === 'Global.decodeURIComponent') return dedupeStrings(inputs.map((s) => safeDecodeUri(s, true)).filter((v) => v !== null));
   if (tag === 'Global.decodeURI') return dedupeStrings(inputs.map((s) => safeDecodeUri(s, false)).filter((v) => v !== null));
   if (tag === 'Global.unescape') return dedupeStrings(inputs.map(decodeLegacyUnescape).filter((v) => v !== null));
+  if (tag === 'Global.encodeURIComponent') return dedupeStrings(inputs.map((s) => safeEncodeUri(s, true)).filter((v) => v !== null));
+  if (tag === 'Global.encodeURI') return dedupeStrings(inputs.map((s) => safeEncodeUri(s, false)).filter((v) => v !== null));
+  if (tag === 'Global.escape') return dedupeStrings(inputs.map(encodeLegacyEscape).filter((v) => v !== null));
   return [];
 }
 
@@ -2114,6 +2219,7 @@ function evalTaggedStringCall(tag, argRecs, thisArgRec = null, depth = 0) {
   if (tag === 'String.raw') return foldStringRawCall(argRecs);
   if (tag.startsWith('Global.')) return evalDecoderStringTag(tag, argRecs);
   if (tag === 'JSON.parse') return Array.from(evalJsonParseRec(argRecs).constVals);
+  if (tag === 'JSON.stringify') return evalJsonStringifyStrings(argRecs);
   if (tag === 'Reflect.apply') return evalReflectApplyStringCall(argRecs, depth);
   if (tag.startsWith('StrProto.') && thisArgRec) {
     return evalStringPrototypeMethodFromRecs(tag.slice(9), recToCoercibleStrings(thisArgRec), argRecs);
@@ -2167,6 +2273,9 @@ function evalMemberStringCall(cc, safeArgs, state, depth, out) {
       for (const prop of props) out.push(...evalStringPrototypeMethodFromRecs(prop, baseStrings, argRecs));
     }
   }
+  if (props.includes('toString')) {
+    out.push(...collectRegexToStringsFromNode(cc.object, state, depth + 1));
+  }
 }
 
 function evalAstStringCallCandidates(node, state, depth) {
@@ -2196,20 +2305,76 @@ function evalBinaryAddStrings(binNode, state, depth) {
   const rStr = evalStaticStringCandidates(binNode.right, state, depth + 1);
   const lArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.left, state, depth + 1), []);
   const rArr = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(binNode.right, state, depth + 1), []);
-  if (lStr.length === 0 && rStr.length === 0 && lArr.length === 0 && rArr.length === 0) return [];
+  const lReg = collectRegexToStringsFromNode(binNode.left, state, depth + 1);
+  const rReg = collectRegexToStringsFromNode(binNode.right, state, depth + 1);
+  if (lStr.length === 0 && rStr.length === 0 && lArr.length === 0 && rArr.length === 0 && lReg.length === 0 && rReg.length === 0) return [];
   const lNum = evalStaticNumberCandidates(binNode.left, state, depth + 1).map(String);
   const rNum = evalStaticNumberCandidates(binNode.right, state, depth + 1).map(String);
-  return combineCandidateLists(dedupeStrings([...lStr, ...lArr, ...lNum]), dedupeStrings([...rStr, ...rArr, ...rNum]));
+  return combineCandidateLists(dedupeStrings([...lStr, ...lArr, ...lReg, ...lNum]), dedupeStrings([...rStr, ...rArr, ...rReg, ...rNum]));
 }
 
 function evalCoercibleStringCandidates(node, state, depth, { includeNumbers = false } = {}) {
   const out = evalStaticStringCandidates(node, state, depth);
   const arrStrs = evalArrayProtoStringMethod('toString', evalStaticArrayCandidates(node, state, depth), []);
   out.push(...arrStrs);
+  out.push(...collectRegexToStringsFromNode(node, state, depth));
   if (includeNumbers) {
     for (const n of evalStaticNumberCandidates(node, state, depth)) out.push(String(n));
   }
   return dedupeStrings(out);
+}
+
+function collectRegexEntriesFromNode(objNode, state, depth) {
+  if (!objNode || typeof objNode !== 'object' || depth > 12) return [];
+  const out = [];
+  for (const cand of expandAstCandidates(objNode)) {
+    if (cand.type === 'Literal' && cand.regex && typeof cand.regex.pattern === 'string') {
+      if (cand.regex.pattern.length <= MAX_FOLD_STRING_LEN) {
+        out.push({ pattern: cand.regex.pattern, flags: typeof cand.regex.flags === 'string' ? cand.regex.flags : '' });
+      }
+    } else if (cand.type === 'Identifier') {
+      const rec = getBindingRec(state, cand.name);
+      if (rec) {
+        for (const rx of rec.regexVals) {
+          if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) {
+            out.push({ pattern: rx.pattern, flags: typeof rx.flags === 'string' ? rx.flags : '' });
+          }
+        }
+      }
+    } else if (cand.type === 'NewExpression' || cand.type === 'CallExpression') {
+      const tmp = createEmptyRec();
+      populateNewRegExpRec(tmp, cand, state, depth + 1);
+      for (const rx of tmp.regexVals) {
+        if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) {
+          out.push({ pattern: rx.pattern, flags: typeof rx.flags === 'string' ? rx.flags : '' });
+        }
+      }
+    } else if (cand.type === 'MemberExpression') {
+      const sub = evalMemberAccessRec(cand, state, depth + 1);
+      if (sub) {
+        for (const rx of sub.regexVals) {
+          if (typeof rx.pattern === 'string' && rx.pattern.length <= MAX_FOLD_STRING_LEN) {
+            out.push({ pattern: rx.pattern, flags: typeof rx.flags === 'string' ? rx.flags : '' });
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function collectRegexPatternsFromNode(objNode, state, depth) {
+  return collectRegexEntriesFromNode(objNode, state, depth).map((rx) => rx.pattern);
+}
+
+function collectRegexToStringsFromNode(objNode, state, depth) {
+  const out = [];
+  for (const rx of collectRegexEntriesFromNode(objNode, state, depth)) {
+    const pat = rx.pattern.length === 0 ? '(?:)' : rx.pattern;
+    const formatted = `/${pat}/${rx.flags}`;
+    if (formatted.length <= MAX_FOLD_STRING_LEN) out.push(formatted);
+  }
+  return out;
 }
 
 function evalSingleStringCandidate(c, state, depth, out) {
@@ -2230,6 +2395,10 @@ function evalSingleStringCandidate(c, state, depth, out) {
   } else if (c.type === 'MemberExpression') {
     const subRec = evalMemberAccessRec(c, state, depth + 1);
     if (subRec) out.push(...subRec.constVals);
+    const props = extractMemberPropertyCandidates(c, state);
+    if (props.includes('source')) {
+      out.push(...collectRegexPatternsFromNode(c.object, state, depth + 1));
+    }
   }
 }
 
@@ -2480,7 +2649,7 @@ function populateNamespaceDestructKey(key, flags, out) {
   if (flags.has('Array') && ARRAY_SPECIAL_METHODS.has(key)) out.specialTags.add(`Array.${key}`);
   if (flags.has('Reflect') && REFLECT_DANGEROUS_METHODS.has(key)) out.specialTags.add(`Reflect.${key}`);
   if (flags.has('Object') && OBJECT_SPECIAL_METHODS.has(key)) out.specialTags.add(`Object.${key}`);
-  if (flags.has('JSON') && key === 'parse') out.specialTags.add('JSON.parse');
+  if (flags.has('JSON') && (key === 'parse' || key === 'stringify')) out.specialTags.add(`JSON.${key}`);
   if (flags.has('Document') && FORBIDDEN_DOC_METHODS.has(key)) out.specialTags.add(`Document.${key}`);
   if (flags.has('Document') && DOM_CALL_METHODS.has(key)) out.specialTags.add(`DOM.${key}`);
   populateProtoDestructKey(key, flags, out);

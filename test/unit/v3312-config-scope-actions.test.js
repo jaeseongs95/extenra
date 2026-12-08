@@ -57,9 +57,13 @@ test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects
   assert.equal(isSafeOAuthUrl(''), false);
   assert.equal(isSafeOAuthUrl(null), false);
 
-  // Error redaction
+  // Fail-Closed error summary (Zero-Raw-Echo: raw secret-bearing text is never echoed)
   assert.equal(redactErrorText(''), null);
-  assert.equal(redactErrorText('Authorization: Bearer secretToken999 token=abc123'), 'Authorization: Bearer [REDACTED] token=[REDACTED]');
+  const safeErrSummary = redactErrorText('Authorization: Bearer secretToken999 token=abc123');
+  assert.equal(typeof safeErrSummary, 'string');
+  assert.equal(safeErrSummary.includes('secretToken999'), false);
+  assert.equal(safeErrSummary.includes('abc123'), false);
+  assert.equal(safeErrSummary, 'Server reported a runtime error.');
 
   // State map projection
   const projected = projectStateMap({
@@ -102,16 +106,17 @@ test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects
     hasAuthToken: true,
     needsAuth: false,
     error: null,
+    diagnostic: null,
   });
-  assert.deepEqual(projected.servers.test_server_mcp, {
-    status: 'MCP_SERVER_STATUS_ERROR',
-    toolCount: 0,
-    hasAuthToken: false,
-    needsAuth: true,
-    error: 'calling "initialize": Unauthorized',
-  });
+  assert.equal(projected.servers.test_server_mcp.status, 'MCP_SERVER_STATUS_ERROR');
+  assert.equal(projected.servers.test_server_mcp.toolCount, 0);
+  assert.equal(projected.servers.test_server_mcp.hasAuthToken, false);
+  assert.equal(projected.servers.test_server_mcp.needsAuth, true);
+  assert.equal(projected.servers.test_server_mcp.diagnostic && projected.servers.test_server_mcp.diagnostic.code, 'ERR_MCP_AUTH_REQUIRED');
+  assert.equal(projected.servers.test_server_mcp.error, projected.servers.test_server_mcp.diagnostic.safeSummary);
   assert.equal(projected.servers.test_server_mcp.authUrl, undefined);
   assert.equal(projected.servers.hint_only_mcp.needsAuth, true);
+  assert.equal(projected.servers.hint_only_mcp.diagnostic && projected.servers.hint_only_mcp.diagnostic.code, 'ERR_MCP_AUTH_REQUIRED');
   assert.equal(Object.prototype.hasOwnProperty.call(projected.servers, '__proto__'), false);
 
   // Real local loopback HTTP server testing all 4 ConnectRPC flows
@@ -830,15 +835,14 @@ test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions,
       baseRpcSpec,
       payload: badPayload,
     });
-    assert.deepEqual(inv, {
-      ok: false,
-      scopeId: 'antigravity:mcp-config',
-      actionId: 'refresh-server',
-      serverName: '',
-      hostRefreshed: false,
-      hostRefreshReason: null,
-      reason: 'ERR_INVALID_SERVER_NAME',
-    });
+    assert.equal(inv.ok, false);
+    assert.equal(inv.scopeId, 'antigravity:mcp-config');
+    assert.equal(inv.actionId, 'refresh-server');
+    assert.equal(inv.serverName, '');
+    assert.equal(inv.hostRefreshed, false);
+    assert.equal(inv.hostRefreshReason, null);
+    assert.equal(inv.reason, 'ERR_INVALID_SERVER_NAME');
+    assert.equal(inv.diagnostic && inv.diagnostic.code, 'ERR_INVALID_SERVER_NAME');
   }
 
   const badSpecRes = await executeScopeAction({
@@ -859,15 +863,15 @@ test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions,
     payload: { serverName: 'veridger' },
     postWriteRpcRunner: async () => ({ hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT' }),
   });
-  assert.deepEqual(failRefreshRes, {
-    ok: false,
-    scopeId: 'antigravity:mcp-config',
-    actionId: 'refresh-server',
-    serverName: 'veridger',
-    hostRefreshed: false,
-    hostRefreshReason: 'ERR_HOST_REFRESH_TIMEOUT',
-    reason: 'ERR_HOST_REFRESH_TIMEOUT',
-  });
+  assert.equal(failRefreshRes.ok, false);
+  assert.equal(failRefreshRes.scopeId, 'antigravity:mcp-config');
+  assert.equal(failRefreshRes.actionId, 'refresh-server');
+  assert.equal(failRefreshRes.serverName, 'veridger');
+  assert.equal(failRefreshRes.hostRefreshed, false);
+  assert.equal(failRefreshRes.hostRefreshReason, 'ERR_HOST_REFRESH_TIMEOUT');
+  assert.equal(failRefreshRes.reason, 'ERR_HOST_REFRESH_TIMEOUT');
+  assert.equal(failRefreshRes.diagnostic && failRefreshRes.diagnostic.code, 'ERR_HOST_REFRESH_TIMEOUT');
+  assert.equal(failRefreshRes.hostRefreshDiagnostic && failRefreshRes.hostRefreshDiagnostic.code, 'ERR_HOST_REFRESH_TIMEOUT');
 
   const throwRefreshRes = await executeScopeAction({
     scopeId: 'antigravity:mcp-config',
@@ -879,15 +883,15 @@ test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions,
       throw new Error('ls-unreachable');
     },
   });
-  assert.deepEqual(throwRefreshRes, {
-    ok: false,
-    scopeId: 'antigravity:mcp-config',
-    actionId: 'refresh-server',
-    serverName: 'veridger',
-    hostRefreshed: false,
-    hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
-    reason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
-  });
+  assert.equal(throwRefreshRes.ok, false);
+  assert.equal(throwRefreshRes.scopeId, 'antigravity:mcp-config');
+  assert.equal(throwRefreshRes.actionId, 'refresh-server');
+  assert.equal(throwRefreshRes.serverName, 'veridger');
+  assert.equal(throwRefreshRes.hostRefreshed, false);
+  assert.equal(throwRefreshRes.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+  assert.equal(throwRefreshRes.reason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+  assert.equal(throwRefreshRes.diagnostic && throwRefreshRes.diagnostic.code, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+  assert.equal(throwRefreshRes.hostRefreshDiagnostic && throwRefreshRes.hostRefreshDiagnostic.code, 'ERR_HOST_REFRESH_REQUEST_FAILED');
 
   // 2. Desktop configBridge + Remote Host Bridge integration
   const tmpDir = makeTempDir('extenra-v3100-refresh-');

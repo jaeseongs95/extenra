@@ -32,10 +32,11 @@ Extenra는 모든 애드온을 두 가지 명시적 신뢰 등급으로 구분�
 - **MV3 브라우저 확장**: Remote Host Bridge 연결 자격증명과 허용 목록을 페이지 공유 저장소가 아닌 격리된 `chrome.storage.local`에 저장하며, 격리 저장소가 없는 환경에서는 안전한 임시 메모리로 폴백합니다.
 - **Remote Host Bridge**: 기본 비활성화 상태이며 `127.0.0.1`에 바인딩되고, 예약 파일 `remote-bridge.json`의 256-bit CSPRNG Bearer 토큰 인증과 엄격한 `Origin` CORS 허용 목록으로 보호됩니다.
 
-### 5. 네트워크 송신 및 호스트 설정 경계
-- **공개 HTTPS (`permissions.net.httpsHosts`)**: 공개 FQDN만 허용하고 브라우저 자격증명을 생략하며, 최대 3홉 수동 리다이렉트마다 허용 목록 재검증 및 교차 출처 민감 헤더 제거를 수행합니다. 데스크톱에서는 사전 DNS 조회로 사설·루프백·링크로컬·IMDS 주소를 차단하고 조회 IP + TLS SNI로 고정 연결합니다.
+### 5. 네트워크 송신, 구조화 진단 및 호스트 설정 경계
+- **공개 HTTPS (`permissions.net.httpsHosts`) 및 업데이터**: 엄격한 사전 URL 구문 게이트를 적용해 공개 FQDN만 허용하고 브라우저 자격증명을 생략하며, 최대 3홉 수동 리다이렉트마다 허용 목록 재검증 및 교차 출처 민감 헤더 제거를 수행합니다. 데스크톱에서는 GitHub 릴리즈 설치기 및 호스트·플러그인 업데이터를 포함해 사전 DNS 조회로 사설·루프백·링크로컬·IMDS 및 IPv4 내장 IPv6 대역을 차단하고 조회 IP + TLS SNI로 고정 연결합니다.
 - **로컬 루프백 (`permissions.net.localLoopback`)**: 명시적 포트 허용 목록을 선언한 `trusted` 플러그인에 한정하며 `127.0.0.1` 정규화, 리다이렉트 0회, 예약 파일 `host-preferences.json`의 호스트 소유 동적 승인을 적용합니다.
-- **선언적 설정 스코프 (`ctx.configBridge`)**: 명명된 스코프 경로 격리, CAS 동시성 검증, 백업 순환, 액션별 읽기/쓰기 권한 교집합 및 민감 정보 마스킹 투영을 강제합니다.
+- **구조화 Fail-Closed 진단 경계**: 호스트 IPC와 Remote Host Bridge 오류 응답은 내부 원시 예외 메시지나 미정제 원격 오류 본문을 되돌려주지 않고, 폐쇄형 허용 목록 진단 코드와 안전 요약만 전달합니다.
+- **선언적 설정·환경설정 브리지 (`ctx.configBridge`, `ctx.settingsBridge`)**: 명명된 스코프 경로 격리, 무추적 정규 파일·하드링크 차단, CAS 동시성 검증, 백업 순환, 데스크톱 전용 손상 설정 복구(Remote Host Bridge 원문 비노출), 옵트인 평문 시크릿 저장 차단(`settingsBridge.rejectSecrets: true`) 및 액션별 읽기/쓰기 권한 교집합을 강제합니다.
 
 ## 안전한 운영 지침
 

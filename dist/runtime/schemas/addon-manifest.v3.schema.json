@@ -414,6 +414,9 @@
           "type": "integer",
           "minimum": 1024,
           "maximum": 262144
+        },
+        "rejectSecrets": {
+          "type": "boolean"
         }
       }
     },

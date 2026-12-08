@@ -475,6 +475,16 @@ app.whenReady().then(async () => {
 
   await waitFor(() => globalThis.__E2E_MAIN_HOOK_TOKEN === 'MEM_CJS_OK', 3000);
 
+  // Verify staged dist/runtime/ renderer-injector.js can invoke recordRendererError() without MODULE_NOT_FOUND
+  const { createRendererInjector } = require(path.join(${JSON.stringify(runtimeStagedDir)}, 'src', 'runtime', 'main', 'renderer-injector.js'));
+  const stagedInjectorProbe = createRendererInjector({
+    originResolver: { isSessionAllowed: () => false, isAllowedUrl: () => false, getState: () => null },
+    planProvider: () => ({ active: [] }),
+    policyProvider: () => ({ approved: {} }),
+  });
+  stagedInjectorProbe.recordRendererError('staged-probe', 'Authorization: Bearer secret_token_value_1234567890');
+  const stagedProbeErrors = stagedInjectorProbe.collectRendererErrors();
+
   console.log('ISOLATED_E2E_RESULT:' + JSON.stringify({
     idempotentInit: controller1 === controller2,
     buildInfo: loader.getBuildInfo(),
@@ -495,6 +505,7 @@ app.whenReady().then(async () => {
     mainHookToken: globalThis.__E2E_MAIN_HOOK_TOKEN || null,
     unapprovedMainHookRan: Boolean(globalThis.__E2E_UNAPPROVED_RAN),
     rendererErrors: controller1.collectRendererErrors(),
+    stagedProbeErrors,
   }));
 
   server.close();
@@ -574,6 +585,9 @@ app.whenReady().then(async () => {
     assert.equal(out.settingsAfterPortRotation.initialOnPort2.data.provider, 'custom-v2');
     assert.equal(out.settingsAfterPortRotation.initialOnPort2.data.enabled, false);
     assert.deepEqual(out.rendererErrors, []);
+    assert.equal(Array.isArray(out.stagedProbeErrors) && out.stagedProbeErrors.length, 1, 'Staged recordRendererError probe must record 1 entry');
+    assert.ok(out.stagedProbeErrors[0].detail.includes('[REDACTED]'), 'Staged recordRendererError must redact Bearer secrets');
+    assert.ok(!out.stagedProbeErrors[0].detail.includes('secret_token_value_1234567890'), 'Staged recordRendererError must never retain raw secret');
 
     // Verify ZERO runtime writes inside plugins/
     const pluginsAfter = snapshotDir(pluginsDir);

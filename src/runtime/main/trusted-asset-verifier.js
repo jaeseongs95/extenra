@@ -24,6 +24,8 @@ const {
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
 const { sha256Hex } = require('./trust-verifier');
+const { validateRawUrlSyntax } = require('../../core/net-policy');
+const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
 const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
@@ -371,15 +373,20 @@ function saveTrustedSourcesPolicyAtomic(policyPath, policy) {
   try {
     normalized = normalizeTrustedSourcesPolicy(policy);
   } catch (err) {
-    return { ok: false, reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_CORRUPTED', policy: null };
+    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_TRUSTED_SOURCES_CORRUPTED';
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null };
   }
   try {
     writeAtomicUtf8(policyPath, JSON.stringify(normalized, null, 2) + '\n', 'trusted-sources');
     return { ok: true, reason: null, policy: normalized };
   } catch (err) {
+    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_TRUSTED_SOURCES_WRITE_FAILED';
     return {
       ok: false,
-      reason: (err && err.message) || 'ERR_TRUSTED_SOURCES_WRITE_FAILED',
+      reason,
+      diagnostic: normalizeHostDiagnostic({ code: reason }),
       policy: null,
     };
   }
@@ -524,6 +531,20 @@ function evaluateTrustedSource({ owner, repo, pluginId = null, isHost = false } 
   return { ok: false, reason: 'ERR_UNTRUSTED_ASSET_SOURCE' };
 }
 
+function sanitizeGitHubReleaseUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const syntax = validateRawUrlSyntax(rawUrl);
+  if (!syntax.ok) return null;
+  const parsed = URL.parse(syntax.url);
+  if (!parsed || parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') {
+    return null;
+  }
+  if (!parsed.pathname || parsed.pathname === '/' || parsed.username || parsed.password) {
+    return null;
+  }
+  return `${parsed.origin}${parsed.pathname}${parsed.search}`;
+}
+
 function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = 'stable' } = {}) {
   if (!releaseData || typeof releaseData !== 'object' || typeof releaseData.tag_name !== 'string' || !releaseData.tag_name.trim()) {
     return { ok: false, reason: 'ERR_UNTRUSTED_NO_RELEASE' };
@@ -540,7 +561,7 @@ function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = 'stab
     reason: null,
     tagName: releaseData.tag_name.trim(),
     prerelease: isPrereleaseFlag,
-    releaseUrl: typeof releaseData.html_url === 'string' ? releaseData.html_url : null,
+    releaseUrl: sanitizeGitHubReleaseUrl(releaseData.html_url),
     publishedAt: typeof releaseData.published_at === 'string' ? releaseData.published_at : null,
     assets: Array.isArray(releaseData.assets) ? releaseData.assets : [],
   };

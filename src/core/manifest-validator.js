@@ -43,8 +43,9 @@ const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'package.json',
 ]);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?:\.|$))/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const MAX_SEMVER_LENGTH = 256;
 
 /**
  * Returns whether a settings bridge filename collides with a reserved host file name.
@@ -88,16 +89,31 @@ function validatePluginId(pluginId) {
  */
 function parseSemver(ver) {
   if (typeof ver !== 'string') return null;
-  const m = ver.trim().match(SEMVER_RE);
+  const trimmed = ver.trim();
+  if (!trimmed || trimmed.length > MAX_SEMVER_LENGTH) return null;
+  const m = trimmed.match(SEMVER_RE);
   if (!m) return null;
-  const prerelease = m[4] ? m[4].split('.') : null;
-  if (prerelease && prerelease.some((id) => /^\d+$/.test(id) && id.length > 1 && id.startsWith('0'))) {
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
     return null;
   }
+  const prerelease = m[4] ? m[4].split('.') : null;
+  if (prerelease) {
+    for (let i = 0; i < prerelease.length; i += 1) {
+      const id = prerelease[i];
+      if (/^\d+$/.test(id)) {
+        if ((id.length > 1 && id.startsWith('0')) || !Number.isSafeInteger(Number(id))) {
+          return null;
+        }
+      }
+    }
+  }
   return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: Number(m[3]),
+    major,
+    minor,
+    patch,
     prerelease,
   };
 }
@@ -477,6 +493,17 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
           ok: false,
           reason: 'ERR_RESERVED_SETTINGS_BRIDGE_FILE',
           errors: [`settingsBridge.fileName "${String(manifest.settingsBridge.fileName || '')}" is reserved or invalid`],
+        };
+      }
+      if (
+        Object.hasOwn(manifest.settingsBridge, 'rejectSecrets') &&
+        manifest.settingsBridge.rejectSecrets !== undefined &&
+        typeof manifest.settingsBridge.rejectSecrets !== 'boolean'
+      ) {
+        return {
+          ok: false,
+          reason: 'ERR_INVALID_MANIFEST_SCHEMA',
+          errors: ['settingsBridge.rejectSecrets must be a boolean'],
         };
       }
     }

@@ -9,49 +9,17 @@
  * - `createTestHost(opts?)`: real-kernel Desktop / Remote Web parity test harness.
  */
 
-const { createTestHost } = require('./test-host');
+const { defineAddon, h } = require('./browser');
 
 /**
- * Wraps and freezes an `AddonManifest.v3` plugin definition with runtime contract validation.
+ * Creates a real-kernel Desktop/Remote Web parity test host (lazily loaded so browser bundlers
+ * resolving `@extenra/sdk` do not pull Node-only test host modules).
  *
- * @param {import('../index').AddonDefinition} definition
- * @returns {Readonly<import('../index').AddonDefinition & { apiVersion: 3 }>}
+ * @param {import('../index').TestHostOptions} [opts]
+ * @returns {import('../index').TestHostHandle}
  */
-function defineAddon(definition) {
-  if (!definition || typeof definition !== 'object' || typeof definition.setup !== 'function') {
-    throw new Error('ERR_SDK_INVALID_ADDON_DEFINITION: setup(ctx) function is required');
-  }
-  return Object.freeze({
-    ...definition,
-    apiVersion: 3,
-  });
-}
-
-/**
- * Constructs a declarative Tier-2 `UiNode` with prototype-pollution key filtering.
- *
- * @param {import('../index').UiNodeType} type
- * @param {Omit<import('../index').UiNode, 'type' | 'children'> | Array<import('../index').UiNode | null | undefined | false>} [props={}]
- * @param {Array<import('../index').UiNode | null | undefined | false>} [children]
- * @returns {import('../index').UiNode}
- */
-function h(type, props = {}, children = undefined) {
-  if (typeof type !== 'string' || !type.trim()) {
-    throw new Error('ERR_SDK_INVALID_UI_NODE_TYPE');
-  }
-  const node = { type: type.trim() };
-  if (props && typeof props === 'object' && !Array.isArray(props)) {
-    for (const [k, v] of Object.entries(props)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      if (v !== undefined) node[k] = v;
-    }
-  }
-  if (Array.isArray(children)) {
-    node.children = children.filter(Boolean);
-  } else if (Array.isArray(props)) {
-    node.children = props.filter(Boolean);
-  }
-  return node;
+function createTestHost(opts) {
+  return require('./test-host').createTestHost(opts);
 }
 
 module.exports = {

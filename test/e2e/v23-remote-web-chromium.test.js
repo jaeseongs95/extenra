@@ -2156,7 +2156,9 @@ app.whenReady().then(async () => {
       assert.equal(out.noGesture.rExp.reason, 'ERR_FILE_EXPORT_USER_GESTURE_REQUIRED');
       assert.equal(out.noGesture.rBig.ok, false);
       assert.equal(out.noGesture.rBig.reason, 'ERR_FILE_TOO_LARGE');
-      assert.deepEqual(out.noGesture.rExt, { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' });
+      assert.equal(out.noGesture.rExt.ok, false);
+      assert.equal(out.noGesture.rExt.reason, 'ERR_INVALID_EXTERNAL_URL');
+      assert.equal(out.noGesture.rExt.diagnostic && out.noGesture.rExt.diagnostic.code, 'ERR_INVALID_EXTERNAL_URL');
       assert.equal(out.noGesture.rImp.cancelled, true);
       assert.deepEqual(out.clickOut.res, { ok: true, filename: 'note.txt', reason: null });
       assert.equal(out.clickOut.stats.blobSpy, 0, 'Tampered window.Blob must NOT be invoked');
