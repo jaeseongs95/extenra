@@ -17,7 +17,7 @@ const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
 const { redactSensitiveText } = require('../../core/text-redactor');
-const { TRUST_LEVELS, ACCESS_MODES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, ACCESS_MODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -340,7 +340,7 @@ function createRendererInjector({
         });
         if (!verified.ok) {
           setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-          if (verified.reason === 'ERR_RENDERER_SCRIPT_READ_FAILED' && verified.error === 'ENOENT') {
+          if (verified.reason === 'ERR_RENDERER_SCRIPT_READ_FAILED' && verified.error === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
             recordDiag('warn', 'RENDERER_SCRIPT_MISSING', addon.pluginId);
           } else {
             recordDiag('warn', 'RENDERER_TRUST_REJECTED', `${addon.pluginId}: ${verified.reason}`);

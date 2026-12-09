@@ -431,3 +431,175 @@ test('asar-patcher isRegularDirNoFollow rejects ancestor symlinks during rollbac
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('nested arrays at depth 10, 12, and 30 fail closed without exponential blowup', () => {
+  const acorn = require('acorn');
+  const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+  for (const depth of [10, 12, 30]) {
+    const code = `const a = ${'['.repeat(depth)}'ev' + 'al'${']'.repeat(depth)}; window[a${'[0]'.repeat(depth)}]('1');`;
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, false, `depth ${depth} nested array should be blocked`);
+    assert.ok(res.violations.length > 0);
+  }
+});
+
+test('indirect propagation via prototype chain, Proxy, WeakMap, generators, and async/await is blocked', () => {
+  const acorn = require('acorn');
+  const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+  const cases = [
+    ['Object.create proto', `const proto = { k: 'ev' + 'al' }; const o = Object.create(proto); window[o.k]('1');`],
+    ['Object.create descriptors', `const o = Object.create(null, { k: { value: 'ev' + 'al' } }); window[o.k]('1');`],
+    ['Object.setPrototypeOf', `const o = {}; Object.setPrototypeOf(o, { k: 'ev' + 'al' }); window[o.k]('1');`],
+    ['Reflect.setPrototypeOf', `const o = {}; Reflect.setPrototypeOf(o, { k: 'ev' + 'al' }); window[o.k]('1');`],
+    ['__proto__ literal', `const p = { k: 'ev' + 'al' }; const o = { __proto__: p }; window[o.k]('1');`],
+    ['Proxy fail-closed', `const p = new Proxy({}, { get: () => 'ev' + 'al' }); window[p.k]('1');`],
+    ['Proxy.revocable fail-closed', `const { proxy } = Proxy.revocable({}, {}); window[proxy.k]('1');`],
+    ['WeakMap ident key', `const wm = new WeakMap(); const key = {}; wm.set(key, 'ev' + 'al'); window[wm.get(key)]('1');`],
+    ['WeakMap anonymous key', `const wm = new WeakMap(); wm.set({}, 'ev' + 'al'); window[wm.get({})]('1');`],
+    ['generator for-of', `function* gen() { yield 'ev' + 'al'; } for (const k of gen()) { window[k]('1'); }`],
+    ['generator next().value', `function* gen() { yield 'ev' + 'al'; } const g = gen(); window[g.next().value]('1');`],
+    ['generator yield* delegation', `function* inner() { yield 'ev' + 'al'; } function* outer() { yield* inner(); } for (const k of outer()) { window[k]('1'); }`],
+    ['async/await fn', `async function getKey() { return 'ev' + 'al'; } async function run() { const k = await getKey(); window[k]('1'); }`],
+    ['await Promise.resolve', `async function run() { const k = await Promise.resolve('ev' + 'al'); window[k]('1'); }`],
+  ];
+  for (const [label, code] of cases) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, false, `${label} should be blocked`);
+  }
+
+  // Benign WeakMap / Object.assign / Reflect.set should remain allowed
+  const safeCases = [
+    `const wm = new WeakMap(); const k = {}; wm.set(k, 'title'); const x = wm.get(k);`,
+    `const a = {}; Object.assign(a, { href: 'https://example.com' });`,
+    `const a = {}; Reflect.set(a, 'href', 'https://example.com');`,
+  ];
+  for (const code of safeCases) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, true, `safe code should pass: ${code}`);
+  }
+});
+
+test('dangerous URI sinks via Array.join, String.concat, Reflect.set, Object.assign, and defineProperty are blocked', () => {
+  const acorn = require('acorn');
+  const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+  const cases = [
+    ['Array.join dynamic suffix', `function run(x) { const a = {}; a.href = ['javascript:', x].join(''); }`],
+    ['Array.join colon separator', `function run(x) { const a = {}; a.href = ['javascript', x].join(':'); }`],
+    ['String.concat dynamic suffix', `function run(x) { const a = {}; a.href = 'javascript:'.concat(x); }`],
+    ['Reflect.set href', `function run(x) { const a = {}; Reflect.set(a, 'href', 'javascript:' + x); }`],
+    ['Reflect.defineProperty href', `function run(x) { const a = {}; Reflect.defineProperty(a, 'href', { value: 'javascript:' + x }); }`],
+    ['Object.assign href', `function run(x) { const a = {}; Object.assign(a, { href: 'javascript:' + x }); }`],
+    ['Object.defineProperty href', `function run(x) { const a = {}; Object.defineProperty(a, 'href', { value: 'javascript:' + x }); }`],
+    ['Object.defineProperties href', `function run(x) { const a = {}; Object.defineProperties(a, { href: { value: 'javascript:' + x } }); }`],
+  ];
+  for (const [label, code] of cases) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, false, `${label} should be blocked`);
+  }
+});
+
+test('js-sink-analyzer handles generator step variables, bare yield, empty Object.create, empty setPrototypeOf, and empty map.get', () => {
+  const acorn = require('acorn');
+  const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+
+  const blocked = [
+    ['generator step variable', `function* gen() { yield; yield 'ev' + 'al'; } const step = gen().next(); window[step.value]('1');`],
+  ];
+  for (const [label, code] of blocked) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, false, `${label} should be blocked`);
+  }
+
+  const allowed = [
+    `const a = Object.create(); const b = { next() { return { value: 'title' }; } }; const v = b.next().value;`,
+    `const m = new Map(); const x = m.get(); const t = {}; Object.setPrototypeOf(t, {});`,
+  ];
+  for (const code of allowed) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, true, `safe code should pass: ${code}`);
+  }
+});
+
+test('releasePluginSyncLock handles fallback readFileSync, ownership token/inode checks, and read failures', () => {
+  const { releasePluginSyncLock } = require('../../src/runtime/main/github-addon-installer');
+  const os = require('node:os');
+  const path = require('node:path');
+  const fs = require('node:fs');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-lock-test-'));
+  try {
+    const lockPath = path.join(tmpDir, 'sync.lock');
+    fs.writeFileSync(lockPath, JSON.stringify({ token: 'tok-1' }), 'utf8');
+    const st = fs.lstatSync(lockPath);
+
+    // Fallback fsSync without openSync
+    let unlinked = null;
+    const fallbackFs = {
+      lstatSync: (p) => fs.lstatSync(p),
+      readFileSync: (p, enc) => fs.readFileSync(p, enc),
+      unlinkSync: (p) => { unlinked = p; },
+    };
+    releasePluginSyncLock({ lockPath, token: 'tok-1', ownIno: st.ino, fsSync: fallbackFs });
+    assert.equal(unlinked, lockPath);
+
+    // Token mismatch should not unlink
+    unlinked = null;
+    releasePluginSyncLock({ lockPath, token: 'tok-other', ownIno: st.ino, fsSync: fallbackFs });
+    assert.equal(unlinked, null);
+
+    // Inode mismatch should not unlink
+    unlinked = null;
+    releasePluginSyncLock({ lockPath, token: 'tok-1', ownIno: st.ino + 99999, fsSync: fallbackFs });
+    assert.equal(unlinked, null);
+
+    // Null ownIno skips inode check and unlinks when token matches
+    unlinked = null;
+    releasePluginSyncLock({ lockPath, token: 'tok-1', ownIno: null, fsSync: fallbackFs });
+    assert.equal(unlinked, lockPath);
+
+    // Invalid JSON lock content should not unlink
+    fs.writeFileSync(lockPath, 'not-json', 'utf8');
+    unlinked = null;
+    releasePluginSyncLock({ lockPath, token: 'tok-1', ownIno: null, fsSync: fallbackFs });
+    assert.equal(unlinked, null);
+
+    // Failing openSync read returns cleanly without unlinking
+    unlinked = null;
+    const failOpenFs = {
+      lstatSync: (p) => fs.lstatSync(p),
+      openSync: () => { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; },
+      unlinkSync: (p) => { unlinked = p; },
+    };
+    releasePluginSyncLock({ lockPath, token: 'tok-1', ownIno: null, fsSync: failOpenFs });
+    assert.equal(unlinked, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED', () => {
+  if (process.platform === 'win32') return;
+  const { readRemoteBridgeConfigFile } = require('../../src/runtime/main/remote-bridge-server');
+  const os = require('node:os');
+  const path = require('node:path');
+  const fs = require('node:fs');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-bridge-cfg-'));
+  const cfgPath = path.join(tmpDir, 'bridge.json');
+  try {
+    fs.writeFileSync(cfgPath, '{}', 'utf8');
+    fs.chmodSync(cfgPath, 0o000);
+    const res = readRemoteBridgeConfigFile(cfgPath);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED');
+  } finally {
+    try { fs.chmodSync(cfgPath, 0o600); } catch (_e) {}
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

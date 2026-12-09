@@ -264,6 +264,19 @@ function defaultBridgeConfig() {
   };
 }
 
+function resolveBridgeConfigReadErrorCode(kind) {
+  if (kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) return 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN';
+  if (kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) return 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE';
+  if (
+    kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+    kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+    kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
+  ) {
+    return 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE';
+  }
+  return 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED';
+}
+
 /**
  * Reads remote bridge config file.
  *
@@ -284,14 +297,7 @@ function readRemoteBridgeConfigFile(configPath) {
       if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
         return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
       }
-      const code =
-        readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK
-          ? 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN'
-          : readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE
-            ? 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE'
-            : readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK || readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR || readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
-              ? 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE'
-              : 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED';
+      const code = resolveBridgeConfigReadErrorCode(readRes.kind);
       return {
         ok: false,
         exists: true,
@@ -705,7 +711,7 @@ function createRemoteBridgeServer({
     try {
       if (hasUnsafeAncestorDirectory(filePath)) return null;
       const st = lstatSafeNoFollow(filePath);
-      if (!st) return 'ENOENT';
+      if (!st) return BOUNDED_READ_FAILURE_KINDS.ENOENT;
       if (st.isSymbolicLink()) return null;
       return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
     } catch (_err) {

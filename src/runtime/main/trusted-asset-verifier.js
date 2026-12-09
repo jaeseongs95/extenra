@@ -27,7 +27,7 @@ const {
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS, UPDATE_CHANNELS } = require('../../core/domain-enums');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
 const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
@@ -603,7 +603,7 @@ function sanitizeGitHubReleaseUrl(rawUrl) {
  * @param {{ channel?: string }} [options]
  * @returns {Record<string, unknown>}
  */
-function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = 'stable' } = {}) {
+function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = UPDATE_CHANNELS.STABLE } = {}) {
   if (!releaseData || typeof releaseData !== 'object' || typeof releaseData.tag_name !== 'string' || !releaseData.tag_name.trim()) {
     return { ok: false, reason: 'ERR_UNTRUSTED_NO_RELEASE' };
   }

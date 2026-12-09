@@ -1,5 +1,5 @@
 'use strict';
-const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { BOUNDED_READ_FAILURE_KINDS, ASAR_STATUSES } = require('../../core/domain-enums');
 
 /**
  * Electron ASAR Single-Owner Patcher, Integrity Verifier, Upgrader,
@@ -35,19 +35,7 @@ const MAX_ASAR_ARCHIVE_BYTES = 512 * 1024 * 1024;
 
 const DEFAULT_BACKUP_RETENTION = 3;
 
-const ASAR_PATCH_STATUSES = Object.freeze({
-  INSTALLED: 'INSTALLED',
-  UPGRADED: 'UPGRADED',
-  ALREADY_INSTALLED: 'ALREADY_INSTALLED',
-  SKIPPED_NO_ASAR: 'SKIPPED_NO_ASAR',
-  ROLLED_BACK: 'ROLLED_BACK',
-  ALREADY_UNPATCHED: 'ALREADY_UNPATCHED',
-  FAILED: 'FAILED',
-  NO_ASAR: 'NO_ASAR',
-  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
-  NEEDS_UPGRADE: 'NEEDS_UPGRADE',
-  UNPATCHED: 'UNPATCHED',
-});
+const ASAR_PATCH_STATUSES = ASAR_STATUSES;
 
 function isRegularFileNoFollow(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
@@ -540,40 +528,40 @@ function transformExactSize(origBuf, targetStr, replacementStr, marker) {
  */
 function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) {
   assertValidElectronHostProfile(profile);
-  if (!isRegularFileNoFollow(backupPath)) return { ok: false, status: 'ERR_ORIG_MISSING' };
+  if (!isRegularFileNoFollow(backupPath)) return { ok: false, status: ASAR_STATUSES.ERR_ORIG_MISSING };
   let archive;
   try {
     archive = readAsarArchive(backupPath);
   } catch (_err) {
-    return { ok: false, status: 'ERR_ORIG_CORRUPTED' };
+    return { ok: false, status: ASAR_STATUSES.ERR_ORIG_CORRUPTED };
   }
   if (expectedVersion && archive.appVersion !== expectedVersion) {
-    return { ok: false, status: 'ERR_ORIG_VERSION_MISMATCH' };
+    return { ok: false, status: ASAR_STATUSES.ERR_ORIG_VERSION_MISMATCH };
   }
   if (!isPureUnpatchedArchive(archive, profile)) {
-    return { ok: false, status: 'ERR_ORIG_NOT_PURE' };
+    return { ok: false, status: ASAR_STATUSES.ERR_ORIG_NOT_PURE };
   }
   if (!verifyAllAsarIntegrity(archive)) {
-    return { ok: false, status: 'ERR_ORIG_INTEGRITY_MISMATCH' };
+    return { ok: false, status: ASAR_STATUSES.ERR_ORIG_INTEGRITY_MISMATCH };
   }
   const actualHash = sha256Hex(archive.buf);
   if (!isRegularFileNoFollow(metaPath)) {
-    return { ok: false, status: 'ERR_ORIG_META_MISSING' };
+    return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_MISSING };
   }
   let parsedMeta = null;
   try {
     const metaRead = readFileBoundedNoFollowSync(metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
     if (!metaRead.ok || typeof metaRead.text !== 'string') {
-      return { ok: false, status: 'ERR_ORIG_META_CORRUPTED' };
+      return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED };
     }
     const meta = JSON.parse(metaRead.text);
     const expectedBytes = typeof meta.bytes === 'number' ? meta.bytes : meta.size;
     if (!meta || meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
-      return { ok: false, status: 'ERR_ORIG_META_MISMATCH' };
+      return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_MISMATCH };
     }
     parsedMeta = meta;
   } catch (_err) {
-    return { ok: false, status: 'ERR_ORIG_META_CORRUPTED' };
+    return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED };
   }
   return { ok: true, archive, sha256: actualHash, meta: parsedMeta, backupPath, metaPath };
 }
@@ -648,14 +636,14 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
 function classifyWriteError(err) {
   const code = err && err.code;
   if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-    return { status: 'ERR_TARGET_LOCKED_APP_RUNNING', fsCode: code, error: err.message };
+    return { status: ASAR_STATUSES.ERR_TARGET_LOCKED_APP_RUNNING, fsCode: code, error: err.message };
   }
   return null;
 }
 
 function rebuildArchiveExactSize(archive, profile) {
   const mainBuf = archive.fileMap.get(profile.mainEntry);
-  if (!mainBuf) return { ok: false, status: 'ERR_MAIN_MISSING' };
+  if (!mainBuf) return { ok: false, status: ASAR_STATUSES.ERR_MAIN_MISSING };
 
   let patchedMainBuf;
   try {
@@ -668,7 +656,7 @@ function rebuildArchiveExactSize(archive, profile) {
   } catch (err) {
     return {
       ok: false,
-      status: 'ERR_EXACT_SIZE_TRANSFORM_FAILED',
+      status: ASAR_STATUSES.ERR_EXACT_SIZE_TRANSFORM_FAILED,
       error: err && err.message ? err.message : String(err),
     };
   }
@@ -707,7 +695,7 @@ function rebuildArchiveExactSize(archive, profile) {
 
   const outBuf = Buffer.concat([headerBuf, ...chunks]);
   if (outBuf.length !== archive.buf.length) {
-    return { ok: false, status: 'ERR_ARCHIVE_SIZE_DRIFT' };
+    return { ok: false, status: ASAR_STATUSES.ERR_ARCHIVE_SIZE_DRIFT };
   }
   return { ok: true, outBuf };
 }
@@ -726,14 +714,14 @@ function installAsarAddonHost(paths, profile) {
     return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
   }
   if (hasUnsafeAncestorDirectory(asarPath)) {
-    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
+    return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
   }
   const asarStat = lstatSafeNoFollow(asarPath);
   if (!asarStat) {
     return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
   }
   if (!isRegularFileNoFollow(asarPath)) {
-    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
+    return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
   }
   const lockRes = acquireExclusiveLockDetailed(paths.ASAR_LOCK_PATH, 60000);
   if (!lockRes.ok) return { status: lockRes.code, error: lockRes.error, fsCode: lockRes.fsCode };
@@ -749,7 +737,7 @@ function installAsarAddonHost(paths, profile) {
     }
     if (curMarkers.legacyMarkers.length > 0) {
       return {
-        status: 'ERR_LEGACY_DIRECT_PATCH_DETECTED',
+        status: ASAR_STATUSES.ERR_LEGACY_DIRECT_PATCH_DETECTED,
         appVersion: archive.appVersion,
         legacyMarkers: curMarkers.legacyMarkers,
       };
@@ -777,7 +765,7 @@ function installAsarAddonHost(paths, profile) {
       if (currentIsPure && currentSha256 !== check.sha256) {
         if (!paths.ALLOW_REFRESH_ORIG) {
           return {
-            status: 'ERR_ORIG_BUILD_MISMATCH',
+            status: ASAR_STATUSES.ERR_ORIG_BUILD_MISMATCH,
             appVersion: archive.appVersion,
             currentSha256,
             backupSha256: check.sha256,
@@ -785,7 +773,7 @@ function installAsarAddonHost(paths, profile) {
           };
         }
         if (!verifyAllAsarIntegrity(archive)) {
-          return { status: 'ERR_ARCHIVE_INTEGRITY_MISMATCH', appVersion: archive.appVersion };
+          return { status: ASAR_STATUSES.ERR_ARCHIVE_INTEGRITY_MISMATCH, appVersion: archive.appVersion };
         }
         backupPath = getVersionedBackupPath(backupsDir, safeVer, currentSha256);
         metaPath = `${backupPath}.json`;
@@ -830,7 +818,7 @@ function installAsarAddonHost(paths, profile) {
       }
     } else if (currentIsPure) {
       if (!verifyAllAsarIntegrity(archive)) {
-        return { status: 'ERR_ARCHIVE_INTEGRITY_MISMATCH', appVersion: archive.appVersion };
+        return { status: ASAR_STATUSES.ERR_ARCHIVE_INTEGRITY_MISMATCH, appVersion: archive.appVersion };
       }
       backupPath = getVersionedBackupPath(backupsDir, safeVer, currentSha256);
       metaPath = `${backupPath}.json`;
@@ -848,7 +836,7 @@ function installAsarAddonHost(paths, profile) {
         nextBuf: archive.buf,
       };
     } else {
-      return { status: 'ERR_ORIG_MISSING_FOR_PATCHED_ASAR', appVersion: archive.appVersion };
+      return { status: ASAR_STATUSES.ERR_ORIG_MISSING_FOR_PATCHED_ASAR, appVersion: archive.appVersion };
     }
 
     const built = rebuildArchiveExactSize(archive, profile);
@@ -943,14 +931,14 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
     return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
   }
   if (hasUnsafeAncestorDirectory(asarPath)) {
-    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
+    return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
   }
   const asarStat = lstatSafeNoFollow(asarPath);
   if (!asarStat) {
     return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
   }
   if (!isRegularFileNoFollow(asarPath)) {
-    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
+    return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
   }
 
   const addonsLockRes = paths.ADDONS_LOCK_PATH
@@ -970,7 +958,7 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
       : [];
     if (remainingManifests.length > 0 && !force) {
       return {
-        status: 'BLOCKED_REGISTERED_ADDONS_REMAIN',
+        status: ASAR_STATUSES.BLOCKED_REGISTERED_ADDONS_REMAIN,
         remainingManifests,
       };
     }
@@ -984,7 +972,7 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
     const safeVer = sanitizeVersionForFilename(cur.appVersion);
     const candidate = findCandidateBackup(paths, safeVer, curSha256, { preferPatchedMatch: true });
     if (!candidate) {
-      return { status: 'ERR_ORIG_MISSING', appVersion: cur.appVersion };
+      return { status: ASAR_STATUSES.ERR_ORIG_MISSING, appVersion: cur.appVersion };
     }
 
     const check = verifyOrigBackupStrict(candidate.backupPath, candidate.metaPath, cur.appVersion, profile);
@@ -1001,7 +989,7 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
       !isKnownHostMarker || (expectedPatchedSha256 && curSha256 !== expectedPatchedSha256);
     if (unexpectedModification && !force) {
       return {
-        status: 'ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION',
+        status: ASAR_STATUSES.ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION,
         appVersion: cur.appVersion,
         currentSha256: curSha256,
         expectedPatchedSha256,
@@ -1075,7 +1063,7 @@ function diagnoseAsarState(paths, profile) {
   const candidate = findCandidateBackup(paths, safeVer, asarSha256, { preferPatchedMatch: !pure });
   const origCheck = candidate
     ? verifyOrigBackupStrict(candidate.backupPath, candidate.metaPath, archive.appVersion, profile)
-    : { ok: false, status: 'ORIG_NOT_CREATED_YET' };
+    : { ok: false, status: ASAR_STATUSES.ORIG_NOT_CREATED_YET };
   const origBackupSha256 = origCheck.ok ? origCheck.sha256 : null;
   const expectedPatchedSha256 =
     origCheck.ok && origCheck.meta && typeof origCheck.meta.patchedSha256 === 'string'

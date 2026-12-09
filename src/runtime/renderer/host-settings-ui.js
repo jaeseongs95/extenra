@@ -14,7 +14,7 @@
 const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 const { isInsideSelectorList } = require('./ignore-guard');
-const { TRUST_LEVELS, THEME_MODES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, THEME_MODES, CAPABILITIES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 
 // Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
@@ -3615,8 +3615,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
         }
 
         const caps = Array.isArray(addon.capabilities) ? addon.capabilities : [];
-        if (caps.includes('renderer')) safeAppendChild(badges, createBadge(t.capRenderer, 'neutral'));
-        if (caps.includes('mainHook')) safeAppendChild(badges, createBadge(t.capMainHook, 'neutral'));
+        if (caps.includes(CAPABILITIES.RENDERER)) safeAppendChild(badges, createBadge(t.capRenderer, 'neutral'));
+        if (caps.includes(CAPABILITIES.MAIN_HOOK)) safeAppendChild(badges, createBadge(t.capMainHook, 'neutral'));
         if (addon.hasSettingsBridge) safeAppendChild(badges, createBadge(t.capSettings, 'neutral'));
         if (addon.hasConfigBridge) safeAppendChild(badges, createBadge(t.capConfig, 'neutral'));
         if (addon.updateSource) {

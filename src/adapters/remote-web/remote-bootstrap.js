@@ -30,6 +30,7 @@ const {
   SLOT_KINDS,
   REMOTE_DOCK_MODES,
   CONFIG_SNAPSHOT_STATUSES,
+  CORE_ERROR_CODES,
 } = require('../../core/domain-enums');
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
@@ -154,7 +155,7 @@ function validateAddonDescriptor(descriptor) {
     return { ok: false, reason: 'ERR_INVALID_ADDON_META' };
   }
   if (meta.schemaVersion !== undefined && meta.schemaVersion !== 3) {
-    return { ok: false, reason: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION' };
+    return { ok: false, reason: CORE_ERROR_CODES.UNSUPPORTED_MANIFEST_SCHEMA_VERSION };
   }
   if (typeof descriptor.run !== 'function') {
     return { ok: false, reason: 'ERR_PACKED_ADDON_RUN_FN_REQUIRED' };
@@ -1362,7 +1363,7 @@ function mountFallbackSlotDock(doc, noTranslateAttrs) {
     dock.appendChild(slotHost);
   }
 
-  applyFallbackDockMode(dock, 'pinned', { doc });
+  applyFallbackDockMode(dock, REMOTE_DOCK_MODES.PINNED, { doc });
   return dock;
 }
 
@@ -1490,13 +1491,7 @@ function syncDrawerShellSummary(shadowRoot, hostEl = null) {
   }
 }
 
-function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, options = null) {
-  const netConsent = options && options.netConsent ? options.netConsent : null;
-  const copy = (options && options.copy) || DRAWER_COPY.en;
-  const statusCopy = (copy && copy.status) || DRAWER_COPY.en.status;
-  const skippedPrefix = (copy && copy.skippedPrefix) || 'skipped';
-  const netCopy = (copy && copy.netConsent) || DRAWER_COPY.en.netConsent;
-  clearChildrenSafe(container);
+function groupHostActionsByPlugin(hostActions) {
   const actionsByPlugin = new Map();
   for (let i = 0; i < hostActions.length; i += 1) {
     const act = hostActions[i];
@@ -1504,141 +1499,190 @@ function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAc
     if (!actionsByPlugin.has(act.pluginId)) actionsByPlugin.set(act.pluginId, []);
     actionsByPlugin.get(act.pluginId).push(act);
   }
-  for (let i = 0; i < addons.length; i += 1) {
-    const item = addons[i];
-    const card = createElementSafe(doc, 'div', { class: 'rah-card' });
-    const row = createElementSafe(doc, 'div', { class: 'rah-card-row' });
-    row.appendChild(createElementSafe(doc, 'strong', null, `${item.displayName} (${item.version})`));
-    row.appendChild(
-      createElementSafe(
-        doc,
-        'span',
-        { class: item.status === 'active' ? 'rah-status-ok' : 'rah-status-err' },
-        statusCopy[item.status] || item.status
-      )
+  return actionsByPlugin;
+}
+
+function formatAddonSubText(item, skippedPrefix) {
+  if (item.error) {
+    return `${item.pluginId} · ${item.trustLevel} · ${item.error}`;
+  }
+  const skippedSuffix = item.skippedCapabilities.length
+    ? ` · ${skippedPrefix}: ${item.skippedCapabilities.join(',')}`
+    : '';
+  return `${item.pluginId} · ${item.trustLevel}${skippedSuffix}`;
+}
+
+function createAddonActionButton(doc, act, onInvokeHostAction, onAfterAction) {
+  const actBtn = createElementSafe(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'rah-btn rah-action-btn',
+      'data-host-action-plugin': act.pluginId,
+      'data-host-action-id': act.actionId,
+    },
+    act.label || act.actionId
+  );
+  if (act.runnable === false) {
+    actBtn.disabled = true;
+  } else {
+    actBtn.addEventListener('click', (ev) => {
+      if (ev && ev.isTrusted === false) return;
+      onInvokeHostAction(act.pluginId, act.actionId);
+      if (typeof onAfterAction === 'function') onAfterAction();
+    });
+  }
+  return actBtn;
+}
+
+function buildAddonActionList(doc, pluginActs, onInvokeHostAction, onAfterAction) {
+  if (pluginActs.length === 0 || typeof onInvokeHostAction !== 'function') return null;
+  const actionList = createElementSafe(doc, 'div', { class: 'rah-action-list' });
+  for (let j = 0; j < pluginActs.length; j += 1) {
+    actionList.appendChild(createAddonActionButton(doc, pluginActs[j], onInvokeHostAction, onAfterAction));
+  }
+  return actionList;
+}
+
+function hasNetConsentHandlers(netConsent) {
+  return Boolean(
+    netConsent &&
+    typeof netConsent.listHosts === 'function' &&
+    typeof netConsent.addHost === 'function' &&
+    typeof netConsent.removeHost === 'function'
+  );
+}
+
+function buildApprovedHostChips(doc, pluginId, approvedHosts, netConsent, netCopy, onAfterAction) {
+  if (approvedHosts.length === 0) {
+    return createElementSafe(doc, 'div', { class: 'rah-meta' }, netCopy.empty);
+  }
+  const chips = createElementSafe(doc, 'div', { class: 'rah-net-chips' });
+  for (let hIdx = 0; hIdx < approvedHosts.length; hIdx += 1) {
+    const hostName = approvedHosts[hIdx];
+    const chip = createElementSafe(doc, 'span', { class: 'rah-net-chip', 'data-rah-net-host': hostName });
+    chip.appendChild(createElementSafe(doc, 'span', null, hostName));
+    const delBtn = createElementSafe(
+      doc,
+      'button',
+      {
+        type: 'button',
+        class: 'rah-net-chip-del',
+        'aria-label': `${netCopy.revokePrefix} ${hostName}`,
+        'data-rah-net-remove-host': hostName,
+      },
+      '×'
     );
-    card.appendChild(row);
-    const subText = item.error
-      ? `${item.pluginId} · ${item.trustLevel} · ${item.error}`
-      : `${item.pluginId} · ${item.trustLevel}${item.skippedCapabilities.length ? ` · ${skippedPrefix}: ${item.skippedCapabilities.join(',')}` : ''}`;
-    card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta' }, subText));
+    delBtn.addEventListener('click', (ev) => {
+      if (ev && ev.isTrusted === false) return;
+      netConsent.removeHost(pluginId, hostName);
+      if (typeof onAfterAction === 'function') onAfterAction();
+    });
+    chip.appendChild(delBtn);
+    chips.appendChild(chip);
+  }
+  return chips;
+}
 
-    const pluginActs = actionsByPlugin.get(item.pluginId) || [];
-    if (pluginActs.length > 0 && typeof onInvokeHostAction === 'function') {
-      const actionList = createElementSafe(doc, 'div', { class: 'rah-action-list' });
-      for (let j = 0; j < pluginActs.length; j += 1) {
-        const act = pluginActs[j];
-        const actBtn = createElementSafe(
-          doc,
-          'button',
-          {
-            type: 'button',
-            class: 'rah-btn rah-action-btn',
-            'data-host-action-plugin': act.pluginId,
-            'data-host-action-id': act.actionId,
-          },
-          act.label || act.actionId
-        );
-        if (act.runnable === false) {
-          actBtn.disabled = true;
-        } else {
-          actBtn.addEventListener('click', (ev) => {
-            if (ev && ev.isTrusted === false) return;
-            onInvokeHostAction(act.pluginId, act.actionId);
-            if (typeof onAfterAction === 'function') onAfterAction();
-          });
-        }
-        actionList.appendChild(actBtn);
-      }
-      card.appendChild(actionList);
+function buildAddonNetConsentBox(doc, item, ctx) {
+  const { netConsent, netCopy, copy, onAfterAction } = ctx;
+  const netBox = createElementSafe(doc, 'div', {
+    class: 'rah-net-box',
+    'data-rah-net-consent-plugin': item.pluginId,
+  });
+  netBox.appendChild(createElementSafe(doc, 'div', { class: 'rah-net-title' }, netCopy.title));
+  const approvedHosts = netConsent.listHosts(item.pluginId);
+  netBox.appendChild(buildApprovedHostChips(doc, item.pluginId, approvedHosts, netConsent, netCopy, onAfterAction));
+
+  const formRow = createElementSafe(doc, 'div', { class: 'rah-net-form' });
+  const hostInput = createElementSafe(doc, 'input', {
+    type: 'url',
+    class: 'rah-net-input',
+    placeholder: 'https://sidecar.example.com',
+    'aria-label': `${netCopy.hostInputAriaPrefix || 'HTTPS host for'} ${item.displayName}`,
+    'data-rah-net-input': item.pluginId,
+  });
+  const addBtn = createElementSafe(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'rah-btn',
+      'data-rah-net-add': item.pluginId,
+    },
+    netCopy.approve
+  );
+  const errLine = createElementSafe(doc, 'div', { class: 'rah-net-err', role: 'alert', hidden: 'true' });
+  addBtn.addEventListener('click', (ev) => {
+    if (ev && ev.isTrusted === false) return;
+    const val = typeof hostInput.value === 'string' ? hostInput.value.trim() : '';
+    const res = netConsent.addHost(item.pluginId, val);
+    if (res && res.ok) {
+      hostInput.value = '';
+      errLine.setAttribute('hidden', 'true');
+      setTextSafe(errLine, '');
+      if (typeof onAfterAction === 'function') onAfterAction();
+    } else {
+      errLine.removeAttribute('hidden');
+      setTextSafe(errLine, formatRemoteUiError((res && res.reason) || CORE_ERROR_CODES.NET_HOST_FORBIDDEN, copy));
     }
+  });
+  formRow.appendChild(hostInput);
+  formRow.appendChild(addBtn);
+  netBox.appendChild(formRow);
+  netBox.appendChild(errLine);
+  return netBox;
+}
 
-    if (
-      item.userApprovedHttps === true &&
-      netConsent &&
-      typeof netConsent.listHosts === 'function' &&
-      typeof netConsent.addHost === 'function' &&
-      typeof netConsent.removeHost === 'function'
-    ) {
-      const netBox = createElementSafe(doc, 'div', {
-        class: 'rah-net-box',
-        'data-rah-net-consent-plugin': item.pluginId,
-      });
-      netBox.appendChild(createElementSafe(doc, 'div', { class: 'rah-net-title' }, netCopy.title));
-      const approvedHosts = netConsent.listHosts(item.pluginId);
-      if (approvedHosts.length > 0) {
-        const chips = createElementSafe(doc, 'div', { class: 'rah-net-chips' });
-        for (let hIdx = 0; hIdx < approvedHosts.length; hIdx += 1) {
-          const hostName = approvedHosts[hIdx];
-          const chip = createElementSafe(doc, 'span', { class: 'rah-net-chip', 'data-rah-net-host': hostName });
-          chip.appendChild(createElementSafe(doc, 'span', null, hostName));
-          const delBtn = createElementSafe(
-            doc,
-            'button',
-            {
-              type: 'button',
-              class: 'rah-net-chip-del',
-              'aria-label': `${netCopy.revokePrefix} ${hostName}`,
-              'data-rah-net-remove-host': hostName,
-            },
-            '×'
-          );
-          delBtn.addEventListener('click', (ev) => {
-            if (ev && ev.isTrusted === false) return;
-            netConsent.removeHost(item.pluginId, hostName);
-            if (typeof onAfterAction === 'function') onAfterAction();
-          });
-          chip.appendChild(delBtn);
-          chips.appendChild(chip);
-        }
-        netBox.appendChild(chips);
-      } else {
-        netBox.appendChild(
-          createElementSafe(doc, 'div', { class: 'rah-meta' }, netCopy.empty)
-        );
-      }
+function buildAddonCardElement(doc, item, ctx) {
+  const card = createElementSafe(doc, 'div', { class: 'rah-card' });
+  const row = createElementSafe(doc, 'div', { class: 'rah-card-row' });
+  row.appendChild(createElementSafe(doc, 'strong', null, `${item.displayName} (${item.version})`));
+  row.appendChild(
+    createElementSafe(
+      doc,
+      'span',
+      { class: item.status === 'active' ? 'rah-status-ok' : 'rah-status-err' },
+      ctx.statusCopy[item.status] || item.status
+    )
+  );
+  card.appendChild(row);
+  card.appendChild(createElementSafe(doc, 'div', { class: 'rah-meta' }, formatAddonSubText(item, ctx.skippedPrefix)));
 
-      const formRow = createElementSafe(doc, 'div', { class: 'rah-net-form' });
-      const hostInput = createElementSafe(doc, 'input', {
-        type: 'url',
-        class: 'rah-net-input',
-        placeholder: 'https://sidecar.example.com',
-        'aria-label': `${netCopy.hostInputAriaPrefix || 'HTTPS host for'} ${item.displayName}`,
-        'data-rah-net-input': item.pluginId,
-      });
-      const addBtn = createElementSafe(
-        doc,
-        'button',
-        {
-          type: 'button',
-          class: 'rah-btn',
-          'data-rah-net-add': item.pluginId,
-        },
-        netCopy.approve
-      );
-      const errLine = createElementSafe(doc, 'div', { class: 'rah-net-err', role: 'alert', hidden: 'true' });
-      addBtn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
-        const val = typeof hostInput.value === 'string' ? hostInput.value.trim() : '';
-        const res = netConsent.addHost(item.pluginId, val);
-        if (res && res.ok) {
-          hostInput.value = '';
-          errLine.setAttribute('hidden', 'true');
-          setTextSafe(errLine, '');
-          if (typeof onAfterAction === 'function') onAfterAction();
-        } else {
-          errLine.removeAttribute('hidden');
-          setTextSafe(errLine, formatRemoteUiError((res && res.reason) || 'ERR_NET_HOST_FORBIDDEN', copy));
-        }
-      });
-      formRow.appendChild(hostInput);
-      formRow.appendChild(addBtn);
-      netBox.appendChild(formRow);
-      netBox.appendChild(errLine);
-      card.appendChild(netBox);
-    }
+  const pluginActs = ctx.actionsByPlugin.get(item.pluginId) || [];
+  const actionList = buildAddonActionList(doc, pluginActs, ctx.onInvokeHostAction, ctx.onAfterAction);
+  if (actionList) card.appendChild(actionList);
+  if (item.userApprovedHttps === true && ctx.canManageNet) {
+    card.appendChild(buildAddonNetConsentBox(doc, item, ctx));
+  }
+  return card;
+}
 
-    container.appendChild(card);
+function resolveAddonCardListCopy(options) {
+  const copy = (options && options.copy) || DRAWER_COPY.en;
+  return {
+    copy,
+    statusCopy: (copy && copy.status) || DRAWER_COPY.en.status,
+    skippedPrefix: (copy && copy.skippedPrefix) || 'skipped',
+    netCopy: (copy && copy.netConsent) || DRAWER_COPY.en.netConsent,
+  };
+}
+
+function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, options = null) {
+  const netConsent = options && options.netConsent ? options.netConsent : null;
+  const copyInfo = resolveAddonCardListCopy(options);
+  clearChildrenSafe(container);
+  const ctx = {
+    ...copyInfo,
+    netConsent,
+    canManageNet: hasNetConsentHandlers(netConsent),
+    actionsByPlugin: groupHostActionsByPlugin(hostActions),
+    onInvokeHostAction,
+    onAfterAction,
+  };
+  for (let i = 0; i < addons.length; i += 1) {
+    container.appendChild(buildAddonCardElement(doc, addons[i], ctx));
   }
 }
 

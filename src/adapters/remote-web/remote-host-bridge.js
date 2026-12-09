@@ -45,7 +45,7 @@ const {
   findPlaintextSecretInObject,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CORE_ERROR_CODES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, CONFIG_SNAPSHOT_STATUSES, HOST_SURFACES } = require('../../core/domain-enums');
 const { redactSensitiveText } = require('../../core/text-redactor');
 const {
   _Promise,
@@ -276,7 +276,7 @@ function createRemoteHostBridge({
   doc = null,
   win = null,
   docGenId = 1,
-  profileId = 'remote-web',
+  profileId = HOST_SURFACES.REMOTE_WEB,
   storageNamespace = 'remote-addon-host:v2',
   storage = null,
   remoteTransport = null,
@@ -417,11 +417,11 @@ function createRemoteHostBridge({
 
   function parseUserAllowedHttpsHostInput(rawInput) {
     if (typeof rawInput !== 'string') {
-      return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
     }
     const trimmed = _StringTrim(rawInput);
     if (!trimmed) {
-      return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
     }
     let candidateHost = '';
     if (_StringIncludes(trimmed, '://')) {
@@ -433,18 +433,18 @@ function createRemoteHostBridge({
       try {
         parsed = parseUrlSafe(syntax.url);
       } catch (_err) {
-        return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+        return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
       }
       if (_getUrlProtocol(parsed) !== 'https:') {
-        return { ok: false, reason: 'ERR_NET_HTTPS_REQUIRED' };
+        return { ok: false, reason: CORE_ERROR_CODES.NET_HTTPS_REQUIRED };
       }
       if (_getUrlUsername(parsed) || _getUrlPassword(parsed)) {
-        return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
+        return { ok: false, reason: CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN };
       }
       const rawPort = _getUrlPort(parsed);
       const port = rawPort ? _Number(rawPort) : 443;
       if (!_NumberIsInteger(port) || port !== 443) {
-        return { ok: false, reason: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN' };
+        return { ok: false, reason: CORE_ERROR_CODES.NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN };
       }
       candidateHost = normalizeHostName(_getUrlHostname(parsed));
     } else {
@@ -455,7 +455,7 @@ function createRemoteHostBridge({
         _StringIncludes(trimmed, '@') ||
         _StringIncludes(trimmed, '*')
       ) {
-        return { ok: false, reason: 'ERR_NET_HOST_FORBIDDEN' };
+        return { ok: false, reason: CORE_ERROR_CODES.NET_HOST_FORBIDDEN };
       }
       candidateHost = normalizeHostName(trimmed);
     }
@@ -604,7 +604,7 @@ function createRemoteHostBridge({
         if (remoteRes && remoteRes.ok === true && remoteRes.snapshot && typeof remoteRes.snapshot === 'object') {
           if (remoteRes.snapshot.status === CONFIG_SNAPSHOT_STATUSES.OK && remoteRes.snapshot.data) {
             if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(remoteRes.snapshot.data).found) {
-              recordErrorInternal(pluginId, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
+              recordErrorInternal(pluginId, CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN);
               return null;
             }
             try {
@@ -632,7 +632,7 @@ function createRemoteHostBridge({
       if (!rec.data || typeof rec.data !== 'object' || _ArrayIsArray(rec.data)) return null;
       const binding = _MapGet(allowedSettings, pluginId);
       if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(rec.data).found) {
-        recordErrorInternal(pluginId, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
+        recordErrorInternal(pluginId, CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN);
         return null;
       }
       const rev = _NumberIsInteger(rec.revision) && rec.revision >= 1 ? rec.revision : 1;
@@ -726,7 +726,7 @@ function createRemoteHostBridge({
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null }));
     }
     if (typeof rawJson !== 'string') {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', snapshot: null }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.SETTINGS_INVALID_JSON, snapshot: null }));
     }
     if (utf8ByteLength(rawJson) > binding.maxBytes) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null }));
@@ -739,7 +739,7 @@ function createRemoteHostBridge({
       const secretCheck = findPlaintextSecretInObject(parsed.data);
       if (secretCheck.found) {
         return makeResolvedPromise(
-          makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN', snapshot: null })
+          makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN, snapshot: null })
         );
       }
     }
@@ -821,7 +821,7 @@ function createRemoteHostBridge({
     return makeResolvedPromise({
       ok: true,
       docGenId: Number(docGenId) || 1,
-      profileId: String(profileId || 'remote-web'),
+      profileId: String(profileId || HOST_SURFACES.REMOTE_WEB),
       mode: isRemoteTransportConnected() ? 'remote-sync' : 'browser-local',
       storageKind,
       remoteBridge: getRemoteBridgeStatus(),
@@ -1383,7 +1383,7 @@ function createRemoteHostBridge({
         }
         return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res));
       }
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_NET_LOOPBACK_NOT_SUPPORTED' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED }));
     }
 
     const effectiveHttpsHosts = getEffectiveHttpsHosts(pluginId, binding);
@@ -1495,7 +1495,7 @@ function createRemoteHostBridge({
         ? initObj.signal
         : null;
     if (extSignal && extSignal.aborted) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     }
     return hardenReturnedPromise(new _Promise((resolve) => {
       let settled = false;
@@ -1518,13 +1518,13 @@ function createRemoteHostBridge({
               activeXhr.abort();
             } catch (_e) {}
           }
-          finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
+          finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
         };
         extSignal.addEventListener('abort', onExtAbort, { once: true });
       }
       const sendHop = (hop, curUrl, curMethod, curHeaders, curBody) => {
         if (settled || (extSignal && extSignal.aborted)) {
-          finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }));
+          finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
           return;
         }
         try {
@@ -1588,7 +1588,7 @@ function createRemoteHostBridge({
             finish(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
           });
           defineOwnDataProperty(xhrOpts, 'ontimeout', () => {
-            finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_TIMEOUT' }));
+            finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_TIMEOUT }));
           });
           activeXhr = xhrFn(xhrOpts);
         } catch (_err) {
@@ -1661,7 +1661,7 @@ function createRemoteHostBridge({
       const parsed = parseSafeJsonObject(raw);
       if (!parsed.ok || !parsed.data) {
         const reason =
-          parsed.reason === 'ERR_SETTINGS_UNSAFE_PROTO_KEY' ? 'ERR_STORAGE_UNSAFE_PROTO_KEY' : 'ERR_STORAGE_INVALID_JSON';
+          parsed.reason === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY ? 'ERR_STORAGE_UNSAFE_PROTO_KEY' : 'ERR_STORAGE_INVALID_JSON';
         return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason }));
       }
       return makeResolvedPromise({ ok: true, data: parsed.data, reason: null });
@@ -1711,7 +1711,7 @@ function createRemoteHostBridge({
     const parsed = parseSafeJsonObject(rawJson);
     if (!parsed.ok || !parsed.data) {
       const reason =
-        parsed.reason === 'ERR_SETTINGS_UNSAFE_PROTO_KEY' ? 'ERR_STORAGE_UNSAFE_PROTO_KEY' : 'ERR_STORAGE_INVALID_JSON';
+        parsed.reason === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY ? 'ERR_STORAGE_UNSAFE_PROTO_KEY' : 'ERR_STORAGE_INVALID_JSON';
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason }));
     }
     try {
@@ -1724,7 +1724,7 @@ function createRemoteHostBridge({
 
   const port = Object.freeze({
     docGenId: Number(docGenId) || 1,
-    profileId: String(profileId || 'remote-web'),
+    profileId: String(profileId || HOST_SURFACES.REMOTE_WEB),
     setPortalClaim,
     saveSettings,
     reportError,

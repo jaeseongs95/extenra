@@ -20,7 +20,7 @@ const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, HOST_SURFACES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   readVerifiedRendererScript,
@@ -1031,7 +1031,7 @@ function createHostAdminService({
       : null;
   const effectiveRemoteCapabilities = Array.isArray(profile.remoteSupportedCapabilities)
     ? profile.remoteSupportedCapabilities
-    : ['renderer'];
+    : [CAPABILITIES.RENDERER];
 
   function getState() {
     const rawEntries = loadRawManifests(addonsDir);
@@ -1094,7 +1094,7 @@ function createHostAdminService({
       const version = typeof activeManifest.version === 'string' ? activeManifest.version : '0.0.0';
       const loadOrder = Number.isFinite(Number(activeManifest.loadOrder)) ? Number(activeManifest.loadOrder) : 100;
       const trustLevel = activeManifest.trustLevel === TRUST_LEVELS.TRUSTED ? TRUST_LEVELS.TRUSTED : TRUST_LEVELS.RESTRICTED;
-      const capabilities = Array.isArray(activeManifest.capabilities) ? activeManifest.capabilities.slice() : ['renderer'];
+      const capabilities = Array.isArray(activeManifest.capabilities) ? activeManifest.capabilities.slice() : [CAPABILITIES.RENDERER];
       const hasSettingsBridge = privReqs.hasSettingsBridge;
       const hasConfigBridge = privReqs.hasConfigBridge;
 

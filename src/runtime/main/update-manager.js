@@ -564,7 +564,7 @@ function createUpdateManager({
       };
     }
 
-    const relMeta = verifyGitHubReleaseMetadata(res.data, policy, { channel: src.channel || 'stable' });
+    const relMeta = verifyGitHubReleaseMetadata(res.data, policy, { channel: src.channel || UPDATE_CHANNELS.STABLE });
     if (!relMeta.ok) {
       return {
         ok: false,

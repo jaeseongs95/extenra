@@ -30,7 +30,7 @@ const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   hardenReturnedPromise,
@@ -238,11 +238,11 @@ function sanitizeJsonPayload(value, seen, depth, budget) {
   const currentDepth = typeof depth === 'number' ? depth : 0;
   const activeBudget = budget || { visited: 0 };
   if (currentDepth > MAX_SANITIZE_JSON_DEPTH) {
-    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   activeBudget.visited += 1;
   if (activeBudget.visited > MAX_SANITIZE_JSON_NODES) {
-    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
     return value;
@@ -254,14 +254,14 @@ function sanitizeJsonPayload(value, seen, depth, budget) {
     return undefined;
   }
   if (_WeakSetHas(activeSeen, value)) {
-    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   _WeakSetAdd(activeSeen, value);
   try {
     if (_ArrayIsArray(value)) {
       const len = value.length;
       if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
-        throw new _Error('ERR_SETTINGS_INVALID_JSON');
+        throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
       }
       const out = [];
       for (let i = 0; i < len; i++) {
@@ -274,12 +274,12 @@ function sanitizeJsonPayload(value, seen, depth, budget) {
     const out = {};
     const keys = _ObjectKeys(value);
     if (keys.length > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
-      throw new _Error('ERR_SETTINGS_INVALID_JSON');
+      throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
     }
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
-        throw new _Error('ERR_SETTINGS_UNSAFE_PROTO_KEY');
+        throw new _Error(CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY);
       }
       const nextVal = sanitizeJsonPayload(value[k], activeSeen, currentDepth + 1, activeBudget);
       if (nextVal !== undefined) {
@@ -917,15 +917,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           rawJson = safeJsonStringify(clean);
         } catch (err) {
           const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
-          return makeRejectedPromise(
-            new _Error(
-              msg === 'ERR_SETTINGS_UNSAFE_PROTO_KEY'
-                ? 'ERR_CONFIG_UNSAFE_PROTO_KEY'
-                : msg === 'ERR_SETTINGS_INVALID_JSON'
-                  ? 'ERR_CONFIG_INVALID_JSON'
-                  : msg
-            )
-          );
+          let mappedErr = msg;
+          if (msg === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY) mappedErr = 'ERR_CONFIG_UNSAFE_PROTO_KEY';
+          else if (msg === CORE_ERROR_CODES.SETTINGS_INVALID_JSON) mappedErr = 'ERR_CONFIG_INVALID_JSON';
+          return makeRejectedPromise(new _Error(mappedErr));
         }
       } else {
         return makeRejectedPromise(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
@@ -1287,7 +1282,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
       }
       if (!nextData || typeof nextData !== 'object' || _ArrayIsArray(nextData)) {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_MUST_BE_OBJECT'));
+        return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT));
       }
       if (!hostBridge || typeof hostBridge.saveSettings !== 'function') {
         return makeRejectedPromise(new _Error('ERR_SETTINGS_SAVE_UNAVAILABLE'));
@@ -1297,10 +1292,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         const clean = sanitizeJsonPayload(nextData);
         rawJson = safeJsonStringify(clean);
       } catch (err) {
-        return makeRejectedPromise(new _Error(err && err.message ? err.message : 'ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error(err && err.message ? err.message : CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       }
       if (typeof rawJson !== 'string') {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       }
       return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
         if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {

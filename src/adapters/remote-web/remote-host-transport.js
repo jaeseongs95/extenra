@@ -1,5 +1,5 @@
 'use strict';
-const { CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
+const { CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 
 /**
  * Browser-side Authenticated Remote Host Bridge Transport (v3.1.0 — SOLID #0).
@@ -823,7 +823,7 @@ function createRemoteHostTransport(rawOpts) {
       ? extraOpts.signal
       : null;
     if (extSignal && extSignal.aborted) {
-      return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
+      return attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null });
     }
     const targetUrl = `${activeBase}${routePath}`;
     const headers = _ObjectCreate(null);
@@ -907,7 +907,7 @@ function createRemoteHostTransport(rawOpts) {
         return shadowThenableOnResolvedValue({ ok: true, status: _Number(resp.status) || 200, reason: null, data: parsed || {} });
       } catch (err) {
         if (extAborted || (extSignal && extSignal.aborted)) {
-          return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
+          return attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null });
         }
         return attachTransportDiagnostic({
           ok: false,
@@ -947,7 +947,7 @@ function createRemoteHostTransport(rawOpts) {
                 xhrHandle.abort();
               } catch (_e) {}
             }
-            finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null }));
+            finish(attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null }));
           };
           extSignal.addEventListener('abort', onExtAbort, { once: true });
         }
@@ -1270,7 +1270,7 @@ function createRemoteHostTransport(rawOpts) {
     const safeInit = init && typeof init === 'object' ? init : null;
     const initSignal = safeInit && _ObjectHasOwn(safeInit, 'signal') ? safeInit.signal : null;
     if (initSignal && initSignal.aborted) {
-      return attachTransportDiagnostic({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+      return attachTransportDiagnostic({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true });
     }
     const reqBody = _ObjectCreate(null);
     defineOwnDataProp(reqBody, 'pluginId', pluginId);

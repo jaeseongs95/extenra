@@ -31,13 +31,14 @@ const {
   resolveSecretHeaders,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
 
 function makeNetFailure(reason, extra = {}) {
   return {
     ok: false,
     reason,
     diagnostic: normalizeHostDiagnostic(reason, {
-      fallbackCode: 'ERR_NET_REQUEST_FAILED',
+      fallbackCode: CORE_ERROR_CODES.NET_REQUEST_FAILED,
       httpStatus: typeof extra.status === 'number' && extra.status >= 100 ? extra.status : null,
     }),
     ...extra,
@@ -106,9 +107,9 @@ function createNetFetchBroker({
   ) {
     const failOnSignal = () => {
       if (timeoutSignal && timeoutSignal.aborted && !isUserAborted()) {
-        return makeNetFailure('ERR_NET_TIMEOUT');
+        return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
       }
-      return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
+      return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
     };
     if (abortSignal && abortSignal.aborted) {
       return failOnSignal();
@@ -118,7 +119,7 @@ function createNetFetchBroker({
       return Math.max(1, deadlineAt - Date.now());
     };
     if (typeof deadlineAt === 'number' && Date.now() >= deadlineAt) {
-      return makeNetFailure('ERR_NET_TIMEOUT');
+      return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
     }
     let connectHost = plan.hostname;
     let family;
@@ -153,7 +154,7 @@ function createNetFetchBroker({
         if (dnsErr && dnsErr.message === 'ERR_NET_SIGNAL_ABORTED') {
           return failOnSignal();
         }
-        return makeNetFailure('ERR_NET_DNS_RESOLUTION_FAILED');
+        return makeNetFailure(CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED);
       }
       if (abortSignal && abortSignal.aborted) {
         return failOnSignal();
@@ -301,11 +302,11 @@ function createNetFetchBroker({
 
       req.setTimeout(computeRemainingMs(), () => {
         req.destroy();
-        done(makeNetFailure('ERR_NET_TIMEOUT'));
+        done(makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT));
       });
 
       req.on('error', () => {
-        done(makeNetFailure('ERR_NET_REQUEST_FAILED'));
+        done(makeNetFailure(CORE_ERROR_CODES.NET_REQUEST_FAILED));
       });
 
       if (bodyBuf && plan.method !== 'GET' && plan.method !== 'HEAD') {
@@ -395,7 +396,7 @@ function createNetFetchBroker({
     const reqAbortController = new AbortController();
     const externalSignal = init.signal && typeof init.signal === 'object' ? init.signal : null;
     if (externalSignal && externalSignal.aborted) {
-      return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
+      return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
     }
     const deadlineAt = Date.now() + timeoutMs;
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -428,9 +429,9 @@ function createNetFetchBroker({
       while (true) {
         if (activeSignal && activeSignal.aborted) {
           if (timeoutSignal.aborted && !isUserAborted()) {
-            return makeNetFailure('ERR_NET_TIMEOUT');
+            return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
           }
-          return makeNetFailure('ERR_NET_ABORTED', { aborted: true });
+          return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
         }
         let plan = evaluateNetRequest(currentUrl, { method: currentMethod, headers: currentHeaders }, policy);
         if (!plan.ok) {

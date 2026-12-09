@@ -25,6 +25,14 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
 const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v3.json', 'addon-manifest.json']);
+const SDK_TRUST_LEVELS = Object.freeze({
+  RESTRICTED: 'restricted',
+  TRUSTED: 'trusted',
+});
+const SDK_CAPABILITIES = Object.freeze({
+  RENDERER: 'renderer',
+  MAIN_HOOK: 'mainHook',
+});
 const SDK_COMMAND = Object.freeze({
   INIT: 'init',
   CHECK: 'check',
@@ -439,8 +447,8 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
     displayName: pluginId,
     description: 'Extenra AddonManifest.v3 plugin',
     version: '0.1.0',
-    trustLevel: 'restricted',
-    capabilities: ['renderer'],
+    trustLevel: SDK_TRUST_LEVELS.RESTRICTED,
+    capabilities: [SDK_CAPABILITIES.RENDERER],
     entry: {
       rendererScript: 'src/index.js',
     },

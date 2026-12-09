@@ -1804,7 +1804,6 @@ test('remote-host-transport & remote-host-bridge block prototype-polluted chrome
 // ---------------------------------------------------------------------------
 test('ui-schema-validator, service-bus-policy & remote-host-transport reject sparse arrays and DAGs fail-closed', async () => {
   const hugeSparse = new Array(50000000);
-  const t0 = performance.now();
   assert.equal(validateUiCondition({ field: 'mode', in: hugeSparse }).ok, false);
   assert.equal(evaluateUiCondition({ field: 'mode', in: hugeSparse }, { mode: 'a' }), false);
   assert.equal(isCallerAllowed('provider-p', 'caller-p', hugeSparse), false);

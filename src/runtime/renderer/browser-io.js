@@ -12,6 +12,7 @@
 const { makeResolvedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
 
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
@@ -175,7 +176,7 @@ function makeIoFailure(payload) {
       : null;
   const diag =
     rawOwnDiag && typeof rawOwnDiag === 'object'
-      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: out.reason || 'ERR_UNKNOWN' }))
+      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: out.reason || CORE_ERROR_CODES.UNKNOWN }))
       : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: out.reason }));
   defineSafeIoProp(out, 'diagnostic', diag);
   shadowThenableOnResolvedValue(out);

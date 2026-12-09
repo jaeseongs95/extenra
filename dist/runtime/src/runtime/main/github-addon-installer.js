@@ -839,6 +839,23 @@ function acquirePluginSyncLock(
   throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
 }
 
+function readLockTextForRelease(fsSync, lockPath, st) {
+  if (typeof fsSync.openSync !== 'function') {
+    return { text: fsSync.readFileSync(lockPath, 'utf8'), stat: st };
+  }
+  const readRes = readFileBoundedNoFollowSync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync });
+  if (!readRes.ok || typeof readRes.text !== 'string') return null;
+  return { text: readRes.text, stat: readRes.stat || st };
+}
+
+function matchesLockOwnership(handle, lockText, verifiedStat) {
+  const parsed = typeof lockText === 'string' ? parseSafeJson(lockText) : null;
+  if (!parsed || parsed.token !== handle.token) return false;
+  if (handle.ownIno === null || handle.ownIno === undefined) return true;
+  if (!verifiedStat || typeof verifiedStat.ino !== 'number' || verifiedStat.ino === 0) return true;
+  return verifiedStat.ino === handle.ownIno;
+}
+
 /**
  * Releases plugin sync lock.
  *
@@ -849,34 +866,11 @@ function releasePluginSyncLock(handle) {
   if (!handle || !handle.lockPath) return;
   const fsSync = handle.fsSync || fs;
   try {
-    if (
-      isUnsafePlatformPath(handle.lockPath) ||
-      hasUnsafeAncestorDirectory(handle.lockPath, { fsImpl: fsSync })
-    ) {
-      return;
-    }
+    if (isUnsafePlatformPath(handle.lockPath) || hasUnsafeAncestorDirectory(handle.lockPath, { fsImpl: fsSync })) return;
     const st = lstatWithFsSync(fsSync, handle.lockPath);
     if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) return;
-    let lockText = null;
-    let verifiedStat = st;
-    if (typeof fsSync.openSync === 'function') {
-      const readRes = readFileBoundedNoFollowSync(handle.lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync });
-      if (!readRes.ok || typeof readRes.text !== 'string') return;
-      lockText = readRes.text;
-      if (readRes.stat) verifiedStat = readRes.stat;
-    } else {
-      lockText = fsSync.readFileSync(handle.lockPath, 'utf8');
-    }
-    const parsed = typeof lockText === 'string' ? parseSafeJson(lockText) : null;
-    const tokenMatches = Boolean(parsed && parsed.token === handle.token);
-    const inoMatches =
-      handle.ownIno === null ||
-      handle.ownIno === undefined ||
-      !verifiedStat ||
-      typeof verifiedStat.ino !== 'number' ||
-      verifiedStat.ino === 0 ||
-      verifiedStat.ino === handle.ownIno;
-    if (tokenMatches && inoMatches) {
+    const loaded = readLockTextForRelease(fsSync, handle.lockPath, st);
+    if (loaded && matchesLockOwnership(handle, loaded.text, loaded.stat)) {
       fsSync.unlinkSync(handle.lockPath);
     }
   } catch (_err) {}

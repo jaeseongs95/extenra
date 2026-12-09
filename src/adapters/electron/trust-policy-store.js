@@ -51,10 +51,10 @@ function resolveSafeNoFollowEntry(targetPath, expectedKind) {
     return { ok: false, code: 'UNSAFE' };
   }
   if (!stat) return { ok: false, code: 'MISSING' };
-  if (stat.isSymbolicLink()) return { ok: false, code: 'SYMLINK' };
+  if (stat.isSymbolicLink()) return { ok: false, code: BOUNDED_READ_FAILURE_KINDS.SYMLINK };
   if (expectedKind === 'dir' && !stat.isDirectory()) return { ok: false, code: 'NOT_DIR' };
   if (expectedKind === 'file' && (!stat.isFile() || (typeof stat.nlink === 'number' && stat.nlink > 1))) {
-    return { ok: false, code: stat.isFile() ? 'HARDLINK' : 'NOT_FILE' };
+    return { ok: false, code: stat.isFile() ? BOUNDED_READ_FAILURE_KINDS.HARDLINK : 'NOT_FILE' };
   }
   try {
     return { ok: true, stat, realPath: fs.realpathSync(targetPath) };
@@ -164,7 +164,7 @@ function createElectronTrustPolicyPort() {
         let reason = 'ERR_PLUGIN_DIR_UNSAFE_PATH';
         if (pluginRootEntry.code === 'MISSING') {
           reason = 'ERR_PLUGIN_DIR_NOT_FOUND';
-        } else if (pluginRootEntry.code === 'SYMLINK' || pluginRootEntry.code === 'NOT_DIR') {
+        } else if (pluginRootEntry.code === BOUNDED_READ_FAILURE_KINDS.SYMLINK || pluginRootEntry.code === 'NOT_DIR') {
           reason = 'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN';
         }
         return { ok: false, reason, pluginId };

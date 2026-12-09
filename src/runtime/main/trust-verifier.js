@@ -330,7 +330,7 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
   const readRes = readFileBoundedNoFollowSync(scriptPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
   if (!readRes.ok) {
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: 'ENOENT' };
+      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: BOUNDED_READ_FAILURE_KINDS.ENOENT };
     }
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
       return { ok: false, reason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED' };
@@ -485,7 +485,7 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
     manifest,
     { mainHookBundleSha256: snapshot.bundleSha256 },
     policy,
-    { strictTrustPolicy, checkTarget: 'mainHook' }
+    { strictTrustPolicy, checkTarget: CAPABILITIES.MAIN_HOOK }
   );
   if (!decision.ok) {
     return {

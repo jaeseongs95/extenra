@@ -273,12 +273,12 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     parsed = parseSafeJson(buf.toString('utf8'));
   } catch (err) {
     const code =
-      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? 'ERR_SETTINGS_UNSAFE_PROTO_KEY' : 'ERR_SETTINGS_INVALID_JSON';
+      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
     return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: code, diagnostic: normalizeHostDiagnostic(code), updatedAt };
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_MUST_BE_OBJECT'), updatedAt };
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT, diagnostic: normalizeHostDiagnostic(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT), updatedAt };
   }
 
   if (!spec || spec.rejectSecrets !== false) {
@@ -315,7 +315,7 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     return { ok: false, reason: 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE', sha256: null };
   }
   if (typeof rawJson !== 'string') {
-    return { ok: false, reason: 'ERR_SETTINGS_INVALID_JSON', sha256: null };
+    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_INVALID_JSON, sha256: null };
   }
   if (Buffer.byteLength(rawJson, 'utf8') > maxBytes) {
     return { ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', sha256: null };
@@ -326,11 +326,11 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     parsed = parseSafeJson(rawJson);
   } catch (err) {
     const code =
-      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? 'ERR_SETTINGS_UNSAFE_PROTO_KEY' : 'ERR_SETTINGS_INVALID_JSON';
+      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
     return { ok: false, reason: code, sha256: null };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, reason: 'ERR_SETTINGS_MUST_BE_OBJECT', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_MUST_BE_OBJECT'), sha256: null };
+    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT, diagnostic: normalizeHostDiagnostic(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT), sha256: null };
   }
   if (!spec || spec.rejectSecrets !== false) {
     const secretHit = findPlaintextSecretInObject(parsed);

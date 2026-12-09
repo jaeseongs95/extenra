@@ -12,7 +12,7 @@
  */
 
 const { isInsideSelectorList } = require('./ignore-guard');
-const { THEME_MODES } = require('../../core/domain-enums');
+const { THEME_MODES, HOST_SURFACES } = require('../../core/domain-enums');
 
 const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
@@ -459,7 +459,7 @@ function createSectionActionRegistry(
     defaultExcludeAncestorSelectors = [],
     themeAndI18n = null,
     extraNoTranslateAttributes = [],
-    surface = 'desktop',
+    surface = HOST_SURFACES.DESKTOP,
   } = {}
 ) {
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};

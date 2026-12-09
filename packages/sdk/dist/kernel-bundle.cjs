@@ -318,6 +318,40 @@ const CORE_ERROR_CODES = freezeEnum({
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
+const ASAR_STATUSES = _ObjectFreeze({
+  INSTALLED: 'INSTALLED',
+  UPGRADED: 'UPGRADED',
+  ALREADY_INSTALLED: 'ALREADY_INSTALLED',
+  SKIPPED_NO_ASAR: 'SKIPPED_NO_ASAR',
+  ROLLED_BACK: 'ROLLED_BACK',
+  ALREADY_UNPATCHED: 'ALREADY_UNPATCHED',
+  FAILED: 'FAILED',
+  NO_ASAR: 'NO_ASAR',
+  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
+  NEEDS_UPGRADE: 'NEEDS_UPGRADE',
+  UNPATCHED: 'UNPATCHED',
+  BLOCKED_REGISTERED_ADDONS_REMAIN: 'BLOCKED_REGISTERED_ADDONS_REMAIN',
+  ORIG_NOT_CREATED_YET: 'ORIG_NOT_CREATED_YET',
+  ERR_ORIG_MISSING: 'ERR_ORIG_MISSING',
+  ERR_ORIG_CORRUPTED: 'ERR_ORIG_CORRUPTED',
+  ERR_ORIG_VERSION_MISMATCH: 'ERR_ORIG_VERSION_MISMATCH',
+  ERR_ORIG_NOT_PURE: 'ERR_ORIG_NOT_PURE',
+  ERR_ORIG_INTEGRITY_MISMATCH: 'ERR_ORIG_INTEGRITY_MISMATCH',
+  ERR_ORIG_META_MISSING: 'ERR_ORIG_META_MISSING',
+  ERR_ORIG_META_CORRUPTED: 'ERR_ORIG_META_CORRUPTED',
+  ERR_ORIG_META_MISMATCH: 'ERR_ORIG_META_MISMATCH',
+  ERR_TARGET_LOCKED_APP_RUNNING: 'ERR_TARGET_LOCKED_APP_RUNNING',
+  ERR_MAIN_MISSING: 'ERR_MAIN_MISSING',
+  ERR_EXACT_SIZE_TRANSFORM_FAILED: 'ERR_EXACT_SIZE_TRANSFORM_FAILED',
+  ERR_ARCHIVE_SIZE_DRIFT: 'ERR_ARCHIVE_SIZE_DRIFT',
+  ERR_ASAR_SYMLINK_FORBIDDEN: 'ERR_ASAR_SYMLINK_FORBIDDEN',
+  ERR_LEGACY_DIRECT_PATCH_DETECTED: 'ERR_LEGACY_DIRECT_PATCH_DETECTED',
+  ERR_ORIG_BUILD_MISMATCH: 'ERR_ORIG_BUILD_MISMATCH',
+  ERR_ARCHIVE_INTEGRITY_MISMATCH: 'ERR_ARCHIVE_INTEGRITY_MISMATCH',
+  ERR_ORIG_MISSING_FOR_PATCHED_ASAR: 'ERR_ORIG_MISSING_FOR_PATCHED_ASAR',
+  ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION: 'ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION',
+});
+
 module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
@@ -342,6 +376,7 @@ module.exports = _ObjectFreeze({
   LOCK_ERROR_CODES,
   BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
+  ASAR_STATUSES,
 });
 
   },
@@ -12593,6 +12628,7 @@ module.exports = {
 const { makeResolvedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
 
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
@@ -12756,7 +12792,7 @@ function makeIoFailure(payload) {
       : null;
   const diag =
     rawOwnDiag && typeof rawOwnDiag === 'object'
-      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: out.reason || 'ERR_UNKNOWN' }))
+      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: out.reason || CORE_ERROR_CODES.UNKNOWN }))
       : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: out.reason }));
   defineSafeIoProp(out, 'diagnostic', diag);
   shadowThenableOnResolvedValue(out);
@@ -14021,7 +14057,7 @@ module.exports = {
  */
 
 const { isInsideSelectorList } = require('./ignore-guard');
-const { THEME_MODES } = require('../../core/domain-enums');
+const { THEME_MODES, HOST_SURFACES } = require('../../core/domain-enums');
 
 const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
@@ -14468,7 +14504,7 @@ function createSectionActionRegistry(
     defaultExcludeAncestorSelectors = [],
     themeAndI18n = null,
     extraNoTranslateAttributes = [],
-    surface = 'desktop',
+    surface = HOST_SURFACES.DESKTOP,
   } = {}
 ) {
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
@@ -15298,7 +15334,7 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const { HOST_VERSION } = require('../shared/constants');
-const { TRUST_LEVELS, HOST_SURFACES, PLACEMENT_ZONES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, PLACEMENT_ZONES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -15610,7 +15646,7 @@ function detectLayoutMode(win) {
   const w = win && Number.isFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
   if (w > 0 && w <= 640) return 'mobile';
   if (w > 0 && w <= 1024) return 'compact';
-  return 'desktop';
+  return HOST_SURFACES.DESKTOP;
 }
 
 /**
@@ -16799,9 +16835,9 @@ function createAddonContextV3({
             return makeResolvedPromise(
               decorateNetResponse({
                 ok: false,
-                reason: 'ERR_NET_ABORTED',
+                reason: CORE_ERROR_CODES.NET_ABORTED,
                 aborted: true,
-                diagnostic: makeLocalDiag('ERR_NET_ABORTED'),
+                diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED),
               })
             );
           }
@@ -16850,7 +16886,7 @@ function createAddonContextV3({
                     observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
                   } catch (_e) {}
                 }
-                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true, diagnostic: makeLocalDiag('ERR_NET_ABORTED') });
+                finish({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED) });
               };
               if (typeof reqSignal.addEventListener === 'function') {
                 reqSignal.addEventListener('abort', onAbort, { once: true });
@@ -17469,7 +17505,7 @@ const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   hardenReturnedPromise,
@@ -17677,11 +17713,11 @@ function sanitizeJsonPayload(value, seen, depth, budget) {
   const currentDepth = typeof depth === 'number' ? depth : 0;
   const activeBudget = budget || { visited: 0 };
   if (currentDepth > MAX_SANITIZE_JSON_DEPTH) {
-    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   activeBudget.visited += 1;
   if (activeBudget.visited > MAX_SANITIZE_JSON_NODES) {
-    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
     return value;
@@ -17693,14 +17729,14 @@ function sanitizeJsonPayload(value, seen, depth, budget) {
     return undefined;
   }
   if (_WeakSetHas(activeSeen, value)) {
-    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   _WeakSetAdd(activeSeen, value);
   try {
     if (_ArrayIsArray(value)) {
       const len = value.length;
       if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
-        throw new _Error('ERR_SETTINGS_INVALID_JSON');
+        throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
       }
       const out = [];
       for (let i = 0; i < len; i++) {
@@ -17713,12 +17749,12 @@ function sanitizeJsonPayload(value, seen, depth, budget) {
     const out = {};
     const keys = _ObjectKeys(value);
     if (keys.length > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
-      throw new _Error('ERR_SETTINGS_INVALID_JSON');
+      throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
     }
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
-        throw new _Error('ERR_SETTINGS_UNSAFE_PROTO_KEY');
+        throw new _Error(CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY);
       }
       const nextVal = sanitizeJsonPayload(value[k], activeSeen, currentDepth + 1, activeBudget);
       if (nextVal !== undefined) {
@@ -18356,15 +18392,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           rawJson = safeJsonStringify(clean);
         } catch (err) {
           const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
-          return makeRejectedPromise(
-            new _Error(
-              msg === 'ERR_SETTINGS_UNSAFE_PROTO_KEY'
-                ? 'ERR_CONFIG_UNSAFE_PROTO_KEY'
-                : msg === 'ERR_SETTINGS_INVALID_JSON'
-                  ? 'ERR_CONFIG_INVALID_JSON'
-                  : msg
-            )
-          );
+          let mappedErr = msg;
+          if (msg === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY) mappedErr = 'ERR_CONFIG_UNSAFE_PROTO_KEY';
+          else if (msg === CORE_ERROR_CODES.SETTINGS_INVALID_JSON) mappedErr = 'ERR_CONFIG_INVALID_JSON';
+          return makeRejectedPromise(new _Error(mappedErr));
         }
       } else {
         return makeRejectedPromise(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
@@ -18726,7 +18757,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
       }
       if (!nextData || typeof nextData !== 'object' || _ArrayIsArray(nextData)) {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_MUST_BE_OBJECT'));
+        return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT));
       }
       if (!hostBridge || typeof hostBridge.saveSettings !== 'function') {
         return makeRejectedPromise(new _Error('ERR_SETTINGS_SAVE_UNAVAILABLE'));
@@ -18736,10 +18767,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         const clean = sanitizeJsonPayload(nextData);
         rawJson = safeJsonStringify(clean);
       } catch (err) {
-        return makeRejectedPromise(new _Error(err && err.message ? err.message : 'ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error(err && err.message ? err.message : CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       }
       if (typeof rawJson !== 'string') {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       }
       return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
         if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {

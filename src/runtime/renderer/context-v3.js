@@ -18,7 +18,7 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const { HOST_VERSION } = require('../shared/constants');
-const { TRUST_LEVELS, HOST_SURFACES, PLACEMENT_ZONES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, PLACEMENT_ZONES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -330,7 +330,7 @@ function detectLayoutMode(win) {
   const w = win && Number.isFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
   if (w > 0 && w <= 640) return 'mobile';
   if (w > 0 && w <= 1024) return 'compact';
-  return 'desktop';
+  return HOST_SURFACES.DESKTOP;
 }
 
 /**
@@ -1519,9 +1519,9 @@ function createAddonContextV3({
             return makeResolvedPromise(
               decorateNetResponse({
                 ok: false,
-                reason: 'ERR_NET_ABORTED',
+                reason: CORE_ERROR_CODES.NET_ABORTED,
                 aborted: true,
-                diagnostic: makeLocalDiag('ERR_NET_ABORTED'),
+                diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED),
               })
             );
           }
@@ -1570,7 +1570,7 @@ function createAddonContextV3({
                     observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
                   } catch (_e) {}
                 }
-                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true, diagnostic: makeLocalDiag('ERR_NET_ABORTED') });
+                finish({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED) });
               };
               if (typeof reqSignal.addEventListener === 'function') {
                 reqSignal.addEventListener('abort', onAbort, { once: true });

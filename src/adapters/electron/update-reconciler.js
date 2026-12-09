@@ -31,6 +31,7 @@ const {
   writeAtomicUtf8FileSafe,
 } = require('../../runtime/main/fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
+const { ASAR_STATUSES } = require('../../core/domain-enums');
 
 const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
 
@@ -328,8 +329,8 @@ function reconcileElectronHost(
 
   return {
     ok: Boolean(installRes && installRes.ok),
-    action: installRes && installRes.ok ? 'REPATCHED' : 'FAILED',
-    reason: failureReason || (installRes && installRes.status) || 'INSTALLED',
+    action: installRes && installRes.ok ? 'REPATCHED' : ASAR_STATUSES.FAILED,
+    reason: failureReason || (installRes && installRes.status) || ASAR_STATUSES.INSTALLED,
     asarSha256: elig.asarSha256,
     appVersion: elig.appVersion,
     statePath,
@@ -624,7 +625,7 @@ async function runDetachedHandoffReconcile(
           break;
         }
         result = execReconcile();
-        if (!result || result.ok || result.reason !== 'ERR_TARGET_LOCKED_APP_RUNNING') {
+        if (!result || result.ok || result.reason !== ASAR_STATUSES.ERR_TARGET_LOCKED_APP_RUNNING) {
           break;
         }
         if (nowFn() >= deadline) break;
@@ -635,7 +636,7 @@ async function runDetachedHandoffReconcile(
     thrownErr = err;
     result = {
       ok: false,
-      action: 'FAILED',
+      action: ASAR_STATUSES.FAILED,
       reason: err && err.message ? err.message : String(err),
     };
   } finally {
@@ -693,7 +694,7 @@ function launchHostWithReconcile(
   } catch (err) {
     reconcile = {
       ok: false,
-      action: 'FAILED',
+      action: ASAR_STATUSES.FAILED,
       reason: err && err.message ? err.message : String(err),
     };
   }

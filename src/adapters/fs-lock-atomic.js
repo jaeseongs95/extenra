@@ -16,7 +16,7 @@ const {
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
 } = require('./fs-safety');
-const { LOCK_ERROR_CODES } = require('../core/domain-enums');
+const { LOCK_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const OWNER_METADATA_FILE = 'owner.json';
@@ -61,7 +61,7 @@ function getLockLastActivityMs(lockPath, dirStat) {
 function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
   const existing = lstatSafeNoFollow(lockPath);
   if (!existing) return 'RETRY';
-  if (existing.isSymbolicLink()) return 'SYMLINK';
+  if (existing.isSymbolicLink()) return BOUNDED_READ_FAILURE_KINDS.SYMLINK;
   if (!existing.isDirectory()) return 'BUSY';
   const lastActivityMs = getLockLastActivityMs(lockPath, existing);
   if (Date.now() - lastActivityMs <= effectiveStaleMs) {
@@ -261,7 +261,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
           throw mkErr;
         }
         const outcome = tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs);
-        if (outcome === 'SYMLINK') {
+        if (outcome === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
           return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
         }
         if (outcome === 'BUSY') {
