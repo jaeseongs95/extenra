@@ -349,7 +349,8 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   if (headingTexts.length === 0 || !root || typeof root.querySelectorAll !== 'function') {
     return null;
   }
-  const headingSet = new _Set(headingTexts);
+  const headingSet = new _Set();
+  for (let i = 0; i < headingTexts.length; i += 1) headingSet.add(headingTexts[i]);
 
   const labelSelectorStr =
     _ArrayIsArray(targetConfig.labelSelectors) && targetConfig.labelSelectors.length > 0
@@ -422,7 +423,8 @@ function isExactChildList(parent, expected) {
 
 function reconcileGroupChildren(grp, desiredButtons) {
   if (isExactChildList(grp, desiredButtons)) return;
-  const desiredSet = new _Set(desiredButtons);
+  const desiredSet = new _Set();
+  for (let i = 0; i < desiredButtons.length; i += 1) desiredSet.add(desiredButtons[i]);
   const existing = snapshotArrayLike(grp.childNodes || []);
   for (let i = 0; i < existing.length; i += 1) {
     if (!desiredSet.has(existing[i])) {

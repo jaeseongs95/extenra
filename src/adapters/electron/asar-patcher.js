@@ -198,8 +198,9 @@ function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) 
     let sha = null;
     let mtimeMs = 0;
     try {
+      if (!isRegularFileNoFollow(origPath)) continue;
       const origStat = lstatSafeNoFollow(origPath);
-      if (!origStat || origStat.isSymbolicLink() || !origStat.isFile()) continue;
+      if (!origStat) continue;
       mtimeMs = origStat.mtimeMs;
       if (isRegularFileNoFollow(metaPath)) {
         const metaRead = readFileBoundedNoFollowSync(metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
@@ -224,10 +225,8 @@ function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) 
       continue;
     }
     try {
-      const stOrig = lstatSafeNoFollow(item.origPath);
-      if (stOrig && !stOrig.isSymbolicLink() && stOrig.isFile()) fs.unlinkSync(item.origPath);
-      const stMeta = lstatSafeNoFollow(item.metaPath);
-      if (stMeta && !stMeta.isSymbolicLink() && stMeta.isFile()) fs.unlinkSync(item.metaPath);
+      if (isRegularFileNoFollow(item.origPath)) fs.unlinkSync(item.origPath);
+      if (isRegularFileNoFollow(item.metaPath)) fs.unlinkSync(item.metaPath);
     } catch (_e) {}
   }
 }
@@ -720,11 +719,18 @@ function rebuildArchiveExactSize(archive, profile) {
  */
 function installAsarAddonHost(paths, profile) {
   assertValidElectronHostProfile(profile);
-  const asarStat = paths && paths.ASAR_PATH ? lstatSafeNoFollow(paths.ASAR_PATH) : null;
+  const asarPath = paths && paths.ASAR_PATH ? paths.ASAR_PATH : null;
+  if (!asarPath) {
+    return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
+  }
+  if (hasUnsafeAncestorDirectory(asarPath)) {
+    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
+  }
+  const asarStat = lstatSafeNoFollow(asarPath);
   if (!asarStat) {
     return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
   }
-  if (asarStat.isSymbolicLink() || !asarStat.isFile()) {
+  if (!isRegularFileNoFollow(asarPath)) {
     return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
   }
   const lockRes = acquireExclusiveLockDetailed(paths.ASAR_LOCK_PATH, 60000);
@@ -930,11 +936,18 @@ function upgradeAsarAddonHost(paths, profile) {
  */
 function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
   assertValidElectronHostProfile(profile);
-  const asarStat = paths && paths.ASAR_PATH ? lstatSafeNoFollow(paths.ASAR_PATH) : null;
+  const asarPath = paths && paths.ASAR_PATH ? paths.ASAR_PATH : null;
+  if (!asarPath) {
+    return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
+  }
+  if (hasUnsafeAncestorDirectory(asarPath)) {
+    return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
+  }
+  const asarStat = lstatSafeNoFollow(asarPath);
   if (!asarStat) {
     return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
   }
-  if (asarStat.isSymbolicLink() || !asarStat.isFile()) {
+  if (!isRegularFileNoFollow(asarPath)) {
     return { status: 'ERR_ASAR_SYMLINK_FORBIDDEN' };
   }
 

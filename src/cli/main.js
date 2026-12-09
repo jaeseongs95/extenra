@@ -1,5 +1,7 @@
 'use strict';
 
+const { CORE_ERROR_CODES } = require('../core/domain-enums');
+
 /**
  * Zero-Daemon Host-Agnostic CLI Factory (SOLID: SRP / OCP / LSP / ISP / DIP — v2.0.0).
  *
@@ -157,7 +159,7 @@ function createCliApp({
 
   function unregisterAddonManifestFromCtx(ctx, pluginId) {
     if (!pluginId || String(pluginId).startsWith('-')) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
     return store.unregisterManifest(ctx, pluginId, { hostVersion });
   }
@@ -277,7 +279,7 @@ function createCliApp({
       } else if (sub === 'plugin') {
         const pluginId = args[2];
         if (!pluginId || pluginId.startsWith('-')) {
-          out = { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+          out = { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
         } else if (typeof store.updatePlugin !== 'function') {
           out = { ok: false, reason: 'ERR_PLUGIN_UPDATE_UNSUPPORTED' };
         } else {

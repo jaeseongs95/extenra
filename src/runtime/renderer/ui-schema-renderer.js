@@ -1251,7 +1251,8 @@ function createSchemaUiController(doc, containerEl, {
 
   function syncChildOrder(mountEl, desiredChildren, keepFirstHeaderEl) {
     const startIdx = keepFirstHeaderEl && mountEl.firstChild === keepFirstHeaderEl ? 1 : 0;
-    const desiredSet = new Set(desiredChildren);
+    const desiredSet = new Set();
+    for (let i = 0; i < desiredChildren.length; i += 1) desiredSet.add(desiredChildren[i]);
     const existing = [];
     for (let i = startIdx; i < mountEl.childNodes.length; i += 1) {
       existing.push(mountEl.childNodes[i]);

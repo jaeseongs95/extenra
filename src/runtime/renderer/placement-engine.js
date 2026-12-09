@@ -25,12 +25,14 @@ function resolveResizeObserver(win) {
 const DEFAULT_OFFSET_PX = 8;
 const DEFAULT_VIEWPORT_MARGIN_PX = 8;
 const DEFAULT_MOBILE_BREAKPOINT_PX = 640;
-const VALID_PLACEMENT_SIDES = new Set([
-  PLACEMENT_SIDES.TOP,
-  PLACEMENT_SIDES.BOTTOM,
-  PLACEMENT_SIDES.LEFT,
-  PLACEMENT_SIDES.RIGHT,
-]);
+const VALID_PLACEMENT_SIDES = (() => {
+  const s = new Set();
+  s.add(PLACEMENT_SIDES.TOP);
+  s.add(PLACEMENT_SIDES.BOTTOM);
+  s.add(PLACEMENT_SIDES.LEFT);
+  s.add(PLACEMENT_SIDES.RIGHT);
+  return s;
+})();
 
 function toFiniteNumber(value, fallback) {
   const n = Number(value);
@@ -44,7 +46,9 @@ function clamp(val, min, max) {
 
 function parsePrefer(rawPrefer) {
   const raw = typeof rawPrefer === 'string' ? rawPrefer.trim().toLowerCase() : 'bottom-start';
-  const [sideRaw, alignRaw] = raw.split('-');
+  const parts = raw.split('-');
+  const sideRaw = parts[0];
+  const alignRaw = parts[1];
   const side = VALID_PLACEMENT_SIDES.has(sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
   const align = ['start', 'center', 'end'].includes(alignRaw) ? alignRaw : 'start';
   return { side, align };

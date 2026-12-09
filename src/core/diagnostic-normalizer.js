@@ -588,8 +588,8 @@ function normalizeHostDiagnostic(input, opts) {
     }
     if (!code) {
       const errName = readSafeErrorStringProp(input, 'name', _domExNameGetter);
-      if (errName === 'AbortError') code = 'ERR_NET_ABORTED';
-      else if (errName === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
+      if (errName === 'AbortError') code = CORE_ERROR_CODES.NET_ABORTED;
+      else if (errName === 'TimeoutError') code = CORE_ERROR_CODES.NET_TIMEOUT;
     }
     if (!code) {
       const errMessage = readSafeErrorStringProp(input, 'message', _domExMessageGetter);

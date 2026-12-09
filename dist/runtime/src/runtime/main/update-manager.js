@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const {UPDATE_CHANNELS, TRUST_LEVELS } = require('../../core/domain-enums');
+const {UPDATE_CHANNELS, TRUST_LEVELS, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -464,7 +464,7 @@ function createUpdateManager({
 
   function bindPluginSource(pluginId, repoUrl) {
     const idCheck = validatePluginId(pluginId);
-    if (!idCheck.ok) return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId };
+    if (!idCheck.ok) return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
 
     const parsed = parseGitHubRepoUrl(repoUrl);
     if (!parsed.ok) return { ok: false, reason: parsed.reason, pluginId };
@@ -830,7 +830,7 @@ function createUpdateManager({
     }
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId, state: getCachedState() };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId, state: getCachedState() };
     }
     if (pluginUpdateBusyIds.has(pluginId)) {
       return { ok: false, reason: 'ERR_PLUGIN_UPDATE_BUSY', pluginId, state: getCachedState() };
@@ -934,7 +934,7 @@ function createUpdateManager({
   function getPluginSelfUpdateStatus(pluginId, { pendingTrustApproval = false } = {}) {
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return makeUpdateFailure({ ok: false, supported: true, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeUpdateFailure({ ok: false, supported: true, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const manifestsById = readAllRegisteredManifests();
     const manifest = manifestsById.get(pluginId);
@@ -970,7 +970,7 @@ function createUpdateManager({
   async function checkPluginSelfUpdate(pluginId, { pendingTrustApproval = false } = {}) {
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return makeUpdateFailure({ ok: false, supported: true, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeUpdateFailure({ ok: false, supported: true, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const lastTs = lastPluginCheckAt.get(pluginId) || 0;
     if (lastTs > 0 && Date.now() - lastTs < pluginCheckCooldownMs && getOwnPlainRecord(stateCache.plugins, pluginId)) {
@@ -983,7 +983,7 @@ function createUpdateManager({
   async function requestPluginSelfUpdate(pluginId) {
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return makeUpdateFailure({ ok: false, supported: true, applied: false, pluginId, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeUpdateFailure({ ok: false, supported: true, applied: false, pluginId, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const nowMs = Date.now();
     const prevReqAt = lastPluginRequestAt.get(pluginId) || 0;

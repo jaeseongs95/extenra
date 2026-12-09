@@ -221,4 +221,4 @@ copyOwnDescriptors(publicExports, {
   runCli,
 });
 
-module.exports = publicExports;
+module.exports = Object.freeze(publicExports);

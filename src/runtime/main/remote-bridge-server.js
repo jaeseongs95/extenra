@@ -26,7 +26,7 @@ const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
 const { HOST_VERSION } = require('../shared/constants');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const {
@@ -790,7 +790,7 @@ function createRemoteBridgeServer({
 
   function resolveVerifiedPlugin(pluginId) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
     const cleanId = pluginId.trim();
     const canUseCache = Boolean(addonsDir && trustPolicyPath);

@@ -195,6 +195,8 @@ const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
 });
 
 const CORE_ERROR_CODES = freezeEnum({
+  INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+  ENTRY_ESCAPES_PLUGIN_DIR: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR',
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
   NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
@@ -1083,6 +1085,8 @@ module.exports = netPolicyExports;
   "./port-allocation-policy.js": function(module, exports, require) {
 'use strict';
 
+const { CORE_ERROR_CODES } = require('./domain-enums');
+
 /**
  * Pure vendor- & runtime-neutral Loopback Port Allocation Policy Engine (v3.9.0 — SOLID #0).
  *
@@ -1221,13 +1225,13 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
   }
   if (pluginId.includes('..') || pluginId.includes('/') || pluginId.includes('\\') || FORBIDDEN_TARGET_NAMES.has(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginBinding.allowLoopback !== true) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' };
   }
   if (!isValidPortPluginId(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (!isValidPortTargetName(targetName)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_INVALID' };

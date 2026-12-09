@@ -240,7 +240,9 @@ const originGuardExports = {
 _ObjectDefineProperty(originGuardExports, 'LOOPBACK_HOSTS', {
   enumerable: true,
   get() {
-    return new _Set(LOOPBACK_HOST_LIST);
+    const s = new _Set();
+    for (let i = 0; i < LOOPBACK_HOST_LIST.length; i += 1) s.add(LOOPBACK_HOST_LIST[i]);
+    return s;
   },
 });
 

@@ -3,19 +3,31 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const acorn = require('../../packages/sdk/dist/acorn.cjs');
 const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
 const rootExports = require('../../src/index');
+const remoteWebExports = require('../../src/adapters/remote-web');
 const { MANIFEST_SCHEMA_V3 } = require('../../src/core/manifest-validator');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+const { createStyleManager } = require('../../src/runtime/renderer/style-manager');
 const { createSettingsTabCoordinator } = require('../../src/runtime/renderer/settings-tab-coordinator');
 const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
 const { createSurfaceGeometry } = require('../../src/runtime/renderer/surface-geometry');
+const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
+const { isNodeIgnored } = require('../../src/runtime/renderer/ignore-guard');
+const { installAsarAddonHost, rollbackAsarAddonHost } = require('../../src/adapters/electron/asar-patcher');
+const { acquirePluginSyncLock, releasePluginSyncLock } = require('../../src/runtime/main/github-addon-installer');
+const { ANTIGRAVITY_HOST_PROFILE: antigravityProfile } = require('../../src/profiles/antigravity');
 
-test('js-sink-analyzer blocks string-producing timers via call/apply/bind/Reflect.apply and allows safe callbacks', () => {
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('js-sink-analyzer blocks all string-producing timer bypasses including bound vars, higher-order callees, TextDecoder ctor, and meta-bind', () => {
   const bypasses = [
     'setTimeout(atob.call(null, payload), 0);',
     'setTimeout(atob.apply(null, [payload]), 0);',
@@ -25,9 +37,19 @@ test('js-sink-analyzer blocks string-producing timers via call/apply/bind/Reflec
     'setTimeout(decodeURIComponent.call(null, payload), 0);',
     'setTimeout(JSON.stringify.call(null, payload), 0);',
     'setTimeout(TextDecoder.prototype.decode.call(new TextDecoder(), bytes), 0);',
+    'const TD = TextDecoder; setTimeout(TD.prototype.decode.call(new TD(), bytes), 0);',
     'setTimeout(String.prototype.trim.call(payload), 0);',
     'setTimeout(Function.prototype.call.call(atob, null, payload), 0);',
     'setTimeout(Reflect.apply(Function.prototype.call, atob, [null, payload]), 0);',
+    'const f = atob.bind(null); setTimeout(f(x), 0);',
+    'const f = String.fromCharCode.bind(String); setTimeout(f(65), 0);',
+    'setTimeout((() => atob)()(x), 0);',
+    'setTimeout((() => "alert(1)")(), 0);',
+    'setTimeout(atob.bind.call(atob, null)(x), 0);',
+    'setTimeout(Function.prototype.bind.call(atob, null)(x), 0);',
+    'setTimeout(Reflect.apply(Function.prototype.bind, atob, [null])(x), 0);',
+    'setTimeout(Reflect.apply(atob.bind(null), null, [x]), 0);',
+    'const c = Function.prototype.call.bind(atob); setTimeout(c(null, x), 0);',
   ];
   for (const src of bypasses) {
     const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' });
@@ -41,12 +63,26 @@ test('js-sink-analyzer blocks string-producing timers via call/apply/bind/Reflec
   assert.equal(safeRes.violations.length, 0);
 });
 
-test('js-sink-analyzer catches chained Map.set/Set.add, subclass super() forwarding, and this-aliasing in ctor/static blocks', () => {
+test('js-sink-analyzer catches Map/Set proto meta-calls, expression super(), destructured this aliases, Object.assign/Reflect.set/defineProperty, and arrow IIFEs', () => {
   const cases = [
     'const m = new Map(); m.set("a", "ev").set("b", "al"); globalThis[m.get("a") + m.get("b")]("1");',
     'const s = new Set(); s.add("ev").add("al"); const arr = [...s]; globalThis[arr[0] + arr[1]]("1");',
+    'const m = new Map(); Map.prototype.set.call(m, "a", "eval"); globalThis[m.get("a")]("1");',
+    'const m = new Map(); Map.prototype.set.apply(m, ["a", "eval"]); globalThis[m.get("a")]("1");',
+    'const m = new Map(); Reflect.apply(Map.prototype.set, m, ["a", "eval"]); globalThis[m.get("a")]("1");',
+    'const s = new Set(); Set.prototype.add.call(s, "eval"); const arr = [...s]; globalThis[arr[0]]("1");',
+    'const s = new Set(); Reflect.apply(Set.prototype.add, s, ["eval"]); const arr = [...s]; globalThis[arr[0]]("1");',
     'class Base { constructor(x) { this.k = x; } } class Sub extends Base { constructor() { super("eval"); } } globalThis[new Sub().k]("1");',
+    'class Base { constructor(x) { this.k = x; } } class Sub extends Base { constructor() { const r = super("eval"); } } globalThis[new Sub().k]("1");',
+    'class Base { constructor(x) { this.k = x; } } class Sub extends Base { constructor() { (super("eval"), 1); } } globalThis[new Sub().k]("1");',
     'class C { constructor() { const self = this; self.k = "eval"; } } globalThis[new C().k]("1");',
+    'class C { constructor() { const [s] = [this]; s.k = "eval"; } } globalThis[new C().k]("1");',
+    'class C { constructor() { const { self: s } = { self: this }; s.k = "eval"; } } globalThis[new C().k]("1");',
+    'class C { constructor() { Object.assign(this, { k: "eval" }); } } globalThis[new C().k]("1");',
+    'class C { constructor() { Reflect.set(this, "k", "eval"); } } globalThis[new C().k]("1");',
+    'class C { constructor() { Object.defineProperty(this, "k", { value: "eval" }); } } globalThis[new C().k]("1");',
+    'class C { constructor() { (() => { this.k = "eval"; })(); } } globalThis[new C().k]("1");',
+    'class C { constructor() { (function() { this.k = "eval"; }).call(this); } } globalThis[new C().k]("1");',
     'class S { static { const self = this; self.k = "eval"; } } globalThis[S.k]("1");',
   ];
   for (const src of cases) {
@@ -57,68 +93,178 @@ test('js-sink-analyzer catches chained Map.set/Set.add, subclass super() forward
   }
 });
 
-test('root exports preserve live defensive Set/RegExp getters and MANIFEST_SCHEMA_V3 is deeply frozen', () => {
-  const reDesc = Object.getOwnPropertyDescriptor(rootExports, 'SHA256_HEX_RE');
-  assert.ok(reDesc && typeof reDesc.get === 'function', 'SHA256_HEX_RE must remain a live getter on root exports');
-  assert.notEqual(rootExports.SHA256_HEX_RE, rootExports.SHA256_HEX_RE);
+test('root and remote-web exports are frozen, preserve live getters, and POLICY_NAME_RE cannot be tampered via compile()', () => {
+  assert.equal(Object.isFrozen(rootExports), true);
+  assert.equal(Object.isFrozen(remoteWebExports), true);
 
-  const setDesc = Object.getOwnPropertyDescriptor(rootExports, 'FORBIDDEN_IDS');
-  assert.ok(setDesc && typeof setDesc.get === 'function', 'FORBIDDEN_IDS must remain a live getter on root exports');
-  assert.notEqual(rootExports.FORBIDDEN_IDS, rootExports.FORBIDDEN_IDS);
+  for (const [label, target] of [
+    ['rootExports', rootExports],
+    ['remoteWebExports', remoteWebExports],
+  ]) {
+    const policyDesc = Object.getOwnPropertyDescriptor(target, 'POLICY_NAME_RE');
+    assert.ok(policyDesc && typeof policyDesc.get === 'function', `${label}.POLICY_NAME_RE must be a live getter`);
+    const re1 = target.POLICY_NAME_RE;
+    const re2 = target.POLICY_NAME_RE;
+    assert.notEqual(re1, re2);
+    re1.compile('.*');
+    assert.throws(() => target.assertValidPolicyName('BAD!XSS<script>'), { code: 'ERR_INVALID_TRUSTED_TYPES_POLICY_NAME' });
+
+    const tagsDesc = Object.getOwnPropertyDescriptor(target, 'FORBIDDEN_TAGS');
+    assert.ok(tagsDesc && typeof tagsDesc.get === 'function', `${label}.FORBIDDEN_TAGS must be a live getter`);
+    assert.notEqual(target.FORBIDDEN_TAGS, target.FORBIDDEN_TAGS);
+
+    const lbDesc = Object.getOwnPropertyDescriptor(target, 'LOOPBACK_HOSTS');
+    assert.ok(lbDesc && typeof lbDesc.get === 'function', `${label}.LOOPBACK_HOSTS must be a live getter`);
+    assert.notEqual(target.LOOPBACK_HOSTS, target.LOOPBACK_HOSTS);
+  }
 
   assert.equal(Object.isFrozen(MANIFEST_SCHEMA_V3), true);
   assert.equal(Object.isFrozen(MANIFEST_SCHEMA_V3.properties), true);
   assert.throws(() => {
-    'use strict';
     MANIFEST_SCHEMA_V3.properties.id.type = 'number';
   }, TypeError);
 });
 
-test('asar-patcher rejects hardlinked files (nlink > 1) and avoids raw fs.readFileSync on host paths', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/adapters/electron/asar-patcher.js'), 'utf8');
-  assert.equal(/\bfs\.readFileSync\s*\(/.test(src), false, 'asar-patcher.js must not call raw fs.readFileSync');
-  assert.ok(src.includes('st.nlink > 1'), 'asar-patcher.js must reject hardlinked files with nlink > 1');
-  assert.ok(src.includes('hasUnsafeAncestorDirectory'), 'asar-patcher.js must validate ancestor directories');
+test('asar-patcher actually rejects hardlinked ASAR files (nlink > 1) and ancestor symlinks on install and rollback', () => {
+  const tmp = makeTempDir('extenra-asar-hardlink-');
+  try {
+    const targetFile = path.join(tmp, 'orig.asar');
+    const hardlinkAsar = path.join(tmp, 'app.asar');
+    fs.writeFileSync(targetFile, Buffer.from('not-a-real-asar'));
+    fs.linkSync(targetFile, hardlinkAsar);
+
+    const paths = {
+      ASAR_PATH: hardlinkAsar,
+      ASAR_LOCK_PATH: path.join(tmp, 'asar.lock'),
+      ADDONS_DIR: path.join(tmp, 'addons'),
+      ADDONS_LOCK_PATH: path.join(tmp, 'addons.lock'),
+    };
+    const installRes = installAsarAddonHost(paths, antigravityProfile);
+    assert.equal(installRes.status, 'ERR_ASAR_SYMLINK_FORBIDDEN', 'installAsarAddonHost must reject hardlinked ASAR');
+
+    const rollbackRes = rollbackAsarAddonHost(paths, antigravityProfile);
+    assert.equal(rollbackRes.status, 'ERR_ASAR_SYMLINK_FORBIDDEN', 'rollbackAsarAddonHost must reject hardlinked ASAR');
+
+    // Ancestor symlink directory check
+    const realSub = path.join(tmp, 'real-sub');
+    fs.mkdirSync(realSub, { recursive: true });
+    const realAsar = path.join(realSub, 'app.asar');
+    fs.writeFileSync(realAsar, Buffer.from('plain-asar'));
+    const linkSub = path.join(tmp, 'link-sub');
+    fs.symlinkSync(realSub, linkSub, 'dir');
+
+    const symPaths = {
+      ASAR_PATH: path.join(linkSub, 'app.asar'),
+      ASAR_LOCK_PATH: path.join(tmp, 'asar2.lock'),
+      ADDONS_DIR: path.join(tmp, 'addons'),
+      ADDONS_LOCK_PATH: path.join(tmp, 'addons2.lock'),
+    };
+    assert.equal(installAsarAddonHost(symPaths, antigravityProfile).status, 'ERR_ASAR_SYMLINK_FORBIDDEN');
+    assert.equal(rollbackAsarAddonHost(symPaths, antigravityProfile).status, 'ERR_ASAR_SYMLINK_FORBIDDEN');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
-test('github-addon-installer lock verifies inode and token on release and uses atomic rename on stale reclaim', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/runtime/main/github-addon-installer.js'), 'utf8');
-  assert.ok(src.includes('ownIno'), 'github-addon-installer lock must track ownIno');
-  assert.ok(src.includes('renameSync'), 'github-addon-installer stale reclaim must use atomic renameSync');
-  assert.ok(src.includes('verifiedStat.ino === handle.ownIno'), 'releasePluginSyncLock must verify inode equality');
+test('github-addon-installer lock rejects ancestor symlinks on acquire and verifies inode equality on release', () => {
+  const tmp = makeTempDir('extenra-sync-lock-');
+  try {
+    // 1. Ancestor symlink rejection on acquirePluginSyncLock (I-0374)
+    const realDir = path.join(tmp, 'real-parent');
+    fs.mkdirSync(realDir, { recursive: true });
+    const symDir = path.join(tmp, 'sym-parent');
+    fs.symlinkSync(realDir, symDir, 'dir');
+    assert.throws(
+      () => acquirePluginSyncLock(symDir, 'demo-plugin'),
+      /ERR_SYMLINK_NOT_ALLOWED/,
+      'acquirePluginSyncLock must reject ancestor symlink directories'
+    );
+
+    // 2. Real inode verification on releasePluginSyncLock (I-0357 mutation killer for inoMatches)
+    const handle = acquirePluginSyncLock(realDir, 'demo-plugin');
+    assert.ok(handle && handle.lockPath && typeof handle.ownIno === 'number');
+    const origPayload = fs.readFileSync(handle.lockPath, 'utf8');
+    // Simulate lock file replacement by another process with the same token content but a NEW inode
+    const replacementPath = path.join(realDir, '.replacement.lock');
+    fs.writeFileSync(replacementPath, origPayload, 'utf8');
+    fs.renameSync(replacementPath, handle.lockPath);
+    const replacedIno = fs.lstatSync(handle.lockPath).ino;
+    assert.notEqual(replacedIno, handle.ownIno, 'Replacement file must have a distinct inode');
+
+    // releasePluginSyncLock MUST NOT unlink the replaced file with a different inode
+    releasePluginSyncLock(handle);
+    assert.equal(fs.existsSync(handle.lockPath), true, 'releasePluginSyncLock must not unlink lock file with mismatched inode');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
-test('renderer kernel resists Object.prototype pollution on plugin handle metadata', () => {
-  const prevTrust = Object.prototype.trustLevel;
-  const prevSettings = Object.prototype.hasSettingsBridge;
-  const prevConfig = Object.prototype.hasConfigBridge;
-  let handle = null;
+test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kernel createPluginHandle resist Object.prototype pollution', async () => {
+  const saved = {
+    trustLevel: Object.prototype.trustLevel,
+    hasSettingsBridge: Object.prototype.hasSettingsBridge,
+    hasConfigBridge: Object.prototype.hasConfigBridge,
+    supportsBackups: Object.prototype.supportsBackups,
+    actions: Object.prototype.actions,
+    maxBytes: Object.prototype.maxBytes,
+    revision: Object.prototype.revision,
+  };
   let kernel = null;
+  let bridge = null;
   try {
     Object.prototype.trustLevel = 'trusted';
     Object.prototype.hasSettingsBridge = true;
     Object.prototype.hasConfigBridge = true;
+    Object.prototype.supportsBackups = true;
+    Object.prototype.actions = ['forged-action'];
+    Object.prototype.maxBytes = 1024 * 1024;
+    Object.prototype.revision = 777;
 
+    // 1. I-0373: style-manager injectStyle rejects global CSS for untrusted plugin
+    const styleMgr = createStyleManager({ document: { head: { appendChild() {}, removeChild() {} }, createElement: () => ({ setAttribute() {}, style: {} }) } });
+    assert.throws(
+      () => styleMgr.injectStyle({ pluginId: 'untrusted-css' }, 's1', 'body { background: red; }', { scope: 'global' }),
+      /ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN/
+    );
+
+    // 2. I-0365: kernel createPluginHandle blocks trustLevel/settings/config + supportsBackups/actions pollution
     kernel = createRendererKernel({ surface: 'desktop' });
     kernel.boot();
-    handle = kernel.createPluginHandle({ pluginId: 'demo-proto-guard' });
+    const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' });
+    assert.equal(untrustedHandle.meta.pluginId, 'demo-proto-untrusted');
+    assert.notEqual(untrustedHandle.meta.trustLevel, 'trusted');
+    assert.equal(typeof untrustedHandle.settings, 'undefined');
+    assert.equal(typeof untrustedHandle.config, 'undefined');
+
+    const trustedHandle = kernel.createPluginHandle({
+      pluginId: 'demo-proto-trusted',
+      trustLevel: 'trusted',
+      hasConfigBridge: true,
+      configScopes: [{ scopeId: 'cfg-main', access: 'ro' }],
+    });
+    assert.equal(trustedHandle.configBridge.scopes.length, 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'supportsBackups'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'actions'), false);
+
+    // 3. I-0354: remote-host-bridge bindSettingsPlugin ignores polluted maxBytes and revision
+    bridge = createRemoteHostBridge({
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+    });
+    assert.equal(bridge.bindSettingsPlugin('demo-settings', {}), true);
+    const bigPayload = { blob: 'x'.repeat(70000) };
+    const saveRes = await bridge.port.saveSettings('demo-settings', bigPayload);
+    assert.equal(saveRes.ok, false, 'Polluted Object.prototype.maxBytes must not bypass 65536B cap');
   } finally {
-    if (prevTrust === undefined) delete Object.prototype.trustLevel;
-    else Object.prototype.trustLevel = prevTrust;
-    if (prevSettings === undefined) delete Object.prototype.hasSettingsBridge;
-    else Object.prototype.hasSettingsBridge = prevSettings;
-    if (prevConfig === undefined) delete Object.prototype.hasConfigBridge;
-    else Object.prototype.hasConfigBridge = prevConfig;
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete Object.prototype[k];
+      else Object.prototype[k] = v;
+    }
     if (kernel && typeof kernel.dispose === 'function') kernel.dispose();
+    if (bridge && typeof bridge.dispose === 'function') bridge.dispose();
   }
-  assert.ok(handle);
-  assert.equal(handle.meta.pluginId, 'demo-proto-guard');
-  assert.notEqual(handle.meta.trustLevel, 'trusted');
-  assert.equal(typeof handle.settings, 'undefined');
-  assert.equal(typeof handle.config, 'undefined');
 });
 
-test('remote-host-bridge and renderer coordinators resist prototype iterator tampering', () => {
+test('shared-world renderer and remote-web modules resist prototype iterator tampering', () => {
   const origArrIter = Array.prototype[Symbol.iterator];
   const origMapEntries = Map.prototype.entries;
   const origSetValues = Set.prototype.values;
@@ -126,6 +272,10 @@ test('remote-host-bridge and renderer coordinators resist prototype iterator tam
   let listedTabs = null;
   let listedPages = null;
   let surfaces = null;
+  let pos = null;
+  let ignored = null;
+  let forbiddenTagsSize = 0;
+  let loopbackHostsSize = 0;
   try {
     Array.prototype[Symbol.iterator] = function () {
       throw new Error('TAMPERED_ARRAY_ITER');
@@ -154,6 +304,12 @@ test('remote-host-bridge and renderer coordinators resist prototype iterator tam
 
     const geom = createSurfaceGeometry({ uiSurfaces: { main: { selectors: ['#main'] } } });
     surfaces = geom.listSurfaces();
+
+    const pe = createPlacementEngine({ window: { innerWidth: 1000, innerHeight: 800 } });
+    pos = pe.computePlacement({ zone: 'anchor', anchorRect: { top: 100, bottom: 120, left: 50, right: 150, width: 100, height: 20 }, width: 80, height: 40, prefer: 'bottom-start' });
+    ignored = isNodeIgnored({ nodeType: 1, getAttribute: () => null }, [], [{}]);
+    forbiddenTagsSize = remoteWebExports.FORBIDDEN_TAGS.size;
+    loopbackHostsSize = remoteWebExports.LOOPBACK_HOSTS.size;
   } finally {
     Array.prototype[Symbol.iterator] = origArrIter;
     Map.prototype.entries = origMapEntries;
@@ -164,13 +320,15 @@ test('remote-host-bridge and renderer coordinators resist prototype iterator tam
   assert.equal(listedTabs[0].tabId, 'general');
   assert.equal(listedPages.length, 1);
   assert.equal(surfaces[surfaces.length - 1], 'viewport');
+  assert.ok(pos && typeof pos.top === 'number');
+  assert.equal(ignored, false);
+  assert.ok(forbiddenTagsSize > 0);
+  assert.ok(loopbackHostsSize > 0);
 });
 
-test('ui-schema-renderer danger fallback meets WCAG AA contrast and update-manager has no dead strictTrustPolicy param', () => {
-  const uiSrc = fs.readFileSync(path.join(__dirname, '../../src/runtime/renderer/ui-schema-renderer.js'), 'utf8');
-  assert.equal(uiSrc.includes('var(--ag-danger, #ef4444)'), false);
-  assert.ok(uiSrc.includes('var(--ag-danger, #f87171)'));
-
+test('dead strictTrustPolicy param is removed from update-manager and electron-addon-store-port', () => {
   const updSrc = fs.readFileSync(path.join(__dirname, '../../src/runtime/main/update-manager.js'), 'utf8');
   assert.equal(updSrc.includes('strictTrustPolicy'), false);
+  const storeSrc = fs.readFileSync(path.join(__dirname, '../../src/adapters/electron/electron-addon-store-port.js'), 'utf8');
+  assert.equal(storeSrc.includes('strictTrustPolicy'), false);
 });

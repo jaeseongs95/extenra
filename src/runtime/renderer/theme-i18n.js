@@ -24,6 +24,10 @@ const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
 
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
@@ -286,7 +290,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
   } catch (_e) {}
 
   try {
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs =
+      (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
+      _NativeMutationObserver ||
+      (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
       themeObserver = new MutationObs(() => handleMediaChange());
       const obsOpts = {

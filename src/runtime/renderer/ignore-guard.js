@@ -57,6 +57,12 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
   return false;
 }
 
+function buildSetFromArray(arr) {
+  const s = new Set();
+  for (let i = 0; i < arr.length; i += 1) s.add(arr[i]);
+  return s;
+}
+
 /**
  * Checks whether node ignored.
  *
@@ -66,7 +72,7 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
  * @returns {boolean}
  */
 function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = []) {
-  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
+  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
   const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
   return walkAncestorsIgnored(node, extraAttrs, ignoreSet, null);
 }
@@ -80,7 +86,7 @@ function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = [
  */
 function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], ignoreElements = [] } = {}) {
   if (!nodeOrEvent) return false;
-  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
+  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
   const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
 
   // Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events

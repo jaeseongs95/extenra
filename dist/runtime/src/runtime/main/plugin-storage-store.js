@@ -1,5 +1,7 @@
 'use strict';
 
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+
 /**
  * Host-Owned Durable Plugin KV Storage Store (`HOST_DATA_DIR/plugin-storage/<pluginId>.json`) — v3.4.0.
  *
@@ -94,7 +96,7 @@ function ensureSafeStorageDir(storageDir, fsImpl) {
 
 function resolvePluginFile(storageDir, pluginId, fsImpl) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', filePath: null, realDir: null };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, filePath: null, realDir: null };
   }
   if (!storageDir || typeof storageDir !== 'string') {
     return { ok: false, reason: 'ERR_STORAGE_DIR_UNAVAILABLE', filePath: null, realDir: null };

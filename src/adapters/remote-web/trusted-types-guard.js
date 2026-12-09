@@ -13,8 +13,10 @@ const { SecurityPolicyError, isSameOriginUrl } = require('./origin-guard');
 
 const _String = String;
 const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _RegExp = RegExp;
 const _WeakMap = WeakMap;
 const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
@@ -26,7 +28,8 @@ const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
 
-const POLICY_NAME_RE = /^[a-z][a-z0-9-]{2,63}$/;
+const POLICY_NAME_RE_SOURCE = '^[a-z][a-z0-9-]{2,63}$';
+const INTERNAL_POLICY_NAME_RE = /^[a-z][a-z0-9-]{2,63}$/;
 const FORBIDDEN_POLICY_NAMES = _ObjectFreeze([
   'default',
   'dompurify',
@@ -72,10 +75,10 @@ function assertValidPolicyName(policyName) {
       `Refusing to register forbidden TrustedTypes policy "${normalized}"`
     );
   }
-  if (_RegExpExec(POLICY_NAME_RE, normalized) === null) {
+  if (_RegExpExec(INTERNAL_POLICY_NAME_RE, normalized) === null) {
     throw new SecurityPolicyError(
       'ERR_INVALID_TRUSTED_TYPES_POLICY_NAME',
-      `TrustedTypes policy name "${normalized}" does not match ${POLICY_NAME_RE}`
+      `TrustedTypes policy name "${normalized}" does not match /${POLICY_NAME_RE_SOURCE}/`
     );
   }
   return normalized;
@@ -163,9 +166,17 @@ function createScopedTrustedTypesGuard(win, opts) {
   });
 }
 
-module.exports = {
-  POLICY_NAME_RE,
+const trustedTypesGuardExports = {
   FORBIDDEN_POLICY_NAMES,
   assertValidPolicyName,
   createScopedTrustedTypesGuard,
 };
+
+_ObjectDefineProperty(trustedTypesGuardExports, 'POLICY_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExp(POLICY_NAME_RE_SOURCE);
+  },
+});
+
+module.exports = _ObjectFreeze(trustedTypesGuardExports);

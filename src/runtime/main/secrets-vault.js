@@ -1,5 +1,7 @@
 'use strict';
 
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+
 /**
  * Main-Process OS-Encrypted Secrets Vault backed by Electron `safeStorage` (v3.3.0 — SOLID #0).
  *
@@ -448,7 +450,7 @@ function createSecretsVault({
 
   function validateBinding(pluginId, binding) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
     if (!binding || typeof binding !== 'object') {
       return { ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' };

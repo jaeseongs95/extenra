@@ -93,10 +93,10 @@ const SEMVER_RE =
  */
 function validatePluginId(pluginId) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginId.includes('..') || pluginId.endsWith('.')) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (FORBIDDEN_IDS.has(pluginId) || pluginId.startsWith('host.') || WINDOWS_DOS_DEVICE_RE.test(pluginId)) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
@@ -253,7 +253,7 @@ function resolveConfinedScriptPath(
     relScript.startsWith('/') ||
     relScript.startsWith('\\')
   ) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (!fsPort) {
@@ -262,7 +262,7 @@ function resolveConfinedScriptPath(
     }
     const { isAbs, normalized } = normalizePortableSegments(relScript);
     if (isAbs || !normalized || normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
-      return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+      return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     const baseClean = stripTrailingPathSeparators(pluginDir);
     return { ok: true, resolvedPath: baseClean ? `${baseClean}/${normalized}` : normalized };
@@ -270,17 +270,17 @@ function resolveConfinedScriptPath(
 
   const io = assertFileSystemPort(fsPort);
   if (io.isAbsolute(relScript)) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const normalized = io.normalize(relScript);
   if (normalized === '..' || normalized.startsWith(`..${io.sep}`) || normalized.includes(`${io.sep}..${io.sep}`) || normalized.startsWith('..')) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const resolvedBase = io.resolve(pluginDir);
   const resolvedTarget = io.resolve(resolvedBase, normalized);
   const rel = io.relative(resolvedBase, resolvedTarget);
   if (!rel || rel.startsWith('..') || io.isAbsolute(rel)) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (pluginsRootDir) {
@@ -311,7 +311,7 @@ function resolveConfinedScriptPath(
     const realTarget = io.realpathSync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
     if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
-      return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+      return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
   } catch (_err) {

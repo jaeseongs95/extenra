@@ -195,6 +195,8 @@ const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
 });
 
 const CORE_ERROR_CODES = freezeEnum({
+  INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+  ENTRY_ESCAPES_PLUGIN_DIR: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR',
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
   NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
@@ -1738,8 +1740,8 @@ function normalizeHostDiagnostic(input, opts) {
     }
     if (!code) {
       const errName = readSafeErrorStringProp(input, 'name', _domExNameGetter);
-      if (errName === 'AbortError') code = 'ERR_NET_ABORTED';
-      else if (errName === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
+      if (errName === 'AbortError') code = CORE_ERROR_CODES.NET_ABORTED;
+      else if (errName === 'TimeoutError') code = CORE_ERROR_CODES.NET_TIMEOUT;
     }
     if (!code) {
       const errMessage = readSafeErrorStringProp(input, 'message', _domExMessageGetter);

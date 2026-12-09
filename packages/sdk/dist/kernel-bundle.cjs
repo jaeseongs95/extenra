@@ -279,6 +279,8 @@ const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
 });
 
 const CORE_ERROR_CODES = freezeEnum({
+  INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+  ENTRY_ESCAPES_PLUGIN_DIR: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR',
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
   NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
@@ -1777,6 +1779,8 @@ module.exports = uiSchemaValidatorExports;
   "../../core/service-bus-policy.js": function(module, exports, require) {
 'use strict';
 
+const CORE_ERROR_CODES = typeof require === 'function' ? require('./domain-enums').CORE_ERROR_CODES : Object.freeze({ INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' });
+
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).
  *
@@ -1896,7 +1900,7 @@ function validateServiceName(pluginId, serviceName, opts) {
   // Read only own property to ignore inherited prototype values.
   const allowWellKnownHostServices = !!getOwn(opts, 'allowWellKnownHostServices');
   if (typeof pluginId !== 'string' || !pluginId) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.') || _RegExpExec(WINDOWS_DOS_DEVICE_RE, pluginId) !== null) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
@@ -1907,7 +1911,7 @@ function validateServiceName(pluginId, serviceName, opts) {
     _StringEndsWith(pluginId, '.') ||
     _SetHas(FORBIDDEN_KEYS, pluginId)
   ) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (typeof serviceName !== 'string' || _RegExpExec(SERVICE_NAME_RE, serviceName) === null) {
     return { ok: false, reason: 'ERR_INVALID_SERVICE_NAME' };
@@ -4181,8 +4185,8 @@ function normalizeHostDiagnostic(input, opts) {
     }
     if (!code) {
       const errName = readSafeErrorStringProp(input, 'name', _domExNameGetter);
-      if (errName === 'AbortError') code = 'ERR_NET_ABORTED';
-      else if (errName === 'TimeoutError') code = 'ERR_NET_TIMEOUT';
+      if (errName === 'AbortError') code = CORE_ERROR_CODES.NET_ABORTED;
+      else if (errName === 'TimeoutError') code = CORE_ERROR_CODES.NET_TIMEOUT;
     }
     if (!code) {
       const errMessage = readSafeErrorStringProp(input, 'message', _domExMessageGetter);
@@ -5339,6 +5343,12 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
   return false;
 }
 
+function buildSetFromArray(arr) {
+  const s = new Set();
+  for (let i = 0; i < arr.length; i += 1) s.add(arr[i]);
+  return s;
+}
+
 /**
  * Checks whether node ignored.
  *
@@ -5348,7 +5358,7 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
  * @returns {boolean}
  */
 function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = []) {
-  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
+  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
   const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
   return walkAncestorsIgnored(node, extraAttrs, ignoreSet, null);
 }
@@ -5362,7 +5372,7 @@ function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = [
  */
 function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], ignoreElements = [] } = {}) {
   if (!nodeOrEvent) return false;
-  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? new Set(ignoreElements) : null;
+  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
   const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
 
   // Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events
@@ -5469,7 +5479,7 @@ module.exports = {
  *   bypass CSS validation, owner scoping, or ShadowRoot routing.
  */
 
-const { TRUST_LEVELS, STYLE_SCOPES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, STYLE_SCOPES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 
 const _FunctionCall = Function.prototype.call;
 const _Error = Error;
@@ -6527,19 +6537,27 @@ function createStyleManager(doc) {
   }
 
   function injectStyle(pluginMeta, styleId, cssText, opts) {
-    const pluginId = pluginMeta.pluginId;
+    const isMetaObj = Boolean(pluginMeta && typeof pluginMeta === 'object');
+    const pluginId = isMetaObj && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : null;
+    if (!pluginId || typeof pluginId !== 'string') {
+      throw new _Error(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
+    }
     if (!styleId || typeof styleId !== 'string') {
       throw new _Error('ERR_INVALID_STYLE_ID');
     }
+    const trustLevel = isMetaObj && _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : TRUST_LEVELS.RESTRICTED;
+    const hasDocTransform = Boolean(
+      isMetaObj && _ObjectHasOwn(pluginMeta, 'hasDocumentTransformSlot') && pluginMeta.hasDocumentTransformSlot
+    );
     const defaultScope =
-      pluginMeta.trustLevel === TRUST_LEVELS.TRUSTED && pluginMeta.hasDocumentTransformSlot
+      trustLevel === TRUST_LEVELS.TRUSTED && hasDocTransform
         ? STYLE_SCOPES.GLOBAL
         : STYLE_SCOPES.OWNER;
     const ownScope = opts && _ObjectHasOwn(opts, 'scope') && opts.scope ? _String(opts.scope) : defaultScope;
     if (ownScope !== STYLE_SCOPES.OWNER && ownScope !== STYLE_SCOPES.GLOBAL) {
       throw new _Error(`ERR_INVALID_STYLE_SCOPE:${ownScope}`);
     }
-    if (ownScope === STYLE_SCOPES.GLOBAL && pluginMeta.trustLevel !== TRUST_LEVELS.TRUSTED) {
+    if (ownScope === STYLE_SCOPES.GLOBAL && trustLevel !== TRUST_LEVELS.TRUSTED) {
       throw new _Error('ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN');
     }
 
@@ -7583,12 +7601,14 @@ function resolveResizeObserver(win) {
 const DEFAULT_OFFSET_PX = 8;
 const DEFAULT_VIEWPORT_MARGIN_PX = 8;
 const DEFAULT_MOBILE_BREAKPOINT_PX = 640;
-const VALID_PLACEMENT_SIDES = new Set([
-  PLACEMENT_SIDES.TOP,
-  PLACEMENT_SIDES.BOTTOM,
-  PLACEMENT_SIDES.LEFT,
-  PLACEMENT_SIDES.RIGHT,
-]);
+const VALID_PLACEMENT_SIDES = (() => {
+  const s = new Set();
+  s.add(PLACEMENT_SIDES.TOP);
+  s.add(PLACEMENT_SIDES.BOTTOM);
+  s.add(PLACEMENT_SIDES.LEFT);
+  s.add(PLACEMENT_SIDES.RIGHT);
+  return s;
+})();
 
 function toFiniteNumber(value, fallback) {
   const n = Number(value);
@@ -7602,7 +7622,9 @@ function clamp(val, min, max) {
 
 function parsePrefer(rawPrefer) {
   const raw = typeof rawPrefer === 'string' ? rawPrefer.trim().toLowerCase() : 'bottom-start';
-  const [sideRaw, alignRaw] = raw.split('-');
+  const parts = raw.split('-');
+  const sideRaw = parts[0];
+  const alignRaw = parts[1];
   const side = VALID_PLACEMENT_SIDES.has(sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
   const align = ['start', 'center', 'end'].includes(alignRaw) ? alignRaw : 'start';
   return { side, align };
@@ -8565,6 +8587,10 @@ const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
 
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
@@ -8827,7 +8853,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
   } catch (_e) {}
 
   try {
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs =
+      (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
+      _NativeMutationObserver ||
+      (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
       themeObserver = new MutationObs(() => handleMediaChange());
       const obsOpts = {
@@ -10303,7 +10332,8 @@ function createSchemaUiController(doc, containerEl, {
 
   function syncChildOrder(mountEl, desiredChildren, keepFirstHeaderEl) {
     const startIdx = keepFirstHeaderEl && mountEl.firstChild === keepFirstHeaderEl ? 1 : 0;
-    const desiredSet = new Set(desiredChildren);
+    const desiredSet = new Set();
+    for (let i = 0; i < desiredChildren.length; i += 1) desiredSet.add(desiredChildren[i]);
     const existing = [];
     for (let i = startIdx; i < mountEl.childNodes.length; i += 1) {
       existing.push(mountEl.childNodes[i]);
@@ -11956,7 +11986,13 @@ const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
-const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_KEYS = (() => {
+  const s = new _Set();
+  _SetAdd(s, '__proto__');
+  _SetAdd(s, 'constructor');
+  _SetAdd(s, 'prototype');
+  return s;
+})();
 
 function defineSafeDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -14322,7 +14358,8 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   if (headingTexts.length === 0 || !root || typeof root.querySelectorAll !== 'function') {
     return null;
   }
-  const headingSet = new _Set(headingTexts);
+  const headingSet = new _Set();
+  for (let i = 0; i < headingTexts.length; i += 1) headingSet.add(headingTexts[i]);
 
   const labelSelectorStr =
     _ArrayIsArray(targetConfig.labelSelectors) && targetConfig.labelSelectors.length > 0
@@ -14395,7 +14432,8 @@ function isExactChildList(parent, expected) {
 
 function reconcileGroupChildren(grp, desiredButtons) {
   if (isExactChildList(grp, desiredButtons)) return;
-  const desiredSet = new _Set(desiredButtons);
+  const desiredSet = new _Set();
+  for (let i = 0; i < desiredButtons.length; i += 1) desiredSet.add(desiredButtons[i]);
   const existing = snapshotArrayLike(grp.childNodes || []);
   for (let i = 0; i < existing.length; i += 1) {
     if (!desiredSet.has(existing[i])) {
@@ -17493,7 +17531,13 @@ const _CryptoGetRandomValues =
     ? Function.prototype.bind.call(_GlobalCrypto.getRandomValues, _GlobalCrypto)
     : null;
 
-const FORBIDDEN_CLONE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_CLONE_KEYS = (() => {
+  const s = new _Set();
+  _SetAdd(s, '__proto__');
+  _SetAdd(s, 'constructor');
+  _SetAdd(s, 'prototype');
+  return s;
+})();
 const UI_GRID_MERGE_STYLE_ATTR = 'data-addon-host-ui-grid-merge';
 const UNSAFE_GRID_MERGE_SELECTOR_RE = /[{};@\r\n\\]|\/\*|\*\/|<\/style/i;
 
@@ -18095,14 +18139,16 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof supportsRefresh === 'boolean') {
           defineSafeOwnProp(scopeSpec, 'supportsRefresh', supportsRefresh);
         }
-        if (typeof s.supportsBackups === 'boolean') {
-          defineSafeOwnProp(scopeSpec, 'supportsBackups', s.supportsBackups);
+        const supportsBackups = _ObjectHasOwn(s, 'supportsBackups') ? s.supportsBackups : null;
+        if (typeof supportsBackups === 'boolean') {
+          defineSafeOwnProp(scopeSpec, 'supportsBackups', supportsBackups);
         }
-        if (_ArrayIsArray(s.actions)) {
-          defineSafeOwnProp(scopeSpec, 'actions', deepFreezeClone(s.actions));
+        const rawActions = _ObjectHasOwn(s, 'actions') ? s.actions : null;
+        if (_ArrayIsArray(rawActions)) {
+          defineSafeOwnProp(scopeSpec, 'actions', deepFreezeClone(rawActions));
         }
         const frozenEntry = _ObjectFreeze(scopeSpec);
-        _MapSet(scopeMap, s.scopeId, frozenEntry);
+        _MapSet(scopeMap, scopeId, frozenEntry);
         pushSafeOwn(declaredConfigScopes, frozenEntry);
       }
     }
@@ -18808,8 +18854,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       storageV3.hydrateBucket(ownPluginId, initialStorageSnapshot, storageNs);
     }
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
+    const stagedPluginId =
+      pluginMeta && typeof pluginMeta === 'object' && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
     const runNonce = generateRunNonce();
-    _MapSet(stagedHandles, runNonce, { pluginId: pluginMeta.pluginId, handle });
+    _MapSet(stagedHandles, runNonce, { pluginId: stagedPluginId, handle });
     return shadowThenableOnResolvedValue({ ok: true, runNonce });
   }
 

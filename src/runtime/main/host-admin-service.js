@@ -20,7 +20,7 @@ const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, HOST_SURFACES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   readVerifiedRendererScript,
@@ -757,7 +757,7 @@ function resolveContainedChildFile(rootRealDir, relPosix) {
 
 function inspectContainedPluginDir(pluginsRootDir, pluginId) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId) || isUnsafePlatformPath(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', dir: null };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, dir: null };
   }
   if (!pluginsRootDir || !isRegularNonSymlinkDir(pluginsRootDir)) {
     return { ok: false, reason: 'ERR_PLUGIN_DIR_NOT_FOUND', dir: null };
@@ -1509,7 +1509,7 @@ function createHostAdminService({
 
   function setRemoteAddonPreference(pluginId, enabled) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', state: null };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, state: null };
     }
     const cleanId = pluginId.trim();
     const nextEnabled = Boolean(enabled);
@@ -1594,7 +1594,7 @@ function createHostAdminService({
 
   function setPluginNetApprovals(pluginId, approval = {}) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', approvals: null };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, approvals: null };
     }
     const cleanId = pluginId.trim();
     const existing = readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList });
@@ -1704,7 +1704,7 @@ function createHostAdminService({
 
   async function approveAddonTrust(pluginId, opts = {}) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', state: getState() };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, state: getState() };
     }
     const cleanId = pluginId.trim();
     if (!effectiveTrustPolicyPath) {
@@ -1845,7 +1845,7 @@ function createHostAdminService({
 
   async function revokeAddonTrust(pluginId) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', state: getState() };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, state: getState() };
     }
     const cleanId = pluginId.trim();
     if (!effectiveTrustPolicyPath) {

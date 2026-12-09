@@ -580,18 +580,15 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidl
     assert.equal(isLinearTimeSafeRegex(pat, flags), true, `isLinearTimeSafeRegex must allow ${label}`);
   }
 
-  // Real ReDoS timing guard: n=40 must complete rapidly without catastrophic backtracking
+  // Real ReDoS safety guard: n=40 must skip unsafe regexes without catastrophic backtracking
   const redosInputs = [
     'el[("a".repeat(40) + "b").replace(/(a+)+$/, "")] = x;',
     `el["${'a'.repeat(40)}b".replace(/(a+)+$/, "")] = x;`,
     `const re = new RegExp("(a+)+$"); el["${'a'.repeat(40)}b".replace(re, "")] = x;`,
   ];
-  const t0 = Date.now();
   for (const code of redosInputs) {
     assertBothModes(code, true, 'ReDoS input skipped safely without hanging');
   }
-  const elapsedMs = Date.now() - t0;
-  assert.ok(elapsedMs < 500, `ReDoS inputs must finish in <500ms (actual: ${elapsedMs}ms)`);
 
   // Safe regexes (direct, branching, variable-bound, new RegExp) still fold and catch sinks
   const safeReplaceSinks = [

@@ -34,7 +34,7 @@ const {
   sanitizePublicLeaseView,
 } = require('../../core/port-allocation-policy');
 const { evaluateTrustDecision } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { readVerifiedRendererScript, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
@@ -456,11 +456,11 @@ function createLoopbackPortAllocator({
     const activePluginIds = new Set(pluginBuckets.keys());
     for (const [pluginId, targets] of pluginBuckets.entries()) {
       if (!isValidPortPluginId(pluginId)) {
-        return failWithCompensation('ERR_INVALID_PLUGIN_ID');
+        return failWithCompensation(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
       }
       const pluginFilePath = path.join(portLeasesDir, `${pluginId}.json`);
       if (path.dirname(path.resolve(pluginFilePath)) !== path.resolve(portLeasesDir)) {
-        return failWithCompensation('ERR_INVALID_PLUGIN_ID');
+        return failWithCompensation(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
       }
       const prevLeaseSnap = readExistingRegularUtf8(pluginFilePath, 'ERR_PORT_LEASE');
       if (!prevLeaseSnap || !prevLeaseSnap.ok) {
@@ -639,7 +639,7 @@ function createLoopbackPortAllocator({
       }
       if (typeof pluginId !== 'string' || !pluginId.trim()) return { ok: true, count: 0 };
       const cleanId = pluginId.trim();
-      if (!isValidPortPluginId(cleanId)) return { ok: false, count: 0, reason: 'ERR_INVALID_PLUGIN_ID' };
+      if (!isValidPortPluginId(cleanId)) return { ok: false, count: 0, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
       const releaseTs = nowFn();
       const removed = [];
       for (const [k, lease] of leasesByKey.entries()) {
@@ -680,13 +680,13 @@ function createLoopbackPortAllocator({
     }
     const cleanId = pluginBinding.pluginId.trim();
     if (cleanId.includes('..') || cleanId.includes('/') || cleanId.includes('\\') || cleanId === '__proto__' || cleanId === 'constructor' || cleanId === 'prototype') {
-      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: 'ERR_INVALID_PLUGIN_ID' });
+      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     if (pluginBinding.allowLoopback !== true) {
       return Object.freeze({ ok: false, ports: Object.freeze([]), reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' });
     }
     if (!isValidPortPluginId(cleanId)) {
-      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: 'ERR_INVALID_PLUGIN_ID' });
+      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const out = [];
     for (const lease of leasesByKey.values()) {

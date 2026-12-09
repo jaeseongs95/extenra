@@ -164,41 +164,51 @@ function validateAddonDescriptor(descriptor) {
 const EXTERNAL_DYNAMIC_DESCRIPTORS = new _WeakSet();
 
 function sanitizeExternalAddonDescriptor(descriptor) {
-  const meta = descriptor.pluginMeta || {};
+  const isDescObj = Boolean(descriptor && typeof descriptor === 'object');
+  const rawMeta = isDescObj && _ObjectHasOwn(descriptor, 'pluginMeta') ? descriptor.pluginMeta : null;
+  const meta = rawMeta && typeof rawMeta === 'object' ? rawMeta : {};
   const nextMeta = { ...meta, trustLevel: TRUST_LEVELS.RESTRICTED };
   delete nextMeta.configBridge;
   delete nextMeta.settingsBridge;
   delete nextMeta.secrets;
-  if (_ArrayIsArray(nextMeta.uiSlots)) {
+  const ownUiSlots = _ObjectHasOwn(nextMeta, 'uiSlots') ? nextMeta.uiSlots : null;
+  if (_ArrayIsArray(ownUiSlots)) {
     const filteredSlots = [];
-    for (let i = 0; i < nextMeta.uiSlots.length; i += 1) {
-      const s = nextMeta.uiSlots[i];
-      if (s && s.slot !== SLOT_KINDS.DOCUMENT_TRANSFORM) {
+    for (let i = 0; i < ownUiSlots.length; i += 1) {
+      if (!_ObjectHasOwn(ownUiSlots, i)) continue;
+      const s = ownUiSlots[i];
+      const slotKind = s && typeof s === 'object' && _ObjectHasOwn(s, 'slot') ? s.slot : null;
+      if (s && typeof s === 'object' && slotKind !== SLOT_KINDS.DOCUMENT_TRANSFORM) {
         pushOwnSafe(filteredSlots, { ...s, shadow: true });
       }
     }
     nextMeta.uiSlots = filteredSlots;
   }
-  if (nextMeta.permissions && typeof nextMeta.permissions === 'object') {
-    const nextPerms = { ...nextMeta.permissions };
+  const ownPermissions = _ObjectHasOwn(nextMeta, 'permissions') ? nextMeta.permissions : null;
+  if (ownPermissions && typeof ownPermissions === 'object') {
+    const nextPerms = { ...ownPermissions };
     delete nextPerms.configBridge;
     delete nextPerms.secrets;
-    if (nextPerms.dom && typeof nextPerms.dom === 'object') {
-      const nextDom = { ...nextPerms.dom };
+    const ownDom = _ObjectHasOwn(nextPerms, 'dom') ? nextPerms.dom : null;
+    if (ownDom && typeof ownDom === 'object') {
+      const nextDom = { ...ownDom };
       delete nextDom.documentTransform;
       nextPerms.dom = nextDom;
     }
-    if (nextPerms.net && typeof nextPerms.net === 'object') {
-      nextPerms.net = { ...nextPerms.net, localLoopback: [] };
+    const ownNet = _ObjectHasOwn(nextPerms, 'net') ? nextPerms.net : null;
+    if (ownNet && typeof ownNet === 'object') {
+      nextPerms.net = { ...ownNet, localLoopback: [] };
     }
     nextMeta.permissions = nextPerms;
   }
+  const rawSha = isDescObj && _ObjectHasOwn(descriptor, 'rendererSha256') ? descriptor.rendererSha256 : null;
+  const rawRun = isDescObj && _ObjectHasOwn(descriptor, 'run') ? descriptor.run : null;
   const sanitized = {
     pluginMeta: nextMeta,
     settingsSpec: null,
     initialSettingsSnapshot: null,
-    rendererSha256: typeof descriptor.rendererSha256 === 'string' ? descriptor.rendererSha256 : null,
-    run: descriptor.run,
+    rendererSha256: typeof rawSha === 'string' ? rawSha : null,
+    run: rawRun,
   };
   _WeakSetAdd(EXTERNAL_DYNAMIC_DESCRIPTORS, sanitized);
   return sanitized;
@@ -3436,11 +3446,12 @@ async function bootRemoteWebHost({
   const mountedPluginIds = new _Set();
 
   async function mountAddon(addon) {
-    const meta = addon && addon.pluginMeta;
-    if (!meta || typeof meta.pluginId !== 'string' || !meta.pluginId.trim()) {
+    const meta = addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'pluginMeta') ? addon.pluginMeta : null;
+    const rawPluginId = meta && typeof meta === 'object' && _ObjectHasOwn(meta, 'pluginId') ? meta.pluginId : null;
+    if (!meta || typeof rawPluginId !== 'string' || !rawPluginId.trim()) {
       return shadowThenableOnResolvedValue({ ok: false, status: 'rejected', pluginId: null, error: 'ERR_INVALID_ADDON_META' });
     }
-    const pluginId = meta.pluginId.trim();
+    const pluginId = rawPluginId.trim();
     if (_SetHas(mountedPluginIds, pluginId) || _SetHas(readMountedPlugins(docEl), pluginId)) {
       return shadowThenableOnResolvedValue({ ok: false, status: 'duplicate', pluginId, error: 'ERR_DUPLICATE_ADDON_ID' });
     }
@@ -3547,10 +3558,11 @@ async function bootRemoteWebHost({
     const runNonce = stageRes.runNonce;
     let reportedByKernel = false;
     try {
-      if (typeof addon.run !== 'function') {
+      const runFn = addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'run') ? addon.run : null;
+      if (typeof runFn !== 'function') {
         throw new Error('ERR_PACKED_ADDON_RUN_FN_REQUIRED');
       }
-      const execRes = await activeKernel.runStagedPlugin(runNonce, addon.run);
+      const execRes = await activeKernel.runStagedPlugin(runNonce, runFn);
       if (!execRes || execRes.ok !== true) {
         reportedByKernel = true;
         throw new Error((execRes && execRes.error) || 'ERR_PLUGIN_EXEC');

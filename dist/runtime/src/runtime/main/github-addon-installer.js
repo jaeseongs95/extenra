@@ -33,6 +33,7 @@ const {
   ACCESS_MODES,
   SLOT_KINDS,
   SLOT_SCOPES,
+  CORE_ERROR_CODES,
 } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
@@ -763,9 +764,20 @@ function acquirePluginSyncLock(
 ) {
   const resolvedParent = path.resolve(parentDir);
   const lockPath = path.join(resolvedParent, `.${baseName}${SYNC_LOCK_MARKER}`);
+  if (
+    isUnsafePlatformPath(resolvedParent) ||
+    isUnsafePlatformPath(lockPath) ||
+    hasUnsafeAncestorDirectory(resolvedParent, fsSync) ||
+    hasUnsafeAncestorDirectory(lockPath, fsSync)
+  ) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
   fsSync.mkdirSync(resolvedParent, { recursive: true });
+  if (hasUnsafeAncestorDirectory(lockPath, fsSync)) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
   const preStat = lstatWithFsSync(fsSync, lockPath);
-  if (preStat && (preStat.isSymbolicLink() || !preStat.isFile())) {
+  if (preStat && (preStat.isSymbolicLink() || !preStat.isFile() || (typeof preStat.nlink === 'number' && preStat.nlink > 1))) {
     throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   }
   const token = crypto.randomBytes(8).toString('hex');
@@ -2316,7 +2328,7 @@ async function installAddonFromGitHub({
       const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
       const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
       if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
-        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId };
+        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
       }
 
       for (let i = 0; i < lockedEntries.length; i += 1) {

@@ -92,7 +92,13 @@ const _CryptoGetRandomValues =
     ? Function.prototype.bind.call(_GlobalCrypto.getRandomValues, _GlobalCrypto)
     : null;
 
-const FORBIDDEN_CLONE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_CLONE_KEYS = (() => {
+  const s = new _Set();
+  _SetAdd(s, '__proto__');
+  _SetAdd(s, 'constructor');
+  _SetAdd(s, 'prototype');
+  return s;
+})();
 const UI_GRID_MERGE_STYLE_ATTR = 'data-addon-host-ui-grid-merge';
 const UNSAFE_GRID_MERGE_SELECTOR_RE = /[{};@\r\n\\]|\/\*|\*\/|<\/style/i;
 
@@ -694,14 +700,16 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof supportsRefresh === 'boolean') {
           defineSafeOwnProp(scopeSpec, 'supportsRefresh', supportsRefresh);
         }
-        if (typeof s.supportsBackups === 'boolean') {
-          defineSafeOwnProp(scopeSpec, 'supportsBackups', s.supportsBackups);
+        const supportsBackups = _ObjectHasOwn(s, 'supportsBackups') ? s.supportsBackups : null;
+        if (typeof supportsBackups === 'boolean') {
+          defineSafeOwnProp(scopeSpec, 'supportsBackups', supportsBackups);
         }
-        if (_ArrayIsArray(s.actions)) {
-          defineSafeOwnProp(scopeSpec, 'actions', deepFreezeClone(s.actions));
+        const rawActions = _ObjectHasOwn(s, 'actions') ? s.actions : null;
+        if (_ArrayIsArray(rawActions)) {
+          defineSafeOwnProp(scopeSpec, 'actions', deepFreezeClone(rawActions));
         }
         const frozenEntry = _ObjectFreeze(scopeSpec);
-        _MapSet(scopeMap, s.scopeId, frozenEntry);
+        _MapSet(scopeMap, scopeId, frozenEntry);
         pushSafeOwn(declaredConfigScopes, frozenEntry);
       }
     }
@@ -1407,8 +1415,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       storageV3.hydrateBucket(ownPluginId, initialStorageSnapshot, storageNs);
     }
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
+    const stagedPluginId =
+      pluginMeta && typeof pluginMeta === 'object' && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
     const runNonce = generateRunNonce();
-    _MapSet(stagedHandles, runNonce, { pluginId: pluginMeta.pluginId, handle });
+    _MapSet(stagedHandles, runNonce, { pluginId: stagedPluginId, handle });
     return shadowThenableOnResolvedValue({ ok: true, runNonce });
   }
 

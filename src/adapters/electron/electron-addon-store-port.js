@@ -1,11 +1,12 @@
 'use strict';
 
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+
 /**
  * Electron implementation of `AddonStorePort` (ISP / DIP / SRP).
  *
  * - Owns manifest directory planning, locked atomic registration/unregistration,
  *   and duplicate non-canonical manifest cleanup with strict ADDONS_DIR confinement.
- * - Default `strictTrustPolicy = true`.
  * - ZERO host loader / runtime file rewrites during register/unregister:
  *   `HostLifecyclePort` is the single writer of `LOADER_SCRIPT_PATH` & `RUNTIME_DIR`.
  * - Strictly decoupled from archive patching and AST parsing.
@@ -167,7 +168,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
 
         const targetPath = path.join(paths.ADDONS_DIR, `${manifest.pluginId}.json`);
         if (!isDirectChildOfDir(paths.ADDONS_DIR, targetPath)) {
-          return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+          return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
         }
         for (const entry of existingEntries) {
           if (
@@ -198,11 +199,11 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       const { paths } = ctx;
       const idCheck = validatePluginId(pluginId);
       if (!idCheck.ok) {
-        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', detail: idCheck.reason };
+        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, detail: idCheck.reason };
       }
       const targetPath = path.join(paths.ADDONS_DIR, `${pluginId}.json`);
       if (!isDirectChildOfDir(paths.ADDONS_DIR, targetPath)) {
-        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
       }
 
       const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
@@ -245,7 +246,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       {
         ref = null,
         hostVersion = pkg.version,
-        strictTrustPolicy = true,
         trustedSourcesPath = null,
         trustedSourcesPolicy = null,
         httpsModule = null,

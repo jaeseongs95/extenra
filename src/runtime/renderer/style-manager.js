@@ -13,7 +13,7 @@
  *   bypass CSS validation, owner scoping, or ShadowRoot routing.
  */
 
-const { TRUST_LEVELS, STYLE_SCOPES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, STYLE_SCOPES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 
 const _FunctionCall = Function.prototype.call;
 const _Error = Error;
@@ -1071,19 +1071,27 @@ function createStyleManager(doc) {
   }
 
   function injectStyle(pluginMeta, styleId, cssText, opts) {
-    const pluginId = pluginMeta.pluginId;
+    const isMetaObj = Boolean(pluginMeta && typeof pluginMeta === 'object');
+    const pluginId = isMetaObj && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : null;
+    if (!pluginId || typeof pluginId !== 'string') {
+      throw new _Error(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
+    }
     if (!styleId || typeof styleId !== 'string') {
       throw new _Error('ERR_INVALID_STYLE_ID');
     }
+    const trustLevel = isMetaObj && _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : TRUST_LEVELS.RESTRICTED;
+    const hasDocTransform = Boolean(
+      isMetaObj && _ObjectHasOwn(pluginMeta, 'hasDocumentTransformSlot') && pluginMeta.hasDocumentTransformSlot
+    );
     const defaultScope =
-      pluginMeta.trustLevel === TRUST_LEVELS.TRUSTED && pluginMeta.hasDocumentTransformSlot
+      trustLevel === TRUST_LEVELS.TRUSTED && hasDocTransform
         ? STYLE_SCOPES.GLOBAL
         : STYLE_SCOPES.OWNER;
     const ownScope = opts && _ObjectHasOwn(opts, 'scope') && opts.scope ? _String(opts.scope) : defaultScope;
     if (ownScope !== STYLE_SCOPES.OWNER && ownScope !== STYLE_SCOPES.GLOBAL) {
       throw new _Error(`ERR_INVALID_STYLE_SCOPE:${ownScope}`);
     }
-    if (ownScope === STYLE_SCOPES.GLOBAL && pluginMeta.trustLevel !== TRUST_LEVELS.TRUSTED) {
+    if (ownScope === STYLE_SCOPES.GLOBAL && trustLevel !== TRUST_LEVELS.TRUSTED) {
       throw new _Error('ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN');
     }
 

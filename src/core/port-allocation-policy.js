@@ -1,5 +1,7 @@
 'use strict';
 
+const { CORE_ERROR_CODES } = require('./domain-enums');
+
 /**
  * Pure vendor- & runtime-neutral Loopback Port Allocation Policy Engine (v3.9.0 — SOLID #0).
  *
@@ -138,13 +140,13 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
   }
   if (pluginId.includes('..') || pluginId.includes('/') || pluginId.includes('\\') || FORBIDDEN_TARGET_NAMES.has(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginBinding.allowLoopback !== true) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' };
   }
   if (!isValidPortPluginId(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (!isValidPortTargetName(targetName)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_INVALID' };

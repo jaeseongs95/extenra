@@ -1,5 +1,7 @@
 'use strict';
 
+const CORE_ERROR_CODES = typeof require === 'function' ? require('./domain-enums').CORE_ERROR_CODES : Object.freeze({ INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' });
+
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).
  *
@@ -119,7 +121,7 @@ function validateServiceName(pluginId, serviceName, opts) {
   // Read only own property to ignore inherited prototype values.
   const allowWellKnownHostServices = !!getOwn(opts, 'allowWellKnownHostServices');
   if (typeof pluginId !== 'string' || !pluginId) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.') || _RegExpExec(WINDOWS_DOS_DEVICE_RE, pluginId) !== null) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
@@ -130,7 +132,7 @@ function validateServiceName(pluginId, serviceName, opts) {
     _StringEndsWith(pluginId, '.') ||
     _SetHas(FORBIDDEN_KEYS, pluginId)
   ) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (typeof serviceName !== 'string' || _RegExpExec(SERVICE_NAME_RE, serviceName) === null) {
     return { ok: false, reason: 'ERR_INVALID_SERVICE_NAME' };

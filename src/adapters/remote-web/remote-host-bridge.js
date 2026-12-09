@@ -532,7 +532,7 @@ function createRemoteHostBridge({
 
   function addUserAllowedHttpsHost(pluginId, rawHostOrUrl) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', hosts: [] };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, hosts: [] };
     }
     const check = parseUserAllowedHttpsHostInput(rawHostOrUrl);
     if (!check.ok) {
@@ -556,7 +556,7 @@ function createRemoteHostBridge({
 
   function removeUserAllowedHttpsHost(pluginId, rawHost) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', hosts: [] };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, hosts: [] };
     }
     const norm = normalizeHostName(rawHost);
     const mapObj = loadAllUserAllowedHttpsHostsMap();
@@ -583,10 +583,13 @@ function createRemoteHostBridge({
       return false;
     }
     const existing = _MapGet(allowedSettings, pluginId);
-    const hasExplicitReject = spec && typeof spec === 'object' && _ObjectHasOwn(spec, 'rejectSecrets') && typeof spec.rejectSecrets === 'boolean';
+    const isSpecObj = Boolean(spec && typeof spec === 'object');
+    const rawMaxBytes = isSpecObj && _ObjectHasOwn(spec, 'maxBytes') ? spec.maxBytes : undefined;
+    const rawRevision = isSpecObj && _ObjectHasOwn(spec, 'revision') ? spec.revision : undefined;
+    const hasExplicitReject = isSpecObj && _ObjectHasOwn(spec, 'rejectSecrets') && typeof spec.rejectSecrets === 'boolean';
     _MapSet(allowedSettings, pluginId, {
-      maxBytes: clampMaxBytes(spec && spec.maxBytes),
-      revision: existing ? existing.revision : _NumberIsInteger(spec && spec.revision) ? spec.revision : 0,
+      maxBytes: clampMaxBytes(rawMaxBytes),
+      revision: existing ? existing.revision : _NumberIsInteger(rawRevision) ? rawRevision : 0,
       rejectSecrets: hasExplicitReject ? spec.rejectSecrets : existing ? existing.rejectSecrets : true,
     });
     return true;
@@ -716,7 +719,7 @@ function createRemoteHostBridge({
 
   function saveSettings(pluginId, rawJson) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID', snapshot: null }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, snapshot: null }));
     }
     const binding = _MapGet(allowedSettings, pluginId);
     if (!binding) {
@@ -1071,7 +1074,7 @@ function createRemoteHostBridge({
 
   function secretsSet(pluginId, rawKey, rawValue) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
     if (!binding) {
@@ -1108,7 +1111,7 @@ function createRemoteHostBridge({
 
   function secretsHas(pluginId, rawKey) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
     if (!binding) {
@@ -1134,7 +1137,7 @@ function createRemoteHostBridge({
 
   function secretsGet(pluginId, rawKey) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, value: undefined, reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, value: undefined, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
     if (!binding) {
@@ -1162,7 +1165,7 @@ function createRemoteHostBridge({
 
   function secretsDelete(pluginId, rawKey) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, deleted: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, deleted: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
     if (!binding) {
@@ -1182,7 +1185,7 @@ function createRemoteHostBridge({
 
   function secretsList(pluginId) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, keys: [], reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, keys: [], reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedSecrets, pluginId);
     if (!binding) {
@@ -1357,7 +1360,7 @@ function createRemoteHostBridge({
 
   function netFetch(pluginId, rawUrl, init = {}) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedNet, pluginId);
     if (!binding) {
@@ -1598,7 +1601,7 @@ function createRemoteHostBridge({
 
   function resolveNetPort(pluginId, target) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, target: String(target || ''), reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, target: String(target || ''), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedNet, pluginId);
     const cleanTarget = typeof target === 'string' ? target.trim() : '';
@@ -1622,7 +1625,7 @@ function createRemoteHostBridge({
 
   function listNetPorts(pluginId) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, ports: [], reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, ports: [], reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedNet, pluginId);
     if (!binding || !_ArrayIsArray(binding.localLoopback) || binding.localLoopback.length === 0) {
@@ -1650,7 +1653,7 @@ function createRemoteHostBridge({
 
   function readPluginStorage(pluginId) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     try {
       const raw = store.getItem(pluginStorageKey(pluginId));
@@ -1700,7 +1703,7 @@ function createRemoteHostBridge({
 
   function writePluginStorage(pluginId, rawJson) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_INVALID_PLUGIN_ID' }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     if (typeof rawJson !== 'string' || utf8ByteLength(rawJson) > MAX_SETTINGS_BYTES) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' }));

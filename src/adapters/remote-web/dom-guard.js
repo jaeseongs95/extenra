@@ -37,7 +37,8 @@ const FORBIDDEN_TAG_MAP = _ObjectFreeze(
 const URL_ATTR_MAP = _ObjectFreeze(
   (() => {
     const m = _ObjectCreate(null);
-    for (const a of ['href', 'src', 'xlink:href', 'formaction', 'action']) m[a] = true;
+    const attrs = ['href', 'src', 'xlink:href', 'formaction', 'action'];
+    for (let i = 0; i < attrs.length; i += 1) m[attrs[i]] = true;
     return m;
   })()
 );
@@ -241,7 +242,9 @@ const domGuardExports = {
 _ObjectDefineProperty(domGuardExports, 'FORBIDDEN_TAGS', {
   enumerable: true,
   get() {
-    return new _Set(FORBIDDEN_TAG_LIST);
+    const s = new _Set();
+    for (let i = 0; i < FORBIDDEN_TAG_LIST.length; i += 1) s.add(FORBIDDEN_TAG_LIST[i]);
+    return s;
   },
 });
 

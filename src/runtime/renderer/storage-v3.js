@@ -45,7 +45,13 @@ const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
-const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_KEYS = (() => {
+  const s = new _Set();
+  _SetAdd(s, '__proto__');
+  _SetAdd(s, 'constructor');
+  _SetAdd(s, 'prototype');
+  return s;
+})();
 
 function defineSafeDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
