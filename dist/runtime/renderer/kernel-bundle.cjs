@@ -22358,7 +22358,7 @@ const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   hardenReturnedPromise,
@@ -23206,7 +23206,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           shadowThenableOnResolvedValue({
             ok: false,
             scopeId,
-            status: 'error',
+            status: CONFIG_SNAPSHOT_STATUSES.ERROR,
             data: null,
             rawText: null,
             sha256: null,

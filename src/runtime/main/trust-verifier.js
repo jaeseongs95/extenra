@@ -25,7 +25,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -92,17 +92,17 @@ function loadTrustPolicyFile(trustPolicyPath) {
       encoding: 'utf8',
     });
     if (!readRes.ok) {
-      if (readRes.kind === 'ENOENT') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
         return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
       }
-      if (readRes.kind === 'TOO_LARGE') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
         return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 1, approved: {} } };
       }
       if (
-        readRes.kind === 'SYMLINK' ||
-        readRes.kind === 'HARDLINK' ||
-        readRes.kind === 'NOT_REGULAR' ||
-        readRes.kind === 'UNSAFE_PATH'
+        readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+        readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+        readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+        readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
       ) {
         return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
       }
@@ -196,7 +196,7 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
         }
         const readRes = readFileBoundedNoFollowSync(realFull, { maxBytes: remainingBudget });
         if (!readRes.ok) {
-          if (readRes.kind === 'TOO_LARGE') {
+          if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
             throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
           }
           throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
@@ -329,17 +329,17 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
   let buf;
   const readRes = readFileBoundedNoFollowSync(scriptPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
   if (!readRes.ok) {
-    if (readRes.kind === 'ENOENT') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: 'ENOENT' };
     }
-    if (readRes.kind === 'TOO_LARGE') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
       return { ok: false, reason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED' };
     }
     if (
-      readRes.kind === 'SYMLINK' ||
-      readRes.kind === 'HARDLINK' ||
-      readRes.kind === 'NOT_REGULAR' ||
-      readRes.kind === 'UNSAFE_PATH'
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
     ) {
       return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
     }
@@ -347,7 +347,7 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
     return {
       ok: false,
       reason: 'ERR_RENDERER_SCRIPT_READ_FAILED',
-      error: readErr && readErr.message ? readErr.message : String(readRes.kind || 'READ_FAILED'),
+      error: readErr && readErr.message ? readErr.message : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED),
     };
   }
   buf = readRes.buffer;

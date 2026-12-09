@@ -1,4 +1,5 @@
 'use strict';
+const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 /**
  * Zero-dependency Ephemeral LAN QR Userscript Delivery Server (v2.7.0 — SOLID #0).
@@ -376,12 +377,12 @@ function startRemoteLanServer({
         if (!readRes.ok || !readRes.stat || readRes.stat.size <= 0) {
           setSecurityHeaders(res, 'text/plain; charset=utf-8');
           const notFound =
-            readRes.kind === 'ENOENT' ||
-            readRes.kind === 'SYMLINK' ||
-            readRes.kind === 'HARDLINK' ||
-            readRes.kind === 'NOT_REGULAR' ||
-            readRes.kind === 'TOO_LARGE' ||
-            readRes.kind === 'UNSAFE_PATH' ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
             (readRes.stat && readRes.stat.size <= 0);
           res.statusCode = notFound ? 404 : 500;
           res.end(notFound ? 'Not Found\n' : 'Internal Server Error\n');

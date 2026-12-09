@@ -21,7 +21,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { assertValidHostProfile } = require('../../core/host-profile-port');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
-const { TRUST_LEVELS, CAPABILITIES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { createNodeFileSystemPort } = require('../node-fs-port');
 const { isPluginEnabledInConfig } = require('../electron/config-reader');
 const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
@@ -285,9 +285,9 @@ function collectRemoteWebAddons({
       const snap = readSettingsFileSnapshot(effectiveSettingsDir, settingsSpec, {
         reservedFilePaths: [effectiveTrustPath, effectiveConfigPath].filter(Boolean),
       });
-      if (snap && snap.status === 'ok' && snap.data && typeof snap.data === 'object') {
+      if (snap && snap.status === CONFIG_SNAPSHOT_STATUSES.OK && snap.data && typeof snap.data === 'object') {
         initialSettingsSnapshot = {
-          status: 'ok',
+          status: CONFIG_SNAPSHOT_STATUSES.OK,
           data: snap.data,
           sha256: snap.sha256 || null,
           reason: null,

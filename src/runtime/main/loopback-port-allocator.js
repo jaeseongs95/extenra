@@ -34,7 +34,7 @@ const {
   sanitizePublicLeaseView,
 } = require('../../core/port-allocation-policy');
 const { evaluateTrustDecision } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 const { readVerifiedRendererScript, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
@@ -305,15 +305,15 @@ function createLoopbackPortAllocator({
     if (readRes.ok) {
       return { ok: true, exists: true, raw: readRes.text, reason: null };
     }
-    if (readRes.kind === 'ENOENT') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return { ok: true, exists: false, raw: null, reason: null };
     }
     if (
-      readRes.kind === 'SYMLINK' ||
-      readRes.kind === 'HARDLINK' ||
-      readRes.kind === 'NOT_REGULAR' ||
-      readRes.kind === 'UNSAFE_PATH' ||
-      readRes.kind === 'TOO_LARGE'
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE
     ) {
       return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
     }

@@ -332,3 +332,102 @@ test('dead strictTrustPolicy param is removed from update-manager and electron-a
   const storeSrc = fs.readFileSync(path.join(__dirname, '../../src/adapters/electron/electron-addon-store-port.js'), 'utf8');
   assert.equal(storeSrc.includes('strictTrustPolicy'), false);
 });
+
+test('js-sink-analyzer blocks Reflect.get serviceWorker, dynamic dangerous URI prefixes, and deep/branch/defineProperty fold overflows', () => {
+  const cases = [
+    ["Reflect.get(navigator, 'serviceWorker').register('/sw.js')", 'Reflect.get(navigator, serviceWorker).register'],
+    ["const x = getParam(); location.assign('javascript:' + x)", 'dynamic binary dangerous URI prefix'],
+    ['const x = getParam(); location.href = `javascript:${x}`', 'dynamic template dangerous URI prefix'],
+    ['const x = getParam(); el.setAttribute("href", `data:text/html,${x}`)', 'dynamic template data:text/html URI prefix'],
+    [
+      'const k = ' + Array.from({ length: 28 }, (_, i) => `c${i} ? 'k${i}' : `).join('') + "'innerHTML'; el[k] = x;",
+      '30-branch ternary candidate overflow fail-closed',
+    ],
+    [
+      'const o = {a:{b:{c:{d:{e:{f:{g:{h:{i:{j:{k:{l:"innerHTML"}}}}}}}}}}}}; el[o.a.b.c.d.e.f.g.h.i.j.k.l] = x;',
+      '12-level nested object depth overflow fail-closed',
+    ],
+    [
+      'const f1=()=>"innerHTML",f2=()=>f1(),f3=()=>f2(),f4=()=>f3(),f5=()=>f4(),f6=()=>f5(),f7=()=>f6(),f8=()=>f7(),f9=()=>f8(),f10=()=>f9(),f11=()=>f10(),f12=()=>f11(); el[f12()] = x;',
+      '12-level chained user-function depth overflow fail-closed',
+    ],
+    ['const o = {}; Object.defineProperty(o, "k", { get() { return "innerHTML"; } }); el[o.k] = x;', 'Object.defineProperty getter tracking'],
+    ['const o = {}; Object.defineProperties(o, { k: { get() { return "innerHTML"; } } }); el[o.k] = x;', 'Object.defineProperties getter tracking'],
+  ];
+  for (const [code, label] of cases) {
+    const { ok, violations } = analyzeEstreeProgram(acorn.parse(code, { ecmaVersion: 2024, sourceType: "module" }));
+    assert.equal(ok, false, `Expected ok=false for ${label}`);
+    assert.ok(violations.length > 0, `Expected violation for ${label}`);
+  }
+});
+
+test('github-addon-installer lock honors injected fsSync for ancestor symlink checks on acquire and release', () => {
+  const tmp = makeTempDir('extenra-sync-lock-inject-');
+  try {
+    const sub = path.join(tmp, 'virtual-link', 'plugins');
+    let lstatCalls = 0;
+    const fakeFs = {
+      ...fs,
+      lstatSync(p, opts) {
+        lstatCalls += 1;
+        if (path.resolve(String(p)) === path.resolve(path.join(tmp, 'virtual-link'))) {
+          return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false, nlink: 1, ino: 1 };
+        }
+        return fs.lstatSync(p, opts);
+      },
+    };
+    assert.throws(
+      () => acquirePluginSyncLock(sub, 'demo-plugin', { fsSync: fakeFs }),
+      /ERR_SYMLINK_NOT_ALLOWED/,
+      'acquirePluginSyncLock must pass { fsImpl: fsSync } to hasUnsafeAncestorDirectory'
+    );
+    assert.ok(lstatCalls > 0, 'injected fsSync.lstatSync must be invoked during acquire');
+
+    const realDir = path.join(tmp, 'real-dir');
+    fs.mkdirSync(realDir, { recursive: true });
+    const handle = acquirePluginSyncLock(realDir, 'demo-plugin');
+    let unlinkCalled = false;
+    const releaseFakeFs = {
+      ...fs,
+      lstatSync(p, opts) {
+        if (path.resolve(String(p)) === path.resolve(realDir)) {
+          return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false, nlink: 1, ino: 1 };
+        }
+        return fs.lstatSync(p, opts);
+      },
+      unlinkSync() {
+        unlinkCalled = true;
+      },
+    };
+    releasePluginSyncLock(handle, { fsSync: releaseFakeFs });
+    assert.equal(unlinkCalled, false, 'releasePluginSyncLock must abort before unlink when ancestor directory becomes symlink');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('asar-patcher isRegularDirNoFollow rejects ancestor symlinks during rollback unpacked directory handling', () => {
+  const tmp = makeTempDir('extenra-asar-unpacked-sym-');
+  try {
+    const realRoot = path.join(tmp, 'real-root');
+    const symRoot = path.join(tmp, 'sym-root');
+    fs.mkdirSync(path.join(realRoot, 'app.asar.unpacked'), { recursive: true });
+    fs.mkdirSync(path.join(realRoot, 'app.asar.unpacked.extenra.bak'), { recursive: true });
+    fs.writeFileSync(path.join(realRoot, 'app.asar'), Buffer.from('current-asar'));
+    fs.writeFileSync(path.join(realRoot, 'app.asar.extenra.bak'), Buffer.from('backup-asar'));
+    fs.symlinkSync(realRoot, symRoot, 'dir');
+
+    const res = rollbackAsarAddonHost(
+      {
+        ASAR_PATH: path.join(symRoot, 'app.asar'),
+        ASAR_LOCK_PATH: path.join(tmp, 'asar.lock'),
+        ADDONS_DIR: path.join(tmp, 'addons'),
+        ADDONS_LOCK_PATH: path.join(tmp, 'addons.lock'),
+      },
+      antigravityProfile
+    );
+    assert.equal(res.status, 'ERR_ASAR_SYMLINK_FORBIDDEN');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

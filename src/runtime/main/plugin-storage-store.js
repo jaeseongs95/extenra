@@ -1,6 +1,6 @@
 'use strict';
 
-const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 /**
  * Host-Owned Durable Plugin KV Storage Store (`HOST_DATA_DIR/plugin-storage/<pluginId>.json`) — v3.4.0.
@@ -180,19 +180,19 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
       fsImpl,
     });
     if (!readRes.ok) {
-      if (readRes.kind === 'ENOENT') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
         return { ok: true, data: {}, reason: null };
       }
-      if (readRes.kind === 'SYMLINK') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
         return { ok: false, data: null, reason: 'ERR_STORAGE_SYMLINK_FORBIDDEN' };
       }
-      if (readRes.kind === 'HARDLINK') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
         return { ok: false, data: null, reason: 'ERR_STORAGE_HARDLINK_FORBIDDEN' };
       }
-      if (readRes.kind === 'NOT_REGULAR') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
         return { ok: false, data: null, reason: 'ERR_STORAGE_NOT_REGULAR_FILE' };
       }
-      if (readRes.kind === 'TOO_LARGE') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
         return { ok: false, data: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
       }
       return { ok: false, data: null, reason: 'ERR_STORAGE_READ_FAILED' };

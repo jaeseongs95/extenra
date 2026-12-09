@@ -1,4 +1,5 @@
 'use strict';
+const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 /**
  * FileSystem implementation of `TrustPolicyPort` (`${HOST_DATA_DIR}/trust-policy.json`).
@@ -201,7 +202,7 @@ function createElectronTrustPolicyPort() {
         });
         if (!rendererRead.ok) {
           const reason =
-            rendererRead.kind === 'ENOENT' ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
+            rendererRead.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
           return { ok: false, reason, pluginId };
         }
         rendererSha256 = sha256Hex(rendererRead.buffer);

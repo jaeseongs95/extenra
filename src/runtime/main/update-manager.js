@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const {UPDATE_CHANNELS, TRUST_LEVELS, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { UPDATE_CHANNELS, TRUST_LEVELS, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -78,15 +78,15 @@ function readSafeJsonStore(filePath, emptyFactory) {
     encoding: 'utf8',
   });
   if (!readRes.ok) {
-    if (readRes.kind === 'ENOENT') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return { ok: true, missing: true, data: emptyFactory() };
     }
     if (
-      readRes.kind === 'SYMLINK' ||
-      readRes.kind === 'HARDLINK' ||
-      readRes.kind === 'NOT_REGULAR' ||
-      readRes.kind === 'TOO_LARGE' ||
-      readRes.kind === 'UNSAFE_PATH'
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
     ) {
       return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
     }
@@ -94,7 +94,7 @@ function readSafeJsonStore(filePath, emptyFactory) {
     return {
       ok: false,
       reason: 'ERR_STORE_READ_FAILED',
-      error: readErr && readErr.message ? readErr.message : String(readRes.kind || 'READ_FAILED'),
+      error: readErr && readErr.message ? readErr.message : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED),
       data: emptyFactory(),
     };
   }

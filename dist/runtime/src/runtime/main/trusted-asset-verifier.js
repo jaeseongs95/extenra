@@ -27,7 +27,7 @@ const {
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { ASSET_VERIFICATION_TIERS } = require('../../core/domain-enums');
+const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
 const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
@@ -321,7 +321,7 @@ function loadTrustedSourcesPolicy(policyPath) {
     encoding: 'utf8',
   });
   if (!readRes.ok) {
-    if (readRes.kind === 'ENOENT') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return {
         ok: true,
         missing: true,
@@ -331,7 +331,7 @@ function loadTrustedSourcesPolicy(policyPath) {
         policy: createDefaultTrustedSourcesPolicy(),
       };
     }
-    if (readRes.kind === 'TOO_LARGE') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
       return {
         ok: false,
         missing: false,
@@ -342,10 +342,10 @@ function loadTrustedSourcesPolicy(policyPath) {
       };
     }
     if (
-      readRes.kind === 'SYMLINK' ||
-      readRes.kind === 'HARDLINK' ||
-      readRes.kind === 'NOT_REGULAR' ||
-      readRes.kind === 'UNSAFE_PATH'
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
     ) {
       return {
         ok: false,
@@ -362,7 +362,7 @@ function loadTrustedSourcesPolicy(policyPath) {
       missing: false,
       path: policyPath,
       reason: 'ERR_TRUSTED_SOURCES_READ_FAILED',
-      error: readErr && readErr.message ? readErr.message : String(readRes.kind || 'READ_FAILED'),
+      error: readErr && readErr.message ? readErr.message : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED),
       policy: null,
     };
   }

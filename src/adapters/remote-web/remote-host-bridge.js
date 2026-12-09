@@ -45,7 +45,7 @@ const {
   findPlaintextSecretInObject,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { redactSensitiveText } = require('../../core/text-redactor');
 const {
   _Promise,
@@ -602,7 +602,7 @@ function createRemoteHostBridge({
       try {
         const remoteRes = await remoteTransport.readSettings(pluginId);
         if (remoteRes && remoteRes.ok === true && remoteRes.snapshot && typeof remoteRes.snapshot === 'object') {
-          if (remoteRes.snapshot.status === 'ok' && remoteRes.snapshot.data) {
+          if (remoteRes.snapshot.status === CONFIG_SNAPSHOT_STATUSES.OK && remoteRes.snapshot.data) {
             if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(remoteRes.snapshot.data).found) {
               recordErrorInternal(pluginId, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
               return null;
@@ -640,7 +640,7 @@ function createRemoteHostBridge({
         binding.revision = rev;
       }
       return {
-        status: 'ok',
+        status: CONFIG_SNAPSHOT_STATUSES.OK,
         data: rec.data,
         sha256: typeof rec.sha256 === 'string' ? rec.sha256 : deterministicHexDigest(_JsonStringify(toNullProtoJsonSafe(rec.data))),
         reason: null,
@@ -786,7 +786,7 @@ function createRemoteHostBridge({
 
     binding.revision += 1;
     const snapshot = {
-      status: 'ok',
+      status: CONFIG_SNAPSHOT_STATUSES.OK,
       data: parsed.data,
       sha256: deterministicHexDigest(canonical),
       reason: null,
@@ -838,7 +838,7 @@ function createRemoteHostBridge({
           return makeBridgeFailure({
             ok: false,
             scopeId: String(scopeId || ''),
-            status: 'error',
+            status: CONFIG_SNAPSHOT_STATUSES.ERROR,
             data: null,
             rawText: null,
             sha256: null,
@@ -854,7 +854,7 @@ function createRemoteHostBridge({
       return makeResolvedPromise({
         ok: true,
         scopeId: String(scopeId || ''),
-        status: 'ok',
+        status: CONFIG_SNAPSHOT_STATUSES.OK,
         data: snap.data !== undefined ? snap.data : null,
         rawText: typeof snap.rawText === 'string' ? snap.rawText : null,
         sha256: typeof snap.sha256 === 'string' ? snap.sha256 : null,

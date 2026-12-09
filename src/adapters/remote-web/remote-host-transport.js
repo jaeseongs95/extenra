@@ -1,4 +1,5 @@
 'use strict';
+const { CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 
 /**
  * Browser-side Authenticated Remote Host Bridge Transport (v3.1.0 — SOLID #0).
@@ -1130,7 +1131,7 @@ function createRemoteHostTransport(rawOpts) {
       return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
-        status: 'error',
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         rawText: null,
         sha256: null,

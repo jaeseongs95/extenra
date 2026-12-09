@@ -1,4 +1,5 @@
 'use strict';
+const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 /**
  * Electron ASAR Single-Owner Patcher, Integrity Verifier, Upgrader,
@@ -62,6 +63,7 @@ function isRegularFileNoFollow(filePath) {
 function isRegularDirNoFollow(dirPath) {
   if (!dirPath || typeof dirPath !== 'string') return false;
   try {
+    if (hasUnsafeAncestorDirectory(dirPath)) return false;
     const st = lstatSafeNoFollow(dirPath);
     return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
   } catch (_err) {
@@ -137,7 +139,7 @@ function readBackupIndex(backupsDir) {
   }
   try {
     const readRes = readFileBoundedNoFollowSync(idxPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
-    if (!readRes.ok || typeof readRes.text !== 'string') throw new Error(`ERR_BACKUP_INDEX_${readRes.kind || 'READ_FAILED'}`);
+    if (!readRes.ok || typeof readRes.text !== 'string') throw new Error(`ERR_BACKUP_INDEX_${readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED}`);
     const parsed = JSON.parse(readRes.text);
     return {
       schemaVersion: 1,

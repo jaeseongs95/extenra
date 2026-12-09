@@ -22,7 +22,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSemver, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { ASSET_VERIFICATION_TIERS } = require('../../core/domain-enums');
+const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const { sha256Hex } = require('./trust-verifier');
@@ -238,7 +238,7 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   const manifestPath = path.join(realRuntimeDir, 'build-manifest.json');
   const manifestRead = readFileBoundedNoFollowSync(manifestPath, { maxBytes: 512 * 1024, encoding: 'utf8' });
   if (!manifestRead.ok || typeof manifestRead.text !== 'string') {
-    if (manifestRead.kind === 'SYMLINK') {
+    if (manifestRead.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
       return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
     }
     return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_MISSING' };
@@ -668,7 +668,7 @@ async function applyHostUpdate({
       } catch (_pkgErr) {
         return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
       }
-    } else if (pkgRead.kind !== 'ENOENT') {
+    } else if (pkgRead.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
     }
 
@@ -736,7 +736,7 @@ async function applyHostUpdate({
 
     const loaderRead = readFileBoundedNoFollowSync(effectiveLoaderPath, { maxBytes: 512 * 1024, encoding: 'utf8' });
     if (!loaderRead.ok || typeof loaderRead.text !== 'string') {
-      return { ok: false, reason: loaderRead.kind === 'SYMLINK' ? 'ERR_SYMLINK_NOT_ALLOWED' : 'ERR_LOADER_SCRIPT_UNREADABLE' };
+      return { ok: false, reason: loaderRead.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ? 'ERR_SYMLINK_NOT_ALLOWED' : 'ERR_LOADER_SCRIPT_UNREADABLE' };
     }
     prevLoaderContent = loaderRead.text;
     const patchRes = patchLoaderShimVersionAndRuntime(prevLoaderContent, {

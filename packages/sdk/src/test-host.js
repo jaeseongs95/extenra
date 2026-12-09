@@ -1,6 +1,7 @@
 'use strict';
 
 const TEST_HOST_TRUST_LEVELS = Object.freeze({ RESTRICTED: 'restricted', TRUSTED: 'trusted' });
+const TEST_HOST_CONFIG_SNAPSHOT_STATUSES = Object.freeze({ OK: 'ok', MISSING: 'missing', CORRUPT: 'corrupt', ERROR: 'error' });
 const TEST_HOST_ACCESS_MODES = Object.freeze({ READ_ONLY: 'ro', READ_WRITE: 'rw' });
 const TEST_HOST_THEME_MODES = Object.freeze({ DARK: 'dark', LIGHT: 'light' });
 
@@ -591,7 +592,7 @@ function createTestHost({
           diagnostic: normalizeHostDiagnostic({ code: TEST_HOST_ERROR.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN }),
         });
       }
-      const snapshot = { status: 'ok', data: parsed };
+      const snapshot = { status: TEST_HOST_CONFIG_SNAPSHOT_STATUSES.OK, data: parsed };
       settingsStore.set(pid, snapshot);
       kernel.pushPluginSettings(pid, snapshot, hostToken);
       return Promise.resolve({ ok: true, snapshot });
@@ -605,13 +606,13 @@ function createTestHost({
           withTestDiagnostic({
             ok: false,
             scopeId,
-            status: 'missing',
+            status: TEST_HOST_CONFIG_SNAPSHOT_STATUSES.MISSING,
             data: null,
             reason: TEST_HOST_ERROR.CONFIG_SCOPE_NOT_FOUND,
           })
         );
       }
-      return Promise.resolve({ ok: true, scopeId, status: 'ok', data: rec.data, sha256: rec.sha256 || 'mock-sha' });
+      return Promise.resolve({ ok: true, scopeId, status: TEST_HOST_CONFIG_SNAPSHOT_STATUSES.OK, data: rec.data, sha256: rec.sha256 || 'mock-sha' });
     },
     writeConfigScope: async (pid, scopeId, rawJson, opts = {}) => {
       const accessMap = pluginConfigScopeAccess.get(pid);
@@ -1069,7 +1070,7 @@ function createTestHost({
       version: manifest.version || '1.0.0',
       apiVersion: 3,
       sourceSchemaVersion: 3,
-      trustLevel: isTrusted ? 'trusted' : 'restricted',
+      trustLevel: isTrusted ? TEST_HOST_TRUST_LEVELS.TRUSTED : TEST_HOST_TRUST_LEVELS.RESTRICTED,
       hasSettingsBridge: Boolean(manifest.settingsBridge && isTrusted),
       hasConfigBridge: Boolean(resolvedConfigScopes.length > 0),
       configScopes: resolvedConfigScopes,

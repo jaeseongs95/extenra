@@ -1,6 +1,6 @@
 'use strict';
 
-const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 /**
  * Main-Process OS-Encrypted Secrets Vault backed by Electron `safeStorage` (v3.3.0 — SOLID #0).
@@ -220,19 +220,19 @@ function createSecretsVault({
     });
     if (!readRes.ok) {
       cachedVault = null;
-      if (readRes.kind === 'ENOENT') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
         return { ok: true, exists: false, data: createEmptyVault() };
       }
-      if (readRes.kind === 'SYMLINK') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
       }
-      if (readRes.kind === 'HARDLINK') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN', data: null };
       }
-      if (readRes.kind === 'NOT_REGULAR') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE', data: null };
       }
-      if (readRes.kind === 'TOO_LARGE') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_TOO_LARGE', data: null };
       }
       return { ok: false, reason: 'ERR_SECRETS_VAULT_READ_FAILED', data: null };

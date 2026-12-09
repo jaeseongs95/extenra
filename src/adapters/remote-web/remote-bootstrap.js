@@ -29,6 +29,7 @@ const {
   HOST_SURFACES,
   SLOT_KINDS,
   REMOTE_DOCK_MODES,
+  CONFIG_SNAPSHOT_STATUSES,
 } = require('../../core/domain-enums');
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
@@ -328,7 +329,7 @@ function createSwappableBridgePort(kernelState) {
       const p = activePort();
       return p
         ? p.readConfigScope(pluginId, scopeId)
-        : makeResolvedPromise(makeDisposedError({ scopeId, status: 'error' }));
+        : makeResolvedPromise(makeDisposedError({ scopeId, status: CONFIG_SNAPSHOT_STATUSES.ERROR }));
     },
     writeConfigScope(pluginId, scopeId, rawJson, opts) {
       const p = activePort();
@@ -1489,7 +1490,9 @@ function syncDrawerShellSummary(shadowRoot, hostEl = null) {
   }
 }
 
-function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, netConsent = null, copy = DRAWER_COPY.en) {
+function renderAddonCardList(doc, container, addons, hostActions, onInvokeHostAction, onAfterAction, options = null) {
+  const netConsent = options && options.netConsent ? options.netConsent : null;
+  const copy = (options && options.copy) || DRAWER_COPY.en;
   const statusCopy = (copy && copy.status) || DRAWER_COPY.en.status;
   const skippedPrefix = (copy && copy.skippedPrefix) || 'skipped';
   const netCopy = (copy && copy.netConsent) || DRAWER_COPY.en.netConsent;
@@ -2786,8 +2789,7 @@ function createHostDrawerUi({
       Array.isArray(state.hostActions) ? state.hostActions : [],
       onInvokeHostAction,
       render,
-      netConsent,
-      copy
+      { netConsent, copy }
     );
     renderSettingsTabCardList(
       doc,
@@ -3047,7 +3049,7 @@ function attachPeerDrawerContributor({
       Array.isArray(state.hostActions) ? state.hostActions : [],
       onInvokeHostAction,
       render,
-      netConsent
+      { netConsent }
     );
     renderSettingsTabCardList(
       doc,

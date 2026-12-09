@@ -767,13 +767,13 @@ function acquirePluginSyncLock(
   if (
     isUnsafePlatformPath(resolvedParent) ||
     isUnsafePlatformPath(lockPath) ||
-    hasUnsafeAncestorDirectory(resolvedParent, fsSync) ||
-    hasUnsafeAncestorDirectory(lockPath, fsSync)
+    hasUnsafeAncestorDirectory(resolvedParent, { fsImpl: fsSync }) ||
+    hasUnsafeAncestorDirectory(lockPath, { fsImpl: fsSync })
   ) {
     throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   }
   fsSync.mkdirSync(resolvedParent, { recursive: true });
-  if (hasUnsafeAncestorDirectory(lockPath, fsSync)) {
+  if (hasUnsafeAncestorDirectory(lockPath, { fsImpl: fsSync })) {
     throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   }
   const preStat = lstatWithFsSync(fsSync, lockPath);
@@ -849,6 +849,12 @@ function releasePluginSyncLock(handle) {
   if (!handle || !handle.lockPath) return;
   const fsSync = handle.fsSync || fs;
   try {
+    if (
+      isUnsafePlatformPath(handle.lockPath) ||
+      hasUnsafeAncestorDirectory(handle.lockPath, { fsImpl: fsSync })
+    ) {
+      return;
+    }
     const st = lstatWithFsSync(fsSync, handle.lockPath);
     if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) return;
     let lockText = null;

@@ -26,7 +26,7 @@ const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
 const { HOST_VERSION } = require('../shared/constants');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const {
@@ -281,15 +281,15 @@ function readRemoteBridgeConfigFile(configPath) {
       encoding: 'utf8',
     });
     if (!readRes.ok) {
-      if (readRes.kind === 'ENOENT') {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
         return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
       }
       const code =
-        readRes.kind === 'HARDLINK'
+        readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK
           ? 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN'
-          : readRes.kind === 'TOO_LARGE'
+          : readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE
             ? 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE'
-            : readRes.kind === 'SYMLINK' || readRes.kind === 'NOT_REGULAR' || readRes.kind === 'UNSAFE_PATH'
+            : readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK || readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR || readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
               ? 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE'
               : 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED';
       return {

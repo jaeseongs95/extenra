@@ -272,17 +272,17 @@ function readHostCliMetaFile(metaPath) {
     encoding: 'utf8',
   });
   if (!readRes.ok) {
-    if (readRes.kind === 'ENOENT') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return empty;
     }
-    if (readRes.kind === 'TOO_LARGE') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
       return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_TOO_LARGE' };
     }
     if (
-      readRes.kind === 'SYMLINK' ||
-      readRes.kind === 'HARDLINK' ||
-      readRes.kind === 'NOT_REGULAR' ||
-      readRes.kind === 'UNSAFE_PATH'
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
     ) {
       return { ...empty, ok: false, exists: true, error: 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK' };
     }
@@ -484,17 +484,17 @@ function readSafePreferencesJsonObject(prefsPath, empty, {
     encoding: 'utf8',
   });
   if (!readRes.ok) {
-    if (readRes.kind === 'ENOENT') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return { done: true, result: empty };
     }
-    if (readRes.kind === 'TOO_LARGE') {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
       return { done: true, result: { ...empty, ok: false, exists: true, error: tooLargeCode } };
     }
     if (
-      readRes.kind === 'SYMLINK' ||
-      readRes.kind === 'HARDLINK' ||
-      readRes.kind === 'NOT_REGULAR' ||
-      readRes.kind === 'UNSAFE_PATH'
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
     ) {
       return { done: true, result: { ...empty, ok: false, exists: true, error: nonRegularCode } };
     }
@@ -1743,7 +1743,7 @@ function createHostAdminService({
       }
       const rendererRead = readFileBoundedNoFollowSync(realRendererPath, { maxBytes: 8 * 1024 * 1024 });
       if (!rendererRead.ok || !rendererRead.buffer) {
-        const reason = rendererRead.kind === 'ENOENT' ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
+        const reason = rendererRead.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
         return { ok: false, reason, pluginId: cleanId, state: getState() };
       }
       rendererSha256 = sha256Hex(rendererRead.buffer);

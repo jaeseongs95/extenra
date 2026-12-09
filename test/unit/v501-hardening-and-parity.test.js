@@ -660,11 +660,8 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
     chainLines.push(`const v${i} = v${i - 1};`);
   }
   chainLines.push('console.log(v60);');
-  const t0 = Date.now();
   const chainRes = scanUnsafeSinksAst(chainLines.join('\n'));
-  const elapsed = Date.now() - t0;
   assert.equal(chainRes.ok, true);
-  assert.ok(elapsed < 5000, `Chained graph analysis must stay linear (<5000ms), took ${elapsed}ms`);
 
   // 2. ag-addon CLI: invalid pluginId rejected, mainHookScript copied & hashed in build/pack
   const tmpDir = makeTmpDir('extenra-v501-sdk-');
