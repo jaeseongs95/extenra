@@ -57,6 +57,19 @@ function uncurryProtoSetter(proto, prop) {
   return desc && typeof desc.set === 'function' ? _uncurry(desc.set) : null;
 }
 
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
+function snapshotChildren(list) {
+  const out = [];
+  if (!list || typeof list.length !== 'number') return out;
+  for (let i = 0; i < list.length; i += 1) out[out.length] = list[i];
+  return out;
+}
+
 function captureDomPrimordials(scope) {
   const g = scope && typeof scope === 'object' ? scope : null;
   const EventCtor = g && typeof g.Event === 'function' ? g.Event : null;
@@ -1706,7 +1719,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
   const settingsUiCfg = opts.settingsUi && typeof opts.settingsUi === 'object' ? opts.settingsUi : DEFAULT_SETTINGS_UI_CONFIG;
   const extraNoTranslateAttributes = Array.isArray(opts.extraNoTranslateAttributes) ? opts.extraNoTranslateAttributes : [];
   const excludeSelectorSet = new Set();
-  for (const list of [opts.excludeAncestorSelectors, settingsUiCfg.excludeAncestorSelectors]) {
+  const excludeLists = [opts.excludeAncestorSelectors, settingsUiCfg.excludeAncestorSelectors];
+  for (let li = 0; li < excludeLists.length; li += 1) {
+    const list = excludeLists[li];
     if (!Array.isArray(list)) continue;
     for (let i = 0; i < list.length; i += 1) {
       if (typeof list[i] === 'string' && list[i].trim()) {
@@ -1714,7 +1729,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
       }
     }
   }
-  const excludeSelectors = Array.from(excludeSelectorSet);
+  const excludeSelectors = [];
+  _SetForEach(excludeSelectorSet, (sel) => { excludeSelectors[excludeSelectors.length] = sel; });
   const isInsideExcludedAncestor = (node) =>
     isInsideSelectorList(node, excludeSelectors, { getAttr: safeGetAttribute });
   const anchorGroups =
@@ -1917,8 +1933,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
 
     let best = null;
-    for (const rec of byContainer.values()) {
-      if (rec.groups.size < 2) continue;
+    _MapForEach(byContainer, (rec) => {
+      if (rec.groups.size < 2) return;
       if (
         !best ||
         rec.groups.size > best.groups.size ||
@@ -1927,7 +1943,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       ) {
         best = rec;
       }
-    }
+    });
     if (!best) return null;
 
     // Resolve unwrapped sibling items & true listParent inside the matched sidebar container
@@ -1939,12 +1955,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     let listParent = best.container;
     let bestParentCount = 0;
-    for (const [p, count] of listParentCounts.entries()) {
+    _MapForEach(listParentCounts, (count, p) => {
       if (count > bestParentCount) {
         bestParentCount = count;
         listParent = p;
       }
-    }
+    });
     const directMatchedItems = unwrappedItems.filter((item) => item.parentElement === listParent);
     const matchedList = directMatchedItems.length > 0 ? directMatchedItems : unwrappedItems;
 
@@ -1961,7 +1977,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const rightBoundary = hasLayout
         ? Math.max(curRect.right, sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : 0)
         : 0;
-      const siblings = Array.from(container.children || []).filter((child) => child !== cur);
+      const siblings = snapshotChildren(container.children).filter((child) => child !== cur);
       const viableList = siblings.filter((sib) => {
         if (!sib || sib.nodeType !== 1) return false;
         const tag = String(sib.tagName || '').toUpperCase();
@@ -2086,7 +2102,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       }
     };
 
-    const children = Array.from(mountedListParent.children || []);
+    const children = snapshotChildren(mountedListParent.children);
     for (let i = 0; i < children.length; i += 1) {
       const sib = children[i];
       if (!sib || sib.nodeType !== 1 || sib === navElement) continue;
@@ -2118,10 +2134,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function restoreNativeActiveSiblings() {
-    for (const [node, saved] of suppressedSiblingStyles.entries()) {
+    _MapForEach(suppressedSiblingStyles, (saved, node) => {
       removeStyleProp(node, 'background-color', saved.bg);
       removeStyleProp(node, 'color', saved.color);
-    }
+    });
     suppressedSiblingStyles.clear();
   }
 
@@ -2169,7 +2185,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function restoreNativeContentChildren() {
     if (!mountedContentPane) return;
-    const children = Array.from(mountedContentPane.children || []);
+    const children = snapshotChildren(mountedContentPane.children);
     for (let i = 0; i < children.length; i += 1) {
       const child = children[i];
       if (child === paneHostElement || child === pluginPaneHostElement) continue;
@@ -2186,7 +2202,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       typeof mountedContentPane.getBoundingClientRect === 'function'
         ? mountedContentPane.getBoundingClientRect()
         : null;
-    const children = Array.from(mountedContentPane.children || []);
+    const children = snapshotChildren(mountedContentPane.children);
     for (let i = 0; i < children.length; i += 1) {
       const child = children[i];
       if (child === paneHostElement || child === pluginPaneHostElement) continue;
@@ -4378,7 +4394,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       return null;
     }
     let anchor = lastMatchedItem;
-    const siblings = Array.from(listParent.children || []);
+    const siblings = snapshotChildren(listParent.children);
     let idx = siblings.indexOf(anchor);
     if (idx === -1) return null;
     // Stay cleanly after any adjacent peer addon slot nav items mounted right after the settings group
@@ -4692,9 +4708,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     ensureMount();
     const MO =
+      (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
+      _NativeMutationObserver ||
       domPrims.MutationObserverCtor ||
-      (win && win.MutationObserver) ||
-      (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+      (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     const observeTarget = doc && (doc.documentElement || doc.body);
     if (MO && observeTarget) {
       observer = new MO((mutations) => {

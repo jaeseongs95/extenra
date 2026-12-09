@@ -1,5 +1,7 @@
 'use strict';
 
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+
 /**
  * Fail-Open Settings Tab Coordinator with per-plugin cleanup.
  */
@@ -24,16 +26,16 @@ function createSettingsTabCoordinator() {
 
   function listTabs() {
     const out = [];
-    for (const [pluginId, map] of tabsByPlugin.entries()) {
-      for (const tab of map.values()) {
-        out.push({
+    _MapForEach(tabsByPlugin, (map, pluginId) => {
+      _MapForEach(map, (tab) => {
+        out[out.length] = {
           pluginId,
           tabId: tab.tabId,
           label: tab.label,
           selectable: typeof tab.onSelect === 'function',
-        });
-      }
-    }
+        };
+      });
+    });
     return out;
   }
 

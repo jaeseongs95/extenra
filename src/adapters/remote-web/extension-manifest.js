@@ -20,7 +20,7 @@ const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 /**
  * Normalizes mv3 version.
  *
- * @param {number} rawVersion
+ * @param {string} rawVersion
  * @returns {string}
  */
 function normalizeMv3Version(rawVersion) {

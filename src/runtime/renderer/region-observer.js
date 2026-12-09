@@ -5,6 +5,15 @@
  */
 
 const { isElementInsideIgnored } = require('./ignore-guard');
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
+function resolveMutationObserver(win) {
+  if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
+  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+}
 
 function isEditableElement(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -53,7 +62,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   let sharedRegionTarget = null;
 
   function ensureSharedRegionObserver() {
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs = resolveMutationObserver(win);
     const root = doc && (doc.body || doc.documentElement);
     if (typeof MutationObs !== 'function' || !root) return;
     if (sharedRegionObserver && sharedRegionTarget === root) return;
@@ -64,8 +73,10 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     }
     sharedRegionTarget = root;
     sharedRegionObserver = new MutationObs(() => {
-      for (const entry of Array.from(sharedRegionEntries)) {
-        entry.scheduleCheck();
+      const snapshot = [];
+      _SetForEach(sharedRegionEntries, (entry) => { snapshot[snapshot.length] = entry; });
+      for (let i = 0; i < snapshot.length; i += 1) {
+        snapshot[i].scheduleCheck();
       }
     });
     try {
@@ -173,7 +184,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     } = {}
   ) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs = resolveMutationObserver(win);
     const effectiveMaxPending =
       Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
         ? Math.floor(Number(maxPendingRecords))
@@ -353,7 +364,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   function disposePluginObservers(pluginId) {
     const set = observersByPlugin.get(pluginId);
     if (!set) return;
-    for (const h of Array.from(set)) h.disconnect();
+    const handles = [];
+    _SetForEach(set, (h) => { handles[handles.length] = h; });
+    for (let i = 0; i < handles.length; i += 1) handles[i].disconnect();
     observersByPlugin.delete(pluginId);
   }
 

@@ -9,6 +9,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { HOST_SURFACES, CAPABILITIES } = require('../src/core/domain-enums');
 const { spawnSync } = require('node:child_process');
 const { assertSupportedNodeVersion } = require('../src/core/node-version-guard');
 
@@ -72,10 +73,10 @@ function createRemoteWebHostLifecyclePort() {
       return {
         installed: Boolean(buildManifest && !manifestCorrupt && buildManifest.buildSha8),
         manifestCorrupt,
-        mode: 'remote-web',
+        mode: HOST_SURFACES.REMOTE_WEB,
         hostProfileId: activeProfile.id,
         compatibleHostProfiles: activeProfile.compatibleHostProfiles || [],
-        supportedCapabilities: activeProfile.supportedCapabilities || ['renderer'],
+        supportedCapabilities: activeProfile.supportedCapabilities || [CAPABILITIES.RENDERER],
         allowedOrigins: activeProfile.allowedOrigins || [],
         remoteDistDir: distDir,
         buildSha8: buildManifest && !manifestCorrupt ? buildManifest.buildSha8 || null : null,
@@ -92,7 +93,7 @@ function createRemoteWebHostLifecyclePort() {
       return {
         healthy,
         manifestCorrupt: status.manifestCorrupt,
-        mode: 'remote-web',
+        mode: HOST_SURFACES.REMOTE_WEB,
         addonsDirExists,
         pluginsRootExists,
         remoteBundleBuilt: status.installed,
@@ -265,9 +266,9 @@ async function main(argv = process.argv.slice(2), options = {}) {
   if (profIdx !== -1) {
     const candidate = args[profIdx + 1];
     if (
-      candidate === 'remote-web' ||
+      candidate === HOST_SURFACES.REMOTE_WEB ||
       candidate === 'antigravity-remote-web' ||
-      candidate === 'desktop' ||
+      candidate === HOST_SURFACES.DESKTOP ||
       candidate === 'antigravity-desktop'
     ) {
       selectedProfileAlias = candidate;
@@ -276,7 +277,7 @@ async function main(argv = process.argv.slice(2), options = {}) {
   }
 
   const isRemoteWeb =
-    selectedProfileAlias === 'remote-web' || selectedProfileAlias === 'antigravity-remote-web';
+    selectedProfileAlias === HOST_SURFACES.REMOTE_WEB || selectedProfileAlias === 'antigravity-remote-web';
 
   const { createCliApp } = require('../src/cli/main');
   const { createElectronHostLifecyclePort } = require('../src/adapters/electron/electron-host-lifecycle-port');

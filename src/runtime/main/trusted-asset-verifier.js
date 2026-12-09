@@ -200,7 +200,7 @@ function normalizeTrustedRepoEntry(raw) {
 /**
  * Normalizes trusted sources policy.
  *
- * @param {string} raw
+ * @param {Record<string, unknown>} raw
  * @returns {Record<string, unknown>}
  */
 function normalizeTrustedSourcesPolicy(raw) {

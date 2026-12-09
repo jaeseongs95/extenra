@@ -30,6 +30,21 @@ const {
   SLOT_KINDS,
   REMOTE_DOCK_MODES,
 } = require('../../core/domain-enums');
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
+function resolveMutationObserver(win) {
+  if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
+  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+}
+function snapshotArrayLike(list) {
+  const out = [];
+  if (!list || typeof list.length !== 'number') return out;
+  for (let i = 0; i < list.length; i += 1) out[out.length] = list[i];
+  return out;
+}
+
 const REMOTE_ADDON_STATUSES = Object.freeze({
   ACTIVE: 'active',
   FAILED: 'failed',
@@ -1348,7 +1363,7 @@ function hasClassSafe(node, className) {
 
 function findFirstInSubtree(root, predicate) {
   if (!root || !root.children) return null;
-  const queue = Array.from(root.children);
+  const queue = snapshotArrayLike(root.children);
   while (queue.length > 0) {
     const cur = queue.shift();
     if (!cur) continue;
@@ -1363,7 +1378,7 @@ function findFirstInSubtree(root, predicate) {
 function findAllInSubtree(root, predicate) {
   const out = [];
   if (!root || !root.children) return out;
-  const queue = Array.from(root.children);
+  const queue = snapshotArrayLike(root.children);
   while (queue.length > 0) {
     const cur = queue.shift();
     if (!cur) continue;
@@ -2233,7 +2248,7 @@ function createHostDrawerUi({
     }
     let raw = [];
     try {
-      raw = Array.from(root.querySelectorAll(settingsUi.navItemSelector) || []);
+      raw = snapshotArrayLike(root.querySelectorAll(settingsUi.navItemSelector));
     } catch (_selErr) {
       return [];
     }
@@ -2731,7 +2746,7 @@ function createHostDrawerUi({
       langButtons[i].el.setAttribute('aria-pressed', langButtons[i].code === activeLoc ? 'true' : 'false');
     }
 
-    for (const [id, btn] of tabButtons.entries()) {
+    _MapForEach(tabButtons, (btn, id) => {
       setTextSafe(btn, copy.tabs[id] || id);
       btn.setAttribute('aria-selected', id === activeTab ? 'true' : 'false');
       const ref = paneRefs.get(id);
@@ -2745,7 +2760,7 @@ function createHostDrawerUi({
           ref.paneEl.setAttribute('hidden', 'true');
         }
       }
-    }
+    });
 
     syncDockTrayVisibility();
 
@@ -2825,7 +2840,8 @@ function createHostDrawerUi({
     if (!node || conversationExcludeSelectors.length === 0) return false;
     let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
     for (let hops = 0; cur && cur.nodeType === 1 && hops < 128; hops += 1) {
-      for (const sel of conversationExcludeSelectors) {
+      for (let si = 0; si < conversationExcludeSelectors.length; si += 1) {
+        const sel = conversationExcludeSelectors[si];
         if (typeof cur.matches === 'function') {
           try {
             if (cur.matches(sel)) return true;
@@ -2857,7 +2873,7 @@ function createHostDrawerUi({
     return true;
   }
 
-  const MutationObsCtor = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+  const MutationObsCtor = resolveMutationObserver(win);
   if ((settingsUi || delegatedIframeSelectors.length > 0) && typeof MutationObsCtor === 'function' && (doc.body || doc.documentElement)) {
     try {
       domObserver = new MutationObsCtor((mutations) => {
@@ -3461,10 +3477,12 @@ async function bootRemoteWebHost({
     };
     pushOwnSafe(addonStates, record);
 
-    let initialSettings = addon.initialSettingsSnapshot || null;
-    if (meta.hasSettingsBridge && meta.trustLevel === TRUST_LEVELS.TRUSTED) {
+    let initialSettings = _ObjectHasOwn(addon, 'initialSettingsSnapshot') ? addon.initialSettingsSnapshot || null : null;
+    const hasSettingsBridge = _ObjectHasOwn(meta, 'hasSettingsBridge') && Boolean(meta.hasSettingsBridge);
+    if (hasSettingsBridge && metaTrustLevel === TRUST_LEVELS.TRUSTED) {
       _SetAdd(mountedSettingsPluginIds, pluginId);
-      bridge.bindSettingsPlugin(pluginId, addon.settingsSpec || {});
+      const settingsSpec = _ObjectHasOwn(addon, 'settingsSpec') && addon.settingsSpec ? addon.settingsSpec : {};
+      bridge.bindSettingsPlugin(pluginId, settingsSpec);
       const persisted =
         typeof bridge.hydrateSettings === 'function'
           ? await bridge.hydrateSettings(pluginId)
@@ -3487,11 +3505,12 @@ async function bootRemoteWebHost({
     }
     const secretsPerm =
       !isExternalDynamic &&
-      meta.trustLevel === TRUST_LEVELS.TRUSTED &&
-      meta.permissions &&
-      meta.permissions.secrets &&
-      typeof meta.permissions.secrets === 'object'
-        ? meta.permissions.secrets
+      metaTrustLevel === TRUST_LEVELS.TRUSTED &&
+      perms &&
+      _ObjectHasOwn(perms, 'secrets') &&
+      perms.secrets &&
+      typeof perms.secrets === 'object'
+        ? perms.secrets
         : null;
     if (secretsPerm && typeof bridge.bindSecretsPlugin === 'function') {
       bridge.bindSecretsPlugin(pluginId, secretsPerm);

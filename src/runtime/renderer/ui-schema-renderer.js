@@ -18,6 +18,7 @@ const {
   readStateField,
 } = require('../../core/ui-schema-validator');
 const { UI_NODE_TYPE } = require('../../core/domain-enums');
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 
 const SCHEMA_UI_CSS = `
 :host {
@@ -233,7 +234,7 @@ const SCHEMA_UI_CSS = `
 .ag-badge[data-variant="danger"] {
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.28);
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
 }
 .ag-divider { border: 0; border-top: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09)); margin: 4px 0; }
 .ag-alert {
@@ -248,7 +249,7 @@ const SCHEMA_UI_CSS = `
 .ag-alert[data-variant="danger"] {
   background: rgba(239, 68, 68, 0.1);
   border-color: rgba(239, 68, 68, 0.34);
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
 }
 .ag-alert[data-variant="warning"] {
   background: rgba(245, 158, 11, 0.1);
@@ -511,7 +512,7 @@ const SCHEMA_UI_CSS = `
 }
 .ag-field-error {
   font-size: 11.5px;
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
   line-height: 1.4;
 }
 .ag-progress {
@@ -534,7 +535,7 @@ const SCHEMA_UI_CSS = `
 }
 .ag-progress[data-variant="success"]::-webkit-progress-value { background: var(--ag-success, #4ade80); }
 .ag-progress[data-variant="warning"]::-webkit-progress-value { background: var(--ag-warning, #fbbf24); }
-.ag-progress[data-variant="danger"]::-webkit-progress-value { background: var(--ag-danger, #ef4444); }
+.ag-progress[data-variant="danger"]::-webkit-progress-value { background: var(--ag-danger, #f87171); }
 .ag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .ag-list-item {
   display: flex;
@@ -1307,8 +1308,10 @@ function createSchemaUiController(doc, containerEl, {
         while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
         containerEl.appendChild(nextRootEl);
       }
-      for (const oldId of Array.from(elementsById.keys())) {
-        if (!nextSeenIds.has(oldId)) elementsById.delete(oldId);
+      const oldIds = [];
+      _MapForEach(elementsById, (_el, oldId) => { oldIds[oldIds.length] = oldId; });
+      for (let i = 0; i < oldIds.length; i += 1) {
+        if (!nextSeenIds.has(oldIds[i])) elementsById.delete(oldIds[i]);
       }
       currentTree = nextTree;
     } else {

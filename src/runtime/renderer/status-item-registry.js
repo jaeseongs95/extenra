@@ -17,6 +17,7 @@
  */
 
 const { HOST_SURFACES, THEME_MODES } = require('../../core/domain-enums');
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const FALLBACK_BAR_CSS = `
 .ag-fallback-bar {
@@ -555,12 +556,12 @@ function createStatusItemRegistry(
 
   function dispose() {
     const pluginIds = new Set();
-    for (const rec of itemsByKey.values()) {
+    _MapForEach(itemsByKey, (rec) => {
       if (rec && typeof rec.pluginId === 'string') pluginIds.add(rec.pluginId);
-    }
-    for (const pluginId of pluginIds) {
+    });
+    _SetForEach(pluginIds, (pluginId) => {
       disposePlugin(pluginId);
-    }
+    });
     if (typeof unsubFallbackTheme === 'function') {
       try {
         unsubFallbackTheme();

@@ -7537,7 +7537,10 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
   }
 
   function listSurfaces() {
-    return _ObjectFreeze([...orderedIds, 'viewport']);
+    const out = [];
+    for (let i = 0; i < orderedIds.length; i += 1) out[out.length] = orderedIds[i];
+    out[out.length] = 'viewport';
+    return _ObjectFreeze(out);
   }
 
   return _ObjectFreeze({
@@ -7568,6 +7571,14 @@ module.exports = {
  */
 
 const { PLACEMENT_ZONES, PLACEMENT_SIDES } = require('../../core/domain-enums');
+const _NativeResizeObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
+    ? globalThis.ResizeObserver
+    : null;
+function resolveResizeObserver(win) {
+  if (win && win !== globalThis && typeof win.ResizeObserver === 'function') return win.ResizeObserver;
+  return _NativeResizeObserver || (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : null);
+}
 
 const DEFAULT_OFFSET_PX = 8;
 const DEFAULT_VIEWPORT_MARGIN_PX = 8;
@@ -7990,7 +8001,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       } catch (_e) {}
     }
 
-    const RO = (win && win.ResizeObserver) || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+    const RO = resolveResizeObserver(win);
     if (typeof RO === 'function' && el) {
       try {
         resizeObserver = new RO(() => {
@@ -8066,6 +8077,15 @@ module.exports = {
  */
 
 const { isElementInsideIgnored } = require('./ignore-guard');
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
+function resolveMutationObserver(win) {
+  if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
+  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+}
 
 function isEditableElement(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -8114,7 +8134,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   let sharedRegionTarget = null;
 
   function ensureSharedRegionObserver() {
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs = resolveMutationObserver(win);
     const root = doc && (doc.body || doc.documentElement);
     if (typeof MutationObs !== 'function' || !root) return;
     if (sharedRegionObserver && sharedRegionTarget === root) return;
@@ -8125,8 +8145,10 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     }
     sharedRegionTarget = root;
     sharedRegionObserver = new MutationObs(() => {
-      for (const entry of Array.from(sharedRegionEntries)) {
-        entry.scheduleCheck();
+      const snapshot = [];
+      _SetForEach(sharedRegionEntries, (entry) => { snapshot[snapshot.length] = entry; });
+      for (let i = 0; i < snapshot.length; i += 1) {
+        snapshot[i].scheduleCheck();
       }
     });
     try {
@@ -8234,7 +8256,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     } = {}
   ) {
     if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs = resolveMutationObserver(win);
     const effectiveMaxPending =
       Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
         ? Math.floor(Number(maxPendingRecords))
@@ -8414,7 +8436,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   function disposePluginObservers(pluginId) {
     const set = observersByPlugin.get(pluginId);
     if (!set) return;
-    for (const h of Array.from(set)) h.disconnect();
+    const handles = [];
+    _SetForEach(set, (h) => { handles[handles.length] = h; });
+    for (let i = 0; i < handles.length; i += 1) handles[i].disconnect();
     observersByPlugin.delete(pluginId);
   }
 
@@ -8433,6 +8457,8 @@ module.exports = {
   },
   "./settings-tab-coordinator.js": function(module, exports, require) {
 'use strict';
+
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 
 /**
  * Fail-Open Settings Tab Coordinator with per-plugin cleanup.
@@ -8458,16 +8484,16 @@ function createSettingsTabCoordinator() {
 
   function listTabs() {
     const out = [];
-    for (const [pluginId, map] of tabsByPlugin.entries()) {
-      for (const tab of map.values()) {
-        out.push({
+    _MapForEach(tabsByPlugin, (map, pluginId) => {
+      _MapForEach(map, (tab) => {
+        out[out.length] = {
           pluginId,
           tabId: tab.tabId,
           label: tab.label,
           selectable: typeof tab.onSelect === 'function',
-        });
-      }
-    }
+        };
+      });
+    });
     return out;
   }
 
@@ -9044,6 +9070,7 @@ const {
   readStateField,
 } = require('../../core/ui-schema-validator');
 const { UI_NODE_TYPE } = require('../../core/domain-enums');
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 
 const SCHEMA_UI_CSS = `
 :host {
@@ -9259,7 +9286,7 @@ const SCHEMA_UI_CSS = `
 .ag-badge[data-variant="danger"] {
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.28);
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
 }
 .ag-divider { border: 0; border-top: 1px solid var(--ag-border, rgba(255, 255, 255, 0.09)); margin: 4px 0; }
 .ag-alert {
@@ -9274,7 +9301,7 @@ const SCHEMA_UI_CSS = `
 .ag-alert[data-variant="danger"] {
   background: rgba(239, 68, 68, 0.1);
   border-color: rgba(239, 68, 68, 0.34);
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
 }
 .ag-alert[data-variant="warning"] {
   background: rgba(245, 158, 11, 0.1);
@@ -9537,7 +9564,7 @@ const SCHEMA_UI_CSS = `
 }
 .ag-field-error {
   font-size: 11.5px;
-  color: var(--ag-danger, #ef4444);
+  color: var(--ag-danger, #f87171);
   line-height: 1.4;
 }
 .ag-progress {
@@ -9560,7 +9587,7 @@ const SCHEMA_UI_CSS = `
 }
 .ag-progress[data-variant="success"]::-webkit-progress-value { background: var(--ag-success, #4ade80); }
 .ag-progress[data-variant="warning"]::-webkit-progress-value { background: var(--ag-warning, #fbbf24); }
-.ag-progress[data-variant="danger"]::-webkit-progress-value { background: var(--ag-danger, #ef4444); }
+.ag-progress[data-variant="danger"]::-webkit-progress-value { background: var(--ag-danger, #f87171); }
 .ag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .ag-list-item {
   display: flex;
@@ -10333,8 +10360,10 @@ function createSchemaUiController(doc, containerEl, {
         while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
         containerEl.appendChild(nextRootEl);
       }
-      for (const oldId of Array.from(elementsById.keys())) {
-        if (!nextSeenIds.has(oldId)) elementsById.delete(oldId);
+      const oldIds = [];
+      _MapForEach(elementsById, (_el, oldId) => { oldIds[oldIds.length] = oldId; });
+      for (let i = 0; i < oldIds.length; i += 1) {
+        if (!nextSeenIds.has(oldIds[i])) elementsById.delete(oldIds[i]);
       }
       currentTree = nextTree;
     } else {
@@ -10591,6 +10620,8 @@ module.exports = {
 const { buildOverlayChrome } = require('./ui-schema-renderer');
 const { _Promise, hardenReturnedPromise } = require('./promise-safe');
 const { DIALOG_MODES, UI_BUTTON_VARIANTS } = require('../../core/domain-enums');
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -11209,22 +11240,30 @@ function createToastAndDialogManager(
   function disposePlugin(pluginId) {
     const tSet = toastsByPlugin.get(pluginId);
     if (tSet) {
-      Array.from(tSet).forEach((h) => h.dismiss());
+      const toasts = [];
+      _SetForEach(tSet, (h) => { toasts[toasts.length] = h; });
+      for (let i = 0; i < toasts.length; i += 1) toasts[i].dismiss();
       toastsByPlugin.delete(pluginId);
     }
     const dSet = dialogsByPlugin.get(pluginId);
     if (dSet) {
-      Array.from(dSet).forEach((d) => d.close());
+      const dialogs = [];
+      _SetForEach(dSet, (d) => { dialogs[dialogs.length] = d; });
+      for (let i = 0; i < dialogs.length; i += 1) dialogs[i].close();
       dialogsByPlugin.delete(pluginId);
     }
   }
 
   function dispose() {
-    for (const pluginId of Array.from(toastsByPlugin.keys())) {
-      disposePlugin(pluginId);
+    const toastPluginIds = [];
+    _MapForEach(toastsByPlugin, (_v, pluginId) => { toastPluginIds[toastPluginIds.length] = pluginId; });
+    for (let i = 0; i < toastPluginIds.length; i += 1) {
+      disposePlugin(toastPluginIds[i]);
     }
-    for (const pluginId of Array.from(dialogsByPlugin.keys())) {
-      disposePlugin(pluginId);
+    const dialogPluginIds = [];
+    _MapForEach(dialogsByPlugin, (_v, pluginId) => { dialogPluginIds[dialogPluginIds.length] = pluginId; });
+    for (let i = 0; i < dialogPluginIds.length; i += 1) {
+      disposePlugin(dialogPluginIds[i]);
     }
     if (typeof unsubToastTheme === 'function') {
       try {
@@ -13354,6 +13393,7 @@ module.exports = {
  */
 
 const { HOST_SURFACES, THEME_MODES } = require('../../core/domain-enums');
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const FALLBACK_BAR_CSS = `
 .ag-fallback-bar {
@@ -13892,12 +13932,12 @@ function createStatusItemRegistry(
 
   function dispose() {
     const pluginIds = new Set();
-    for (const rec of itemsByKey.values()) {
+    _MapForEach(itemsByKey, (rec) => {
       if (rec && typeof rec.pluginId === 'string') pluginIds.add(rec.pluginId);
-    }
-    for (const pluginId of pluginIds) {
+    });
+    _SetForEach(pluginIds, (pluginId) => {
       disposePlugin(pluginId);
-    }
+    });
     if (typeof unsubFallbackTheme === 'function') {
       try {
         unsubFallbackTheme();
@@ -13953,7 +13993,20 @@ const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Object.hasOwn || Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
-const _ArrayFrom = Array.from;
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
+function snapshotArrayLike(list) {
+  const out = [];
+  if (!list || typeof list.length !== 'number') return out;
+  for (let i = 0; i < list.length; i += 1) out[out.length] = list[i];
+  return out;
+}
+function resolveMutationObserver(win) {
+  if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
+  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+}
 const _Map = Map;
 const _Set = Set;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -14155,7 +14208,7 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
     if (row === doc || row === doc.body || row === doc.documentElement) {
       break;
     }
-    const rawChildren = _ArrayFrom(row.children || row.childNodes || []).filter(
+    const rawChildren = snapshotArrayLike(row.children || row.childNodes || []).filter(
       (node) =>
         node &&
         node.nodeType === 1 &&
@@ -14280,7 +14333,7 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
 
   let candidates = [];
   try {
-    candidates = _ArrayFrom(root.querySelectorAll(labelSelectorStr || DEFAULT_LABEL_SELECTORS));
+    candidates = snapshotArrayLike(root.querySelectorAll(labelSelectorStr || DEFAULT_LABEL_SELECTORS));
   } catch (_e) {
     candidates = [];
   }
@@ -14332,7 +14385,7 @@ function syncOptionalSpan(doc, btn, currentEl, value, className, insertBeforeEl)
 }
 
 function isExactChildList(parent, expected) {
-  const current = _ArrayFrom(parent.childNodes || []);
+  const current = snapshotArrayLike(parent.childNodes || []);
   if (current.length !== expected.length) return false;
   for (let i = 0; i < expected.length; i += 1) {
     if (current[i] !== expected[i]) return false;
@@ -14343,7 +14396,7 @@ function isExactChildList(parent, expected) {
 function reconcileGroupChildren(grp, desiredButtons) {
   if (isExactChildList(grp, desiredButtons)) return;
   const desiredSet = new _Set(desiredButtons);
-  const existing = _ArrayFrom(grp.childNodes || []);
+  const existing = snapshotArrayLike(grp.childNodes || []);
   for (let i = 0; i < existing.length; i += 1) {
     if (!desiredSet.has(existing[i])) {
       grp.removeChild(existing[i]);
@@ -14500,7 +14553,7 @@ function createSectionActionRegistry(
 
   function ensureObserver() {
     if (disposed || observer || items.size === 0) return;
-    const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+    const MO = resolveMutationObserver(win);
     const observeTarget = doc && (doc.body || doc.documentElement);
     if (typeof MO !== 'function' || !observeTarget) return;
     observer = new MO((mutations) => {
@@ -14603,17 +14656,22 @@ function createSectionActionRegistry(
     try {
       // Group active items by target
       const byTarget = new _Map();
-      for (const rec of _MapValues(items)) {
+      _MapForEach(items, (rec) => {
         let arr = _MapGet(byTarget, rec.target);
         if (!arr) {
           arr = [];
           _MapSet(byTarget, rec.target, arr);
         }
         pushSafe(arr, rec);
-      }
+      });
 
       // Remove mounted groups whose targets no longer have items
-      for (const existingTarget of _ArrayFrom(mountedGroups.keys())) {
+      const mountedTargets = [];
+      _MapForEach(mountedGroups, (_grp, existingTarget) => {
+        pushSafe(mountedTargets, existingTarget);
+      });
+      for (let i = 0; i < mountedTargets.length; i += 1) {
+        const existingTarget = mountedTargets[i];
         if (!byTarget.has(existingTarget)) {
           removeGroupForTarget(existingTarget);
         }
@@ -14626,7 +14684,13 @@ function createSectionActionRegistry(
 
       ensureStyle();
 
-      for (const [target, targetItems] of byTarget.entries()) {
+      const groupedEntries = [];
+      _MapForEach(byTarget, (targetItems, target) => {
+        pushSafe(groupedEntries, { target, targetItems });
+      });
+      for (let gi = 0; gi < groupedEntries.length; gi += 1) {
+        const target = groupedEntries[gi].target;
+        const targetItems = groupedEntries[gi].targetItems;
         targetItems.sort((a, b) => {
           if (a.order !== b.order) return a.order - b.order;
           return a.seq - b.seq;
@@ -14700,8 +14764,8 @@ function createSectionActionRegistry(
       unsubLocale = themeAndI18n.onLocaleDidChange(() => {
         if (disposed) return;
         let changed = false;
-        for (const rec of _MapValues(items)) {
-          if (typeof rec.getLabel !== 'function') continue;
+        _MapForEach(items, (rec) => {
+          if (typeof rec.getLabel !== 'function') return;
           try {
             const next = rec.getLabel();
             if (typeof next === 'string' && next.trim() && next.trim() !== rec.label) {
@@ -14709,7 +14773,7 @@ function createSectionActionRegistry(
               changed = true;
             }
           } catch (_e) {}
-        }
+        });
         if (changed) syncDomNow();
       });
     } catch (_e) {
@@ -14804,7 +14868,7 @@ function createSectionActionRegistry(
 
   function listSectionActions() {
     const out = [];
-    for (const rec of _MapValues(items)) {
+    _MapForEach(items, (rec) => {
       pushSafe(
         out,
         _ObjectFreeze({
@@ -14819,7 +14883,7 @@ function createSectionActionRegistry(
           mounted: Boolean(rec.buttonEl && rec.buttonEl.parentNode && rec.buttonEl.parentNode.parentNode),
         })
       );
-    }
+    });
     return _ObjectFreeze(out);
   }
 
@@ -14833,11 +14897,15 @@ function createSectionActionRegistry(
 
   function disposePlugin(pluginId) {
     let changed = false;
-    for (const rec of _ArrayFrom(_MapValues(items))) {
+    const keysToDelete = [];
+    _MapForEach(items, (rec) => {
       if (rec.pluginId === pluginId) {
-        _MapDelete(items, rec.key);
-        changed = true;
+        pushSafe(keysToDelete, rec.key);
       }
+    });
+    for (let i = 0; i < keysToDelete.length; i += 1) {
+      _MapDelete(items, keysToDelete[i]);
+      changed = true;
     }
     if (changed) syncDomNow();
   }
@@ -14859,8 +14927,12 @@ function createSectionActionRegistry(
       unsubLocale = null;
     }
     items.clear();
-    for (const target of _ArrayFrom(mountedGroups.keys())) {
-      removeGroupForTarget(target);
+    const targets = [];
+    _MapForEach(mountedGroups, (_grp, target) => {
+      pushSafe(targets, target);
+    });
+    for (let i = 0; i < targets.length; i += 1) {
+      removeGroupForTarget(targets[i]);
     }
     if (styleEl && styleEl.parentNode && typeof styleEl.parentNode.removeChild === 'function') {
       try {
@@ -14893,6 +14965,9 @@ module.exports = {
   "./settings-page-coordinator.js": function(module, exports, require) {
 'use strict';
 
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+
 /**
  * Vendor-neutral Unified Settings Page Coordinator for Tier-1 `ui.registerSettingsPage` (v3.0.3 — SOLID #0).
  *
@@ -14919,9 +14994,11 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
   let activePageHandle = null;
 
   function notifyChange() {
-    for (const fn of Array.from(changeListeners)) {
+    const listeners = [];
+    _SetForEach(changeListeners, (fn) => { listeners[listeners.length] = fn; });
+    for (let i = 0; i < listeners.length; i += 1) {
       try {
-        fn();
+        listeners[i]();
       } catch (_e) {}
     }
   }
@@ -15092,18 +15169,22 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
   }
 
   function listSettingsPages() {
-    return Array.from(pagesByKey.values())
-      .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.key < b.key ? -1 : 1))
-      .map((r) =>
-        Object.freeze({
-          pluginId: r.pluginId,
-          id: r.id,
-          title: typeof r.resolveTitle === 'function' ? r.resolveTitle() : r.title,
-          order: r.order,
-          kind: r.kind,
-          showLocaleSwitch: r.showLocaleSwitch !== false,
-        })
-      );
+    const records = [];
+    _MapForEach(pagesByKey, (rec) => { records[records.length] = rec; });
+    records.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.key < b.key ? -1 : 1));
+    const out = [];
+    for (let i = 0; i < records.length; i += 1) {
+      const r = records[i];
+      out[out.length] = Object.freeze({
+        pluginId: r.pluginId,
+        id: r.id,
+        title: typeof r.resolveTitle === 'function' ? r.resolveTitle() : r.title,
+        order: r.order,
+        kind: r.kind,
+        showLocaleSwitch: r.showLocaleSwitch !== false,
+      });
+    }
+    return out;
   }
 
   function openSettingsPage(pluginId, pageId) {
@@ -15115,7 +15196,11 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
 
   function disposePlugin(pluginId) {
     let removed = false;
-    for (const [key, rec] of Array.from(pagesByKey.entries())) {
+    const entries = [];
+    _MapForEach(pagesByKey, (rec, key) => { entries[entries.length] = { key, rec }; });
+    for (let i = 0; i < entries.length; i += 1) {
+      const key = entries[i].key;
+      const rec = entries[i].rec;
       if (rec.pluginId !== pluginId) continue;
       if (activePageKey === key) {
         closeActiveHandle();
@@ -17978,26 +18063,37 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (!booted) {
       throw new _Error('ERR_KERNEL_NOT_BOOTED');
     }
-    const pluginId = pluginMeta.pluginId;
-    const effectiveTrustLevel = pluginMeta.trustLevel || TRUST_LEVELS.RESTRICTED;
-    const hasSettingsBridge = !!(pluginMeta.hasSettingsBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
+    const pluginId = _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
+    const rawTrustLevel = _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : null;
+    const effectiveTrustLevel = rawTrustLevel || TRUST_LEVELS.RESTRICTED;
+    const rawHasSettingsBridge = _ObjectHasOwn(pluginMeta, 'hasSettingsBridge') ? pluginMeta.hasSettingsBridge : false;
+    const hasSettingsBridge = !!(rawHasSettingsBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
     const scopeMap = new _Map();
     const declaredConfigScopes = [];
-    if (pluginMeta.hasConfigBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED && _ArrayIsArray(pluginMeta.configScopes)) {
-      for (let i = 0; i < pluginMeta.configScopes.length; i += 1) {
-        const s = pluginMeta.configScopes[i];
-        if (!s || typeof s.scopeId !== 'string' || !s.scopeId) continue;
-        const access = s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
-        const maxBytes = _NumberIsFinite(s.maxBytes) ? s.maxBytes : 262144;
+    const rawHasConfigBridge = _ObjectHasOwn(pluginMeta, 'hasConfigBridge') ? pluginMeta.hasConfigBridge : false;
+    const rawConfigScopes = _ObjectHasOwn(pluginMeta, 'configScopes') ? pluginMeta.configScopes : null;
+    if (rawHasConfigBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED && _ArrayIsArray(rawConfigScopes)) {
+      for (let i = 0; i < rawConfigScopes.length; i += 1) {
+        if (!_ObjectHasOwn(rawConfigScopes, i)) continue;
+        const s = rawConfigScopes[i];
+        if (!s || typeof s !== 'object') continue;
+        const scopeId = _ObjectHasOwn(s, 'scopeId') ? s.scopeId : null;
+        if (typeof scopeId !== 'string' || !scopeId) continue;
+        const rawAccess = _ObjectHasOwn(s, 'access') ? s.access : null;
+        const access = rawAccess === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
+        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : NaN;
+        const maxBytes = _NumberIsFinite(rawMaxBytes) ? rawMaxBytes : 262144;
         const scopeSpec = {};
-        defineSafeOwnProp(scopeSpec, 'scopeId', s.scopeId);
+        defineSafeOwnProp(scopeSpec, 'scopeId', scopeId);
         defineSafeOwnProp(scopeSpec, 'access', access);
         defineSafeOwnProp(scopeSpec, 'maxBytes', maxBytes);
-        if (typeof s.displayPath === 'string' && s.displayPath) {
-          defineSafeOwnProp(scopeSpec, 'displayPath', s.displayPath);
+        const displayPath = _ObjectHasOwn(s, 'displayPath') ? s.displayPath : null;
+        if (typeof displayPath === 'string' && displayPath) {
+          defineSafeOwnProp(scopeSpec, 'displayPath', displayPath);
         }
-        if (typeof s.supportsRefresh === 'boolean') {
-          defineSafeOwnProp(scopeSpec, 'supportsRefresh', s.supportsRefresh);
+        const supportsRefresh = _ObjectHasOwn(s, 'supportsRefresh') ? s.supportsRefresh : null;
+        if (typeof supportsRefresh === 'boolean') {
+          defineSafeOwnProp(scopeSpec, 'supportsRefresh', supportsRefresh);
         }
         if (typeof s.supportsBackups === 'boolean') {
           defineSafeOwnProp(scopeSpec, 'supportsBackups', s.supportsBackups);
@@ -18692,13 +18788,24 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       typeof initialStorageSnapshot === 'object' &&
       !_ArrayIsArray(initialStorageSnapshot)
     ) {
-      const storagePerm = pluginMeta && pluginMeta.permissions && pluginMeta.permissions.storage;
-      const isoMeta = pluginMeta && pluginMeta.isolation;
+      const permsMeta =
+        pluginMeta && _ObjectHasOwn(pluginMeta, 'permissions') && pluginMeta.permissions && typeof pluginMeta.permissions === 'object'
+          ? pluginMeta.permissions
+          : null;
+      const storagePerm =
+        permsMeta && _ObjectHasOwn(permsMeta, 'storage') && permsMeta.storage && typeof permsMeta.storage === 'object'
+          ? permsMeta.storage
+          : null;
+      const isoMeta =
+        pluginMeta && _ObjectHasOwn(pluginMeta, 'isolation') && pluginMeta.isolation && typeof pluginMeta.isolation === 'object'
+          ? pluginMeta.isolation
+          : null;
+      const ownPluginId = pluginMeta && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
       const storageNs =
-        (storagePerm && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
-        (isoMeta && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
-        pluginMeta.pluginId;
-      storageV3.hydrateBucket(pluginMeta.pluginId, initialStorageSnapshot, storageNs);
+        (storagePerm && _ObjectHasOwn(storagePerm, 'namespace') && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
+        (isoMeta && _ObjectHasOwn(isoMeta, 'storageNamespace') && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
+        ownPluginId;
+      storageV3.hydrateBucket(ownPluginId, initialStorageSnapshot, storageNs);
     }
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
     const runNonce = generateRunNonce();

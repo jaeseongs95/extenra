@@ -13,6 +13,14 @@
  */
 
 const { PLACEMENT_ZONES, PLACEMENT_SIDES } = require('../../core/domain-enums');
+const _NativeResizeObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
+    ? globalThis.ResizeObserver
+    : null;
+function resolveResizeObserver(win) {
+  if (win && win !== globalThis && typeof win.ResizeObserver === 'function') return win.ResizeObserver;
+  return _NativeResizeObserver || (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : null);
+}
 
 const DEFAULT_OFFSET_PX = 8;
 const DEFAULT_VIEWPORT_MARGIN_PX = 8;
@@ -435,7 +443,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       } catch (_e) {}
     }
 
-    const RO = (win && win.ResizeObserver) || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+    const RO = resolveResizeObserver(win);
     if (typeof RO === 'function' && el) {
       try {
         resizeObserver = new RO(() => {

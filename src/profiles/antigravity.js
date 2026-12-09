@@ -289,7 +289,7 @@ function makeChromeExcludedSurface(priority, selectors, safeInsets) {
 function buildAntigravityUiSurfaces(topInset = 36) {
   const safeInsets = Object.freeze({ top: Number(topInset) || 0, right: 0, bottom: 0, left: 0 });
   return Object.freeze({
-    'settings-pane': Object.freeze({
+    [SLOT_KINDS.SETTINGS_PANE]: Object.freeze({
       priority: 100,
       selectors: Object.freeze([
         '.settings-modal-container',

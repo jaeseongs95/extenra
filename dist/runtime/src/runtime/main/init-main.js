@@ -321,7 +321,6 @@ function createHostRuntimeController(cfg, deps = {}) {
     addonsDir,
     pluginsRootDir: cfg.pluginsRootDir,
     profile,
-    strictTrustPolicy,
     fsPort,
     loadRawManifests: loadRawManifestsFromDir,
     onPolicyOrAddonsChanged: triggerPolicyOrAddonsChanged,

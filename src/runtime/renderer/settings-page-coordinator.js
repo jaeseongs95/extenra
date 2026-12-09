@@ -1,5 +1,8 @@
 'use strict';
 
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+
 /**
  * Vendor-neutral Unified Settings Page Coordinator for Tier-1 `ui.registerSettingsPage` (v3.0.3 — SOLID #0).
  *
@@ -26,9 +29,11 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
   let activePageHandle = null;
 
   function notifyChange() {
-    for (const fn of Array.from(changeListeners)) {
+    const listeners = [];
+    _SetForEach(changeListeners, (fn) => { listeners[listeners.length] = fn; });
+    for (let i = 0; i < listeners.length; i += 1) {
       try {
-        fn();
+        listeners[i]();
       } catch (_e) {}
     }
   }
@@ -199,18 +204,22 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
   }
 
   function listSettingsPages() {
-    return Array.from(pagesByKey.values())
-      .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.key < b.key ? -1 : 1))
-      .map((r) =>
-        Object.freeze({
-          pluginId: r.pluginId,
-          id: r.id,
-          title: typeof r.resolveTitle === 'function' ? r.resolveTitle() : r.title,
-          order: r.order,
-          kind: r.kind,
-          showLocaleSwitch: r.showLocaleSwitch !== false,
-        })
-      );
+    const records = [];
+    _MapForEach(pagesByKey, (rec) => { records[records.length] = rec; });
+    records.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.key < b.key ? -1 : 1));
+    const out = [];
+    for (let i = 0; i < records.length; i += 1) {
+      const r = records[i];
+      out[out.length] = Object.freeze({
+        pluginId: r.pluginId,
+        id: r.id,
+        title: typeof r.resolveTitle === 'function' ? r.resolveTitle() : r.title,
+        order: r.order,
+        kind: r.kind,
+        showLocaleSwitch: r.showLocaleSwitch !== false,
+      });
+    }
+    return out;
   }
 
   function openSettingsPage(pluginId, pageId) {
@@ -222,7 +231,11 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
 
   function disposePlugin(pluginId) {
     let removed = false;
-    for (const [key, rec] of Array.from(pagesByKey.entries())) {
+    const entries = [];
+    _MapForEach(pagesByKey, (rec, key) => { entries[entries.length] = { key, rec }; });
+    for (let i = 0; i < entries.length; i += 1) {
+      const key = entries[i].key;
+      const rec = entries[i].rec;
       if (rec.pluginId !== pluginId) continue;
       if (activePageKey === key) {
         closeActiveHandle();

@@ -1180,11 +1180,11 @@ test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, pare
   }
 
   // 3. Acorn AST scanner syntax edge cases: regex after keyword, division, escaped template, dynamic bracket, syntax errors
-  const fallbackSafeEdge = [
+  const astSafeEdgeCases = [
     'function f(a, b) { const r = a / b; const m = `ok\\n\\x41`; const v = obj[dynKey]; return /abc/g.test(m) ? r : v; }',
     'export const value = 42;',
   ];
-  for (const code of fallbackSafeEdge) {
+  for (const code of astSafeEdgeCases) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `AST must accept safe code: ${code}`);
   }
 
@@ -1199,7 +1199,7 @@ test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, pare
     assert.equal(scanUnsafeSinksAst(bad).ok, false, `AST must reject syntax error: ${bad}`);
   }
 
-  // 4. Benign code MUST produce ZERO false positives in BOTH scanners
+  // 4. Benign code MUST produce ZERO false positives in the Acorn AST scanner
   const benignCases = [
     'setTimeout(() => { console.log("ok"); }, 0);',
     'setInterval(onTick, 1000);',

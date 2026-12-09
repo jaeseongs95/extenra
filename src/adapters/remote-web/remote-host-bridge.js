@@ -343,13 +343,22 @@ function createRemoteHostBridge({
   }
 
   function readBindingEntries(collection) {
-    return collection instanceof _Map ? _ArrayFrom(_MapEntries(collection)) : _ObjectEntries(collection);
+    if (collection instanceof _Map) {
+      const out = [];
+      _MapForEach(collection, (val, key) => {
+        out[out.length] = [key, val];
+      });
+      return out;
+    }
+    return _ObjectEntries(collection);
   }
 
   if (netBindings && typeof netBindings === 'object') {
     const entries = readBindingEntries(netBindings);
     for (let i = 0; i < entries.length; i += 1) {
-      const [pid, spec] = entries[i];
+      const entry = entries[i];
+      const pid = entry[0];
+      const spec = entry[1];
       if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec && typeof spec === 'object') {
         const rawHosts = _ObjectHasOwn(spec, 'httpsHosts') ? spec.httpsHosts : null;
         const hosts = _ArrayIsArray(rawHosts) ? copyArrayOwn(rawHosts) : [];
@@ -366,7 +375,9 @@ function createRemoteHostBridge({
   if (settingsBindings && typeof settingsBindings === 'object') {
     const entries = readBindingEntries(settingsBindings);
     for (let i = 0; i < entries.length; i += 1) {
-      const [pid, spec] = entries[i];
+      const entry = entries[i];
+      const pid = entry[0];
+      const spec = entry[1];
       if (typeof pid === 'string' && _RegExpTest(PLUGIN_ID_RE, pid) && spec && typeof spec === 'object') {
         const rawMaxBytes = _ObjectHasOwn(spec, 'maxBytes') ? spec.maxBytes : undefined;
         const rawRevision = _ObjectHasOwn(spec, 'revision') ? spec.revision : undefined;
@@ -383,7 +394,9 @@ function createRemoteHostBridge({
   if (configScopeSnapshots && typeof configScopeSnapshots === 'object') {
     const entries = readBindingEntries(configScopeSnapshots);
     for (let i = 0; i < entries.length; i += 1) {
-      const [key, snap] = entries[i];
+      const entry = entries[i];
+      const key = entry[0];
+      const snap = entry[1];
       if (typeof key === 'string' && snap && typeof snap === 'object') {
         _MapSet(packedConfigScopes, key, snap);
       }

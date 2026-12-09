@@ -497,7 +497,7 @@ const COMPACT_ACTION_KIND_MAP = Object.freeze({
 /**
  * Normalizes scope action spec.
  *
- * @param {string} raw
+ * @param {string | Record<string, unknown>} raw
  * @returns {Record<string, unknown> | null}
  */
 function normalizeScopeActionSpec(raw) {

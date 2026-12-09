@@ -607,6 +607,36 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
             if (pAst.type === 'Identifier' && pDoc.name && pDoc.name !== pAst.name) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): param[${i}] '${pDoc.name}' != '${pAst.name}'`);
             }
+            if (pAst.type === 'Identifier' && (pDoc.type === 'string' || pDoc.type === 'number' || pDoc.type === 'boolean')) {
+              const primitiveProto = pDoc.type === 'string' ? String.prototype : pDoc.type === 'number' ? Number.prototype : Boolean.prototype;
+              const accessedProps = new Set();
+              const scanMemberProps = (n) => {
+                if (!n || typeof n !== 'object') return;
+                if (n !== node && (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression')) {
+                  const shadows = (n.params || []).some((sp) => {
+                    const id = sp.type === 'AssignmentPattern' ? sp.left : sp;
+                    return id && id.type === 'Identifier' && id.name === pAst.name;
+                  });
+                  if (shadows) return;
+                }
+                if (n.type === 'MemberExpression' && !n.computed && n.object && n.object.type === 'Identifier' && n.object.name === pAst.name && n.property && n.property.type === 'Identifier') {
+                  accessedProps.add(n.property.name);
+                }
+                for (const key of Object.keys(n)) {
+                  if (key === 'loc' || key === 'start' || key === 'end') continue;
+                  const val = n[key];
+                  if (Array.isArray(val)) val.forEach(scanMemberProps);
+                  else if (val && typeof val.type === 'string') scanMemberProps(val);
+                }
+              };
+              scanMemberProps(node.body);
+              const nonPrimitiveProps = Array.from(accessedProps).filter((prop) => prop !== 'length' && !(prop in primitiveProto));
+              if (nonPrimitiveProps.length > 0) {
+                violations.push(
+                  `${relFile}:${fnLine} ${fnName}(): param[${i}] '${pAst.name}' annotated as @param {${pDoc.type}} but accessed as object (${nonPrimitiveProps.join(', ')})`
+                );
+              }
+            }
             if (pAst.type === 'ObjectPattern') {
               const actualKeys = new Set(
                 pAst.properties.filter((p) => p.type === 'Property' && p.key.type === 'Identifier').map((p) => p.key.name)

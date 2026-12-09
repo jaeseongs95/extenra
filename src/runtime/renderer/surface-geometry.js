@@ -633,7 +633,10 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
   }
 
   function listSurfaces() {
-    return _ObjectFreeze([...orderedIds, 'viewport']);
+    const out = [];
+    for (let i = 0; i < orderedIds.length; i += 1) out[out.length] = orderedIds[i];
+    out[out.length] = 'viewport';
+    return _ObjectFreeze(out);
   }
 
   return _ObjectFreeze({

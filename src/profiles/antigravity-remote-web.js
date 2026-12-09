@@ -104,7 +104,7 @@ const ANTIGRAVITY_REMOTE_WEB_PROFILE = Object.freeze({
 /**
  * Serializable browser-safe subset of the profile (zero Node paths or functions).
  *
- * @param {string} [profile]
+ * @param {Record<string, unknown>} [profile]
  * @returns {Record<string, unknown>}
  */
 function toBrowserRemoteWebProfile(profile = ANTIGRAVITY_REMOTE_WEB_PROFILE) {

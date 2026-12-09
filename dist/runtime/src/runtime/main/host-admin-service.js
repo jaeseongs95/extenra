@@ -1017,7 +1017,6 @@ function createHostAdminService({
       addonsDir,
       pluginsRootDir,
       profile,
-      strictTrustPolicy,
       fsPort,
       loadRawManifests,
       onPolicyOrAddonsChanged,

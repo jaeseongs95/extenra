@@ -683,8 +683,8 @@ function serializeDeduplicatedConfigJs(obj) {
 /**
  * Builds host loader script source.
  *
- * @param {unknown[]} paths
- * @param {string} profile
+ * @param {Record<string, unknown>} paths
+ * @param {Record<string, unknown>} profile
  * @param {{ hostVersion?: unknown, strictTrustPolicy?: boolean, mainHookTimeoutMs?: number, rendererExecTimeoutMs?: number, runtimeEntryDir?: unknown | null, buildSha8?: string }} [options]
  * @returns {Record<string, unknown>}
  */

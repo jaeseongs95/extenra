@@ -177,7 +177,7 @@ function emptyUpdateState() {
  * Checks whether pending host restart satisfied.
  *
  * @param {unknown} staged
- * @param {number} currentHostVersion
+ * @param {string} currentHostVersion
  * @param {unknown} currentBuildSha8
  * @returns {boolean}
  */
@@ -225,7 +225,6 @@ function createUpdateManager({
   addonsDir = null,
   pluginsRootDir = null,
   profile = {},
-  strictTrustPolicy = true,
   fsPort = null,
   loadRawManifests = null,
   onPolicyOrAddonsChanged = null,

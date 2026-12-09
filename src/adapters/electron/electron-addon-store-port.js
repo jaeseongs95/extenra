@@ -85,8 +85,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       addonsDir: paths.ADDONS_DIR,
       pluginsRootDir: paths.PLUGINS_ROOT_DIR,
       profile: activeProfile || {},
-      strictTrustPolicy: opts.strictTrustPolicy !== false,
-      fsPort: activeFsPort,
+        fsPort: activeFsPort,
       loadRawManifests: loadRawManifestsFromDir,
       trustedSourcesPolicy: opts.trustedSourcesPolicy || null,
       httpsModule: opts.httpsModule || null,
@@ -267,7 +266,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           (hostDataDir ? path.join(hostDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
         const cliUpdMgr = createCliUpdateManager(ctx, {
           hostVersion,
-          strictTrustPolicy,
           trustedSourcesPath: resolvedTrustedPath,
           trustedSourcesPolicy,
         });

@@ -12,6 +12,8 @@
 const { buildOverlayChrome } = require('./ui-schema-renderer');
 const { _Promise, hardenReturnedPromise } = require('./promise-safe');
 const { DIALOG_MODES, UI_BUTTON_VARIANTS } = require('../../core/domain-enums');
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -630,22 +632,30 @@ function createToastAndDialogManager(
   function disposePlugin(pluginId) {
     const tSet = toastsByPlugin.get(pluginId);
     if (tSet) {
-      Array.from(tSet).forEach((h) => h.dismiss());
+      const toasts = [];
+      _SetForEach(tSet, (h) => { toasts[toasts.length] = h; });
+      for (let i = 0; i < toasts.length; i += 1) toasts[i].dismiss();
       toastsByPlugin.delete(pluginId);
     }
     const dSet = dialogsByPlugin.get(pluginId);
     if (dSet) {
-      Array.from(dSet).forEach((d) => d.close());
+      const dialogs = [];
+      _SetForEach(dSet, (d) => { dialogs[dialogs.length] = d; });
+      for (let i = 0; i < dialogs.length; i += 1) dialogs[i].close();
       dialogsByPlugin.delete(pluginId);
     }
   }
 
   function dispose() {
-    for (const pluginId of Array.from(toastsByPlugin.keys())) {
-      disposePlugin(pluginId);
+    const toastPluginIds = [];
+    _MapForEach(toastsByPlugin, (_v, pluginId) => { toastPluginIds[toastPluginIds.length] = pluginId; });
+    for (let i = 0; i < toastPluginIds.length; i += 1) {
+      disposePlugin(toastPluginIds[i]);
     }
-    for (const pluginId of Array.from(dialogsByPlugin.keys())) {
-      disposePlugin(pluginId);
+    const dialogPluginIds = [];
+    _MapForEach(dialogsByPlugin, (_v, pluginId) => { dialogPluginIds[dialogPluginIds.length] = pluginId; });
+    for (let i = 0; i < dialogPluginIds.length; i += 1) {
+      disposePlugin(dialogPluginIds[i]);
     }
     if (typeof unsubToastTheme === 'function') {
       try {

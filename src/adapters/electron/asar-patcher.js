@@ -23,7 +23,14 @@ const {
   writeAtomicSync,
 } = require('../fs-lock-atomic');
 const { assertValidElectronHostProfile } = require('./electron-host-profile-port');
-const { lstatSafeNoFollow } = require('../../runtime/main/fs-safety');
+const {
+  lstatSafeNoFollow,
+  hasUnsafeAncestorDirectory,
+  readFileBoundedNoFollowSync,
+} = require('../../runtime/main/fs-safety');
+
+const MAX_BACKUP_META_BYTES = 2 * 1024 * 1024;
+const MAX_ASAR_ARCHIVE_BYTES = 512 * 1024 * 1024;
 
 const DEFAULT_BACKUP_RETENTION = 3;
 
@@ -44,8 +51,9 @@ const ASAR_PATCH_STATUSES = Object.freeze({
 function isRegularFileNoFollow(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
   try {
+    if (hasUnsafeAncestorDirectory(filePath)) return false;
     const st = lstatSafeNoFollow(filePath);
-    return Boolean(st && !st.isSymbolicLink() && st.isFile());
+    return Boolean(st && !st.isSymbolicLink() && st.isFile() && !(typeof st.nlink === 'number' && st.nlink > 1));
   } catch (_err) {
     return false;
   }
@@ -128,7 +136,9 @@ function readBackupIndex(backupsDir) {
     };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+    const readRes = readFileBoundedNoFollowSync(idxPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
+    if (!readRes.ok || typeof readRes.text !== 'string') throw new Error(`ERR_BACKUP_INDEX_${readRes.kind || 'READ_FAILED'}`);
+    const parsed = JSON.parse(readRes.text);
     return {
       schemaVersion: 1,
       activeOrigSha256: parsed.activeOrigSha256 || null,
@@ -192,7 +202,8 @@ function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) 
       if (!origStat || origStat.isSymbolicLink() || !origStat.isFile()) continue;
       mtimeMs = origStat.mtimeMs;
       if (isRegularFileNoFollow(metaPath)) {
-        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        const metaRead = readFileBoundedNoFollowSync(metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
+        const meta = metaRead.ok && typeof metaRead.text === 'string' ? JSON.parse(metaRead.text) : null;
         if (meta && typeof meta.sha256 === 'string') sha = meta.sha256;
       }
     } catch (_e) {}
@@ -242,7 +253,13 @@ function computeIntegrity(buf) {
  * @returns {Record<string, unknown>}
  */
 function readAsarArchive(asarPath) {
-  const buf = fs.readFileSync(asarPath);
+  const readRes = readFileBoundedNoFollowSync(asarPath, { maxBytes: MAX_ASAR_ARCHIVE_BYTES });
+  if (!readRes.ok || !readRes.buffer) {
+    const err = new Error(`ERR_ASAR_READ_${readRes.kind || 'FAILED'}`);
+    err.code = `ERR_ASAR_READ_${readRes.kind || 'FAILED'}`;
+    throw err;
+  }
+  const buf = readRes.buffer;
   asar.uncacheAll();
   const rawHdr = asar.getRawHeader(asarPath);
   const u0 = buf.readUInt32LE(0);
@@ -305,7 +322,7 @@ function verifyAllAsarIntegrity(archive) {
  * Detects archive markers.
  *
  * @param {Record<string, unknown>} archive
- * @param {string} profile
+ * @param {Record<string, unknown>} profile
  * @returns {Record<string, unknown>}
  */
 function detectArchiveMarkers(archive, profile) {
@@ -544,7 +561,11 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) 
   }
   let parsedMeta = null;
   try {
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const metaRead = readFileBoundedNoFollowSync(metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
+    if (!metaRead.ok || typeof metaRead.text !== 'string') {
+      return { ok: false, status: 'ERR_ORIG_META_CORRUPTED' };
+    }
+    const meta = JSON.parse(metaRead.text);
     const expectedBytes = typeof meta.bytes === 'number' ? meta.bytes : meta.size;
     if (!meta || meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
       return { ok: false, status: 'ERR_ORIG_META_MISMATCH' };
@@ -612,7 +633,9 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
   for (const c of candidates) {
     if (!isRegularFileNoFollow(c.metaPath)) continue;
     try {
-      const m = JSON.parse(fs.readFileSync(c.metaPath, 'utf8'));
+      const metaRead = readFileBoundedNoFollowSync(c.metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
+      if (!metaRead.ok || typeof metaRead.text !== 'string') continue;
+      const m = JSON.parse(metaRead.text);
       if (preferPatchedMatch && m.patchedSha256 && m.patchedSha256 === currentSha256) return c;
       if (!preferPatchedMatch && m.sha256 && m.sha256 === currentSha256) return c;
     } catch (_e) {}
@@ -691,8 +714,8 @@ function rebuildArchiveExactSize(archive, profile) {
 /**
  * Installs asar addon host.
  *
- * @param {unknown[]} paths
- * @param {string} profile
+ * @param {Record<string, unknown>} paths
+ * @param {Record<string, unknown>} profile
  * @returns {Record<string, unknown>}
  */
 function installAsarAddonHost(paths, profile) {

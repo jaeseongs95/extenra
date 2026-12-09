@@ -773,8 +773,13 @@ function acquirePluginSyncLock(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: nowFn() });
     try {
+      let ownIno = null;
       fsSync.writeFileSync(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
-      return { lockPath, token, fsSync };
+      const createdStat = lstatWithFsSync(fsSync, lockPath);
+      if (createdStat && typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
+        ownIno = createdStat.ino;
+      }
+      return { lockPath, token, ownIno, fsSync };
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
       const st = lstatWithFsSync(fsSync, lockPath);
@@ -804,8 +809,16 @@ function acquirePluginSyncLock(
       }
       if (attempt === 0) {
         try {
-          fsSync.unlinkSync(lockPath);
-        } catch (_unlinkErr) {}
+          if (typeof fsSync.renameSync === 'function') {
+            const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+            fsSync.renameSync(lockPath, staleTmp);
+            try {
+              fsSync.unlinkSync(staleTmp);
+            } catch (_rmStaleErr) {}
+          } else {
+            fsSync.unlinkSync(lockPath);
+          }
+        } catch (_reclaimErr) {}
         continue;
       }
       throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
@@ -826,12 +839,26 @@ function releasePluginSyncLock(handle) {
   try {
     const st = lstatWithFsSync(fsSync, handle.lockPath);
     if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) return;
-    const lockText =
-      typeof fsSync.openSync === 'function'
-        ? readFileBoundedNoFollowSync(handle.lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync }).text
-        : fsSync.readFileSync(handle.lockPath, 'utf8');
+    let lockText = null;
+    let verifiedStat = st;
+    if (typeof fsSync.openSync === 'function') {
+      const readRes = readFileBoundedNoFollowSync(handle.lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync });
+      if (!readRes.ok || typeof readRes.text !== 'string') return;
+      lockText = readRes.text;
+      if (readRes.stat) verifiedStat = readRes.stat;
+    } else {
+      lockText = fsSync.readFileSync(handle.lockPath, 'utf8');
+    }
     const parsed = typeof lockText === 'string' ? parseSafeJson(lockText) : null;
-    if (parsed && parsed.token === handle.token) {
+    const tokenMatches = Boolean(parsed && parsed.token === handle.token);
+    const inoMatches =
+      handle.ownIno === null ||
+      handle.ownIno === undefined ||
+      !verifiedStat ||
+      typeof verifiedStat.ino !== 'number' ||
+      verifiedStat.ino === 0 ||
+      verifiedStat.ino === handle.ownIno;
+    if (tokenMatches && inoMatches) {
       fsSync.unlinkSync(handle.lockPath);
     }
   } catch (_err) {}

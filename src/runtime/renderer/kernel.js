@@ -662,26 +662,37 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (!booted) {
       throw new _Error('ERR_KERNEL_NOT_BOOTED');
     }
-    const pluginId = pluginMeta.pluginId;
-    const effectiveTrustLevel = pluginMeta.trustLevel || TRUST_LEVELS.RESTRICTED;
-    const hasSettingsBridge = !!(pluginMeta.hasSettingsBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
+    const pluginId = _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
+    const rawTrustLevel = _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : null;
+    const effectiveTrustLevel = rawTrustLevel || TRUST_LEVELS.RESTRICTED;
+    const rawHasSettingsBridge = _ObjectHasOwn(pluginMeta, 'hasSettingsBridge') ? pluginMeta.hasSettingsBridge : false;
+    const hasSettingsBridge = !!(rawHasSettingsBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
     const scopeMap = new _Map();
     const declaredConfigScopes = [];
-    if (pluginMeta.hasConfigBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED && _ArrayIsArray(pluginMeta.configScopes)) {
-      for (let i = 0; i < pluginMeta.configScopes.length; i += 1) {
-        const s = pluginMeta.configScopes[i];
-        if (!s || typeof s.scopeId !== 'string' || !s.scopeId) continue;
-        const access = s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
-        const maxBytes = _NumberIsFinite(s.maxBytes) ? s.maxBytes : 262144;
+    const rawHasConfigBridge = _ObjectHasOwn(pluginMeta, 'hasConfigBridge') ? pluginMeta.hasConfigBridge : false;
+    const rawConfigScopes = _ObjectHasOwn(pluginMeta, 'configScopes') ? pluginMeta.configScopes : null;
+    if (rawHasConfigBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED && _ArrayIsArray(rawConfigScopes)) {
+      for (let i = 0; i < rawConfigScopes.length; i += 1) {
+        if (!_ObjectHasOwn(rawConfigScopes, i)) continue;
+        const s = rawConfigScopes[i];
+        if (!s || typeof s !== 'object') continue;
+        const scopeId = _ObjectHasOwn(s, 'scopeId') ? s.scopeId : null;
+        if (typeof scopeId !== 'string' || !scopeId) continue;
+        const rawAccess = _ObjectHasOwn(s, 'access') ? s.access : null;
+        const access = rawAccess === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
+        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : NaN;
+        const maxBytes = _NumberIsFinite(rawMaxBytes) ? rawMaxBytes : 262144;
         const scopeSpec = {};
-        defineSafeOwnProp(scopeSpec, 'scopeId', s.scopeId);
+        defineSafeOwnProp(scopeSpec, 'scopeId', scopeId);
         defineSafeOwnProp(scopeSpec, 'access', access);
         defineSafeOwnProp(scopeSpec, 'maxBytes', maxBytes);
-        if (typeof s.displayPath === 'string' && s.displayPath) {
-          defineSafeOwnProp(scopeSpec, 'displayPath', s.displayPath);
+        const displayPath = _ObjectHasOwn(s, 'displayPath') ? s.displayPath : null;
+        if (typeof displayPath === 'string' && displayPath) {
+          defineSafeOwnProp(scopeSpec, 'displayPath', displayPath);
         }
-        if (typeof s.supportsRefresh === 'boolean') {
-          defineSafeOwnProp(scopeSpec, 'supportsRefresh', s.supportsRefresh);
+        const supportsRefresh = _ObjectHasOwn(s, 'supportsRefresh') ? s.supportsRefresh : null;
+        if (typeof supportsRefresh === 'boolean') {
+          defineSafeOwnProp(scopeSpec, 'supportsRefresh', supportsRefresh);
         }
         if (typeof s.supportsBackups === 'boolean') {
           defineSafeOwnProp(scopeSpec, 'supportsBackups', s.supportsBackups);
@@ -1376,13 +1387,24 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       typeof initialStorageSnapshot === 'object' &&
       !_ArrayIsArray(initialStorageSnapshot)
     ) {
-      const storagePerm = pluginMeta && pluginMeta.permissions && pluginMeta.permissions.storage;
-      const isoMeta = pluginMeta && pluginMeta.isolation;
+      const permsMeta =
+        pluginMeta && _ObjectHasOwn(pluginMeta, 'permissions') && pluginMeta.permissions && typeof pluginMeta.permissions === 'object'
+          ? pluginMeta.permissions
+          : null;
+      const storagePerm =
+        permsMeta && _ObjectHasOwn(permsMeta, 'storage') && permsMeta.storage && typeof permsMeta.storage === 'object'
+          ? permsMeta.storage
+          : null;
+      const isoMeta =
+        pluginMeta && _ObjectHasOwn(pluginMeta, 'isolation') && pluginMeta.isolation && typeof pluginMeta.isolation === 'object'
+          ? pluginMeta.isolation
+          : null;
+      const ownPluginId = pluginMeta && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
       const storageNs =
-        (storagePerm && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
-        (isoMeta && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
-        pluginMeta.pluginId;
-      storageV3.hydrateBucket(pluginMeta.pluginId, initialStorageSnapshot, storageNs);
+        (storagePerm && _ObjectHasOwn(storagePerm, 'namespace') && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
+        (isoMeta && _ObjectHasOwn(isoMeta, 'storageNamespace') && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
+        ownPluginId;
+      storageV3.hydrateBucket(ownPluginId, initialStorageSnapshot, storageNs);
     }
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
     const runNonce = generateRunNonce();

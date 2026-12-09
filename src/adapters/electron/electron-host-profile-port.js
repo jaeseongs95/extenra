@@ -29,7 +29,7 @@ const ELECTRON_REQUIRED_PATH_KEYS = Object.freeze([
 /**
  * Validates electron host profile.
  *
- * @param {string} profile
+ * @param {Record<string, unknown>} profile
  * @returns {Record<string, unknown>}
  */
 function validateElectronHostProfile(profile) {

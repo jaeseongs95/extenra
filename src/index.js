@@ -155,52 +155,60 @@ function runCli(argv, io) {
   return getDefaultCliApp().runCli(argv, io);
 }
 
-// Deduplicate re-exported facade symbols so every public key has a single authoritative source module.
-const {
-  TRUST_POLICY_PORT_METHODS: _hostPortsTrustMethods,
-  assertTrustPolicyPort: _hostPortsAssertTrust,
-  ...hostPortsUnique
-} = hostPorts;
-const {
-  acquireExclusiveLockDetailed: _asarLockDetailed,
-  acquireExclusiveLock: _asarLock,
-  releaseExclusiveLock: _asarUnlock,
-  writeAtomicSync: _asarWriteAtomic,
-  ...asarPatcherUnique
-} = asarPatcher;
+function copyOwnDescriptors(target, source, omitKeys = null) {
+  const descriptors = Object.getOwnPropertyDescriptors(source);
+  for (const key of Object.keys(descriptors)) {
+    if (omitKeys && omitKeys.has(key)) continue;
+    Object.defineProperty(target, key, descriptors[key]);
+  }
+}
 
-module.exports = {
-  ...domainEnums,
-  ...hostProfilePort,
-  ...nodeVersionGuard,
-  ...hostPortsUnique,
-  ...trustPolicyPort,
-  ...fsPort,
-  ...manifestNormalizer,
-  ...manifestValidator,
-  ...netPolicy,
-  ...uiSchemaValidator,
-  ...serviceBusPolicy,
-  ...slotRegistry,
-  ...lifecycleCoordinator,
-  ...nodeFsPort,
-  ...fsLockAtomic,
-  ...electronHostProfilePort,
-  ...electronHostLifecyclePort,
-  ...electronAddonStorePort,
-  ...trustPolicyStore,
-  ...configReader,
-  ...asarPatcherUnique,
-  ...asarPatchTransport,
-  ...envLauncherTransport,
-  ...hostLoaderBuilder,
-  ...antigravityProfile,
-  ...antigravityRemoteWebProfile,
-  ...remoteWebAdapter,
-  ...trustedAssetVerifier,
-  ...hostSelfUpdater,
-  ...updateManager,
-  ...cliFactory,
+const HOST_PORTS_OMIT = new Set(['TRUST_POLICY_PORT_METHODS', 'assertTrustPolicyPort']);
+const ASAR_PATCHER_OMIT = new Set([
+  'acquireExclusiveLockDetailed',
+  'acquireExclusiveLock',
+  'releaseExclusiveLock',
+  'writeAtomicSync',
+]);
+
+// Preserve property descriptors (including defensive Set/RegExp getters) across all facade re-exports.
+const publicExports = {};
+for (const [mod, omit] of [
+  [domainEnums, null],
+  [hostProfilePort, null],
+  [nodeVersionGuard, null],
+  [hostPorts, HOST_PORTS_OMIT],
+  [trustPolicyPort, null],
+  [fsPort, null],
+  [manifestNormalizer, null],
+  [manifestValidator, null],
+  [netPolicy, null],
+  [uiSchemaValidator, null],
+  [serviceBusPolicy, null],
+  [slotRegistry, null],
+  [lifecycleCoordinator, null],
+  [nodeFsPort, null],
+  [fsLockAtomic, null],
+  [electronHostProfilePort, null],
+  [electronHostLifecyclePort, null],
+  [electronAddonStorePort, null],
+  [trustPolicyStore, null],
+  [configReader, null],
+  [asarPatcher, ASAR_PATCHER_OMIT],
+  [asarPatchTransport, null],
+  [envLauncherTransport, null],
+  [hostLoaderBuilder, null],
+  [antigravityProfile, null],
+  [antigravityRemoteWebProfile, null],
+  [remoteWebAdapter, null],
+  [trustedAssetVerifier, null],
+  [hostSelfUpdater, null],
+  [updateManager, null],
+  [cliFactory, null],
+]) {
+  copyOwnDescriptors(publicExports, mod, omit);
+}
+copyOwnDescriptors(publicExports, {
   getDefaultCliApp,
   loadHostProfileFromFile,
   resolveContext,
@@ -211,4 +219,6 @@ module.exports = {
   unregisterAddonManifest,
   getHelpText,
   runCli,
-};
+});
+
+module.exports = publicExports;

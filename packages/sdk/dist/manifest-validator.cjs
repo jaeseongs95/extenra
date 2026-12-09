@@ -2995,7 +2995,22 @@ module.exports = secretsPolicyExports;
  * or runtime `ajv` imports (SOLID DIP — TC-001 / TC-023 / 0-dep AST gate).
  */
 
-const MANIFEST_SCHEMA_V3 = require('../../schemas/addon-manifest.v3.schema.json');
+/**
+ * Recursively freezes a schema object.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function deepFreezeSchema(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) {
+    deepFreezeSchema(value[key]);
+  }
+  return value;
+}
+
+const MANIFEST_SCHEMA_V3 = deepFreezeSchema(require('../../schemas/addon-manifest.v3.schema.json'));
 const { compileSchemaValidator } = require('./json-schema-validator');
 const defaultValidateV3 = compileSchemaValidator(MANIFEST_SCHEMA_V3);
 const { assertFileSystemPort } = require('./fs-port');

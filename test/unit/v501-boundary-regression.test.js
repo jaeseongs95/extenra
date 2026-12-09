@@ -2557,7 +2557,8 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
   const dnsBroker = createNetFetchBroker({
     lookupFn: async () =>
       new Promise((resolve) => {
-        setTimeout(() => resolve([{ address: '93.184.216.34', family: 4 }]), 250);
+        const timer = setTimeout(() => resolve([{ address: '93.184.216.34', family: 4 }]), 5000);
+        if (typeof timer.unref === 'function') timer.unref();
       }),
   });
   const httpsBinding = {

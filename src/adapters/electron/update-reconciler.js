@@ -265,7 +265,7 @@ function extractFailureReason(installResult) {
  * Reconciles electron host.
  *
  * @param {unknown} ctx
- * @param {number} lifecyclePort
+ * @param {Record<string, Function>} lifecyclePort
  * @param {{ hostVersion?: unknown, platform?: unknown, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number, nowIso?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
@@ -470,7 +470,7 @@ function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
  * Executes detached handoff reconcile.
  *
  * @param {unknown} ctx
- * @param {number} lifecyclePort
+ * @param {Record<string, Function>} lifecyclePort
  * @param {{ hostVersion?: unknown, parentPid?: unknown | null, prevBundleSha?: unknown | null, prevAsarSha?: unknown | null, ackFilePath?: unknown | null, relaunch?: boolean, waitTimeoutMs?: unknown, pollIntervalMs?: number, platform?: unknown, forceMacAutoRepatch?: boolean, isPidAliveFn?: unknown, sleepFn?: unknown, nowFn?: unknown, spawnFn?: unknown, reconcileFn?: unknown | null, verifyAsarFn?: unknown | null }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
@@ -669,7 +669,7 @@ async function runDetachedHandoffReconcile(
  * Launches host with reconcile.
  *
  * @param {unknown} ctx
- * @param {number} lifecyclePort
+ * @param {Record<string, Function>} lifecyclePort
  * @param {{ hostVersion?: unknown, platform?: unknown, forceMacAutoRepatch?: boolean, spawnFn?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */

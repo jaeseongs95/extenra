@@ -348,10 +348,10 @@ async function readFileBoundedNoFollowAsync(
   if (inputFailure) return inputFailure;
   let preStat = null;
   try {
-    if (await hasUnsafeAncestorDirectoryAsync(filePath, { fsPromises, platform })) return makeBoundedReadFailure('SYMLINK');
+    if (await hasUnsafeAncestorDirectoryAsync(filePath, { fsPromises, platform })) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
     preStat = await lstatSafeNoFollowAsync(filePath, fsPromises);
   } catch (err) {
-    return makeBoundedReadFailure('STAT_FAILED', err);
+    return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.STAT_FAILED, err);
   }
   const preFailure = classifyPreStatFailure(preStat);
   if (preFailure) return preFailure;
