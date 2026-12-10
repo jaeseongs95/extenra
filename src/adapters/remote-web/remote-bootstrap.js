@@ -2996,7 +2996,9 @@ function createHostDrawerUi({
 function dispatchHostSignal(hostEl, eventName) {
   if (!hostEl || typeof hostEl.dispatchEvent !== 'function') return;
   try {
-    const EvCtor = typeof CustomEvent === 'function' ? CustomEvent : typeof Event === 'function' ? Event : null;
+    let EvCtor = null;
+    if (typeof CustomEvent === 'function') EvCtor = CustomEvent;
+    else if (typeof Event === 'function') EvCtor = Event;
     hostEl.dispatchEvent(EvCtor ? new EvCtor(eventName) : { type: eventName });
   } catch (_err) {}
 }
@@ -3009,8 +3011,6 @@ function attachPeerDrawerContributor({
   getState,
   onSelectSettingsTab = null,
   onInvokeHostAction = null,
-  getHostLocale = null,
-  onSetHostLocale = null,
   netConsent = null,
 }) {
   const effectiveHost = hostEl || (shadowRoot && shadowRoot.host) || null;

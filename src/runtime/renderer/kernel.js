@@ -233,60 +233,58 @@ const MAX_SANITIZE_JSON_DEPTH = 64;
 const MAX_SANITIZE_JSON_NODES = 32768;
 const MAX_SANITIZE_JSON_ARRAY_LENGTH = 32768;
 
+function sanitizeJsonArray(value, activeSeen, currentDepth, activeBudget) {
+  const len = value.length;
+  if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
+  }
+  const out = [];
+  for (let i = 0; i < len; i++) {
+    const elem = _ObjectHasOwn(value, i) ? value[i] : undefined;
+    const item = sanitizeJsonPayload(elem, activeSeen, currentDepth + 1, activeBudget);
+    defineSafeOwnProp(out, i, item === undefined ? null : item);
+  }
+  return out;
+}
+
+function sanitizeJsonObject(value, activeSeen, currentDepth, activeBudget) {
+  const out = {};
+  const keys = _ObjectKeys(value);
+  if (keys.length > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
+  }
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
+      throw new _Error(CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY);
+    }
+    const nextVal = sanitizeJsonPayload(value[k], activeSeen, currentDepth + 1, activeBudget);
+    if (nextVal !== undefined) {
+      defineSafeOwnProp(out, k, nextVal);
+    }
+  }
+  return out;
+}
+
 function sanitizeJsonPayload(value, seen, depth, budget) {
   const activeSeen = seen || new _WeakSet();
   const currentDepth = typeof depth === 'number' ? depth : 0;
   const activeBudget = budget || { visited: 0 };
-  if (currentDepth > MAX_SANITIZE_JSON_DEPTH) {
-    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
-  }
   activeBudget.visited += 1;
-  if (activeBudget.visited > MAX_SANITIZE_JSON_NODES) {
+  if (currentDepth > MAX_SANITIZE_JSON_DEPTH || activeBudget.visited > MAX_SANITIZE_JSON_NODES) {
     throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number') {
-    return _NumberIsFinite(value) ? value : null;
-  }
-  if (typeof value !== 'object') {
-    return undefined;
-  }
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+  if (typeof value === 'number') return _NumberIsFinite(value) ? value : null;
+  if (typeof value !== 'object') return undefined;
   if (_WeakSetHas(activeSeen, value)) {
     throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   _WeakSetAdd(activeSeen, value);
   try {
-    if (_ArrayIsArray(value)) {
-      const len = value.length;
-      if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
-        throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
-      }
-      const out = [];
-      for (let i = 0; i < len; i++) {
-        const elem = _ObjectHasOwn(value, i) ? value[i] : undefined;
-        const item = sanitizeJsonPayload(elem, activeSeen, currentDepth + 1, activeBudget);
-        defineSafeOwnProp(out, i, item === undefined ? null : item);
-      }
-      return out;
-    }
-    const out = {};
-    const keys = _ObjectKeys(value);
-    if (keys.length > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
-      throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
-    }
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
-        throw new _Error(CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY);
-      }
-      const nextVal = sanitizeJsonPayload(value[k], activeSeen, currentDepth + 1, activeBudget);
-      if (nextVal !== undefined) {
-        defineSafeOwnProp(out, k, nextVal);
-      }
-    }
-    return out;
+    return _ArrayIsArray(value)
+      ? sanitizeJsonArray(value, activeSeen, currentDepth, activeBudget)
+      : sanitizeJsonObject(value, activeSeen, currentDepth, activeBudget);
   } finally {
     _WeakSetDelete(activeSeen, value);
   }
@@ -889,66 +887,67 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       });
     };
 
+    const serializeConfigWritePayload = (nextDataOrRawJson) => {
+      if (typeof nextDataOrRawJson === 'string') return { ok: true, rawJson: nextDataOrRawJson };
+      if (!nextDataOrRawJson || typeof nextDataOrRawJson !== 'object' || _ArrayIsArray(nextDataOrRawJson)) {
+        return { ok: false, errorCode: 'ERR_CONFIG_MUST_BE_OBJECT' };
+      }
+      try {
+        const rawJson = safeJsonStringify(sanitizeJsonPayload(nextDataOrRawJson));
+        if (typeof rawJson !== 'string') return { ok: false, errorCode: 'ERR_CONFIG_INVALID_JSON' };
+        return { ok: true, rawJson };
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
+        if (msg === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY) return { ok: false, errorCode: 'ERR_CONFIG_UNSAFE_PROTO_KEY' };
+        if (msg === CORE_ERROR_CODES.SETTINGS_INVALID_JSON) return { ok: false, errorCode: 'ERR_CONFIG_INVALID_JSON' };
+        return { ok: false, errorCode: msg };
+      }
+    };
+
+    const buildConfigWriteForwardOpts = (opts) => {
+      const forwardOpts = _ObjectCreate(null);
+      if (!opts || typeof opts !== 'object' || !_ObjectHasOwn(opts, 'expectedSha256') || opts.expectedSha256 === undefined) {
+        return { ok: true, forwardOpts };
+      }
+      if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
+        return { ok: false, errorCode: 'ERR_INVALID_EXPECTED_SHA256' };
+      }
+      defineSafeOwnProp(forwardOpts, 'expectedSha256', opts.expectedSha256);
+      return { ok: true, forwardOpts };
+    };
+
+    const normalizeConfigWriteResult = (res) => {
+      if (res && typeof res === 'object') return deepFreezeClone(res);
+      return _ObjectFreeze(
+        shadowThenableOnResolvedValue({
+          ok: false,
+          reason: 'ERR_CONFIG_WRITE_FAILED',
+          currentSha256: null,
+          snapshot: null,
+          diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_WRITE_FAILED' })),
+        })
+      );
+    };
+
     const writeConfigScope = (scopeId, nextDataOrRawJson, opts) => {
       assertActive();
-      if (!hasConfigBridge) {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
-      }
-      if (typeof scopeId !== 'string' || !scopeId) {
-        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
-      }
+      if (!hasConfigBridge) return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+      if (typeof scopeId !== 'string' || !scopeId) return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
       const boundScopes = _MapGet(pluginConfigScopes, pluginId);
       const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
-      if (!scopeEntry) {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
-      }
-      if (scopeEntry.access !== ACCESS_MODES.READ_WRITE) {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
-      }
+      if (!scopeEntry) return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+      if (scopeEntry.access !== ACCESS_MODES.READ_WRITE) return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
       if (!hostBridge || typeof hostBridge.writeConfigScope !== 'function') {
         return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
       }
-      let rawJson;
-      if (typeof nextDataOrRawJson === 'string') {
-        rawJson = nextDataOrRawJson;
-      } else if (nextDataOrRawJson && typeof nextDataOrRawJson === 'object' && !_ArrayIsArray(nextDataOrRawJson)) {
-        try {
-          const clean = sanitizeJsonPayload(nextDataOrRawJson);
-          rawJson = safeJsonStringify(clean);
-        } catch (err) {
-          const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
-          let mappedErr = msg;
-          if (msg === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY) mappedErr = 'ERR_CONFIG_UNSAFE_PROTO_KEY';
-          else if (msg === CORE_ERROR_CODES.SETTINGS_INVALID_JSON) mappedErr = 'ERR_CONFIG_INVALID_JSON';
-          return makeRejectedPromise(new _Error(mappedErr));
-        }
-      } else {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
-      }
-      if (typeof rawJson !== 'string') {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_INVALID_JSON'));
-      }
-      const forwardOpts = _ObjectCreate(null);
-      if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
-        if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
-          return makeRejectedPromise(new _Error('ERR_INVALID_EXPECTED_SHA256'));
-        }
-        defineSafeOwnProp(forwardOpts, 'expectedSha256', opts.expectedSha256);
-      }
-      return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
-        if (res && typeof res === 'object') {
-          return deepFreezeClone(res);
-        }
-        return _ObjectFreeze(
-          shadowThenableOnResolvedValue({
-            ok: false,
-            reason: 'ERR_CONFIG_WRITE_FAILED',
-            currentSha256: null,
-            snapshot: null,
-            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_WRITE_FAILED' })),
-          })
-        );
-      });
+      const payload = serializeConfigWritePayload(nextDataOrRawJson);
+      if (!payload.ok) return makeRejectedPromise(new _Error(payload.errorCode));
+      const optsCheck = buildConfigWriteForwardOpts(opts);
+      if (!optsCheck.ok) return makeRejectedPromise(new _Error(optsCheck.errorCode));
+      return safeResolveAndThen(
+        hostBridge.writeConfigScope(pluginId, scopeId, payload.rawJson, optsCheck.forwardOpts),
+        normalizeConfigWriteResult
+      );
     };
 
     const refreshConfigScope = (scopeId) => {
@@ -1276,11 +1275,31 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return unsub;
     };
 
+    const normalizeSaveSettingsResult = (res) => {
+      if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
+        return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: deepFreezeClone(res.snapshot) }));
+      }
+      if (res && typeof res === 'object') {
+        const reason = _ObjectHasOwn(res, 'reason') && res.reason ? res.reason : 'ERR_SETTINGS_SAVE_FAILED';
+        const diag =
+          _ObjectHasOwn(res, 'diagnostic') && res.diagnostic && typeof res.diagnostic === 'object'
+            ? deepFreezeDiagnostic(res.diagnostic)
+            : null;
+        return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: false, reason, snapshot: null, diagnostic: diag }));
+      }
+      return _ObjectFreeze(
+        shadowThenableOnResolvedValue({
+          ok: false,
+          reason: 'ERR_SETTINGS_SAVE_FAILED',
+          snapshot: null,
+          diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SETTINGS_SAVE_FAILED' })),
+        })
+      );
+    };
+
     const saveSettingsFn = (nextData) => {
       assertActive();
-      if (!hasSettingsBridge) {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
-      }
+      if (!hasSettingsBridge) return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
       if (!nextData || typeof nextData !== 'object' || _ArrayIsArray(nextData)) {
         return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT));
       }
@@ -1289,43 +1308,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       let rawJson;
       try {
-        const clean = sanitizeJsonPayload(nextData);
-        rawJson = safeJsonStringify(clean);
+        rawJson = safeJsonStringify(sanitizeJsonPayload(nextData));
       } catch (err) {
         return makeRejectedPromise(new _Error(err && err.message ? err.message : CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       }
-      if (typeof rawJson !== 'string') {
-        return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
-      }
-      return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
-        if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
-          const frozen = deepFreezeClone(res.snapshot);
-          return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
-        }
-        if (res && typeof res === 'object') {
-          const reason = _ObjectHasOwn(res, 'reason') && res.reason ? res.reason : 'ERR_SETTINGS_SAVE_FAILED';
-          const diag =
-            _ObjectHasOwn(res, 'diagnostic') && res.diagnostic && typeof res.diagnostic === 'object'
-              ? deepFreezeDiagnostic(res.diagnostic)
-              : null;
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
-              ok: false,
-              reason,
-              snapshot: null,
-              diagnostic: diag,
-            })
-          );
-        }
-        return _ObjectFreeze(
-          shadowThenableOnResolvedValue({
-            ok: false,
-            reason: 'ERR_SETTINGS_SAVE_FAILED',
-            snapshot: null,
-            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SETTINGS_SAVE_FAILED' })),
-          })
-        );
-      });
+      if (typeof rawJson !== 'string') return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
+      return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), normalizeSaveSettingsResult);
     };
 
     const v3Context = createAddonContextV3({

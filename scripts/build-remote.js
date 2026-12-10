@@ -41,7 +41,7 @@ const {
   toBrowserRemoteWebProfile,
 } = require('../src/profiles/antigravity-remote-web');
 const { validateAddonManifest } = require('../src/core/manifest-validator');
-const { CAPABILITIES } = require('../src/core/domain-enums');
+const { CAPABILITIES, TRUST_LEVELS } = require('../src/core/domain-enums');
 const { loadTrustPolicyFile } = require('../src/runtime/main/trust-verifier');
 const { collectRemoteWebAddons } = require('../src/adapters/remote-web/addon-collector');
 const {
@@ -53,10 +53,7 @@ const { serializeSafeInlineJson } = require('../src/runtime/shared/safe-json');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_DIST_REMOTE_DIR = path.join(REPO_ROOT, 'dist', 'remote');
 
-const TRUST_LEVEL = Object.freeze({
-  TRUSTED: 'trusted',
-  RESTRICTED: 'restricted',
-});
+const TRUST_LEVEL = TRUST_LEVELS;
 const BUILD_MODE = Object.freeze({
   CHECK: 'check',
   BUILD: 'build',

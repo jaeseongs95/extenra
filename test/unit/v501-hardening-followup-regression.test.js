@@ -603,3 +603,68 @@ test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDG
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('js-sink-analyzer blocks WeakMap alias/fn-key, setPrototypeOf return, __proto__ assign, nested yield, Promise combinators/.then, and descriptor getters', () => {
+  const blocked = [
+    ['WeakMap alias key', `const wm = new WeakMap(); const k = {}; const k2 = k; wm.set(k, 'eval'); window[wm.get(k2)]('1');`],
+    ['WeakMap function-returned key', `const wm = new WeakMap(); const k = {}; const getK = () => k; wm.set(k, 'eval'); window[wm.get(getK())]('1');`],
+    ['WeakMap constructor object key', `const k = {}; const k2 = k; const wm = new WeakMap([[k, 'eval']]); window[wm.get(k2)]('1');`],
+    ['Object.setPrototypeOf return value', `const p = { fn: 'eval' }; const o = Object.setPrototypeOf({}, p); window[o.fn]('1');`],
+    ['Object.setPrototypeOf inline proto', `const o = Object.setPrototypeOf({}, { fn: 'eval' }); window[o.fn]('1');`],
+    ['__proto__ dot assignment', `const p = { fn: 'eval' }; const o = {}; o.__proto__ = p; window[o.fn]('1');`],
+    ['__proto__ bracket assignment', `const p = { fn: 'eval' }; const o = {}; o['__proto__'] = p; window[o.fn]('1');`],
+    ['yield inside VariableDeclaration', `function* g() { const x = yield 'eval'; return x; } const k = g().next().value; window[k]('1');`],
+    ['yield inside AssignmentExpression', `function* g() { let x; x = yield 'eval'; } const k = g().next().value; window[k]('1');`],
+    ['yield inside ReturnStatement', `function* g() { return yield 'eval'; } const k = g().next().value; window[k]('1');`],
+    ['yield inside for-loop', `function* g() { for (let i = 0; i < 1; i++) { const y = yield 'eval'; } } const k = g().next().value; window[k]('1');`],
+    ['yield inside if/switch/throw', `function* g(c) { if (yield 'eval') { switch (yield 'x') { default: throw yield 'y'; } } } const k = g(1).next().value; window[k]('1');`],
+    ['Promise alias resolve', `async function f() { const P = Promise; const k = await P.resolve('eval'); window[k]('1'); }`],
+    ['Promise.all', `async function f() { const [k] = await Promise.all([Promise.resolve('eval')]); window[k]('1'); }`],
+    ['Promise.race', `async function f() { const k = await Promise.race([Promise.resolve('eval')]); window[k]('1'); }`],
+    ['Promise.any', `async function f() { const k = await Promise.any([Promise.resolve('eval')]); window[k]('1'); }`],
+    ['Promise.allSettled', `async function f() { const res = await Promise.allSettled([Promise.resolve('eval')]); window[res[0].value]('1'); }`],
+    ['new Promise executor resolve', `async function f() { const k = await new Promise((resolve) => { const v = 'eval'; resolve(v); }); window[k]('1'); }`],
+    ['Promise.then callback sink', `Promise.resolve('eval').then((k) => { window[k]('1'); });`],
+    ['Promise.then bound callback sink', `function run(prefix, k) { window[prefix + k]('1'); } Promise.resolve('al').then(run.bind(null, 'ev'));`],
+    ['Promise.then chained return', `async function f() { const k = await Promise.resolve('ev').then((s) => s + 'al'); window[k]('1'); }`],
+    ['Promise.then pass-through null', `async function f() { const k = await Promise.resolve('eval').then(null); window[k]('1'); }`],
+    ['Object.defineProperty getter URI', `Object.defineProperty(a, 'href', { enumerable: true, get() { return 'javascript:alert(1)'; } });`],
+    ['Reflect.defineProperty getter URI', `Reflect.defineProperty(a, 'href', { enumerable: true, get: () => 'javascript:alert(1)' });`],
+    ['Object.defineProperties getter URI', `Object.defineProperties(a, { href: { enumerable: true, get() { return 'javascript:alert(1)'; } } });`],
+    ['Object.create getter URI', `Object.create(null, { href: { enumerable: true, get() { return 'javascript:alert(1)'; } } });`],
+    ['Object.defineProperty bound getter URI', `function mk(p) { return p + ':alert(1)'; } Object.defineProperty(a, 'href', { enumerable: true, get: mk.bind(null, 'javascript') });`],
+  ];
+  for (const [label, code] of blocked) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, false, `${label} should be blocked`);
+  }
+
+  const allowed = [
+    `const wm = new WeakMap(); const k = {}; const k2 = k; wm.set(k, 'title'); const v = wm.get(k2);`,
+    `const o = Object.setPrototypeOf({}, { label: 'hello' }); const x = o.label;`,
+    `const o = {}; o.__proto__ = { label: 'ok' }; const x = o.label;`,
+    `function* g() { const x = yield 'hello'; return x; } const v = g().next().value;`,
+    `async function f() { const P = Promise; const k = await P.resolve('hello').then(); const r = await new Promise((resolve) => { function inner(resolve) { resolve('eval'); } resolve('ok'); }); }`,
+    `Object.defineProperty(a, 'href', { enumerable: true, get() { return 'https://example.com'; } });`,
+  ];
+  for (const code of allowed) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, true, `safe code should pass: ${code}`);
+  }
+});
+
+test('ASAR_STATUSES uses null-prototype freezeEnum and update-survival-port / build-remote reuse domain enums', () => {
+  const { ASAR_STATUSES, TRUST_LEVELS } = require('../../src/core/domain-enums');
+  const { TRANSIENT_LOCK_REASONS, evaluateReconcileEligibility } = require('../../src/core/update-survival-port');
+  const { TRUST_LEVEL } = require('../../scripts/build-remote');
+
+  assert.equal(Object.getPrototypeOf(ASAR_STATUSES), null);
+  assert.equal(Object.isFrozen(ASAR_STATUSES), true);
+  assert.equal(TRANSIENT_LOCK_REASONS.has(ASAR_STATUSES.ERR_TARGET_LOCKED_APP_RUNNING), true);
+  const elig = evaluateReconcileEligibility({ diag: { status: ASAR_STATUSES.NO_ASAR }, state: {}, platform: 'win32' });
+  assert.equal(elig.eligible, false);
+  assert.equal(elig.reason, ASAR_STATUSES.NO_ASAR);
+  assert.equal(TRUST_LEVEL, TRUST_LEVELS);
+});
