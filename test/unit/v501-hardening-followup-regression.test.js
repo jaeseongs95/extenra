@@ -151,7 +151,7 @@ test('asar-patcher actually rejects hardlinked ASAR files (nlink > 1) and ancest
     const realAsar = path.join(realSub, 'app.asar');
     fs.writeFileSync(realAsar, Buffer.from('plain-asar'));
     const linkSub = path.join(tmp, 'link-sub');
-    fs.symlinkSync(realSub, linkSub, 'dir');
+    fs.symlinkSync(realSub, linkSub, process.platform === 'win32' ? 'junction' : 'dir');
 
     const symPaths = {
       ASAR_PATH: path.join(linkSub, 'app.asar'),
@@ -173,7 +173,7 @@ test('github-addon-installer lock rejects ancestor symlinks on acquire and verif
     const realDir = path.join(tmp, 'real-parent');
     fs.mkdirSync(realDir, { recursive: true });
     const symDir = path.join(tmp, 'sym-parent');
-    fs.symlinkSync(realDir, symDir, 'dir');
+    fs.symlinkSync(realDir, symDir, process.platform === 'win32' ? 'junction' : 'dir');
     assert.throws(
       () => acquirePluginSyncLock(symDir, 'demo-plugin'),
       /ERR_SYMLINK_NOT_ALLOWED/,
@@ -415,7 +415,7 @@ test('asar-patcher isRegularDirNoFollow rejects ancestor symlinks during rollbac
     fs.mkdirSync(path.join(realRoot, 'app.asar.unpacked.extenra.bak'), { recursive: true });
     fs.writeFileSync(path.join(realRoot, 'app.asar'), Buffer.from('current-asar'));
     fs.writeFileSync(path.join(realRoot, 'app.asar.extenra.bak'), Buffer.from('backup-asar'));
-    fs.symlinkSync(realRoot, symRoot, 'dir');
+    fs.symlinkSync(realRoot, symRoot, process.platform === 'win32' ? 'junction' : 'dir');
 
     const res = rollbackAsarAddonHost(
       {

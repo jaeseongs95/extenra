@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "48dcfd10",
-  "buildSha256": "48dcfd10612bf5b79b8e249e0dcbf4b89164584c76420d706da784c09d485759",
+  "buildSha8": "1322a47b",
+  "buildSha256": "1322a47b2bdc34039324095563c1ab1897f76be0c116a4a569e6976f703002ab",
   "fileCount": 53,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
     "preload/preload-bridge.cjs": "86ea2831de56fa846daab196b00645c8ce80eaede5253dfac41fd333ec3e6370",
-    "renderer/kernel-bundle.cjs": "d31ccd06c46196d8560b388fba76d6ffe0f89825bf9214b42653a8bf8ad7f91f",
+    "renderer/kernel-bundle.cjs": "309a2fb652a4603ce28114e0e1780947cace362760e019ba080ab087dd14263e",
     "schemas/addon-manifest.v3.schema.json": "336d4bce7474a7d3812598a84282a73a2575d86b093db7f6c8e526506a878d3f",
     "src/adapters/electron/config-reader.js": "231f12a4f10eec8fd6e0911e59225c2790b2a45db2236eb43302270249f07a12",
     "src/adapters/fs-safety.js": "a82283643594c5df73eea25b9b20404e4fc58e517078dae657ac557208ca4fdc",

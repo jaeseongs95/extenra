@@ -686,7 +686,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof scopeId !== 'string' || !scopeId) continue;
         const rawAccess = _ObjectHasOwn(s, 'access') ? s.access : null;
         const access = rawAccess === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
-        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : NaN;
+        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : Number.NaN;
         const maxBytes = _NumberIsFinite(rawMaxBytes) ? rawMaxBytes : 262144;
         const scopeSpec = {};
         defineSafeOwnProp(scopeSpec, 'scopeId', scopeId);
