@@ -526,7 +526,14 @@ function spawnAppDetachedAsync(appExecutablePath, spawnFn = spawn) {
     return Promise.resolve({ launched: false, pid: null, reason: check.reason, error: check.error });
   }
   return new Promise((resolve) => {
-    const child = spawnFn(appExecutablePath, [], buildDetachedSpawnOptions());
+    let child;
+    try {
+      child = spawnFn(appExecutablePath, [], buildDetachedSpawnOptions());
+    } catch (spawnErr) {
+      const message = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
+      resolve({ launched: false, pid: null, reason: 'ERR_APP_SPAWN_FAILED', error: message });
+      return;
+    }
     let settled = false;
     const finish = (result) => {
       if (settled) return;

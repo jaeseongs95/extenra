@@ -151,6 +151,11 @@ test('Static sink analyzer blocks TypedArray/loop/comparator/non-static string t
     `function run(i) { const k = ['x', 'eval'].at(i); globalThis[k]('1'); }`,
     `function run(sep) { const k = Array.prototype.join.call(['e','v','a','l'], sep); globalThis[k]('1'); }`,
     `function run(sep) { const k = ['e','v','a','l'].join(sep); globalThis[k]('1'); }`,
+    `const k = new TextDecoder('utf-16le').decode(new Uint32Array([5000000000])); globalThis[k]('1');`,
+    `const k = new TextDecoder('utf-8').decode(new Float64Array([101])); globalThis[k]('1');`,
+    `const a = Array.prototype.toSorted.call(['l','a','v','e'], (x, y) => 0); globalThis[a.join('')]('1');`,
+    `function run(i) { const a = Array.prototype.slice.call(['x','e','v','a','l'], i); globalThis[a.join('')]('1'); }`,
+    `function run(n) { const a = Array.prototype.toSpliced.call(['x','e','v','a','l'], 0, n); globalThis[a.join('')]('1'); }`,
   ];
 
   for (let i = 0; i < blockedVectors.length; i += 1) {
@@ -549,11 +554,15 @@ test('Exception handling contracts: config-bridge ENOSPC orphan lock prevention,
     assert.equal(plan.rejected.length, 1);
     assert.equal(plan.rejected[0].reason, 'ERR_LIFECYCLE_ENABLE_CHECK_FAILED');
 
-    // 7. build-hub & build-remote fail fast on corrupt or missing package.json
+    // 7. build-hub & build-remote fail fast on corrupt, missing, or versionless package.json
     const corruptPkg = path.join(tmpDir, 'bad-pkg.json');
     fs.writeFileSync(corruptPkg, '{not-json', 'utf8');
+    const emptyVersionPkg = path.join(tmpDir, 'no-version-pkg.json');
+    fs.writeFileSync(emptyVersionPkg, JSON.stringify({ name: 'extenra' }), 'utf8');
     assert.throws(() => readHostVersion(corruptPkg));
     assert.throws(() => readPackageVersion(corruptPkg));
+    assert.throws(() => readHostVersion(emptyVersionPkg));
+    assert.throws(() => readPackageVersion(emptyVersionPkg));
     assert.throws(() => readHostVersion(path.join(tmpDir, 'missing-pkg.json')));
     assert.throws(() => readPackageVersion(path.join(tmpDir, 'missing-pkg.json')));
 
@@ -608,18 +617,48 @@ test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive
 
     // OS-neutral filesystem case-sensitivity probe agrees with direct lstat equivalence
     const probeFile = path.join(tmpDir, 'CaseProbe.txt');
+    const otherFile = path.join(tmpDir, 'other-file.txt');
     fs.writeFileSync(probeFile, 'ok', 'utf8');
+    fs.writeFileSync(otherFile, 'other', 'utf8');
     const isCi = isFilesystemCaseInsensitiveAtPath(probeFile);
     assert.equal(arePathsEquivalentOnFs(probeFile, probeFile), true);
+    assert.equal(arePathsEquivalentOnFs(probeFile, otherFile), false);
     assert.equal(arePathsEquivalentOnFs(probeFile, path.join(tmpDir, 'caseprobe.txt')), isCi);
     assert.equal(isFilesystemCaseInsensitiveAtPath(path.join(tmpDir, 'MissingDir', 'Sub.txt')), isCi);
+    assert.equal(isFilesystemCaseInsensitiveAtPath(otherFile.toLowerCase()), isCi);
     assert.equal(isFilesystemCaseInsensitiveAtPath(''), false);
     assert.equal(arePathsEquivalentOnFs('', probeFile), false);
     assert.equal(arePathsEquivalentOnFs(path.join(tmpDir, 'nope-a'), path.join(tmpDir, 'nope-b')), false);
+    assert.equal(
+      arePathsEquivalentOnFs(path.join(tmpDir, 'nope-a'), path.join(tmpDir, 'nope-b'), {
+        lstatSync: () => {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        },
+        realpathSync: (p) => path.resolve(p),
+      }),
+      false
+    );
+    assert.equal(
+      arePathsEquivalentOnFs(path.join(tmpDir, 'nope-a'), path.join(tmpDir, 'nope-b'), {
+        lstatSync: () => {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        },
+      }),
+      false
+    );
     assert.equal(isFilesystemCaseInsensitiveAtPath('\\\\evil\\share\\x'), false);
     assert.equal(await unlinkTempNoFollowSafeAsync(''), false);
     const syncUnlinkFile = path.join(tmpDir, 'sync-unlink.tmp');
     fs.writeFileSync(syncUnlinkFile, 'x', 'utf8');
+    assert.equal(
+      await unlinkTempNoFollowSafeAsync(syncUnlinkFile, {
+        lstatSync: (p, o) => fs.lstatSync(p, o),
+        unlinkSync: () => {
+          throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+        },
+      }),
+      false
+    );
     let syncUnlinked = false;
     const syncOnlyFs = {
       lstatSync: (p, o) => fs.lstatSync(p, o),
@@ -831,6 +870,44 @@ test('Async non-blocking filesystem helpers: syncInPlacePreservingData, renameWi
     const noPidMock = spawnAppDetached(path.join(tmpDir, 'mock-app'), () => ({ pid: undefined, on() {}, unref() {} }));
     assert.equal(noPidMock.launched, false);
     assert.equal(noPidMock.reason, 'ERR_APP_SPAWN_NO_PID');
+
+    // spawnAppDetachedAsync delegates custom spawnFn cleanly and fails closed when OS rejects non-executable file
+    const errEventSpawn = await spawnAppDetachedAsync(path.join(tmpDir, 'mock-app-err'), () => ({
+      pid: null,
+      on(evName, cb) {
+        if (evName === 'error') cb(new Error('EACCES_SPAWN_ERR'));
+      },
+      unref() {},
+    }));
+    assert.equal(errEventSpawn.launched, false);
+    assert.equal(errEventSpawn.reason, 'ERR_APP_SPAWN_FAILED');
+    assert.match(errEventSpawn.error, /EACCES_SPAWN_ERR/);
+    const plainChildSpawn = await spawnAppDetachedAsync(path.join(tmpDir, 'mock-app-plain'), () => ({
+      pid: 4242,
+      unref() {},
+    }));
+    assert.equal(plainChildSpawn.launched, true);
+    assert.equal(plainChildSpawn.pid, 4242);
+    const badBinary = path.join(tmpDir, 'not-a-valid-binary.exe');
+    fs.writeFileSync(badBinary, 'not-an-executable-header', 'utf8');
+    const badBinRes = await spawnAppDetachedAsync(badBinary);
+    assert.equal(badBinRes.launched, false);
+
+    // syncInPlacePreservingData tolerates destination chmod EPERM while still completing atomic copy
+    const chmodStaged = path.join(tmpDir, 'chmod-staged');
+    const chmodTarget = path.join(tmpDir, 'chmod-target');
+    fs.mkdirSync(chmodStaged, { recursive: true });
+    fs.mkdirSync(chmodTarget, { recursive: true });
+    fs.writeFileSync(path.join(chmodStaged, 'a.js'), 'export const a = 2;\n', 'utf8');
+    fs.writeFileSync(path.join(chmodTarget, 'a.js'), 'export const a = 1;\n', 'utf8');
+    const chmodErrFsPromises = {
+      ...fs.promises,
+      async chmod() {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      },
+    };
+    await syncInPlacePreservingData(chmodStaged, chmodTarget, { fsPromises: chmodErrFsPromises });
+    assert.equal(fs.readFileSync(path.join(chmodTarget, 'a.js'), 'utf8'), 'export const a = 2;\n');
 
     // Real executable spawn settles via 'spawn' event with valid pid
     const realSpawnRes = await spawnAppDetachedAsync(process.execPath);
