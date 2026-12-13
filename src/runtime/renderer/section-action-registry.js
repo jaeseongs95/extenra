@@ -49,6 +49,7 @@ const {
   pushSafeOwn: pushSafe,
   regexTestSafe,
   captureSafeTimers,
+  _Boolean,
 } = require('./primordials');
 
 const _Number = Number;
@@ -261,7 +262,7 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
       const tag = _StringToUpperCase(_String(sib.tagName || ''));
       if (tag === 'DIV' || tag === 'SPAN' || tag === 'NAV') {
         const hasInteractive =
-          typeof sib.querySelector === 'function' && Boolean(sib.querySelector('button, a, [role="button"]'));
+          typeof sib.querySelector === 'function' && _Boolean(sib.querySelector('button, a, [role="button"]'));
         if (hasInteractive) {
           return {
             container: sib,
@@ -355,7 +356,7 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   }
 
   const headingTexts = _ArrayIsArray(targetConfig.headingTexts)
-    ? _ArrayFilter(_ArrayMap(targetConfig.headingTexts, (t) => normalizeText(t)), Boolean)
+    ? _ArrayFilter(_ArrayMap(targetConfig.headingTexts, (t) => normalizeText(t)), _Boolean)
     : [];
   if (headingTexts.length === 0 || !root || typeof root.querySelectorAll !== 'function') {
     return null;
@@ -661,10 +662,10 @@ function createSectionActionRegistry(
     btn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
       invokeRecord(rec, {
-        shiftKey: Boolean(ev && ev.shiftKey),
-        ctrlKey: Boolean(ev && ev.ctrlKey),
-        metaKey: Boolean(ev && ev.metaKey),
-        altKey: Boolean(ev && ev.altKey),
+        shiftKey: _Boolean(ev && ev.shiftKey),
+        ctrlKey: _Boolean(ev && ev.ctrlKey),
+        metaKey: _Boolean(ev && ev.metaKey),
+        altKey: _Boolean(ev && ev.altKey),
         anchorEl: btn,
       });
     });
@@ -684,10 +685,10 @@ function createSectionActionRegistry(
       pluginId: rec.pluginId,
       actionId: rec.id,
       target: rec.target,
-      shiftKey: Boolean(clickEv && clickEv.shiftKey),
-      ctrlKey: Boolean(clickEv && clickEv.ctrlKey),
-      metaKey: Boolean(clickEv && clickEv.metaKey),
-      altKey: Boolean(clickEv && clickEv.altKey),
+      shiftKey: _Boolean(clickEv && clickEv.shiftKey),
+      ctrlKey: _Boolean(clickEv && clickEv.ctrlKey),
+      metaKey: _Boolean(clickEv && clickEv.metaKey),
+      altKey: _Boolean(clickEv && clickEv.altKey),
       anchorEl: (clickEv && clickEv.anchorEl) || rec.buttonEl || null,
     });
     try {
@@ -928,7 +929,7 @@ function createSectionActionRegistry(
           tooltip: rec.tooltip,
           badge: rec.badge,
           order: rec.order,
-          mounted: Boolean(rec.buttonEl && rec.buttonEl.parentNode && rec.buttonEl.parentNode.parentNode),
+          mounted: _Boolean(rec.buttonEl && rec.buttonEl.parentNode && rec.buttonEl.parentNode.parentNode),
         })
       );
     });

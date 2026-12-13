@@ -29,6 +29,8 @@ const {
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
+  sanitizeChildSpawnEnv,
+  isFilesystemCaseInsensitiveAtPath,
 } = require('./fs-safety');
 
 const WRAPPED_FN_SYMBOL = Symbol.for('addonHost.updateSurvival.wrappedFn.v1');
@@ -43,9 +45,9 @@ function safeRealpath(p) {
   }
 }
 
-function normalizePathForCompare(p, platform) {
+function normalizePathForCompare(p, caseInsensitive = false) {
   const res = path.resolve(p);
-  return platform === 'win32' ? res.toLowerCase() : res;
+  return caseInsensitive ? res.toLowerCase() : res;
 }
 
 function isRelInside(rel) {
@@ -55,30 +57,36 @@ function isRelInside(rel) {
   );
 }
 
-function isInsideDir(candidate, baseDir, platform) {
+function isInsideDir(candidate, baseDir) {
   if (!candidate || !baseDir) return false;
-  const c1 = normalizePathForCompare(candidate, platform);
-  const b1 = normalizePathForCompare(baseDir, platform);
+  const caseInsensitive = isFilesystemCaseInsensitiveAtPath(baseDir);
+  const c1 = normalizePathForCompare(candidate, caseInsensitive);
+  const b1 = normalizePathForCompare(baseDir, caseInsensitive);
   if (isRelInside(path.relative(b1, c1))) return true;
-  const c2 = normalizePathForCompare(safeRealpath(candidate), platform);
-  const b2 = normalizePathForCompare(safeRealpath(baseDir), platform);
+  const c2 = normalizePathForCompare(safeRealpath(candidate), caseInsensitive);
+  const b2 = normalizePathForCompare(safeRealpath(baseDir), caseInsensitive);
   return isRelInside(path.relative(b2, c2));
+}
+
+function resolveCandidateNodeBinaryNames() {
+  const hasExePathext =
+    typeof process.env.PATHEXT === 'string' && process.env.PATHEXT.toLowerCase().includes('.exe');
+  return hasExePathext ? ['node.exe', 'node'] : ['node', 'node.exe'];
 }
 
 /**
  * Checks whether valid external node binary.
  *
  * @param {string} nodePath
- * @param {{ appExecutablePath?: unknown, asarPath?: unknown, platform?: unknown, electronExecPath?: unknown | null }} options
+ * @param {{ appExecutablePath?: unknown, asarPath?: unknown, electronExecPath?: unknown | null }} options
  * @returns {boolean}
  */
-function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, platform, electronExecPath = null }) {
+function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, electronExecPath = null } = {}) {
   if (typeof nodePath !== 'string' || !nodePath.trim() || isUnsafePlatformPath(nodePath) || !path.isAbsolute(nodePath)) {
     return false;
   }
   const base = path.basename(nodePath);
-  const expected = platform === 'win32' ? 'node.exe' : 'node';
-  if ((platform === 'win32' ? base.toLowerCase() : base) !== expected) {
+  if (base !== 'node' && base.toLowerCase() !== 'node.exe') {
     return false;
   }
   try {
@@ -114,7 +122,7 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, plat
     forbidden.push(path.dirname(path.resolve(runtimeExec)));
   }
   for (let i = 0; i < forbidden.length; i += 1) {
-    if (isInsideDir(nodePath, forbidden[i], platform)) return false;
+    if (isInsideDir(nodePath, forbidden[i])) return false;
   }
   return true;
 }
@@ -204,12 +212,13 @@ function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, 
   return false;
 }
 
-function matchesUpdaterCacheKey(cacheKey, updaterModule, platform) {
+function matchesUpdaterCacheKey(cacheKey, updaterModule) {
   if (typeof cacheKey !== 'string' || !cacheKey || typeof updaterModule !== 'string' || !updaterModule) {
     return false;
   }
-  const normKey = (platform === 'win32' ? cacheKey.toLowerCase() : cacheKey).replace(/\\/g, '/');
-  const normMod = (platform === 'win32' ? updaterModule.toLowerCase() : updaterModule).replace(/\\/g, '/');
+  const caseInsensitive = isFilesystemCaseInsensitiveAtPath(cacheKey);
+  const normKey = (caseInsensitive ? cacheKey.toLowerCase() : cacheKey).replace(/\\/g, '/');
+  const normMod = (caseInsensitive ? updaterModule.toLowerCase() : updaterModule).replace(/\\/g, '/');
   if (normKey === normMod) return true;
   const marker = `/node_modules/${normMod}`;
   return normKey.includes(`${marker}/`) || normKey.endsWith(marker) || normKey.endsWith(`${marker}.js`);
@@ -269,7 +278,9 @@ function createUpdateSurvivalHook({
     const asarPath = typeof meta.asarPath === 'string' ? meta.asarPath : null;
     const candidates = [];
     if (hostDataDir) {
-      candidates.push(path.join(hostDataDir, 'bin', platform === 'win32' ? 'node.exe' : 'node'));
+      for (const binName of resolveCandidateNodeBinaryNames()) {
+        candidates.push(path.join(hostDataDir, 'bin', binName));
+      }
     }
     if (typeof meta.nodeExecPath === 'string' && meta.nodeExecPath.trim()) {
       candidates.push(meta.nodeExecPath.trim());
@@ -277,7 +288,7 @@ function createUpdateSurvivalHook({
 
     let externalNode = null;
     for (let i = 0; i < candidates.length; i += 1) {
-      if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath, platform })) {
+      if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath })) {
         const resolved = safeRealpath(candidates[i]);
         if (!isUnsafePlatformPath(resolved)) {
           externalNode = resolved;
@@ -334,6 +345,7 @@ function createUpdateSurvivalHook({
         stdio: 'ignore',
         shell: false,
         windowsHide: true,
+        env: sanitizeChildSpawnEnv(process.env),
       });
       let spawnErr = null;
       if (child && typeof child.on === 'function') {

@@ -47,13 +47,13 @@ function sha256Hex(data) {
   return crypto.hash('sha256', data, 'hex');
 }
 
-function readHostVersion() {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.1';
-  } catch (_e) {
-    return '5.0.1';
+function readHostVersion(pkgPath = path.join(REPO_ROOT, 'package.json')) {
+  const raw = fs.readFileSync(pkgPath, 'utf8');
+  const pkg = JSON.parse(raw);
+  if (!pkg || typeof pkg.version !== 'string' || !pkg.version.trim()) {
+    throw new Error('ERR_INVALID_HOST_PACKAGE_VERSION');
   }
+  return pkg.version.trim();
 }
 
 /**
@@ -469,6 +469,7 @@ if (require.main === module) {
 
 module.exports = {
   DEFAULT_HUB_DIR,
+  readHostVersion,
   buildCuratedAllInOneMetaHeader,
   buildCuratedAllInOneUserscript,
   buildHubFiles,

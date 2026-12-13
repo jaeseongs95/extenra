@@ -37,6 +37,8 @@ const {
   _NumberIsFinite,
   captureSafeTimers,
   createSafeAbortController,
+  _Number,
+  _Boolean,
 } = require('./primordials');
 const {
   _Promise,
@@ -346,7 +348,7 @@ function removeFromEscapeStack(fn) {
 }
 
 function detectLayoutMode(win) {
-  const w = win && _NumberIsFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
+  const w = win && _NumberIsFinite(_Number(win.innerWidth)) ? _Number(win.innerWidth) : 1280;
   if (w > 0 && w <= 640) return 'mobile';
   if (w > 0 && w <= 1024) return 'compact';
   return HOST_SURFACES.DESKTOP;
@@ -669,8 +671,8 @@ function createAddonContextV3({
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
     const resolvedTitle =
-      typeof opts.getTitle === 'function' ? String(opts.getTitle() || opts.title || '') : opts.title || '';
-    el.setAttribute('aria-label', String(resolvedTitle || displayName || pluginId));
+      typeof opts.getTitle === 'function' ? _String(opts.getTitle() || opts.title || '') : opts.title || '';
+    el.setAttribute('aria-label', _String(resolvedTitle || displayName || pluginId));
     const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
@@ -705,7 +707,7 @@ function createAddonContextV3({
         titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
           if (closed) return;
           try {
-            const nextTitle = String(opts.getTitle() || opts.title || '');
+            const nextTitle = _String(opts.getTitle() || opts.title || '');
             setTitle(nextTitle);
             el.setAttribute('aria-label', nextTitle || displayName || pluginId);
           } catch (_e) {}
@@ -843,7 +845,7 @@ function createAddonContextV3({
       reposition: () => (tracker ? tracker.reposition() : null),
       update(nextTree, nextState) {
         if (!schemaController) {
-          throw new Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
+          throw new _Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
         }
         schemaController.update(nextTree, nextState);
         if (tracker) tracker.reposition();
@@ -881,7 +883,7 @@ function createAddonContextV3({
     if (targetRoot && targetRoot !== doc && themeAndI18n) {
       const modeNow = themeAndI18n.getSnapshot().mode;
       const existingTokenStyle = _WeakMapGet(canvasTokenStyles, targetRoot);
-      const isAttached = Boolean(
+      const isAttached = _Boolean(
         existingTokenStyle &&
           (existingTokenStyle.parentNode === targetRoot ||
             (existingTokenStyle.parentNode === undefined &&
@@ -976,7 +978,7 @@ function createAddonContextV3({
     },
     onRemoteBridgeChange(cb) {
       assertActive();
-      if (typeof cb !== 'function') throw new Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
+      if (typeof cb !== 'function') throw new _Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
       const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
         cb(
           _ObjectFreeze({
@@ -1029,10 +1031,10 @@ function createAddonContextV3({
     registerSectionAction(spec) {
       assertActive();
       if (!allowSectionActions) {
-        throw new Error('ERR_UI_SECTION_ACTIONS_FORBIDDEN');
+        throw new _Error('ERR_UI_SECTION_ACTIONS_FORBIDDEN');
       }
       if (!sectionActionRegistry || typeof sectionActionRegistry.registerSectionAction !== 'function') {
-        throw new Error('ERR_SECTION_ACTIONS_UNAVAILABLE');
+        throw new _Error('ERR_SECTION_ACTIONS_UNAVAILABLE');
       }
       const handle = sectionActionRegistry.registerSectionAction(pluginId, spec);
       addDisposer(() => handle.dispose());
@@ -1182,7 +1184,7 @@ function createAddonContextV3({
     },
     onVisibilityChange(cb) {
       assertActive();
-      if (typeof cb !== 'function') throw new Error('ERR_INVALID_VISIBILITY_LISTENER');
+      if (typeof cb !== 'function') throw new _Error('ERR_INVALID_VISIBILITY_LISTENER');
       let lastVisible = doc ? !doc.hidden : true;
       const emit = (reason) => {
         const nextVisible = doc ? !doc.hidden : true;
@@ -1483,7 +1485,7 @@ function createAddonContextV3({
     onStatusChange(callback) {
       assertActive();
       if (typeof callback !== 'function') {
-        throw new Error('ERR_INVALID_UPDATE_LISTENER');
+        throw new _Error('ERR_INVALID_UPDATE_LISTENER');
       }
       if (typeof onUpdateStatusChange === 'function') {
         return onUpdateStatusChange(callback);
@@ -1781,7 +1783,7 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsSet(pluginId, key, value), (res) => {
-        const resOk = Boolean(res && getOwn(res, 'ok') === true);
+        const resOk = _Boolean(res && getOwn(res, 'ok') === true);
         if (resOk && typeof emitSecretsChange === 'function') {
           const resKey = getOwn(res, 'key');
           emitSecretsChange('set', typeof resKey === 'string' ? resKey : _String(key || ''));
@@ -1792,13 +1794,13 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) =>
-        Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
+        _Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
       );
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) => {
-        const deleted = Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
+        const deleted = _Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
         if (deleted && typeof emitSecretsChange === 'function') {
           emitSecretsChange('delete', _String(key || ''));
         }

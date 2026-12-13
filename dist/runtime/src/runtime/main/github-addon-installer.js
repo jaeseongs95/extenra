@@ -46,11 +46,17 @@ const {
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
   unlinkTempNoFollowSafe,
+  unlinkTempNoFollowSafeAsync,
+  renameWithTransientRetryAsync,
+  isFilesystemCaseInsensitiveAtPath,
 } = require('./fs-safety');
 const {
   loadTrustedSourcesPolicy,
@@ -1170,8 +1176,86 @@ function copyDataSubtreeToStage(targetPluginDir, stageDir, fsSync = fs) {
   }
 }
 
+async function prepareAtomicCopyDestinationAsync(dstPath, fsPromises) {
+  const dStat = await lstatSafeAsync(fsPromises, dstPath);
+  if (!dStat) return;
+  if (dStat.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  if (dStat.isDirectory()) {
+    await fsPromises.rm(dstPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
+    return;
+  }
+  if (!dStat.isFile()) throw new Error('ERR_NON_REGULAR_TARGET_NOT_ALLOWED');
+  if (statNlinkExceedsOne(dStat)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+  if (typeof fsPromises.chmod === 'function') {
+    try {
+      await fsPromises.chmod(dstPath, 0o600);
+    } catch (_chmodErr) {
+      // Best-effort writable mode before atomic replacement.
+    }
+  }
+}
+
+async function copyRegularFileNoHardlinkAtomicAsync(srcPath, dstPath, { fsPromises = fs.promises, fsSync = fs, maxBytes = 64 * 1024 * 1024 } = {}) {
+  const sStat = await lstatSafeAsync(fsPromises, srcPath);
+  if (!sStat || sStat.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  if (!sStat.isFile()) throw new Error('ERR_NON_REGULAR_SOURCE_NOT_ALLOWED');
+  if (statNlinkExceedsOne(sStat)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+  await prepareAtomicCopyDestinationAsync(dstPath, fsPromises);
+
+  const readRes = await readFileBoundedNoFollowAsync(srcPath, { maxBytes, fsImpl: fsSync });
+  if (!readRes.ok) {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+    throw new Error(`ERR_INSTALL_COPY_READ_FAILED:${readRes.kind || 'UNKNOWN'}`);
+  }
+  const tmpName = `.${path.basename(dstPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(path.dirname(dstPath), tmpName);
+  try {
+    await fsPromises.writeFile(tmpPath, readRes.buffer, { mode: 0o600, flag: 'wx' });
+    await renameWithTransientRetryAsync(tmpPath, dstPath, { fsImpl: fsSync });
+  } finally {
+    await unlinkTempNoFollowSafeAsync(tmpPath, fsSync);
+  }
+}
+
+async function copyDirectoryContentsNoSymlinkAsync(srcDir, dstDir, { fsPromises = fs.promises, fsSync = fs, skipNames = null } = {}) {
+  const existingDst = await lstatSafeAsync(fsPromises, dstDir);
+  if (existingDst) {
+    if (existingDst.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+    if (!existingDst.isDirectory()) {
+      if (statNlinkExceedsOne(existingDst)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+      await unlinkEntryWithRetries(fsPromises, dstDir, existingDst, [25, 50, 100]);
+    }
+  }
+  await fsPromises.mkdir(dstDir, { recursive: true });
+  const entries = await fsPromises.readdir(srcDir, { withFileTypes: true });
+  for (let i = 0; i < entries.length; i += 1) {
+    const ent = entries[i];
+    if (skipNames && skipNames.has(ent.name)) continue;
+    const sPath = path.join(srcDir, ent.name);
+    const dPath = path.join(dstDir, ent.name);
+    const sStat = await lstatSafeAsync(fsPromises, sPath);
+    if (!sStat || sStat.isSymbolicLink()) continue;
+    if (sStat.isFile() && statNlinkExceedsOne(sStat)) {
+      throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+    }
+    const dStat = await lstatSafeAsync(fsPromises, dPath);
+    if (dStat && dStat.isSymbolicLink()) {
+      throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+    }
+    if (dStat && dStat.isFile() && statNlinkExceedsOne(dStat)) {
+      throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+    }
+    if (sStat.isDirectory()) {
+      await copyDirectoryContentsNoSymlinkAsync(sPath, dPath, { fsPromises, fsSync, skipNames: null });
+    } else if (sStat.isFile()) {
+      await copyRegularFileNoHardlinkAtomicAsync(sPath, dPath, { fsPromises, fsSync });
+    }
+  }
+}
+
 async function pruneStaleEntriesNoSymlink(stagedDir, targetDir, { fsPromises = fs.promises, fsSync = fs, skipNames = null } = {}) {
-  const stagedNames = new Set(fsSync.readdirSync(stagedDir));
+  const stagedNames = new Set(await fsPromises.readdir(stagedDir));
   const targetEntries = await fsPromises.readdir(targetDir);
   for (let i = 0; i < targetEntries.length; i += 1) {
     const name = targetEntries[i];
@@ -1185,7 +1269,7 @@ async function pruneStaleEntriesNoSymlink(stagedDir, targetDir, { fsPromises = f
       continue;
     }
     const sPath = path.join(stagedDir, name);
-    const sStat = lstatWithFsSync(fsSync, sPath);
+    const sStat = await lstatSafeAsync(fsPromises, sPath);
     if (sStat && sStat.isDirectory() && tStat.isDirectory()) {
       await pruneStaleEntriesNoSymlink(sPath, tPath, { fsPromises, fsSync, skipNames: null });
     }
@@ -1201,12 +1285,16 @@ async function pruneStaleEntriesNoSymlink(stagedDir, targetDir, { fsPromises = f
  * @returns {Promise<void>}
  */
 async function syncInPlacePreservingData(stagedDir, targetPluginDir, { fsPromises = fs.promises, fsSync = fs } = {}) {
-  const existingDataStat = lstatWithFsSync(fsSync, path.join(targetPluginDir, 'data'));
+  const existingDataStat = await lstatSafeAsync(fsPromises, path.join(targetPluginDir, 'data'));
   if (existingDataStat && existingDataStat.isSymbolicLink()) {
     throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   }
   // Copy new files before pruning stale entries so an interrupted prune cannot leave the plugin empty.
-  copyDirectoryContentsNoSymlink(stagedDir, targetPluginDir, fsSync, existingDataStat ? new Set(['data']) : null);
+  await copyDirectoryContentsNoSymlinkAsync(stagedDir, targetPluginDir, {
+    fsPromises,
+    fsSync,
+    skipNames: existingDataStat ? new Set(['data']) : null,
+  });
   await pruneStaleEntriesNoSymlink(stagedDir, targetPluginDir, {
     fsPromises,
     fsSync,
@@ -1285,7 +1373,7 @@ async function sweepStalePluginTempDirs(parentDir, baseName, options = {}) {
 
 function normalizeComparableDirPath(dirPath) {
   const resolved = path.resolve(dirPath);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return isFilesystemCaseInsensitiveAtPath(resolved) ? resolved.toLowerCase() : resolved;
 }
 
 function isSharedOsTempRoot(dirPath, fsSync = fs) {
@@ -1321,12 +1409,18 @@ function ensureSafeSyncWorkDir(candidateDir, fsSync) {
   return postStat;
 }
 
+function toDeviceBigInt(st) {
+  if (!st || st.dev === undefined || st.dev === null) return null;
+  if (typeof st.dev === 'bigint') return st.dev === 0n ? null : st.dev;
+  if (typeof st.dev === 'number' && Number.isFinite(st.dev) && st.dev !== 0) return BigInt(Math.trunc(st.dev));
+  return null;
+}
+
 function isSameFilesystemDevice(statA, statB) {
-  if (!statA || !statB) return true;
-  if (typeof statA.dev !== 'number' || typeof statB.dev !== 'number' || statA.dev === 0 || statB.dev === 0) {
-    return true;
-  }
-  return statA.dev === statB.dev;
+  const devA = toDeviceBigInt(statA);
+  const devB = toDeviceBigInt(statB);
+  if (devA === null || devB === null) return true;
+  return devA === devB;
 }
 
 /**
@@ -1478,9 +1572,16 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
 
   const parentDir = path.dirname(path.resolve(targetPluginDir));
   const baseName = path.basename(path.resolve(targetPluginDir));
-  fsSync.mkdirSync(parentDir, { recursive: true });
-  if (hasUnsafeAncestorDirectory(targetPluginDir, { fsImpl: fsSync })) {
-    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  if (fsSync === fs) {
+    await fsPromises.mkdir(parentDir, { recursive: true });
+    if (await hasUnsafeAncestorDirectoryAsync(targetPluginDir, { fsImpl: fsSync })) {
+      throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+    }
+  } else {
+    fsSync.mkdirSync(parentDir, { recursive: true });
+    if (hasUnsafeAncestorDirectory(targetPluginDir, { fsImpl: fsSync })) {
+      throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+    }
   }
   const lockHandle = opts.lockHeld ? null : acquirePluginSyncLock(parentDir, baseName, { fsSync });
   let tempRootDir = parentDir;
@@ -2106,20 +2207,20 @@ async function fetchMissingRendererReleaseAsset(extractDir, targetRendererPath, 
   });
   if (!integrity.ok) return { ok: false, reason: integrity.reason, pluginId };
   const nextTier = upgradeTierFromRendererAssetIntegrity(ctx.verifiedTier, integrity, ctx.releaseVerify.signatureVerified);
-  fs.mkdirSync(path.dirname(targetRendererPath), { recursive: true });
+  await fs.promises.mkdir(path.dirname(targetRendererPath), { recursive: true });
   assertPathTreeNoSymlink(extractDir, targetRendererPath);
-  fs.writeFileSync(targetRendererPath, assetRes.buffer, { flag: 'wx' });
+  await fs.promises.writeFile(targetRendererPath, assetRes.buffer, { flag: 'wx' });
   return { ok: true, verifiedTier: nextTier };
 }
 
 async function ensureExtractedRendererEntry(extractDir, rendererScript, preCheck, pluginId, ctx) {
   const targetRendererPath = resolveContainedRelativeFile(extractDir, rendererScript);
   if (!targetRendererPath) return { ok: false, reason: 'ERR_UNSAFE_ENTRY_PATH', pluginId };
-  const existingRenderer = lstatSafeNoFollow(targetRendererPath);
+  const existingRenderer = await lstatSafeNoFollowAsync(targetRendererPath);
   if (existingRenderer && existingRenderer.isFile()) return { ok: true, verifiedTier: ctx.verifiedTier };
   const fetchRes = await fetchMissingRendererReleaseAsset(extractDir, targetRendererPath, preCheck, pluginId, ctx);
   if (!fetchRes.ok) return fetchRes;
-  const afterAssetStat = lstatSafeNoFollow(targetRendererPath);
+  const afterAssetStat = await lstatSafeNoFollowAsync(targetRendererPath);
   if (!afterAssetStat || !afterAssetStat.isFile()) {
     return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: rendererScript };
   }
@@ -2136,7 +2237,7 @@ async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ct
   }
   if (entry.mainHookScript) {
     const targetMainPath = resolveContainedRelativeFile(extractDir, entry.mainHookScript);
-    const mainStat = targetMainPath ? lstatSafeNoFollow(targetMainPath) : null;
+    const mainStat = targetMainPath ? await lstatSafeNoFollowAsync(targetMainPath) : null;
     if (!mainStat || !mainStat.isFile()) {
       return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: entry.mainHookScript };
     }
@@ -2351,7 +2452,7 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
 
   const stagedPluginsRoot = path.join(tmpRoot, 'plugins');
   const stagedPluginDir = path.join(stagedPluginsRoot, pluginId);
-  fs.mkdirSync(stagedPluginsRoot, { recursive: true });
+  await fs.promises.mkdir(stagedPluginsRoot, { recursive: true });
   await renamePathWithRetries(extractDir, stagedPluginDir);
 
   const fullCheck = validateAddonManifest(manifest, {
@@ -2460,7 +2561,7 @@ async function installAddonFromGitHub({
   });
   if (!fetched.ok) return fetched;
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-gh-'));
+  const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'extenra-gh-'));
   try {
     const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
     const prepared = await prepareAndValidateStagedAddon(tmpRoot, fetched, {

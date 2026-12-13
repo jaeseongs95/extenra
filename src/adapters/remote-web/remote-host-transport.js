@@ -32,6 +32,7 @@ const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectFreeze = Object.freeze;
 const _ArrayIsArray = Array.isArray;
 const _JsonParse = JSON.parse;
@@ -55,6 +56,9 @@ const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
 const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
 const _StringRepeat = _FunctionCall.bind(String.prototype.repeat);
 const _Number = Number;
+const _NumberNaN = Number.NaN;
+const _Boolean = Boolean;
+const _AbortController = typeof AbortController === 'function' ? AbortController : null;
 const _NumberIsFinite = Number.isFinite;
 const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
 const _RegExpTest = (re, str) => _RegExpExec(re, str) !== null;
@@ -63,7 +67,7 @@ const _TextDecoder = TextDecoder;
 const _textDecoderDecode = _FunctionCall.bind(_TextDecoder.prototype.decode);
 const _URL = typeof URL === 'function' ? URL : null;
 const _getUrlGetter = (prop) => {
-  const desc = _URL && _URL.prototype ? Object.getOwnPropertyDescriptor(_URL.prototype, prop) : null;
+  const desc = _URL && _URL.prototype ? _ObjectGetOwnPropertyDescriptor(_URL.prototype, prop) : null;
   if (desc && typeof desc.get === 'function') return _FunctionCall.bind(desc.get);
   return (u) => (u ? u[prop] : '');
 };
@@ -178,7 +182,7 @@ function attachTransportDiagnostic(obj, httpStatus = null) {
   const ownRefreshed = _ObjectHasOwn(obj, 'hostRefreshed') ? obj.hostRefreshed : undefined;
   const ownRefreshReason = _ObjectHasOwn(obj, 'hostRefreshReason') ? obj.hostRefreshReason : null;
   const ownRefreshDiag = _ObjectHasOwn(obj, 'hostRefreshDiagnostic') ? obj.hostRefreshDiagnostic : null;
-  const needsRefreshDiag = ownRefreshed === false && Boolean(ownRefreshReason || ownRefreshDiag);
+  const needsRefreshDiag = ownRefreshed === false && _Boolean(ownRefreshReason || ownRefreshDiag);
   if (!isFailure && !needsRefreshDiag) {
     return shadowThenableOnResolvedValue(obj);
   }
@@ -339,7 +343,8 @@ function normalizeBridgeBaseUrl(rawUrl) {
   }
   let parsed;
   try {
-    parsed = _URL ? new _URL(trimmed) : new URL(trimmed);
+    if (!_URL) return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
+    parsed = new _URL(trimmed);
   } catch (_err) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
   }
@@ -736,7 +741,7 @@ function createRemoteHostTransport(rawOpts) {
     (typeof globalThis !== 'undefined' ? getOwnFn(globalThis, 'GM_xmlhttpRequest') : null) ||
     getOwnFn(getOwnObj(win, 'GM'), 'xmlHttpRequest') ||
     null;
-  const capturedAbortController = typeof AbortController === 'function' ? AbortController : null;
+  const capturedAbortController = _AbortController;
   const safeTimers = captureSafeTimers(win);
 
   let baseUrl = '';
@@ -1339,7 +1344,7 @@ function createRemoteHostTransport(rawOpts) {
       'body',
       safeInit && _ObjectHasOwn(safeInit, 'body') && typeof safeInit.body === 'string' ? safeInit.body : null
     );
-    const rawTimeout = safeInit && _ObjectHasOwn(safeInit, 'timeoutMs') ? _Number(safeInit.timeoutMs) : Number.NaN;
+    const rawTimeout = safeInit && _ObjectHasOwn(safeInit, 'timeoutMs') ? _Number(safeInit.timeoutMs) : _NumberNaN;
     defineOwnDataProp(reqBody, 'timeoutMs', _NumberIsFinite(rawTimeout) ? rawTimeout : undefined);
     const initSecretHeaders = safeInit && _ObjectHasOwn(safeInit, 'secretHeaders') ? safeInit.secretHeaders : null;
     if (initSecretHeaders && typeof initSecretHeaders === 'object' && !_ArrayIsArray(initSecretHeaders)) {

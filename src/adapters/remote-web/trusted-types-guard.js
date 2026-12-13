@@ -12,6 +12,7 @@
 const { SecurityPolicyError, isSameOriginUrl } = require('./origin-guard');
 
 const _String = String;
+const _Boolean = Boolean;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
@@ -144,8 +145,8 @@ function createScopedTrustedTypesGuard(win, opts) {
 
   return _ObjectFreeze({
     policyName: validName,
-    supported: Boolean(tt),
-    hasPolicy: Boolean(policy),
+    supported: _Boolean(tt),
+    hasPolicy: _Boolean(policy),
     createError,
     createSafeScriptUrl(urlStr) {
       const origin =

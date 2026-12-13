@@ -768,7 +768,9 @@ test('TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/u
   assert.equal(nullUpdRes.ok, true);
   assert.equal(nullUpdRes.applied, false);
   const clipRes = await nullCtx.clipboard.writeText('probe-null-clipboard');
-  assert.equal(typeof clipRes.ok, 'boolean');
+  assert.equal(clipRes.ok, false);
+  assert.equal(clipRes.reason, 'ERR_CLIPBOARD_WRITE_FAILED');
+  assert.equal(clipRes.diagnostic.code, 'ERR_CLIPBOARD_WRITE_FAILED');
 
   // 3. Remote Web connected test host blocks desktop-only port mutations with canonical diagnostic
   const remoteHost = createTestHost({

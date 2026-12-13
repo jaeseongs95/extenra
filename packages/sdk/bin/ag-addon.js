@@ -128,12 +128,37 @@ function sha256File(filePath) {
   return crypto.hash('sha256', fs.readFileSync(filePath), 'hex');
 }
 
-function isInsideDir(parentReal, childPath) {
-  const normParent = parentReal.endsWith(path.sep) ? parentReal : parentReal + path.sep;
-  if (process.platform === 'win32') {
-    return childPath.toLowerCase().startsWith(normParent.toLowerCase());
+function isFilesystemCaseInsensitiveAtPath(probePath) {
+  let cur = path.resolve(probePath);
+  for (let depth = 0; depth < 32; depth += 1) {
+    let stOrig = null;
+    try {
+      stOrig = fs.lstatSync(cur, { bigint: true });
+    } catch (_err) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) return false;
+      cur = parent;
+      continue;
+    }
+    const lower = cur.toLowerCase();
+    const flipped = lower === cur ? cur.toUpperCase() : lower;
+    if (flipped === cur) return false;
+    try {
+      const stFlip = fs.lstatSync(flipped, { bigint: true });
+      return stOrig.dev === stFlip.dev && stOrig.ino === stFlip.ino;
+    } catch (_flipErr) {
+      return false;
+    }
   }
-  return childPath.startsWith(normParent);
+  return false;
+}
+
+function isInsideDir(parentReal, childPath) {
+  const caseInsensitive = isFilesystemCaseInsensitiveAtPath(parentReal);
+  const cmpParent = caseInsensitive ? parentReal.toLowerCase() : parentReal;
+  const cmpChild = caseInsensitive ? childPath.toLowerCase() : childPath;
+  const rel = path.relative(cmpParent, cmpChild);
+  return Boolean(rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !rel.startsWith('../') && !path.isAbsolute(rel));
 }
 
 function isReservedWinEntrySegment(rawSeg) {
@@ -153,43 +178,61 @@ function isValidSdkPluginId(rawId) {
   return true;
 }
 
-function writeFileAtomicNoFollow(targetPath, data) {
-  const existing = lstatOrNull(targetPath);
-  if (existing) {
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error(`Refusing to overwrite non-regular or symlink target: ${path.basename(targetPath)}`);
+function cleanupTmpFileBestEffort(tmpPath) {
+  try {
+    if (lstatOrNull(tmpPath)) {
+      fs.unlinkSync(tmpPath);
     }
-    if (typeof existing.nlink === 'number' && existing.nlink > 1) {
-      throw new Error(`Refusing to overwrite hardlinked target: ${path.basename(targetPath)}`);
+  } catch (unlinkErr) {
+    if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+      return unlinkErr;
     }
   }
+  return null;
+}
+
+function assertWritableRegularNoFollow(targetPath, verb) {
+  const st = lstatOrNull(targetPath);
+  if (!st) return;
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Refusing to ${verb} non-regular or symlink target: ${path.basename(targetPath)}`);
+  }
+  if (typeof st.nlink === 'number' && st.nlink > 1) {
+    throw new Error(`Refusing to ${verb} hardlinked target: ${path.basename(targetPath)}`);
+  }
+}
+
+function writeFileAtomicNoFollow(targetPath, data) {
+  assertWritableRegularNoFollow(targetPath, 'overwrite');
   const dir = path.dirname(targetPath);
   const tmpName = `${path.basename(targetPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
   const tmpPath = path.join(dir, tmpName);
   const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
   const fd = fs.openSync(tmpPath, openFlags, 0o600);
+  let fdClosed = false;
+  let committed = false;
+  let primaryErr = null;
   try {
     fs.writeFileSync(fd, data);
-  } catch (writeErr) {
-    try { fs.closeSync(fd); } catch (_closeErr) {}
-    try { fs.unlinkSync(tmpPath); } catch (_unlinkErr) {}
-    throw writeErr;
-  }
-  fs.closeSync(fd);
-  try {
-    const preRename = lstatOrNull(targetPath);
-    if (preRename) {
-      if (preRename.isSymbolicLink() || !preRename.isFile()) {
-        throw new Error(`Refusing to replace non-regular or symlink target: ${path.basename(targetPath)}`);
-      }
-      if (typeof preRename.nlink === 'number' && preRename.nlink > 1) {
-        throw new Error(`Refusing to replace hardlinked target: ${path.basename(targetPath)}`);
+    fs.closeSync(fd);
+    fdClosed = true;
+    assertWritableRegularNoFollow(targetPath, 'replace');
+    fs.renameSync(tmpPath, targetPath);
+    committed = true;
+  } catch (err) {
+    primaryErr = err;
+    throw err;
+  } finally {
+    if (!fdClosed) {
+      try {
+        fs.closeSync(fd);
+      } catch (closeErr) {
+        if (!primaryErr) primaryErr = closeErr;
       }
     }
-    fs.renameSync(tmpPath, targetPath);
-  } catch (renameErr) {
-    try { fs.unlinkSync(tmpPath); } catch (_unlinkErr) {}
-    throw renameErr;
+    if (!committed) {
+      cleanupTmpFileBestEffort(tmpPath);
+    }
   }
 }
 
@@ -215,6 +258,17 @@ function isUnsafeSdkPath(rawPath) {
   return false;
 }
 
+function isCanonicalPrivateSystemSymlink(cur) {
+  if (!DARWIN_SYSTEM_SYMLINK_DIRS.has(cur)) return false;
+  try {
+    const rawTarget = fs.readlinkSync(cur);
+    const resolvedTarget = path.resolve(path.dirname(cur), rawTarget);
+    return resolvedTarget === `/private${cur}`;
+  } catch (_readlinkErr) {
+    return false;
+  }
+}
+
 function hasUnsafeSdkAncestorDirectory(resolvedPath) {
   let cur = path.dirname(resolvedPath);
   let prev = null;
@@ -222,7 +276,7 @@ function hasUnsafeSdkAncestorDirectory(resolvedPath) {
     const st = lstatOrNull(cur);
     if (st) {
       if (st.isSymbolicLink()) {
-        if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINK_DIRS.has(cur)) {
+        if (isCanonicalPrivateSystemSymlink(cur)) {
           prev = cur;
           cur = path.dirname(cur);
           continue;
@@ -511,23 +565,37 @@ function runRequiredWorkspaceSchemaCheck(manifest, errors, validatorCandidates =
         path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'manifest-validator.js'),
         path.resolve(__dirname, '..', 'dist', 'manifest-validator.cjs'),
       ];
+  let loadFailure = null;
   for (let i = 0; i < candidates.length; i += 1) {
     const validatorPath = candidates[i];
+    const validatorStat = lstatOrNull(validatorPath);
+    if (!validatorStat || validatorStat.isSymbolicLink() || !validatorStat.isFile()) {
+      continue;
+    }
+    let loaded;
     try {
-      const validatorStat = lstatOrNull(validatorPath);
-      if (validatorStat && !validatorStat.isSymbolicLink() && validatorStat.isFile()) {
-        const { validateAddonManifest } = require(validatorPath);
-        if (typeof validateAddonManifest === 'function') {
-          const res = validateAddonManifest(manifest, { checkFilesExist: false });
-          if (!res.ok) errors.push(...(res.errors || [res.reason]));
-          return { ok: true };
-        }
+      loaded = require(validatorPath);
+    } catch (loadErr) {
+      if (loadErr && loadErr.code === 'MODULE_NOT_FOUND') {
+        continue;
       }
-    } catch (_e) {
-      // fall through to next validator candidate
+      loadFailure = loadErr;
+      continue;
+    }
+    const validateAddonManifest = loaded && loaded.validateAddonManifest;
+    if (typeof validateAddonManifest === 'function') {
+      const res = validateAddonManifest(manifest, { checkFilesExist: false });
+      if (!res.ok) errors.push(...(res.errors || [res.reason]));
+      return { ok: true };
     }
   }
-  errors.push(SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE);
+  if (loadFailure) {
+    errors.push(
+      `${SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE}: ${loadFailure.message || String(loadFailure)}`
+    );
+  } else {
+    errors.push(SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE);
+  }
   return { ok: false, reason: SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE };
 }
 

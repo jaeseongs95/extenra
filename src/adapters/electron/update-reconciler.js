@@ -29,6 +29,9 @@ const {
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
+  sanitizeChildSpawnEnv,
+  isFilesystemCaseInsensitiveAtPath,
+  unlinkTempNoFollowSafe,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('./asar-enums');
@@ -47,9 +50,9 @@ function safeRealpath(targetPath) {
   }
 }
 
-function normalizeComparePath(p, platform = process.platform) {
+function normalizeComparePath(p, caseInsensitive = false) {
   const resolved = path.resolve(p);
-  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return caseInsensitive ? resolved.toLowerCase() : resolved;
 }
 
 function isRelInside(rel) {
@@ -64,18 +67,18 @@ function isRelInside(rel) {
  *
  * @param {string} candidatePath
  * @param {string} baseDir
- * @param {string} [platform]
  * @returns {boolean}
  */
-function isPathInsideDir(candidatePath, baseDir, platform = process.platform) {
+function isPathInsideDir(candidatePath, baseDir) {
   if (!candidatePath || !baseDir) return false;
-  const candNorm = normalizeComparePath(candidatePath, platform);
-  const baseNorm = normalizeComparePath(baseDir, platform);
+  const caseInsensitive = isFilesystemCaseInsensitiveAtPath(baseDir);
+  const candNorm = normalizeComparePath(candidatePath, caseInsensitive);
+  const baseNorm = normalizeComparePath(baseDir, caseInsensitive);
   if (isRelInside(path.relative(baseNorm, candNorm))) {
     return true;
   }
-  const candReal = normalizeComparePath(safeRealpath(candidatePath), platform);
-  const baseReal = normalizeComparePath(safeRealpath(baseDir), platform);
+  const candReal = normalizeComparePath(safeRealpath(candidatePath), caseInsensitive);
+  const baseReal = normalizeComparePath(safeRealpath(baseDir), caseInsensitive);
   return isRelInside(path.relative(baseReal, candReal));
 }
 
@@ -96,35 +99,37 @@ function collectForbiddenInstallDirs({ appExecutablePath = null, asarPath = null
 }
 
 /**
- * Checks whether node binary basename.
+ * Checks whether candidate basename is a standard Node.js runtime executable name (`node` or `node.exe`).
  *
  * @param {string} candidatePath
- * @param {string} [platform]
  * @returns {boolean}
  */
-function isNodeBinaryBasename(candidatePath, platform = process.platform) {
+function isNodeBinaryBasename(candidatePath) {
   const base = path.basename(String(candidatePath || ''));
-  if (platform === 'win32') {
-    return base.toLowerCase() === 'node.exe';
-  }
-  return base === 'node';
+  return base === 'node' || base.toLowerCase() === 'node.exe';
+}
+
+function resolveCandidateNodeBinaryNames() {
+  const hasExePathext =
+    typeof process.env.PATHEXT === 'string' && process.env.PATHEXT.toLowerCase().includes('.exe');
+  return hasExePathext ? ['node.exe', 'node'] : ['node', 'node.exe'];
 }
 
 /**
  * Checks whether allowed external node path.
  *
  * @param {string} candidatePath
- * @param {{ appExecutablePath?: unknown | null, asarPath?: unknown | null, platform?: unknown, checkExists?: boolean }} [options]
+ * @param {{ appExecutablePath?: unknown | null, asarPath?: unknown | null, checkExists?: boolean }} [options]
  * @returns {boolean}
  */
 function isAllowedExternalNodePath(
   candidatePath,
-  { appExecutablePath = null, asarPath = null, platform = process.platform, checkExists = true } = {}
+  { appExecutablePath = null, asarPath = null, checkExists = true } = {}
 ) {
   if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false;
   if (isUnsafePlatformPath(candidatePath)) return false;
   if (!path.isAbsolute(candidatePath)) return false;
-  if (!isNodeBinaryBasename(candidatePath, platform)) return false;
+  if (!isNodeBinaryBasename(candidatePath)) return false;
   try {
     if (hasUnsafeAncestorDirectory(candidatePath)) return false;
   } catch (_ancErr) {
@@ -140,7 +145,7 @@ function isAllowedExternalNodePath(
   }
   const forbiddenDirs = collectForbiddenInstallDirs({ appExecutablePath, asarPath });
   for (let i = 0; i < forbiddenDirs.length; i += 1) {
-    if (isPathInsideDir(candidatePath, forbiddenDirs[i], platform)) {
+    if (isPathInsideDir(candidatePath, forbiddenDirs[i])) {
       return false;
     }
   }
@@ -150,7 +155,7 @@ function isAllowedExternalNodePath(
 /**
  * Resolves external node executable.
  *
- * @param {{ hostDataDir?: unknown | null, appExecutablePath?: unknown | null, asarPath?: unknown | null, preferredNodePath?: unknown | null, currentExecPath?: unknown, envPath?: unknown, platform?: unknown }} [options]
+ * @param {{ hostDataDir?: unknown | null, appExecutablePath?: unknown | null, asarPath?: unknown | null, preferredNodePath?: unknown | null, currentExecPath?: unknown, envPath?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
 function resolveExternalNodeExecutable({
@@ -160,13 +165,14 @@ function resolveExternalNodeExecutable({
   preferredNodePath = null,
   currentExecPath = process.execPath,
   envPath = process.env.PATH || '',
-  platform = process.platform,
 } = {}) {
-  const binName = platform === 'win32' ? 'node.exe' : 'node';
+  const binNames = resolveCandidateNodeBinaryNames();
   const candidates = [];
 
   if (typeof hostDataDir === 'string' && hostDataDir.trim()) {
-    candidates.push({ source: 'staged-host-bin', p: path.join(hostDataDir, 'bin', binName) });
+    for (let i = 0; i < binNames.length; i += 1) {
+      candidates.push({ source: 'staged-host-bin', p: path.join(hostDataDir, 'bin', binNames[i]) });
+    }
   }
   if (typeof preferredNodePath === 'string' && preferredNodePath.trim()) {
     candidates.push({ source: 'preferred', p: preferredNodePath.trim() });
@@ -175,16 +181,17 @@ function resolveExternalNodeExecutable({
     candidates.push({ source: 'current-exec', p: currentExecPath.trim() });
   }
   if (typeof envPath === 'string' && envPath.trim()) {
-    const sep = platform === 'win32' ? ';' : ':';
-    const dirs = envPath.split(sep).map((d) => d.trim()).filter(Boolean);
+    const dirs = envPath.split(path.delimiter).map((d) => d.trim()).filter(Boolean);
     for (let i = 0; i < dirs.length; i += 1) {
-      candidates.push({ source: 'system-path', p: path.join(dirs[i], binName) });
+      for (let j = 0; j < binNames.length; j += 1) {
+        candidates.push({ source: 'system-path', p: path.join(dirs[i], binNames[j]) });
+      }
     }
   }
 
   for (let i = 0; i < candidates.length; i += 1) {
     const c = candidates[i];
-    if (isAllowedExternalNodePath(c.p, { appExecutablePath, asarPath, platform, checkExists: true })) {
+    if (isAllowedExternalNodePath(c.p, { appExecutablePath, asarPath, checkExists: true })) {
       return { ok: true, nodePath: safeRealpath(c.p), source: c.source };
     }
   }
@@ -429,9 +436,38 @@ function cleanupHandoffSignals(ackFilePath) {
     try {
       if (hasUnsafeAncestorDirectory(p)) continue;
       const st = lstatSafeNoFollow(p);
-      if (st && !st.isSymbolicLink() && st.isFile()) fs.unlinkSync(p);
-    } catch (_err) {}
+      if (st && !st.isSymbolicLink() && st.isFile()) unlinkTempNoFollowSafe(p);
+    } catch (_err) {
+      continue;
+    }
   }
+}
+
+function validateExecutableForRealSpawn(appExecutablePath) {
+  if (isUnsafePlatformPath(appExecutablePath)) {
+    return { ok: false, reason: 'ERR_APP_EXECUTABLE_UNSAFE_PATH', error: 'ERR_APP_EXECUTABLE_UNSAFE_PATH' };
+  }
+  try {
+    const st = fs.statSync(appExecutablePath);
+    if (!st.isFile()) {
+      return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
+    }
+    fs.accessSync(appExecutablePath, fs.constants.X_OK);
+    return { ok: true };
+  } catch (err) {
+    const message = err && err.message ? err.message : String(err);
+    return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: message };
+  }
+}
+
+function buildDetachedSpawnOptions() {
+  return {
+    detached: true,
+    stdio: 'ignore',
+    shell: false,
+    windowsHide: false,
+    env: sanitizeChildSpawnEnv(process.env),
+  };
 }
 
 /**
@@ -443,14 +479,15 @@ function cleanupHandoffSignals(ackFilePath) {
  */
 function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
   if (!appExecutablePath || typeof appExecutablePath !== 'string') {
-    return { launched: false, reason: 'ERR_APP_EXECUTABLE_MISSING' };
+    return { launched: false, pid: null, reason: 'ERR_APP_EXECUTABLE_MISSING', error: null };
   }
-  const child = spawnFn(appExecutablePath, [], {
-    detached: true,
-    stdio: 'ignore',
-    shell: false,
-    windowsHide: false,
-  });
+  if (spawnFn === spawn) {
+    const check = validateExecutableForRealSpawn(appExecutablePath);
+    if (!check.ok) {
+      return { launched: false, pid: null, reason: check.reason, error: check.error };
+    }
+  }
+  const child = spawnFn(appExecutablePath, [], buildDetachedSpawnOptions());
   let asyncError = null;
   if (child && typeof child.on === 'function') {
     child.on('error', (err) => {
@@ -460,11 +497,59 @@ function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
   if (child && typeof child.unref === 'function') {
     child.unref();
   }
+  const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
+  const launched = !asyncError && pid !== null;
   return {
-    launched: !asyncError,
-    pid: child && child.pid ? child.pid : null,
+    launched,
+    pid,
     error: asyncError,
+    ...(launched ? {} : { reason: asyncError ? 'ERR_APP_SPAWN_FAILED' : 'ERR_APP_SPAWN_NO_PID' }),
   };
+}
+
+/**
+ * Asynchronously spawns the target app detached and settles on `'spawn'` or `'error'` when using real `spawn`.
+ *
+ * @param {string} appExecutablePath
+ * @param {Function} [spawnFn]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+function spawnAppDetachedAsync(appExecutablePath, spawnFn = spawn) {
+  if (spawnFn !== spawn) {
+    return Promise.resolve(spawnAppDetached(appExecutablePath, spawnFn));
+  }
+  if (!appExecutablePath || typeof appExecutablePath !== 'string') {
+    return Promise.resolve({ launched: false, pid: null, reason: 'ERR_APP_EXECUTABLE_MISSING', error: null });
+  }
+  const check = validateExecutableForRealSpawn(appExecutablePath);
+  if (!check.ok) {
+    return Promise.resolve({ launched: false, pid: null, reason: check.reason, error: check.error });
+  }
+  return new Promise((resolve) => {
+    const child = spawnFn(appExecutablePath, [], buildDetachedSpawnOptions());
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (child && typeof child.unref === 'function') {
+        child.unref();
+      }
+      resolve(result);
+    };
+    if (child && typeof child.once === 'function') {
+      child.once('error', (err) => {
+        const message = err && err.message ? err.message : String(err);
+        finish({ launched: false, pid: null, reason: 'ERR_APP_SPAWN_FAILED', error: message });
+      });
+      child.once('spawn', () => {
+        const pid = Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
+        finish({ launched: pid !== null, pid, error: null });
+      });
+      return;
+    }
+    const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
+    finish({ launched: pid !== null, pid, error: null });
+  });
 }
 
 /**
@@ -517,6 +602,7 @@ async function runDetachedHandoffReconcile(
   }
 
   // 1. Emit startup ACK immediately so Layer-1 parent knows this detached helper is alive.
+  let ackError = null;
   if (typeof ackFilePath === 'string' && ackFilePath.trim()) {
     try {
       writeAtomicUtf8FileSafe(ackFilePath, `READY:${process.pid}\n`, {
@@ -527,7 +613,9 @@ async function runDetachedHandoffReconcile(
         errPrefix: 'ERR_HANDOFF_ACK',
         throwOnError: true,
       });
-    } catch (_ackErr) {}
+    } catch (err) {
+      ackError = err && err.message ? err.message : String(err);
+    }
   }
 
   // Re-check cancel right after emitting ACK in case parent timed out concurrently.
@@ -646,7 +734,7 @@ async function runDetachedHandoffReconcile(
     } else if (relaunch && appExecutablePath) {
       // 5. UNCONDITIONAL FAIL-OPEN RELAUNCH: never leave target app unlaunched after an active handoff.
       try {
-        relaunchResult = spawnAppDetached(appExecutablePath, spawnFn);
+        relaunchResult = await spawnAppDetachedAsync(appExecutablePath, spawnFn);
       } catch (spawnErr) {
         relaunchResult = {
           launched: false,
@@ -662,6 +750,7 @@ async function runDetachedHandoffReconcile(
     cancelled,
     reconcile: result,
     relaunch: relaunchResult,
+    ackError,
     error: thrownErr ? (thrownErr.message || String(thrownErr)) : null,
   };
 }
@@ -719,5 +808,6 @@ module.exports = {
   runDetachedHandoffReconcile,
   launchHostWithReconcile,
   spawnAppDetached,
+  spawnAppDetachedAsync,
   verifyAsarReadyForPatch,
 };

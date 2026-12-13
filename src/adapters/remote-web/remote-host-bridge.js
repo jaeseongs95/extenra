@@ -66,6 +66,9 @@ const {
 const _FunctionCall = Function.prototype.call;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _Error = Error;
+const _Boolean = Boolean;
 const _ObjectKeys = Object.keys;
 const _ObjectEntries = Object.entries;
 const _ObjectFreeze = Object.freeze;
@@ -115,7 +118,7 @@ const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const _getTypedArrayLength = _FunctionCall.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 const _URL = typeof URL === 'function' ? URL : null;
 const _getUrlPropGetter = (prop) => {
-  const desc = _URL && _URL.prototype ? Object.getOwnPropertyDescriptor(_URL.prototype, prop) : null;
+  const desc = _URL && _URL.prototype ? _ObjectGetOwnPropertyDescriptor(_URL.prototype, prop) : null;
   if (desc && typeof desc.get === 'function') {
     return _FunctionCall.bind(desc.get);
   }
@@ -132,9 +135,8 @@ const _getUrlPathname = _getUrlPropGetter('pathname');
 const _getUrlSearch = _getUrlPropGetter('search');
 
 function parseUrlSafe(raw, base) {
-  const Ctor = _URL || (typeof URL === 'function' ? URL : null);
-  if (!Ctor) throw new Error('URL_UNAVAILABLE');
-  return base !== undefined ? new Ctor(raw, base) : new Ctor(raw);
+  if (!_URL) throw new _Error('URL_UNAVAILABLE');
+  return base !== undefined ? new _URL(raw, base) : new _URL(raw);
 }
 
 const DEFAULT_MAX_SETTINGS_BYTES = 65536;
@@ -179,7 +181,7 @@ function makeBridgeFailure(payload) {
   const ownRefreshed = _ObjectHasOwn(payload, 'hostRefreshed') ? payload.hostRefreshed : undefined;
   const ownRefreshReason = _ObjectHasOwn(payload, 'hostRefreshReason') ? payload.hostRefreshReason : null;
   const ownRefreshDiag = _ObjectHasOwn(payload, 'hostRefreshDiagnostic') ? payload.hostRefreshDiagnostic : null;
-  const needsRefreshDiag = ownRefreshed === false && Boolean(ownRefreshReason || ownRefreshDiag);
+  const needsRefreshDiag = ownRefreshed === false && _Boolean(ownRefreshReason || ownRefreshDiag);
   if (!isFailure && !needsRefreshDiag) return payload;
   const out = {};
   const keys = _ObjectKeys(payload);
@@ -589,7 +591,7 @@ function createRemoteHostBridge({
       return false;
     }
     const existing = _MapGet(allowedSettings, pluginId);
-    const isSpecObj = Boolean(spec && typeof spec === 'object');
+    const isSpecObj = _Boolean(spec && typeof spec === 'object');
     const rawMaxBytes = isSpecObj && _ObjectHasOwn(spec, 'maxBytes') ? spec.maxBytes : undefined;
     const rawRevision = isSpecObj && _ObjectHasOwn(spec, 'revision') ? spec.revision : undefined;
     const hasExplicitReject = isSpecObj && _ObjectHasOwn(spec, 'rejectSecrets') && typeof spec.rejectSecrets === 'boolean';
@@ -667,11 +669,11 @@ function createRemoteHostBridge({
         sha256: typeof rec.sha256 === 'string' ? rec.sha256 : deterministicHexDigest(_JsonStringify(toNullProtoJsonSafe(rec.data))),
         reason: null,
         revision: rev,
-        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
+        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : _DateToIso(new _Date()),
         persistence: storageKind,
       };
     } catch (err) {
-      recordErrorInternal(pluginId, `settings_restore_failed: ${err && err.message ? err.message : String(err)}`);
+      recordErrorInternal(pluginId, `settings_restore_failed: ${err && err.message ? err.message : _String(err)}`);
       return null;
     }
   }
@@ -813,14 +815,14 @@ function createRemoteHostBridge({
       sha256: deterministicHexDigest(canonical),
       reason: null,
       revision: binding.revision,
-      updatedAt: new Date().toISOString(),
+      updatedAt: _DateToIso(new _Date()),
       persistence: storageKind,
     };
 
     try {
       store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(snapshot)));
     } catch (err) {
-      recordErrorInternal(pluginId, `local_storage_write_failed: ${err && err.message ? err.message : String(err)}`);
+      recordErrorInternal(pluginId, `local_storage_write_failed: ${err && err.message ? err.message : _String(err)}`);
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', snapshot: null }));
     }
 
@@ -828,7 +830,7 @@ function createRemoteHostBridge({
       try {
         onSettingsSaved(pluginId, snapshot);
       } catch (err) {
-        recordErrorInternal(pluginId, `on_settings_saved_failed: ${err && err.message ? err.message : String(err)}`);
+        recordErrorInternal(pluginId, `on_settings_saved_failed: ${err && err.message ? err.message : _String(err)}`);
       }
     }
 
@@ -842,8 +844,8 @@ function createRemoteHostBridge({
   function ping() {
     return makeResolvedPromise({
       ok: true,
-      docGenId: Number(docGenId) || 1,
-      profileId: String(profileId || HOST_SURFACES.REMOTE_WEB),
+      docGenId: _Number(docGenId) || 1,
+      profileId: _String(profileId || HOST_SURFACES.REMOTE_WEB),
       mode: isRemoteTransportConnected() ? 'remote-sync' : 'browser-local',
       storageKind,
       remoteBridge: getRemoteBridgeStatus(),
@@ -856,10 +858,10 @@ function createRemoteHostBridge({
         () => remoteTransport.readConfigScope(pluginId, scopeId),
         (res) => makeBridgeFailure(res),
         (err) => {
-          recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+          recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : _String(err)}`);
           return makeBridgeFailure({
             ok: false,
-            scopeId: String(scopeId || ''),
+            scopeId: _String(scopeId || ''),
             status: CONFIG_SNAPSHOT_STATUSES.ERROR,
             data: null,
             rawText: null,
@@ -875,7 +877,7 @@ function createRemoteHostBridge({
       const snap = _MapGet(packedConfigScopes, packedKey);
       return makeResolvedPromise({
         ok: true,
-        scopeId: String(scopeId || ''),
+        scopeId: _String(scopeId || ''),
         status: CONFIG_SNAPSHOT_STATUSES.OK,
         data: snap.data !== undefined ? snap.data : null,
         rawText: typeof snap.rawText === 'string' ? snap.rawText : null,
@@ -888,7 +890,7 @@ function createRemoteHostBridge({
     return makeResolvedPromise(
       makeBridgeFailure({
         ok: false,
-        scopeId: String(scopeId || ''),
+        scopeId: _String(scopeId || ''),
         status: CONFIG_SNAPSHOT_STATUSES.UNAVAILABLE,
         data: null,
         rawText: null,
@@ -904,7 +906,7 @@ function createRemoteHostBridge({
         () => remoteTransport.writeConfigScope(pluginId, scopeId, rawJson, opts),
         (res) => makeBridgeFailure(res),
         (err) => {
-          recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+          recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : _String(err)}`);
           return makeBridgeFailure({
             ok: false,
             reason: 'ERR_REMOTE_CONFIG_WRITE_FAILED',
@@ -931,10 +933,10 @@ function createRemoteHostBridge({
         () => remoteTransport.refreshConfigScope(pluginId, scopeId),
         (res) => makeBridgeFailure(res),
         (err) => {
-          recordErrorInternal(pluginId, `refresh_config_scope_failed:${scopeId}: ${err && err.message ? err.message : String(err)}`);
+          recordErrorInternal(pluginId, `refresh_config_scope_failed:${scopeId}: ${err && err.message ? err.message : _String(err)}`);
           return makeBridgeFailure({
             ok: false,
-            scopeId: String(scopeId || ''),
+            scopeId: _String(scopeId || ''),
             hostRefreshed: false,
             hostRefreshReason: 'ERR_REMOTE_CONFIG_REFRESH_FAILED',
             reason: 'ERR_REMOTE_CONFIG_REFRESH_FAILED',
@@ -945,7 +947,7 @@ function createRemoteHostBridge({
     return makeResolvedPromise(
       makeBridgeFailure({
         ok: false,
-        scopeId: String(scopeId || ''),
+        scopeId: _String(scopeId || ''),
         hostRefreshed: false,
         hostRefreshReason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
         reason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
@@ -961,12 +963,12 @@ function createRemoteHostBridge({
         (err) => {
           recordErrorInternal(
             pluginId,
-            `invoke_config_action_failed:${scopeId}:${actionId}: ${err && err.message ? err.message : String(err)}`
+            `invoke_config_action_failed:${scopeId}:${actionId}: ${err && err.message ? err.message : _String(err)}`
           );
           return makeBridgeFailure({
             ok: false,
-            scopeId: String(scopeId || ''),
-            actionId: String(actionId || ''),
+            scopeId: _String(scopeId || ''),
+            actionId: _String(actionId || ''),
             reason: 'ERR_REMOTE_CONFIG_ACTION_FAILED',
           });
         }
@@ -975,8 +977,8 @@ function createRemoteHostBridge({
     return makeResolvedPromise(
       makeBridgeFailure({
         ok: false,
-        scopeId: String(scopeId || ''),
-        actionId: String(actionId || ''),
+        scopeId: _String(scopeId || ''),
+        actionId: _String(actionId || ''),
         reason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
       })
     );
@@ -987,13 +989,13 @@ function createRemoteHostBridge({
       return invokePromiseSafe(
         () => remoteTransport.listConfigBackups(pluginId, scopeId),
         (res) => makeBridgeFailure(res),
-        () => makeBridgeFailure({ ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED' })
+        () => makeBridgeFailure({ ok: false, scopeId: _String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED' })
       );
     }
     return makeResolvedPromise(
       makeBridgeFailure({
         ok: false,
-        scopeId: String(scopeId || ''),
+        scopeId: _String(scopeId || ''),
         backups: [],
         reason: 'ERR_REMOTE_CONFIG_BRIDGE_OFFLINE',
       })
@@ -1023,7 +1025,7 @@ function createRemoteHostBridge({
     if (!navClip || typeof navClip.writeText !== 'function') {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' }));
     }
-    const clean = typeof text === 'string' ? text : String(text || '');
+    const clean = typeof text === 'string' ? text : _String(text || '');
     return invokePromiseSafe(
       () => navClip.writeText(clean),
       () => ({ ok: true, reason: null }),
@@ -1677,7 +1679,7 @@ function createRemoteHostBridge({
 
   function resolveNetPort(pluginId, target) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, target: String(target || ''), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, target: _String(target || ''), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedNet, pluginId);
     const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
@@ -1766,7 +1768,7 @@ function createRemoteHostBridge({
   }
 
   function needsAsyncStorageHydration() {
-    return Boolean(store && typeof store.hydrateKey === 'function');
+    return _Boolean(store && typeof store.hydrateKey === 'function');
   }
 
   function hydratePluginStorage(pluginId) {
@@ -1805,8 +1807,8 @@ function createRemoteHostBridge({
   }
 
   const port = _ObjectFreeze({
-    docGenId: Number(docGenId) || 1,
-    profileId: String(profileId || HOST_SURFACES.REMOTE_WEB),
+    docGenId: _Number(docGenId) || 1,
+    profileId: _String(profileId || HOST_SURFACES.REMOTE_WEB),
     setPortalClaim,
     saveSettings,
     reportError,

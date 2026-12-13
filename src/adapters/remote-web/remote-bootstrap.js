@@ -70,6 +70,9 @@ const {
   _Number,
   _NumberToString,
   _NumberIsFinite,
+  _Boolean,
+  _CustomEvent,
+  _Event,
   _MathMax,
   _MathMin,
   _MathRound,
@@ -196,7 +199,7 @@ function validateAddonDescriptor(descriptor) {
 const EXTERNAL_DYNAMIC_DESCRIPTORS = new _WeakSet();
 
 function sanitizeExternalAddonDescriptor(descriptor) {
-  const isDescObj = Boolean(descriptor && typeof descriptor === 'object');
+  const isDescObj = _Boolean(descriptor && typeof descriptor === 'object');
   const rawMeta = isDescObj && _ObjectHasOwn(descriptor, 'pluginMeta') ? descriptor.pluginMeta : null;
   const meta = rawMeta && typeof rawMeta === 'object' ? rawMeta : {};
   const nextMeta = { ...meta, trustLevel: TRUST_LEVELS.RESTRICTED };
@@ -812,8 +815,8 @@ function hasMountedFallbackSlots(dockEl) {
   for (let i = 0; i < dockEl.children.length; i += 1) {
     const slotHost = dockEl.children[i];
     if (!slotHost) continue;
-    const hasElChildren = Boolean(slotHost.children && slotHost.children.length > 0);
-    const hasNodes = Boolean(slotHost.childNodes && slotHost.childNodes.length > 0);
+    const hasElChildren = _Boolean(slotHost.children && slotHost.children.length > 0);
+    const hasNodes = _Boolean(slotHost.childNodes && slotHost.childNodes.length > 0);
     if (hasElChildren || hasNodes) return true;
   }
   return false;
@@ -1535,7 +1538,7 @@ function syncDrawerShellSummary(shadowRoot, hostEl = null) {
     const emptyEl = findFirstInSubtree(paneEl, (n) => hasClassSafe(n, 'rah-empty'));
     if (!emptyEl) continue;
     const hasCards =
-      Boolean(findFirstInSubtree(paneEl, (n) => hasClassSafe(n, 'rah-card'))) ||
+      _Boolean(findFirstInSubtree(paneEl, (n) => hasClassSafe(n, 'rah-card'))) ||
       hasSlottedCardsForPane(effectiveHost, paneName);
     if (hasCards) {
       emptyEl.setAttribute('hidden', 'true');
@@ -1604,7 +1607,7 @@ function buildAddonActionList(doc, pluginActs, onInvokeHostAction, onAfterAction
 }
 
 function hasNetConsentHandlers(netConsent) {
-  return Boolean(
+  return _Boolean(
     netConsent &&
     typeof netConsent.listHosts === 'function' &&
     typeof netConsent.addHost === 'function' &&
@@ -1749,7 +1752,7 @@ function renderSettingsTabCardList(doc, container, settingsTabs, onSelectSetting
   clearChildrenSafe(container);
   for (let i = 0; i < settingsTabs.length; i += 1) {
     const tab = settingsTabs[i];
-    const canSelect = Boolean(tab.selectable !== false && typeof onSelectSettingsTab === 'function');
+    const canSelect = _Boolean(tab.selectable !== false && typeof onSelectSettingsTab === 'function');
     const card = createElementSafe(doc, 'button', {
       type: 'button',
       class: 'rah-card rah-card-btn',
@@ -2346,7 +2349,7 @@ function createHostDrawerUi({
 
   function syncPillVisibility() {
     const shouldHide = isPillHiddenNow();
-    const currentlyHidden = Boolean(typeof pillBtn.hasAttribute === 'function' && pillBtn.hasAttribute('hidden'));
+    const currentlyHidden = _Boolean(typeof pillBtn.hasAttribute === 'function' && pillBtn.hasAttribute('hidden'));
     if (shouldHide && !currentlyHidden) {
       pillBtn.setAttribute('hidden', 'true');
     } else if (!shouldHide && currentlyHidden) {
@@ -2605,7 +2608,7 @@ function createHostDrawerUi({
 
   function setOpen(nextOpen) {
     const wasOpen = isOpen;
-    isOpen = Boolean(nextOpen);
+    isOpen = _Boolean(nextOpen);
     shell.setAttribute('data-open', isOpen ? 'true' : 'false');
     pillBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
     if (isOpen) {
@@ -3065,9 +3068,7 @@ function createHostDrawerUi({
 function dispatchHostSignal(hostEl, eventName) {
   if (!hostEl || typeof hostEl.dispatchEvent !== 'function') return;
   try {
-    let EvCtor = null;
-    if (typeof CustomEvent === 'function') EvCtor = CustomEvent;
-    else if (typeof Event === 'function') EvCtor = Event;
+    const EvCtor = _CustomEvent || _Event || null;
     hostEl.dispatchEvent(EvCtor ? new EvCtor(eventName) : { type: eventName });
   } catch (_err) {}
 }
@@ -3330,12 +3331,12 @@ function bootRemoteWebHost({
   }
 
   const docEl = doc.documentElement || null;
-  const hasActiveAttr = Boolean(
+  const hasActiveAttr = _Boolean(
     docEl && typeof docEl.getAttribute === 'function' && docEl.getAttribute(ACTIVE_HOST_ATTR) === profile.id
   );
   const existingDrawer =
     mountDrawer !== false && typeof doc.getElementById === 'function' ? doc.getElementById(DRAWER_HOST_ID) : null;
-  const hasExistingDrawer = Boolean(existingDrawer && existingDrawer.isConnected !== false);
+  const hasExistingDrawer = _Boolean(existingDrawer && existingDrawer.isConnected !== false);
   const isPeerCoexist = hasActiveAttr || hasExistingDrawer;
 
   let initialAddons = candidateAddons;
@@ -3457,7 +3458,7 @@ function bootRemoteWebHost({
     if (mountFallbackDock !== false) {
       const preExistingDock = typeof doc.getElementById === 'function' ? doc.getElementById(SLOT_DOCK_ID) : null;
       fallbackDockEl = mountFallbackSlotDock(doc, safeExtraNoTranslateAttributes, profile && profile.uiAnchors);
-      ownsFallbackDock = !isPeerCoexist && !preExistingDock && Boolean(fallbackDockEl);
+      ownsFallbackDock = !isPeerCoexist && !preExistingDock && _Boolean(fallbackDockEl);
     }
 
     const mountedSettingsPluginIds = new _Set();
@@ -3643,7 +3644,7 @@ function bootRemoteWebHost({
       const netPerm = perms && _ObjectHasOwn(perms, 'net') && perms.net && typeof perms.net === 'object' ? perms.net : null;
       const rawHttpsHosts = netPerm && _ObjectHasOwn(netPerm, 'httpsHosts') ? netPerm.httpsHosts : null;
       const staticHttpsHosts = _ArrayIsArray(rawHttpsHosts) ? copyOwnArray(rawHttpsHosts) : [];
-      const allowUserHttps = Boolean(
+      const allowUserHttps = _Boolean(
         netPerm && _ObjectHasOwn(netPerm, 'userApprovedHttps') && netPerm.userApprovedHttps === true
       );
       const rawLocalLoopback = netPerm && _ObjectHasOwn(netPerm, 'localLoopback') ? netPerm.localLoopback : null;
@@ -3667,7 +3668,7 @@ function bootRemoteWebHost({
       pushOwnSafe(addonStates, record);
 
       const fallbackSettings = _ObjectHasOwn(addon, 'initialSettingsSnapshot') ? addon.initialSettingsSnapshot || null : null;
-      const hasSettingsBridge = _ObjectHasOwn(meta, 'hasSettingsBridge') && Boolean(meta.hasSettingsBridge);
+      const hasSettingsBridge = _ObjectHasOwn(meta, 'hasSettingsBridge') && _Boolean(meta.hasSettingsBridge);
       let settingsPromise = makeResolvedPromise(fallbackSettings);
       if (hasSettingsBridge && metaTrustLevel === TRUST_LEVELS.TRUSTED) {
         _SetAdd(mountedSettingsPluginIds, pluginId);

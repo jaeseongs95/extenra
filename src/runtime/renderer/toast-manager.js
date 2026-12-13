@@ -31,6 +31,7 @@ const {
   freezeNullDict,
   pushSafeOwn,
   captureSafeTimers,
+  _Number,
 } = require('./primordials');
 
 const TOAST_CSS = `
@@ -336,7 +337,7 @@ function createToastAndDialogManager(
     dotEl.setAttribute('aria-hidden', 'true');
     const titleEl = doc.createElement('span');
     titleEl.className = 'ag-toast-title';
-    titleEl.textContent = String(spec.title || resolveDefaultToastTitle(variant));
+    titleEl.textContent = _String(spec.title || resolveDefaultToastTitle(variant));
     headLeft.appendChild(dotEl);
     headLeft.appendChild(titleEl);
 
@@ -361,7 +362,7 @@ function createToastAndDialogManager(
     const badgeEl = doc.createElement('span');
     badgeEl.className = 'ag-toast-badge';
     badgeEl.setAttribute('data-addon-host-attribution', '1');
-    badgeEl.textContent = `Addon: ${String(pluginMeta.displayName || pluginMeta.pluginId)}`;
+    badgeEl.textContent = `Addon: ${_String(pluginMeta.displayName || pluginMeta.pluginId)}`;
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ag-toast-close';
@@ -380,7 +381,7 @@ function createToastAndDialogManager(
 
     const msgEl = doc.createElement('div');
     msgEl.className = 'ag-toast-msg';
-    msgEl.textContent = String(spec.message || '');
+    msgEl.textContent = _String(spec.message || '');
     card.appendChild(msgEl);
 
     if (spec.action && typeof spec.action.label === 'string' && typeof spec.action.onClick === 'function') {
@@ -403,7 +404,7 @@ function createToastAndDialogManager(
 
     list.appendChild(card);
 
-    const durationMs = _NumberIsFinite(Number(spec.durationMs)) ? Number(spec.durationMs) : 4000;
+    const durationMs = _NumberIsFinite(_Number(spec.durationMs)) ? _Number(spec.durationMs) : 4000;
     if (durationMs > 0) {
       timer = scheduleTimer(dismiss, durationMs);
     }
@@ -423,7 +424,7 @@ function createToastAndDialogManager(
       const prevFocus = doc.activeElement || null;
       const defaultTitle =
         mode === DIALOG_MODES.PROMPT ? localize(DIALOG_STRINGS.promptTitle) : localize(DIALOG_STRINGS.confirmTitle);
-      const resolvedTitle = String(opts.title || defaultTitle);
+      const resolvedTitle = _String(opts.title || defaultTitle);
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
       dlg.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
@@ -512,7 +513,7 @@ function createToastAndDialogManager(
       if (opts.message) {
         const msg = doc.createElement('p');
         msg.className = 'ag-text';
-        msg.textContent = String(opts.message);
+        msg.textContent = _String(opts.message);
         body.appendChild(msg);
       }
 
@@ -550,8 +551,8 @@ function createToastAndDialogManager(
         inputEl.type = opts.inputType === 'password' ? 'password' : 'text';
         inputEl.className = 'ag-input';
         inputEl.setAttribute('aria-label', resolvedTitle);
-        inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? String(opts.defaultValue) : '';
-        if (opts.placeholder) inputEl.setAttribute('placeholder', String(opts.placeholder));
+        inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? _String(opts.defaultValue) : '';
+        if (opts.placeholder) inputEl.setAttribute('placeholder', _String(opts.placeholder));
         inputEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
           if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
@@ -568,7 +569,7 @@ function createToastAndDialogManager(
       cancelBtn.type = 'button';
       cancelBtn.className = 'ag-btn';
       cancelBtn.setAttribute('data-ag-dialog-cancel', '1');
-      cancelBtn.textContent = String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
+      cancelBtn.textContent = _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
       cancelBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
         finish(mode === DIALOG_MODES.PROMPT ? null : false);
@@ -585,7 +586,7 @@ function createToastAndDialogManager(
         confirmVariant = UI_BUTTON_VARIANTS.WARNING;
       }
       confirmBtn.setAttribute('data-variant', confirmVariant);
-      confirmBtn.textContent = String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
+      confirmBtn.textContent = _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
         const promptValue = inputEl ? inputEl.value : '';

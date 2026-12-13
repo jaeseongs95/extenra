@@ -1,5 +1,8 @@
 'use strict';
 
+const _Error = Error;
+const _Boolean = Boolean;
+
 /**
  * Vendor-neutral Plugin Event Bus with Payload Sanitization & Auto-Dispose (v3.0.0 — SOLID #0).
  */
@@ -79,8 +82,8 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
 
   function on(pluginId, topic, handler, { once = false } = {}) {
     const cleanTopic = normalizeTopic(topic);
-    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
-    if (typeof handler !== 'function') throw new Error('ERR_INVALID_EVENT_HANDLER');
+    if (!cleanTopic) throw new _Error('ERR_INVALID_EVENT_TOPIC');
+    if (typeof handler !== 'function') throw new _Error('ERR_INVALID_EVENT_HANDLER');
     let set = _mapGet(listenersByTopic, cleanTopic);
     if (!set) {
       set = new _Set();
@@ -89,7 +92,7 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
     const entry = _ObjectCreate(null);
     entry.pluginId = pluginId;
     entry.handler = handler;
-    entry.once = Boolean(once);
+    entry.once = _Boolean(once);
     _setAdd(set, entry);
     return () => {
       _setDelete(set, entry);
@@ -103,10 +106,10 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
 
   function emit(pluginId, topic, payload) {
     const cleanTopic = normalizeTopic(topic);
-    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
+    if (!cleanTopic) throw new _Error('ERR_INVALID_EVENT_TOPIC');
     // Reserve host:* event namespace exclusively for __host__ using uncurried primordials.
     if (isReservedHostTopic(cleanTopic) && pluginId !== '__host__') {
-      throw new Error('ERR_RESERVED_HOST_EVENT_TOPIC');
+      throw new _Error('ERR_RESERVED_HOST_EVENT_TOPIC');
     }
     const set = _mapGet(listenersByTopic, cleanTopic);
     if (!set || _setSizeGet(set) === 0) return 0;

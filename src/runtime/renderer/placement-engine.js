@@ -31,6 +31,7 @@ const {
   _MathFloor,
   _MathCeil,
   _MathAbs,
+  _Number,
 } = require('./primordials');
 const _NativeResizeObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
@@ -61,7 +62,7 @@ const VALID_ALIGNS = (() => {
 })();
 
 function toFiniteNumber(value, fallback) {
-  const n = Number(value);
+  const n = _Number(value);
   return _NumberIsFinite(n) ? n : fallback;
 }
 
@@ -205,8 +206,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const vw = bounds.viewport.width;
     const rawVh = bounds.viewport.height;
     const vvHeight =
-      win && win.visualViewport && _NumberIsFinite(Number(win.visualViewport.height)) && Number(win.visualViewport.height) > 0
-        ? Number(win.visualViewport.height)
+      win && win.visualViewport && _NumberIsFinite(_Number(win.visualViewport.height)) && _Number(win.visualViewport.height) > 0
+        ? _Number(win.visualViewport.height)
         : 0;
     const effectiveVh = vvHeight > 0 && rawVh > 0 ? _MathMin(rawVh, vvHeight) : vvHeight || rawVh;
     const boundedBottom =
@@ -221,8 +222,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
     const maxW = _MathMax(200, _MathMin(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
     const maxH = _MathMax(120, _MathMin(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
-    const explicitW = _NumberIsFinite(Number(spec.width)) && Number(spec.width) > 0 ? Number(spec.width) : null;
-    const explicitH = _NumberIsFinite(Number(spec.height)) && Number(spec.height) > 0 ? Number(spec.height) : null;
+    const explicitW = _NumberIsFinite(_Number(spec.width)) && _Number(spec.width) > 0 ? _Number(spec.width) : null;
+    const explicitH = _NumberIsFinite(_Number(spec.height)) && _Number(spec.height) > 0 ? _Number(spec.height) : null;
     const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
     const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(overlaySize.height, 220)));
 
@@ -304,16 +305,16 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
       if (
         rect &&
-        _NumberIsFinite(Number(rect.left)) &&
-        _NumberIsFinite(Number(rect.top))
+        _NumberIsFinite(_Number(rect.left)) &&
+        _NumberIsFinite(_Number(rect.top))
       ) {
         const anchorRect = {
-          left: Number(rect.left),
-          top: Number(rect.top),
-          width: _MathMax(0, Number(rect.width) || 0),
-          height: _MathMax(0, Number(rect.height) || 0),
-          right: _NumberIsFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (_MathMax(0, Number(rect.width) || 0)),
-          bottom: _NumberIsFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (_MathMax(0, Number(rect.height) || 0)),
+          left: _Number(rect.left),
+          top: _Number(rect.top),
+          width: _MathMax(0, _Number(rect.width) || 0),
+          height: _MathMax(0, _Number(rect.height) || 0),
+          right: _NumberIsFinite(_Number(rect.right)) ? _Number(rect.right) : _Number(rect.left) + (_MathMax(0, _Number(rect.width) || 0)),
+          bottom: _NumberIsFinite(_Number(rect.bottom)) ? _Number(rect.bottom) : _Number(rect.top) + (_MathMax(0, _Number(rect.height) || 0)),
         };
         const pos = computeAnchoredPosition({
           anchorRect,

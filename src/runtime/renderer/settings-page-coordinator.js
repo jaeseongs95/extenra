@@ -18,6 +18,8 @@ const {
   _StringTrim,
   _NumberIsFinite,
   pushSafeOwn,
+  _Boolean,
+  _Number,
 } = require('./primordials');
 
 /**
@@ -93,7 +95,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
       return _String(spec.title || spec.label || pageId);
     };
     const showLocaleSwitch = spec.showLocaleSwitch !== false;
-    const hasSchema = Boolean((spec.schema && typeof spec.schema === 'object') || typeof spec.getSchema === 'function');
+    const hasSchema = _Boolean((spec.schema && typeof spec.schema === 'object') || typeof spec.getSchema === 'function');
     const hasRender = typeof spec.render === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
@@ -187,7 +189,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: _NumberIsFinite(Number(spec.order)) ? Number(spec.order) : 100,
+      order: _NumberIsFinite(_Number(spec.order)) ? _Number(spec.order) : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,

@@ -20,6 +20,7 @@ const {
   _StringToLowerCase,
   _StringEndsWith,
   _RegExpExec,
+  _Boolean,
 } = require('./primordials');
 
 /**
@@ -139,7 +140,7 @@ function matchesDomSelector(el, sel, getAttr = null) {
   if (!trimmed) return false;
   if (typeof el.matches === 'function') {
     try {
-      return Boolean(el.matches(trimmed));
+      return _Boolean(el.matches(trimmed));
     } catch (_e) {}
   }
   const attrMatch = _RegExpExec(SIMPLE_ATTR_SELECTOR_RE, trimmed);

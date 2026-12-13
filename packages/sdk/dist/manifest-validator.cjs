@@ -332,6 +332,7 @@ const SECRETS_PERSISTENCE_MODES = freezeEnum({
   OS_ENCRYPTED: 'os-encrypted',
   REMOTE_BRIDGE: 'remote-bridge',
   SESSION_MEMORY: 'session-memory',
+  UNAVAILABLE: 'unavailable',
 });
 
 const SETTINGS_PAGE_KINDS = freezeEnum({

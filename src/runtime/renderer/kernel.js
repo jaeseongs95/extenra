@@ -32,7 +32,10 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
-const { captureSafeTimers } = require('./primordials');
+const { captureSafeTimers,
+  _NumberNaN,
+  _Boolean,
+} = require('./primordials');
 const {
   hardenReturnedPromise,
   isNativePromise,
@@ -687,7 +690,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof scopeId !== 'string' || !scopeId) continue;
         const rawAccess = _ObjectHasOwn(s, 'access') ? s.access : null;
         const access = rawAccess === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
-        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : Number.NaN;
+        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : _NumberNaN;
         const maxBytes = _NumberIsFinite(rawMaxBytes) ? rawMaxBytes : 262144;
         const scopeSpec = {};
         defineSafeOwnProp(scopeSpec, 'scopeId', scopeId);
@@ -1573,8 +1576,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           ? {
               currentVersion: hostInfo.currentVersion || hostVersion,
               latestVersion: hostInfo.latestVersion || hostVersion,
-              updateAvailable: Boolean(hostInfo.updateAvailable),
-              restartRequired: Boolean(hostInfo.restartRequired),
+              updateAvailable: _Boolean(hostInfo.updateAvailable),
+              restartRequired: _Boolean(hostInfo.restartRequired),
               stagedVersion: hostInfo.stagedVersion || null,
             }
           : null,

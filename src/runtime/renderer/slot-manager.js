@@ -1,5 +1,7 @@
 'use strict';
 
+const _Boolean = Boolean;
+
 /**
  * UI Slot Manager — Shadow DOM Contract.
  *
@@ -124,8 +126,8 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
       // Check isConnected (fallback to parentNode for lightweight mocks) so React anchor unmount triggers clean remount
       const stillConnected =
         existing.hostEl.isConnected !== undefined
-          ? Boolean(existing.hostEl.isConnected)
-          : Boolean(existing.hostEl.parentNode);
+          ? _Boolean(existing.hostEl.isConnected)
+          : _Boolean(existing.hostEl.parentNode);
       if (stillConnected) {
         return existing.rootEl;
       }
@@ -141,7 +143,7 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     }
 
     const slotKind = getOwn(slotDef, 'slot');
-    const slotShadow = Boolean(getOwn(slotDef, 'shadow'));
+    const slotShadow = _Boolean(getOwn(slotDef, 'shadow'));
     const optShadow = getOwn(opts, 'shadow');
     const trustLevel = getOwn(pluginMeta, 'trustLevel');
     const isTrusted = trustLevel === TRUST_LEVELS.TRUSTED;

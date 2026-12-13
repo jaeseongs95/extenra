@@ -1,5 +1,7 @@
 'use strict';
 
+const _Boolean = Boolean;
+
 /**
  * ShadowRoot-aware & Owner-Scoped CSS Style Manager.
  *
@@ -1071,7 +1073,7 @@ function createStyleManager(doc) {
   }
 
   function injectStyle(pluginMeta, styleId, cssText, opts) {
-    const isMetaObj = Boolean(pluginMeta && typeof pluginMeta === 'object');
+    const isMetaObj = _Boolean(pluginMeta && typeof pluginMeta === 'object');
     const pluginId = isMetaObj && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : null;
     if (!pluginId || typeof pluginId !== 'string') {
       throw new _Error(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
@@ -1080,7 +1082,7 @@ function createStyleManager(doc) {
       throw new _Error('ERR_INVALID_STYLE_ID');
     }
     const trustLevel = isMetaObj && _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : TRUST_LEVELS.RESTRICTED;
-    const hasDocTransform = Boolean(
+    const hasDocTransform = _Boolean(
       isMetaObj && _ObjectHasOwn(pluginMeta, 'hasDocumentTransformSlot') && pluginMeta.hasDocumentTransformSlot
     );
     const defaultScope =
@@ -1115,7 +1117,7 @@ function createStyleManager(doc) {
 
     const ownerShadows = _MapGet(shadowRootsByOwner, pluginId);
     const specificSet = slotId && ownerShadows ? _MapGet(ownerShadows, slotId) : null;
-    const hasSpecificShadow = Boolean(specificSet && _SetSize(specificSet) > 0);
+    const hasSpecificShadow = _Boolean(specificSet && _SetSize(specificSet) > 0);
 
     if (hasSpecificShadow) {
       removeHeadStyle(rec);

@@ -1172,13 +1172,19 @@ test('dangling junctions fail closed across addon-collector, preload-registrar, 
         }),
         'utf8'
       );
+      const pluginDir = path.join(tmpDir, 'plugins', 'demo');
+      fs.mkdirSync(pluginDir, { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, 'index.js'), 'export default function activate() {}\n', 'utf8');
       const collected = collectRemoteWebAddons({
         profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
         addonsDir,
-        pluginsRoot: path.join(tmpDir, 'plugins'),
-        configPath: path.join(danglingDir, 'addon-config.json'),
+        pluginsRootDir: path.join(tmpDir, 'plugins'),
+        configJsonPath: path.join(danglingDir, 'addon-config.json'),
       });
-      assert.equal(collected.addons.length, 0, 'Dangling configPath must fail closed');
+      assert.equal(collected.addons.length, 0, 'Dangling configJsonPath must fail closed');
+      assert.equal(collected.rejected.length, 0, 'Addon entry must be valid so configJsonPath gate is what blocks it');
+      assert.equal(collected.disabled.length, 1, 'Dangling configJsonPath must disable addon instead of defaulting enabled');
+      assert.equal(collected.disabled[0].pluginId, 'demo');
 
       // 2. preload-registrar: preloadPath inside dangling junction must be rejected
       const registrar = createPreloadRegistrar({
@@ -1224,16 +1230,26 @@ test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps 
     });
 
     // 1. readFileBoundedNoFollowSync rejects 2^53 vs 2^53+1 swap
+    let lstatBigIntHits = 0;
+    let fstatBigIntHits = 0;
     const swapFsSync = {
       ...fs,
       lstatSync(p, opts) {
         if (path.resolve(p) === path.resolve(filePath)) {
-          return opts && opts.bigint ? makeBigIntStat(INO_A) : fs.lstatSync(p);
+          if (opts && opts.bigint) {
+            lstatBigIntHits += 1;
+            return makeBigIntStat(INO_A);
+          }
+          return fs.lstatSync(p);
         }
         return fs.lstatSync(p, opts);
       },
       fstatSync(fd, opts) {
-        return opts && opts.bigint ? makeBigIntStat(INO_B) : fs.fstatSync(fd);
+        if (opts && opts.bigint) {
+          fstatBigIntHits += 1;
+          return makeBigIntStat(INO_B);
+        }
+        return fs.fstatSync(fd);
       },
     };
     const syncRes = readFileBoundedNoFollowSync(filePath, { maxBytes: 1024, fsImpl: swapFsSync, encoding: 'utf8' });
@@ -1273,9 +1289,17 @@ test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps 
     assert.equal(cbRes.reason, 'ERR_CONFIG_SYMLINK_FORBIDDEN');
 
     // 4. settings-bridge readSettingsFileSnapshot rejects lstat/fstat BigInt swap
-    const sbRes = readSettingsFileSnapshot(filePath, 4096, { fsImpl: swapFsSync });
+    const prevLstatHits = lstatBigIntHits;
+    const prevFstatHits = fstatBigIntHits;
+    const sbRes = readSettingsFileSnapshot(
+      tmpDir,
+      { fileName: 'data.json', maxBytes: 4096 },
+      { fsImpl: swapFsSync }
+    );
+    assert.ok(lstatBigIntHits > prevLstatHits, 'settings-bridge must invoke lstatSync with { bigint: true }');
+    assert.ok(fstatBigIntHits > prevFstatHits, 'settings-bridge must invoke fstatSync with { bigint: true }');
     assert.equal(sbRes.status, 'error');
-    assert.equal(sbRes.reason, 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE');
+    assert.equal(sbRes.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
 
     // 5. config-bridge writeFileScopeSnapshot advisory lock uses BigInt fstat identity
     const writeOk = writeFileScopeSnapshot('s1', { path: filePath }, 4096, '{"updated":1}');
@@ -1283,33 +1307,39 @@ test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps 
 
     // 6. fs-lock-atomic records BigInt dir & owner identities, survives clean heartbeat, and refuses tampered owner/dir replacement
     const lockPath = path.join(tmpDir, 'atomic.lock');
-    const acquired = acquireExclusiveLockDetailed(lockPath, { timeoutMs: 200, heartbeatIntervalMs: 15 });
+    const acquired = acquireExclusiveLockDetailed(lockPath, 2000);
     assert.equal(acquired.ok, true);
     await new Promise((r) => setTimeout(r, 40));
     releaseExclusiveLock(lockPath, acquired.token);
     assert.equal(fs.existsSync(lockPath), false);
 
-    // Tampered owner.json replacement (new inode) & corrupt JSON during active heartbeat must not crash or touch foreign file
+    // Tampered owner.json replacement (new inode) & corrupt JSON must not delete foreign lock dir
     const lockPath2 = path.join(tmpDir, 'atomic-tamper-owner.lock');
-    const acq2 = acquireExclusiveLockDetailed(lockPath2, { timeoutMs: 200, heartbeatIntervalMs: 15 });
+    const acq2 = acquireExclusiveLockDetailed(lockPath2, 2000);
     assert.equal(acq2.ok, true);
     const owner2 = path.join(lockPath2, 'owner.json');
     fs.unlinkSync(owner2);
-    await new Promise((r) => setTimeout(r, 30));
     fs.writeFileSync(owner2, '{corrupt', 'utf8');
-    await new Promise((r) => setTimeout(r, 30));
     releaseExclusiveLock(lockPath2, acq2.token);
+    assert.equal(fs.existsSync(lockPath2), true, 'Tampered corrupt owner lock directory must be preserved on release');
     fs.rmSync(lockPath2, { recursive: true, force: true });
 
-    // Replaced lock directory (new dir inode) during active heartbeat fails identity check safely
+    // Replaced lock directory (new dir inode, SAME owner.json inode & token via rename) must be preserved by dir identity check
     const lockPath3 = path.join(tmpDir, 'atomic-tamper-dir.lock');
-    const acq3 = acquireExclusiveLockDetailed(lockPath3, { timeoutMs: 200, heartbeatIntervalMs: 15 });
+    const acq3 = acquireExclusiveLockDetailed(lockPath3, 2000);
     assert.equal(acq3.ok, true);
-    fs.rmSync(lockPath3, { recursive: true, force: true });
+    const preservedOwnerTmp = path.join(tmpDir, 'preserved-owner.json');
+    fs.renameSync(path.join(lockPath3, 'owner.json'), preservedOwnerTmp);
+    fs.rmdirSync(lockPath3);
     fs.mkdirSync(lockPath3);
-    fs.writeFileSync(path.join(lockPath3, 'owner.json'), JSON.stringify({ token: acq3.token }), 'utf8');
-    await new Promise((r) => setTimeout(r, 35));
+    fs.renameSync(preservedOwnerTmp, path.join(lockPath3, 'owner.json'));
     releaseExclusiveLock(lockPath3, acq3.token);
+    assert.equal(fs.existsSync(lockPath3), true, 'Replaced lock directory with new dir inode must NOT be deleted');
+    assert.equal(
+      fs.existsSync(path.join(lockPath3, 'owner.json')),
+      true,
+      'Owner file inside replaced lock directory must remain untouched'
+    );
     fs.rmSync(lockPath3, { recursive: true, force: true });
   } finally {
     rmSafe(tmpDir);

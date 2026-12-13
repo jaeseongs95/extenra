@@ -145,7 +145,7 @@ function clearChildrenSafe(el) {
  */
 function setTextSafe(el, text) {
   if (!el) return;
-  el.textContent = text === undefined || text === null ? '' : String(text);
+  el.textContent = text === undefined || text === null ? '' : _String(text);
 }
 
 /**
@@ -160,7 +160,7 @@ function createStyleElementSafe(doc, cssText) {
     throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
   }
   const styleEl = doc.createElement('style');
-  styleEl.textContent = String(cssText || '');
+  styleEl.textContent = _String(cssText || '');
   return styleEl;
 }
 

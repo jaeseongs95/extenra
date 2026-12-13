@@ -28,6 +28,8 @@ const {
   _MathMax,
   pushSafeOwn,
   captureSafeTimers,
+  _Number,
+  _Boolean,
 } = require('./primordials');
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
@@ -210,12 +212,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
     const MutationObs = resolveMutationObserver(win);
     const effectiveMaxPending =
-      _NumberIsFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
-        ? _MathFloor(Number(maxPendingRecords))
+      _NumberIsFinite(_Number(maxPendingRecords)) && _Number(maxPendingRecords) >= 1
+        ? _MathFloor(_Number(maxPendingRecords))
         : 1000;
     let effectiveMaxWaitMs = 250;
-    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0) {
-      effectiveMaxWaitMs = _MathFloor(Number(maxWaitMs));
+    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(_Number(maxWaitMs)) && _Number(maxWaitMs) > 0) {
+      effectiveMaxWaitMs = _MathFloor(_Number(maxWaitMs));
     } else if (debounceMs > 0) {
       effectiveMaxWaitMs = _MathMax(debounceMs * 4, 250);
     }
@@ -330,10 +332,10 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         scheduleMaxWait(false);
       });
       const obsOpts = {
-        childList: Boolean(childList),
-        subtree: Boolean(subtree),
-        attributes: Boolean(attributes),
-        characterData: Boolean(characterData),
+        childList: _Boolean(childList),
+        subtree: _Boolean(subtree),
+        attributes: _Boolean(attributes),
+        characterData: _Boolean(characterData),
         ...(_ArrayIsArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
       };
       try {

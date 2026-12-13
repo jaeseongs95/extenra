@@ -71,6 +71,8 @@ const {
   freezeNullDict,
   regexTestSafe,
   captureSafeTimers,
+  _Boolean,
+  _Number,
 } = require('./primordials');
 
 // Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
@@ -133,7 +135,7 @@ function captureDomPrimordials(scope) {
   const documentProto = DocumentCtor ? DocumentCtor.prototype : null;
 
   return _ObjectFreeze({
-    hasNativeDom: Boolean(ElementCtor && EventTargetCtor && EventCtor),
+    hasNativeDom: _Boolean(ElementCtor && EventTargetCtor && EventCtor),
     MutationObserverCtor,
     addEventListener: uncurryMethod(eventTargetProto, 'addEventListener'),
     removeEventListener: uncurryMethod(eventTargetProto, 'removeEventListener'),
@@ -1522,7 +1524,7 @@ function resolveLanguage(win, doc, overrideLang) {
   try {
     const docLang =
       doc && doc.documentElement && doc.documentElement.lang
-        ? normalizeLang(String(doc.documentElement.lang))
+        ? normalizeLang(_String(doc.documentElement.lang))
         : null;
     if (docLang) return docLang;
     const nav = win && win.navigator;
@@ -1723,7 +1725,7 @@ function replaceLeafText(rootEl, nextText, doc, createElFn, appendFn) {
     return;
   }
   // If cloned item contains an SVG icon alongside empty text wrapper, preserve SVG; otherwise replace text cleanly
-  const hasSvg = Boolean(rootEl.querySelector && rootEl.querySelector('svg'));
+  const hasSvg = _Boolean(rootEl.querySelector && rootEl.querySelector('svg'));
   if (hasSvg && (typeof createElFn === 'function' || (doc && typeof doc.createElement === 'function'))) {
     const span = typeof createElFn === 'function' ? createElFn('span') : doc.createElement('span');
     span.textContent = nextText;
@@ -2048,7 +2050,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     for (let depth = 0; depth < 10 && cur && cur.parentElement && cur.parentElement !== doc.documentElement; depth += 1) {
       const container = cur.parentElement;
       const curRect = typeof cur.getBoundingClientRect === 'function' ? cur.getBoundingClientRect() : null;
-      const hasLayout = Boolean(curRect && curRect.width > 0 && curRect.height > 0);
+      const hasLayout = _Boolean(curRect && curRect.width > 0 && curRect.height > 0);
       const sidebarRight = sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : 0;
       const rightBoundary = hasLayout ? _MathMax(curRect.right, sidebarRight) : 0;
       const siblings = _ArrayFilter(snapshotChildren(container.children), (child) => child !== cur);
@@ -2235,7 +2237,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const el = pluginNavElements[i];
       if (!el) continue;
       const key = el.getAttribute ? safeGetAttribute(el, PLUGIN_NAV_ATTR) : null;
-      const active = Boolean(selectedKey && key === selectedKey);
+      const active = _Boolean(selectedKey && key === selectedKey);
       safeSetAttribute(el, 'aria-selected', active ? 'true' : 'false');
       safeSetAttribute(el, 'data-active', active ? 'true' : 'false');
       if (active) {
@@ -2324,7 +2326,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!parent) return child;
     if (domPrims.hasNativeDom) {
       if (!domPrims.appendChild) {
-        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+        throw new _Error('ERR_UNTRUSTED_DOM_NODE');
       }
       return domPrims.appendChild(parent, child);
     }
@@ -2335,7 +2337,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!parent) return child;
     if (domPrims.hasNativeDom) {
       if (!domPrims.removeChild) {
-        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+        throw new _Error('ERR_UNTRUSTED_DOM_NODE');
       }
       return domPrims.removeChild(parent, child);
     }
@@ -2346,7 +2348,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!parent) return child;
     if (domPrims.hasNativeDom) {
       if (!domPrims.insertBefore) {
-        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+        throw new _Error('ERR_UNTRUSTED_DOM_NODE');
       }
       return domPrims.insertBefore(parent, child, ref);
     }
@@ -2357,7 +2359,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!el) return;
     if (domPrims.hasNativeDom) {
       if (!domPrims.setAttribute) {
-        throw new Error('ERR_UNTRUSTED_DOM_ELEMENT');
+        throw new _Error('ERR_UNTRUSTED_DOM_ELEMENT');
       }
       domPrims.setAttribute(el, name, value);
       return;
@@ -2395,7 +2397,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function safeAttachShadow(el, mode) {
     if (domPrims.hasNativeDom) {
       if (!domPrims.attachShadow) {
-        throw new Error('ERR_UNTRUSTED_SHADOW_HOST');
+        throw new _Error('ERR_UNTRUSTED_SHADOW_HOST');
       }
       return domPrims.attachShadow(el, { mode });
     }
@@ -2542,7 +2544,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge[methodName](),
       (res) => {
-        const ok = Boolean(res && res.ok === true);
+        const ok = _Boolean(res && res.ok === true);
         flashCopyButton(triggerBtn, ok, t);
         return ok;
       },
@@ -2953,7 +2955,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function createEl(tag, className, text) {
     const el = safeCreateElement(tag);
     if (className) el.className = className;
-    if (text !== undefined && text !== null) el.textContent = String(text);
+    if (text !== undefined && text !== null) el.textContent = _String(text);
     return el;
   }
 
@@ -2962,9 +2964,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!upd && typeof hostBridge?.checkHostUpdates !== 'function') return;
     const hostUpd = upd && upd.host && typeof upd.host === 'object' ? upd.host : {};
     const ts = upd && upd.trustedSources && typeof upd.trustedSources === 'object' ? upd.trustedSources : null;
-    const autoEnabled = ts && ts.autoUpdate ? Boolean(ts.autoUpdate.enabled) : true;
+    const autoEnabled = ts && ts.autoUpdate ? _Boolean(ts.autoUpdate.enabled) : true;
     const staged = upd && upd.pendingHostRestart ? upd.pendingHostRestart : null;
-    const hasAvail = Boolean(hostUpd.updateAvailable);
+    const hasAvail = _Boolean(hostUpd.updateAvailable);
 
     const card = createEl('div', hasAvail ? 'ah-update-card ah-update-card--avail' : 'ah-update-card');
     safeSetAttribute(card, 'data-ah-section', 'host-updates');
@@ -3358,7 +3360,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (withDot) {
       safeAppendChild(badge, createEl('span', 'ah-badge-dot'));
     }
-    safeAppendChild(badge, safeCreateTextNode(String(text)));
+    safeAppendChild(badge, safeCreateTextNode(_String(text)));
     return badge;
   }
 
@@ -3665,7 +3667,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function buildAddonActionRow(addon, pluginPages, renderedPageKeys, t) {
     const canUpdateAddon =
-      Boolean(addon.updateAvailable && addon.updateTrustedSource) &&
+      _Boolean(addon.updateAvailable && addon.updateTrustedSource) &&
       typeof hostBridge?.applyPluginUpdate === 'function';
     const canBindSource = !addon.updateSource && typeof hostBridge?.bindPluginUpdateSource === 'function';
     const canApprove =
@@ -3677,7 +3679,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       addon.trustApproved === true &&
       typeof hostBridge?.revokeAddonTrust === 'function';
     const hasSettingsBtns =
-      pluginPages.length > 0 && Boolean(settingsPageCoordinator?.openSettingsPage);
+      pluginPages.length > 0 && _Boolean(settingsPageCoordinator?.openSettingsPage);
     if (!hasSettingsBtns && !canUpdateAddon && !canBindSource && !canApprove && !canRevoke) {
       return null;
     }
@@ -3891,7 +3893,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function buildBridgeConfigPayload(enabled) {
-    const nextPort = Number(bridgeDraft.port);
+    const nextPort = _Number(bridgeDraft.port);
     return {
       enabled,
       bindHost: bridgeDraft.bindHost,
@@ -4101,10 +4103,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
 
     const flags = {
-      canCopyExtension: Boolean(bundle.built && bundle.hasExtension && typeof bundle.extensionDir === 'string' && bundle.extensionDir.length > 0),
-      canCopyUserscript: Boolean(bundle.built && bundle.hasUserscript && typeof bundle.userscriptPath === 'string' && bundle.userscriptPath.length > 0),
+      canCopyExtension: _Boolean(bundle.built && bundle.hasExtension && typeof bundle.extensionDir === 'string' && bundle.extensionDir.length > 0),
+      canCopyUserscript: _Boolean(bundle.built && bundle.hasUserscript && typeof bundle.userscriptPath === 'string' && bundle.userscriptPath.length > 0),
     };
-    flags.canCopyServeCommand = Boolean(flags.canCopyUserscript && typeof bundle.serveCommand === 'string' && bundle.serveCommand.length > 0);
+    flags.canCopyServeCommand = _Boolean(flags.canCopyUserscript && typeof bundle.serveCommand === 'string' && bundle.serveCommand.length > 0);
 
     if (flags.canCopyUserscript || flags.canCopyServeCommand || flags.canCopyExtension) {
       safeAppendChild(syncCard, buildBundleDeliveryRow(bundle, needsAttention, flags, t));
@@ -4241,7 +4243,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       (err) => {
         lastError = formatErrDetail(t.loadError, err?.message);
         finish();
-        return { ok: false, reason: err?.message || String(err) };
+        return { ok: false, reason: err?.message || _String(err) };
       }
     );
   }
@@ -4273,7 +4275,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function canMountInline() {
-    return Boolean(!disposed && mountedContentPane && mountedContentPane.isConnected);
+    return _Boolean(!disposed && mountedContentPane && mountedContentPane.isConnected);
   }
 
   function mountInlinePage({ pluginMeta, key, title, kind, spec, showLocaleSwitch = true, onClosed }) {
@@ -4322,7 +4324,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeAppendChild(header, titleEl);
     }
     const headerActions = createEl('div', 'ag-inline-header-actions');
-    const badge = createEl('span', 'ag-ui-attribution', `Addon: ${String(pluginMeta.displayName || pluginMeta.pluginId)}`);
+    const badge = createEl('span', 'ag-ui-attribution', `Addon: ${_String(pluginMeta.displayName || pluginMeta.pluginId)}`);
     safeSetAttribute(badge, 'data-addon-host-attribution', '1');
     safeAppendChild(headerActions, badge);
 
@@ -4698,7 +4700,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const lang = getLanguage();
     try {
       if (referenceItem && win && typeof win.getComputedStyle === 'function') {
-        navInactiveColor = String(win.getComputedStyle(referenceItem).color || '');
+        navInactiveColor = _String(win.getComputedStyle(referenceItem).color || '');
       }
     } catch (_e) {
       navInactiveColor = '';
@@ -5005,7 +5007,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     dispose,
     getLanguage,
     setLanguage,
-    isMounted: () => Boolean(navElement && navElement.isConnected),
+    isMounted: () => _Boolean(navElement && navElement.isConnected),
     isOpen: () => isOpen,
     getActivePluginPageKey: () => activePluginPageKey,
     getElements: () => ({

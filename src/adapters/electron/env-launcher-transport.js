@@ -16,6 +16,7 @@
  *   unrelated user flags and paths with spaces.
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
@@ -54,13 +55,31 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
     s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))
       ? s.slice(1, -1)
       : s;
+  const probeCaseInsensitive = (target) => {
+    let cur = path.resolve(target);
+    for (let depth = 0; depth < 16; depth += 1) {
+      try {
+        const stOrig = fs.lstatSync(cur, { bigint: true });
+        const lower = cur.toLowerCase();
+        const alt = lower === cur ? cur.toUpperCase() : lower;
+        if (alt === cur) return false;
+        const stAlt = fs.lstatSync(alt, { bigint: true });
+        return stOrig.dev === stAlt.dev && stOrig.ino === stAlt.ino;
+      } catch (_probeErr) {
+        const parent = path.dirname(cur);
+        if (!parent || parent === cur) return false;
+        cur = parent;
+      }
+    }
+    return false;
+  };
   const normalizeForCompare = (p) => {
     const raw = String(p || '');
     if (/^[A-Za-z]:[\\/]/.test(raw)) {
       return path.win32.normalize(raw).replace(/\\/g, '/').toLowerCase();
     }
     const resolved = path.resolve(raw).replace(/\\/g, '/');
-    return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+    return probeCaseInsensitive(raw) ? resolved.toLowerCase() : resolved;
   };
   const normTarget = normalizeForCompare(targetPath);
   const out = [];

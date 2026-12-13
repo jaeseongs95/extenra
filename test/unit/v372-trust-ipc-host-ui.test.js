@@ -1252,7 +1252,8 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     );
     assert.equal((await ipcHandle.get(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN)(ev, { docGenId })).ok, true);
     const copyPairRes = await ipcHandle.get(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE)(ev, { docGenId });
-    assert.equal(typeof copyPairRes.ok, 'boolean');
+    assert.equal(copyPairRes.ok, true);
+    assert.ok(copiedTexts.length > 0);
     assert.equal((await ipcHandle.get(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE)(ev, { docGenId })).ok, true);
     const ghRes = await ipcHandle.get(IPC_CHANNELS.HOST_ADMIN_INSTALL_GITHUB)(ev, {
       docGenId,
@@ -1283,7 +1284,8 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
       target: 'plugin',
       pluginId: 'active-ui',
     });
-    assert.equal(typeof chkRes.ok, 'boolean');
+    assert.equal(chkRes.ok, true);
+    assert.ok(chkRes.state && chkRes.state.updates);
 
     const applyHostRes = await ipcHandle.get(IPC_CHANNELS.HOST_ADMIN_APPLY_HOST_UPDATE)(ev, {
       docGenId,
@@ -1314,13 +1316,16 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
       docGenId,
       pluginId: 'active-ui',
     });
-    assert.equal(typeof pUpdCheck.ok, 'boolean');
+    assert.equal(pUpdCheck.ok, true);
+    assert.equal(pUpdCheck.pluginId, 'active-ui');
 
     const pUpdReq = await ipcHandle.get(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST)(ev, {
       docGenId,
       pluginId: 'active-ui',
     });
-    assert.equal(typeof pUpdReq.ok, 'boolean');
+    assert.equal(pUpdReq.ok, false);
+    assert.equal(pUpdReq.applied, false);
+    assert.equal(typeof pUpdReq.diagnostic.code, 'string');
 
     // 6. STORAGE_READ & STORAGE_WRITE (bound vs unbound)
     assert.equal(

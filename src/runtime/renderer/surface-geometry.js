@@ -34,6 +34,7 @@ const {
   _MathMin,
   _MathRound,
   pushSafeOwn,
+  _Boolean,
 } = require('./primordials');
 const _Number = Number;
 
@@ -269,7 +270,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     return _ObjectFreeze({
       surfaceId,
       requestedSurfaceId,
-      matched: Boolean(matched),
+      matched: _Boolean(matched),
       source,
       left: roundCoord(clampedLeft),
       top: roundCoord(clampedTop),

@@ -47,6 +47,7 @@ const {
   _NumberIsInteger,
   defineSafeDataProp,
   pushSafeOwn,
+  _Boolean,
 } = require('./primordials');
 
 function safeSignature(val) {
@@ -713,7 +714,7 @@ function createSchemaUiController(doc, containerEl, {
 
   function applyCommonFlags(wrapperEl, controlEl, node) {
     const visible = node.visibleWhen ? evaluateUiCondition(node.visibleWhen, currentState) : true;
-    const disabled = Boolean(node.disabled) || (node.disabledWhen ? evaluateUiCondition(node.disabledWhen, currentState) : false);
+    const disabled = _Boolean(node.disabled) || (node.disabledWhen ? evaluateUiCondition(node.disabledWhen, currentState) : false);
     if (visible) {
       if (typeof wrapperEl.removeAttribute === 'function') wrapperEl.removeAttribute('hidden');
       wrapperEl.hidden = false;
@@ -864,10 +865,10 @@ function createSchemaUiController(doc, containerEl, {
     const badgeEl = doc.createElement('span');
     badgeEl.className = 'ag-badge';
     if (typeof b === 'object') {
-      if (b.variant) badgeEl.setAttribute('data-variant', String(b.variant));
-      badgeEl.textContent = String(b.label !== undefined ? b.label : b.text || '');
+      if (b.variant) badgeEl.setAttribute('data-variant', _String(b.variant));
+      badgeEl.textContent = _String(b.label !== undefined ? b.label : b.text || '');
     } else {
-      badgeEl.textContent = String(b);
+      badgeEl.textContent = _String(b);
     }
     if (badgeEl.textContent) parentEl.appendChild(badgeEl);
   }
@@ -877,9 +878,9 @@ function createSchemaUiController(doc, containerEl, {
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'ag-btn';
-    if (act.variant) btn.setAttribute('data-variant', String(act.variant));
+    if (act.variant) btn.setAttribute('data-variant', _String(act.variant));
     if (act.disabled) btn.disabled = true;
-    btn.textContent = String(act.label || act.actionLabel || 'Open');
+    btn.textContent = _String(act.label || act.actionLabel || 'Open');
     btn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
       emitAction(act.actionId, act.payload !== undefined ? act.payload : defaultPayload);
@@ -894,8 +895,8 @@ function createSchemaUiController(doc, containerEl, {
       const item = items[i];
       const li = doc.createElement('li');
       li.className = 'ag-list-item';
-      const isObj = Boolean(item && typeof item === 'object');
-      const hasRichFields = Boolean(isObj && (item.subtitle || (_ArrayIsArray(item.badges) && item.badges.length > 0)));
+      const isObj = _Boolean(item && typeof item === 'object');
+      const hasRichFields = _Boolean(isObj && (item.subtitle || (_ArrayIsArray(item.badges) && item.badges.length > 0)));
       if (hasRichFields) {
         const bodyEl = doc.createElement('div');
         bodyEl.className = 'ag-list-body';
@@ -962,7 +963,7 @@ function createSchemaUiController(doc, containerEl, {
     if (labelText) {
       labelEl = doc.createElement('span');
       labelEl.className = 'ag-field-label';
-      labelEl.textContent = String(labelText);
+      labelEl.textContent = _String(labelText);
       wrapperEl.appendChild(labelEl);
     }
     return { wrapperEl, labelEl };
@@ -991,22 +992,22 @@ function createSchemaUiController(doc, containerEl, {
       case UI_NODE_TYPE.TEXT:
       case UI_NODE_TYPE.BADGE:
       case UI_NODE_TYPE.ALERT:
-        ref.wrapperEl.textContent = String(node.text !== undefined ? node.text : node.label || '');
-        if (node.variant) ref.wrapperEl.setAttribute('data-variant', String(node.variant));
-        if (node.tone) ref.wrapperEl.setAttribute('data-tone', String(node.tone));
+        ref.wrapperEl.textContent = _String(node.text !== undefined ? node.text : node.label || '');
+        if (node.variant) ref.wrapperEl.setAttribute('data-variant', _String(node.variant));
+        if (node.tone) ref.wrapperEl.setAttribute('data-tone', _String(node.tone));
         return true;
       case UI_NODE_TYPE.BUTTON:
-        ref.controlEl.textContent = String(node.label || node.text || 'Action');
-        if (node.variant) ref.controlEl.setAttribute('data-variant', String(node.variant));
+        ref.controlEl.textContent = _String(node.label || node.text || 'Action');
+        if (node.variant) ref.controlEl.setAttribute('data-variant', _String(node.variant));
         else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         return true;
       case UI_NODE_TYPE.TOGGLE:
-        if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
-        if (ref.controlEl) ref.controlEl.checked = Boolean(val);
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
+        if (ref.controlEl) ref.controlEl.checked = _Boolean(val);
         return true;
       case UI_NODE_TYPE.INPUT:
       case UI_NODE_TYPE.TEXTAREA: {
-        if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         const activeEl =
           ref.controlEl &&
           typeof ref.controlEl.getRootNode === 'function' &&
@@ -1015,13 +1016,13 @@ function createSchemaUiController(doc, containerEl, {
             ? ref.controlEl.getRootNode().activeElement
             : doc.activeElement;
         if (ref.controlEl && activeEl !== ref.controlEl) {
-          ref.controlEl.value = val !== undefined && val !== null ? String(val) : '';
+          ref.controlEl.value = val !== undefined && val !== null ? _String(val) : '';
         }
         if (node.placeholder !== undefined && ref.controlEl) {
-          ref.controlEl.setAttribute('placeholder', String(node.placeholder));
+          ref.controlEl.setAttribute('placeholder', _String(node.placeholder));
         }
         if (ref.controlEl && node.type === UI_NODE_TYPE.INPUT) {
-          if (node.inputMode) ref.controlEl.setAttribute('inputmode', String(node.inputMode));
+          if (node.inputMode) ref.controlEl.setAttribute('inputmode', _String(node.inputMode));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('inputmode');
         }
         syncFieldErrorEl(ref.wrapperEl, ref, node.error);
@@ -1148,7 +1149,7 @@ function createSchemaUiController(doc, containerEl, {
         if (node.title) {
           labelEl = doc.createElement('div');
           labelEl.className = 'ag-section-title';
-          labelEl.textContent = String(node.title);
+          labelEl.textContent = _String(node.title);
           wrapperEl.appendChild(labelEl);
         }
         childrenMountEl = wrapperEl;
@@ -1158,21 +1159,21 @@ function createSchemaUiController(doc, containerEl, {
         const level = _NumberIsInteger(node.level) && node.level >= 1 && node.level <= 6 ? node.level : 3;
         wrapperEl = doc.createElement(`h${level}`);
         wrapperEl.className = 'ag-heading';
-        wrapperEl.textContent = String(node.text || '');
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.TEXT: {
         wrapperEl = doc.createElement('p');
         wrapperEl.className = 'ag-text';
-        if (node.tone) wrapperEl.setAttribute('data-tone', String(node.tone));
-        wrapperEl.textContent = String(node.text || '');
+        if (node.tone) wrapperEl.setAttribute('data-tone', _String(node.tone));
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.BADGE: {
         wrapperEl = doc.createElement('span');
         wrapperEl.className = 'ag-badge';
-        if (node.variant) wrapperEl.setAttribute('data-variant', String(node.variant));
-        wrapperEl.textContent = String(node.text || '');
+        if (node.variant) wrapperEl.setAttribute('data-variant', _String(node.variant));
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.DIVIDER: {
@@ -1184,16 +1185,16 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-alert';
         wrapperEl.setAttribute('role', 'status');
-        if (node.variant) wrapperEl.setAttribute('data-variant', String(node.variant));
-        wrapperEl.textContent = String(node.text || '');
+        if (node.variant) wrapperEl.setAttribute('data-variant', _String(node.variant));
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.BUTTON: {
         controlEl = doc.createElement('button');
         controlEl.type = 'button';
         controlEl.className = 'ag-btn';
-        if (node.variant) controlEl.setAttribute('data-variant', String(node.variant));
-        controlEl.textContent = String(node.label || node.text || 'Action');
+        if (node.variant) controlEl.setAttribute('data-variant', _String(node.variant));
+        controlEl.textContent = _String(node.label || node.text || 'Action');
         controlEl.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
           emitAction(node.actionId || node.id || 'action', node.payload);
@@ -1206,13 +1207,13 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.className = 'ag-toggle-row';
         labelEl = doc.createElement('span');
         labelEl.className = 'ag-field-label';
-        labelEl.textContent = String(node.label || '');
+        labelEl.textContent = _String(node.label || '');
         controlEl = doc.createElement('input');
         controlEl.type = 'checkbox';
-        controlEl.checked = Boolean(stateVal);
+        controlEl.checked = _Boolean(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, Boolean(controlEl.checked));
+          emitChange(node.field || node.id, _Boolean(controlEl.checked));
         });
         wrapperEl.appendChild(labelEl);
         wrapperEl.appendChild(controlEl);
@@ -1223,11 +1224,11 @@ function createSchemaUiController(doc, containerEl, {
         controlEl = doc.createElement('input');
         controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
         controlEl.className = 'ag-input';
-        if (node.inputMode) controlEl.setAttribute('inputmode', String(node.inputMode));
-        if (node.placeholder) controlEl.setAttribute('placeholder', String(node.placeholder));
-        controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : '';
+        if (node.inputMode) controlEl.setAttribute('inputmode', _String(node.inputMode));
+        if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
+        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
-          const v = controlEl.type === 'number' && controlEl.value !== '' ? Number(controlEl.value) : controlEl.value;
+          const v = controlEl.type === 'number' && controlEl.value !== '' ? _Number(controlEl.value) : controlEl.value;
           emitChange(node.field || node.id, v);
         });
         controlEl.addEventListener('keydown', (ev) => {
@@ -1252,8 +1253,8 @@ function createSchemaUiController(doc, containerEl, {
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
         if (_NumberIsInteger(node.rows) && node.rows > 0) controlEl.setAttribute('rows', _String(node.rows));
-        if (node.placeholder) controlEl.setAttribute('placeholder', String(node.placeholder));
-        controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : '';
+        if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
+        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
           emitChange(node.field || node.id, controlEl.value);
         });
@@ -1312,10 +1313,10 @@ function createSchemaUiController(doc, containerEl, {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
-        if (node.min !== undefined) controlEl.setAttribute('min', String(node.min));
-        if (node.max !== undefined) controlEl.setAttribute('max', String(node.max));
-        if (node.step !== undefined) controlEl.setAttribute('step', String(node.step));
-        controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : String(node.min || 0);
+        if (node.min !== undefined) controlEl.setAttribute('min', _String(node.min));
+        if (node.max !== undefined) controlEl.setAttribute('max', _String(node.max));
+        if (node.step !== undefined) controlEl.setAttribute('step', _String(node.step));
+        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : _String(node.min || 0);
         controlEl.addEventListener('input', () => {
           emitChange(node.field || node.id, _Number(controlEl.value));
         });
@@ -1627,7 +1628,7 @@ function buildOverlayChrome(doc, shadowRoot, {
   if (title) {
     titleEl = doc.createElement('div');
     titleEl.className = 'ag-ui-title';
-    titleEl.textContent = String(title);
+    titleEl.textContent = _String(title);
     meta.appendChild(titleEl);
   }
 
@@ -1635,7 +1636,7 @@ function buildOverlayChrome(doc, shadowRoot, {
   const badge = doc.createElement('span');
   badge.className = 'ag-ui-attribution';
   badge.setAttribute('data-addon-host-attribution', '1');
-  badge.textContent = `Addon: ${String(displayName || 'Unknown')}`;
+  badge.textContent = `Addon: ${_String(displayName || 'Unknown')}`;
   meta.appendChild(badge);
   header.appendChild(meta);
 
@@ -1684,7 +1685,7 @@ function buildOverlayChrome(doc, shadowRoot, {
   shadowRoot.appendChild(shell);
 
   const setTitle = (nextTitle) => {
-    const text = String(nextTitle || '');
+    const text = _String(nextTitle || '');
     if (!titleEl && text) {
       titleEl = doc.createElement('div');
       titleEl.className = 'ag-ui-title';

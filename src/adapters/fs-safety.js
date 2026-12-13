@@ -86,6 +86,9 @@ function isUnsafePlatformPath(rawPath) {
   if (path.win32.normalize(trimmed).startsWith('\\\\')) {
     return true;
   }
+  if (hasTrailingDotOrSpaceSegment(rawPath) || hasTrailingDotOrSpaceSegment(trimmed)) {
+    return true;
+  }
   return hasWindowsReservedDeviceSegment(trimmed);
 }
 
@@ -578,6 +581,46 @@ function renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl = fs, retry
 }
 
 /**
+ * Returns the async `fs.promises` facade when using real `node:fs` or a custom async override.
+ *
+ * @param {typeof fs} [fsImpl=fs]
+ * @returns {typeof fs.promises | null}
+ */
+function resolveAsyncFsPromises(fsImpl = fs) {
+  if (fsImpl === fs) return fs.promises;
+  if (fsImpl && fsImpl.promises && fsImpl.promises !== fs.promises) {
+    return fsImpl.promises;
+  }
+  return null;
+}
+
+function resolveAsyncRenameFn(fsImpl) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (fsp && typeof fsp.rename === 'function') {
+    return fsp.rename.bind(fsp);
+  }
+  return null;
+}
+
+function resolveRealpathFn(fsImpl) {
+  if (fsImpl && fsImpl.realpathSync && typeof fsImpl.realpathSync.native === 'function') {
+    return fsImpl.realpathSync.native.bind(fsImpl.realpathSync);
+  }
+  if (fsImpl && typeof fsImpl.realpathSync === 'function') {
+    return fsImpl.realpathSync.bind(fsImpl);
+  }
+  return null;
+}
+
+function flipPathAsciiCase(targetPath) {
+  const lower = targetPath.toLowerCase();
+  if (lower !== targetPath) return lower;
+  const upper = targetPath.toUpperCase();
+  if (upper !== targetPath) return upper;
+  return null;
+}
+
+/**
  * Asynchronously renames `tmpPath` onto `finalTarget`, yielding non-blockingly between transient retries.
  *
  * @param {string} tmpPath
@@ -590,10 +633,15 @@ async function renameWithTransientRetryAsync(
   finalTarget,
   { fsImpl = fs, retryDelaysMs = [30, 60, 120, 240] } = {}
 ) {
+  const renameAsync = resolveAsyncRenameFn(fsImpl);
   let lastErr = null;
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
-      fsImpl.renameSync(tmpPath, finalTarget);
+      if (renameAsync) {
+        await renameAsync(tmpPath, finalTarget);
+      } else {
+        fsImpl.renameSync(tmpPath, finalTarget);
+      }
       return;
     } catch (err) {
       lastErr = err;
@@ -604,6 +652,122 @@ async function renameWithTransientRetryAsync(
     }
   }
   if (lastErr) throw lastErr;
+}
+
+/**
+ * Best-effort asynchronously removes a sibling temp file if it still exists without following symlinks.
+ *
+ * @param {string} tmpPath
+ * @param {typeof fs} [fsImpl=fs]
+ * @returns {Promise<boolean>}
+ */
+async function unlinkTempNoFollowSafeAsync(tmpPath, fsImpl = fs) {
+  if (!tmpPath) return false;
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  try {
+    if (fsp && typeof fsp.lstat === 'function' && typeof fsp.unlink === 'function') {
+      try {
+        await fsp.lstat(tmpPath, { bigint: true });
+      } catch (_missErr) {
+        return false;
+      }
+      await fsp.unlink(tmpPath);
+      return true;
+    }
+    if (lstatSafeNoFollow(tmpPath, fsImpl)) {
+      fsImpl.unlinkSync(tmpPath);
+      return true;
+    }
+    return false;
+  } catch (_cleanupErr) {
+    return false;
+  }
+}
+
+const DANGEROUS_SPAWN_ENV_KEYS = new Set([
+  'electron_run_as_node',
+  'node_options',
+  'node_extra_ca_certs',
+  'node_redirect_warnings',
+  'node_repl_external_module',
+  'node_debug',
+  'node_debug_native',
+  'node_tls_reject_unauthorized',
+]);
+
+/**
+ * Returns a shallow copy of `baseEnv` with dangerous Node/Electron injection variables stripped case-insensitively.
+ *
+ * @param {Record<string, string | undefined> | null | undefined} [baseEnv=process.env]
+ * @returns {Record<string, string>}
+ */
+function sanitizeChildSpawnEnv(baseEnv = process.env) {
+  const clean = {};
+  if (!baseEnv || typeof baseEnv !== 'object') return clean;
+  for (const key of Object.keys(baseEnv)) {
+    const val = baseEnv[key];
+    if (val === undefined) continue;
+    if (DANGEROUS_SPAWN_ENV_KEYS.has(key.toLowerCase())) continue;
+    clean[key] = String(val);
+  }
+  return clean;
+}
+
+/**
+ * Probes the underlying filesystem directly (without OS name sniffing) to determine whether
+ * `probePath` (or its nearest existing ancestor) resolves case-insensitively on its current mount.
+ *
+ * @param {string} probePath
+ * @param {typeof fs} [fsImpl=fs]
+ * @returns {boolean}
+ */
+function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
+  if (typeof probePath !== 'string' || !probePath) return false;
+  let current = path.resolve(probePath);
+  let stOrig = null;
+  for (let depth = 0; depth < 32; depth += 1) {
+    stOrig = lstatSafeNoFollow(current, fsImpl, { bigint: true });
+    if (stOrig) break;
+    const parent = path.dirname(current);
+    if (!parent || parent === current) break;
+    current = parent;
+  }
+  if (!stOrig) return false;
+  const flipped = flipPathAsciiCase(current);
+  if (!flipped) return false;
+  const stFlip = lstatSafeNoFollow(flipped, fsImpl, { bigint: true });
+  if (!stFlip) return false;
+  return hasSameFileIdentity(stOrig, stFlip);
+}
+
+/**
+ * Checks whether two paths refer to the same filesystem entry using standard `path.relative`
+ * and BigInt `(dev, ino)` / `realpathSync.native` capability probes without OS name branching.
+ *
+ * @param {string} pathA
+ * @param {string} pathB
+ * @param {typeof fs} [fsImpl=fs]
+ * @returns {boolean}
+ */
+function arePathsEquivalentOnFs(pathA, pathB, fsImpl = fs) {
+  if (typeof pathA !== 'string' || typeof pathB !== 'string' || !pathA || !pathB) return false;
+  const resA = path.resolve(pathA);
+  const resB = path.resolve(pathB);
+  if (path.relative(resA, resB) === '') return true;
+  const stA = lstatSafeNoFollow(resA, fsImpl, { bigint: true });
+  const stB = lstatSafeNoFollow(resB, fsImpl, { bigint: true });
+  if (stA && stB) {
+    return hasSameFileIdentity(stA, stB);
+  }
+  try {
+    const realFn = resolveRealpathFn(fsImpl);
+    if (realFn) {
+      return path.relative(realFn(resA), realFn(resB)) === '';
+    }
+  } catch (_realErr) {
+    return false;
+  }
+  return false;
 }
 
 /**
@@ -639,4 +803,9 @@ module.exports = {
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
+  unlinkTempNoFollowSafeAsync,
+  resolveAsyncFsPromises,
+  sanitizeChildSpawnEnv,
+  isFilesystemCaseInsensitiveAtPath,
+  arePathsEquivalentOnFs,
 };

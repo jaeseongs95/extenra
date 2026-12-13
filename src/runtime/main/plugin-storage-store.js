@@ -60,7 +60,7 @@ function parseSafeJson(rawText) {
     return parseSharedSafeJson(rawText);
   } catch (err) {
     if (err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY') {
-      throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY');
+      throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY', { cause: err });
     }
     throw err;
   }

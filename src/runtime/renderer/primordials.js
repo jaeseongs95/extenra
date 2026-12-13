@@ -42,7 +42,9 @@ const _StringIndexOf = _uncurry(String.prototype.indexOf);
 const _StringPadStart = _uncurry(String.prototype.padStart);
 
 const _Number = Number;
+const _NumberNaN = Number.NaN;
 const _NumberToString = _uncurry(Number.prototype.toString);
+const _Boolean = Boolean;
 
 const _RegExp = RegExp;
 const _RegExpExec = _uncurry(RegExp.prototype.exec);
@@ -88,10 +90,19 @@ const _MathCeil = Math.ceil;
 const _MathAbs = Math.abs;
 const _MathTrunc = Math.trunc;
 
+const _Date = Date;
 const _DateNow = Date.now;
+const _DateToISOString = _uncurry(Date.prototype.toISOString);
 const _JSONParse = JSON.parse;
 
+function toIsoTimestamp(ms) {
+  return _DateToISOString(ms === undefined ? new _Date() : new _Date(ms));
+}
+
 const _rootGlobal = globalThis;
+const _URL = typeof _rootGlobal.URL === 'function' ? _rootGlobal.URL : null;
+const _CustomEvent = typeof _rootGlobal.CustomEvent === 'function' ? _rootGlobal.CustomEvent : null;
+const _Event = typeof _rootGlobal.Event === 'function' ? _rootGlobal.Event : null;
 function bindGlobalFn(name) {
   const fn = _rootGlobal[name];
   return typeof fn === 'function' ? fn.bind(_rootGlobal) : null;
@@ -496,7 +507,9 @@ out._StringIndexOf = _StringIndexOf;
 out._StringPadStart = _StringPadStart;
 out._StringReplace = _StringReplace;
 out._Number = _Number;
+out._NumberNaN = _NumberNaN;
 out._NumberToString = _NumberToString;
+out._Boolean = _Boolean;
 out._RegExpExec = _RegExpExec;
 out._Map = _Map;
 out._MapGet = _MapGet;
@@ -530,7 +543,13 @@ out._MathRound = _MathRound;
 out._MathFloor = _MathFloor;
 out._MathCeil = _MathCeil;
 out._MathAbs = _MathAbs;
+out._Date = _Date;
 out._DateNow = _DateNow;
+out._DateToISOString = _DateToISOString;
+out.toIsoTimestamp = toIsoTimestamp;
+out._URL = _URL;
+out._CustomEvent = _CustomEvent;
+out._Event = _Event;
 out._JSONParse = _JSONParse;
 out._bootSetTimeout = _bootSetTimeout;
 out._bootClearTimeout = _bootClearTimeout;

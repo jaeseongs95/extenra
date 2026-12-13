@@ -406,6 +406,7 @@ const SECRETS_PERSISTENCE_MODES = freezeEnum({
   OS_ENCRYPTED: 'os-encrypted',
   REMOTE_BRIDGE: 'remote-bridge',
   SESSION_MEMORY: 'session-memory',
+  UNAVAILABLE: 'unavailable',
 });
 
 const SETTINGS_PAGE_KINDS = freezeEnum({
@@ -4960,7 +4961,9 @@ const _StringIndexOf = _uncurry(String.prototype.indexOf);
 const _StringPadStart = _uncurry(String.prototype.padStart);
 
 const _Number = Number;
+const _NumberNaN = Number.NaN;
 const _NumberToString = _uncurry(Number.prototype.toString);
+const _Boolean = Boolean;
 
 const _RegExp = RegExp;
 const _RegExpExec = _uncurry(RegExp.prototype.exec);
@@ -5006,10 +5009,19 @@ const _MathCeil = Math.ceil;
 const _MathAbs = Math.abs;
 const _MathTrunc = Math.trunc;
 
+const _Date = Date;
 const _DateNow = Date.now;
+const _DateToISOString = _uncurry(Date.prototype.toISOString);
 const _JSONParse = JSON.parse;
 
+function toIsoTimestamp(ms) {
+  return _DateToISOString(ms === undefined ? new _Date() : new _Date(ms));
+}
+
 const _rootGlobal = globalThis;
+const _URL = typeof _rootGlobal.URL === 'function' ? _rootGlobal.URL : null;
+const _CustomEvent = typeof _rootGlobal.CustomEvent === 'function' ? _rootGlobal.CustomEvent : null;
+const _Event = typeof _rootGlobal.Event === 'function' ? _rootGlobal.Event : null;
 function bindGlobalFn(name) {
   const fn = _rootGlobal[name];
   return typeof fn === 'function' ? fn.bind(_rootGlobal) : null;
@@ -5414,7 +5426,9 @@ out._StringIndexOf = _StringIndexOf;
 out._StringPadStart = _StringPadStart;
 out._StringReplace = _StringReplace;
 out._Number = _Number;
+out._NumberNaN = _NumberNaN;
 out._NumberToString = _NumberToString;
+out._Boolean = _Boolean;
 out._RegExpExec = _RegExpExec;
 out._Map = _Map;
 out._MapGet = _MapGet;
@@ -5448,7 +5462,13 @@ out._MathRound = _MathRound;
 out._MathFloor = _MathFloor;
 out._MathCeil = _MathCeil;
 out._MathAbs = _MathAbs;
+out._Date = _Date;
 out._DateNow = _DateNow;
+out._DateToISOString = _DateToISOString;
+out.toIsoTimestamp = toIsoTimestamp;
+out._URL = _URL;
+out._CustomEvent = _CustomEvent;
+out._Event = _Event;
 out._JSONParse = _JSONParse;
 out._bootSetTimeout = _bootSetTimeout;
 out._bootClearTimeout = _bootClearTimeout;
@@ -6041,6 +6061,7 @@ const {
   _StringToLowerCase,
   _StringEndsWith,
   _RegExpExec,
+  _Boolean,
 } = require('./primordials');
 
 /**
@@ -6160,7 +6181,7 @@ function matchesDomSelector(el, sel, getAttr = null) {
   if (!trimmed) return false;
   if (typeof el.matches === 'function') {
     try {
-      return Boolean(el.matches(trimmed));
+      return _Boolean(el.matches(trimmed));
     } catch (_e) {}
   }
   const attrMatch = _RegExpExec(SIMPLE_ATTR_SELECTOR_RE, trimmed);
@@ -6213,6 +6234,8 @@ module.exports = {
   },
   "./style-manager.js": function(module, exports, require) {
 'use strict';
+
+const _Boolean = Boolean;
 
 /**
  * ShadowRoot-aware & Owner-Scoped CSS Style Manager.
@@ -7285,7 +7308,7 @@ function createStyleManager(doc) {
   }
 
   function injectStyle(pluginMeta, styleId, cssText, opts) {
-    const isMetaObj = Boolean(pluginMeta && typeof pluginMeta === 'object');
+    const isMetaObj = _Boolean(pluginMeta && typeof pluginMeta === 'object');
     const pluginId = isMetaObj && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : null;
     if (!pluginId || typeof pluginId !== 'string') {
       throw new _Error(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
@@ -7294,7 +7317,7 @@ function createStyleManager(doc) {
       throw new _Error('ERR_INVALID_STYLE_ID');
     }
     const trustLevel = isMetaObj && _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : TRUST_LEVELS.RESTRICTED;
-    const hasDocTransform = Boolean(
+    const hasDocTransform = _Boolean(
       isMetaObj && _ObjectHasOwn(pluginMeta, 'hasDocumentTransformSlot') && pluginMeta.hasDocumentTransformSlot
     );
     const defaultScope =
@@ -7329,7 +7352,7 @@ function createStyleManager(doc) {
 
     const ownerShadows = _MapGet(shadowRootsByOwner, pluginId);
     const specificSet = slotId && ownerShadows ? _MapGet(ownerShadows, slotId) : null;
-    const hasSpecificShadow = Boolean(specificSet && _SetSize(specificSet) > 0);
+    const hasSpecificShadow = _Boolean(specificSet && _SetSize(specificSet) > 0);
 
     if (hasSpecificShadow) {
       removeHeadStyle(rec);
@@ -7410,6 +7433,8 @@ module.exports = {
   },
   "./slot-manager.js": function(module, exports, require) {
 'use strict';
+
+const _Boolean = Boolean;
 
 /**
  * UI Slot Manager — Shadow DOM Contract.
@@ -7535,8 +7560,8 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
       // Check isConnected (fallback to parentNode for lightweight mocks) so React anchor unmount triggers clean remount
       const stillConnected =
         existing.hostEl.isConnected !== undefined
-          ? Boolean(existing.hostEl.isConnected)
-          : Boolean(existing.hostEl.parentNode);
+          ? _Boolean(existing.hostEl.isConnected)
+          : _Boolean(existing.hostEl.parentNode);
       if (stillConnected) {
         return existing.rootEl;
       }
@@ -7552,7 +7577,7 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     }
 
     const slotKind = getOwn(slotDef, 'slot');
-    const slotShadow = Boolean(getOwn(slotDef, 'shadow'));
+    const slotShadow = _Boolean(getOwn(slotDef, 'shadow'));
     const optShadow = getOwn(opts, 'shadow');
     const trustLevel = getOwn(pluginMeta, 'trustLevel');
     const isTrusted = trustLevel === TRUST_LEVELS.TRUSTED;
@@ -7704,6 +7729,7 @@ const {
   _MathMin,
   _MathRound,
   pushSafeOwn,
+  _Boolean,
 } = require('./primordials');
 const _Number = Number;
 
@@ -7939,7 +7965,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     return _ObjectFreeze({
       surfaceId,
       requestedSurfaceId,
-      matched: Boolean(matched),
+      matched: _Boolean(matched),
       source,
       left: roundCoord(clampedLeft),
       top: roundCoord(clampedTop),
@@ -8364,6 +8390,7 @@ const {
   _MathFloor,
   _MathCeil,
   _MathAbs,
+  _Number,
 } = require('./primordials');
 const _NativeResizeObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
@@ -8394,7 +8421,7 @@ const VALID_ALIGNS = (() => {
 })();
 
 function toFiniteNumber(value, fallback) {
-  const n = Number(value);
+  const n = _Number(value);
   return _NumberIsFinite(n) ? n : fallback;
 }
 
@@ -8538,8 +8565,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const vw = bounds.viewport.width;
     const rawVh = bounds.viewport.height;
     const vvHeight =
-      win && win.visualViewport && _NumberIsFinite(Number(win.visualViewport.height)) && Number(win.visualViewport.height) > 0
-        ? Number(win.visualViewport.height)
+      win && win.visualViewport && _NumberIsFinite(_Number(win.visualViewport.height)) && _Number(win.visualViewport.height) > 0
+        ? _Number(win.visualViewport.height)
         : 0;
     const effectiveVh = vvHeight > 0 && rawVh > 0 ? _MathMin(rawVh, vvHeight) : vvHeight || rawVh;
     const boundedBottom =
@@ -8554,8 +8581,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
     const maxW = _MathMax(200, _MathMin(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
     const maxH = _MathMax(120, _MathMin(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
-    const explicitW = _NumberIsFinite(Number(spec.width)) && Number(spec.width) > 0 ? Number(spec.width) : null;
-    const explicitH = _NumberIsFinite(Number(spec.height)) && Number(spec.height) > 0 ? Number(spec.height) : null;
+    const explicitW = _NumberIsFinite(_Number(spec.width)) && _Number(spec.width) > 0 ? _Number(spec.width) : null;
+    const explicitH = _NumberIsFinite(_Number(spec.height)) && _Number(spec.height) > 0 ? _Number(spec.height) : null;
     const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
     const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(overlaySize.height, 220)));
 
@@ -8637,16 +8664,16 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
       if (
         rect &&
-        _NumberIsFinite(Number(rect.left)) &&
-        _NumberIsFinite(Number(rect.top))
+        _NumberIsFinite(_Number(rect.left)) &&
+        _NumberIsFinite(_Number(rect.top))
       ) {
         const anchorRect = {
-          left: Number(rect.left),
-          top: Number(rect.top),
-          width: _MathMax(0, Number(rect.width) || 0),
-          height: _MathMax(0, Number(rect.height) || 0),
-          right: _NumberIsFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (_MathMax(0, Number(rect.width) || 0)),
-          bottom: _NumberIsFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (_MathMax(0, Number(rect.height) || 0)),
+          left: _Number(rect.left),
+          top: _Number(rect.top),
+          width: _MathMax(0, _Number(rect.width) || 0),
+          height: _MathMax(0, _Number(rect.height) || 0),
+          right: _NumberIsFinite(_Number(rect.right)) ? _Number(rect.right) : _Number(rect.left) + (_MathMax(0, _Number(rect.width) || 0)),
+          bottom: _NumberIsFinite(_Number(rect.bottom)) ? _Number(rect.bottom) : _Number(rect.top) + (_MathMax(0, _Number(rect.height) || 0)),
         };
         const pos = computeAnchoredPosition({
           anchorRect,
@@ -8905,6 +8932,8 @@ const {
   _MathMax,
   pushSafeOwn,
   captureSafeTimers,
+  _Number,
+  _Boolean,
 } = require('./primordials');
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
@@ -9087,12 +9116,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
     const MutationObs = resolveMutationObserver(win);
     const effectiveMaxPending =
-      _NumberIsFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
-        ? _MathFloor(Number(maxPendingRecords))
+      _NumberIsFinite(_Number(maxPendingRecords)) && _Number(maxPendingRecords) >= 1
+        ? _MathFloor(_Number(maxPendingRecords))
         : 1000;
     let effectiveMaxWaitMs = 250;
-    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0) {
-      effectiveMaxWaitMs = _MathFloor(Number(maxWaitMs));
+    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(_Number(maxWaitMs)) && _Number(maxWaitMs) > 0) {
+      effectiveMaxWaitMs = _MathFloor(_Number(maxWaitMs));
     } else if (debounceMs > 0) {
       effectiveMaxWaitMs = _MathMax(debounceMs * 4, 250);
     }
@@ -9207,10 +9236,10 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         scheduleMaxWait(false);
       });
       const obsOpts = {
-        childList: Boolean(childList),
-        subtree: Boolean(subtree),
-        attributes: Boolean(attributes),
-        characterData: Boolean(characterData),
+        childList: _Boolean(childList),
+        subtree: _Boolean(subtree),
+        attributes: _Boolean(attributes),
+        characterData: _Boolean(characterData),
         ...(_ArrayIsArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
       };
       try {
@@ -9960,6 +9989,7 @@ const {
   _NumberIsInteger,
   defineSafeDataProp,
   pushSafeOwn,
+  _Boolean,
 } = require('./primordials');
 
 function safeSignature(val) {
@@ -10626,7 +10656,7 @@ function createSchemaUiController(doc, containerEl, {
 
   function applyCommonFlags(wrapperEl, controlEl, node) {
     const visible = node.visibleWhen ? evaluateUiCondition(node.visibleWhen, currentState) : true;
-    const disabled = Boolean(node.disabled) || (node.disabledWhen ? evaluateUiCondition(node.disabledWhen, currentState) : false);
+    const disabled = _Boolean(node.disabled) || (node.disabledWhen ? evaluateUiCondition(node.disabledWhen, currentState) : false);
     if (visible) {
       if (typeof wrapperEl.removeAttribute === 'function') wrapperEl.removeAttribute('hidden');
       wrapperEl.hidden = false;
@@ -10777,10 +10807,10 @@ function createSchemaUiController(doc, containerEl, {
     const badgeEl = doc.createElement('span');
     badgeEl.className = 'ag-badge';
     if (typeof b === 'object') {
-      if (b.variant) badgeEl.setAttribute('data-variant', String(b.variant));
-      badgeEl.textContent = String(b.label !== undefined ? b.label : b.text || '');
+      if (b.variant) badgeEl.setAttribute('data-variant', _String(b.variant));
+      badgeEl.textContent = _String(b.label !== undefined ? b.label : b.text || '');
     } else {
-      badgeEl.textContent = String(b);
+      badgeEl.textContent = _String(b);
     }
     if (badgeEl.textContent) parentEl.appendChild(badgeEl);
   }
@@ -10790,9 +10820,9 @@ function createSchemaUiController(doc, containerEl, {
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'ag-btn';
-    if (act.variant) btn.setAttribute('data-variant', String(act.variant));
+    if (act.variant) btn.setAttribute('data-variant', _String(act.variant));
     if (act.disabled) btn.disabled = true;
-    btn.textContent = String(act.label || act.actionLabel || 'Open');
+    btn.textContent = _String(act.label || act.actionLabel || 'Open');
     btn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
       emitAction(act.actionId, act.payload !== undefined ? act.payload : defaultPayload);
@@ -10807,8 +10837,8 @@ function createSchemaUiController(doc, containerEl, {
       const item = items[i];
       const li = doc.createElement('li');
       li.className = 'ag-list-item';
-      const isObj = Boolean(item && typeof item === 'object');
-      const hasRichFields = Boolean(isObj && (item.subtitle || (_ArrayIsArray(item.badges) && item.badges.length > 0)));
+      const isObj = _Boolean(item && typeof item === 'object');
+      const hasRichFields = _Boolean(isObj && (item.subtitle || (_ArrayIsArray(item.badges) && item.badges.length > 0)));
       if (hasRichFields) {
         const bodyEl = doc.createElement('div');
         bodyEl.className = 'ag-list-body';
@@ -10875,7 +10905,7 @@ function createSchemaUiController(doc, containerEl, {
     if (labelText) {
       labelEl = doc.createElement('span');
       labelEl.className = 'ag-field-label';
-      labelEl.textContent = String(labelText);
+      labelEl.textContent = _String(labelText);
       wrapperEl.appendChild(labelEl);
     }
     return { wrapperEl, labelEl };
@@ -10904,22 +10934,22 @@ function createSchemaUiController(doc, containerEl, {
       case UI_NODE_TYPE.TEXT:
       case UI_NODE_TYPE.BADGE:
       case UI_NODE_TYPE.ALERT:
-        ref.wrapperEl.textContent = String(node.text !== undefined ? node.text : node.label || '');
-        if (node.variant) ref.wrapperEl.setAttribute('data-variant', String(node.variant));
-        if (node.tone) ref.wrapperEl.setAttribute('data-tone', String(node.tone));
+        ref.wrapperEl.textContent = _String(node.text !== undefined ? node.text : node.label || '');
+        if (node.variant) ref.wrapperEl.setAttribute('data-variant', _String(node.variant));
+        if (node.tone) ref.wrapperEl.setAttribute('data-tone', _String(node.tone));
         return true;
       case UI_NODE_TYPE.BUTTON:
-        ref.controlEl.textContent = String(node.label || node.text || 'Action');
-        if (node.variant) ref.controlEl.setAttribute('data-variant', String(node.variant));
+        ref.controlEl.textContent = _String(node.label || node.text || 'Action');
+        if (node.variant) ref.controlEl.setAttribute('data-variant', _String(node.variant));
         else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         return true;
       case UI_NODE_TYPE.TOGGLE:
-        if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
-        if (ref.controlEl) ref.controlEl.checked = Boolean(val);
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
+        if (ref.controlEl) ref.controlEl.checked = _Boolean(val);
         return true;
       case UI_NODE_TYPE.INPUT:
       case UI_NODE_TYPE.TEXTAREA: {
-        if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         const activeEl =
           ref.controlEl &&
           typeof ref.controlEl.getRootNode === 'function' &&
@@ -10928,13 +10958,13 @@ function createSchemaUiController(doc, containerEl, {
             ? ref.controlEl.getRootNode().activeElement
             : doc.activeElement;
         if (ref.controlEl && activeEl !== ref.controlEl) {
-          ref.controlEl.value = val !== undefined && val !== null ? String(val) : '';
+          ref.controlEl.value = val !== undefined && val !== null ? _String(val) : '';
         }
         if (node.placeholder !== undefined && ref.controlEl) {
-          ref.controlEl.setAttribute('placeholder', String(node.placeholder));
+          ref.controlEl.setAttribute('placeholder', _String(node.placeholder));
         }
         if (ref.controlEl && node.type === UI_NODE_TYPE.INPUT) {
-          if (node.inputMode) ref.controlEl.setAttribute('inputmode', String(node.inputMode));
+          if (node.inputMode) ref.controlEl.setAttribute('inputmode', _String(node.inputMode));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('inputmode');
         }
         syncFieldErrorEl(ref.wrapperEl, ref, node.error);
@@ -11061,7 +11091,7 @@ function createSchemaUiController(doc, containerEl, {
         if (node.title) {
           labelEl = doc.createElement('div');
           labelEl.className = 'ag-section-title';
-          labelEl.textContent = String(node.title);
+          labelEl.textContent = _String(node.title);
           wrapperEl.appendChild(labelEl);
         }
         childrenMountEl = wrapperEl;
@@ -11071,21 +11101,21 @@ function createSchemaUiController(doc, containerEl, {
         const level = _NumberIsInteger(node.level) && node.level >= 1 && node.level <= 6 ? node.level : 3;
         wrapperEl = doc.createElement(`h${level}`);
         wrapperEl.className = 'ag-heading';
-        wrapperEl.textContent = String(node.text || '');
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.TEXT: {
         wrapperEl = doc.createElement('p');
         wrapperEl.className = 'ag-text';
-        if (node.tone) wrapperEl.setAttribute('data-tone', String(node.tone));
-        wrapperEl.textContent = String(node.text || '');
+        if (node.tone) wrapperEl.setAttribute('data-tone', _String(node.tone));
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.BADGE: {
         wrapperEl = doc.createElement('span');
         wrapperEl.className = 'ag-badge';
-        if (node.variant) wrapperEl.setAttribute('data-variant', String(node.variant));
-        wrapperEl.textContent = String(node.text || '');
+        if (node.variant) wrapperEl.setAttribute('data-variant', _String(node.variant));
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.DIVIDER: {
@@ -11097,16 +11127,16 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-alert';
         wrapperEl.setAttribute('role', 'status');
-        if (node.variant) wrapperEl.setAttribute('data-variant', String(node.variant));
-        wrapperEl.textContent = String(node.text || '');
+        if (node.variant) wrapperEl.setAttribute('data-variant', _String(node.variant));
+        wrapperEl.textContent = _String(node.text || '');
         break;
       }
       case UI_NODE_TYPE.BUTTON: {
         controlEl = doc.createElement('button');
         controlEl.type = 'button';
         controlEl.className = 'ag-btn';
-        if (node.variant) controlEl.setAttribute('data-variant', String(node.variant));
-        controlEl.textContent = String(node.label || node.text || 'Action');
+        if (node.variant) controlEl.setAttribute('data-variant', _String(node.variant));
+        controlEl.textContent = _String(node.label || node.text || 'Action');
         controlEl.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
           emitAction(node.actionId || node.id || 'action', node.payload);
@@ -11119,13 +11149,13 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.className = 'ag-toggle-row';
         labelEl = doc.createElement('span');
         labelEl.className = 'ag-field-label';
-        labelEl.textContent = String(node.label || '');
+        labelEl.textContent = _String(node.label || '');
         controlEl = doc.createElement('input');
         controlEl.type = 'checkbox';
-        controlEl.checked = Boolean(stateVal);
+        controlEl.checked = _Boolean(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, Boolean(controlEl.checked));
+          emitChange(node.field || node.id, _Boolean(controlEl.checked));
         });
         wrapperEl.appendChild(labelEl);
         wrapperEl.appendChild(controlEl);
@@ -11136,11 +11166,11 @@ function createSchemaUiController(doc, containerEl, {
         controlEl = doc.createElement('input');
         controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
         controlEl.className = 'ag-input';
-        if (node.inputMode) controlEl.setAttribute('inputmode', String(node.inputMode));
-        if (node.placeholder) controlEl.setAttribute('placeholder', String(node.placeholder));
-        controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : '';
+        if (node.inputMode) controlEl.setAttribute('inputmode', _String(node.inputMode));
+        if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
+        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
-          const v = controlEl.type === 'number' && controlEl.value !== '' ? Number(controlEl.value) : controlEl.value;
+          const v = controlEl.type === 'number' && controlEl.value !== '' ? _Number(controlEl.value) : controlEl.value;
           emitChange(node.field || node.id, v);
         });
         controlEl.addEventListener('keydown', (ev) => {
@@ -11165,8 +11195,8 @@ function createSchemaUiController(doc, containerEl, {
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
         if (_NumberIsInteger(node.rows) && node.rows > 0) controlEl.setAttribute('rows', _String(node.rows));
-        if (node.placeholder) controlEl.setAttribute('placeholder', String(node.placeholder));
-        controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : '';
+        if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
+        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
           emitChange(node.field || node.id, controlEl.value);
         });
@@ -11225,10 +11255,10 @@ function createSchemaUiController(doc, containerEl, {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
-        if (node.min !== undefined) controlEl.setAttribute('min', String(node.min));
-        if (node.max !== undefined) controlEl.setAttribute('max', String(node.max));
-        if (node.step !== undefined) controlEl.setAttribute('step', String(node.step));
-        controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : String(node.min || 0);
+        if (node.min !== undefined) controlEl.setAttribute('min', _String(node.min));
+        if (node.max !== undefined) controlEl.setAttribute('max', _String(node.max));
+        if (node.step !== undefined) controlEl.setAttribute('step', _String(node.step));
+        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : _String(node.min || 0);
         controlEl.addEventListener('input', () => {
           emitChange(node.field || node.id, _Number(controlEl.value));
         });
@@ -11540,7 +11570,7 @@ function buildOverlayChrome(doc, shadowRoot, {
   if (title) {
     titleEl = doc.createElement('div');
     titleEl.className = 'ag-ui-title';
-    titleEl.textContent = String(title);
+    titleEl.textContent = _String(title);
     meta.appendChild(titleEl);
   }
 
@@ -11548,7 +11578,7 @@ function buildOverlayChrome(doc, shadowRoot, {
   const badge = doc.createElement('span');
   badge.className = 'ag-ui-attribution';
   badge.setAttribute('data-addon-host-attribution', '1');
-  badge.textContent = `Addon: ${String(displayName || 'Unknown')}`;
+  badge.textContent = `Addon: ${_String(displayName || 'Unknown')}`;
   meta.appendChild(badge);
   header.appendChild(meta);
 
@@ -11597,7 +11627,7 @@ function buildOverlayChrome(doc, shadowRoot, {
   shadowRoot.appendChild(shell);
 
   const setTitle = (nextTitle) => {
-    const text = String(nextTitle || '');
+    const text = _String(nextTitle || '');
     if (!titleEl && text) {
       titleEl = doc.createElement('div');
       titleEl.className = 'ag-ui-title';
@@ -11676,6 +11706,7 @@ const {
   freezeNullDict,
   pushSafeOwn,
   captureSafeTimers,
+  _Number,
 } = require('./primordials');
 
 const TOAST_CSS = `
@@ -11981,7 +12012,7 @@ function createToastAndDialogManager(
     dotEl.setAttribute('aria-hidden', 'true');
     const titleEl = doc.createElement('span');
     titleEl.className = 'ag-toast-title';
-    titleEl.textContent = String(spec.title || resolveDefaultToastTitle(variant));
+    titleEl.textContent = _String(spec.title || resolveDefaultToastTitle(variant));
     headLeft.appendChild(dotEl);
     headLeft.appendChild(titleEl);
 
@@ -12006,7 +12037,7 @@ function createToastAndDialogManager(
     const badgeEl = doc.createElement('span');
     badgeEl.className = 'ag-toast-badge';
     badgeEl.setAttribute('data-addon-host-attribution', '1');
-    badgeEl.textContent = `Addon: ${String(pluginMeta.displayName || pluginMeta.pluginId)}`;
+    badgeEl.textContent = `Addon: ${_String(pluginMeta.displayName || pluginMeta.pluginId)}`;
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ag-toast-close';
@@ -12025,7 +12056,7 @@ function createToastAndDialogManager(
 
     const msgEl = doc.createElement('div');
     msgEl.className = 'ag-toast-msg';
-    msgEl.textContent = String(spec.message || '');
+    msgEl.textContent = _String(spec.message || '');
     card.appendChild(msgEl);
 
     if (spec.action && typeof spec.action.label === 'string' && typeof spec.action.onClick === 'function') {
@@ -12048,7 +12079,7 @@ function createToastAndDialogManager(
 
     list.appendChild(card);
 
-    const durationMs = _NumberIsFinite(Number(spec.durationMs)) ? Number(spec.durationMs) : 4000;
+    const durationMs = _NumberIsFinite(_Number(spec.durationMs)) ? _Number(spec.durationMs) : 4000;
     if (durationMs > 0) {
       timer = scheduleTimer(dismiss, durationMs);
     }
@@ -12068,7 +12099,7 @@ function createToastAndDialogManager(
       const prevFocus = doc.activeElement || null;
       const defaultTitle =
         mode === DIALOG_MODES.PROMPT ? localize(DIALOG_STRINGS.promptTitle) : localize(DIALOG_STRINGS.confirmTitle);
-      const resolvedTitle = String(opts.title || defaultTitle);
+      const resolvedTitle = _String(opts.title || defaultTitle);
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
       dlg.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
@@ -12157,7 +12188,7 @@ function createToastAndDialogManager(
       if (opts.message) {
         const msg = doc.createElement('p');
         msg.className = 'ag-text';
-        msg.textContent = String(opts.message);
+        msg.textContent = _String(opts.message);
         body.appendChild(msg);
       }
 
@@ -12195,8 +12226,8 @@ function createToastAndDialogManager(
         inputEl.type = opts.inputType === 'password' ? 'password' : 'text';
         inputEl.className = 'ag-input';
         inputEl.setAttribute('aria-label', resolvedTitle);
-        inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? String(opts.defaultValue) : '';
-        if (opts.placeholder) inputEl.setAttribute('placeholder', String(opts.placeholder));
+        inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? _String(opts.defaultValue) : '';
+        if (opts.placeholder) inputEl.setAttribute('placeholder', _String(opts.placeholder));
         inputEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
           if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
@@ -12213,7 +12244,7 @@ function createToastAndDialogManager(
       cancelBtn.type = 'button';
       cancelBtn.className = 'ag-btn';
       cancelBtn.setAttribute('data-ag-dialog-cancel', '1');
-      cancelBtn.textContent = String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
+      cancelBtn.textContent = _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
       cancelBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
         finish(mode === DIALOG_MODES.PROMPT ? null : false);
@@ -12230,7 +12261,7 @@ function createToastAndDialogManager(
         confirmVariant = UI_BUTTON_VARIANTS.WARNING;
       }
       confirmBtn.setAttribute('data-variant', confirmVariant);
-      confirmBtn.textContent = String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
+      confirmBtn.textContent = _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
         const promptValue = inputEl ? inputEl.value : '';
@@ -12811,6 +12842,9 @@ module.exports = {
   "./event-bus.js": function(module, exports, require) {
 'use strict';
 
+const _Error = Error;
+const _Boolean = Boolean;
+
 /**
  * Vendor-neutral Plugin Event Bus with Payload Sanitization & Auto-Dispose (v3.0.0 — SOLID #0).
  */
@@ -12890,8 +12924,8 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
 
   function on(pluginId, topic, handler, { once = false } = {}) {
     const cleanTopic = normalizeTopic(topic);
-    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
-    if (typeof handler !== 'function') throw new Error('ERR_INVALID_EVENT_HANDLER');
+    if (!cleanTopic) throw new _Error('ERR_INVALID_EVENT_TOPIC');
+    if (typeof handler !== 'function') throw new _Error('ERR_INVALID_EVENT_HANDLER');
     let set = _mapGet(listenersByTopic, cleanTopic);
     if (!set) {
       set = new _Set();
@@ -12900,7 +12934,7 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
     const entry = _ObjectCreate(null);
     entry.pluginId = pluginId;
     entry.handler = handler;
-    entry.once = Boolean(once);
+    entry.once = _Boolean(once);
     _setAdd(set, entry);
     return () => {
       _setDelete(set, entry);
@@ -12914,10 +12948,10 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
 
   function emit(pluginId, topic, payload) {
     const cleanTopic = normalizeTopic(topic);
-    if (!cleanTopic) throw new Error('ERR_INVALID_EVENT_TOPIC');
+    if (!cleanTopic) throw new _Error('ERR_INVALID_EVENT_TOPIC');
     // Reserve host:* event namespace exclusively for __host__ using uncurried primordials.
     if (isReservedHostTopic(cleanTopic) && pluginId !== '__host__') {
-      throw new Error('ERR_RESERVED_HOST_EVENT_TOPIC');
+      throw new _Error('ERR_RESERVED_HOST_EVENT_TOPIC');
     }
     const set = _mapGet(listenersByTopic, cleanTopic);
     if (!set || _setSizeGet(set) === 0) return 0;
@@ -15127,6 +15161,7 @@ const {
   pushSafeOwn: pushSafe,
   regexTestSafe,
   captureSafeTimers,
+  _Boolean,
 } = require('./primordials');
 
 const _Number = Number;
@@ -15339,7 +15374,7 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
       const tag = _StringToUpperCase(_String(sib.tagName || ''));
       if (tag === 'DIV' || tag === 'SPAN' || tag === 'NAV') {
         const hasInteractive =
-          typeof sib.querySelector === 'function' && Boolean(sib.querySelector('button, a, [role="button"]'));
+          typeof sib.querySelector === 'function' && _Boolean(sib.querySelector('button, a, [role="button"]'));
         if (hasInteractive) {
           return {
             container: sib,
@@ -15433,7 +15468,7 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   }
 
   const headingTexts = _ArrayIsArray(targetConfig.headingTexts)
-    ? _ArrayFilter(_ArrayMap(targetConfig.headingTexts, (t) => normalizeText(t)), Boolean)
+    ? _ArrayFilter(_ArrayMap(targetConfig.headingTexts, (t) => normalizeText(t)), _Boolean)
     : [];
   if (headingTexts.length === 0 || !root || typeof root.querySelectorAll !== 'function') {
     return null;
@@ -15739,10 +15774,10 @@ function createSectionActionRegistry(
     btn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
       invokeRecord(rec, {
-        shiftKey: Boolean(ev && ev.shiftKey),
-        ctrlKey: Boolean(ev && ev.ctrlKey),
-        metaKey: Boolean(ev && ev.metaKey),
-        altKey: Boolean(ev && ev.altKey),
+        shiftKey: _Boolean(ev && ev.shiftKey),
+        ctrlKey: _Boolean(ev && ev.ctrlKey),
+        metaKey: _Boolean(ev && ev.metaKey),
+        altKey: _Boolean(ev && ev.altKey),
         anchorEl: btn,
       });
     });
@@ -15762,10 +15797,10 @@ function createSectionActionRegistry(
       pluginId: rec.pluginId,
       actionId: rec.id,
       target: rec.target,
-      shiftKey: Boolean(clickEv && clickEv.shiftKey),
-      ctrlKey: Boolean(clickEv && clickEv.ctrlKey),
-      metaKey: Boolean(clickEv && clickEv.metaKey),
-      altKey: Boolean(clickEv && clickEv.altKey),
+      shiftKey: _Boolean(clickEv && clickEv.shiftKey),
+      ctrlKey: _Boolean(clickEv && clickEv.ctrlKey),
+      metaKey: _Boolean(clickEv && clickEv.metaKey),
+      altKey: _Boolean(clickEv && clickEv.altKey),
       anchorEl: (clickEv && clickEv.anchorEl) || rec.buttonEl || null,
     });
     try {
@@ -16006,7 +16041,7 @@ function createSectionActionRegistry(
           tooltip: rec.tooltip,
           badge: rec.badge,
           order: rec.order,
-          mounted: Boolean(rec.buttonEl && rec.buttonEl.parentNode && rec.buttonEl.parentNode.parentNode),
+          mounted: _Boolean(rec.buttonEl && rec.buttonEl.parentNode && rec.buttonEl.parentNode.parentNode),
         })
       );
     });
@@ -16109,6 +16144,8 @@ const {
   _StringTrim,
   _NumberIsFinite,
   pushSafeOwn,
+  _Boolean,
+  _Number,
 } = require('./primordials');
 
 /**
@@ -16184,7 +16221,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
       return _String(spec.title || spec.label || pageId);
     };
     const showLocaleSwitch = spec.showLocaleSwitch !== false;
-    const hasSchema = Boolean((spec.schema && typeof spec.schema === 'object') || typeof spec.getSchema === 'function');
+    const hasSchema = _Boolean((spec.schema && typeof spec.schema === 'object') || typeof spec.getSchema === 'function');
     const hasRender = typeof spec.render === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
@@ -16278,7 +16315,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: _NumberIsFinite(Number(spec.order)) ? Number(spec.order) : 100,
+      order: _NumberIsFinite(_Number(spec.order)) ? _Number(spec.order) : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,
@@ -16425,6 +16462,8 @@ const {
   _NumberIsFinite,
   captureSafeTimers,
   createSafeAbortController,
+  _Number,
+  _Boolean,
 } = require('./primordials');
 const {
   _Promise,
@@ -16734,7 +16773,7 @@ function removeFromEscapeStack(fn) {
 }
 
 function detectLayoutMode(win) {
-  const w = win && _NumberIsFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
+  const w = win && _NumberIsFinite(_Number(win.innerWidth)) ? _Number(win.innerWidth) : 1280;
   if (w > 0 && w <= 640) return 'mobile';
   if (w > 0 && w <= 1024) return 'compact';
   return HOST_SURFACES.DESKTOP;
@@ -17057,8 +17096,8 @@ function createAddonContextV3({
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
     const resolvedTitle =
-      typeof opts.getTitle === 'function' ? String(opts.getTitle() || opts.title || '') : opts.title || '';
-    el.setAttribute('aria-label', String(resolvedTitle || displayName || pluginId));
+      typeof opts.getTitle === 'function' ? _String(opts.getTitle() || opts.title || '') : opts.title || '';
+    el.setAttribute('aria-label', _String(resolvedTitle || displayName || pluginId));
     const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
@@ -17093,7 +17132,7 @@ function createAddonContextV3({
         titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
           if (closed) return;
           try {
-            const nextTitle = String(opts.getTitle() || opts.title || '');
+            const nextTitle = _String(opts.getTitle() || opts.title || '');
             setTitle(nextTitle);
             el.setAttribute('aria-label', nextTitle || displayName || pluginId);
           } catch (_e) {}
@@ -17231,7 +17270,7 @@ function createAddonContextV3({
       reposition: () => (tracker ? tracker.reposition() : null),
       update(nextTree, nextState) {
         if (!schemaController) {
-          throw new Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
+          throw new _Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
         }
         schemaController.update(nextTree, nextState);
         if (tracker) tracker.reposition();
@@ -17269,7 +17308,7 @@ function createAddonContextV3({
     if (targetRoot && targetRoot !== doc && themeAndI18n) {
       const modeNow = themeAndI18n.getSnapshot().mode;
       const existingTokenStyle = _WeakMapGet(canvasTokenStyles, targetRoot);
-      const isAttached = Boolean(
+      const isAttached = _Boolean(
         existingTokenStyle &&
           (existingTokenStyle.parentNode === targetRoot ||
             (existingTokenStyle.parentNode === undefined &&
@@ -17364,7 +17403,7 @@ function createAddonContextV3({
     },
     onRemoteBridgeChange(cb) {
       assertActive();
-      if (typeof cb !== 'function') throw new Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
+      if (typeof cb !== 'function') throw new _Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
       const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
         cb(
           _ObjectFreeze({
@@ -17417,10 +17456,10 @@ function createAddonContextV3({
     registerSectionAction(spec) {
       assertActive();
       if (!allowSectionActions) {
-        throw new Error('ERR_UI_SECTION_ACTIONS_FORBIDDEN');
+        throw new _Error('ERR_UI_SECTION_ACTIONS_FORBIDDEN');
       }
       if (!sectionActionRegistry || typeof sectionActionRegistry.registerSectionAction !== 'function') {
-        throw new Error('ERR_SECTION_ACTIONS_UNAVAILABLE');
+        throw new _Error('ERR_SECTION_ACTIONS_UNAVAILABLE');
       }
       const handle = sectionActionRegistry.registerSectionAction(pluginId, spec);
       addDisposer(() => handle.dispose());
@@ -17570,7 +17609,7 @@ function createAddonContextV3({
     },
     onVisibilityChange(cb) {
       assertActive();
-      if (typeof cb !== 'function') throw new Error('ERR_INVALID_VISIBILITY_LISTENER');
+      if (typeof cb !== 'function') throw new _Error('ERR_INVALID_VISIBILITY_LISTENER');
       let lastVisible = doc ? !doc.hidden : true;
       const emit = (reason) => {
         const nextVisible = doc ? !doc.hidden : true;
@@ -17871,7 +17910,7 @@ function createAddonContextV3({
     onStatusChange(callback) {
       assertActive();
       if (typeof callback !== 'function') {
-        throw new Error('ERR_INVALID_UPDATE_LISTENER');
+        throw new _Error('ERR_INVALID_UPDATE_LISTENER');
       }
       if (typeof onUpdateStatusChange === 'function') {
         return onUpdateStatusChange(callback);
@@ -18169,7 +18208,7 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsSet(pluginId, key, value), (res) => {
-        const resOk = Boolean(res && getOwn(res, 'ok') === true);
+        const resOk = _Boolean(res && getOwn(res, 'ok') === true);
         if (resOk && typeof emitSecretsChange === 'function') {
           const resKey = getOwn(res, 'key');
           emitSecretsChange('set', typeof resKey === 'string' ? resKey : _String(key || ''));
@@ -18180,13 +18219,13 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) =>
-        Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
+        _Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
       );
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) => {
-        const deleted = Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
+        const deleted = _Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
         if (deleted && typeof emitSecretsChange === 'function') {
           emitSecretsChange('delete', _String(key || ''));
         }
@@ -18643,6 +18682,8 @@ const {
   freezeNullDict,
   regexTestSafe,
   captureSafeTimers,
+  _Boolean,
+  _Number,
 } = require('./primordials');
 
 // Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
@@ -18705,7 +18746,7 @@ function captureDomPrimordials(scope) {
   const documentProto = DocumentCtor ? DocumentCtor.prototype : null;
 
   return _ObjectFreeze({
-    hasNativeDom: Boolean(ElementCtor && EventTargetCtor && EventCtor),
+    hasNativeDom: _Boolean(ElementCtor && EventTargetCtor && EventCtor),
     MutationObserverCtor,
     addEventListener: uncurryMethod(eventTargetProto, 'addEventListener'),
     removeEventListener: uncurryMethod(eventTargetProto, 'removeEventListener'),
@@ -20094,7 +20135,7 @@ function resolveLanguage(win, doc, overrideLang) {
   try {
     const docLang =
       doc && doc.documentElement && doc.documentElement.lang
-        ? normalizeLang(String(doc.documentElement.lang))
+        ? normalizeLang(_String(doc.documentElement.lang))
         : null;
     if (docLang) return docLang;
     const nav = win && win.navigator;
@@ -20295,7 +20336,7 @@ function replaceLeafText(rootEl, nextText, doc, createElFn, appendFn) {
     return;
   }
   // If cloned item contains an SVG icon alongside empty text wrapper, preserve SVG; otherwise replace text cleanly
-  const hasSvg = Boolean(rootEl.querySelector && rootEl.querySelector('svg'));
+  const hasSvg = _Boolean(rootEl.querySelector && rootEl.querySelector('svg'));
   if (hasSvg && (typeof createElFn === 'function' || (doc && typeof doc.createElement === 'function'))) {
     const span = typeof createElFn === 'function' ? createElFn('span') : doc.createElement('span');
     span.textContent = nextText;
@@ -20620,7 +20661,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     for (let depth = 0; depth < 10 && cur && cur.parentElement && cur.parentElement !== doc.documentElement; depth += 1) {
       const container = cur.parentElement;
       const curRect = typeof cur.getBoundingClientRect === 'function' ? cur.getBoundingClientRect() : null;
-      const hasLayout = Boolean(curRect && curRect.width > 0 && curRect.height > 0);
+      const hasLayout = _Boolean(curRect && curRect.width > 0 && curRect.height > 0);
       const sidebarRight = sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : 0;
       const rightBoundary = hasLayout ? _MathMax(curRect.right, sidebarRight) : 0;
       const siblings = _ArrayFilter(snapshotChildren(container.children), (child) => child !== cur);
@@ -20807,7 +20848,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const el = pluginNavElements[i];
       if (!el) continue;
       const key = el.getAttribute ? safeGetAttribute(el, PLUGIN_NAV_ATTR) : null;
-      const active = Boolean(selectedKey && key === selectedKey);
+      const active = _Boolean(selectedKey && key === selectedKey);
       safeSetAttribute(el, 'aria-selected', active ? 'true' : 'false');
       safeSetAttribute(el, 'data-active', active ? 'true' : 'false');
       if (active) {
@@ -20896,7 +20937,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!parent) return child;
     if (domPrims.hasNativeDom) {
       if (!domPrims.appendChild) {
-        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+        throw new _Error('ERR_UNTRUSTED_DOM_NODE');
       }
       return domPrims.appendChild(parent, child);
     }
@@ -20907,7 +20948,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!parent) return child;
     if (domPrims.hasNativeDom) {
       if (!domPrims.removeChild) {
-        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+        throw new _Error('ERR_UNTRUSTED_DOM_NODE');
       }
       return domPrims.removeChild(parent, child);
     }
@@ -20918,7 +20959,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!parent) return child;
     if (domPrims.hasNativeDom) {
       if (!domPrims.insertBefore) {
-        throw new Error('ERR_UNTRUSTED_DOM_NODE');
+        throw new _Error('ERR_UNTRUSTED_DOM_NODE');
       }
       return domPrims.insertBefore(parent, child, ref);
     }
@@ -20929,7 +20970,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!el) return;
     if (domPrims.hasNativeDom) {
       if (!domPrims.setAttribute) {
-        throw new Error('ERR_UNTRUSTED_DOM_ELEMENT');
+        throw new _Error('ERR_UNTRUSTED_DOM_ELEMENT');
       }
       domPrims.setAttribute(el, name, value);
       return;
@@ -20967,7 +21008,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function safeAttachShadow(el, mode) {
     if (domPrims.hasNativeDom) {
       if (!domPrims.attachShadow) {
-        throw new Error('ERR_UNTRUSTED_SHADOW_HOST');
+        throw new _Error('ERR_UNTRUSTED_SHADOW_HOST');
       }
       return domPrims.attachShadow(el, { mode });
     }
@@ -21114,7 +21155,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge[methodName](),
       (res) => {
-        const ok = Boolean(res && res.ok === true);
+        const ok = _Boolean(res && res.ok === true);
         flashCopyButton(triggerBtn, ok, t);
         return ok;
       },
@@ -21525,7 +21566,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function createEl(tag, className, text) {
     const el = safeCreateElement(tag);
     if (className) el.className = className;
-    if (text !== undefined && text !== null) el.textContent = String(text);
+    if (text !== undefined && text !== null) el.textContent = _String(text);
     return el;
   }
 
@@ -21534,9 +21575,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!upd && typeof hostBridge?.checkHostUpdates !== 'function') return;
     const hostUpd = upd && upd.host && typeof upd.host === 'object' ? upd.host : {};
     const ts = upd && upd.trustedSources && typeof upd.trustedSources === 'object' ? upd.trustedSources : null;
-    const autoEnabled = ts && ts.autoUpdate ? Boolean(ts.autoUpdate.enabled) : true;
+    const autoEnabled = ts && ts.autoUpdate ? _Boolean(ts.autoUpdate.enabled) : true;
     const staged = upd && upd.pendingHostRestart ? upd.pendingHostRestart : null;
-    const hasAvail = Boolean(hostUpd.updateAvailable);
+    const hasAvail = _Boolean(hostUpd.updateAvailable);
 
     const card = createEl('div', hasAvail ? 'ah-update-card ah-update-card--avail' : 'ah-update-card');
     safeSetAttribute(card, 'data-ah-section', 'host-updates');
@@ -21930,7 +21971,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (withDot) {
       safeAppendChild(badge, createEl('span', 'ah-badge-dot'));
     }
-    safeAppendChild(badge, safeCreateTextNode(String(text)));
+    safeAppendChild(badge, safeCreateTextNode(_String(text)));
     return badge;
   }
 
@@ -22237,7 +22278,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function buildAddonActionRow(addon, pluginPages, renderedPageKeys, t) {
     const canUpdateAddon =
-      Boolean(addon.updateAvailable && addon.updateTrustedSource) &&
+      _Boolean(addon.updateAvailable && addon.updateTrustedSource) &&
       typeof hostBridge?.applyPluginUpdate === 'function';
     const canBindSource = !addon.updateSource && typeof hostBridge?.bindPluginUpdateSource === 'function';
     const canApprove =
@@ -22249,7 +22290,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       addon.trustApproved === true &&
       typeof hostBridge?.revokeAddonTrust === 'function';
     const hasSettingsBtns =
-      pluginPages.length > 0 && Boolean(settingsPageCoordinator?.openSettingsPage);
+      pluginPages.length > 0 && _Boolean(settingsPageCoordinator?.openSettingsPage);
     if (!hasSettingsBtns && !canUpdateAddon && !canBindSource && !canApprove && !canRevoke) {
       return null;
     }
@@ -22463,7 +22504,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function buildBridgeConfigPayload(enabled) {
-    const nextPort = Number(bridgeDraft.port);
+    const nextPort = _Number(bridgeDraft.port);
     return {
       enabled,
       bindHost: bridgeDraft.bindHost,
@@ -22673,10 +22714,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
 
     const flags = {
-      canCopyExtension: Boolean(bundle.built && bundle.hasExtension && typeof bundle.extensionDir === 'string' && bundle.extensionDir.length > 0),
-      canCopyUserscript: Boolean(bundle.built && bundle.hasUserscript && typeof bundle.userscriptPath === 'string' && bundle.userscriptPath.length > 0),
+      canCopyExtension: _Boolean(bundle.built && bundle.hasExtension && typeof bundle.extensionDir === 'string' && bundle.extensionDir.length > 0),
+      canCopyUserscript: _Boolean(bundle.built && bundle.hasUserscript && typeof bundle.userscriptPath === 'string' && bundle.userscriptPath.length > 0),
     };
-    flags.canCopyServeCommand = Boolean(flags.canCopyUserscript && typeof bundle.serveCommand === 'string' && bundle.serveCommand.length > 0);
+    flags.canCopyServeCommand = _Boolean(flags.canCopyUserscript && typeof bundle.serveCommand === 'string' && bundle.serveCommand.length > 0);
 
     if (flags.canCopyUserscript || flags.canCopyServeCommand || flags.canCopyExtension) {
       safeAppendChild(syncCard, buildBundleDeliveryRow(bundle, needsAttention, flags, t));
@@ -22813,7 +22854,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       (err) => {
         lastError = formatErrDetail(t.loadError, err?.message);
         finish();
-        return { ok: false, reason: err?.message || String(err) };
+        return { ok: false, reason: err?.message || _String(err) };
       }
     );
   }
@@ -22845,7 +22886,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function canMountInline() {
-    return Boolean(!disposed && mountedContentPane && mountedContentPane.isConnected);
+    return _Boolean(!disposed && mountedContentPane && mountedContentPane.isConnected);
   }
 
   function mountInlinePage({ pluginMeta, key, title, kind, spec, showLocaleSwitch = true, onClosed }) {
@@ -22894,7 +22935,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeAppendChild(header, titleEl);
     }
     const headerActions = createEl('div', 'ag-inline-header-actions');
-    const badge = createEl('span', 'ag-ui-attribution', `Addon: ${String(pluginMeta.displayName || pluginMeta.pluginId)}`);
+    const badge = createEl('span', 'ag-ui-attribution', `Addon: ${_String(pluginMeta.displayName || pluginMeta.pluginId)}`);
     safeSetAttribute(badge, 'data-addon-host-attribution', '1');
     safeAppendChild(headerActions, badge);
 
@@ -23270,7 +23311,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const lang = getLanguage();
     try {
       if (referenceItem && win && typeof win.getComputedStyle === 'function') {
-        navInactiveColor = String(win.getComputedStyle(referenceItem).color || '');
+        navInactiveColor = _String(win.getComputedStyle(referenceItem).color || '');
       }
     } catch (_e) {
       navInactiveColor = '';
@@ -23577,7 +23618,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     dispose,
     getLanguage,
     setLanguage,
-    isMounted: () => Boolean(navElement && navElement.isConnected),
+    isMounted: () => _Boolean(navElement && navElement.isConnected),
     isOpen: () => isOpen,
     getActivePluginPageKey: () => activePluginPageKey,
     getElements: () => ({
@@ -23637,7 +23678,10 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
-const { captureSafeTimers } = require('./primordials');
+const { captureSafeTimers,
+  _NumberNaN,
+  _Boolean,
+} = require('./primordials');
 const {
   hardenReturnedPromise,
   isNativePromise,
@@ -24292,7 +24336,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof scopeId !== 'string' || !scopeId) continue;
         const rawAccess = _ObjectHasOwn(s, 'access') ? s.access : null;
         const access = rawAccess === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
-        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : Number.NaN;
+        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : _NumberNaN;
         const maxBytes = _NumberIsFinite(rawMaxBytes) ? rawMaxBytes : 262144;
         const scopeSpec = {};
         defineSafeOwnProp(scopeSpec, 'scopeId', scopeId);
@@ -25178,8 +25222,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           ? {
               currentVersion: hostInfo.currentVersion || hostVersion,
               latestVersion: hostInfo.latestVersion || hostVersion,
-              updateAvailable: Boolean(hostInfo.updateAvailable),
-              restartRequired: Boolean(hostInfo.restartRequired),
+              updateAvailable: _Boolean(hostInfo.updateAvailable),
+              restartRequired: _Boolean(hostInfo.restartRequired),
               stagedVersion: hostInfo.stagedVersion || null,
             }
           : null,

@@ -1,6 +1,11 @@
 'use strict';
 
-const { CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const {
+  CORE_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
+  DIAGNOSTIC_LOG_LEVELS,
+  SECRETS_PERSISTENCE_MODES,
+} = require('../../core/domain-enums');
 
 /**
  * Main-Process OS-Encrypted Secrets Vault backed by Electron `safeStorage` (v3.3.0 — SOLID #0).
@@ -31,6 +36,8 @@ const {
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
+  unlinkTempNoFollowSafeAsync,
+  resolveAsyncFsPromises,
 } = require('./fs-safety');
 const {
   DEFAULT_MAX_SECRET_KEYS,
@@ -469,15 +476,20 @@ function createSecretsVault({
     const prep = prepareVaultWrite(vaultObj);
     if (!prep.ok) return { ok: false, reason: prep.reason };
     const { resolvedTarget, finalTarget, tmpPath, buf, plainPlugins } = prep;
+    const customFsp = resolveAsyncFsPromises(fsImpl);
     try {
-      fsImpl.writeFileSync(tmpPath, buf, { mode: 0o600, flag: 'wx' });
+      if (customFsp && typeof customFsp.writeFile === 'function') {
+        await customFsp.writeFile(tmpPath, buf, { mode: 0o600, flag: 'wx' });
+      } else {
+        fsImpl.writeFileSync(tmpPath, buf, { mode: 0o600, flag: 'wx' });
+      }
       await renameWithTransientRetryAsync(tmpPath, finalTarget, { fsImpl, retryDelaysMs: WRITE_RETRY_DELAYS_MS });
       return finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins);
     } catch (_err) {
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     } finally {
-      unlinkTempNoFollowSafe(tmpPath, fsImpl);
+      await unlinkTempNoFollowSafeAsync(tmpPath, fsImpl);
     }
   }
 
@@ -558,7 +570,7 @@ function createSecretsVault({
     if (!writeRes.ok) {
       return { ok: false, reason: writeRes.reason };
     }
-    return { ok: true, key: prep.key, persistence: 'os-encrypted', updatedAt: prep.updatedAt, reason: null };
+    return { ok: true, key: prep.key, persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED, updatedAt: prep.updatedAt, reason: null };
   }
 
   async function setSecretAsync(pluginId, binding, rawKey, rawValue) {
@@ -568,7 +580,7 @@ function createSecretsVault({
     if (!writeRes.ok) {
       return { ok: false, reason: writeRes.reason };
     }
-    return { ok: true, key: prep.key, persistence: 'os-encrypted', updatedAt: prep.updatedAt, reason: null };
+    return { ok: true, key: prep.key, persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED, updatedAt: prep.updatedAt, reason: null };
   }
 
   function hasSecret(pluginId, binding, rawKey) {
@@ -580,7 +592,12 @@ function createSecretsVault({
     if (!loaded.ok) return { ok: false, exists: false, reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
     const exists = Boolean(bucket && Object.hasOwn(bucket, kc.key));
-    return { ok: true, exists, persistence: isAvailable() ? 'os-encrypted' : 'unavailable', reason: null };
+    return {
+      ok: true,
+      exists,
+      persistence: isAvailable() ? SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED : SECRETS_PERSISTENCE_MODES.UNAVAILABLE,
+      reason: null,
+    };
   }
 
   function listSecretKeys(pluginId, binding) {
@@ -591,7 +608,12 @@ function createSecretsVault({
     const bucket = loaded.data.plugins[b.pluginId];
     const keys = bucket ? Object.keys(bucket) : [];
     keys.sort((a, b) => (a < b ? -1 : Number(a > b)));
-    return { ok: true, keys, persistence: isAvailable() ? 'os-encrypted' : 'unavailable', reason: null };
+    return {
+      ok: true,
+      keys,
+      persistence: isAvailable() ? SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED : SECRETS_PERSISTENCE_MODES.UNAVAILABLE,
+      reason: null,
+    };
   }
 
   function deleteSecret(pluginId, binding, rawKey) {
@@ -660,13 +682,13 @@ function createSecretsVault({
     if (!loaded.ok) return { ok: false, exists: false, value: undefined, reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
     if (!bucket || !Object.hasOwn(bucket, kc.key)) {
-      return { ok: true, exists: false, value: undefined, persistence: 'os-encrypted', reason: null };
+      return { ok: true, exists: false, value: undefined, persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED, reason: null };
     }
     const dec = decryptRecord(bucket[kc.key]);
     if (!dec.ok) {
       return { ok: false, exists: true, value: undefined, reason: dec.reason };
     }
-    return { ok: true, exists: true, value: dec.value, persistence: 'os-encrypted', reason: null };
+    return { ok: true, exists: true, value: dec.value, persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED, reason: null };
   }
 
   /**

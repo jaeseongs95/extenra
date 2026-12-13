@@ -28,8 +28,10 @@ const { assertValidElectronHostProfile } = require('./electron-host-profile-port
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
+  unlinkTempNoFollowSafe,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
@@ -44,8 +46,8 @@ function isRegularFileNoFollow(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
   try {
     if (hasUnsafeAncestorDirectory(filePath)) return false;
-    const st = lstatSafeNoFollow(filePath);
-    return Boolean(st && !st.isSymbolicLink() && st.isFile() && !(typeof st.nlink === 'number' && st.nlink > 1));
+    const st = lstatSafeNoFollow(filePath, fs, { bigint: true });
+    return Boolean(st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st));
   } catch (_err) {
     return false;
   }
@@ -210,6 +212,40 @@ function getVersionedBackupPath(backupsDir, safeVer, sha256) {
   return path.join(backupsDir, `app.asar.v${safeVer}.${String(sha256).slice(0, 8)}.orig`);
 }
 
+function inspectBackupEntryForPrune(backupsDir, name, protectedShas, activeBackupPath) {
+  const origPath = path.join(backupsDir, name);
+  const metaPath = `${origPath}.json`;
+  if (!isRegularFileNoFollow(origPath)) return null;
+  const origStat = lstatSafeNoFollow(origPath);
+  if (!origStat) return null;
+  const mtimeMs = origStat.mtimeMs;
+  let sha = null;
+  let metaUnreadable = false;
+  if (isRegularFileNoFollow(metaPath)) {
+    try {
+      const metaRead = readFileBoundedNoFollowSync(metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
+      if (!metaRead.ok || typeof metaRead.text !== 'string') {
+        metaUnreadable = true;
+      } else {
+        const meta = JSON.parse(metaRead.text);
+        if (meta && typeof meta.sha256 === 'string' && meta.sha256) {
+          sha = meta.sha256;
+        } else {
+          metaUnreadable = true;
+        }
+      }
+    } catch (_parseErr) {
+      // Fail-closed: treat backups with unreadable/corrupt metadata as protected so pinned/active origins are never pruned.
+      metaUnreadable = true;
+    }
+  }
+  const isProtected =
+    metaUnreadable ||
+    Boolean(sha && protectedShas.has(sha)) ||
+    Boolean(activeBackupPath && path.resolve(origPath) === path.resolve(activeBackupPath));
+  return { origPath, metaPath, sha, mtimeMs, isProtected };
+}
+
 /**
  * Handles prune backups within asar patcher.
  *
@@ -226,25 +262,8 @@ function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) 
   const items = [];
   for (const name of fs.readdirSync(backupsDir)) {
     if (!name.endsWith('.orig')) continue;
-    const origPath = path.join(backupsDir, name);
-    const metaPath = `${origPath}.json`;
-    let sha = null;
-    let mtimeMs = 0;
-    try {
-      if (!isRegularFileNoFollow(origPath)) continue;
-      const origStat = lstatSafeNoFollow(origPath);
-      if (!origStat) continue;
-      mtimeMs = origStat.mtimeMs;
-      if (isRegularFileNoFollow(metaPath)) {
-        const metaRead = readFileBoundedNoFollowSync(metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
-        const meta = metaRead.ok && typeof metaRead.text === 'string' ? JSON.parse(metaRead.text) : null;
-        if (meta && typeof meta.sha256 === 'string') sha = meta.sha256;
-      }
-    } catch (_e) {}
-    const isProtected =
-      (sha && protectedShas.has(sha)) ||
-      (indexObj.activeBackupPath && path.resolve(origPath) === path.resolve(indexObj.activeBackupPath));
-    items.push({ origPath, metaPath, sha, mtimeMs, isProtected });
+    const entry = inspectBackupEntryForPrune(backupsDir, name, protectedShas, indexObj.activeBackupPath);
+    if (entry) items.push(entry);
   }
 
   if (items.length <= maxKeep) return;
@@ -257,10 +276,8 @@ function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) 
       kept++;
       continue;
     }
-    try {
-      if (isRegularFileNoFollow(item.origPath)) fs.unlinkSync(item.origPath);
-      if (isRegularFileNoFollow(item.metaPath)) fs.unlinkSync(item.metaPath);
-    } catch (_e) {}
+    if (isRegularFileNoFollow(item.origPath)) unlinkTempNoFollowSafe(item.origPath);
+    if (isRegularFileNoFollow(item.metaPath)) unlinkTempNoFollowSafe(item.metaPath);
   }
 }
 
@@ -742,6 +759,169 @@ function rebuildArchiveExactSize(archive, profile) {
   return { ok: true, outBuf };
 }
 
+function precheckInstallTargetAsar(paths) {
+  const asarPath = paths && paths.ASAR_PATH ? paths.ASAR_PATH : null;
+  if (!asarPath) return { ok: false, result: { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR } };
+  if (hasUnsafeAncestorDirectory(asarPath)) {
+    return { ok: false, result: { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN } };
+  }
+  const asarStat = lstatSafeNoFollow(asarPath);
+  if (!asarStat) return { ok: false, result: { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR } };
+  if (!isRegularFileNoFollow(asarPath)) {
+    return { ok: false, result: { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN } };
+  }
+  return { ok: true, asarPath };
+}
+
+function resolveInstallBackupPlanFromCandidate({
+  existingCandidate,
+  archive,
+  currentSha256,
+  currentIsPure,
+  backupsDir,
+  safeVer,
+  paths,
+  profile,
+}) {
+  const check = verifyOrigBackupStrict(existingCandidate.backupPath, existingCandidate.metaPath, archive.appVersion, profile);
+  if (!check.ok) {
+    return { ok: false, result: { status: check.status, appVersion: archive.appVersion } };
+  }
+  if (currentIsPure && currentSha256 !== check.sha256) {
+    if (!paths.ALLOW_REFRESH_ORIG) {
+      return {
+        ok: false,
+        result: {
+          status: ASAR_STATUSES.ERR_ORIG_BUILD_MISMATCH,
+          appVersion: archive.appVersion,
+          currentSha256,
+          backupSha256: check.sha256,
+          backupPath: existingCandidate.backupPath,
+        },
+      };
+    }
+    if (!verifyAllAsarIntegrity(archive)) {
+      return { ok: false, result: { status: ASAR_STATUSES.ERR_ARCHIVE_INTEGRITY_MISMATCH, appVersion: archive.appVersion } };
+    }
+    const backupPath = getVersionedBackupPath(backupsDir, safeVer, currentSha256);
+    const archivedPrevPath = getVersionedBackupPath(backupsDir, safeVer, check.sha256);
+    return {
+      ok: true,
+      archive,
+      backupPath,
+      metaPath: `${backupPath}.json`,
+      activeMeta: {
+        appVersion: archive.appVersion,
+        bytes: archive.buf.length,
+        sha256: currentSha256,
+        createdAt: new Date().toISOString(),
+        previousOrigSha256: check.sha256,
+      },
+      pendingOrigCommit: {
+        archivedPrevPath,
+        archivedPrevMetaPath: `${archivedPrevPath}.json`,
+        prevBuf: check.archive.buf,
+        prevMeta: check.meta,
+        nextBuf: archive.buf,
+      },
+    };
+  }
+  const backupPath = getVersionedBackupPath(backupsDir, safeVer, check.sha256);
+  const activeMeta = check.meta
+    ? { ...check.meta }
+    : {
+        appVersion: check.archive.appVersion,
+        bytes: check.archive.buf.length,
+        sha256: check.sha256,
+        createdAt: new Date().toISOString(),
+      };
+  const pendingOrigCommit =
+    path.resolve(existingCandidate.backupPath) !== path.resolve(backupPath)
+      ? { archivedPrevPath: null, archivedPrevMetaPath: null, prevBuf: null, prevMeta: null, nextBuf: check.archive.buf }
+      : null;
+  return { ok: true, archive: check.archive, backupPath, metaPath: `${backupPath}.json`, activeMeta, pendingOrigCommit };
+}
+
+function resolveInstallBackupPlan({ archive, currentSha256, currentIsPure, backupsDir, safeVer, paths, profile }) {
+  const existingCandidate = findCandidateBackup(paths, safeVer, currentSha256, {
+    preferPatchedMatch: !currentIsPure,
+  });
+  if (existingCandidate) {
+    return resolveInstallBackupPlanFromCandidate({
+      existingCandidate,
+      archive,
+      currentSha256,
+      currentIsPure,
+      backupsDir,
+      safeVer,
+      paths,
+      profile,
+    });
+  }
+  if (!currentIsPure) {
+    return { ok: false, result: { status: ASAR_STATUSES.ERR_ORIG_MISSING_FOR_PATCHED_ASAR, appVersion: archive.appVersion } };
+  }
+  if (!verifyAllAsarIntegrity(archive)) {
+    return { ok: false, result: { status: ASAR_STATUSES.ERR_ARCHIVE_INTEGRITY_MISMATCH, appVersion: archive.appVersion } };
+  }
+  const backupPath = getVersionedBackupPath(backupsDir, safeVer, currentSha256);
+  return {
+    ok: true,
+    archive,
+    backupPath,
+    metaPath: `${backupPath}.json`,
+    activeMeta: {
+      appVersion: archive.appVersion,
+      bytes: archive.buf.length,
+      sha256: currentSha256,
+      createdAt: new Date().toISOString(),
+    },
+    pendingOrigCommit: {
+      archivedPrevPath: null,
+      archivedPrevMetaPath: null,
+      prevBuf: null,
+      prevMeta: null,
+      nextBuf: archive.buf,
+    },
+  };
+}
+
+function commitPendingOrigBackups(backupsDir, backupPath, metaPath, activeMeta, pendingOrigCommit) {
+  ensureSafeDirNoFollow(backupsDir);
+  if (!pendingOrigCommit) return;
+  if (pendingOrigCommit.archivedPrevPath && !lstatSafeNoFollow(pendingOrigCommit.archivedPrevPath)) {
+    writeAtomicSync(pendingOrigCommit.archivedPrevPath, pendingOrigCommit.prevBuf, { isBinary: true });
+    writeAtomicSync(
+      pendingOrigCommit.archivedPrevMetaPath,
+      JSON.stringify(pendingOrigCommit.prevMeta, null, 2) + '\n'
+    );
+  }
+  writeAtomicSync(backupPath, pendingOrigCommit.nextBuf, { isBinary: true });
+  writeAtomicSync(metaPath, JSON.stringify(activeMeta, null, 2) + '\n');
+}
+
+function finalizePatchedAsarMetadata({ backupsDir, index, safeVer, backupPath, metaPath, activeMeta, patchedSha256, paths, profile }) {
+  const nextMeta = {
+    ...activeMeta,
+    patchedSha256,
+    patchMarker: profile.patchMarker,
+    patchedAt: new Date().toISOString(),
+  };
+  delete nextMeta.rolledBackAt;
+  writeAtomicSync(metaPath, JSON.stringify(nextMeta, null, 2) + '\n');
+
+  const nextIndex = {
+    ...index,
+    activeOrigSha256: activeMeta.sha256,
+    activePatchedSha256: patchedSha256,
+    activeVersion: safeVer,
+    activeBackupPath: backupPath,
+    rolledBackAt: null,
+  };
+  writeBackupIndex(backupsDir, nextIndex);
+  pruneBackups(backupsDir, nextIndex, paths.BACKUP_RETENTION || DEFAULT_BACKUP_RETENTION);
+}
+
 /**
  * Installs asar addon host.
  *
@@ -751,184 +931,69 @@ function rebuildArchiveExactSize(archive, profile) {
  */
 function installAsarAddonHost(paths, profile) {
   assertValidElectronHostProfile(profile);
-  const asarPath = paths && paths.ASAR_PATH ? paths.ASAR_PATH : null;
-  if (!asarPath) {
-    return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
-  }
-  if (hasUnsafeAncestorDirectory(asarPath)) {
-    return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
-  }
-  const asarStat = lstatSafeNoFollow(asarPath);
-  if (!asarStat) {
-    return { status: ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR };
-  }
-  if (!isRegularFileNoFollow(asarPath)) {
-    return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
-  }
+  const precheck = precheckInstallTargetAsar(paths);
+  if (!precheck.ok) return precheck.result;
+
   const lockRes = acquireExclusiveLockDetailed(paths.ASAR_LOCK_PATH, 60000);
   if (!lockRes.ok) return { status: lockRes.code, error: lockRes.error, fsCode: lockRes.fsCode };
 
   try {
-    let archive = readAsarArchive(paths.ASAR_PATH);
-    const currentSha256 = sha256Hex(archive.buf);
-    const currentIsPure = isPureUnpatchedArchive(archive, profile);
-    const curMarkers = detectArchiveMarkers(archive, profile);
+    const initialArchive = readAsarArchive(paths.ASAR_PATH);
+    const currentSha256 = sha256Hex(initialArchive.buf);
+    const currentIsPure = isPureUnpatchedArchive(initialArchive, profile);
+    const curMarkers = detectArchiveMarkers(initialArchive, profile);
 
     if (curMarkers.hostInstalled) {
-      return { status: ASAR_PATCH_STATUSES.ALREADY_INSTALLED, appVersion: archive.appVersion, sha256: currentSha256 };
+      return { status: ASAR_PATCH_STATUSES.ALREADY_INSTALLED, appVersion: initialArchive.appVersion, sha256: currentSha256 };
     }
     if (curMarkers.legacyMarkers.length > 0) {
       return {
         status: ASAR_STATUSES.ERR_LEGACY_DIRECT_PATCH_DETECTED,
-        appVersion: archive.appVersion,
+        appVersion: initialArchive.appVersion,
         legacyMarkers: curMarkers.legacyMarkers,
       };
     }
 
     const backupsDir = resolveBackupsDir(paths);
     const index = readBackupIndex(backupsDir);
-    const safeVer = sanitizeVersionForFilename(archive.appVersion);
-    const existingCandidate = findCandidateBackup(paths, safeVer, currentSha256, {
-      preferPatchedMatch: !currentIsPure,
+    const safeVer = sanitizeVersionForFilename(initialArchive.appVersion);
+    const plan = resolveInstallBackupPlan({
+      archive: initialArchive,
+      currentSha256,
+      currentIsPure,
+      backupsDir,
+      safeVer,
+      paths,
+      profile,
     });
+    if (!plan.ok) return plan.result;
 
-    let backupPath = null;
-    let metaPath = null;
-    let activeMeta = null;
-    let pendingOrigCommit = null;
-
-    if (existingCandidate) {
-      const check = verifyOrigBackupStrict(existingCandidate.backupPath, existingCandidate.metaPath, archive.appVersion, profile);
-      if (!check.ok) {
-        return { status: check.status, appVersion: archive.appVersion };
-      }
-
-      // Build-Hash Identity Guard: NEVER overwrite a newer pure build of the same appVersion with an older .orig backup!
-      if (currentIsPure && currentSha256 !== check.sha256) {
-        if (!paths.ALLOW_REFRESH_ORIG) {
-          return {
-            status: ASAR_STATUSES.ERR_ORIG_BUILD_MISMATCH,
-            appVersion: archive.appVersion,
-            currentSha256,
-            backupSha256: check.sha256,
-            backupPath: existingCandidate.backupPath,
-          };
-        }
-        if (!verifyAllAsarIntegrity(archive)) {
-          return { status: ASAR_STATUSES.ERR_ARCHIVE_INTEGRITY_MISMATCH, appVersion: archive.appVersion };
-        }
-        backupPath = getVersionedBackupPath(backupsDir, safeVer, currentSha256);
-        metaPath = `${backupPath}.json`;
-        const archivedPrevPath = getVersionedBackupPath(backupsDir, safeVer, check.sha256);
-        const archivedPrevMetaPath = `${archivedPrevPath}.json`;
-        activeMeta = {
-          appVersion: archive.appVersion,
-          bytes: archive.buf.length,
-          sha256: currentSha256,
-          createdAt: new Date().toISOString(),
-          previousOrigSha256: check.sha256,
-        };
-        pendingOrigCommit = {
-          archivedPrevPath,
-          archivedPrevMetaPath,
-          prevBuf: check.archive.buf,
-          prevMeta: check.meta,
-          nextBuf: archive.buf,
-        };
-      } else {
-        // Use verified .orig backup strictly within BACKUPS_DIR
-        archive = check.archive;
-        backupPath = getVersionedBackupPath(backupsDir, safeVer, check.sha256);
-        metaPath = `${backupPath}.json`;
-        activeMeta = check.meta
-          ? { ...check.meta }
-          : {
-              appVersion: archive.appVersion,
-              bytes: archive.buf.length,
-              sha256: check.sha256,
-              createdAt: new Date().toISOString(),
-            };
-        if (path.resolve(existingCandidate.backupPath) !== path.resolve(backupPath)) {
-          pendingOrigCommit = {
-            archivedPrevPath: null,
-            archivedPrevMetaPath: null,
-            prevBuf: null,
-            prevMeta: null,
-            nextBuf: check.archive.buf,
-          };
-        }
-      }
-    } else if (currentIsPure) {
-      if (!verifyAllAsarIntegrity(archive)) {
-        return { status: ASAR_STATUSES.ERR_ARCHIVE_INTEGRITY_MISMATCH, appVersion: archive.appVersion };
-      }
-      backupPath = getVersionedBackupPath(backupsDir, safeVer, currentSha256);
-      metaPath = `${backupPath}.json`;
-      activeMeta = {
-        appVersion: archive.appVersion,
-        bytes: archive.buf.length,
-        sha256: currentSha256,
-        createdAt: new Date().toISOString(),
-      };
-      pendingOrigCommit = {
-        archivedPrevPath: null,
-        archivedPrevMetaPath: null,
-        prevBuf: null,
-        prevMeta: null,
-        nextBuf: archive.buf,
-      };
-    } else {
-      return { status: ASAR_STATUSES.ERR_ORIG_MISSING_FOR_PATCHED_ASAR, appVersion: archive.appVersion };
-    }
-
-    const built = rebuildArchiveExactSize(archive, profile);
+    const built = rebuildArchiveExactSize(plan.archive, profile);
     if (!built.ok) {
-      return { status: built.status, error: built.error, appVersion: archive.appVersion };
-    }
-    const { outBuf } = built;
-
-    ensureSafeDirNoFollow(backupsDir);
-    if (pendingOrigCommit) {
-      if (pendingOrigCommit.archivedPrevPath && !lstatSafeNoFollow(pendingOrigCommit.archivedPrevPath)) {
-        writeAtomicSync(pendingOrigCommit.archivedPrevPath, pendingOrigCommit.prevBuf, { isBinary: true });
-        writeAtomicSync(
-          pendingOrigCommit.archivedPrevMetaPath,
-          JSON.stringify(pendingOrigCommit.prevMeta, null, 2) + '\n'
-        );
-      }
-      writeAtomicSync(backupPath, pendingOrigCommit.nextBuf, { isBinary: true });
-      writeAtomicSync(metaPath, JSON.stringify(activeMeta, null, 2) + '\n');
+      return { status: built.status, error: built.error, appVersion: plan.archive.appVersion };
     }
 
-    const patchedSha256 = sha256Hex(outBuf);
+    commitPendingOrigBackups(backupsDir, plan.backupPath, plan.metaPath, plan.activeMeta, plan.pendingOrigCommit);
+    const patchedSha256 = sha256Hex(built.outBuf);
     try {
-      writeAtomicSync(paths.ASAR_PATH, outBuf, { isBinary: true });
+      writeAtomicSync(paths.ASAR_PATH, built.outBuf, { isBinary: true });
     } catch (writeErr) {
       const classified = classifyWriteError(writeErr);
-      if (classified) return { ...classified, appVersion: archive.appVersion };
+      if (classified) return { ...classified, appVersion: plan.archive.appVersion };
       throw writeErr;
     }
     asar.uncacheAll();
-
-    const nextMeta = {
-      ...activeMeta,
+    finalizePatchedAsarMetadata({
+      backupsDir,
+      index,
+      safeVer,
+      backupPath: plan.backupPath,
+      metaPath: plan.metaPath,
+      activeMeta: plan.activeMeta,
       patchedSha256,
-      patchMarker: profile.patchMarker,
-      patchedAt: new Date().toISOString(),
-    };
-    delete nextMeta.rolledBackAt;
-    writeAtomicSync(metaPath, JSON.stringify(nextMeta, null, 2) + '\n');
-
-    const nextIndex = {
-      ...index,
-      activeOrigSha256: activeMeta.sha256,
-      activePatchedSha256: patchedSha256,
-      activeVersion: safeVer,
-      activeBackupPath: backupPath,
-      rolledBackAt: null,
-    };
-    writeBackupIndex(backupsDir, nextIndex);
-    pruneBackups(backupsDir, nextIndex, paths.BACKUP_RETENTION || DEFAULT_BACKUP_RETENTION);
+      paths,
+      profile,
+    });
 
     return {
       status:
@@ -937,9 +1002,9 @@ function installAsarAddonHost(paths, profile) {
           : ASAR_PATCH_STATUSES.INSTALLED,
       upgradedFrom: curMarkers.priorHostMarkersInstalled,
       patchMarker: profile.patchMarker,
-      appVersion: archive.appVersion,
-      backupPath,
-      origSha256: activeMeta.sha256,
+      appVersion: plan.archive.appVersion,
+      backupPath: plan.backupPath,
+      origSha256: plan.activeMeta.sha256,
       sha256: patchedSha256,
     };
   } finally {

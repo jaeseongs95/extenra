@@ -116,8 +116,14 @@ function planAddonExecution(
     let enabled = false;
     try {
       enabled = Boolean(isEnabled(item.pluginId));
-    } catch (_err) {
-      enabled = false;
+    } catch (err) {
+      rejected.push({
+        source: item.source,
+        pluginId: item.pluginId,
+        reason: 'ERR_LIFECYCLE_ENABLE_CHECK_FAILED',
+        errors: [err && err.message ? err.message : String(err)],
+      });
+      continue;
     }
     if (!enabled) {
       disabled.push({

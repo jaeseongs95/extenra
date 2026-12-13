@@ -42,8 +42,10 @@ const { installAddonFromGitHub: defaultInstallAddonFromGitHub } = require('./git
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('./trusted-asset-verifier');
@@ -149,102 +151,91 @@ function resolveJsEntryFromWindowsCmdShim(cmdFilePath) {
   return candidate;
 }
 
-function resolveCommandOnPath(
-  commandName = DEFAULT_CLI_COMMAND_NAME,
-  { pathEnv = undefined, pathExtEnv = undefined, platform = process.platform } = {}
-) {
-  if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
-    return { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
-  }
-  const activePlatform = platform || process.platform;
-  const isWin = activePlatform === 'win32';
-  let rawPath;
-  if (typeof pathEnv === 'string') {
-    rawPath = pathEnv;
-  } else if (isWin) {
-    rawPath = process.env.PATH || process.env.Path || '';
-  } else {
-    rawPath = process.env.PATH || '';
-  }
-  if (!rawPath) {
-    return { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
-  }
-
-  const sep = isWin ? ';' : ':';
-  const dirs = rawPath
-    .split(sep)
-    .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
-    .filter(Boolean);
-  if (dirs.length === 0) {
-    return { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
-  }
-
-  let exts = [''];
-  if (isWin) {
-    const rawExt =
-      typeof pathExtEnv === 'string' ? pathExtEnv : process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD;.PS1';
-    const parsedExts = [];
-    const seenExts = new Set();
-    for (const part of rawExt.split(';')) {
-      const trimmed = part.trim();
-      if (!trimmed.startsWith('.')) continue;
-      for (const variant of [trimmed, trimmed.toLowerCase()]) {
-        if (!seenExts.has(variant)) {
-          seenExts.add(variant);
-          parsedExts.push(variant);
-        }
+function parsePathExtensionCandidates(commandName, pathExtEnv) {
+  const rawExt = typeof pathExtEnv === 'string' ? pathExtEnv : process.env.PATHEXT || '';
+  if (!rawExt) return [''];
+  const parsedExts = [];
+  const seenExts = new Set();
+  for (const part of rawExt.split(/[;:]/)) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith('.')) continue;
+    for (const variant of [trimmed, trimmed.toLowerCase()]) {
+      if (!seenExts.has(variant)) {
+        seenExts.add(variant);
+        parsedExts.push(variant);
       }
     }
-    const hasExt = path.extname(commandName) !== '';
-    const defaultExts = parsedExts.length > 0 ? parsedExts : ['.EXE', '.exe', '.CMD', '.cmd', '.BAT', '.bat'];
-    exts = hasExt ? ['', ...parsedExts] : defaultExts;
   }
+  const hasExt = path.extname(commandName) !== '';
+  const defaultExts = parsedExts.length > 0 ? parsedExts : ['.EXE', '.exe', '.CMD', '.cmd', '.BAT', '.bat'];
+  return hasExt ? ['', ...parsedExts] : defaultExts;
+}
 
+function classifyFoundCommandCandidate(commandName, candidate) {
+  const st = fs.statSync(candidate);
+  if (!st.isFile()) return null;
+  const resolvedCand = path.resolve(candidate);
+  const lowerExt = path.extname(resolvedCand).toLowerCase();
+  if (WINDOWS_DIRECT_EXEC_EXTS.has(lowerExt)) {
+    return {
+      found: true,
+      command: commandName,
+      resolvedPath: resolvedCand,
+      directlyExecutable: true,
+      jsEntryPath: null,
+    };
+  }
+  if (WINDOWS_CMD_WRAPPER_EXTS.has(lowerExt)) {
+    return {
+      found: true,
+      command: commandName,
+      resolvedPath: resolvedCand,
+      directlyExecutable: false,
+      jsEntryPath: resolveJsEntryFromWindowsCmdShim(resolvedCand),
+    };
+  }
+  fs.accessSync(candidate, fs.constants.X_OK);
+  return {
+    found: true,
+    command: commandName,
+    resolvedPath: resolvedCand,
+    directlyExecutable: true,
+    jsEntryPath: null,
+  };
+}
+
+function resolveCommandOnPath(
+  commandName = DEFAULT_CLI_COMMAND_NAME,
+  { pathEnv = undefined, pathExtEnv = undefined } = {}
+) {
+  const miss = { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
+  if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
+    return miss;
+  }
+  const rawPath = typeof pathEnv === 'string' ? pathEnv : process.env.PATH || process.env.Path || '';
+  if (!rawPath) return miss;
+
+  const dirs = rawPath
+    .split(path.delimiter)
+    .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+  if (dirs.length === 0) return miss;
+
+  const exts = parsePathExtensionCandidates(commandName, pathExtEnv);
   for (const dir of dirs) {
     if (!dir || isUnsafePlatformPath(dir)) continue;
     for (const ext of exts) {
       const candidate = path.join(dir, ext ? `${commandName}${ext}` : commandName);
       if (isUnsafePlatformPath(candidate)) continue;
       try {
-        const st = fs.statSync(candidate);
-        if (!st.isFile()) continue;
-        if (!isWin) {
-          fs.accessSync(candidate, fs.constants.X_OK);
-          return {
-            found: true,
-            command: commandName,
-            resolvedPath: path.resolve(candidate),
-            directlyExecutable: true,
-            jsEntryPath: null,
-          };
-        }
-        const resolvedCand = path.resolve(candidate);
-        const lowerExt = path.extname(resolvedCand).toLowerCase();
-        if (WINDOWS_DIRECT_EXEC_EXTS.has(lowerExt)) {
-          return {
-            found: true,
-            command: commandName,
-            resolvedPath: resolvedCand,
-            directlyExecutable: true,
-            jsEntryPath: null,
-          };
-        }
-        const jsEntryPath = WINDOWS_CMD_WRAPPER_EXTS.has(lowerExt)
-          ? resolveJsEntryFromWindowsCmdShim(resolvedCand)
-          : null;
-        return {
-          found: true,
-          command: commandName,
-          resolvedPath: resolvedCand,
-          directlyExecutable: false,
-          jsEntryPath,
-        };
+        const matched = classifyFoundCommandCandidate(commandName, candidate);
+        if (matched) return matched;
       } catch (_err) {
         // continue searching PATH
       }
     }
   }
-  return { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
+  return miss;
 }
 
 /**
@@ -1793,12 +1784,13 @@ function createHostAdminService({
     let rendererSha256 = null;
     if (entry.rendererScript) {
       const rendererPath = resolveSafeChildPath(realPluginRoot, String(entry.rendererScript).replace(/^\.\//, ''));
-      if (!rendererPath || !isRegularNonSymlinkFile(rendererPath)) {
+      const rendererStat = rendererPath ? await lstatSafeNoFollowAsync(rendererPath) : null;
+      if (!rendererPath || !rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile()) {
         return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: getState() };
       }
       let realRendererPath;
       try {
-        realRendererPath = fs.realpathSync(rendererPath);
+        realRendererPath = await fs.promises.realpath(rendererPath);
       } catch (_err) {
         return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: getState() };
       }
@@ -1806,7 +1798,7 @@ function createHostAdminService({
       if (!relRenderer || relRenderer.startsWith('..') || path.isAbsolute(relRenderer)) {
         return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId: cleanId, state: getState() };
       }
-      const rendererRead = readFileBoundedNoFollowSync(realRendererPath, { maxBytes: 8 * 1024 * 1024 });
+      const rendererRead = await readFileBoundedNoFollowAsync(realRendererPath, { maxBytes: 8 * 1024 * 1024 });
       if (!rendererRead.ok || !rendererRead.buffer) {
         const reason = rendererRead.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
         return { ok: false, reason, pluginId: cleanId, state: getState() };

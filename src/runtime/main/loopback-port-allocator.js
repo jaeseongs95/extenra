@@ -205,7 +205,13 @@ function createLoopbackPortAllocator({
           if (isValidPortNumber(p)) denied.add(p);
         }
       }
-    } catch (_err) {}
+    } catch (err) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'ERR_EXTRA_DENIED_PORTS_FAILED',
+        err && err.message ? err.message : String(err)
+      );
+    }
     for (const lease of leasesByKey.values()) {
       if (isValidPortNumber(lease.port)) denied.add(lease.port);
     }

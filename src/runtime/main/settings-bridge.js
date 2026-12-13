@@ -30,6 +30,9 @@ const {
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
+  unlinkTempNoFollowSafeAsync,
+  resolveAsyncFsPromises,
+  isFilesystemCaseInsensitiveAtPath,
 } = require('./fs-safety');
 
 const DEFAULT_MAX_BYTES = 65536;
@@ -74,11 +77,12 @@ function isTransientLockError(err) {
  * Normalizes path key.
  *
  * @param {unknown} p
+ * @param {typeof fs} [fsImpl]
  * @returns {string}
  */
-function normalizePathKey(p) {
+function normalizePathKey(p, fsImpl = fs) {
   const resolved = path.resolve(p);
-  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+  return isFilesystemCaseInsensitiveAtPath(resolved, fsImpl) ? resolved.toLowerCase() : resolved;
 }
 
 function clampMaxBytes(raw) {
@@ -475,14 +479,19 @@ async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { 
   const prep = prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
   if (!prep.ok) return prep;
   const { formattedBuf, finalTarget, tmpPath } = prep;
+  const fsp = resolveAsyncFsPromises(fsImpl);
   try {
-    fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
+    if (fsp && typeof fsp.writeFile === 'function') {
+      await fsp.writeFile(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
+    } else {
+      fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
+    }
     await renameWithTransientRetryAsync(tmpPath, finalTarget, { fsImpl, retryDelaysMs: WRITE_RENAME_RETRY_DELAYS_MS });
     return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
   } catch (_err) {
     return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   } finally {
-    unlinkTempNoFollowSafe(tmpPath, fsImpl);
+    await unlinkTempNoFollowSafeAsync(tmpPath, fsImpl);
   }
 }
 

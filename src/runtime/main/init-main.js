@@ -459,737 +459,546 @@ function createHostRuntimeController(cfg, deps = {}) {
   rendererInjectorRef = rendererInjector;
 
   let ipcRegistered = false;
-  function registerIpcHandlers() {
-    if (ipcRegistered || !ipcMain) return;
-    ipcRegistered = true;
 
-    if (typeof ipcMain.on === 'function') {
-      ipcMain.on(IPC_CHANNELS.VERIFY_FRAME, (ev) => {
-        try {
-          const decision = originResolver.verifyFrameEvent(ev);
-          ev.returnValue = decision && decision.ok ? { ...decision, worldId } : decision;
-        } catch (err) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'VERIFY_FRAME_ERR', err && err.message ? err.message : String(err));
-          ev.returnValue = { ok: false, reason: 'ERR_VERIFY_FRAME_INTERNAL' };
-        }
-      });
-
-      ipcMain.on(IPC_CHANNELS.CLAIM_NONCE, (ev, nonce) => {
-        try {
-          ev.returnValue = originResolver.consumeClaimNonce(ev, nonce);
-        } catch (err) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_ERR', err && err.message ? err.message : String(err));
-          ev.returnValue = { ok: false, reason: 'ERR_CLAIM_NONCE_INTERNAL' };
-        }
-      });
-
-      ipcMain.on(IPC_CHANNELS.REPORT_ERROR, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') return;
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) return;
-        rendererInjector.recordRendererError(payload.pluginId, payload.detail);
-      });
-    }
-
-    if (typeof ipcMain.handle === 'function') {
-      const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-      const { validateRawUrlSyntax } = require('../../core/net-policy');
-      const withFailDiag = (res, fallbackCode = 'ERR_INVALID_PAYLOAD') => {
-        if (!res || typeof res !== 'object') return res;
-        const needDiag = res.ok === false && !res.diagnostic;
-        const needRefreshDiag =
-          res.hostRefreshed === false &&
-          typeof res.hostRefreshReason === 'string' &&
-          res.hostRefreshReason.length > 0 &&
-          !res.hostRefreshDiagnostic;
-        if (!needDiag && !needRefreshDiag) return res;
-        const next = { ...res };
-        if (needDiag) {
-          next.diagnostic = normalizeHostDiagnostic(res.reason || fallbackCode, { fallbackCode });
-        }
-        if (needRefreshDiag) {
-          next.hostRefreshDiagnostic = normalizeHostDiagnostic(res.hostRefreshReason, { fallbackCode });
-        }
-        return next;
-      };
-      const handleIpcWithDiag = (channel, handler) => {
-        ipcMain.handle(channel, (ev, payload) => {
-          const res = handler(ev, payload);
-          if (res && typeof res.then === 'function') {
-            return res.then((resolved) => withFailDiag(resolved));
-          }
-          return withFailDiag(res);
-        });
-      };
-
-      handleIpcWithDiag(IPC_CHANNELS.PORTAL_CLAIM, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        return portalArbiter.setPluginClaim(ev.sender, payload.claimId, Boolean(payload.active));
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.SAVE_SETTINGS, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', snapshot: null };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
-        if (!pluginId || rawJson === null) {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null };
-        }
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedSettingsBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null };
-        }
-        const writeFn =
-          typeof settingsBridge.writeSnapshotForPluginAsync === 'function'
-            ? settingsBridge.writeSnapshotForPluginAsync
-            : settingsBridge.writeSnapshotForPlugin;
-        return writeFn(binding.pluginId, binding, rawJson);
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.CONFIG_READ, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, scopeId: '', status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, rawText: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return {
-            ok: false,
-            scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '',
-            status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-            data: null,
-            rawText: null,
-            sha256: null,
-            reason: check.reason || 'ERR_INVALID_PAYLOAD',
-          };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
-        if (!pluginId || !scopeId) {
-          return { ok: false, scopeId, status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, rawText: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, scopeId, status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, rawText: null, sha256: null, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
-        }
-        return configBridge.readScopeForPlugin(binding.pluginId, binding, scopeId);
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.CONFIG_WRITE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', currentSha256: null, snapshot: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', currentSha256: null, snapshot: null };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
-        const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
-        if (!pluginId || !scopeId || rawJson === null) {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', currentSha256: null, snapshot: null };
-        }
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', currentSha256: null, snapshot: null };
-        }
-        const opts = {};
-        if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
-          opts.expectedSha256 = payload.expectedSha256;
-        }
-        return configBridge.writeScopeForPluginWithRefresh(binding.pluginId, binding, scopeId, rawJson, opts);
-      });
-
-      function resolveConfigIpcContext(ev, payload) {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, scopeId: '', reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, scopeId, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        if (!pluginId || !scopeId) {
-          return { ok: false, scopeId, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, scopeId, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
-        }
-        return { ok: true, scopeId, binding };
+  function registerSyncIpcListeners() {
+    if (typeof ipcMain.on !== 'function') return;
+    ipcMain.on(IPC_CHANNELS.VERIFY_FRAME, (ev) => {
+      try {
+        const decision = originResolver.verifyFrameEvent(ev);
+        ev.returnValue = decision && decision.ok ? { ...decision, worldId } : decision;
+      } catch (err) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'VERIFY_FRAME_ERR', err && err.message ? err.message : String(err));
+        ev.returnValue = { ok: false, reason: 'ERR_VERIFY_FRAME_INTERNAL' };
       }
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.CONFIG_REFRESH, (ev, payload) => {
-        const ctx = resolveConfigIpcContext(ev, payload);
-        if (!ctx.ok) {
-          return { ok: false, scopeId: ctx.scopeId, hostRefreshed: false, hostRefreshReason: ctx.reason, reason: ctx.reason };
+    ipcMain.on(IPC_CHANNELS.CLAIM_NONCE, (ev, nonce) => {
+      try {
+        ev.returnValue = originResolver.consumeClaimNonce(ev, nonce);
+      } catch (err) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_ERR', err && err.message ? err.message : String(err));
+        ev.returnValue = { ok: false, reason: 'ERR_CLAIM_NONCE_INTERNAL' };
+      }
+    });
+
+    ipcMain.on(IPC_CHANNELS.REPORT_ERROR, (ev, payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+      if (!check.ok) return;
+      rendererInjector.recordRendererError(payload.pluginId, payload.detail);
+    });
+  }
+
+  function createIpcHelperContext() {
+    const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+    const withFailDiag = (res, fallbackCode = 'ERR_INVALID_PAYLOAD') => {
+      if (!res || typeof res !== 'object') return res;
+      const needDiag = res.ok === false && !res.diagnostic;
+      const needRefreshDiag =
+        res.hostRefreshed === false &&
+        typeof res.hostRefreshReason === 'string' &&
+        res.hostRefreshReason.length > 0 &&
+        !res.hostRefreshDiagnostic;
+      if (!needDiag && !needRefreshDiag) return res;
+      const next = { ...res };
+      if (needDiag) {
+        next.diagnostic = normalizeHostDiagnostic(res.reason || fallbackCode, { fallbackCode });
+      }
+      if (needRefreshDiag) {
+        next.hostRefreshDiagnostic = normalizeHostDiagnostic(res.hostRefreshReason, { fallbackCode });
+      }
+      return next;
+    };
+    const handleIpcWithDiag = (channel, handler) => {
+      ipcMain.handle(channel, (ev, payload) => {
+        const res = handler(ev, payload);
+        if (res && typeof res.then === 'function') {
+          return res.then((resolved) => withFailDiag(resolved));
         }
-        return configBridge.refreshScopeForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
+        return withFailDiag(res);
       });
+    };
+    const verifyClaimedIpcPayload = (ev, payload, extraFailure = {}) => {
+      if (!payload || typeof payload !== 'object') {
+        return { ok: false, error: { ok: false, reason: 'ERR_INVALID_PAYLOAD', ...extraFailure } };
+      }
+      const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+      if (!check.ok) {
+        return { ok: false, error: { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', ...extraFailure } };
+      }
+      return { ok: true, check };
+    };
+    const resolveBoundPluginIpc = (ev, payload, lookupBinding, notBoundReason, extraFailure = {}) => {
+      const verified = verifyClaimedIpcPayload(ev, payload, extraFailure);
+      if (!verified.ok) return verified;
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      const binding = wcId !== null ? lookupBinding(wcId, pluginId) : null;
+      if (!binding) {
+        return { ok: false, error: { ok: false, reason: notBoundReason, ...extraFailure } };
+      }
+      return { ok: true, wcId, pluginId, binding };
+    };
+    const resolveConfigIpcContext = (ev, payload) => {
+      if (!payload || typeof payload !== 'object') {
+        return { ok: false, scopeId: '', reason: 'ERR_INVALID_PAYLOAD' };
+      }
+      const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
+      const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
+      if (!check.ok) {
+        return { ok: false, scopeId, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
+      }
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+      if (!pluginId || !scopeId) {
+        return { ok: false, scopeId, reason: 'ERR_INVALID_PAYLOAD' };
+      }
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
+      if (!binding) {
+        return { ok: false, scopeId, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' };
+      }
+      return { ok: true, scopeId, binding };
+    };
+    return { handleIpcWithDiag, verifyClaimedIpcPayload, resolveBoundPluginIpc, resolveConfigIpcContext };
+  }
 
-      handleIpcWithDiag(IPC_CHANNELS.CONFIG_ACTION, (ev, payload) => {
-        const actionId = payload && typeof payload.actionId === 'string' ? payload.actionId : '';
-        const ctx = resolveConfigIpcContext(ev, payload);
-        if (!ctx.ok) {
-          return { ok: false, scopeId: ctx.scopeId, actionId, reason: ctx.reason };
-        }
-        if (!actionId) {
-          return { ok: false, scopeId: ctx.scopeId, actionId: '', reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const actionPayload = payload.payload && typeof payload.payload === 'object' ? payload.payload : {};
-        return configBridge.invokeActionForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, actionId, actionPayload, {
-          allowOpenExternal: true,
-        });
+  function registerSettingsAndConfigIpcHandlers(ipcHelpers) {
+    const { handleIpcWithDiag, verifyClaimedIpcPayload, resolveConfigIpcContext } = ipcHelpers;
+
+    handleIpcWithDiag(IPC_CHANNELS.PORTAL_CLAIM, (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload);
+      if (!verified.ok) return verified.error;
+      return portalArbiter.setPluginClaim(ev.sender, payload.claimId, Boolean(payload.active));
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.SAVE_SETTINGS, (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload, { snapshot: null });
+      if (!verified.ok) return verified.error;
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+      const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
+      if (!pluginId || rawJson === null) {
+        return { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null };
+      }
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      const binding = wcId !== null ? rendererInjector.getTrustedSettingsBinding(wcId, pluginId) : null;
+      if (!binding) {
+        return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null };
+      }
+      const writeFn =
+        typeof settingsBridge.writeSnapshotForPluginAsync === 'function'
+          ? settingsBridge.writeSnapshotForPluginAsync
+          : settingsBridge.writeSnapshotForPlugin;
+      return writeFn(binding.pluginId, binding, rawJson);
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.CONFIG_READ, (ev, payload) => {
+      const ctx = resolveConfigIpcContext(ev, payload);
+      if (!ctx.ok) {
+        return { ok: false, scopeId: ctx.scopeId, status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, rawText: null, sha256: null, reason: ctx.reason };
+      }
+      return configBridge.readScopeForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.CONFIG_WRITE, (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload, { currentSha256: null, snapshot: null });
+      if (!verified.ok) return verified.error;
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+      const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
+      const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
+      if (!pluginId || !scopeId || rawJson === null) {
+        return { ok: false, reason: 'ERR_INVALID_PAYLOAD', currentSha256: null, snapshot: null };
+      }
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      const binding = wcId !== null ? rendererInjector.getTrustedConfigBinding(wcId, pluginId) : null;
+      if (!binding) {
+        return { ok: false, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND', currentSha256: null, snapshot: null };
+      }
+      const opts = {};
+      if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+        opts.expectedSha256 = payload.expectedSha256;
+      }
+      return configBridge.writeScopeForPluginWithRefresh(binding.pluginId, binding, scopeId, rawJson, opts);
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.CONFIG_REFRESH, (ev, payload) => {
+      const ctx = resolveConfigIpcContext(ev, payload);
+      if (!ctx.ok) {
+        return { ok: false, scopeId: ctx.scopeId, hostRefreshed: false, hostRefreshReason: ctx.reason, reason: ctx.reason };
+      }
+      return configBridge.refreshScopeForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.CONFIG_ACTION, (ev, payload) => {
+      const actionId = payload && typeof payload.actionId === 'string' ? payload.actionId : '';
+      const ctx = resolveConfigIpcContext(ev, payload);
+      if (!ctx.ok) {
+        return { ok: false, scopeId: ctx.scopeId, actionId, reason: ctx.reason };
+      }
+      if (!actionId) {
+        return { ok: false, scopeId: ctx.scopeId, actionId: '', reason: 'ERR_INVALID_PAYLOAD' };
+      }
+      const actionPayload = payload.payload && typeof payload.payload === 'object' ? payload.payload : {};
+      return configBridge.invokeActionForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, actionId, actionPayload, {
+        allowOpenExternal: true,
       });
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.CONFIG_LIST_BACKUPS, (ev, payload) => {
-        const ctx = resolveConfigIpcContext(ev, payload);
-        if (!ctx.ok) {
-          return { ok: false, scopeId: ctx.scopeId, backups: [], reason: ctx.reason };
-        }
-        return configBridge.listBackupsForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
-      });
+    handleIpcWithDiag(IPC_CHANNELS.CONFIG_LIST_BACKUPS, (ev, payload) => {
+      const ctx = resolveConfigIpcContext(ev, payload);
+      if (!ctx.ok) {
+        return { ok: false, scopeId: ctx.scopeId, backups: [], reason: ctx.reason };
+      }
+      return configBridge.listBackupsForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId);
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.CONFIG_RESTORE_BACKUP, (ev, payload) => {
-        const ctx = resolveConfigIpcContext(ev, payload);
-        if (!ctx.ok) {
-          return { ok: false, reason: ctx.reason, currentSha256: null, snapshot: null };
-        }
-        const restoreOpts = {};
-        if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
-          restoreOpts.backupFileName = payload.backupFileName.trim();
-        }
-        if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
-          restoreOpts.expectedSha256 = payload.expectedSha256;
-        }
-        return configBridge.restoreBackupForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, restoreOpts);
-      });
+    handleIpcWithDiag(IPC_CHANNELS.CONFIG_RESTORE_BACKUP, (ev, payload) => {
+      const ctx = resolveConfigIpcContext(ev, payload);
+      if (!ctx.ok) {
+        return { ok: false, reason: ctx.reason, currentSha256: null, snapshot: null };
+      }
+      const restoreOpts = {};
+      if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
+        restoreOpts.backupFileName = payload.backupFileName.trim();
+      }
+      if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+        restoreOpts.expectedSha256 = payload.expectedSha256;
+      }
+      return configBridge.restoreBackupForPlugin(ctx.binding.pluginId, ctx.binding, ctx.scopeId, restoreOpts);
+    });
+  }
 
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_STATE, (ev, payload) => {
+  function registerHostAdminIpcHandlers(ipcHelpers) {
+    const { handleIpcWithDiag, verifyClaimedIpcPayload } = ipcHelpers;
+    const handleClaimed = (channel, fn, extraFailure = {}) => {
+      handleIpcWithDiag(channel, (ev, payload) => {
         const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        return hostAdminService.getState();
+        if (!check.ok) return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', ...extraFailure };
+        return fn(ev, payload);
       });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_SET_REMOTE_PREF, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.setRemoteAddonPreference(payload.pluginId, Boolean(payload.enabled));
+    };
+    const handleClaimedObj = (channel, fn, extraFailure = { state: null }) => {
+      handleIpcWithDiag(channel, (ev, payload) => {
+        const verified = verifyClaimedIpcPayload(ev, payload, extraFailure);
+        if (!verified.ok) return verified.error;
+        return fn(ev, payload);
       });
+    };
 
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_SET_HOST_LOCALE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', hostLocale: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', hostLocale: null };
-        }
+    handleClaimed(IPC_CHANNELS.HOST_ADMIN_STATE, () => hostAdminService.getState());
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_SET_REMOTE_PREF, (_ev, payload) =>
+      hostAdminService.setRemoteAddonPreference(payload.pluginId, Boolean(payload.enabled))
+    );
+    handleClaimedObj(
+      IPC_CHANNELS.HOST_ADMIN_SET_HOST_LOCALE,
+      (ev, payload) => {
         const res = hostAdminService.setHostLocale(payload.locale);
         if (res && res.ok && res.hostLocale) {
           const senderWcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-          Promise.resolve(
+          void Promise.resolve(
             rendererInjector.pushHostLocaleUpdate(res.hostLocale, { excludeWcId: senderWcId })
           ).catch(() => {});
         }
         return res;
-      });
+      },
+      { hostLocale: null }
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE, (_ev, payload) =>
+      hostAdminService.configureRemoteBridge(payload.patch || {})
+    );
+    handleClaimed(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN, () => hostAdminService.rotateRemoteBridgeToken(), { state: null });
+    handleClaimed(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, () => hostAdminService.copyRemotePairingCode());
+    handleClaimed(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, () => hostAdminService.copyRemoteBundleUpdateUrl());
+    handleClaimed(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, () => hostAdminService.rebuildRemoteBundle(), { state: null });
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (_ev, payload) =>
+      hostAdminService.approveAddonTrust(payload.pluginId, {
+        expectedRendererSha256:
+          typeof payload.expectedRendererSha256 === 'string' ? payload.expectedRendererSha256 : undefined,
+        expectedMainHookBundleSha256:
+          typeof payload.expectedMainHookBundleSha256 === 'string' ? payload.expectedMainHookBundleSha256 : undefined,
+        requireExpectedHashes: true,
+      })
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_REVOKE_ADDON, (_ev, payload) =>
+      hostAdminService.revokeAddonTrust(payload.pluginId)
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_INSTALL_GITHUB, (_ev, payload) =>
+      hostAdminService.installAddonFromGitHub(payload.repoUrl, {
+        ref: typeof payload.ref === 'string' ? payload.ref : null,
+      })
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_CHECK_UPDATES, (_ev, payload) =>
+      hostAdminService.checkUpdates({
+        target: typeof payload.target === 'string' ? payload.target : UPDATE_TARGETS.ALL,
+        pluginId: typeof payload.pluginId === 'string' ? payload.pluginId : null,
+      })
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_APPLY_HOST_UPDATE, (_ev, payload) =>
+      hostAdminService.applyHostUpdate({ ref: typeof payload.ref === 'string' ? payload.ref : null })
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_APPLY_PLUGIN_UPDATE, (_ev, payload) =>
+      hostAdminService.applyPluginUpdate(payload.pluginId, {
+        ref: typeof payload.ref === 'string' ? payload.ref : null,
+      })
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_BIND_PLUGIN_SOURCE, (_ev, payload) =>
+      hostAdminService.bindPluginUpdateSource(payload.pluginId, payload.repoUrl)
+    );
+    handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_UPDATE_TRUSTED_SOURCES, (_ev, payload) =>
+      hostAdminService.updateTrustedSources(payload.patch || {})
+    );
+  }
 
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.configureRemoteBridge(payload.patch || {});
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN, (ev, payload) => {
-        const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.rotateRemoteBridgeToken();
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, (ev, payload) => {
-        const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        return hostAdminService.copyRemotePairingCode();
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, (ev, payload) => {
-        const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        return hostAdminService.copyRemoteBundleUpdateUrl();
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, (ev, payload) => {
-        const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.rebuildRemoteBundle();
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.approveAddonTrust(payload.pluginId, {
-          expectedRendererSha256:
-            typeof payload.expectedRendererSha256 === 'string' ? payload.expectedRendererSha256 : undefined,
-          expectedMainHookBundleSha256:
-            typeof payload.expectedMainHookBundleSha256 === 'string'
-              ? payload.expectedMainHookBundleSha256
-              : undefined,
-          requireExpectedHashes: true,
-        });
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_REVOKE_ADDON, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.revokeAddonTrust(payload.pluginId);
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_INSTALL_GITHUB, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.installAddonFromGitHub(payload.repoUrl, {
-          ref: typeof payload.ref === 'string' ? payload.ref : null,
-        });
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_CHECK_UPDATES, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.checkUpdates({
-          target: typeof payload.target === 'string' ? payload.target : UPDATE_TARGETS.ALL,
-          pluginId: typeof payload.pluginId === 'string' ? payload.pluginId : null,
-        });
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_APPLY_HOST_UPDATE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.applyHostUpdate({
-          ref: typeof payload.ref === 'string' ? payload.ref : null,
-        });
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_APPLY_PLUGIN_UPDATE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.applyPluginUpdate(payload.pluginId, {
-          ref: typeof payload.ref === 'string' ? payload.ref : null,
-        });
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_BIND_PLUGIN_SOURCE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.bindPluginUpdateSource(payload.pluginId, payload.repoUrl);
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.HOST_ADMIN_UPDATE_TRUSTED_SOURCES, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', state: null };
-        }
-        return hostAdminService.updateTrustedSources(payload.patch || {});
-      });
-
-      function resolveActivePluginForUpdateIpc(ev, payload) {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, error: { ok: false, supported: true, reason: 'ERR_INVALID_PAYLOAD' } };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, error: { ok: false, supported: true, reason: check.reason || 'ERR_INVALID_PAYLOAD' } };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId.trim() : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        if (!pluginId || wcId === null || !rendererInjector.isPluginActiveInWindow(wcId, pluginId)) {
-          return { ok: false, error: { ok: false, supported: true, reason: 'ERR_PLUGIN_UPDATES_NOT_BOUND' } };
-        }
-        let pendingTrustApproval = false;
-        if (typeof hostAdminService.isPluginPendingTrustApproval === 'function') {
-          pendingTrustApproval = Boolean(hostAdminService.isPluginPendingTrustApproval(pluginId));
-        } else {
-          const adminState = hostAdminService.getState();
-          const addonRec = Array.isArray(adminState.addons) ? adminState.addons.find((a) => a.pluginId === pluginId) : null;
-          pendingTrustApproval = Boolean(
-            addonRec && addonRec.trustLevel === TRUST_LEVELS.TRUSTED && addonRec.trustApproved === false
-          );
-        }
-        return { ok: true, pluginId, pendingTrustApproval };
+  function registerPluginUpdateIpcHandlers(ipcHelpers) {
+    const { handleIpcWithDiag, verifyClaimedIpcPayload } = ipcHelpers;
+    const resolveActivePluginForUpdateIpc = (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload, { supported: true });
+      if (!verified.ok) return verified;
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId.trim() : '';
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      if (!pluginId || wcId === null || !rendererInjector.isPluginActiveInWindow(wcId, pluginId)) {
+        return { ok: false, error: { ok: false, supported: true, reason: 'ERR_PLUGIN_UPDATES_NOT_BOUND' } };
       }
-
-      handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_STATUS, (ev, payload) => {
-        const resolved = resolveActivePluginForUpdateIpc(ev, payload);
-        if (!resolved.ok) return resolved.error;
-        return updateManager.getPluginSelfUpdateStatus(resolved.pluginId, {
-          pendingTrustApproval: resolved.pendingTrustApproval,
-        });
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_CHECK, (ev, payload) => {
-        const resolved = resolveActivePluginForUpdateIpc(ev, payload);
-        if (!resolved.ok) return resolved.error;
-        return updateManager.checkPluginSelfUpdate(resolved.pluginId, {
-          pendingTrustApproval: resolved.pendingTrustApproval,
-        });
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST, (ev, payload) => {
-        const resolved = resolveActivePluginForUpdateIpc(ev, payload);
-        if (!resolved.ok) return resolved.error;
-        return updateManager.requestPluginSelfUpdate(resolved.pluginId);
-      });
-
-      handleIpcWithDiag(IPC_CHANNELS.NET_FETCH, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const url = typeof payload.url === 'string' ? payload.url : '';
-        if (!pluginId || !url) {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getPluginNetBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, reason: 'ERR_NET_NOT_DECLARED' };
-        }
-        const secretsBinding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
-        const rawReqId = typeof payload.requestId === 'string' && payload.requestId ? payload.requestId : null;
-        const scopedRequestId = wcId !== null && rawReqId ? `${wcId}:${binding.pluginId}:${rawReqId}` : rawReqId || undefined;
-        return netFetchBroker.fetchForPlugin(
-          { ...binding, secretsBinding },
-          url,
-          {
-            method: payload.method,
-            headers: payload.headers,
-            secretHeaders: payload.secretHeaders,
-            body: payload.body,
-            timeoutMs: payload.timeoutMs,
-            requestId: scopedRequestId,
-          }
+      let pendingTrustApproval = false;
+      if (typeof hostAdminService.isPluginPendingTrustApproval === 'function') {
+        pendingTrustApproval = Boolean(hostAdminService.isPluginPendingTrustApproval(pluginId));
+      } else {
+        const adminState = hostAdminService.getState();
+        const addonRec = Array.isArray(adminState.addons) ? adminState.addons.find((a) => a.pluginId === pluginId) : null;
+        pendingTrustApproval = Boolean(
+          addonRec && addonRec.trustLevel === TRUST_LEVELS.TRUSTED && addonRec.trustApproved === false
         );
-      });
-
-      function verifyClaimedIpcPayload(ev, payload, extraFailure = {}) {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, error: { ok: false, reason: 'ERR_INVALID_PAYLOAD', ...extraFailure } };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, error: { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD', ...extraFailure } };
-        }
-        return { ok: true, check };
       }
+      return { ok: true, pluginId, pendingTrustApproval };
+    };
 
-      handleIpcWithDiag(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
-        const verified = verifyClaimedIpcPayload(ev, payload, { aborted: false });
-        if (!verified.ok) return verified.error;
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-        if (wcId === null || !pluginId || !requestId) {
-          return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const binding = rendererInjector.getPluginNetBinding(wcId, pluginId);
-        if (!binding) {
-          return { ok: false, aborted: false, reason: 'ERR_NET_NOT_DECLARED' };
-        }
-        return { ok: true, aborted: netFetchBroker.abortRequest(`${wcId}:${binding.pluginId}:${requestId}`) };
+    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_STATUS, (ev, payload) => {
+      const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+      if (!resolved.ok) return resolved.error;
+      return updateManager.getPluginSelfUpdateStatus(resolved.pluginId, {
+        pendingTrustApproval: resolved.pendingTrustApproval,
       });
+    });
 
-      function resolveVerifiedLoopbackNetContext(ev, payload, extraFailure = {}) {
-        const verified = verifyClaimedIpcPayload(ev, payload, extraFailure);
-        if (!verified.ok) return verified;
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        if (!pluginId) {
-          return { ok: false, error: { ok: false, reason: 'ERR_INVALID_PAYLOAD', ...extraFailure } };
-        }
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getPluginNetBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, error: { ok: false, reason: 'ERR_NET_NOT_DECLARED', ...extraFailure } };
-        }
-        if (binding.allowLoopback !== true) {
-          return { ok: false, error: { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED', ...extraFailure } };
-        }
-        return { ok: true, binding };
+    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_CHECK, (ev, payload) => {
+      const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+      if (!resolved.ok) return resolved.error;
+      return updateManager.checkPluginSelfUpdate(resolved.pluginId, {
+        pendingTrustApproval: resolved.pendingTrustApproval,
+      });
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST, (ev, payload) => {
+      const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+      if (!resolved.ok) return resolved.error;
+      return updateManager.requestPluginSelfUpdate(resolved.pluginId);
+    });
+  }
+
+  function registerNetAndUtilityIpcHandlers(ipcHelpers) {
+    const { handleIpcWithDiag, verifyClaimedIpcPayload } = ipcHelpers;
+    const { validateRawUrlSyntax } = require('../../core/net-policy');
+
+    const resolveVerifiedLoopbackNetContext = (ev, payload, extraFailure = {}) => {
+      const verified = verifyClaimedIpcPayload(ev, payload, extraFailure);
+      if (!verified.ok) return verified;
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+      if (!pluginId) {
+        return { ok: false, error: { ok: false, reason: 'ERR_INVALID_PAYLOAD', ...extraFailure } };
       }
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      const binding = wcId !== null ? rendererInjector.getPluginNetBinding(wcId, pluginId) : null;
+      if (!binding) {
+        return { ok: false, error: { ok: false, reason: 'ERR_NET_NOT_DECLARED', ...extraFailure } };
+      }
+      if (binding.allowLoopback !== true) {
+        return { ok: false, error: { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED', ...extraFailure } };
+      }
+      return { ok: true, binding };
+    };
 
-      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_RESOLVE, (ev, payload) => {
-        const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
-        if (!ctx.ok) return ctx.error;
-        return portAllocator.resolveForPlugin(ctx.binding, payload.target, { includeToken: false });
-      });
+    handleIpcWithDiag(IPC_CHANNELS.NET_FETCH, (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload);
+      if (!verified.ok) return verified.error;
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+      const url = typeof payload.url === 'string' ? payload.url : '';
+      if (!pluginId || !url) return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      const binding = wcId !== null ? rendererInjector.getPluginNetBinding(wcId, pluginId) : null;
+      if (!binding) return { ok: false, reason: 'ERR_NET_NOT_DECLARED' };
+      const secretsBinding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
+      const rawReqId = typeof payload.requestId === 'string' && payload.requestId ? payload.requestId : null;
+      const scopedRequestId = wcId !== null && rawReqId ? `${wcId}:${binding.pluginId}:${rawReqId}` : rawReqId || undefined;
+      return netFetchBroker.fetchForPlugin(
+        { ...binding, secretsBinding },
+        url,
+        {
+          method: payload.method,
+          headers: payload.headers,
+          secretHeaders: payload.secretHeaders,
+          body: payload.body,
+          timeoutMs: payload.timeoutMs,
+          requestId: scopedRequestId,
+        }
+      );
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_ALLOCATE, (ev, payload) => {
-        const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
-        if (!ctx.ok) return ctx.error;
-        const opts = payload.options && typeof payload.options === 'object' ? payload.options : {};
-        return portAllocator.allocateForPlugin(ctx.binding, payload.target, {
-          forceRotate: Boolean(payload.forceRotate || opts.forceRotate),
-          includeToken: false,
-        });
-      });
+    handleIpcWithDiag(IPC_CHANNELS.NET_FETCH_ABORT, (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload, { aborted: false });
+      if (!verified.ok) return verified.error;
+      const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
+      const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
+      const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+      if (wcId === null || !pluginId || !requestId) {
+        return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
+      }
+      const binding = rendererInjector.getPluginNetBinding(wcId, pluginId);
+      if (!binding) return { ok: false, aborted: false, reason: 'ERR_NET_NOT_DECLARED' };
+      return { ok: true, aborted: netFetchBroker.abortRequest(`${wcId}:${binding.pluginId}:${requestId}`) };
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_RELEASE, (ev, payload) => {
-        const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { released: false });
-        if (!ctx.ok) return ctx.error;
-        return portAllocator.releaseForPlugin(ctx.binding, payload.target);
-      });
+    handleIpcWithDiag(IPC_CHANNELS.NET_PORT_RESOLVE, (ev, payload) => {
+      const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
+      if (!ctx.ok) return ctx.error;
+      return portAllocator.resolveForPlugin(ctx.binding, payload.target, { includeToken: false });
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.NET_PORT_LIST, (ev, payload) => {
-        const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { ports: [] });
-        if (!ctx.ok) return ctx.error;
-        return portAllocator.listForPlugin(ctx.binding, { includeToken: false });
+    handleIpcWithDiag(IPC_CHANNELS.NET_PORT_ALLOCATE, (ev, payload) => {
+      const ctx = resolveVerifiedLoopbackNetContext(ev, payload);
+      if (!ctx.ok) return ctx.error;
+      const opts = payload.options && typeof payload.options === 'object' ? payload.options : {};
+      return portAllocator.allocateForPlugin(ctx.binding, payload.target, {
+        forceRotate: Boolean(payload.forceRotate || opts.forceRotate),
+        includeToken: false,
       });
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.CLIPBOARD_WRITE, (ev, payload) => {
-        const verified = verifyClaimedIpcPayload(ev, payload);
-        if (!verified.ok) return verified.error;
-        if (typeof payload.text !== 'string' || Buffer.byteLength(payload.text, 'utf8') > 262144) {
-          return { ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' };
-        }
-        if (typeof writeClipboardText !== 'function') {
-          return { ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' };
-        }
-        try {
-          writeClipboardText(payload.text);
-          return { ok: true, reason: null };
-        } catch (_err) {
-          return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
-        }
-      });
+    handleIpcWithDiag(IPC_CHANNELS.NET_PORT_RELEASE, (ev, payload) => {
+      const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { released: false });
+      if (!ctx.ok) return ctx.error;
+      return portAllocator.releaseForPlugin(ctx.binding, payload.target);
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.OPEN_EXTERNAL, async (ev, payload) => {
-        const verified = verifyClaimedIpcPayload(ev, payload);
-        if (!verified.ok) return verified.error;
-        const syntax = validateRawUrlSyntax(typeof payload.url === 'string' ? payload.url : '');
-        if (!syntax.ok) {
-          return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
-        }
-        const parsed = URL.parse(syntax.url);
-        if (!parsed) {
-          return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
-        }
-        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
-          return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
-        }
-        if (typeof openExternalUrl !== 'function') {
-          return { ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' };
-        }
-        try {
-          await Promise.resolve(openExternalUrl(`${parsed.origin}${parsed.pathname}${parsed.search}`));
-          return { ok: true, reason: null };
-        } catch (_err) {
-          return { ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' };
-        }
-      });
+    handleIpcWithDiag(IPC_CHANNELS.NET_PORT_LIST, (ev, payload) => {
+      const ctx = resolveVerifiedLoopbackNetContext(ev, payload, { ports: [] });
+      if (!ctx.ok) return ctx.error;
+      return portAllocator.listForPlugin(ctx.binding, { includeToken: false });
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.SECRETS_SET, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' };
-        }
-        const setFn =
-          typeof secretsVault.setSecretAsync === 'function' ? secretsVault.setSecretAsync : secretsVault.setSecret;
-        return setFn(binding.pluginId, binding, payload.key, payload.value);
-      });
+    handleIpcWithDiag(IPC_CHANNELS.CLIPBOARD_WRITE, (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload);
+      if (!verified.ok) return verified.error;
+      if (typeof payload.text !== 'string' || Buffer.byteLength(payload.text, 'utf8') > 262144) {
+        return { ok: false, reason: 'ERR_INVALID_CLIPBOARD_TEXT' };
+      }
+      if (typeof writeClipboardText !== 'function') {
+        return { ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' };
+      }
+      try {
+        writeClipboardText(payload.text);
+        return { ok: true, reason: null };
+      } catch (_err) {
+        return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
+      }
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.SECRETS_GET, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, exists: false, value: undefined, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, exists: false, value: undefined, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, exists: false, value: undefined, reason: 'ERR_SECRETS_NOT_DECLARED' };
-        }
-        return secretsVault.getSecret(binding.pluginId, binding, payload.key);
-      });
+    handleIpcWithDiag(IPC_CHANNELS.OPEN_EXTERNAL, async (ev, payload) => {
+      const verified = verifyClaimedIpcPayload(ev, payload);
+      if (!verified.ok) return verified.error;
+      const syntax = validateRawUrlSyntax(typeof payload.url === 'string' ? payload.url : '');
+      if (!syntax.ok) return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
+      const parsed = URL.parse(syntax.url);
+      if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return { ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' };
+      }
+      if (typeof openExternalUrl !== 'function') {
+        return { ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' };
+      }
+      try {
+        await Promise.resolve(openExternalUrl(`${parsed.origin}${parsed.pathname}${parsed.search}`));
+        return { ok: true, reason: null };
+      } catch (_err) {
+        return { ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' };
+      }
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.SECRETS_HAS, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, exists: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, exists: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, exists: false, reason: 'ERR_SECRETS_NOT_DECLARED' };
-        }
-        return secretsVault.hasSecret(binding.pluginId, binding, payload.key);
-      });
+    handleIpcWithDiag(IPC_CHANNELS.PING, (ev, payload) => {
+      const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
+      if (!check.ok) return { ok: false, reason: check.reason };
+      return { ok: true, docGenId: check.docGenId, worldId };
+    });
+  }
 
-      handleIpcWithDiag(IPC_CHANNELS.SECRETS_DELETE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, deleted: false, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, deleted: false, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, deleted: false, reason: 'ERR_SECRETS_NOT_DECLARED' };
-        }
-        const delFn =
-          typeof secretsVault.deleteSecretAsync === 'function'
-            ? secretsVault.deleteSecretAsync
-            : secretsVault.deleteSecret;
-        return delFn(binding.pluginId, binding, payload.key);
-      });
+  function registerSecretsAndStorageIpcHandlers(ipcHelpers) {
+    const { handleIpcWithDiag, resolveBoundPluginIpc } = ipcHelpers;
+    const lookupSecrets = (wcId, pluginId) => rendererInjector.getTrustedSecretsBinding(wcId, pluginId);
+    const lookupStorage = (wcId, pluginId) => rendererInjector.getPluginStorageBinding(wcId, pluginId);
 
-      handleIpcWithDiag(IPC_CHANNELS.SECRETS_LIST, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, keys: [], reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, keys: [], reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, keys: [], reason: 'ERR_SECRETS_NOT_DECLARED' };
-        }
-        return secretsVault.listSecretKeys(binding.pluginId, binding);
-      });
+    handleIpcWithDiag(IPC_CHANNELS.SECRETS_SET, (ev, payload) => {
+      const ctx = resolveBoundPluginIpc(ev, payload, lookupSecrets, 'ERR_SECRETS_NOT_DECLARED');
+      if (!ctx.ok) return ctx.error;
+      const setFn =
+        typeof secretsVault.setSecretAsync === 'function' ? secretsVault.setSecretAsync : secretsVault.setSecret;
+      return setFn(ctx.binding.pluginId, ctx.binding, payload.key, payload.value);
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.STORAGE_READ, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, data: null, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, data: null, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getPluginStorageBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, data: null, reason: 'ERR_STORAGE_PLUGIN_NOT_BOUND' };
-        }
-        return pluginStorageStore.readBucket(binding.pluginId, { maxBytes: binding.maxBytes });
+    handleIpcWithDiag(IPC_CHANNELS.SECRETS_GET, (ev, payload) => {
+      const ctx = resolveBoundPluginIpc(ev, payload, lookupSecrets, 'ERR_SECRETS_NOT_DECLARED', {
+        exists: false,
+        value: undefined,
       });
+      if (!ctx.ok) return ctx.error;
+      return secretsVault.getSecret(ctx.binding.pluginId, ctx.binding, payload.key);
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.STORAGE_WRITE, (ev, payload) => {
-        if (!payload || typeof payload !== 'object') {
-          return { ok: false, data: null, sha256: null, reason: 'ERR_INVALID_PAYLOAD' };
-        }
-        const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
-        if (!check.ok) {
-          return { ok: false, data: null, sha256: null, reason: check.reason || 'ERR_INVALID_PAYLOAD' };
-        }
-        const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
-        const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
-        const binding = wcId !== null ? rendererInjector.getPluginStorageBinding(wcId, pluginId) : null;
-        if (!binding) {
-          return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_PLUGIN_NOT_BOUND' };
-        }
-        return pluginStorageStore.writeBucket(binding.pluginId, payload.rawJson, { maxBytes: binding.maxBytes });
-      });
+    handleIpcWithDiag(IPC_CHANNELS.SECRETS_HAS, (ev, payload) => {
+      const ctx = resolveBoundPluginIpc(ev, payload, lookupSecrets, 'ERR_SECRETS_NOT_DECLARED', { exists: false });
+      if (!ctx.ok) return ctx.error;
+      return secretsVault.hasSecret(ctx.binding.pluginId, ctx.binding, payload.key);
+    });
 
-      handleIpcWithDiag(IPC_CHANNELS.PING, (ev, payload) => {
-        const check = originResolver.verifyClaimedEvent(ev, payload && payload.docGenId);
-        if (!check.ok) return { ok: false, reason: check.reason };
-        return { ok: true, docGenId: check.docGenId, worldId };
+    handleIpcWithDiag(IPC_CHANNELS.SECRETS_DELETE, (ev, payload) => {
+      const ctx = resolveBoundPluginIpc(ev, payload, lookupSecrets, 'ERR_SECRETS_NOT_DECLARED', { deleted: false });
+      if (!ctx.ok) return ctx.error;
+      const delFn =
+        typeof secretsVault.deleteSecretAsync === 'function'
+          ? secretsVault.deleteSecretAsync
+          : secretsVault.deleteSecret;
+      return delFn(ctx.binding.pluginId, ctx.binding, payload.key);
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.SECRETS_LIST, (ev, payload) => {
+      const ctx = resolveBoundPluginIpc(ev, payload, lookupSecrets, 'ERR_SECRETS_NOT_DECLARED', { keys: [] });
+      if (!ctx.ok) return ctx.error;
+      return secretsVault.listSecretKeys(ctx.binding.pluginId, ctx.binding);
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.STORAGE_READ, (ev, payload) => {
+      const ctx = resolveBoundPluginIpc(ev, payload, lookupStorage, 'ERR_STORAGE_PLUGIN_NOT_BOUND', { data: null });
+      if (!ctx.ok) return ctx.error;
+      return pluginStorageStore.readBucket(ctx.binding.pluginId, { maxBytes: ctx.binding.maxBytes });
+    });
+
+    handleIpcWithDiag(IPC_CHANNELS.STORAGE_WRITE, (ev, payload) => {
+      const ctx = resolveBoundPluginIpc(ev, payload, lookupStorage, 'ERR_STORAGE_PLUGIN_NOT_BOUND', {
+        data: null,
+        sha256: null,
       });
-    }
+      if (!ctx.ok) return ctx.error;
+      return pluginStorageStore.writeBucket(ctx.binding.pluginId, payload.rawJson, { maxBytes: ctx.binding.maxBytes });
+    });
+  }
+
+  function registerIpcHandlers() {
+    if (ipcRegistered || !ipcMain) return;
+    ipcRegistered = true;
+    registerSyncIpcListeners();
+    if (typeof ipcMain.handle !== 'function') return;
+    const ipcHelpers = createIpcHelperContext();
+    registerSettingsAndConfigIpcHandlers(ipcHelpers);
+    registerHostAdminIpcHandlers(ipcHelpers);
+    registerPluginUpdateIpcHandlers(ipcHelpers);
+    registerNetAndUtilityIpcHandlers(ipcHelpers);
+    registerSecretsAndStorageIpcHandlers(ipcHelpers);
   }
 
   function attachWebContents(contents) {

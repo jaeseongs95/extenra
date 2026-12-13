@@ -274,13 +274,13 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
   pruneStale(safeTargetDir, '');
 }
 
-function readPackageVersion() {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '5.0.1';
-  } catch (_err) {
-    return '5.0.1';
+function readPackageVersion(pkgPath = path.join(REPO_ROOT, 'package.json')) {
+  const raw = fs.readFileSync(pkgPath, 'utf8');
+  const pkg = JSON.parse(raw);
+  if (!pkg || typeof pkg.version !== 'string' || !pkg.version.trim()) {
+    throw new Error('ERR_INVALID_PACKAGE_VERSION');
   }
+  return pkg.version.trim();
 }
 
 const GM_SHADOW_PARAMS = [
@@ -1885,5 +1885,6 @@ module.exports = {
   syncRemoteDistInPlace,
   buildDistRemote,
   buildAddonUserscript,
+  readPackageVersion,
   parseCliArgs,
 };

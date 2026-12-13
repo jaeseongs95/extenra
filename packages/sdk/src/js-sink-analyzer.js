@@ -44,6 +44,9 @@ const OBJ_FLAG = freezeNullProto({
   TEXT_DECODER_CTOR: 'TextDecoderCtor',
   TEXT_DECODER: 'TextDecoder',
   UINT8_ARRAY_CTOR: 'Uint8ArrayCtor',
+  UINT16_ARRAY_CTOR: 'Uint16ArrayCtor',
+  UINT32_ARRAY_CTOR: 'Uint32ArrayCtor',
+  OTHER_TYPED_ARRAY_CTOR: 'OtherTypedArrayCtor',
   BYTE_ARRAY: 'ByteArray',
   PROXY_CTOR: 'ProxyCtor',
   PROMISE_CTOR: 'PromiseCtor',
@@ -88,6 +91,10 @@ const DOM_EL_PRODUCER_PROPS = new Set([
   'documentElement',
   'head',
   'shadowRoot',
+  'firstChild',
+  'lastChild',
+  'nextSibling',
+  'previousSibling',
   'firstElementChild',
   'lastElementChild',
   'parentElement',
@@ -100,6 +107,9 @@ const DOM_EL_PRODUCER_PROPS = new Set([
   'previousElementSibling',
   'parentNode',
   'offsetParent',
+  'host',
+  'assignedSlot',
+  'content',
 ]);
 const DOM_EL_PRODUCER_CALLS = new Set([
   'createElement',
@@ -113,8 +123,26 @@ const DOM_EL_PRODUCER_CALLS = new Set([
   'elementFromPoint',
   'importNode',
   'adoptNode',
+  'getRootNode',
+  'createDocumentFragment',
+  'createTreeWalker',
+  'createNodeIterator',
+  'assignedElements',
+  'assignedNodes',
 ]);
-const DOM_EL_LIST_PRODUCER_PROPS = new Set(['children', 'childNodes', 'forms', 'scripts', 'links', 'images', 'frames']);
+const DOM_EL_LIST_PRODUCER_PROPS = new Set([
+  'children',
+  'childNodes',
+  'forms',
+  'scripts',
+  'links',
+  'images',
+  'frames',
+  'all',
+  'anchors',
+  'embeds',
+  'plugins',
+]);
 const DOM_EL_LIST_PRODUCER_CALLS = new Set([
   'querySelectorAll',
   'getElementsByTagName',
@@ -151,6 +179,7 @@ const TAG_PREFIX = freezeNullProto({
   META: 'Meta.',
   LOCATION: 'Location.',
   SERVICE_WORKER: 'ServiceWorker.',
+  URL: 'Url.',
 });
 
 const FORBIDDEN_DOM_PROPS = new Set([
@@ -995,9 +1024,17 @@ const BUILTIN_PROP_TO_FLAG = new Map([
   ['Uint8Array', OBJ_FLAG.UINT8_ARRAY_CTOR],
   ['Int8Array', OBJ_FLAG.UINT8_ARRAY_CTOR],
   ['Uint8ClampedArray', OBJ_FLAG.UINT8_ARRAY_CTOR],
-  ['Uint16Array', OBJ_FLAG.UINT8_ARRAY_CTOR],
-  ['Uint32Array', OBJ_FLAG.UINT8_ARRAY_CTOR],
+  ['Uint16Array', OBJ_FLAG.UINT16_ARRAY_CTOR],
+  ['Int16Array', OBJ_FLAG.UINT16_ARRAY_CTOR],
+  ['Uint32Array', OBJ_FLAG.UINT32_ARRAY_CTOR],
+  ['Int32Array', OBJ_FLAG.UINT32_ARRAY_CTOR],
+  ['Float32Array', OBJ_FLAG.OTHER_TYPED_ARRAY_CTOR],
+  ['Float64Array', OBJ_FLAG.OTHER_TYPED_ARRAY_CTOR],
+  ['BigInt64Array', OBJ_FLAG.OTHER_TYPED_ARRAY_CTOR],
+  ['BigUint64Array', OBJ_FLAG.OTHER_TYPED_ARRAY_CTOR],
+  ['DataView', OBJ_FLAG.OTHER_TYPED_ARRAY_CTOR],
   ['URL', OBJ_FLAG.URL_CTOR],
+  ['webkitURL', OBJ_FLAG.URL_CTOR],
   ['URLSearchParams', OBJ_FLAG.URL_SEARCH_PARAMS_CTOR],
   ['Blob', OBJ_FLAG.BLOB_CTOR],
   ['File', OBJ_FLAG.BLOB_CTOR],
@@ -1391,6 +1428,12 @@ function collectMemberObjectFlags(memberNode, state, out, depth) {
   if (isDocOrEl && props.some((p) => DOM_EL_PRODUCER_PROPS.has(p))) {
     out.add(OBJ_FLAG.DOM_EL);
   }
+  if (isDocOrEl && props.some((p) => p === 'ownerDocument' || p === 'contentDocument' || p === 'implementation')) {
+    out.add(OBJ_FLAG.DOCUMENT);
+  }
+  if (isDocOrEl && props.some((p) => p === 'defaultView' || p === 'contentWindow')) {
+    out.add(OBJ_FLAG.GLOBAL);
+  }
   if (isDocOrEl && props.some((p) => DOM_EL_LIST_PRODUCER_PROPS.has(p))) {
     out.add(OBJ_FLAG.DOM_EL_LIST);
   }
@@ -1408,6 +1451,9 @@ const CTOR_FLAG_TO_INSTANCE_FLAG = [
   [OBJ_FLAG.MAP_CTOR, OBJ_FLAG.MAP_INSTANCE],
   [OBJ_FLAG.SET_CTOR, OBJ_FLAG.SET_INSTANCE],
   [OBJ_FLAG.UINT8_ARRAY_CTOR, OBJ_FLAG.BYTE_ARRAY],
+  [OBJ_FLAG.UINT16_ARRAY_CTOR, OBJ_FLAG.BYTE_ARRAY],
+  [OBJ_FLAG.UINT32_ARRAY_CTOR, OBJ_FLAG.BYTE_ARRAY],
+  [OBJ_FLAG.OTHER_TYPED_ARRAY_CTOR, OBJ_FLAG.BYTE_ARRAY],
   [OBJ_FLAG.DOM_PARSER_CTOR, OBJ_FLAG.DOM_EL],
   [OBJ_FLAG.BLOB_CTOR, OBJ_FLAG.BLOB_INSTANCE],
 ];
@@ -1436,6 +1482,10 @@ function collectGetPrototypeOfFlags(targetArg, state, out, depth) {
 function collectDomCallFlags(props, baseFlags, out) {
   const isDocOrEl = baseFlags.has(OBJ_FLAG.DOCUMENT) || baseFlags.has(OBJ_FLAG.DOM_EL);
   if (isDocOrEl && props.some((p) => DOM_EL_PRODUCER_CALLS.has(p))) {
+    out.add(OBJ_FLAG.DOM_EL);
+  }
+  if (isDocOrEl && props.some((p) => p === 'createHTMLDocument' || p === 'createDocument' || p === 'parseFromString')) {
+    out.add(OBJ_FLAG.DOCUMENT);
     out.add(OBJ_FLAG.DOM_EL);
   }
   if (isDocOrEl && props.some((p) => DOM_EL_LIST_PRODUCER_CALLS.has(p))) {
@@ -1520,7 +1570,8 @@ const FLAG_MEMBER_TAG_RULES = [
   [OBJ_FLAG.JSON, JSON_SPECIAL_METHODS, TAG_PREFIX.JSON],
   [OBJ_FLAG.DOCUMENT, FORBIDDEN_DOC_METHODS, TAG_PREFIX.DOCUMENT],
   [OBJ_FLAG.LOCATION, LOCATION_NAV_METHODS, TAG_PREFIX.LOCATION],
-  [OBJ_FLAG.SERVICE_WORKER, SERVICE_WORKER_METHODS, TAG_PREFIX.SERVICE_WORKER]
+  [OBJ_FLAG.SERVICE_WORKER, SERVICE_WORKER_METHODS, TAG_PREFIX.SERVICE_WORKER],
+  [OBJ_FLAG.URL_CTOR, new Set(['createObjectURL']), TAG_PREFIX.URL]
 ];
 
 function isGlobalTaggedProp(prop) {
@@ -2049,11 +2100,19 @@ function applySliceOp(prop, str, s, e) {
   return emulateGuestSubstr(str, s, e);
 }
 
-function evalStringSliceLikeFromRecs(prop, baseVals, argRecs) {
-  const startNums = argRecs[0] ? recToCoercibleNumbers(argRecs[0]) : [];
-  const endNums = argRecs[1] ? recToCoercibleNumbers(argRecs[1]) : [];
-  const starts = startNums.length > 0 ? startNums : [0];
-  const ends = endNums.length > 0 ? endNums : [undefined];
+function evalStringSliceLikeFromRecs(prop, baseVals, argRecs, state = null) {
+  const startNums = argRecs.length >= 1 && argRecs[0] ? recToCoercibleNumbers(argRecs[0]) : [];
+  if (argRecs.length >= 1 && startNums.length === 0) {
+    markFoldOverflow(state);
+    return [];
+  }
+  const endNums = argRecs.length >= 2 && argRecs[1] ? recToCoercibleNumbers(argRecs[1]) : [];
+  if (argRecs.length >= 2 && endNums.length === 0) {
+    markFoldOverflow(state);
+    return [];
+  }
+  const starts = argRecs.length >= 1 ? startNums : [0];
+  const ends = argRecs.length >= 2 ? endNums : [undefined];
   const out = [];
   for (const base of baseVals) {
     for (const s of starts) {
@@ -2175,28 +2234,44 @@ function evalStringConcatFromRecs(baseVals, argRecs, state) {
   return acc;
 }
 
-function resolveDefaultNumbers(argRec) {
+function resolveDefaultNumbers(argRec, hasArg = false, state = null) {
+  if (!hasArg) return [0];
   const parsed = argRec ? recToCoercibleNumbers(argRec) : [];
-  return parsed.length > 0 ? parsed : [0];
+  if (parsed.length === 0) {
+    markFoldOverflow(state);
+    return null;
+  }
+  return parsed;
 }
 
-function evalStringPadFromRecs(prop, baseVals, argRecs) {
-  const fills = argRecs[1] ? recToCoercibleStrings(argRecs[1]) : [' '];
-  return evalStringPadMethod(prop, baseVals, resolveDefaultNumbers(argRecs[0]), fills.length > 0 ? fills : [' ']);
+function evalStringPadFromRecs(prop, baseVals, argRecs, state = null) {
+  const nums = resolveDefaultNumbers(argRecs[0], argRecs.length >= 1, state);
+  if (!nums) return [];
+  const fills = argRecs.length >= 2 && argRecs[1] ? recToCoercibleStrings(argRecs[1]) : [' '];
+  if (argRecs.length >= 2 && fills.length === 0) {
+    markFoldOverflow(state);
+    return [];
+  }
+  return evalStringPadMethod(prop, baseVals, nums, fills);
+}
+
+function evalStringCharOrRepeatFromRecs(prop, baseVals, argRecs, state) {
+  const nums = resolveDefaultNumbers(argRecs[0], argRecs.length >= 1, state);
+  return nums ? evalStringCharOrRepeat(prop, baseVals, nums, state) : [];
 }
 
 const STRING_PROTO_HANDLERS = freezeNullProto({
   concat: (_prop, baseVals, argRecs, state) => evalStringConcatFromRecs(baseVals, argRecs, state),
-  slice: (prop, baseVals, argRecs) => evalStringSliceLikeFromRecs(prop, baseVals, argRecs),
-  substring: (prop, baseVals, argRecs) => evalStringSliceLikeFromRecs(prop, baseVals, argRecs),
-  substr: (prop, baseVals, argRecs) => evalStringSliceLikeFromRecs(prop, baseVals, argRecs),
+  slice: (prop, baseVals, argRecs, state) => evalStringSliceLikeFromRecs(prop, baseVals, argRecs, state),
+  substring: (prop, baseVals, argRecs, state) => evalStringSliceLikeFromRecs(prop, baseVals, argRecs, state),
+  substr: (prop, baseVals, argRecs, state) => evalStringSliceLikeFromRecs(prop, baseVals, argRecs, state),
   replace: (prop, baseVals, argRecs, state) => evalStringReplaceLikeFromRecs(prop, baseVals, argRecs, state),
   replaceAll: (prop, baseVals, argRecs, state) => evalStringReplaceLikeFromRecs(prop, baseVals, argRecs, state),
-  charAt: (prop, baseVals, argRecs, state) => evalStringCharOrRepeat(prop, baseVals, resolveDefaultNumbers(argRecs[0]), state),
-  at: (prop, baseVals, argRecs, state) => evalStringCharOrRepeat(prop, baseVals, resolveDefaultNumbers(argRecs[0]), state),
-  repeat: (prop, baseVals, argRecs, state) => evalStringCharOrRepeat(prop, baseVals, resolveDefaultNumbers(argRecs[0]), state),
-  padStart: (prop, baseVals, argRecs) => evalStringPadFromRecs(prop, baseVals, argRecs),
-  padEnd: (prop, baseVals, argRecs) => evalStringPadFromRecs(prop, baseVals, argRecs),
+  charAt: (prop, baseVals, argRecs, state) => evalStringCharOrRepeatFromRecs(prop, baseVals, argRecs, state),
+  at: (prop, baseVals, argRecs, state) => evalStringCharOrRepeatFromRecs(prop, baseVals, argRecs, state),
+  repeat: (prop, baseVals, argRecs, state) => evalStringCharOrRepeatFromRecs(prop, baseVals, argRecs, state),
+  padStart: (prop, baseVals, argRecs, state) => evalStringPadFromRecs(prop, baseVals, argRecs, state),
+  padEnd: (prop, baseVals, argRecs, state) => evalStringPadFromRecs(prop, baseVals, argRecs, state),
   normalize: (_prop, baseVals, argRecs) => evalStringNormalizeMethod(baseVals, argRecs)
 });
 
@@ -2241,19 +2316,26 @@ function evalArrayFlatTransform(baseItems) {
   return flat.slice(0, MAX_ARR_ITEMS);
 }
 
-function evalArraySpliceCopies(baseItems, argRecs) {
+function evalArraySpliceCopies(baseItems, argRecs, state = null) {
   if (argRecs.length === 0) return [baseItems.slice(0, MAX_ARR_ITEMS)];
   const starts = recToCoercibleNumbers(argRecs[0]);
-  const startList = starts.length > 0 ? starts : [0];
+  if (starts.length === 0) {
+    markFoldOverflow(state);
+    return [[makeOverflowRec()]];
+  }
   let delList;
   if (argRecs.length === 1) delList = [baseItems.length];
   else {
     const dels = recToCoercibleNumbers(argRecs[1]);
-    delList = dels.length > 0 ? dels : [0];
+    if (dels.length === 0) {
+      markFoldOverflow(state);
+      return [[makeOverflowRec()]];
+    }
+    delList = dels;
   }
   const inserted = argRecs.slice(2);
   const out = [];
-  for (const start of startList) {
+  for (const start of starts) {
     for (const delCount of delList) {
       const copy = baseItems.slice();
       copy.splice(start, delCount, ...inserted);
@@ -2279,11 +2361,20 @@ function evalArrayWithCopies(baseItems, argRecs) {
   return out;
 }
 
-function evalArraySliceCopies(baseItems, startArgRec, endArgRec) {
-  const sNums = startArgRec ? recToCoercibleNumbers(startArgRec) : [];
-  const eNums = endArgRec ? recToCoercibleNumbers(endArgRec) : [];
-  const starts = sNums.length > 0 ? sNums : [0];
-  const ends = eNums.length > 0 ? eNums : [undefined];
+function evalArraySliceCopies(baseItems, startArgRec, endArgRec, argCount = 0, state = null) {
+  const effectiveCount = argCount || (endArgRec ? 2 : startArgRec ? 1 : 0);
+  const sNums = effectiveCount >= 1 && startArgRec ? recToCoercibleNumbers(startArgRec) : [];
+  if (effectiveCount >= 1 && sNums.length === 0) {
+    markFoldOverflow(state);
+    return [[makeOverflowRec()]];
+  }
+  const eNums = effectiveCount >= 2 && endArgRec ? recToCoercibleNumbers(endArgRec) : [];
+  if (effectiveCount >= 2 && eNums.length === 0) {
+    markFoldOverflow(state);
+    return [[makeOverflowRec()]];
+  }
+  const starts = effectiveCount >= 1 ? sNums : [0];
+  const ends = effectiveCount >= 2 ? eNums : [undefined];
   const out = [];
   for (const s of starts) {
     for (const e of ends) {
@@ -3058,16 +3149,53 @@ function resolveTextDecoderEncodings(decoderRec, state) {
   return encs;
 }
 
-function extractByteArrayFromRec(argRec) {
+function getTypedArrayBytesPerElement(argRec) {
+  if (!argRec || !argRec.objProps) return 1;
+  const bpeRec = argRec.objProps.get('__taBpe');
+  if (!bpeRec) return 1;
+  const nums = recToCoercibleNumbers(bpeRec);
+  return nums.length === 1 && Number.isInteger(nums[0]) ? nums[0] : -1;
+}
+
+function appendTypedElementBytes(bytes, raw, bpe) {
+  if (!Number.isInteger(raw)) return false;
+  if (bpe === 1) {
+    if (raw < -128 || raw > 255) return false;
+    bytes.push(raw & 0xff);
+    return true;
+  }
+  if (bpe === 2) {
+    if (raw < -32768 || raw > 65535) return false;
+    bytes.push(raw & 0xff, (raw >>> 8) & 0xff);
+    return true;
+  }
+  if (bpe === 4) {
+    if (raw < -2147483648 || raw > 4294967295) return false;
+    bytes.push(raw & 0xff, (raw >>> 8) & 0xff, (raw >>> 16) & 0xff, (raw >>> 24) & 0xff);
+    return true;
+  }
+  return false;
+}
+
+function extractByteArrayFromRec(argRec, state = null) {
+  const bpe = getTypedArrayBytesPerElement(argRec);
+  if (bpe !== 1 && bpe !== 2 && bpe !== 4) {
+    markFoldOverflow(state);
+    return null;
+  }
   const bytes = [];
   for (let i = 0; i < argRec.arrItems.length && bytes.length < MAX_FOLD_STRING_LEN; i += 1) {
     const nums = recToCoercibleNumbers(argRec.arrItems[i]);
-    if (nums.length === 0) return null;
-    const raw = nums[0];
-    if (!Number.isInteger(raw) || raw < -128 || raw > 255) return null;
-    bytes.push(raw & 0xff);
+    if (nums.length === 0 || !appendTypedElementBytes(bytes, nums[0], bpe)) {
+      markFoldOverflow(state);
+      return null;
+    }
   }
-  return bytes.length > 0 ? bytes : null;
+  if (bytes.length === 0) {
+    markFoldOverflow(state);
+    return null;
+  }
+  return bytes;
 }
 
 function decodeTextDecoderBytes(argRec, decoderRec = null, state = null) {
@@ -3076,7 +3204,7 @@ function decodeTextDecoderBytes(argRec, decoderRec = null, state = null) {
     markFoldOverflow(state);
     return [];
   }
-  const bytes = extractByteArrayFromRec(argRec);
+  const bytes = extractByteArrayFromRec(argRec, state);
   if (!bytes) return [];
   const encodings = resolveTextDecoderEncodings(decoderRec, state);
   if (!encodings) return [];
@@ -3228,7 +3356,8 @@ function evalArrayFilterTransform(baseItems, safeArgs, state, depth) {
     }
   }
   if (out.length > 0) return out.slice(0, MAX_ARR_CANDIDATES);
-  out.push(baseItems);
+  markFoldOverflow(state);
+  out.push([makeOverflowRec()]);
   for (const item of baseItems) {
     if (out.length >= MAX_ARR_CANDIDATES) break;
     if (recToCoercibleStrings(item).some(isSinkRelevantConstString)) out.push([item]);
@@ -3248,7 +3377,7 @@ function appendArrOverflowIfPresent(arr, arrOverflow, atStart = false) {
 
 function evalArraySliceWithOverflow(baseItems, safeArgs, state, depth, arrOverflow) {
   const argRecs = expandCallArgRecsBestEffort(safeArgs, state, depth + 1);
-  const sliced = evalArraySliceCopies(baseItems, argRecs[0], argRecs[1]);
+  const sliced = evalArraySliceCopies(baseItems, argRecs[0], argRecs[1], argRecs.length, state);
   if (!arrOverflow || isRecEmpty(arrOverflow)) return sliced;
   const withOv = [];
   for (const s of sliced) {
@@ -3263,6 +3392,10 @@ function evalArrayMethodTransformSingle(props, baseItems, safeArgs, state, depth
     return [appendArrOverflowIfPresent(baseItems.toReversed(), arrOverflow, true)];
   }
   if (props.includes('sort') || props.includes('toSorted')) {
+    if (safeArgs && safeArgs.length > 0) {
+      markFoldOverflow(state);
+      return [[makeOverflowRec()]];
+    }
     return [appendArrOverflowIfPresent(evalArraySortCopy(baseItems), arrOverflow, false)];
   }
   if (props.includes('slice')) return evalArraySliceWithOverflow(baseItems, safeArgs, state, depth, arrOverflow);
@@ -3272,7 +3405,7 @@ function evalArrayMethodTransformSingle(props, baseItems, safeArgs, state, depth
   if (props.includes('flatMap')) return evalArrayFlatMapTransform(withOv, safeArgs, state, depth);
   if (props.includes('filter')) return evalArrayFilterTransform(withOv, safeArgs, state, depth);
   if (props.includes('toSpliced')) {
-    return evalArraySpliceCopies(withOv, expandCallArgRecsBestEffort(safeArgs, state, depth + 1));
+    return evalArraySpliceCopies(withOv, expandCallArgRecsBestEffort(safeArgs, state, depth + 1), state);
   }
   if (props.includes('with')) return evalArrayWithCopies(baseItems, expandCallArgRecsBestEffort(safeArgs, state, depth + 1));
   if (props.includes('map')) return evalArrayMapTransform(withOv, safeArgs, state, depth);
@@ -3322,13 +3455,19 @@ function evalArrProtoConcatMeta(baseArrays, fwdRecs, out) {
   }
 }
 
-function applyArrProtoMetaTag(method, baseArrays, fwdRecs, out) {
+function applyArrProtoMetaTag(method, baseArrays, fwdRecs, out, state = null) {
   for (const ba of baseArrays) {
     if (method === 'reverse' || method === 'toReversed') out.push(ba.toReversed());
-    else if (method === 'sort' || method === 'toSorted') out.push(evalArraySortCopy(ba));
-    else if (method === 'flat') out.push(evalArrayFlatTransform(ba));
-    else if (method === 'slice' && fwdRecs) out.push(...evalArraySliceCopies(ba, fwdRecs[0], fwdRecs[1]));
-    else if (method === 'toSpliced' && fwdRecs) out.push(...evalArraySpliceCopies(ba, fwdRecs));
+    else if (method === 'sort' || method === 'toSorted') {
+      if (fwdRecs && fwdRecs.length > 0) {
+        markFoldOverflow(state);
+        out.push([makeOverflowRec()]);
+      } else {
+        out.push(evalArraySortCopy(ba));
+      }
+    } else if (method === 'flat') out.push(evalArrayFlatTransform(ba));
+    else if (method === 'slice' && fwdRecs) out.push(...evalArraySliceCopies(ba, fwdRecs[0], fwdRecs[1], fwdRecs.length, state));
+    else if (method === 'toSpliced' && fwdRecs) out.push(...evalArraySpliceCopies(ba, fwdRecs, state));
     else if (method === 'with' && fwdRecs) out.push(...evalArrayWithCopies(ba, fwdRecs));
   }
   if (method === 'concat' && fwdRecs) evalArrProtoConcatMeta(baseArrays, fwdRecs, out);
@@ -3355,7 +3494,7 @@ function evalArrayMetaTagSingle(tag, thisArgNode, fwdRecs, safeArgs, state, dept
     if (method === 'concat' && baseArrays.length === 0 && thisArgNode) {
       baseArrays = [[extractAstRhsRec(thisArgNode, state, depth + 1)]];
     }
-    applyArrProtoMetaTag(method, baseArrays, fwdRecs, out);
+    applyArrProtoMetaTag(method, baseArrays, fwdRecs, out, state);
     return;
   }
   if (tag === 'Array.from' || tag === 'Array.of' || tag === 'Object.keys' || tag === 'Object.values' || tag === 'Object.entries') {
@@ -3665,13 +3804,20 @@ function evalStaticArrayCandidates(node, state, depth = 0) {
 function mergeArrayCandidatesToRecs(arrays) {
   if (!arrays || arrays.length === 0) return null;
   if (arrays.length === 1) return arrays[0];
-  let maxLen = 0;
-  for (const arr of arrays) maxLen = Math.max(maxLen, arr.length);
+  let minLen = arrays[0].length;
+  let maxLen = arrays[0].length;
+  for (const arr of arrays) {
+    if (arr.length < minLen) minLen = arr.length;
+    if (arr.length > maxLen) maxLen = arr.length;
+  }
+  if (minLen !== maxLen) {
+    return [makeOverflowRec()];
+  }
   const merged = [];
   for (let i = 0; i < maxLen && i < MAX_ARR_ITEMS; i += 1) {
     const slot = createEmptyRec();
     for (const arr of arrays) {
-      if (i < arr.length) mergeRecInto(slot, arr[i], 0);
+      mergeRecInto(slot, arr[i], 0);
     }
     merged.push(slot);
   }
@@ -3710,7 +3856,14 @@ function mergeArraySelectSingle(arr, opts, out) {
   }
 }
 
-function evalArrayElementSelectRec(prop, baseArrays, argRecs, arrOverflow = null) {
+function evalArrayElementSelectRec(prop, baseArrays, argRecs, arrOverflow = null, state = null) {
+  if (prop === 'at' && argRecs.length > 0) {
+    const parsed = argRecs[0] ? recToCoercibleNumbers(argRecs[0]) : [];
+    if (parsed.length === 0) {
+      markFoldOverflow(state);
+      return makeOverflowRec();
+    }
+  }
   const out = createEmptyRec();
   const parsedIdxs = prop === 'at' && argRecs[0] ? recToCoercibleNumbers(argRecs[0]) : [];
   const opts = {
@@ -3730,7 +3883,7 @@ function hasArrayCandidateOverflow(baseArrays, arrOverflow) {
   if (arrOverflow && !isRecEmpty(arrOverflow)) return true;
   for (const arr of baseArrays) {
     for (const item of arr) {
-      if (item && item.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) return true;
+      if (item && (item.flags.has(OBJ_FLAG.FOLD_OVERFLOW) || item.flags.has(OBJ_FLAG.NON_EXACT_STRING))) return true;
     }
   }
   return false;
@@ -3745,13 +3898,17 @@ function evalArrayProtoStringMethod(prop, baseArrays, argRecs, state = null, arr
       return [];
     }
     const seps = prop === 'join' && argRecs.length > 0 ? recToCoercibleStrings(argRecs[0]) : [','];
+    if (prop === 'join' && argRecs.length > 0 && seps.length === 0) {
+      markFoldOverflow(state);
+      return [];
+    }
     for (const arr of baseArrays) {
-      out.push(...joinStaticPartCandidateLists(arr.map((it) => recToCoercibleStrings(it)), seps.length > 0 ? seps : [','], state));
+      out.push(...joinStaticPartCandidateLists(arr.map((it) => recToCoercibleStrings(it)), seps, state));
     }
     return dedupeStrings(out);
   }
   if (prop === 'at' || prop === 'pop' || prop === 'shift' || prop === 'find' || prop === 'findLast') {
-    return Array.from(evalArrayElementSelectRec(prop, baseArrays, argRecs, arrOverflow).constVals);
+    return Array.from(evalArrayElementSelectRec(prop, baseArrays, argRecs, arrOverflow, state).constVals);
   }
   return [];
 }
@@ -4272,15 +4429,23 @@ function evalArrayJoinPrefixParts(callNode, state, depth) {
   const cc = callNode.callee;
   if (!cc || cc.type !== 'MemberExpression') return null;
   if (!extractMemberPropertyCandidates(cc, state).includes('join')) return null;
+  const recvFlags = collectObjectFlags(cc.object, state, depth + 1);
+  if (recvFlags.has(OBJ_FLAG.NON_EXACT_STRING) || recvFlags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
+    markFoldOverflow(state);
+    return { exact: [], prefixes: [] };
+  }
   const safeArgs = Array.isArray(callNode.arguments) ? callNode.arguments : [];
   const seps = safeArgs.length > 0 ? evalCoercibleStringCandidates(safeArgs[0], state, depth + 1, { includeNumbers: true }) : [','];
-  const effectiveSeps = seps.length > 0 ? seps : [','];
+  if (safeArgs.length > 0 && seps.length === 0) {
+    markFoldOverflow(state);
+    return { exact: [], prefixes: [] };
+  }
   const baseArrays = evalStaticArrayCandidates(cc.object, state, depth + 1);
   if (baseArrays.length === 0) return null;
   const exactOut = [];
   const prefixOut = [];
   for (const arr of baseArrays) {
-    for (const sep of effectiveSeps) {
+    for (const sep of seps) {
       const acc = joinArrayRecsWithSepPrefix(arr, sep, state);
       exactOut.push(...acc.exact);
       prefixOut.push(...acc.prefixes);
@@ -4478,7 +4643,7 @@ function evalArrMemberStringCall(cc, props, safeArgs, state, depth, out) {
   const arrOv = collectArrOverflowRec(cc.object, state, depth + 1);
   const recvFlags = collectObjectFlags(cc.object, state, depth + 1);
   const hasOverflow = Boolean(
-    recvFlags.has(OBJ_FLAG.FOLD_OVERFLOW) || hasArrayCandidateOverflow(baseArrays, arrOv)
+    recvFlags.has(OBJ_FLAG.FOLD_OVERFLOW) || recvFlags.has(OBJ_FLAG.NON_EXACT_STRING) || hasArrayCandidateOverflow(baseArrays, arrOv)
   );
   if (props.includes('reduce')) {
     out.push(...recToCoercibleStrings(evalArrayReduceRec(baseArrays, safeArgs, state, depth + 1, { rightToLeft: false, hasOverflow })));
@@ -5053,8 +5218,22 @@ function populateNewBlobRec(rec, newNode, safeArgs, state, depth) {
   }
 }
 
-function populateNewTypedArrayRec(rec, firstArg, state, depth) {
+function resolveTypedArrayBpeFromFlags(flags) {
+  if (flags.has(OBJ_FLAG.UINT8_ARRAY_CTOR)) return 1;
+  if (flags.has(OBJ_FLAG.UINT16_ARRAY_CTOR)) return 2;
+  if (flags.has(OBJ_FLAG.UINT32_ARRAY_CTOR)) return 4;
+  if (flags.has(OBJ_FLAG.OTHER_TYPED_ARRAY_CTOR)) return -1;
+  return 0;
+}
+
+function populateNewTypedArrayRec(rec, firstArg, bpe, state, depth) {
   rec.flags.add(OBJ_FLAG.BYTE_ARRAY);
+  setPropOnTargetRec(rec, '__taBpe', makeNumRec(bpe));
+  if (bpe < 0) {
+    rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    markFoldOverflow(state);
+    return;
+  }
   if (!firstArg) return;
   const items = evalStaticArrayItemRecs(firstArg, state, depth + 1);
   if (items) rec.arrItems.push(...items.slice(0, MAX_ARR_ITEMS));
@@ -5081,14 +5260,15 @@ function populateNewWebUtilityRec(rec, newNode, calleeFlags, safeArgs, state, de
 }
 
 function populateNewMapOrTypedArrayRec(rec, newNode, state, depth) {
-  const calleeFlags = collectObjectFlags(newNode.callee, state, depth + 1);
+  const calleeFlags = collectObjectFlags(newNode.callee, state, 0);
   const safeArgs = Array.isArray(newNode.arguments) ? newNode.arguments : [];
   if (calleeFlags.has(OBJ_FLAG.MAP_CTOR)) {
     rec.flags.add(OBJ_FLAG.MAP_INSTANCE);
     populateMapEntriesFromArg(rec, safeArgs[0], state, depth);
   }
   if (calleeFlags.has(OBJ_FLAG.SET_CTOR)) rec.flags.add(OBJ_FLAG.SET_INSTANCE);
-  if (calleeFlags.has(OBJ_FLAG.UINT8_ARRAY_CTOR)) populateNewTypedArrayRec(rec, safeArgs[0], state, depth);
+  const taBpe = resolveTypedArrayBpeFromFlags(calleeFlags);
+  if (taBpe !== 0) populateNewTypedArrayRec(rec, safeArgs[0], taBpe, state, depth);
   populateNewWebUtilityRec(rec, newNode, calleeFlags, safeArgs, state, depth);
   if (calleeFlags.has(OBJ_FLAG.ERROR_CTOR) && safeArgs[0]) {
     setPropOnTargetRec(rec, 'message', extractAstRhsRec(safeArgs[0], state, depth + 1));
@@ -5111,7 +5291,7 @@ function populateArrayMethodCallRec(rec, cc, props, safeArgs, state, depth) {
     const arrOv = collectArrOverflowRec(cc.object, state, depth + 1);
     for (const prop of props) {
       if (prop === 'at' || prop === 'pop' || prop === 'shift' || prop === 'find' || prop === 'findLast') {
-        mergeRecInto(rec, evalArrayElementSelectRec(prop, baseArrays, argRecs, arrOv), 0);
+        mergeRecInto(rec, evalArrayElementSelectRec(prop, baseArrays, argRecs, arrOv, state), 0);
       }
     }
   }
@@ -5272,12 +5452,7 @@ function populateGroupByRec(rec, safeArgs, isMap, state, depth) {
   }
 }
 
-function populateUrlStaticHelperRec(rec, props, safeArgs, state, depth) {
-  if (props.includes('parse')) {
-    populateNewUrlRec(rec, safeArgs, state, depth);
-  }
-  if (!props.includes('createObjectURL')) return;
-  const blobRec = safeArgs[0] ? extractAstRhsRec(safeArgs[0], state, depth + 1) : null;
+function markDangerousBlobUrlFromBlobRec(rec, blobRec) {
   const isProvenSafeBlob = Boolean(
     blobRec &&
       blobRec.flags.has(OBJ_FLAG.BLOB_INSTANCE) &&
@@ -5285,6 +5460,47 @@ function populateUrlStaticHelperRec(rec, props, safeArgs, state, depth) {
       !blobRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)
   );
   if (!isProvenSafeBlob) rec.flags.add(OBJ_FLAG.DANGEROUS_BLOB_URL);
+}
+
+function populateUrlStaticHelperRec(rec, props, safeArgs, state, depth) {
+  if (props.includes('parse')) {
+    populateNewUrlRec(rec, safeArgs, state, depth);
+  }
+  if (!props.includes('createObjectURL')) return;
+  const blobRec = safeArgs[0] ? extractAstRhsRec(safeArgs[0], state, depth + 1) : null;
+  markDangerousBlobUrlFromBlobRec(rec, blobRec);
+}
+
+function hasCreateObjectUrlTag(node, state, depth) {
+  const tags = resolveAstSpecialFnTags(node, state, depth + 1);
+  if (tags.includes(`${TAG_PREFIX.URL}createObjectURL`)) return true;
+  return resolveAstBoundCalls(node, state, depth + 1).some((bc) => bc.tag === `${TAG_PREFIX.URL}createObjectURL`);
+}
+
+function resolveIndirectCreateObjectUrlArg(callNode, safeArgs, state, depth) {
+  const callee = callNode.callee;
+  if (!callee) return { matched: false, blobRec: null };
+  if (hasCreateObjectUrlTag(callee, state, depth)) {
+    const bound = resolveAstBoundCalls(callee, state, depth + 1).find((bc) => bc.tag === `${TAG_PREFIX.URL}createObjectURL`);
+    const blobRec = bound && bound.args.length > 0 ? bound.args[0] : safeArgs[0] ? extractAstRhsRec(safeArgs[0], state, depth + 1) : null;
+    return { matched: true, blobRec };
+  }
+  const calleeTags = resolveAstSpecialFnTags(callee, state, depth + 1);
+  if (calleeTags.includes(`${TAG_PREFIX.REFLECT}apply`) && safeArgs[0] && hasCreateObjectUrlTag(safeArgs[0], state, depth)) {
+    const argItems = safeArgs[2] ? evalStaticArrayItemRecs(safeArgs[2], state, depth + 1) : null;
+    return { matched: true, blobRec: argItems && argItems[0] ? argItems[0] : null };
+  }
+  if (callee.type === 'MemberExpression') {
+    const props = extractMemberPropertyCandidates(callee, state);
+    if ((props.includes('call') || props.includes('apply')) && hasCreateObjectUrlTag(callee.object, state, depth)) {
+      if (props.includes('apply')) {
+        const argItems = safeArgs[1] ? evalStaticArrayItemRecs(safeArgs[1], state, depth + 1) : null;
+        return { matched: true, blobRec: argItems && argItems[0] ? argItems[0] : null };
+      }
+      return { matched: true, blobRec: safeArgs[1] ? extractAstRhsRec(safeArgs[1], state, depth + 1) : null };
+    }
+  }
+  return { matched: false, blobRec: null };
 }
 
 function populateObjectStaticHelperRec(rec, props, safeArgs, objFlags, state, depth) {
@@ -5365,8 +5581,14 @@ function populateFromBase64Bytes(rec, argNode, state, depth) {
   }
 }
 
-function populateByteArrayFactory(rec, props, safeArgs, state, depth) {
+function populateByteArrayFactory(rec, props, safeArgs, bpe, state, depth) {
   rec.flags.add(OBJ_FLAG.BYTE_ARRAY);
+  setPropOnTargetRec(rec, '__taBpe', makeNumRec(bpe));
+  if (bpe < 0) {
+    rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    markFoldOverflow(state);
+    return;
+  }
   if (props.includes('of')) {
     rec.arrItems.push(...expandCallArgRecsBestEffort(safeArgs, state, depth + 1).slice(0, MAX_ARR_ITEMS));
     return;
@@ -5404,8 +5626,9 @@ function populateDecoderOrByteArrayCallRec(rec, cc, props, safeArgs, state, dept
   if (props.includes('fromBase64') && objFlags.has(OBJ_FLAG.UINT8_ARRAY_CTOR) && safeArgs[0]) {
     populateFromBase64Bytes(rec, safeArgs[0], state, depth);
   }
-  if ((props.includes('from') || props.includes('of')) && objFlags.has(OBJ_FLAG.UINT8_ARRAY_CTOR)) {
-    populateByteArrayFactory(rec, props, safeArgs, state, depth);
+  const taBpe = resolveTypedArrayBpeFromFlags(objFlags);
+  if ((props.includes('from') || props.includes('of')) && taBpe !== 0) {
+    populateByteArrayFactory(rec, props, safeArgs, taBpe, state, depth);
   }
 }
 
@@ -5440,6 +5663,10 @@ function populateCallResultRec(rec, callNode, state, depth) {
     populateArrayMethodCallRec(rec, cc, props, safeArgs, state, depth);
     populateMapSetCallRec(rec, cc, props, safeArgs, state, depth, callNode);
     populateDecoderOrByteArrayCallRec(rec, cc, props, safeArgs, state, depth);
+  }
+  const indirectBlob = resolveIndirectCreateObjectUrlArg(callNode, safeArgs, state, depth);
+  if (indirectBlob.matched) {
+    markDangerousBlobUrlFromBlobRec(rec, indirectBlob.blobRec);
   }
   const userRet = evalUserCallCombinedRec(callNode.callee, safeArgs, state, depth, callNode);
   if (!isRecEmpty(userRet)) mergeRecInto(rec, userRet, 0);
@@ -6123,6 +6350,11 @@ function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state) {
     return true;
   }
   if (props.includes('sort') && leafRec.arrItems.length > 0) {
+    if (safeArgs && safeArgs.length > 0) {
+      leafRec.flags.add(OBJ_FLAG.NON_EXACT_STRING);
+      leafRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+      return true;
+    }
     leafRec.arrItems = evalArraySortCopy(leafRec.arrItems).map((r) => cloneRec(r));
     return true;
   }
@@ -6134,7 +6366,7 @@ function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state) {
     return applyInPlaceArrayPushOrUnshift(leafRec, argRecs.map((r) => cloneRec(r)).concat(leafRec.arrItems));
   }
   if (props.includes('splice')) {
-    leafRec.arrItems = mergeArrayCandidatesToRecs(evalArraySpliceCopies(leafRec.arrItems, argRecs));
+    leafRec.arrItems = mergeArrayCandidatesToRecs(evalArraySpliceCopies(leafRec.arrItems, argRecs, state));
     return true;
   }
   if (props.includes('fill') && argRecs.length > 0 && leafRec.arrItems.length > 0) {
@@ -6925,6 +7157,10 @@ function checkDangerousUriArg(label, uriRec, violations) {
     return;
   }
   const vals = recToUriStrings(uriRec);
+  if (vals.length === 0) {
+    violations.push(`Forbidden dynamic dangerous URI navigation sink: ${label}`);
+    return;
+  }
   for (const val of vals) {
     if (isDangerousUriString(val)) {
       violations.push(`Forbidden dangerous URI navigation sink: ${label}`);
@@ -8031,7 +8267,10 @@ class AstScopeSummaryBuilder {
     } else if (node.type === 'CallExpression') {
       this.propagateCallArgs(node, activeScope, passState);
       const mut = getInPlaceContainerMutation(node, passState, { isRecursiveWalk: true });
-      if (mut) this.recordBinding(activeScope, mut.name, mut.rec, passState, loopStack);
+      if (mut) {
+        if (loopStack.length > 0) mut.rec.flags.add(OBJ_FLAG.NON_EXACT_STRING);
+        this.recordBinding(activeScope, mut.name, mut.rec, passState, loopStack);
+      }
     }
   }
 
@@ -8373,7 +8612,10 @@ class AstSinkAnalyzer {
       }
     }
     const mut = getInPlaceContainerMutation(node, this.state, { isRecursiveWalk: true });
-    if (mut) applyBindingRec(mut.name, mut.rec, this.state, true);
+    if (mut) {
+      if (this.loopDepth > 0) mut.rec.flags.add(OBJ_FLAG.NON_EXACT_STRING);
+      applyBindingRec(mut.name, mut.rec, this.state, true);
+    }
   }
 
   applyPostVisitBindings(node) {
