@@ -8,7 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const acorn = require('acorn');
 
-const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
+const { scanUnsafeSinksAst, cmdInit, cmdCheck } = require('../../packages/sdk/bin/ag-addon');
 const {
   verifyAddonRendererAst,
   buildRemoteRuntimeBundleSource,
@@ -442,7 +442,7 @@ test('Exception handling contracts: config-bridge ENOSPC orphan lock prevention,
   }
 });
 
-test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive env sanitization, and OS-neutral filesystem case probe', () => {
+test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive env sanitization, and OS-neutral filesystem case probe', async () => {
   const tmpDir = makeTempDir('extenra-fs-depth-');
   try {
     // Windows trailing dot/space segments rejected fail-closed
@@ -476,6 +476,62 @@ test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive
     assert.equal(isFilesystemCaseInsensitiveAtPath(path.join(tmpDir, 'MissingDir', 'Sub.txt')), isCi);
     assert.equal(isFilesystemCaseInsensitiveAtPath(''), false);
     assert.equal(arePathsEquivalentOnFs('', probeFile), false);
+    assert.equal(arePathsEquivalentOnFs(path.join(tmpDir, 'nope-a'), path.join(tmpDir, 'nope-b')), false);
+    assert.equal(isFilesystemCaseInsensitiveAtPath('\\\\evil\\share\\x'), false);
+    assert.equal(await unlinkTempNoFollowSafeAsync(''), false);
+    const syncUnlinkFile = path.join(tmpDir, 'sync-unlink.tmp');
+    fs.writeFileSync(syncUnlinkFile, 'x', 'utf8');
+    let syncUnlinked = false;
+    const syncOnlyFs = {
+      lstatSync: (p, o) => fs.lstatSync(p, o),
+      unlinkSync: (p) => {
+        syncUnlinked = true;
+        return fs.unlinkSync(p);
+      },
+    };
+    assert.equal(await unlinkTempNoFollowSafeAsync(syncUnlinkFile, syncOnlyFs), true);
+    assert.equal(syncUnlinked, true);
+    assert.equal(await unlinkTempNoFollowSafeAsync(syncUnlinkFile, syncOnlyFs), false);
+
+    // config-bridge writeFileScopeSnapshotAsync CAS, invalid expectedSha256, and sync-only fsImpl fallback
+    const asyncCfg = path.join(tmpDir, 'async-cfg.json');
+    fs.writeFileSync(asyncCfg, '{"k":1}\n', 'utf8');
+    const badShaType = await writeFileScopeSnapshotAsync('s1', { path: asyncCfg }, 4096, '{"k":2}', { expectedSha256: 12345 });
+    assert.equal(badShaType.ok, false);
+    assert.equal(badShaType.reason, 'ERR_INVALID_EXPECTED_SHA256');
+    const casConflict = await writeFileScopeSnapshotAsync('s1', { path: asyncCfg }, 4096, '{"k":2}', { expectedSha256: 'mismatch' });
+    assert.equal(casConflict.ok, false);
+    assert.equal(casConflict.reason, 'ERR_CONFIG_CAS_CONFLICT');
+    const syncFallbackFs = {
+      lstatSync: (...a) => fs.lstatSync(...a),
+      fstatSync: (...a) => fs.fstatSync(...a),
+      realpathSync: fs.realpathSync,
+      openSync: (...a) => fs.openSync(...a),
+      readSync: (...a) => fs.readSync(...a),
+      writeSync: (...a) => fs.writeSync(...a),
+      closeSync: (...a) => fs.closeSync(...a),
+      renameSync: (...a) => fs.renameSync(...a),
+      unlinkSync: (...a) => fs.unlinkSync(...a),
+      mkdirSync: (...a) => fs.mkdirSync(...a),
+      readdirSync: (...a) => fs.readdirSync(...a),
+    };
+    const syncFallbackRes = await writeFileScopeSnapshotAsync('s1', { path: asyncCfg }, 4096, '{"k":3}', {}, { fsImpl: syncFallbackFs });
+    assert.equal(syncFallbackRes.ok, true);
+
+    // ag-addon cmdInit refuses to overwrite hardlinked target file
+    const initDir = path.join(tmpDir, 'sdk-hl-init');
+    fs.mkdirSync(initDir, { recursive: true });
+    const hlOrigin = path.join(tmpDir, 'hl-origin.json');
+    fs.writeFileSync(hlOrigin, '{}', 'utf8');
+    fs.linkSync(hlOrigin, path.join(initDir, 'addon-manifest.json'));
+    const hlInitRes = cmdInit(initDir, 'demo.hl');
+    assert.equal(hlInitRes.ok, false);
+    assert.match(hlInitRes.errors.join(' '), /hardlinked/i);
+    fs.unlinkSync(path.join(initDir, 'addon-manifest.json'));
+    const okInitRes = cmdInit(initDir, 'demo.hl');
+    assert.equal(okInitRes.ok, true);
+    const okCheckRes = cmdCheck(initDir);
+    assert.equal(okCheckRes.ok, true);
 
     // env-launcher-transport scrubOwnRequireFromNodeOptions removes matching --require path OS-neutrally
     const bootPath = path.join(tmpDir, 'BootStrap.js');
@@ -563,6 +619,16 @@ test('Async non-blocking filesystem helpers: syncInPlacePreservingData, renameWi
     assert.equal(noPidMock.launched, false);
     assert.equal(noPidMock.reason, 'ERR_APP_SPAWN_NO_PID');
 
+    // Real executable spawn settles via 'spawn' event with valid pid
+    const realSpawnRes = await spawnAppDetachedAsync(process.execPath);
+    assert.equal(realSpawnRes.launched, true);
+    assert.ok(Number.isInteger(realSpawnRes.pid) && realSpawnRes.pid > 0);
+    try {
+      process.kill(realSpawnRes.pid);
+    } catch (_killErr) {
+      // Child already exited cleanly on closed stdin.
+    }
+
     // 4. syncInPlacePreservingData replaces file-vs-dir collisions and rejects destination hardlink fail-closed
     const stagedDir2 = path.join(tmpDir, 'staged2');
     const targetDir2 = path.join(tmpDir, 'target2');
@@ -571,6 +637,12 @@ test('Async non-blocking filesystem helpers: syncInPlacePreservingData, renameWi
     fs.writeFileSync(path.join(stagedDir2, 'entry.js'), 'export const replaced = true;\n', 'utf8');
     await syncInPlacePreservingData(stagedDir2, targetDir2);
     assert.equal(fs.readFileSync(path.join(targetDir2, 'entry.js'), 'utf8'), 'export const replaced = true;\n');
+
+    // Replace existing non-directory target file when copying directory
+    const targetFileCollision = path.join(tmpDir, 'target-was-file');
+    fs.writeFileSync(targetFileCollision, 'file-before', 'utf8');
+    await syncInPlacePreservingData(stagedDir2, targetFileCollision);
+    assert.equal(fs.readFileSync(path.join(targetFileCollision, 'entry.js'), 'utf8'), 'export const replaced = true;\n');
 
     const extTarget = path.join(tmpDir, 'ext-target.txt');
     fs.writeFileSync(extTarget, 'do-not-overwrite', 'utf8');
@@ -707,12 +779,85 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     assert.equal((await ipcHandle.get(IPC_CHANNELS.SECRETS_DELETE)(ev, { docGenId, pluginId: 'missing', key: 'k' })).reason, 'ERR_SECRETS_NOT_DECLARED');
     assert.equal((await ipcHandle.get(IPC_CHANNELS.SECRETS_LIST)(ev, { docGenId, pluginId: 'missing' })).reason, 'ERR_SECRETS_NOT_DECLARED');
     assert.equal((await ipcHandle.get(IPC_CHANNELS.CLIPBOARD_WRITE)(ev, { docGenId, text: 123 })).reason, 'ERR_INVALID_CLIPBOARD_TEXT');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CLIPBOARD_WRITE)(ev, { docGenId, text: 'hello' })).ok, true);
     assert.equal((await ipcHandle.get(IPC_CHANNELS.OPEN_EXTERNAL)(ev, { docGenId, url: 'http://example.com' })).reason, 'ERR_INVALID_EXTERNAL_URL');
     assert.equal((await ipcHandle.get(IPC_CHANNELS.OPEN_EXTERNAL)(ev, { docGenId, url: 'https://user:pass@example.com' })).reason, 'ERR_INVALID_EXTERNAL_URL');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.OPEN_EXTERNAL)(ev, { docGenId, url: 'https://example.com/docs?lang=ko' })).ok, true);
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.PORTAL_CLAIM)(ev, { docGenId, claimId: 'p1', active: true })).ok, true);
     assert.equal((await ipcHandle.get(IPC_CHANNELS.PING)(ev, { docGenId })).ok, true);
     assert.equal((await ipcHandle.get(IPC_CHANNELS.PING)(ev, { docGenId: 999999 })).ok, false);
 
+    // Sync IPC listeners (VERIFY_FRAME, CLAIM_NONCE, REPORT_ERROR) handle invalid/null payloads cleanly
+    const vfEv = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
+    ipcOn.get(IPC_CHANNELS.VERIFY_FRAME)(vfEv);
+    assert.equal(vfEv.returnValue.ok, true);
+    ipcOn.get(IPC_CHANNELS.REPORT_ERROR)(ev, null);
+    ipcOn.get(IPC_CHANNELS.REPORT_ERROR)(ev, { docGenId: 999999, pluginId: 'p1', detail: 'bad' });
+    ipcOn.get(IPC_CHANNELS.REPORT_ERROR)(ev, { docGenId, pluginId: 'p1', detail: 'err-detail' });
+
     ctrl.dispose();
+
+    // Unavailable / throwing clipboard & openExternal paths on a second controller
+    const ipcHandle2 = new Map();
+    const ipcOn2 = new Map();
+    const app2 = new EventEmitter();
+    app2.isReady = () => true;
+    app2.whenReady = () => Promise.resolve();
+    const ctrl2 = createHostRuntimeController(
+      {
+        addonsDir,
+        pluginsRootDir,
+        settingsDataDir,
+        trustPolicyPath: path.join(settingsDataDir, 'trust-policy.json'),
+        hostVersion: '5.0.1',
+        kernelBundleSource: '/* test */',
+        profile: { id: 'test-host', supportedCapabilities: ['renderer'] },
+      },
+      {
+        app: app2,
+        session: { defaultSession },
+        ipcMain: {
+          on: (ch, fn) => ipcOn2.set(ch, fn),
+          handle: (ch, fn) => ipcHandle2.set(ch, fn),
+          removeHandler: (ch) => ipcHandle2.delete(ch),
+        },
+        electron: {
+          shell: {
+            openExternal: async () => {
+              throw new Error('shell-boom');
+            },
+          },
+          clipboard: {
+            writeText: () => {
+              throw new Error('clip-boom');
+            },
+          },
+        },
+        disableUpdateScheduler: true,
+      }
+    );
+    ctrl2.start();
+    const wc2 = new EventEmitter();
+    wc2.id = 203;
+    wc2.session = defaultSession;
+    wc2.isDestroyed = () => false;
+    wc2.getURL = () => 'http://127.0.0.1:4300/';
+    wc2.mainFrame = { url: 'http://127.0.0.1:4300/', origin: 'http://127.0.0.1:4300', parent: null, detached: false };
+    let nonce2 = null;
+    wc2.executeJavaScriptInIsolatedWorld = async (_wId, scripts) => {
+      const m = scripts[0].code.match(/"claimNonce":"([^"]+)"/);
+      if (m) nonce2 = m[1];
+      return { ok: true, hasBridge: true };
+    };
+    app2.emit('web-contents-created', {}, wc2);
+    wc2.emit('dom-ready');
+    await new Promise((r) => setTimeout(r, 30));
+    const ev2 = { sender: wc2, senderFrame: wc2.mainFrame, returnValue: null };
+    ipcOn2.get(IPC_CHANNELS.CLAIM_NONCE)(ev2, nonce2);
+    const gen2 = ev2.returnValue.docGenId;
+    assert.equal((await ipcHandle2.get(IPC_CHANNELS.CLIPBOARD_WRITE)(ev2, { docGenId: gen2, text: 'hi' })).reason, 'ERR_CLIPBOARD_WRITE_FAILED');
+    assert.equal((await ipcHandle2.get(IPC_CHANNELS.OPEN_EXTERNAL)(ev2, { docGenId: gen2, url: 'https://example.com' })).reason, 'ERR_OPEN_EXTERNAL_FAILED');
+    ctrl2.dispose();
   } finally {
     rmSafe(tmpDir);
   }
