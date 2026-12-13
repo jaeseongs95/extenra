@@ -34,6 +34,9 @@ const {
 const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
 const { createPluginStorageStore } = require('../../src/runtime/main/plugin-storage-store');
 const { planAddonExecution } = require('../../src/core/lifecycle-coordinator');
+const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
+const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
+const { EventEmitter } = require('node:events');
 const { resolvePluginSyncTempRoot, syncInPlacePreservingData } = require('../../src/runtime/main/github-addon-installer');
 const { scrubOwnRequireFromNodeOptions } = require('../../src/adapters/electron/env-launcher-transport');
 const {
@@ -556,6 +559,160 @@ test('Async non-blocking filesystem helpers: syncInPlacePreservingData, renameWi
     const missingArgAsync = await spawnAppDetachedAsync(null);
     assert.equal(missingArgAsync.launched, false);
     assert.equal(missingArgAsync.reason, 'ERR_APP_EXECUTABLE_MISSING');
+    const noPidMock = spawnAppDetached(path.join(tmpDir, 'mock-app'), () => ({ pid: undefined, on() {}, unref() {} }));
+    assert.equal(noPidMock.launched, false);
+    assert.equal(noPidMock.reason, 'ERR_APP_SPAWN_NO_PID');
+
+    // 4. syncInPlacePreservingData replaces file-vs-dir collisions and rejects destination hardlink fail-closed
+    const stagedDir2 = path.join(tmpDir, 'staged2');
+    const targetDir2 = path.join(tmpDir, 'target2');
+    fs.mkdirSync(stagedDir2, { recursive: true });
+    fs.mkdirSync(path.join(targetDir2, 'entry.js'), { recursive: true });
+    fs.writeFileSync(path.join(stagedDir2, 'entry.js'), 'export const replaced = true;\n', 'utf8');
+    await syncInPlacePreservingData(stagedDir2, targetDir2);
+    assert.equal(fs.readFileSync(path.join(targetDir2, 'entry.js'), 'utf8'), 'export const replaced = true;\n');
+
+    const extTarget = path.join(tmpDir, 'ext-target.txt');
+    fs.writeFileSync(extTarget, 'do-not-overwrite', 'utf8');
+    const hlDst = path.join(targetDir2, 'hl-dst.txt');
+    fs.linkSync(extTarget, hlDst);
+    fs.writeFileSync(path.join(stagedDir2, 'hl-dst.txt'), 'new-data', 'utf8');
+    await assert.rejects(() => syncInPlacePreservingData(stagedDir2, targetDir2), /ERR_HARDLINK_NOT_ALLOWED/);
+    assert.equal(fs.readFileSync(extTarget, 'utf8'), 'do-not-overwrite');
+    fs.unlinkSync(hlDst);
+    fs.unlinkSync(path.join(stagedDir2, 'hl-dst.txt'));
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
+
+test('init-main decomposed IPC handlers enforce payload, origin, binding, clipboard, external URL, config, net, secrets, and storage fail-closed guards', async () => {
+  const tmpDir = makeTempDir('extenra-init-ipc-');
+  try {
+    const addonsDir = path.join(tmpDir, 'addons.d');
+    const pluginsRootDir = path.join(tmpDir, 'plugins');
+    const settingsDataDir = path.join(tmpDir, 'host-data');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(pluginsRootDir, { recursive: true });
+    fs.mkdirSync(settingsDataDir, { recursive: true });
+
+    const app = new EventEmitter();
+    app.isReady = () => true;
+    app.whenReady = () => Promise.resolve();
+    const defaultSession = { registerPreloadScript: () => 'preload-1' };
+    const ipcOn = new Map();
+    const ipcHandle = new Map();
+    const ctrl = createHostRuntimeController(
+      {
+        addonsDir,
+        pluginsRootDir,
+        settingsDataDir,
+        trustPolicyPath: path.join(settingsDataDir, 'trust-policy.json'),
+        hostVersion: '5.0.1',
+        kernelBundleSource: '/* test */',
+        profile: { id: 'test-host', supportedCapabilities: ['renderer'] },
+      },
+      {
+        app,
+        session: { defaultSession },
+        ipcMain: {
+          on: (ch, fn) => ipcOn.set(ch, fn),
+          handle: (ch, fn) => ipcHandle.set(ch, fn),
+          removeHandler: (ch) => ipcHandle.delete(ch),
+        },
+        electron: {
+          shell: { openExternal: async () => {} },
+          clipboard: { writeText: () => {} },
+        },
+        disableUpdateScheduler: true,
+      }
+    );
+    ctrl.start();
+
+    const wc = new EventEmitter();
+    wc.id = 202;
+    wc.session = defaultSession;
+    wc.isDestroyed = () => false;
+    wc.getURL = () => 'http://127.0.0.1:4300/';
+    wc.mainFrame = { url: 'http://127.0.0.1:4300/', origin: 'http://127.0.0.1:4300', parent: null, detached: false };
+    let nonce = null;
+    wc.executeJavaScriptInIsolatedWorld = async (_wId, scripts) => {
+      const m = scripts[0].code.match(/"claimNonce":"([^"]+)"/);
+      if (m) nonce = m[1];
+      return { ok: true, hasBridge: true };
+    };
+    app.emit('web-contents-created', {}, wc);
+    wc.emit('dom-ready');
+    await new Promise((r) => setTimeout(r, 30));
+
+    const ev = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
+    ipcOn.get(IPC_CHANNELS.CLAIM_NONCE)(ev, nonce);
+    const docGenId = ev.returnValue.docGenId;
+    assert.equal(ev.returnValue.ok, true);
+
+    // Null payload & unbound rejections across config, net, ports, secrets, storage, clipboard, external URL
+    for (const ch of [
+      IPC_CHANNELS.PORTAL_CLAIM,
+      IPC_CHANNELS.SAVE_SETTINGS,
+      IPC_CHANNELS.CONFIG_READ,
+      IPC_CHANNELS.CONFIG_WRITE,
+      IPC_CHANNELS.CONFIG_REFRESH,
+      IPC_CHANNELS.CONFIG_ACTION,
+      IPC_CHANNELS.CONFIG_LIST_BACKUPS,
+      IPC_CHANNELS.CONFIG_RESTORE_BACKUP,
+      IPC_CHANNELS.NET_FETCH,
+      IPC_CHANNELS.NET_FETCH_ABORT,
+      IPC_CHANNELS.NET_PORT_RESOLVE,
+      IPC_CHANNELS.NET_PORT_ALLOCATE,
+      IPC_CHANNELS.NET_PORT_RELEASE,
+      IPC_CHANNELS.NET_PORT_LIST,
+      IPC_CHANNELS.CLIPBOARD_WRITE,
+      IPC_CHANNELS.OPEN_EXTERNAL,
+      IPC_CHANNELS.SECRETS_SET,
+      IPC_CHANNELS.SECRETS_GET,
+      IPC_CHANNELS.SECRETS_HAS,
+      IPC_CHANNELS.SECRETS_DELETE,
+      IPC_CHANNELS.SECRETS_LIST,
+      IPC_CHANNELS.STORAGE_READ,
+      IPC_CHANNELS.STORAGE_WRITE,
+    ]) {
+      const nullRes = await ipcHandle.get(ch)(ev, null);
+      assert.equal(nullRes.ok, false, `${ch} must reject null payload`);
+      assert.equal(nullRes.reason, 'ERR_INVALID_PAYLOAD');
+      const badGen = await ipcHandle.get(ch)(ev, { docGenId: 999999 });
+      assert.equal(badGen.ok, false, `${ch} must reject mismatched docGenId`);
+    }
+
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.SAVE_SETTINGS)(ev, { docGenId, pluginId: '', rawJson: null })).reason, 'ERR_INVALID_PAYLOAD');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.SAVE_SETTINGS)(ev, { docGenId, pluginId: 'missing', rawJson: '{}' })).reason, 'ERR_SETTINGS_BRIDGE_NOT_BOUND');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CONFIG_READ)(ev, { docGenId, pluginId: '', scopeId: '' })).reason, 'ERR_INVALID_PAYLOAD');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CONFIG_READ)(ev, { docGenId, pluginId: 'missing', scopeId: 's1' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CONFIG_WRITE)(ev, { docGenId, pluginId: 'missing', scopeId: 's1', rawJson: '{}' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CONFIG_REFRESH)(ev, { docGenId, pluginId: 'missing', scopeId: 's1' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CONFIG_ACTION)(ev, { docGenId, pluginId: 'missing', scopeId: 's1', actionId: 'act' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CONFIG_LIST_BACKUPS)(ev, { docGenId, pluginId: 'missing', scopeId: 's1' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CONFIG_RESTORE_BACKUP)(ev, { docGenId, pluginId: 'missing', scopeId: 's1' })).reason, 'ERR_CONFIG_BRIDGE_NOT_BOUND');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_FETCH)(ev, { docGenId, pluginId: '', url: '' })).reason, 'ERR_INVALID_PAYLOAD');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_FETCH)(ev, { docGenId, pluginId: 'missing', url: 'https://example.com' })).reason, 'ERR_NET_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_FETCH_ABORT)(ev, { docGenId, pluginId: '', requestId: '' })).reason, 'ERR_INVALID_PAYLOAD');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_FETCH_ABORT)(ev, { docGenId, pluginId: 'missing', requestId: 'r1' })).reason, 'ERR_NET_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_PORT_RESOLVE)(ev, { docGenId, pluginId: '' })).reason, 'ERR_INVALID_PAYLOAD');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_PORT_RESOLVE)(ev, { docGenId, pluginId: 'missing', target: 'api' })).reason, 'ERR_NET_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_PORT_ALLOCATE)(ev, { docGenId, pluginId: 'missing', target: 'api' })).reason, 'ERR_NET_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_PORT_RELEASE)(ev, { docGenId, pluginId: 'missing', target: 'api' })).reason, 'ERR_NET_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.NET_PORT_LIST)(ev, { docGenId, pluginId: 'missing' })).reason, 'ERR_NET_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.SECRETS_SET)(ev, { docGenId, pluginId: 'missing', key: 'k', value: 'v' })).reason, 'ERR_SECRETS_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.SECRETS_GET)(ev, { docGenId, pluginId: 'missing', key: 'k' })).reason, 'ERR_SECRETS_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.SECRETS_HAS)(ev, { docGenId, pluginId: 'missing', key: 'k' })).reason, 'ERR_SECRETS_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.SECRETS_DELETE)(ev, { docGenId, pluginId: 'missing', key: 'k' })).reason, 'ERR_SECRETS_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.SECRETS_LIST)(ev, { docGenId, pluginId: 'missing' })).reason, 'ERR_SECRETS_NOT_DECLARED');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.CLIPBOARD_WRITE)(ev, { docGenId, text: 123 })).reason, 'ERR_INVALID_CLIPBOARD_TEXT');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.OPEN_EXTERNAL)(ev, { docGenId, url: 'http://example.com' })).reason, 'ERR_INVALID_EXTERNAL_URL');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.OPEN_EXTERNAL)(ev, { docGenId, url: 'https://user:pass@example.com' })).reason, 'ERR_INVALID_EXTERNAL_URL');
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.PING)(ev, { docGenId })).ok, true);
+    assert.equal((await ipcHandle.get(IPC_CHANNELS.PING)(ev, { docGenId: 999999 })).ok, false);
+
+    ctrl.dispose();
   } finally {
     rmSafe(tmpDir);
   }

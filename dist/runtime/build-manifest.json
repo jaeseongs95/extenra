@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "75221336",
-  "buildSha256": "752213361696a2e737e5dd7fb6a05c89a2d697fd5b1333144cb03ca5af568427",
+  "buildSha8": "51af0ddb",
+  "buildSha256": "51af0ddb62666f24ebf6a9803ef336ebac5704f8db1a00b96ab0d35eb0a8814e",
   "fileCount": 55,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -42,7 +42,7 @@
     "src/runtime/main/host-admin-service.js": "888eaf5f6f5ab65e8be5165f45a12faf75b50fdeda91275d089dae625bf6a662",
     "src/runtime/main/host-origin-resolver.js": "e4446a845606310bafa3b75fabe657e0fcab2ea8536567b8364a95bd9498c410",
     "src/runtime/main/host-self-updater.js": "67df1a57f07d9dbc11a9b51e7d39e8b86abfb457f7f198064c399adc50cb2264",
-    "src/runtime/main/init-main.js": "e9687ebd1ad41a935d245251a2fb98fcd37e9287a86ae0732946d9a027312ae2",
+    "src/runtime/main/init-main.js": "2f3f21d1dff04ad6302038885863f057266d0dd36a7a07a8b21cf1d5187fc7b3",
     "src/runtime/main/loopback-port-allocator.js": "b3234514bf947d321b3847449b26d947635cd2553f13823954cffc91d05b29b0",
     "src/runtime/main/main-hook-runner.js": "a6294dea7524d3b6d121265ef53814ab5e30e5edd29f31e14a9f4b3c6232c6c0",
     "src/runtime/main/net-fetch-broker.js": "8f046c65d178adb7798c6aab390eb72d37509d7e4056b8f1180111c7aba3f05e",
@@ -56,7 +56,7 @@
     "src/runtime/main/trust-verifier.js": "6c856cb2236dc008ace34a7ceeb0c49e5dcd3f211f4da60830af2e9065a7f3d8",
     "src/runtime/main/trusted-asset-verifier.js": "585356d0e4449d144f9443c6fa69c77a7b3b7be2219661a82b788f0b9dba73ce",
     "src/runtime/main/update-manager.js": "f0253f98c6d748ecaefe4940f4a1027e5bd7d4c440556e724280928116e5ac28",
-    "src/runtime/main/update-survival-hook.js": "7f2bb9c05089f932f8f5e3d5a997f63cdec771f8ce25ab5d430a822c24fb09d3",
+    "src/runtime/main/update-survival-hook.js": "4f88b9aa22ab787ad668796ee8a0f4a56a5768f7a3c456818dcd57ac5c3c0cc2",
     "src/runtime/shared/constants.js": "08dd5108d92c0d63075f56c8d2c7b1dce9353d63a27d92dc4e85d02488afbd4d",
     "src/runtime/shared/safe-json.js": "40d624c5dabb7d44f21510bda5e545fa7a04dc00d5206e81d0ad7b483b171a1b"
   }

@@ -460,7 +460,7 @@ function createUpdateSurvivalHook({
       const cacheKeys = Object.keys(moduleApi._cache);
       for (let i = 0; i < cacheKeys.length; i += 1) {
         const key = cacheKeys[i];
-        if (!matchesUpdaterCacheKey(key, config.updaterModule, platform)) continue;
+        if (!matchesUpdaterCacheKey(key, config.updaterModule)) continue;
         try {
           const cachedMod = moduleApi._cache[key];
           if (cachedMod && cachedMod.exports) {

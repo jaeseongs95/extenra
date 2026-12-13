@@ -676,9 +676,10 @@ function createHostRuntimeController(cfg, deps = {}) {
         return fn(ev, payload);
       });
     };
-    const handleClaimedObj = (channel, fn, extraFailure = { state: null }) => {
+    const handleClaimedObj = (channel, fn, extraFailure = null) => {
+      const failExtra = extraFailure || { state: null };
       handleIpcWithDiag(channel, (ev, payload) => {
-        const verified = verifyClaimedIpcPayload(ev, payload, extraFailure);
+        const verified = verifyClaimedIpcPayload(ev, payload, failExtra);
         if (!verified.ok) return verified.error;
         return fn(ev, payload);
       });
