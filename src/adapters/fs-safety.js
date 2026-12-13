@@ -722,9 +722,8 @@ function sanitizeChildSpawnEnv(baseEnv = process.env) {
  * @returns {boolean}
  */
 function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
-  if (typeof probePath !== 'string' || !probePath) return false;
+  if (typeof probePath !== 'string' || !probePath || isUnsafePlatformPath(probePath)) return false;
   let current = path.resolve(probePath);
-  if (isUnsafePlatformPath(current)) return false;
   let stOrig = null;
   for (let depth = 0; depth < 32; depth += 1) {
     if (isUnsafePlatformPath(current)) return false;
