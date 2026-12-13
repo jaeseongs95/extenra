@@ -1,4 +1,5 @@
 'use strict';
+const { DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 /**
  * HostOriginResolver: Session/Surface Isolation + Per-Document-Generation Navigation Pinning.
@@ -214,7 +215,7 @@ function createHostOriginResolver({
     if (!st || st.claimedGenId !== st.docGenId) {
       return { ok: false, reason: 'ERR_BRIDGE_NOT_CLAIMED_FOR_GENERATION' };
     }
-    // S-4: Fail-closed whenever docGenId is omitted, non-integer, or stale
+    // Fail-closed whenever docGenId is omitted, non-integer, or stale
     if (!Number.isInteger(claimedDocGenId) || claimedDocGenId !== st.docGenId) {
       return { ok: false, reason: 'ERR_STALE_DOCUMENT_GENERATION' };
     }
@@ -238,7 +239,7 @@ function createHostOriginResolver({
       return { ok: false, reason: 'ERR_INVALID_NONCE' };
     }
     if (!crypto.timingSafeEqual(a, b)) {
-      recordDiag('warn', 'CLAIM_NONCE_MISMATCH', `wcId=${ev.sender.id}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_MISMATCH', `wcId=${ev.sender.id}`);
       return { ok: false, reason: 'ERR_NONCE_MISMATCH' };
     }
     st.claimedGenId = st.docGenId;

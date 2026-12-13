@@ -9,7 +9,8 @@
  * - Primordial-safe & prototype-pollution resilient (Electron 45 Chromium World 998 hardened).
  */
 
-const { makeResolvedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { _Error } = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { CORE_ERROR_CODES } = require('../../core/domain-enums');
@@ -657,7 +658,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     }
     const FileReaderCtor = isNativeWin ? _FileReader : (win && win.FileReader) || _FileReader;
     if (typeof FileReaderCtor !== 'function') {
-      return _Promise.reject(new Error('ERR_FILE_READ_UNAVAILABLE'));
+      return makeRejectedPromise(new _Error('ERR_FILE_READ_UNAVAILABLE'));
     }
     return new _Promise((resolve, reject) => {
       const reader = new FileReaderCtor();
@@ -668,7 +669,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
             : reader.result;
         resolve(typeof res === 'string' ? res : '');
       };
-      const onError = () => reject(new Error('ERR_FILE_READ_FAILED'));
+      const onError = () => reject(new _Error('ERR_FILE_READ_FAILED'));
       if (isNativeWin && _EventTargetProto && _ObjectIsPrototypeOf(_EventTargetProto, reader) && _EventTargetAddListener && _FileReaderReadAsText) {
         _ReflectApply(_EventTargetAddListener, reader, ['load', onLoad]);
         _ReflectApply(_EventTargetAddListener, reader, ['error', onError]);

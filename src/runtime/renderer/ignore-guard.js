@@ -9,6 +9,19 @@
  *   time using a shared visited set to avoid duplicate ancestor traversal.
  */
 
+const {
+  _Set,
+  _SetAdd,
+  _SetHas,
+  _SetSize,
+  _ArrayIsArray,
+  _String,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringEndsWith,
+  _RegExpExec,
+} = require('./primordials');
+
 /**
  * Checks whether single node ignored.
  *
@@ -18,7 +31,7 @@
  * @returns {boolean}
  */
 function isSingleNodeIgnored(cur, extraAttrs, ignoreSet) {
-  if (ignoreSet && ignoreSet.size > 0 && ignoreSet.has(cur)) return true;
+  if (ignoreSet && _SetSize(ignoreSet) > 0 && _SetHas(ignoreSet, cur)) return true;
   if (typeof cur.getAttribute === 'function') {
     if (
       cur.getAttribute('translate') === 'no' ||
@@ -40,8 +53,8 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
   let guard = 0;
   while (cur && guard < 128) {
     if (visited) {
-      if (visited.has(cur)) return false;
-      visited.add(cur);
+      if (_SetHas(visited, cur)) return false;
+      _SetAdd(visited, cur);
     }
     guard += 1;
     if (isSingleNodeIgnored(cur, extraAttrs, ignoreSet)) return true;
@@ -58,8 +71,8 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
 }
 
 function buildSetFromArray(arr) {
-  const s = new Set();
-  for (let i = 0; i < arr.length; i += 1) s.add(arr[i]);
+  const s = new _Set();
+  for (let i = 0; i < arr.length; i += 1) _SetAdd(s, arr[i]);
   return s;
 }
 
@@ -72,8 +85,8 @@ function buildSetFromArray(arr) {
  * @returns {boolean}
  */
 function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = []) {
-  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
-  const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
+  const ignoreSet = _ArrayIsArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
+  const extraAttrs = _ArrayIsArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
   return walkAncestorsIgnored(node, extraAttrs, ignoreSet, null);
 }
 
@@ -86,8 +99,8 @@ function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = [
  */
 function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], ignoreElements = [] } = {}) {
   if (!nodeOrEvent) return false;
-  const ignoreSet = Array.isArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
-  const extraAttrs = Array.isArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
+  const ignoreSet = _ArrayIsArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
+  const extraAttrs = _ArrayIsArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
 
   // Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events
   const isDomNode = typeof nodeOrEvent.nodeType === 'number';
@@ -98,7 +111,7 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
     } else if (nodeOrEvent.target) {
       pathNodes = [nodeOrEvent.target];
     }
-    const visited = new Set();
+    const visited = new _Set();
     for (let i = 0; i < pathNodes.length; i += 1) {
       const n = pathNodes[i];
       if (!n) continue;
@@ -122,16 +135,16 @@ const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*
  */
 function matchesDomSelector(el, sel, getAttr = null) {
   if (!el || el.nodeType !== 1 || typeof sel !== 'string') return false;
-  const trimmed = sel.trim();
+  const trimmed = _StringTrim(sel);
   if (!trimmed) return false;
   if (typeof el.matches === 'function') {
     try {
       return Boolean(el.matches(trimmed));
     } catch (_e) {}
   }
-  const attrMatch = SIMPLE_ATTR_SELECTOR_RE.exec(trimmed);
+  const attrMatch = _RegExpExec(SIMPLE_ATTR_SELECTOR_RE, trimmed);
   if (attrMatch) {
-    if (attrMatch[1] && String(el.tagName || '').toLowerCase() !== attrMatch[1].toLowerCase()) {
+    if (attrMatch[1] && _StringToLowerCase(_String(el.tagName || '')) !== _StringToLowerCase(attrMatch[1])) {
       return false;
     }
     let val = null;
@@ -141,10 +154,10 @@ function matchesDomSelector(el, sel, getAttr = null) {
       val = el.getAttribute(attrMatch[2]);
     }
     if (val === null || val === undefined) return false;
-    if (attrMatch[3] === '$=') return String(val).endsWith(attrMatch[4]);
+    if (attrMatch[3] === '$=') return _StringEndsWith(_String(val), attrMatch[4]);
     return attrMatch[3] === undefined || val === attrMatch[4];
   }
-  return String(el.tagName || '').toLowerCase() === trimmed.toLowerCase();
+  return _StringToLowerCase(_String(el.tagName || '')) === _StringToLowerCase(trimmed);
 }
 
 /**
@@ -156,7 +169,7 @@ function matchesDomSelector(el, sel, getAttr = null) {
  * @returns {boolean}
  */
 function isInsideSelectorList(node, selectors, { getAttr = null, maxHops = 128 } = {}) {
-  if (!node || !Array.isArray(selectors) || selectors.length === 0) return false;
+  if (!node || !_ArrayIsArray(selectors) || selectors.length === 0) return false;
   let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
   let hops = 0;
   while (cur && cur.nodeType === 1 && hops < maxHops) {

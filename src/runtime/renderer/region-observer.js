@@ -5,7 +5,30 @@
  */
 
 const { isElementInsideIgnored } = require('./ignore-guard');
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const {
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _SetSize,
+  _ArrayIsArray,
+  _ArraySlice,
+  _ObjectFreeze,
+  _Error,
+  _String,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringToUpperCase,
+  _NumberIsFinite,
+  _MathFloor,
+  _MathMax,
+  pushSafeOwn,
+  captureSafeTimers,
+} = require('./primordials');
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
     ? globalThis.MutationObserver
@@ -17,13 +40,13 @@ function resolveMutationObserver(win) {
 
 function isEditableElement(el) {
   if (!el || el.nodeType !== 1) return false;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  const tag = typeof el.tagName === 'string' ? _StringToUpperCase(el.tagName) : '';
   if (tag === 'TEXTAREA' || tag === 'INPUT') return true;
   if (el.isContentEditable === true) return true;
   if (typeof el.getAttribute === 'function') {
     const ce = el.getAttribute('contenteditable');
     if (ce !== null) {
-      const norm = String(ce).trim().toLowerCase();
+      const norm = _StringToLowerCase(_StringTrim(_String(ce)));
       if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
     }
   }
@@ -56,8 +79,9 @@ function isNodeInsideEditable(node) {
  * @returns {Record<string, unknown>}
  */
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
-  const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
-  const sharedRegionEntries = new Set();
+  const timers = captureSafeTimers(win);
+  const observersByPlugin = new _Map(); // pluginId -> Set<{ disconnect }>
+  const sharedRegionEntries = new _Set();
   let sharedRegionObserver = null;
   let sharedRegionTarget = null;
 
@@ -74,7 +98,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     sharedRegionTarget = root;
     sharedRegionObserver = new MutationObs(() => {
       const snapshot = [];
-      _SetForEach(sharedRegionEntries, (entry) => { snapshot[snapshot.length] = entry; });
+      _SetForEach(sharedRegionEntries, (entry) => { pushSafeOwn(snapshot, entry); });
       for (let i = 0; i < snapshot.length; i += 1) {
         snapshot[i].scheduleCheck();
       }
@@ -85,7 +109,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   }
 
   function releaseSharedRegionObserverIfIdle() {
-    if (sharedRegionEntries.size === 0 && sharedRegionObserver) {
+    if (_SetSize(sharedRegionEntries) === 0 && sharedRegionObserver) {
       if (typeof sharedRegionObserver.disconnect === 'function') {
         try {
           sharedRegionObserver.disconnect();
@@ -97,22 +121,22 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   }
 
   function trackHandle(pluginId, handle) {
-    let set = observersByPlugin.get(pluginId);
+    let set = _MapGet(observersByPlugin, pluginId);
     if (!set) {
-      set = new Set();
-      observersByPlugin.set(pluginId, set);
+      set = new _Set();
+      _MapSet(observersByPlugin, pluginId, set);
     }
-    set.add(handle);
+    _SetAdd(set, handle);
     return handle;
   }
 
   function untrackHandle(pluginId, handle) {
-    const ownerSet = observersByPlugin.get(pluginId);
-    if (ownerSet) ownerSet.delete(handle);
+    const ownerSet = _MapGet(observersByPlugin, pluginId);
+    if (ownerSet) _SetDelete(ownerSet, handle);
   }
 
   function observeRegion(pluginId, selector, callback, { debounceMs = 50 } = {}) {
-    if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
     let timer = null;
     let disconnected = false;
     let lastMatch = null;
@@ -141,22 +165,22 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     const entry = {
       scheduleCheck() {
         if (disconnected) return;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(checkNow, debounceMs);
+        if (timer && timers.clearTimeout) timers.clearTimeout(timer);
+        timer = timers.setTimeout ? timers.setTimeout(checkNow, debounceMs) : null;
       },
     };
-    sharedRegionEntries.add(entry);
+    _SetAdd(sharedRegionEntries, entry);
     ensureSharedRegionObserver();
 
-    const handle = Object.freeze({
+    const handle = _ObjectFreeze({
       disconnect() {
         disconnected = true;
         lastMatch = null;
         if (timer) {
-          clearTimeout(timer);
+          if (timers.clearTimeout) timers.clearTimeout(timer);
           timer = null;
         }
-        sharedRegionEntries.delete(entry);
+        _SetDelete(sharedRegionEntries, entry);
         releaseSharedRegionObserverIfIdle();
         untrackHandle(pluginId, handle);
       },
@@ -183,17 +207,17 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       deferDuringComposition = true,
     } = {}
   ) {
-    if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
     const MutationObs = resolveMutationObserver(win);
     const effectiveMaxPending =
-      Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
-        ? Math.floor(Number(maxPendingRecords))
+      _NumberIsFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
+        ? _MathFloor(Number(maxPendingRecords))
         : 1000;
     let effectiveMaxWaitMs = 250;
-    if (maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0) {
-      effectiveMaxWaitMs = Math.floor(Number(maxWaitMs));
+    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0) {
+      effectiveMaxWaitMs = _MathFloor(Number(maxWaitMs));
     } else if (debounceMs > 0) {
-      effectiveMaxWaitMs = Math.max(debounceMs * 4, 250);
+      effectiveMaxWaitMs = _MathMax(debounceMs * 4, 250);
     }
     let targetEl = null;
     if (typeof targetOrSelector === 'string') {
@@ -215,11 +239,11 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
     const clearTimers = () => {
       if (timer) {
-        clearTimeout(timer);
+        if (timers.clearTimeout) timers.clearTimeout(timer);
         timer = null;
       }
       if (maxWaitTimer) {
-        clearTimeout(maxWaitTimer);
+        if (timers.clearTimeout) timers.clearTimeout(maxWaitTimer);
         maxWaitTimer = null;
       }
     };
@@ -241,14 +265,14 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     };
 
     const scheduleMaxWait = (force = false) => {
-      if (!maxWaitTimer) {
-        maxWaitTimer = setTimeout(() => flush(force), effectiveMaxWaitMs);
+      if (!maxWaitTimer && timers.setTimeout) {
+        maxWaitTimer = timers.setTimeout(() => flush(force), effectiveMaxWaitMs);
       }
     };
 
     const filterBatch = (records) => {
       if (!ignoreHostOwned && !ignoreEditable) {
-        return Array.isArray(records) ? records.slice() : [];
+        return _ArrayIsArray(records) ? _ArraySlice(records) : [];
       }
       const out = [];
       for (let i = 0; i < (records ? records.length : 0); i += 1) {
@@ -260,7 +284,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         if (ignoreEditable && t && isNodeInsideEditable(t)) {
           continue;
         }
-        out.push(rec);
+        pushSafeOwn(out, rec);
       }
       return out;
     };
@@ -291,7 +315,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         const filtered = filterBatch(records);
         if (filtered.length === 0) return;
         for (let i = 0; i < filtered.length && pending.length < effectiveMaxPending; i += 1) {
-          pending.push(filtered[i]);
+          pushSafeOwn(pending, filtered[i]);
         }
         if (composing) {
           scheduleMaxWait(true);
@@ -301,8 +325,8 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
           flush(false);
           return;
         }
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => flush(false), debounceMs);
+        if (timer && timers.clearTimeout) timers.clearTimeout(timer);
+        timer = timers.setTimeout ? timers.setTimeout(() => flush(false), debounceMs) : null;
         scheduleMaxWait(false);
       });
       const obsOpts = {
@@ -310,14 +334,14 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         subtree: Boolean(subtree),
         attributes: Boolean(attributes),
         characterData: Boolean(characterData),
-        ...(Array.isArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
+        ...(_ArrayIsArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
       };
       try {
         mo.observe(targetEl, obsOpts);
       } catch (_e) {}
     }
 
-    const handle = Object.freeze({
+    const handle = _ObjectFreeze({
       takeRecords() {
         return mo && typeof mo.takeRecords === 'function' ? mo.takeRecords() : [];
       },
@@ -362,15 +386,15 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   }
 
   function disposePluginObservers(pluginId) {
-    const set = observersByPlugin.get(pluginId);
+    const set = _MapGet(observersByPlugin, pluginId);
     if (!set) return;
     const handles = [];
-    _SetForEach(set, (h) => { handles[handles.length] = h; });
+    _SetForEach(set, (h) => { pushSafeOwn(handles, h); });
     for (let i = 0; i < handles.length; i += 1) handles[i].disconnect();
-    observersByPlugin.delete(pluginId);
+    _MapDelete(observersByPlugin, pluginId);
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     observeRegion,
     observeMutations,
     disposePluginObservers,

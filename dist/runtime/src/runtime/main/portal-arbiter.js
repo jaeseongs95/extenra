@@ -14,7 +14,7 @@
  *   cleanly to `PORTAL_ARBITER_DEGRADED_LOCAL`.
  */
 
-const { PORTAL_ARBITER_MODES } = require('../../core/domain-enums');
+const { PORTAL_ARBITER_MODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 /**
  * Creates and returns a configured portal arbiter instance.
@@ -51,12 +51,12 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       const ret = capturedNativeHandler({ sender: wc, senderFrame: wc.mainFrame }, Boolean(effective));
       if (ret && typeof ret.catch === 'function') {
         ret.catch((err) => {
-          recordDiag('warn', 'PORTAL_ARBITER_NATIVE_ASYNC_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_NATIVE_ASYNC_ERR', err && err.message ? err.message : String(err));
         });
       }
       return true;
     } catch (err) {
-      recordDiag('warn', 'PORTAL_ARBITER_NATIVE_FORWARD_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_NATIVE_FORWARD_ERR', err && err.message ? err.message : String(err));
       return false;
     }
   }
@@ -71,7 +71,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     }
     if (!ipcMain || typeof ipcMain.handle !== 'function') {
       mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
-      recordDiag('warn', PORTAL_ARBITER_MODES.DEGRADED_LOCAL, 'ipcMain.handle unavailable');
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, PORTAL_ARBITER_MODES.DEGRADED_LOCAL, 'ipcMain.handle unavailable');
       return { ok: true, mode };
     }
 
@@ -98,7 +98,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
         // Channel was already registered before initMain (never call destructive removeHandler!)
         capturedNativeHandler = null;
         mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
-        recordDiag('warn', PORTAL_ARBITER_MODES.DEGRADED_LOCAL, err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, PORTAL_ARBITER_MODES.DEGRADED_LOCAL, err && err.message ? err.message : String(err));
         throw err;
       }
     };
@@ -134,7 +134,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     } else if (channel && mode === PORTAL_ARBITER_MODES.ARMED) {
       // Host never registered the channel on ipcMain (e.g., migrated to contents.ipc) -> degrade non-destructively
       mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
-      recordDiag('warn', PORTAL_ARBITER_MODES.DEGRADED_LOCAL, `No ipcMain handler captured for ${channel}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, PORTAL_ARBITER_MODES.DEGRADED_LOCAL, `No ipcMain handler captured for ${channel}`);
     }
     return { ok: true, mode, effective, claimCount: entry.pluginClaims.size };
   }

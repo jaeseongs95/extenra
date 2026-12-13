@@ -1892,13 +1892,17 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
   });
 
   const copiedViaNav = [];
+  let failClipboardWrite = false;
   const harness = mountSettingsUiHarness({
     lang: 'en',
     winExtra: {
       navigator: {
         language: 'en-US',
         clipboard: {
-          writeText: async (txt) => copiedViaNav.push(txt),
+          writeText: async (txt) => {
+            if (failClipboardWrite) throw new Error('NO_CLIPBOARD');
+            copiedViaNav.push(txt);
+          },
         },
       },
     },
@@ -2175,9 +2179,7 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(copiedViaNav, ['extenra --build-remote']);
 
-    harness.win.navigator.clipboard.writeText = async () => {
-      throw new Error('NO_CLIPBOARD');
-    };
+    failClipboardWrite = true;
     let execCopied = false;
     harness.doc.execCommand = (cmd) => {
       execCopied = cmd === 'copy';

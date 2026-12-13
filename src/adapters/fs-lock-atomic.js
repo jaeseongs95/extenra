@@ -13,6 +13,10 @@ const crypto = require('node:crypto');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  toBigIntStatField,
+  statNlinkExceedsOne,
+  statSizeExceedsLimit,
+  hasSameFileIdentity,
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
 } = require('./fs-safety');
@@ -33,7 +37,20 @@ function ensureExitCleanupHook() {
   });
 }
 
-function readLockOwnerTokenSafe(lockPath) {
+function extractStatIdentity(st) {
+  if (!st) return null;
+  const dev = toBigIntStatField(st.dev);
+  const ino = toBigIntStatField(st.ino);
+  if (dev === null && ino === null) return null;
+  return { dev, ino };
+}
+
+function matchesRecordedIdentity(recorded, currentStat) {
+  if (!recorded) return true;
+  return hasSameFileIdentity(recorded, currentStat);
+}
+
+function readLockOwnerRecordSafe(lockPath) {
   const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
   try {
     const res = readFileBoundedNoFollowSync(ownerFile, { maxBytes: 4096, encoding: 'utf8' });
@@ -41,7 +58,8 @@ function readLockOwnerTokenSafe(lockPath) {
       return null;
     }
     const parsed = JSON.parse(res.text);
-    return parsed && typeof parsed.token === 'string' ? parsed.token : null;
+    if (!parsed || typeof parsed.token !== 'string') return null;
+    return { token: parsed.token, stat: res.stat };
   } catch (_err) {
     return null;
   }
@@ -80,62 +98,61 @@ function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
   return 'RETRY';
 }
 
-function refreshOwnedLockActivitySafe(lockPath, token) {
+function isSafeOwnerFileStat(st) {
+  if (!st || (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) || !st.isFile()) {
+    return false;
+  }
+  return !statNlinkExceedsOne(st) && !statSizeExceedsLimit(st, 4096);
+}
+
+function touchOwnedLockDirectoryBestEffort(lockPath, now) {
+  if (typeof fs.lutimesSync !== 'function') return;
+  try {
+    fs.lutimesSync(lockPath, now, now);
+  } catch (_lutimesErr) {
+    // owner.json futimesSync already refreshed getLockLastActivityMs() without following symlinks.
+  }
+}
+
+function verifyOwnedLockFdMatchesToken(fd, ownerPreStat, token, expectedIdentity) {
+  const st = fs.fstatSync(fd, { bigint: true });
+  if (!isSafeOwnerFileStat(st) || !hasSameFileIdentity(ownerPreStat, st)) return false;
+  if (expectedIdentity && expectedIdentity.owner && !matchesRecordedIdentity(expectedIdentity.owner, st)) {
+    return false;
+  }
+  const byteSize = Number(st.size);
+  const buf = Buffer.allocUnsafe(Math.max(1, byteSize));
+  const n = fs.readSync(fd, buf, 0, byteSize, 0);
+  const parsed = JSON.parse(buf.subarray(0, n).toString('utf8'));
+  return Boolean(parsed && parsed.token === token);
+}
+
+function resolveVerifiedOwnedLockDir(lockPath, expectedIdentity) {
   if (!lockPath || typeof lockPath !== 'string' || isUnsafePlatformPath(lockPath) || hasUnsafeAncestorDirectory(lockPath)) {
-    return false;
+    return null;
   }
-  const dirStat = lstatSafeNoFollow(lockPath);
-  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-    return false;
+  const dirStat = lstatSafeNoFollow(lockPath, fs, { bigint: true });
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+  if (expectedIdentity && expectedIdentity.dir && !matchesRecordedIdentity(expectedIdentity.dir, dirStat)) {
+    return null;
   }
+  return dirStat;
+}
+
+function refreshOwnedLockActivitySafe(lockPath, token, expectedIdentity = null) {
+  if (!resolveVerifiedOwnedLockDir(lockPath, expectedIdentity)) return false;
   const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
-  if (isUnsafePlatformPath(ownerFile) || hasUnsafeAncestorDirectory(ownerFile)) {
-    return false;
-  }
-  const ownerPreStat = lstatSafeNoFollow(ownerFile);
-  if (
-    !ownerPreStat ||
-    ownerPreStat.isSymbolicLink() ||
-    !ownerPreStat.isFile() ||
-    (typeof ownerPreStat.nlink === 'number' && ownerPreStat.nlink > 1) ||
-    ownerPreStat.size > 4096
-  ) {
-    return false;
-  }
+  if (isUnsafePlatformPath(ownerFile) || hasUnsafeAncestorDirectory(ownerFile)) return false;
+  const ownerPreStat = lstatSafeNoFollow(ownerFile, fs, { bigint: true });
+  if (!isSafeOwnerFileStat(ownerPreStat)) return false;
   let fd = null;
   try {
     const flags = (fs.constants.O_RDWR || 0) | (fs.constants.O_NOFOLLOW || 0);
     fd = fs.openSync(ownerFile, flags);
-    const st = fs.fstatSync(fd);
-    if (
-      !st ||
-      (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) ||
-      !st.isFile() ||
-      (typeof st.nlink === 'number' && st.nlink > 1) ||
-      st.size > 4096 ||
-      (typeof ownerPreStat.ino === 'number' &&
-        ownerPreStat.ino !== 0 &&
-        typeof st.ino === 'number' &&
-        st.ino !== 0 &&
-        ownerPreStat.ino !== st.ino)
-    ) {
-      return false;
-    }
-    const buf = Buffer.allocUnsafe(Math.max(1, st.size));
-    const n = fs.readSync(fd, buf, 0, st.size, 0);
-    const parsed = JSON.parse(buf.subarray(0, n).toString('utf8'));
-    if (!parsed || parsed.token !== token) {
-      return false;
-    }
+    if (!verifyOwnedLockFdMatchesToken(fd, ownerPreStat, token, expectedIdentity)) return false;
     const now = new Date();
     fs.futimesSync(fd, now, now);
-    if (typeof fs.lutimesSync === 'function') {
-      try {
-        fs.lutimesSync(lockPath, now, now);
-      } catch (_lutimesErr) {
-        // owner.json futimesSync already refreshed getLockLastActivityMs() without following symlinks.
-      }
-    }
+    touchOwnedLockDirectoryBestEffort(lockPath, now);
     return true;
   } catch (_err) {
     return false;
@@ -148,7 +165,7 @@ function refreshOwnedLockActivitySafe(lockPath, token) {
   }
 }
 
-function createLockHeartbeat(lockPath, token, effectiveStaleMs) {
+function createLockHeartbeat(lockPath, token, effectiveStaleMs, expectedIdentity = null) {
   const intervalMs = Math.max(500, Math.min(15000, Math.floor(effectiveStaleMs / 3)));
   const timer = setInterval(() => {
     const current = activeLockReleases.get(token);
@@ -156,7 +173,7 @@ function createLockHeartbeat(lockPath, token, effectiveStaleMs) {
       clearInterval(timer);
       return;
     }
-    if (!refreshOwnedLockActivitySafe(lockPath, token)) {
+    if (!refreshOwnedLockActivitySafe(lockPath, token, expectedIdentity)) {
       // Lock directory reclaimed by another process, compromised, or removed — stop heartbeat safely.
       clearInterval(timer);
       activeLockReleases.delete(token);
@@ -168,20 +185,31 @@ function createLockHeartbeat(lockPath, token, effectiveStaleMs) {
   return timer;
 }
 
-function cleanupOwnedLockDir(lockPath, token) {
+function cleanupOwnedLockDir(lockPath, token, expectedIdentity = null) {
   try {
-    const st = lstatSafeNoFollow(lockPath);
+    const st = lstatSafeNoFollow(lockPath, fs, { bigint: true });
     if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
-    const diskToken = readLockOwnerTokenSafe(lockPath);
-    if (diskToken !== token) {
-      // Strict equality required: if diskToken is null (another process just mkdirSync'd before writing
-      // owner.json) or belongs to another holder, NEVER delete the directory.
+    if (expectedIdentity && expectedIdentity.dir && !matchesRecordedIdentity(expectedIdentity.dir, st)) {
+      return;
+    }
+    const ownerRec = readLockOwnerRecordSafe(lockPath);
+    if (!ownerRec || ownerRec.token !== token) {
+      // Strict equality required: if owner record is missing (another process just mkdirSync'd before
+      // writing owner.json) or belongs to another holder, NEVER delete the directory.
+      return;
+    }
+    if (expectedIdentity && expectedIdentity.owner && !matchesRecordedIdentity(expectedIdentity.owner, ownerRec.stat)) {
       return;
     }
     const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
     try {
-      const ownerStat = lstatSafeNoFollow(ownerFile);
-      if (ownerStat && !ownerStat.isSymbolicLink() && ownerStat.isFile()) {
+      const ownerStat = lstatSafeNoFollow(ownerFile, fs, { bigint: true });
+      if (
+        ownerStat &&
+        !ownerStat.isSymbolicLink() &&
+        ownerStat.isFile() &&
+        (!expectedIdentity || !expectedIdentity.owner || matchesRecordedIdentity(expectedIdentity.owner, ownerStat))
+      ) {
         fs.unlinkSync(ownerFile);
       }
     } catch (_unlinkErr) {}
@@ -274,11 +302,18 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
     }
 
     const token = crypto.randomBytes(12).toString('hex');
+    const dirIdentity = extractStatIdentity(lstatSafeNoFollow(lockPath, fs, { bigint: true }));
     const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
     try {
       fs.writeFileSync(
         ownerFile,
-        JSON.stringify({ pid: process.pid, token, acquiredAt: Date.now() }),
+        JSON.stringify({
+          pid: process.pid,
+          token,
+          acquiredAt: Date.now(),
+          dirDev: dirIdentity && dirIdentity.dev !== null ? dirIdentity.dev.toString() : null,
+          dirIno: dirIdentity && dirIdentity.ino !== null ? dirIdentity.ino.toString() : null,
+        }),
         { encoding: 'utf8', mode: 0o600, flag: 'wx' }
       );
     } catch (ownerErr) {
@@ -287,14 +322,16 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
       } catch (_rmErr) {}
       throw ownerErr;
     }
+    const ownerIdentity = extractStatIdentity(lstatSafeNoFollow(ownerFile, fs, { bigint: true }));
+    const expectedIdentity = { dir: dirIdentity, owner: ownerIdentity };
 
-    const timer = createLockHeartbeat(lockPath, token, effectiveStaleMs);
+    const timer = createLockHeartbeat(lockPath, token, effectiveStaleMs, expectedIdentity);
     ensureExitCleanupHook();
     activeLockReleases.set(token, {
       lockPath,
       release() {
         clearInterval(timer);
-        cleanupOwnedLockDir(lockPath, token);
+        cleanupOwnedLockDir(lockPath, token, expectedIdentity);
       },
     });
     return { ok: true, token };

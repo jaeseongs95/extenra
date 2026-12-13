@@ -1481,13 +1481,13 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
         fs.renameSync(src, dst);
         if (String(dst).includes('secrets-vault.json')) justRenamedVault = true;
       },
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (failNextLstatAfterRename && justRenamedVault && String(p).endsWith('secrets-vault.json')) {
           justRenamedVault = false;
           failNextLstatAfterRename = false;
           throw new Error('EIO');
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     const vaultPath = path.join(root, 'secrets-vault.json');
@@ -1531,11 +1531,11 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
       },
       fsImpl: {
         ...fs,
-        lstatSync(p) {
+        lstatSync(p, opts) {
           if (String(p).endsWith('secrets-partial.json') && fs.existsSync(p)) {
             return { isSymbolicLink: () => false, isFile: () => true, size: 10, mtimeMs: Number.NaN, ctimeMs: Number.NaN, ino: undefined };
           }
-          return fs.lstatSync(p);
+          return fs.lstatSync(p, opts);
         },
       },
     });
@@ -1550,11 +1550,11 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
       },
       fsImpl: {
         ...fs,
-        lstatSync(p) {
+        lstatSync(p, opts) {
           if (String(p).endsWith('secrets-sym.json')) {
             return { isSymbolicLink: () => true, isFile: () => false };
           }
-          return fs.lstatSync(p);
+          return fs.lstatSync(p, opts);
         },
       },
     });

@@ -111,19 +111,79 @@ function hasTrailingDotOrSpaceSegment(rawPath) {
 }
 
 /**
+ * Converts a numeric or BigInt stat field into a 64-bit BigInt value, or returns `null` if absent.
+ *
+ * @param {unknown} value
+ * @returns {bigint | null}
+ */
+function toBigIntStatField(value) {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return BigInt(Math.trunc(value));
+  return null;
+}
+
+/**
+ * Returns `true` when a `Stats` or `BigIntStats` record reports more than one hard link (`nlink > 1`).
+ *
+ * @param {Record<string, unknown> | null | undefined} st
+ * @returns {boolean}
+ */
+function statNlinkExceedsOne(st) {
+  if (!st) return false;
+  if (typeof st.nlink === 'bigint') return st.nlink > 1n;
+  return typeof st.nlink === 'number' && st.nlink > 1;
+}
+
+/**
+ * Returns `true` when a `Stats` or `BigIntStats` record reports a byte size exceeding `limit`.
+ *
+ * @param {Record<string, unknown> | null | undefined} st
+ * @param {number} limit
+ * @returns {boolean}
+ */
+function statSizeExceedsLimit(st, limit) {
+  if (!st) return false;
+  if (typeof st.size === 'bigint') return st.size > BigInt(limit);
+  return typeof st.size === 'number' && st.size > limit;
+}
+
+/**
+ * Compares pre-open `lstat` and opened `fstat` 64-bit `(dev, ino)` identity without float64 truncation.
+ *
+ * @param {Record<string, unknown> | null | undefined} preStat
+ * @param {Record<string, unknown> | null | undefined} openStat
+ * @returns {boolean}
+ */
+function hasSameFileIdentity(preStat, openStat) {
+  if (!preStat || !openStat) return false;
+  const preDev = toBigIntStatField(preStat.dev);
+  const openDev = toBigIntStatField(openStat.dev);
+  if (preDev !== null && openDev !== null && preDev !== openDev) {
+    return false;
+  }
+  const preIno = toBigIntStatField(preStat.ino);
+  const openIno = toBigIntStatField(openStat.ino);
+  if (preIno !== null && openIno !== null && (preIno !== 0n || openIno !== 0n) && preIno !== openIno) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Performs `lstatSync` without following symlinks after validating platform path safety.
  * Returns `null` on `ENOENT`.
  *
  * @param {string} targetPath
  * @param {typeof fs} [fsImpl=fs]
- * @returns {Record<string, unknown> | null}
+ * @param {{ bigint?: boolean } | null} [options=null]
+ * @returns {fs.Stats | fs.BigIntStats | null}
  */
-function lstatSafeNoFollow(targetPath, fsImpl = fs) {
+function lstatSafeNoFollow(targetPath, fsImpl = fs, options = null) {
   if (isUnsafePlatformPath(targetPath)) {
     throw new Error('ERR_UNSAFE_PLATFORM_PATH');
   }
   try {
-    return fsImpl.lstatSync(targetPath);
+    return options && options.bigint === true ? fsImpl.lstatSync(targetPath, { bigint: true }) : fsImpl.lstatSync(targetPath);
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
     throw err;
@@ -182,14 +242,15 @@ function hasUnsafeAncestorDirectory(targetPath, { fsImpl = fs, platform = proces
  *
  * @param {string} targetPath
  * @param {typeof fs.promises} [fsPromises=fs.promises]
- * @returns {Promise<Record<string, unknown> | null>}
+ * @param {{ bigint?: boolean } | null} [options=null]
+ * @returns {Promise<fs.Stats | fs.BigIntStats | null>}
  */
-async function lstatSafeNoFollowAsync(targetPath, fsPromises = fs.promises) {
+async function lstatSafeNoFollowAsync(targetPath, fsPromises = fs.promises, options = null) {
   if (isUnsafePlatformPath(targetPath)) {
     throw new Error('ERR_UNSAFE_PLATFORM_PATH');
   }
   try {
-    return await fsPromises.lstat(targetPath);
+    return options && options.bigint === true ? await fsPromises.lstat(targetPath, { bigint: true }) : await fsPromises.lstat(targetPath);
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
     throw err;
@@ -239,7 +300,7 @@ function classifyPreStatFailure(preStat) {
   if (typeof preStat.isFile === 'function' && !preStat.isFile()) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR);
   }
-  if (typeof preStat.nlink === 'number' && preStat.nlink > 1) {
+  if (statNlinkExceedsOne(preStat)) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.HARDLINK);
   }
   return null;
@@ -250,19 +311,13 @@ function classifyOpenedStatFailure(preStat, st, limit) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
   }
   if (!st.isFile()) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR);
-  if (typeof st.nlink === 'number' && st.nlink > 1) {
+  if (statNlinkExceedsOne(st)) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.HARDLINK);
   }
-  if (
-    typeof preStat.ino === 'number' &&
-    preStat.ino !== 0 &&
-    typeof st.ino === 'number' &&
-    st.ino !== 0 &&
-    preStat.ino !== st.ino
-  ) {
+  if (!hasSameFileIdentity(preStat, st)) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
   }
-  if (st.size > limit) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.TOO_LARGE);
+  if (statSizeExceedsLimit(st, limit)) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.TOO_LARGE);
   return null;
 }
 
@@ -297,7 +352,7 @@ function readFileBoundedNoFollowSync(
     if (hasUnsafeAncestorDirectory(filePath, { fsImpl, platform })) {
       return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
     }
-    preStat = lstatSafeNoFollow(filePath, fsImpl);
+    preStat = lstatSafeNoFollow(filePath, fsImpl, { bigint: true });
   } catch (err) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.STAT_FAILED, err);
   }
@@ -308,7 +363,7 @@ function readFileBoundedNoFollowSync(
   try {
     const readFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NOFOLLOW || 0);
     fd = fsImpl.openSync(filePath, readFlags);
-    const st = fsImpl.fstatSync(fd);
+    const st = fsImpl.fstatSync(fd, { bigint: true });
     const openFailure = classifyOpenedStatFailure(preStat, st, limit);
     if (openFailure) return openFailure;
     if (headOnly) return { ok: true, kind: null, buffer: null, text: null, stat: st };
@@ -349,7 +404,7 @@ async function readFileBoundedNoFollowAsync(
   let preStat = null;
   try {
     if (await hasUnsafeAncestorDirectoryAsync(filePath, { fsPromises, platform })) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
-    preStat = await lstatSafeNoFollowAsync(filePath, fsPromises);
+    preStat = await lstatSafeNoFollowAsync(filePath, fsPromises, { bigint: true });
   } catch (err) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.STAT_FAILED, err);
   }
@@ -360,7 +415,7 @@ async function readFileBoundedNoFollowAsync(
   try {
     const readFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NOFOLLOW || 0);
     fh = await fsPromises.open(filePath, readFlags);
-    const st = await fh.stat();
+    const st = await fh.stat({ bigint: true });
     const openFailure = classifyOpenedStatFailure(preStat, st, limit);
     if (openFailure) return openFailure;
     if (headOnly) return { ok: true, kind: null, buffer: null, text: null, stat: st };
@@ -570,6 +625,10 @@ function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
 module.exports = {
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
+  toBigIntStatField,
+  statNlinkExceedsOne,
+  statSizeExceedsLimit,
+  hasSameFileIdentity,
   lstatSafeNoFollow,
   lstatSafeNoFollowAsync,
   hasUnsafeAncestorDirectory,

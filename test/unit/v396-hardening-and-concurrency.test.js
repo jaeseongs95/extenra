@@ -185,6 +185,7 @@ test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional
     'function run(R = Reflect) { const { apply } = R; apply(fn, null, []); }',
     'const arrow = (R = Reflect) => { const { get } = R; get(obj, "eval"); };',
     'function runStr(k = "eval") { globalThis[k]("1"); }',
+    'let k = "eval"; k = dynamicVal(); globalThis[k]();',
   ];
   for (const code of dangerousVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
@@ -192,7 +193,7 @@ test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional
 
   const benignVectors = [
     'let mode = "eval"; mode = "safeName"; if (a === "eval") { log(mode); }',
-    'let k = "eval"; k = dynamicVal(); globalThis[k]();',
+    'let k = "eval"; k = dynamicVal(); handlers[k]();',
     'let k = "eval"; k = "safeName"; el.setAttribute("data-mode", k);',
     'function localOnly() { let inner = "eval"; inner = "safeName"; el.setAttribute("data-mode", inner); }',
     'function localUninit() { let inner; inner = "eval"; inner = "safeName"; el.setAttribute("data-mode", inner); }',

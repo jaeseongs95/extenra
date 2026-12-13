@@ -18,7 +18,25 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
 const { HOST_VERSION } = require('../shared/constants');
-const { TRUST_LEVELS, HOST_SURFACES, PLACEMENT_ZONES, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const {
+  TRUST_LEVELS,
+  HOST_SURFACES,
+  PLACEMENT_ZONES,
+  CORE_ERROR_CODES,
+  SHADOW_MODES,
+  STYLE_SCOPES,
+  OVERLAY_KINDS,
+  SECRETS_PERSISTENCE_MODES,
+} = require('../../core/domain-enums');
+const {
+  _WeakSet,
+  _WeakSetAdd,
+  _WeakSetHas,
+  _SetSize,
+  _Error,
+  captureSafeTimers,
+  createSafeAbortController,
+} = require('./primordials');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -286,12 +304,12 @@ dialog[data-addon-host-modal-dialog="1"]::backdrop {
   -webkit-backdrop-filter: blur(4px);
 }
 `;
-const modalBackdropDocs = typeof WeakSet === 'function' ? new WeakSet() : null;
+const modalBackdropDocs = typeof _WeakSet === 'function' ? new _WeakSet() : null;
 
 function ensureModalBackdropStyle(doc) {
   if (!doc || typeof doc.createElement !== 'function') return;
   try {
-    if (modalBackdropDocs && modalBackdropDocs.has(doc)) return;
+    if (modalBackdropDocs && _WeakSetHas(modalBackdropDocs, doc)) return;
     const targetParent = doc.head || doc.documentElement || doc.body;
     const existing =
       (targetParent && typeof targetParent.querySelector === 'function'
@@ -299,7 +317,7 @@ function ensureModalBackdropStyle(doc) {
         : null) ||
       (typeof doc.querySelector === 'function' ? doc.querySelector(`[${MODAL_BACKDROP_STYLE_ATTR}="1"]`) : null);
     if (existing) {
-      if (modalBackdropDocs) modalBackdropDocs.add(doc);
+      if (modalBackdropDocs) _WeakSetAdd(modalBackdropDocs, doc);
       return;
     }
     if (!targetParent || typeof targetParent.appendChild !== 'function') return;
@@ -307,7 +325,7 @@ function ensureModalBackdropStyle(doc) {
     styleEl.setAttribute(MODAL_BACKDROP_STYLE_ATTR, '1');
     styleEl.textContent = MODAL_BACKDROP_CSS;
     targetParent.appendChild(styleEl);
-    if (modalBackdropDocs) modalBackdropDocs.add(doc);
+    if (modalBackdropDocs) _WeakSetAdd(modalBackdropDocs, doc);
   } catch (_e) {}
 }
 
@@ -386,6 +404,7 @@ function createAddonContextV3({
   disposeSelf,
   runSafe,
   addManagedListener,
+  safeTimers,
 }) {
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
@@ -452,11 +471,13 @@ function createAddonContextV3({
       typeof hostBridge.secretsGet === 'function'
   );
   const getSecretsPersistenceMode = () => {
-    if (!hasSecretsCapability) return 'none';
+    if (!hasSecretsCapability) return SECRETS_PERSISTENCE_MODES.NONE;
     if (surface === HOST_SURFACES.REMOTE_WEB) {
-      return isRemoteHostBridgeConnected() ? 'remote-bridge' : 'session-memory';
+      return isRemoteHostBridgeConnected()
+        ? SECRETS_PERSISTENCE_MODES.REMOTE_BRIDGE
+        : SECRETS_PERSISTENCE_MODES.SESSION_MEMORY;
     }
-    return 'os-encrypted';
+    return SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED;
   };
   const hasDocumentTransform = !!(
     effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
@@ -468,29 +489,28 @@ function createAddonContextV3({
       (_ArrayIsArray(uiSlots) && uiSlots.length > 0)
   );
 
-  // Lifecycle AbortController
-  const abortController = typeof AbortController === 'function' ? new AbortController() : null;
-  if (abortController) {
-    addDisposer(() => {
-      try {
-        abortController.abort();
-      } catch (_e) {}
-    });
-  }
+  // Lifecycle AbortController (backed by boot-captured primordials)
+  const abortController = createSafeAbortController();
+  addDisposer(() => {
+    try {
+      abortController.abort();
+    } catch (_e) {}
+  });
 
+  const timers = safeTimers || captureSafeTimers(win);
   const browserIo = createBrowserIo(doc, win, { hostBridge, assertActive });
   const activeTimeouts = new _Set();
   const activeIntervals = new _Set();
   addDisposer(() => {
     _SetForEach(activeTimeouts, (tid) => {
       try {
-        clearTimeout(tid);
+        if (timers.clearTimeout) timers.clearTimeout(tid);
       } catch (_e) {}
     });
     _SetClear(activeTimeouts);
     _SetForEach(activeIntervals, (iid) => {
       try {
-        clearInterval(iid);
+        if (timers.clearInterval) timers.clearInterval(iid);
       } catch (_e) {}
     });
     _SetClear(activeIntervals);
@@ -513,7 +533,7 @@ function createAddonContextV3({
 
   function openPositionedOverlay(kind, opts = {}) {
     assertActive();
-    const isModal = kind === 'modal';
+    const isModal = kind === OVERLAY_KINDS.MODAL;
     const prevFocus = doc && doc.activeElement ? doc.activeElement : null;
     const el = doc.createElement(isModal ? 'dialog' : 'div');
     if (isModal) {
@@ -541,7 +561,7 @@ function createAddonContextV3({
       el.style.background = 'transparent';
       el.style.overflow = 'hidden';
       el.style.boxSizing = 'border-box';
-      el.style.zIndex = String(2147483200 + activeOverlays.size + 1);
+      el.style.zIndex = _String(2147483200 + _SetSize(activeOverlays) + 1);
     }
 
     const shadowHost = isModal ? doc.createElement('div') : el;
@@ -556,7 +576,7 @@ function createAddonContextV3({
       }
       el.appendChild(shadowHost);
     }
-    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow({ mode: 'open' }) : shadowHost;
+    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow({ mode: SHADOW_MODES.OPEN }) : shadowHost;
 
     let closed = false;
     let modalEntry = null;
@@ -704,7 +724,7 @@ function createAddonContextV3({
       });
     }
 
-    if (kind === 'popup') {
+    if (kind === OVERLAY_KINDS.POPUP) {
       parentModalEntry = findActiveModalHostForPopup(doc, pluginId);
     }
     const parent = (parentModalEntry && parentModalEntry.el) || doc.body || doc.documentElement;
@@ -734,9 +754,9 @@ function createAddonContextV3({
     }
 
     let defaultZone = PLACEMENT_ZONES.ANCHOR;
-    if (kind === 'panel') {
+    if (kind === OVERLAY_KINDS.PANEL) {
       defaultZone = PLACEMENT_ZONES.DRAWER;
-    } else if (kind === 'modal') {
+    } else if (kind === OVERLAY_KINDS.MODAL) {
       defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
     }
     const placementSpec = {
@@ -837,13 +857,13 @@ function createAddonContextV3({
 
   function createStyleElementSafe(cssText) {
     assertActive();
-    const check = validateSafeCssText(cssText, { scope: 'owner' });
+    const check = validateSafeCssText(cssText, { scope: STYLE_SCOPES.OWNER });
     if (!check.ok) {
-      throw new Error(check.reason || 'ERR_UNSAFE_CSS_CONSTRUCT');
+      throw new _Error(check.reason || 'ERR_UNSAFE_CSS_CONSTRUCT');
     }
     const styleEl = doc.createElement('style');
     styleEl.setAttribute('data-addon-host-owner', pluginId);
-    styleEl.textContent = String(cssText);
+    styleEl.textContent = _String(cssText);
     return styleEl;
   }
 
@@ -1044,13 +1064,13 @@ function createAddonContextV3({
 
     // Tier 2: Host-Positioned Overlays + Typed Declarative Schema
     openPopup(opts) {
-      return openPositionedOverlay('popup', opts);
+      return openPositionedOverlay(OVERLAY_KINDS.POPUP, opts);
     },
     openModal(opts) {
-      return openPositionedOverlay('modal', opts);
+      return openPositionedOverlay(OVERLAY_KINDS.MODAL, opts);
     },
     openPanel(opts) {
-      return openPositionedOverlay('panel', opts);
+      return openPositionedOverlay(OVERLAY_KINDS.PANEL, opts);
     },
 
     // Tier 3: Controlled Escape Hatch
@@ -1224,30 +1244,34 @@ function createAddonContextV3({
     },
     setTimeout(fn, delayMs) {
       assertActive();
-      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
-      const id = setTimeout(() => {
-        _SetDelete(activeTimeouts, id);
-        runSafe(fn);
-      }, delayMs);
+      if (typeof fn !== 'function') throw new _Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = timers.setTimeout
+        ? timers.setTimeout(() => {
+            _SetDelete(activeTimeouts, id);
+            runSafe(fn);
+          }, delayMs)
+        : null;
       _SetAdd(activeTimeouts, id);
       return id;
     },
     clearTimeout(id) {
       _SetDelete(activeTimeouts, id);
-      clearTimeout(id);
+      if (timers.clearTimeout) timers.clearTimeout(id);
     },
     setInterval(fn, intervalMs) {
       assertActive();
-      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
-      const id = setInterval(() => {
-        runSafe(fn);
-      }, intervalMs);
+      if (typeof fn !== 'function') throw new _Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = timers.setInterval
+        ? timers.setInterval(() => {
+            runSafe(fn);
+          }, intervalMs)
+        : null;
       _SetAdd(activeIntervals, id);
       return id;
     },
     clearInterval(id) {
       _SetDelete(activeIntervals, id);
-      clearInterval(id);
+      if (timers.clearInterval) timers.clearInterval(id);
     },
     createDisposableStore() {
       assertActive();
@@ -1350,8 +1374,8 @@ function createAddonContextV3({
         });
       }
       return makeResolvedPromise(
-        _ObjectFreeze(
-          shadowThenableOnResolvedValue({
+        freezeUpdateResult(
+          {
             ok: true,
             supported: false,
             pluginId,
@@ -1359,14 +1383,15 @@ function createAddonContextV3({
             latestVersion: pluginVersion,
             updateAvailable: false,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
-            host: _ObjectFreeze({
+            host: {
               currentVersion: effectiveHostVersion,
               latestVersion: effectiveHostVersion,
               updateAvailable: false,
               restartRequired: false,
               stagedVersion: null,
-            }),
-          })
+            },
+          },
+          'ERR_UPDATE_DESKTOP_ONLY'
         )
       );
     },

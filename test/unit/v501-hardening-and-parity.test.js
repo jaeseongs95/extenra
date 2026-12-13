@@ -1172,10 +1172,12 @@ test('TC-V501-09: fs-lock-atomic, fs-safety, build-remote, host-admin-service, a
     fs.writeFileSync(sampleFile, 'hello-world', 'utf8');
     const headSync = readFileBoundedNoFollowSync(sampleFile, { maxBytes: 1024, headOnly: true });
     assert.equal(headSync.ok, true);
-    assert.equal(headSync.stat.size, 11);
+    assert.equal(headSync.stat.size, 11n);
+    assert.equal(typeof headSync.stat.ino, 'bigint');
     const headAsync = await readFileBoundedNoFollowAsync(sampleFile, { maxBytes: 1024, headOnly: true });
     assert.equal(headAsync.ok, true);
-    assert.equal(headAsync.stat.size, 11);
+    assert.equal(headAsync.stat.size, 11n);
+    assert.equal(typeof headAsync.stat.ino, 'bigint');
     const eloopFs = {
       ...fs,
       openSync() {

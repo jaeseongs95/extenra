@@ -107,24 +107,24 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
     // Synthetic fsImpl faults: lstat EACCES, symlink target, realpath error, realpath escape
     const errStatFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (path.resolve(p) === path.resolve(validFile)) {
           const e = new Error('EACCES');
           e.code = 'EACCES';
           throw e;
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: validFile }, 4096, { fsImpl: errStatFs }).reason, 'ERR_CONFIG_STAT_FAILED');
 
     const symlinkFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (path.resolve(p) === path.resolve(validFile)) {
           return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, size: 10 };
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: validFile }, 4096, { fsImpl: symlinkFs }).reason, 'ERR_CONFIG_SYMLINK_FORBIDDEN');

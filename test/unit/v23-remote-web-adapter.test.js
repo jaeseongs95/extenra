@@ -746,8 +746,8 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
   }
 });
 
-test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-char URL & extra attr), F4 (re-boot after dispose)', async () => {
-  // F3: control-char URL obfuscation & invalid extraNoTranslateAttributes
+test('TC-RW-010: Regressions (check:remote mode mismatch, control-char URL & extra attr, re-boot after dispose)', async () => {
+  // control-char URL obfuscation & invalid extraNoTranslateAttributes
   const { doc: guardDoc } = makeMockDom('https://antigravity.google.com/workspace');
   assert.throws(
     () => createElementSafe(guardDoc, 'a', { href: '\u0000javascript:alert(1)' }),
@@ -770,7 +770,7 @@ test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-
   assert.equal(hostEl.getAttribute('x"y'), null);
   assert.equal(hostEl.getAttribute('123-invalid'), null);
 
-  // F2: --no-addons --check skips drift comparison when on-disk manifest is packed mode, but still detects host-only drift
+  // --no-addons --check skips drift comparison when on-disk manifest is packed mode, but still detects host-only drift
   const tmpOutDir = makeTmpDir('agy-v23-f2-check-');
   try {
     const buildRemoteScript = path.join(REPO_ROOT, 'scripts', 'build-remote.js');
@@ -801,7 +801,7 @@ test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-
     fs.rmSync(tmpOutDir, { recursive: true, force: true });
   }
 
-  // F4: Re-booting after controller.dispose() against the same singleton kernel succeeds & swaps active bridge
+  // Re-booting after controller.dispose() against the same singleton kernel succeeds & swaps active bridge
   const { doc, win } = makeMockDom('https://antigravity.google.com/workspace');
   const sharedKernel = createRendererKernel(doc, win);
   function makeMemStore() {
@@ -860,7 +860,7 @@ test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-
   boot2.controller.dispose();
 });
 
-test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json paths, preserves explicit null, and filters F7 extraNoTranslateAttributes', async () => {
+test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json paths, preserves explicit null, and filters unsafe extraNoTranslateAttributes', async () => {
   const tmpHome = makeTmpDir('agy-v24-cli-default-paths-');
   const tmpOutDir = makeTmpDir('agy-v24-cli-out-');
   try {
@@ -949,7 +949,7 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
     assert.equal(nullRes.buildManifest.addonCount, 0);
     assert.equal(nullRes.buildManifest.rejectedCount, 2);
 
-    // 3. F7: bootRemoteWebHost filters unsafe profile.extraNoTranslateAttributes BEFORE kernel.boot
+    // bootRemoteWebHost filters unsafe profile.extraNoTranslateAttributes BEFORE kernel.boot
     const { doc, win } = makeMockDom('https://antigravity.google.com/workspace');
     const kernel = createRendererKernel(doc, win);
     let mountedHostEl = null;
@@ -965,13 +965,13 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
         {
           pluginMeta: {
             pluginId: 'f7-slot-addon',
-            displayName: 'F7 Slot',
+            displayName: 'Extra Attr Slot',
             version: '1.0.0',
             trustLevel: 'restricted',
             uiSlots: [{ slot: 'status-bar', slotId: 'f7.bar', anchor: 'status-bar', shadow: false }],
           },
           run(handle) {
-            const modal = handle.ui.openModal({ title: 'F7', tree: { type: 'text', text: 'ok' } });
+            const modal = handle.ui.openModal({ title: 'Attr Test', tree: { type: 'text', text: 'ok' } });
             mountedHostEl = modal && modal.element ? modal.element : doc.body.children[doc.body.children.length - 1];
           },
         },

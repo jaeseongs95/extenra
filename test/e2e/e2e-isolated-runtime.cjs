@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * True Zero-node_modules Isolated Electron 45.4.1 E2E Harness (F4 / Rev 5).
+ * True Zero-node_modules Isolated Electron 45.4.1 E2E Harness.
  *
  * Copies ONLY `dist/runtime/` and a generated thin `addon-host-loader.js` shim into
  * an isolated `os.tmpdir()` directory with ZERO `node_modules` anywhere in its ancestor path,

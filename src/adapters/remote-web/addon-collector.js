@@ -17,14 +17,13 @@
  * - Zero machine-local absolute paths leaked into packed addon metadata.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { assertValidHostProfile } = require('../../core/host-profile-port');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { TRUST_LEVELS, CAPABILITIES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { createNodeFileSystemPort } = require('../node-fs-port');
-const { isPluginEnabledInConfig } = require('../electron/config-reader');
-const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
+const { isPluginEnabledInConfig } = require('../config-reader');
+const { loadRawManifestsFromDir } = require('../manifest-loader');
 const { loadTrustPolicyFile, readVerifiedRendererScript } = require('../../runtime/main/trust-verifier');
 const { readSettingsFileSnapshot } = require('../../runtime/main/settings-bridge');
 const {
@@ -198,9 +197,11 @@ function collectRemoteWebAddons({
     typeof isEnabled === 'function'
       ? isEnabled
       : (pluginId) => {
-          if (!effectiveConfigPath || !fs.existsSync(effectiveConfigPath)) {
+          if (!effectiveConfigPath) {
             return true;
           }
+          // Delegate directly to readFileBoundedNoFollowSync-backed config reader (never fs.existsSync)
+          // so dangling symlinks / NTFS junctions fail closed instead of defaulting to enabled.
           return isPluginEnabledInConfig(effectiveConfigPath, pluginId);
         };
 

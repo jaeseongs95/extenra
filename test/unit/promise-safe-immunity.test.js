@@ -50,7 +50,7 @@ function poisonVmPromises(ctx) {
   );
 }
 
-test('TC-D0013-01: promise-safe.js resists full Promise.prototype / species / Object.prototype.then pollution across native promises, frozen promises, and custom thenables', async () => {
+test('TC-PROMISE-SAFE-01: promise-safe.js resists full Promise.prototype / species / Object.prototype.then pollution across native promises, frozen promises, and custom thenables', async () => {
   const { ctx, exports: ps } = loadModuleInFreshVm(PROMISE_SAFE_PATH);
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);
@@ -155,7 +155,7 @@ test('TC-D0013-01: promise-safe.js resists full Promise.prototype / species / Ob
   }
 });
 
-test('TC-D0013-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsTab, pushPluginSettings, config/settings bridge) and event-bus.js stay immune under poisoned Promise.prototype', async () => {
+test('TC-PROMISE-SAFE-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsTab, pushPluginSettings, config/settings bridge) and event-bus.js stay immune under poisoned Promise.prototype', async () => {
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);
   process.on('unhandledRejection', onUnhandled);
@@ -294,7 +294,7 @@ test('TC-D0013-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsT
   }
 });
 
-test('TC-D0013-03: direct src/runtime/renderer/promise-safe.js and kernel.js coverage for runStagedPlugin, hardenPromise, and finally/thenable edges', async () => {
+test('TC-PROMISE-SAFE-03: direct src/runtime/renderer/promise-safe.js and kernel.js coverage for runStagedPlugin, hardenPromise, and finally/thenable edges', async () => {
   const ps = require('../../src/runtime/renderer/promise-safe');
   const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 
@@ -398,7 +398,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
   const onUnhandled = (e) => unhandled.push(e);
   process.on('unhandledRejection', onUnhandled);
   try {
-    // 1. F1-a: makeResolvedPromise / settleWithHandler / secrets.set / safeResolveAndThen resist Promise.prototype.then hijack
+    // 1. makeResolvedPromise / settleWithHandler / secrets.set / safeResolveAndThen resist Promise.prototype.then hijack
     const { ctx: f1aCtx, exports: ps } = loadModuleInFreshVm(PROMISE_SAFE_PATH);
     let hijackCount = 0;
     f1aCtx.__recordHijack = () => {
@@ -428,7 +428,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
     await assert.rejects(() => ps.makeResolvedPromise(f1aCtx.__mkNativeRej('RAW_REJ')), /RAW_REJ/);
     assert.equal(hijackCount, 0, 'Promise.prototype.then MUST NEVER be invoked by makeResolvedPromise/settleWithHandler/safeThen');
 
-    // 2. F1-b + F1-c + F1-d on the BUILT dist/runtime/renderer/kernel-bundle.cjs + real renderer-injector Phase 1/2 flow
+    // 2. Built dist/runtime/renderer/kernel-bundle.cjs + real renderer-injector Phase 1/2 flow
     const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
     const { createHostOriginResolver } = require('../../src/runtime/main/host-origin-resolver');
     const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
@@ -436,7 +436,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
     const os = require('node:os');
 
     const kernelBundleSrc = fs.readFileSync(KERNEL_BUNDLE_PATH, 'utf8');
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-SEC-REG-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-promise-safe-'));
     try {
       const mountedNodes = [];
       const makeNode = (tag) => {
@@ -554,7 +554,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
         'utf8'
       );
 
-      // Plugin 2 (F1-b): returns a rejecting Promise subclass while Promise.prototype[Symbol.toStringTag] is spoofed -> MUST FAIL & clean up DOM
+      // Plugin 2: returns a rejecting Promise subclass while Promise.prototype[Symbol.toStringTag] is spoofed -> MUST FAIL & clean up DOM
       const p2Path = path.join(tmpDir, 'p2-subclass-fail.js');
       fs.writeFileSync(
         p2Path,
@@ -569,7 +569,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
         'utf8'
       );
 
-      // Plugin 3 (F1-c): returns a custom thenable resolving to a rejecting native Promise -> MUST FAIL & clean up DOM with 0 unhandled rejection
+      // Plugin 3: returns a custom thenable resolving to a rejecting native Promise -> MUST FAIL & clean up DOM with 0 unhandled rejection
       const p3Path = path.join(tmpDir, 'p3-thenable-nested-rej.js');
       fs.writeFileSync(
         p3Path,
@@ -587,7 +587,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
         'utf8'
       );
 
-      // Plugin 4 (F1-d + F1-a): normal sync trusted plugin staged AFTER Object.prototype.then was poisoned; also tests ctx.secrets.set & ctx.net.fetch & ctx.storage
+      // Plugin 4: normal sync trusted plugin staged AFTER Object.prototype.then was poisoned; also tests ctx.secrets.set & ctx.net.fetch & ctx.storage
       const p4Path = path.join(tmpDir, 'p4-sync-victim.js');
       fs.writeFileSync(
         p4Path,
@@ -661,14 +661,14 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
       await injector.scheduleSync(wc);
 
       assert.equal(lifecycleStates.get('p1-poison'), 'ACTIVE');
-      assert.equal(lifecycleStates.get('p2-subclass-fail'), 'FAILED', 'F1-b: rejecting Promise subclass must transition to FAILED');
-      assert.equal(lifecycleStates.get('p3-thenable-nested-rej'), 'FAILED', 'F1-c: custom thenable resolving to rejecting Promise must transition to FAILED');
-      assert.equal(lifecycleStates.get('p4-sync-victim'), 'ACTIVE', 'F1-d: normal sync plugin must stage & activate despite Object.prototype.then');
+      assert.equal(lifecycleStates.get('p2-subclass-fail'), 'FAILED', 'rejecting Promise subclass must transition to FAILED');
+      assert.equal(lifecycleStates.get('p3-thenable-nested-rej'), 'FAILED', 'custom thenable resolving to rejecting Promise must transition to FAILED');
+      assert.equal(lifecycleStates.get('p4-sync-victim'), 'ACTIVE', 'normal sync plugin must stage & activate despite Object.prototype.then');
       assert.equal(kCtx.__P4_RAN__, true);
       const leakedNodes = mountedNodes.filter((n) => n.getAttribute('data-leaked'));
-      assert.equal(leakedNodes.length, 0, 'Both F1-b and F1-c failing plugins must have zero leaked DOM nodes');
+      assert.equal(leakedNodes.length, 0, 'Both failing plugins must have zero leaked DOM nodes');
 
-      // Verify F1-a on built kernel's ctx.secrets.set, ctx.net.fetch, and ctx.storage under poisoned Promise.prototype.then & Object.prototype.then
+      // Verify built kernel's ctx.secrets.set, ctx.net.fetch, and ctx.storage under poisoned Promise.prototype.then & Object.prototype.then
       const secSetRes = await kCtx.__P4_CTX__.secrets.set('sampleKey', 'sample-val');
       assert.equal(secSetRes.ok, true);
       assert.equal(secSetRes.key, 'sampleKey');
@@ -677,7 +677,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
       await kCtx.__P4_CTX__.storage.set('objKey', { nested: 42 });
       const storedObj = await kCtx.__P4_CTX__.storage.get('objKey');
       assert.equal(storedObj.nested, 42);
-      assert.equal(bridgeHijackHits.length, 0, 'F1-a: secrets.set / net.fetch / storage MUST NOT trigger poisoned Promise.prototype.then');
+      assert.equal(bridgeHijackHits.length, 0, 'secrets.set / net.fetch / storage MUST NOT trigger poisoned Promise.prototype.then');
 
       await new Promise((r) => setTimeout(r, 30));
       assert.equal(unhandled.length, 0, 'Must produce zero unhandled rejections');
@@ -685,7 +685,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 
-    // 3. F1-d Remote Web bundle + host-settings-ui under poisoned Promise.resolve / Promise.prototype.then / Object.prototype.then
+    // 3. Remote Web bundle + host-settings-ui under poisoned Promise.resolve / Promise.prototype.then / Object.prototype.then
     const { buildRemoteRuntimeBundleSource } = require('../../scripts/build-remote');
     const remoteBundleSrc = buildRemoteRuntimeBundleSource({ packedAddons: [] });
     const makeRemoteNode = (tag) => {
@@ -775,7 +775,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
       ],
     });
     assert.equal(remoteBootRes.ok, true, `remote boot failed: ${remoteBootRes && remoteBootRes.reason}`);
-    assert.equal(p2MountedInRemote, true, 'F1-d: Remote Web subsequent sync plugin must mount despite Object.prototype.then & Promise.resolve pollution');
+    assert.equal(p2MountedInRemote, true, 'Remote Web subsequent sync plugin must mount despite Object.prototype.then & Promise.resolve pollution');
     const pingRes = await remoteBootRes.controller.bridge.port.ping();
     assert.equal(pingRes.ok, true);
     remoteBootRes.controller.dispose();

@@ -16,8 +16,8 @@
  *   to `onClick` and enforces `ev.isTrusted !== false`.
  */
 
-const { HOST_SURFACES, THEME_MODES } = require('../../core/domain-enums');
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const { HOST_SURFACES, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
+const { _Set, _SetAdd, _SetForEach, _StringStartsWith, _StringToLowerCase } = require('./primordials');
 
 const FALLBACK_BAR_CSS = `
 .ag-fallback-bar {
@@ -158,9 +158,18 @@ function createStatusItemRegistry(
     } catch (_e) {}
   }
 
+  function resolveStatusBarAriaLabel() {
+    const loc = themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en';
+    const isKo = typeof loc === 'string' && _StringStartsWith(_StringToLowerCase(loc), 'ko');
+    return isKo ? '애드온 상태 표시 항목' : 'Addon Status Items';
+  }
+
   function ensureFallbackBar() {
     if (fallbackBarEl && fallbackHostEl && fallbackHostEl.isConnected !== false) {
       syncFallbackThemeCss();
+      if (typeof fallbackBarEl.setAttribute === 'function') {
+        fallbackBarEl.setAttribute('aria-label', resolveStatusBarAriaLabel());
+      }
       return fallbackBarEl;
     }
     if (!doc || typeof doc.createElement !== 'function') return null;
@@ -173,7 +182,7 @@ function createStatusItemRegistry(
       fallbackHostEl.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
     if (typeof fallbackHostEl.attachShadow === 'function') {
-      const sr = fallbackHostEl.attachShadow({ mode: 'open' });
+      const sr = fallbackHostEl.attachShadow({ mode: SHADOW_MODES.OPEN });
       const styleEl = doc.createElement('style');
       fallbackStyleEl = styleEl;
       lastFallbackThemeMode = null;
@@ -183,7 +192,7 @@ function createStatusItemRegistry(
       fallbackBarEl = doc.createElement('div');
       fallbackBarEl.className = 'ag-fallback-bar';
       fallbackBarEl.setAttribute('role', 'toolbar');
-      fallbackBarEl.setAttribute('aria-label', 'Addon Status Items');
+      fallbackBarEl.setAttribute('aria-label', resolveStatusBarAriaLabel());
       sr.appendChild(fallbackBarEl);
     } else {
       fallbackStyleEl = null;
@@ -556,9 +565,9 @@ function createStatusItemRegistry(
   }
 
   function dispose() {
-    const pluginIds = new Set();
+    const pluginIds = new _Set();
     _MapForEach(itemsByKey, (rec) => {
-      if (rec && typeof rec.pluginId === 'string') pluginIds.add(rec.pluginId);
+      if (rec && typeof rec.pluginId === 'string') _SetAdd(pluginIds, rec.pluginId);
     });
     _SetForEach(pluginIds, (pluginId) => {
       disposePlugin(pluginId);

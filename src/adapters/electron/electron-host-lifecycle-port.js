@@ -33,7 +33,12 @@ const {
   launchHostWithReconcile,
 } = require('./update-reconciler');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
-const { lstatSafeNoFollow, readFileBoundedNoFollowSync } = require('../../runtime/main/fs-safety');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
+} = require('../fs-safety');
 const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 const DIST_RUNTIME_DIR = path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime');
@@ -93,15 +98,52 @@ function writeHostCliMetaIfAvailable(hostDataDir, cliEntryPath, paths = null, as
   }
 }
 
+const MAX_STAGE_FILE_BYTES = 16 * 1024 * 1024;
+
+function assertSafeDirPathNoFollow(dirPath, { mustExist = false } = {}) {
+  if (!dirPath || typeof dirPath !== 'string' || isUnsafePlatformPath(dirPath) || hasUnsafeAncestorDirectory(dirPath)) {
+    throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+  }
+  const st = lstatSafeNoFollow(dirPath);
+  if (!st) {
+    if (mustExist) throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+    return;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+  }
+}
+
+function copySingleFileNoFollow(srcFile, dstFile) {
+  const readRes = readFileBoundedNoFollowSync(srcFile, { maxBytes: MAX_STAGE_FILE_BYTES });
+  if (!readRes.ok || !readRes.buffer) {
+    throw new Error(`ERR_RUNTIME_STAGE_READ_${readRes.kind || 'FAILED'}`);
+  }
+  if (lstatSafeNoFollow(dstFile)) {
+    throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+  }
+  fs.writeFileSync(dstFile, readRes.buffer, { flag: 'wx' });
+}
+
 function copyDirRecursive(srcDir, dstDir) {
+  assertSafeDirPathNoFollow(srcDir, { mustExist: true });
+  assertSafeDirPathNoFollow(dstDir, { mustExist: false });
   fs.mkdirSync(dstDir, { recursive: true });
+  assertSafeDirPathNoFollow(dstDir, { mustExist: true });
   for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
     const s = path.join(srcDir, ent.name);
     const d = path.join(dstDir, ent.name);
-    if (ent.isDirectory()) {
+    if (isUnsafePlatformPath(s) || isUnsafePlatformPath(d)) {
+      throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+    }
+    const srcStat = lstatSafeNoFollow(s);
+    if (!srcStat || srcStat.isSymbolicLink()) {
+      throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+    }
+    if (srcStat.isDirectory()) {
       copyDirRecursive(s, d);
-    } else if (ent.isFile()) {
-      fs.copyFileSync(s, d);
+    } else if (srcStat.isFile()) {
+      copySingleFileNoFollow(s, d);
     }
   }
 }
@@ -372,6 +414,18 @@ function createElectronHostLifecyclePort({
       let runtimeEntryDir = buildInfo.distRuntimeDir;
 
       if (paths.RUNTIME_DIR) {
+        try {
+          assertSafeDirPathNoFollow(paths.RUNTIME_DIR, { mustExist: false });
+        } catch (stagePathErr) {
+          return {
+            ok: false,
+            status: ASAR_PATCH_STATUSES.FAILED,
+            phase: 'RUNTIME_STAGE_FAILED',
+            reason: 'ERR_RUNTIME_STAGE_FAILED',
+            error: stagePathErr && stagePathErr.message ? stagePathErr.message : String(stagePathErr),
+            loaderScriptPath: paths.LOADER_SCRIPT_PATH,
+          };
+        }
         stagedRuntimeDir = path.join(paths.RUNTIME_DIR, buildSha8);
         const existingCheck = verifyStagedRuntimeIntegrity(stagedRuntimeDir, buildSha8);
         if (!existingCheck.ok) {
@@ -379,7 +433,12 @@ function createElectronHostLifecyclePort({
           let displacedCorruptDir = null;
           try {
             copyDirRecursive(buildInfo.distRuntimeDir, tmpStage);
-            if (lstatSafeNoFollow(stagedRuntimeDir)) {
+            assertSafeDirPathNoFollow(paths.RUNTIME_DIR, { mustExist: true });
+            const existingStaged = lstatSafeNoFollow(stagedRuntimeDir);
+            if (existingStaged) {
+              if (existingStaged.isSymbolicLink()) {
+                throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+              }
               displacedCorruptDir = `${stagedRuntimeDir}.corrupt-${process.pid}-${Date.now()}`;
               fs.renameSync(stagedRuntimeDir, displacedCorruptDir);
             }

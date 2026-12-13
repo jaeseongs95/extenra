@@ -30,7 +30,7 @@ const {
 const { installAddonFromGitHub } = require('../../runtime/main/github-addon-installer');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('../../runtime/main/trusted-asset-verifier');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
-const { lstatSafeNoFollow } = require('../../runtime/main/fs-safety');
+const { lstatSafeNoFollow } = require('../fs-safety');
 
 function removeManifestEntryNoFollow(filePath) {
   const st = lstatSafeNoFollow(filePath);

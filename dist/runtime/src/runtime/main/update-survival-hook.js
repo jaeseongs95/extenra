@@ -1,4 +1,5 @@
 'use strict';
+const { DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 /**
  * Main-Process Layer-1 Fail-Open Update Survival Hook (Axis 3B — Option 3B-1).
@@ -181,7 +182,7 @@ function unlinkRegularFileSafe(filePath) {
  * @param {string} ackFilePath
  * @param {number} timeoutMs
  * @param {Function} [sleepFn]
- * @param {boolean | null} [isAbortedFn]
+ * @param {(() => boolean) | null} [isAbortedFn]
  * @returns {boolean}
  */
 function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, isAbortedFn = null) {
@@ -233,7 +234,7 @@ function createUpdateSurvivalHook({
   try {
     config = assertValidUpdateSurvivalConfig(updateSurvival);
   } catch (err) {
-    recordDiag('warn', 'UPDATE_SURVIVAL_CONFIG_REJECTED', err && err.message ? err.message : String(err));
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_CONFIG_REJECTED', err && err.message ? err.message : String(err));
     config = null;
   }
 
@@ -300,7 +301,7 @@ function createUpdateSurvivalHook({
     const resolved = resolveHandoffMeta();
     if (!resolved.ok) {
       lastHandoff = { ok: false, failOpen: true, reason: resolved.reason };
-      recordDiag('warn', 'UPDATE_SURVIVAL_FAIL_OPEN', resolved.reason);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_FAIL_OPEN', resolved.reason);
       return false;
     }
 
@@ -350,7 +351,7 @@ function createUpdateSurvivalHook({
         unlinkRegularFileSafe(ackFilePath);
         const reason = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
         lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
-        recordDiag('warn', 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
         return false;
       }
 
@@ -364,7 +365,7 @@ function createUpdateSurvivalHook({
         } catch (_killErr) {}
         unlinkRegularFileSafe(ackFilePath);
         lastHandoff = { ok: false, failOpen: true, reason: 'ERR_RECONCILE_ACK_TIMEOUT' };
-        recordDiag('warn', 'UPDATE_SURVIVAL_ACK_TIMEOUT_FAIL_OPEN', `timeoutMs=${config.ackTimeoutMs}`);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_ACK_TIMEOUT_FAIL_OPEN', `timeoutMs=${config.ackTimeoutMs}`);
         return false;
       }
 
@@ -376,13 +377,13 @@ function createUpdateSurvivalHook({
         reason: 'ACK_RECEIVED',
         helperPid: child && child.pid ? child.pid : null,
       };
-      recordDiag('info', 'UPDATE_SURVIVAL_HANDOFF_ARMED', `helperPid=${lastHandoff.helperPid || 'unknown'}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'UPDATE_SURVIVAL_HANDOFF_ARMED', `helperPid=${lastHandoff.helperPid || 'unknown'}`);
       return true;
     } catch (err) {
       unlinkRegularFileSafe(ackFilePath);
       const reason = err && err.message ? err.message : String(err);
       lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
-      recordDiag('warn', 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
       return false;
     }
   }
@@ -416,7 +417,7 @@ function createUpdateSurvivalHook({
       targetObj[methodName] = wrapped;
       wrappedTargets.push({ targetObj, methodName, origFn, wrapped });
     } catch (_assignErr) {
-      recordDiag('warn', 'UPDATE_SURVIVAL_WRAP_SKIPPED', 'updater_target_readonly');
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_WRAP_SKIPPED', 'updater_target_readonly');
     }
   }
 
@@ -458,7 +459,7 @@ function createUpdateSurvivalHook({
     }
 
     installed = true;
-    recordDiag('info', 'UPDATE_SURVIVAL_HOOK_INSTALLED', `module=${config.updaterModule} method=${config.method}`);
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'UPDATE_SURVIVAL_HOOK_INSTALLED', `module=${config.updaterModule} method=${config.method}`);
     return true;
   }
 

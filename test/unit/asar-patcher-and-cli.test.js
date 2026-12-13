@@ -83,12 +83,12 @@ function buildSyntheticAsar(
   return full;
 }
 
-test('TC-009 (F6): synthetic ASAR exact-size install (with & without integrity), CRLF & template-literal // preservation, appVersion sanitization, lock error classification, and rollback', () => {
-  // F6: appVersion filename sanitization
+test('TC-009: synthetic ASAR exact-size install (with & without integrity), CRLF & template-literal // preservation, appVersion sanitization, lock error classification, and rollback', () => {
+  // appVersion filename sanitization
   assert.equal(sanitizeVersionForFilename('../../evil/1.0'), 'evil_1.0');
   assert.equal(sanitizeVersionForFilename('2.33.0'), '2.33.0');
 
-  // F6, SEC-REG, SEC-REG: regex literals, nested template `${...}`, CR-only (\r), \u2028/\u2029, and ESM+Hashbang
+  // regex literals, nested template `${...}`, CR-only (\r), \u2028/\u2029, and ESM+Hashbang
   const templateSrc = [
     '#!/usr/bin/env node',
     "const re = /foo\\/bar\\`/g;",
@@ -141,7 +141,7 @@ test('TC-009 (F6): synthetic ASAR exact-size install (with & without integrity),
     assert.equal(rb.status, 'ROLLED_BACK');
     assert.deepEqual(fs.readFileSync(asarPath), origBuf);
 
-    // 2) F6: Non-integrity ASAR must patch without ERR_ARCHIVE_SIZE_DRIFT
+    // 2) Non-integrity ASAR must patch without ERR_ARCHIVE_SIZE_DRIFT
     const noIntPath = path.join(dir, 'no-int.asar');
     const noIntOrig = buildSyntheticAsar(noIntPath, { includeIntegrity: false });
     const noIntInst = installAsarAddonHost(
@@ -156,7 +156,7 @@ test('TC-009 (F6): synthetic ASAR exact-size install (with & without integrity),
     assert.equal(noIntInst.status, 'INSTALLED');
     assert.equal(fs.statSync(noIntPath).size, noIntOrig.length);
 
-    // 3) F6: Lock contention returns LOCK_BUSY while invalid FS path returns ERR_LOCK_FS_ERROR
+    // 3) Lock contention returns LOCK_BUSY while invalid FS path returns ERR_LOCK_FS_ERROR
     const lockFile = path.join(dir, 'test.lock');
     const first = acquireExclusiveLockDetailed(lockFile);
     assert.equal(first.ok, true);
@@ -169,7 +169,7 @@ test('TC-009 (F6): synthetic ASAR exact-size install (with & without integrity),
     assert.equal(badFs.ok, false);
     assert.equal(badFs.code, 'ERR_LOCK_FS_ERROR');
 
-    // 4) SEC-REG: ESM file with // comments BEFORE and AFTER import/export where delta > sum(pre-import comments)
+    // 4) ESM file with // comments BEFORE and AFTER import/export where delta > sum(pre-import comments)
     //    must NOT double-count pre-import comments on script->module fallback
     const esmSource = [
       '// pre-import-comment-one-aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -194,7 +194,7 @@ test('TC-009 (F6): synthetic ASAR exact-size install (with & without integrity),
   }
 });
 
-test('TC-010 (F5): custom non-Antigravity HostProfile works across install, delta>0 comment stripping, .orig reinstall, and rollback (and rejects process.env anchor overrides)', () => {
+test('TC-010: custom non-Antigravity HostProfile works across install, delta>0 comment stripping, .orig reinstall, and rollback (and rejects process.env anchor overrides)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-custom-'));
   try {
     // v2.0.0 security: custom profile using process.env.* in mainAnchorReplacement MUST fail closed
@@ -252,7 +252,7 @@ test('TC-010 (F5): custom non-Antigravity HostProfile works across install, delt
   }
 });
 
-test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --version, --help, --profile, --validate, --register, --status, --doctor, and --unregister', () => {
+test('TC-011 & TC-012: real bin/addon-host.js CLI process executes --version, --help, --profile, --validate, --register, --status, --doctor, and --unregister', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-cli-proc-'));
   try {
     const asarPath = path.join(dir, 'app.asar');
@@ -314,7 +314,7 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
     const runBin = (args) => execFileSync(process.execPath, [CLI_BIN, ...args], { encoding: 'utf8' });
     const pkg = require('../../package.json');
 
-    // SEC-REG: --version must match package.json version (1.0.1)
+    // --version must match package.json version (1.0.1)
     assert.equal(runBin(['--version']).trim(), pkg.version);
     assert.match(runBin(['--help']), /--profile/);
 
@@ -336,7 +336,7 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
     assert.equal(doctorOut.host.hasLegacyConflict, true);
     assert.equal(doctorOut.host.legacyMarkers.includes('AGY_STATUSBAR'), true);
 
-    // SEC-REG: --install must exit non-zero on unmanaged legacy direct patch
+    // --install must exit non-zero on unmanaged legacy direct patch
     let installErr = null;
     try {
       runBin(['--profile', profileFile, '--install']);
@@ -372,7 +372,7 @@ test('TC-011 & TC-012 (F5 & F7): real bin/addon-host.js CLI process executes --v
   }
 });
 
-test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-Electron CLI mock with zero ASAR fields, ADDONS_LOCK_PATH re-derivation, and non-canonical unregister', async () => {
+test('TC-014: SOLID ISP/DIP segregated ports, non-Electron CLI mock with zero ASAR fields, ADDONS_LOCK_PATH re-derivation, and non-canonical unregister', async () => {
   // 1) Core HostProfile port accepts minimal non-Electron profile without Electron/ASAR fields
   const minimalProfile = { id: 'minimal-non-electron', resolvePaths: () => ({}) };
   assert.equal(validateHostProfile(minimalProfile).ok, true);
@@ -400,7 +400,7 @@ test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-El
   const electronLifecycle = createElectronHostLifecyclePort();
   assert.throws(() => electronLifecycle.resolveContext(brokenElectronProfile), /MISSING_RESOLVED_PATH:ADDONS_DIR/);
 
-  // NB2: Overriding ADDONS_DIR alone must re-derive ADDONS_LOCK_PATH co-located with overridden ADDONS_DIR
+  // Overriding ADDONS_DIR alone must re-derive ADDONS_LOCK_PATH co-located with overridden ADDONS_DIR
   const customAddonsDir = path.join(os.tmpdir(), 'override-dir-test', 'addons.d');
   const resolvedOverride = resolveElectronPaths(ANTIGRAVITY_HOST_PROFILE, process.env, {
     ADDONS_DIR: customAddonsDir,
@@ -433,7 +433,7 @@ test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-El
     validateManifest: (ctx, manifest) => {
       validateManifestCalls++;
       assert.equal(ctx.hostProfileId, 'minimal-non-electron');
-      assert.equal(ctx.paths, undefined, 'SEC-REG: non-Electron opaque ctx must not require ctx.paths');
+      assert.equal(ctx.paths, undefined, 'non-Electron opaque ctx must not require ctx.paths');
       return { ok: Boolean(manifest && manifest.pluginId), pluginId: manifest && manifest.pluginId };
     },
     registerManifest: (ctx, manifest) => {
@@ -460,7 +460,7 @@ test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-El
   assert.equal(doctor.healthy, false);
   assert.equal(doctor.host.reason, 'VIRTUAL_UNHEALTHY');
 
-  // SEC-REG: Exercise runCli end-to-end against non-Electron ports and assert single resolveContext per command
+  // Exercise runCli end-to-end against non-Electron ports and assert single resolveContext per command
   const tmpCliDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-runcli-non-electron-'));
   const origWrite = process.stdout.write;
   process.stdout.write = () => true;
@@ -470,50 +470,50 @@ test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-El
 
     resolveContextCalls = 0;
     const rStatus = await cli.runCli(['--status']);
-    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --status must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'runCli --status must resolveContext strictly once');
     assert.equal(rStatus.hostProfileId, 'minimal-non-electron');
 
     resolveContextCalls = 0;
     const rDoctor = await cli.runCli(['--doctor']);
-    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --doctor must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'runCli --doctor must resolveContext strictly once');
     assert.equal(rDoctor.healthy, false);
 
     resolveContextCalls = 0;
     validateManifestCalls = 0;
     const rValidate = await cli.runCli(['--validate', sampleManifestFile]);
-    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --validate must resolveContext strictly once');
-    assert.equal(validateManifestCalls, 1, 'SEC-REG: runCli --validate must delegate to AddonStorePort.validateManifest');
+    assert.equal(resolveContextCalls, 1, 'runCli --validate must resolveContext strictly once');
+    assert.equal(validateManifestCalls, 1, 'runCli --validate must delegate to AddonStorePort.validateManifest');
     assert.equal(rValidate.ok, true);
 
     resolveContextCalls = 0;
     const rRegister = await cli.runCli(['--register', sampleManifestFile]);
-    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --register must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'runCli --register must resolveContext strictly once');
     assert.equal(rRegister.ok, true);
 
     resolveContextCalls = 0;
     const rUnregister = await cli.runCli(['--unregister', 'mock-plugin']);
-    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --unregister must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'runCli --unregister must resolveContext strictly once');
     assert.equal(rUnregister.ok, true);
 
     resolveContextCalls = 0;
     const rInstall = await cli.runCli(['--install']);
-    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --install must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'runCli --install must resolveContext strictly once');
     assert.equal(rInstall.status, 'INSTALLED');
 
     resolveContextCalls = 0;
     const rRollback = await cli.runCli(['--rollback']);
-    assert.equal(resolveContextCalls, 1, 'SEC-REG: runCli --rollback must resolveContext strictly once');
+    assert.equal(resolveContextCalls, 1, 'runCli --rollback must resolveContext strictly once');
     assert.equal(rRollback.status, 'ROLLED_BACK');
   } finally {
     process.stdout.write = origWrite;
     fs.rmSync(tmpCliDir, { recursive: true, force: true });
   }
 
-  // NB3: --register/-flag and --unregister/-flag fail closed
+  // --register/-flag and --unregister/-flag fail closed
   assert.equal(cli.registerAddonManifestFile('--bad-flag').reason, 'ERR_MANIFEST_FILE_NOT_FOUND');
   assert.equal(cli.unregisterAddonManifest('--bad-flag').reason, 'ERR_INVALID_PLUGIN_ID');
 
-  // NB1: Electron AddonStorePort unregisters non-canonical filename holding the same pluginId
+  // Electron AddonStorePort unregisters non-canonical filename holding the same pluginId
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-noncanon-'));
   try {
     const addonsDir = path.join(dir, 'addons.d');
@@ -536,7 +536,7 @@ test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-El
     assert.equal(res.removed, true);
     assert.equal(fs.existsSync(nonCanon), false);
 
-    // SEC-REG: Direct port unregisterManifest must block path traversal, forbidden IDs, and empty IDs
+    // Direct port unregisterManifest must block path traversal, forbidden IDs, and empty IDs
     // without touching files outside ADDONS_DIR (e.g. ../../config/config.json)
     const nestedAddonsDir = path.join(dir, 'host', 'addons.d');
     const externalConfigDir = path.join(dir, 'config');
@@ -556,17 +556,17 @@ test('TC-014 (SEC-REG, SEC-REG, NB1-NB3): SOLID ISP/DIP segregated ports, non-El
     };
     for (const badId of ['../../config/config', '../outside', 'constructor', '']) {
       const badRes = store.unregisterManifest(portCtx, badId);
-      assert.equal(badRes.ok, false, `SEC-REG: unregisterManifest must reject "${badId}"`);
+      assert.equal(badRes.ok, false, `unregisterManifest must reject "${badId}"`);
       assert.equal(badRes.reason, 'ERR_INVALID_PLUGIN_ID');
     }
-    assert.equal(fs.existsSync(externalConfigFile), true, 'SEC-REG: external config.json must remain untouched');
-    assert.equal(fs.existsSync(externalOutsideFile), true, 'SEC-REG: external outside.json must remain untouched');
+    assert.equal(fs.existsSync(externalConfigFile), true, 'external config.json must remain untouched');
+    assert.equal(fs.existsSync(externalOutsideFile), true, 'external outside.json must remain untouched');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('TC-019 (P0): same-version Build A vs Build B mismatch fails closed (ERR_ORIG_BUILD_MISMATCH), --refresh-orig archives previous .orig, and tampered patched ASAR blocks non-force rollback', () => {
+test('TC-019: same-version Build A vs Build B mismatch fails closed (ERR_ORIG_BUILD_MISMATCH), --refresh-orig archives previous .orig, and tampered patched ASAR blocks non-force rollback', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-tc019-'));
   try {
     const asarPath = path.join(dir, 'app.asar');
@@ -641,7 +641,7 @@ test('TC-019 (P0): same-version Build A vs Build B mismatch fails closed (ERR_OR
     assert.equal(rbForced.status, 'ROLLED_BACK');
     assert.deepEqual(fs.readFileSync(asarPath), buildBBuf);
 
-    // NB3: --refresh-orig against a Build C whose transformExactSize fails must NOT mutate existing Build B .orig!
+    // --refresh-orig against a Build C whose transformExactSize fails must NOT mutate existing Build B .orig!
     const buildCBuf = buildSyntheticAsar(asarPath, {
       version: '2.33.0',
       anchorTarget: '// missing anchor target so transform fails',
@@ -653,14 +653,14 @@ test('TC-019 (P0): same-version Build A vs Build B mismatch fails closed (ERR_OR
       ANTIGRAVITY_HOST_PROFILE
     );
     assert.equal(failedRefresh.status, 'ERR_EXACT_SIZE_TRANSFORM_FAILED');
-    assert.deepEqual(fs.readFileSync(buildBOrigPath), buildBOrigBefore, 'NB3: failed refresh must preserve existing .orig');
-    assert.deepEqual(fs.readFileSync(asarPath), buildCBuf, 'NB3: failed refresh must leave live app.asar untouched');
+    assert.deepEqual(fs.readFileSync(buildBOrigPath), buildBOrigBefore, 'failed refresh must preserve existing .orig');
+    assert.deepEqual(fs.readFileSync(asarPath), buildCBuf, 'failed refresh must leave live app.asar untouched');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('TC-020 (P2): transactional installHost stages loader first and auto-compensates on ASAR failure or lock contention', () => {
+test('TC-020: transactional installHost stages loader first and auto-compensates on ASAR failure or lock contention', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-tc020-'));
   try {
     const asarPath = path.join(dir, 'app.asar');

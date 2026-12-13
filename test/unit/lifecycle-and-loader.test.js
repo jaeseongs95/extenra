@@ -333,7 +333,7 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
   assert.ok(plan.rejected.some((r) => r.reason === 'ERR_DUPLICATE_PLUGIN_ID'));
 });
 
-test('TC-007 (F5): isAllowedRendererUrl honors HostProfile protocols/hosts and blocks devtools/file/external', () => {
+test('TC-007: isAllowedRendererUrl honors HostProfile protocols/hosts and blocks devtools/file/external', () => {
   assert.equal(isAllowedRendererUrl('http://127.0.0.1:4173/', ANTIGRAVITY_HOST_PROFILE), true);
   assert.equal(isAllowedRendererUrl('https://localhost:5387/app', ANTIGRAVITY_HOST_PROFILE), true);
   assert.equal(isAllowedRendererUrl('devtools://devtools/bundled/inspector.html', ANTIGRAVITY_HOST_PROFILE), false);
@@ -1140,7 +1140,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     await new Promise((r) => setTimeout(r, 220));
 
     const states = controller.getAddonLifecycleStates();
-    assert.equal(globalThis.__TC022_HOOK_RUNS__, 1, 'F2: startup whenReady must not double-reconcile after explicit reconcileMainHooks');
+    assert.equal(globalThis.__TC022_HOOK_RUNS__, 1, 'startup whenReady must not double-reconcile after explicit reconcileMainHooks');
     assert.equal(states['async-reject-hook'], 'FAILED');
     assert.equal(states['async-timeout-hook'], 'FAILED');
     assert.equal(globalThis.__TC022_REJECT_CLEANED__, 1);
@@ -1175,7 +1175,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
   }
 });
 
-test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Timeout & Broker Disposed Guard)', async () => {
+test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Timeout & Broker Disposed Guard)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v2-tc024-'));
   const unhandledRejections = [];
   const onUnhandled = (reason) => {
@@ -1216,7 +1216,7 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
         try { addonHost.ui.injectStyle('b_' + k, css); blocked[k] = 'ALLOWED'; } catch (e) { blocked[k] = e.message; }
       }
       window.__TC024_CSS_BLOCKED__ = blocked;
-      // D-0013 / SEC-REG / SEC-REG: Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
+      // Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
       Promise.prototype.then = null;
       Promise.prototype.catch = function() { throw new Error('HIJACKED_PROMISE_CATCH'); };
       Promise.prototype.finally = function() { throw new Error('HIJACKED_PROMISE_FINALLY'); };
@@ -1371,32 +1371,32 @@ test('TC-024 (D-0012/D-0013/D-0014: CSS Bypass Elimination, Global Promise Pollu
     assert.equal(b.nestingAmpSibling, 'ERR_FORBIDDEN_CSS_NESTING');
     assert.equal(b.nestingBodyHas, 'ERR_FORBIDDEN_CSS_NESTING');
 
-    // D-0013: Async victim rejecting after global Promise.prototype pollution MUST fail, clean partial DOM, and never leak unhandled rejection
+    // Async victim rejecting after global Promise.prototype pollution MUST fail, clean partial DOM, and never leak unhandled rejection
     assert.equal(controller.getAddonLifecycleStates()['async-victim-after-poison'], 'FAILED');
     assert.equal(
       env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'async-victim-after-poison'),
       false,
-      'D-0013: Victim partial DOM must be cleaned up even when Promise.prototype.then/catch/constructor are poisoned'
+      'Victim partial DOM must be cleaned up even when Promise.prototype.then/catch/constructor are poisoned'
     );
     const kernelErrors = vm.runInContext('globalThis.__addonHostKernel.getErrors()', env.ctx);
     assert.ok(
       kernelErrors.some((e) => e.pluginId === 'async-victim-after-poison' && String(e.detail).includes('VICTIM_ASYNC_REJECT_AFTER_POISON')),
-      'D-0013: Victim rejection error must be recorded'
+      'Victim rejection error must be recorded'
     );
     assert.ok(
       kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_RUNSAFE_ERR')),
-      'D-0013: runSafe must catch async rejection under poisoned Promise.prototype'
+      'runSafe must catch async rejection under poisoned Promise.prototype'
     );
     assert.ok(
       kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_LISTENER_ERR')),
-      'D-0013: addManagedListener must catch async rejection under poisoned Promise.prototype'
+      'addManagedListener must catch async rejection under poisoned Promise.prototype'
     );
 
     assert.equal(controller.getAddonLifecycleStates()['hanging-addon'], 'FAILED');
     assert.equal(env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'hanging-addon'), false);
     assert.equal(controller.getAddonLifecycleStates()['after-hang-peer'], 'ACTIVE');
     assert.equal(env.win.__AFTER_HANG_RAN__, true, 'Healthy peer after hanging addon must still execute');
-    assert.equal(unhandledRejections.length, 0, 'D-0013: Zero unhandled rejections under poisoned Promise.prototype');
+    assert.equal(unhandledRejections.length, 0, 'Zero unhandled rejections under poisoned Promise.prototype');
 
     // Disposed mainHook broker guard & serialized re-activation
     const oldBroker = globalThis.__TC024_HOOK__.broker;

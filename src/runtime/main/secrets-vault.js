@@ -1,6 +1,6 @@
 'use strict';
 
-const { CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 /**
  * Main-Process OS-Encrypted Secrets Vault backed by Electron `safeStorage` (v3.3.0 — SOLID #0).
@@ -505,7 +505,7 @@ function createSecretsVault({
         ? cipherBuf.toString('base64')
         : Buffer.from(cipherBuf).toString('base64');
     } catch (err) {
-      recordDiag('warn', 'SECRETS_ENCRYPT_FAILED', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_ENCRYPT_FAILED', err && err.message ? err.message : String(err));
       return { ok: false, reason: 'ERR_SECRETS_ENCRYPT_FAILED' };
     }
 
@@ -610,7 +610,7 @@ function createSecretsVault({
       }
       return { ok: true, value: plain };
     } catch (err) {
-      recordDiag('warn', 'SECRETS_DECRYPT_FAILED', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_DECRYPT_FAILED', err && err.message ? err.message : String(err));
       return { ok: false, reason: 'ERR_SECRETS_DECRYPT_FAILED' };
     }
   }

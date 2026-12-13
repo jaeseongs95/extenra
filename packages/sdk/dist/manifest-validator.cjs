@@ -156,6 +156,7 @@ const CONFIG_SNAPSHOT_STATUSES = freezeEnum({
   MISSING: 'missing',
   CORRUPT: 'corrupt',
   ERROR: 'error',
+  UNAVAILABLE: 'unavailable',
 });
 
 const CONFIG_ACTION_KINDS = freezeEnum({
@@ -184,6 +185,8 @@ const LOCK_ERROR_CODES = freezeEnum({
   SYMLINK_REJECTED: 'ERR_LOCK_SYMLINK_REJECTED',
   LOCK_BUSY: 'LOCK_BUSY',
   FS_ERROR: 'ERR_LOCK_FS_ERROR',
+  LOCK_TIMEOUT: 'ERR_LOCK_TIMEOUT',
+  LOCK_FAILED: 'ERR_LOCK_FAILED',
 });
 
 const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
@@ -256,6 +259,50 @@ const PORTAL_ARBITER_MODES = freezeEnum({
 const REMOTE_ADDON_STATUSES = freezeEnum({
   ACTIVE: 'active',
   FAILED: 'failed',
+  PENDING: 'pending',
+  REJECTED: 'rejected',
+  DUPLICATE: 'duplicate',
+});
+
+const NET_CHANNELS = freezeEnum({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
+const SECRETS_PERSISTENCE_MODES = freezeEnum({
+  NONE: 'none',
+  OS_ENCRYPTED: 'os-encrypted',
+  REMOTE_BRIDGE: 'remote-bridge',
+  SESSION_MEMORY: 'session-memory',
+});
+
+const SETTINGS_PAGE_KINDS = freezeEnum({
+  SCHEMA: 'schema',
+  CANVAS: 'canvas',
+});
+
+const OVERLAY_KINDS = freezeEnum({
+  POPUP: 'popup',
+  MODAL: 'modal',
+  PANEL: 'panel',
+});
+
+const UPDATE_TARGETS = freezeEnum({
+  ALL: 'all',
+  HOST: 'host',
+  PLUGINS: 'plugins',
+});
+
+const UPDATE_BIND_SOURCES = freezeEnum({
+  INSTALLED: 'installed',
+  MANIFEST: 'manifest',
+  USER: 'user',
+});
+
+const DIAGNOSTIC_LOG_LEVELS = freezeEnum({
+  INFO: 'info',
+  WARN: 'warn',
+  ERROR: 'error',
 });
 
 const DESKTOP_ADDON_STATUSES = freezeEnum({
@@ -359,6 +406,13 @@ module.exports = _ObjectFreeze({
   LIFECYCLE_STATES,
   PORTAL_ARBITER_MODES,
   REMOTE_ADDON_STATUSES,
+  NET_CHANNELS,
+  SECRETS_PERSISTENCE_MODES,
+  SETTINGS_PAGE_KINDS,
+  OVERLAY_KINDS,
+  UPDATE_TARGETS,
+  UPDATE_BIND_SOURCES,
+  DIAGNOSTIC_LOG_LEVELS,
   DESKTOP_ADDON_STATUSES,
   SHADOW_MODES,
   ANCHOR_KEYS,
@@ -1311,7 +1365,7 @@ module.exports = trustPolicyPortExports;
  *    - Strictly omitted / denied on Remote Web.
  */
 
-const { TRUST_LEVELS, CORE_ERROR_CODES } = require('./domain-enums');
+const { TRUST_LEVELS, CORE_ERROR_CODES, NET_CHANNELS } = require('./domain-enums');
 
 // Capture JS & WHATWG URL primordials at module load so shared World 998 prototype/global tampering
 // cannot bypass httpsHosts/secretHeaders policy gates, and browsers without URL.parse remain supported.
@@ -1356,11 +1410,6 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-
-const NET_CHANNELS = _ObjectFreeze({
-  HTTPS: 'https',
-  LOCAL_LOOPBACK: 'localLoopback',
-});
 
 const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
 const IPV4_OCTET_RE = /^\d{1,3}$/;
@@ -2113,7 +2162,10 @@ module.exports = netPolicyExports;
   "./service-bus-policy.js": function(module, exports, require) {
 'use strict';
 
-const CORE_ERROR_CODES = typeof require === 'function' ? require('./domain-enums').CORE_ERROR_CODES : Object.freeze({ INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' });
+const CORE_ERROR_CODES =
+  typeof require === 'function'
+    ? require('./domain-enums').CORE_ERROR_CODES
+    : Object.freeze(Object.assign(Object.create(null), { INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' }));
 
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).

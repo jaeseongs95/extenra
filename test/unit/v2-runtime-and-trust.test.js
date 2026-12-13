@@ -695,7 +695,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   assert.equal(badProf.ok, false);
   assert.equal(badProf.reason, 'ERR_ANCHOR_ENV_OVERRIDE_FORBIDDEN');
 
-  // 6) F-NB1: CLI --upgrade fails closed with ERR_UPGRADE_UNSUPPORTED when port omits upgradeHost
+  // 6) CLI --upgrade fails closed with ERR_UPGRADE_UNSUPPORTED when port omits upgradeHost
   const cli = createCliApp({
     defaultProfile: { id: 'mock', resolvePaths: () => ({ ADDONS_DIR: '.', PLUGINS_ROOT_DIR: '.' }) },
     hostLifecycle: {

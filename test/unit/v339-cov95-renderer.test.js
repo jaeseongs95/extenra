@@ -2404,6 +2404,8 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
   };
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  win.setTimeout = globalThis.setTimeout;
+  win.clearTimeout = globalThis.clearTimeout;
   const ui = createHostSettingsUi(doc, win, {
     hostBridge,
     settingsPageCoordinator: spc,
@@ -2687,6 +2689,8 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
   try {
   // A. host-settings-ui: without themeAndI18n (writeStoredLanguage catch, resolveLanguage 'en', no setProperty/removeProperty, SVG nav clone, not-built & extension-only bundle, extraPage click)
   const domH = createFullMockDom({ withShadow: true, withStyleMethods: false });
+  domH.win.setTimeout = globalThis.setTimeout;
+  domH.win.clearTimeout = globalThis.clearTimeout;
   domH.win.localStorage = {
     getItem() { return null; },
     setItem() { throw new Error('NO_QUOTA'); },

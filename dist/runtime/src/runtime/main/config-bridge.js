@@ -27,6 +27,10 @@ const { sleepAsyncMs, isTransientLockError, normalizePathKey, sha256Hex } = requ
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  toBigIntStatField,
+  statNlinkExceedsOne,
+  statSizeExceedsLimit,
+  hasSameFileIdentity,
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
   renameWithTransientRetrySync,
@@ -36,7 +40,7 @@ const {
 const { invokePostWriteRpc, invokeLoopbackConnectRpcJson } = require('./config-post-write-rpc');
 const { normalizeScopeActionSpec, executeScopeAction } = require('./config-scope-actions');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
+const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 const DEFAULT_MAX_BYTES = 262144;
 const MIN_MAX_BYTES = 1024;
@@ -48,6 +52,15 @@ const DEFAULT_ANCESTOR_SYMLINK_DEPTH = 2;
 const DEFAULT_STALE_LOCK_MS = 30000;
 const WRITE_RENAME_RETRY_DELAYS_MS = Object.freeze([30, 60, 120, 240]);
 const ADVISORY_LOCK_RETRY_DELAYS_MS = Object.freeze([20, 40, 80, 120, 160]);
+const SYNC_SLEEP_BUFFER = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSyncMs(delayMs) {
+  const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
+  if (ms <= 0 || !SYNC_SLEEP_BUFFER || typeof Atomics === 'undefined' || typeof Atomics.wait !== 'function') return;
+  try {
+    Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms);
+  } catch (_err) {}
+}
 
 function makeParseResult(ok, status, { data = null, rawText = null, sha256 = null, reason = null } = {}) {
   return { ok, status, data, rawText, sha256, reason };
@@ -240,7 +253,7 @@ function checkAncestorSymlinks(targetPath, _depth, fsImpl = fs) {
 function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
   let lstat;
   try {
-    lstat = fsImpl.lstatSync(filePath);
+    lstat = fsImpl.lstatSync(filePath, { bigint: true });
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       return { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, buf: null, reason: null };
@@ -254,7 +267,10 @@ function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
   if (!lstat.isFile()) {
     return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_NOT_REGULAR_FILE' };
   }
-  if (lstat.size > maxBytes) {
+  if (statNlinkExceedsOne(lstat)) {
+    return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_HARDLINK_FORBIDDEN' };
+  }
+  if (statSizeExceedsLimit(lstat, maxBytes)) {
     return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
   }
 
@@ -262,14 +278,20 @@ function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
   try {
     const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
     fd = fsImpl.openSync(filePath, readFlags);
-    const fstat = fsImpl.fstatSync(fd);
+    const fstat = fsImpl.fstatSync(fd, { bigint: true });
+    if (typeof fstat.isSymbolicLink === 'function' && fstat.isSymbolicLink()) {
+      return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' };
+    }
     if (!fstat.isFile()) {
       return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_NOT_REGULAR_FILE' };
     }
-    if (typeof fstat.nlink === 'number' && fstat.nlink > 1) {
+    if (statNlinkExceedsOne(fstat)) {
       return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_HARDLINK_FORBIDDEN' };
     }
-    if (fstat.size > maxBytes) {
+    if (!hasSameFileIdentity(lstat, fstat)) {
+      return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN' };
+    }
+    if (statSizeExceedsLimit(fstat, maxBytes)) {
       return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason: 'ERR_CONFIG_FILE_TOO_LARGE' };
     }
     const readBuf = Buffer.allocUnsafe(maxBytes + 1);
@@ -586,7 +608,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
   return makePluginFilesScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.OK, items, truncated, displayPath });
 }
 
-function releaseOwnedAdvisoryLock(lockPath, token, ownIno, fsImpl) {
+function releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl) {
   let verifiedOwned = false;
   try {
     const readRes = readFileBoundedNoFollowSync(lockPath, {
@@ -597,13 +619,8 @@ function releaseOwnedAdvisoryLock(lockPath, token, ownIno, fsImpl) {
     if (readRes.ok && typeof readRes.text === 'string') {
       const parsed = parseSafeJson(readRes.text);
       const tokenMatches = Boolean(parsed && typeof parsed === 'object' && parsed.token === token);
-      const inoMatches =
-        ownIno === null ||
-        !readRes.stat ||
-        typeof readRes.stat.ino !== 'number' ||
-        readRes.stat.ino === 0 ||
-        readRes.stat.ino === ownIno;
-      verifiedOwned = tokenMatches && inoMatches;
+      const identityMatches = !ownIdentity || !readRes.stat || hasSameFileIdentity(ownIdentity, readRes.stat);
+      verifiedOwned = tokenMatches && identityMatches;
     }
   } catch (_readErr) {
     verifiedOwned = false;
@@ -619,14 +636,16 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
   try {
     const fd = fsImpl.openSync(lockPath, 'wx', 0o600);
     const token = crypto.randomBytes(16).toString('hex');
-    let ownIno = null;
+    let ownIdentity = null;
     try {
       const meta = Buffer.from(JSON.stringify({ pid: process.pid, token, acquiredAt: Date.now() }) + '\n', 'utf8');
       fsImpl.writeSync(fd, meta, 0, meta.length, 0);
       if (typeof fsImpl.fstatSync === 'function') {
-        const st = fsImpl.fstatSync(fd);
-        if (st && typeof st.ino === 'number' && st.ino !== 0) {
-          ownIno = st.ino;
+        const st = fsImpl.fstatSync(fd, { bigint: true });
+        const dev = st ? toBigIntStatField(st.dev) : null;
+        const ino = st ? toBigIntStatField(st.ino) : null;
+        if (dev !== null || (ino !== null && ino !== 0n)) {
+          ownIdentity = { dev, ino };
         }
       }
     } catch (_writeErr) {
@@ -642,7 +661,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
       release() {
         if (released) return;
         released = true;
-        releaseOwnedAdvisoryLock(lockPath, token, ownIno, fsImpl);
+        releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl);
       },
     };
   } catch (err) {
@@ -676,7 +695,11 @@ function acquireAdvisoryLock(lockPath, { staleLockMs = DEFAULT_STALE_LOCK_MS, fs
     const res = tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl);
     if (res.ok) return res;
     if (!res.retry) return { ok: false, reason: res.reason };
-    if (res.immediate || attempt < ADVISORY_LOCK_RETRY_DELAYS_MS.length) continue;
+    if (res.immediate) continue;
+    if (attempt < ADVISORY_LOCK_RETRY_DELAYS_MS.length) {
+      sleepSyncMs(ADVISORY_LOCK_RETRY_DELAYS_MS[attempt]);
+      continue;
+    }
     return { ok: false, reason: res.reason };
   }
   return { ok: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
@@ -949,7 +972,7 @@ function buildConfigWriteSuccess(scopeId, hostScope, prep, backupFileName) {
  * @param {string} rawJson
  * @param {Record<string, unknown>} [opts]
  * @param {{ reservedKeys?: unknown, fsImpl?: unknown }} [options]
- * @returns {void}
+ * @returns {Record<string, unknown>}
  */
 function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
   const prep = prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
@@ -984,7 +1007,7 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
  * @param {string} rawJson
  * @param {Record<string, unknown>} [opts]
  * @param {{ reservedKeys?: unknown, fsImpl?: unknown }} [options]
- * @returns {Promise<void>}
+ * @returns {Promise<Record<string, unknown>>}
  */
 async function writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
   const prep = prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
@@ -1095,7 +1118,7 @@ function createConfigBridge({
       return readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
     } catch (err) {
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_CONFIG_READ_FAILED' });
-      recordDiag('warn', 'CONFIG_BRIDGE_READ_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_READ_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
       return {
         ok: false,
         scopeId,
@@ -1138,7 +1161,7 @@ function createConfigBridge({
 
   function handleScopeWriteException(pluginId, scopeId, err) {
     const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_CONFIG_WRITE_FAILED' });
-    recordDiag('warn', 'CONFIG_BRIDGE_WRITE_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_WRITE_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
     return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED');
   }
 
@@ -1183,7 +1206,7 @@ function createConfigBridge({
       const reason = refreshed ? null : (rpcRes && typeof rpcRes.hostRefreshReason === 'string' && rpcRes.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED';
       const diag = refreshed ? null : normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' });
       if (!refreshed) {
-        recordDiag('warn', 'CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED', `${pluginId}@${scopeId}: ${diag.code}`);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED', `${pluginId}@${scopeId}: ${diag.code}`);
       }
       return {
         supported: true,
@@ -1192,7 +1215,7 @@ function createConfigBridge({
         ...(diag ? { hostRefreshDiagnostic: diag } : {}),
       };
     } catch (_err) {
-      recordDiag('warn', 'CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED', `${pluginId}@${scopeId}: ERR_HOST_REFRESH_REQUEST_FAILED`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED', `${pluginId}@${scopeId}: ERR_HOST_REFRESH_REQUEST_FAILED`);
       return {
         supported: true,
         hostRefreshed: false,
@@ -1296,14 +1319,14 @@ function createConfigBridge({
       });
       if (!res || !res.ok) {
         const failDiag = normalizeHostDiagnostic((res && (res.diagnostic || res.reason)) || 'ERR_CONFIG_ACTION_FAILED', { fallbackCode: 'ERR_CONFIG_ACTION_FAILED' });
-        recordDiag('warn', 'CONFIG_BRIDGE_ACTION_FAILED', `${pluginId}@${scopeId}:${actionId}: ${failDiag.code}`);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_ACTION_FAILED', `${pluginId}@${scopeId}:${actionId}: ${failDiag.code}`);
         if (res && !res.diagnostic) {
           return { ...res, diagnostic: failDiag };
         }
       }
       return res;
     } catch (_err) {
-      recordDiag('warn', 'CONFIG_BRIDGE_ACTION_FAILED', `${pluginId}@${scopeId}:${actionId}: ERR_CONFIG_ACTION_FAILED`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_ACTION_FAILED', `${pluginId}@${scopeId}:${actionId}: ERR_CONFIG_ACTION_FAILED`);
       return { ok: false, scopeId, actionId, reason: 'ERR_CONFIG_ACTION_FAILED', diagnostic: normalizeHostDiagnostic('ERR_CONFIG_ACTION_FAILED') };
     }
   }
@@ -1393,7 +1416,7 @@ function createConfigBridge({
         .sort((a, b) => (a < b ? -1 : Number(a > b)))
         .reverse();
     } catch (_err) {
-      recordDiag('warn', 'CONFIG_BACKUP_LIST_ERR', `${pluginId}@${scopeId}: ERR_CONFIG_BACKUP_LIST_FAILED`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BACKUP_LIST_ERR', `${pluginId}@${scopeId}: ERR_CONFIG_BACKUP_LIST_FAILED`);
       return { ok: false, scopeId, backups: [], reason: 'ERR_CONFIG_BACKUP_LIST_FAILED', diagnostic: normalizeHostDiagnostic('ERR_CONFIG_BACKUP_LIST_FAILED') };
     }
     const backups = [];

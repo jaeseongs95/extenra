@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { SHADOW_MODES, BUILD_MODES } = require('../src/core/domain-enums');
 const {
   ANTIGRAVITY_REMOTE_WEB_PROFILE,
   toBrowserRemoteWebProfile,
@@ -126,7 +127,7 @@ function buildCuratedAllInOneUserscript({
   const runtimeSource = buildRemoteRuntimeBundleSource({
     profile,
     packedAddons: Array.isArray(packedAddons) ? packedAddons : [],
-    drawerShadowMode: 'closed',
+    drawerShadowMode: SHADOW_MODES.CLOSED,
   });
 
   // Append auto-boot snippet so installing the Curated All-in-One bundle boots automatically,
@@ -174,7 +175,7 @@ function buildHubFiles({
         id: 'curated-all-in-one',
         title: 'Official Curated All-in-One (.user.js)',
         url: curatedUrl,
-        shadowMode: 'closed',
+        shadowMode: SHADOW_MODES.CLOSED,
         gmClosureShadowing: true,
         requiresExternalSri: false,
         safariSupported: true,
@@ -447,14 +448,14 @@ function main() {
       process.exitCode = 1;
       return;
     }
-    process.stdout.write(JSON.stringify({ ok: true, mode: 'check', fileCount: Object.keys(files).length }) + '\n');
+    process.stdout.write(JSON.stringify({ ok: true, mode: BUILD_MODES.CHECK, fileCount: Object.keys(files).length }) + '\n');
     return;
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hub-'));
   try {
     buildHubToDir(tmpDir);
     buildHubToDir(DEFAULT_HUB_DIR);
-    process.stdout.write(JSON.stringify({ ok: true, mode: 'build', fileCount: Object.keys(files).length }) + '\n');
+    process.stdout.write(JSON.stringify({ ok: true, mode: BUILD_MODES.BUILD, fileCount: Object.keys(files).length }) + '\n');
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });

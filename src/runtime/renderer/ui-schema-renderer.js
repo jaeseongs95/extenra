@@ -17,8 +17,40 @@ const {
   evaluateUiCondition,
   readStateField,
 } = require('../../core/ui-schema-validator');
+const { safeJsonStringify } = require('../../core/primordial-json');
 const { UI_NODE_TYPE } = require('../../core/domain-enums');
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const {
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapHas,
+  _MapDelete,
+  _MapForEach,
+  _WeakMap,
+  _WeakMapGet,
+  _WeakMapSet,
+  _Set,
+  _SetAdd,
+  _SetHas,
+  _ArrayIsArray,
+  _ArrayJoin,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _Error,
+  _String,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringStartsWith,
+  _StringSplit,
+  _NumberIsFinite,
+  defineSafeDataProp,
+  pushSafeOwn,
+} = require('./primordials');
+
+function safeSignature(val) {
+  const res = safeJsonStringify(val);
+  return res && res.ok ? res.text : null;
+}
 
 const SCHEMA_UI_CSS = `
 :host {
@@ -594,17 +626,19 @@ const SCHEMA_UI_CSS = `
 
 function setStateField(state, fieldPath, nextVal) {
   if (!state || typeof state !== 'object' || typeof fieldPath !== 'string' || !fieldPath) return;
-  const parts = fieldPath.split('.');
+  const parts = _StringSplit(fieldPath, '.');
   let cur = state;
   for (let i = 0; i < parts.length - 1; i += 1) {
     const k = parts[i];
     if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') return;
-    if (!cur[k] || typeof cur[k] !== 'object') cur[k] = {};
+    if (!_ObjectHasOwn(cur, k) || !cur[k] || typeof cur[k] !== 'object') {
+      defineSafeDataProp(cur, k, {});
+    }
     cur = cur[k];
   }
   const last = parts[parts.length - 1];
   if (!last || last === '__proto__' || last === 'constructor' || last === 'prototype') return;
-  cur[last] = nextVal;
+  defineSafeDataProp(cur, last, nextVal);
 }
 
 /**
@@ -623,13 +657,13 @@ function createSchemaUiController(doc, containerEl, {
 } = {}) {
   const validation = validateUiTree(tree);
   if (!validation.ok) {
-    throw new Error(`${validation.reason}: ${(validation.errors || []).join('; ')}`);
+    throw new _Error(`${validation.reason}: ${_ArrayJoin(validation.errors || [], '; ')}`);
   }
 
   let currentTree = tree;
   let currentState = state && typeof state === 'object' ? { ...state } : {};
-  const elementsById = new Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
-  const refsByNode = new WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
+  const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
+  const refsByNode = new _WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
   function emitChange(field, value) {
     if (field) {
@@ -688,14 +722,64 @@ function createSchemaUiController(doc, containerEl, {
     }
   }
 
+  function focusElementSafe(el) {
+    if (!el || typeof el.focus !== 'function') return;
+    try {
+      el.focus();
+    } catch (_) {
+      // Ignore focus errors on detached elements
+    }
+  }
+
+  function collectEnabledTabEntries(btnEntries) {
+    const enabled = [];
+    for (let k = 0; k < btnEntries.length; k += 1) {
+      const candidate = btnEntries[k];
+      if (candidate && candidate.btn && !candidate.btn.disabled) {
+        pushSafeOwn(enabled, candidate);
+      }
+    }
+    return enabled;
+  }
+
+  function resolveTablistTargetEntry(btnEntries, entry, key) {
+    const enabled = collectEnabledTabEntries(btnEntries);
+    if (enabled.length === 0) return null;
+    if (key === 'Home') return enabled[0];
+    if (key === 'End') return enabled[enabled.length - 1];
+    if (key !== 'ArrowRight' && key !== 'ArrowLeft') return null;
+    let curIdx = -1;
+    for (let k = 0; k < enabled.length; k += 1) {
+      if (enabled[k] === entry) {
+        curIdx = k;
+        break;
+      }
+    }
+    if (curIdx < 0) return null;
+    const step = key === 'ArrowRight' ? 1 : -1;
+    return enabled[(curIdx + step + enabled.length) % enabled.length];
+  }
+
   function renderOptionButtons(targetEl, optionsList, activeValue, fieldName, cfg) {
     while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
-    const activeStr = activeValue !== undefined && activeValue !== null ? String(activeValue) : '';
-    const opts = Array.isArray(optionsList) ? optionsList : [];
+    const activeStr = activeValue !== undefined && activeValue !== null ? _String(activeValue) : '';
+    const opts = _ArrayIsArray(optionsList) ? optionsList : [];
+    const btnEntries = [];
+    const activateEntry = (entry) => {
+      if (!entry || !entry.btn || entry.btn.disabled) return;
+      const kids = targetEl.childNodes || [];
+      for (let j = 0; j < kids.length; j += 1) {
+        const kid = kids[j];
+        if (kid && typeof kid.setAttribute === 'function') {
+          kid.setAttribute(cfg.activeAttr, kid === entry.btn ? 'true' : 'false');
+        }
+      }
+      emitChange(fieldName, entry.optVal);
+    };
     for (let i = 0; i < opts.length; i += 1) {
       const o = opts[i];
-      const optVal = String(o && typeof o === 'object' ? o.value : o);
-      const optLabel = String(o && typeof o === 'object' ? o.label || o.value : o);
+      const optVal = _String(o && typeof o === 'object' ? o.value : o);
+      const optLabel = _String(o && typeof o === 'object' ? o.label || o.value : o);
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = cfg.btnClass;
@@ -703,18 +787,22 @@ function createSchemaUiController(doc, containerEl, {
       btn.setAttribute(cfg.valueAttr, optVal);
       btn.setAttribute(cfg.activeAttr, activeStr === optVal ? 'true' : 'false');
       btn.textContent = optLabel;
+      const entry = { btn, optVal };
+      pushSafeOwn(btnEntries, entry);
       btn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
-        if (btn.disabled) return;
-        const kids = targetEl.childNodes || [];
-        for (let j = 0; j < kids.length; j += 1) {
-          const kid = kids[j];
-          if (kid && typeof kid.setAttribute === 'function') {
-            kid.setAttribute(cfg.activeAttr, kid === btn ? 'true' : 'false');
-          }
-        }
-        emitChange(fieldName, optVal);
+        activateEntry(entry);
       });
+      if (cfg.role === 'tab') {
+        btn.addEventListener('keydown', (ev) => {
+          if (!ev || ev.isTrusted === false) return;
+          const target = resolveTablistTargetEntry(btnEntries, entry, ev.key);
+          if (!target) return;
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          focusElementSafe(target.btn);
+          activateEntry(target);
+        });
+      }
       targetEl.appendChild(btn);
     }
   }
@@ -749,13 +837,13 @@ function createSchemaUiController(doc, containerEl, {
 
   function populateListItems(listEl, rawItems) {
     while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
-    const items = Array.isArray(rawItems) ? rawItems : [];
+    const items = _ArrayIsArray(rawItems) ? rawItems : [];
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       const li = doc.createElement('li');
       li.className = 'ag-list-item';
       const isObj = Boolean(item && typeof item === 'object');
-      const hasRichFields = Boolean(isObj && (item.subtitle || (Array.isArray(item.badges) && item.badges.length > 0)));
+      const hasRichFields = Boolean(isObj && (item.subtitle || (_ArrayIsArray(item.badges) && item.badges.length > 0)));
       if (hasRichFields) {
         const bodyEl = doc.createElement('div');
         bodyEl.className = 'ag-list-body';
@@ -763,9 +851,9 @@ function createSchemaUiController(doc, containerEl, {
         headEl.className = 'ag-list-head';
         const titleSpan = doc.createElement('span');
         titleSpan.className = 'ag-list-title';
-        titleSpan.textContent = String(item.label || item.text || '');
+        titleSpan.textContent = _String(item.label || item.text || '');
         headEl.appendChild(titleSpan);
-        if (Array.isArray(item.badges)) {
+        if (_ArrayIsArray(item.badges)) {
           for (let b = 0; b < item.badges.length; b += 1) {
             appendListBadge(headEl, item.badges[b]);
           }
@@ -774,17 +862,17 @@ function createSchemaUiController(doc, containerEl, {
         if (item.subtitle) {
           const subEl = doc.createElement('span');
           subEl.className = 'ag-list-subtitle';
-          subEl.textContent = String(item.subtitle);
+          subEl.textContent = _String(item.subtitle);
           bodyEl.appendChild(subEl);
         }
         li.appendChild(bodyEl);
       } else {
         const textSpan = doc.createElement('span');
-        textSpan.textContent = String(isObj ? item.label || item.text || '' : item);
+        textSpan.textContent = _String(isObj ? item.label || item.text || '' : item);
         li.appendChild(textSpan);
       }
 
-      const actions = isObj && Array.isArray(item.actions) ? item.actions : null;
+      const actions = isObj && _ArrayIsArray(item.actions) ? item.actions : null;
       if (actions && actions.length > 0) {
         const actionsWrap = doc.createElement('div');
         actionsWrap.className = 'ag-list-actions';
@@ -800,7 +888,7 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function syncFieldErrorEl(wrapperEl, ref, errorMsg) {
-    const clean = typeof errorMsg === 'string' && errorMsg.trim() ? errorMsg.trim() : '';
+    const clean = typeof errorMsg === 'string' && _StringTrim(errorMsg) ? _StringTrim(errorMsg) : '';
     if (clean) {
       if (!ref.errorEl) {
         ref.errorEl = doc.createElement('span');
@@ -830,11 +918,11 @@ function createSchemaUiController(doc, containerEl, {
 
   function syncVisibilityAndDisabled(node) {
     if (!node || typeof node !== 'object') return;
-    const ref = (node.id && elementsById.get(node.id)) || refsByNode.get(node) || null;
+    const ref = (node.id && _MapGet(elementsById, node.id)) || _WeakMapGet(refsByNode, node) || null;
     if (ref) {
       patchExistingNode(ref, node);
     }
-    if (Array.isArray(node.children)) {
+    if (_ArrayIsArray(node.children)) {
       for (let i = 0; i < node.children.length; i += 1) {
         syncVisibilityAndDisabled(node.children[i]);
       }
@@ -888,40 +976,40 @@ function createSchemaUiController(doc, containerEl, {
         return true;
       }
       case UI_NODE_TYPE.SELECT:
-        if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         if (ref.controlEl) {
           // Rebuild options only when changed
-          const optSig = JSON.stringify(node.options || []);
-          if (ref.optSig !== optSig) {
+          const optSig = safeSignature(node.options || []);
+          if (optSig === null || ref.optSig !== optSig) {
             while (ref.controlEl.firstChild) ref.controlEl.removeChild(ref.controlEl.firstChild);
-            const opts = Array.isArray(node.options) ? node.options : [];
+            const opts = _ArrayIsArray(node.options) ? node.options : [];
             for (let i = 0; i < opts.length; i += 1) {
               const o = opts[i];
               const optEl = doc.createElement('option');
-              optEl.value = String(o && typeof o === 'object' ? o.value : o);
-              optEl.textContent = String(o && typeof o === 'object' ? o.label || o.value : o);
+              optEl.value = _String(o && typeof o === 'object' ? o.value : o);
+              optEl.textContent = _String(o && typeof o === 'object' ? o.label || o.value : o);
               ref.controlEl.appendChild(optEl);
             }
             ref.optSig = optSig;
           }
-          if (val !== undefined && val !== null) ref.controlEl.value = String(val);
+          if (val !== undefined && val !== null) ref.controlEl.value = _String(val);
         }
         return true;
       case UI_NODE_TYPE.SEGMENTED:
       case UI_NODE_TYPE.TABS: {
-        if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         if (ref.controlEl) {
           const isTabs = node.type === UI_NODE_TYPE.TABS;
           const btnCfg = isTabs
             ? { btnClass: 'ag-tab-btn', valueAttr: 'data-ag-tab-value', activeAttr: 'aria-selected', role: 'tab' }
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
-          const opts = Array.isArray(node.options) ? node.options : [];
-          const optSig = JSON.stringify(opts);
-          if (ref.optSig !== optSig) {
+          const opts = _ArrayIsArray(node.options) ? node.options : [];
+          const optSig = safeSignature(opts);
+          if (optSig === null || ref.optSig !== optSig) {
             renderOptionButtons(ref.controlEl, opts, val, node.field || node.id, btnCfg);
             ref.optSig = optSig;
           } else {
-            const activeStr = val !== undefined && val !== null ? String(val) : '';
+            const activeStr = val !== undefined && val !== null ? _String(val) : '';
             const kids = ref.controlEl.childNodes || [];
             for (let i = 0; i < kids.length; i += 1) {
               const kid = kids[i];
@@ -935,29 +1023,29 @@ function createSchemaUiController(doc, containerEl, {
         return true;
       }
       case UI_NODE_TYPE.SLIDER:
-        if (ref.labelEl) ref.labelEl.textContent = String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         if (ref.controlEl && val !== undefined && val !== null) {
-          ref.controlEl.value = String(val);
+          ref.controlEl.value = _String(val);
         }
         return true;
       case UI_NODE_TYPE.PROGRESS:
         if (ref.controlEl) {
           const progVal = node.field ? val : node.value;
-          ref.controlEl.value = Number.isFinite(Number(progVal)) ? Number(progVal) : 0;
-          ref.controlEl.max = Number.isFinite(Number(node.max)) ? Number(node.max) : 100;
-          ref.controlEl.setAttribute('aria-label', String(node.label || node.id || 'Progress'));
-          if (node.variant) ref.controlEl.setAttribute('data-variant', String(node.variant));
+          ref.controlEl.value = _NumberIsFinite(Number(progVal)) ? Number(progVal) : 0;
+          ref.controlEl.max = _NumberIsFinite(Number(node.max)) ? Number(node.max) : 100;
+          ref.controlEl.setAttribute('aria-label', _String(node.label || node.id || 'Progress'));
+          if (node.variant) ref.controlEl.setAttribute('data-variant', _String(node.variant));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         }
         return true;
       case UI_NODE_TYPE.SECTION:
         if (ref.labelEl && node.title !== undefined) {
-          ref.labelEl.textContent = String(node.title);
+          ref.labelEl.textContent = _String(node.title);
         }
         return true;
       case UI_NODE_TYPE.LIST: {
-        const listSig = JSON.stringify(node.items || []);
-        if (ref.optSig !== listSig && ref.wrapperEl) {
+        const listSig = safeSignature(node.items || []);
+        if ((listSig === null || ref.optSig !== listSig) && ref.wrapperEl) {
           populateListItems(ref.wrapperEl, node.items);
           ref.optSig = listSig;
         }
@@ -1086,11 +1174,11 @@ function createSchemaUiController(doc, containerEl, {
           }
         });
         wrapperEl.appendChild(controlEl);
-        if (typeof node.error === 'string' && node.error.trim()) {
+        if (typeof node.error === 'string' && _StringTrim(node.error)) {
           errorEl = doc.createElement('span');
           errorEl.className = 'ag-field-error';
           errorEl.setAttribute('role', 'alert');
-          errorEl.textContent = node.error.trim();
+          errorEl.textContent = _StringTrim(node.error);
           wrapperEl.appendChild(errorEl);
         }
         break;
@@ -1106,11 +1194,11 @@ function createSchemaUiController(doc, containerEl, {
           emitChange(node.field || node.id, controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
-        if (typeof node.error === 'string' && node.error.trim()) {
+        if (typeof node.error === 'string' && _StringTrim(node.error)) {
           errorEl = doc.createElement('span');
           errorEl.className = 'ag-field-error';
           errorEl.setAttribute('role', 'alert');
-          errorEl.textContent = node.error.trim();
+          errorEl.textContent = _StringTrim(node.error);
           wrapperEl.appendChild(errorEl);
         }
         break;
@@ -1119,16 +1207,16 @@ function createSchemaUiController(doc, containerEl, {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('select');
         controlEl.className = 'ag-select';
-        const opts = Array.isArray(node.options) ? node.options : [];
-        optSig = JSON.stringify(opts);
+        const opts = _ArrayIsArray(node.options) ? node.options : [];
+        optSig = safeSignature(opts);
         for (let i = 0; i < opts.length; i += 1) {
           const o = opts[i];
           const optEl = doc.createElement('option');
-          optEl.value = String(o && typeof o === 'object' ? o.value : o);
-          optEl.textContent = String(o && typeof o === 'object' ? o.label || o.value : o);
+          optEl.value = _String(o && typeof o === 'object' ? o.value : o);
+          optEl.textContent = _String(o && typeof o === 'object' ? o.label || o.value : o);
           controlEl.appendChild(optEl);
         }
-        if (stateVal !== undefined && stateVal !== null) controlEl.value = String(stateVal);
+        if (stateVal !== undefined && stateVal !== null) controlEl.value = _String(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
           emitChange(node.field || node.id, controlEl.value);
@@ -1144,9 +1232,9 @@ function createSchemaUiController(doc, containerEl, {
         controlEl.className = isTabs ? 'ag-tabs' : 'ag-segmented';
         controlEl.setAttribute('role', isTabs ? 'tablist' : 'group');
         controlEl.setAttribute(isTabs ? 'data-ag-tabs' : 'data-ag-segmented', '1');
-        if (node.label) controlEl.setAttribute('aria-label', String(node.label));
-        const opts = Array.isArray(node.options) ? node.options : [];
-        optSig = JSON.stringify(opts);
+        if (node.label) controlEl.setAttribute('aria-label', _String(node.label));
+        const opts = _ArrayIsArray(node.options) ? node.options : [];
+        optSig = safeSignature(opts);
         renderOptionButtons(controlEl, opts, stateVal, node.field || node.id, {
           btnClass: isTabs ? 'ag-tab-btn' : 'ag-segmented-btn',
           valueAttr: isTabs ? 'data-ag-tab-value' : 'data-ag-segment-value',
@@ -1201,14 +1289,14 @@ function createSchemaUiController(doc, containerEl, {
       childrenMountEl,
       optSig,
     };
-    refsByNode.set(node, nodeRef);
+    _WeakMapSet(refsByNode, node, nodeRef);
     if (node.id) {
       wrapperEl.setAttribute('data-ag-node-id', node.id);
-      elementsById.set(node.id, nodeRef);
+      _MapSet(elementsById, node.id, nodeRef);
     }
     applyCommonFlags(wrapperEl, controlEl, node);
 
-    if (childrenMountEl && Array.isArray(node.children)) {
+    if (childrenMountEl && _ArrayIsArray(node.children)) {
       for (let i = 0; i < node.children.length; i += 1) {
         childrenMountEl.appendChild(buildNodeElement(node.children[i]));
       }
@@ -1217,16 +1305,16 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function reconcileNode(node, nextSeenIds) {
-    if (node.id && elementsById.has(node.id)) {
-      const ref = elementsById.get(node.id);
+    if (node.id && _MapHas(elementsById, node.id)) {
+      const ref = _MapGet(elementsById, node.id);
       if (ref.nodeType === node.type) {
-        nextSeenIds.add(node.id);
-        refsByNode.set(node, ref);
+        _SetAdd(nextSeenIds, node.id);
+        _WeakMapSet(refsByNode, node, ref);
         patchExistingNode(ref, node);
-        if (ref.childrenMountEl && Array.isArray(node.children)) {
+        if (ref.childrenMountEl && _ArrayIsArray(node.children)) {
           const desiredChildren = [];
           for (let i = 0; i < node.children.length; i += 1) {
-            desiredChildren.push(reconcileNode(node.children[i], nextSeenIds));
+            pushSafeOwn(desiredChildren, reconcileNode(node.children[i], nextSeenIds));
           }
           syncChildOrder(ref.childrenMountEl, desiredChildren, ref.labelEl);
         }
@@ -1234,8 +1322,8 @@ function createSchemaUiController(doc, containerEl, {
       }
     }
     const freshEl = buildNodeElement(node);
-    if (node.id) nextSeenIds.add(node.id);
-    if (Array.isArray(node.children)) {
+    if (node.id) _SetAdd(nextSeenIds, node.id);
+    if (_ArrayIsArray(node.children)) {
       collectIds(node, nextSeenIds);
     }
     return freshEl;
@@ -1243,22 +1331,22 @@ function createSchemaUiController(doc, containerEl, {
 
   function collectIds(node, outSet) {
     if (!node || typeof node !== 'object') return;
-    if (node.id) outSet.add(node.id);
-    if (Array.isArray(node.children)) {
+    if (node.id) _SetAdd(outSet, node.id);
+    if (_ArrayIsArray(node.children)) {
       for (let i = 0; i < node.children.length; i += 1) collectIds(node.children[i], outSet);
     }
   }
 
   function syncChildOrder(mountEl, desiredChildren, keepFirstHeaderEl) {
     const startIdx = keepFirstHeaderEl && mountEl.firstChild === keepFirstHeaderEl ? 1 : 0;
-    const desiredSet = new Set();
-    for (let i = 0; i < desiredChildren.length; i += 1) desiredSet.add(desiredChildren[i]);
+    const desiredSet = new _Set();
+    for (let i = 0; i < desiredChildren.length; i += 1) _SetAdd(desiredSet, desiredChildren[i]);
     const existing = [];
     for (let i = startIdx; i < mountEl.childNodes.length; i += 1) {
-      existing.push(mountEl.childNodes[i]);
+      pushSafeOwn(existing, mountEl.childNodes[i]);
     }
     for (let i = 0; i < existing.length; i += 1) {
-      if (!desiredSet.has(existing[i])) {
+      if (!_SetHas(desiredSet, existing[i])) {
         mountEl.removeChild(existing[i]);
       }
     }
@@ -1280,18 +1368,12 @@ function createSchemaUiController(doc, containerEl, {
   const rootEl = buildNodeElement(currentTree);
   containerEl.appendChild(rootEl);
 
-  let lastUpdateSignature = null;
-  try {
-    lastUpdateSignature = JSON.stringify({ tree: currentTree, state: currentState });
-  } catch (_e) {}
+  let lastUpdateSignature = safeSignature({ tree: currentTree, state: currentState });
 
   function update(nextTree, nextState) {
     const resolvedState = nextState && typeof nextState === 'object' ? { ...nextState } : currentState;
     const resolvedTree = nextTree || currentTree;
-    let nextSignature = null;
-    try {
-      nextSignature = JSON.stringify({ tree: resolvedTree, state: resolvedState });
-    } catch (_e) {}
+    const nextSignature = safeSignature({ tree: resolvedTree, state: resolvedState });
     if (nextSignature !== null && nextSignature === lastUpdateSignature) {
       return;
     }
@@ -1301,18 +1383,18 @@ function createSchemaUiController(doc, containerEl, {
     if (nextTree) {
       const check = validateUiTree(nextTree);
       if (!check.ok) {
-        throw new Error(`${check.reason}: ${(check.errors || []).join('; ')}`);
+        throw new _Error(`${check.reason}: ${_ArrayJoin(check.errors || [], '; ')}`);
       }
-      const nextSeenIds = new Set();
+      const nextSeenIds = new _Set();
       const nextRootEl = reconcileNode(nextTree, nextSeenIds);
       if (nextRootEl !== containerEl.firstChild) {
         while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
         containerEl.appendChild(nextRootEl);
       }
       const oldIds = [];
-      _MapForEach(elementsById, (_el, oldId) => { oldIds[oldIds.length] = oldId; });
+      _MapForEach(elementsById, (_el, oldId) => { pushSafeOwn(oldIds, oldId); });
       for (let i = 0; i < oldIds.length; i += 1) {
-        if (!nextSeenIds.has(oldIds[i])) elementsById.delete(oldIds[i]);
+        if (!_SetHas(nextSeenIds, oldIds[i])) _MapDelete(elementsById, oldIds[i]);
       }
       currentTree = nextTree;
     } else {
@@ -1326,11 +1408,11 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function getElementById(nodeId) {
-    const ref = elementsById.get(nodeId);
+    const ref = _MapGet(elementsById, nodeId);
     return ref ? ref.controlEl || ref.wrapperEl : null;
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     update,
     getState,
     getElementById,
@@ -1338,7 +1420,7 @@ function createSchemaUiController(doc, containerEl, {
 }
 
 function normalizeHeaderLang(locale) {
-  return String(locale || '').trim().toLowerCase().startsWith('ko') ? 'ko' : 'en';
+  return _StringStartsWith(_StringToLowerCase(_StringTrim(_String(locale || ''))), 'ko') ? 'ko' : 'en';
 }
 
 /**
@@ -1366,6 +1448,7 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
       rawLocale = themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en';
     }
     const active = normalizeHeaderLang(rawLocale);
+    group.setAttribute('aria-label', active === 'ko' ? '언어' : 'Language');
     for (let i = 0; i < buttons.length; i += 1) {
       const entry = buttons[i];
       entry.btn.setAttribute('aria-pressed', active === entry.code ? 'true' : 'false');
@@ -1386,7 +1469,7 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
       }
       sync(def.code);
     });
-    buttons.push({ code: def.code, btn });
+    pushSafeOwn(buttons, { code: def.code, btn });
     group.appendChild(btn);
   }
 
@@ -1403,7 +1486,7 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
     }
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     element: group,
     sync,
     dispose() {

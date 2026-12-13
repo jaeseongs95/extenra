@@ -23,6 +23,9 @@ const {
   ACCESS_MODES: TEST_HOST_ACCESS_MODES,
   THEME_MODES: TEST_HOST_THEME_MODES,
   HOST_SURFACES: TEST_HOST_SURFACE,
+  SHADOW_MODES: TEST_HOST_SHADOW_MODES,
+  SECRETS_PERSISTENCE_MODES: TEST_HOST_SECRETS_PERSISTENCE_MODES,
+  CORE_ERROR_CODES: TEST_HOST_CORE_ERROR_CODES,
 } = loadMonorepoOrDist(['..', '..', '..', 'src', 'core', 'domain-enums.js'], 'domain-enums.cjs');
 
 const { createRendererKernel } = loadMonorepoOrDist(['..', '..', '..', 'src', 'runtime', 'renderer', 'kernel.js'], 'kernel-bundle.cjs');
@@ -57,9 +60,9 @@ const TEST_HOST_ERROR = freezeEnum({
   CONFIG_BACKUP_NOT_FOUND: 'ERR_CONFIG_BACKUP_NOT_FOUND',
   INVALID_SERVER_NAME: 'ERR_INVALID_SERVER_NAME',
   HOST_REFRESH_REQUEST_FAILED: 'ERR_HOST_REFRESH_REQUEST_FAILED',
-  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
-  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
-  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SETTINGS_INVALID_JSON: TEST_HOST_CORE_ERROR_CODES.SETTINGS_INVALID_JSON,
+  SETTINGS_MUST_BE_OBJECT: TEST_HOST_CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT,
+  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: TEST_HOST_CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
   SECRETS_NOT_DECLARED: 'ERR_SECRETS_NOT_DECLARED',
   SECRETS_MAX_KEYS_EXCEEDED: 'ERR_SECRETS_MAX_KEYS_EXCEEDED',
   SECRETS_QUOTA_EXCEEDED: 'ERR_SECRETS_QUOTA_EXCEEDED',
@@ -281,9 +284,9 @@ function createMockElement(tagName, ownerDocument) {
     },
     attachShadow({ mode } = {}) {
       const sr = createMockElement('#shadow-root', ownerDocument);
-      sr.mode = mode || 'open';
+      sr.mode = mode || TEST_HOST_SHADOW_MODES.OPEN;
       sr.host = el;
-      if (mode !== 'closed') shadowRoot = sr;
+      if (mode !== TEST_HOST_SHADOW_MODES.CLOSED) shadowRoot = sr;
       return sr;
     },
     getRootNode() {
@@ -372,9 +375,33 @@ function createMockElement(tagName, ownerDocument) {
   return el;
 }
 
-function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, locale = 'en', themeMode = 'dark' } = {}) {
-  const docListeners = new Map();
-  const winListeners = new Map();
+function createMockEventTarget() {
+  const listeners = new Map();
+  return {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (listeners.has(type)) listeners.get(type).delete(fn);
+    },
+    dispatchEvent(ev) {
+      const set = listeners.get(ev && ev.type);
+      if (set) {
+        for (const fn of Array.from(set)) fn(ev);
+      }
+      return true;
+    },
+  };
+}
+
+function createMockDocumentAndWindow({
+  viewport = { width: 1280, height: 800 },
+  locale = 'en',
+  themeMode = TEST_HOST_THEME_MODES.DARK,
+} = {}) {
+  const docEvents = createMockEventTarget();
+  const winEvents = createMockEventTarget();
   const storageMap = new Map();
 
   const doc = {
@@ -393,20 +420,7 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
         textContent: value,
       };
     },
-    addEventListener(type, fn) {
-      if (!docListeners.has(type)) docListeners.set(type, new Set());
-      docListeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) {
-      if (docListeners.has(type)) docListeners.get(type).delete(fn);
-    },
-    dispatchEvent(ev) {
-      const set = docListeners.get(ev && ev.type);
-      if (set) {
-        for (const fn of Array.from(set)) fn(ev);
-      }
-      return true;
-    },
+    ...docEvents,
     querySelector(sel) {
       return doc.body.querySelector(sel);
     },
@@ -433,20 +447,7 @@ function createMockDocumentAndWindow({ viewport = { width: 1280, height: 800 }, 
       setItem: (k, v) => storageMap.set(String(k), String(v)),
       removeItem: (k) => storageMap.delete(String(k)),
     },
-    addEventListener(type, fn) {
-      if (!winListeners.has(type)) winListeners.set(type, new Set());
-      winListeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) {
-      if (winListeners.has(type)) winListeners.get(type).delete(fn);
-    },
-    dispatchEvent(ev) {
-      const set = winListeners.get(ev && ev.type);
-      if (set) {
-        for (const fn of Array.from(set)) fn(ev);
-      }
-      return true;
-    },
+    ...winEvents,
   };
 
   return { doc, win };
@@ -463,7 +464,7 @@ function createTestHost({
   hostVersion = '5.0.1',
   viewport = { width: 1280, height: 800 },
   locale = 'en',
-  themeMode = 'dark',
+  themeMode = TEST_HOST_THEME_MODES.DARK,
   remoteBridgeConnected = false,
   uiAnchors = {},
   uiSectionTargets = {},
@@ -536,9 +537,11 @@ function createTestHost({
     }
   }
   const abortedNetRequests = new Set();
-  let defaultPersistence = 'os-encrypted';
+  let defaultPersistence = TEST_HOST_SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED;
   if (effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB) {
-    defaultPersistence = hasLiveRemoteBridge ? 'remote-bridge' : 'session-memory';
+    defaultPersistence = hasLiveRemoteBridge
+      ? TEST_HOST_SECRETS_PERSISTENCE_MODES.REMOTE_BRIDGE
+      : TEST_HOST_SECRETS_PERSISTENCE_MODES.SESSION_MEMORY;
   }
 
   function getSecretBucket(pid, create = false) {
@@ -1041,7 +1044,10 @@ function createTestHost({
     if ((effectiveSurface === TEST_HOST_SURFACE.DESKTOP || hasLiveRemoteBridge) && isTrusted) {
       resolvedConfigScopes = cbScopes.map((s) => {
         if (!s || typeof s !== 'object') return s;
-        const access = s.access === TEST_HOST_ACCESS_MODES.READ_WRITE ? 'rw' : 'ro';
+        const access =
+          s.access === TEST_HOST_ACCESS_MODES.READ_WRITE
+            ? TEST_HOST_ACCESS_MODES.READ_WRITE
+            : TEST_HOST_ACCESS_MODES.READ_ONLY;
         if (typeof s.scopeId === 'string' && s.scopeId) {
           scopeAccessMap.set(s.scopeId, access);
         }

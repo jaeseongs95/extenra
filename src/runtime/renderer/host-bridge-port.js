@@ -9,7 +9,7 @@
  * - Remote Web: `src/adapters/remote-web/*` (injected via `kernel.boot({ hostBridge })`
  *   or `window.__addonHostBootstrap.claim(nonce)`)
  *
- * Uses captured primordials to remain immune to shared-world prototype tampering (I4).
+ * Uses captured primordials to remain immune to shared-world prototype tampering.
  */
 
 const _Error = Error;

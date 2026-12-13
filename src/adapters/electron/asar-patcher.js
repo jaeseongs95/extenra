@@ -25,10 +25,12 @@ const {
 } = require('../fs-lock-atomic');
 const { assertValidElectronHostProfile } = require('./electron-host-profile-port');
 const {
+  isUnsafePlatformPath,
   lstatSafeNoFollow,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
-} = require('../../runtime/main/fs-safety');
+} = require('../fs-safety');
+const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_BACKUP_META_BYTES = 2 * 1024 * 1024;
 const MAX_ASAR_ARCHIVE_BYTES = 512 * 1024 * 1024;
@@ -72,7 +74,7 @@ function sha256Hex(buf) {
 /**
  * Sanitizes version for filename.
  *
- * @param {number} rawVersion
+ * @param {string | number | null | undefined} rawVersion
  * @returns {string}
  */
 function sanitizeVersionForFilename(rawVersion) {
@@ -87,8 +89,8 @@ function sanitizeVersionForFilename(rawVersion) {
 /**
  * Resolves backups dir.
  *
- * @param {unknown[]} paths
- * @returns {Record<string, unknown>}
+ * @param {Record<string, unknown>} paths
+ * @returns {string}
  */
 function resolveBackupsDir(paths) {
   if (paths && typeof paths.BACKUPS_DIR === 'string' && paths.BACKUPS_DIR.trim()) {
@@ -151,6 +153,46 @@ function readBackupIndex(backupsDir) {
   }
 }
 
+function ensureSafeDirNoFollow(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string' || isUnsafePlatformPath(dirPath) || hasUnsafeAncestorDirectory(dirPath)) {
+    throw new Error('ERR_ASAR_UNSAFE_BACKUP_DIR');
+  }
+  const existing = lstatSafeNoFollow(dirPath);
+  if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) {
+    throw new Error('ERR_ASAR_UNSAFE_BACKUP_DIR');
+  }
+  fs.mkdirSync(dirPath, { recursive: true });
+  if (hasUnsafeAncestorDirectory(dirPath)) {
+    throw new Error('ERR_ASAR_UNSAFE_BACKUP_DIR');
+  }
+  const after = lstatSafeNoFollow(dirPath);
+  if (!after || after.isSymbolicLink() || !after.isDirectory()) {
+    throw new Error('ERR_ASAR_UNSAFE_BACKUP_DIR');
+  }
+}
+
+function parseAsarHeaderFromBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 16) {
+    throw new Error('ERR_ASAR_INVALID_HEADER');
+  }
+  const u0 = buf.readUInt32LE(0);
+  const u4 = buf.readUInt32LE(4);
+  if (u0 !== 4 || u4 < 8 || 8 + u4 > buf.length) {
+    throw new Error('ERR_ASAR_INVALID_HEADER');
+  }
+  const u8 = buf.readUInt32LE(8);
+  const strLen = buf.readUInt32LE(12);
+  if (u8 < 4 || 12 + u8 > 8 + u4 || 16 + strLen > 12 + u8) {
+    throw new Error('ERR_ASAR_INVALID_HEADER');
+  }
+  const headerJson = buf.subarray(16, 16 + strLen).toString('utf8');
+  const header = parseSafeJson(headerJson);
+  if (!header || typeof header !== 'object' || Array.isArray(header) || !header.files || typeof header.files !== 'object') {
+    throw new Error('ERR_ASAR_INVALID_HEADER');
+  }
+  return { u0, u4, u8, header, dataStart: 8 + u4 };
+}
+
 /**
  * Writes backup index.
  *
@@ -159,7 +201,7 @@ function readBackupIndex(backupsDir) {
  * @returns {void}
  */
 function writeBackupIndex(backupsDir, indexObj) {
-  fs.mkdirSync(backupsDir, { recursive: true });
+  ensureSafeDirNoFollow(backupsDir);
   writeAtomicSync(getBackupIndexPath(backupsDir), JSON.stringify(indexObj, null, 2) + '\n');
 }
 
@@ -250,13 +292,8 @@ function readAsarArchive(asarPath) {
     throw err;
   }
   const buf = readRes.buffer;
-  asar.uncacheAll();
-  const rawHdr = asar.getRawHeader(asarPath);
-  const u0 = buf.readUInt32LE(0);
-  const u4 = buf.readUInt32LE(4);
-  const u8 = buf.readUInt32LE(8);
-  const header = JSON.parse(JSON.stringify(rawHdr.header));
-  const dataStart = 8 + rawHdr.headerSize;
+  // Parse the Chromium Pickle header directly from the single already-verified buffer (zero second path-open TOCTOU).
+  const { u0, u4, u8, header, dataStart } = parseAsarHeaderFromBuffer(buf);
 
   const fileMap = new Map();
   const integrityMap = new Map();
@@ -268,6 +305,9 @@ function readAsarArchive(asarPath) {
     } else if (!node.unpacked && node.offset !== undefined && node.size !== undefined) {
       const start = dataStart + Number(node.offset);
       const end = start + Number(node.size);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < dataStart || end < start || end > buf.length) {
+        throw new Error('ERR_ASAR_INVALID_ENTRY_BOUNDS');
+      }
       fileMap.set(relPath, buf.subarray(start, end));
       if (node.integrity) integrityMap.set(relPath, node.integrity);
     }
@@ -334,7 +374,7 @@ function detectArchiveMarkers(archive, profile) {
  * Checks whether pure unpatched archive.
  *
  * @param {Record<string, unknown>} archive
- * @param {string} profile
+ * @param {Record<string, unknown>} profile
  * @returns {boolean}
  */
 function isPureUnpatchedArchive(archive, profile) {
@@ -347,7 +387,7 @@ function isPureUnpatchedArchive(archive, profile) {
  * Checks whether asar host installed.
  *
  * @param {string} asarPath
- * @param {string} profile
+ * @param {Record<string, unknown>} profile
  * @returns {boolean}
  */
 function isAsarHostInstalled(asarPath, profile) {
@@ -523,8 +563,8 @@ function transformExactSize(origBuf, targetStr, replacementStr, marker) {
  *
  * @param {string} backupPath
  * @param {string} metaPath
- * @param {number} expectedVersion
- * @param {string} profile
+ * @param {string} expectedVersion
+ * @param {Record<string, unknown>} profile
  * @returns {Record<string, unknown>}
  */
 function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) {
@@ -846,7 +886,7 @@ function installAsarAddonHost(paths, profile) {
     }
     const { outBuf } = built;
 
-    fs.mkdirSync(backupsDir, { recursive: true });
+    ensureSafeDirNoFollow(backupsDir);
     if (pendingOrigCommit) {
       if (pendingOrigCommit.archivedPrevPath && !lstatSafeNoFollow(pendingOrigCommit.archivedPrevPath)) {
         writeAtomicSync(pendingOrigCommit.archivedPrevPath, pendingOrigCommit.prevBuf, { isBinary: true });
@@ -909,8 +949,8 @@ function installAsarAddonHost(paths, profile) {
 /**
  * Handles upgrade asar addon host within asar patcher.
  *
- * @param {unknown[]} paths
- * @param {string} profile
+ * @param {Record<string, unknown>} paths
+ * @param {Record<string, unknown>} profile
  * @returns {Record<string, unknown>}
  */
 function upgradeAsarAddonHost(paths, profile) {
@@ -920,8 +960,8 @@ function upgradeAsarAddonHost(paths, profile) {
 /**
  * Rolls back asar addon host.
  *
- * @param {unknown[]} paths
- * @param {string} profile
+ * @param {Record<string, unknown>} paths
+ * @param {Record<string, unknown>} profile
  * @param {{ force?: boolean }} [options]
  * @returns {Record<string, unknown>}
  */
@@ -1037,8 +1077,8 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
 /**
  * Handles diagnose asar state within asar patcher.
  *
- * @param {unknown[]} paths
- * @param {string} profile
+ * @param {Record<string, unknown>} paths
+ * @param {Record<string, unknown>} profile
  * @returns {Record<string, unknown>}
  */
 function diagnoseAsarState(paths, profile) {

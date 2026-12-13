@@ -10,6 +10,7 @@
  */
 
 const { SecurityPolicyError } = require('./origin-guard');
+const { SHADOW_MODES } = require('../../core/domain-enums');
 
 const _String = String;
 const _ObjectCreate = Object.create;
@@ -174,7 +175,7 @@ function createStyleElementSafe(doc, cssText) {
 function createShadowContainer(
   doc,
   hostId,
-  { mode = 'open', noTranslateAttrs = [], cssText = '', parent = null } = {}
+  { mode = SHADOW_MODES.OPEN, noTranslateAttrs = [], cssText = '', parent = null } = {}
 ) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
@@ -209,11 +210,11 @@ function createShadowContainer(
 
   let shadowRoot = null;
   if (typeof hostEl.attachShadow === 'function') {
-    const effectiveMode = mode === 'closed' ? 'closed' : 'open';
+    const effectiveMode = mode === SHADOW_MODES.CLOSED ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN;
     const shadowInit = _ObjectCreate(null);
     shadowInit.mode = effectiveMode;
     shadowRoot = hostEl.attachShadow(shadowInit);
-    if (shadowRoot && effectiveMode === 'closed') {
+    if (shadowRoot && effectiveMode === SHADOW_MODES.CLOSED) {
       _WeakMapSet(closedShadowRootsByHost, hostEl, shadowRoot);
     }
     if (cssText) {

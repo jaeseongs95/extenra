@@ -22,7 +22,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSemver, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const { sha256Hex } = require('./trust-verifier');
@@ -61,7 +61,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
  * Normalizes tag to semver.
  *
  * @param {string} rawTag
- * @returns {Record<string, unknown> | null}
+ * @returns {string | null}
  */
 function normalizeTagToSemver(rawTag) {
   if (typeof rawTag !== 'string') return null;
@@ -770,7 +770,7 @@ async function applyHostUpdate({
       runtimeBackupDir = null;
     }
 
-    recordDiag('info', 'HOST_SELF_UPDATED', `${currentHostVersion || 'unknown'} -> ${targetVersion} (buildSha8=${treeCheck.buildSha8}, ${verifiedTier})`);
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'HOST_SELF_UPDATED', `${currentHostVersion || 'unknown'} -> ${targetVersion} (buildSha8=${treeCheck.buildSha8}, ${verifiedTier})`);
 
     return {
       ok: true,

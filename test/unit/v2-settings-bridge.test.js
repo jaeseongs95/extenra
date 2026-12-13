@@ -308,7 +308,7 @@ test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots,
   assert.equal(kernel.pushPluginSettings('p-trusted', { status: 'ok', data: {}, revision: 4 }, hostToken).ok, false);
 });
 
-test('TC-V211-001 (I1): Multi-window readSnapshotForPlugin emits onSnapshotChange so Window 1 never starves', () => {
+test('TC-V211-001: Multi-window readSnapshotForPlugin emits onSnapshotChange so Window 1 never starves', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v211-i1-'));
   try {
     const cfgPath = path.join(tmpDir, 'multi_win.json');
@@ -335,7 +335,7 @@ test('TC-V211-001 (I1): Multi-window readSnapshotForPlugin emits onSnapshotChang
     assert.equal(w2Init.revision, 2);
     assert.equal(w2Init.data.enabled, false);
 
-    // I1 invariant: onSnapshotChange MUST have fired for Window 1 even though readSnapshotForPlugin advanced lastKey!
+    // Invariant: onSnapshotChange MUST have fired for Window 1 even though readSnapshotForPlugin advanced lastKey!
     assert.equal(broadcasted.length, 1);
     assert.equal(broadcasted[0].pluginId, 'ko-thought-translator');
     assert.equal(broadcasted[0].snap.revision, 2);
@@ -351,7 +351,7 @@ test('TC-V211-001 (I1): Multi-window readSnapshotForPlugin emits onSnapshotChang
   }
 });
 
-test('TC-V211-002 (I2): Transient Windows EBUSY/EPERM lock retries gracefully and watcher auto-reconnects after error', async () => {
+test('TC-V211-002: Transient Windows EBUSY/EPERM lock retries gracefully and watcher auto-reconnects after error', async () => {
   const { EventEmitter } = require('node:events');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v211-i2-'));
   try {
@@ -363,9 +363,9 @@ test('TC-V211-002 (I2): Transient Windows EBUSY/EPERM lock retries gracefully an
     const watchers = [];
     const fakeFs = {
       existsSync: (p) => fs.existsSync(p),
-      lstatSync: (p) => fs.lstatSync(p),
+      lstatSync: (p, opts) => fs.lstatSync(p, opts),
       realpathSync: (p) => fs.realpathSync(p),
-      fstatSync: (fd) => fs.fstatSync(fd),
+      fstatSync: (fd, opts) => fs.fstatSync(fd, opts),
       readSync: (...a) => fs.readSync(...a),
       closeSync: (fd) => fs.closeSync(fd),
       openSync: (p, flags) => {
@@ -458,7 +458,7 @@ test('TC-V211-002 (I2): Transient Windows EBUSY/EPERM lock retries gracefully an
   }
 });
 
-test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gates invokeAction by trustLevel, and runs onDispose before marking disposed', () => {
+test('TC-V211-003: Kernel resists World 998 prototype tampering, gates invokeAction by trustLevel, and runs onDispose before marking disposed', () => {
   const removedStyles = [];
   const fakeDoc = {
     head: { appendChild() {} },
@@ -479,7 +479,7 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
   const hostToken = 'fedcba9876543210fedcba9876543210';
   assert.equal(kernel.boot({ docGenId: 1, hostToken }).ok, true);
 
-  // Register trusted plugin + command + onDispose calling removeStyle (I10)
+  // Register trusted plugin + command + onDispose calling removeStyle
   const trustedStage = kernel.stagePluginHandle(
     {
       pluginId: 'p-trusted',
@@ -521,7 +521,7 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
     run: () => 'PUBLIC_OK',
   });
 
-  // I4: restricted plugin cannot list or invoke trusted plugin commands
+  // restricted plugin cannot list or invoke trusted plugin commands
   const restrictedList = restrictedHandle.ui.listCommands();
   assert.equal(restrictedList.some((a) => a.pluginId === 'p-trusted'), false);
   assert.equal(restrictedList.some((a) => a.pluginId === 'p-restricted'), true);
@@ -535,7 +535,7 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
   assert.equal(trustedHandle.ui.invokeCommand('p-restricted', 'public-op'), 'PUBLIC_OK');
   assert.equal(trustedHandle.ui.invokeCommand('p-trusted', 'secret-op'), 'SECRET_OK');
 
-  // I4 (F-I4-1 + F-I4-2 + Iterator/Global): Prototype, Iterator, Object.freeze, Set.size & Boolean tampering MUST NOT hijack kernel
+  // Prototype/Iterator/Global: Prototype, Iterator, Object.freeze, Set.size & Boolean tampering MUST NOT hijack kernel
   const origMapGet = Map.prototype.get;
   const origMapSet = Map.prototype.set;
   const origObjFreeze = Object.freeze;
@@ -604,14 +604,14 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
       return false;
     };
 
-    // F-I4-1 + Boolean tamper: Late-staged trusted handle MUST keep hasSettingsBridge:true and NOT leak via Object.freeze
+    // Boolean tamper: Late-staged trusted handle MUST keep hasSettingsBridge:true and NOT leak via Object.freeze
     const lateStage = kernel.stagePluginHandle(
       { pluginId: 'p-trusted-late', trustLevel: 'trusted', hasSettingsBridge: true },
       hostToken,
       { status: 'ok', data: { enabled: true, provider: 'local-llm' }, revision: 1 }
     );
     const lateHandle = kernel.consumeStagedHandle(lateStage.runNonce);
-    assert.equal(stolenHandle, null, 'F-I4-1: hooked Object.freeze must not steal trusted handle');
+    assert.equal(stolenHandle, null, 'hooked Object.freeze must not steal trusted handle');
     assert.equal(lateHandle.env.capabilities.hasSettingsBridge, true, 'globalThis.Boolean tamper must not disable hasSettingsBridge');
     assert.equal(Object.isFrozen(lateHandle), true);
 
@@ -620,14 +620,14 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
     assert.equal(actionsUnderTamper.length, 2);
     assert.equal(trustedHandle.ui.invokeCommand('p-restricted', 'public-op', 'arg1'), 'PUBLIC_OK');
 
-    // F-I4-2 + SetIterator/ArrayIterator tamper: pushPluginSettings MUST deliver despite Set.size & iterator tamper
+    // SetIterator/ArrayIterator tamper: pushPluginSettings MUST deliver despite Set.size & iterator tamper
     const pushRes = kernel.pushPluginSettings(
       'p-trusted',
       { status: 'ok', data: { enabled: false, provider: 'local-llm' }, revision: 2 },
       hostToken
     );
     assert.equal(pushRes.ok, true);
-    assert.equal(pushRes.delivered, 1, 'F-I4-2: pushPluginSettings must deliver despite Set.size & iterator tamper');
+    assert.equal(pushRes.delivered, 1, 'pushPluginSettings must deliver despite Set.size & iterator tamper');
     assert.equal(pushCount, 1);
     assert.equal(lastPushedRev, 2);
     const snap = trustedHandle.settingsBridge.getSettings();
@@ -649,13 +649,13 @@ test('TC-V211-003 (I4 + I10): Kernel resists World 998 prototype tampering, gate
     kernel.disposePlugin('p-trusted-late', hostToken);
   }
 
-  // I10: disposePlugin runs onDispose BEFORE marking handle disposed so removeStyle succeeds cleanly
+  // disposePlugin runs onDispose BEFORE marking handle disposed so removeStyle succeeds cleanly
   kernel.disposePlugin('p-trusted', hostToken);
   assert.equal(onDisposeError, null, 'removeStyle inside onDispose must not throw ERR_PLUGIN_HANDLE_DISPOSED');
   assert.throws(() => trustedHandle.ui.listCommands(), /ERR_PLUGIN_HANDLE_DISPOSED/);
 });
 
-test('TC-V211-004 (I10): style-manager preserves [attr] ownerPrefix and host-loader-builder emits dynamic version comment', () => {
+test('TC-V211-004: style-manager preserves [attr] ownerPrefix and host-loader-builder emits dynamic version comment', () => {
   const { scopeCssToOwner } = require('../../src/runtime/renderer/style-manager');
   const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
   const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');

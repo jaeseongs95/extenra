@@ -1349,7 +1349,7 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
   }
 
   // 3. REG: Unified Acorn AST scanner catches every Hardening bypass payload
-  const wave6Payloads = [
+  const indirectSinkPayloadsA = [
     'window.document.write("<b>x</b>");',
     'globalThis.document.writeln("x");',
     '(() => {}).constructor("return 1")();',
@@ -1368,7 +1368,7 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
     'el["\\u{69}nnerHTML"] = "x";',
     'const re = /\'/; eval("1+1");',
   ];
-  for (const code of wave6Payloads) {
+  for (const code of indirectSinkPayloadsA) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST MUST reject: ${code}`);
   }
   // Safe regex + template literal + callback setTimeout MUST still pass
@@ -1795,7 +1795,7 @@ test('TC-REG: event-bus host:* reservation and delivery survive Function.prototy
 });
 
 test('TC-REG: ag-addon unified Acorn AST scanner catches Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', () => {
-  const wave7Payloads = [
+  const indirectSinkPayloadsB = [
     'el.\\u0069nnerHTML = "<b>x</b>";',
     'el.\\u{69}nnerHTML = "<b>x</b>";',
     '\\u0065val("1+1");',
@@ -1815,7 +1815,7 @@ test('TC-REG: ag-addon unified Acorn AST scanner catches Unicode escapes, parens
     'new Worker("evil.js");',
     'new SharedWorker("evil.js");',
   ];
-  for (const code of wave7Payloads) {
+  for (const code of indirectSinkPayloadsB) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST MUST reject: ${code}`);
   }
   const safeCode = 'const el = document.createElement("div"); el.setAttribute("data-safe", "1"); const obj = { eval: 1 };\n';

@@ -13,38 +13,31 @@
 
 const path = require('node:path');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
-const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_ACTION_KINDS, freezeEnum } = require('../../core/domain-enums');
+const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_ACTION_KINDS, PLACEMENT_SIDES, freezeEnum } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../../runtime/shared/constants');
+const { serializeSafeInlineJson } = require('../../runtime/shared/safe-json');
 const { createNodeFileSystemPort } = require('../node-fs-port');
-const { isPluginEnabledInConfig } = require('./config-reader');
+const { isPluginEnabledInConfig } = require('../config-reader');
 const { assertValidElectronHostProfile } = require('./electron-host-profile-port');
 const {
   DEFAULT_ALLOWED_PROTOCOLS,
   DEFAULT_ALLOWED_HOSTS,
   isAllowedRendererUrl,
 } = require('../../runtime/main/host-origin-resolver');
-const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
+const { loadRawManifestsFromDir } = require('../manifest-loader');
 
-/**
- * Handles serialize safe inline json within host loader builder.
- *
- * @param {unknown} value
- * @returns {Record<string, unknown>}
- */
-function serializeSafeInlineJson(value) {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-}
+const SAFE_INSET_SIDES = Object.freeze([
+  PLACEMENT_SIDES.TOP,
+  PLACEMENT_SIDES.RIGHT,
+  PLACEMENT_SIDES.BOTTOM,
+  PLACEMENT_SIDES.LEFT,
+]);
 
 /**
  * Collects executable addons.
  *
- * @param {unknown[]} paths
- * @param {{ checkFilesExist?: boolean, hostProfileId?: unknown | null, hostSurface?: unknown | null, compatibleHostProfiles?: unknown, supportedCapabilities?: unknown, forbiddenNetHosts?: unknown, hostVersion?: unknown, fsPort?: unknown | null }} [options]
+ * @param {Record<string, unknown>} paths
+ * @param {{ checkFilesExist?: boolean, hostProfileId?: string | null, hostSurface?: string | null, compatibleHostProfiles?: string[] | null, supportedCapabilities?: string[] | null, forbiddenNetHosts?: string[] | null, hostVersion?: string, fsPort?: Record<string, unknown> | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function collectExecutableAddons(
@@ -182,7 +175,7 @@ function compactUiSurfacesForShim(uiSurfaces, uiAnchors) {
     }
     if (raw.safeInsets && typeof raw.safeInsets === 'object') {
       const insets = {};
-      for (const side of ['top', 'right', 'bottom', 'left']) {
+      for (const side of SAFE_INSET_SIDES) {
         if (Number.isFinite(raw.safeInsets[side]) && raw.safeInsets[side] > 0) {
           insets[side] = raw.safeInsets[side];
         }
@@ -685,8 +678,8 @@ function serializeDeduplicatedConfigJs(obj) {
  *
  * @param {Record<string, unknown>} paths
  * @param {Record<string, unknown>} profile
- * @param {{ hostVersion?: unknown, strictTrustPolicy?: boolean, mainHookTimeoutMs?: number, rendererExecTimeoutMs?: number, runtimeEntryDir?: unknown | null, buildSha8?: string }} [options]
- * @returns {Record<string, unknown>}
+ * @param {{ hostVersion?: string, strictTrustPolicy?: boolean, mainHookTimeoutMs?: number, rendererExecTimeoutMs?: number, runtimeEntryDir?: string | null, buildSha8?: string }} [options]
+ * @returns {string}
  */
 function buildHostLoaderScriptSource(
   paths,

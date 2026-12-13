@@ -34,6 +34,7 @@ const {
   SLOT_KINDS,
   SLOT_SCOPES,
   CORE_ERROR_CODES,
+  DIAGNOSTIC_LOG_LEVELS,
 } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
@@ -131,7 +132,7 @@ function isValidGitRef(ref) {
 /**
  * Parses git hub repo url.
  *
- * @param {Record<string, unknown>} rawInput
+ * @param {string} rawInput
  * @param {string | null} [explicitRef]
  * @returns {Record<string, unknown>}
  */
@@ -184,11 +185,15 @@ function parseGitHubRepoUrl(rawInput, explicitRef = null) {
     owner = segs[0];
     repo = segs[1].replace(/\.git$/i, '');
     if (segs.length > 2) {
-      if (segs[2] === 'tree' && segs.length >= 4) {
-        parsedRef = decodeURIComponent(segs.slice(3).join('/'));
-      } else if (segs[2] === 'releases' && segs[3] === 'tag' && segs.length >= 5) {
-        parsedRef = decodeURIComponent(segs.slice(4).join('/'));
-      } else {
+      try {
+        if (segs[2] === 'tree' && segs.length >= 4) {
+          parsedRef = decodeURIComponent(segs.slice(3).join('/'));
+        } else if (segs[2] === 'releases' && segs[3] === 'tag' && segs.length >= 5) {
+          parsedRef = decodeURIComponent(segs.slice(4).join('/'));
+        } else {
+          return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
+        }
+      } catch (_decodeErr) {
         return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
       }
     }
@@ -739,7 +744,7 @@ const activeSyncTempPaths = new Set();
 /**
  * Checks whether pid alive.
  *
- * @param {string} pid
+ * @param {number} pid
  * @returns {boolean}
  */
 function isPidAlive(pid) {
@@ -1272,8 +1277,8 @@ function isSameFilesystemDevice(statA, statB) {
  * Resolves plugin sync temp root.
  *
  * @param {string} parentDir
- * @param {{ fsSync?: unknown, tempRootDir?: unknown | null }} [options]
- * @returns {Record<string, unknown>}
+ * @param {{ fsSync?: typeof fs, tempRootDir?: string | null }} [options]
+ * @returns {string}
  */
 function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null } = {}) {
   if (isUnsafePlatformPath(parentDir)) {
@@ -1940,7 +1945,7 @@ async function installAddonFromGitHub({
 
   const sourceEval = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo }, activePolicy);
   if (!sourceEval.ok) {
-    recordDiag('warn', 'GITHUB_UNTRUSTED_SOURCE_BLOCKED', `${parsed.owner}/${parsed.repo}: ${sourceEval.reason}`);
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'GITHUB_UNTRUSTED_SOURCE_BLOCKED', `${parsed.owner}/${parsed.repo}: ${sourceEval.reason}`);
     return {
       ok: false,
       reason: sourceEval.reason,
@@ -2394,7 +2399,7 @@ async function installAddonFromGitHub({
       }
     }
 
-    recordDiag('info', 'GITHUB_ADDON_INSTALLED', `${pluginId}@${fullCheck.manifest.version} from ${parsed.owner}/${parsed.repo}@${resolvedRef} (${verifiedTier})`);
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'GITHUB_ADDON_INSTALLED', `${pluginId}@${fullCheck.manifest.version} from ${parsed.owner}/${parsed.repo}@${resolvedRef} (${verifiedTier})`);
 
     return {
       ok: true,

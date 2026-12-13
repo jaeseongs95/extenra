@@ -1,6 +1,9 @@
 'use strict';
 
-const CORE_ERROR_CODES = typeof require === 'function' ? require('./domain-enums').CORE_ERROR_CODES : Object.freeze({ INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' });
+const CORE_ERROR_CODES =
+  typeof require === 'function'
+    ? require('./domain-enums').CORE_ERROR_CODES
+    : Object.freeze(Object.assign(Object.create(null), { INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' }));
 
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).

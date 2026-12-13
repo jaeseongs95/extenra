@@ -153,6 +153,7 @@ const CONFIG_SNAPSHOT_STATUSES = freezeEnum({
   MISSING: 'missing',
   CORRUPT: 'corrupt',
   ERROR: 'error',
+  UNAVAILABLE: 'unavailable',
 });
 
 const CONFIG_ACTION_KINDS = freezeEnum({
@@ -181,6 +182,8 @@ const LOCK_ERROR_CODES = freezeEnum({
   SYMLINK_REJECTED: 'ERR_LOCK_SYMLINK_REJECTED',
   LOCK_BUSY: 'LOCK_BUSY',
   FS_ERROR: 'ERR_LOCK_FS_ERROR',
+  LOCK_TIMEOUT: 'ERR_LOCK_TIMEOUT',
+  LOCK_FAILED: 'ERR_LOCK_FAILED',
 });
 
 const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
@@ -253,6 +256,50 @@ const PORTAL_ARBITER_MODES = freezeEnum({
 const REMOTE_ADDON_STATUSES = freezeEnum({
   ACTIVE: 'active',
   FAILED: 'failed',
+  PENDING: 'pending',
+  REJECTED: 'rejected',
+  DUPLICATE: 'duplicate',
+});
+
+const NET_CHANNELS = freezeEnum({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
+const SECRETS_PERSISTENCE_MODES = freezeEnum({
+  NONE: 'none',
+  OS_ENCRYPTED: 'os-encrypted',
+  REMOTE_BRIDGE: 'remote-bridge',
+  SESSION_MEMORY: 'session-memory',
+});
+
+const SETTINGS_PAGE_KINDS = freezeEnum({
+  SCHEMA: 'schema',
+  CANVAS: 'canvas',
+});
+
+const OVERLAY_KINDS = freezeEnum({
+  POPUP: 'popup',
+  MODAL: 'modal',
+  PANEL: 'panel',
+});
+
+const UPDATE_TARGETS = freezeEnum({
+  ALL: 'all',
+  HOST: 'host',
+  PLUGINS: 'plugins',
+});
+
+const UPDATE_BIND_SOURCES = freezeEnum({
+  INSTALLED: 'installed',
+  MANIFEST: 'manifest',
+  USER: 'user',
+});
+
+const DIAGNOSTIC_LOG_LEVELS = freezeEnum({
+  INFO: 'info',
+  WARN: 'warn',
+  ERROR: 'error',
 });
 
 const DESKTOP_ADDON_STATUSES = freezeEnum({
@@ -356,6 +403,13 @@ module.exports = _ObjectFreeze({
   LIFECYCLE_STATES,
   PORTAL_ARBITER_MODES,
   REMOTE_ADDON_STATUSES,
+  NET_CHANNELS,
+  SECRETS_PERSISTENCE_MODES,
+  SETTINGS_PAGE_KINDS,
+  OVERLAY_KINDS,
+  UPDATE_TARGETS,
+  UPDATE_BIND_SOURCES,
+  DIAGNOSTIC_LOG_LEVELS,
   DESKTOP_ADDON_STATUSES,
   SHADOW_MODES,
   ANCHOR_KEYS,

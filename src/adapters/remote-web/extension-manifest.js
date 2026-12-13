@@ -59,8 +59,8 @@ function normalizeMv3Version(rawVersion) {
 /**
  * Builds extension match patterns.
  *
- * @param {boolean} allowedOrigins
- * @returns {Record<string, unknown>}
+ * @param {string[]} allowedOrigins
+ * @returns {string[]}
  */
 function buildExtensionMatchPatterns(allowedOrigins) {
   if (!Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {

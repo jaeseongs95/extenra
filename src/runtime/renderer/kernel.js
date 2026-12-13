@@ -32,6 +32,7 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
+const { captureSafeTimers } = require('./primordials');
 const {
   hardenReturnedPromise,
   isNativePromise,
@@ -354,6 +355,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let sectionActionRegistry = null;
   let settingsPageCoordinator = null;
   let hostSettingsUi = null;
+  let bootSafeTimers = null;
 
   const pluginDisposers = new _Map(); // pluginId -> Set<Function>
   const pluginMarkDisposed = new _Map(); // pluginId -> Set<Function>
@@ -462,6 +464,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         ? HOST_SURFACES.REMOTE_WEB
         : HOST_SURFACES.DESKTOP;
 
+    bootSafeTimers = captureSafeTimers(win);
     styleManager = createStyleManager(doc);
     slotManager = createSlotManager(doc, {
       uiAnchors: cfg.uiAnchors || {},
@@ -1363,6 +1366,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       disposeSelf: disposeSelfFn,
       runSafe: runSafeFn,
       addManagedListener: addManagedListenerFn,
+      safeTimers: bootSafeTimers,
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 

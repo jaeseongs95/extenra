@@ -541,7 +541,7 @@ test('releasePluginSyncLock handles fallback readFileSync, ownership token/inode
     // Fallback fsSync without openSync
     let unlinked = null;
     const fallbackFs = {
-      lstatSync: (p) => fs.lstatSync(p),
+      lstatSync: (p, opts) => fs.lstatSync(p, opts),
       readFileSync: (p, enc) => fs.readFileSync(p, enc),
       unlinkSync: (p) => { unlinked = p; },
     };
@@ -572,7 +572,7 @@ test('releasePluginSyncLock handles fallback readFileSync, ownership token/inode
     // Failing openSync read returns cleanly without unlinking
     unlinked = null;
     const failOpenFs = {
-      lstatSync: (p) => fs.lstatSync(p),
+      lstatSync: (p, opts) => fs.lstatSync(p, opts),
       openSync: () => { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; },
       unlinkSync: (p) => { unlinked = p; },
     };
@@ -583,8 +583,7 @@ test('releasePluginSyncLock handles fallback readFileSync, ownership token/inode
   }
 });
 
-test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED', () => {
-  if (process.platform === 'win32') return;
+test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED', async (t) => {
   const { readRemoteBridgeConfigFile } = require('../../src/runtime/main/remote-bridge-server');
   const os = require('node:os');
   const path = require('node:path');
@@ -594,10 +593,38 @@ test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDG
   const cfgPath = path.join(tmpDir, 'bridge.json');
   try {
     fs.writeFileSync(cfgPath, '{}', 'utf8');
-    fs.chmodSync(cfgPath, 0o000);
-    const res = readRemoteBridgeConfigFile(cfgPath);
-    assert.equal(res.ok, false);
-    assert.equal(res.error, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED');
+
+    // Cross-platform deterministic verification via injected fsImpl throwing EACCES on openSync
+    const eaccesFs = {
+      lstatSync: (p, opts) => fs.lstatSync(p, opts),
+      openSync: () => {
+        const err = new Error('permission denied');
+        err.code = 'EACCES';
+        throw err;
+      },
+      fstatSync: (fd, opts) => fs.fstatSync(fd, opts),
+      readSync: (...args) => fs.readSync(...args),
+      closeSync: (fd) => fs.closeSync(fd),
+    };
+    const stubRes = readRemoteBridgeConfigFile(cfgPath, { fsImpl: eaccesFs });
+    assert.equal(stubRes.ok, false);
+    assert.equal(stubRes.error, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED');
+
+    // Real OS chmod(0o000) verification on POSIX (explicitly skipped on Windows)
+    await t.test('real POSIX chmod(0o000) returns ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED', (sub) => {
+      if (process.platform === 'win32') {
+        sub.skip('POSIX chmod(0o000) is not enforced on Windows NTFS; deterministic fsImpl EACCES verified above');
+        return;
+      }
+      fs.chmodSync(cfgPath, 0o000);
+      try {
+        const res = readRemoteBridgeConfigFile(cfgPath);
+        assert.equal(res.ok, false);
+        assert.equal(res.error, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED');
+      } finally {
+        try { fs.chmodSync(cfgPath, 0o600); } catch (_e) {}
+      }
+    });
   } finally {
     try { fs.chmodSync(cfgPath, 0o600); } catch (_e) {}
     fs.rmSync(tmpDir, { recursive: true, force: true });

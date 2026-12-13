@@ -2324,7 +2324,7 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, and CLI pa
   assert.equal(parsedArgs.namespace, 'https://ns.example.com');
 });
 
-test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', (t) => {
+test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', async (t) => {
   const tmpDir = makeTmpDir('extenra-build-remote-');
   const origWriteFileSync = fs.writeFileSync;
   const origReaddirSync = fs.readdirSync;
@@ -2386,7 +2386,13 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       junctionCreated = false;
       junctionErr = err;
     }
-    if (junctionCreated) {
+    await t.test('directory junction escape outside pluginDir is rejected', (sub) => {
+      if (!junctionCreated) {
+        sub.skip(
+          `OS denied symlink/junction creation (${junctionErr && junctionErr.code ? junctionErr.code : 'unknown'})`
+        );
+        return;
+      }
       const escManifest = path.join(pluginDir, 'escape.json');
       fs.writeFileSync(
         escManifest,
@@ -2407,11 +2413,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
         /ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR/
       );
       assert.equal(fs.existsSync(path.join(outDir, 'escape-addon.user.js')), false);
-    } else {
-      t.diagnostic(
-        `Skipping directory junction escape assertion: OS denied symlink/junction creation (${junctionErr && junctionErr.code ? junctionErr.code : 'unknown'})`
-      );
-    }
+    });
 
     // Valid trusted v3 addon with allowUnpinnedTrusted: true, permissions.net, permissions.dom, settingsBridge
     const rendererPath = path.join(pluginDir, 'renderer.js');

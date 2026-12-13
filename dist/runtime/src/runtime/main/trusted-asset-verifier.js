@@ -642,7 +642,7 @@ function isChecksumAssetName(name) {
  * Parses sha256 sums text.
  *
  * @param {string} text
- * @returns {Record<string, unknown>}
+ * @returns {Map<string, string>}
  */
 function parseSha256SumsText(text) {
   const map = new Map();
@@ -679,8 +679,8 @@ function parseSha256SumsText(text) {
  *
  * @param {Buffer | Uint8Array} payloadBuf
  * @param {Buffer | Uint8Array} signatureBuf
- * @param {unknown} publicKeyPem
- * @returns {Record<string, unknown>}
+ * @param {string | Record<string, unknown>} publicKeyPem
+ * @returns {boolean}
  */
 function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
   if (!Buffer.isBuffer(payloadBuf) || !Buffer.isBuffer(signatureBuf) || !publicKeyPem) {
@@ -707,9 +707,9 @@ function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
 /**
  * Finds checksum and sig assets.
  *
- * @param {unknown} releaseAssets
- * @param {boolean | null} [preferredChecksumName]
- * @returns {Record<string, unknown>}
+ * @param {Array<Record<string, unknown>>} releaseAssets
+ * @param {string | null} [preferredChecksumName]
+ * @returns {{ checksumAsset: Record<string, unknown> | null, sigAsset: Record<string, unknown> | null }}
  */
 function findChecksumAndSigAssets(releaseAssets, preferredChecksumName = null) {
   const list = Array.isArray(releaseAssets) ? releaseAssets : [];

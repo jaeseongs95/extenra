@@ -7,7 +7,7 @@
 
 const path = require('node:path');
 const { LIFECYCLE_STATES } = require('../shared/constants');
-const { TRUST_LEVELS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { loadVerifiedMainHookModule } = require('./trust-verifier');
 
 function withTimeout(promiseOrVal, timeoutMs, label) {
@@ -121,7 +121,7 @@ function createMainHookRunner({
       try {
         await withTimeout(fn(), mainHookTimeoutMs, `${pluginId}:dispose`);
       } catch (err) {
-        recordDiag('warn', 'MAIN_HOOK_DISPOSE_ERR', `${pluginId}: ${err && err.message ? err.message : err}`);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', `${pluginId}: ${err && err.message ? err.message : err}`);
       }
     }
     rec.disposed = true;
@@ -147,7 +147,7 @@ function createMainHookRunner({
     });
     if (!loaded.ok) {
       lifecycleStates.set(pluginId, LIFECYCLE_STATES.FAILED);
-      recordDiag('warn', 'MAIN_HOOK_TRUST_REJECTED', `${pluginId}: ${loaded.reason}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_TRUST_REJECTED', `${pluginId}: ${loaded.reason}`);
       return { ok: false, reason: loaded.reason };
     }
 
@@ -193,7 +193,7 @@ function createMainHookRunner({
           record.disposers.push(() => ret.dispose());
         }
       } catch (err) {
-        recordDiag('error', 'MAIN_HOOK_ACTIVATE_FAILED', `${pluginId}: ${err && err.message ? err.message : err}`);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_HOOK_ACTIVATE_FAILED', `${pluginId}: ${err && err.message ? err.message : err}`);
         await disposePluginHook(pluginId);
         lifecycleStates.set(pluginId, LIFECYCLE_STATES.FAILED);
         return { ok: false, reason: 'ERR_MAIN_HOOK_ACTIVATE_FAILED', error: err && err.message ? err.message : String(err) };
@@ -224,7 +224,7 @@ function createMainHookRunner({
         }
       })
       .catch((err) => {
-        recordDiag('error', 'MAIN_HOOK_RECONCILE_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_HOOK_RECONCILE_ERR', err && err.message ? err.message : String(err));
       });
     return opChain;
   }

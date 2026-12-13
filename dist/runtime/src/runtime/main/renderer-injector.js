@@ -17,7 +17,7 @@ const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
 const { redactSensitiveText } = require('../../core/text-redactor');
-const { TRUST_LEVELS, ACCESS_MODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, ACCESS_MODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -161,7 +161,7 @@ function createRendererInjector({
   function enqueue(wcId, task) {
     const prev = queuesByWcId.get(wcId) || Promise.resolve();
     const next = prev.then(task, task).catch((err) => {
-      recordDiag('error', 'RENDERER_INJECT_QUEUE_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'RENDERER_INJECT_QUEUE_ERR', err && err.message ? err.message : String(err));
     });
     queuesByWcId.set(wcId, next);
     return next;
@@ -224,7 +224,7 @@ function createRendererInjector({
     };
 
     const bootCode = `(() => {
-      const __CFG = ${JSON.stringify(kernelConfig)};
+      const __CFG = ${serializeSafeInlineJson(kernelConfig)};
       ${kernelSrc}
       return globalThis.__addonHostKernel && globalThis.__addonHostKernel.boot(__CFG);
     })()`;
@@ -239,7 +239,7 @@ function createRendererInjector({
       return { ok: false, reason: (res && res.reason) || 'ERR_KERNEL_BOOT_FAILED' };
     }
     if (res.hasBridge === false) {
-      recordDiag('warn', 'KERNEL_BOOT_NO_BRIDGE', `wcId=${wcId}: preload bridge absent at kernel boot`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'KERNEL_BOOT_NO_BRIDGE', `wcId=${wcId}: preload bridge absent at kernel boot`);
     }
     kernelGenByWcId.set(wcId, state.docGenId);
     hostTokensByWcId.set(wcId, hostToken);
@@ -331,7 +331,7 @@ function createRendererInjector({
 
         const scriptPath = addon.resolvedEntries.rendererScript;
         if (!scriptPath) {
-          recordDiag('warn', 'RENDERER_SCRIPT_MISSING', addon.pluginId);
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_SCRIPT_MISSING', addon.pluginId);
           continue;
         }
 
@@ -341,9 +341,9 @@ function createRendererInjector({
         if (!verified.ok) {
           setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
           if (verified.reason === 'ERR_RENDERER_SCRIPT_READ_FAILED' && verified.error === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-            recordDiag('warn', 'RENDERER_SCRIPT_MISSING', addon.pluginId);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_SCRIPT_MISSING', addon.pluginId);
           } else {
-            recordDiag('warn', 'RENDERER_TRUST_REJECTED', `${addon.pluginId}: ${verified.reason}`);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_TRUST_REJECTED', `${addon.pluginId}: ${verified.reason}`);
           }
           continue;
         }
@@ -637,7 +637,7 @@ ${verified.source}
             );
             setDeliveredSettingsKey(wcId, pluginId, snapshot);
           } catch (err) {
-            recordDiag('warn', 'SETTINGS_PUSH_ERR', `${pluginId}@wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_PUSH_ERR', `${pluginId}@wc${wcId}: ${err && err.message ? err.message : String(err)}`);
           }
         })
       );
@@ -669,7 +669,7 @@ ${verified.source}
               `host-locale-push:${cleanLocale}`
             );
           } catch (err) {
-            recordDiag('warn', 'HOST_LOCALE_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_LOCALE_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
           }
         })
       );
@@ -699,7 +699,7 @@ ${verified.source}
               'update-status-push'
             );
           } catch (err) {
-            recordDiag('warn', 'UPDATE_STATUS_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATUS_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
           }
         })
       );
@@ -730,7 +730,7 @@ ${verified.source}
       const targetGenId = state.docGenId;
       const boot = await ensureKernelForGeneration(contents, state);
       if (!boot.ok) {
-        recordDiag('warn', 'KERNEL_BOOT_SKIPPED', `wcId=${wcId}: ${boot.reason}`);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'KERNEL_BOOT_SKIPPED', `wcId=${wcId}: ${boot.reason}`);
         return;
       }
       await reconcilePluginsInDocument(contents, targetGenId, startNavSeq);

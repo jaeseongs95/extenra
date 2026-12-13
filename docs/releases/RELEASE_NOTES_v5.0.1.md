@@ -1,6 +1,6 @@
 # Extenra v5.0.1
 
-**Release Date**: 2026-12-08
+**Release Date**: 2026-12-13
 
 Maintenance, security hardening, and SDK parity release for the Extenra v5.0.x line. Users running `v5.0.0` are strongly recommended to upgrade to `v5.0.1`.
 
@@ -47,7 +47,7 @@ Maintenance, security hardening, and SDK parity release for the Extenra v5.0.x l
 
 # Extenra v5.0.1 (한국어)
 
-**배포일**: 2026-12-08
+**배포일**: 2026-12-13
 
 Extenra v5.0.x 라인의 보안 강화, SDK 정합성 개선 및 안정성 패치 릴리즈입니다. `v5.0.0` 사용자는 `v5.0.1` 이상으로 업그레이드하는 것을 권장합니다.
 

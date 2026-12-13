@@ -11,9 +11,27 @@
 
 const { buildOverlayChrome } = require('./ui-schema-renderer');
 const { _Promise, hardenReturnedPromise } = require('./promise-safe');
-const { DIALOG_MODES, UI_BUTTON_VARIANTS } = require('../../core/domain-enums');
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const { DIALOG_MODES, UI_BUTTON_VARIANTS, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
+const {
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapForEach,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _ArrayIsArray,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _String,
+  _StringTrim,
+  _NumberIsFinite,
+  freezeNullDict,
+  pushSafeOwn,
+  captureSafeTimers,
+} = require('./primordials');
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -178,20 +196,20 @@ const TOAST_CSS = `
 }
 `;
 
-const VARIANT_LABELS = Object.freeze({
-  info: Object.freeze({ ko: '안내', en: 'Info' }),
-  success: Object.freeze({ ko: '완료', en: 'Success' }),
-  warning: Object.freeze({ ko: '주의', en: 'Warning' }),
-  error: Object.freeze({ ko: '오류', en: 'Error' }),
+const VARIANT_LABELS = freezeNullDict({
+  info: freezeNullDict({ ko: '안내', en: 'Info' }),
+  success: freezeNullDict({ ko: '완료', en: 'Success' }),
+  warning: freezeNullDict({ ko: '주의', en: 'Warning' }),
+  error: freezeNullDict({ ko: '오류', en: 'Error' }),
 });
 
-const DIALOG_STRINGS = Object.freeze({
-  notificationsLabel: Object.freeze({ ko: '애드온 알림', en: 'Addon Notifications' }),
-  close: Object.freeze({ ko: '닫기', en: 'Close' }),
-  confirmTitle: Object.freeze({ ko: '확인', en: 'Confirm' }),
-  promptTitle: Object.freeze({ ko: '입력 필요', en: 'Input Required' }),
-  cancel: Object.freeze({ ko: '취소', en: 'Cancel' }),
-  ok: Object.freeze({ ko: '확인', en: 'OK' }),
+const DIALOG_STRINGS = freezeNullDict({
+  notificationsLabel: freezeNullDict({ ko: '애드온 알림', en: 'Addon Notifications' }),
+  close: freezeNullDict({ ko: '닫기', en: 'Close' }),
+  confirmTitle: freezeNullDict({ ko: '확인', en: 'Confirm' }),
+  promptTitle: freezeNullDict({ ko: '입력 필요', en: 'Input Required' }),
+  cancel: freezeNullDict({ ko: '취소', en: 'Cancel' }),
+  ok: freezeNullDict({ ko: '확인', en: 'OK' }),
 });
 
 const FOCUSABLE_SELECTOR =
@@ -215,12 +233,13 @@ function createToastAndDialogManager(
   let toastStyleEl = null;
   let toastListEl = null;
   let unsubToastTheme = null;
-  const toastsByPlugin = new Map(); // pluginId -> Set<{ dismiss }>
-  const dialogsByPlugin = new Map(); // pluginId -> Set<{ close }>
-  const scheduleTimer =
-    win && typeof win.setTimeout === 'function' ? (fn, ms) => win.setTimeout(fn, ms) : setTimeout;
-  const cancelTimer =
-    win && typeof win.clearTimeout === 'function' ? (id) => win.clearTimeout(id) : clearTimeout;
+  const toastsByPlugin = new _Map(); // pluginId -> Set<{ dismiss }>
+  const dialogsByPlugin = new _Map(); // pluginId -> Set<{ close }>
+  const timers = captureSafeTimers(win);
+  const scheduleTimer = (fn, ms) => (timers.setTimeout ? timers.setTimeout(fn, ms) : null);
+  const cancelTimer = (id) => {
+    if (timers.clearTimeout) timers.clearTimeout(id);
+  };
   let seq = 0;
 
   function localize(dict) {
@@ -242,7 +261,7 @@ function createToastAndDialogManager(
 
   function updateToastThemeCss(mode) {
     if (!toastStyleEl) return;
-    const effectiveMode = mode || (themeAndI18n ? themeAndI18n.getSnapshot().mode : 'dark');
+    const effectiveMode = mode || (themeAndI18n ? themeAndI18n.getSnapshot().mode : THEME_MODES.DARK);
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(effectiveMode) : '';
     toastStyleEl.textContent = `${tokenCss}\n${TOAST_CSS}`;
   }
@@ -265,7 +284,7 @@ function createToastAndDialogManager(
     toastHostEl.setAttribute('data-addon-host-toast-root', '1');
     applyNoTranslate(toastHostEl);
     if (typeof toastHostEl.attachShadow === 'function') {
-      toastShadowRoot = toastHostEl.attachShadow({ mode: 'open' });
+      toastShadowRoot = toastHostEl.attachShadow({ mode: SHADOW_MODES.OPEN });
       toastStyleEl = doc.createElement('style');
       updateToastThemeCss();
       ensureToastThemeSubscription();
@@ -289,7 +308,7 @@ function createToastAndDialogManager(
     const spec = typeof opts === 'string' ? { message: opts } : opts || {};
     const list = ensureToastContainer();
     const id = `toast-${++seq}`;
-    const variant = ['info', 'success', 'warning', 'error'].includes(spec.variant) ? spec.variant : 'info';
+    const variant = typeof spec.variant === 'string' && _ObjectHasOwn(VARIANT_LABELS, spec.variant) ? spec.variant : 'info';
 
     const card = doc.createElement('div');
     card.className = 'ag-toast';
@@ -300,7 +319,7 @@ function createToastAndDialogManager(
     card.setAttribute('data-toast-id', id);
 
     const resolveDefaultToastTitle = (v) => {
-      const dict = VARIANT_LABELS[v] || VARIANT_LABELS.info;
+      const dict = _ObjectHasOwn(VARIANT_LABELS, v) ? VARIANT_LABELS[v] : VARIANT_LABELS.info;
       if (themeAndI18n && typeof themeAndI18n.t === 'function') {
         return themeAndI18n.t(dict.en, dict);
       }
@@ -333,8 +352,8 @@ function createToastAndDialogManager(
       if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
         card.parentNode.removeChild(card);
       }
-      const set = toastsByPlugin.get(pluginMeta.pluginId);
-      if (set) set.delete(handle);
+      const set = _MapGet(toastsByPlugin, pluginMeta.pluginId);
+      if (set) _SetDelete(set, handle);
     };
 
     const headRight = doc.createElement('div');
@@ -384,18 +403,18 @@ function createToastAndDialogManager(
 
     list.appendChild(card);
 
-    const durationMs = Number.isFinite(Number(spec.durationMs)) ? Number(spec.durationMs) : 4000;
+    const durationMs = _NumberIsFinite(Number(spec.durationMs)) ? Number(spec.durationMs) : 4000;
     if (durationMs > 0) {
       timer = scheduleTimer(dismiss, durationMs);
     }
 
-    const handle = Object.freeze({ id, dismiss });
-    let set = toastsByPlugin.get(pluginMeta.pluginId);
+    const handle = _ObjectFreeze({ id, dismiss });
+    let set = _MapGet(toastsByPlugin, pluginMeta.pluginId);
     if (!set) {
-      set = new Set();
-      toastsByPlugin.set(pluginMeta.pluginId, set);
+      set = new _Set();
+      _MapSet(toastsByPlugin, pluginMeta.pluginId, set);
     }
-    set.add(handle);
+    _SetAdd(set, handle);
     return handle;
   }
 
@@ -425,7 +444,7 @@ function createToastAndDialogManager(
 
       const wrap = doc.createElement('div');
       dlg.appendChild(wrap);
-      const sr = typeof wrap.attachShadow === 'function' ? wrap.attachShadow({ mode: 'open' }) : wrap;
+      const sr = typeof wrap.attachShadow === 'function' ? wrap.attachShadow({ mode: SHADOW_MODES.OPEN }) : wrap;
       const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
 
       let settled = false;
@@ -449,8 +468,8 @@ function createToastAndDialogManager(
           unsubDialogTheme = null;
         }
         notifyPortalClaim(false);
-        const set = dialogsByPlugin.get(pluginMeta.pluginId);
-        if (set) set.delete(tracker);
+        const set = _MapGet(dialogsByPlugin, pluginMeta.pluginId);
+        if (set) _SetDelete(set, tracker);
         try {
           if (typeof dlg.close === 'function' && dlg.open) dlg.close();
         } catch (_e) {}
@@ -498,8 +517,12 @@ function createToastAndDialogManager(
       }
 
       if (mode === DIALOG_MODES.CONFIRM && opts.details !== undefined && opts.details !== null) {
-        const detailItems = Array.isArray(opts.details) ? opts.details : [String(opts.details)];
-        const filtered = detailItems.map((d) => String(d || '').trim()).filter(Boolean);
+        const detailItems = _ArrayIsArray(opts.details) ? opts.details : [_String(opts.details)];
+        const filtered = [];
+        for (let i = 0; i < detailItems.length; i += 1) {
+          const item = _StringTrim(_String(detailItems[i] || ''));
+          if (item) pushSafeOwn(filtered, item);
+        }
         if (filtered.length > 0) {
           const list = doc.createElement('ul');
           list.className = 'ag-dialog-details';
@@ -596,12 +619,12 @@ function createToastAndDialogManager(
       }
 
       const tracker = { close: () => finish(mode === DIALOG_MODES.PROMPT ? null : false) };
-      let set = dialogsByPlugin.get(pluginMeta.pluginId);
+      let set = _MapGet(dialogsByPlugin, pluginMeta.pluginId);
       if (!set) {
-        set = new Set();
-        dialogsByPlugin.set(pluginMeta.pluginId, set);
+        set = new _Set();
+        _MapSet(dialogsByPlugin, pluginMeta.pluginId, set);
       }
-      set.add(tracker);
+      _SetAdd(set, tracker);
 
       const parent = doc.body || doc.documentElement;
       if (parent && typeof parent.appendChild === 'function') {
@@ -613,7 +636,7 @@ function createToastAndDialogManager(
           dlg.showModal();
         } catch (_e) {}
       }
-      const focusTarget = inputEl || confirmBtn;
+      const focusTarget = inputEl || (opts.destructive === true ? cancelBtn : confirmBtn);
       if (focusTarget && typeof focusTarget.focus === 'function') {
         try {
           focusTarget.focus();
@@ -635,30 +658,30 @@ function createToastAndDialogManager(
   }
 
   function disposePlugin(pluginId) {
-    const tSet = toastsByPlugin.get(pluginId);
+    const tSet = _MapGet(toastsByPlugin, pluginId);
     if (tSet) {
       const toasts = [];
-      _SetForEach(tSet, (h) => { toasts[toasts.length] = h; });
+      _SetForEach(tSet, (h) => { pushSafeOwn(toasts, h); });
       for (let i = 0; i < toasts.length; i += 1) toasts[i].dismiss();
-      toastsByPlugin.delete(pluginId);
+      _MapDelete(toastsByPlugin, pluginId);
     }
-    const dSet = dialogsByPlugin.get(pluginId);
+    const dSet = _MapGet(dialogsByPlugin, pluginId);
     if (dSet) {
       const dialogs = [];
-      _SetForEach(dSet, (d) => { dialogs[dialogs.length] = d; });
+      _SetForEach(dSet, (d) => { pushSafeOwn(dialogs, d); });
       for (let i = 0; i < dialogs.length; i += 1) dialogs[i].close();
-      dialogsByPlugin.delete(pluginId);
+      _MapDelete(dialogsByPlugin, pluginId);
     }
   }
 
   function dispose() {
     const toastPluginIds = [];
-    _MapForEach(toastsByPlugin, (_v, pluginId) => { toastPluginIds[toastPluginIds.length] = pluginId; });
+    _MapForEach(toastsByPlugin, (_v, pluginId) => { pushSafeOwn(toastPluginIds, pluginId); });
     for (let i = 0; i < toastPluginIds.length; i += 1) {
       disposePlugin(toastPluginIds[i]);
     }
     const dialogPluginIds = [];
-    _MapForEach(dialogsByPlugin, (_v, pluginId) => { dialogPluginIds[dialogPluginIds.length] = pluginId; });
+    _MapForEach(dialogsByPlugin, (_v, pluginId) => { pushSafeOwn(dialogPluginIds, pluginId); });
     for (let i = 0; i < dialogPluginIds.length; i += 1) {
       disposePlugin(dialogPluginIds[i]);
     }
@@ -679,7 +702,7 @@ function createToastAndDialogManager(
     toastListEl = null;
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     showToast,
     confirm,
     prompt,

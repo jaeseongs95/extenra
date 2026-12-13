@@ -977,14 +977,16 @@ test('AST analyzer blocks class super/this flows, generators, bound coercion, ov
 // 10. build-remote, pack-runtime-release, and test-host Port/Remote Boundaries
 // ============================================================================
 test('build-remote AST check catches quoted run keys & binary string timers, and pack-runtime-release rejects unsafe paths/hardlinks', () => {
-  // Quoted literal 'run' inside packed addon triggers AST scan
-  const quotedRunBundle = `
-    const addons = [{ 'run': (h) => { eval('1'); } }];
-    setTimeout('a' + dyn, 0);
-  `;
-  const astRes = verifyRemoteBundleAst(quotedRunBundle);
-  assert.equal(astRes.ok, false);
-  assert.ok(astRes.violations.length >= 2);
+  // Quoted literal 'run' inside PACKED_ADDONS triggers analyzeEstreeProgram even in host-bundle mode
+  const quotedRunOnly = `const PACKED_ADDONS = Object.freeze([{ 'run': (h) => { location.href = 'javascript:1'; } }]);`;
+  const quotedRunRes = verifyRemoteBundleAst(quotedRunOnly, { isHostBundle: true });
+  assert.equal(quotedRunRes.ok, false);
+  assert.ok(quotedRunRes.violations.some((v) => /JAVASCRIPT|URI|LOCATION/i.test(v)), `Unexpected violations: ${JSON.stringify(quotedRunRes.violations)}`);
+
+  // Non-static string-concat timer triggers FORBIDDEN_STRING_TIMER independently
+  const timerOnlyRes = verifyRemoteBundleAst(`setTimeout('a' + dyn, 0);`, { isHostBundle: true });
+  assert.equal(timerOnlyRes.ok, false);
+  assert.ok(timerOnlyRes.violations.includes('FORBIDDEN_STRING_TIMER:setTimeout'));
 
   // Unsafe hostLibUrl control characters rejected
   assert.throws(() => normalizeHostLibUrl('https://example.com/lib.js\r\n// bad'), /ERR_HOST_LIB_URL_UNSAFE/);
@@ -1132,15 +1134,23 @@ test('AST analyzer blocks nested generator yields, deep recursion overflow, supe
 });
 
 test('build-remote host-bundle AST guards, GitHub DNS pinning single-object entries, and SDK CLI pluginId guards enforce boundaries', async () => {
-  // Host-bundle AST mode catches globalThis.Reflect, binary string timer, and quoted packed addon run key
-  const hostBundleBad = `
-    const x = globalThis.Reflect.construct(Function, ['return 1']);
-    setTimeout('a' + dyn, 0);
-    const __ANTIGRAVITY_PACKED_ADDONS__ = [{ 'run': (h) => { eval('1'); } }];
-  `;
-  const hostAst = verifyRemoteBundleAst(hostBundleBad, { isHostBundle: true });
-  assert.equal(hostAst.ok, false);
-  assert.ok(hostAst.violations.length >= 2);
+  // Host-bundle AST mode catches globalThis.Reflect.construct(Function), binary string timer, and quoted PACKED_ADDONS 'run' independently
+  const reflectRes = verifyRemoteBundleAst(`const x = globalThis.Reflect.construct(Function, ['return 1']);`, {
+    isHostBundle: true,
+  });
+  assert.equal(reflectRes.ok, false);
+  assert.ok(reflectRes.violations.includes('FORBIDDEN_REFLECT_CONSTRUCT_FUNCTION'));
+
+  const timerRes = verifyRemoteBundleAst(`setTimeout('a' + dyn, 0);`, { isHostBundle: true });
+  assert.equal(timerRes.ok, false);
+  assert.ok(timerRes.violations.includes('FORBIDDEN_STRING_TIMER:setTimeout'));
+
+  const packedQuotedRes = verifyRemoteBundleAst(
+    `const PACKED_ADDONS = Object.freeze([{ 'run': (h) => { location.href = 'javascript:1'; } }]);`,
+    { isHostBundle: true }
+  );
+  assert.equal(packedQuotedRes.ok, false);
+  assert.ok(packedQuotedRes.violations.length >= 1);
 
   // buildModularAddonUserscriptMetaHeader rejects unsafe hostLibUrl control characters
   assert.throws(
@@ -1174,15 +1184,18 @@ test('build-remote host-bundle AST guards, GitHub DNS pinning single-object entr
   );
   assert.equal(diff.expanded, true);
 
-  // SDK CLI rejects reserved and traversal pluginIds in init
+  // SDK CLI rejects reserved and traversal pluginIds in init using positional contract: init [dir] [pluginId]
   const tmpDir = makeTempDir('extenra-sdk-cli-edge-');
   try {
-    const resTraversal = agAddonCli.runSdkCli(['init', '--id', 'bad..id', '--dir', path.join(tmpDir, 't1')]);
+    const resTraversal = agAddonCli.runSdkCli(['init', path.join(tmpDir, 't1'), 'bad..id']);
     assert.equal(resTraversal.ok, false);
-    const resHost = agAddonCli.runSdkCli(['init', '--id', 'host.reserved', '--dir', path.join(tmpDir, 't2')]);
+    assert.equal(resTraversal.reason, 'ERR_INVALID_PLUGIN_ID');
+    const resHost = agAddonCli.runSdkCli(['init', path.join(tmpDir, 't2'), 'host.reserved']);
     assert.equal(resHost.ok, false);
-    const resWin = agAddonCli.runSdkCli(['init', '--id', 'CON', '--dir', path.join(tmpDir, 't3')]);
+    assert.equal(resHost.reason, 'ERR_INVALID_PLUGIN_ID');
+    const resWin = agAddonCli.runSdkCli(['init', path.join(tmpDir, 't3'), 'CON']);
     assert.equal(resWin.ok, false);
+    assert.equal(resWin.reason, 'ERR_INVALID_PLUGIN_ID');
   } finally {
     rmSafe(tmpDir);
   }

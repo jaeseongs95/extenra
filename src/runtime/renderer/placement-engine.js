@@ -13,6 +13,25 @@
  */
 
 const { PLACEMENT_ZONES, PLACEMENT_SIDES } = require('../../core/domain-enums');
+const {
+  _Set,
+  _SetAdd,
+  _SetHas,
+  _ArrayIsArray,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringSplit,
+  _StringIncludes,
+  _NumberIsFinite,
+  _MathMax,
+  _MathMin,
+  _MathRound,
+  _MathFloor,
+  _MathAbs,
+} = require('./primordials');
+const _MathCeil = Math.ceil;
 const _NativeResizeObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
     ? globalThis.ResizeObserver
@@ -26,31 +45,38 @@ const DEFAULT_OFFSET_PX = 8;
 const DEFAULT_VIEWPORT_MARGIN_PX = 8;
 const DEFAULT_MOBILE_BREAKPOINT_PX = 640;
 const VALID_PLACEMENT_SIDES = (() => {
-  const s = new Set();
-  s.add(PLACEMENT_SIDES.TOP);
-  s.add(PLACEMENT_SIDES.BOTTOM);
-  s.add(PLACEMENT_SIDES.LEFT);
-  s.add(PLACEMENT_SIDES.RIGHT);
+  const s = new _Set();
+  _SetAdd(s, PLACEMENT_SIDES.TOP);
+  _SetAdd(s, PLACEMENT_SIDES.BOTTOM);
+  _SetAdd(s, PLACEMENT_SIDES.LEFT);
+  _SetAdd(s, PLACEMENT_SIDES.RIGHT);
+  return s;
+})();
+const VALID_ALIGNS = (() => {
+  const s = new _Set();
+  _SetAdd(s, 'start');
+  _SetAdd(s, 'center');
+  _SetAdd(s, 'end');
   return s;
 })();
 
 function toFiniteNumber(value, fallback) {
   const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
+  return _NumberIsFinite(n) ? n : fallback;
 }
 
 function clamp(val, min, max) {
   if (max < min) return min;
-  return Math.max(min, Math.min(max, val));
+  return _MathMax(min, _MathMin(max, val));
 }
 
 function parsePrefer(rawPrefer) {
-  const raw = typeof rawPrefer === 'string' ? rawPrefer.trim().toLowerCase() : 'bottom-start';
-  const parts = raw.split('-');
+  const raw = typeof rawPrefer === 'string' ? _StringToLowerCase(_StringTrim(rawPrefer)) : 'bottom-start';
+  const parts = _StringSplit(raw, '-');
   const sideRaw = parts[0];
   const alignRaw = parts[1];
-  const side = VALID_PLACEMENT_SIDES.has(sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
-  const align = ['start', 'center', 'end'].includes(alignRaw) ? alignRaw : 'start';
+  const side = _SetHas(VALID_PLACEMENT_SIDES, sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
+  const align = _SetHas(VALID_ALIGNS, alignRaw) ? alignRaw : 'start';
   return { side, align };
 }
 
@@ -133,7 +159,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     if (spec.anchorEl && typeof spec.anchorEl.getBoundingClientRect === 'function') {
       return spec.anchorEl;
     }
-    if (typeof spec.anchorKey === 'string' && spec.anchorKey && uiAnchors && Array.isArray(uiAnchors[spec.anchorKey])) {
+    if (typeof spec.anchorKey === 'string' && spec.anchorKey && uiAnchors && _ObjectHasOwn(uiAnchors, spec.anchorKey) && _ArrayIsArray(uiAnchors[spec.anchorKey])) {
       const sels = uiAnchors[spec.anchorKey];
       for (let i = 0; i < sels.length; i += 1) {
         try {
@@ -170,7 +196,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
   }
 
   function computePlacement(spec = {}, overlaySize = {}) {
-    const requestedZone = typeof spec.zone === 'string' ? spec.zone.trim().toLowerCase() : PLACEMENT_ZONES.SURFACE_CENTER;
+    const requestedZone = typeof spec.zone === 'string' ? _StringToLowerCase(_StringTrim(spec.zone)) : PLACEMENT_ZONES.SURFACE_CENTER;
     const margin = Math.max(0, toFiniteNumber(spec.margin, DEFAULT_VIEWPORT_MARGIN_PX));
     const offset = Math.max(0, toFiniteNumber(spec.offset, DEFAULT_OFFSET_PX));
     const mobileBp = Math.max(0, toFiniteNumber(spec.mobileBreakpointPx, DEFAULT_MOBILE_BREAKPOINT_PX));
@@ -209,7 +235,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           requestedZone === PLACEMENT_ZONES.CORNER ||
           requestedZone === PLACEMENT_ZONES.DRAWER))
     ) {
-      return Object.freeze({
+      return _ObjectFreeze({
         zone: PLACEMENT_ZONES.SHEET,
         requestedZone,
         autoMobileSheet: requestedZone !== PLACEMENT_ZONES.SHEET,
@@ -229,7 +255,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     if (requestedZone === PLACEMENT_ZONES.DRAWER) {
       const side = spec.side === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
       const drawerWidth = Math.min(Math.max(260, toFiniteNumber(spec.width, 380)), Math.max(260, vw - 24));
-      return Object.freeze({
+      return _ObjectFreeze({
         zone: PLACEMENT_ZONES.DRAWER,
         requestedZone,
         autoMobileSheet: false,
@@ -247,12 +273,12 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     }
 
     if (requestedZone === PLACEMENT_ZONES.CORNER) {
-      const corner = typeof spec.corner === 'string' ? spec.corner.toLowerCase() : 'bottom-right';
-      const isLeft = corner.includes(PLACEMENT_SIDES.LEFT);
-      const isTop = corner.includes(PLACEMENT_SIDES.TOP);
+      const corner = typeof spec.corner === 'string' ? _StringToLowerCase(spec.corner) : 'bottom-right';
+      const isLeft = _StringIncludes(corner, PLACEMENT_SIDES.LEFT);
+      const isTop = _StringIncludes(corner, PLACEMENT_SIDES.TOP);
       const left = isLeft ? bounds.left + margin : bounds.right - margin - boxWidth;
       const top = isTop ? bounds.top + margin : bounds.bottom - margin - boxHeight;
-      return Object.freeze({
+      return _ObjectFreeze({
         zone: PLACEMENT_ZONES.CORNER,
         requestedZone,
         autoMobileSheet: false,
@@ -298,7 +324,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           offset,
           margin,
         });
-        return Object.freeze({
+        return _ObjectFreeze({
           zone: PLACEMENT_ZONES.ANCHOR,
           requestedZone,
           autoMobileSheet: false,
@@ -323,7 +349,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const centerTop = Math.floor(
       clamp(effectiveCenterY - boxHeight / 2, minSafeTop, Math.max(minSafeTop, maxSafeBottom - boxHeight))
     );
-    return Object.freeze({
+    return _ObjectFreeze({
       zone: PLACEMENT_ZONES.SURFACE_CENTER,
       requestedZone,
       autoMobileSheet: false,
@@ -467,7 +493,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       scheduleSync();
     }
 
-    return Object.freeze({
+    return _ObjectFreeze({
       initial,
       reposition: sync,
       dispose() {
@@ -500,7 +526,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     });
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     computePlacement,
     applyPlacementStyles,
     trackElementPlacement,

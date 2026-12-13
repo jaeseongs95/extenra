@@ -31,7 +31,7 @@ test('TC-001: src/core/ has zero Antigravity, Electron, or app.asar vendor liter
   }
 });
 
-test('TC-001b (F5): src/adapters/electron/ has zero hardcoded Antigravity profile or data-agy-* literals', () => {
+test('TC-001b: src/adapters/electron/ has zero hardcoded Antigravity profile or data-agy-* literals', () => {
   const adapterFiles = walkJsFiles(path.join(REPO_ROOT, 'src', 'adapters', 'electron'));
   assert.ok(adapterFiles.length >= 4);
   const forbidden = [/AGY_STATUSBAR/, /AGY_MCP/, /AGY_KO_THOUGHT/, /antigravity-desktop/, /data-agy-no-translate/];
@@ -44,7 +44,7 @@ test('TC-001b (F5): src/adapters/electron/ has zero hardcoded Antigravity profil
   }
 });
 
-test('TC-001c (SEC-REG): src/cli/ has zero Electron, ASAR, Antigravity, lockfile, or concrete adapter/profile coupling', () => {
+test('TC-001c: src/cli/ has zero Electron, ASAR, Antigravity, lockfile, or concrete adapter/profile coupling', () => {
   const cliFiles = walkJsFiles(path.join(REPO_ROOT, 'src', 'cli'));
   assert.ok(cliFiles.length >= 1);
   const forbidden = [
@@ -71,7 +71,7 @@ test('TC-001c (SEC-REG): src/cli/ has zero Electron, ASAR, Antigravity, lockfile
   }
 });
 
-test('TC-001d (SEC-REG): electron-addon-store-port has zero coupling to asar-patcher, @electron/asar, or acorn', () => {
+test('TC-001d: electron-addon-store-port has zero coupling to asar-patcher, @electron/asar, or acorn', () => {
   const storePath = path.join(REPO_ROOT, 'src', 'adapters', 'electron', 'electron-addon-store-port.js');
   const src = fs.readFileSync(storePath, 'utf8');
   for (const re of [/asar-patcher/, /@electron\/asar/, /require\(['"]acorn['"]\)/]) {
@@ -79,7 +79,7 @@ test('TC-001d (SEC-REG): electron-addon-store-port has zero coupling to asar-pat
   }
 });
 
-test('TC-023 (P2): src/core/ has zero Node.js fs/path runtime imports (FileSystemPort DIP)', () => {
+test('TC-023: src/core/ has zero Node.js fs/path runtime imports (FileSystemPort DIP)', () => {
   const coreFiles = walkJsFiles(path.join(REPO_ROOT, 'src', 'core'));
   assert.ok(coreFiles.length >= 5);
   const forbiddenNodeBuiltins = [

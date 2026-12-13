@@ -15,6 +15,7 @@ const {
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
 const { TRUST_LEVELS } = require('../../core/domain-enums');
+const { _bootSetTimeout, _bootClearTimeout } = require('./primordials');
 const {
   _Promise,
   _PromisePrototype,
@@ -361,7 +362,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       let unsub = null;
       const cleanup = () => {
         if (timer !== null) {
-          clearTimeout(timer);
+          if (_bootClearTimeout) _bootClearTimeout(timer);
           timer = null;
         }
         if (typeof unsub === 'function') {
@@ -389,7 +390,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
       if (rawSignal && typeof rawSignal.addEventListener === 'function') {
         rawSignal.addEventListener('abort', onAbort, { once: true });
       }
-      timer = setTimeout(() => finish(false), timeoutMs);
+      timer = _bootSetTimeout ? _bootSetTimeout(() => finish(false), timeoutMs) : null;
     });
     return hardenReturnedPromise(p);
   }

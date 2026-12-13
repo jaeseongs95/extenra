@@ -32,6 +32,7 @@ const {
   CONFIG_SNAPSHOT_STATUSES,
   CORE_ERROR_CODES,
   REMOTE_ADDON_STATUSES,
+  SHADOW_MODES,
   ANCHOR_KEYS,
 } = require('../../core/domain-enums');
 const _NativeMutationObserver =
@@ -289,7 +290,7 @@ function registerAddon(descriptor, { win = null } = {}) {
  * Returns registered addons.
  *
  * @param {Record<string, unknown> | null} [win]
- * @returns {Record<string, unknown>}
+ * @returns {unknown[]}
  */
 function getRegisteredAddons(win = null) {
   const host = resolveRegistryHost(win || (typeof globalThis !== 'undefined' ? globalThis.window || globalThis : null));
@@ -710,8 +711,8 @@ function readElementRectSafe(el) {
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} win
- * @param {unknown[]} [composerSelectors]
- * @returns {Record<string, unknown>}
+ * @param {string[]} [composerSelectors]
+ * @returns {number}
  */
 function detectBottomComposerClearance(doc, win, composerSelectors = []) {
   const vw = win && Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 1024;
@@ -812,8 +813,8 @@ function hasDelegatedWorkspaceIframe(doc, selectors) {
  *
  * @param {Record<string, unknown>} dockEl
  * @param {string} mode
- * @param {{ drawerHostEl?: unknown | null, doc?: unknown | null, bottomPx?: unknown | null }} [options]
- * @returns {Record<string, unknown>}
+ * @param {{ drawerHostEl?: unknown | null, doc?: unknown | null, bottomPx?: number | null }} [options]
+ * @returns {string}
  */
 function applyFallbackDockMode(dockEl, mode, { drawerHostEl = null, doc = null, bottomPx = null } = {}) {
   if (!dockEl) return REMOTE_DOCK_MODES.DRAWER;
@@ -1641,7 +1642,7 @@ function buildAddonCardElement(doc, item, ctx) {
     createElementSafe(
       doc,
       'span',
-      { class: item.status === 'active' ? 'rah-status-ok' : 'rah-status-err' },
+      { class: item.status === REMOTE_ADDON_STATUSES.ACTIVE ? 'rah-status-ok' : 'rah-status-err' },
       ctx.statusCopy[item.status] || item.status
     )
   );
@@ -1933,11 +1934,11 @@ function createHostDrawerUi({
   remoteBridgeControls = null,
   fallbackDockEl = null,
   storageNamespace = null,
-  shadowMode = 'open',
+  shadowMode = SHADOW_MODES.OPEN,
 }) {
   const noTranslateAttrs = Array.isArray(profile.extraNoTranslateAttributes) ? profile.extraNoTranslateAttributes : [];
   const { hostEl, shadowRoot } = createShadowContainer(doc, DRAWER_HOST_ID, {
-    mode: shadowMode === 'closed' ? 'closed' : 'open',
+    mode: shadowMode === SHADOW_MODES.CLOSED ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN,
     noTranslateAttrs,
     cssText: DRAWER_CSS,
   });
@@ -2867,7 +2868,7 @@ function createHostDrawerUi({
         const st = getState();
         const rawLoc = typeof getHostLocale === 'function' ? String(getHostLocale() || 'en').toLowerCase() : 'en';
         const activeLoc = rawLoc === 'ko' || rawLoc.startsWith('ko-') ? 'ko' : 'en';
-        const activeCount = st.addons.filter((a) => a.status === 'active').length;
+        const activeCount = st.addons.filter((a) => a.status === REMOTE_ADDON_STATUSES.ACTIVE).length;
         syncSettingsNavEntry(activeLoc, activeCount, st.addons.length);
         syncPillVisibility();
         syncPillToggleButton(activeLoc);
@@ -3083,8 +3084,8 @@ function attachPeerDrawerContributor({
 
   function render() {
     const state = getState();
-    const activeCount = state.addons.filter((a) => a.status === 'active').length;
-    const failedCount = state.addons.filter((a) => a.status === 'failed').length;
+    const activeCount = state.addons.filter((a) => a.status === REMOTE_ADDON_STATUSES.ACTIVE).length;
+    const failedCount = state.addons.filter((a) => a.status === REMOTE_ADDON_STATUSES.FAILED).length;
     const errorCount = Math.max(state.errors.length, failedCount);
     addonsGroup.setAttribute('data-rah-active', String(activeCount));
     addonsGroup.setAttribute('data-rah-total', String(state.addons.length));
@@ -3171,7 +3172,7 @@ async function bootRemoteWebHost({
   allowedOrigins = null,
   allowLoopbackHttp = false,
   mountDrawer = true,
-  drawerShadowMode = 'closed',
+  drawerShadowMode = SHADOW_MODES.CLOSED,
   mountFallbackDock = true,
 } = {}) {
   if (!profile || typeof profile !== 'object' || typeof profile.id !== 'string' || !profile.id.trim()) {
@@ -3500,11 +3501,11 @@ async function bootRemoteWebHost({
     const meta = addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'pluginMeta') ? addon.pluginMeta : null;
     const rawPluginId = meta && typeof meta === 'object' && _ObjectHasOwn(meta, 'pluginId') ? meta.pluginId : null;
     if (!meta || typeof rawPluginId !== 'string' || !rawPluginId.trim()) {
-      return shadowThenableOnResolvedValue({ ok: false, status: 'rejected', pluginId: null, error: 'ERR_INVALID_ADDON_META' });
+      return shadowThenableOnResolvedValue({ ok: false, status: REMOTE_ADDON_STATUSES.REJECTED, pluginId: null, error: 'ERR_INVALID_ADDON_META' });
     }
     const pluginId = rawPluginId.trim();
     if (_SetHas(mountedPluginIds, pluginId) || _SetHas(readMountedPlugins(docEl), pluginId)) {
-      return shadowThenableOnResolvedValue({ ok: false, status: 'duplicate', pluginId, error: 'ERR_DUPLICATE_ADDON_ID' });
+      return shadowThenableOnResolvedValue({ ok: false, status: REMOTE_ADDON_STATUSES.DUPLICATE, pluginId, error: 'ERR_DUPLICATE_ADDON_ID' });
     }
     _SetAdd(mountedPluginIds, pluginId);
     claimMountedPlugin(docEl, pluginId);
@@ -3534,7 +3535,7 @@ async function bootRemoteWebHost({
       trustLevel: metaTrustLevel || TRUST_LEVELS.RESTRICTED,
       skippedCapabilities: _ArrayIsArray(rawSkipped) ? copyOwnArray(rawSkipped) : [],
       userApprovedHttps: allowUserHttps,
-      status: 'pending',
+      status: REMOTE_ADDON_STATUSES.PENDING,
       error: null,
     };
     pushOwnSafe(addonStates, record);
@@ -3591,19 +3592,19 @@ async function bootRemoteWebHost({
     try {
       stageRes = activeKernel.stagePluginHandle(meta, hostToken, initialSettings, initialStorage);
     } catch (err) {
-      record.status = 'failed';
+      record.status = REMOTE_ADDON_STATUSES.FAILED;
       record.error = err && err.message ? err.message : String(err);
       bridge.port.reportError(pluginId, record.error);
       if (drawerUi) drawerUi.render();
-      return shadowThenableOnResolvedValue({ ok: false, status: 'failed', pluginId, error: record.error });
+      return shadowThenableOnResolvedValue({ ok: false, status: REMOTE_ADDON_STATUSES.FAILED, pluginId, error: record.error });
     }
 
     if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
-      record.status = 'failed';
+      record.status = REMOTE_ADDON_STATUSES.FAILED;
       record.error = (stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED';
       bridge.port.reportError(pluginId, record.error);
       if (drawerUi) drawerUi.render();
-      return shadowThenableOnResolvedValue({ ok: false, status: 'failed', pluginId, error: record.error });
+      return shadowThenableOnResolvedValue({ ok: false, status: REMOTE_ADDON_STATUSES.FAILED, pluginId, error: record.error });
     }
 
     const runNonce = stageRes.runNonce;
@@ -3618,9 +3619,9 @@ async function bootRemoteWebHost({
         reportedByKernel = true;
         throw new Error((execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
       }
-      record.status = 'active';
+      record.status = REMOTE_ADDON_STATUSES.ACTIVE;
     } catch (err) {
-      record.status = 'failed';
+      record.status = REMOTE_ADDON_STATUSES.FAILED;
       record.error = err && err.message ? err.message : String(err);
       activeKernel.clearStagedHandle(runNonce, hostToken);
       activeKernel.disposePlugin(pluginId, hostToken);
@@ -3634,7 +3635,7 @@ async function bootRemoteWebHost({
     }
     if (drawerUi) drawerUi.render();
     return shadowThenableOnResolvedValue({
-      ok: record.status === 'active',
+      ok: record.status === REMOTE_ADDON_STATUSES.ACTIVE,
       status: record.status,
       pluginId,
       error: record.error,

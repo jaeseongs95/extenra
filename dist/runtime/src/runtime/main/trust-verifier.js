@@ -394,7 +394,7 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
  * @returns {{ ok: boolean, exports?: unknown, bundleSha256?: string, effectiveTrustLevel?: string, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown>, diagnostic?: Record<string, unknown> }}
  */
 function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
-  // S-3: Fail-fast default-deny BEFORE walking/reading disk for unapproved mainHook plugins
+  // Fail-fast default-deny BEFORE walking/reading disk for unapproved mainHook plugins
   if (strictTrustPolicy) {
     const approvedMap =
       policy && policy.approved && typeof policy.approved === 'object' && !Array.isArray(policy.approved)

@@ -183,13 +183,13 @@ test('TC-V394-01: settings-bridge.js ensureWatcher rejects UNC, ancestor junctio
     fs.writeFileSync(path.join(goodDir, 'prefs.json'), '{"v":1}\n', 'utf8');
     const throwLstatFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (path.resolve(p) === path.resolve(goodDir)) {
           const e = new Error('STAT_BOOM');
           e.code = 'EBUSY';
           throw e;
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
       watch() {
         watchCalls += 1;
@@ -882,6 +882,7 @@ test('TC-V394-09: packages/sdk ag-addon Unified Acorn AST coverage for reassignm
     'const [{ apply: rArr }] = Reflect;',
     'const { a: { apply: defNested } = Reflect } = {};',
     'let out; ({ deep: { set: out } } = { deep: Reflect });',
+    'let k = "eval"; k = dynamicVal(); globalThis[k]();',
   ];
   for (const code of dangerous) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
@@ -894,7 +895,7 @@ test('TC-V394-09: packages/sdk ag-addon Unified Acorn AST coverage for reassignm
     'function f({ get } = safeMap) { return get("k"); }',
     'const fn = (x) => x + 1;',
     'let mode = "eval"; mode = "safeName"; if (a === "eval") { log(mode); }',
-    'let k = "eval"; k = dynamicVal(); globalThis[k]();',
+    'let k = "eval"; k = dynamicVal(); handlers[k]();',
     'const obj = { Reflect: { get: () => 1 } }; const { Reflect: { get: g } } = obj;',
   ];
   for (const code of benign) {

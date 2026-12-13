@@ -7,6 +7,7 @@
  * `packages/sdk/dist/` so `@extenra/sdk` works cleanly when installed via `npm pack` / npm registry
  * without the parent monorepo `src/` tree or `node_modules/`:
  *   - `acorn.cjs`
+ *   - `domain-enums.cjs`
  *   - `kernel-bundle.cjs`
  *   - `secrets-policy.cjs`
  *   - `diagnostic-normalizer.cjs`

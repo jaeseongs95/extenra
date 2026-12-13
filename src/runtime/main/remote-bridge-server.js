@@ -26,7 +26,7 @@ const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
 const { HOST_VERSION } = require('../shared/constants');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const {
@@ -277,33 +277,68 @@ function resolveBridgeConfigReadErrorCode(kind) {
   return 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED';
 }
 
+function buildBridgeConfigReadOptions(options) {
+  const readOpts = {
+    maxBytes: MAX_CONFIG_BYTES,
+    encoding: 'utf8',
+  };
+  if (options && options.fsImpl) {
+    readOpts.fsImpl = options.fsImpl;
+  }
+  return readOpts;
+}
+
+function buildParsedBridgeConfigResult(parsed) {
+  const bindHost = normalizeBindHost(parsed.bindHost) || DEFAULT_REMOTE_BRIDGE_BIND_HOST;
+  const port = normalizePort(parsed.port, { allowZero: true });
+  const pubCheck = normalizePublicUrl(parsed.publicUrl);
+  const token = isValidBridgeTokenString(parsed.token) ? parsed.token.trim() : generateBridgeToken();
+  const hasSavedBundleToken = isValidBridgeTokenString(parsed.bundleToken);
+  const bundleToken = hasSavedBundleToken ? parsed.bundleToken.trim() : generateBridgeToken();
+  const allowedOrigins = normalizeAllowedOrigins(parsed.allowedOrigins);
+  return {
+    ok: true,
+    exists: true,
+    needsBundleTokenPersist: !hasSavedBundleToken,
+    config: {
+      schemaVersion: 1,
+      enabled: parsed.enabled === true,
+      bindHost,
+      port: port !== null ? port : DEFAULT_REMOTE_BRIDGE_PORT,
+      publicUrl: pubCheck.ok ? pubCheck.value : '',
+      token,
+      bundleToken,
+      allowedOrigins,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    },
+    error: null,
+  };
+}
+
 /**
  * Reads remote bridge config file.
  *
  * @param {string} configPath
+ * @param {{ fsImpl?: typeof fs }} [options]
  * @returns {Record<string, unknown>}
  */
-function readRemoteBridgeConfigFile(configPath) {
+function readRemoteBridgeConfigFile(configPath, options = {}) {
   const fallback = defaultBridgeConfig();
   if (!configPath || typeof configPath !== 'string') {
     return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
   }
   try {
-    const readRes = readFileBoundedNoFollowSync(configPath, {
-      maxBytes: MAX_CONFIG_BYTES,
-      encoding: 'utf8',
-    });
+    const readRes = readFileBoundedNoFollowSync(configPath, buildBridgeConfigReadOptions(options));
     if (!readRes.ok) {
       if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
         return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
       }
-      const code = resolveBridgeConfigReadErrorCode(readRes.kind);
       return {
         ok: false,
         exists: true,
         config: fallback,
         needsBundleTokenPersist: false,
-        error: code,
+        error: resolveBridgeConfigReadErrorCode(readRes.kind),
       };
     }
     const parsed = parseSafeJson(readRes.text);
@@ -316,30 +351,7 @@ function readRemoteBridgeConfigFile(configPath) {
         error: 'ERR_REMOTE_BRIDGE_CONFIG_INVALID_ROOT',
       };
     }
-    const bindHost = normalizeBindHost(parsed.bindHost) || DEFAULT_REMOTE_BRIDGE_BIND_HOST;
-    const port = normalizePort(parsed.port, { allowZero: true });
-    const pubCheck = normalizePublicUrl(parsed.publicUrl);
-    const token = isValidBridgeTokenString(parsed.token) ? parsed.token.trim() : generateBridgeToken();
-    const hasSavedBundleToken = isValidBridgeTokenString(parsed.bundleToken);
-    const bundleToken = hasSavedBundleToken ? parsed.bundleToken.trim() : generateBridgeToken();
-    const allowedOrigins = normalizeAllowedOrigins(parsed.allowedOrigins);
-    return {
-      ok: true,
-      exists: true,
-      needsBundleTokenPersist: !hasSavedBundleToken,
-      config: {
-        schemaVersion: 1,
-        enabled: parsed.enabled === true,
-        bindHost,
-        port: port !== null ? port : DEFAULT_REMOTE_BRIDGE_PORT,
-        publicUrl: pubCheck.ok ? pubCheck.value : '',
-        token,
-        bundleToken,
-        allowedOrigins,
-        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-      },
-      error: null,
-    };
+    return buildParsedBridgeConfigResult(parsed);
   } catch (_err) {
     return {
       ok: false,
@@ -640,7 +652,7 @@ function createRemoteBridgeServer({
   const baseAllowedOrigins = normalizeAllowedOrigins(allowedOrigins);
   const initialLoaded = readRemoteBridgeConfigFile(configPath);
   if (!initialLoaded.ok) {
-    recordDiag('warn', 'REMOTE_BRIDGE_CONFIG_READ_ERR', initialLoaded.error || '');
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CONFIG_READ_ERR', initialLoaded.error || '');
   }
   let config = initialLoaded.config;
   let needsBundleTokenPersist = Boolean(initialLoaded.needsBundleTokenPersist && configPath);
@@ -1508,7 +1520,7 @@ function createRemoteBridgeServer({
     return new Promise((resolve) => {
       const nextServer = httpModule.createServer((req, res) => {
         Promise.resolve(handleRequest(req, res)).catch((err) => {
-          recordDiag('warn', 'REMOTE_BRIDGE_REQ_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_REQ_ERR', err && err.message ? err.message : String(err));
           try {
             if (!res.headersSent) {
               writeJsonResponse(res, 500, { ok: false, reason: 'ERR_REMOTE_BRIDGE_INTERNAL' });
@@ -1526,7 +1538,7 @@ function createRemoteBridgeServer({
             ? err.message.trim()
             : 'ERR_REMOTE_BRIDGE_LISTEN_FAILED';
         lastError = safeReason;
-        recordDiag('warn', 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
         try {
           nextServer.close();
         } catch (_closeErr) {}
@@ -1547,7 +1559,7 @@ function createRemoteBridgeServer({
               ? err.message.trim()
               : 'ERR_REMOTE_BRIDGE_SERVER_ERROR';
           lastError = safeReason;
-          recordDiag('warn', 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
         });
         const addr = nextServer.address();
         server = nextServer;

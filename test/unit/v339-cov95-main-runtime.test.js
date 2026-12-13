@@ -667,14 +667,14 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     let lstatCalls = 0;
     const toctouSymlinkFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (isDataFilePath(p)) {
           lstatCalls += 1;
           if (lstatCalls === 2) {
             return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, size: 10 };
           }
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 4096, { fsImpl: toctouSymlinkFs }).reason, 'ERR_CONFIG_SYMLINK_FORBIDDEN');
@@ -682,14 +682,14 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     lstatCalls = 0;
     const toctouNonFileFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (isDataFilePath(p)) {
           lstatCalls += 1;
           if (lstatCalls === 2) {
             return { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true, size: 10 };
           }
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 4096, { fsImpl: toctouNonFileFs }).reason, 'ERR_CONFIG_NOT_REGULAR_FILE');
@@ -756,9 +756,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
 
     const pluginScanFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (path.basename(p) === 'p-err-lstat') throw new Error('LSTAT_SKIP');
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
       realpathSync(p) {
         if (path.basename(p) === 'p-err-rp') throw new Error('RP_SKIP');
@@ -802,10 +802,10 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     let ancCalls = 0;
     const postAncFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         ancCalls += 1;
         if (ancCalls >= 3) return { isSymbolicLink: () => true, isDirectory: () => false };
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(
@@ -877,11 +877,11 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       writeFileScopeSnapshot('s1', { path: dataFile, backupDir }, 4096, '{"a":2}', {}, {
         fsImpl: {
           ...fs,
-          lstatSync(p) {
+          lstatSync(p, opts) {
             if (path.resolve(p) === path.resolve(backupDir)) {
               return { isSymbolicLink: () => true, isDirectory: () => false };
             }
-            return fs.lstatSync(p);
+            return fs.lstatSync(p, opts);
           },
         },
       }).reason,
@@ -907,13 +907,13 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       writeFileScopeSnapshot('s1', { path: dataFile, backupDir }, 4096, '{"a":2}', {}, {
         fsImpl: {
           ...fs,
-          lstatSync(p) {
+          lstatSync(p, opts) {
             if (path.resolve(p) === path.resolve(backupDir)) {
               const e = new Error('EACCES');
               e.code = 'EACCES';
               throw e;
             }
-            return fs.lstatSync(p);
+            return fs.lstatSync(p, opts);
           },
         },
       }).reason,
@@ -993,9 +993,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       reservedFilePaths: 'not-an-array',
       fsImpl: {
         ...fs,
-        lstatSync(p) {
+        lstatSync(p, opts) {
           if (path.resolve(p) === path.resolve(dataFile)) return {};
-          return fs.lstatSync(p);
+          return fs.lstatSync(p, opts);
         },
       },
       recordDiag: (l, c, d) => diags.push({ l, c, d }),
@@ -1276,7 +1276,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
       let lsCalls = 0;
       let rpCalls2 = 0;
       const vMode = mkVaultWithFs({
-        lstatSync(p) {
+        lstatSync(p, opts) {
           lsCalls += 1;
           if (lsCalls >= 2) {
             if (mode === 'symlink') return { isSymbolicLink: () => true, isFile: () => false };
@@ -1287,7 +1287,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
               throw e;
             }
           }
-          return fs.lstatSync(p);
+          return fs.lstatSync(p, opts);
         },
         realpathSync(p) {
           rpCalls2 += 1;
@@ -2216,7 +2216,7 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
         if (path.resolve(p) === path.resolve(tmpDir)) return dirExists;
         return fs.existsSync(p);
       },
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (!dirExists && path.resolve(p) === path.resolve(tmpDir)) {
           const e = new Error('ENOENT');
           e.code = 'ENOENT';
@@ -2227,7 +2227,7 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
           e.code = 'EBUSY';
           throw e;
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
       watch(_dir, _opts, listener) {
         if (watchMode === 'throw') {
@@ -3160,11 +3160,11 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
       {
         fsImpl: {
           ...fs,
-          lstatSync(p) {
+          lstatSync(p, opts) {
             if (path.resolve(p) === path.resolve(cbBakDir)) {
               return { isSymbolicLink: () => false, isDirectory: () => false };
             }
-            return fs.lstatSync(p);
+            return fs.lstatSync(p, opts);
           },
         },
       }

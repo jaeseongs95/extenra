@@ -1195,7 +1195,7 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
   }
 
   // 4. update-manager rejects prototype keys ('constructor', 'toString') and Object.prototype pollution via own-property lookups
-  const tmpDir = makeTempDir('extenra-v410-i0174-');
+  const tmpDir = makeTempDir('extenra-v410-diag-');
   const addonsDir = path.join(tmpDir, 'addons.d');
   fs.mkdirSync(addonsDir, { recursive: true });
   fs.writeFileSync(

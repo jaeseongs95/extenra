@@ -24,7 +24,7 @@ const {
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
-} = require('../../runtime/main/fs-safety');
+} = require('../fs-safety');
 
 const DEFAULT_TTL_SEC = 300;
 const MIN_TTL_SEC = 5;

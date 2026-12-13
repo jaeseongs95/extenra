@@ -20,7 +20,7 @@
  *    - Strictly omitted / denied on Remote Web.
  */
 
-const { TRUST_LEVELS, CORE_ERROR_CODES } = require('./domain-enums');
+const { TRUST_LEVELS, CORE_ERROR_CODES, NET_CHANNELS } = require('./domain-enums');
 
 // Capture JS & WHATWG URL primordials at module load so shared World 998 prototype/global tampering
 // cannot bypass httpsHosts/secretHeaders policy gates, and browsers without URL.parse remain supported.
@@ -65,11 +65,6 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-
-const NET_CHANNELS = _ObjectFreeze({
-  HTTPS: 'https',
-  LOCAL_LOOPBACK: 'localLoopback',
-});
 
 const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
 const IPV4_OCTET_RE = /^\d{1,3}$/;

@@ -234,10 +234,10 @@ test('TC-V29-02: External Node resolver strictly rejects binaries inside $INSTDI
 
     assert.equal(isPathInsideDir(insideNode, installDir), true);
     assert.equal(isPathInsideDir(extNode, installDir), false);
-    // F7: subdirectory whose name starts with ".." inside $INSTDIR must still be treated as inside
+    // subdirectory whose name starts with ".." inside $INSTDIR must still be treated as inside
     const dotDotSubdirNode = path.join(installDir, '..hidden', nodeBinName);
     assert.equal(isPathInsideDir(dotDotSubdirNode, installDir), true);
-    // F7: Electron execPath fallback rejects node inside Electron directory even if appExecutablePath/asarPath omitted
+    // Electron execPath fallback rejects node inside Electron directory even if appExecutablePath/asarPath omitted
     assert.equal(
       isValidExternalNodeBinary(insideNode, {
         appExecutablePath: null,
@@ -335,7 +335,7 @@ test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / 
     };
 
     // Case A: ACK times out -> MUST FAIL OPEN with original isForceRunAfter = true,
-    // write .cancel sentinel, and terminate ONLY the unacked helper child (F2)
+    // write .cancel sentinel, and terminate ONLY the unacked helper child
     let killedUnackedChild = false;
     let timedOutAckPath = null;
     const hookTimeout = createUpdateSurvivalHook({
@@ -407,7 +407,7 @@ test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / 
     assert.ok(spawnedArgs.includes('--relaunch'));
     hookAck.dispose();
 
-    // Case C (F1): Pre-cached updater module in Module._cache is wrapped during install() and restored on dispose()
+    // Case C: Pre-cached updater module in Module._cache is wrapped during install() and restored on dispose()
     const cachedCalls = [];
     const origCachedFn = function (isSilent, isForceRunAfter) {
       cachedCalls.push({ isSilent, isForceRunAfter });
@@ -449,7 +449,7 @@ test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / 
     hookCached.dispose();
     assert.equal(preCachedMod.exports.autoUpdater.quitAndInstall, origCachedFn);
 
-    // Case D (F3): Async/sync EventEmitter 'error' on spawn must fail open without uncaughtException
+    // Case D: Async/sync EventEmitter 'error' on spawn must fail open without uncaughtException
     const errCalls = [];
     const errUpdater = {
       autoUpdater: {
@@ -490,7 +490,7 @@ test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / 
     }
     hookSpawnErr.dispose();
 
-    // F3: spawnAppDetached attaches error listener so EventEmitter 'error' does not throw uncaughtException
+    // spawnAppDetached attaches error listener so EventEmitter 'error' does not throw uncaughtException
     const detachedMock = new EventEmitter();
     detachedMock.pid = 8888;
     detachedMock.unref = () => {};
@@ -581,7 +581,7 @@ test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONAL
     assert.equal(second.reason, 'CIRCUIT_BREAKER_TRIPPED');
     assert.equal(installCalls, 1);
 
-    // F2: Cancelled handoff (.cancel sentinel present) MUST NOT reconcile or relaunch (zero double-relaunch)
+    // Cancelled handoff (.cancel sentinel present) MUST NOT reconcile or relaunch (zero double-relaunch)
     const cancelAckFile = path.join(tmp, 'cancelled-ack.tmp');
     fs.writeFileSync(`${cancelAckFile}.cancel`, 'CANCEL\n');
     let cancelledReconcileCalls = 0;
@@ -607,7 +607,7 @@ test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONAL
     assert.equal(cancelledRelaunchCalls, 0);
     assert.equal(fs.existsSync(`${cancelAckFile}.cancel`), false);
 
-    // F4: ASAR wait loop memoizes unchanged signature (only checks once per distinct size:mtimeMs)
+    // ASAR wait loop memoizes unchanged signature (only checks once per distinct size:mtimeMs)
     const dummyAsar = path.join(tmp, 'dummy.asar');
     fs.writeFileSync(dummyAsar, 'unchanged-bytes');
     let verifyCalls = 0;
@@ -638,7 +638,7 @@ test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONAL
     assert.ok(pollTicks >= 3, `Expected multiple poll ticks, got ${pollTicks}`);
     assert.equal(verifyCalls, 1, 'Unchanged ASAR signature must only be read/hashed once');
 
-    // F4(a): verifyAsarReadyForPatch rejects an already-patched real ASAR even when prevBundleSha is null
+    // verifyAsarReadyForPatch rejects an already-patched real ASAR even when prevBundleSha is null
     const realAsarPath = path.join(tmp, 'real-test.asar');
     writeDeterministicAsarSync(realAsarPath, {
       'package.json': JSON.stringify({ name: 'test-app', version: '2.35.2' }),
@@ -656,7 +656,7 @@ test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONAL
     });
     assert.equal(unpatchedCheck.ok, true);
 
-    // F9: launchHostWithReconcile still launches target app even if reconcile throws
+    // launchHostWithReconcile still launches target app even if reconcile throws
     let launchedAfterError = 0;
     const launchRes = launchHostWithReconcile(
       ctx,
@@ -765,7 +765,7 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
     fs.writeFileSync(hostLibFile, '// host lib\n');
     const hostLibSha = crypto.createHash('sha256').update(fs.readFileSync(hostLibFile)).digest('hex');
 
-    // Without trustPolicyPath -> fail-closed: trustLevel MUST downgrade to restricted & hasSettingsBridge MUST be false (F5)
+    // Without trustPolicyPath -> fail-closed: trustLevel MUST downgrade to restricted & hasSettingsBridge MUST be false
     const unpinned = buildAddonUserscript({
       manifestPath,
       pluginDir,
@@ -944,7 +944,7 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
   pill.dispatchEvent({ type: 'click', isTrusted: true });
   assert.equal(panel.hasAttribute('hidden'), false);
 
-  // F8: Synthetic untrusted Escape keydown MUST NOT close drawer; trusted Escape closes it
+  // Synthetic untrusted Escape keydown MUST NOT close drawer; trusted Escape closes it
   win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: false });
   assert.equal(panel.hasAttribute('hidden'), false);
   win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });

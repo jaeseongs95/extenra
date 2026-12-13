@@ -21,6 +21,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const moduleBuiltin = require('node:module');
 const acorn = require('acorn');
+const { BUILD_MODES } = require('../src/core/domain-enums');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_RUNTIME_DIR = path.join(REPO_ROOT, 'dist', 'runtime');
@@ -33,7 +34,7 @@ const NODE_BUILTINS = new Set(
 );
 
 const PUBLIC_HYGIENE_FORBIDDEN_RE =
-  /\b(?:SEC-\d+|Wave\s*\d+|R(?:10|[1-9])-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|I-\d{4}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:sonar|sonarqube)\.[a-z0-9-]+\.(?:dev|internal|local|lan)\b/i;
+  /\b(?:SEC-(?:\d+|REG)|Wave\s*\d+(?=\b|[A-Z_]|$)|R(?:10|[1-9])-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|I-\d{4}|i0\d{3}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:sonar|sonarqube)\.[a-z0-9-]+\.(?:dev|internal|local|lan)\b/i;
 
 /**
  * Scans public release artifact text for forbidden internal audit/ledger identifiers or internal URLs.
@@ -91,6 +92,7 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
     { id: '../../core/secrets-policy.js', abs: path.join(coreDir, 'secrets-policy.js') },
     { id: '../../core/diagnostic-normalizer.js', abs: path.join(coreDir, 'diagnostic-normalizer.js') },
     { id: '../../core/text-redactor.js', abs: path.join(coreDir, 'text-redactor.js') },
+    { id: './primordials.js', abs: path.join(rendererDir, 'primordials.js') },
     { id: './promise-safe.js', abs: path.join(rendererDir, 'promise-safe.js') },
     { id: './ignore-guard.js', abs: path.join(rendererDir, 'ignore-guard.js') },
     { id: './style-manager.js', abs: path.join(rendererDir, 'style-manager.js') },
@@ -210,6 +212,14 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
     fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'node-fs-port.js'), 'utf8')
   );
   writeFileLf(
+    path.join(targetDistDir, 'src', 'adapters', 'config-reader.js'),
+    fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'config-reader.js'), 'utf8')
+  );
+  writeFileLf(
+    path.join(targetDistDir, 'src', 'adapters', 'manifest-loader.js'),
+    fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'manifest-loader.js'), 'utf8')
+  );
+  writeFileLf(
     path.join(targetDistDir, 'src', 'adapters', 'electron', 'config-reader.js'),
     fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'electron', 'config-reader.js'), 'utf8')
   );
@@ -326,6 +336,85 @@ function collectBundledModuleKeys(ast) {
   return keys;
 }
 
+function extractStaticMemberPropertyName(node) {
+  if (!node || !node.property) return null;
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+  if (node.computed && node.property.type === 'Literal' && typeof node.property.value === 'string') {
+    return node.property.value;
+  }
+  if (
+    node.computed &&
+    node.property.type === 'TemplateLiteral' &&
+    node.property.expressions.length === 0 &&
+    node.property.quasis.length === 1
+  ) {
+    return node.property.quasis[0].value.cooked;
+  }
+  return null;
+}
+
+function inspectRelativeRequireSpec(spec, ctx, violations) {
+  if (ctx.isSelfContainedBundle && ctx.bundleModuleKeys) {
+    const normKey = spec.endsWith('.js') || spec.endsWith('.json') ? spec : `${spec}.js`;
+    if (!ctx.bundleModuleKeys.has(normKey)) violations.push(`MISSING_BUNDLE_REQUIRE:${spec}`);
+    return;
+  }
+  if (ctx.rootDir && !resolveExistingRelativeModule(ctx.filePath, spec, ctx.rootDir)) {
+    violations.push(`MISSING_RELATIVE_REQUIRE:${spec}`);
+  }
+}
+
+function inspectRequireCallNode(node, ctx, violations) {
+  const arg = node.arguments[0];
+  if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'string') {
+    violations.push('FORBIDDEN_DYNAMIC_REQUIRE');
+    return;
+  }
+  const spec = arg.value;
+  if (ctx.preloadStrict) {
+    if (spec !== 'electron') violations.push(`FORBIDDEN_PRELOAD_REQUIRE:${spec}`);
+    return;
+  }
+  const isRel = spec.startsWith('./') || spec.startsWith('../');
+  if (isRel) {
+    inspectRelativeRequireSpec(spec, ctx, violations);
+    return;
+  }
+  if (!NODE_BUILTINS.has(spec) && spec !== 'electron') {
+    violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${spec}`);
+  }
+}
+
+function inspectZeroDepAstNode(node, ctx, violations) {
+  if (node.type === 'ImportExpression') {
+    violations.push('FORBIDDEN_DYNAMIC_IMPORT');
+    return;
+  }
+  if (node.type === 'MemberExpression') {
+    const propName = extractStaticMemberPropertyName(node);
+    if (propName === 'createRequire' || propName === 'dlopen') {
+      violations.push(`FORBIDDEN_MEMBER:${propName}`);
+    }
+    return;
+  }
+  if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'require') {
+    inspectRequireCallNode(node, ctx, violations);
+  }
+}
+
+function walkZeroDepAst(node, ctx, violations) {
+  if (!node || typeof node !== 'object') return;
+  inspectZeroDepAstNode(node, ctx, violations);
+  for (const key of Object.keys(node)) {
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) walkZeroDepAst(val[i], ctx, violations);
+    } else if (val && typeof val.type === 'string') {
+      walkZeroDepAst(val, ctx, violations);
+    }
+  }
+}
+
 /**
  * Parses a single runtime JS/CJS file with Acorn and reports any disallowed external dependency,
  * dynamic loader usage, or broken relative `require()` target outside/missing from `rootDir`.
@@ -342,73 +431,14 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false, rootDir = null, i
     allowReturnOutsideFunction: true,
   });
   const violations = [];
-  const bundleModuleKeys = isSelfContainedBundle ? collectBundledModuleKeys(ast) : null;
-
-  function walk(node) {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'ImportExpression') {
-      violations.push('FORBIDDEN_DYNAMIC_IMPORT');
-    }
-    if (node.type === 'MemberExpression' && node.property) {
-      let propName = null;
-      if (!node.computed && node.property.type === 'Identifier') {
-        propName = node.property.name;
-      } else if (node.computed && node.property.type === 'Literal' && typeof node.property.value === 'string') {
-        propName = node.property.value;
-      } else if (
-        node.computed &&
-        node.property.type === 'TemplateLiteral' &&
-        node.property.expressions.length === 0 &&
-        node.property.quasis.length === 1
-      ) {
-        propName = node.property.quasis[0].value.cooked;
-      }
-      if (propName === 'createRequire' || propName === 'dlopen') {
-        violations.push(`FORBIDDEN_MEMBER:${propName}`);
-      }
-    }
-    if (
-      node.type === 'CallExpression' &&
-      node.callee &&
-      node.callee.type === 'Identifier' &&
-      node.callee.name === 'require'
-    ) {
-      const arg = node.arguments[0];
-      if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'string') {
-        violations.push('FORBIDDEN_DYNAMIC_REQUIRE');
-      } else {
-        const spec = arg.value;
-        if (preloadStrict) {
-          if (spec !== 'electron') {
-            violations.push(`FORBIDDEN_PRELOAD_REQUIRE:${spec}`);
-          }
-        } else {
-          const isRel = spec.startsWith('./') || spec.startsWith('../');
-          const isNode = NODE_BUILTINS.has(spec);
-          if (!isRel && !isNode && spec !== 'electron') {
-            violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${spec}`);
-          } else if (isRel && isSelfContainedBundle && bundleModuleKeys) {
-            const normKey = spec.endsWith('.js') || spec.endsWith('.json') ? spec : `${spec}.js`;
-            if (!bundleModuleKeys.has(normKey)) {
-              violations.push(`MISSING_BUNDLE_REQUIRE:${spec}`);
-            }
-          } else if (isRel && rootDir) {
-            const resolvedTarget = resolveExistingRelativeModule(filePath, spec, rootDir);
-            if (!resolvedTarget) {
-              violations.push(`MISSING_RELATIVE_REQUIRE:${spec}`);
-            }
-          }
-        }
-      }
-    }
-    for (const key of Object.keys(node)) {
-      const val = node[key];
-      if (Array.isArray(val)) val.forEach(walk);
-      else if (val && typeof val.type === 'string') walk(val);
-    }
-  }
-
-  walk(ast);
+  const ctx = {
+    filePath,
+    preloadStrict,
+    rootDir,
+    isSelfContainedBundle,
+    bundleModuleKeys: isSelfContainedBundle ? collectBundledModuleKeys(ast) : null,
+  };
+  walkZeroDepAst(ast, ctx, violations);
   return violations;
 }
 
@@ -525,7 +555,7 @@ function main() {
       process.stdout.write(
         JSON.stringify({
           ok: true,
-          mode: 'check',
+          mode: BUILD_MODES.CHECK,
           buildSha8: manifest.buildSha8,
           checkedFiles: distAst.checkedCount,
           astViolations: 0,
@@ -541,7 +571,7 @@ function main() {
     process.stdout.write(
       JSON.stringify({
         ok: true,
-        mode: 'build',
+        mode: BUILD_MODES.BUILD,
         buildSha8: manifest.buildSha8,
         fileCount: manifest.fileCount,
         checkedFiles: distAst.checkedCount,

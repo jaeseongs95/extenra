@@ -1119,7 +1119,7 @@ function createRemoteHostTransport(rawOpts) {
       return attachTransportDiagnostic({
         ok: false,
         scopeId: String(scopeId || ''),
-        status: 'unavailable',
+        status: CONFIG_SNAPSHOT_STATUSES.UNAVAILABLE,
         data: null,
         rawText: null,
         sha256: null,

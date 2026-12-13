@@ -19,14 +19,23 @@
  *   (`insetLeft/insetTop/insetRight/insetBottom`).
  */
 
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _ArrayIsArray = Array.isArray;
+const {
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ArrayIsArray,
+  _ArraySort,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _StringTrim,
+  _NumberIsFinite,
+  _MathMax,
+  _MathMin,
+  _MathRound,
+  pushSafeOwn,
+} = require('./primordials');
 const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _MathMax = Math.max;
-const _MathMin = Math.min;
-const _MathRound = Math.round;
 
 const EDGE_TOUCH_TOLERANCE_PX = 12;
 
@@ -44,8 +53,8 @@ function normalizeStringList(list) {
   const out = [];
   for (let i = 0; i < list.length; i += 1) {
     const s = list[i];
-    if (typeof s === 'string' && s.trim()) {
-      out.push(s.trim());
+    if (typeof s === 'string' && _StringTrim(s)) {
+      pushSafeOwn(out, _StringTrim(s));
     }
   }
   return out;
@@ -70,7 +79,7 @@ function normalizeSafeInsets(raw) {
  * @returns {Record<string, unknown>}
  */
 function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {}) {
-  const surfaceSpecs = new Map();
+  const surfaceSpecs = new _Map();
   const orderedIds = [];
 
   if (uiSurfaces && typeof uiSurfaces === 'object') {
@@ -80,7 +89,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       if (!id || id === 'viewport' || id === 'auto' || id === 'active') continue;
       const raw = uiSurfaces[id];
       if (!raw || typeof raw !== 'object' || _ArrayIsArray(raw)) continue;
-      const anchorFallback = uiAnchors && _ArrayIsArray(uiAnchors[id]) ? uiAnchors[id] : [];
+      const anchorFallback = uiAnchors && _ObjectHasOwn(uiAnchors, id) && _ArrayIsArray(uiAnchors[id]) ? uiAnchors[id] : [];
       const selectors = normalizeStringList(raw.selectors);
       const mergedSelectors = selectors.length > 0 ? selectors : normalizeStringList(anchorFallback);
       const spec = _ObjectFreeze({
@@ -93,15 +102,15 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
         excludeBottomSelectors: _ObjectFreeze(normalizeStringList(raw.excludeBottomSelectors)),
         safeInsets: normalizeSafeInsets(raw.safeInsets),
       });
-      surfaceSpecs.set(id, spec);
-      orderedIds.push(id);
+      _MapSet(surfaceSpecs, id, spec);
+      pushSafeOwn(orderedIds, id);
     }
   }
 
   // Sort surfaces by priority descending (stable tie-break by id)
-  orderedIds.sort((a, b) => {
-    const pa = surfaceSpecs.get(a).priority;
-    const pb = surfaceSpecs.get(b).priority;
+  _ArraySort(orderedIds, (a, b) => {
+    const pa = _MapGet(surfaceSpecs, a).priority;
+    const pb = _MapGet(surfaceSpecs, b).priority;
     if (pb !== pa) return pb - pa;
     return a < b ? -1 : _Number(a > b);
   });
@@ -112,7 +121,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
   let defaultSafeBottom = 0;
   let defaultSafeLeft = 0;
   for (let i = 0; i < orderedIds.length; i += 1) {
-    const s = surfaceSpecs.get(orderedIds[i]).safeInsets;
+    const s = _MapGet(surfaceSpecs, orderedIds[i]).safeInsets;
     if (s.top > defaultSafeTop) defaultSafeTop = s.top;
     if (s.right > defaultSafeRight) defaultSafeRight = s.right;
     if (s.bottom > defaultSafeBottom) defaultSafeBottom = s.bottom;
@@ -209,7 +218,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
         if (list && typeof list.length === 'number') {
           const out = [];
           for (let i = 0; i < list.length; i += 1) {
-            if (list[i]) out.push(list[i]);
+            if (list[i]) pushSafeOwn(out, list[i]);
           }
           return out;
         }
@@ -416,7 +425,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     // Pass 1: highest-priority direct selector match wins
     for (let i = 0; i < orderedIds.length; i += 1) {
       const id = orderedIds[i];
-      const spec = surfaceSpecs.get(id);
+      const spec = _MapGet(surfaceSpecs, id);
       const safeRect = computeSafeViewportRect(spec.safeInsets, vw, vh);
       const matchedRect = measureBySelector(spec, safeRect, vw, vh);
       if (matchedRect) {
@@ -438,7 +447,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     // Pass 2: highest-priority chrome-subtracted match wins
     for (let i = 0; i < orderedIds.length; i += 1) {
       const id = orderedIds[i];
-      const spec = surfaceSpecs.get(id);
+      const spec = _MapGet(surfaceSpecs, id);
       const safeRect = computeSafeViewportRect(spec.safeInsets, vw, vh);
       const chromeRect = measureByChromeSubtraction(spec, safeRect, vw, vh);
       if (chromeRect) {
@@ -495,11 +504,11 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
   function getSurfaceBounds(surfaceIdOrOpts) {
     let requested = 'auto';
     let anchorEl = null;
-    if (typeof surfaceIdOrOpts === 'string' && surfaceIdOrOpts.trim()) {
-      requested = surfaceIdOrOpts.trim();
+    if (typeof surfaceIdOrOpts === 'string' && _StringTrim(surfaceIdOrOpts)) {
+      requested = _StringTrim(surfaceIdOrOpts);
     } else if (surfaceIdOrOpts && typeof surfaceIdOrOpts === 'object') {
-      if (typeof surfaceIdOrOpts.surface === 'string' && surfaceIdOrOpts.surface.trim()) {
-        requested = surfaceIdOrOpts.surface.trim();
+      if (typeof surfaceIdOrOpts.surface === 'string' && _StringTrim(surfaceIdOrOpts.surface)) {
+        requested = _StringTrim(surfaceIdOrOpts.surface);
       }
       if (surfaceIdOrOpts.anchorEl && typeof surfaceIdOrOpts.anchorEl === 'object') {
         anchorEl = surfaceIdOrOpts.anchorEl;
@@ -528,7 +537,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       });
     }
 
-    const spec = surfaceSpecs.get(requested);
+    const spec = _MapGet(surfaceSpecs, requested);
     if (spec) {
       const safeRect = computeSafeViewportRect(spec.safeInsets, vw, vh);
       const matchedRect = measureBySelector(spec, safeRect, vw, vh);
@@ -591,7 +600,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     }
 
     // Fallback to uiAnchors[requested] if declared only in uiAnchors
-    if (uiAnchors && _ArrayIsArray(uiAnchors[requested])) {
+    if (uiAnchors && _ObjectHasOwn(uiAnchors, requested) && _ArrayIsArray(uiAnchors[requested])) {
       const anchorSelectors = normalizeStringList(uiAnchors[requested]);
       const safeRect = computeSafeViewportRect(defaultSafeInsets, vw, vh);
       const rect = findFirstVisibleSelectorRect(anchorSelectors);
@@ -634,8 +643,8 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
 
   function listSurfaces() {
     const out = [];
-    for (let i = 0; i < orderedIds.length; i += 1) out[out.length] = orderedIds[i];
-    out[out.length] = 'viewport';
+    for (let i = 0; i < orderedIds.length; i += 1) pushSafeOwn(out, orderedIds[i]);
+    pushSafeOwn(out, 'viewport');
     return _ObjectFreeze(out);
   }
 

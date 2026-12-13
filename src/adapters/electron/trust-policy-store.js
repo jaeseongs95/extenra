@@ -29,7 +29,7 @@ const {
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
-} = require('../../runtime/main/fs-safety');
+} = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_MANIFEST_BYTES = 512 * 1024;

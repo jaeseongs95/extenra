@@ -29,7 +29,7 @@ const {
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
-} = require('../../runtime/main/fs-safety');
+} = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const { ASAR_STATUSES } = require('../../core/domain-enums');
 
@@ -194,8 +194,8 @@ function resolveExternalNodeExecutable({
 /**
  * Resolves reconcile state path.
  *
- * @param {unknown[]} paths
- * @returns {Record<string, unknown> | null}
+ * @param {Record<string, unknown>} paths
+ * @returns {string | null}
  */
 function resolveReconcileStatePath(paths) {
   if (paths && typeof paths.RECONCILE_STATE_PATH === 'string' && paths.RECONCILE_STATE_PATH.trim()) {
@@ -392,7 +392,7 @@ function verifyAsarReadyForPatch(asarPath, prevBundleSha = null, { ctx = null, l
     if (!verifyAllAsarIntegrity(archive)) {
       return { ok: false, reason: 'WAITING_FOR_ASAR_INTEGRITY', sha };
     }
-    // F4: Never treat an already-patched archive as ready when prevBundleSha is absent/stale.
+    // Never treat an already-patched archive as ready when prevBundleSha is absent/stale.
     if (lifecyclePort && typeof lifecyclePort.diagnoseHost === 'function' && ctx) {
       try {
         const diag = lifecyclePort.diagnoseHost(ctx);
@@ -503,7 +503,7 @@ async function runDetachedHandoffReconcile(
   const appExecutablePath = ctx && ctx.paths ? ctx.paths.APP_EXECUTABLE_PATH : null;
   const asarPath = ctx && ctx.paths ? ctx.paths.ASAR_PATH : null;
 
-  // F2: If parent already timed out and wrote the cancel sentinel, exit cleanly without reconciling or relaunching.
+  // If parent already timed out and wrote the cancel sentinel, exit cleanly without reconciling or relaunching.
   if (isHandoffCancelled(ackFilePath)) {
     cleanupHandoffSignals(ackFilePath);
     return {

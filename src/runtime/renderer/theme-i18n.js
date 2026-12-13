@@ -9,21 +9,33 @@
  */
 
 const { THEME_MODES } = require('../../core/domain-enums');
+const {
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _DateNow,
+  _NumberIsFinite,
+  _String,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringStartsWith,
+  _StringSplit,
+  _StringReplace,
+  _ArrayIsArray,
+  _ArrayJoin,
+  _RegExpExec,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
+  _Error,
+  freezeNullDict,
+  pushSafeOwn,
+  regexTestSafe,
+} = require('./primordials');
 
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Object.hasOwn || Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _DateNow = Date.now;
 const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _String = String;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _Set = Set;
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
     ? globalThis.MutationObserver
@@ -32,6 +44,9 @@ const _NativeMutationObserver =
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
 const _SAFE_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+const _LIGHT_WORD_RE = /\blight\b/i;
+const _DARK_WORD_RE = /\bdark\b/i;
+const _TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
 
 /**
  * Normalizes host locale.
@@ -43,10 +58,10 @@ function normalizeHostLocale(value) {
   if (typeof value !== 'string') return null;
   const trimmed = _StringTrim(value);
   if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (lower === 'ko' || lower.startsWith('ko-')) return 'ko';
-  if (lower === 'en' || lower.startsWith('en-')) return 'en';
-  if (_SAFE_LOCALE_RE.test(trimmed)) return trimmed;
+  const lower = _StringToLowerCase(trimmed);
+  if (lower === 'ko' || _StringStartsWith(lower, 'ko-')) return 'ko';
+  if (lower === 'en' || _StringStartsWith(lower, 'en-')) return 'en';
+  if (regexTestSafe(_SAFE_LOCALE_RE, trimmed)) return trimmed;
   return null;
 }
 
@@ -104,7 +119,7 @@ function detectModeFromComputedBackground(doc, win) {
   return null;
 }
 
-const DARK_TOKENS = _ObjectFreeze({
+const DARK_TOKENS = freezeNullDict({
   '--ag-bg': '#0d1117',
   '--ag-surface': '#161b24',
   '--ag-surface-alt': '#11161f',
@@ -139,7 +154,7 @@ const DARK_TOKENS = _ObjectFreeze({
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
 });
 
-const LIGHT_TOKENS = Object.freeze({
+const LIGHT_TOKENS = freezeNullDict({
   '--ag-bg': '#ffffff',
   '--ag-surface': '#f8fafc',
   '--ag-surface-alt': '#f1f5f9',
@@ -180,9 +195,9 @@ function buildTokenCssRaw(mode) {
   const keys = _ObjectKeys(tokens);
   const lines = [`  color-scheme: ${isLight ? THEME_MODES.LIGHT : THEME_MODES.DARK};`];
   for (let i = 0; i < keys.length; i += 1) {
-    lines[lines.length] = `  ${keys[i]}: ${tokens[keys[i]]};`;
+    pushSafeOwn(lines, `  ${keys[i]}: ${tokens[keys[i]]};`);
   }
-  return `:host {\n${lines.join('\n')}\n}`;
+  return `:host {\n${_ArrayJoin(lines, '\n')}\n}`;
 }
 
 const DARK_TOKEN_CSS = buildTokenCssRaw(THEME_MODES.DARK);
@@ -238,12 +253,12 @@ function createThemeAndI18n(doc, win, opts = {}) {
       const docEl = doc && doc.documentElement;
       const explicit =
         docEl && typeof docEl.getAttribute === 'function'
-          ? String(docEl.getAttribute('data-theme') || docEl.getAttribute('data-color-scheme') || '').toLowerCase()
+          ? _StringToLowerCase(_String(docEl.getAttribute('data-theme') || docEl.getAttribute('data-color-scheme') || ''))
           : '';
       if (explicit === THEME_MODES.LIGHT || explicit === THEME_MODES.DARK) return explicit;
       if (docEl && docEl.className && typeof docEl.className === 'string') {
-        if (/\blight\b/i.test(docEl.className) && !/\bdark\b/i.test(docEl.className)) return THEME_MODES.LIGHT;
-        if (/\bdark\b/i.test(docEl.className)) return THEME_MODES.DARK;
+        if (regexTestSafe(_LIGHT_WORD_RE, docEl.className) && !regexTestSafe(_DARK_WORD_RE, docEl.className)) return THEME_MODES.LIGHT;
+        if (regexTestSafe(_DARK_WORD_RE, docEl.className)) return THEME_MODES.DARK;
       }
       const now = _DateNow();
       let bgMode;
@@ -272,7 +287,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
     const next = detectMode();
     if (next === currentMode) return;
     currentMode = next;
-    const snap = next === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
+    const snap = next === THEME_MODES.LIGHT ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
     _SetForEach(listeners, (cb) => {
       try {
         cb(snap);
@@ -316,7 +331,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
   function getSnapshot() {
     const mode = detectMode();
     currentMode = mode;
-    return mode === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
+    return mode === THEME_MODES.LIGHT ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
   }
 
   function getLocale() {
@@ -324,12 +339,12 @@ function createThemeAndI18n(doc, win, opts = {}) {
     try {
       const docLang =
         doc && doc.documentElement && typeof doc.documentElement.lang === 'string'
-          ? doc.documentElement.lang.trim()
+          ? _StringTrim(doc.documentElement.lang)
           : '';
       if (docLang) return docLang;
       const navLang =
         win && win.navigator && typeof win.navigator.language === 'string'
-          ? win.navigator.language.trim()
+          ? _StringTrim(win.navigator.language)
           : '';
       if (navLang) return navLang;
     } catch (_e) {}
@@ -364,7 +379,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
   }
 
   function onLocaleDidChange(cb, registerDisposer) {
-    if (typeof cb !== 'function') throw new Error('ERR_INVALID_I18N_LISTENER');
+    if (typeof cb !== 'function') throw new _Error('ERR_INVALID_I18N_LISTENER');
     _SetAdd(localeListeners, cb);
     const unsub = () => _SetDelete(localeListeners, cb);
     if (typeof registerDisposer === 'function') registerDisposer(unsub);
@@ -387,25 +402,25 @@ function createThemeAndI18n(doc, win, opts = {}) {
   } catch (_e) {}
 
   function translate(key, dictOrParams = null, params = null) {
-    const locale = getLocale().toLowerCase();
-    const shortLocale = locale.split('-')[0];
-    let template = String(key || '');
+    const locale = _StringToLowerCase(_String(getLocale()));
+    const shortLocale = _StringSplit(locale, '-')[0];
+    let template = _String(key || '');
     let vars = params;
-    if (dictOrParams && typeof dictOrParams === 'object' && !Array.isArray(dictOrParams)) {
-      if (typeof dictOrParams[locale] === 'string') {
+    if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
+      if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
         template = dictOrParams[locale];
-      } else if (typeof dictOrParams[shortLocale] === 'string') {
+      } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
         template = dictOrParams[shortLocale];
-      } else if (typeof dictOrParams.en === 'string') {
+      } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
         template = dictOrParams.en;
       } else {
         vars = dictOrParams;
       }
     }
     if (vars && typeof vars === 'object') {
-      template = template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, k) => {
+      template = _StringReplace(template, _TEMPLATE_VAR_RE, (_m, k) => {
         if (_ObjectHasOwn(vars, k) && vars[k] !== undefined && vars[k] !== null) {
-          return String(vars[k]);
+          return _String(vars[k]);
         }
         return '';
       });
@@ -419,7 +434,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
       getTokens: () => getSnapshot().tokens,
       getTokenCss: () => buildTokenCss(getSnapshot().mode),
       onDidChange(cb) {
-        if (typeof cb !== 'function') throw new Error('ERR_INVALID_THEME_LISTENER');
+        if (typeof cb !== 'function') throw new _Error('ERR_INVALID_THEME_LISTENER');
         _SetAdd(listeners, cb);
         const unsub = () => _SetDelete(listeners, cb);
         if (typeof registerDisposer === 'function') registerDisposer(unsub);
@@ -429,8 +444,8 @@ function createThemeAndI18n(doc, win, opts = {}) {
   }
 
   function getLanguage() {
-    const loc = _String(getLocale() || 'en').toLowerCase();
-    const short = loc.split('-')[0];
+    const loc = _StringToLowerCase(_String(getLocale() || 'en'));
+    const short = _StringSplit(loc, '-')[0];
     return short || 'en';
   }
 
@@ -440,11 +455,11 @@ function createThemeAndI18n(doc, win, opts = {}) {
       const k = _String(key || '');
       if (!k) return '';
       const lang = getLanguage();
-      const fullLoc = _String(getLocale() || 'en').toLowerCase();
+      const fullLoc = _StringToLowerCase(_String(getLocale() || 'en'));
       const langDict =
-        (safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
-        (safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
-      const enDict = safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
+        (_ObjectHasOwn(safeBundles, fullLoc) && safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
+        (_ObjectHasOwn(safeBundles, lang) && safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+      const enDict = _ObjectHasOwn(safeBundles, 'en') && safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
       const tpl =
         (langDict && _ObjectHasOwn(langDict, k) && typeof langDict[k] === 'string'
           ? langDict[k]

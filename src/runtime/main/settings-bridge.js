@@ -19,10 +19,13 @@ const { parseSafeJson } = require('../shared/safe-json');
 const { isReservedSettingsFileName } = require('../../core/manifest-validator');
 const { findPlaintextSecretInObject } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  statNlinkExceedsOne,
+  statSizeExceedsLimit,
+  hasSameFileIdentity,
   lstatSafeNoFollow,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
@@ -44,7 +47,7 @@ const DEFAULT_WATCHER_RECONNECT_MAX_MS = 5000;
  * Waits asynchronously for async ms.
  *
  * @param {number} delayMs
- * @returns {Promise<Record<string, unknown>>}
+ * @returns {Promise<void>}
  */
 function sleepAsyncMs(delayMs) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
@@ -169,7 +172,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
 
   let lstat;
   try {
-    lstat = fsImpl.lstatSync(resolvedTarget);
+    lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       return { status: CONFIG_SNAPSHOT_STATUSES.MISSING, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
@@ -190,7 +193,10 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   if (!lstat.isFile()) {
     return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', updatedAt };
   }
-  if (lstat.size > maxBytes) {
+  if (statNlinkExceedsOne(lstat)) {
+    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_HARDLINK_FORBIDDEN', updatedAt };
+  }
+  if (statSizeExceedsLimit(lstat, maxBytes)) {
     return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', updatedAt };
   }
 
@@ -223,14 +229,20 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   try {
     const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
     fd = fsImpl.openSync(realTarget, readFlags);
-    const fstat = fsImpl.fstatSync(fd);
+    const fstat = fsImpl.fstatSync(fd, { bigint: true });
+    if (typeof fstat.isSymbolicLink === 'function' && fstat.isSymbolicLink()) {
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_SYMLINK_FORBIDDEN'), updatedAt };
+    }
     if (!fstat.isFile()) {
       return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_NOT_REGULAR_FILE'), updatedAt };
     }
-    if (typeof fstat.nlink === 'number' && fstat.nlink > 1) {
+    if (statNlinkExceedsOne(fstat)) {
       return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_HARDLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_HARDLINK_FORBIDDEN'), updatedAt };
     }
-    if (fstat.size > maxBytes) {
+    if (!hasSameFileIdentity(lstat, fstat)) {
+      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_SYMLINK_FORBIDDEN'), updatedAt };
+    }
+    if (statSizeExceedsLimit(fstat, maxBytes)) {
       return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_FILE_TOO_LARGE'), updatedAt };
     }
     const readBuf = Buffer.allocUnsafe(maxBytes + 1);
@@ -605,7 +617,7 @@ function createSettingsBridge({
         onSnapshotChange(pluginId, snapshot);
       } catch (err) {
         const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_CALLBACK_FAILED' });
-        recordDiag('warn', 'SETTINGS_BRIDGE_CALLBACK_ERR', diag.code);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_CALLBACK_ERR', diag.code);
       }
     }
     return { changed: true, snapshot };
@@ -659,7 +671,7 @@ function createSettingsBridge({
     if (watcher) return;
     if (!settingsDataDir) return;
     if (typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
-      recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_UNSAFE_PATH', 'Unsafe settingsDataDir rejected');
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_UNSAFE_PATH', 'Unsafe settingsDataDir rejected');
       clearWatcherReconnectTimer();
       closeWatcher();
       return;
@@ -667,7 +679,7 @@ function createSettingsBridge({
     let dirStat = null;
     try {
       if (hasUnsafeAncestorDirectory(settingsDataDir, { fsImpl })) {
-        recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN', 'Unsafe ancestor in settingsDataDir');
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN', 'Unsafe ancestor in settingsDataDir');
         clearWatcherReconnectTimer();
         closeWatcher();
         return;
@@ -675,7 +687,7 @@ function createSettingsBridge({
       dirStat = lstatSafeNoFollow(settingsDataDir, fsImpl);
     } catch (err) {
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_STAT_FAILED' });
-      recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_STAT_ERR', diag.code);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_STAT_ERR', diag.code);
       closeWatcher();
       scheduleWatcherReconnect();
       return;
@@ -685,7 +697,7 @@ function createSettingsBridge({
       return;
     }
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN', 'Non-directory or symlink settingsDataDir');
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN', 'Non-directory or symlink settingsDataDir');
       clearWatcherReconnectTimer();
       closeWatcher();
       return;
@@ -697,7 +709,7 @@ function createSettingsBridge({
       if (watcher && typeof watcher.on === 'function') {
         watcher.on('error', (err) => {
           const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_WATCH_FAILED' });
-          recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_ERR', diag.code);
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_ERR', diag.code);
           closeWatcher();
           scheduleWatcherReconnect();
         });
@@ -711,7 +723,7 @@ function createSettingsBridge({
       }
     } catch (err) {
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_WATCH_FAILED' });
-      recordDiag('warn', 'SETTINGS_BRIDGE_WATCH_START_ERR', diag.code);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_START_ERR', diag.code);
       closeWatcher();
       scheduleWatcherReconnect();
     }

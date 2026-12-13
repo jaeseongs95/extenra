@@ -232,7 +232,7 @@ test('TC-V384-MANIFEST-01: manifest-normalizer preserves isolation.storageNamesp
 });
 
 test('TC-V384-SDK-01: unified Acorn AST catches all Hardening obfuscated sinks without false positives', () => {
-  const wave16Bad = [
+  const forbiddenPatternInputs = [
     'setTimeout.bind(null)("alert(1)", 0);',
     'document.createElement.bind(document)("script");',
     'el.setAttribute.bind(el)("onclick", "1");',
@@ -254,12 +254,12 @@ test('TC-V384-SDK-01: unified Acorn AST catches all Hardening obfuscated sinks w
     'const { a: { b: { c: { d: { e: { f: { g: { h: { i: { eval: e } } } } } } } } } } = globalThis;',
   ];
 
-  for (const code of wave16Bad) {
+  for (const code of forbiddenPatternInputs) {
     const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `AST must reject: ${code}`);
   }
 
-  const wave16Safe = [
+  const allowedPatternInputs = [
     'setTimeout.bind(null)(() => console.log("ok"), 0);',
     'document.createElement.bind(document)("div");',
     'el.setAttribute.bind(el)("data-id", "123");',
@@ -268,7 +268,7 @@ test('TC-V384-SDK-01: unified Acorn AST catches all Hardening obfuscated sinks w
     'const { a: { b: { c: { d: { e: { f: { g: { h: { i: { label: l } } } } } } } } } } = config;',
   ];
 
-  for (const code of wave16Safe) {
+  for (const code of allowedPatternInputs) {
     const astRes = scanUnsafeSinksAst(code);
     assert.deepEqual(astRes, { ok: true, violations: [] }, `AST false positive: ${code}`);
   }

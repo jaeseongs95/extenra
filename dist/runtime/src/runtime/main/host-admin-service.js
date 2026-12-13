@@ -28,6 +28,8 @@ const {
   CORE_ERROR_CODES,
   LIFECYCLE_STATES,
   DESKTOP_ADDON_STATUSES,
+  UPDATE_BIND_SOURCES,
+  DIAGNOSTIC_LOG_LEVELS,
 } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
@@ -1213,9 +1215,9 @@ function createHostAdminService({
       const cachedPluginUpdate = getOwnPlainObject(cachedPluginsMap, pluginId);
       let updateBoundBy = null;
       if (boundSource) {
-        updateBoundBy = boundSource.boundBy || 'installed';
+        updateBoundBy = boundSource.boundBy || UPDATE_BIND_SOURCES.INSTALLED;
       } else if (manifestUpdateGithub) {
-        updateBoundBy = 'manifest';
+        updateBoundBy = UPDATE_BIND_SOURCES.MANIFEST;
       }
       addons.push({
         pluginId,
@@ -1399,7 +1401,7 @@ function createHostAdminService({
       writeClipboardText(value);
       return { ok: true, reason: null };
     } catch (err) {
-      recordDiag('warn', diagEvent, err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagEvent, err && err.message ? err.message : String(err));
       return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
     }
   }
@@ -1465,7 +1467,7 @@ function createHostAdminService({
           (err, stdout, stderr) => {
             if (err) {
               const diagDetail = String(stderr || (err && err.message) || err).trim().slice(0, 200);
-              recordDiag('warn', 'BUILD_REMOTE_CLI_ERR', diagDetail || 'ERR_BUILD_REMOTE_EXEC_FAILED');
+              recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'BUILD_REMOTE_CLI_ERR', diagDetail || 'ERR_BUILD_REMOTE_EXEC_FAILED');
               resolve(makeAdminFailure('ERR_BUILD_REMOTE_EXEC_FAILED', {}, 'ERR_BUILD_REMOTE_EXEC_FAILED'));
               return;
             }
@@ -1502,7 +1504,7 @@ function createHostAdminService({
             : await execBuildRemoteCli();
         if (!res || res.ok !== true) {
           const reason = toSafeClosedCode(res && res.reason, 'ERR_BUILD_REMOTE_FAILED');
-          recordDiag('warn', 'REMOTE_BUNDLE_REBUILD_ERR', reason);
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BUNDLE_REBUILD_ERR', reason);
           return makeAdminFailure(reason, { state: getState() }, 'ERR_BUILD_REMOTE_FAILED');
         }
         const nextState = getState();
@@ -1514,7 +1516,7 @@ function createHostAdminService({
         };
       } catch (err) {
         const reason = toSafeClosedCode(err && err.message, 'ERR_BUILD_REMOTE_FAILED');
-        recordDiag('warn', 'REMOTE_BUNDLE_REBUILD_ERR', reason);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BUNDLE_REBUILD_ERR', reason);
         return makeAdminFailure(reason, { state: getState() }, 'ERR_BUILD_REMOTE_FAILED');
       } finally {
         rebuildInFlight = null;
@@ -1544,7 +1546,7 @@ function createHostAdminService({
       addons: nextAddons,
     });
     if (!writeRes.ok) {
-      recordDiag('warn', 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
       return { ok: false, reason: writeRes.reason, state: null };
     }
 
@@ -1580,7 +1582,7 @@ function createHostAdminService({
       updatedAt: nowIso,
     });
     if (!writeRes.ok) {
-      recordDiag('warn', 'HOST_PREFS_WRITE_ERR', `${normalized}: ${writeRes.reason}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${writeRes.reason}`);
       return { ok: false, reason: writeRes.reason, hostLocale: null };
     }
     return {
@@ -1629,7 +1631,7 @@ function createHostAdminService({
       updatedAt: nowIso,
     });
     if (!writeRes.ok) {
-      recordDiag('warn', 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
       return { ok: false, reason: writeRes.reason, approvals: null };
     }
     return { ok: true, reason: null, pluginId: cleanId, approvals: norm };
@@ -1713,7 +1715,7 @@ function createHostAdminService({
       await onPolicyOrAddonsChanged();
       return true;
     } catch (err) {
-      recordDiag('warn', 'POLICY_CHANGE_NOTIFY_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', err && err.message ? err.message : String(err));
       return false;
     }
   }
@@ -1791,7 +1793,7 @@ function createHostAdminService({
       try {
         mainHookBundleSha256 = snapshotPluginBundleInMemory(realPluginRoot).bundleSha256;
       } catch (err) {
-        recordDiag('warn', 'APPROVE_MAIN_HOOK_SNAPSHOT_ERR', toSafeClosedCode(err && err.message, 'ERR_MAIN_HOOK_SNAPSHOT_FAILED'));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'APPROVE_MAIN_HOOK_SNAPSHOT_ERR', toSafeClosedCode(err && err.message, 'ERR_MAIN_HOOK_SNAPSHOT_FAILED'));
         return makeAdminFailure(
           'ERR_MAIN_HOOK_SNAPSHOT_FAILED',
           { state: getState() },
@@ -1913,7 +1915,7 @@ function createHostAdminService({
           recordDiag,
         });
         if (res && res.ok) {
-          activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: 'installed' });
+          activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
           if (res.trustLevel !== TRUST_LEVELS.TRUSTED) {
             await notifyPolicyOrAddonsChanged();
           }

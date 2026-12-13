@@ -26,6 +26,7 @@ const {
   isPrivateOrReservedIp,
   evaluateNetRequest,
 } = require('../../core/net-policy');
+const { NET_CHANNELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const {
   SENSITIVE_REDIRECT_STRIP_HEADERS,
   resolveSecretHeaders,
@@ -91,6 +92,183 @@ function createNetFetchBroker({
 
   const activeControllers = new Map(); // requestId -> AbortController
 
+  async function lookupDnsWithAbort(hostname, abortSignal) {
+    if (!abortSignal || typeof abortSignal.addEventListener !== 'function') {
+      return resolveDnsAll(hostname);
+    }
+    let onDnsAbort = null;
+    const dnsAbortPromise = new Promise((_, reject) => {
+      if (abortSignal.aborted) {
+        reject(new Error('ERR_NET_SIGNAL_ABORTED'));
+        return;
+      }
+      onDnsAbort = () => reject(new Error('ERR_NET_SIGNAL_ABORTED'));
+      abortSignal.addEventListener('abort', onDnsAbort, { once: true });
+    });
+    try {
+      return await Promise.race([Promise.resolve(resolveDnsAll(hostname)), dnsAbortPromise]);
+    } finally {
+      if (onDnsAbort && typeof abortSignal.removeEventListener === 'function') {
+        try {
+          abortSignal.removeEventListener('abort', onDnsAbort);
+        } catch (_e) {}
+      }
+    }
+  }
+
+  function findFirstPrivateResolvedIp(records) {
+    for (let i = 0; i < records.length; i += 1) {
+      const ip = records[i] && records[i].address ? String(records[i].address) : '';
+      if (isPrivateOrReservedIp(ip)) return ip;
+    }
+    return null;
+  }
+
+  async function resolveHopTarget(plan, abortSignal, failOnSignal) {
+    if (plan.channel !== NET_CHANNELS.HTTPS) {
+      return { ok: true, connectHost: '127.0.0.1', family: 4, tlsServerName: undefined };
+    }
+    let records;
+    try {
+      records = await lookupDnsWithAbort(plan.hostname, abortSignal);
+    } catch (dnsErr) {
+      if (dnsErr && dnsErr.message === 'ERR_NET_SIGNAL_ABORTED') return failOnSignal();
+      return makeNetFailure(CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED);
+    }
+    if (abortSignal && abortSignal.aborted) return failOnSignal();
+    if (!Array.isArray(records) || records.length === 0) return makeNetFailure('ERR_NET_DNS_NO_RECORDS');
+    if (findFirstPrivateResolvedIp(records)) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_DNS_REBIND_BLOCKED', 'ERR_NET_PRIVATE_IP_BLOCKED');
+      return makeNetFailure('ERR_NET_PRIVATE_IP_BLOCKED');
+    }
+    return { ok: true, connectHost: records[0].address, family: records[0].family || undefined, tlsServerName: plan.hostname };
+  }
+
+  function applyLoopbackTrustHeaders(reqHeaders, plan, pluginId, leaseHeaders) {
+    reqHeaders.Host = `127.0.0.1:${plan.port}`;
+    reqHeaders.Origin = `${plan.protocol}//127.0.0.1:${plan.port}`;
+    reqHeaders['X-Addon-Host-Broker'] = '1';
+    if (typeof pluginId === 'string' && pluginId.trim()) reqHeaders['X-Addon-Host-Plugin'] = pluginId.trim();
+    if (!leaseHeaders || typeof leaseHeaders !== 'object') return;
+    for (const [hk, hv] of Object.entries(leaseHeaders)) {
+      if (typeof hv === 'string' && hv) reqHeaders[hk] = hv;
+    }
+  }
+
+  function buildHopHeadersAndBody(plan, body, pluginId, leaseHeaders) {
+    const reqHeaders = { ...plan.headers };
+    if (plan.channel === NET_CHANNELS.HTTPS) {
+      reqHeaders.Host = plan.hostname;
+    } else {
+      applyLoopbackTrustHeaders(reqHeaders, plan, pluginId, leaseHeaders);
+    }
+    const canSendBody = plan.method !== 'GET' && plan.method !== 'HEAD';
+    const bodyBuf = canSendBody && typeof body === 'string' && body.length > 0 ? Buffer.from(body, 'utf8') : null;
+    if (bodyBuf && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
+      reqHeaders['Content-Length'] = String(bodyBuf.length);
+    }
+    return { reqHeaders, bodyBuf };
+  }
+
+  function collectSafeResponseHeaders(rawHeaders) {
+    const respHeaders = {};
+    if (!rawHeaders || typeof rawHeaders !== 'object') return respHeaders;
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (k.toLowerCase() === 'set-cookie') continue;
+      respHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+    }
+    return respHeaders;
+  }
+
+  function bindHopResponseHandlers(req, res, plan, maxResponseBytes, done) {
+    const status = Number(res.statusCode) || 0;
+    const respHeaders = collectSafeResponseHeaders(res.headers);
+    if (REDIRECT_STATUS_CODES.has(status) && respHeaders.location) {
+      res.resume();
+      done({ ok: true, redirect: true, status, location: respHeaders.location, headers: respHeaders });
+      return;
+    }
+    const chunks = [];
+    let total = 0;
+    res.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxResponseBytes) {
+        req.destroy();
+        done(makeNetFailure('ERR_NET_RESPONSE_TOO_LARGE'));
+        return;
+      }
+      chunks.push(buf);
+    });
+    res.on('end', () => {
+      done({
+        ok: true,
+        redirect: false,
+        status,
+        statusText: String(res.statusMessage || ''),
+        headers: respHeaders,
+        bodyText: Buffer.concat(chunks).toString('utf8'),
+        url: plan.url,
+      });
+    });
+    res.on('error', () => {
+      done(makeNetFailure('ERR_NET_RESPONSE_ERROR'));
+    });
+  }
+
+  function attachHopAbortListener(abortSignal, getReq, done, failOnSignal) {
+    if (!abortSignal || typeof abortSignal.addEventListener !== 'function') {
+      return { abortedEarly: false, detach: () => {} };
+    }
+    if (abortSignal.aborted) {
+      done(failOnSignal());
+      return { abortedEarly: true, detach: () => {} };
+    }
+    const onAbort = () => {
+      const activeReq = getReq();
+      try {
+        if (activeReq && typeof activeReq.destroy === 'function') activeReq.destroy();
+      } catch (_e) {}
+      done(failOnSignal());
+    };
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+    return {
+      abortedEarly: false,
+      detach() {
+        if (typeof abortSignal.removeEventListener !== 'function') return;
+        try {
+          abortSignal.removeEventListener('abort', onAbort);
+        } catch (_e) {}
+      },
+    };
+  }
+
+  function dispatchHopHttpRequest(transport, reqOpts, bodyBuf, plan, { remainingMs, maxResponseBytes, abortSignal, failOnSignal }) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let req = null;
+      let detachAbort = () => {};
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        detachAbort();
+        resolve(result);
+      };
+      const abortHandle = attachHopAbortListener(abortSignal, () => req, done, failOnSignal);
+      detachAbort = abortHandle.detach;
+      if (abortHandle.abortedEarly) return;
+
+      req = transport.request(reqOpts, (res) => bindHopResponseHandlers(req, res, plan, maxResponseBytes, done));
+      req.setTimeout(remainingMs, () => {
+        req.destroy();
+        done(makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT));
+      });
+      req.on('error', () => done(makeNetFailure(CORE_ERROR_CODES.NET_REQUEST_FAILED)));
+      if (bodyBuf && plan.method !== 'GET' && plan.method !== 'HEAD') req.write(bodyBuf);
+      req.end();
+    });
+  }
+
   async function executeSingleHop(
     plan,
     {
@@ -105,471 +283,310 @@ function createNetFetchBroker({
       isUserAborted = () => false,
     }
   ) {
-    const failOnSignal = () => {
-      if (timeoutSignal && timeoutSignal.aborted && !isUserAborted()) {
-        return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
-      }
-      return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
-    };
-    if (abortSignal && abortSignal.aborted) {
-      return failOnSignal();
-    }
-    const computeRemainingMs = () => {
-      if (typeof deadlineAt !== 'number') return timeoutMs;
-      return Math.max(1, deadlineAt - Date.now());
-    };
-    if (typeof deadlineAt === 'number' && Date.now() >= deadlineAt) {
-      return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
-    }
-    let connectHost = plan.hostname;
-    let family;
-    let tlsServerName;
+    const failOnSignal = () =>
+      timeoutSignal && timeoutSignal.aborted && !isUserAborted()
+        ? makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT)
+        : makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
+    if (abortSignal && abortSignal.aborted) return failOnSignal();
+    if (typeof deadlineAt === 'number' && Date.now() >= deadlineAt) return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
 
-    if (plan.channel === 'https') {
-      let records;
-      try {
-        if (abortSignal && typeof abortSignal.addEventListener === 'function') {
-          let onDnsAbort = null;
-          const dnsAbortPromise = new Promise((_, reject) => {
-            if (abortSignal.aborted) {
-              reject(new Error('ERR_NET_SIGNAL_ABORTED'));
-              return;
-            }
-            onDnsAbort = () => reject(new Error('ERR_NET_SIGNAL_ABORTED'));
-            abortSignal.addEventListener('abort', onDnsAbort, { once: true });
-          });
-          try {
-            records = await Promise.race([Promise.resolve(resolveDnsAll(plan.hostname)), dnsAbortPromise]);
-          } finally {
-            if (onDnsAbort && typeof abortSignal.removeEventListener === 'function') {
-              try {
-                abortSignal.removeEventListener('abort', onDnsAbort);
-              } catch (_e) {}
-            }
-          }
-        } else {
-          records = await resolveDnsAll(plan.hostname);
-        }
-      } catch (dnsErr) {
-        if (dnsErr && dnsErr.message === 'ERR_NET_SIGNAL_ABORTED') {
-          return failOnSignal();
-        }
-        return makeNetFailure(CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED);
-      }
-      if (abortSignal && abortSignal.aborted) {
-        return failOnSignal();
-      }
-      if (!Array.isArray(records) || records.length === 0) {
-        return makeNetFailure('ERR_NET_DNS_NO_RECORDS');
-      }
-      for (let i = 0; i < records.length; i += 1) {
-        const ip = records[i] && records[i].address ? String(records[i].address) : '';
-        if (isPrivateOrReservedIp(ip)) {
-          recordDiag('warn', 'NET_DNS_REBIND_BLOCKED', 'ERR_NET_PRIVATE_IP_BLOCKED');
-          return makeNetFailure('ERR_NET_PRIVATE_IP_BLOCKED');
-        }
-      }
-      connectHost = records[0].address;
-      family = records[0].family || undefined;
-      tlsServerName = plan.hostname;
-    } else {
-      // localLoopback strictly connects to 127.0.0.1
-      connectHost = '127.0.0.1';
-      family = 4;
-    }
+    const target = await resolveHopTarget(plan, abortSignal, failOnSignal);
+    if (!target.ok) return target;
 
     const transport = plan.protocol === 'https:' ? httpsModule : httpModule;
-    const reqHeaders = { ...plan.headers };
-    if (plan.channel === 'https') {
-      reqHeaders.Host = plan.hostname;
-    } else {
-      reqHeaders.Host = `127.0.0.1:${plan.port}`;
-      // Host-controlled, non-spoofable loopback Origin + broker trust headers (plugin-supplied values stripped in net-policy)
-      reqHeaders.Origin = `${plan.protocol}//127.0.0.1:${plan.port}`;
-      reqHeaders['X-Addon-Host-Broker'] = '1';
-      if (typeof pluginId === 'string' && pluginId.trim()) {
-        reqHeaders['X-Addon-Host-Plugin'] = pluginId.trim();
-      }
-      if (leaseHeaders && typeof leaseHeaders === 'object') {
-        for (const [hk, hv] of Object.entries(leaseHeaders)) {
-          if (typeof hv === 'string' && hv) {
-            reqHeaders[hk] = hv;
-          }
-        }
-      }
-    }
-
-    const canSendBody = plan.method !== 'GET' && plan.method !== 'HEAD';
-    const bodyBuf = canSendBody && typeof body === 'string' && body.length > 0 ? Buffer.from(body, 'utf8') : null;
-    if (bodyBuf && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
-      reqHeaders['Content-Length'] = String(bodyBuf.length);
-    }
-
-    return new Promise((resolve) => {
-      let settled = false;
-      let req = null;
-      let onAbort = null;
-      const cleanupAbort = () => {
-        if (abortSignal && onAbort && typeof abortSignal.removeEventListener === 'function') {
-          try {
-            abortSignal.removeEventListener('abort', onAbort);
-          } catch (_e) {}
-        }
-        onAbort = null;
-      };
-      const done = (result) => {
-        if (settled) return;
-        settled = true;
-        cleanupAbort();
-        resolve(result);
-      };
-      if (abortSignal && typeof abortSignal.addEventListener === 'function') {
-        onAbort = () => {
-          if (req && typeof req.destroy === 'function') {
-            try {
-              req.destroy();
-            } catch (_e) {}
-          }
-          done(failOnSignal());
-        };
-        if (abortSignal.aborted) {
-          done(failOnSignal());
-          return;
-        }
-        abortSignal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      const reqOpts = {
-        host: connectHost,
-        port: plan.port,
-        path: plan.path,
-        method: plan.method,
-        headers: reqHeaders,
-        ...(family ? { family } : {}),
-        ...(tlsServerName ? { servername: tlsServerName } : {}),
-      };
-
-      req = transport.request(reqOpts, (res) => {
-        const status = Number(res.statusCode) || 0;
-        const respHeaders = {};
-        if (res.headers && typeof res.headers === 'object') {
-          for (const [k, v] of Object.entries(res.headers)) {
-            if (k.toLowerCase() === 'set-cookie') continue;
-            respHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
-          }
-        }
-
-        if (REDIRECT_STATUS_CODES.has(status) && respHeaders.location) {
-          res.resume();
-          done({
-            ok: true,
-            redirect: true,
-            status,
-            location: respHeaders.location,
-            headers: respHeaders,
-          });
-          return;
-        }
-
-        const chunks = [];
-        let total = 0;
-        res.on('data', (chunk) => {
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          total += buf.length;
-          if (total > maxResponseBytes) {
-            req.destroy();
-            done(makeNetFailure('ERR_NET_RESPONSE_TOO_LARGE'));
-            return;
-          }
-          chunks.push(buf);
-        });
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          done({
-            ok: true,
-            redirect: false,
-            status,
-            statusText: String(res.statusMessage || ''),
-            headers: respHeaders,
-            bodyText: text,
-            url: plan.url,
-          });
-        });
-        res.on('error', () => {
-          done(makeNetFailure('ERR_NET_RESPONSE_ERROR'));
-        });
-      });
-
-      req.setTimeout(computeRemainingMs(), () => {
-        req.destroy();
-        done(makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT));
-      });
-
-      req.on('error', () => {
-        done(makeNetFailure(CORE_ERROR_CODES.NET_REQUEST_FAILED));
-      });
-
-      if (bodyBuf && plan.method !== 'GET' && plan.method !== 'HEAD') {
-        req.write(bodyBuf);
-      }
-      req.end();
-    });
+    const { reqHeaders, bodyBuf } = buildHopHeadersAndBody(plan, body, pluginId, leaseHeaders);
+    const reqOpts = {
+      host: target.connectHost,
+      port: plan.port,
+      path: plan.path,
+      method: plan.method,
+      headers: reqHeaders,
+      ...(target.family ? { family: target.family } : {}),
+      ...(target.tlsServerName ? { servername: target.tlsServerName } : {}),
+    };
+    const remainingMs = typeof deadlineAt === 'number' ? Math.max(1, deadlineAt - Date.now()) : timeoutMs;
+    return dispatchHopHttpRequest(transport, reqOpts, bodyBuf, plan, { remainingMs, maxResponseBytes, abortSignal, failOnSignal });
   }
 
-  async function fetchForPlugin(pluginBinding, rawUrl, init = {}) {
-    if (!pluginBinding || typeof pluginBinding !== 'object') {
-      return makeNetFailure('ERR_NET_NOT_DECLARED');
+  function safeResolveDynamicList(enabled, resolver, pluginBinding) {
+    if (!enabled || typeof resolver !== 'function') return [];
+    try {
+      const resolved = resolver(pluginBinding);
+      return Array.isArray(resolved) ? resolved : [];
+    } catch (_err) {
+      return [];
     }
-    const timeoutMs = Math.max(
-      500,
-      Math.min(MAX_TIMEOUT_MS, Number.isFinite(Number(init.timeoutMs)) ? Number(init.timeoutMs) : DEFAULT_TIMEOUT_MS)
-    );
-    const maxResponseBytes = Math.max(
-      1024,
-      Math.min(
-        MAX_RESPONSE_BYTES,
-        Number.isFinite(Number(init.maxResponseBytes)) ? Number(init.maxResponseBytes) : DEFAULT_MAX_RESPONSE_BYTES
-      )
-    );
+  }
 
-    let dynamicLoopbackPorts = [];
-    if (pluginBinding.allowLoopback && typeof resolveDynamicLoopbackPorts === 'function') {
-      try {
-        const resolvedPorts = resolveDynamicLoopbackPorts(pluginBinding);
-        if (Array.isArray(resolvedPorts)) {
-          dynamicLoopbackPorts = resolvedPorts;
-        }
-      } catch (_dynErr) {
-        dynamicLoopbackPorts = [];
+  function safeResolveNamedLoopbackMap(pluginBinding) {
+    if (!pluginBinding.allowLoopback || typeof resolveNamedLoopbackTargets !== 'function') {
+      return namedLoopbackTargets;
+    }
+    try {
+      const resolvedMap = resolveNamedLoopbackTargets(pluginBinding);
+      if (resolvedMap && typeof resolvedMap === 'object' && !Array.isArray(resolvedMap)) {
+        return { ...namedLoopbackTargets, ...resolvedMap };
       }
-    }
+    } catch (_dynMapErr) {}
+    return namedLoopbackTargets;
+  }
 
-    let dynamicHttpsHosts = [];
-    if (pluginBinding.userApprovedHttps && typeof resolveDynamicHttpsHosts === 'function') {
-      try {
-        const resolvedHosts = resolveDynamicHttpsHosts(pluginBinding);
-        if (Array.isArray(resolvedHosts)) {
-          dynamicHttpsHosts = resolvedHosts;
-        }
-      } catch (_dynHostErr) {
-        dynamicHttpsHosts = [];
-      }
-    }
-
+  function resolveDynamicBindingPolicy(pluginBinding) {
+    const dynamicLoopbackPorts = safeResolveDynamicList(pluginBinding.allowLoopback, resolveDynamicLoopbackPorts, pluginBinding);
+    const dynamicHttpsHosts = safeResolveDynamicList(pluginBinding.userApprovedHttps, resolveDynamicHttpsHosts, pluginBinding);
     const baseHttpsHosts = Array.isArray(pluginBinding.httpsHosts) ? pluginBinding.httpsHosts : [];
     const effectiveHttpsHosts =
       dynamicHttpsHosts.length > 0 ? Array.from(new Set([...baseHttpsHosts, ...dynamicHttpsHosts])) : baseHttpsHosts;
-
-    let effectiveNamedTargets = namedLoopbackTargets;
-    if (pluginBinding.allowLoopback && typeof resolveNamedLoopbackTargets === 'function') {
-      try {
-        const resolvedMap = resolveNamedLoopbackTargets(pluginBinding);
-        if (resolvedMap && typeof resolvedMap === 'object' && !Array.isArray(resolvedMap)) {
-          effectiveNamedTargets = { ...namedLoopbackTargets, ...resolvedMap };
-        }
-      } catch (_dynMapErr) {}
-    }
-
-    const policy = {
+    return {
       httpsHosts: effectiveHttpsHosts,
       localLoopback: Array.isArray(pluginBinding.localLoopback) ? pluginBinding.localLoopback : [],
-      namedLoopbackPorts: effectiveNamedTargets,
+      namedLoopbackPorts: safeResolveNamedLoopbackMap(pluginBinding),
       dynamicLoopbackPorts,
       forbiddenHosts,
       allowLoopback: Boolean(pluginBinding.allowLoopback),
     };
+  }
 
-    const rawSecretHeaders = init && init.secretHeaders !== undefined ? init.secretHeaders : null;
-    const injectedSecretHeaderLowerNames = new Set();
-    let secretsInjected = false;
-
-    const effectiveMaxRequestBodyBytes =
-      Number.isInteger(maxRequestBodyBytes) && maxRequestBodyBytes > 0
-        ? Math.min(maxRequestBodyBytes, MAX_REQUEST_BODY_BYTES)
-        : MAX_REQUEST_BODY_BYTES;
-    let currentBody = typeof init.body === 'string' ? init.body : null;
-    if (currentBody !== null && Buffer.byteLength(currentBody, 'utf8') > effectiveMaxRequestBodyBytes) {
-      return makeNetFailure('ERR_NET_REQUEST_BODY_TOO_LARGE');
+  function injectSecretHeadersForHop(rawSecretHeaders, pluginBinding, currentHeaders, injectedSecretHeaderLowerNames) {
+    const lookupFnForPlugin =
+      typeof resolvePluginSecret === 'function' && typeof pluginBinding.pluginId === 'string' && pluginBinding.pluginId
+        ? (secretKey) => resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding)
+        : null;
+    const secretRes = resolveSecretHeaders(rawSecretHeaders, lookupFnForPlugin);
+    if (!secretRes.ok) return { ok: false, failure: makeNetFailure(secretRes.reason), headers: currentHeaders, changed: false };
+    if (secretRes.injectedHeaderNames.length === 0) return { ok: true, failure: null, headers: currentHeaders, changed: false };
+    for (let i = 0; i < secretRes.injectedHeaderNames.length; i += 1) {
+      injectedSecretHeaderLowerNames.add(secretRes.injectedHeaderNames[i]);
     }
+    const mergedHeaders = {};
+    for (const [k, v] of Object.entries(currentHeaders)) {
+      if (!injectedSecretHeaderLowerNames.has(k.toLowerCase())) mergedHeaders[k] = v;
+    }
+    Object.assign(mergedHeaders, secretRes.headers);
+    return { ok: true, failure: null, headers: mergedHeaders, changed: true };
+  }
 
-    const requestId = normalizeRequestId(init.requestId);
+  function stripCrossOriginRedirectHeaders(currentHeaders, injectedSecretHeaderLowerNames) {
+    const filtered = {};
+    for (const [k, v] of Object.entries(currentHeaders)) {
+      const lower = k.toLowerCase();
+      if (!SENSITIVE_REDIRECT_STRIP_HEADERS.includes(lower) && !injectedSecretHeaderLowerNames.has(lower)) {
+        filtered[k] = v;
+      }
+    }
+    return filtered;
+  }
+
+  function prepareNextRedirectState(plan, hop, currentMethod, currentBody, currentHeaders, injectedSecretHeaderLowerNames) {
+    const nextParsed = URL.parse(hop.location, plan.url);
+    if (!nextParsed) return { ok: false, failure: makeNetFailure('ERR_NET_INVALID_REDIRECT_URL') };
+    const prevParsed = URL.parse(plan.url);
+    const sameOrigin =
+      prevParsed !== null &&
+      prevParsed.origin !== 'null' &&
+      nextParsed.origin !== 'null' &&
+      nextParsed.origin === prevParsed.origin;
+    let nextHeaders = sameOrigin ? currentHeaders : stripCrossOriginRedirectHeaders(currentHeaders, injectedSecretHeaderLowerNames);
+    let nextMethod = currentMethod;
+    let nextBody = currentBody;
+    const normalizedMethod = String(currentMethod || 'GET').toUpperCase();
+    const shouldDowngradeToGet =
+      (hop.status === 303 && normalizedMethod !== 'HEAD') ||
+      ((hop.status === 301 || hop.status === 302) && normalizedMethod === 'POST');
+    if (shouldDowngradeToGet) {
+      nextMethod = 'GET';
+      nextBody = null;
+      const stripped = {};
+      for (const [k, v] of Object.entries(nextHeaders)) {
+        if (!BODY_RELATED_HEADER_NAMES.has(k.toLowerCase())) stripped[k] = v;
+      }
+      nextHeaders = stripped;
+    }
+    return { ok: true, url: nextParsed.href, method: nextMethod, body: nextBody, headers: nextHeaders };
+  }
+
+  function registerActiveController(requestId, controller) {
+    if (!requestId) return () => {};
+    let ctrlSet = activeControllers.get(requestId);
+    if (!ctrlSet) {
+      ctrlSet = new Set();
+      activeControllers.set(requestId, ctrlSet);
+    }
+    ctrlSet.add(controller);
+    return () => {
+      const cur = activeControllers.get(requestId);
+      if (!cur) return;
+      cur.delete(controller);
+      if (cur.size === 0) activeControllers.delete(requestId);
+    };
+  }
+
+  function linkExternalAbortSignal(externalSignal, reqAbortController, combinedSignals) {
+    if (!externalSignal) return () => {};
+    if (externalSignal instanceof AbortSignal) {
+      combinedSignals.push(externalSignal);
+      return () => {};
+    }
+    if (typeof externalSignal.addEventListener !== 'function') return () => {};
+    const onExternalAbort = () => reqAbortController.abort();
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    return () => {
+      if (typeof externalSignal.removeEventListener !== 'function') return;
+      try {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch (_e) {}
+    };
+  }
+
+  function createRequestSignalContext(init, timeoutMs, requestId) {
     const reqAbortController = new AbortController();
     const externalSignal = init.signal && typeof init.signal === 'object' ? init.signal : null;
     if (externalSignal && externalSignal.aborted) {
-      return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
+      return { ok: false, failure: makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true }) };
     }
     const deadlineAt = Date.now() + timeoutMs;
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const isUserAborted = () => Boolean(reqAbortController.signal.aborted || (externalSignal && externalSignal.aborted));
-    let onExternalAbort = null;
     const combinedSignals = [reqAbortController.signal, timeoutSignal];
-    if (externalSignal instanceof AbortSignal) {
-      combinedSignals.push(externalSignal);
-    } else if (externalSignal && typeof externalSignal.addEventListener === 'function') {
-      onExternalAbort = () => reqAbortController.abort();
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
+    const detachExternal = linkExternalAbortSignal(externalSignal, reqAbortController, combinedSignals);
     const activeSignal = AbortSignal.any(combinedSignals);
-    if (requestId) {
-      let ctrlSet = activeControllers.get(requestId);
-      if (!ctrlSet) {
-        ctrlSet = new Set();
-        activeControllers.set(requestId, ctrlSet);
-      }
-      ctrlSet.add(reqAbortController);
+    const detachController = registerActiveController(requestId, reqAbortController);
+    return {
+      ok: true,
+      deadlineAt,
+      timeoutSignal,
+      activeSignal,
+      isUserAborted,
+      cleanup() {
+        detachController();
+        detachExternal();
+      },
+    };
+  }
+
+  function resolveInitialLoopbackLeaseHeaders(redirectsUsed, plan, pluginBinding) {
+    if (redirectsUsed !== 0 || plan.channel !== NET_CHANNELS.LOCAL_LOOPBACK || typeof resolveLoopbackLeaseHeaders !== 'function') {
+      return null;
     }
-
-    let currentUrl = rawUrl;
-    let currentMethod = init.method || 'GET';
-    let currentHeaders = init.headers && typeof init.headers === 'object' ? { ...init.headers } : {};
-    let redirectsUsed = 0;
-    let initialChannel = null;
-
     try {
-      while (true) {
-        if (activeSignal && activeSignal.aborted) {
-          if (timeoutSignal.aborted && !isUserAborted()) {
-            return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
-          }
-          return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
-        }
-        let plan = evaluateNetRequest(currentUrl, { method: currentMethod, headers: currentHeaders }, policy);
-        if (!plan.ok) {
-          return makeNetFailure(plan.reason);
-        }
-        if (redirectsUsed === 0) {
-          initialChannel = plan.channel;
-        } else if (plan.channel !== initialChannel) {
-          return makeNetFailure('ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN', { status: 0 });
-        }
+      return resolveLoopbackLeaseHeaders(pluginBinding, plan.port);
+    } catch (_leaseErr) {
+      return null;
+    }
+  }
 
-        // Resolve & inject secretHeaders ONLY AFTER URL allowlist passes on hop 0
-        if (!secretsInjected && rawSecretHeaders !== null) {
-          secretsInjected = true;
-          const lookupFnForPlugin =
-            typeof resolvePluginSecret === 'function' && typeof pluginBinding.pluginId === 'string' && pluginBinding.pluginId
-              ? (secretKey) => resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding)
-              : null;
-          const secretRes = resolveSecretHeaders(rawSecretHeaders, lookupFnForPlugin);
-          if (!secretRes.ok) {
-            return makeNetFailure(secretRes.reason);
-          }
-          if (secretRes.injectedHeaderNames.length > 0) {
-            for (let i = 0; i < secretRes.injectedHeaderNames.length; i += 1) {
-              injectedSecretHeaderLowerNames.add(secretRes.injectedHeaderNames[i]);
-            }
-            // Strip any user-supplied header colliding case-insensitively with an injected secret header
-            const mergedHeaders = {};
-            for (const [k, v] of Object.entries(currentHeaders)) {
-              if (injectedSecretHeaderLowerNames.has(k.toLowerCase())) continue;
-              mergedHeaders[k] = v;
-            }
-            Object.assign(mergedHeaders, secretRes.headers);
-            currentHeaders = mergedHeaders;
-            plan = evaluateNetRequest(currentUrl, { method: currentMethod, headers: currentHeaders }, policy);
-            if (!plan.ok) {
-              return makeNetFailure(plan.reason);
-            }
-          }
-        }
+  function resolveAbortFailure(sigCtx) {
+    if (!sigCtx.activeSignal || !sigCtx.activeSignal.aborted) return null;
+    if (sigCtx.timeoutSignal.aborted && !sigCtx.isUserAborted()) {
+      return makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT);
+    }
+    return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
+  }
 
-        let leaseHeaders = null;
-        if (redirectsUsed === 0 && plan.channel === 'localLoopback' && typeof resolveLoopbackLeaseHeaders === 'function') {
-          try {
-            leaseHeaders = resolveLoopbackLeaseHeaders(pluginBinding, plan.port);
-          } catch (_leaseErr) {
-            leaseHeaders = null;
-          }
-        }
+  function applyInitialSecretHeadersToPlan(state, plan, policy, pluginBinding) {
+    if (state.secretsInjected || state.rawSecretHeaders === null) return { ok: true, plan };
+    state.secretsInjected = true;
+    const sec = injectSecretHeadersForHop(state.rawSecretHeaders, pluginBinding, state.headers, state.injectedSecretHeaderLowerNames);
+    if (!sec.ok) return { ok: false, failure: sec.failure };
+    if (!sec.changed) return { ok: true, plan };
+    state.headers = sec.headers;
+    const rePlan = evaluateNetRequest(state.url, { method: state.method, headers: state.headers }, policy);
+    if (!rePlan.ok) return { ok: false, failure: makeNetFailure(rePlan.reason) };
+    return { ok: true, plan: rePlan };
+  }
 
-        const hop = await executeSingleHop(plan, {
-          body: currentBody,
-          timeoutMs,
-          deadlineAt,
-          maxResponseBytes,
-          pluginId: typeof pluginBinding.pluginId === 'string' ? pluginBinding.pluginId : null,
-          leaseHeaders,
-          abortSignal: activeSignal,
-          timeoutSignal,
-          isUserAborted,
-        });
-        if (!hop.ok) {
-          return hop;
-        }
-        if (!hop.redirect) {
-          return {
-            ok: true,
-            status: hop.status,
-            statusText: hop.statusText,
-            headers: hop.headers,
-            bodyText: hop.bodyText,
-            url: hop.url,
-            channel: plan.channel,
-          };
-        }
+  function buildValidatedHopPlan(state, policy, pluginBinding) {
+    const abortFail = resolveAbortFailure(state.sigCtx);
+    if (abortFail) return { ok: false, failure: abortFail };
+    const plan = evaluateNetRequest(state.url, { method: state.method, headers: state.headers }, policy);
+    if (!plan.ok) return { ok: false, failure: makeNetFailure(plan.reason) };
+    if (state.redirectsUsed === 0) {
+      state.initialChannel = plan.channel;
+    } else if (plan.channel !== state.initialChannel) {
+      return { ok: false, failure: makeNetFailure('ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN', { status: 0 }) };
+    }
+    return applyInitialSecretHeadersToPlan(state, plan, policy, pluginBinding);
+  }
 
-        if (redirectsUsed >= plan.maxRedirects) {
-          const redirReason =
-            plan.channel === 'localLoopback'
-              ? 'ERR_NET_LOOPBACK_REDIRECT_FORBIDDEN'
-              : 'ERR_NET_TOO_MANY_REDIRECTS';
-          return makeNetFailure(redirReason, { status: hop.status });
-        }
+  function clampBrokerNumericOption(rawVal, minVal, maxVal, fallbackVal) {
+    const parsed = Number(rawVal);
+    return Math.max(minVal, Math.min(maxVal, Number.isFinite(parsed) ? parsed : fallbackVal));
+  }
 
-        const nextParsed = URL.parse(hop.location, plan.url);
-        if (!nextParsed) {
-          return makeNetFailure('ERR_NET_INVALID_REDIRECT_URL');
-        }
-        // Strip Authorization, API-key headers, and all injected secretHeaders on cross-origin redirects
-        const prevParsed = URL.parse(plan.url);
-        const sameOrigin =
-          prevParsed !== null &&
-          prevParsed.origin !== 'null' &&
-          nextParsed.origin !== 'null' &&
-          nextParsed.origin === prevParsed.origin;
-        if (!sameOrigin) {
-          const filtered = {};
-          for (const [k, v] of Object.entries(currentHeaders)) {
-            const lower = k.toLowerCase();
-            if (SENSITIVE_REDIRECT_STRIP_HEADERS.includes(lower) || injectedSecretHeaderLowerNames.has(lower)) {
-              continue;
-            }
-            filtered[k] = v;
-          }
-          currentHeaders = filtered;
-        }
-        redirectsUsed += 1;
-        currentUrl = nextParsed.href;
-        const normalizedMethod = String(currentMethod || 'GET').toUpperCase();
-        const shouldDowngradeToGet =
-          (hop.status === 303 && normalizedMethod !== 'HEAD') ||
-          ((hop.status === 301 || hop.status === 302) && normalizedMethod === 'POST');
-        if (shouldDowngradeToGet) {
-          currentMethod = 'GET';
-          currentBody = null;
-          const strippedBodyHeaders = {};
-          for (const [k, v] of Object.entries(currentHeaders)) {
-            if (BODY_RELATED_HEADER_NAMES.has(k.toLowerCase())) continue;
-            strippedBodyHeaders[k] = v;
-          }
-          currentHeaders = strippedBodyHeaders;
-        }
+  function advanceRedirectState(state, plan, hop) {
+    if (state.redirectsUsed >= plan.maxRedirects) {
+      const redirReason =
+        plan.channel === NET_CHANNELS.LOCAL_LOOPBACK ? 'ERR_NET_LOOPBACK_REDIRECT_FORBIDDEN' : 'ERR_NET_TOO_MANY_REDIRECTS';
+      return { ok: false, failure: makeNetFailure(redirReason, { status: hop.status }) };
+    }
+    const nextState = prepareNextRedirectState(plan, hop, state.method, state.body, state.headers, state.injectedSecretHeaderLowerNames);
+    if (!nextState.ok) return { ok: false, failure: nextState.failure };
+    state.redirectsUsed += 1;
+    state.url = nextState.url;
+    state.method = nextState.method;
+    state.body = nextState.body;
+    state.headers = nextState.headers;
+    return { ok: true };
+  }
+
+  async function runRedirectHopLoop(state, policy, pluginBinding) {
+    while (true) {
+      const built = buildValidatedHopPlan(state, policy, pluginBinding);
+      if (!built.ok) return built.failure;
+      const { plan } = built;
+      const hop = await executeSingleHop(plan, {
+        body: state.body,
+        timeoutMs: state.timeoutMs,
+        deadlineAt: state.sigCtx.deadlineAt,
+        maxResponseBytes: state.maxResponseBytes,
+        pluginId: typeof pluginBinding.pluginId === 'string' ? pluginBinding.pluginId : null,
+        leaseHeaders: resolveInitialLoopbackLeaseHeaders(state.redirectsUsed, plan, pluginBinding),
+        abortSignal: state.sigCtx.activeSignal,
+        timeoutSignal: state.sigCtx.timeoutSignal,
+        isUserAborted: state.sigCtx.isUserAborted,
+      });
+      if (!hop.ok) return hop;
+      if (!hop.redirect) {
+        return { ok: true, status: hop.status, statusText: hop.statusText, headers: hop.headers, bodyText: hop.bodyText, url: hop.url, channel: plan.channel };
       }
+      const next = advanceRedirectState(state, plan, hop);
+      if (!next.ok) return next.failure;
+    }
+  }
+
+  async function fetchForPlugin(pluginBinding, rawUrl, init = {}) {
+    if (!pluginBinding || typeof pluginBinding !== 'object') return makeNetFailure('ERR_NET_NOT_DECLARED');
+    const timeoutMs = clampBrokerNumericOption(init.timeoutMs, 500, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
+    const maxResponseBytes = clampBrokerNumericOption(init.maxResponseBytes, 1024, MAX_RESPONSE_BYTES, DEFAULT_MAX_RESPONSE_BYTES);
+    const effectiveMaxBody =
+      Number.isInteger(maxRequestBodyBytes) && maxRequestBodyBytes > 0
+        ? Math.min(maxRequestBodyBytes, MAX_REQUEST_BODY_BYTES)
+        : MAX_REQUEST_BODY_BYTES;
+    const initialBody = typeof init.body === 'string' ? init.body : null;
+    if (initialBody !== null && Buffer.byteLength(initialBody, 'utf8') > effectiveMaxBody) {
+      return makeNetFailure('ERR_NET_REQUEST_BODY_TOO_LARGE');
+    }
+    const sigCtx = createRequestSignalContext(init, timeoutMs, normalizeRequestId(init.requestId));
+    if (!sigCtx.ok) return sigCtx.failure;
+
+    const state = {
+      url: rawUrl,
+      method: init.method || 'GET',
+      body: initialBody,
+      headers: init.headers && typeof init.headers === 'object' ? { ...init.headers } : {},
+      rawSecretHeaders: init && init.secretHeaders !== undefined ? init.secretHeaders : null,
+      injectedSecretHeaderLowerNames: new Set(),
+      secretsInjected: false,
+      redirectsUsed: 0,
+      initialChannel: null,
+      timeoutMs,
+      maxResponseBytes,
+      sigCtx,
+    };
+    try {
+      return await runRedirectHopLoop(state, resolveDynamicBindingPolicy(pluginBinding), pluginBinding);
     } finally {
-      if (requestId) {
-        const ctrlSet = activeControllers.get(requestId);
-        if (ctrlSet) {
-          ctrlSet.delete(reqAbortController);
-          if (ctrlSet.size === 0) {
-            activeControllers.delete(requestId);
-          }
-        }
-      }
-      if (onExternalAbort && externalSignal && typeof externalSignal.removeEventListener === 'function') {
-        try {
-          externalSignal.removeEventListener('abort', onExternalAbort);
-        } catch (_e) {}
-      }
+      sigCtx.cleanup();
     }
   }
 

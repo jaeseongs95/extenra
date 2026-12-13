@@ -152,16 +152,16 @@ EXACT_CODE_CATALOG.ERR_REMOTE_PAIRING_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AU
 EXACT_CODE_CATALOG.ERR_REMOTE_TOKEN_INVALID = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Remote host bridge token is invalid or expired.');
 
 // Network / SSRF / Timeout
-EXACT_CODE_CATALOG.ERR_NET_ABORTED = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request was aborted.');
-EXACT_CODE_CATALOG.ERR_NET_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request timed out.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_ABORTED] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request was aborted.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_TIMEOUT] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request timed out.');
 EXACT_CODE_CATALOG.ERR_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Operation timed out.');
-EXACT_CODE_CATALOG.ERR_NET_DNS_RESOLUTION_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup failed for the target host.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED] = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup failed for the target host.');
 EXACT_CODE_CATALOG.ERR_NET_DNS_NO_RECORDS = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup returned no usable IP addresses.');
 EXACT_CODE_CATALOG.ERR_NET_PRIVATE_IP_BLOCKED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target resolved to a blocked private or reserved IP address.');
 EXACT_CODE_CATALOG.ERR_NET_RESPONSE_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Network response exceeded the host size limit.');
 EXACT_CODE_CATALOG.ERR_NET_REQUEST_BODY_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Network request body exceeded the host size limit.');
 EXACT_CODE_CATALOG.ERR_NET_RESPONSE_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Network response stream failed.');
-EXACT_CODE_CATALOG.ERR_NET_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Network request could not be completed.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_REQUEST_FAILED] = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Network request could not be completed.');
 EXACT_CODE_CATALOG.ERR_NET_NOT_DECLARED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Network permission is not declared in the addon manifest.');
 EXACT_CODE_CATALOG.ERR_NET_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host network broker is unavailable.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_HOST_FORBIDDEN] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target host is blocked by host security policy.');
@@ -224,12 +224,12 @@ EXACT_CODE_CATALOG.ERR_CONFIG_NO_BACKUPS_AVAILABLE = makeMeta(DIAGNOSTIC_CATEGOR
 EXACT_CODE_CATALOG.ERR_CONFIG_FILE_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Configuration file exceeds the maximum allowed byte limit.');
 
 // Settings Bridge
-EXACT_CODE_CATALOG.ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN = makeMeta(
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN] = makeMeta(
   DIAGNOSTIC_CATEGORY.PERMISSION,
   false,
   'Plaintext secrets are forbidden in settingsBridge payloads.'
 );
-EXACT_CODE_CATALOG.ERR_SETTINGS_UNSAFE_PROTO_KEY = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Settings payload contains forbidden prototype keys.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Settings payload contains forbidden prototype keys.');
 EXACT_CODE_CATALOG.ERR_SETTINGS_HARDLINK_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Hardlinked settings files are rejected by host security policy.');
 EXACT_CODE_CATALOG.ERR_SETTINGS_SYMLINK_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Symlinked settings files are rejected by host security policy.');
 EXACT_CODE_CATALOG.ERR_SETTINGS_FILE_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Settings file exceeds the maximum allowed byte limit.');
@@ -288,7 +288,7 @@ EXACT_CODE_CATALOG.ERR_JSON_MAX_NODES_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VA
 EXACT_CODE_CATALOG.ERR_JSON_ARRAY_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON array exceeds the maximum permitted length.');
 EXACT_CODE_CATALOG.ERR_LOADER_STAGE_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Failed to stage the host loader file safely.');
 EXACT_CODE_CATALOG.ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Restricted addons cannot mount into light DOM without Shadow DOM isolation.');
-EXACT_CODE_CATALOG.ERR_UNKNOWN = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.UNKNOWN] = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
 
 const SYS_ERR_CODE_MAP = _ObjectCreate(null);
 SYS_ERR_CODE_MAP.ECONNREFUSED = CORE_ERROR_CODES.NET_CONNECTION_REFUSED;
