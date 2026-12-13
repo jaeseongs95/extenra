@@ -41,7 +41,7 @@ const {
   toBrowserRemoteWebProfile,
 } = require('../src/profiles/antigravity-remote-web');
 const { validateAddonManifest } = require('../src/core/manifest-validator');
-const { CAPABILITIES, TRUST_LEVELS } = require('../src/core/domain-enums');
+const { CAPABILITIES, TRUST_LEVELS, SHADOW_MODES, BUILD_MODES } = require('../src/core/domain-enums');
 const { loadTrustPolicyFile } = require('../src/runtime/main/trust-verifier');
 const { collectRemoteWebAddons } = require('../src/adapters/remote-web/addon-collector');
 const {
@@ -54,10 +54,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_DIST_REMOTE_DIR = path.join(REPO_ROOT, 'dist', 'remote');
 
 const TRUST_LEVEL = TRUST_LEVELS;
-const BUILD_MODE = Object.freeze({
-  CHECK: 'check',
-  BUILD: 'build',
-});
+const BUILD_MODE = BUILD_MODES;
 
 const REMOTE_BROWSER_MODULES = Object.freeze([
   './origin-guard.js',
@@ -335,7 +332,7 @@ ${source}
 function buildRemoteRuntimeBundleSource({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
   packedAddons = [],
-  drawerShadowMode = 'closed',
+  drawerShadowMode = SHADOW_MODES.CLOSED,
   allowLoopbackHttp = false,
 } = {}) {
   const browserProfile = toBrowserRemoteWebProfile(profile);
@@ -454,7 +451,7 @@ ${addonLiterals.join(',\n')}
   const transportMod = __remoteReq('./remote-host-transport.js');
   const bridgeMod = __remoteReq('./remote-host-bridge.js');
 
-  const DEFAULT_DRAWER_SHADOW_MODE = ${JSON.stringify(drawerShadowMode === 'open' ? 'open' : 'closed')};
+  const DEFAULT_DRAWER_SHADOW_MODE = ${JSON.stringify(drawerShadowMode === SHADOW_MODES.OPEN ? SHADOW_MODES.OPEN : SHADOW_MODES.CLOSED)};
   const DEFAULT_ALLOW_LOOPBACK_HTTP = ${JSON.stringify(Boolean(allowLoopbackHttp))};
 
   function bootRemoteWebHost(overrides) {
@@ -874,7 +871,7 @@ function buildAddonUserscript({
 
   const skippedCapabilities = Array.isArray(validation.skippedCapabilities)
     ? validation.skippedCapabilities.slice()
-    : caps.filter((c) => c !== 'renderer');
+    : caps.filter((c) => c !== CAPABILITIES.RENDERER);
   const effectiveTrustLevel = validation.trustLevel || manifest.trustLevel || TRUST_LEVEL.RESTRICTED;
 
   // Gate hasSettingsBridge on explicit trust-policy SHA-256 verification.
@@ -1012,7 +1009,7 @@ function buildAddonUserscript({
   };
   syncRemoteDistInPlace(targetDir, outputFiles);
 
-  const fileNames = Object.keys(outputFiles).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const fileNames = Object.keys(outputFiles).sort((a, b) => (a < b ? -1 : Number(a > b)));
   const fileHashes = {};
   const rootHasher = crypto.createHash('sha256');
   for (const name of fileNames) {
@@ -1115,7 +1112,7 @@ function buildUserscriptSource(
  */
 function buildHostLibrarySource({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  drawerShadowMode = 'closed',
+  drawerShadowMode = SHADOW_MODES.CLOSED,
   allowLoopbackHttp = false,
 } = {}) {
   return buildRemoteRuntimeBundleSource({
@@ -1233,12 +1230,12 @@ function inspectPackedAddonObjectNode(objNode, violations) {
   for (let i = 0; i < objNode.properties.length; i += 1) {
     const prop = objNode.properties[i];
     if (!prop || prop.type !== 'Property') continue;
-    const keyName =
-      !prop.computed && prop.key && prop.key.type === 'Identifier'
-        ? prop.key.name
-        : prop.key && prop.key.type === 'Literal'
-          ? String(prop.key.value)
-          : null;
+    let keyName = null;
+    if (!prop.computed && prop.key && prop.key.type === 'Identifier') {
+      keyName = prop.key.name;
+    } else if (prop.key && prop.key.type === 'Literal') {
+      keyName = String(prop.key.value);
+    }
     if (keyName !== 'run') continue;
     if (prop.value && (prop.value.type === 'FunctionExpression' || prop.value.type === 'ArrowFunctionExpression')) {
       const bodyNodes =
@@ -1513,7 +1510,7 @@ function buildDistRemote({
   updateBaseUrl = null,
   hostVersion = null,
   isEnabled = null,
-  drawerShadowMode = 'closed',
+  drawerShadowMode = SHADOW_MODES.CLOSED,
   allowLoopbackHttp = false,
 } = {}) {
   const safeTargetDir = assertSafeLocalFilePath(targetDir, 'ERR_UNSAFE_OUT_DIR');
@@ -1623,7 +1620,7 @@ function buildDistRemote({
 
   syncRemoteDistInPlace(safeTargetDir, outputFiles);
 
-  const fileNames = Object.keys(outputFiles).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const fileNames = Object.keys(outputFiles).sort((a, b) => (a < b ? -1 : Number(a > b)));
   const fileHashes = {};
   const rootHasher = crypto.createHash('sha256');
   for (const name of fileNames) {

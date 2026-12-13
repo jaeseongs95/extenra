@@ -906,16 +906,17 @@ function createRemoteBridgeServer({
       typeof manifest.permissions.net === 'object'
         ? manifest.permissions.net
         : null;
-    const netBinding = netPerm
-      ? {
-          pluginId: cleanId,
-          httpsHosts: Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [],
-          userApprovedHttps: isTrusted && netPerm.userApprovedHttps === true,
-          localLoopback: isTrusted && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [],
-          allowLoopback: isTrusted && Array.isArray(netPerm.localLoopback) && netPerm.localLoopback.length > 0,
-          secretsBinding,
-        }
-      : null;
+    let netBinding = null;
+    if (netPerm) {
+      netBinding = {
+        pluginId: cleanId,
+        httpsHosts: Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [],
+        userApprovedHttps: isTrusted && netPerm.userApprovedHttps === true,
+        localLoopback: isTrusted && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [],
+        allowLoopback: isTrusted && Array.isArray(netPerm.localLoopback) && netPerm.localLoopback.length > 0,
+        secretsBinding,
+      };
+    }
 
     const verifiedResult = {
       ok: true,

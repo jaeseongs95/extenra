@@ -493,7 +493,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
 
   let names;
   try {
-    names = fsImpl.readdirSync(realRoot).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    names = fsImpl.readdirSync(realRoot).sort((a, b) => (a < b ? -1 : Number(a > b)));
   } catch (_err) {
     return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_READ_FAILED', displayPath });
   }
@@ -781,7 +781,7 @@ function writePrivateBackup(
     const allBaks = fsImpl
       .readdirSync(realBackupDir)
       .filter((n) => n.startsWith(prefix) && n.endsWith('.bak'))
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .sort((a, b) => (a < b ? -1 : Number(a > b)))
       .reverse();
     for (let i = keepCount; i < allBaks.length; i += 1) {
       const stalePath = path.join(realBackupDir, allBaks[i]);
@@ -797,7 +797,7 @@ function writePrivateBackup(
   return { ok: true, backupFileName };
 }
 
-function prepareConfigScopeWrite(scopeId, hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl = fs } = {}) {
+function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl = fs } = {}) {
   const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
   if (!targetPath) return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_PATH_MISSING') };
   if (isUnsafePlatformPath(targetPath)) return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_UNSAFE_PATH') };
@@ -952,7 +952,7 @@ function buildConfigWriteSuccess(scopeId, hostScope, prep, backupFileName) {
  * @returns {void}
  */
 function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
-  const prep = prepareConfigScopeWrite(scopeId, hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
+  const prep = prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
   if (!prep.ok) return prep.result;
   const lock = acquireAdvisoryLock(prep.lockPath, { staleLockMs: hostScope.staleLockMs, fsImpl });
   if (!lock.ok) return makeWriteFailureResult(lock.reason);
@@ -987,7 +987,7 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
  * @returns {Promise<void>}
  */
 async function writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
-  const prep = prepareConfigScopeWrite(scopeId, hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
+  const prep = prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
   if (!prep.ok) return prep.result;
   const lock = await acquireAdvisoryLockAsync(prep.lockPath, { staleLockMs: hostScope.staleLockMs, fsImpl });
   if (!lock.ok) return makeWriteFailureResult(lock.reason);
@@ -1390,7 +1390,7 @@ function createConfigBridge({
       names = fsImpl
         .readdirSync(dirCtx.realBackupDir)
         .filter((n) => SAFE_BACKUP_FILENAME_RE.test(n) && n.startsWith(`${dirCtx.baseName}.`))
-        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        .sort((a, b) => (a < b ? -1 : Number(a > b)))
         .reverse();
     } catch (_err) {
       recordDiag('warn', 'CONFIG_BACKUP_LIST_ERR', `${pluginId}@${scopeId}: ERR_CONFIG_BACKUP_LIST_FAILED`);

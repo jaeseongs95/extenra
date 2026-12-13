@@ -475,12 +475,12 @@ function createElectronHostLifecyclePort({
 
       writeHostCliMetaIfAvailable(paths.HOST_DATA_DIR, cliEntryPath, paths, asar);
 
-      const status =
-        asar.status === ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR
-          ? ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR
-          : asar.status === ASAR_PATCH_STATUSES.UPGRADED
-            ? ASAR_PATCH_STATUSES.UPGRADED
-            : ASAR_PATCH_STATUSES.INSTALLED;
+      let status = ASAR_PATCH_STATUSES.INSTALLED;
+      if (asar.status === ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR) {
+        status = ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR;
+      } else if (asar.status === ASAR_PATCH_STATUSES.UPGRADED) {
+        status = ASAR_PATCH_STATUSES.UPGRADED;
+      }
       return {
         ok: true,
         status,

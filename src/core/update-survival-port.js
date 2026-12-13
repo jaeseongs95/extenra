@@ -10,19 +10,7 @@
  * - macOS (`darwin`) detect-only guardrail until code-signing/updater verification passes.
  */
 
-const { ASAR_STATUSES } = require('./domain-enums');
-
-const RECONCILE_STATUSES = Object.freeze({
-  UPDATED_UNPATCHED: ASAR_STATUSES.UPDATED_UNPATCHED,
-  DIAG_MISSING: 'DIAG_MISSING',
-  NO_TARGET: ASAR_STATUSES.NO_ASAR,
-  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
-  ALREADY_PATCHED: 'ALREADY_PATCHED',
-  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
-  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
-  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
-  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
-});
+const { ASAR_STATUSES, RECONCILE_STATUSES } = require('./domain-enums');
 
 const DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES = 1;
 const DEFAULT_ACK_TIMEOUT_MS = 250;
@@ -148,12 +136,12 @@ function evaluateReconcileEligibility({
   if (!hasTarget) {
     return { eligible: false, reason: RECONCILE_STATUSES.NO_TARGET, asarSha256: null };
   }
-  const rawShaCandidate =
-    typeof hostDiag.targetSha256 === 'string' && hostDiag.targetSha256
-      ? hostDiag.targetSha256
-      : typeof hostDiag.asarSha256 === 'string' && hostDiag.asarSha256
-        ? hostDiag.asarSha256
-        : null;
+  let rawShaCandidate = null;
+  if (typeof hostDiag.targetSha256 === 'string' && hostDiag.targetSha256) {
+    rawShaCandidate = hostDiag.targetSha256;
+  } else if (typeof hostDiag.asarSha256 === 'string' && hostDiag.asarSha256) {
+    rawShaCandidate = hostDiag.asarSha256;
+  }
   const asarSha256 = rawShaCandidate && SHA256_HEX_RE.test(rawShaCandidate) ? rawShaCandidate.toLowerCase() : null;
 
   if (hostDiag.rolledBackAt) {

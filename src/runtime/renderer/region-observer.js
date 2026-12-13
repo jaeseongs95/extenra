@@ -189,12 +189,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
         ? Math.floor(Number(maxPendingRecords))
         : 1000;
-    const effectiveMaxWaitMs =
-      maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0
-        ? Math.floor(Number(maxWaitMs))
-        : debounceMs > 0
-          ? Math.max(debounceMs * 4, 250)
-          : 250;
+    let effectiveMaxWaitMs = 250;
+    if (maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0) {
+      effectiveMaxWaitMs = Math.floor(Number(maxWaitMs));
+    } else if (debounceMs > 0) {
+      effectiveMaxWaitMs = Math.max(debounceMs * 4, 250);
+    }
     let targetEl = null;
     if (typeof targetOrSelector === 'string') {
       try {

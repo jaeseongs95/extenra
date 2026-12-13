@@ -94,7 +94,7 @@ function planAddonExecution(
     if (a.loadOrder !== b.loadOrder) return a.loadOrder - b.loadOrder;
     if (a.pluginId < b.pluginId) return -1;
     if (a.pluginId > b.pluginId) return 1;
-    return a.source < b.source ? -1 : a.source > b.source ? 1 : 0;
+    return a.source < b.source ? -1 : Number(a.source > b.source);
   });
 
   const slotRegistry = createSlotRegistry();

@@ -1482,9 +1482,11 @@ function resolveLanguage(win, doc, overrideLang) {
         : null;
     if (docLang) return docLang;
     const nav = win && win.navigator;
-    const navLang = nav
-      ? normalizeLang(nav.language || (Array.isArray(nav.languages) ? nav.languages[0] : ''))
-      : null;
+    let navLang = null;
+    if (nav) {
+      const fallbackNavLang = Array.isArray(nav.languages) ? nav.languages[0] : '';
+      navLang = normalizeLang(nav.language || fallbackNavLang);
+    }
     if (navLang) return navLang;
   } catch (_err) {}
   return 'en';
@@ -1974,9 +1976,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const container = cur.parentElement;
       const curRect = typeof cur.getBoundingClientRect === 'function' ? cur.getBoundingClientRect() : null;
       const hasLayout = Boolean(curRect && curRect.width > 0 && curRect.height > 0);
-      const rightBoundary = hasLayout
-        ? Math.max(curRect.right, sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : 0)
-        : 0;
+      const sidebarRight = sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : 0;
+      const rightBoundary = hasLayout ? Math.max(curRect.right, sidebarRight) : 0;
       const siblings = snapshotChildren(container.children).filter((child) => child !== cur);
       const viableList = siblings.filter((sib) => {
         if (!sib || sib.nodeType !== 1) return false;
@@ -3278,11 +3279,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function readScrollOffset(el, axis) {
     if (!el) return 0;
     try {
-      const getter = domPrims.hasNativeDom
-        ? axis === 'scrollTop'
-          ? domPrims.scrollTopGet
-          : domPrims.scrollLeftGet
-        : null;
+      let getter = null;
+      if (domPrims.hasNativeDom) {
+        getter = axis === 'scrollTop' ? domPrims.scrollTopGet : domPrims.scrollLeftGet;
+      }
       const val = getter ? getter(el) : el[axis];
       return Number.isFinite(val) && val > 0 ? val : 0;
     } catch (_err) {
@@ -3294,11 +3294,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!el) return;
     const clamped = Number.isFinite(value) && value > 0 ? value : 0;
     try {
-      const setter = domPrims.hasNativeDom
-        ? axis === 'scrollTop'
-          ? domPrims.scrollTopSet
-          : domPrims.scrollLeftSet
-        : null;
+      let setter = null;
+      if (domPrims.hasNativeDom) {
+        setter = axis === 'scrollTop' ? domPrims.scrollTopSet : domPrims.scrollLeftSet;
+      }
       if (setter) setter(el, clamped);
       else el[axis] = clamped;
     } catch (_err) {}
@@ -3420,12 +3419,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const t = COPY[lang] || COPY.en;
 
     const scrollSnap = collectScrollSnapshots();
-    const anchorContainer =
-      scrollSnap.rootTop > 0
-        ? panelRootEl
-        : scrollSnap.ancestors.length > 0 && scrollSnap.ancestors[0].top > 0
-          ? scrollSnap.ancestors[0].el
-          : null;
+    let anchorContainer = null;
+    if (scrollSnap.rootTop > 0) {
+      anchorContainer = panelRootEl;
+    } else if (scrollSnap.ancestors.length > 0 && scrollSnap.ancestors[0].top > 0) {
+      anchorContainer = scrollSnap.ancestors[0].el;
+    }
     const visibleAnchor = anchorContainer ? captureVisibleAnchor(panelRootEl, anchorContainer) : null;
 
     const root = ensurePanelContainers();
@@ -3548,11 +3547,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const statBundle = createEl('div', 'ah-stat-card');
     safeAppendChild(statBundle, createEl('div', 'ah-stat-label', t.summaryBundle));
     const bundleRow = createEl('div', 'ah-stat-value-row');
-    const bundleLabel = !bundle.built
-      ? t.bundleNotBuilt
-      : bundle.needsRebuild
-        ? t.bundleNeedsRebuild
-        : t.bundleUpToDate;
+    let bundleLabel = t.bundleUpToDate;
+    if (!bundle.built) {
+      bundleLabel = t.bundleNotBuilt;
+    } else if (bundle.needsRebuild) {
+      bundleLabel = t.bundleNeedsRebuild;
+    }
     const bundleValueClass = !bundle.built || bundle.needsRebuild ? 'ah-stat-value ah-stat-value--warn' : 'ah-stat-value ah-stat-value--ok';
     safeAppendChild(bundleRow, createEl('span', bundleValueClass, bundleLabel));
     safeAppendChild(statBundle, bundleRow);
@@ -3740,11 +3740,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
         safeAppendChild(toggleRow, switchBtn);
         safeAppendChild(ctrl, toggleRow);
 
-        const hintText = addon.remoteToggleable
-          ? addon.remoteEnabled
-            ? t.remoteToggleOn
-            : t.remoteToggleOff
-          : resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
+        let hintText;
+        if (addon.remoteToggleable) {
+          hintText = addon.remoteEnabled ? t.remoteToggleOn : t.remoteToggleOff;
+        } else {
+          hintText = resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
+        }
         safeAppendChild(ctrl, createEl('div', 'ah-toggle-hint', hintText));
         safeAppendChild(card, ctrl);
 
@@ -3947,20 +3948,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const needsAttention = !bundle.built || bundle.needsRebuild;
     const syncCard = createEl('div', needsAttention ? 'ah-sync-card ah-sync-card--warn' : 'ah-sync-card');
     const syncHead = createEl('div', 'ah-sync-head');
-    const syncTitleText = !bundle.built
-      ? t.syncTitleNotBuilt
-      : bundle.needsRebuild
-        ? t.syncTitleNeedsRebuild
-        : t.syncTitleUpToDate;
+    let syncTitleText = t.syncTitleUpToDate;
+    if (!bundle.built) {
+      syncTitleText = t.syncTitleNotBuilt;
+    } else if (bundle.needsRebuild) {
+      syncTitleText = t.syncTitleNeedsRebuild;
+    }
     safeAppendChild(syncHead, createEl('h3', 'ah-sync-title', syncTitleText));
     safeAppendChild(syncHead, createBadge(bundleLabel, needsAttention ? 'warn' : 'ok', true));
     safeAppendChild(syncCard, syncHead);
 
-    const syncDescText = !bundle.built
-      ? t.syncDescNotBuilt
-      : bundle.needsRebuild
-        ? t.syncDescNeedsRebuild
-        : t.syncDescUpToDate;
+    let syncDescText = t.syncDescUpToDate;
+    if (!bundle.built) {
+      syncDescText = t.syncDescNotBuilt;
+    } else if (bundle.needsRebuild) {
+      syncDescText = t.syncDescNeedsRebuild;
+    }
     safeAppendChild(syncCard, createEl('p', 'ah-sync-desc', syncDescText));
 
     const cmdRow = createEl('div', 'ah-cmd-row');
@@ -4136,7 +4139,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return Boolean(!disposed && mountedContentPane && mountedContentPane.isConnected);
   }
 
-  function mountInlinePage({ pluginMeta, pageId, key, title, kind, spec, showLocaleSwitch = true, onClosed }) {
+  function mountInlinePage({ pluginMeta, key, title, kind, spec, showLocaleSwitch = true, onClosed }) {
     if (!canMountInline()) return null;
 
     closePanel({ restoreNative: false });

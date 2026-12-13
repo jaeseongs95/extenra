@@ -1216,7 +1216,7 @@ function createSchemaUiController(doc, containerEl, {
     return wrapperEl;
   }
 
-  function reconcileNode(node, parentEl, nextSeenIds) {
+  function reconcileNode(node, nextSeenIds) {
     if (node.id && elementsById.has(node.id)) {
       const ref = elementsById.get(node.id);
       if (ref.nodeType === node.type) {
@@ -1226,7 +1226,7 @@ function createSchemaUiController(doc, containerEl, {
         if (ref.childrenMountEl && Array.isArray(node.children)) {
           const desiredChildren = [];
           for (let i = 0; i < node.children.length; i += 1) {
-            desiredChildren.push(reconcileNode(node.children[i], ref.childrenMountEl, nextSeenIds));
+            desiredChildren.push(reconcileNode(node.children[i], nextSeenIds));
           }
           syncChildOrder(ref.childrenMountEl, desiredChildren, ref.labelEl);
         }
@@ -1304,7 +1304,7 @@ function createSchemaUiController(doc, containerEl, {
         throw new Error(`${check.reason}: ${(check.errors || []).join('; ')}`);
       }
       const nextSeenIds = new Set();
-      const nextRootEl = reconcileNode(nextTree, containerEl, nextSeenIds);
+      const nextRootEl = reconcileNode(nextTree, nextSeenIds);
       if (nextRootEl !== containerEl.firstChild) {
         while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
         containerEl.appendChild(nextRootEl);
@@ -1361,13 +1361,11 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
   ];
   const buttons = [];
   const sync = (nextLocale) => {
-    const active = normalizeHeaderLang(
-      nextLocale !== undefined
-        ? nextLocale
-        : themeAndI18n && typeof themeAndI18n.getLocale === 'function'
-          ? themeAndI18n.getLocale()
-          : 'en'
-    );
+    let rawLocale = nextLocale;
+    if (rawLocale === undefined) {
+      rawLocale = themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en';
+    }
+    const active = normalizeHeaderLang(rawLocale);
     for (let i = 0; i < buttons.length; i += 1) {
       const entry = buttons[i];
       entry.btn.setAttribute('aria-pressed', active === entry.code ? 'true' : 'false');

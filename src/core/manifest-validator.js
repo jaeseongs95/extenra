@@ -377,14 +377,14 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
 
     if (manifest.compatibility) {
       const compat = manifest.compatibility;
-      const effectiveHostSurface =
-        typeof hostSurface === 'string' && hostSurface.trim()
-          ? hostSurface.trim()
-          : typeof hostProfileId === 'string' && hostProfileId.endsWith('-remote-web')
-            ? HOST_SURFACES.REMOTE_WEB
-            : typeof hostProfileId === 'string' && hostProfileId.endsWith('-desktop')
-              ? HOST_SURFACES.DESKTOP
-              : null;
+      let effectiveHostSurface = null;
+      if (typeof hostSurface === 'string' && hostSurface.trim()) {
+        effectiveHostSurface = hostSurface.trim();
+      } else if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-remote-web')) {
+        effectiveHostSurface = HOST_SURFACES.REMOTE_WEB;
+      } else if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-desktop')) {
+        effectiveHostSurface = HOST_SURFACES.DESKTOP;
+      }
       if (
         effectiveHostSurface &&
         Array.isArray(compat.surfaces) &&
@@ -676,13 +676,16 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
 
     const activeFsPort = callFsPort ? assertFileSystemPort(callFsPort) : defaultFsPort;
     const resolvedEntries = { rendererScript: null, mainHookScript: null };
-    const pluginDir = activeFsPort
-      ? pluginsRootDir
+    let pluginDir;
+    if (activeFsPort) {
+      pluginDir = pluginsRootDir
         ? activeFsPort.join(pluginsRootDir, manifest.pluginId)
-        : activeFsPort.join('plugins', manifest.pluginId)
-      : pluginsRootDir
+        : activeFsPort.join('plugins', manifest.pluginId);
+    } else {
+      pluginDir = pluginsRootDir
         ? `${stripTrailingPathSeparators(pluginsRootDir)}/${manifest.pluginId}`
         : `plugins/${manifest.pluginId}`;
+    }
 
     if (entry.rendererScript && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
       const res = resolveConfinedScriptPath(entry.rendererScript, pluginDir, {

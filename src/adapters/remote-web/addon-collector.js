@@ -181,12 +181,14 @@ function collectRemoteWebAddons({
   const effectivePluginsRoot = pluginsRootDir || resolvedPaths.PLUGINS_ROOT_DIR || null;
   const effectiveConfigPath = configJsonPath !== undefined ? configJsonPath : resolvedPaths.CONFIG_JSON_PATH || null;
   const effectiveTrustPath = trustPolicyPath !== undefined ? trustPolicyPath : resolvedPaths.TRUST_POLICY_PATH || null;
-  const effectiveRemotePrefsPath =
-    remotePrefsPath !== undefined
-      ? remotePrefsPath
-      : addonsDir
-        ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_REMOTE_PREFS_FILENAME)
-        : resolvedPaths.REMOTE_PREFS_PATH || null;
+  let effectiveRemotePrefsPath;
+  if (remotePrefsPath !== undefined) {
+    effectiveRemotePrefsPath = remotePrefsPath;
+  } else if (addonsDir) {
+    effectiveRemotePrefsPath = path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_REMOTE_PREFS_FILENAME);
+  } else {
+    effectiveRemotePrefsPath = resolvedPaths.REMOTE_PREFS_PATH || null;
+  }
   const effectiveSettingsDir =
     settingsDataDir ||
     (effectiveAddonsDir ? path.dirname(path.resolve(effectiveAddonsDir)) : resolvedPaths.HOST_DATA_DIR || null);

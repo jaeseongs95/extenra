@@ -74,6 +74,12 @@ function buildSdkDistFileMap() {
   const coreDir = path.join(REPO_ROOT, 'src', 'core');
   const schemasDir = path.join(REPO_ROOT, 'schemas');
 
+  const domainEnumsBundle = buildSelfContainedCjsBundle(
+    './domain-enums.js',
+    [{ id: './domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') }],
+    'Auto-generated @extenra/sdk standalone domain-enums bundle (zero external dependencies).'
+  );
+
   const secretsPolicyBundle = buildSelfContainedCjsBundle(
     './secrets-policy.js',
     [
@@ -123,9 +129,10 @@ function buildSdkDistFileMap() {
   const acornDistPath = require.resolve('acorn');
   const acornPkgDir = path.resolve(path.dirname(acornDistPath), '..');
   const acornPkg = JSON.parse(readLf(path.join(acornPkgDir, 'package.json')));
-  const acornMaintainers = Array.isArray(acornPkg.maintainers)
-    ? acornPkg.maintainers.map((m) => (m && m.name ? m.name : '')).filter(Boolean).join(', ')
-    : 'Acorn contributors';
+  let acornMaintainers = 'Acorn contributors';
+  if (Array.isArray(acornPkg.maintainers)) {
+    acornMaintainers = acornPkg.maintainers.map((m) => (m && m.name ? m.name : '')).filter(Boolean).join(', ');
+  }
   const acornLicensePath = path.join(acornPkgDir, 'LICENSE');
   const acornLicenseLines = readLf(acornLicensePath)
     .trimEnd()
@@ -145,6 +152,7 @@ function buildSdkDistFileMap() {
 
   return {
     'acorn.cjs': acornBanner + readLf(acornDistPath),
+    'domain-enums.cjs': domainEnumsBundle,
     'kernel-bundle.cjs': toLf(buildRendererKernelBundleSource({ includeHostSettingsUi: false })),
     'secrets-policy.cjs': secretsPolicyBundle,
     'diagnostic-normalizer.cjs': diagnosticNormalizerBundle,

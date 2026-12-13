@@ -267,7 +267,12 @@ function createCliApp({
         if (typeof store.checkUpdates !== 'function') {
           out = { ok: false, reason: 'ERR_UPDATE_CHECK_UNSUPPORTED' };
         } else {
-          const target = args.includes('--host') ? 'host' : args.includes('--plugins') ? 'plugins' : 'all';
+          let target = 'all';
+          if (args.includes('--host')) {
+            target = 'host';
+          } else if (args.includes('--plugins')) {
+            target = 'plugins';
+          }
           out = await store.checkUpdates(ctx, { hostVersion, target, pluginId: readFlagVal('--plugin') });
         }
       } else if (sub === 'host') {

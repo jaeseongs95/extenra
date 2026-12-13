@@ -31,6 +31,8 @@ const {
   REMOTE_DOCK_MODES,
   CONFIG_SNAPSHOT_STATUSES,
   CORE_ERROR_CODES,
+  REMOTE_ADDON_STATUSES,
+  ANCHOR_KEYS,
 } = require('../../core/domain-enums');
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
@@ -47,10 +49,6 @@ function snapshotArrayLike(list) {
   return out;
 }
 
-const REMOTE_ADDON_STATUSES = Object.freeze({
-  ACTIVE: 'active',
-  FAILED: 'failed',
-});
 const {
   makeResolvedPromise,
   observeAsyncValue,
@@ -465,12 +463,12 @@ function createSwappableBridgePort(kernelState) {
 }
 
 const FALLBACK_ANCHOR_KEYS = Object.freeze([
-  'status-bar',
-  'sidebar',
-  'overview-pane',
-  'settings-pane',
-  'automation-page',
-  'customizations-page',
+  ANCHOR_KEYS.STATUS_BAR,
+  ANCHOR_KEYS.SIDEBAR,
+  ANCHOR_KEYS.OVERVIEW_PANE,
+  ANCHOR_KEYS.SETTINGS_PANE,
+  ANCHOR_KEYS.AUTOMATION_PAGE,
+  ANCHOR_KEYS.CUSTOMIZATIONS_PAGE,
 ]);
 
 const DRAWER_HOST_ID = 'remote-addon-host-drawer-root';
@@ -497,7 +495,7 @@ function writeMountedPlugins(docEl, pluginSet) {
   _SetForEach(pluginSet, (id) => {
     if (id) pushOwnSafe(list, id);
   });
-  list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  list.sort((a, b) => (a < b ? -1 : Number(a > b)));
   if (list.length === 0) {
     if (typeof docEl.removeAttribute === 'function') {
       docEl.removeAttribute(MOUNTED_PLUGINS_ATTR);
@@ -2883,7 +2881,13 @@ function createHostDrawerUi({
     if (lb < 0 || rb < 0) return String(el.tagName || '').toLowerCase() === sel.toLowerCase();
     const eq = sel.indexOf('=', lb + 1);
     const isSuffix = eq > lb + 1 && sel[eq - 1] === '$';
-    const attr = sel.slice(lb + 1, isSuffix ? eq - 1 : eq > 0 ? eq : rb).trim();
+    let attrEnd = rb;
+    if (isSuffix) {
+      attrEnd = eq - 1;
+    } else if (eq > 0) {
+      attrEnd = eq;
+    }
+    const attr = sel.slice(lb + 1, attrEnd).trim();
     const val = typeof el.getAttribute === 'function' ? el.getAttribute(attr) : null;
     if (val === null || val === undefined) return false;
     if (eq < 0) return true;
@@ -3177,12 +3181,12 @@ async function bootRemoteWebHost({
     return { ok: false, reason: 'ERR_DOM_UNAVAILABLE' };
   }
 
-  const currentHref =
-    win.location && typeof win.location.href === 'string'
-      ? win.location.href
-      : win.location && typeof win.location.origin === 'string'
-        ? win.location.origin
-        : '';
+  let currentHref = '';
+  if (win.location && typeof win.location.href === 'string') {
+    currentHref = win.location.href;
+  } else if (win.location && typeof win.location.origin === 'string') {
+    currentHref = win.location.origin;
+  }
 
   const effectiveAllowedOrigins = Array.isArray(allowedOrigins) ? allowedOrigins : profile.allowedOrigins || [];
   let verifiedOrigin;
@@ -3319,11 +3323,12 @@ async function bootRemoteWebHost({
   kernelState.docGenId = docGenId;
   kernelState.profileId = profile.id;
 
-  const safeExtraNoTranslateAttributes = Array.isArray(profile.extraNoTranslateAttributes)
+  const rawExtraNoTranslate = Array.isArray(profile.extraNoTranslateAttributes)
     ? profile.extraNoTranslateAttributes
-        .map((attr) => (typeof attr === 'string' ? attr.trim() : ''))
-        .filter((attr) => isSafeExtraAttrName(attr))
     : [];
+  const safeExtraNoTranslateAttributes = rawExtraNoTranslate
+    .map((attr) => (typeof attr === 'string' ? attr.trim() : ''))
+    .filter((attr) => isSafeExtraAttrName(attr));
 
   const bootRes = activeKernel.boot({
     docGenId,

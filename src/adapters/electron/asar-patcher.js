@@ -244,8 +244,9 @@ function computeIntegrity(buf) {
 function readAsarArchive(asarPath) {
   const readRes = readFileBoundedNoFollowSync(asarPath, { maxBytes: MAX_ASAR_ARCHIVE_BYTES });
   if (!readRes.ok || !readRes.buffer) {
-    const err = new Error(`ERR_ASAR_READ_${readRes.kind || 'FAILED'}`);
-    err.code = `ERR_ASAR_READ_${readRes.kind || 'FAILED'}`;
+    const kind = readRes.kind || ASAR_STATUSES.FAILED;
+    const err = new Error(`ERR_ASAR_READ_${kind}`);
+    err.code = `ERR_ASAR_READ_${kind}`;
     throw err;
   }
   const buf = readRes.buffer;
@@ -608,7 +609,7 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
 
   if (isRegularDirNoFollow(backupsDir)) {
     const prefix = `app.asar.v${safeVer}.`;
-    for (const name of fs.readdirSync(backupsDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    for (const name of fs.readdirSync(backupsDir).sort((a, b) => (a < b ? -1 : Number(a > b)))) {
       if (!name.startsWith(prefix) || !name.endsWith('.orig')) continue;
       const bp = path.join(backupsDir, name);
       if (candidates.some((c) => path.resolve(c.backupPath) === path.resolve(bp))) continue;
@@ -1081,6 +1082,14 @@ function diagnoseAsarState(paths, profile) {
     pure && hadPreviousActiveInstall && asarSha256 !== index.activePatchedSha256
   );
   const needsUpgrade = markers.priorHostMarkersInstalled.length > 0 && !markers.hostInstalled;
+  let status = ASAR_PATCH_STATUSES.UNPATCHED;
+  if (updatedUnpatched) {
+    status = ASAR_PATCH_STATUSES.UPDATED_UNPATCHED;
+  } else if (needsUpgrade) {
+    status = ASAR_PATCH_STATUSES.NEEDS_UPGRADE;
+  } else if (markers.hostInstalled) {
+    status = ASAR_PATCH_STATUSES.INSTALLED;
+  }
 
   return {
     asarExists: true,
@@ -1099,13 +1108,7 @@ function diagnoseAsarState(paths, profile) {
     expectedPatchedSha256,
     rolledBackAt: index.rolledBackAt || null,
     updatedUnpatched,
-    status: updatedUnpatched
-      ? ASAR_PATCH_STATUSES.UPDATED_UNPATCHED
-      : needsUpgrade
-        ? ASAR_PATCH_STATUSES.NEEDS_UPGRADE
-        : markers.hostInstalled
-          ? ASAR_PATCH_STATUSES.INSTALLED
-          : ASAR_PATCH_STATUSES.UNPATCHED,
+    status,
     origBuildMismatch,
     patchedShaMismatch,
   };

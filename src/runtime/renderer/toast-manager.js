@@ -217,6 +217,10 @@ function createToastAndDialogManager(
   let unsubToastTheme = null;
   const toastsByPlugin = new Map(); // pluginId -> Set<{ dismiss }>
   const dialogsByPlugin = new Map(); // pluginId -> Set<{ close }>
+  const scheduleTimer =
+    win && typeof win.setTimeout === 'function' ? (fn, ms) => win.setTimeout(fn, ms) : setTimeout;
+  const cancelTimer =
+    win && typeof win.clearTimeout === 'function' ? (id) => win.clearTimeout(id) : clearTimeout;
   let seq = 0;
 
   function localize(dict) {
@@ -323,7 +327,7 @@ function createToastAndDialogManager(
       if (dismissed) return;
       dismissed = true;
       if (timer) {
-        clearTimeout(timer);
+        cancelTimer(timer);
         timer = null;
       }
       if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
@@ -382,7 +386,7 @@ function createToastAndDialogManager(
 
     const durationMs = Number.isFinite(Number(spec.durationMs)) ? Number(spec.durationMs) : 4000;
     if (durationMs > 0) {
-      timer = setTimeout(dismiss, durationMs);
+      timer = scheduleTimer(dismiss, durationMs);
     }
 
     const handle = Object.freeze({ id, dismiss });
@@ -551,17 +555,18 @@ function createToastAndDialogManager(
       confirmBtn.type = 'button';
       confirmBtn.className = 'ag-btn';
       confirmBtn.setAttribute('data-ag-dialog-confirm', '1');
-      const confirmVariant =
-        opts.destructive || opts.variant === UI_BUTTON_VARIANTS.DANGER
-          ? UI_BUTTON_VARIANTS.DANGER
-          : opts.variant === UI_BUTTON_VARIANTS.WARNING
-            ? UI_BUTTON_VARIANTS.WARNING
-            : UI_BUTTON_VARIANTS.PRIMARY;
+      let confirmVariant = UI_BUTTON_VARIANTS.PRIMARY;
+      if (opts.destructive || opts.variant === UI_BUTTON_VARIANTS.DANGER) {
+        confirmVariant = UI_BUTTON_VARIANTS.DANGER;
+      } else if (opts.variant === UI_BUTTON_VARIANTS.WARNING) {
+        confirmVariant = UI_BUTTON_VARIANTS.WARNING;
+      }
       confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
-        finish(mode === DIALOG_MODES.PROMPT ? (inputEl ? inputEl.value : '') : true);
+        const promptValue = inputEl ? inputEl.value : '';
+        finish(mode === DIALOG_MODES.PROMPT ? promptValue : true);
       });
 
       btnRow.appendChild(cancelBtn);

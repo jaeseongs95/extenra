@@ -9,13 +9,15 @@ const DANGEROUS_KEY_SET = new Set(DANGEROUS_KEY_LIST);
 const MAX_SCAN_ARRAY_LENGTH = 131072;
 const MAX_SCAN_NODES = 262144;
 const INLINE_JSON_ESCAPE_RE = /[<>&\u2028\u2029]/g;
-const INLINE_JSON_ESCAPE_MAP = Object.freeze({
-  '<': '\\u003c',
-  '>': '\\u003e',
-  '&': '\\u0026',
-  '\u2028': '\\u2028',
-  '\u2029': '\\u2029',
-});
+const INLINE_JSON_ESCAPE_MAP = Object.freeze(
+  Object.assign(Object.create(null), {
+    '<': '\\u003c',
+    '>': '\\u003e',
+    '&': '\\u0026',
+    '\u2028': '\\u2028',
+    '\u2029': '\\u2029',
+  })
+);
 
 /**
  * Iteratively checks whether an arbitrary value graph contains any own dangerous prototype-pollution key

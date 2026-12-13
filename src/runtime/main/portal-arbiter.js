@@ -14,12 +14,7 @@
  *   cleanly to `PORTAL_ARBITER_DEGRADED_LOCAL`.
  */
 
-const PORTAL_ARBITER_MODES = Object.freeze({
-  ARMED: 'ARMED',
-  DISABLED: 'DISABLED',
-  ACTIVE_ARBITER: 'ACTIVE_ARBITER',
-  DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
-});
+const { PORTAL_ARBITER_MODES } = require('../../core/domain-enums');
 
 /**
  * Creates and returns a configured portal arbiter instance.

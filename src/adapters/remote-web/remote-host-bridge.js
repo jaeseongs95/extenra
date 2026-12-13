@@ -489,7 +489,7 @@ function createRemoteHostBridge({
           }
         }
         if (clean.length > 0) {
-          _ArraySort(clean, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          _ArraySort(clean, (a, b) => (a < b ? -1 : _Number(a > b)));
           defineOwnDataProperty(out, pid, clean);
         }
       }
@@ -545,7 +545,7 @@ function createRemoteHostBridge({
         return { ok: false, reason: 'ERR_NET_USER_HTTPS_HOST_LIMIT_EXCEEDED', hosts: current };
       }
       defineOwnDataProperty(current, current.length, check.host);
-      _ArraySort(current, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      _ArraySort(current, (a, b) => (a < b ? -1 : _Number(a > b)));
     }
     defineOwnDataProperty(mapObj, pluginId, current);
     if (!persistAllUserAllowedHttpsHostsMap(mapObj)) {
@@ -587,10 +587,12 @@ function createRemoteHostBridge({
     const rawMaxBytes = isSpecObj && _ObjectHasOwn(spec, 'maxBytes') ? spec.maxBytes : undefined;
     const rawRevision = isSpecObj && _ObjectHasOwn(spec, 'revision') ? spec.revision : undefined;
     const hasExplicitReject = isSpecObj && _ObjectHasOwn(spec, 'rejectSecrets') && typeof spec.rejectSecrets === 'boolean';
+    const fallbackRevision = _NumberIsInteger(rawRevision) ? rawRevision : 0;
+    const fallbackReject = existing ? existing.rejectSecrets : true;
     _MapSet(allowedSettings, pluginId, {
       maxBytes: clampMaxBytes(rawMaxBytes),
-      revision: existing ? existing.revision : _NumberIsInteger(rawRevision) ? rawRevision : 0,
-      rejectSecrets: hasExplicitReject ? spec.rejectSecrets : existing ? existing.rejectSecrets : true,
+      revision: existing ? existing.revision : fallbackRevision,
+      rejectSecrets: hasExplicitReject ? spec.rejectSecrets : fallbackReject,
     });
     return true;
   }
@@ -1204,7 +1206,7 @@ function createRemoteHostBridge({
       _MapForEach(bucket, (_rec, k) => {
         defineOwnDataProperty(keys, keys.length, k);
       });
-      _ArraySort(keys, (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      _ArraySort(keys, (a, b) => (a < b ? -1 : _Number(a > b)));
     }
     return makeResolvedPromise({ ok: true, keys, persistence: 'session-memory', reason: null });
   }
@@ -1551,12 +1553,10 @@ function createRemoteHostBridge({
                 finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
                 return;
               }
-              const nextMethod =
-                status === 301 || status === 302 || status === 303
-                  ? curMethod === 'HEAD'
-                    ? 'HEAD'
-                    : 'GET'
-                  : curMethod;
+              let nextMethod = curMethod;
+              if (status === 301 || status === 302 || status === 303) {
+                nextMethod = curMethod === 'HEAD' ? 'HEAD' : 'GET';
+              }
               const nextBody = nextMethod === 'GET' || nextMethod === 'HEAD' ? undefined : curBody;
               const nextCheck = evaluateNetRequest(nextUrl, { method: nextMethod }, {
                 httpsHosts: effectiveHttpsHosts,

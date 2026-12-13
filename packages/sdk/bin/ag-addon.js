@@ -17,6 +17,23 @@ function loadSinkAnalyzer() {
   return require('../src/js-sink-analyzer').analyzeEstreeProgram;
 }
 
+function loadSdkDomainEnums() {
+  const monoPath = path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'domain-enums.js');
+  try {
+    const st = fs.lstatSync(monoPath);
+    if (st && !st.isSymbolicLink() && st.isFile()) return require(monoPath);
+  } catch (_err) {
+    // Fall back to standalone packaged SDK dist module.
+  }
+  return require(path.resolve(__dirname, '..', 'dist', 'domain-enums.cjs'));
+}
+
+const {
+  freezeEnum,
+  TRUST_LEVELS: SDK_TRUST_LEVELS,
+  CAPABILITIES: SDK_CAPABILITIES,
+} = loadSdkDomainEnums();
+
 const WIN_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|LPT[1-9])$/i;
 const RAW_UNC_OR_EXTENDED_PREFIX_RE = /^(?:\\\\|\/\/|\\\/|\/\\|\\\?)/;
 const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/;
@@ -25,22 +42,14 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
 const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v3.json', 'addon-manifest.json']);
-const SDK_TRUST_LEVELS = Object.freeze({
-  RESTRICTED: 'restricted',
-  TRUSTED: 'trusted',
-});
-const SDK_CAPABILITIES = Object.freeze({
-  RENDERER: 'renderer',
-  MAIN_HOOK: 'mainHook',
-});
-const SDK_COMMAND = Object.freeze({
+const SDK_COMMAND = freezeEnum({
   INIT: 'init',
   CHECK: 'check',
   DEV: 'dev',
   BUILD: 'build',
   PACK: 'pack',
 });
-const SDK_CLI_ERROR = Object.freeze({
+const SDK_CLI_ERROR = freezeEnum({
   INVALID_CLI_OPTION: 'ERR_INVALID_CLI_OPTION',
   UNSUPPORTED_NODE_VERSION: 'ERR_UNSUPPORTED_NODE_VERSION',
   INVALID_MANIFEST_PATH: 'ERR_INVALID_MANIFEST_PATH',

@@ -255,7 +255,8 @@ function findPlaintextSecretInObject(data, options) {
       const k = keys[i];
       if (!_ObjectHasOwn(node, k)) continue;
       const isIndexKey = isArr && _RegExpExec(_ArrayIndexRe, k) !== null;
-      const nextPath = isIndexKey ? `${currentPath}[${k}]` : currentPath ? `${currentPath}.${k}` : k;
+      const propPath = currentPath ? `${currentPath}.${k}` : k;
+      const nextPath = isIndexKey ? `${currentPath}[${k}]` : propPath;
       const val = node[k];
       if (!isIndexKey) {
         const normKey = normalizeFieldNameForSecretCheck(k);

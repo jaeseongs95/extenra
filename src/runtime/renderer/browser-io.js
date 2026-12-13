@@ -580,7 +580,8 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     }
     const BlobCtor = isNativeWin ? _Blob : (win && win.Blob) || _Blob;
     const hasNativeUrl = !!(_URL && _URLCreateObjectURL);
-    const UrlApi = isNativeWin ? (hasNativeUrl ? _URL : null) : (win && win.URL) || _URL;
+    const nativeUrlApi = hasNativeUrl ? _URL : null;
+    const UrlApi = isNativeWin ? nativeUrlApi : (win && win.URL) || _URL;
     const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
     const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
     if (!canCreateDoc || typeof BlobCtor !== 'function' || !canCreateUrl) {

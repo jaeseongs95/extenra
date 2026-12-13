@@ -27,7 +27,7 @@ const {
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS, UPDATE_CHANNELS } = require('../../core/domain-enums');
+const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
 const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
@@ -159,11 +159,12 @@ function createDefaultTrustedSourcesPolicy() {
 
 function normalizeTrustedRepoEntry(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const parsed = typeof raw.repo === 'string'
-    ? parseRepoSlug(raw.repo)
-    : typeof raw.owner === 'string' && typeof raw.name === 'string'
-      ? parseRepoSlug(`${raw.owner}/${raw.name}`)
-      : null;
+  let parsed = null;
+  if (typeof raw.repo === 'string') {
+    parsed = parseRepoSlug(raw.repo);
+  } else if (typeof raw.owner === 'string' && typeof raw.name === 'string') {
+    parsed = parseRepoSlug(`${raw.owner}/${raw.name}`);
+  }
   if (!parsed) return null;
 
   let publicKeyPem = null;
@@ -600,10 +601,9 @@ function sanitizeGitHubReleaseUrl(rawUrl) {
  *
  * @param {Record<string, unknown>} releaseData
  * @param {Record<string, unknown>} [policy]
- * @param {{ channel?: string }} [options]
  * @returns {Record<string, unknown>}
  */
-function verifyGitHubReleaseMetadata(releaseData, policy = {}, { channel = UPDATE_CHANNELS.STABLE } = {}) {
+function verifyGitHubReleaseMetadata(releaseData, policy = {}) {
   if (!releaseData || typeof releaseData !== 'object' || typeof releaseData.tag_name !== 'string' || !releaseData.tag_name.trim()) {
     return { ok: false, reason: 'ERR_UNTRUSTED_NO_RELEASE' };
   }

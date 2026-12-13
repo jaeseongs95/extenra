@@ -12,7 +12,7 @@
  *   - Anchor miss: returns `null`.
  */
 
-const { TRUST_LEVELS, SLOT_KINDS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, SLOT_KINDS, SHADOW_MODES } = require('../../core/domain-enums');
 
 const _Error = Error;
 const _Map = Map;
@@ -151,14 +151,14 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     if (!isTrusted && optShadow === false) {
       throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
     }
-    const useShadow =
-      slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM
-        ? false
-        : !isTrusted
-          ? true
-          : typeof optShadow === 'boolean' && (optShadow === true || !slotShadow)
-            ? optShadow
-            : slotShadow;
+    let useShadow = slotShadow;
+    if (slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM) {
+      useShadow = false;
+    } else if (!isTrusted) {
+      useShadow = true;
+    } else if (typeof optShadow === 'boolean' && (optShadow === true || !slotShadow)) {
+      useShadow = optShadow;
+    }
     if (!isTrusted && !useShadow) {
       throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
     }
@@ -178,7 +178,7 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
 
     if (useShadow && typeof hostEl.attachShadow === 'function') {
       const shadowInit = _ObjectCreate(null);
-      shadowInit.mode = 'open';
+      shadowInit.mode = SHADOW_MODES.OPEN;
       shadowRoot = hostEl.attachShadow(shadowInit);
       const inner = doc.createElement('div');
       inner.className = 'addon-host-slot-root';

@@ -250,11 +250,12 @@ async function resolveAndValidateGitHubHost(hostname, lookupFn) {
   } catch (_dnsErr) {
     return { ok: false, reason: 'ERR_GITHUB_DNS_LOOKUP_FAILED' };
   }
-  const entries = Array.isArray(resolved)
-    ? resolved
-    : resolved && typeof resolved === 'object' && typeof resolved.address === 'string'
-      ? [resolved]
-      : [];
+  let entries = [];
+  if (Array.isArray(resolved)) {
+    entries = resolved;
+  } else if (resolved && typeof resolved === 'object' && typeof resolved.address === 'string') {
+    entries = [resolved];
+  }
   if (entries.length === 0) {
     return { ok: false, reason: 'ERR_GITHUB_DNS_LOOKUP_FAILED' };
   }
@@ -262,14 +263,16 @@ async function resolveAndValidateGitHubHost(hostname, lookupFn) {
   let pinnedFamily = null;
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
-    const addr = typeof entry === 'string' ? entry : entry && typeof entry.address === 'string' ? entry.address : '';
+    const entryAddr = entry && typeof entry.address === 'string' ? entry.address : '';
+    const addr = typeof entry === 'string' ? entry : entryAddr;
     if (!addr || isPrivateOrReservedIp(addr)) {
       return { ok: false, reason: 'ERR_GITHUB_PRIVATE_IP_BLOCKED' };
     }
     if (!pinnedIp) {
       pinnedIp = addr;
       const fam = entry && typeof entry === 'object' ? Number(entry.family) : 0;
-      pinnedFamily = fam === 4 || fam === 6 ? fam : addr.includes(':') ? 6 : 4;
+      const inferredFamily = addr.includes(':') ? 6 : 4;
+      pinnedFamily = fam === 4 || fam === 6 ? fam : inferredFamily;
     }
   }
   return { ok: true, ip: pinnedIp, family: pinnedFamily };
@@ -791,7 +794,8 @@ function acquirePluginSyncLock(
       if (createdStat && typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
         ownIno = createdStat.ino;
       }
-      return { lockPath, token, ownIno, fsSync };
+      const ownInoExact = readBigIntInoSafe(fsSync, lockPath);
+      return { lockPath, token, ownIno, ownInoExact, fsSync };
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
       const st = lstatWithFsSync(fsSync, lockPath);
@@ -839,18 +843,32 @@ function acquirePluginSyncLock(
   throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
 }
 
+function readBigIntInoSafe(fsSync, lockPath) {
+  try {
+    if (fsSync && typeof fsSync.lstatSync === 'function') {
+      const bst = fsSync.lstatSync(lockPath, { bigint: true });
+      if (bst && typeof bst.ino === 'bigint' && bst.ino !== 0n) return bst.ino;
+    }
+  } catch (_err) {}
+  return null;
+}
+
 function readLockTextForRelease(fsSync, lockPath, st) {
+  const exactIno = readBigIntInoSafe(fsSync, lockPath);
   if (typeof fsSync.openSync !== 'function') {
-    return { text: fsSync.readFileSync(lockPath, 'utf8'), stat: st };
+    return { text: fsSync.readFileSync(lockPath, 'utf8'), stat: st, exactIno };
   }
   const readRes = readFileBoundedNoFollowSync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync });
   if (!readRes.ok || typeof readRes.text !== 'string') return null;
-  return { text: readRes.text, stat: readRes.stat || st };
+  return { text: readRes.text, stat: readRes.stat || st, exactIno };
 }
 
-function matchesLockOwnership(handle, lockText, verifiedStat) {
+function matchesLockOwnership(handle, lockText, verifiedStat, verifiedExactIno = null) {
   const parsed = typeof lockText === 'string' ? parseSafeJson(lockText) : null;
   if (!parsed || parsed.token !== handle.token) return false;
+  if (typeof handle.ownInoExact === 'bigint' && typeof verifiedExactIno === 'bigint') {
+    return verifiedExactIno === handle.ownInoExact;
+  }
   if (handle.ownIno === null || handle.ownIno === undefined) return true;
   if (!verifiedStat || typeof verifiedStat.ino !== 'number' || verifiedStat.ino === 0) return true;
   return verifiedStat.ino === handle.ownIno;
@@ -870,7 +888,7 @@ function releasePluginSyncLock(handle) {
     const st = lstatWithFsSync(fsSync, handle.lockPath);
     if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) return;
     const loaded = readLockTextForRelease(fsSync, handle.lockPath, st);
-    if (loaded && matchesLockOwnership(handle, loaded.text, loaded.stat)) {
+    if (loaded && matchesLockOwnership(handle, loaded.text, loaded.stat, loaded.exactIno)) {
       fsSync.unlinkSync(handle.lockPath);
     }
   } catch (_err) {}
@@ -1616,7 +1634,8 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
   if (prevCb && Array.isArray(prevCb.scopes)) {
     for (const s of prevCb.scopes) {
       if (!s || typeof s !== 'object') continue;
-      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : typeof s.id === 'string' ? s.id : '';
+      const fallbackScopeId = typeof s.id === 'string' ? s.id : '';
+      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : fallbackScopeId;
       if (!scopeKey) continue;
       const isRw = s.access === ACCESS_MODES.READ_WRITE || s.mode === ACCESS_MODES.READ_WRITE;
       const maxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
@@ -1626,7 +1645,8 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
   if (nextCb && Array.isArray(nextCb.scopes)) {
     for (const s of nextCb.scopes) {
       if (!s || typeof s !== 'object') continue;
-      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : typeof s.id === 'string' ? s.id : '';
+      const fallbackScopeId = typeof s.id === 'string' ? s.id : '';
+      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : fallbackScopeId;
       if (!scopeKey) continue;
       const prev = prevScopes.get(scopeKey);
       const isRw = s.access === ACCESS_MODES.READ_WRITE || s.mode === ACCESS_MODES.READ_WRITE;
@@ -2078,12 +2098,13 @@ async function installAddonFromGitHub({
       const existingManifestEntry = entries.find(
         (e) => e && e.manifest && typeof e.manifest.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId
       );
-      const sourcesMap =
-        existingPluginSources && typeof existingPluginSources === 'object'
-          ? (existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
-              ? existingPluginSources.plugins
-              : existingPluginSources)
-          : null;
+      let sourcesMap = null;
+      if (existingPluginSources && typeof existingPluginSources === 'object') {
+        sourcesMap =
+          existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
+            ? existingPluginSources.plugins
+            : existingPluginSources;
+      }
       const boundSource =
         sourcesMap && Object.hasOwn(sourcesMap, pluginId)
           ? sourcesMap[pluginId] || null

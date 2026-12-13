@@ -1663,9 +1663,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     getHostLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en'),
     setHostLocale: (locale, token, opts) => {
       assertHostToken(token);
-      return themeAndI18n && typeof themeAndI18n.setLocale === 'function'
-        ? themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined)
-        : 'en';
+      if (!themeAndI18n || typeof themeAndI18n.setLocale !== 'function') return 'en';
+      return themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined);
     },
     listHostActions,
     invokeHostAction,

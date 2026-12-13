@@ -1,5 +1,6 @@
 'use strict';
 
+const { PLACEMENT_ZONES } = require('../../core/domain-enums');
 const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
@@ -117,7 +118,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
           title: liveTitle,
           getTitle: typeof spec.getTitle === 'function' ? resolveTitle : null,
           showLocaleSwitch,
-          placement: { zone: 'surface-center', width: spec.width || 560 },
+          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: spec.width || 560 },
           tree: typeof spec.getSchema === 'function' ? spec.getSchema() : spec.schema,
           state: typeof spec.getState === 'function' ? spec.getState() : spec.state || {},
           onChange: spec.onChange || null,
@@ -138,7 +139,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
           title: liveTitle,
           getTitle: typeof spec.getTitle === 'function' ? resolveTitle : null,
           showLocaleSwitch,
-          placement: { zone: 'surface-center', width: spec.width || 560 },
+          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: spec.width || 560 },
           onClose: () => {
             onClosed();
             if (typeof spec.onClose === 'function') spec.onClose();
@@ -206,7 +207,10 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
   function listSettingsPages() {
     const records = [];
     _MapForEach(pagesByKey, (rec) => { records[records.length] = rec; });
-    records.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.key < b.key ? -1 : 1));
+    records.sort((a, b) => {
+      if (a.order !== b.order) return a.order - b.order;
+      return a.key < b.key ? -1 : 1;
+    });
     const out = [];
     for (let i = 0; i < records.length; i += 1) {
       const r = records[i];

@@ -733,12 +733,12 @@ function createAddonContextV3({
       } catch (_e) {}
     }
 
-    const defaultZone =
-      kind === 'panel'
-        ? PLACEMENT_ZONES.DRAWER
-        : kind === 'modal'
-          ? PLACEMENT_ZONES.SURFACE_CENTER
-          : PLACEMENT_ZONES.ANCHOR;
+    let defaultZone = PLACEMENT_ZONES.ANCHOR;
+    if (kind === 'panel') {
+      defaultZone = PLACEMENT_ZONES.DRAWER;
+    } else if (kind === 'modal') {
+      defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
+    }
     const placementSpec = {
       zone: defaultZone,
       ...(opts.placement && typeof opts.placement === 'object' ? opts.placement : {}),
@@ -1846,9 +1846,10 @@ function createAddonContextV3({
         },
         observeMutations(targetOrSelector, callback, opts) {
           assertActive();
-          return regionObserver && typeof regionObserver.observeMutations === 'function'
-            ? regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts)
-            : { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
+          if (regionObserver && typeof regionObserver.observeMutations === 'function') {
+            return regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts);
+          }
+          return { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
         },
         queryAnchor(anchorKey) {
           assertActive();

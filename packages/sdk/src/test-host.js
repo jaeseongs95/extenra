@@ -1,18 +1,5 @@
 'use strict';
 
-const TEST_HOST_TRUST_LEVELS = Object.freeze({ RESTRICTED: 'restricted', TRUSTED: 'trusted' });
-const TEST_HOST_CONFIG_SNAPSHOT_STATUSES = Object.freeze({ OK: 'ok', MISSING: 'missing', CORRUPT: 'corrupt', ERROR: 'error' });
-const TEST_HOST_ACCESS_MODES = Object.freeze({ READ_ONLY: 'ro', READ_WRITE: 'rw' });
-const TEST_HOST_THEME_MODES = Object.freeze({ DARK: 'dark', LIGHT: 'light' });
-
-/**
- * `@extenra/sdk` Real-Kernel Desktop/Remote Parity Test Host (v5.0.1).
- *
- * Boots the actual `createRendererKernel` inside a lightweight built-in DOM harness
- * so plugin authors can verify Desktop vs. Remote Web behavior, ISP namespace gating,
- * Tier 1/2/3 UI surfaces, status item delegation, and disposal without launching Electron.
- */
-
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -28,6 +15,15 @@ function loadMonorepoOrDist(monorepoParts, distFileName) {
   }
   return require(path.resolve(__dirname, '..', 'dist', distFileName));
 }
+
+const {
+  freezeEnum,
+  TRUST_LEVELS: TEST_HOST_TRUST_LEVELS,
+  CONFIG_SNAPSHOT_STATUSES: TEST_HOST_CONFIG_SNAPSHOT_STATUSES,
+  ACCESS_MODES: TEST_HOST_ACCESS_MODES,
+  THEME_MODES: TEST_HOST_THEME_MODES,
+  HOST_SURFACES: TEST_HOST_SURFACE,
+} = loadMonorepoOrDist(['..', '..', '..', 'src', 'core', 'domain-enums.js'], 'domain-enums.cjs');
 
 const { createRendererKernel } = loadMonorepoOrDist(['..', '..', '..', 'src', 'runtime', 'renderer', 'kernel.js'], 'kernel-bundle.cjs');
 const {
@@ -48,11 +44,7 @@ const { normalizeHostDiagnostic } = loadMonorepoOrDist(
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const TEST_HOST_SURFACE = Object.freeze({
-  DESKTOP: 'desktop',
-  REMOTE_WEB: 'remote-web',
-});
-const TEST_HOST_ERROR = Object.freeze({
+const TEST_HOST_ERROR = freezeEnum({
   CONFIG_SCOPE_READ_ONLY: 'ERR_CONFIG_SCOPE_READ_ONLY',
   CONFIG_ACTION_NOT_SUPPORTED: 'ERR_CONFIG_ACTION_NOT_SUPPORTED',
   CONFIG_ACTION_FAILED: 'ERR_CONFIG_ACTION_FAILED',
@@ -510,7 +502,8 @@ function createTestHost({
       if (!targets || typeof targets !== 'object') continue;
       for (const [target, rawVal] of Object.entries(targets)) {
         const isObj = Boolean(rawVal && typeof rawVal === 'object');
-        const port = typeof rawVal === 'number' ? rawVal : isObj ? Number(rawVal.port) : Number.NaN;
+        const objPort = isObj ? Number(rawVal.port) : Number.NaN;
+        const port = typeof rawVal === 'number' ? rawVal : objPort;
         if (!isValidPortNumber(port)) continue;
         let preferredPort = port;
         if (isObj && Object.hasOwn(rawVal, 'preferredPort')) {
@@ -543,12 +536,10 @@ function createTestHost({
     }
   }
   const abortedNetRequests = new Set();
-  const defaultPersistence =
-    effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB
-      ? hasLiveRemoteBridge
-        ? 'remote-bridge'
-        : 'session-memory'
-      : 'os-encrypted';
+  let defaultPersistence = 'os-encrypted';
+  if (effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB) {
+    defaultPersistence = hasLiveRemoteBridge ? 'remote-bridge' : 'session-memory';
+  }
 
   function getSecretBucket(pid, create = false) {
     let b = secretsStore.get(pid);
@@ -860,7 +851,9 @@ function createTestHost({
       const binding = secretsBindings.get(pid);
       if (!binding) return Promise.resolve(withTestDiagnostic({ ok: false, keys: [], reason: TEST_HOST_ERROR.SECRETS_NOT_DECLARED }));
       const bucket = getSecretBucket(pid, false);
-      return Promise.resolve({ ok: true, keys: bucket ? Array.from(bucket.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : [], persistence: defaultPersistence, reason: null });
+      const keys = bucket ? Array.from(bucket.keys()) : [];
+      keys.sort((a, b) => (a < b ? -1 : Number(a > b)));
+      return Promise.resolve({ ok: true, keys, persistence: defaultPersistence, reason: null });
     },
     netFetch: (pluginId, url, init) => {
       const safeInit = init && typeof init === 'object' ? { ...init } : {};
@@ -965,61 +958,61 @@ function createTestHost({
           ports.push(sanitizePublicLeaseView(lease));
         }
       }
-      ports.sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
+      ports.sort((a, b) => (a.target < b.target ? -1 : Number(a.target > b.target)));
       return Promise.resolve({ ok: true, ports: Object.freeze(ports), reason: null });
     },
-    ...(effectiveSurface === TEST_HOST_SURFACE.DESKTOP
-      ? {
-          getPluginUpdateStatus: (pid) => {
-            const curVer = pluginVersions.get(pid) || null;
-            const rec = pluginUpdatesStore.get(pid) || {};
-            const isOk = rec.ok !== false;
-            const reason = rec.reason || (isOk ? null : TEST_HOST_ERROR.UPDATE_CHECK_FAILED);
-            return Promise.resolve(
-              withTestDiagnostic({
-                ok: isOk,
-                supported: rec.supported !== false,
-                pluginId: pid,
-                currentVersion: rec.currentVersion || curVer,
-                latestVersion: rec.latestVersion || curVer,
-                updateAvailable: Boolean(rec.updateAvailable),
-                releaseTag: rec.releaseTag || null,
-                releaseUrl: rec.releaseUrl || null,
-                publishedAt: rec.publishedAt || null,
-                source: rec.source || null,
-                trustedSource: rec.trustedSource !== false,
-                reason,
-                checkedAt: rec.checkedAt || null,
-                pendingTrustApproval: Boolean(rec.pendingTrustApproval),
-                host: rec.host || {
-                  currentVersion: hostVersion,
-                  latestVersion: hostVersion,
-                  updateAvailable: false,
-                  restartRequired: false,
-                  stagedVersion: null,
-                },
-              })
-            );
-          },
-          checkPluginUpdate: (pid) => hostBridge.getPluginUpdateStatus(pid),
-          requestPluginUpdate: async (pid) => {
-            if (typeof onPluginUpdateRequest === 'function') {
-              const res = await onPluginUpdateRequest(pid);
-              return withTestDiagnostic({ ok: true, supported: true, applied: false, pluginId: pid, ...(res || {}) });
-            }
-            const cur = pluginUpdatesStore.get(pid) || {};
-            return withTestDiagnostic({
-              ok: Boolean(cur.updateAvailable),
-              supported: true,
-              applied: Boolean(cur.updateAvailable),
-              pluginId: pid,
-              version: cur.latestVersion || pluginVersions.get(pid) || null,
-              reason: cur.updateAvailable ? null : TEST_HOST_ERROR.ALREADY_UP_TO_DATE,
-            });
-          },
-        }
-      : {}),
   };
+  if (effectiveSurface === TEST_HOST_SURFACE.DESKTOP) {
+    Object.assign(hostBridge, {
+      getPluginUpdateStatus: (pid) => {
+        const curVer = pluginVersions.get(pid) || null;
+        const rec = pluginUpdatesStore.get(pid) || {};
+        const isOk = rec.ok !== false;
+        const reason = rec.reason || (isOk ? null : TEST_HOST_ERROR.UPDATE_CHECK_FAILED);
+        return Promise.resolve(
+          withTestDiagnostic({
+            ok: isOk,
+            supported: rec.supported !== false,
+            pluginId: pid,
+            currentVersion: rec.currentVersion || curVer,
+            latestVersion: rec.latestVersion || curVer,
+            updateAvailable: Boolean(rec.updateAvailable),
+            releaseTag: rec.releaseTag || null,
+            releaseUrl: rec.releaseUrl || null,
+            publishedAt: rec.publishedAt || null,
+            source: rec.source || null,
+            trustedSource: rec.trustedSource !== false,
+            reason,
+            checkedAt: rec.checkedAt || null,
+            pendingTrustApproval: Boolean(rec.pendingTrustApproval),
+            host: rec.host || {
+              currentVersion: hostVersion,
+              latestVersion: hostVersion,
+              updateAvailable: false,
+              restartRequired: false,
+              stagedVersion: null,
+            },
+          })
+        );
+      },
+      checkPluginUpdate: (pid) => hostBridge.getPluginUpdateStatus(pid),
+      requestPluginUpdate: async (pid) => {
+        if (typeof onPluginUpdateRequest === 'function') {
+          const res = await onPluginUpdateRequest(pid);
+          return withTestDiagnostic({ ok: true, supported: true, applied: false, pluginId: pid, ...(res || {}) });
+        }
+        const cur = pluginUpdatesStore.get(pid) || {};
+        return withTestDiagnostic({
+          ok: Boolean(cur.updateAvailable),
+          supported: true,
+          applied: Boolean(cur.updateAvailable),
+          pluginId: pid,
+          version: cur.latestVersion || pluginVersions.get(pid) || null,
+          reason: cur.updateAvailable ? null : TEST_HOST_ERROR.ALREADY_UP_TO_DATE,
+        });
+      },
+    });
+  }
 
   kernel.boot({
     docGenId: 1,
@@ -1044,25 +1037,25 @@ function createTestHost({
       (manifest.configBridge && manifest.configBridge.scopes) ||
       [];
     const scopeAccessMap = new Map();
-    const resolvedConfigScopes =
-      (effectiveSurface === TEST_HOST_SURFACE.DESKTOP || hasLiveRemoteBridge) && isTrusted
-        ? cbScopes.map((s) => {
-            if (!s || typeof s !== 'object') return s;
-            const access = s.access === TEST_HOST_ACCESS_MODES.READ_WRITE ? 'rw' : 'ro';
-            if (typeof s.scopeId === 'string' && s.scopeId) {
-              scopeAccessMap.set(s.scopeId, access);
-            }
-            const hostRec = typeof s.scopeId === 'string' ? scopeStore.get(s.scopeId) : null;
-            const hostActions = hostRec && Array.isArray(hostRec.actions) ? hostRec.actions : null;
-            const actions = Array.isArray(s.actions) ? s.actions : hostActions;
-            return {
-              ...s,
-              ...(hostRec && typeof hostRec.supportsRefresh === 'boolean' ? { supportsRefresh: hostRec.supportsRefresh } : {}),
-              ...(hostRec && typeof hostRec.supportsBackups === 'boolean' ? { supportsBackups: hostRec.supportsBackups } : {}),
-              ...(actions ? { actions } : {}),
-            };
-          })
-        : [];
+    let resolvedConfigScopes = [];
+    if ((effectiveSurface === TEST_HOST_SURFACE.DESKTOP || hasLiveRemoteBridge) && isTrusted) {
+      resolvedConfigScopes = cbScopes.map((s) => {
+        if (!s || typeof s !== 'object') return s;
+        const access = s.access === TEST_HOST_ACCESS_MODES.READ_WRITE ? 'rw' : 'ro';
+        if (typeof s.scopeId === 'string' && s.scopeId) {
+          scopeAccessMap.set(s.scopeId, access);
+        }
+        const hostRec = typeof s.scopeId === 'string' ? scopeStore.get(s.scopeId) : null;
+        const hostActions = hostRec && Array.isArray(hostRec.actions) ? hostRec.actions : null;
+        const actions = Array.isArray(s.actions) ? s.actions : hostActions;
+        return {
+          ...s,
+          ...(hostRec && typeof hostRec.supportsRefresh === 'boolean' ? { supportsRefresh: hostRec.supportsRefresh } : {}),
+          ...(hostRec && typeof hostRec.supportsBackups === 'boolean' ? { supportsBackups: hostRec.supportsBackups } : {}),
+          ...(actions ? { actions } : {}),
+        };
+      });
+    }
     pluginConfigScopeAccess.set(pluginId, scopeAccessMap);
     const pluginMeta = {
       pluginId,

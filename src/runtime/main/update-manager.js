@@ -564,7 +564,7 @@ function createUpdateManager({
       };
     }
 
-    const relMeta = verifyGitHubReleaseMetadata(res.data, policy, { channel: src.channel || UPDATE_CHANNELS.STABLE });
+    const relMeta = verifyGitHubReleaseMetadata(res.data, policy);
     if (!relMeta.ok) {
       return {
         ok: false,
@@ -696,7 +696,12 @@ function createUpdateManager({
         if (target === 'all' || target === 'plugins') {
           const manifestsById = readAllRegisteredManifests();
           const pluginSourcesMap = getPluginSources().plugins;
-          const targetIds = pluginId ? (manifestsById.has(pluginId) ? [pluginId] : []) : Array.from(manifestsById.keys());
+          let targetIds;
+          if (!pluginId) {
+            targetIds = Array.from(manifestsById.keys());
+          } else {
+            targetIds = manifestsById.has(pluginId) ? [pluginId] : [];
+          }
 
           if (!pluginId) {
             for (const existingId of Object.keys(stateCache.plugins)) {

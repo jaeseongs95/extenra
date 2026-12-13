@@ -13,7 +13,7 @@
 
 const path = require('node:path');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
-const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_ACTION_KINDS } = require('../../core/domain-enums');
+const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_ACTION_KINDS, freezeEnum } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../../runtime/shared/constants');
 const { createNodeFileSystemPort } = require('../node-fs-port');
 const { isPluginEnabledInConfig } = require('./config-reader');
@@ -80,7 +80,7 @@ function arraysEqualStrings(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-const SHIM_ACTION_KIND_CODES = Object.freeze({
+const SHIM_ACTION_KIND_CODES = freezeEnum({
   [CONFIG_ACTION_KINDS.STATE_MAP]: 's',
   [CONFIG_ACTION_KINDS.OAUTH_START]: 'a',
   [CONFIG_ACTION_KINDS.OAUTH_COMPLETE]: 'c',

@@ -103,7 +103,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     const pa = surfaceSpecs.get(a).priority;
     const pb = surfaceSpecs.get(b).priority;
     if (pb !== pa) return pb - pa;
-    return a < b ? -1 : a > b ? 1 : 0;
+    return a < b ? -1 : _Number(a > b);
   });
 
   // Compute default viewport safeInsets from the highest-priority declared surface if any
@@ -127,18 +127,18 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
 
   function getViewportSize() {
     const docEl = doc && doc.documentElement ? doc.documentElement : null;
-    const w =
-      win && _NumberIsFinite(_Number(win.innerWidth)) && _Number(win.innerWidth) > 0
-        ? _Number(win.innerWidth)
-        : docEl && _NumberIsFinite(_Number(docEl.clientWidth)) && _Number(docEl.clientWidth) > 0
-          ? _Number(docEl.clientWidth)
-          : 0;
-    const h =
-      win && _NumberIsFinite(_Number(win.innerHeight)) && _Number(win.innerHeight) > 0
-        ? _Number(win.innerHeight)
-        : docEl && _NumberIsFinite(_Number(docEl.clientHeight)) && _Number(docEl.clientHeight) > 0
-          ? _Number(docEl.clientHeight)
-          : 0;
+    let w = 0;
+    if (win && _NumberIsFinite(_Number(win.innerWidth)) && _Number(win.innerWidth) > 0) {
+      w = _Number(win.innerWidth);
+    } else if (docEl && _NumberIsFinite(_Number(docEl.clientWidth)) && _Number(docEl.clientWidth) > 0) {
+      w = _Number(docEl.clientWidth);
+    }
+    let h = 0;
+    if (win && _NumberIsFinite(_Number(win.innerHeight)) && _Number(win.innerHeight) > 0) {
+      h = _Number(win.innerHeight);
+    } else if (docEl && _NumberIsFinite(_Number(docEl.clientHeight)) && _Number(docEl.clientHeight) > 0) {
+      h = _Number(docEl.clientHeight);
+    }
     return { width: w, height: h };
   }
 

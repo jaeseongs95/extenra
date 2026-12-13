@@ -92,12 +92,12 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
   // Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events
   const isDomNode = typeof nodeOrEvent.nodeType === 'number';
   if (!isDomNode && typeof nodeOrEvent === 'object' && ('target' in nodeOrEvent || typeof nodeOrEvent.composedPath === 'function')) {
-    const pathNodes =
-      typeof nodeOrEvent.composedPath === 'function'
-        ? nodeOrEvent.composedPath()
-        : nodeOrEvent.target
-          ? [nodeOrEvent.target]
-          : [];
+    let pathNodes = [];
+    if (typeof nodeOrEvent.composedPath === 'function') {
+      pathNodes = nodeOrEvent.composedPath();
+    } else if (nodeOrEvent.target) {
+      pathNodes = [nodeOrEvent.target];
+    }
     const visited = new Set();
     for (let i = 0; i < pathNodes.length; i += 1) {
       const n = pathNodes[i];
@@ -134,12 +134,12 @@ function matchesDomSelector(el, sel, getAttr = null) {
     if (attrMatch[1] && String(el.tagName || '').toLowerCase() !== attrMatch[1].toLowerCase()) {
       return false;
     }
-    const val =
-      typeof getAttr === 'function'
-        ? getAttr(el, attrMatch[2])
-        : typeof el.getAttribute === 'function'
-          ? el.getAttribute(attrMatch[2])
-          : null;
+    let val = null;
+    if (typeof getAttr === 'function') {
+      val = getAttr(el, attrMatch[2]);
+    } else if (typeof el.getAttribute === 'function') {
+      val = el.getAttribute(attrMatch[2]);
+    }
     if (val === null || val === undefined) return false;
     if (attrMatch[3] === '$=') return String(val).endsWith(attrMatch[4]);
     return attrMatch[3] === undefined || val === attrMatch[4];

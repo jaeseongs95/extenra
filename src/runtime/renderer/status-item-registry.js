@@ -237,7 +237,8 @@ function createStatusItemRegistry(
       let j = i - 1;
       while (j >= 0) {
         const prev = sorted[j];
-        const cmp = prev.priority !== cur.priority ? prev.priority - cur.priority : prev.key < cur.key ? -1 : 1;
+        const keyCmp = prev.key < cur.key ? -1 : 1;
+        const cmp = prev.priority !== cur.priority ? prev.priority - cur.priority : keyCmp;
         if (cmp <= 0) break;
         defineSafeDataProp(sorted, j + 1, prev);
         j -= 1;

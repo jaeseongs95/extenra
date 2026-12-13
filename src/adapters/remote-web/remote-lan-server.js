@@ -254,12 +254,14 @@ function startRemoteLanServer({
     ? Math.max(MIN_TTL_SEC, Math.min(MAX_TTL_SEC, Math.floor(Number(ttlSec))))
     : DEFAULT_TTL_SEC;
 
-  const displayHost =
-    typeof advertiseHost === 'string' && advertiseHost.trim()
-      ? advertiseHost.trim()
-      : bindHost && bindHost !== '0.0.0.0' && bindHost !== '::'
-        ? bindHost
-        : pickLanIpv4Address();
+  let displayHost;
+  if (typeof advertiseHost === 'string' && advertiseHost.trim()) {
+    displayHost = advertiseHost.trim();
+  } else if (bindHost && bindHost !== '0.0.0.0' && bindHost !== '::') {
+    displayHost = bindHost;
+  } else {
+    displayHost = pickLanIpv4Address();
+  }
 
   const userscriptRoute = `/${effectiveToken}/${assets.userscript.fileName}`;
   const metaRoute = assets.meta ? `/${effectiveToken}/${assets.meta.fileName}` : null;

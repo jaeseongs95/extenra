@@ -136,10 +136,13 @@ function buildDeterministicTarGz(entries) {
     validated.push({ name: safeName, content: ent.content });
   }
   const chunks = [];
-  const sorted = validated.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const sorted = validated.toSorted((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
   for (let i = 0; i < sorted.length; i += 1) {
     const ent = sorted[i];
-    const data = ent.content ? (Buffer.isBuffer(ent.content) ? ent.content : Buffer.from(ent.content, 'utf8')) : Buffer.alloc(0);
+    let data = Buffer.alloc(0);
+    if (ent.content) {
+      data = Buffer.isBuffer(ent.content) ? ent.content : Buffer.from(ent.content, 'utf8');
+    }
     chunks.push(writeTarHeader({ name: ent.name, size: data.length, typeflag: '0' }));
     if (data.length > 0) {
       chunks.push(data);
@@ -331,7 +334,7 @@ function packRuntimeRelease({
     { name: hostOnlyMetaName, sha256: shaHostOnlyMeta },
     { name: hostOnlyUserscriptName, sha256: shaHostOnlyUser },
     { name: tarballName, sha256: shaTar },
-  ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  ].sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
 
   const checksumLines = assetShas.map((a) => `${a.sha256}  ${a.name}`).join('\n') + '\n';
   const checksumPath = path.join(resolvedOutDir, 'SHA256SUMS.txt');
