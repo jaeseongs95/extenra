@@ -169,7 +169,7 @@ test('asar-patcher actually rejects hardlinked ASAR files (nlink > 1) and ancest
 test('github-addon-installer lock rejects ancestor symlinks on acquire and verifies inode equality on release', () => {
   const tmp = makeTempDir('extenra-sync-lock-');
   try {
-    // 1. Ancestor symlink rejection on acquirePluginSyncLock (I-0374)
+    // 1. Ancestor symlink rejection on acquirePluginSyncLock
     const realDir = path.join(tmp, 'real-parent');
     fs.mkdirSync(realDir, { recursive: true });
     const symDir = path.join(tmp, 'sym-parent');
@@ -180,7 +180,7 @@ test('github-addon-installer lock rejects ancestor symlinks on acquire and verif
       'acquirePluginSyncLock must reject ancestor symlink directories'
     );
 
-    // 2. Real inode verification on releasePluginSyncLock (I-0357 mutation killer for inoMatches)
+    // 2. Real inode verification on releasePluginSyncLock (mutation killer for inoMatches)
     const handle = acquirePluginSyncLock(realDir, 'demo-plugin');
     assert.ok(handle && handle.lockPath && typeof handle.ownIno === 'number');
     const origPayload = fs.readFileSync(handle.lockPath, 'utf8');
@@ -188,8 +188,8 @@ test('github-addon-installer lock rejects ancestor symlinks on acquire and verif
     const replacementPath = path.join(realDir, '.replacement.lock');
     fs.writeFileSync(replacementPath, origPayload, 'utf8');
     fs.renameSync(replacementPath, handle.lockPath);
-    const replacedIno = fs.lstatSync(handle.lockPath).ino;
-    assert.notEqual(replacedIno, handle.ownIno, 'Replacement file must have a distinct inode');
+    const replacedInoExact = fs.lstatSync(handle.lockPath, { bigint: true }).ino;
+    assert.notEqual(replacedInoExact, handle.ownInoExact, 'Replacement file must have a distinct 64-bit inode');
 
     // releasePluginSyncLock MUST NOT unlink the replaced file with a different inode
     releasePluginSyncLock(handle);
@@ -220,14 +220,14 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
     Object.prototype.maxBytes = 1024 * 1024;
     Object.prototype.revision = 777;
 
-    // 1. I-0373: style-manager injectStyle rejects global CSS for untrusted plugin
+    // 1. style-manager injectStyle rejects global CSS for untrusted plugin
     const styleMgr = createStyleManager({ document: { head: { appendChild() {}, removeChild() {} }, createElement: () => ({ setAttribute() {}, style: {} }) } });
     assert.throws(
       () => styleMgr.injectStyle({ pluginId: 'untrusted-css' }, 's1', 'body { background: red; }', { scope: 'global' }),
       /ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN/
     );
 
-    // 2. I-0365: kernel createPluginHandle blocks trustLevel/settings/config + supportsBackups/actions pollution
+    // 2. kernel createPluginHandle blocks trustLevel/settings/config + supportsBackups/actions pollution
     kernel = createRendererKernel({ surface: 'desktop' });
     kernel.boot();
     const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' });
@@ -246,7 +246,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
     assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'supportsBackups'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'actions'), false);
 
-    // 3. I-0354: remote-host-bridge bindSettingsPlugin ignores polluted maxBytes and revision
+    // 3. remote-host-bridge bindSettingsPlugin ignores polluted maxBytes and revision
     bridge = createRemoteHostBridge({
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
     });

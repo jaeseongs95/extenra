@@ -1372,9 +1372,36 @@ test('toast-manager & status-item-registry expose dispose(), clean dialogs/fallb
     assert.ok(ratio >= 4.5, `Expected WCAG AA >= 4.5:1 for ${label} (${fg} on ${bg}), got ${ratio.toFixed(2)}`);
   }
 
-  // domain-enums has no dead legacy enum bags
-  assert.equal('RECONCILE_STATUSES' in domainEnums, false);
-  assert.equal('REMOTE_ADDON_STATUSES' in domainEnums, false);
+  // Every exported enum bag in domain-enums is null-prototype, frozen, and actively imported by production code
+  const prodRootDirs = [
+    path.join(REPO_ROOT, 'src'),
+    path.join(REPO_ROOT, 'packages', 'sdk', 'src'),
+    path.join(REPO_ROOT, 'packages', 'sdk', 'bin'),
+    path.join(REPO_ROOT, 'scripts'),
+    path.join(REPO_ROOT, 'bin'),
+  ];
+  const prodSources = [];
+  const collectJs = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name !== 'dist' && ent.name !== 'node_modules') collectJs(full);
+      } else if (/\.(c|m)?js$/.test(ent.name) && full !== path.join(REPO_ROOT, 'src', 'core', 'domain-enums.js')) {
+        prodSources.push(fs.readFileSync(full, 'utf8'));
+      }
+    }
+  };
+  for (const d of prodRootDirs) collectJs(d);
+  for (const [name, val] of Object.entries(domainEnums)) {
+    if (typeof val === 'function') continue;
+    assert.equal(Object.getPrototypeOf(val), null, `${name} must use null prototype`);
+    assert.equal(Object.isFrozen(val), true, `${name} must be frozen`);
+    assert.ok(
+      prodSources.some((src) => src.includes(name)),
+      `${name} must be actively referenced in production code (no dead enum bags)`
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------

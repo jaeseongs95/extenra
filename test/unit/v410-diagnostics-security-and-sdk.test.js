@@ -926,7 +926,8 @@ test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-add
     assert.ok(drifted.extra.includes('unexpected-extra.cjs'));
     const missingDir = checkSdkDist(path.join(sdkTmp, 'does-not-exist'));
     assert.equal(missingDir.ok, false);
-    assert.equal(missingDir.missing.length, 7);
+    assert.equal(missingDir.missing.length, 8);
+    assert.ok(missingDir.missing.includes('domain-enums.cjs'));
   } finally {
     rmSafe(sdkTmp);
   }
