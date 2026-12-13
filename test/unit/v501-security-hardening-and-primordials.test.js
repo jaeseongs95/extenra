@@ -43,6 +43,7 @@ const {
   createHeaderLocaleSwitch,
 } = require('../../src/runtime/renderer/ui-schema-renderer');
 const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
+const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 
@@ -153,6 +154,14 @@ test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 bui
     ['Wide >64 node object merge overflow', `let wide = {}; wide = { a0:{v:0},a1:{v:1},a2:{v:2},a3:{v:3},a4:{v:4},a5:{v:5},a6:{v:6},a7:{v:7},a8:{v:8},a9:{v:9},b0:{v:0},b1:{v:1},b2:{v:2},b3:{v:3},b4:{v:4},b5:{v:5},b6:{v:6},b7:{v:7},b8:{v:8},b9:{v:9},c0:{v:0},c1:{v:1},c2:{v:2},c3:{v:3},c4:{v:4},c5:{v:5},c6:{v:6},c7:{v:7},c8:{v:8},c9:{v:9},d0:{v:0},d1:{v:1},d2:{v:2},d3:{v:3},d4:{v:4},d5:{v:5},d6:{v:6},d7:{v:7},d8:{v:8},d9:{v:9} }; wide = { ...wide, e0:{v:0},e1:{v:1},e2:{v:2},e3:{v:3},e4:{v:4},e5:{v:5},e6:{v:6},e7:{v:7},e8:{v:8},e9:{v:9},f0:{v:0},f1:{v:1},f2:{v:2},f3:{v:3},f4:{v:4},f5:{v:5},f6:{v:6},f7:{v:7},f8:{v:8},f9:{v:9},g0:{v:0},g1:{v:1},g2:{v:2},g3:{v:3},g4:{v:4},g5:{v:5},g6:{v:6},g7:{v:7} }; document.body[wide.g7] = 'x';`],
     ['Template dynamic javascript prefix', `const u = \`javascript:\${dyn()}\`; location.href = u;`],
     ['Join dynamic javascript prefix', `const u2 = ['javascript:', dyn()].join(''); location.href = u2;`],
+    ['Array overflow index >=48 nested property mutation', `const a = []; a[60] = {}; a[60].k = 'innerHTML'; document.body[a[60].k] = 'x';`],
+    ['Statement budget >128 overflow fails closed', `function big() { let x = 0; ${Array.from({ length: 132 }, (_, i) => `x = ${i};`).join(' ')} return 'safe'; } document.body[big()] = 'x';`],
+    ['Active call chain >=6 overflow fails closed', `function f7() { return 'innerHTML'; } function f6() { return f7(); } function f5() { return f6(); } function f4() { return f5(); } function f3() { return f4(); } function f2() { return f3(); } function f1() { return f2(); } document.body[f1()] = 'x';`],
+    ['Generator expression for-loop init yield', `function* g() { let i; for (i = yield 'innerHTML'; false; i++) {} } document.body[[...g()][0]] = 'x';`],
+    ['Switch, labeled, try/finally, and async throw return paths', `async function f(c) { lbl: { try { switch (c) { case 1: throw 'innerHTML'; default: break lbl; } } finally { const z = 1; } } } f(1).catch((k) => { document.body[k] = 'x'; });`],
+    ['Array toSpliced and with transforms', `const a = ['safe', 'x'].with(1, 'innerHTML').toSpliced(0, 1); document.body[a[0]] = 'x';`],
+    ['Function body += compound assignment', `function f() { let k = 'inner'; k += 'HTML'; return k; } document.body[f()] = 'x';`],
+    ['Object.defineProperties descriptor getter sink', `const o = {}; Object.defineProperties(o, { k: { get() { return 'innerHTML'; } } }); document.body[o.k] = 'x';`],
   ];
 
   for (const [label, code] of blockedVectors) {
@@ -1282,6 +1291,7 @@ test('SDK createTestHost enforces remote-web port mutation/disconnect boundaries
     assert.equal(setQuota.ok, false);
     assert.equal(setQuota.reason, 'ERR_SECRETS_QUOTA_EXCEEDED');
     assert.equal(await ctxSecNet.secrets.has('k1'), true);
+    assert.equal(ctxSecNet.secrets.get, undefined);
     assert.deepEqual(Array.from(await ctxSecNet.secrets.keys()), ['k1']);
     assert.equal(await ctxSecNet.secrets.delete('k1'), true);
     const noNetRes = await ctxSecNet.net.fetch('https://example.com/test', {
@@ -1352,6 +1362,11 @@ test('SDK createTestHost enforces remote-web port mutation/disconnect boundaries
     assert.equal((await ctxCb.env.openExternal('https://example.com/docs')).ok, true);
     assert.equal(extOpened, 'https://example.com/docs');
     assert.equal(bridgeDialogOpened, false);
+    assert.equal(Array.isArray(cbHost.getStatusItems()), true);
+    const ac = new AbortController();
+    ac.abort();
+    const abortedFetch = await ctxCb.net.fetch('https://example.com/aborted', { signal: ac.signal });
+    assert.equal(abortedFetch.ok, false);
     cbHost.disposePlugin('com.example.cbhost');
     cfgHost.disposePlugin('com.example.cfg');
   } finally {
@@ -1489,8 +1504,16 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
     });
     assert.equal(fallbackCheck.ok, true);
 
-    // 7. Source hardlink, ADS/colon paths, dev/build CLI modes, and subprocess exit code
+    // 7. Source hardlink, ADS/colon paths, init/check/dev/build CLI modes, ESM AST fallback, and subprocess exit code
     assert.equal(agAddonCli.isUnsafeSdkPath('foo:ads'), true);
+    const initCliRes = agAddonCli.runSdkCli(['init', path.join(tmpDir, 'cli-init-ok'), 'cli-addon']);
+    assert.equal(initCliRes.ok, true);
+    const checkCliRes = agAddonCli.runSdkCli(['check', '--manifest', 'meta/addon-manifest.json', projDir]);
+    assert.equal(checkCliRes.ok, true);
+    const dirAsFileCheck = agAddonCli.resolveContainedRelativePath(projDir, 'src', { mustExist: true, label: 'renderer' });
+    assert.equal(dirAsFileCheck.ok, false);
+    const esmAstRes = agAddonCli.scanUnsafeSinksAst('export const x = 1; document.body.innerHTML = x;');
+    assert.equal(esmAstRes.ok, false);
     const devRes = agAddonCli.runSdkCli(['dev', '--manifest', 'meta/addon-manifest.json', projDir]);
     assert.equal(devRes.ok, true);
     assert.equal(devRes.watchReady, true);
@@ -1515,5 +1538,90 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
     assert.equal(badExt.reason, 'ERR_INVALID_MANIFEST_PATH');
   } finally {
     rmSafe(tmpDir);
+  }
+});
+
+test('net-fetch-broker isolates throwing lease headers, DNS-phase aborts, and redirect-phase timeouts', async () => {
+  const http = require('node:http');
+  const EventEmitter = require('node:events');
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/slow') {
+      const t = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('late');
+        }
+      }, 1200);
+      res.on('close', () => clearTimeout(t));
+      return;
+    }
+    if (req.url === '/redir') {
+      res.writeHead(302, { Location: '/slow' });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain', 'Set-Cookie': 'sid=secret' });
+    res.end('ok');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    const broker = createNetFetchBroker({
+      namedLoopbackTargets: { svc: port },
+      resolveNamedLoopbackTargets() {
+        throw new Error('MAP_BOOM');
+      },
+      resolveLoopbackLeaseHeaders() {
+        throw new Error('LEASE_BOOM');
+      },
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      httpsModule: {
+        request(_opts, _cb) {
+          const req = new EventEmitter();
+          req.destroy = () => {};
+          req.end = () => {};
+          return req;
+        },
+      },
+    });
+    const binding = {
+      pluginId: 'com.example.netedge',
+      trustLevel: 'trusted',
+      allowLoopback: true,
+      localLoopback: ['svc'],
+      httpsHosts: ['example.com'],
+    };
+
+    // 1. Throwing resolveLoopbackLeaseHeaders falls back cleanly without breaking request
+    const res1 = await broker.fetchForPlugin(binding, `http://127.0.0.1:${port}/ok`, { method: 'GET' });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.bodyText, 'ok');
+    assert.equal(res1.headers['set-cookie'], undefined);
+
+    // 2. Abort during DNS lookup (signal aborted before lookup resolves) fails cleanly with ERR_NET_ABORTED
+    let releaseDns = null;
+    const dnsBroker = createNetFetchBroker({
+      lookupFn: () =>
+        new Promise((resolve) => {
+          releaseDns = () => resolve([{ address: '93.184.216.34', family: 4 }]);
+        }),
+    });
+    const pAbort = dnsBroker.fetchForPlugin(binding, 'https://example.com/a', { requestId: 'req-dns-abort', timeoutMs: 5000 });
+    await new Promise((r) => setTimeout(r, 15));
+    dnsBroker.abortRequest('req-dns-abort');
+    if (releaseDns) releaseDns();
+    const resDnsAbort = await pAbort;
+    assert.equal(resDnsAbort.ok, false);
+    assert.equal(resDnsAbort.reason, 'ERR_NET_ABORTED');
+
+    // 3. Loopback redirect is forbidden and slow loopback hop times out cleanly with ERR_NET_TIMEOUT
+    const resRedir = await broker.fetchForPlugin(binding, `http://127.0.0.1:${port}/redir`, { timeoutMs: 200 });
+    assert.equal(resRedir.ok, false);
+    assert.equal(resRedir.reason, 'ERR_NET_LOOPBACK_REDIRECT_FORBIDDEN');
+    const resTimeout = await broker.fetchForPlugin(binding, `http://127.0.0.1:${port}/slow`, { timeoutMs: 300 });
+    assert.equal(resTimeout.ok, false);
+    assert.equal(resTimeout.reason, 'ERR_NET_TIMEOUT');
+  } finally {
+    await new Promise((r) => srv.close(r));
   }
 });
