@@ -36,7 +36,7 @@ const {
  * @property {string} displayName
  * @property {string} version
  * @property {number} loadOrder
- * @property {'restricted' | 'trusted'} trustLevel
+ * @property {'restricted' | 'trusted'} [trustLevel]
  * @property {string[]} capabilities
  * @property {Record<string, unknown>} entry
  * @property {NormalizedUiSlot[]} uiSlots

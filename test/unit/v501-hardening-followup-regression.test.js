@@ -682,16 +682,27 @@ test('js-sink-analyzer blocks WeakMap alias/fn-key, setPrototypeOf return, __pro
   }
 });
 
-test('ASAR_STATUSES uses null-prototype freezeEnum and update-survival-port / build-remote reuse domain enums', () => {
-  const { ASAR_STATUSES, TRUST_LEVELS } = require('../../src/core/domain-enums');
+test('ASAR_STATUSES lives in Electron adapter boundary and Core domain-enums stays format- and vendor-neutral', () => {
+  const domainEnums = require('../../src/core/domain-enums');
+  const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('../../src/adapters/electron/asar-enums');
+  const { ANTIGRAVITY_ANCHOR_KEYS } = require('../../src/profiles/antigravity');
   const { TRANSIENT_LOCK_REASONS, evaluateReconcileEligibility } = require('../../src/core/update-survival-port');
   const { TRUST_LEVEL } = require('../../scripts/build-remote');
+  const manifestV3Schema = require('../../schemas/addon-manifest.v3.schema.json');
 
+  assert.equal(Object.hasOwn(domainEnums, 'ASAR_STATUSES'), false);
+  assert.equal(Object.hasOwn(domainEnums, 'ANCHOR_KEYS'), false);
   assert.equal(Object.getPrototypeOf(ASAR_STATUSES), null);
   assert.equal(Object.isFrozen(ASAR_STATUSES), true);
+  assert.equal(Object.getPrototypeOf(RECONCILE_ACTIONS), null);
+  assert.equal(Object.getPrototypeOf(ANTIGRAVITY_ANCHOR_KEYS), null);
   assert.equal(TRANSIENT_LOCK_REASONS.has(ASAR_STATUSES.ERR_TARGET_LOCKED_APP_RUNNING), true);
   const elig = evaluateReconcileEligibility({ diag: { status: ASAR_STATUSES.NO_ASAR }, state: {}, platform: 'win32' });
   assert.equal(elig.eligible, false);
-  assert.equal(elig.reason, ASAR_STATUSES.NO_ASAR);
-  assert.equal(TRUST_LEVEL, TRUST_LEVELS);
+  assert.equal(elig.reason, domainEnums.RECONCILE_STATUSES.NO_TARGET);
+  assert.equal(TRUST_LEVEL, domainEnums.TRUST_LEVELS);
+
+  const schemaSlots = manifestV3Schema.properties.uiSlots.items.properties.slot.enum.slice().sort();
+  const enumSlots = Object.values(domainEnums.SLOT_KINDS).slice().sort();
+  assert.deepEqual(enumSlots, schemaSlots);
 });

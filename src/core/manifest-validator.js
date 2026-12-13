@@ -319,6 +319,337 @@ function resolveConfinedScriptPath(
   }
 }
 
+function resolveEffectiveHostSurface(hostSurface, hostProfileId) {
+  if (typeof hostSurface === 'string' && hostSurface.trim()) {
+    return hostSurface.trim();
+  }
+  if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-remote-web')) {
+    return HOST_SURFACES.REMOTE_WEB;
+  }
+  if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-desktop')) {
+    return HOST_SURFACES.DESKTOP;
+  }
+  return null;
+}
+
+function validateHostProfileCompatibility(compat, hostProfileId, compatibleHostProfiles) {
+  if (!hostProfileId) return null;
+  if (Array.isArray(compat.excludeHostProfiles) && compat.excludeHostProfiles.includes(hostProfileId)) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.INCOMPATIBLE_HOST_PROFILE,
+      errors: [`Host profile "${hostProfileId}" is excluded by compatibility.excludeHostProfiles`],
+    };
+  }
+  if (Array.isArray(compat.hostProfiles) && compat.hostProfiles.length > 0) {
+    if (!compat.hostProfiles.includes(hostProfileId)) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.INCOMPATIBLE_HOST_PROFILE,
+        errors: [`Requires hostProfile in [${compat.hostProfiles.join(', ')}], current is "${hostProfileId}"`],
+      };
+    }
+    return null;
+  }
+  if (compat.hostProfile && compat.hostProfile !== hostProfileId) {
+    const acceptedCompat =
+      Array.isArray(compatibleHostProfiles) && compatibleHostProfiles.includes(compat.hostProfile);
+    if (!acceptedCompat) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.INCOMPATIBLE_HOST_PROFILE,
+        errors: [`Requires hostProfile "${compat.hostProfile}", current is "${hostProfileId}"`],
+      };
+    }
+  }
+  return null;
+}
+
+function validateMinHostVersionCompatibility(minHostVersion, hostVersion) {
+  if (!minHostVersion) return null;
+  if (!parseSemver(minHostVersion)) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: [`Invalid SemVer 2.0.0 minHostVersion: ${minHostVersion}`],
+    };
+  }
+  if (hostVersion !== undefined) {
+    const cmp = compareSemver(hostVersion, minHostVersion);
+    if (cmp === null || cmp < 0) {
+      return {
+        ok: false,
+        reason: 'ERR_INCOMPATIBLE_HOST_VERSION',
+        errors: [`Requires hostVersion >= ${minHostVersion}, current is ${hostVersion}`],
+      };
+    }
+  }
+  return null;
+}
+
+function validateCompatibilityBlock(compat, { hostSurface, hostProfileId, compatibleHostProfiles, hostVersion }) {
+  if (!compat) return null;
+  const effectiveHostSurface = resolveEffectiveHostSurface(hostSurface, hostProfileId);
+  if (
+    effectiveHostSurface &&
+    Array.isArray(compat.surfaces) &&
+    compat.surfaces.length > 0 &&
+    !compat.surfaces.includes(effectiveHostSurface)
+  ) {
+    return {
+      ok: false,
+      reason: 'ERR_INCOMPATIBLE_HOST_SURFACE',
+      errors: [`Requires host surface in [${compat.surfaces.join(', ')}], current is "${effectiveHostSurface}"`],
+    };
+  }
+  return (
+    validateHostProfileCompatibility(compat, hostProfileId, compatibleHostProfiles) ||
+    validateMinHostVersionCompatibility(compat.minHostVersion, hostVersion)
+  );
+}
+
+function filterSupportedCapabilities(caps, supportedCapabilities) {
+  const skippedCapabilities = [];
+  if (!Array.isArray(supportedCapabilities) || supportedCapabilities.length === 0) {
+    return { ok: true, skippedCapabilities };
+  }
+  const supportedSet = new Set(supportedCapabilities);
+  let supportedCount = 0;
+  for (const c of caps) {
+    if (supportedSet.has(c)) supportedCount += 1;
+    else skippedCapabilities.push(c);
+  }
+  if (supportedCount === 0) {
+    return {
+      ok: false,
+      reason: 'ERR_UNSUPPORTED_HOST_CAPABILITY',
+      errors: [
+        `None of declared capabilities [${Array.from(caps).join(', ')}] are supported by host [${supportedCapabilities.join(', ')}]`,
+      ],
+    };
+  }
+  return { ok: true, skippedCapabilities };
+}
+
+function validateCapabilitiesAndEntries(manifest, supportedCapabilities) {
+  const caps = new Set(manifest.capabilities || []);
+  const supportRes = filterSupportedCapabilities(caps, supportedCapabilities);
+  if (!supportRes.ok) return supportRes;
+  const entry = manifest.entry || {};
+  const checks = [
+    [caps.has(CAPABILITIES.RENDERER) && !entry.rendererScript, 'ERR_MISSING_RENDERER_ENTRY', 'Capability "renderer" requires entry.rendererScript'],
+    [caps.has(CAPABILITIES.MAIN_HOOK) && !entry.mainHookScript, 'ERR_MISSING_MAIN_HOOK_ENTRY', 'Capability "mainHook" requires entry.mainHookScript'],
+    [!caps.has(CAPABILITIES.RENDERER) && Boolean(entry.rendererScript), 'ERR_UNDECLARED_RENDERER_CAPABILITY', 'entry.rendererScript declared without "renderer" capability'],
+    [!caps.has(CAPABILITIES.MAIN_HOOK) && Boolean(entry.mainHookScript), 'ERR_UNDECLARED_MAIN_HOOK_CAPABILITY', 'entry.mainHookScript declared without "mainHook" capability'],
+  ];
+  for (const [failed, reason, message] of checks) {
+    if (failed) return { ok: false, reason, errors: [message] };
+  }
+  return { ok: true, caps, skippedCapabilities: supportRes.skippedCapabilities, entry };
+}
+
+function validateDocumentTransformSlot(slotDef, manifest) {
+  if (slotDef.shadow === true) {
+    return {
+      ok: false,
+      reason: 'ERR_DOCUMENT_TRANSFORM_CANNOT_USE_SHADOW',
+      errors: ['document-transform slot cannot set shadow: true'],
+    };
+  }
+  if (slotDef.scope !== SLOT_SCOPES.NATIVE_HOST_ONLY) {
+    return {
+      ok: false,
+      reason: 'ERR_DOCUMENT_TRANSFORM_SCOPE_REQUIRED',
+      errors: ['document-transform slot MUST explicitly set scope: "native-host-only"'],
+    };
+  }
+  if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE,
+      errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
+    };
+  }
+  return null;
+}
+
+function validateUiSlotsAndDomTransform(manifest, perms) {
+  const uiSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
+  const seenSlotIds = new Set();
+  let hasDocumentTransformSlot = false;
+  for (const s of uiSlots) {
+    if (seenSlotIds.has(s.slotId)) {
+      return {
+        ok: false,
+        reason: 'ERR_DUPLICATE_SLOT_ID_IN_MANIFEST',
+        errors: [`Duplicate slotId "${s.slotId}" within the same manifest`],
+      };
+    }
+    seenSlotIds.add(s.slotId);
+    if (s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) {
+      hasDocumentTransformSlot = true;
+      const dtErr = validateDocumentTransformSlot(s, manifest);
+      if (dtErr) return dtErr;
+    }
+  }
+  if (perms && perms.dom && perms.dom.documentTransform === true) {
+    hasDocumentTransformSlot = true;
+    if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE,
+        errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
+      };
+    }
+  }
+  return { ok: true, hasDocumentTransformSlot };
+}
+
+function validateSettingsBridgeDecl(settingsBridge) {
+  if (!settingsBridge || typeof settingsBridge !== 'object') return null;
+  if (isReservedSettingsFileName(settingsBridge.fileName)) {
+    return {
+      ok: false,
+      reason: 'ERR_RESERVED_SETTINGS_BRIDGE_FILE',
+      errors: [`settingsBridge.fileName "${String(settingsBridge.fileName || '')}" is reserved or invalid`],
+    };
+  }
+  if (
+    Object.hasOwn(settingsBridge, 'rejectSecrets') &&
+    settingsBridge.rejectSecrets !== undefined &&
+    typeof settingsBridge.rejectSecrets !== 'boolean'
+  ) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: ['settingsBridge.rejectSecrets must be a boolean'],
+    };
+  }
+  return null;
+}
+
+function validateConfigBridgeDecl(manifest) {
+  const permsConfig =
+    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
+  const configBridgeSource = manifest.configBridge || permsConfig;
+  if (!configBridgeSource || typeof configBridgeSource !== 'object' || !Array.isArray(configBridgeSource.scopes)) {
+    return null;
+  }
+  const seenScopes = new Set();
+  for (const sc of configBridgeSource.scopes) {
+    if (!sc || typeof sc.scopeId !== 'string') continue;
+    if (seenScopes.has(sc.scopeId)) {
+      return {
+        ok: false,
+        reason: 'ERR_DUPLICATE_CONFIG_SCOPE_IN_MANIFEST',
+        errors: [`Duplicate configBridge scopeId "${sc.scopeId}" within the same manifest`],
+      };
+    }
+    seenScopes.add(sc.scopeId);
+  }
+  return null;
+}
+
+function validateBridgeDeclarations(manifest) {
+  return validateSettingsBridgeDecl(manifest.settingsBridge) || validateConfigBridgeDecl(manifest);
+}
+
+function validateRestrictedTrustPolicy(caps, hasDocumentTransformSlot, reqs) {
+  const forbiddenChecks = [
+    [caps.has(CAPABILITIES.MAIN_HOOK), 'ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN', 'Restricted plugins cannot declare "mainHook" capability; requires trustLevel: "trusted" and host trust approval'],
+    [hasDocumentTransformSlot, 'ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN', 'Restricted plugins cannot declare "document-transform" slot; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasSettingsBridge, 'ERR_RESTRICTED_SETTINGS_BRIDGE_FORBIDDEN', 'Restricted plugins cannot declare "settingsBridge"; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasConfigBridge, 'ERR_RESTRICTED_CONFIG_BRIDGE_FORBIDDEN', 'Restricted plugins cannot declare "configBridge"; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasLocalLoopback, CORE_ERROR_CODES.RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN, 'Restricted plugins cannot declare "permissions.net.localLoopback"; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasHostServiceProvide, 'ERR_RESTRICTED_HOST_SERVICE_FORBIDDEN', 'Restricted plugins cannot provide well-known "host.*" services; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasSecrets, CORE_ERROR_CODES.RESTRICTED_SECRETS_FORBIDDEN, 'Restricted plugins cannot declare "permissions.secrets"; requires trustLevel: "trusted" and host trust approval'],
+  ];
+  for (const [violated, reason, msg] of forbiddenChecks) {
+    if (violated) return { ok: false, reason, errors: [msg] };
+  }
+  return null;
+}
+
+function validateManifestPermissions(manifest, perms, effectiveTrustLevel, forbiddenNetHosts) {
+  if (!perms) return null;
+  if (perms.net) {
+    const netCheck = validateNetPermissions(perms.net, {
+      trustLevel: effectiveTrustLevel,
+      forbiddenHosts: Array.isArray(forbiddenNetHosts) ? forbiddenNetHosts : [],
+    });
+    if (!netCheck.ok) return { ok: false, reason: netCheck.reason, errors: netCheck.errors || [netCheck.reason] };
+  }
+  if (perms.secrets) {
+    const secretsCheck = validateSecretsPermissions(perms.secrets, { trustLevel: effectiveTrustLevel });
+    if (!secretsCheck.ok) {
+      return { ok: false, reason: secretsCheck.reason, errors: secretsCheck.errors || [secretsCheck.reason] };
+    }
+  }
+  if (perms.services) {
+    const svcCheck = validateServicePermissions(manifest.pluginId, perms.services);
+    if (!svcCheck.ok) return { ok: false, reason: svcCheck.reason, errors: svcCheck.errors || [svcCheck.reason] };
+  }
+  return null;
+}
+
+function computePluginDirectory(pluginId, pluginsRootDir, activeFsPort) {
+  if (activeFsPort) {
+    return pluginsRootDir ? activeFsPort.join(pluginsRootDir, pluginId) : activeFsPort.join('plugins', pluginId);
+  }
+  return pluginsRootDir ? `${stripTrailingPathSeparators(pluginsRootDir)}/${pluginId}` : `plugins/${pluginId}`;
+}
+
+function resolveManifestEntryPaths(manifest, entry, skippedCapabilities, { pluginsRootDir, checkFilesExist, activeFsPort }) {
+  const resolvedEntries = { rendererScript: null, mainHookScript: null };
+  const pluginDir = computePluginDirectory(manifest.pluginId, pluginsRootDir, activeFsPort);
+  const resolveOpts = {
+    pluginsRootDir,
+    checkExists: Boolean(checkFilesExist && pluginsRootDir),
+    fsPort: activeFsPort,
+  };
+  const pairs = [
+    ['rendererScript', CAPABILITIES.RENDERER],
+    ['mainHookScript', CAPABILITIES.MAIN_HOOK],
+  ];
+  for (const [field, cap] of pairs) {
+    if (entry[field] && !skippedCapabilities.includes(cap)) {
+      const res = resolveConfinedScriptPath(entry[field], pluginDir, resolveOpts);
+      if (!res.ok) return { ok: false, reason: res.reason, errors: [`${field}: ${res.reason}`] };
+      resolvedEntries[field] = res.resolvedPath;
+    }
+  }
+  return { ok: true, resolvedEntries };
+}
+
+function validateManifestEnvelope(manifest, validateV3) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { ok: false, reason: 'INVALID_MANIFEST_OBJECT', errors: ['Manifest must be a JSON object'] };
+  }
+  if (manifest.schemaVersion !== 3) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: [`/schemaVersion must be 3 (got ${String(manifest.schemaVersion)})`],
+    };
+  }
+  if (!validateV3(manifest)) {
+    const errors = (validateV3.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
+    return { ok: false, reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID, errors };
+  }
+  const idCheck = validatePluginId(manifest.pluginId);
+  if (!idCheck.ok) {
+    return { ok: false, reason: idCheck.reason, errors: [`Invalid or forbidden pluginId: ${manifest.pluginId}`] };
+  }
+  if (manifest.version !== undefined && !parseSemver(manifest.version)) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: [`Invalid SemVer 2.0.0 version: ${String(manifest.version)}`],
+    };
+  }
+  return null;
+}
+
 /**
  * Creates a reusable addon manifest validator bound to optional schema validators and a {@link import('./fs-port').FileSystemPort}.
  *
@@ -343,376 +674,50 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       fsPort: callFsPort = null,
     } = {}
   ) {
-    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-      return { ok: false, reason: 'INVALID_MANIFEST_OBJECT', errors: ['Manifest must be a JSON object'] };
-    }
+    const envErr = validateManifestEnvelope(manifest, validateV3);
+    if (envErr) return envErr;
 
-    const schemaVer = manifest.schemaVersion;
-    if (schemaVer !== 3) {
-      return {
-        ok: false,
-        reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
-        errors: [`/schemaVersion must be 3 (got ${String(schemaVer)})`],
-      };
-    }
+    const compatErr = validateCompatibilityBlock(manifest.compatibility, {
+      hostSurface,
+      hostProfileId,
+      compatibleHostProfiles,
+      hostVersion,
+    });
+    if (compatErr) return compatErr;
 
-    const schemaOk = validateV3(manifest);
-    if (!schemaOk) {
-      const errors = (validateV3.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
-      return { ok: false, reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID, errors };
-    }
-
-    const idCheck = validatePluginId(manifest.pluginId);
-    if (!idCheck.ok) {
-      return { ok: false, reason: idCheck.reason, errors: [`Invalid or forbidden pluginId: ${manifest.pluginId}`] };
-    }
-
-    if (manifest.version !== undefined && !parseSemver(manifest.version)) {
-      return {
-        ok: false,
-        reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
-        errors: [`Invalid SemVer 2.0.0 version: ${String(manifest.version)}`],
-      };
-    }
-
-    if (manifest.compatibility) {
-      const compat = manifest.compatibility;
-      let effectiveHostSurface = null;
-      if (typeof hostSurface === 'string' && hostSurface.trim()) {
-        effectiveHostSurface = hostSurface.trim();
-      } else if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-remote-web')) {
-        effectiveHostSurface = HOST_SURFACES.REMOTE_WEB;
-      } else if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-desktop')) {
-        effectiveHostSurface = HOST_SURFACES.DESKTOP;
-      }
-      if (
-        effectiveHostSurface &&
-        Array.isArray(compat.surfaces) &&
-        compat.surfaces.length > 0 &&
-        !compat.surfaces.includes(effectiveHostSurface)
-      ) {
-        return {
-          ok: false,
-          reason: 'ERR_INCOMPATIBLE_HOST_SURFACE',
-          errors: [`Requires host surface in [${compat.surfaces.join(', ')}], current is "${effectiveHostSurface}"`],
-        };
-      }
-      if (hostProfileId) {
-        if (Array.isArray(compat.excludeHostProfiles) && compat.excludeHostProfiles.includes(hostProfileId)) {
-          return {
-            ok: false,
-            reason: 'ERR_INCOMPATIBLE_HOST_PROFILE',
-            errors: [`Host profile "${hostProfileId}" is excluded by compatibility.excludeHostProfiles`],
-          };
-        }
-        if (Array.isArray(compat.hostProfiles) && compat.hostProfiles.length > 0) {
-          if (!compat.hostProfiles.includes(hostProfileId)) {
-            return {
-              ok: false,
-              reason: 'ERR_INCOMPATIBLE_HOST_PROFILE',
-              errors: [`Requires hostProfile in [${compat.hostProfiles.join(', ')}], current is "${hostProfileId}"`],
-            };
-          }
-        } else if (compat.hostProfile && compat.hostProfile !== hostProfileId) {
-          const acceptedCompat =
-            Array.isArray(compatibleHostProfiles) && compatibleHostProfiles.includes(compat.hostProfile);
-          if (!acceptedCompat) {
-            return {
-              ok: false,
-              reason: 'ERR_INCOMPATIBLE_HOST_PROFILE',
-              errors: [`Requires hostProfile "${compat.hostProfile}", current is "${hostProfileId}"`],
-            };
-          }
-        }
-      }
-      if (compat.minHostVersion) {
-        if (!parseSemver(compat.minHostVersion)) {
-          return {
-            ok: false,
-            reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
-            errors: [`Invalid SemVer 2.0.0 minHostVersion: ${compat.minHostVersion}`],
-          };
-        }
-        if (hostVersion !== undefined) {
-          const cmp = compareSemver(hostVersion, compat.minHostVersion);
-          if (cmp === null || cmp < 0) {
-            return {
-              ok: false,
-              reason: 'ERR_INCOMPATIBLE_HOST_VERSION',
-              errors: [`Requires hostVersion >= ${compat.minHostVersion}, current is ${hostVersion}`],
-            };
-          }
-        }
-      }
-    }
-
-    const caps = new Set(manifest.capabilities || []);
-    const skippedCapabilities = [];
-    if (Array.isArray(supportedCapabilities) && supportedCapabilities.length > 0) {
-      const supportedSet = new Set(supportedCapabilities);
-      let supportedCount = 0;
-      for (const c of caps) {
-        if (supportedSet.has(c)) {
-          supportedCount += 1;
-        } else {
-          skippedCapabilities.push(c);
-        }
-      }
-      if (supportedCount === 0) {
-        return {
-          ok: false,
-          reason: 'ERR_UNSUPPORTED_HOST_CAPABILITY',
-          errors: [
-            `None of declared capabilities [${Array.from(caps).join(', ')}] are supported by host [${supportedCapabilities.join(', ')}]`,
-          ],
-        };
-      }
-    }
-    const entry = manifest.entry || {};
-    if (caps.has(CAPABILITIES.RENDERER) && !entry.rendererScript) {
-      return {
-        ok: false,
-        reason: 'ERR_MISSING_RENDERER_ENTRY',
-        errors: ['Capability "renderer" requires entry.rendererScript'],
-      };
-    }
-    if (caps.has(CAPABILITIES.MAIN_HOOK) && !entry.mainHookScript) {
-      return {
-        ok: false,
-        reason: 'ERR_MISSING_MAIN_HOOK_ENTRY',
-        errors: ['Capability "mainHook" requires entry.mainHookScript'],
-      };
-    }
-    if (!caps.has(CAPABILITIES.RENDERER) && entry.rendererScript) {
-      return {
-        ok: false,
-        reason: 'ERR_UNDECLARED_RENDERER_CAPABILITY',
-        errors: ['entry.rendererScript declared without "renderer" capability'],
-      };
-    }
-    if (!caps.has(CAPABILITIES.MAIN_HOOK) && entry.mainHookScript) {
-      return {
-        ok: false,
-        reason: 'ERR_UNDECLARED_MAIN_HOOK_CAPABILITY',
-        errors: ['entry.mainHookScript declared without "mainHook" capability'],
-      };
-    }
-
-    const uiSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
-    const seenSlotIds = new Set();
-    let hasDocumentTransformSlot = false;
-    for (const s of uiSlots) {
-      if (seenSlotIds.has(s.slotId)) {
-        return {
-          ok: false,
-          reason: 'ERR_DUPLICATE_SLOT_ID_IN_MANIFEST',
-          errors: [`Duplicate slotId "${s.slotId}" within the same manifest`],
-        };
-      }
-      seenSlotIds.add(s.slotId);
-      if (s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) {
-        hasDocumentTransformSlot = true;
-        if (s.shadow === true) {
-          return {
-            ok: false,
-            reason: 'ERR_DOCUMENT_TRANSFORM_CANNOT_USE_SHADOW',
-            errors: ['document-transform slot cannot set shadow: true'],
-          };
-        }
-        if (s.scope !== SLOT_SCOPES.NATIVE_HOST_ONLY) {
-          return {
-            ok: false,
-            reason: 'ERR_DOCUMENT_TRANSFORM_SCOPE_REQUIRED',
-            errors: ['document-transform slot MUST explicitly set scope: "native-host-only"'],
-          };
-        }
-        if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
-          return {
-            ok: false,
-            reason: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
-            errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
-          };
-        }
-      }
-    }
-
-    if (manifest.settingsBridge && typeof manifest.settingsBridge === 'object') {
-      if (isReservedSettingsFileName(manifest.settingsBridge.fileName)) {
-        return {
-          ok: false,
-          reason: 'ERR_RESERVED_SETTINGS_BRIDGE_FILE',
-          errors: [`settingsBridge.fileName "${String(manifest.settingsBridge.fileName || '')}" is reserved or invalid`],
-        };
-      }
-      if (
-        Object.hasOwn(manifest.settingsBridge, 'rejectSecrets') &&
-        manifest.settingsBridge.rejectSecrets !== undefined &&
-        typeof manifest.settingsBridge.rejectSecrets !== 'boolean'
-      ) {
-        return {
-          ok: false,
-          reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
-          errors: ['settingsBridge.rejectSecrets must be a boolean'],
-        };
-      }
-    }
-
-    const configBridgeSource =
-      manifest.configBridge ||
-      (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
-    if (configBridgeSource && typeof configBridgeSource === 'object' && Array.isArray(configBridgeSource.scopes)) {
-      const seenScopes = new Set();
-      for (const sc of configBridgeSource.scopes) {
-        if (!sc || typeof sc.scopeId !== 'string') continue;
-        if (seenScopes.has(sc.scopeId)) {
-          return {
-            ok: false,
-            reason: 'ERR_DUPLICATE_CONFIG_SCOPE_IN_MANIFEST',
-            errors: [`Duplicate configBridge scopeId "${sc.scopeId}" within the same manifest`],
-          };
-        }
-        seenScopes.add(sc.scopeId);
-      }
-    }
+    const capRes = validateCapabilitiesAndEntries(manifest, supportedCapabilities);
+    if (!capRes.ok) return capRes;
 
     const perms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
-    if (perms && perms.dom && perms.dom.documentTransform === true) {
-      hasDocumentTransformSlot = true;
-      if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
-        return {
-          ok: false,
-          reason: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
-          errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
-        };
-      }
-    }
+    const bridgeErr = validateBridgeDeclarations(manifest);
+    if (bridgeErr) return bridgeErr;
+
+    const slotRes = validateUiSlotsAndDomTransform(manifest, perms);
+    if (!slotRes.ok) return slotRes;
 
     // Declarative trust validation (v3 Default-Deny):
-    // - Omitting `trustLevel` always defaults to `restricted`, blocking `mainHook`,
-    //   `document-transform`, `settingsBridge`, `configBridge`, `net.localLoopback`,
-    //   `host.*` services, and `permissions.secrets`.
-    // - Declaring `trustLevel: "trusted"` passes static manifest validation with `requiresTrustApproval: true`;
-    //   actual runtime execution STILL requires host `trust-policy.json` SHA-256 pinning (TrustPolicyPort / TrustVerifier).
+    // - Omitting `trustLevel` defaults to `restricted`; declaring `trustLevel: "trusted"` still
+    //   requires host `trust-policy.json` SHA-256 pinning at runtime.
     const declaredTrust = manifest.trustLevel || null;
     const reqs = getPrivilegedRequirements(manifest);
     const effectiveTrustLevel = declaredTrust || TRUST_LEVELS.RESTRICTED;
     if (effectiveTrustLevel === TRUST_LEVELS.RESTRICTED) {
-      if (caps.has(CAPABILITIES.MAIN_HOOK)) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "mainHook" capability; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (hasDocumentTransformSlot) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "document-transform" slot; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasSettingsBridge) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_SETTINGS_BRIDGE_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "settingsBridge"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasConfigBridge) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_CONFIG_BRIDGE_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "configBridge"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasLocalLoopback) {
-        return {
-          ok: false,
-          reason: CORE_ERROR_CODES.RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN,
-          errors: ['Restricted plugins cannot declare "permissions.net.localLoopback"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasHostServiceProvide) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_HOST_SERVICE_FORBIDDEN',
-          errors: ['Restricted plugins cannot provide well-known "host.*" services; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasSecrets) {
-        return {
-          ok: false,
-          reason: CORE_ERROR_CODES.RESTRICTED_SECRETS_FORBIDDEN,
-          errors: ['Restricted plugins cannot declare "permissions.secrets"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
+      const trustErr = validateRestrictedTrustPolicy(capRes.caps, slotRes.hasDocumentTransformSlot, reqs);
+      if (trustErr) return trustErr;
     }
 
-    if (perms && perms.net) {
-      const netCheck = validateNetPermissions(perms.net, {
-        trustLevel: effectiveTrustLevel,
-        forbiddenHosts: Array.isArray(forbiddenNetHosts) ? forbiddenNetHosts : [],
-      });
-      if (!netCheck.ok) {
-        return { ok: false, reason: netCheck.reason, errors: netCheck.errors || [netCheck.reason] };
-      }
-    }
-
-    if (perms && perms.secrets) {
-      const secretsCheck = validateSecretsPermissions(perms.secrets, {
-        trustLevel: effectiveTrustLevel,
-      });
-      if (!secretsCheck.ok) {
-        return { ok: false, reason: secretsCheck.reason, errors: secretsCheck.errors || [secretsCheck.reason] };
-      }
-    }
-
-    if (perms && perms.services) {
-      const svcCheck = validateServicePermissions(manifest.pluginId, perms.services);
-      if (!svcCheck.ok) {
-        return { ok: false, reason: svcCheck.reason, errors: svcCheck.errors || [svcCheck.reason] };
-      }
-    }
+    const permErr = validateManifestPermissions(manifest, perms, effectiveTrustLevel, forbiddenNetHosts);
+    if (permErr) return permErr;
 
     const activeFsPort = callFsPort ? assertFileSystemPort(callFsPort) : defaultFsPort;
-    const resolvedEntries = { rendererScript: null, mainHookScript: null };
-    let pluginDir;
-    if (activeFsPort) {
-      pluginDir = pluginsRootDir
-        ? activeFsPort.join(pluginsRootDir, manifest.pluginId)
-        : activeFsPort.join('plugins', manifest.pluginId);
-    } else {
-      pluginDir = pluginsRootDir
-        ? `${stripTrailingPathSeparators(pluginsRootDir)}/${manifest.pluginId}`
-        : `plugins/${manifest.pluginId}`;
-    }
-
-    if (entry.rendererScript && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
-      const res = resolveConfinedScriptPath(entry.rendererScript, pluginDir, {
-        pluginsRootDir,
-        checkExists: Boolean(checkFilesExist && pluginsRootDir),
-        fsPort: activeFsPort,
-      });
-      if (!res.ok) {
-        return { ok: false, reason: res.reason, errors: [`rendererScript: ${res.reason}`] };
-      }
-      resolvedEntries.rendererScript = res.resolvedPath;
-    }
-
-    if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
-      const res = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
-        pluginsRootDir,
-        checkExists: Boolean(checkFilesExist && pluginsRootDir),
-        fsPort: activeFsPort,
-      });
-      if (!res.ok) {
-        return { ok: false, reason: res.reason, errors: [`mainHookScript: ${res.reason}`] };
-      }
-      resolvedEntries.mainHookScript = res.resolvedPath;
-    }
+    const entryRes = resolveManifestEntryPaths(manifest, capRes.entry, capRes.skippedCapabilities, {
+      pluginsRootDir,
+      checkFilesExist,
+      activeFsPort,
+    });
+    if (!entryRes.ok) return entryRes;
 
     const normalizedManifest = normalizeManifest(manifest);
-
     return {
       ok: true,
       pluginId: manifest.pluginId,
@@ -722,12 +727,12 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       implicitTrustLevel: !declaredTrust,
       requiresTrustApproval: reqs.requiresTrustApproval,
       privilegedCapabilities: reqs.privilegedCapabilities,
-      hasDocumentTransformSlot,
+      hasDocumentTransformSlot: slotRes.hasDocumentTransformSlot,
       hasSettingsBridge: reqs.hasSettingsBridge,
       hasConfigBridge: reqs.hasConfigBridge,
       hasSecrets: reqs.hasSecrets,
-      skippedCapabilities,
-      resolvedEntries,
+      skippedCapabilities: capRes.skippedCapabilities,
+      resolvedEntries: entryRes.resolvedEntries,
       manifest: normalizedManifest,
       rawManifest: manifest,
     };

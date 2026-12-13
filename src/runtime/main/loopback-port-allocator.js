@@ -34,7 +34,13 @@ const {
   sanitizePublicLeaseView,
 } = require('../../core/port-allocation-policy');
 const { evaluateTrustDecision } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const {
+  TRUST_LEVELS,
+  CAPABILITIES,
+  CORE_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
+  DIAGNOSTIC_LOG_LEVELS,
+} = require('../../core/domain-enums');
 const { readVerifiedRendererScript, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
@@ -563,7 +569,7 @@ function createLoopbackPortAllocator({
       }
     }
     recordDiag(
-      'info',
+      DIAGNOSTIC_LOG_LEVELS.INFO,
       'LOOPBACK_PORT_ALLOCATED',
       `${pluginId}:${target} -> 127.0.0.1:${lease.port}${lease.fallbackUsed ? ` (fallback from ${lease.preferredPort})` : ''}`
     );

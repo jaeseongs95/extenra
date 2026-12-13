@@ -2266,11 +2266,16 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, and CLI pa
     assert.ok(res.violations.includes(expected), `Expected ${expected} in ${JSON.stringify(res.violations)}`);
   }
 
-  // Safe code covering non-document write, non-eval Reflect.apply, non-worker new, non-literal setAttribute
+  // Safe code covering non-document write, non-eval Reflect.apply, non-worker new, static setAttribute
+  // while dynamic setAttribute(attrVar, ...) fails closed for addons and is allowed only for host bundles
   const safeRes = buildRemoteMod.verifyRemoteBundleAst(
-    'other.write("x"); Reflect.apply(other.fn, null, []); new Date(); el.setAttribute(attrVar, "1");'
+    'other.write("x"); Reflect.apply(other.fn, null, []); new Date(); el.setAttribute("data-safe", "1");'
   );
   assert.equal(safeRes.ok, true);
+  const dynAttrAddonRes = buildRemoteMod.verifyRemoteBundleAst('el.setAttribute(attrVar, "1");');
+  assert.equal(dynAttrAddonRes.ok, false);
+  const dynAttrHostRes = buildRemoteMod.verifyRemoteBundleAst('el.setAttribute(attrVar, "1");', { isHostBundle: true });
+  assert.equal(dynAttrHostRes.ok, true);
 
   // buildRemoteRuntimeBundleSource with packedAddons: null & closed shadow mode
   const closedBundle = buildRemoteMod.buildRemoteRuntimeBundleSource({

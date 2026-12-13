@@ -34,6 +34,7 @@ const {
   SLOT_KINDS,
   SLOT_SCOPES,
   CORE_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
   DIAGNOSTIC_LOG_LEVELS,
 } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
@@ -45,9 +46,11 @@ const {
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
+  unlinkTempNoFollowSafe,
 } = require('./fs-safety');
 const {
   loadTrustedSourcesPolicy,
@@ -785,7 +788,7 @@ function acquirePluginSyncLock(
     throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   }
   const preStat = lstatWithFsSync(fsSync, lockPath);
-  if (preStat && (preStat.isSymbolicLink() || !preStat.isFile() || (typeof preStat.nlink === 'number' && preStat.nlink > 1))) {
+  if (preStat && (preStat.isSymbolicLink() || !preStat.isFile() || statNlinkExceedsOne(preStat))) {
     throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   }
   const token = crypto.randomBytes(8).toString('hex');
@@ -796,8 +799,12 @@ function acquirePluginSyncLock(
       let ownIno = null;
       fsSync.writeFileSync(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
       const createdStat = lstatWithFsSync(fsSync, lockPath);
-      if (createdStat && typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
-        ownIno = createdStat.ino;
+      if (createdStat) {
+        if (typeof createdStat.ino === 'bigint' && createdStat.ino !== 0n) {
+          ownIno = Number(createdStat.ino);
+        } else if (typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
+          ownIno = createdStat.ino;
+        }
       }
       const ownInoExact = readBigIntInoSafe(fsSync, lockPath);
       return { lockPath, token, ownIno, ownInoExact, fsSync };
@@ -805,7 +812,7 @@ function acquirePluginSyncLock(
       if (!err || err.code !== 'EEXIST') throw err;
       const st = lstatWithFsSync(fsSync, lockPath);
       if (!st) continue;
-      if (st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) {
+      if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
         throw new Error('ERR_SYMLINK_NOT_ALLOWED');
       }
       let lockPid = null;
@@ -875,7 +882,14 @@ function matchesLockOwnership(handle, lockText, verifiedStat, verifiedExactIno =
     return verifiedExactIno === handle.ownInoExact;
   }
   if (handle.ownIno === null || handle.ownIno === undefined) return true;
-  if (!verifiedStat || typeof verifiedStat.ino !== 'number' || verifiedStat.ino === 0) return true;
+  if (!verifiedStat) return true;
+  if (typeof verifiedStat.ino === 'bigint') {
+    if (verifiedStat.ino === 0n) return true;
+    return typeof handle.ownIno === 'bigint'
+      ? verifiedStat.ino === handle.ownIno
+      : Number(verifiedStat.ino) === handle.ownIno;
+  }
+  if (typeof verifiedStat.ino !== 'number' || verifiedStat.ino === 0) return true;
   return verifiedStat.ino === handle.ownIno;
 }
 
@@ -891,7 +905,7 @@ function releasePluginSyncLock(handle) {
   try {
     if (isUnsafePlatformPath(handle.lockPath) || hasUnsafeAncestorDirectory(handle.lockPath, { fsImpl: fsSync })) return;
     const st = lstatWithFsSync(fsSync, handle.lockPath);
-    if (!st || st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) return;
+    if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return;
     const loaded = readLockTextForRelease(fsSync, handle.lockPath, st);
     if (loaded && matchesLockOwnership(handle, loaded.text, loaded.stat, loaded.exactIno)) {
       fsSync.unlinkSync(handle.lockPath);
@@ -1053,7 +1067,45 @@ async function renamePathWithRetries(
 }
 
 function lstatWithFsSync(fsSync, targetPath) {
-  return lstatSafeNoFollow(targetPath, fsSync);
+  return lstatSafeNoFollow(targetPath, fsSync, { bigint: true });
+}
+
+function prepareAtomicCopyDestination(dstPath, fsSync) {
+  const dStat = lstatWithFsSync(fsSync, dstPath);
+  if (!dStat) return;
+  if (dStat.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  if (dStat.isDirectory()) {
+    fsSync.rmSync(dstPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
+    return;
+  }
+  if (!dStat.isFile()) throw new Error('ERR_NON_REGULAR_TARGET_NOT_ALLOWED');
+  if (statNlinkExceedsOne(dStat)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+  try {
+    if (typeof fsSync.chmodSync === 'function') fsSync.chmodSync(dstPath, 0o666);
+  } catch (_chmodErr) {}
+}
+
+function copyRegularFileNoHardlinkAtomic(srcPath, dstPath, fsSync = fs, maxBytes = 64 * 1024 * 1024) {
+  const sStat = lstatWithFsSync(fsSync, srcPath);
+  if (!sStat || sStat.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  if (!sStat.isFile()) throw new Error('ERR_NON_REGULAR_SOURCE_NOT_ALLOWED');
+  if (statNlinkExceedsOne(sStat)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+  prepareAtomicCopyDestination(dstPath, fsSync);
+
+  const readRes = readFileBoundedNoFollowSync(srcPath, { maxBytes, fsImpl: fsSync });
+  if (!readRes.ok) {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+    throw new Error(`ERR_INSTALL_COPY_READ_FAILED:${readRes.kind || 'UNKNOWN'}`);
+  }
+  const tmpName = `.${path.basename(dstPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(path.dirname(dstPath), tmpName);
+  try {
+    fsSync.writeFileSync(tmpPath, readRes.buffer, { mode: 0o600, flag: 'wx' });
+    retrySyncOnTransientLock(() => fsSync.renameSync(tmpPath, dstPath));
+  } finally {
+    unlinkTempNoFollowSafe(tmpPath, fsSync);
+  }
 }
 
 function copyDirectoryContentsNoSymlink(srcDir, dstDir, fsSync = fs, skipNames = null) {
@@ -1061,6 +1113,7 @@ function copyDirectoryContentsNoSymlink(srcDir, dstDir, fsSync = fs, skipNames =
   if (existingDst) {
     if (existingDst.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
     if (!existingDst.isDirectory()) {
+      if (statNlinkExceedsOne(existingDst)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
       retrySyncOnTransientLock(() => fsSync.unlinkSync(dstDir));
     }
   }
@@ -1073,23 +1126,20 @@ function copyDirectoryContentsNoSymlink(srcDir, dstDir, fsSync = fs, skipNames =
     const dPath = path.join(dstDir, ent.name);
     const sStat = lstatWithFsSync(fsSync, sPath);
     if (!sStat || sStat.isSymbolicLink()) continue;
+    if (sStat.isFile() && statNlinkExceedsOne(sStat)) {
+      throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+    }
     const dStat = lstatWithFsSync(fsSync, dPath);
     if (dStat && dStat.isSymbolicLink()) {
       throw new Error('ERR_SYMLINK_NOT_ALLOWED');
     }
+    if (dStat && dStat.isFile() && statNlinkExceedsOne(dStat)) {
+      throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+    }
     if (sStat.isDirectory()) {
       copyDirectoryContentsNoSymlink(sPath, dPath, fsSync, null);
     } else if (sStat.isFile()) {
-      if (dStat) {
-        if (dStat.isDirectory()) {
-          fsSync.rmSync(dPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
-        } else if (typeof fsSync.chmodSync === 'function') {
-          try {
-            fsSync.chmodSync(dPath, 0o600);
-          } catch (_chmodErr) {}
-        }
-      }
-      retrySyncOnTransientLock(() => fsSync.copyFileSync(sPath, dPath));
+      copyRegularFileNoHardlinkAtomic(sPath, dPath, fsSync);
     }
   }
 }
@@ -1101,16 +1151,22 @@ function copyDataSubtreeToStage(targetPluginDir, stageDir, fsSync = fs) {
   if (oldDataStat.isSymbolicLink()) {
     throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   }
+  if (oldDataStat.isFile() && statNlinkExceedsOne(oldDataStat)) {
+    throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+  }
   const stageDataPath = path.join(stageDir, 'data');
   const stageDataStat = lstatWithFsSync(fsSync, stageDataPath);
   if (stageDataStat) {
     if (stageDataStat.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+    if (stageDataStat.isFile() && statNlinkExceedsOne(stageDataStat)) {
+      throw new Error('ERR_HARDLINK_NOT_ALLOWED');
+    }
     fsSync.rmSync(stageDataPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
   if (oldDataStat.isDirectory()) {
     copyDirectoryContentsNoSymlink(oldDataPath, stageDataPath, fsSync);
   } else if (oldDataStat.isFile()) {
-    retrySyncOnTransientLock(() => fsSync.copyFileSync(oldDataPath, stageDataPath));
+    copyRegularFileNoHardlinkAtomic(oldDataPath, stageDataPath, fsSync);
   }
 }
 
@@ -1874,6 +1930,489 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   return { expanded: details.length > 0, details };
 }
 
+function validateInstallTargetDirs(addonsDir, pluginsRootDir) {
+  if (!addonsDir || !pluginsRootDir) return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
+  if (
+    isUnsafePlatformPath(addonsDir) ||
+    isUnsafePlatformPath(pluginsRootDir) ||
+    hasUnsafeAncestorDirectory(addonsDir) ||
+    hasUnsafeAncestorDirectory(pluginsRootDir)
+  ) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
+  }
+  const preRootStat = lstatSafeNoFollow(pluginsRootDir);
+  if (preRootStat && (preRootStat.isSymbolicLink() || !preRootStat.isDirectory())) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
+  }
+  const preAddonsStat = lstatSafeNoFollow(addonsDir);
+  if (preAddonsStat && (preAddonsStat.isSymbolicLink() || !preAddonsStat.isDirectory())) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
+  }
+  return { ok: true };
+}
+
+function resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPolicy) {
+  if (trustedSourcesPolicy) {
+    try {
+      return { ok: true, policy: normalizeTrustedSourcesPolicy(trustedSourcesPolicy) };
+    } catch (err) {
+      const code = toSafeClosedErrorCode(err, 'ERR_TRUSTED_SOURCES_CORRUPTED');
+      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
+    }
+  }
+  const loadedPolicy = loadTrustedSourcesPolicy(trustedSourcesPath);
+  if (!loadedPolicy.ok || !loadedPolicy.policy) {
+    const code = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
+    return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
+  }
+  return { ok: true, policy: loadedPolicy.policy };
+}
+
+async function downloadMatchedAddonReleaseAsset(archiveAsset, releaseVerify, sourceEval, hasPublishedChecksums, baseTier, fetchBufferFn) {
+  const assetArchiveRes = await fetchBufferFn(archiveAsset.browser_download_url);
+  if (!assetArchiveRes || !assetArchiveRes.ok || !assetArchiveRes.buffer) {
+    return { ok: false, reason: assetArchiveRes?.reason || 'ERR_GITHUB_DOWNLOAD_FAILED' };
+  }
+  const integrityRes = verifyDownloadedAssetIntegrity({
+    assetName: archiveAsset.name,
+    buffer: assetArchiveRes.buffer,
+    releaseAsset: archiveAsset,
+    checksumsMap: releaseVerify.checksumsMap,
+    requireInChecksums: Boolean(sourceEval.requireSignature || hasPublishedChecksums),
+  });
+  if (!integrityRes.ok) return { ok: false, reason: integrityRes.reason };
+  let verifiedTier = baseTier;
+  if (integrityRes.verifiedByChecksums) {
+    verifiedTier = releaseVerify.signatureVerified
+      ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
+      : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
+  } else if (integrityRes.verifiedByDigest) {
+    verifiedTier = ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
+  }
+  return { ok: true, archiveBuffer: assetArchiveRes.buffer, archiveSha256: integrityRes.sha256, verifiedTier, hasPublishedChecksums };
+}
+
+async function downloadAddonCodeloadTarball(parsed, resolvedRef, releaseVerify, sourceEval, hasPublishedChecksums, baseTier, fetchBufferFn) {
+  const codeloadCandidates = [`${parsed.repo}-${resolvedRef}.tar.gz`, `${resolvedRef}.tar.gz`];
+  const matchedName = codeloadCandidates.find((name) => releaseVerify.checksumsMap && releaseVerify.checksumsMap.has(name));
+  if ((sourceEval.requireSignature || hasPublishedChecksums) && !matchedName) {
+    return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
+  }
+  const tarballUrl = `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${resolvedRef.split('/').map(encodeURIComponent).join('/')}`;
+  const archiveRes = await fetchBufferFn(tarballUrl);
+  if (!archiveRes || !archiveRes.ok || !archiveRes.buffer) {
+    return { ok: false, reason: archiveRes?.reason || 'ERR_GITHUB_DOWNLOAD_FAILED' };
+  }
+  if (!matchedName) {
+    return { ok: true, archiveBuffer: archiveRes.buffer, archiveSha256: sha256Hex(archiveRes.buffer), verifiedTier: baseTier, hasPublishedChecksums };
+  }
+  const integrityRes = verifyDownloadedAssetIntegrity({
+    assetName: matchedName,
+    buffer: archiveRes.buffer,
+    releaseAsset: null,
+    checksumsMap: releaseVerify.checksumsMap,
+    requireInChecksums: true,
+  });
+  if (!integrityRes.ok) return { ok: false, reason: integrityRes.reason };
+  const verifiedTier = releaseVerify.signatureVerified
+    ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
+    : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
+  return { ok: true, archiveBuffer: archiveRes.buffer, archiveSha256: integrityRes.sha256, verifiedTier, hasPublishedChecksums };
+}
+
+async function downloadAndVerifyAddonArchive(parsed, resolvedRefInfo, releaseVerify, sourceEval, fetchBufferFn) {
+  const resolvedRef = resolvedRefInfo.ref;
+  const archiveAsset = findMatchingArchiveAsset(parsed, resolvedRefInfo.releaseAssets, resolvedRef);
+  const hasPublishedChecksums = Boolean(releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0);
+  const baseTier = resolvedRefInfo.isRelease
+    ? ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG
+    : ASSET_VERIFICATION_TIERS.BRANCH_TARBALL;
+  if (archiveAsset) {
+    return downloadMatchedAddonReleaseAsset(archiveAsset, releaseVerify, sourceEval, hasPublishedChecksums, baseTier, fetchBufferFn);
+  }
+  return downloadAddonCodeloadTarball(parsed, resolvedRef, releaseVerify, sourceEval, hasPublishedChecksums, baseTier, fetchBufferFn);
+}
+
+function checkBoundPluginSourceConflict(existingPluginSources, pluginId, parsed) {
+  if (!existingPluginSources || typeof existingPluginSources !== 'object') return null;
+  const sourcesMap =
+    existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
+      ? existingPluginSources.plugins
+      : existingPluginSources;
+  const boundSource = Object.hasOwn(sourcesMap, pluginId) ? sourcesMap[pluginId] || null : null;
+  if (!boundSource || !boundSource.owner || !boundSource.repo) return null;
+  if (`${boundSource.owner}/${boundSource.repo}`.toLowerCase() !== `${parsed.owner}/${parsed.repo}`.toLowerCase()) {
+    return { ok: false, reason: 'ERR_PLUGIN_SOURCE_CONFLICT', pluginId, existingSource: `${boundSource.owner}/${boundSource.repo}` };
+  }
+  return null;
+}
+
+function checkInstallVersionDowngrade(minVersionExclusive, expectedPluginId, existingManifestEntry, allowDowngrade, candidateVersion, pluginId) {
+  const existingVer = expectedPluginId ? existingManifestEntry?.manifest?.version || null : null;
+  const effectiveMinVersion = minVersionExclusive || existingVer;
+  if (!effectiveMinVersion || allowDowngrade) return null;
+  const cmp = compareSemver(candidateVersion, effectiveMinVersion);
+  if (cmp !== null && cmp > 0) return null;
+  return { ok: false, reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED', pluginId, currentVersion: effectiveMinVersion, candidateVersion };
+}
+
+function checkAddonInstallCollision(entries, { pluginId, parsed, pluginsRootDir, expectedPluginId, minVersionExclusive, allowDowngrade, existingPluginSources, candidateVersion }) {
+  const sourceConflict = checkBoundPluginSourceConflict(existingPluginSources, pluginId, parsed);
+  if (sourceConflict) return sourceConflict;
+  const existingManifestEntry = entries.find((e) => typeof e?.manifest?.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId);
+  const existingDirStat = lstatSafeNoFollow(path.join(pluginsRootDir, pluginId));
+  if (existingDirStat && (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory())) {
+    return { ok: false, reason: 'ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK', pluginId };
+  }
+  if (!expectedPluginId && (existingManifestEntry || existingDirStat)) {
+    return {
+      ok: false,
+      reason: 'ERR_PLUGIN_ALREADY_INSTALLED',
+      pluginId,
+      existingVersion: existingManifestEntry?.manifest?.version || null,
+    };
+  }
+  return checkInstallVersionDowngrade(minVersionExclusive, expectedPluginId, existingManifestEntry, allowDowngrade, candidateVersion, pluginId);
+}
+
+function upgradeTierFromRendererAssetIntegrity(nextTier, integrity, signatureVerified) {
+  if (nextTier !== ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG) return nextTier;
+  if (integrity.verifiedByDigest) return ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
+  if (integrity.verifiedByChecksums) {
+    return signatureVerified ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
+  }
+  return nextTier;
+}
+
+async function fetchMissingRendererReleaseAsset(extractDir, targetRendererPath, preCheck, pluginId, ctx) {
+  const expectedBase = path.basename(targetRendererPath);
+  const preferredName = preCheck.manifest.update?.assetName || expectedBase;
+  const assets = ctx.resolvedRefInfo.releaseAssets || [];
+  const matchingAsset =
+    assets.find((a) => a && a.name === preferredName && typeof a.browser_download_url === 'string') ||
+    assets.find((a) => a && a.name === expectedBase && typeof a.browser_download_url === 'string');
+  if (!matchingAsset) return { ok: true, verifiedTier: ctx.verifiedTier };
+
+  const assetRes = await ctx.fetchBufferFn(matchingAsset.browser_download_url);
+  if (!assetRes || !assetRes.ok || !assetRes.buffer || assetRes.buffer.length === 0) {
+    return { ok: true, verifiedTier: ctx.verifiedTier };
+  }
+  const integrity = verifyDownloadedAssetIntegrity({
+    assetName: matchingAsset.name,
+    buffer: assetRes.buffer,
+    releaseAsset: matchingAsset,
+    checksumsMap: ctx.releaseVerify.checksumsMap,
+    requireInChecksums: Boolean(ctx.sourceEval.requireSignature || ctx.hasPublishedChecksums),
+  });
+  if (!integrity.ok) return { ok: false, reason: integrity.reason, pluginId };
+  const nextTier = upgradeTierFromRendererAssetIntegrity(ctx.verifiedTier, integrity, ctx.releaseVerify.signatureVerified);
+  fs.mkdirSync(path.dirname(targetRendererPath), { recursive: true });
+  assertPathTreeNoSymlink(extractDir, targetRendererPath);
+  fs.writeFileSync(targetRendererPath, assetRes.buffer, { flag: 'wx' });
+  return { ok: true, verifiedTier: nextTier };
+}
+
+async function ensureExtractedRendererEntry(extractDir, rendererScript, preCheck, pluginId, ctx) {
+  const targetRendererPath = resolveContainedRelativeFile(extractDir, rendererScript);
+  if (!targetRendererPath) return { ok: false, reason: 'ERR_UNSAFE_ENTRY_PATH', pluginId };
+  const existingRenderer = lstatSafeNoFollow(targetRendererPath);
+  if (existingRenderer && existingRenderer.isFile()) return { ok: true, verifiedTier: ctx.verifiedTier };
+  const fetchRes = await fetchMissingRendererReleaseAsset(extractDir, targetRendererPath, preCheck, pluginId, ctx);
+  if (!fetchRes.ok) return fetchRes;
+  const afterAssetStat = lstatSafeNoFollow(targetRendererPath);
+  if (!afterAssetStat || !afterAssetStat.isFile()) {
+    return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: rendererScript };
+  }
+  return { ok: true, verifiedTier: fetchRes.verifiedTier };
+}
+
+async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ctx) {
+  const entry = preCheck.manifest.entry || {};
+  let nextTier = ctx.verifiedTier;
+  if (entry.rendererScript) {
+    const rRes = await ensureExtractedRendererEntry(extractDir, entry.rendererScript, preCheck, pluginId, ctx);
+    if (!rRes.ok) return rRes;
+    nextTier = rRes.verifiedTier;
+  }
+  if (entry.mainHookScript) {
+    const targetMainPath = resolveContainedRelativeFile(extractDir, entry.mainHookScript);
+    const mainStat = targetMainPath ? lstatSafeNoFollow(targetMainPath) : null;
+    if (!mainStat || !mainStat.isFile()) {
+      return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: entry.mainHookScript };
+    }
+  }
+  return { ok: true, verifiedTier: nextTier };
+}
+
+function verifyDeclaredRendererSha(extractDir, entry, declaredRendererSha, pluginId) {
+  if (!declaredRendererSha || !entry.rendererScript) return null;
+  const rPath = resolveContainedRelativeFile(extractDir, entry.rendererScript);
+  const rRead = rPath ? readFileBoundedNoFollowSync(rPath, { maxBytes: 16 * 1024 * 1024 }) : null;
+  const actualRSha = rRead?.ok && rRead.buffer ? sha256Hex(rRead.buffer) : null;
+  return actualRSha === declaredRendererSha ? null : { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+}
+
+function verifyDeclaredManifestIntegrity(extractDir, preCheck, pluginId) {
+  const entry = preCheck.manifest.entry || {};
+  const integrity = preCheck.manifest.integrity || {};
+  const declaredRendererSha = typeof integrity.rendererSha256 === 'string' ? integrity.rendererSha256 : null;
+  const rErr = verifyDeclaredRendererSha(extractDir, entry, declaredRendererSha, pluginId);
+  if (rErr) return rErr;
+  const declaredMainSha = typeof integrity.mainHookBundleSha256 === 'string' ? integrity.mainHookBundleSha256 : null;
+  if (declaredMainSha && entry.mainHookScript && snapshotPluginBundleInMemory(extractDir).bundleSha256 !== declaredMainSha) {
+    return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+  }
+  return { ok: true };
+}
+
+function ensureSafeInstallDir(dirPath, pluginId) {
+  if (isUnsafePlatformPath(dirPath) || hasUnsafeAncestorDirectory(dirPath)) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
+  }
+  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  const stat = lstatSafeNoFollow(dirPath);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || hasUnsafeAncestorDirectory(dirPath)) {
+    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
+  }
+  return { ok: true };
+}
+
+function pruneDuplicateManifestFiles(addonsDir, lockedEntries, pluginId, targetManifestPath) {
+  const resolvedAddons = path.resolve(addonsDir);
+  const resolvedTarget = path.resolve(targetManifestPath);
+  for (let i = 0; i < lockedEntries.length; i += 1) {
+    const existing = lockedEntries[i];
+    if (!existing || !existing.manifest || existing.manifest.pluginId !== pluginId) continue;
+    if (path.resolve(existing.source) === resolvedTarget) continue;
+    const dupRel = path.relative(resolvedAddons, path.resolve(existing.source));
+    if (dupRel && !dupRel.startsWith('..') && !path.isAbsolute(dupRel) && !dupRel.includes(path.sep)) {
+      try { if (lstatSafeNoFollow(existing.source)) fs.unlinkSync(existing.source); } catch (_rmErr) {}
+    }
+  }
+}
+
+async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, manifest, pluginId, addonsDir, pluginsRootDir, readManifests, collisionOpts }) {
+  let syncLock = null;
+  try {
+    syncLock = acquirePluginSyncLock(pluginsRootDir, pluginId);
+  } catch (lockErr) {
+    const code = toSafeClosedErrorCode(lockErr, 'ERR_PLUGIN_SYNC_LOCK_BUSY');
+    return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
+  }
+  try {
+    const lockedEntries = readManifests(addonsDir);
+    const lockedCollisionErr = checkAddonInstallCollision(lockedEntries, collisionOpts);
+    if (lockedCollisionErr) return lockedCollisionErr;
+    try {
+      await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
+      assertPathTreeNoSymlink(pluginsRootDir, targetPluginDir);
+    } catch (err) {
+      const code = toSafeClosedErrorCode(err, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
+      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
+    }
+    const addonsDirCheck = ensureSafeInstallDir(addonsDir, pluginId);
+    if (!addonsDirCheck.ok) return addonsDirCheck;
+    const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
+    const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
+    if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
+    }
+    pruneDuplicateManifestFiles(addonsDir, lockedEntries, pluginId, targetManifestPath);
+    writeAtomicUtf8File(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    return { ok: true, targetManifestPath };
+  } finally {
+    releasePluginSyncLock(syncLock);
+  }
+}
+
+function computeInstalledAddonEntryHashes(targetPluginDir, entry) {
+  let liveRendererSha256 = null;
+  if (entry.rendererScript) {
+    const liveRendererPath = resolveContainedRelativeFile(targetPluginDir, entry.rendererScript);
+    const liveRead = liveRendererPath ? readFileBoundedNoFollowSync(liveRendererPath, { maxBytes: 16 * 1024 * 1024 }) : null;
+    if (liveRead && liveRead.ok && liveRead.buffer) liveRendererSha256 = sha256Hex(liveRead.buffer);
+  }
+  let mainHookBundleSha256 = null;
+  if (entry.mainHookScript) {
+    try {
+      mainHookBundleSha256 = snapshotPluginBundleInMemory(targetPluginDir).bundleSha256;
+    } catch (_snapErr) {
+      mainHookBundleSha256 = null;
+    }
+  }
+  return { liveRendererSha256, mainHookBundleSha256 };
+}
+
+function extractAndReadExtractedManifest(archiveBuffer, extractDir) {
+  try {
+    extractTarGzSafe(archiveBuffer, extractDir);
+  } catch (err) {
+    const code = toSafeClosedErrorCode(err, 'ERR_ARCHIVE_EXTRACT_FAILED');
+    return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
+  }
+  const foundManifest = discoverManifestFile(extractDir);
+  if (!foundManifest) return { ok: false, reason: 'ERR_GITHUB_NOT_EXTENRA_PLUGIN' };
+  try {
+    const mRead = readFileBoundedNoFollowSync(foundManifest.filePath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    if (!mRead.ok || typeof mRead.text !== 'string') return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
+    const manifest = parseSafeJson(mRead.text);
+    const idCheck = validatePluginId(manifest && manifest.pluginId);
+    if (!idCheck.ok) return { ok: false, reason: 'ERR_GITHUB_NOT_EXTENRA_PLUGIN', detail: idCheck.reason };
+    return { ok: true, foundManifest, manifest, pluginId: manifest.pluginId.trim() };
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
+  }
+}
+
+async function fetchAndVerifyGitHubAddonSource({ parsed, activePolicy, httpsModule, lookupFn, hostVersion, fetchJson, fetchBuffer, recordDiag }) {
+  const sourceEval = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo }, activePolicy);
+  if (!sourceEval.ok) {
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'GITHUB_UNTRUSTED_SOURCE_BLOCKED', `${parsed.owner}/${parsed.repo}: ${sourceEval.reason}`);
+    return {
+      ok: false,
+      reason: sourceEval.reason,
+      diagnostic: normalizeHostDiagnostic({ code: sourceEval.reason }),
+      source: { owner: parsed.owner, repo: parsed.repo, url: parsed.repoUrl },
+    };
+  }
+  const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({ httpsModule, lookupFn, hostVersion, fetchJson, fetchBuffer });
+  const resolvedRefInfo = await resolveGitHubSourceRefAndAssets(parsed, { fetchJsonFn, policy: activePolicy });
+  if (!resolvedRefInfo.ok) return { ok: false, reason: resolvedRefInfo.reason };
+  if (!isValidGitRef(resolvedRefInfo.ref)) return { ok: false, reason: 'ERR_INVALID_GITHUB_REF' };
+
+  const releaseVerify = await verifyReleaseChecksumsAndSignature({
+    releaseAssets: resolvedRefInfo.releaseAssets,
+    sourceRule: sourceEval,
+    policy: activePolicy,
+    fetchBufferFn,
+  });
+  if (!releaseVerify.ok) return { ok: false, reason: releaseVerify.reason };
+  const dl = await downloadAndVerifyAddonArchive(parsed, resolvedRefInfo, releaseVerify, sourceEval, fetchBufferFn);
+  if (!dl.ok) return dl;
+  return { ok: true, sourceEval, fetchBufferFn, resolvedRefInfo, releaseVerify, dl };
+}
+
+async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
+  const extractDir = path.join(tmpRoot, 'extracted');
+  const extracted = extractAndReadExtractedManifest(fetched.dl.archiveBuffer, extractDir);
+  if (!extracted.ok) return extracted;
+  const { foundManifest, manifest, pluginId } = extracted;
+
+  if (ctx.expectedPluginId && pluginId !== ctx.expectedPluginId) {
+    return { ok: false, reason: 'ERR_UPDATE_PLUGIN_ID_MISMATCH', pluginId, expectedPluginId: ctx.expectedPluginId };
+  }
+  const scopedEval = evaluateTrustedSource({ owner: ctx.parsed.owner, repo: ctx.parsed.repo, pluginId }, ctx.activePolicy);
+  if (!scopedEval.ok) return { ok: false, reason: scopedEval.reason, pluginId };
+
+  const preCheck = validateAddonManifest(manifest, {
+    ...ctx.validateOptsBase,
+    pluginsRootDir: path.join(tmpRoot, 'plugins'),
+    checkFilesExist: false,
+  });
+  if (!preCheck.ok) return { ok: false, reason: preCheck.reason, pluginId, errors: preCheck.errors };
+
+  const existingEntries = ctx.readManifests(ctx.addonsDir);
+  const collisionOpts = {
+    pluginId,
+    parsed: ctx.parsed,
+    pluginsRootDir: ctx.pluginsRootDir,
+    expectedPluginId: ctx.expectedPluginId,
+    minVersionExclusive: ctx.minVersionExclusive,
+    allowDowngrade: ctx.allowDowngrade,
+    existingPluginSources: ctx.existingPluginSources,
+    candidateVersion: preCheck.manifest.version,
+  };
+  const preCollisionErr = checkAddonInstallCollision(existingEntries, collisionOpts);
+  if (preCollisionErr) return preCollisionErr;
+
+  if (ctx.disallowPermissionExpansionFrom) {
+    const permCheck = detectManifestPermissionExpansion(ctx.disallowPermissionExpansionFrom, preCheck.manifest);
+    if (permCheck.expanded) {
+      return {
+        ok: false,
+        reason: 'ERR_UPDATE_PERMISSION_EXPANSION_REQUIRES_USER',
+        requiresHostApproval: true,
+        pluginId,
+        expandedPermissions: permCheck.details,
+      };
+    }
+  }
+  const entriesRes = await ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, {
+    resolvedRefInfo: fetched.resolvedRefInfo,
+    releaseVerify: fetched.releaseVerify,
+    sourceEval: fetched.sourceEval,
+    hasPublishedChecksums: fetched.dl.hasPublishedChecksums,
+    fetchBufferFn: fetched.fetchBufferFn,
+    verifiedTier: fetched.dl.verifiedTier,
+  });
+  if (!entriesRes.ok) return entriesRes;
+  const integrityCheck = verifyDeclaredManifestIntegrity(extractDir, preCheck, pluginId);
+  if (!integrityCheck.ok) return integrityCheck;
+
+  const stagedPluginsRoot = path.join(tmpRoot, 'plugins');
+  const stagedPluginDir = path.join(stagedPluginsRoot, pluginId);
+  fs.mkdirSync(stagedPluginsRoot, { recursive: true });
+  await renamePathWithRetries(extractDir, stagedPluginDir);
+
+  const fullCheck = validateAddonManifest(manifest, {
+    ...ctx.validateOptsBase,
+    pluginsRootDir: stagedPluginsRoot,
+    checkFilesExist: true,
+  });
+  if (!fullCheck.ok) return { ok: false, reason: fullCheck.reason, pluginId, errors: fullCheck.errors };
+
+  const otherManifests = existingEntries
+    .map((e) => e?.manifest)
+    .filter((m) => m && typeof m.pluginId === 'string' && m.pluginId !== pluginId);
+  const slotCheck = detectSlotConflicts([...otherManifests, fullCheck.manifest]);
+  if (!slotCheck.ok) return { ok: false, reason: slotCheck.conflicts[0].code, pluginId, conflicts: slotCheck.conflicts };
+
+  return {
+    ok: true,
+    foundManifest,
+    manifest,
+    pluginId,
+    preCheck,
+    fullCheck,
+    stagedPluginDir,
+    collisionOpts,
+    verifiedTier: entriesRes.verifiedTier,
+  };
+}
+
+function buildGitHubInstallSuccessResult({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag }) {
+  const { liveRendererSha256, mainHookBundleSha256 } = computeInstalledAddonEntryHashes(
+    targetPluginDir,
+    prepared.preCheck.manifest.entry || {}
+  );
+  const resolvedRef = fetched.resolvedRefInfo.ref;
+  recordDiag(
+    DIAGNOSTIC_LOG_LEVELS.INFO,
+    'GITHUB_ADDON_INSTALLED',
+    `${prepared.pluginId}@${prepared.fullCheck.manifest.version} from ${parsed.owner}/${parsed.repo}@${resolvedRef} (${prepared.verifiedTier})`
+  );
+  return {
+    ok: true,
+    reason: null,
+    pluginId: prepared.pluginId,
+    displayName: prepared.fullCheck.manifest.displayName || prepared.pluginId,
+    version: prepared.fullCheck.manifest.version || '0.0.0',
+    trustLevel: prepared.fullCheck.trustLevel,
+    requiresTrustApproval: Boolean(prepared.fullCheck.requiresTrustApproval),
+    liveRendererSha256,
+    mainHookBundleSha256,
+    manifestFileName: prepared.foundManifest.fileName,
+    manifestPath: commitRes.targetManifestPath,
+    pluginDir: targetPluginDir,
+    verifiedTier: prepared.verifiedTier,
+    signatureVerified: Boolean(fetched.releaseVerify.signatureVerified),
+    assetSha256: fetched.dl.archiveSha256,
+    releaseTag: fetched.resolvedRefInfo.isRelease ? resolvedRef : null,
+    releaseUrl: fetched.resolvedRefInfo.releaseUrl || null,
+    source: { owner: parsed.owner, repo: parsed.repo, ref: resolvedRef, url: parsed.repoUrl },
+  };
+}
+
 /**
  * Installs addon from git hub.
  *
@@ -1903,529 +2442,67 @@ async function installAddonFromGitHub({
   recordDiag = () => {},
 } = {}) {
   const parsed = parseGitHubRepoUrl(repoUrl, ref);
-  if (!parsed.ok) {
-    return { ok: false, reason: parsed.reason };
-  }
-  if (!addonsDir || !pluginsRootDir) {
-    return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
-  }
-  if (
-    isUnsafePlatformPath(addonsDir) ||
-    isUnsafePlatformPath(pluginsRootDir) ||
-    hasUnsafeAncestorDirectory(addonsDir) ||
-    hasUnsafeAncestorDirectory(pluginsRootDir)
-  ) {
-    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
-  }
-  const preRootStat = lstatSafeNoFollow(pluginsRootDir);
-  if (preRootStat && (preRootStat.isSymbolicLink() || !preRootStat.isDirectory())) {
-    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
-  }
-  const preAddonsStat = lstatSafeNoFollow(addonsDir);
-  if (preAddonsStat && (preAddonsStat.isSymbolicLink() || !preAddonsStat.isDirectory())) {
-    return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
-  }
+  if (!parsed.ok) return { ok: false, reason: parsed.reason };
+  const dirCheck = validateInstallTargetDirs(addonsDir, pluginsRootDir);
+  if (!dirCheck.ok) return dirCheck;
 
-  let activePolicy;
-  if (trustedSourcesPolicy) {
-    try {
-      activePolicy = normalizeTrustedSourcesPolicy(trustedSourcesPolicy);
-    } catch (err) {
-      const code = toSafeClosedErrorCode(err, 'ERR_TRUSTED_SOURCES_CORRUPTED');
-      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
-    }
-  } else {
-    const loadedPolicy = loadTrustedSourcesPolicy(trustedSourcesPath);
-    if (!loadedPolicy.ok || !loadedPolicy.policy) {
-      const code = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
-      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
-    }
-    activePolicy = loadedPolicy.policy;
-  }
-
-  const sourceEval = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo }, activePolicy);
-  if (!sourceEval.ok) {
-    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'GITHUB_UNTRUSTED_SOURCE_BLOCKED', `${parsed.owner}/${parsed.repo}: ${sourceEval.reason}`);
-    return {
-      ok: false,
-      reason: sourceEval.reason,
-      diagnostic: normalizeHostDiagnostic({ code: sourceEval.reason }),
-      source: { owner: parsed.owner, repo: parsed.repo, url: parsed.repoUrl },
-    };
-  }
-
-  const activeFsPort = fsPort || createNodeFileSystemPort();
-  const { fetchJsonFn, fetchBufferFn } = createGitHubFetchers({ httpsModule, lookupFn, hostVersion, fetchJson, fetchBuffer });
-
-  const resolvedRefInfo = await resolveGitHubSourceRefAndAssets(parsed, {
-    fetchJsonFn,
-    policy: activePolicy,
+  const policyRes = resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPolicy);
+  if (!policyRes.ok) return policyRes;
+  const fetched = await fetchAndVerifyGitHubAddonSource({
+    parsed,
+    activePolicy: policyRes.policy,
+    httpsModule,
+    lookupFn,
+    hostVersion,
+    fetchJson,
+    fetchBuffer,
+    recordDiag,
   });
-  if (!resolvedRefInfo.ok) {
-    return { ok: false, reason: resolvedRefInfo.reason };
-  }
-
-  const resolvedRef = resolvedRefInfo.ref;
-  if (!isValidGitRef(resolvedRef)) {
-    return { ok: false, reason: 'ERR_INVALID_GITHUB_REF' };
-  }
-
-  const releaseVerify = await verifyReleaseChecksumsAndSignature({
-    releaseAssets: resolvedRefInfo.releaseAssets,
-    sourceRule: sourceEval,
-    policy: activePolicy,
-    fetchBufferFn,
-  });
-  if (!releaseVerify.ok) {
-    return { ok: false, reason: releaseVerify.reason };
-  }
-
-  const archiveAsset = findMatchingArchiveAsset(parsed, resolvedRefInfo.releaseAssets, resolvedRef);
-  const hasPublishedChecksums = Boolean(releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0);
-  let archiveBuffer = null;
-  let archiveSha256 = null;
-  let verifiedTier = resolvedRefInfo.isRelease
-    ? ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG
-    : ASSET_VERIFICATION_TIERS.BRANCH_TARBALL;
-
-  if (archiveAsset) {
-    const assetArchiveRes = await fetchBufferFn(archiveAsset.browser_download_url);
-    if (!assetArchiveRes || !assetArchiveRes.ok || !assetArchiveRes.buffer) {
-      return { ok: false, reason: (assetArchiveRes && assetArchiveRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
-    }
-    const integrityRes = verifyDownloadedAssetIntegrity({
-      assetName: archiveAsset.name,
-      buffer: assetArchiveRes.buffer,
-      releaseAsset: archiveAsset,
-      checksumsMap: releaseVerify.checksumsMap,
-      requireInChecksums: Boolean(sourceEval.requireSignature || hasPublishedChecksums),
-    });
-    if (!integrityRes.ok) {
-      return { ok: false, reason: integrityRes.reason };
-    }
-    archiveBuffer = assetArchiveRes.buffer;
-    archiveSha256 = integrityRes.sha256;
-    if (integrityRes.verifiedByChecksums) {
-      verifiedTier = releaseVerify.signatureVerified
-        ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
-        : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
-    } else if (integrityRes.verifiedByDigest) {
-      verifiedTier = ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
-    }
-  } else {
-    const codeloadCandidates = [`${parsed.repo}-${resolvedRef}.tar.gz`, `${resolvedRef}.tar.gz`];
-    const matchedName = codeloadCandidates.find((name) => releaseVerify.checksumsMap && releaseVerify.checksumsMap.has(name));
-    if ((sourceEval.requireSignature || hasPublishedChecksums) && !matchedName) {
-      return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
-    }
-    const tarballUrl = `https://codeload.github.com/${parsed.owner}/${parsed.repo}/tar.gz/${resolvedRef.split('/').map(encodeURIComponent).join('/')}`;
-    const archiveRes = await fetchBufferFn(tarballUrl);
-    if (!archiveRes || !archiveRes.ok || !archiveRes.buffer) {
-      return { ok: false, reason: (archiveRes && archiveRes.reason) || 'ERR_GITHUB_DOWNLOAD_FAILED' };
-    }
-    if (matchedName) {
-      const integrityRes = verifyDownloadedAssetIntegrity({
-        assetName: matchedName,
-        buffer: archiveRes.buffer,
-        releaseAsset: null,
-        checksumsMap: releaseVerify.checksumsMap,
-        requireInChecksums: true,
-      });
-      if (!integrityRes.ok) {
-        return { ok: false, reason: integrityRes.reason };
-      }
-      archiveSha256 = integrityRes.sha256;
-      verifiedTier = releaseVerify.signatureVerified
-        ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
-        : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
-    } else {
-      archiveSha256 = sha256Hex(archiveRes.buffer);
-    }
-    archiveBuffer = archiveRes.buffer;
-  }
+  if (!fetched.ok) return fetched;
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-gh-'));
   try {
-    const extractDir = path.join(tmpRoot, 'extracted');
-    try {
-      extractTarGzSafe(archiveBuffer, extractDir);
-    } catch (err) {
-      const code = toSafeClosedErrorCode(err, 'ERR_ARCHIVE_EXTRACT_FAILED');
-      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
-    }
-
-    const foundManifest = discoverManifestFile(extractDir);
-    if (!foundManifest) {
-      return { ok: false, reason: 'ERR_GITHUB_NOT_EXTENRA_PLUGIN' };
-    }
-
-    let manifest;
-    try {
-      const mRead = readFileBoundedNoFollowSync(foundManifest.filePath, { maxBytes: 512 * 1024, encoding: 'utf8' });
-      if (!mRead.ok || typeof mRead.text !== 'string') {
-        return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
-      }
-      manifest = parseSafeJson(mRead.text);
-    } catch (_err) {
-      return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
-    }
-
-    const idCheck = validatePluginId(manifest && manifest.pluginId);
-    if (!idCheck.ok) {
-      return { ok: false, reason: 'ERR_GITHUB_NOT_EXTENRA_PLUGIN', detail: idCheck.reason };
-    }
-    const pluginId = manifest.pluginId.trim();
-
-    if (expectedPluginId && pluginId !== expectedPluginId) {
-      return { ok: false, reason: 'ERR_UPDATE_PLUGIN_ID_MISMATCH', pluginId, expectedPluginId };
-    }
-    const scopedEval = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo, pluginId }, activePolicy);
-    if (!scopedEval.ok) {
-      return { ok: false, reason: scopedEval.reason, pluginId };
-    }
-
-    const preCheck = validateAddonManifest(manifest, {
-      pluginsRootDir: path.join(tmpRoot, 'plugins'),
-      checkFilesExist: false,
-      hostProfileId: profile.id,
-      hostSurface: profile.surface || null,
-      compatibleHostProfiles: profile.compatibleHostProfiles,
-      supportedCapabilities: profile.supportedCapabilities,
-      forbiddenNetHosts: profile.forbiddenNetHosts,
-      hostVersion,
-      fsPort: activeFsPort,
-    });
-    if (!preCheck.ok) {
-      return { ok: false, reason: preCheck.reason, pluginId, errors: preCheck.errors };
-    }
-
-    const checkInstallCollisionAndDowngrade = (entries) => {
-      const existingManifestEntry = entries.find(
-        (e) => e && e.manifest && typeof e.manifest.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId
-      );
-      let sourcesMap = null;
-      if (existingPluginSources && typeof existingPluginSources === 'object') {
-        sourcesMap =
-          existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
-            ? existingPluginSources.plugins
-            : existingPluginSources;
-      }
-      const boundSource =
-        sourcesMap && Object.hasOwn(sourcesMap, pluginId)
-          ? sourcesMap[pluginId] || null
-          : null;
-      if (boundSource && boundSource.owner && boundSource.repo) {
-        const expectedSlug = `${boundSource.owner}/${boundSource.repo}`.toLowerCase();
-        const incomingSlug = `${parsed.owner}/${parsed.repo}`.toLowerCase();
-        if (expectedSlug !== incomingSlug) {
-          return {
-            ok: false,
-            reason: 'ERR_PLUGIN_SOURCE_CONFLICT',
-            pluginId,
-            existingSource: `${boundSource.owner}/${boundSource.repo}`,
-          };
-        }
-      }
-      const existingDirStat = lstatSafeNoFollow(path.join(pluginsRootDir, pluginId));
-      if (existingDirStat && (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory())) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK', pluginId };
-      }
-      if (!expectedPluginId && (existingManifestEntry || existingDirStat)) {
-        return {
-          ok: false,
-          reason: 'ERR_PLUGIN_ALREADY_INSTALLED',
-          pluginId,
-          existingVersion: (existingManifestEntry && existingManifestEntry.manifest && existingManifestEntry.manifest.version) || null,
-        };
-      }
-      const effectiveMinVersion =
-        minVersionExclusive ||
-        (expectedPluginId && existingManifestEntry && existingManifestEntry.manifest && existingManifestEntry.manifest.version
-          ? existingManifestEntry.manifest.version
-          : null);
-      if (effectiveMinVersion && !allowDowngrade) {
-        const cmp = compareSemver(preCheck.manifest.version, effectiveMinVersion);
-        if (cmp === null || cmp <= 0) {
-          return {
-            ok: false,
-            reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED',
-            pluginId,
-            currentVersion: effectiveMinVersion,
-            candidateVersion: preCheck.manifest.version,
-          };
-        }
-      }
-      return null;
-    };
-
     const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
-    const existingEntries = readManifests(addonsDir);
-    const preCollisionErr = checkInstallCollisionAndDowngrade(existingEntries);
-    if (preCollisionErr) return preCollisionErr;
-
-    if (disallowPermissionExpansionFrom) {
-      const permCheck = detectManifestPermissionExpansion(disallowPermissionExpansionFrom, preCheck.manifest);
-      if (permCheck.expanded) {
-        return {
-          ok: false,
-          reason: 'ERR_UPDATE_PERMISSION_EXPANSION_REQUIRES_USER',
-          requiresHostApproval: true,
-          pluginId,
-          expandedPermissions: permCheck.details,
-        };
-      }
-    }
-
-    const entry = preCheck.manifest.entry || {};
-    if (entry.rendererScript) {
-      const targetRendererPath = resolveContainedRelativeFile(extractDir, entry.rendererScript);
-      if (!targetRendererPath) {
-        return { ok: false, reason: 'ERR_UNSAFE_ENTRY_PATH', pluginId };
-      }
-      const existingRenderer = lstatSafeNoFollow(targetRendererPath);
-      if (!existingRenderer || !existingRenderer.isFile()) {
-        const expectedBase = path.basename(targetRendererPath);
-        const preferredName =
-          preCheck.manifest.update && preCheck.manifest.update.assetName
-            ? preCheck.manifest.update.assetName
-            : expectedBase;
-        const matchingAsset =
-          (resolvedRefInfo.releaseAssets || []).find(
-            (a) => a && a.name === preferredName && typeof a.browser_download_url === 'string'
-          ) ||
-          (resolvedRefInfo.releaseAssets || []).find(
-            (a) => a && a.name === expectedBase && typeof a.browser_download_url === 'string'
-          );
-        if (matchingAsset) {
-          const assetRes = await fetchBufferFn(matchingAsset.browser_download_url);
-          if (assetRes && assetRes.ok && assetRes.buffer && assetRes.buffer.length > 0) {
-            const rendererAssetIntegrity = verifyDownloadedAssetIntegrity({
-              assetName: matchingAsset.name,
-              buffer: assetRes.buffer,
-              releaseAsset: matchingAsset,
-              checksumsMap: releaseVerify.checksumsMap,
-              requireInChecksums: Boolean(sourceEval.requireSignature || hasPublishedChecksums),
-            });
-            if (!rendererAssetIntegrity.ok) {
-              return { ok: false, reason: rendererAssetIntegrity.reason, pluginId };
-            }
-            if (
-              rendererAssetIntegrity.verifiedByDigest &&
-              verifiedTier === ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG
-            ) {
-              verifiedTier = ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
-            } else if (
-              rendererAssetIntegrity.verifiedByChecksums &&
-              verifiedTier === ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG
-            ) {
-              verifiedTier = releaseVerify.signatureVerified
-                ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED
-                : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
-            }
-            fs.mkdirSync(path.dirname(targetRendererPath), { recursive: true });
-            assertPathTreeNoSymlink(extractDir, targetRendererPath);
-            fs.writeFileSync(targetRendererPath, assetRes.buffer, { flag: 'wx' });
-          }
-        }
-        const afterAssetStat = lstatSafeNoFollow(targetRendererPath);
-        if (!afterAssetStat || !afterAssetStat.isFile()) {
-          return {
-            ok: false,
-            reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING',
-            pluginId,
-            missingEntry: entry.rendererScript,
-          };
-        }
-      }
-    }
-
-    if (entry.mainHookScript) {
-      const targetMainPath = resolveContainedRelativeFile(extractDir, entry.mainHookScript);
-      const mainStat = targetMainPath ? lstatSafeNoFollow(targetMainPath) : null;
-      if (!mainStat || !mainStat.isFile()) {
-        return {
-          ok: false,
-          reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING',
-          pluginId,
-          missingEntry: entry.mainHookScript,
-        };
-      }
-    }
-
-    const declaredRendererSha =
-      preCheck.manifest.integrity && typeof preCheck.manifest.integrity.rendererSha256 === 'string'
-        ? preCheck.manifest.integrity.rendererSha256
-        : null;
-    if (declaredRendererSha && entry.rendererScript) {
-      const rPath = resolveContainedRelativeFile(extractDir, entry.rendererScript);
-      const rRead = rPath ? readFileBoundedNoFollowSync(rPath, { maxBytes: 16 * 1024 * 1024 }) : null;
-      const actualRSha = rRead && rRead.ok && rRead.buffer ? sha256Hex(rRead.buffer) : null;
-      if (actualRSha !== declaredRendererSha) {
-        return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
-      }
-    }
-    const declaredMainSha =
-      preCheck.manifest.integrity && typeof preCheck.manifest.integrity.mainHookBundleSha256 === 'string'
-        ? preCheck.manifest.integrity.mainHookBundleSha256
-        : null;
-    if (declaredMainSha && entry.mainHookScript) {
-      const actualMSha = snapshotPluginBundleInMemory(extractDir).bundleSha256;
-      if (actualMSha !== declaredMainSha) {
-        return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
-      }
-    }
-
-    const stagedPluginsRoot = path.join(tmpRoot, 'plugins');
-    const stagedPluginDir = path.join(stagedPluginsRoot, pluginId);
-    fs.mkdirSync(stagedPluginsRoot, { recursive: true });
-    await renamePathWithRetries(extractDir, stagedPluginDir);
-
-    const fullCheck = validateAddonManifest(manifest, {
-      pluginsRootDir: stagedPluginsRoot,
-      checkFilesExist: true,
-      hostProfileId: profile.id,
-      hostSurface: profile.surface || null,
-      compatibleHostProfiles: profile.compatibleHostProfiles,
-      supportedCapabilities: profile.supportedCapabilities,
-      forbiddenNetHosts: profile.forbiddenNetHosts,
-      hostVersion,
-      fsPort: activeFsPort,
-    });
-    if (!fullCheck.ok) {
-      return { ok: false, reason: fullCheck.reason, pluginId, errors: fullCheck.errors };
-    }
-
-    const otherManifests = existingEntries
-      .map((e) => e && e.manifest)
-      .filter((m) => m && typeof m.pluginId === 'string' && m.pluginId !== pluginId);
-    const slotCheck = detectSlotConflicts([...otherManifests, fullCheck.manifest]);
-    if (!slotCheck.ok) {
-      return {
-        ok: false,
-        reason: slotCheck.conflicts[0].code,
-        pluginId,
-        conflicts: slotCheck.conflicts,
-      };
-    }
-
-    if (isUnsafePlatformPath(pluginsRootDir) || hasUnsafeAncestorDirectory(pluginsRootDir)) {
-      return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
-    }
-    fs.mkdirSync(pluginsRootDir, { recursive: true, mode: 0o700 });
-    const pluginsRootStat = lstatSafeNoFollow(pluginsRootDir);
-    if (!pluginsRootStat || pluginsRootStat.isSymbolicLink() || !pluginsRootStat.isDirectory() || hasUnsafeAncestorDirectory(pluginsRootDir)) {
-      return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
-    }
-
-    const targetPluginDir = path.join(pluginsRootDir, pluginId);
-    let syncLock = null;
-    try {
-      syncLock = acquirePluginSyncLock(pluginsRootDir, pluginId);
-    } catch (lockErr) {
-      const code = toSafeClosedErrorCode(lockErr, 'ERR_PLUGIN_SYNC_LOCK_BUSY');
-      return {
-        ok: false,
-        reason: code,
-        diagnostic: normalizeHostDiagnostic({ code }),
-        pluginId,
-      };
-    }
-
-    try {
-      const lockedEntries = readManifests(addonsDir);
-      const lockedCollisionErr = checkInstallCollisionAndDowngrade(lockedEntries);
-      if (lockedCollisionErr) return lockedCollisionErr;
-      try {
-        await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
-        assertPathTreeNoSymlink(pluginsRootDir, targetPluginDir);
-      } catch (err) {
-        const code = toSafeClosedErrorCode(err, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
-        return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
-      }
-
-      if (isUnsafePlatformPath(addonsDir) || hasUnsafeAncestorDirectory(addonsDir)) {
-        return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
-      }
-      fs.mkdirSync(addonsDir, { recursive: true, mode: 0o700 });
-      const addonsDirStat = lstatSafeNoFollow(addonsDir);
-      if (!addonsDirStat || addonsDirStat.isSymbolicLink() || !addonsDirStat.isDirectory() || hasUnsafeAncestorDirectory(addonsDir)) {
-        return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
-      }
-      const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
-      const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
-      if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
-        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
-      }
-
-      for (let i = 0; i < lockedEntries.length; i += 1) {
-        const existing = lockedEntries[i];
-        if (
-          existing &&
-          existing.manifest &&
-          existing.manifest.pluginId === pluginId &&
-          path.resolve(existing.source) !== path.resolve(targetManifestPath)
-        ) {
-          const dupRel = path.relative(path.resolve(addonsDir), path.resolve(existing.source));
-          if (dupRel && !dupRel.startsWith('..') && !path.isAbsolute(dupRel) && !dupRel.includes(path.sep)) {
-            try {
-              if (lstatSafeNoFollow(existing.source)) fs.unlinkSync(existing.source);
-            } catch (_rmErr) {}
-          }
-        }
-      }
-
-      writeAtomicUtf8File(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n');
-    } finally {
-      releasePluginSyncLock(syncLock);
-    }
-
-    let liveRendererSha256 = null;
-    if (entry.rendererScript) {
-      const liveRendererPath = resolveContainedRelativeFile(targetPluginDir, entry.rendererScript);
-      if (liveRendererPath) {
-        const liveRead = readFileBoundedNoFollowSync(liveRendererPath, { maxBytes: 16 * 1024 * 1024 });
-        if (liveRead.ok && liveRead.buffer) {
-          liveRendererSha256 = sha256Hex(liveRead.buffer);
-        }
-      }
-    }
-
-    let mainHookBundleSha256 = null;
-    if (entry.mainHookScript) {
-      try {
-        mainHookBundleSha256 = snapshotPluginBundleInMemory(targetPluginDir).bundleSha256;
-      } catch (_snapErr) {
-        mainHookBundleSha256 = null;
-      }
-    }
-
-    recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'GITHUB_ADDON_INSTALLED', `${pluginId}@${fullCheck.manifest.version} from ${parsed.owner}/${parsed.repo}@${resolvedRef} (${verifiedTier})`);
-
-    return {
-      ok: true,
-      reason: null,
-      pluginId,
-      displayName: fullCheck.manifest.displayName || pluginId,
-      version: fullCheck.manifest.version || '0.0.0',
-      trustLevel: fullCheck.trustLevel,
-      requiresTrustApproval: Boolean(fullCheck.requiresTrustApproval),
-      liveRendererSha256,
-      mainHookBundleSha256,
-      manifestFileName: foundManifest.fileName,
-      manifestPath: path.join(addonsDir, `${pluginId}.json`),
-      pluginDir: targetPluginDir,
-      verifiedTier,
-      signatureVerified: Boolean(releaseVerify.signatureVerified),
-      assetSha256: archiveSha256,
-      releaseTag: resolvedRefInfo.isRelease ? resolvedRef : null,
-      releaseUrl: resolvedRefInfo.releaseUrl || null,
-      source: {
-        owner: parsed.owner,
-        repo: parsed.repo,
-        ref: resolvedRef,
-        url: parsed.repoUrl,
+    const prepared = await prepareAndValidateStagedAddon(tmpRoot, fetched, {
+      parsed,
+      activePolicy: policyRes.policy,
+      addonsDir,
+      pluginsRootDir,
+      expectedPluginId,
+      minVersionExclusive,
+      allowDowngrade,
+      existingPluginSources,
+      disallowPermissionExpansionFrom,
+      readManifests,
+      validateOptsBase: {
+        hostProfileId: profile.id,
+        hostSurface: profile.surface || null,
+        compatibleHostProfiles: profile.compatibleHostProfiles,
+        supportedCapabilities: profile.supportedCapabilities,
+        forbiddenNetHosts: profile.forbiddenNetHosts,
+        hostVersion,
+        fsPort: fsPort || createNodeFileSystemPort(),
       },
-    };
+    });
+    if (!prepared.ok) return prepared;
+
+    const rootDirCheck = ensureSafeInstallDir(pluginsRootDir, prepared.pluginId);
+    if (!rootDirCheck.ok) return rootDirCheck;
+
+    const targetPluginDir = path.join(pluginsRootDir, prepared.pluginId);
+    const commitRes = await commitPluginUnderSyncLock({
+      stagedPluginDir: prepared.stagedPluginDir,
+      targetPluginDir,
+      manifest: prepared.manifest,
+      pluginId: prepared.pluginId,
+      addonsDir,
+      pluginsRootDir,
+      readManifests,
+      collisionOpts: prepared.collisionOpts,
+    });
+    if (!commitRes.ok) return commitRes;
+
+    return buildGitHubInstallSuccessResult({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag });
   } finally {
     try {
       await removePathWithRetries(tmpRoot, { maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });

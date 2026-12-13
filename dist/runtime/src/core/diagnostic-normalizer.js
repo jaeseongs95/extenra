@@ -143,8 +143,8 @@ CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.INTERNAL] = 'An internal host error
 
 const EXACT_CODE_CATALOG = _ObjectCreate(null);
 // Auth / OAuth / Trust
-EXACT_CODE_CATALOG.ERR_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication is required.');
-EXACT_CODE_CATALOG.ERR_MCP_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication required for this server.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.AUTH_REQUIRED] = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication is required.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_AUTH_REQUIRED] = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication required for this server.');
 EXACT_CODE_CATALOG.ERR_OAUTH_URL_MISSING = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'OAuth sign-in URL was not provided by the host.');
 EXACT_CODE_CATALOG.ERR_OAUTH_INVALID_URL = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'OAuth sign-in URL failed host URL validation.');
 EXACT_CODE_CATALOG.ERR_REMOTE_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Remote host bridge authentication is required.');
@@ -154,7 +154,7 @@ EXACT_CODE_CATALOG.ERR_REMOTE_TOKEN_INVALID = makeMeta(DIAGNOSTIC_CATEGORY.AUTH,
 // Network / SSRF / Timeout
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_ABORTED] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request was aborted.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_TIMEOUT] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request timed out.');
-EXACT_CODE_CATALOG.ERR_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Operation timed out.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.TIMEOUT] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Operation timed out.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED] = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup failed for the target host.');
 EXACT_CODE_CATALOG.ERR_NET_DNS_NO_RECORDS = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup returned no usable IP addresses.');
 EXACT_CODE_CATALOG.ERR_NET_PRIVATE_IP_BLOCKED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target resolved to a blocked private or reserved IP address.');
@@ -192,13 +192,13 @@ EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_PERMISSION_DENIED] = makeMeta(DIAGNOSTIC_
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_ALREADY_EXISTS] = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, false, 'Target host file or directory already exists.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_NO_SPACE] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, false, 'Insufficient disk space on host filesystem.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_TOO_MANY_OPEN_FILES] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Host reached the open file descriptor limit.');
-EXACT_CODE_CATALOG.ERR_MCP_CONNECTION_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Failed to connect to the server.');
-EXACT_CODE_CATALOG.ERR_MCP_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Server request timed out.');
-EXACT_CODE_CATALOG.ERR_MCP_RATE_LIMITED = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Server rate limit exceeded. Retry later.');
-EXACT_CODE_CATALOG.ERR_MCP_PROCESS_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Server process is unavailable.');
-EXACT_CODE_CATALOG.ERR_MCP_PROTOCOL_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Server configuration or protocol error.');
-EXACT_CODE_CATALOG.ERR_MCP_UPSTREAM_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Upstream server is temporarily unavailable.');
-EXACT_CODE_CATALOG.ERR_MCP_RUNTIME_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'Server reported a runtime error.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_CONNECTION_FAILED] = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Failed to connect to the server.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_TIMEOUT] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Server request timed out.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_RATE_LIMITED] = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Server rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_PROCESS_UNAVAILABLE] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Server process is unavailable.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_PROTOCOL_ERROR] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Server configuration or protocol error.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_UPSTREAM_UNAVAILABLE] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Upstream server is temporarily unavailable.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_RUNTIME_ERROR] = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'Server reported a runtime error.');
 
 // Config Bridge
 EXACT_CODE_CATALOG.ERR_CONFIG_CORRUPT_DESKTOP_RECOVERY_REQUIRED = makeMeta(
@@ -273,19 +273,19 @@ EXACT_CODE_CATALOG.ERR_HOST_REFRESH_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEO
 EXACT_CODE_CATALOG.ERR_HOST_REFRESH_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Host configuration refresh request failed.');
 EXACT_CODE_CATALOG.ERR_HOST_REFRESH_UNSUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Host configuration refresh is not supported for this scope.');
 EXACT_CODE_CATALOG.ERR_HOST_REFRESH_LS_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host language server endpoint is unavailable.');
-EXACT_CODE_CATALOG.ERR_RATE_LIMITED = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Rate limit exceeded. Retry later.');
-EXACT_CODE_CATALOG.ERR_PERMISSION_DENIED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Permission denied.');
-EXACT_CODE_CATALOG.ERR_CONFLICT = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Resource conflict occurred.');
-EXACT_CODE_CATALOG.ERR_INVALID_REQUEST = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request parameters are invalid.');
-EXACT_CODE_CATALOG.ERR_SERVICE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Service is temporarily unavailable.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.RATE_LIMITED] = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.PERMISSION_DENIED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Permission denied.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.CONFLICT] = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Resource conflict occurred.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.INVALID_REQUEST] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request parameters are invalid.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.SERVICE_UNAVAILABLE] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Service is temporarily unavailable.');
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_CIRCULAR = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a circular reference.');
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_NON_SERIALIZABLE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a non-serializable value.');
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_TOO_DEEP = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload exceeds the maximum nesting depth.');
-EXACT_CODE_CATALOG.ERR_UI_CONDITION_TOO_COMPLEX = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Declarative UI condition exceeds the maximum node budget.');
-EXACT_CODE_CATALOG.ERR_JSON_OUTPUT_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Serialized JSON payload exceeds the maximum output size.');
-EXACT_CODE_CATALOG.ERR_JSON_MAX_DEPTH_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum nesting depth.');
-EXACT_CODE_CATALOG.ERR_JSON_MAX_NODES_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum visited node budget.');
-EXACT_CODE_CATALOG.ERR_JSON_ARRAY_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON array exceeds the maximum permitted length.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Declarative UI condition exceeds the maximum node budget.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_OUTPUT_TOO_LARGE] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Serialized JSON payload exceeds the maximum output size.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_MAX_DEPTH_EXCEEDED] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum nesting depth.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_MAX_NODES_EXCEEDED] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum visited node budget.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_ARRAY_TOO_LARGE] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON array exceeds the maximum permitted length.');
 EXACT_CODE_CATALOG.ERR_LOADER_STAGE_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Failed to stage the host loader file safely.');
 EXACT_CODE_CATALOG.ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Restricted addons cannot mount into light DOM without Shadow DOM isolation.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.UNKNOWN] = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
@@ -359,13 +359,13 @@ function extractBaseReasonCode(reason) {
 }
 
 function classifyByHttpStatus(status) {
-  if (status === 401) return { code: 'ERR_AUTH_REQUIRED', category: DIAGNOSTIC_CATEGORY.AUTH, retryable: false };
-  if (status === 403) return { code: 'ERR_PERMISSION_DENIED', category: DIAGNOSTIC_CATEGORY.PERMISSION, retryable: false };
-  if (status === 408 || status === 504) return { code: 'ERR_TIMEOUT', category: DIAGNOSTIC_CATEGORY.TIMEOUT, retryable: true };
-  if (status === 409 || status === 412) return { code: 'ERR_CONFLICT', category: DIAGNOSTIC_CATEGORY.CONFLICT, retryable: true };
-  if (status === 429) return { code: 'ERR_RATE_LIMITED', category: DIAGNOSTIC_CATEGORY.RATE_LIMIT, retryable: true };
-  if (status >= 400 && status < 500) return { code: 'ERR_INVALID_REQUEST', category: DIAGNOSTIC_CATEGORY.VALIDATION, retryable: false };
-  if (status >= 500 && status <= 599) return { code: 'ERR_SERVICE_UNAVAILABLE', category: DIAGNOSTIC_CATEGORY.UNAVAILABLE, retryable: true };
+  if (status === 401) return { code: CORE_ERROR_CODES.AUTH_REQUIRED, category: DIAGNOSTIC_CATEGORY.AUTH, retryable: false };
+  if (status === 403) return { code: CORE_ERROR_CODES.PERMISSION_DENIED, category: DIAGNOSTIC_CATEGORY.PERMISSION, retryable: false };
+  if (status === 408 || status === 504) return { code: CORE_ERROR_CODES.TIMEOUT, category: DIAGNOSTIC_CATEGORY.TIMEOUT, retryable: true };
+  if (status === 409 || status === 412) return { code: CORE_ERROR_CODES.CONFLICT, category: DIAGNOSTIC_CATEGORY.CONFLICT, retryable: true };
+  if (status === 429) return { code: CORE_ERROR_CODES.RATE_LIMITED, category: DIAGNOSTIC_CATEGORY.RATE_LIMIT, retryable: true };
+  if (status >= 400 && status < 500) return { code: CORE_ERROR_CODES.INVALID_REQUEST, category: DIAGNOSTIC_CATEGORY.VALIDATION, retryable: false };
+  if (status >= 500 && status <= 599) return { code: CORE_ERROR_CODES.SERVICE_UNAVAILABLE, category: DIAGNOSTIC_CATEGORY.UNAVAILABLE, retryable: true };
   return null;
 }
 
@@ -679,7 +679,7 @@ function classifyRawRuntimeError(rawText, opts) {
   const bounded = trimmed.length > MAX_INSPECT_TEXT_LEN ? _StringSlice(trimmed, 0, MAX_INSPECT_TEXT_LEN) : trimmed;
   const maxSummaryLength = resolveMaxSummaryLen(opts);
   const rawFallback = readOwnPropSafe(opts, 'fallbackCode');
-  const fallbackCode = isStrictDiagnosticCode(rawFallback) ? rawFallback : 'ERR_MCP_RUNTIME_ERROR';
+  const fallbackCode = isStrictDiagnosticCode(rawFallback) ? rawFallback : CORE_ERROR_CODES.MCP_RUNTIME_ERROR;
 
   // If raw text is already a pure strict ERR_* code, normalize directly.
   const exactCode = extractBaseReasonCode(bounded);
@@ -694,43 +694,43 @@ function classifyRawRuntimeError(rawText, opts) {
   }
 
   if (_RegExpExec(RAW_AUTH_HINT_RE, bounded) !== null || detectedHttp === 401 || detectedHttp === 403) {
-    return normalizeHostDiagnostic('ERR_MCP_AUTH_REQUIRED', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_AUTH_REQUIRED, {
       httpStatus: detectedHttp === 401 || detectedHttp === 403 ? detectedHttp : null,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_RATE_LIMIT_RE, bounded) !== null || detectedHttp === 429) {
-    return normalizeHostDiagnostic('ERR_MCP_RATE_LIMITED', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_RATE_LIMITED, {
       httpStatus: detectedHttp === 429 ? 429 : null,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_TIMEOUT_RE, bounded) !== null || detectedHttp === 504 || detectedHttp === 408) {
-    return normalizeHostDiagnostic('ERR_MCP_TIMEOUT', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_TIMEOUT, {
       httpStatus: detectedHttp === 504 || detectedHttp === 408 ? detectedHttp : null,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_NETWORK_RE, bounded) !== null) {
-    return normalizeHostDiagnostic('ERR_MCP_CONNECTION_FAILED', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_CONNECTION_FAILED, {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_UPSTREAM_RE, bounded) !== null || (detectedHttp !== null && detectedHttp >= 500)) {
-    return normalizeHostDiagnostic('ERR_MCP_UPSTREAM_UNAVAILABLE', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_UPSTREAM_UNAVAILABLE, {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_PROCESS_RE, bounded) !== null) {
-    return normalizeHostDiagnostic('ERR_MCP_PROCESS_UNAVAILABLE', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_PROCESS_UNAVAILABLE, {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_VALIDATION_RE, bounded) !== null || detectedHttp === 400 || detectedHttp === 422) {
-    return normalizeHostDiagnostic('ERR_MCP_PROTOCOL_ERROR', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_PROTOCOL_ERROR, {
       httpStatus: detectedHttp === 400 || detectedHttp === 422 ? detectedHttp : null,
       maxSummaryLength,
     });

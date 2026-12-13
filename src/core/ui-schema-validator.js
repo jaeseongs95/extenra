@@ -10,7 +10,7 @@
  * - Enforces max tree depth (12) and max node count (256) to prevent DoS.
  */
 
-const { UI_NODE_TYPE } = require('./domain-enums');
+const { UI_NODE_TYPE, CORE_ERROR_CODES } = require('./domain-enums');
 
 // Capture JS primordials at module load so shared World 998 prototype tampering
 // cannot leak Object.prototype properties or break declarative UI predicate evaluation.
@@ -124,7 +124,7 @@ function readStateField(state, fieldPath) {
 function validateUiCondition(cond, depth, budget) {
   if (cond === undefined || cond === null) return { ok: true };
   if (typeof cond !== 'object' || _ArrayIsArray(cond)) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
   }
   const currentDepth = typeof depth === 'number' ? depth : 0;
   if (currentDepth > MAX_CONDITION_DEPTH) {
@@ -133,19 +133,19 @@ function validateUiCondition(cond, depth, budget) {
   const activeBudget = budget || { count: 0 };
   activeBudget.count += 1;
   if (activeBudget.count > MAX_CONDITION_NODES) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
   }
   const allList = ownProp(cond, 'all');
   if (allList !== undefined) {
     if (!_ArrayIsArray(allList)) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
     if (allList.length > MAX_CONDITION_NODES - activeBudget.count) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < allList.length; i += 1) {
       if (!_ObjectHasOwn(allList, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
       const r = validateUiCondition(allList[i], currentDepth + 1, activeBudget);
       if (!r.ok) return r;
@@ -155,14 +155,14 @@ function validateUiCondition(cond, depth, budget) {
   const anyList = ownProp(cond, 'any');
   if (anyList !== undefined) {
     if (!_ArrayIsArray(anyList)) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
     if (anyList.length > MAX_CONDITION_NODES - activeBudget.count) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < anyList.length; i += 1) {
       if (!_ObjectHasOwn(anyList, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
       const r = validateUiCondition(anyList[i], currentDepth + 1, activeBudget);
       if (!r.ok) return r;
@@ -186,11 +186,11 @@ function validateUiCondition(cond, depth, budget) {
       return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
     }
     if (cond.in.length > MAX_CONDITION_IN_ITEMS) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < cond.in.length; i += 1) {
       if (!_ObjectHasOwn(cond.in, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
     }
   }

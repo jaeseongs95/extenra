@@ -3,7 +3,14 @@
 const CORE_ERROR_CODES =
   typeof require === 'function'
     ? require('./domain-enums').CORE_ERROR_CODES
-    : Object.freeze(Object.assign(Object.create(null), { INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' }));
+    : Object.freeze(
+        Object.assign(Object.create(null), {
+          INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+          SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+          BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+          INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+        })
+      );
 
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).
@@ -144,7 +151,7 @@ function validateServiceName(pluginId, serviceName, opts) {
     if (allowWellKnownHostServices && _SetHas(WELL_KNOWN_HOST_SERVICE_SET, serviceName)) {
       return { ok: true, serviceName, isWellKnownHostService: true };
     }
-    return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
+    return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
   }
   if (_StringStartsWith(serviceName, `${pluginId}.`)) {
     const suffix = _StringSlice(serviceName, pluginId.length + 1);
@@ -152,7 +159,7 @@ function validateServiceName(pluginId, serviceName, opts) {
       return { ok: true, serviceName, isWellKnownHostService: false };
     }
   }
-  return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
+  return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
 }
 
 /**
@@ -199,7 +206,7 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH, maxNodes = MAX_
     }
     visitedNodes += 1;
     if (visitedNodes > nodeBudget) {
-      throw new _Error('ERR_BUS_PAYLOAD_TOO_LARGE');
+      throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
     }
     if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'string') {
       return val;
@@ -222,7 +229,7 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH, maxNodes = MAX_
       try {
         if (_ArrayIsArray(val)) {
           if (val.length > nodeBudget - visitedNodes) {
-            throw new _Error('ERR_BUS_PAYLOAD_TOO_LARGE');
+            throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
           }
           const arr = [];
           for (let i = 0; i < val.length; i += 1) {
@@ -268,7 +275,11 @@ function validateServicePermissions(pluginId, servicesPerm) {
     return { ok: true, provide: [], consume: [] };
   }
   if (typeof servicesPerm !== 'object' || _ArrayIsArray(servicesPerm)) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors: ['permissions.services must be an object'] };
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS,
+      errors: ['permissions.services must be an object'],
+    };
   }
   const errors = [];
   const provide = [];
@@ -355,7 +366,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
   }
 
   if (errors.length > 0) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS, errors };
   }
   return { ok: true, provide, consume };
 }

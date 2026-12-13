@@ -1,6 +1,6 @@
 'use strict';
 
-const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, UPDATE_TARGETS } = require('../../core/domain-enums');
 
 /**
  * Electron implementation of `AddonStorePort` (ISP / DIP / SRP).
@@ -297,7 +297,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
     async checkUpdates(ctx, opts = {}) {
       const mgr = createCliUpdateManager(ctx, opts);
       return mgr.checkAllUpdates({
-        target: opts.target || 'all',
+        target: opts.target || UPDATE_TARGETS.ALL,
         pluginId: opts.pluginId || null,
       });
     },

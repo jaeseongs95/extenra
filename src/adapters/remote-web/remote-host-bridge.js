@@ -45,7 +45,13 @@ const {
   findPlaintextSecretInObject,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CORE_ERROR_CODES, CONFIG_SNAPSHOT_STATUSES, HOST_SURFACES } = require('../../core/domain-enums');
+const {
+  CORE_ERROR_CODES,
+  CONFIG_SNAPSHOT_STATUSES,
+  HOST_SURFACES,
+  REMOTE_STORAGE_BACKENDS,
+  SECRETS_PERSISTENCE_MODES,
+} = require('../../core/domain-enums');
 const { redactSensitiveText } = require('../../core/text-redactor');
 const {
   _Promise,
@@ -64,9 +70,7 @@ const _ObjectKeys = Object.keys;
 const _ObjectEntries = Object.entries;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
-const _ArrayFrom = Array.from;
 const _Map = Map;
-const _MapEntries = _FunctionCall.bind(Map.prototype.entries);
 const _MapGet = _FunctionCall.bind(Map.prototype.get);
 const _MapSet = _FunctionCall.bind(Map.prototype.set);
 const _MapHas = _FunctionCall.bind(Map.prototype.has);
@@ -296,8 +300,8 @@ function createRemoteHostBridge({
   // Security policy allowlists (user-allowed-https-hosts) MUST NEVER be stored in
   // page-shared window.localStorage. Use GM_* / chrome.storage.local or fail closed to memory.
   const policyResolved =
-    storageKind === 'localStorage'
-      ? { store: createMemoryStorageFallback(), kind: 'memory-ephemeral' }
+    storageKind === REMOTE_STORAGE_BACKENDS.LOCAL_STORAGE
+      ? { store: createMemoryStorageFallback(), kind: REMOTE_STORAGE_BACKENDS.MEMORY_EPHEMERAL }
       : resolved;
   const policyStore = policyResolved.store;
 
@@ -515,13 +519,15 @@ function createRemoteHostBridge({
     }
   }
 
-  async function hydrateUserAllowedHttpsHosts() {
+  function hydrateUserAllowedHttpsHosts() {
     if (policyStore && typeof policyStore.hydrateKey === 'function') {
-      try {
-        await policyStore.hydrateKey(userHttpsHostsStorageKey());
-      } catch (_err) {}
+      return safeResolveAndThen(
+        invokePromiseSafe(() => policyStore.hydrateKey(userHttpsHostsStorageKey())),
+        () => loadAllUserAllowedHttpsHostsMap(),
+        () => loadAllUserAllowedHttpsHostsMap()
+      );
     }
-    return loadAllUserAllowedHttpsHostsMap();
+    return makeResolvedPromise(loadAllUserAllowedHttpsHostsMap());
   }
 
   function listUserAllowedHttpsHosts(pluginId) {
@@ -597,30 +603,44 @@ function createRemoteHostBridge({
     return true;
   }
 
-  async function hydrateSettings(pluginId) {
-    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) return null;
+  function hydrateLocalSettingsFallback(pluginId) {
+    if (store && typeof store.hydrateKey === 'function') {
+      return safeResolveAndThen(
+        invokePromiseSafe(() => store.hydrateKey(storageKeyFor(pluginId))),
+        () => loadPersistedSettings(pluginId),
+        () => loadPersistedSettings(pluginId)
+      );
+    }
+    return makeResolvedPromise(loadPersistedSettings(pluginId));
+  }
+
+  function hydrateSettings(pluginId) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
+      return makeResolvedPromise(null);
+    }
     const binding = _MapGet(allowedSettings, pluginId);
     if (remoteTransport && typeof remoteTransport.readSettings === 'function' && isRemoteTransportConnected()) {
-      try {
-        const remoteRes = await remoteTransport.readSettings(pluginId);
-        if (remoteRes && remoteRes.ok === true && remoteRes.snapshot && typeof remoteRes.snapshot === 'object') {
-          if (remoteRes.snapshot.status === CONFIG_SNAPSHOT_STATUSES.OK && remoteRes.snapshot.data) {
-            if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(remoteRes.snapshot.data).found) {
-              recordErrorInternal(pluginId, CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN);
-              return null;
+      return safeResolveAndThen(
+        invokePromiseSafe(() => remoteTransport.readSettings(pluginId)),
+        (remoteRes) => {
+          if (remoteRes && remoteRes.ok === true && remoteRes.snapshot && typeof remoteRes.snapshot === 'object') {
+            if (remoteRes.snapshot.status === CONFIG_SNAPSHOT_STATUSES.OK && remoteRes.snapshot.data) {
+              if (binding && binding.rejectSecrets !== false && findPlaintextSecretInObject(remoteRes.snapshot.data).found) {
+                recordErrorInternal(pluginId, CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN);
+                return null;
+              }
+              try {
+                store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(remoteRes.snapshot)));
+              } catch (_cacheErr) {}
             }
-            try {
-              store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(remoteRes.snapshot)));
-            } catch (_cacheErr) {}
+            return remoteRes.snapshot;
           }
-          return remoteRes.snapshot;
-        }
-      } catch (_remoteErr) {}
+          return hydrateLocalSettingsFallback(pluginId);
+        },
+        () => hydrateLocalSettingsFallback(pluginId)
+      );
     }
-    if (store && typeof store.hydrateKey === 'function') {
-      await store.hydrateKey(storageKeyFor(pluginId));
-    }
-    return loadPersistedSettings(pluginId);
+    return hydrateLocalSettingsFallback(pluginId);
   }
 
   function loadPersistedSettings(pluginId) {
@@ -1089,7 +1109,7 @@ function createRemoteHostBridge({
 
     if (remoteTransport && typeof remoteTransport.secretsSet === 'function' && isRemoteTransportConnected()) {
       return safeResolveAndThen(remoteTransport.secretsSet(pluginId, kc.key, vc.value), (res) =>
-        res && res.ok ? { ...res, persistence: 'remote-bridge' } : makeBridgeFailure(res)
+        res && res.ok ? { ...res, persistence: SECRETS_PERSISTENCE_MODES.REMOTE_BRIDGE } : makeBridgeFailure(res)
       );
     }
 
@@ -1108,7 +1128,13 @@ function createRemoteHostBridge({
     }
     const updatedAt = _DateToIso(new _Date());
     _MapSet(bucket, kc.key, { value: vc.value, byteLength: vc.byteLength, updatedAt });
-    return makeResolvedPromise({ ok: true, key: kc.key, persistence: 'session-memory', updatedAt, reason: null });
+    return makeResolvedPromise({
+      ok: true,
+      key: kc.key,
+      persistence: SECRETS_PERSISTENCE_MODES.SESSION_MEMORY,
+      updatedAt,
+      reason: null,
+    });
   }
 
   function secretsHas(pluginId, rawKey) {
@@ -1124,7 +1150,7 @@ function createRemoteHostBridge({
 
     if (remoteTransport && typeof remoteTransport.secretsHas === 'function' && isRemoteTransportConnected()) {
       return safeResolveAndThen(remoteTransport.secretsHas(pluginId, kc.key), (res) =>
-        res && res.ok ? { ...res, persistence: 'remote-bridge' } : makeBridgeFailure(res)
+        res && res.ok ? { ...res, persistence: SECRETS_PERSISTENCE_MODES.REMOTE_BRIDGE } : makeBridgeFailure(res)
       );
     }
 
@@ -1132,7 +1158,7 @@ function createRemoteHostBridge({
     return makeResolvedPromise({
       ok: true,
       exists: !!(bucket && _MapHas(bucket, kc.key)),
-      persistence: 'session-memory',
+      persistence: SECRETS_PERSISTENCE_MODES.SESSION_MEMORY,
       reason: null,
     });
   }
@@ -1153,16 +1179,28 @@ function createRemoteHostBridge({
 
     if (remoteTransport && typeof remoteTransport.secretsGet === 'function' && isRemoteTransportConnected()) {
       return safeResolveAndThen(remoteTransport.secretsGet(pluginId, kc.key), (res) =>
-        res && res.ok ? { ...res, persistence: 'remote-bridge' } : makeBridgeFailure(res)
+        res && res.ok ? { ...res, persistence: SECRETS_PERSISTENCE_MODES.REMOTE_BRIDGE } : makeBridgeFailure(res)
       );
     }
 
     const bucket = getSessionSecretsBucket(pluginId, false);
     const rec = bucket ? _MapGet(bucket, kc.key) : null;
     if (!rec) {
-      return makeResolvedPromise({ ok: true, exists: false, value: undefined, persistence: 'session-memory', reason: null });
+      return makeResolvedPromise({
+        ok: true,
+        exists: false,
+        value: undefined,
+        persistence: SECRETS_PERSISTENCE_MODES.SESSION_MEMORY,
+        reason: null,
+      });
     }
-    return makeResolvedPromise({ ok: true, exists: true, value: rec.value, persistence: 'session-memory', reason: null });
+    return makeResolvedPromise({
+      ok: true,
+      exists: true,
+      value: rec.value,
+      persistence: SECRETS_PERSISTENCE_MODES.SESSION_MEMORY,
+      reason: null,
+    });
   }
 
   function secretsDelete(pluginId, rawKey) {
@@ -1196,7 +1234,7 @@ function createRemoteHostBridge({
 
     if (remoteTransport && typeof remoteTransport.secretsList === 'function' && isRemoteTransportConnected()) {
       return safeResolveAndThen(remoteTransport.secretsList(pluginId), (res) =>
-        res && res.ok ? { ...res, persistence: 'remote-bridge' } : makeBridgeFailure(res)
+        res && res.ok ? { ...res, persistence: SECRETS_PERSISTENCE_MODES.REMOTE_BRIDGE } : makeBridgeFailure(res)
       );
     }
 
@@ -1208,7 +1246,12 @@ function createRemoteHostBridge({
       });
       _ArraySort(keys, (a, b) => (a < b ? -1 : _Number(a > b)));
     }
-    return makeResolvedPromise({ ok: true, keys, persistence: 'session-memory', reason: null });
+    return makeResolvedPromise({
+      ok: true,
+      keys,
+      persistence: SECRETS_PERSISTENCE_MODES.SESSION_MEMORY,
+      reason: null,
+    });
   }
 
   function getEffectiveHttpsHosts(pluginId, binding) {
@@ -1360,237 +1403,163 @@ function createRemoteHostBridge({
     }));
   }
 
-  function netFetch(pluginId, rawUrl, init = {}) {
-    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
-    }
-    const binding = _MapGet(allowedNet, pluginId);
-    if (!binding) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_NET_NOT_DECLARED' }));
-    }
-
+  function resolveLoopbackNetFetch(pluginId, rawUrl, init, binding) {
     const declaredLoopback = _ArrayIsArray(binding.localLoopback) ? binding.localLoopback : [];
     const isExternalDynamic = binding.externalDynamic === true;
-    const targetsLoopback = isLoopbackUrl(rawUrl);
-
-    if (targetsLoopback) {
-      if (
-        !isExternalDynamic &&
-        remoteTransport &&
-        typeof remoteTransport.netFetch === 'function' &&
-        declaredLoopback.length > 0
-      ) {
-        if (!isRemoteTransportConnected()) {
-          return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
-        }
-        return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res));
+    if (
+      !isExternalDynamic &&
+      remoteTransport &&
+      typeof remoteTransport.netFetch === 'function' &&
+      declaredLoopback.length > 0
+    ) {
+      if (!isRemoteTransportConnected()) {
+        return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
       }
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED }));
+      return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res));
     }
+    return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED }));
+  }
 
-    const effectiveHttpsHosts = getEffectiveHttpsHosts(pluginId, binding);
-    if (effectiveHttpsHosts.length === 0) {
-      return makeResolvedPromise(
-        makeBridgeFailure({
-          ok: false,
-          reason: binding.userApprovedHttps ? 'ERR_NET_USER_HTTPS_HOST_NOT_APPROVED' : 'ERR_NET_NOT_DECLARED',
-        })
-      );
+  function buildPlainHeadersFromPlan(plan) {
+    const out = _ObjectCreate(null);
+    const keys = plan.headers && typeof plan.headers === 'object' ? _ObjectKeys(plan.headers) : [];
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      defineOwnDataProperty(out, k, plan.headers[k]);
     }
-    const plan = evaluateNetRequest(rawUrl, init, {
-      httpsHosts: effectiveHttpsHosts,
+    return out;
+  }
+
+  function mergeSessionSecretHeaders(pluginId, rawSecretHeaders, baseHeaders) {
+    const bucket = getSessionSecretsBucket(pluginId, false);
+    const secretRes = resolveSecretHeaders(rawSecretHeaders, (secretKey) => {
+      const rec = bucket ? _MapGet(bucket, secretKey) : null;
+      if (!rec) return { ok: false, reason: `ERR_SECRET_NOT_FOUND:${secretKey}` };
+      return { ok: true, value: rec.value };
+    });
+    if (!secretRes.ok) return { ok: false, reason: secretRes.reason };
+
+    const injectedNamesSet = new _Set();
+    const injectedList = _ArrayIsArray(secretRes.injectedHeaderNames) ? secretRes.injectedHeaderNames : [];
+    for (let i = 0; i < injectedList.length; i += 1) {
+      if (!_ObjectHasOwn(injectedList, i)) continue;
+      _SetAdd(injectedNamesSet, _StringToLowerCase(_String(injectedList[i])));
+    }
+    const merged = _ObjectCreate(null);
+    const curKeys = _ObjectKeys(baseHeaders);
+    for (let i = 0; i < curKeys.length; i += 1) {
+      const k = curKeys[i];
+      if (_SetHas(injectedNamesSet, _StringToLowerCase(k))) continue;
+      defineOwnDataProperty(merged, k, baseHeaders[k]);
+    }
+    const secHeaderKeys = secretRes.headers && typeof secretRes.headers === 'object' ? _ObjectKeys(secretRes.headers) : [];
+    for (let i = 0; i < secHeaderKeys.length; i += 1) {
+      const k = secHeaderKeys[i];
+      defineOwnDataProperty(merged, k, secretRes.headers[k]);
+    }
+    return { ok: true, headers: merged, injectedNamesSet };
+  }
+
+  function handleGmXhrRedirect(hopCtx, hop, curUrl, curMethod, curHeaders, curBody, status, loc, sendHop) {
+    if (hop >= MAX_HTTPS_REDIRECTS) {
+      hopCtx.finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_TOO_MANY_REDIRECTS' }));
+      return;
+    }
+    let nextUrl;
+    try {
+      nextUrl = _getUrlHref(parseUrlSafe(loc, curUrl));
+    } catch (_uErr) {
+      hopCtx.finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
+      return;
+    }
+    let nextMethod = curMethod;
+    if (status === 301 || status === 302 || status === 303) {
+      nextMethod = curMethod === 'HEAD' ? 'HEAD' : 'GET';
+    }
+    const nextBody = nextMethod === 'GET' || nextMethod === 'HEAD' ? undefined : curBody;
+    const nextCheck = evaluateNetRequest(nextUrl, { method: nextMethod }, {
+      httpsHosts: hopCtx.effectiveHttpsHosts,
       localLoopback: [],
       forbiddenHosts: getForbiddenHostsList(),
       allowLoopback: false,
     });
-    if (!plan.ok) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: plan.reason }));
+    if (!nextCheck.ok) {
+      hopCtx.finish(makeBridgeFailure({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${nextCheck.reason}` }));
+      return;
     }
+    let sameOrigin = false;
+    try {
+      const nextOrigin = _getUrlOrigin(parseUrlSafe(nextCheck.url));
+      const prevOrigin = _getUrlOrigin(parseUrlSafe(curUrl));
+      sameOrigin = nextOrigin !== 'null' && prevOrigin !== 'null' && nextOrigin === prevOrigin;
+    } catch (_origErr) {
+      sameOrigin = false;
+    }
+    const nextHeaders = sameOrigin
+      ? curHeaders
+      : stripSensitiveHeadersForCrossOrigin(curHeaders, hopCtx.injectedNamesSet);
+    sendHop(hop + 1, nextCheck.url, nextMethod, nextHeaders, nextBody);
+  }
 
-    const rawSecretHeaders =
-      init && typeof init === 'object' && _ObjectHasOwn(init, 'secretHeaders') ? init.secretHeaders : undefined;
-    const hasSecretHeaders = !!(
-      rawSecretHeaders && typeof rawSecretHeaders === 'object' && _ObjectKeys(rawSecretHeaders).length > 0
-    );
-    const secretsBinding = _MapGet(allowedSecrets, pluginId);
+  function attachXhrAbortListener(extSignal, getActiveXhr, finish) {
+    if (!extSignal || typeof extSignal.addEventListener !== 'function') return null;
+    const onExtAbort = () => {
+      const activeXhr = getActiveXhr();
+      if (activeXhr && typeof activeXhr.abort === 'function') {
+        try { activeXhr.abort(); } catch (_e) {}
+      }
+      finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
+    };
+    extSignal.addEventListener('abort', onExtAbort, { once: true });
+    return onExtAbort;
+  }
 
-    // Fail closed BEFORE any Desktop Remote Bridge delegation if plugin has no declared secrets binding
-    // or was dynamically registered via public registerAddon() (prevents Desktop pluginId impersonation).
-    if (hasSecretHeaders || (rawSecretHeaders !== undefined && rawSecretHeaders !== null)) {
-      if (!secretsBinding) {
-        return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }));
+  function buildGmXhrHopOptions(hopCtx, hop, curUrl, curMethod, curHeaders, curBody, timeoutVal, init, sendHop) {
+    const xhrOpts = _ObjectCreate(null);
+    defineOwnDataProperty(xhrOpts, 'method', curMethod);
+    defineOwnDataProperty(xhrOpts, 'url', curUrl);
+    defineOwnDataProperty(xhrOpts, 'headers', curHeaders);
+    defineOwnDataProperty(xhrOpts, 'data', curBody);
+    defineOwnDataProperty(xhrOpts, 'anonymous', true);
+    defineOwnDataProperty(xhrOpts, 'redirect', 'manual');
+    defineOwnDataProperty(xhrOpts, 'timeout', timeoutVal);
+    defineOwnDataProperty(xhrOpts, 'onload', (resp) => {
+      const status = _Number(resp?.status) || 0;
+      const loc = extractResponseHeaderValue(resp?.responseHeaders, 'location');
+      if (_SetHas(REDIRECT_STATUS_CODES, status) && loc) {
+        handleGmXhrRedirect(hopCtx, hop, curUrl, curMethod, curHeaders, curBody, status, loc, sendHop);
+        return;
       }
-      if (isExternalDynamic) {
-        return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN' }));
-      }
-    }
+      handleNetXhrLoad(resp, curUrl, curHeaders, hopCtx.injectedNamesSet, init, hopCtx.effectiveHttpsHosts, hopCtx.finish);
+    });
+    defineOwnDataProperty(xhrOpts, 'onerror', () => hopCtx.finish(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' })));
+    defineOwnDataProperty(xhrOpts, 'ontimeout', () => hopCtx.finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_TIMEOUT })));
+    return xhrOpts;
+  }
 
-    // When connected to Desktop Remote Bridge AND an authorized trusted plugin requests secretHeaders,
-    // delegate to Desktop so the OS-encrypted secret is injected server-side without exposing plaintext.
-    if (
-      hasSecretHeaders &&
-      secretsBinding &&
-      !isExternalDynamic &&
-      remoteTransport &&
-      typeof remoteTransport.netFetch === 'function' &&
-      isRemoteTransportConnected()
-    ) {
-      return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res));
-    }
+  function detachXhrAbortListener(extSignal, onExtAbort) {
+    if (!extSignal || !onExtAbort || typeof extSignal.removeEventListener !== 'function') return;
+    try { extSignal.removeEventListener('abort', onExtAbort); } catch (_e) {}
+  }
 
-    let finalHeaders = _ObjectCreate(null);
-    const planHeaderKeys = plan.headers && typeof plan.headers === 'object' ? _ObjectKeys(plan.headers) : [];
-    for (let i = 0; i < planHeaderKeys.length; i += 1) {
-      const k = planHeaderKeys[i];
-      defineOwnDataProperty(finalHeaders, k, plan.headers[k]);
-    }
-    let injectedNamesSet = null;
-    if (hasSecretHeaders) {
-      const bucket = getSessionSecretsBucket(pluginId, false);
-      const secretRes = resolveSecretHeaders(rawSecretHeaders, (secretKey) => {
-        const rec = bucket ? _MapGet(bucket, secretKey) : null;
-        if (!rec) return { ok: false, reason: `ERR_SECRET_NOT_FOUND:${secretKey}` };
-        return { ok: true, value: rec.value };
-      });
-      if (!secretRes.ok) {
-        return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: secretRes.reason }));
-      }
-      injectedNamesSet = new _Set();
-      const injectedList = _ArrayIsArray(secretRes.injectedHeaderNames) ? secretRes.injectedHeaderNames : [];
-      for (let i = 0; i < injectedList.length; i += 1) {
-        if (!_ObjectHasOwn(injectedList, i)) continue;
-        _SetAdd(injectedNamesSet, _StringToLowerCase(_String(injectedList[i])));
-      }
-      const merged = _ObjectCreate(null);
-      const curKeys = _ObjectKeys(finalHeaders);
-      for (let i = 0; i < curKeys.length; i += 1) {
-        const k = curKeys[i];
-        if (_SetHas(injectedNamesSet, _StringToLowerCase(k))) continue;
-        defineOwnDataProperty(merged, k, finalHeaders[k]);
-      }
-      const secHeaderKeys = secretRes.headers && typeof secretRes.headers === 'object' ? _ObjectKeys(secretRes.headers) : [];
-      for (let i = 0; i < secHeaderKeys.length; i += 1) {
-        const k = secHeaderKeys[i];
-        defineOwnDataProperty(merged, k, secretRes.headers[k]);
-      }
-      finalHeaders = merged;
-    }
-
-    const xhrFn = detectGmXhr();
-    if (!xhrFn && !isExternalDynamic && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
-      const cleanForwardInit = { ...(init && typeof init === 'object' ? init : {}) };
-      delete cleanForwardInit.secretHeaders;
-      return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, cleanForwardInit), (res) => makeBridgeFailure(res));
-    }
-    if (!xhrFn) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' }));
-    }
-    const initObj = init && typeof init === 'object' ? init : null;
-    const rawTimeoutVal = initObj && _ObjectHasOwn(initObj, 'timeoutMs') ? _Number(initObj.timeoutMs) : _NumberNaN;
-    const timeoutVal = _NumberIsFinite(rawTimeoutVal)
-      ? _MathMin(30000, _MathMax(500, rawTimeoutVal))
-      : 15000;
-    const initialBody =
-      initObj && _ObjectHasOwn(initObj, 'body') && typeof initObj.body === 'string' ? initObj.body : undefined;
-    const extSignal =
-      initObj && _ObjectHasOwn(initObj, 'signal') && initObj.signal && typeof initObj.signal === 'object'
-        ? initObj.signal
-        : null;
-    if (extSignal && extSignal.aborted) {
-      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
-    }
+  function executeGmXhrFetch(xhrFn, plan, finalHeaders, injectedNamesSet, initialBody, timeoutVal, extSignal, init, effectiveHttpsHosts) {
     return hardenReturnedPromise(new _Promise((resolve) => {
-      let settled = false;
-      let activeXhr = null;
-      let onExtAbort = null;
+      const state = { settled: false, activeXhr: null, onExtAbort: null };
       const finish = (val) => {
-        if (settled) return;
-        settled = true;
-        if (extSignal && onExtAbort && typeof extSignal.removeEventListener === 'function') {
-          try {
-            extSignal.removeEventListener('abort', onExtAbort);
-          } catch (_e) {}
-        }
+        if (state.settled) return;
+        state.settled = true;
+        detachXhrAbortListener(extSignal, state.onExtAbort);
         resolve(shadowThenableOnResolvedValue(val));
       };
-      if (extSignal && typeof extSignal.addEventListener === 'function') {
-        onExtAbort = () => {
-          if (activeXhr && typeof activeXhr.abort === 'function') {
-            try {
-              activeXhr.abort();
-            } catch (_e) {}
-          }
-          finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
-        };
-        extSignal.addEventListener('abort', onExtAbort, { once: true });
-      }
+      state.onExtAbort = attachXhrAbortListener(extSignal, () => state.activeXhr, finish);
+      const hopCtx = { finish, effectiveHttpsHosts, injectedNamesSet };
       const sendHop = (hop, curUrl, curMethod, curHeaders, curBody) => {
-        if (settled || (extSignal && extSignal.aborted)) {
+        if (state.settled || extSignal?.aborted) {
           finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
           return;
         }
         try {
-          const xhrOpts = _ObjectCreate(null);
-          defineOwnDataProperty(xhrOpts, 'method', curMethod);
-          defineOwnDataProperty(xhrOpts, 'url', curUrl);
-          defineOwnDataProperty(xhrOpts, 'headers', curHeaders);
-          defineOwnDataProperty(xhrOpts, 'data', curBody);
-          defineOwnDataProperty(xhrOpts, 'anonymous', true);
-          defineOwnDataProperty(xhrOpts, 'redirect', 'manual');
-          defineOwnDataProperty(xhrOpts, 'timeout', timeoutVal);
-          defineOwnDataProperty(xhrOpts, 'onload', (resp) => {
-            const status = _Number(resp?.status) || 0;
-            const loc = extractResponseHeaderValue(resp?.responseHeaders, 'location');
-            if (_SetHas(REDIRECT_STATUS_CODES, status) && loc) {
-              if (hop >= MAX_HTTPS_REDIRECTS) {
-                finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_TOO_MANY_REDIRECTS' }));
-                return;
-              }
-              let nextUrl;
-              try {
-                nextUrl = _getUrlHref(parseUrlSafe(loc, curUrl));
-              } catch (_uErr) {
-                finish(makeBridgeFailure({ ok: false, reason: 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL' }));
-                return;
-              }
-              let nextMethod = curMethod;
-              if (status === 301 || status === 302 || status === 303) {
-                nextMethod = curMethod === 'HEAD' ? 'HEAD' : 'GET';
-              }
-              const nextBody = nextMethod === 'GET' || nextMethod === 'HEAD' ? undefined : curBody;
-              const nextCheck = evaluateNetRequest(nextUrl, { method: nextMethod }, {
-                httpsHosts: effectiveHttpsHosts,
-                localLoopback: [],
-                forbiddenHosts: getForbiddenHostsList(),
-                allowLoopback: false,
-              });
-              if (!nextCheck.ok) {
-                finish(makeBridgeFailure({ ok: false, reason: `ERR_NET_REDIRECT_FORBIDDEN:${nextCheck.reason}` }));
-                return;
-              }
-              let sameOrigin = false;
-              try {
-                const nextOrigin = _getUrlOrigin(parseUrlSafe(nextCheck.url));
-                const prevOrigin = _getUrlOrigin(parseUrlSafe(curUrl));
-                sameOrigin = nextOrigin !== 'null' && prevOrigin !== 'null' && nextOrigin === prevOrigin;
-              } catch (_origErr) {
-                sameOrigin = false;
-              }
-              const nextHeaders = sameOrigin
-                ? curHeaders
-                : stripSensitiveHeadersForCrossOrigin(curHeaders, injectedNamesSet);
-              sendHop(hop + 1, nextCheck.url, nextMethod, nextHeaders, nextBody);
-              return;
-            }
-            handleNetXhrLoad(resp, curUrl, curHeaders, injectedNamesSet, init, effectiveHttpsHosts, finish);
-          });
-          defineOwnDataProperty(xhrOpts, 'onerror', () => {
-            finish(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
-          });
-          defineOwnDataProperty(xhrOpts, 'ontimeout', () => {
-            finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_TIMEOUT }));
-          });
-          activeXhr = xhrFn(xhrOpts);
+          state.activeXhr = xhrFn(buildGmXhrHopOptions(hopCtx, hop, curUrl, curMethod, curHeaders, curBody, timeoutVal, init, sendHop));
         } catch (_err) {
           finish(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_REQUEST_FAILED' }));
         }
@@ -1599,12 +1568,119 @@ function createRemoteHostBridge({
     }));
   }
 
+  function resolveSecretHeadersPlan(pluginId, rawSecretHeaders, isExternalDynamic, rawUrl, init, baseHeaders) {
+    const hasSecretHeaders = !!(
+      rawSecretHeaders && typeof rawSecretHeaders === 'object' && _ObjectKeys(rawSecretHeaders).length > 0
+    );
+    const secretsBinding = _MapGet(allowedSecrets, pluginId);
+    if (hasSecretHeaders || (rawSecretHeaders !== undefined && rawSecretHeaders !== null)) {
+      if (!secretsBinding) {
+        return { immediate: makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' })) };
+      }
+      if (isExternalDynamic) {
+        return { immediate: makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN' })) };
+      }
+    }
+    if (
+      hasSecretHeaders &&
+      secretsBinding &&
+      !isExternalDynamic &&
+      remoteTransport &&
+      typeof remoteTransport.netFetch === 'function' &&
+      isRemoteTransportConnected()
+    ) {
+      return {
+        immediate: safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res)),
+      };
+    }
+    if (!hasSecretHeaders) return { headers: baseHeaders, injectedNamesSet: null };
+    const merged = mergeSessionSecretHeaders(pluginId, rawSecretHeaders, baseHeaders);
+    if (!merged.ok) {
+      return { immediate: makeResolvedPromise(makeBridgeFailure({ ok: false, reason: merged.reason })) };
+    }
+    return { headers: merged.headers, injectedNamesSet: merged.injectedNamesSet };
+  }
+
+  function parseGmXhrFetchInit(initObj) {
+    const rawTimeoutVal = initObj && _ObjectHasOwn(initObj, 'timeoutMs') ? _Number(initObj.timeoutMs) : _NumberNaN;
+    const timeoutVal = _NumberIsFinite(rawTimeoutVal) ? _MathMin(30000, _MathMax(500, rawTimeoutVal)) : 15000;
+    const initialBody = initObj && _ObjectHasOwn(initObj, 'body') && typeof initObj.body === 'string' ? initObj.body : undefined;
+    const extSignal =
+      initObj && _ObjectHasOwn(initObj, 'signal') && initObj.signal && typeof initObj.signal === 'object'
+        ? initObj.signal
+        : null;
+    return { timeoutVal, initialBody, extSignal };
+  }
+
+  function tryRemoteTransportFallback(pluginId, rawUrl, initObj, isExternalDynamic) {
+    if (!isExternalDynamic && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
+      const cleanForwardInit = { ...(initObj || {}) };
+      delete cleanForwardInit.secretHeaders;
+      return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, cleanForwardInit), (res) => makeBridgeFailure(res));
+    }
+    return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' }));
+  }
+
+  function netFetch(pluginId, rawUrl, init = {}) {
+    if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
+    }
+    const binding = _MapGet(allowedNet, pluginId);
+    if (!binding) return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_NET_NOT_DECLARED' }));
+    if (isLoopbackUrl(rawUrl)) return resolveLoopbackNetFetch(pluginId, rawUrl, init, binding);
+
+    const effectiveHttpsHosts = getEffectiveHttpsHosts(pluginId, binding);
+    if (effectiveHttpsHosts.length === 0) {
+      const reason = binding.userApprovedHttps ? 'ERR_NET_USER_HTTPS_HOST_NOT_APPROVED' : 'ERR_NET_NOT_DECLARED';
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason }));
+    }
+    const plan = evaluateNetRequest(rawUrl, init, {
+      httpsHosts: effectiveHttpsHosts,
+      localLoopback: [],
+      forbiddenHosts: getForbiddenHostsList(),
+      allowLoopback: false,
+    });
+    if (!plan.ok) return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: plan.reason }));
+
+    const isExternalDynamic = binding.externalDynamic === true;
+    const initObj = init && typeof init === 'object' ? init : null;
+    const rawSecretHeaders = initObj && _ObjectHasOwn(initObj, 'secretHeaders') ? initObj.secretHeaders : undefined;
+    const secretPlan = resolveSecretHeadersPlan(
+      pluginId,
+      rawSecretHeaders,
+      isExternalDynamic,
+      rawUrl,
+      init,
+      buildPlainHeadersFromPlan(plan)
+    );
+    if (secretPlan.immediate) return secretPlan.immediate;
+
+    const xhrFn = detectGmXhr();
+    if (!xhrFn) return tryRemoteTransportFallback(pluginId, rawUrl, initObj, isExternalDynamic);
+
+    const { timeoutVal, initialBody, extSignal } = parseGmXhrFetchInit(initObj);
+    if (extSignal?.aborted) {
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
+    }
+    return executeGmXhrFetch(
+      xhrFn,
+      plan,
+      secretPlan.headers,
+      secretPlan.injectedNamesSet,
+      initialBody,
+      timeoutVal,
+      extSignal,
+      init,
+      effectiveHttpsHosts
+    );
+  }
+
   function resolveNetPort(pluginId, target) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, target: String(target || ''), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID }));
     }
     const binding = _MapGet(allowedNet, pluginId);
-    const cleanTarget = typeof target === 'string' ? target.trim() : '';
+    const cleanTarget = typeof target === 'string' ? _StringTrim(target) : '';
     if (!binding || !_ArrayIsArray(binding.localLoopback) || binding.localLoopback.length === 0) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, target: cleanTarget, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }));
     }
@@ -1645,10 +1721,16 @@ function createRemoteHostBridge({
   }
 
   function getStoragePersistenceMode() {
-    if (storageKind === 'gm-sync' || storageKind === 'gm-async') return 'gm-storage';
-    if (storageKind === 'chrome-storage-local') return 'extension-storage';
-    if (storageKind === 'localStorage') return 'local-storage';
-    return 'memory';
+    if (storageKind === REMOTE_STORAGE_BACKENDS.GM_SYNC || storageKind === REMOTE_STORAGE_BACKENDS.GM_ASYNC) {
+      return REMOTE_STORAGE_BACKENDS.GM_STORAGE;
+    }
+    if (storageKind === REMOTE_STORAGE_BACKENDS.CHROME_STORAGE_LOCAL) {
+      return REMOTE_STORAGE_BACKENDS.EXTENSION_STORAGE;
+    }
+    if (storageKind === REMOTE_STORAGE_BACKENDS.LOCAL_STORAGE) {
+      return REMOTE_STORAGE_BACKENDS.LOCAL_STORAGE_PERSISTENCE;
+    }
+    return REMOTE_STORAGE_BACKENDS.MEMORY;
   }
 
   function readPluginStorage(pluginId) {
@@ -1722,7 +1804,7 @@ function createRemoteHostBridge({
     }
   }
 
-  const port = Object.freeze({
+  const port = _ObjectFreeze({
     docGenId: Number(docGenId) || 1,
     profileId: String(profileId || HOST_SURFACES.REMOTE_WEB),
     setPortalClaim,
@@ -1757,7 +1839,7 @@ function createRemoteHostBridge({
     syncPortalAttribute();
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     port,
     bindSettingsPlugin,
     bindNetPlugin,

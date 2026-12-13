@@ -71,7 +71,7 @@ function createMainHookRunner({
       pluginId,
       log(level, message) {
         assertNotDisposed();
-        recordDiag(String(level || 'info'), `MAIN_HOOK:${pluginId}`, String(message || ''));
+        recordDiag(String(level || DIAGNOSTIC_LOG_LEVELS.INFO), `MAIN_HOOK:${pluginId}`, String(message || ''));
       },
       onDispose(fn) {
         assertActiveForRegistration();

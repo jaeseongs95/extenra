@@ -34,6 +34,7 @@ const {
   _WeakSetHas,
   _SetSize,
   _Error,
+  _NumberIsFinite,
   captureSafeTimers,
   createSafeAbortController,
 } = require('./primordials');
@@ -345,7 +346,7 @@ function removeFromEscapeStack(fn) {
 }
 
 function detectLayoutMode(win) {
-  const w = win && Number.isFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
+  const w = win && _NumberIsFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
   if (w > 0 && w <= 640) return 'mobile';
   if (w > 0 && w <= 1024) return 'compact';
   return HOST_SURFACES.DESKTOP;
@@ -721,6 +722,7 @@ function createAddonContextV3({
         state: opts.state || {},
         onChange: opts.onChange || null,
         onAction: opts.onAction || null,
+        themeAndI18n,
       });
     }
 

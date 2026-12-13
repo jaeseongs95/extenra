@@ -10,7 +10,7 @@
  * - macOS (`darwin`) detect-only guardrail until code-signing/updater verification passes.
  */
 
-const { ASAR_STATUSES, RECONCILE_STATUSES, LOCK_ERROR_CODES } = require('./domain-enums');
+const { RECONCILE_STATUSES, LOCK_ERROR_CODES } = require('./domain-enums');
 
 const DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES = 1;
 const DEFAULT_ACK_TIMEOUT_MS = 250;
@@ -19,7 +19,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 
 const ALLOWED_PLATFORMS = Object.freeze(['win32', 'darwin', 'linux']);
 const TRANSIENT_LOCK_REASONS = new Set([
-  ASAR_STATUSES.ERR_TARGET_LOCKED_APP_RUNNING,
+  LOCK_ERROR_CODES.TARGET_LOCKED_APP_RUNNING,
   LOCK_ERROR_CODES.LOCK_TIMEOUT,
   LOCK_ERROR_CODES.LOCK_FAILED,
 ]);

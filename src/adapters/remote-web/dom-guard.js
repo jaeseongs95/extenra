@@ -228,6 +228,7 @@ function createShadowContainer(
 }
 
 const _Set = Set;
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _ObjectDefineProperty = Object.defineProperty;
 
 const domGuardExports = {
@@ -244,7 +245,7 @@ _ObjectDefineProperty(domGuardExports, 'FORBIDDEN_TAGS', {
   enumerable: true,
   get() {
     const s = new _Set();
-    for (let i = 0; i < FORBIDDEN_TAG_LIST.length; i += 1) s.add(FORBIDDEN_TAG_LIST[i]);
+    for (let i = 0; i < FORBIDDEN_TAG_LIST.length; i += 1) _SetAdd(s, FORBIDDEN_TAG_LIST[i]);
     return s;
   },
 });

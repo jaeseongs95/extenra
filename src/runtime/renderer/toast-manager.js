@@ -636,7 +636,8 @@ function createToastAndDialogManager(
           dlg.showModal();
         } catch (_e) {}
       }
-      const focusTarget = inputEl || (opts.destructive === true ? cancelBtn : confirmBtn);
+      const focusTarget =
+        inputEl || (opts.destructive === true || opts.variant === UI_BUTTON_VARIANTS.DANGER ? cancelBtn : confirmBtn);
       if (focusTarget && typeof focusTarget.focus === 'function') {
         try {
           focusTarget.focus();

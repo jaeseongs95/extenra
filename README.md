@@ -59,7 +59,7 @@ Expected output from `--doctor` (abbreviated):
 {
   "ok": true,
   "healthy": true,
-  "installedBuildSha8": "a5d1d6d1"
+  "installedBuildSha8": "50ed3a91"
 }
 ```
 

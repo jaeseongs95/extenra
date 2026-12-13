@@ -34,7 +34,7 @@ const NODE_BUILTINS = new Set(
 );
 
 const PUBLIC_HYGIENE_FORBIDDEN_RE =
-  /\b(?:SEC-(?:\d+|REG)|Wave\s*\d+(?=\b|[A-Z_]|$)|R(?:10|[1-9])-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|I-\d{4}|i0\d{3}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:sonar|sonarqube)\.[a-z0-9-]+\.(?:dev|internal|local|lan)\b/i;
+  /\b(?:SEC-(?:\d+|REG)|Wave\s*\d+(?=\b|[A-Z_]|$)|R\d+-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|I-\d{4}|i0\d{3}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:sonar|sonarqube)\.[a-z0-9-]+\.(?:dev|internal|local|lan)\b/i;
 
 /**
  * Scans public release artifact text for forbidden internal audit/ledger identifiers or internal URLs.
@@ -307,32 +307,38 @@ function resolveExistingRelativeModule(fromFilePath, spec, rootDir) {
   return null;
 }
 
-function collectBundledModuleKeys(ast) {
-  const keys = new Set();
-  function walk(node) {
-    if (!node || typeof node !== 'object') return;
-    if (
-      node.type === 'VariableDeclarator' &&
-      node.id &&
-      node.id.type === 'Identifier' &&
-      node.id.name === '__mods' &&
-      node.init &&
-      node.init.type === 'ObjectExpression'
-    ) {
-      for (const prop of node.init.properties) {
-        if (prop && prop.type === 'Property' && prop.key && prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
-          keys.add(prop.key.value);
-        }
-      }
-      return;
-    }
-    for (const key of Object.keys(node)) {
-      const val = node[key];
-      if (Array.isArray(val)) val.forEach(walk);
-      else if (val && typeof val.type === 'string') walk(val);
+function addModsObjectPropertyKeys(objExpr, keys) {
+  for (const prop of objExpr.properties) {
+    if (prop && prop.type === 'Property' && prop.key && prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
+      keys.add(prop.key.value);
     }
   }
-  walk(ast);
+}
+
+function walkBundledModuleKeys(node, keys) {
+  if (!node || typeof node !== 'object') return;
+  if (
+    node.type === 'VariableDeclarator' &&
+    node.id?.type === 'Identifier' &&
+    node.id.name === '__mods' &&
+    node.init?.type === 'ObjectExpression'
+  ) {
+    addModsObjectPropertyKeys(node.init, keys);
+    return;
+  }
+  for (const key of Object.keys(node)) {
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) walkBundledModuleKeys(val[i], keys);
+    } else if (val && typeof val.type === 'string') {
+      walkBundledModuleKeys(val, keys);
+    }
+  }
+}
+
+function collectBundledModuleKeys(ast) {
+  const keys = new Set();
+  walkBundledModuleKeys(ast, keys);
   return keys;
 }
 

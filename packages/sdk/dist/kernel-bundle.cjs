@@ -132,10 +132,17 @@ const ACCESS_MODES = freezeEnum({
 });
 
 const SLOT_KINDS = freezeEnum({
+  TITLE_BAR: 'title-bar',
   SIDEBAR: 'sidebar',
   OVERVIEW_PANE: 'overview-pane',
   STATUS_BAR: 'status-bar',
+  COMPOSER_TOOLBAR: 'composer-toolbar',
   SETTINGS_PANE: 'settings-pane',
+  PAGE_SECTION: 'page-section',
+  AUX_PANE: 'aux-pane',
+  MODAL: 'modal',
+  OVERLAY: 'overlay',
+  THEME: 'theme',
   DOCUMENT_TRANSFORM: 'document-transform',
   CUSTOM: 'custom',
 });
@@ -261,6 +268,29 @@ const LOCK_ERROR_CODES = freezeEnum({
   FS_ERROR: 'ERR_LOCK_FS_ERROR',
   LOCK_TIMEOUT: 'ERR_LOCK_TIMEOUT',
   LOCK_FAILED: 'ERR_LOCK_FAILED',
+  TARGET_LOCKED_APP_RUNNING: 'ERR_TARGET_LOCKED_APP_RUNNING',
+});
+
+const LOCK_RECLAIM_STATES = freezeEnum({
+  RETRY: 'RETRY',
+  BUSY: 'BUSY',
+});
+
+const TRUST_VERIFICATION_MODES = freezeEnum({
+  STRICT: 'strict',
+  PERMISSIVE: 'permissive',
+});
+
+const REMOTE_STORAGE_BACKENDS = freezeEnum({
+  GM_SYNC: 'gm-sync',
+  GM_ASYNC: 'gm-async',
+  CHROME_STORAGE_LOCAL: 'chrome-storage-local',
+  LOCAL_STORAGE: 'localStorage',
+  MEMORY_EPHEMERAL: 'memory-ephemeral',
+  GM_STORAGE: 'gm-storage',
+  EXTENSION_STORAGE: 'extension-storage',
+  LOCAL_STORAGE_PERSISTENCE: 'local-storage',
+  MEMORY: 'memory',
 });
 
 const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
@@ -311,6 +341,34 @@ const CORE_ERROR_CODES = freezeEnum({
   FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
   FS_NO_SPACE: 'ERR_FS_NO_SPACE',
   FS_TOO_MANY_OPEN_FILES: 'ERR_FS_TOO_MANY_OPEN_FILES',
+  AUTH_REQUIRED: 'ERR_AUTH_REQUIRED',
+  PERMISSION_DENIED: 'ERR_PERMISSION_DENIED',
+  TIMEOUT: 'ERR_TIMEOUT',
+  CONFLICT: 'ERR_CONFLICT',
+  RATE_LIMITED: 'ERR_RATE_LIMITED',
+  INVALID_REQUEST: 'ERR_INVALID_REQUEST',
+  SERVICE_UNAVAILABLE: 'ERR_SERVICE_UNAVAILABLE',
+  MCP_AUTH_REQUIRED: 'ERR_MCP_AUTH_REQUIRED',
+  MCP_CONNECTION_FAILED: 'ERR_MCP_CONNECTION_FAILED',
+  MCP_TIMEOUT: 'ERR_MCP_TIMEOUT',
+  MCP_RATE_LIMITED: 'ERR_MCP_RATE_LIMITED',
+  MCP_PROCESS_UNAVAILABLE: 'ERR_MCP_PROCESS_UNAVAILABLE',
+  MCP_PROTOCOL_ERROR: 'ERR_MCP_PROTOCOL_ERROR',
+  MCP_UPSTREAM_UNAVAILABLE: 'ERR_MCP_UPSTREAM_UNAVAILABLE',
+  MCP_RUNTIME_ERROR: 'ERR_MCP_RUNTIME_ERROR',
+  INCOMPATIBLE_HOST_PROFILE: 'ERR_INCOMPATIBLE_HOST_PROFILE',
+  DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
+  SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+  BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+  INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+  UI_CONDITION_INVALID: 'ERR_UI_CONDITION_INVALID',
+  UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
+  SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
+  NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
+  JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
+  JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
+  JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
+  JSON_ARRAY_TOO_LARGE: 'ERR_JSON_ARRAY_TOO_LARGE',
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
@@ -392,58 +450,15 @@ const SHADOW_MODES = freezeEnum({
   CLOSED: 'closed',
 });
 
-const ANCHOR_KEYS = freezeEnum({
-  STATUS_BAR: 'status-bar',
-  SIDEBAR: 'sidebar',
-  OVERVIEW_PANE: 'overview-pane',
-  SETTINGS_PANE: 'settings-pane',
-  AUTOMATION_PAGE: 'automation-page',
-  CUSTOMIZATIONS_PAGE: 'customizations-page',
-});
-
 const BUILD_MODES = freezeEnum({
   CHECK: 'check',
   BUILD: 'build',
 });
 
-const ASAR_STATUSES = freezeEnum({
-  INSTALLED: 'INSTALLED',
-  UPGRADED: 'UPGRADED',
-  ALREADY_INSTALLED: 'ALREADY_INSTALLED',
-  SKIPPED_NO_ASAR: 'SKIPPED_NO_ASAR',
-  ROLLED_BACK: 'ROLLED_BACK',
-  ALREADY_UNPATCHED: 'ALREADY_UNPATCHED',
-  FAILED: 'FAILED',
-  NO_ASAR: 'NO_ASAR',
-  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
-  NEEDS_UPGRADE: 'NEEDS_UPGRADE',
-  UNPATCHED: 'UNPATCHED',
-  BLOCKED_REGISTERED_ADDONS_REMAIN: 'BLOCKED_REGISTERED_ADDONS_REMAIN',
-  ORIG_NOT_CREATED_YET: 'ORIG_NOT_CREATED_YET',
-  ERR_ORIG_MISSING: 'ERR_ORIG_MISSING',
-  ERR_ORIG_CORRUPTED: 'ERR_ORIG_CORRUPTED',
-  ERR_ORIG_VERSION_MISMATCH: 'ERR_ORIG_VERSION_MISMATCH',
-  ERR_ORIG_NOT_PURE: 'ERR_ORIG_NOT_PURE',
-  ERR_ORIG_INTEGRITY_MISMATCH: 'ERR_ORIG_INTEGRITY_MISMATCH',
-  ERR_ORIG_META_MISSING: 'ERR_ORIG_META_MISSING',
-  ERR_ORIG_META_CORRUPTED: 'ERR_ORIG_META_CORRUPTED',
-  ERR_ORIG_META_MISMATCH: 'ERR_ORIG_META_MISMATCH',
-  ERR_TARGET_LOCKED_APP_RUNNING: 'ERR_TARGET_LOCKED_APP_RUNNING',
-  ERR_MAIN_MISSING: 'ERR_MAIN_MISSING',
-  ERR_EXACT_SIZE_TRANSFORM_FAILED: 'ERR_EXACT_SIZE_TRANSFORM_FAILED',
-  ERR_ARCHIVE_SIZE_DRIFT: 'ERR_ARCHIVE_SIZE_DRIFT',
-  ERR_ASAR_SYMLINK_FORBIDDEN: 'ERR_ASAR_SYMLINK_FORBIDDEN',
-  ERR_LEGACY_DIRECT_PATCH_DETECTED: 'ERR_LEGACY_DIRECT_PATCH_DETECTED',
-  ERR_ORIG_BUILD_MISMATCH: 'ERR_ORIG_BUILD_MISMATCH',
-  ERR_ARCHIVE_INTEGRITY_MISMATCH: 'ERR_ARCHIVE_INTEGRITY_MISMATCH',
-  ERR_ORIG_MISSING_FOR_PATCHED_ASAR: 'ERR_ORIG_MISSING_FOR_PATCHED_ASAR',
-  ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION: 'ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION',
-});
-
 const RECONCILE_STATUSES = freezeEnum({
-  UPDATED_UNPATCHED: ASAR_STATUSES.UPDATED_UNPATCHED,
+  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
   DIAG_MISSING: 'DIAG_MISSING',
-  NO_TARGET: ASAR_STATUSES.NO_ASAR,
+  NO_TARGET: 'NO_TARGET',
   INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
   ALREADY_PATCHED: 'ALREADY_PATCHED',
   NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
@@ -475,6 +490,9 @@ module.exports = _ObjectFreeze({
   UPDATE_CHANNELS,
   ASSET_VERIFICATION_TIERS,
   LOCK_ERROR_CODES,
+  LOCK_RECLAIM_STATES,
+  TRUST_VERIFICATION_MODES,
+  REMOTE_STORAGE_BACKENDS,
   BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
   LIFECYCLE_STATES,
@@ -489,9 +507,7 @@ module.exports = _ObjectFreeze({
   DIAGNOSTIC_LOG_LEVELS,
   DESKTOP_ADDON_STATUSES,
   SHADOW_MODES,
-  ANCHOR_KEYS,
   BUILD_MODES,
-  ASAR_STATUSES,
   RECONCILE_STATUSES,
 });
 
@@ -1410,6 +1426,7 @@ const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
 const _DateToISOString = Function.prototype.call.bind(Date.prototype.toISOString);
+const { CORE_ERROR_CODES } = require('./domain-enums');
 
 function isNativeDate(val) {
   // Fast prototype check skips plain objects/arrays without V8 TypeError overhead
@@ -1461,21 +1478,25 @@ function safeJsonStringify(value, opts) {
   let visitedNodes = 0;
   let totalOutputChars = 0;
 
-  function accountOutput(str) {
-    totalOutputChars += str.length;
+  function accountChars(count) {
+    totalOutputChars += count;
     if (totalOutputChars > maxOutputChars) {
-      throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
+      throw new _TypeError(CORE_ERROR_CODES.JSON_OUTPUT_TOO_LARGE);
     }
+  }
+
+  function accountOutput(str) {
+    accountChars(str.length);
     return str;
   }
 
   function serialize(val, depth) {
     if (depth > maxDepth) {
-      throw new _TypeError('ERR_JSON_MAX_DEPTH_EXCEEDED');
+      throw new _TypeError(CORE_ERROR_CODES.JSON_MAX_DEPTH_EXCEEDED);
     }
     visitedNodes += 1;
     if (visitedNodes > maxNodes) {
-      throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+      throw new _TypeError(CORE_ERROR_CODES.JSON_MAX_NODES_EXCEEDED);
     }
     if (val === null) return accountOutput('null');
     const t = typeof val;
@@ -1498,24 +1519,27 @@ function safeJsonStringify(value, opts) {
       if (_ArrayIsArray(val)) {
         const len = val.length;
         if (len > maxArrayLength || len > maxNodes - visitedNodes + 1) {
-          throw new _TypeError('ERR_JSON_ARRAY_TOO_LARGE');
+          throw new _TypeError(CORE_ERROR_CODES.JSON_ARRAY_TOO_LARGE);
         }
+        accountChars(1); // '['
         let out = '[';
         for (let i = 0; i < len; i += 1) {
-          if (i > 0) out += ',';
+          if (i > 0) {
+            accountChars(1); // ','
+            out += ',';
+          }
           const elem = _ObjectHasOwn(val, i) ? val[i] : undefined;
           const part = serialize(elem, depth + 1);
-          out += part === undefined ? 'null' : part;
-          if (out.length > maxOutputChars) {
-            throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
-          }
+          out += part === undefined ? accountOutput('null') : part;
         }
+        accountChars(1); // ']'
         return `${out}]`;
       }
       const keys = _ObjectKeys(val);
       if (keys.length > maxNodes - visitedNodes + 1) {
-        throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+        throw new _TypeError(CORE_ERROR_CODES.JSON_MAX_NODES_EXCEEDED);
       }
+      accountChars(1); // '{'
       let out = '{';
       let first = true;
       for (let i = 0; i < keys.length; i += 1) {
@@ -1523,14 +1547,16 @@ function safeJsonStringify(value, opts) {
         if (!_ObjectHasOwn(val, k)) continue;
         const part = serialize(val[k], depth + 1);
         if (part === undefined) continue;
-        if (!first) out += ',';
+        if (!first) {
+          accountChars(1); // ','
+          out += ',';
+        }
         first = false;
         const keyJson = accountOutput(stringifyPrimitiveString(k));
+        accountChars(1); // ':'
         out += `${keyJson}:${part}`;
-        if (out.length > maxOutputChars) {
-          throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
-        }
       }
+      accountChars(1); // '}'
       return `${out}}`;
     } finally {
       _SetDelete(seen, val);
@@ -1568,7 +1594,7 @@ module.exports = {
  * - Enforces max tree depth (12) and max node count (256) to prevent DoS.
  */
 
-const { UI_NODE_TYPE } = require('./domain-enums');
+const { UI_NODE_TYPE, CORE_ERROR_CODES } = require('./domain-enums');
 
 // Capture JS primordials at module load so shared World 998 prototype tampering
 // cannot leak Object.prototype properties or break declarative UI predicate evaluation.
@@ -1682,7 +1708,7 @@ function readStateField(state, fieldPath) {
 function validateUiCondition(cond, depth, budget) {
   if (cond === undefined || cond === null) return { ok: true };
   if (typeof cond !== 'object' || _ArrayIsArray(cond)) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
   }
   const currentDepth = typeof depth === 'number' ? depth : 0;
   if (currentDepth > MAX_CONDITION_DEPTH) {
@@ -1691,19 +1717,19 @@ function validateUiCondition(cond, depth, budget) {
   const activeBudget = budget || { count: 0 };
   activeBudget.count += 1;
   if (activeBudget.count > MAX_CONDITION_NODES) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
   }
   const allList = ownProp(cond, 'all');
   if (allList !== undefined) {
     if (!_ArrayIsArray(allList)) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
     if (allList.length > MAX_CONDITION_NODES - activeBudget.count) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < allList.length; i += 1) {
       if (!_ObjectHasOwn(allList, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
       const r = validateUiCondition(allList[i], currentDepth + 1, activeBudget);
       if (!r.ok) return r;
@@ -1713,14 +1739,14 @@ function validateUiCondition(cond, depth, budget) {
   const anyList = ownProp(cond, 'any');
   if (anyList !== undefined) {
     if (!_ArrayIsArray(anyList)) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
     if (anyList.length > MAX_CONDITION_NODES - activeBudget.count) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < anyList.length; i += 1) {
       if (!_ObjectHasOwn(anyList, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
       const r = validateUiCondition(anyList[i], currentDepth + 1, activeBudget);
       if (!r.ok) return r;
@@ -1744,11 +1770,11 @@ function validateUiCondition(cond, depth, budget) {
       return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
     }
     if (cond.in.length > MAX_CONDITION_IN_ITEMS) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_TOO_COMPLEX' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < cond.in.length; i += 1) {
       if (!_ObjectHasOwn(cond.in, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
     }
   }
@@ -1933,7 +1959,14 @@ module.exports = uiSchemaValidatorExports;
 const CORE_ERROR_CODES =
   typeof require === 'function'
     ? require('./domain-enums').CORE_ERROR_CODES
-    : Object.freeze(Object.assign(Object.create(null), { INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID' }));
+    : Object.freeze(
+        Object.assign(Object.create(null), {
+          INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+          SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+          BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+          INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+        })
+      );
 
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).
@@ -2074,7 +2107,7 @@ function validateServiceName(pluginId, serviceName, opts) {
     if (allowWellKnownHostServices && _SetHas(WELL_KNOWN_HOST_SERVICE_SET, serviceName)) {
       return { ok: true, serviceName, isWellKnownHostService: true };
     }
-    return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
+    return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
   }
   if (_StringStartsWith(serviceName, `${pluginId}.`)) {
     const suffix = _StringSlice(serviceName, pluginId.length + 1);
@@ -2082,7 +2115,7 @@ function validateServiceName(pluginId, serviceName, opts) {
       return { ok: true, serviceName, isWellKnownHostService: false };
     }
   }
-  return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
+  return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
 }
 
 /**
@@ -2129,7 +2162,7 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH, maxNodes = MAX_
     }
     visitedNodes += 1;
     if (visitedNodes > nodeBudget) {
-      throw new _Error('ERR_BUS_PAYLOAD_TOO_LARGE');
+      throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
     }
     if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'string') {
       return val;
@@ -2152,7 +2185,7 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH, maxNodes = MAX_
       try {
         if (_ArrayIsArray(val)) {
           if (val.length > nodeBudget - visitedNodes) {
-            throw new _Error('ERR_BUS_PAYLOAD_TOO_LARGE');
+            throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
           }
           const arr = [];
           for (let i = 0; i < val.length; i += 1) {
@@ -2198,7 +2231,11 @@ function validateServicePermissions(pluginId, servicesPerm) {
     return { ok: true, provide: [], consume: [] };
   }
   if (typeof servicesPerm !== 'object' || _ArrayIsArray(servicesPerm)) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors: ['permissions.services must be an object'] };
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS,
+      errors: ['permissions.services must be an object'],
+    };
   }
   const errors = [];
   const provide = [];
@@ -2285,7 +2322,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
   }
 
   if (errors.length > 0) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS, errors };
   }
   return { ok: true, provide, consume };
 }
@@ -3891,8 +3928,8 @@ CATEGORY_DEFAULT_SUMMARY[DIAGNOSTIC_CATEGORY.INTERNAL] = 'An internal host error
 
 const EXACT_CODE_CATALOG = _ObjectCreate(null);
 // Auth / OAuth / Trust
-EXACT_CODE_CATALOG.ERR_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication is required.');
-EXACT_CODE_CATALOG.ERR_MCP_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication required for this server.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.AUTH_REQUIRED] = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication is required.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_AUTH_REQUIRED] = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Authentication required for this server.');
 EXACT_CODE_CATALOG.ERR_OAUTH_URL_MISSING = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'OAuth sign-in URL was not provided by the host.');
 EXACT_CODE_CATALOG.ERR_OAUTH_INVALID_URL = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'OAuth sign-in URL failed host URL validation.');
 EXACT_CODE_CATALOG.ERR_REMOTE_AUTH_REQUIRED = makeMeta(DIAGNOSTIC_CATEGORY.AUTH, false, 'Remote host bridge authentication is required.');
@@ -3902,7 +3939,7 @@ EXACT_CODE_CATALOG.ERR_REMOTE_TOKEN_INVALID = makeMeta(DIAGNOSTIC_CATEGORY.AUTH,
 // Network / SSRF / Timeout
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_ABORTED] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request was aborted.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_TIMEOUT] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Network request timed out.');
-EXACT_CODE_CATALOG.ERR_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Operation timed out.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.TIMEOUT] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Operation timed out.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED] = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup failed for the target host.');
 EXACT_CODE_CATALOG.ERR_NET_DNS_NO_RECORDS = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'DNS lookup returned no usable IP addresses.');
 EXACT_CODE_CATALOG.ERR_NET_PRIVATE_IP_BLOCKED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Target resolved to a blocked private or reserved IP address.');
@@ -3940,13 +3977,13 @@ EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_PERMISSION_DENIED] = makeMeta(DIAGNOSTIC_
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_ALREADY_EXISTS] = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, false, 'Target host file or directory already exists.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_NO_SPACE] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, false, 'Insufficient disk space on host filesystem.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.FS_TOO_MANY_OPEN_FILES] = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Host reached the open file descriptor limit.');
-EXACT_CODE_CATALOG.ERR_MCP_CONNECTION_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Failed to connect to the server.');
-EXACT_CODE_CATALOG.ERR_MCP_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Server request timed out.');
-EXACT_CODE_CATALOG.ERR_MCP_RATE_LIMITED = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Server rate limit exceeded. Retry later.');
-EXACT_CODE_CATALOG.ERR_MCP_PROCESS_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Server process is unavailable.');
-EXACT_CODE_CATALOG.ERR_MCP_PROTOCOL_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Server configuration or protocol error.');
-EXACT_CODE_CATALOG.ERR_MCP_UPSTREAM_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Upstream server is temporarily unavailable.');
-EXACT_CODE_CATALOG.ERR_MCP_RUNTIME_ERROR = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'Server reported a runtime error.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_CONNECTION_FAILED] = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Failed to connect to the server.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_TIMEOUT] = makeMeta(DIAGNOSTIC_CATEGORY.TIMEOUT, true, 'Server request timed out.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_RATE_LIMITED] = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Server rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_PROCESS_UNAVAILABLE] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Server process is unavailable.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_PROTOCOL_ERROR] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Server configuration or protocol error.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_UPSTREAM_UNAVAILABLE] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Upstream server is temporarily unavailable.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.MCP_RUNTIME_ERROR] = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'Server reported a runtime error.');
 
 // Config Bridge
 EXACT_CODE_CATALOG.ERR_CONFIG_CORRUPT_DESKTOP_RECOVERY_REQUIRED = makeMeta(
@@ -4021,19 +4058,19 @@ EXACT_CODE_CATALOG.ERR_HOST_REFRESH_TIMEOUT = makeMeta(DIAGNOSTIC_CATEGORY.TIMEO
 EXACT_CODE_CATALOG.ERR_HOST_REFRESH_REQUEST_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.NETWORK, true, 'Host configuration refresh request failed.');
 EXACT_CODE_CATALOG.ERR_HOST_REFRESH_UNSUPPORTED = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, false, 'Host configuration refresh is not supported for this scope.');
 EXACT_CODE_CATALOG.ERR_HOST_REFRESH_LS_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Host language server endpoint is unavailable.');
-EXACT_CODE_CATALOG.ERR_RATE_LIMITED = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Rate limit exceeded. Retry later.');
-EXACT_CODE_CATALOG.ERR_PERMISSION_DENIED = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Permission denied.');
-EXACT_CODE_CATALOG.ERR_CONFLICT = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Resource conflict occurred.');
-EXACT_CODE_CATALOG.ERR_INVALID_REQUEST = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request parameters are invalid.');
-EXACT_CODE_CATALOG.ERR_SERVICE_UNAVAILABLE = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Service is temporarily unavailable.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.RATE_LIMITED] = makeMeta(DIAGNOSTIC_CATEGORY.RATE_LIMIT, true, 'Rate limit exceeded. Retry later.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.PERMISSION_DENIED] = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Permission denied.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.CONFLICT] = makeMeta(DIAGNOSTIC_CATEGORY.CONFLICT, true, 'Resource conflict occurred.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.INVALID_REQUEST] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Request parameters are invalid.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.SERVICE_UNAVAILABLE] = makeMeta(DIAGNOSTIC_CATEGORY.UNAVAILABLE, true, 'Service is temporarily unavailable.');
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_CIRCULAR = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a circular reference.');
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_NON_SERIALIZABLE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload contains a non-serializable value.');
 EXACT_CODE_CATALOG.ERR_BUS_PAYLOAD_TOO_DEEP = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Service bus payload exceeds the maximum nesting depth.');
-EXACT_CODE_CATALOG.ERR_UI_CONDITION_TOO_COMPLEX = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Declarative UI condition exceeds the maximum node budget.');
-EXACT_CODE_CATALOG.ERR_JSON_OUTPUT_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Serialized JSON payload exceeds the maximum output size.');
-EXACT_CODE_CATALOG.ERR_JSON_MAX_DEPTH_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum nesting depth.');
-EXACT_CODE_CATALOG.ERR_JSON_MAX_NODES_EXCEEDED = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum visited node budget.');
-EXACT_CODE_CATALOG.ERR_JSON_ARRAY_TOO_LARGE = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON array exceeds the maximum permitted length.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Declarative UI condition exceeds the maximum node budget.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_OUTPUT_TOO_LARGE] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'Serialized JSON payload exceeds the maximum output size.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_MAX_DEPTH_EXCEEDED] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum nesting depth.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_MAX_NODES_EXCEEDED] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON payload exceeds the maximum visited node budget.');
+EXACT_CODE_CATALOG[CORE_ERROR_CODES.JSON_ARRAY_TOO_LARGE] = makeMeta(DIAGNOSTIC_CATEGORY.VALIDATION, false, 'JSON array exceeds the maximum permitted length.');
 EXACT_CODE_CATALOG.ERR_LOADER_STAGE_FAILED = makeMeta(DIAGNOSTIC_CATEGORY.FILESYSTEM, true, 'Failed to stage the host loader file safely.');
 EXACT_CODE_CATALOG.ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN = makeMeta(DIAGNOSTIC_CATEGORY.PERMISSION, false, 'Restricted addons cannot mount into light DOM without Shadow DOM isolation.');
 EXACT_CODE_CATALOG[CORE_ERROR_CODES.UNKNOWN] = makeMeta(DIAGNOSTIC_CATEGORY.INTERNAL, false, 'An unexpected host error occurred.');
@@ -4107,13 +4144,13 @@ function extractBaseReasonCode(reason) {
 }
 
 function classifyByHttpStatus(status) {
-  if (status === 401) return { code: 'ERR_AUTH_REQUIRED', category: DIAGNOSTIC_CATEGORY.AUTH, retryable: false };
-  if (status === 403) return { code: 'ERR_PERMISSION_DENIED', category: DIAGNOSTIC_CATEGORY.PERMISSION, retryable: false };
-  if (status === 408 || status === 504) return { code: 'ERR_TIMEOUT', category: DIAGNOSTIC_CATEGORY.TIMEOUT, retryable: true };
-  if (status === 409 || status === 412) return { code: 'ERR_CONFLICT', category: DIAGNOSTIC_CATEGORY.CONFLICT, retryable: true };
-  if (status === 429) return { code: 'ERR_RATE_LIMITED', category: DIAGNOSTIC_CATEGORY.RATE_LIMIT, retryable: true };
-  if (status >= 400 && status < 500) return { code: 'ERR_INVALID_REQUEST', category: DIAGNOSTIC_CATEGORY.VALIDATION, retryable: false };
-  if (status >= 500 && status <= 599) return { code: 'ERR_SERVICE_UNAVAILABLE', category: DIAGNOSTIC_CATEGORY.UNAVAILABLE, retryable: true };
+  if (status === 401) return { code: CORE_ERROR_CODES.AUTH_REQUIRED, category: DIAGNOSTIC_CATEGORY.AUTH, retryable: false };
+  if (status === 403) return { code: CORE_ERROR_CODES.PERMISSION_DENIED, category: DIAGNOSTIC_CATEGORY.PERMISSION, retryable: false };
+  if (status === 408 || status === 504) return { code: CORE_ERROR_CODES.TIMEOUT, category: DIAGNOSTIC_CATEGORY.TIMEOUT, retryable: true };
+  if (status === 409 || status === 412) return { code: CORE_ERROR_CODES.CONFLICT, category: DIAGNOSTIC_CATEGORY.CONFLICT, retryable: true };
+  if (status === 429) return { code: CORE_ERROR_CODES.RATE_LIMITED, category: DIAGNOSTIC_CATEGORY.RATE_LIMIT, retryable: true };
+  if (status >= 400 && status < 500) return { code: CORE_ERROR_CODES.INVALID_REQUEST, category: DIAGNOSTIC_CATEGORY.VALIDATION, retryable: false };
+  if (status >= 500 && status <= 599) return { code: CORE_ERROR_CODES.SERVICE_UNAVAILABLE, category: DIAGNOSTIC_CATEGORY.UNAVAILABLE, retryable: true };
   return null;
 }
 
@@ -4427,7 +4464,7 @@ function classifyRawRuntimeError(rawText, opts) {
   const bounded = trimmed.length > MAX_INSPECT_TEXT_LEN ? _StringSlice(trimmed, 0, MAX_INSPECT_TEXT_LEN) : trimmed;
   const maxSummaryLength = resolveMaxSummaryLen(opts);
   const rawFallback = readOwnPropSafe(opts, 'fallbackCode');
-  const fallbackCode = isStrictDiagnosticCode(rawFallback) ? rawFallback : 'ERR_MCP_RUNTIME_ERROR';
+  const fallbackCode = isStrictDiagnosticCode(rawFallback) ? rawFallback : CORE_ERROR_CODES.MCP_RUNTIME_ERROR;
 
   // If raw text is already a pure strict ERR_* code, normalize directly.
   const exactCode = extractBaseReasonCode(bounded);
@@ -4442,43 +4479,43 @@ function classifyRawRuntimeError(rawText, opts) {
   }
 
   if (_RegExpExec(RAW_AUTH_HINT_RE, bounded) !== null || detectedHttp === 401 || detectedHttp === 403) {
-    return normalizeHostDiagnostic('ERR_MCP_AUTH_REQUIRED', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_AUTH_REQUIRED, {
       httpStatus: detectedHttp === 401 || detectedHttp === 403 ? detectedHttp : null,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_RATE_LIMIT_RE, bounded) !== null || detectedHttp === 429) {
-    return normalizeHostDiagnostic('ERR_MCP_RATE_LIMITED', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_RATE_LIMITED, {
       httpStatus: detectedHttp === 429 ? 429 : null,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_TIMEOUT_RE, bounded) !== null || detectedHttp === 504 || detectedHttp === 408) {
-    return normalizeHostDiagnostic('ERR_MCP_TIMEOUT', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_TIMEOUT, {
       httpStatus: detectedHttp === 504 || detectedHttp === 408 ? detectedHttp : null,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_NETWORK_RE, bounded) !== null) {
-    return normalizeHostDiagnostic('ERR_MCP_CONNECTION_FAILED', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_CONNECTION_FAILED, {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_UPSTREAM_RE, bounded) !== null || (detectedHttp !== null && detectedHttp >= 500)) {
-    return normalizeHostDiagnostic('ERR_MCP_UPSTREAM_UNAVAILABLE', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_UPSTREAM_UNAVAILABLE, {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_PROCESS_RE, bounded) !== null) {
-    return normalizeHostDiagnostic('ERR_MCP_PROCESS_UNAVAILABLE', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_PROCESS_UNAVAILABLE, {
       httpStatus: detectedHttp,
       maxSummaryLength,
     });
   }
   if (_RegExpExec(RAW_VALIDATION_RE, bounded) !== null || detectedHttp === 400 || detectedHttp === 422) {
-    return normalizeHostDiagnostic('ERR_MCP_PROTOCOL_ERROR', {
+    return normalizeHostDiagnostic(CORE_ERROR_CODES.MCP_PROTOCOL_ERROR, {
       httpStatus: detectedHttp === 400 || detectedHttp === 422 ? detectedHttp : null,
       maxSummaryLength,
     });
@@ -4905,13 +4942,10 @@ const _ReflectConstruct = Reflect.construct;
 const _Error = Error;
 
 const _ArrayIsArray = Array.isArray;
-const _ArraySlice = _uncurry(Array.prototype.slice);
 const _ArrayJoin = _uncurry(Array.prototype.join);
 const _ArrayIncludes = _uncurry(Array.prototype.includes);
 const _ArrayIndexOf = _uncurry(Array.prototype.indexOf);
 const _ArraySort = _uncurry(Array.prototype.sort);
-const _ArrayFilter = _uncurry(Array.prototype.filter);
-const _ArrayMap = _uncurry(Array.prototype.map);
 const _ArraySome = _uncurry(Array.prototype.some);
 
 const _String = String;
@@ -4919,14 +4953,20 @@ const _StringTrim = _uncurry(String.prototype.trim);
 const _StringToLowerCase = _uncurry(String.prototype.toLowerCase);
 const _StringToUpperCase = _uncurry(String.prototype.toUpperCase);
 const _StringSlice = _uncurry(String.prototype.slice);
-const _StringSplit = _uncurry(String.prototype.split);
 const _StringStartsWith = _uncurry(String.prototype.startsWith);
 const _StringEndsWith = _uncurry(String.prototype.endsWith);
 const _StringIncludes = _uncurry(String.prototype.includes);
 const _StringIndexOf = _uncurry(String.prototype.indexOf);
-const _StringReplace = _uncurry(String.prototype.replace);
+const _StringPadStart = _uncurry(String.prototype.padStart);
 
+const _Number = Number;
+const _NumberToString = _uncurry(Number.prototype.toString);
+
+const _RegExp = RegExp;
 const _RegExpExec = _uncurry(RegExp.prototype.exec);
+const _RegExpGlobal = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'global').get);
+const _RegExpSource = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'source').get);
+const _RegExpFlags = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'flags').get);
 
 const _Map = Map;
 const _MapGet = _uncurry(Map.prototype.get);
@@ -4957,10 +4997,12 @@ const _WeakSetHas = _uncurry(WeakSet.prototype.has);
 const _WeakSetDelete = _uncurry(WeakSet.prototype.delete);
 
 const _NumberIsFinite = Number.isFinite;
+const _NumberIsInteger = Number.isInteger;
 const _MathMax = Math.max;
 const _MathMin = Math.min;
 const _MathRound = Math.round;
 const _MathFloor = Math.floor;
+const _MathCeil = Math.ceil;
 const _MathAbs = Math.abs;
 
 const _DateNow = Date.now;
@@ -5010,6 +5052,260 @@ function pushSafeOwn(arr, value) {
   const idx = arr.length;
   defineSafeDataProp(arr, idx, value);
   return idx + 1;
+}
+
+/**
+ * Species-free array slice immune to `Array[Symbol.species]` and `Array.prototype[i]` tampering.
+ *
+ * @template T
+ * @param {ArrayLike<T>} arr
+ * @param {number} [start]
+ * @param {number} [end]
+ * @returns {T[]}
+ */
+function _ArraySlice(arr, start, end) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  let s = start === undefined ? 0 : start | 0;
+  if (s < 0) s = _MathMax(len + s, 0);
+  else if (s > len) s = len;
+  let e = end === undefined ? len : end | 0;
+  if (e < 0) e = _MathMax(len + e, 0);
+  else if (e > len) e = len;
+  for (let i = s; i < e; i += 1) {
+    if (_ObjectHasOwn(arr, i)) {
+      pushSafeOwn(out, arr[i]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Species-free array filter immune to `Array[Symbol.species]` tampering.
+ *
+ * @template T
+ * @param {ArrayLike<T>} arr
+ * @param {(val: T, idx: number, list: ArrayLike<T>) => unknown} pred
+ * @param {unknown} [thisArg]
+ * @returns {T[]}
+ */
+function _ArrayFilter(arr, pred, thisArg) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  for (let i = 0; i < len; i += 1) {
+    if (!_ObjectHasOwn(arr, i)) continue;
+    const v = arr[i];
+    if (_ReflectApply(pred, thisArg, [v, i, arr])) {
+      pushSafeOwn(out, v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Species-free array map immune to `Array[Symbol.species]` tampering.
+ *
+ * @template T, U
+ * @param {ArrayLike<T>} arr
+ * @param {(val: T, idx: number, list: ArrayLike<T>) => U} fn
+ * @param {unknown} [thisArg]
+ * @returns {U[]}
+ */
+function _ArrayMap(arr, fn, thisArg) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  for (let i = 0; i < len; i += 1) {
+    if (!_ObjectHasOwn(arr, i)) continue;
+    pushSafeOwn(out, _ReflectApply(fn, thisArg, [arr[i], i, arr]));
+  }
+  return out;
+}
+
+function resolveNumericBackref(repl, i, next, groups) {
+  const two = i + 2 < repl.length ? _StringSlice(repl, i + 1, i + 3) : '';
+  let num = _Number(next);
+  let step = 1;
+  if (two.length === 2 && two[1] >= '0' && two[1] <= '9') {
+    const twoNum = _Number(two);
+    if (twoNum >= 1 && twoNum <= groups.length) {
+      num = twoNum;
+      step = 2;
+    }
+  }
+  if (num >= 1 && num <= groups.length) {
+    const g = groups[num - 1];
+    return { text: g === undefined ? '' : _String(g), advance: step };
+  }
+  return { text: '$', advance: 0 };
+}
+
+function resolveDollarEscape(repl, i, matchStr, groups, matchIndex, wholeStr) {
+  const next = _StringSlice(repl, i + 1, i + 2);
+  if (next === '$') return { text: '$', advance: 1 };
+  if (next === '&') return { text: matchStr, advance: 1 };
+  if (next === '`') return { text: _StringSlice(wholeStr, 0, matchIndex), advance: 1 };
+  if (next === "'") return { text: _StringSlice(wholeStr, matchIndex + matchStr.length), advance: 1 };
+  if (next >= '0' && next <= '9') return resolveNumericBackref(repl, i, next, groups);
+  return { text: '$', advance: 0 };
+}
+
+function expandReplacePattern(repl, matchStr, groups, matchIndex, wholeStr) {
+  if (_StringIndexOf(repl, '$') === -1) return repl;
+  let res = '';
+  for (let i = 0; i < repl.length; i += 1) {
+    const ch = _StringSlice(repl, i, i + 1);
+    if (ch !== '$' || i + 1 >= repl.length) {
+      res += ch;
+      continue;
+    }
+    const token = resolveDollarEscape(repl, i, matchStr, groups, matchIndex, wholeStr);
+    res += token.text;
+    i += token.advance;
+  }
+  return res;
+}
+
+function invokeReplaceCallback(replacement, matchStr, groups, matchIndex, wholeStr) {
+  const args = [];
+  pushSafeOwn(args, matchStr);
+  for (let i = 0; i < groups.length; i += 1) {
+    pushSafeOwn(args, groups[i]);
+  }
+  pushSafeOwn(args, matchIndex);
+  pushSafeOwn(args, wholeStr);
+  return _String(_ReflectApply(replacement, undefined, args));
+}
+
+function computeReplacementSegment(replacement, matchStr, groups, matchIndex, wholeStr) {
+  if (typeof replacement === 'function') {
+    return invokeReplaceCallback(replacement, matchStr, groups, matchIndex, wholeStr);
+  }
+  return expandReplacePattern(_String(replacement), matchStr, groups, matchIndex, wholeStr);
+}
+
+function extractMatchGroups(m) {
+  const groups = [];
+  for (let g = 1; g < m.length; g += 1) pushSafeOwn(groups, m[g]);
+  return groups;
+}
+
+function replaceGlobalRegExp(str, rx, replacement) {
+  let out = '';
+  let lastEnd = 0;
+  let m = _RegExpExec(rx, str);
+  while (m !== null) {
+    out += _StringSlice(str, lastEnd, m.index);
+    out += computeReplacementSegment(replacement, m[0], extractMatchGroups(m), m.index, str);
+    lastEnd = m.index + m[0].length;
+    if (m[0].length === 0) {
+      rx.lastIndex = m.index + 1;
+      if (rx.lastIndex > str.length) break;
+    }
+    m = _RegExpExec(rx, str);
+  }
+  return out + _StringSlice(str, lastEnd);
+}
+
+/**
+ * Primordial-safe string replace immune to `RegExp.prototype[Symbol.replace]` and `RegExp.prototype.exec` tampering.
+ *
+ * @param {string} rawStr
+ * @param {string | RegExp} search
+ * @param {string | ((...args: unknown[]) => string)} replacement
+ * @returns {string}
+ */
+function _StringReplace(rawStr, search, replacement) {
+  const str = _String(rawStr);
+  if (typeof search === 'string') {
+    const idx = _StringIndexOf(str, search);
+    if (idx === -1) return str;
+    const seg = computeReplacementSegment(replacement, search, [], idx, str);
+    return _StringSlice(str, 0, idx) + seg + _StringSlice(str, idx + search.length);
+  }
+  if (!search || typeof search !== 'object') return str;
+  const rx = new _RegExp(_RegExpSource(search), _RegExpFlags(search));
+  rx.lastIndex = 0;
+  if (_RegExpGlobal(search)) return replaceGlobalRegExp(str, rx, replacement);
+  const m = _RegExpExec(rx, str);
+  if (!m) return str;
+  const seg = computeReplacementSegment(replacement, m[0], extractMatchGroups(m), m.index, str);
+  return _StringSlice(str, 0, m.index) + seg + _StringSlice(str, m.index + m[0].length);
+}
+
+function splitByStringSeparator(str, sep, maxItems, out) {
+  if (sep === '') {
+    const cap = _MathMin(str.length, maxItems);
+    for (let i = 0; i < cap; i += 1) pushSafeOwn(out, _StringSlice(str, i, i + 1));
+    return out;
+  }
+  let pos = 0;
+  while (out.length < maxItems) {
+    const idx = _StringIndexOf(str, sep, pos);
+    if (idx === -1) {
+      pushSafeOwn(out, _StringSlice(str, pos));
+      break;
+    }
+    pushSafeOwn(out, _StringSlice(str, pos, idx));
+    pos = idx + sep.length;
+  }
+  return out;
+}
+
+function appendSplitMatchGroups(m, out, maxItems) {
+  for (let g = 1; g < m.length && out.length < maxItems; g += 1) {
+    pushSafeOwn(out, m[g]);
+  }
+}
+
+function advanceZeroWidthRegExp(rx, m, strLen) {
+  if (m[0].length !== 0) return true;
+  rx.lastIndex = m.index + 1;
+  return rx.lastIndex <= strLen;
+}
+
+function splitByRegExpSeparator(str, sep, maxItems, out) {
+  const origFlags = _RegExpFlags(sep);
+  const gFlags = _StringIncludes(origFlags, 'g') ? origFlags : `${origFlags}g`;
+  const rx = new _RegExp(_RegExpSource(sep), gFlags);
+  rx.lastIndex = 0;
+  let lastEnd = 0;
+  let m = _RegExpExec(rx, str);
+  while (m !== null && out.length < maxItems) {
+    const skipEmpty = m[0].length === 0 && (m.index === lastEnd || m.index === str.length);
+    if (!skipEmpty) {
+      pushSafeOwn(out, _StringSlice(str, lastEnd, m.index));
+      appendSplitMatchGroups(m, out, maxItems);
+      lastEnd = m.index + m[0].length;
+    }
+    if (!advanceZeroWidthRegExp(rx, m, str.length)) break;
+    m = _RegExpExec(rx, str);
+  }
+  if (out.length < maxItems) pushSafeOwn(out, _StringSlice(str, lastEnd));
+  return out;
+}
+
+/**
+ * Primordial-safe string split immune to `RegExp.prototype[Symbol.split]` and `Array[Symbol.species]` tampering.
+ *
+ * @param {string} rawStr
+ * @param {string | RegExp | undefined} sep
+ * @param {number} [limit]
+ * @returns {string[]}
+ */
+function _StringSplit(rawStr, sep, limit) {
+  const str = _String(rawStr);
+  const maxItems = limit === undefined ? 0xffffffff : limit >>> 0;
+  const out = [];
+  if (maxItems === 0) return out;
+  if (sep === undefined) {
+    pushSafeOwn(out, str);
+    return out;
+  }
+  if (typeof sep === 'string') return splitByStringSeparator(str, sep, maxItems, out);
+  return splitByRegExpSeparator(str, sep, maxItems, out);
 }
 
 /**
@@ -5114,7 +5410,10 @@ out._StringStartsWith = _StringStartsWith;
 out._StringEndsWith = _StringEndsWith;
 out._StringIncludes = _StringIncludes;
 out._StringIndexOf = _StringIndexOf;
+out._StringPadStart = _StringPadStart;
 out._StringReplace = _StringReplace;
+out._Number = _Number;
+out._NumberToString = _NumberToString;
 out._RegExpExec = _RegExpExec;
 out._Map = _Map;
 out._MapGet = _MapGet;
@@ -5141,10 +5440,12 @@ out._WeakSetAdd = _WeakSetAdd;
 out._WeakSetHas = _WeakSetHas;
 out._WeakSetDelete = _WeakSetDelete;
 out._NumberIsFinite = _NumberIsFinite;
+out._NumberIsInteger = _NumberIsInteger;
 out._MathMax = _MathMax;
 out._MathMin = _MathMin;
 out._MathRound = _MathRound;
 out._MathFloor = _MathFloor;
+out._MathCeil = _MathCeil;
 out._MathAbs = _MathAbs;
 out._DateNow = _DateNow;
 out._JSONParse = _JSONParse;
@@ -8060,9 +8361,9 @@ const {
   _MathMin,
   _MathRound,
   _MathFloor,
+  _MathCeil,
   _MathAbs,
 } = require('./primordials');
-const _MathCeil = Math.ceil;
 const _NativeResizeObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
     ? globalThis.ResizeObserver
@@ -8114,9 +8415,9 @@ function parsePrefer(rawPrefer) {
 function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, prefer, offset, margin }) {
   const { side, align } = parsePrefer(prefer);
   const minLeft = bounds.left + margin;
-  const maxLeft = Math.max(minLeft, bounds.right - margin - boxWidth);
+  const maxLeft = _MathMax(minLeft, bounds.right - margin - boxWidth);
   const minTop = bounds.top + margin;
-  const maxTop = Math.max(minTop, bounds.bottom - margin - boxHeight);
+  const maxTop = _MathMax(minTop, bounds.bottom - margin - boxHeight);
 
   let resolvedSide = side;
   let flipped = false;
@@ -8165,11 +8466,11 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
 
   const left = clamp(rawLeft, minLeft, maxLeft);
   const top = clamp(rawTop, minTop, maxTop);
-  const shifted = Math.abs(left - rawLeft) > 0.5 || Math.abs(top - rawTop) > 0.5;
+  const shifted = _MathAbs(left - rawLeft) > 0.5 || _MathAbs(top - rawTop) > 0.5;
 
   return {
-    left: Math.round(left),
-    top: Math.round(top),
+    left: _MathRound(left),
+    top: _MathRound(top),
     resolvedSide,
     flipped,
     shifted,
@@ -8228,34 +8529,34 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
   function computePlacement(spec = {}, overlaySize = {}) {
     const requestedZone = typeof spec.zone === 'string' ? _StringToLowerCase(_StringTrim(spec.zone)) : PLACEMENT_ZONES.SURFACE_CENTER;
-    const margin = Math.max(0, toFiniteNumber(spec.margin, DEFAULT_VIEWPORT_MARGIN_PX));
-    const offset = Math.max(0, toFiniteNumber(spec.offset, DEFAULT_OFFSET_PX));
-    const mobileBp = Math.max(0, toFiniteNumber(spec.mobileBreakpointPx, DEFAULT_MOBILE_BREAKPOINT_PX));
+    const margin = _MathMax(0, toFiniteNumber(spec.margin, DEFAULT_VIEWPORT_MARGIN_PX));
+    const offset = _MathMax(0, toFiniteNumber(spec.offset, DEFAULT_OFFSET_PX));
+    const mobileBp = _MathMax(0, toFiniteNumber(spec.mobileBreakpointPx, DEFAULT_MOBILE_BREAKPOINT_PX));
     const anchorEl = resolveAnchorElement(spec);
     const bounds = getSurfaceRect(spec, anchorEl);
     const vw = bounds.viewport.width;
     const rawVh = bounds.viewport.height;
     const vvHeight =
-      win && win.visualViewport && Number.isFinite(Number(win.visualViewport.height)) && Number(win.visualViewport.height) > 0
+      win && win.visualViewport && _NumberIsFinite(Number(win.visualViewport.height)) && Number(win.visualViewport.height) > 0
         ? Number(win.visualViewport.height)
         : 0;
-    const effectiveVh = vvHeight > 0 && rawVh > 0 ? Math.min(rawVh, vvHeight) : vvHeight || rawVh;
+    const effectiveVh = vvHeight > 0 && rawVh > 0 ? _MathMin(rawVh, vvHeight) : vvHeight || rawVh;
     const boundedBottom =
-      bounds.bottom > 0 && effectiveVh > 0 ? Math.min(bounds.bottom, effectiveVh) : effectiveVh || bounds.bottom;
+      bounds.bottom > 0 && effectiveVh > 0 ? _MathMin(bounds.bottom, effectiveVh) : effectiveVh || bounds.bottom;
     const safeBottom =
-      effectiveVh > 0 && boundedBottom - bounds.top < Math.min(180, effectiveVh * 0.35)
+      effectiveVh > 0 && boundedBottom - bounds.top < _MathMin(180, effectiveVh * 0.35)
         ? effectiveVh
         : boundedBottom;
-    const minSafeTop = Math.ceil(bounds.top + margin);
-    const maxSafeBottom = Math.floor(safeBottom - margin);
-    const surfaceSpanH = Math.max(120, maxSafeBottom - minSafeTop);
+    const minSafeTop = _MathCeil(bounds.top + margin);
+    const maxSafeBottom = _MathFloor(safeBottom - margin);
+    const surfaceSpanH = _MathMax(120, maxSafeBottom - minSafeTop);
 
-    const maxW = Math.max(200, Math.min(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
-    const maxH = Math.max(120, Math.min(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
-    const explicitW = Number.isFinite(Number(spec.width)) && Number(spec.width) > 0 ? Number(spec.width) : null;
-    const explicitH = Number.isFinite(Number(spec.height)) && Number(spec.height) > 0 ? Number(spec.height) : null;
-    const boxWidth = Math.min(maxW, Math.max(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
-    const boxHeight = Math.min(maxH, Math.max(80, explicitH || toFiniteNumber(overlaySize.height, 220)));
+    const maxW = _MathMax(200, _MathMin(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
+    const maxH = _MathMax(120, _MathMin(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
+    const explicitW = _NumberIsFinite(Number(spec.width)) && Number(spec.width) > 0 ? Number(spec.width) : null;
+    const explicitH = _NumberIsFinite(Number(spec.height)) && Number(spec.height) > 0 ? Number(spec.height) : null;
+    const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
+    const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(overlaySize.height, 220)));
 
     // Responsive mobile bottom-sheet auto-switch
     const isMobileViewport = vw > 0 && vw <= mobileBp && spec.disableMobileSheet !== true;
@@ -8277,7 +8578,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         top: null,
         width: vw,
         maxWidth: vw,
-        maxHeight: Math.max(120, Math.round(effectiveVh * 0.85)),
+        maxHeight: _MathMax(120, _MathRound(effectiveVh * 0.85)),
         flipped: false,
         shifted: false,
       });
@@ -8285,19 +8586,19 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
     if (requestedZone === PLACEMENT_ZONES.DRAWER) {
       const side = spec.side === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
-      const drawerWidth = Math.min(Math.max(260, toFiniteNumber(spec.width, 380)), Math.max(260, vw - 24));
+      const drawerWidth = _MathMin(_MathMax(260, toFiniteNumber(spec.width, 380)), _MathMax(260, vw - 24));
       return _ObjectFreeze({
         zone: PLACEMENT_ZONES.DRAWER,
         requestedZone,
         autoMobileSheet: false,
         side,
         surfaceId: bounds.surfaceId,
-        left: side === PLACEMENT_SIDES.LEFT ? Math.round(bounds.left) : Math.round(bounds.right - drawerWidth),
-        top: Math.round(bounds.top),
-        width: Math.round(drawerWidth),
-        height: Math.round(bounds.height),
-        maxWidth: Math.round(drawerWidth),
-        maxHeight: Math.round(bounds.height),
+        left: side === PLACEMENT_SIDES.LEFT ? _MathRound(bounds.left) : _MathRound(bounds.right - drawerWidth),
+        top: _MathRound(bounds.top),
+        width: _MathRound(drawerWidth),
+        height: _MathRound(bounds.height),
+        maxWidth: _MathRound(drawerWidth),
+        maxHeight: _MathRound(bounds.height),
         flipped: false,
         shifted: false,
       });
@@ -8315,10 +8616,10 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         autoMobileSheet: false,
         corner,
         surfaceId: bounds.surfaceId,
-        left: Math.round(clamp(left, bounds.left + margin, bounds.right - margin - boxWidth)),
-        top: Math.round(clamp(top, bounds.top + margin, bounds.bottom - margin - boxHeight)),
-        maxWidth: Math.round(maxW),
-        maxHeight: Math.round(maxH),
+        left: _MathRound(clamp(left, bounds.left + margin, bounds.right - margin - boxWidth)),
+        top: _MathRound(clamp(top, bounds.top + margin, bounds.bottom - margin - boxHeight)),
+        maxWidth: _MathRound(maxW),
+        maxHeight: _MathRound(maxH),
         flipped: false,
         shifted: false,
       });
@@ -8335,16 +8636,16 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
       if (
         rect &&
-        Number.isFinite(Number(rect.left)) &&
-        Number.isFinite(Number(rect.top))
+        _NumberIsFinite(Number(rect.left)) &&
+        _NumberIsFinite(Number(rect.top))
       ) {
         const anchorRect = {
           left: Number(rect.left),
           top: Number(rect.top),
-          width: Math.max(0, Number(rect.width) || 0),
-          height: Math.max(0, Number(rect.height) || 0),
-          right: Number.isFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (Math.max(0, Number(rect.width) || 0)),
-          bottom: Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (Math.max(0, Number(rect.height) || 0)),
+          width: _MathMax(0, Number(rect.width) || 0),
+          height: _MathMax(0, Number(rect.height) || 0),
+          right: _NumberIsFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (_MathMax(0, Number(rect.width) || 0)),
+          bottom: _NumberIsFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (_MathMax(0, Number(rect.height) || 0)),
         };
         const pos = computeAnchoredPosition({
           anchorRect,
@@ -8362,34 +8663,34 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           surfaceId: bounds.surfaceId,
           left: pos.left,
           top: pos.top,
-          width: explicitW ? Math.round(boxWidth) : undefined,
+          width: explicitW ? _MathRound(boxWidth) : undefined,
           resolvedSide: pos.resolvedSide,
           flipped: pos.flipped,
           shifted: pos.shifted,
-          maxWidth: Math.round(maxW),
-          maxHeight: Math.round(maxH),
+          maxWidth: _MathRound(maxW),
+          maxHeight: _MathRound(maxH),
         });
       }
     }
 
     // Default: surface-center
-    const minLeft = Math.max(margin, Math.min(bounds.left + margin, Math.max(margin, vw - margin - boxWidth)));
-    const maxLeft = Math.max(minLeft, Math.min(bounds.right, vw) - margin - boxWidth);
+    const minLeft = _MathMax(margin, _MathMin(bounds.left + margin, _MathMax(margin, vw - margin - boxWidth)));
+    const maxLeft = _MathMax(minLeft, _MathMin(bounds.right, vw) - margin - boxWidth);
     const centerLeft = clamp(bounds.centerX - boxWidth / 2, minLeft, maxLeft);
     const effectiveCenterY = bounds.top + (safeBottom - bounds.top) / 2;
-    const centerTop = Math.floor(
-      clamp(effectiveCenterY - boxHeight / 2, minSafeTop, Math.max(minSafeTop, maxSafeBottom - boxHeight))
+    const centerTop = _MathFloor(
+      clamp(effectiveCenterY - boxHeight / 2, minSafeTop, _MathMax(minSafeTop, maxSafeBottom - boxHeight))
     );
     return _ObjectFreeze({
       zone: PLACEMENT_ZONES.SURFACE_CENTER,
       requestedZone,
       autoMobileSheet: false,
       surfaceId: bounds.surfaceId,
-      left: Math.round(centerLeft),
+      left: _MathRound(centerLeft),
       top: centerTop,
-      width: explicitW ? Math.round(boxWidth) : undefined,
-      maxWidth: Math.round(maxW),
-      maxHeight: Math.floor(maxH),
+      width: explicitW ? _MathRound(boxWidth) : undefined,
+      maxWidth: _MathRound(maxW),
+      maxHeight: _MathFloor(maxH),
       safeBottom: maxSafeBottom,
       flipped: false,
       shifted: false,
@@ -8453,8 +8754,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         if (placement.zone === PLACEMENT_ZONES.SURFACE_CENTER && el && typeof el.getBoundingClientRect === 'function') {
           try {
             const postRect = el.getBoundingClientRect();
-            const safeMaxBottom = Number.isFinite(placement.safeBottom) ? placement.safeBottom : null;
-            const heightShifted = postRect && postRect.height > 0 && Math.abs(postRect.height - (measured.height || 0)) > 0.5;
+            const safeMaxBottom = _NumberIsFinite(placement.safeBottom) ? placement.safeBottom : null;
+            const heightShifted = postRect && postRect.height > 0 && _MathAbs(postRect.height - (measured.height || 0)) > 0.5;
             const bottomOverflow = safeMaxBottom !== null && postRect && postRect.bottom > safeMaxBottom;
             if (heightShifted || bottomOverflow) {
               placement = computePlacement(spec, { width: postRect.width, height: postRect.height });
@@ -9653,14 +9954,38 @@ const {
   _StringToLowerCase,
   _StringStartsWith,
   _StringSplit,
+  _Number,
   _NumberIsFinite,
+  _NumberIsInteger,
   defineSafeDataProp,
   pushSafeOwn,
 } = require('./primordials');
 
 function safeSignature(val) {
-  const res = safeJsonStringify(val);
-  return res && res.ok ? res.text : null;
+  try {
+    const res = safeJsonStringify(val);
+    return typeof res === 'string' ? res : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function isKoreanLocale(themeAndI18n) {
+  if (!themeAndI18n || typeof themeAndI18n.getLocale !== 'function') return false;
+  try {
+    const loc = themeAndI18n.getLocale();
+    return typeof loc === 'string' && _StringStartsWith(_StringToLowerCase(loc), 'ko');
+  } catch (_err) {
+    return false;
+  }
+}
+
+function resolveDefaultProgressLabel(themeAndI18n) {
+  return isKoreanLocale(themeAndI18n) ? '진행률' : 'Progress';
+}
+
+function resolveDefaultCloseLabel(themeAndI18n) {
+  return isKoreanLocale(themeAndI18n) ? '닫기' : 'Close';
 }
 
 const SCHEMA_UI_CSS = `
@@ -10257,7 +10582,7 @@ function setStateField(state, fieldPath, nextVal) {
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} containerEl
- * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null }} [options]
+ * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, themeAndI18n?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSchemaUiController(doc, containerEl, {
@@ -10265,6 +10590,7 @@ function createSchemaUiController(doc, containerEl, {
   state = {},
   onChange = null,
   onAction = null,
+  themeAndI18n = null,
 } = {}) {
   const validation = validateUiTree(tree);
   if (!validation.ok) {
@@ -10376,6 +10702,31 @@ function createSchemaUiController(doc, containerEl, {
     const activeStr = activeValue !== undefined && activeValue !== null ? _String(activeValue) : '';
     const opts = _ArrayIsArray(optionsList) ? optionsList : [];
     const btnEntries = [];
+    const syncTabRovingTabindex = (selectedBtn) => {
+      if (cfg.role !== 'tab') return;
+      const kids = targetEl.childNodes || [];
+      let matched = null;
+      if (selectedBtn && typeof selectedBtn.setAttribute === 'function') {
+        matched = selectedBtn;
+      } else {
+        for (let j = 0; j < kids.length; j += 1) {
+          const kid = kids[j];
+          if (kid && typeof kid.getAttribute === 'function' && kid.getAttribute(cfg.activeAttr) === 'true') {
+            matched = kid;
+            break;
+          }
+        }
+        if (!matched && kids.length > 0) {
+          matched = kids[0];
+        }
+      }
+      for (let j = 0; j < kids.length; j += 1) {
+        const kid = kids[j];
+        if (kid && typeof kid.setAttribute === 'function') {
+          kid.setAttribute('tabindex', kid === matched ? '0' : '-1');
+        }
+      }
+    };
     const activateEntry = (entry) => {
       if (!entry || !entry.btn || entry.btn.disabled) return;
       const kids = targetEl.childNodes || [];
@@ -10385,6 +10736,7 @@ function createSchemaUiController(doc, containerEl, {
           kid.setAttribute(cfg.activeAttr, kid === entry.btn ? 'true' : 'false');
         }
       }
+      syncTabRovingTabindex(entry.btn);
       emitChange(fieldName, entry.optVal);
     };
     for (let i = 0; i < opts.length; i += 1) {
@@ -10416,6 +10768,7 @@ function createSchemaUiController(doc, containerEl, {
       }
       targetEl.appendChild(btn);
     }
+    syncTabRovingTabindex(null);
   }
 
   function appendListBadge(parentEl, b) {
@@ -10622,10 +10975,22 @@ function createSchemaUiController(doc, containerEl, {
           } else {
             const activeStr = val !== undefined && val !== null ? _String(val) : '';
             const kids = ref.controlEl.childNodes || [];
+            let activeKid = null;
             for (let i = 0; i < kids.length; i += 1) {
               const kid = kids[i];
               if (kid && typeof kid.getAttribute === 'function' && typeof kid.setAttribute === 'function') {
-                kid.setAttribute(btnCfg.activeAttr, kid.getAttribute(btnCfg.valueAttr) === activeStr ? 'true' : 'false');
+                const isSelected = kid.getAttribute(btnCfg.valueAttr) === activeStr;
+                kid.setAttribute(btnCfg.activeAttr, isSelected ? 'true' : 'false');
+                if (isSelected && !activeKid) activeKid = kid;
+              }
+            }
+            if (isTabs) {
+              const rovingTarget = activeKid || (kids.length > 0 ? kids[0] : null);
+              for (let i = 0; i < kids.length; i += 1) {
+                const kid = kids[i];
+                if (kid && typeof kid.setAttribute === 'function') {
+                  kid.setAttribute('tabindex', kid === rovingTarget ? '0' : '-1');
+                }
               }
             }
           }
@@ -10642,9 +11007,9 @@ function createSchemaUiController(doc, containerEl, {
       case UI_NODE_TYPE.PROGRESS:
         if (ref.controlEl) {
           const progVal = node.field ? val : node.value;
-          ref.controlEl.value = _NumberIsFinite(Number(progVal)) ? Number(progVal) : 0;
-          ref.controlEl.max = _NumberIsFinite(Number(node.max)) ? Number(node.max) : 100;
-          ref.controlEl.setAttribute('aria-label', _String(node.label || node.id || 'Progress'));
+          ref.controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
+          ref.controlEl.max = _NumberIsFinite(_Number(node.max)) ? _Number(node.max) : 100;
+          ref.controlEl.setAttribute('aria-label', _String(node.label || node.id || resolveDefaultProgressLabel(themeAndI18n)));
           if (node.variant) ref.controlEl.setAttribute('data-variant', _String(node.variant));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         }
@@ -10702,7 +11067,7 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case UI_NODE_TYPE.HEADING: {
-        const level = Number.isInteger(node.level) && node.level >= 1 && node.level <= 6 ? node.level : 3;
+        const level = _NumberIsInteger(node.level) && node.level >= 1 && node.level <= 6 ? node.level : 3;
         wrapperEl = doc.createElement(`h${level}`);
         wrapperEl.className = 'ag-heading';
         wrapperEl.textContent = String(node.text || '');
@@ -10798,7 +11163,7 @@ function createSchemaUiController(doc, containerEl, {
         ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
-        if (Number.isInteger(node.rows) && node.rows > 0) controlEl.setAttribute('rows', String(node.rows));
+        if (_NumberIsInteger(node.rows) && node.rows > 0) controlEl.setAttribute('rows', _String(node.rows));
         if (node.placeholder) controlEl.setAttribute('placeholder', String(node.placeholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : '';
         controlEl.addEventListener('input', () => {
@@ -10864,7 +11229,7 @@ function createSchemaUiController(doc, containerEl, {
         if (node.step !== undefined) controlEl.setAttribute('step', String(node.step));
         controlEl.value = stateVal !== undefined && stateVal !== null ? String(stateVal) : String(node.min || 0);
         controlEl.addEventListener('input', () => {
-          emitChange(node.field || node.id, Number(controlEl.value));
+          emitChange(node.field || node.id, _Number(controlEl.value));
         });
         wrapperEl.appendChild(controlEl);
         break;
@@ -10873,11 +11238,11 @@ function createSchemaUiController(doc, containerEl, {
         ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
         controlEl = doc.createElement('progress');
         controlEl.className = 'ag-progress';
-        controlEl.setAttribute('aria-label', String(node.label || node.id || 'Progress'));
-        if (node.variant) controlEl.setAttribute('data-variant', String(node.variant));
+        controlEl.setAttribute('aria-label', _String(node.label || node.id || resolveDefaultProgressLabel(themeAndI18n)));
+        if (node.variant) controlEl.setAttribute('data-variant', _String(node.variant));
         const progVal = node.field ? stateVal : node.value;
-        controlEl.value = Number.isFinite(Number(progVal)) ? Number(progVal) : 0;
-        controlEl.max = Number.isFinite(Number(node.max)) ? Number(node.max) : 100;
+        controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
+        controlEl.max = _NumberIsFinite(_Number(node.max)) ? _Number(node.max) : 100;
         wrapperEl.appendChild(controlEl);
         break;
       }
@@ -10915,24 +11280,35 @@ function createSchemaUiController(doc, containerEl, {
     return wrapperEl;
   }
 
-  function reconcileNode(node, nextSeenIds) {
+  let currentRootRef = null;
+
+  function patchAndReconcileChildren(ref, node, nextSeenIds) {
+    _WeakMapSet(refsByNode, node, ref);
+    patchExistingNode(ref, node);
+    if (ref.childrenMountEl && _ArrayIsArray(node.children)) {
+      const desiredChildren = [];
+      for (let i = 0; i < node.children.length; i += 1) {
+        pushSafeOwn(desiredChildren, reconcileNode(node.children[i], nextSeenIds, false));
+      }
+      syncChildOrder(ref.childrenMountEl, desiredChildren, ref.labelEl);
+    }
+    return ref.wrapperEl;
+  }
+
+  function reconcileNode(node, nextSeenIds, isRoot = false) {
     if (node.id && _MapHas(elementsById, node.id)) {
       const ref = _MapGet(elementsById, node.id);
       if (ref.nodeType === node.type) {
         _SetAdd(nextSeenIds, node.id);
-        _WeakMapSet(refsByNode, node, ref);
-        patchExistingNode(ref, node);
-        if (ref.childrenMountEl && _ArrayIsArray(node.children)) {
-          const desiredChildren = [];
-          for (let i = 0; i < node.children.length; i += 1) {
-            pushSafeOwn(desiredChildren, reconcileNode(node.children[i], nextSeenIds));
-          }
-          syncChildOrder(ref.childrenMountEl, desiredChildren, ref.labelEl);
-        }
-        return ref.wrapperEl;
+        return patchAndReconcileChildren(ref, node, nextSeenIds);
       }
+    } else if (isRoot && !node.id && currentRootRef && currentRootRef.nodeType === node.type) {
+      return patchAndReconcileChildren(currentRootRef, node, nextSeenIds);
     }
     const freshEl = buildNodeElement(node);
+    if (isRoot) {
+      currentRootRef = _WeakMapGet(refsByNode, node) || null;
+    }
     if (node.id) _SetAdd(nextSeenIds, node.id);
     if (_ArrayIsArray(node.children)) {
       collectIds(node, nextSeenIds);
@@ -10977,6 +11353,7 @@ function createSchemaUiController(doc, containerEl, {
   // Initial mount
   while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
   const rootEl = buildNodeElement(currentTree);
+  currentRootRef = _WeakMapGet(refsByNode, currentTree) || null;
   containerEl.appendChild(rootEl);
 
   let lastUpdateSignature = safeSignature({ tree: currentTree, state: currentState });
@@ -10997,7 +11374,7 @@ function createSchemaUiController(doc, containerEl, {
         throw new _Error(`${check.reason}: ${_ArrayJoin(check.errors || [], '; ')}`);
       }
       const nextSeenIds = new _Set();
-      const nextRootEl = reconcileNode(nextTree, nextSeenIds);
+      const nextRootEl = reconcileNode(nextTree, nextSeenIds, true);
       if (nextRootEl !== containerEl.firstChild) {
         while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
         containerEl.appendChild(nextRootEl);
@@ -11124,7 +11501,7 @@ function buildOverlayChrome(doc, shadowRoot, {
   displayName,
   tokenCss,
   closable = true,
-  closeLabel = 'Close',
+  closeLabel = null,
   onClose,
   showLocaleSwitch = false,
   themeAndI18n = null,
@@ -11182,11 +11559,23 @@ function buildOverlayChrome(doc, shadowRoot, {
     actionsWrap.appendChild(localeSwitch.element);
   }
 
+  let closeBtn = null;
+  let unsubCloseLocale = null;
   if (closable) {
-    const closeBtn = doc.createElement('button');
+    closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ag-ui-close';
-    closeBtn.setAttribute('aria-label', String(closeLabel || 'Close'));
+    const syncCloseLabel = () => {
+      closeBtn.setAttribute('aria-label', _String(closeLabel || resolveDefaultCloseLabel(themeAndI18n)));
+    };
+    syncCloseLabel();
+    if (!closeLabel && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+      try {
+        unsubCloseLocale = themeAndI18n.onLocaleDidChange(() => {
+          syncCloseLabel();
+        });
+      } catch (_e) {}
+    }
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
@@ -11228,6 +11617,12 @@ function buildOverlayChrome(doc, shadowRoot, {
         unsubTheme();
       } catch (_e) {}
       unsubTheme = null;
+    }
+    if (typeof unsubCloseLocale === 'function') {
+      try {
+        unsubCloseLocale();
+      } catch (_e) {}
+      unsubCloseLocale = null;
     }
     if (localeSwitch && typeof localeSwitch.dispose === 'function') {
       localeSwitch.dispose();
@@ -11885,7 +12280,8 @@ function createToastAndDialogManager(
           dlg.showModal();
         } catch (_e) {}
       }
-      const focusTarget = inputEl || (opts.destructive === true ? cancelBtn : confirmBtn);
+      const focusTarget =
+        inputEl || (opts.destructive === true || opts.variant === UI_BUTTON_VARIANTS.DANGER ? cancelBtn : confirmBtn);
       if (focusTarget && typeof focusTarget.focus === 'function') {
         try {
           focusTarget.focus();
@@ -14181,6 +14577,7 @@ function createStatusItemRegistry(
   let fallbackStyleEl = null;
   let lastFallbackThemeMode = null;
   let unsubFallbackTheme = null;
+  let unsubFallbackLocale = null;
 
   function getDelegatedService() {
     if (!serviceBus || typeof serviceBus.getInternalService !== 'function') return null;
@@ -14210,6 +14607,17 @@ function createStatusItemRegistry(
           syncFallbackThemeCss(snap && snap.mode ? snap.mode : null);
         });
       }
+    } catch (_e) {}
+  }
+
+  function ensureFallbackLocaleSubscription() {
+    if (unsubFallbackLocale || !themeAndI18n || typeof themeAndI18n.onLocaleDidChange !== 'function') return;
+    try {
+      unsubFallbackLocale = themeAndI18n.onLocaleDidChange(() => {
+        if (fallbackBarEl && typeof fallbackBarEl.setAttribute === 'function') {
+          fallbackBarEl.setAttribute('aria-label', resolveStatusBarAriaLabel());
+        }
+      });
     } catch (_e) {}
   }
 
@@ -14243,6 +14651,7 @@ function createStatusItemRegistry(
       lastFallbackThemeMode = null;
       syncFallbackThemeCss();
       ensureFallbackThemeSubscription();
+      ensureFallbackLocaleSubscription();
       sr.appendChild(styleEl);
       fallbackBarEl = doc.createElement('div');
       fallbackBarEl.className = 'ag-fallback-bar';
@@ -14632,6 +15041,12 @@ function createStatusItemRegistry(
         unsubFallbackTheme();
       } catch (_e) {}
       unsubFallbackTheme = null;
+    }
+    if (typeof unsubFallbackLocale === 'function') {
+      try {
+        unsubFallbackLocale();
+      } catch (_e) {}
+      unsubFallbackLocale = null;
     }
     if (fallbackHostEl && fallbackHostEl.parentNode) {
       try {
@@ -16006,6 +16421,7 @@ const {
   _WeakSetHas,
   _SetSize,
   _Error,
+  _NumberIsFinite,
   captureSafeTimers,
   createSafeAbortController,
 } = require('./primordials');
@@ -16317,7 +16733,7 @@ function removeFromEscapeStack(fn) {
 }
 
 function detectLayoutMode(win) {
-  const w = win && Number.isFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
+  const w = win && _NumberIsFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
   if (w > 0 && w <= 640) return 'mobile';
   if (w > 0 && w <= 1024) return 'compact';
   return HOST_SURFACES.DESKTOP;
@@ -16693,6 +17109,7 @@ function createAddonContextV3({
         state: opts.state || {},
         onChange: opts.onChange || null,
         onAction: opts.onAction || null,
+        themeAndI18n,
       });
     }
 

@@ -59,9 +59,13 @@ const {
   _StringToLowerCase,
   _StringToUpperCase,
   _StringStartsWith,
+  _StringIncludes,
   _StringReplace,
+  _NumberIsFinite,
+  _NumberIsInteger,
   _MathMax,
   _MathMin,
+  _MathAbs,
   defineSafeDataProp,
   pushSafeOwn,
   freezeNullDict,
@@ -1854,8 +1858,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function getNavLabel(lang) {
     const labels = settingsUiCfg.navLabel;
     if (labels && typeof labels === 'object') {
-      if (lang === 'ko' && typeof labels.ko === 'string' && labels.ko.trim()) return labels.ko.trim();
-      if (typeof labels.en === 'string' && labels.en.trim()) return labels.en.trim();
+      if (lang === 'ko' && typeof labels.ko === 'string' && _StringTrim(labels.ko)) return _StringTrim(labels.ko);
+      if (typeof labels.en === 'string' && _StringTrim(labels.en)) return _StringTrim(labels.en);
     }
     return lang === 'ko' ? DEFAULT_SETTINGS_UI_CONFIG.navLabel.ko : DEFAULT_SETTINGS_UI_CONFIG.navLabel.en;
   }
@@ -2105,10 +2109,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const title = normalizeText(btn.getAttribute ? safeGetAttribute(btn, 'title') : '');
       const text = normalizeText(btn.textContent);
       if (
-        aria.includes('close') ||
-        aria.includes('닫기') ||
-        title.includes('close') ||
-        title.includes('닫기') ||
+        _StringIncludes(aria, 'close') ||
+        _StringIncludes(aria, '닫기') ||
+        _StringIncludes(title, 'close') ||
+        _StringIncludes(title, '닫기') ||
         text === '×' ||
         text === '✕' ||
         text === 'x'
@@ -2125,7 +2129,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       }
       return false;
     };
-    const tag = String(el.tagName || '').toUpperCase();
+    const tag = _StringToUpperCase(_String(el.tagName || ''));
     if (tag === 'BUTTON' && checkBtn(el)) return true;
     if (contentPaneRect && typeof el.getBoundingClientRect === 'function') {
       const r = el.getBoundingClientRect();
@@ -2912,7 +2916,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (typeof hostBridge?.bindPluginUpdateSource !== 'function' || bindSourceBusy) {
       return makeResolvedPromise(undefined);
     }
-    const cleanRepo = String(bindSourceInput || '').trim();
+    const cleanRepo = _StringTrim(_String(bindSourceInput || ''));
     if (!cleanRepo) {
       lastError = t.githubInstallEmpty;
       renderPanel();
@@ -3366,7 +3370,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         getter = axis === 'scrollTop' ? domPrims.scrollTopGet : domPrims.scrollLeftGet;
       }
       const val = getter ? getter(el) : el[axis];
-      return Number.isFinite(val) && val > 0 ? val : 0;
+      return _NumberIsFinite(val) && val > 0 ? val : 0;
     } catch (_err) {
       return 0;
     }
@@ -3374,7 +3378,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function writeScrollOffset(el, axis, value) {
     if (!el) return;
-    const clamped = Number.isFinite(value) && value > 0 ? value : 0;
+    const clamped = _NumberIsFinite(value) && value > 0 ? value : 0;
     try {
       let setter = null;
       if (domPrims.hasNativeDom) {
@@ -3394,7 +3398,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       } else if (typeof el.getBoundingClientRect === 'function') {
         rect = el.getBoundingClientRect();
       }
-      return rect && Number.isFinite(rect.top) ? rect : null;
+      return rect && _NumberIsFinite(rect.top) ? rect : null;
     } catch (_err) {
       return null;
     }
@@ -3407,7 +3411,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const top = readScrollOffset(cur, 'scrollTop');
       const left = readScrollOffset(cur, 'scrollLeft');
       if (top > 0 || left > 0) {
-        ancestors.push({ el: cur, top, left });
+        pushSafeOwn(ancestors, { el: cur, top, left });
       }
       cur = cur.parentElement;
     }
@@ -3425,12 +3429,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const ch = children[i];
       const pluginId = safeGetAttribute(ch, 'data-plugin-id');
       if (pluginId) {
-        out.push({ el: ch, attr: 'data-plugin-id', val: pluginId });
+        pushSafeOwn(out, { el: ch, attr: 'data-plugin-id', val: pluginId });
         continue;
       }
       const section = safeGetAttribute(ch, 'data-ah-section');
       if (section) {
-        out.push({ el: ch, attr: 'data-ah-section', val: section });
+        pushSafeOwn(out, { el: ch, attr: 'data-ah-section', val: section });
         continue;
       }
       if (ch.className === 'ah-addon-list') {
@@ -3448,7 +3452,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const item = nodes[i];
       const rect = readElementRect(item.el);
       if (!rect) continue;
-      const bottom = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + 1;
+      const bottom = _NumberIsFinite(rect.bottom) ? rect.bottom : rect.top + 1;
       if (bottom > containerRect.top) {
         return {
           scrollContainer,
@@ -3472,7 +3476,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const nextRect = readElementRect(item.el);
       if (!nextRect) return;
       const delta = nextRect.top - nextContainerRect.top - anchor.prevRelTop;
-      if (Math.abs(delta) >= 1) {
+      if (_MathAbs(delta) >= 1) {
         const curTop = readScrollOffset(anchor.scrollContainer, 'scrollTop');
         writeScrollOffset(anchor.scrollContainer, 'scrollTop', curTop + delta);
       }
@@ -3891,7 +3895,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return {
       enabled,
       bindHost: bridgeDraft.bindHost,
-      ...(Number.isInteger(nextPort) ? { port: nextPort } : {}),
+      ...(_NumberIsInteger(nextPort) ? { port: nextPort } : {}),
       publicUrl: bridgeDraft.publicUrl,
     };
   }
@@ -4343,8 +4347,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
           if (closed || !titleEl) return;
           try {
             const nextTitle = spec.getTitle();
-            if (typeof nextTitle === 'string' && nextTitle.trim()) {
-              titleEl.textContent = nextTitle.trim();
+            if (typeof nextTitle === 'string' && _StringTrim(nextTitle)) {
+              titleEl.textContent = _StringTrim(nextTitle);
             }
           } catch (_e) {}
         });
@@ -4424,6 +4428,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         state,
         onChange: spec.onChange || null,
         onAction: spec.onAction || null,
+        themeAndI18n,
       });
     } else if (typeof spec.render === 'function') {
       spec.render(bodyEl, handle);
@@ -4491,7 +4496,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeRemoveAttribute(btn, 'aria-current');
       safeRemoveAttribute(btn, 'data-state');
       safeRemoveAttribute(btn, 'data-active');
-      if (btn.tagName && String(btn.tagName).toUpperCase() === 'BUTTON') {
+      if (btn.tagName && _StringToUpperCase(_String(btn.tagName)) === 'BUTTON') {
         safeSetAttribute(btn, 'type', 'button');
       }
       if (typeof btn.querySelectorAll === 'function') {
@@ -4570,7 +4575,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeRemoveAttribute(btn, 'aria-current');
       safeRemoveAttribute(btn, 'data-state');
       safeRemoveAttribute(btn, 'data-active');
-      if (btn.tagName && String(btn.tagName).toUpperCase() === 'BUTTON') {
+      if (btn.tagName && _StringToUpperCase(_String(btn.tagName)) === 'BUTTON') {
         safeSetAttribute(btn, 'type', 'button');
       }
       if (typeof btn.querySelectorAll === 'function') {

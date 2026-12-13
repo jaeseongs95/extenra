@@ -20,7 +20,7 @@ const {
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
 } = require('./fs-safety');
-const { LOCK_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
+const { LOCK_ERROR_CODES, LOCK_RECLAIM_STATES, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const OWNER_METADATA_FILE = 'owner.json';
@@ -78,24 +78,24 @@ function getLockLastActivityMs(lockPath, dirStat) {
 
 function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
   const existing = lstatSafeNoFollow(lockPath);
-  if (!existing) return 'RETRY';
+  if (!existing) return LOCK_RECLAIM_STATES.RETRY;
   if (existing.isSymbolicLink()) return BOUNDED_READ_FAILURE_KINDS.SYMLINK;
-  if (!existing.isDirectory()) return 'BUSY';
+  if (!existing.isDirectory()) return LOCK_RECLAIM_STATES.BUSY;
   const lastActivityMs = getLockLastActivityMs(lockPath, existing);
   if (Date.now() - lastActivityMs <= effectiveStaleMs) {
-    return 'BUSY';
+    return LOCK_RECLAIM_STATES.BUSY;
   }
   // Atomically rename the stale directory out of the way so at most one contender reclaims it.
   const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
   try {
     fs.renameSync(lockPath, staleTmp);
   } catch (_renameErr) {
-    return 'BUSY';
+    return LOCK_RECLAIM_STATES.BUSY;
   }
   try {
     fs.rmSync(staleTmp, { recursive: true, force: true });
   } catch (_rmErr) {}
-  return 'RETRY';
+  return LOCK_RECLAIM_STATES.RETRY;
 }
 
 function isSafeOwnerFileStat(st) {
@@ -292,7 +292,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
         if (outcome === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
           return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
         }
-        if (outcome === 'BUSY') {
+        if (outcome === LOCK_RECLAIM_STATES.BUSY) {
           return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Lock file is already being held' };
         }
       }

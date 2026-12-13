@@ -24,6 +24,9 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
+  statSizeExceedsLimit,
+  toBigIntStatField,
   readFileBoundedNoFollowSync,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
@@ -153,7 +156,7 @@ function createSecretsVault({
     }
     let lstat;
     try {
-      lstat = fsImpl.lstatSync(resolvedTarget);
+      lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
     } catch (err) {
       cachedVault = null;
       if (err && err.code === 'ENOENT') {
@@ -169,27 +172,40 @@ function createSecretsVault({
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE', data: null };
     }
-    if (typeof lstat.nlink === 'number' && lstat.nlink > 1) {
+    if (statNlinkExceedsOne(lstat)) {
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN', data: null };
     }
-    if (lstat.size > MAX_VAULT_FILE_BYTES) {
+    if (statSizeExceedsLimit(lstat, MAX_VAULT_FILE_BYTES)) {
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_TOO_LARGE', data: null };
     }
 
-    const canCache =
-      Number.isFinite(lstat.mtimeMs) &&
-      Number.isFinite(lstat.size) &&
-      lstat.ino !== undefined;
+    const lstatDev = toBigIntStatField(lstat.dev);
+    const lstatIno = toBigIntStatField(lstat.ino);
+    const lstatSize = toBigIntStatField(lstat.size);
+    const lstatMtimeKey =
+      typeof lstat.mtimeNs === 'bigint'
+        ? `ns:${lstat.mtimeNs.toString()}`
+        : Number.isFinite(lstat.mtimeMs)
+          ? `ms:${lstat.mtimeMs}`
+          : null;
+    const lstatCtimeKey =
+      typeof lstat.ctimeNs === 'bigint'
+        ? `ns:${lstat.ctimeNs.toString()}`
+        : Number.isFinite(lstat.ctimeMs)
+          ? `ms:${lstat.ctimeMs}`
+          : null;
+    const canCache = lstatMtimeKey !== null && lstatSize !== null && lstatIno !== null;
     if (
       canCache &&
       cachedVault &&
       cachedVault.targetPath === resolvedTarget &&
-      cachedVault.ino === lstat.ino &&
-      cachedVault.size === lstat.size &&
-      cachedVault.mtimeMs === lstat.mtimeMs &&
-      cachedVault.ctimeMs === lstat.ctimeMs
+      cachedVault.dev === lstatDev &&
+      cachedVault.ino === lstatIno &&
+      cachedVault.size === lstatSize &&
+      cachedVault.mtimeKey === lstatMtimeKey &&
+      cachedVault.ctimeKey === lstatCtimeKey
     ) {
       return {
         ok: true,
@@ -282,10 +298,11 @@ function createSecretsVault({
     if (canCache) {
       cachedVault = {
         targetPath: resolvedTarget,
-        ino: lstat.ino,
-        size: lstat.size,
-        mtimeMs: lstat.mtimeMs,
-        ctimeMs: lstat.ctimeMs,
+        dev: lstatDev,
+        ino: lstatIno,
+        size: lstatSize,
+        mtimeKey: lstatMtimeKey,
+        ctimeKey: lstatCtimeKey,
         data: cloneEncryptedVaultData(resultData),
       };
     }
@@ -356,14 +373,14 @@ function createSecretsVault({
     }
 
     try {
-      const lstat = fsImpl.lstatSync(resolvedTarget);
+      const lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
       if (lstat.isSymbolicLink()) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
       }
       if (!lstat.isFile()) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE' };
       }
-      if (typeof lstat.nlink === 'number' && lstat.nlink > 1) {
+      if (statNlinkExceedsOne(lstat)) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN' };
       }
       const realTarget = fsImpl.realpathSync(resolvedTarget);
@@ -389,22 +406,38 @@ function createSecretsVault({
       }
     } catch (_chmodErr) {}
     try {
-      const afterStat = lstatSafeNoFollow(resolvedTarget, fsImpl);
+      const afterStat = lstatSafeNoFollow(resolvedTarget, fsImpl, { bigint: true });
+      const afterDev = afterStat ? toBigIntStatField(afterStat.dev) : null;
+      const afterIno = afterStat ? toBigIntStatField(afterStat.ino) : null;
+      const afterSize = afterStat ? toBigIntStatField(afterStat.size) : null;
+      const afterMtimeKey =
+        afterStat && typeof afterStat.mtimeNs === 'bigint'
+          ? `ns:${afterStat.mtimeNs.toString()}`
+          : afterStat && Number.isFinite(afterStat.mtimeMs)
+            ? `ms:${afterStat.mtimeMs}`
+            : null;
+      const afterCtimeKey =
+        afterStat && typeof afterStat.ctimeNs === 'bigint'
+          ? `ns:${afterStat.ctimeNs.toString()}`
+          : afterStat && Number.isFinite(afterStat.ctimeMs)
+            ? `ms:${afterStat.ctimeMs}`
+            : null;
       if (
         afterStat &&
         !afterStat.isSymbolicLink() &&
         afterStat.isFile() &&
-        !(typeof afterStat.nlink === 'number' && afterStat.nlink > 1) &&
-        Number.isFinite(afterStat.mtimeMs) &&
-        Number.isFinite(afterStat.size) &&
-        afterStat.ino !== undefined
+        !statNlinkExceedsOne(afterStat) &&
+        afterMtimeKey !== null &&
+        afterSize !== null &&
+        afterIno !== null
       ) {
         cachedVault = {
           targetPath: resolvedTarget,
-          ino: afterStat.ino,
-          size: afterStat.size,
-          mtimeMs: afterStat.mtimeMs,
-          ctimeMs: afterStat.ctimeMs,
+          dev: afterDev,
+          ino: afterIno,
+          size: afterSize,
+          mtimeKey: afterMtimeKey,
+          ctimeKey: afterCtimeKey,
           data: cloneEncryptedVaultData({ plugins: plainPlugins }),
         };
       } else {

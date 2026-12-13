@@ -126,6 +126,7 @@ function createStatusItemRegistry(
   let fallbackStyleEl = null;
   let lastFallbackThemeMode = null;
   let unsubFallbackTheme = null;
+  let unsubFallbackLocale = null;
 
   function getDelegatedService() {
     if (!serviceBus || typeof serviceBus.getInternalService !== 'function') return null;
@@ -155,6 +156,17 @@ function createStatusItemRegistry(
           syncFallbackThemeCss(snap && snap.mode ? snap.mode : null);
         });
       }
+    } catch (_e) {}
+  }
+
+  function ensureFallbackLocaleSubscription() {
+    if (unsubFallbackLocale || !themeAndI18n || typeof themeAndI18n.onLocaleDidChange !== 'function') return;
+    try {
+      unsubFallbackLocale = themeAndI18n.onLocaleDidChange(() => {
+        if (fallbackBarEl && typeof fallbackBarEl.setAttribute === 'function') {
+          fallbackBarEl.setAttribute('aria-label', resolveStatusBarAriaLabel());
+        }
+      });
     } catch (_e) {}
   }
 
@@ -188,6 +200,7 @@ function createStatusItemRegistry(
       lastFallbackThemeMode = null;
       syncFallbackThemeCss();
       ensureFallbackThemeSubscription();
+      ensureFallbackLocaleSubscription();
       sr.appendChild(styleEl);
       fallbackBarEl = doc.createElement('div');
       fallbackBarEl.className = 'ag-fallback-bar';
@@ -577,6 +590,12 @@ function createStatusItemRegistry(
         unsubFallbackTheme();
       } catch (_e) {}
       unsubFallbackTheme = null;
+    }
+    if (typeof unsubFallbackLocale === 'function') {
+      try {
+        unsubFallbackLocale();
+      } catch (_e) {}
+      unsubFallbackLocale = null;
     }
     if (fallbackHostEl && fallbackHostEl.parentNode) {
       try {

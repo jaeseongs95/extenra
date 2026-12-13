@@ -1,5 +1,6 @@
 'use strict';
-const { BOUNDED_READ_FAILURE_KINDS, ASAR_STATUSES } = require('../../core/domain-enums');
+const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { ASAR_STATUSES } = require('./asar-enums');
 
 /**
  * Electron ASAR Single-Owner Patcher, Integrity Verifier, Upgrader,

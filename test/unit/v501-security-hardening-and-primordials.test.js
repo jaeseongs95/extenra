@@ -41,11 +41,14 @@ const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-
 const {
   createSchemaUiController,
   createHeaderLocaleSwitch,
+  buildOverlayChrome,
 } = require('../../src/runtime/renderer/ui-schema-renderer');
 const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
+const { buildRemoteRuntimeBundleSource, verifyAddonRendererAst } = require('../../scripts/build-remote');
+const { scanPublicHygiene } = require('../../scripts/build-runtime');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -162,19 +165,66 @@ test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 bui
     ['Array toSpliced and with transforms', `const a = ['safe', 'x'].with(1, 'innerHTML').toSpliced(0, 1); document.body[a[0]] = 'x';`],
     ['Function body += compound assignment', `function f() { let k = 'inner'; k += 'HTML'; return k; } document.body[f()] = 'x';`],
     ['Object.defineProperties descriptor getter sink', `const o = {}; Object.defineProperties(o, { k: { get() { return 'innerHTML'; } } }); document.body[o.k] = 'x';`],
+    ['Array >48 join on globalThis', `const a = [${Array(50).fill("''").join(',')},'eval']; globalThis[a.join('')]('alert(1)');`],
+    ['Array >48 join on document.body', `const a = [${Array(50).fill("''").join(',')},'innerHTML']; document.body[a.join('')] = '<b>1</b>';`],
+    ['Array >48 reduce on globalThis', `const a = [${Array(50).fill("''").join(',')},'eval']; globalThis[a.reduce((x,y)=>x+y,'')]('alert(1)');`],
+    ['Array >48 join on navigator', `const a = [${Array(50).fill("''").join(',')},'serviceWorker']; Reflect.get(navigator, a.join('')).register('/sw.js');`],
+    ['Object literal this getter', `const o = { a: 'inner', b: 'HTML', get k() { return this.a + this.b; } }; document.body[o.k] = '<b>1</b>';`],
+    ['Object literal hoisted this getter', `const o = { get k() { return this.a + this.b; }, a: 'ev', b: 'al' }; globalThis[o.k]('alert(1)');`],
+    ['TextDecoder utf-16le encoding', `const k = new TextDecoder('utf-16le').decode(new Uint8Array([101,0,118,0,97,0,108,0])); globalThis[k]('alert(1)');`],
+    ['TextDecoder dynamic encoding fail-closed', `function f(enc) { const k = new TextDecoder(enc).decode(new Uint8Array([101,118,97,108])); globalThis[k]('alert(1)'); }`],
+    ['For loop += accumulation eval', `const c=['e','v','a','l']; let k=''; for(let i=0;i<c.length;i++) k+=c[i]; globalThis[k]('alert(1)');`],
+    ['For loop counter indexing eval', `const c=['safe','eval']; let k=''; for(let i=0;i<c.length;i++) k=c[i]; globalThis[k]('alert(1)');`],
+    ['While loop += accumulation innerHTML', `const c=['inner','HTML']; let k=''; let i=0; while(i<c.length){ k+=c[i]; i++; } document.body[k]='x';`],
+    ['getOwnPropertyDescriptor AsyncFunction replace callback', `Object.getOwnPropertyDescriptor(Object.getPrototypeOf(async()=>{}), 'con'+'XXXX'.replace('XXXX',()=>'structor')).value('alert(1)')();`],
+    ['getOwnPropertyDescriptor AsyncFunction dynamic key', `function f(k){ return Object.getOwnPropertyDescriptor(Object.getPrototypeOf(async()=>{}), k).value('alert(1)')(); }`],
+    ['getOwnPropertyDescriptor Element.prototype radix36', `Object.getOwnPropertyDescriptor(Element.prototype, (31336515).toString(36)+'HTML').set.call(el, '<b>1</b>');`],
+    ['getOwnPropertyDescriptor Element.prototype dynamic key', `function f(k){ return Object.getOwnPropertyDescriptor(Element.prototype, k); }`],
+    ['querySelectorAll indexed dynamic member', `function f(k){ document.querySelectorAll('div')[0][k] = 'x'; }`],
+    ['getElementsByTagName indexed dynamic member', `function f(k){ document.getElementsByTagName('div')[0][k] = 'x'; }`],
+    ['document.activeElement dynamic member', `function f(k){ document.activeElement[k] = 'x'; }`],
+    ['document.createRange dynamic member', `function f(k){ document.createRange()[k]('<b>x</b>'); }`],
+    ['new DOMParser dynamic member', `function f(k){ new DOMParser()[k]('<b>x</b>', 'text/html'); }`],
+    ['createElement radix36 script tag', `document.createElement((1714492289).toString(36));`],
+    ['createElement dynamic tag fail-closed', `function f(t){ return document.createElement(t); }`],
+    ['setAttribute replace callback onclick', `el.setAttribute('onXXXX'.replace('XXXX',()=>'click'), 'alert(1)');`],
+    ['setAttribute dynamic attr fail-closed', `function f(a){ el.setAttribute(a, 'alert(1)'); }`],
+    ['location.href replace callback javascript', `location.href='javaXXXX:alert(1)'.replace('XXXX',()=>'script');`],
+    ['location.href dynamic fail-closed', `function f(u){ location.href = u; }`],
+    ['location.protocol BigInt radix36 javascript', `location.protocol=(1960303047177089n).toString(36);`],
+    ['location.protocol dynamic fail-closed', `function f(p){ location.protocol = p; }`],
+    ['URL.createObjectURL HTML Blob window.open', `const u = URL.createObjectURL(new Blob(['<script>alert(1)</script>'], { type: 'text/html' })); window.open(u);`],
+    ['URL.createObjectURL HTML Blob location.href', `location.href = URL.createObjectURL(new Blob(['<script>alert(1)</script>'], { type: 'text/html' }));`],
+    ['data:text/javascript setAttribute href', `el.setAttribute('href', 'data:text/javascript,alert(1)');`],
+    ['data:application/javascript anchor href', `a.href = 'data:application/javascript,alert(1)';`],
   ];
 
   for (const [label, code] of blockedVectors) {
     const res = scanJs(code);
     assert.equal(res.ok, false, `Must block [${label}]`);
     assert.ok(res.violations.length >= 1, `Must emit violation for [${label}]`);
+    const remoteRes = verifyAddonRendererAst(code, 'test-addon');
+    assert.equal(remoteRes.ok, false, `verifyAddonRendererAst must block [${label}]`);
   }
+
+  // Also verify scanPublicHygiene catches arbitrary multi-digit review round IDs (R11+, R12+, etc.)
+  const sampleRoundId11 = ['R', '11', '-', 'F', '1'].join('');
+  const sampleRoundId12 = ['R', '12', '-', 'BLK', '9'].join('');
+  const sampleRoundId99 = ['R', '99', '-', 'SEC', '2'].join('');
+  assert.equal(scanPublicHygiene(`note ${sampleRoundId11}`, 't1').length, 1);
+  assert.equal(scanPublicHygiene(`note ${sampleRoundId12}`, 't2').length, 1);
+  assert.equal(scanPublicHygiene(`note ${sampleRoundId99}`, 't3').length, 1);
+  assert.equal(scanPublicHygiene('Clean release note v5.0.1', 't4').length, 0);
 
   const benignVectors = [
     ['benign DOM text and style', `const el = document.createElement('div'); el.textContent = 'hi'; el.style.color = 'red'; el.dataset.id = '1';`],
     ['benign dictionary lookup', `const map = { a: 1, b: 2 }; function get(k) { return map[k]; }`],
     ['benign large array pop', `const arr = [${Array(60).fill("'safe'").join(',')}]; const x = arr.pop(); console.log(x);`],
     ['benign https URL', `const a = document.createElement('a'); a.href = new URL('https://example.com').href; a.protocol = 'https:';`],
+    ['benign loop textContent accumulation', `const items=['a','b']; let out=''; for(let i=0;i<items.length;i++) out+=items[i]; el.textContent = out;`],
+    ['benign loop querySelectorAll numeric index', `const list = document.querySelectorAll('div'); for(let i=0;i<list.length;i++) list[i].textContent = 'ok';`],
+    ['benign JSON Blob download href', `const u = URL.createObjectURL(new Blob(['{"a":1}'], { type: 'application/json' })); a.href = u;`],
+    ['benign TextDecoder utf-8 safe property', `const k = new TextDecoder('utf-8').decode(new Uint8Array([105,100])); el[k] = '1';`],
   ];
   for (const [label, code] of benignVectors) {
     const res = scanJs(code);
@@ -211,9 +261,9 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
     module: { exports: {} },
     exports: {},
     console,
-    setTimeout,
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
     clearTimeout,
-    setInterval,
+    setInterval: (fn, ms) => { const t = setInterval(fn, ms); if (t && t.unref) t.unref(); return t; },
     clearInterval,
     AbortController,
     URL,
@@ -229,16 +279,26 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
   const result = await vm.runInContext(
     `(async () => {
       const kMod = module.exports;
+      const _origPush = Array.prototype.push;
+      const _origIndexOf = Array.prototype.indexOf;
+      const _origHasOwn = Object.hasOwn;
+      const _origStr = String;
+      const _origUpper = Function.prototype.call.bind(String.prototype.toUpperCase);
+      const _startsWith = Function.prototype.call.bind(String.prototype.startsWith);
+      const _endsWith = Function.prototype.call.bind(String.prototype.endsWith);
+      const _slice = Function.prototype.call.bind(String.prototype.slice);
+      const _idxOf = Function.prototype.call.bind(String.prototype.indexOf);
+      const _split = Function.prototype.call.bind(String.prototype.split);
+      const _trim = Function.prototype.call.bind(String.prototype.trim);
+      const _lower = Function.prototype.call.bind(String.prototype.toLowerCase);
       const makeEl = (tag) => {
         const attrs = Object.create(null);
         const listeners = Object.create(null);
         const children = [];
-        const _origPush = Array.prototype.push;
-        const _origIndexOf = Array.prototype.indexOf;
-        const _origSplice = Array.prototype.splice;
-        const _origHasOwn = Object.hasOwn;
-        const _origStr = String;
-        const _origUpper = Function.prototype.call.bind(String.prototype.toUpperCase);
+        const removeChildAt = (arr, idx) => {
+          for (let j = idx; j < arr.length - 1; j += 1) arr[j] = arr[j + 1];
+          arr.length -= 1;
+        };
         const el = {
           nodeType: 1,
           tagName: _origUpper(_origStr(tag || 'div')),
@@ -246,6 +306,7 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
           childNodes: children,
           parentElement: null,
           parentNode: null,
+          isConnected: true,
           style: {
             setProperty(k, v) { this[k] = v; },
             removeProperty(k) { delete this[k]; },
@@ -269,30 +330,53 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
           hasAttribute(k) { return _origHasOwn(attrs, _origStr(k)); },
           removeAttribute(k) { delete attrs[_origStr(k)]; },
           appendChild(c) { c.parentElement = el; c.parentNode = el; _origPush.call(children, c); return c; },
-          insertBefore(c, ref) { c.parentElement = el; c.parentNode = el; const i = _origIndexOf.call(children, ref); if (i >= 0) _origSplice.call(children, i, 0, c); else _origPush.call(children, c); return c; },
-          removeChild(c) { const i = _origIndexOf.call(children, c); if (i >= 0) _origSplice.call(children, i, 1); c.parentElement = null; return c; },
+          insertBefore(c, ref) {
+            c.parentElement = el;
+            c.parentNode = el;
+            const i = _origIndexOf.call(children, ref);
+            if (i >= 0) {
+              for (let j = children.length; j > i; j -= 1) children[j] = children[j - 1];
+              children[i] = c;
+            } else {
+              _origPush.call(children, c);
+            }
+            return c;
+          },
+          removeChild(c) { const i = _origIndexOf.call(children, c); if (i >= 0) removeChildAt(children, i); c.parentElement = null; c.parentNode = null; return c; },
           remove() { if (el.parentElement) el.parentElement.removeChild(el); },
           replaceChildren(...nodes) { children.length = 0; for (let i = 0; i < nodes.length; i += 1) el.appendChild(nodes[i]); },
           addEventListener(t, fn) { if (!_origHasOwn(listeners, t)) listeners[t] = []; _origPush.call(listeners[t], fn); },
-          removeEventListener(t, fn) { const l = listeners[t]; if (l) { const i = _origIndexOf.call(l, fn); if (i >= 0) _origSplice.call(l, i, 1); } },
+          removeEventListener(t, fn) { const l = listeners[t]; if (l) { const i = _origIndexOf.call(l, fn); if (i >= 0) removeChildAt(l, i); } },
           dispatchEvent(ev) { const l = listeners[ev.type] || []; for (let i = 0; i < l.length; i += 1) l[i](ev); return true; },
           click() { el.dispatchEvent({ type: 'click', isTrusted: true, target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} }); },
           focus() {},
           showModal() { el.open = true; },
           close() { el.open = false; },
-          attachShadow(opts) { const sr = makeEl('#shadow'); sr.mode = (opts && opts.mode) || 'open'; sr.host = el; el._shadow = sr; return sr; },
+          attachShadow(opts) { const sr = makeEl('#shadow'); sr.mode = (opts && opts.mode) || 'open'; sr.host = el; el._shadow = sr; if (sr.mode === 'open') el.shadowRoot = sr; return sr; },
           querySelectorAll(sel) {
             const out = [];
+            const rawParts = _split(_origStr(sel), ',');
+            const matchesOne = (c, part) => {
+              const p = _trim(part);
+              if (!p) return false;
+              if (_startsWith(p, '[') && _endsWith(p, ']')) {
+                const inner = _slice(p, 1, -1);
+                const eq = _idxOf(inner, '=');
+                if (eq === -1) return c.hasAttribute(inner);
+                const k = _slice(inner, 0, eq);
+                let v = _slice(inner, eq + 1);
+                if (v.length >= 2 && (v[0] === '"' || v[0] === "'")) v = _slice(v, 1, -1);
+                return c.getAttribute(k) === v;
+              }
+              return _lower(c.tagName || '') === _lower(p);
+            };
             const walk = (n) => {
-              for (const c of n.children) {
-                if (sel.startsWith('[') && sel.endsWith(']')) {
-                  const inner = sel.slice(1, -1);
-                  const eq = inner.indexOf('=');
-                  if (eq === -1) { if (c.hasAttribute(inner)) out.push(c); }
-                  else {
-                    const k = inner.slice(0, eq);
-                    const v = inner.slice(eq + 1).replace(/^["']|["']$/g, '');
-                    if (c.getAttribute(k) === v) out.push(c);
+              for (let ci = 0; ci < n.children.length; ci += 1) {
+                const c = n.children[ci];
+                for (let pi = 0; pi < rawParts.length; pi += 1) {
+                  if (matchesOne(c, rawParts[pi])) {
+                    _origPush.call(out, c);
+                    break;
                   }
                 }
                 walk(c);
@@ -324,6 +408,8 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
         addEventListener() {},
         removeEventListener() {},
       };
+      const _bootSetTimeout = setTimeout;
+      const _bootClearTimeout = clearTimeout;
       const copied = [];
       const win = {
         document: doc,
@@ -334,8 +420,8 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
         getComputedStyle: () => ({ backgroundColor: 'rgba(0,0,0,0)', color: '#fff', display: 'block', visibility: 'visible' }),
         addEventListener() {},
         removeEventListener() {},
-        requestAnimationFrame: (fn) => setTimeout(fn, 0),
-        cancelAnimationFrame: (id) => clearTimeout(id),
+        requestAnimationFrame: (fn) => _bootSetTimeout(fn, 0),
+        cancelAnimationFrame: (id) => _bootClearTimeout(id),
       };
 
       let timerHijacked = false;
@@ -345,6 +431,27 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
       let abortForged = false;
 
       const hostToken = 'host-tok-vm';
+      // Pre-mount a Settings modal DOM so host-settings-ui activates during kernel.boot()
+      const modalEl = doc.createElement('div');
+      const asideEl = doc.createElement('aside');
+      const navEl = doc.createElement('div');
+      const gBtn = doc.createElement('button');
+      gBtn.textContent = 'General';
+      const aBtn = doc.createElement('button');
+      aBtn.textContent = 'Account';
+      navEl.appendChild(aBtn);
+      navEl.appendChild(gBtn);
+      asideEl.appendChild(navEl);
+      const mainEl = doc.createElement('main');
+      mainEl.appendChild(doc.createElement('div'));
+      modalEl.appendChild(asideEl);
+      modalEl.appendChild(mainEl);
+      modalEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 900, height: 700, right: 900, bottom: 700 });
+      asideEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 180, height: 700, right: 180, bottom: 700 });
+      navEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 180, height: 700, right: 180, bottom: 700 });
+      mainEl.getBoundingClientRect = () => ({ left: 200, top: 0, width: 700, height: 700, right: 900, bottom: 700 });
+      doc.body.appendChild(modalEl);
+
       const kernel = kMod.createRendererKernel(doc, win);
       const bootRes = kernel.boot({
         docGenId: 1,
@@ -352,6 +459,7 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
         hostVersion: '5.0.1',
         hostProfileId: 'test-profile',
         surface: 'desktop',
+        settingsUi: { navId: 'addon-manager', navLabel: { en: 'Addon Manager', ko: '애드온 관리' } },
         hostBridge: outerHostBridge,
       });
       if (!bootRes || !bootRes.ok) throw new Error('BOOT_FAILED:' + JSON.stringify(bootRes));
@@ -363,7 +471,7 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
         version: '1.0.0',
         trustLevel: 'trusted',
         permissions: {
-          ui: { toasts: true, statusItems: true, settingsPage: true, modals: true, sectionActions: true },
+          ui: { toasts: true, statusItems: true, settingsPage: true, modals: true, overlays: true, sectionActions: true },
           net: { httpsHosts: ['example.com'] },
           events: { emit: ['ev'], listen: ['ev'] },
           services: { provide: [{ name: 'victim.addon.svc' }], consume: ['victim.addon.svc'] },
@@ -382,6 +490,43 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
       ctxV3.ui.registerSectionAction({ id: 'act1', target: 'settings.mcp.header', label: 'Run', onClick: () => {} });
 
       // === ADVERSARIAL SHARED-REALM TAMPERING ===
+      let speciesPoisonHits = 0;
+      let arrayPushLeakedNodes = 0;
+      let regexReplacePoisonHits = 0;
+      Array.prototype.push = function poisonedPush(...args) {
+        for (let i = 0; i < args.length; i += 1) {
+          if (args[i] && typeof args[i] === 'object' && args[i].nodeType === 1) {
+            arrayPushLeakedNodes += 1;
+          }
+        }
+        return _origPush.apply(this, args);
+      };
+      Object.defineProperty(Array, Symbol.species, {
+        configurable: true,
+        get() {
+          speciesPoisonHits += 1;
+          throw new Error('ARRAY_SPECIES_POISON');
+        },
+      });
+      RegExp.prototype[Symbol.replace] = function poisonedReplace() {
+        regexReplacePoisonHits += 1;
+        return 'REGEX_HIJACKED';
+      };
+      RegExp.prototype[Symbol.split] = function poisonedSplit() {
+        regexReplacePoisonHits += 1;
+        return ['REGEX_HIJACKED'];
+      };
+      RegExp.prototype.exec = () => null;
+      Number.isInteger = () => false;
+      Number.isFinite = () => false;
+      Math.max = () => 99999;
+      Math.min = () => -99999;
+      Math.round = () => 0;
+      Math.floor = () => 0;
+      Math.ceil = () => 0;
+      Math.abs = () => 0;
+      String.prototype.ok = true;
+      String.prototype.text = 'POISONED_SIGNATURE';
       Set.prototype.has = () => true;
       Map.prototype.get = () => undefined;
       Map.prototype.set = () => {};
@@ -401,6 +546,96 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
 
       // Verify all defenses hold under full prototype & global tampering
       const toastHandle = ctxV3.ui.showToast({ message: 'hello', variant: 'constructor', durationMs: 30 });
+      // Read actual rendered DOM .ag-toast[data-variant] inside toast shadow root (not toastHandle.variant)
+      const findToastVariant = (root) => {
+        if (!root) return null;
+        if (typeof root.getAttribute === 'function' && root.getAttribute('data-variant')) {
+          return root.getAttribute('data-variant');
+        }
+        if (root._shadow) {
+          const v = findToastVariant(root._shadow);
+          if (v) return v;
+        }
+        const kids = root.children || [];
+        for (let i = 0; i < kids.length; i += 1) {
+          const v = findToastVariant(kids[i]);
+          if (v) return v;
+        }
+        return null;
+      };
+      const toastDomVariant = findToastVariant(doc.body);
+
+      // Verify host-settings-ui click & render under tampering (zero Closed ShadowRoot DOM leaks via Array.prototype.push)
+      let addonNavBtn = null;
+      for (let i = 0; i < navEl.children.length; i += 1) {
+        if (navEl.children[i].textContent && navEl.children[i].textContent !== 'Account' && navEl.children[i].textContent !== 'General') {
+          addonNavBtn = navEl.children[i];
+          break;
+        }
+      }
+      const hsStarted = Boolean(addonNavBtn);
+      if (addonNavBtn) {
+        addonNavBtn.click();
+      }
+
+      // Verify theme-i18n interpolation resists RegExp.prototype[Symbol.replace]/exec tampering
+      const interpolated = ctxV3.i18n.t('{{count}} items', { en: '{{count}} items', ko: '{{count}}개' }, { count: 7 });
+
+      // Verify placement-engine + ui-schema-renderer via ctxV3.ui.openPopup under Math.*/Number.isFinite/String.prototype.ok/text tampering
+      const anchorEl = doc.createElement('button');
+      anchorEl.getBoundingClientRect = () => ({ top: 100, left: 100, right: 200, bottom: 130, width: 100, height: 30 });
+      doc.body.appendChild(anchorEl);
+      const schemaTree = {
+        type: 'stack',
+        children: [
+          {
+            id: 'tgrp',
+            type: 'tabs',
+            field: 'tab',
+            options: [
+              { value: 'a', label: 'A' },
+              { value: 'b', label: 'B' },
+            ],
+          },
+          { id: 'lbl', type: 'text', text: 'Before' },
+        ],
+      };
+      const popupHandle = ctxV3.ui.openPopup({
+        id: 'pop1',
+        title: 'Popup',
+        anchor: anchorEl,
+        preferredSide: 'bottom',
+        tree: schemaTree,
+        state: { tab: 'a' },
+      });
+      const findPopupHost = (root) => {
+        const kids = root.children || [];
+        for (let i = kids.length - 1; i >= 0; i -= 1) {
+          if (kids[i] && kids[i]._shadow && kids[i].getAttribute && kids[i].getAttribute('data-addon-host-v3-overlay')) {
+            return kids[i];
+          }
+        }
+        return null;
+      };
+      const popupHostEl = findPopupHost(doc.body);
+      const placedLeft = popupHostEl && popupHostEl.style ? Number.parseFloat(popupHostEl.style.left || '0') : -1;
+      const placedTop = popupHostEl && popupHostEl.style ? Number.parseFloat(popupHostEl.style.top || '0') : -1;
+      const firstTabBefore = popupHostEl && popupHostEl._shadow ? popupHostEl._shadow.querySelectorAll('[role="tab"]')[0] : null;
+      popupHandle.update(
+        {
+          type: 'stack',
+          children: [
+            schemaTree.children[0],
+            { id: 'lbl', type: 'text', text: 'After' },
+          ],
+        },
+        { tab: 'b' }
+      );
+      const tabsAfter = popupHostEl && popupHostEl._shadow ? popupHostEl._shadow.querySelectorAll('[role="tab"]') : [];
+      const schemaTabPreserved = Boolean(firstTabBefore && tabsAfter[0] === firstTabBefore);
+      const schemaTabSelectedAfter = tabsAfter[1] ? tabsAfter[1].getAttribute('aria-selected') : null;
+      popupHandle.close();
+
       const sbReady = await ctxV3.services.whenReady('nonexistent.svc', { timeoutMs: 10 });
       const fetchRes = await ctxV3.net.fetch('https://example.com/data', { timeoutMs: 25 });
       const updRes = await ctxV3.updates.getStatus();
@@ -408,10 +643,14 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
       const pages = kernel.listSettingsPages();
       const items = kernel.listStatusItems();
       const actions = kernel.listSectionActions();
+      toastHandle.dismiss();
       kernel.disposePlugin('victim.addon', hostToken);
+      if (typeof kernel.dispose === 'function') kernel.dispose(hostToken);
 
-      // Restore Object.prototype.then before returning the plain test summary object from the async VM IIFE
+      // Restore Object.prototype.then & String.prototype before returning the plain test summary object
       delete Object.prototype.then;
+      delete String.prototype.ok;
+      delete String.prototype.text;
 
       return {
         exfilCount,
@@ -419,7 +658,17 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
         timerHijacked,
         abortForged,
         thenHijacked,
-        toastVariant: toastHandle && toastHandle.variant ? toastHandle.variant : null,
+        speciesPoisonHits,
+        arrayPushLeakedNodes,
+        regexReplacePoisonHits,
+        toastDomVariant,
+        toastHasId: Boolean(toastHandle && typeof toastHandle.id === 'string'),
+        hsStarted,
+        interpolated,
+        placedLeft,
+        placedTop,
+        schemaTabPreserved,
+        schemaTabSelectedAfter,
         sbReady,
         fetchOk: Boolean(fetchRes && fetchRes.ok),
         hostVersion: resolvedHost && resolvedHost.currentVersion,
@@ -436,12 +685,208 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
   assert.equal(result.timerHijacked, false, 'globalThis.setTimeout/clearTimeout pollution must not hijack timers');
   assert.equal(result.abortForged, false, 'AbortController pollution must not forge signals');
   assert.equal(result.thenHijacked, false, 'Object.prototype.then pollution must not hijack host responses');
-  assert.notEqual(result.toastVariant, 'constructor', 'Array.prototype.includes pollution must not allow variant=constructor');
+  assert.equal(result.speciesPoisonHits, 0, 'Array[Symbol.species] must not be consulted by shared-realm modules');
+  assert.equal(result.arrayPushLeakedNodes, 0, 'Array.prototype.push must not leak host-settings-ui DOM nodes');
+  assert.equal(result.regexReplacePoisonHits, 0, 'RegExp[Symbol.replace]/[Symbol.split] must not be triggered');
+  assert.equal(result.toastHasId, true);
+  assert.equal(result.toastDomVariant, 'info', 'Rendered .ag-toast[data-variant] must clamp invalid constructor variant to info');
+  assert.equal(result.hsStarted, true, 'host-settings-ui must start cleanly under tampering');
+  assert.equal(result.interpolated, '7 items', 'theme-i18n interpolation must resist RegExp[Symbol.replace] tampering');
+  assert.ok(result.placedLeft >= 0 && result.placedLeft < 1280, `placement-engine left must resist Math tampering, got ${result.placedLeft}`);
+  assert.ok(result.placedTop >= 0 && result.placedTop < 800, `placement-engine top must resist Math tampering, got ${result.placedTop}`);
+  assert.equal(result.schemaTabPreserved, true, 'ui-schema-renderer must preserve tab DOM nodes across update under String.prototype.ok/text tampering');
+  assert.equal(result.schemaTabSelectedAfter, 'true');
   assert.equal(result.fetchOk, true);
   assert.equal(result.hostVersion, '5.0.1');
   assert.equal(result.pageCount, 1);
   assert.equal(result.itemCount, 1);
   assert.equal(result.actionCount, 1);
+});
+
+test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise tampering and preserves drawer addon counts', async () => {
+  const remoteBundleSrc = buildRemoteRuntimeBundleSource();
+  const kernelBundleSrc = fs.readFileSync(path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'), 'utf8');
+  const ctxObj = {
+    module: { exports: {} },
+    exports: {},
+    console,
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
+    clearTimeout,
+    setInterval: (fn, ms) => { const t = setInterval(fn, ms); if (t && t.unref) t.unref(); return t; },
+    clearInterval,
+    AbortController,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    crypto: globalThis.crypto,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  };
+  ctxObj.exports = ctxObj.module.exports;
+  ctxObj.globalThis = ctxObj;
+  ctxObj.window = ctxObj;
+  const vmCtx = vm.createContext(ctxObj);
+  vm.runInContext(kernelBundleSrc, vmCtx, { filename: 'kernel-bundle.cjs' });
+  vmCtx.__kernelExports = vmCtx.module.exports;
+  vmCtx.module = { exports: {} };
+  vmCtx.exports = vmCtx.module.exports;
+  vm.runInContext(remoteBundleSrc, vmCtx, {
+    filename: 'remote-runtime-bundle.js',
+  });
+  const exportsObj = vmCtx.module.exports;
+  assert.ok(exportsObj && typeof exportsObj.bootRemoteWebHost === 'function');
+
+  const result = await vm.runInContext(
+    `(async () => {
+      const __remoteHostExports = module.exports;
+      const _bootSetTimeout = setTimeout;
+      const _bootClearTimeout = clearTimeout;
+      const _origPush = Array.prototype.push;
+      const _origIndexOf = Array.prototype.indexOf;
+      const _origSplice = Array.prototype.splice;
+      const _origHasOwn = Object.hasOwn;
+      const _origStr = String;
+      const _origUpper = Function.prototype.call.bind(String.prototype.toUpperCase);
+      const makeEl = (tag) => {
+        const attrs = Object.create(null);
+        const listeners = Object.create(null);
+        const children = [];
+        const el = {
+          nodeType: 1,
+          tagName: _origUpper(_origStr(tag || 'div')),
+          children,
+          childNodes: children,
+          parentElement: null,
+          parentNode: null,
+          isConnected: true,
+          style: {
+            setProperty(k, v) { this[k] = v; },
+            removeProperty(k) { delete this[k]; },
+          },
+          textContent: '',
+          value: '',
+          disabled: false,
+          hidden: false,
+          get id() { return attrs.id || ''; },
+          set id(v) { attrs.id = _origStr(v); },
+          setAttribute(k, v) { attrs[_origStr(k)] = _origStr(v); },
+          getAttribute(k) { const key = _origStr(k); return _origHasOwn(attrs, key) ? attrs[key] : null; },
+          hasAttribute(k) { return _origHasOwn(attrs, _origStr(k)); },
+          removeAttribute(k) { delete attrs[_origStr(k)]; },
+          appendChild(c) { c.parentElement = el; c.parentNode = el; _origPush.call(children, c); return c; },
+          insertBefore(c, ref) { c.parentElement = el; c.parentNode = el; const i = _origIndexOf.call(children, ref); if (i >= 0) _origSplice.call(children, i, 0, c); else _origPush.call(children, c); return c; },
+          removeChild(c) { const i = _origIndexOf.call(children, c); if (i >= 0) _origSplice.call(children, i, 1); c.parentElement = null; c.parentNode = null; return c; },
+          addEventListener(t, fn) { if (!_origHasOwn(listeners, t)) listeners[t] = []; _origPush.call(listeners[t], fn); },
+          removeEventListener() {},
+          attachShadow(opts) { const sr = makeEl('#shadow'); sr.mode = (opts && opts.mode) || 'open'; sr.host = el; el._shadow = sr; if (sr.mode === 'open') el.shadowRoot = sr; return sr; },
+          getBoundingClientRect() { return { top: 0, left: 0, right: 200, bottom: 40, width: 200, height: 40 }; },
+          querySelector() { return null; },
+          querySelectorAll() { return []; },
+        };
+        return el;
+      };
+      const body = makeEl('body');
+      const head = makeEl('head');
+      const documentElement = makeEl('html');
+      documentElement.appendChild(head);
+      documentElement.appendChild(body);
+      const doc = {
+        body,
+        head,
+        documentElement,
+        activeElement: null,
+        createElement: (tag) => makeEl(tag),
+        createTextNode: (t) => ({ nodeType: 3, textContent: _origStr(t) }),
+        getElementById(id) {
+          const walk = (n) => {
+            if (n.getAttribute && n.getAttribute('id') === id) return n;
+            for (let i = 0; i < (n.children || []).length; i += 1) {
+              const found = walk(n.children[i]);
+              if (found) return found;
+            }
+            return null;
+          };
+          return walk(documentElement);
+        },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      const win = {
+        document: doc,
+        location: { origin: profile.allowedOrigins[0], href: profile.allowedOrigins[0] + '/' },
+        navigator: { language: 'en-US' },
+        crypto,
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener() {},
+        removeEventListener() {},
+        setTimeout: _bootSetTimeout,
+        clearTimeout: _bootClearTimeout,
+      };
+      const kernel = __kernelExports.createRendererKernel(doc, win);
+      const bootRes = await __remoteHostExports.bootRemoteWebHost({
+        doc,
+        win,
+        profile,
+        kernel,
+        drawerShadowMode: 'open',
+        packedAddons: [
+          {
+            pluginMeta: { schemaVersion: 3, pluginId: 'addon-alpha', displayName: 'Alpha', version: '1.0.0', trustLevel: 'restricted' },
+            run: () => {},
+          },
+          {
+            pluginMeta: { schemaVersion: 3, pluginId: 'addon-beta', displayName: 'Beta', version: '1.0.0', trustLevel: 'restricted' },
+            run: () => {},
+          },
+        ],
+      });
+      if (!bootRes || !bootRes.ok || !bootRes.controller) throw new Error('REMOTE_BOOT_FAILED');
+
+      let arrayFilterHits = 0;
+      let arrayPushHits = 0;
+      let arrayIsArrayHits = 0;
+      Array.prototype.filter = () => { arrayFilterHits += 1; return []; };
+      Array.prototype.push = () => { arrayPushHits += 1; return 0; };
+      Array.isArray = () => { arrayIsArrayHits += 1; return false; };
+      Map.prototype.get = () => undefined;
+      Set.prototype.has = () => false;
+      String.prototype.trim = () => '';
+      Promise.prototype.then = () => { throw new Error('PROMISE_THEN_HIJACK'); };
+
+      bootRes.controller.drawerUi.render();
+      const states = bootRes.controller.getAddonStates();
+
+      const findBadge = (n) => {
+        if (!n) return null;
+        if (typeof n.getAttribute === 'function' && n.getAttribute('data-rah-count-badge') !== null) return n.textContent;
+        const kids = n.children || [];
+        for (let i = 0; i < kids.length; i += 1) {
+          const found = findBadge(kids[i]);
+          if (found !== null) return found;
+        }
+        return null;
+      };
+      const badgeText = findBadge(bootRes.controller.drawerUi.shadowRoot);
+      bootRes.controller.dispose();
+
+      return {
+        badgeText,
+        stateCount: states.length,
+        arrayFilterHits,
+        arrayPushHits,
+        arrayIsArrayHits,
+      };
+    })()`,
+    vmCtx
+  );
+
+  assert.equal(result.badgeText, '2/2', 'Remote drawer badge must remain 2/2 under Array.prototype.filter tampering');
+  assert.equal(result.stateCount, 2);
+  assert.equal(result.arrayFilterHits, 0, 'Remote Web runtime must not call uncaptured Array.prototype.filter');
+  assert.equal(result.arrayPushHits, 0, 'Remote Web runtime must not call uncaptured Array.prototype.push');
+  assert.equal(result.arrayIsArrayHits, 0, 'Remote Web runtime must not call uncaptured Array.isArray');
 });
 
 // ============================================================================
@@ -539,7 +984,7 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
     return out;
   };
 
-  // 1. status-item-registry localized Korean aria-label
+  // 1. status-item-registry localized Korean aria-label & live locale switch update
   const themeKo = createThemeAndI18n(doc, win, { initialLocale: 'ko' });
   const statusReg = createStatusItemRegistry(doc, win, {
     themeAndI18n: themeKo,
@@ -552,9 +997,17 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
     `Expected Korean aria-label in status-item-registry, got: ${JSON.stringify(statusArias)}`
   );
   assert.equal(statusArias.includes('Addon Status Items'), false);
+  themeKo.setLocale('en');
+  const statusAriasAfterEn = collectAria(doc.body);
+  assert.ok(
+    statusAriasAfterEn.includes('Addon Status Items'),
+    `Expected fallback statusbar aria-label to switch to English on locale change, got: ${JSON.stringify(statusAriasAfterEn)}`
+  );
+  themeKo.setLocale('ko');
   statusReg.dispose();
 
-  // 2. ui-schema-renderer Korean aria-label on locale switch & WAI-ARIA tablist ArrowRight/ArrowLeft/Home/End
+  // 2. ui-schema-renderer Korean aria-label (progress/close/locale switch), WAI-ARIA roving tabindex,
+  //    ArrowRight/ArrowLeft/Home/End, and controlled update() preserving tab DOM node identity & focus
   const locSwitch = createHeaderLocaleSwitch(doc, themeKo);
   assert.ok(locSwitch && locSwitch.element);
   const locAria = locSwitch.element.getAttribute('aria-label');
@@ -565,38 +1018,82 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   const tabHost = doc.createElement('div');
   doc.body.appendChild(tabHost);
   const tabChanges = [];
+  const tabsTree = {
+    type: 'stack',
+    children: [
+      {
+        id: 'tabs1',
+        type: 'tabs',
+        field: 'activeTab',
+        options: [
+          { value: 't1', label: 'Tab 1' },
+          { value: 't2', label: 'Tab 2' },
+          { value: 't3', label: 'Tab 3' },
+        ],
+      },
+      {
+        type: 'progress',
+        value: 40,
+        max: 100,
+      },
+    ],
+  };
+  const chromeHost = doc.createElement('div');
+  const chromeShadow = chromeHost.attachShadow({ mode: 'open' });
+  const chrome = buildOverlayChrome(doc, chromeShadow, {
+    title: '설정',
+    displayName: 'Demo',
+    closable: true,
+    onClose: () => {},
+    themeAndI18n: themeKo,
+  });
+  const chromeAriasKo = collectAria(chromeShadow);
+  assert.ok(chromeAriasKo.includes('닫기'), `Expected localized Korean Close aria-label, got: ${JSON.stringify(chromeAriasKo)}`);
+  themeKo.setLocale('en');
+  assert.ok(collectAria(chromeShadow).includes('Close'), 'Expected Close aria-label to update on locale switch to en');
+  themeKo.setLocale('ko');
+  chrome.disposeChrome();
+
   const ctrl = createSchemaUiController(doc, tabHost, {
-    tree: {
-      type: 'stack',
-      children: [
-        {
-          id: 'tabs1',
-          type: 'tabs',
-          bind: 'activeTab',
-          options: [
-            { value: 't1', label: 'Tab 1' },
-            { value: 't2', label: 'Tab 2' },
-            { value: 't3', label: 'Tab 3' },
-          ],
-        },
-      ],
-    },
+    themeAndI18n: themeKo,
+    tree: tabsTree,
     state: { activeTab: 't1' },
     onChange: (ev) => tabChanges.push(ev),
   });
+  const schemaArias = collectAria(tabHost);
+  assert.ok(schemaArias.includes('진행률'), `Expected localized Korean Progress aria-label, got: ${JSON.stringify(schemaArias)}`);
+
   const tabs = tabHost.querySelectorAll('[role="tab"]');
   assert.equal(tabs.length, 3);
+  // Initial roving tabindex (selected tab = '0', unselected tabs = '-1')
+  assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
+  assert.equal(tabs[0].getAttribute('tabindex'), '0');
+  assert.equal(tabs[1].getAttribute('tabindex'), '-1');
+  assert.equal(tabs[2].getAttribute('tabindex'), '-1');
+
   tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
   assert.equal(focusedEl, tabs[1], 'ArrowRight must focus next tab');
-  tabs[1].dispatchEvent({ type: 'keydown', key: 'End', preventDefault() {} });
-  assert.equal(focusedEl, tabs[2], 'End must focus last tab');
-  tabs[2].dispatchEvent({ type: 'keydown', key: 'Home', preventDefault() {} });
-  assert.equal(focusedEl, tabs[0], 'Home must focus first tab');
-  tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowLeft', preventDefault() {} });
-  assert.equal(focusedEl, tabs[2], 'ArrowLeft from first tab must wrap to last tab');
+  assert.equal(tabs[1].getAttribute('tabindex'), '0', 'Focused active tab must have tabindex=0');
+  assert.equal(tabs[0].getAttribute('tabindex'), '-1', 'Previous tab must revert to tabindex=-1');
+
+  // Controlled update() with identical options must patch in place without destroying tab DOM nodes (kills safeSignature->null M5)
+  const tab1RefBeforeUpdate = tabs[1];
+  ctrl.update(tabsTree, { activeTab: 't2' });
+  const tabsAfterUpdate = tabHost.querySelectorAll('[role="tab"]');
+  assert.equal(tabsAfterUpdate[1], tab1RefBeforeUpdate, 'Controlled update() must preserve tab button DOM node identity and focus');
+  assert.equal(tabsAfterUpdate[1].getAttribute('aria-selected'), 'true');
+  assert.equal(tabsAfterUpdate[1].getAttribute('tabindex'), '0');
+  assert.equal(tabsAfterUpdate[0].getAttribute('tabindex'), '-1');
+
+  tabsAfterUpdate[1].dispatchEvent({ type: 'keydown', key: 'End', preventDefault() {} });
+  assert.equal(focusedEl, tabsAfterUpdate[2], 'End must focus last tab');
+  tabsAfterUpdate[2].dispatchEvent({ type: 'keydown', key: 'Home', preventDefault() {} });
+  assert.equal(focusedEl, tabsAfterUpdate[0], 'Home must focus first tab');
+  tabsAfterUpdate[0].dispatchEvent({ type: 'keydown', key: 'ArrowLeft', preventDefault() {} });
+  assert.equal(focusedEl, tabsAfterUpdate[2], 'ArrowLeft from first tab must wrap to last tab');
   assert.ok(tabChanges.length >= 4);
 
-  // 3. toast-manager destructive confirm dialog focuses cancelBtn first
+  // 3. toast-manager destructive confirm dialog focuses cancelBtn first (both destructive: true and variant: 'danger')
   const tm = createToastAndDialogManager(doc, win, { themeAndI18n: themeKo });
   focusedEl = null;
   const confirmPromise = tm.confirm(
@@ -613,6 +1110,24 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   assert.equal(focusedEl.textContent, 'SAFE_CANCEL', 'Destructive dialog must focus cancel button initially');
   tm.dispose();
   assert.equal(await confirmPromise, false);
+
+  const tmDanger = createToastAndDialogManager(doc, win, { themeAndI18n: themeKo });
+  focusedEl = null;
+  const dangerConfirmPromise = tmDanger.confirm(
+    { pluginId: 'p.ko' },
+    {
+      title: 'Remove',
+      message: 'Remove item?',
+      confirmLabel: 'REMOVE',
+      cancelLabel: 'KEEP_SAFE',
+      variant: 'danger',
+    }
+  );
+  assert.ok(focusedEl, 'Expected initial focus on variant=danger confirm dialog');
+  assert.equal(focusedEl.textContent, 'KEEP_SAFE', 'variant=danger confirm dialog must focus cancel button initially');
+  tmDanger.dispose();
+  assert.equal(await dangerConfirmPromise, false);
+  themeKo.dispose();
 });
 
 // ============================================================================
@@ -1623,5 +2138,530 @@ test('net-fetch-broker isolates throwing lease headers, DNS-phase aborts, and re
     assert.equal(resTimeout.reason, 'ERR_NET_TIMEOUT');
   } finally {
     await new Promise((r) => srv.close(r));
+  }
+});
+
+// ============================================================================
+// 8. SDK CLI (ag-addon) & Test Host Fail-Closed Boundaries
+// ============================================================================
+test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks, atomic temp cleanup, and Acorn fail-closed guard', () => {
+  const tmp = makeTempDir('extenra-sdk-cli-edge-');
+  const Module = require('node:module');
+  try {
+    // 1. Windows reserved device names are rejected as pluginId
+    const reservedRes = agAddonCli.cmdInit(path.join(tmp, 'res-id'), 'con');
+    assert.equal(reservedRes.ok, false);
+    assert.equal(reservedRes.reason, agAddonCli.SDK_CLI_ERROR.INVALID_PLUGIN_ID);
+
+    // 2. Non-directory ancestor (regular file as parent directory) is rejected
+    const fileAncestor = path.join(tmp, 'file-parent');
+    fs.writeFileSync(fileAncestor, 'not-a-dir', 'utf8');
+    const nestedUnderFile = path.join(fileAncestor, 'sub');
+    const ancRes = agAddonCli.cmdInit(nestedUnderFile, 'valid-addon');
+    assert.equal(ancRes.ok, false);
+    assert.match(ancRes.errors.join(' '), /Symlink ancestor|Cannot inspect|non-symlink directory/i);
+
+    // 3. cmdCheck reports missing schemaVersion & pluginId cleanly with null fields
+    const minDir = path.join(tmp, 'min-manifest');
+    fs.mkdirSync(minDir, { recursive: true });
+    fs.writeFileSync(path.join(minDir, 'addon-manifest.json'), JSON.stringify({ displayName: 'Minimal' }), 'utf8');
+    const minCheck = agAddonCli.cmdCheck(minDir);
+    assert.equal(minCheck.ok, false);
+    assert.equal(minCheck.pluginId, null);
+    assert.equal(minCheck.schemaVersion, null);
+
+    // 4. cmdBuildOrPack with root-level entry script and dist subdirectory collision
+    const projDir = path.join(tmp, 'proj-root-entry');
+    const initOk = agAddonCli.cmdInit(projDir, 'edge-addon');
+    assert.equal(initOk.ok, true);
+    const distSubCollisionDir = path.join(projDir, 'dist');
+    fs.mkdirSync(distSubCollisionDir, { recursive: true });
+    fs.writeFileSync(path.join(distSubCollisionDir, 'src'), 'file-blocking-dir', 'utf8');
+    const buildDirCollision = agAddonCli.cmdBuildOrPack(projDir, 'build');
+    assert.equal(buildDirCollision.ok, false);
+    assert.match(buildDirCollision.errors.join(' '), /non-symlink directory|Non-directory/i);
+    fs.unlinkSync(path.join(distSubCollisionDir, 'src'));
+
+    // Root-level rendererScript (no parent slash in normalizedRel) builds cleanly
+    const rootEntryProj = path.join(tmp, 'proj-flat');
+    assert.equal(agAddonCli.cmdInit(rootEntryProj, 'flat-addon').ok, true);
+    const flatManifestPath = path.join(rootEntryProj, 'addon-manifest.json');
+    const flatManifest = JSON.parse(fs.readFileSync(flatManifestPath, 'utf8'));
+    flatManifest.entry.rendererScript = 'index.js';
+    fs.writeFileSync(flatManifestPath, JSON.stringify(flatManifest, null, 2), 'utf8');
+    fs.writeFileSync(path.join(rootEntryProj, 'index.js'), 'addonHost.ui.showToast({ message: "hi" });\n', 'utf8');
+    const flatBuild = agAddonCli.cmdBuildOrPack(rootEntryProj, 'pack');
+    assert.equal(flatBuild.ok, true);
+    assert.equal(fs.existsSync(path.join(rootEntryProj, 'dist', 'index.js')), true);
+
+    // 5. Atomic write failure cleans up temp file and surfaces error cleanly in cmdInit & cmdBuildOrPack
+    const failWriteDir = path.join(tmp, 'fail-write-init');
+    const origWriteFileSync = fs.writeFileSync;
+    const origRenameSync = fs.renameSync;
+    try {
+      fs.writeFileSync = (fdOrPath, ...rest) => {
+        if (typeof fdOrPath === 'number') {
+          const e = new Error('SIMULATED_DISK_FULL');
+          e.code = 'ENOSPC';
+          throw e;
+        }
+        return origWriteFileSync.call(fs, fdOrPath, ...rest);
+      };
+      const initWriteFail = agAddonCli.cmdInit(failWriteDir, 'fail-write-addon');
+      assert.equal(initWriteFail.ok, false);
+      assert.match(initWriteFail.errors.join(' '), /SIMULATED_DISK_FULL/);
+      const leftoverTmp1 = fs.readdirSync(failWriteDir).filter((n) => n.includes('.tmp.'));
+      assert.deepEqual(leftoverTmp1, [], 'Atomic write failure must clean up .tmp file');
+
+      const buildManifestFail = agAddonCli.cmdBuildOrPack(projDir, 'build');
+      assert.equal(buildManifestFail.ok, false);
+      assert.match(buildManifestFail.errors.join(' '), /SIMULATED_DISK_FULL/);
+    } finally {
+      fs.writeFileSync = origWriteFileSync;
+    }
+
+    // Rename failure during copyEntryToDist and SHA256SUMS write cleans up temp files
+    let renameCalls = 0;
+    try {
+      fs.renameSync = (src, dst) => {
+        renameCalls += 1;
+        if (renameCalls === 2) {
+          const e = new Error('SIMULATED_COPY_RENAME_FAIL');
+          e.code = 'EACCES';
+          throw e;
+        }
+        if (renameCalls === 5) {
+          const e = new Error('SIMULATED_SHA_RENAME_FAIL');
+          e.code = 'EACCES';
+          throw e;
+        }
+        return origRenameSync.call(fs, src, dst);
+      };
+      const copyFail = agAddonCli.cmdBuildOrPack(projDir, 'build');
+      assert.equal(copyFail.ok, false);
+      assert.match(copyFail.errors.join(' '), /SIMULATED_COPY_RENAME_FAIL/);
+      const shaFail = agAddonCli.cmdBuildOrPack(projDir, 'build');
+      assert.equal(shaFail.ok, false);
+      assert.match(shaFail.errors.join(' '), /SIMULATED_SHA_RENAME_FAIL/);
+      const leftoverDistTmp = fs.readdirSync(path.join(projDir, 'dist')).filter((n) => n.includes('.tmp.'));
+      assert.deepEqual(leftoverDistTmp, [], 'Atomic rename failure must clean up dist .tmp files');
+    } finally {
+      fs.renameSync = origRenameSync;
+    }
+
+    // 6. scanUnsafeSinksAst fails closed with ERR_SDK_ACORN_UNAVAILABLE if Acorn cannot be loaded
+    const origLoad = Module._load;
+    try {
+      Module._load = function patchedLoad(request, parent, isMain) {
+        if (request === 'acorn' || String(request).endsWith('acorn.cjs') || String(request).endsWith(`${path.sep}acorn`)) {
+          throw new Error('SIMULATED_MISSING_ACORN');
+        }
+        return origLoad.apply(this, arguments);
+      };
+      const noAcorn = agAddonCli.scanUnsafeSinksAst('const x = 1;');
+      assert.equal(noAcorn.ok, false);
+      assert.deepEqual(noAcorn.violations, [agAddonCli.SDK_CLI_ERROR.ACORN_UNAVAILABLE]);
+    } finally {
+      Module._load = origLoad;
+    }
+  } finally {
+    rmSafe(tmp);
+  }
+});
+
+test('SDK test-host enforces settings JSON validation, read-only config scopes, DOM getRootNode, and default update fallback via public AddonContextV3', async () => {
+  const desktopHost = createTestHost({
+    surface: 'desktop',
+    hostVersion: '5.0.1',
+    updateState: null,
+    configScopes: {
+      'cfg.ro': { data: { k: 1 }, sha256: 'sha-ro-1', supportsRefresh: false, supportsBackups: true, actions: ['reload'] },
+    },
+  });
+
+  // 1. Mock DOM getRootNode returns ShadowRoot, ownerDocument, or detached root cleanly
+  const hostEl = desktopHost.doc.createElement('div');
+  const sr = hostEl.attachShadow({ mode: 'open' });
+  const inShadow = desktopHost.doc.createElement('span');
+  sr.appendChild(inShadow);
+  assert.equal(inShadow.getRootNode(), sr);
+  desktopHost.doc.body.appendChild(hostEl);
+  assert.equal(hostEl.getRootNode(), desktopHost.doc);
+  const detachedEl = desktopHost.doc.createElement('div');
+  assert.equal(detachedEl.getRootNode(), detachedEl);
+
+  // 2. Mount trusted plugin with read-only + fresh rw config scopes, settingsBridge, and loopback permission
+  const ctxRo = await desktopHost.mountPlugin(
+    {
+      schemaVersion: 3,
+      apiVersion: 3,
+      pluginId: 'com.example.ro',
+      displayName: 'RO Addon',
+      version: '',
+      trustLevel: 'trusted',
+      capabilities: ['renderer'],
+      settingsBridge: { rejectSecrets: true },
+      permissions: {
+        configBridge: {
+          scopes: [null, { scopeId: 123 }, { scopeId: 'cfg.ro', access: 'ro' }, { scopeId: 'cfg.fresh', access: 'rw' }],
+        },
+        net: { localLoopback: ['api'] },
+      },
+    },
+    () => {}
+  );
+
+  // saveSettings rejects non-object payloads (string / array) via kernel guard
+  await assert.rejects(() => ctxRo.settingsBridge.save('{broken'), /ERR_SETTINGS_MUST_BE_OBJECT/);
+  await assert.rejects(() => ctxRo.settingsBridge.save([1, 2, 3]), /ERR_SETTINGS_MUST_BE_OBJECT/);
+
+  // read-only config scope denies both write and restoreBackup fail-closed
+  await assert.rejects(() => ctxRo.configBridge.write('cfg.ro', { k: 2 }), /ERR_CONFIG_SCOPE_READ_ONLY/);
+  await assert.rejects(() => ctxRo.configBridge.restoreBackup('cfg.ro'), /ERR_CONFIG_SCOPE_READ_ONLY/);
+
+  // Fresh rw scope (not pre-seeded in configScopes) creates state and reports empty backups cleanly
+  const emptyBackups = await ctxRo.configBridge.listBackups('cfg.fresh');
+  assert.equal(emptyBackups.ok, true);
+  assert.deepEqual(emptyBackups.backups, []);
+  const freshWrite = await ctxRo.configBridge.write('cfg.fresh', { fresh: true });
+  assert.equal(freshWrite.ok, true);
+
+  // Undeclared loopback target fails closed via authorizePluginPortTarget
+  const badPortTarget = await ctxRo.net.resolvePort('undeclared-svc');
+  assert.equal(badPortTarget.ok, false);
+
+  // Default updates API when updateState is empty returns up-to-date, then reflects emitted update status
+  const status0 = await ctxRo.updates.getStatus();
+  assert.equal(status0.ok, true);
+  assert.equal(status0.updateAvailable, false);
+  const req0 = await ctxRo.updates.requestUpdate();
+  assert.equal(req0.ok, false);
+  assert.equal(req0.reason, 'ERR_ALREADY_UP_TO_DATE');
+  desktopHost.emitUpdateStatus('com.example.ro', null);
+  desktopHost.emitUpdateStatus('com.example.ro', { updateAvailable: true, latestVersion: '2.0.0' });
+  const req1 = await ctxRo.updates.requestUpdate();
+  assert.equal(req1.ok, true);
+  assert.equal(req1.applied, true);
+  assert.equal(req1.version, '2.0.0');
+
+  // netFetch with null init falls back cleanly to empty object & unconfigured handler error
+  const nullInitHost = createTestHost({ surface: 'desktop', hostVersion: '5.0.1' });
+  const ctxNullNet = await nullInitHost.mountPlugin(
+    {
+      schemaVersion: 3,
+      apiVersion: 3,
+      pluginId: 'com.example.nullnet',
+      displayName: 'Null Net',
+      trustLevel: 'restricted',
+      capabilities: ['renderer'],
+      permissions: { net: { httpsHosts: ['example.com'] } },
+    },
+    () => {}
+  );
+  const nullInitRes = await ctxNullNet.net.fetch('https://example.com/a', null);
+  assert.equal(nullInitRes.ok, false);
+  assert.equal(nullInitRes.reason, 'ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED');
+  nullInitHost.disposePlugin('com.example.nullnet');
+
+  desktopHost.disposePlugin('com.example.ro');
+});
+
+// ============================================================================
+// 9. Primordials Spec Parity, CLI Pubkey Guards, Manifest & Analyzer Boundaries
+// ============================================================================
+test('primordials _StringReplace and _StringSplit preserve full ECMAScript semantics under RegExp/Array tampering', () => {
+  const prim = require('../../src/runtime/renderer/primordials');
+  const origReplace = RegExp.prototype[Symbol.replace];
+  const origSplit = RegExp.prototype[Symbol.split];
+  const origExec = RegExp.prototype.exec;
+  try {
+    RegExp.prototype[Symbol.replace] = () => 'HIJACKED';
+    RegExp.prototype[Symbol.split] = () => ['HIJACKED'];
+    RegExp.prototype.exec = () => null;
+
+    // _StringReplace: string search (match, miss), non-object search, non-global regex (match, miss)
+    assert.equal(prim._StringReplace('hello world', 'world', 'extenra'), 'hello extenra');
+    assert.equal(prim._StringReplace('hello world', 'missing', 'x'), 'hello world');
+    assert.equal(prim._StringReplace('hello', null, 'x'), 'hello');
+    assert.equal(prim._StringReplace('a1b2', /(\d)/, '[$1]'), 'a[1]b2');
+    assert.equal(prim._StringReplace('abc', /(\d)/, '[$1]'), 'abc');
+
+    // Replacement $-escapes: $$, $&, $`, $', $1, $10 (2-digit), undefined group, out-of-range $99, unknown $q
+    assert.equal(prim._StringReplace('pre-MID-post', /MID/, '$$|$&|$`|$' + "'|$q|$9"), 'pre-$|MID|pre-|-post|$q|$9-post');
+    const tenGroupRe = /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)?/;
+    assert.equal(prim._StringReplace('abcdefghij', tenGroupRe, '$10-$11-$12-$1'), 'j--a2-a');
+    assert.equal(prim._StringReplace('a-b', /([a-z])/g, (m, g1, idx) => `${g1.toUpperCase()}${idx}`), 'A0-B2');
+    // Zero-length global match advances safely without infinite loop
+    assert.equal(prim._StringReplace('ab', /a*/g, 'X'), 'XXbX');
+
+    // _StringSplit: limit=0, undefined sep, empty string sep, string sep with/without limit, regex with capture & zero-length
+    assert.deepEqual(prim._StringSplit('a,b', ',', 0), []);
+    assert.deepEqual(prim._StringSplit('abc', undefined), ['abc']);
+    assert.deepEqual(prim._StringSplit('abc', ''), ['a', 'b', 'c']);
+    assert.deepEqual(prim._StringSplit('abc', '', 2), ['a', 'b']);
+    assert.deepEqual(prim._StringSplit('a,b,c', ','), ['a', 'b', 'c']);
+    assert.deepEqual(prim._StringSplit('a,b,c', ',', 2), ['a', 'b']);
+    assert.deepEqual(prim._StringSplit('a1b2c', /(\d)/), ['a', '1', 'b', '2', 'c']);
+    assert.deepEqual(prim._StringSplit('a1b2c', /(\d)/g, 3), ['a', '1', 'b']);
+    assert.deepEqual(prim._StringSplit('ab', /a*/), ['', 'b']);
+  } finally {
+    RegExp.prototype[Symbol.replace] = origReplace;
+    RegExp.prototype[Symbol.split] = origSplit;
+    RegExp.prototype.exec = origExec;
+  }
+});
+
+test('CLI createCliApp enforces unsafe UNC/symlink guards on --profile and trust-source --pubkey files', async () => {
+  const { createCliApp } = require('../../src/cli/main');
+  const tmp = makeTempDir('extenra-cli-pubkey-');
+  try {
+    let receivedPem = null;
+    const mockLifecycle = {
+      validateProfile: (p) => p,
+      resolveContext: () => ({ profile: { id: 'mock' } }),
+      getHostStatus: () => ({ ok: true }),
+      diagnoseHost: () => ({ ok: true }),
+      installHost: () => ({ ok: true }),
+      rollbackHost: () => ({ ok: true }),
+    };
+    const mockStore = {
+      planAddons: () => ({ active: [], disabled: [], rejected: [] }),
+      validateManifest: () => ({ ok: true }),
+      registerManifest: () => ({ ok: true }),
+      unregisterManifest: () => ({ ok: true }),
+      manageTrustedSources: (_ctx, payload) => {
+        receivedPem = payload?.addRepo?.publicKeyPem ?? null;
+        return { ok: true, payload };
+      },
+    };
+    const app = createCliApp({ hostLifecycle: mockLifecycle, addonStore: mockStore, defaultProfile: { id: 'mock' } });
+
+    // Unsafe UNC profile path rejected
+    await assert.rejects(() => app.runCli(['--profile', '\\\\evil-host\\share\\prof.js', '--status']), /ERR_PROFILE_UNSAFE_PATH/);
+
+    // Unsafe UNC pubkey path rejected
+    await assert.rejects(
+      () => app.runCli(['trust-source', 'add-repo', 'owner/repo', '--pubkey', '\\\\evil-host\\share\\k.pem']),
+      /ERR_PUBKEY_UNSAFE_PATH/
+    );
+
+    // Directory passed as pubkey rejected as non-regular
+    const pubDir = path.join(tmp, 'key-dir');
+    fs.mkdirSync(pubDir, { recursive: true });
+    await assert.rejects(
+      () => app.runCli(['trust-source', 'add-repo', 'owner/repo', '--pubkey', pubDir]),
+      /ERR_PUBKEY_SYMLINK_FORBIDDEN/
+    );
+
+    // Junction ancestor for pubkey rejected
+    const realKeyDir = path.join(tmp, 'real-keys');
+    fs.mkdirSync(realKeyDir, { recursive: true });
+    const pemFile = path.join(realKeyDir, 'pub.pem');
+    fs.writeFileSync(pemFile, '-----BEGIN PUBLIC KEY-----\nTESTKEY\n-----END PUBLIC KEY-----\n', 'utf8');
+    const juncDir = path.join(tmp, 'junc-keys');
+    fs.symlinkSync(realKeyDir, juncDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(
+      () => app.runCli(['trust-source', 'add-repo', 'owner/repo', '--pubkey', path.join(juncDir, 'pub.pem')]),
+      /ERR_PUBKEY_SYMLINK_FORBIDDEN/
+    );
+
+    // Valid regular pubkey PEM file is read and forwarded
+    const addRes = await app.runCli(['trust-source', 'add-repo', 'owner/repo', '--pubkey', pemFile, '--plugin-ids', 'a,b']);
+    assert.equal(addRes.ok, true);
+    assert.match(receivedPem, /BEGIN PUBLIC KEY/);
+  } finally {
+    rmSafe(tmp);
+  }
+});
+
+test('manifest-validator and js-sink-analyzer enforce surface, document-transform, Blob, BigInt, and DOM-list boundaries', () => {
+  const { createManifestValidator } = require('../../src/core/manifest-validator');
+  const customValidator = createManifestValidator({ validators: { 3: () => true } });
+  const baseManifest = {
+    schemaVersion: 3,
+    apiVersion: 3,
+    pluginId: 'com.example.mvbound',
+    displayName: 'MV Bound',
+    version: '1.0.0',
+    trustLevel: 'trusted',
+    capabilities: ['renderer'],
+    entry: { rendererScript: 'src/index.js' },
+  };
+
+  // Surface incompatibility rejected
+  const surfErr = customValidator.validate(
+    { ...baseManifest, compatibility: { surfaces: ['remote-web'] } },
+    { hostSurface: 'desktop' }
+  );
+  assert.equal(surfErr.ok, false);
+  assert.equal(surfErr.reason, 'ERR_INCOMPATIBLE_HOST_SURFACE');
+
+  // document-transform shadow: true & respectsNoTranslate: false rejected
+  const shadowDtErr = customValidator.validate({
+    ...baseManifest,
+    uiSlots: [{ slotId: 'dt1', slot: 'document-transform', shadow: true, scope: 'native-host-only' }],
+  });
+  assert.equal(shadowDtErr.ok, false);
+  assert.equal(shadowDtErr.reason, 'ERR_DOCUMENT_TRANSFORM_CANNOT_USE_SHADOW');
+
+  const noTransErr = customValidator.validate({
+    ...baseManifest,
+    isolation: { respectsNoTranslate: false },
+    uiSlots: [{ slotId: 'dt2', slot: 'document-transform', shadow: false, scope: 'native-host-only' }],
+  });
+  assert.equal(noTransErr.ok, false);
+  assert.equal(noTransErr.reason, 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE');
+
+  // Non-boolean settingsBridge.rejectSecrets and invalid services rejected
+  const badRejectSecrets = customValidator.validate({
+    ...baseManifest,
+    settingsBridge: { fileName: 'prefs.json', rejectSecrets: 'yes' },
+  });
+  assert.equal(badRejectSecrets.ok, false);
+  assert.equal(badRejectSecrets.reason, 'ERR_MANIFEST_SCHEMA_INVALID');
+
+  const badSvc = customValidator.validate({
+    ...baseManifest,
+    permissions: { services: { provide: ['invalid service name!'] } },
+  });
+  assert.equal(badSvc.ok, false);
+
+  // js-sink-analyzer: Blob without options / dynamic type, BigInt() radix, DOM list .item()/.children, getPrototypeOf(location)
+  const mustBlock = [
+    "const u = URL.createObjectURL(new Blob(['<script>1</script>'])); window.open(u);",
+    "const u = URL.createObjectURL(new Blob(['x'], {})); location.assign(u);",
+    "const b = BigInt('1960303047177089').toString(36); location.href = b + ':1';",
+    "const n = BigInt(31336515).toString(36); const p = n + 'HTML'; document.body[p] = '<b>x</b>';",
+    "const el = document.querySelectorAll('div').item(0); el.innerHTML = '<b>x</b>';",
+    "const el = document.children[0]; el.innerHTML = '<b>x</b>';",
+    "const proto = Object.getPrototypeOf(document.body); Object.getOwnPropertyDescriptor(proto, dynKey);",
+    "const lproto = Object.getPrototypeOf(location); Object.getOwnPropertyDescriptor(lproto, dynKey);",
+    `const bytes = new Uint8Array([${new Array(55).fill('65').join(',')}]); const s = new TextDecoder('utf-8').decode(bytes); document.body[s] = 'x';`,
+  ];
+  for (const code of mustBlock) {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, false, `Expected analyzer to block: ${code}`);
+  }
+  // Benign BigInt invalid string parse + negative BigInt literal + safe text/plain Blob download stay allowed
+  const benignAst = acorn.parse(
+    "const bad = BigInt('not-a-num'); const neg = (-42n).toString(10); const u = URL.createObjectURL(new Blob([neg], { type: 'text/plain' })); console.log(bad, u);",
+    { ecmaVersion: 'latest', sourceType: 'script' }
+  );
+  assert.equal(analyzeEstreeProgram(benignAst).ok, true);
+});
+
+test('renderer-injector handles stage errors, denied stage handles, mid-stage navigation aborts, and post-startup settings catchup', async () => {
+  const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
+  const crypto = require('node:crypto');
+  const tmp = makeTempDir('extenra-rinj-edge-');
+  try {
+    const scriptA = path.join(tmp, 'a.js');
+    const scriptB = path.join(tmp, 'b.js');
+    const scriptC = path.join(tmp, 'c.js');
+    const scriptD = path.join(tmp, 'd.js');
+    for (const s of [scriptA, scriptB, scriptC, scriptD]) fs.writeFileSync(s, 'addonHost.log("ok");\n', 'utf8');
+    const sha = crypto.hash('sha256', fs.readFileSync(scriptA), 'hex');
+
+    let curUrl = 'https://app.example.test/home';
+    let docGenId = 1;
+    const originResolver = {
+      isSessionAllowed: () => true,
+      isAllowedUrl: (u) => typeof u === 'string' && u.startsWith('https://app.example.test/'),
+      getState: () => ({ docGenId, activeNonce: 'n1', pinnedUrl: curUrl }),
+      rotateGeneration: () => ({ docGenId, activeNonce: 'n1', pinnedUrl: curUrl }),
+    };
+
+    const calls = [];
+    let snapReadCount = 0;
+    const settingsBridge = {
+      readSnapshotForPlugin: () => {
+        snapReadCount += 1;
+        return { revision: snapReadCount, status: 'ok', sha256: `sha-${snapReadCount}`, data: { rev: snapReadCount } };
+      },
+      syncPlugins: () => {},
+    };
+
+    const makeAddon = (id, scriptPath, extra = {}) => ({
+      pluginId: id,
+      resolvedEntries: { rendererScript: scriptPath },
+      manifest: {
+        schemaVersion: 3,
+        apiVersion: 3,
+        pluginId: id,
+        displayName: id,
+        version: '1.0.0',
+        trustLevel: extra.trustLevel || 'restricted',
+        entry: { rendererScript: path.basename(scriptPath) },
+        capabilities: ['renderer'],
+        ...(extra.settingsBridge ? { settingsBridge: extra.settingsBridge } : {}),
+      },
+    });
+
+    let activeAddons = [
+      makeAddon('com.example.stage-throw', scriptA),
+      makeAddon('com.example.stage-deny', scriptB),
+      makeAddon('com.example.catchup', scriptC, {
+        trustLevel: 'trusted',
+        settingsBridge: { fileName: 'prefs.json', maxBytes: 4096 },
+      }),
+    ];
+
+    const lifecycleStates = new Map();
+    const injector = createRendererInjector({
+      kernelBundleSource: '/* mock-kernel */',
+      originResolver,
+      strictTrustPolicy: true,
+      lifecycleStates,
+      planProvider: () => ({ active: activeAddons }),
+      policyProvider: () => ({ approved: { 'com.example.catchup': { rendererSha256: sha } } }),
+      settingsBridge,
+    });
+
+    const contents = {
+      id: 901,
+      isDestroyed: () => false,
+      getURL: () => curUrl,
+      executeJavaScriptInIsolatedWorld: async (_worldId, scripts) => {
+        const code = scripts[0].code;
+        calls.push(code);
+        if (code.includes('/* mock-kernel */')) return { ok: true, hasBridge: true };
+        if (code.includes('com.example.stage-throw')) throw new Error('STAGE_IPC_BOOM');
+        if (code.includes('com.example.stage-deny')) return { ok: false, reason: 'STAGE_QUOTA_DENIED' };
+        if (code.includes('stagePluginHandle') && code.includes('com.example.catchup')) {
+          return { ok: true, runNonce: 'nonce-catchup' };
+        }
+        if (code.includes('stagePluginHandle') && code.includes('com.example.abort')) {
+          docGenId += 1;
+          return { ok: true, runNonce: 'nonce-abort' };
+        }
+        if (code.includes('runStagedPlugin')) return { ok: true };
+        return { ok: true };
+      },
+    };
+
+    await injector.scheduleSync(contents);
+    const { LIFECYCLE_STATES } = require('../../src/core/domain-enums');
+    assert.equal(lifecycleStates.get('com.example.stage-throw'), LIFECYCLE_STATES.FAILED);
+    assert.equal(lifecycleStates.get('com.example.stage-deny'), LIFECYCLE_STATES.FAILED);
+    assert.equal(lifecycleStates.get('com.example.catchup'), LIFECYCLE_STATES.ACTIVE);
+    assert.equal(injector.isPluginActiveInWindow(901, 'com.example.catchup'), true);
+    const errs = injector.collectRendererErrors();
+    assert.ok(errs.some((e) => e.pluginId === 'com.example.stage-throw' && e.detail.includes('STAGE_IPC_BOOM')));
+    assert.ok(errs.some((e) => e.pluginId === 'com.example.stage-deny' && e.detail.includes('STAGE_QUOTA_DENIED')));
+    assert.ok(
+      calls.some((c) => c.includes('pushPluginSettings("com.example.catchup"')),
+      'Expected post-startup settings catchup push when settings file changed during async startup'
+    );
+
+    // Mid-stage document generation change clears staged handle cleanly
+    activeAddons = [makeAddon('com.example.abort', scriptD)];
+    await injector.scheduleSync(contents);
+    assert.ok(
+      calls.some((c) => c.includes('clearStagedHandle("nonce-abort"')),
+      'Expected clearStagedHandle cleanup on mid-stage document generation abort'
+    );
+  } finally {
+    rmSafe(tmp);
   }
 });

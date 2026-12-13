@@ -27,7 +27,11 @@ const {
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const {
+  ASSET_VERIFICATION_TIERS,
+  BOUNDED_READ_FAILURE_KINDS,
+  TRUST_VERIFICATION_MODES,
+} = require('../../core/domain-enums');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
 const DEFAULT_HOST_UPDATE_OWNER = 'jaeseongs95';
@@ -135,7 +139,7 @@ function clampCheckIntervalHours(val) {
 function createDefaultTrustedSourcesPolicy() {
   return {
     schemaVersion: 1,
-    mode: 'strict',
+    mode: TRUST_VERIFICATION_MODES.STRICT,
     allowPrerelease: false,
     requireImmutableRelease: true,
     requireSignedRelease: false,
@@ -266,7 +270,10 @@ function normalizeTrustedSourcesPolicy(raw) {
 
   return {
     schemaVersion: 1,
-    mode: raw.mode === 'permissive' ? 'permissive' : 'strict',
+    mode:
+      raw.mode === TRUST_VERIFICATION_MODES.PERMISSIVE
+        ? TRUST_VERIFICATION_MODES.PERMISSIVE
+        : TRUST_VERIFICATION_MODES.STRICT,
     allowPrerelease: Boolean(raw.allowPrerelease),
     requireImmutableRelease: raw.requireImmutableRelease !== false,
     requireSignedRelease: Boolean(raw.requireSignedRelease),

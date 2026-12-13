@@ -968,16 +968,15 @@ test('sdk test-host: rejects invalid settingsBridge payloads, read-only config w
   });
   assert.equal(nestedSecret.ok, false);
 
-  if (ctxRef.configBridge) {
-    await assert.rejects(
-      () => ctxRef.configBridge.write('demo.ro', JSON.stringify({ key: 'changed' })),
-      /ERR_CONFIG_SCOPE_READ_ONLY/
-    );
-    await assert.rejects(
-      () => ctxRef.configBridge.restoreBackup('demo.ro', 'backup.bak'),
-      /ERR_CONFIG_SCOPE_READ_ONLY/
-    );
-  }
+  assert.ok(ctxRef.configBridge, 'configBridge must be exposed for manifest-declared scopes');
+  await assert.rejects(
+    () => ctxRef.configBridge.write('demo.ro', JSON.stringify({ key: 'changed' })),
+    /ERR_CONFIG_SCOPE_READ_ONLY/
+  );
+  await assert.rejects(
+    () => ctxRef.configBridge.restoreBackup('demo.ro', 'backup.bak'),
+    /ERR_CONFIG_SCOPE_READ_ONLY/
+  );
 });
 
 test('electron-addon-store-port & electron-host-lifecycle-port & remote-lan-server & pack-runtime-release CLI guards', async () => {
@@ -1047,8 +1046,10 @@ test('electron-addon-store-port & electron-host-lifecycle-port & remote-lan-serv
       port: 0,
       ttlSec: 30,
     });
-    if (lanRes && lanRes.ok) {
+    assert.equal(lanRes && lanRes.ok, true, 'IPv6 loopback LAN server must start cleanly');
+    try {
       assert.match(lanRes.installUrl, /http:\/\/\[::1\]:/);
+    } finally {
       await lanRes.close();
     }
 
@@ -2030,7 +2031,8 @@ test('build-remote AST verifier & trusted-types-guard & style-manager: enforce f
 
   // 3. style-manager: trailing CSS escape and quoted attribute escaping
   const trailingEscape = validateSafeCssText('.a { color: red; }\\');
-  assert.equal(typeof trailingEscape.ok, 'boolean');
+  assert.equal(trailingEscape.ok, false);
+  assert.equal(trailingEscape.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
   const scopedQuoted = scopeCssToOwner('.box { color: blue; }', 'plugin"quoted');
   assert.match(scopedQuoted, /plugin\\"quoted/);
 });
@@ -2390,7 +2392,9 @@ test('host-admin-service & secrets-vault TOCTOU & fs-lock-atomic legacy/sentinel
     );
 
     // 5. style-manager: trailing backslash at end of CSS token
-    assert.equal(typeof validateSafeCssText('@import\\').ok, 'boolean');
+    const trailingImportEscape = validateSafeCssText('@import\\');
+    assert.equal(trailingImportEscape.ok, false);
+    assert.equal(trailingImportEscape.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
   } finally {
     cleanupDir(tmp);
   }
@@ -2627,11 +2631,11 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
 
   // 4. asar-patcher: missing ASAR_PATH handled gracefully without throwing
   const missInstall = installAsarAddonHost({}, ANTIGRAVITY_HOST_PROFILE);
-  assert.equal(typeof missInstall.status, 'string');
+  assert.equal(missInstall.status, 'SKIPPED_NO_ASAR');
   const missRollback = rollbackAsarAddonHost({}, ANTIGRAVITY_HOST_PROFILE);
-  assert.equal(typeof missRollback.status, 'string');
+  assert.equal(missRollback.status, 'SKIPPED_NO_ASAR');
   const missDiag = diagnoseAsarState({}, ANTIGRAVITY_HOST_PROFILE);
-  assert.equal(typeof missDiag.status, 'string');
+  assert.equal(missDiag.status, 'NO_ASAR');
 });
 
 test('sdk test-host: exercises string-shorthand confirm/prompt dialogs and live theme mode sync', async () => {
@@ -2656,10 +2660,23 @@ test('sdk test-host: exercises string-shorthand confirm/prompt dialogs and live 
   const confirmPromise = ctxRef.ui.confirm('Confirm shorthand?');
   // Trigger document theme class change to exercise live toast & dialog theme-sync observers
   host.doc.documentElement.className = 'light';
-  const okBtn = host.doc.body.querySelectorAll('button').find((b) => /ok|confirm|확인/i.test(String(b.textContent || '')));
-  if (okBtn && typeof okBtn.click === 'function') okBtn.click();
+  const findDeepButtons = (root) => {
+    const out = [];
+    const walk = (n) => {
+      if (!n) return;
+      if (n.tagName === 'BUTTON') out.push(n);
+      if (n.shadowRoot) walk(n.shadowRoot);
+      for (const c of n.children || n.childNodes || []) walk(c);
+    };
+    walk(root);
+    return out;
+  };
+  const okBtn = findDeepButtons(host.doc.body).find((b) => /^(ok|confirm|확인)$/i.test(String(b.textContent || '').trim()));
+  assert.ok(okBtn && typeof okBtn.click === 'function', 'confirm dialog must render clickable confirm button inside Shadow DOM');
+  okBtn.click();
+  const confirmVal = await confirmPromise;
+  assert.equal(confirmVal, true);
   host.disposePlugin('demo-dialog-theme');
-  await Promise.resolve(confirmPromise).catch(() => {});
 
   // Prompt shorthand cleanly resolves/disposes
   let ctxRef2 = null;
@@ -2692,13 +2709,58 @@ const {
 const { pickLanIpv4Address } = require('../../src/adapters/remote-web/remote-lan-server');
 
 test('primordial-json & build-hub & github-addon-installer & remote-lan-server: serializer, header, archive, and LAN IP boundaries', () => {
-  // 1. primordial-json: special escapes, NaN/Infinity, undefined array entries, circular, BigInt
+  // 1. primordial-json: special escapes, NaN/Infinity, undefined array entries, circular, BigInt, exact maxOutputChars boundary
   assert.equal(safeJsonStringify({ a: '\b\f\n\r\t"\\', b: NaN, c: Infinity, d: undefined, e: [1, undefined, () => {}] }), '{"a":"\\b\\f\\n\\r\\t\\"\\\\","b":null,"c":null,"e":[1,null,null]}');
   assert.equal(safeJsonStringify('\u0001\u001f'), '"\\u0001\\u001f"');
+  assert.equal(safeJsonStringify({ a: 1 }, { maxOutputChars: 7 }), '{"a":1}');
+  assert.throws(() => safeJsonStringify({ a: 1 }, { maxOutputChars: 6 }), /ERR_JSON_OUTPUT_TOO_LARGE/);
+  assert.equal(safeJsonStringify([12345678], { maxOutputChars: 10 }), '[12345678]');
+  assert.throws(() => safeJsonStringify([12345678], { maxOutputChars: 9 }), /ERR_JSON_OUTPUT_TOO_LARGE/);
+  assert.equal(safeJsonStringify({}, { maxOutputChars: 2 }), '{}');
+  assert.throws(() => safeJsonStringify({}, { maxOutputChars: 1 }), /ERR_JSON_OUTPUT_TOO_LARGE/);
+  assert.equal(safeJsonStringify([], { maxOutputChars: 2 }), '[]');
+  assert.throws(() => safeJsonStringify([], { maxOutputChars: 1 }), /ERR_JSON_OUTPUT_TOO_LARGE/);
+  assert.equal(safeJsonStringify([undefined], { maxOutputChars: 6 }), '[null]');
+  assert.throws(() => safeJsonStringify([undefined], { maxOutputChars: 5 }), /ERR_JSON_OUTPUT_TOO_LARGE/);
   const circ = {};
   circ.self = circ;
   assert.throws(() => safeJsonStringify(circ), /circular/i);
   assert.throws(() => safeJsonStringify(1n), /BigInt/i);
+
+  // 1b. json-schema-validator: uniqueItems and deepEqual handle circular inputs without RangeError (Ajv parity)
+  const { compileSchemaValidator, deepEqual: schemaDeepEqual } = require('../../src/core/json-schema-validator');
+  const manifestV3Schema = require('../../schemas/addon-manifest.v3.schema.json');
+  const validateV3 = compileSchemaValidator(manifestV3Schema);
+  const circArr = [];
+  circArr.push(circArr);
+  assert.equal(
+    validateV3({
+      schemaVersion: 3,
+      pluginId: 'ab',
+      displayName: 'ab',
+      version: '1.0.0',
+      capabilities: circArr,
+      entry: { rendererScript: 'a.js' },
+    }),
+    false
+  );
+  const circObj = { a: 1 };
+  circObj.self = circObj;
+  assert.equal(
+    validateV3({
+      schemaVersion: 3,
+      pluginId: 'ab',
+      displayName: 'ab',
+      version: '1.0.0',
+      capabilities: [circObj, { a: 2 }],
+      entry: { rendererScript: 'a.js' },
+    }),
+    false
+  );
+  const circObj2 = { a: 1 };
+  circObj2.self = circObj2;
+  assert.equal(schemaDeepEqual(circObj, circObj2), true);
+  assert.equal(schemaDeepEqual(circObj, { a: 2 }), false);
 
   // 2. build-hub minimal profile header defaults
   const hubHeader = buildCuratedAllInOneMetaHeader({
@@ -2797,6 +2859,180 @@ test('cross-platform path & lifecycle safety: assertPathTreeNoSymlink canonical 
     assert.equal(fs.existsSync(lockPath), false, 'lock must be released after ENOTDIR');
   } finally {
     fs.realpathSync = origRealpath;
+    fs.lstatSync = origLstat;
+    cleanupDir(tmp);
+  }
+});
+
+test('cli/main, secrets-vault, remote-bridge-server, github-addon-installer, and settings-bridge enforce NTFS junction, hardlink, 64-bit BigInt inode, and diagnostic invariants', async () => {
+  const { createCliApp } = require('../../src/cli/main');
+  const { syncInPlacePreservingData } = require('../../src/runtime/main/github-addon-installer');
+  const { readSettingsFileSnapshot, writeSettingsFileSnapshot } = require('../../src/runtime/main/settings-bridge');
+  const tmp = makeTempDir('extenra-fs-bigint-');
+  const origLstat = fs.lstatSync;
+  try {
+    // 1. src/cli/main.js rejects NTFS junctions, hardlinks, and UNC paths on manifest/profile/pubkey loads
+    const realDir = path.join(tmp, 'real');
+    const juncDir = path.join(tmp, 'junc');
+    fs.mkdirSync(realDir, { recursive: true });
+    const manifestPath = path.join(realDir, 'addon.manifest.json');
+    const manifestHardlink = path.join(tmp, 'manifest-hl.json');
+    const pubkeyPath = path.join(realDir, 'key.pem');
+    const pubkeyHardlink = path.join(tmp, 'key-hl.pem');
+    const profilePath = path.join(realDir, 'prof.js');
+    const profileHardlink = path.join(tmp, 'prof-hl.js');
+    const validManifest = {
+      schemaVersion: 3,
+      pluginId: 'demo-cli-fs',
+      displayName: 'Demo',
+      version: '1.0.0',
+      capabilities: ['renderer'],
+      entry: { rendererScript: 'r.js' },
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(validManifest), 'utf8');
+    fs.writeFileSync(pubkeyPath, '-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n', 'utf8');
+    fs.writeFileSync(profilePath, 'module.exports = { id: "p" };\n', 'utf8');
+    fs.symlinkSync(realDir, juncDir, 'junction');
+    fs.linkSync(manifestPath, manifestHardlink);
+    fs.linkSync(pubkeyPath, pubkeyHardlink);
+    fs.linkSync(profilePath, profileHardlink);
+
+    const stubCli = createCliApp({
+      hostLifecycle: {
+        validateProfile: (p) => p,
+        resolveContext: () => ({ hostProfileId: 'stub' }),
+        getHostStatus: () => ({ installed: true }),
+        diagnoseHost: () => ({ healthy: true }),
+        installHost: () => ({ ok: true }),
+        rollbackHost: () => ({ ok: true }),
+      },
+      addonStore: {
+        planAddons: () => ({ active: [], disabled: [], rejected: [], slots: {} }),
+        validateManifest: () => ({ ok: true }),
+        registerManifest: () => ({ ok: true }),
+        unregisterManifest: () => ({ ok: true }),
+        manageTrustedSources: () => ({ ok: true }),
+      },
+      defaultProfile: { id: 'stub' },
+    });
+
+    const juncRes = stubCli.validateAddonManifestFile(path.join(juncDir, 'addon.manifest.json'));
+    assert.equal(juncRes.ok, false);
+    assert.equal(juncRes.reason, 'ERR_MANIFEST_SYMLINK_FORBIDDEN');
+    const hlRes = stubCli.validateAddonManifestFile(manifestHardlink);
+    assert.equal(hlRes.ok, false);
+    assert.equal(hlRes.reason, 'ERR_MANIFEST_HARDLINK_FORBIDDEN');
+    assert.throws(() => stubCli.loadHostProfileFromFile(path.join(juncDir, 'prof.js')), /ERR_PROFILE_SYMLINK_FORBIDDEN/);
+    assert.throws(() => stubCli.loadHostProfileFromFile(profileHardlink), /ERR_PROFILE_SYMLINK_FORBIDDEN/);
+    await assert.rejects(
+      () => stubCli.runCli(['trust-source', 'add-repo', 'owner/repo', '--pubkey', pubkeyHardlink]),
+      /ERR_PUBKEY_HARDLINK_FORBIDDEN/
+    );
+
+    // 2. github-addon-installer syncInPlacePreservingData rejects hardlinked target files without overwriting victim
+    const stageDir = path.join(tmp, 'stage-plugin');
+    const targetDir = path.join(tmp, 'target-plugin');
+    const victimFile = path.join(tmp, 'outside-victim.json');
+    fs.mkdirSync(stageDir, { recursive: true });
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(path.join(stageDir, 'renderer.js'), '/* NEW_PAYLOAD */\n', 'utf8');
+    fs.writeFileSync(victimFile, '{"trusted":true}', 'utf8');
+    fs.linkSync(victimFile, path.join(targetDir, 'renderer.js'));
+    await assert.rejects(
+      () => syncInPlacePreservingData(stageDir, targetDir),
+      /ERR_HARDLINK_NOT_ALLOWED/
+    );
+    assert.equal(fs.readFileSync(victimFile, 'utf8'), '{"trusted":true}', 'external hardlink target must never be overwritten');
+
+    // 3. secrets-vault differentiates 64-bit BigInt inodes 2n**53n vs 2n**53n + 1n (no float64 collision stale cache)
+    const vaultPath = path.join(tmp, 'bigint-vault.json');
+    let diskPayload = JSON.stringify({
+      schemaVersion: 1,
+      backend: 'electron-safeStorage',
+      plugins: { 'demo-p': { k: { enc: Buffer.from('v1').toString('base64'), byteLen: 2, updatedAt: '2026-01-01T00:00:00Z' } } },
+    });
+    fs.writeFileSync(vaultPath, diskPayload, 'utf8');
+    let curIno = 2n ** 53n;
+    const mockFsVault = {
+      ...fs,
+      lstatSync(p, opts) {
+        const realSt = origLstat.call(fs, p, opts);
+        if (path.resolve(String(p)) === path.resolve(vaultPath)) {
+          return {
+            isSymbolicLink: () => false,
+            isFile: () => true,
+            isDirectory: () => false,
+            dev: 1n,
+            ino: opts && opts.bigint ? curIno : Number(curIno),
+            nlink: 1n,
+            size: BigInt(Buffer.byteLength(diskPayload, 'utf8')),
+            mtimeNs: 1000n,
+            ctimeNs: 1000n,
+            mtimeMs: 1000,
+            ctimeMs: 1000,
+          };
+        }
+        return realSt;
+      },
+      fstatSync(fd, opts) {
+        const realSt = fs.fstatSync(fd, opts);
+        return {
+          isSymbolicLink: () => false,
+          isFile: () => true,
+          isDirectory: () => false,
+          dev: 1n,
+          ino: opts && opts.bigint ? curIno : Number(curIno),
+          nlink: 1n,
+          size: BigInt(Buffer.byteLength(diskPayload, 'utf8')),
+          mtimeNs: 1000n,
+          ctimeNs: 1000n,
+          mtimeMs: 1000,
+          ctimeMs: 1000,
+        };
+      },
+    };
+    const mockSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(String(s), 'utf8'),
+      decryptString: (b) => Buffer.from(b).toString('utf8'),
+    };
+    const bigVault = createSecretsVault({ vaultPath, safeStorage: mockSafeStorage, fsImpl: mockFsVault });
+    const r1 = bigVault.getSecret('demo-p', { maxKeys: 4, maxBytes: 1024, allowRead: true }, 'k');
+    assert.equal(r1.ok, true);
+    assert.equal(r1.value, 'v1');
+    // Swap file with identical byte size & mtimeNs, differing only by 1 in 64-bit inode (2n**53n + 1n)
+    diskPayload = JSON.stringify({
+      schemaVersion: 1,
+      backend: 'electron-safeStorage',
+      plugins: { 'demo-p': { k: { enc: Buffer.from('v2').toString('base64'), byteLen: 2, updatedAt: '2026-01-01T00:00:00Z' } } },
+    });
+    fs.writeFileSync(vaultPath, diskPayload, 'utf8');
+    curIno = 2n ** 53n + 1n;
+    const r2 = bigVault.getSecret('demo-p', { maxKeys: 4, maxBytes: 1024, allowRead: true }, 'k');
+    assert.equal(r2.ok, true);
+    assert.equal(r2.value, 'v2', 'secrets-vault must invalidate cache when 64-bit BigInt inode changes by +1 above 2^53');
+
+    // 4. settings-bridge attaches frozen HostDiagnostic on all low-level read/write early failure branches
+    const readBadDir = readSettingsFileSnapshot('', { fileName: 's.json' });
+    assert.equal(readBadDir.status, 'error');
+    assert.equal(readBadDir.reason, 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE');
+    assert.equal(Object.isFrozen(readBadDir.diagnostic), true);
+    assert.equal(readBadDir.diagnostic.code, 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE');
+
+    const readReserved = readSettingsFileSnapshot(tmp, { fileName: 'trust-policy.json' });
+    assert.equal(readReserved.status, 'error');
+    assert.equal(Object.isFrozen(readReserved.diagnostic), true);
+    assert.equal(readReserved.diagnostic.code, 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE');
+
+    const writeBadJson = writeSettingsFileSnapshot(tmp, { fileName: 'ok.json' }, '{bad');
+    assert.equal(writeBadJson.ok, false);
+    assert.equal(Object.isFrozen(writeBadJson.diagnostic), true);
+    assert.equal(writeBadJson.diagnostic.code, 'ERR_SETTINGS_INVALID_JSON');
+
+    const writeEscape = writeSettingsFileSnapshot(tmp, { fileName: '../escape.json' }, '{}');
+    assert.equal(writeEscape.ok, false);
+    assert.equal(Object.isFrozen(writeEscape.diagnostic), true);
+  } finally {
     fs.lstatSync = origLstat;
     cleanupDir(tmp);
   }

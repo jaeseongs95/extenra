@@ -31,7 +31,7 @@ const {
   writeAtomicUtf8FileSafe,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
-const { ASAR_STATUSES } = require('../../core/domain-enums');
+const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('./asar-enums');
 
 const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
 
@@ -295,7 +295,7 @@ function reconcileElectronHost(
   if (!elig.eligible) {
     return {
       ok: true,
-      action: 'SKIPPED',
+      action: RECONCILE_ACTIONS.SKIPPED,
       reason: elig.reason,
       asarSha256: elig.asarSha256 || null,
       appVersion: (diag && diag.appVersion) || null,
@@ -329,7 +329,7 @@ function reconcileElectronHost(
 
   return {
     ok: Boolean(installRes && installRes.ok),
-    action: installRes && installRes.ok ? 'REPATCHED' : ASAR_STATUSES.FAILED,
+    action: installRes && installRes.ok ? RECONCILE_ACTIONS.REPATCHED : RECONCILE_ACTIONS.FAILED,
     reason: failureReason || (installRes && installRes.status) || ASAR_STATUSES.INSTALLED,
     asarSha256: elig.asarSha256,
     appVersion: elig.appVersion,
@@ -636,7 +636,7 @@ async function runDetachedHandoffReconcile(
     thrownErr = err;
     result = {
       ok: false,
-      action: ASAR_STATUSES.FAILED,
+      action: RECONCILE_ACTIONS.FAILED,
       reason: err && err.message ? err.message : String(err),
     };
   } finally {
@@ -694,7 +694,7 @@ function launchHostWithReconcile(
   } catch (err) {
     reconcile = {
       ok: false,
-      action: ASAR_STATUSES.FAILED,
+      action: RECONCILE_ACTIONS.FAILED,
       reason: err && err.message ? err.message : String(err),
     };
   }

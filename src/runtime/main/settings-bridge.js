@@ -124,6 +124,27 @@ function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs) {
   return out;
 }
 
+function makeSettingsReadError(reason, updatedAt, extra = null) {
+  return {
+    status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+    data: null,
+    sha256: null,
+    reason,
+    diagnostic: normalizeHostDiagnostic(reason),
+    ...(extra && typeof extra === 'object' ? extra : {}),
+    updatedAt,
+  };
+}
+
+function makeSettingsWriteFailure(reason) {
+  return {
+    ok: false,
+    reason,
+    diagnostic: normalizeHostDiagnostic(reason),
+    sha256: null,
+  };
+}
+
 /**
  * Reads settings file snapshot.
  *
@@ -138,36 +159,29 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   const maxBytes = clampMaxBytes(spec && spec.maxBytes);
 
   if (!settingsDataDir || typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_DATA_DIR_UNAVAILABLE', updatedAt);
   }
   if (!fileName || isReservedSettingsFileName(fileName) || isUnsafePlatformPath(fileName)) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_RESERVED_OR_INVALID_FILE', updatedAt);
   }
 
   const resolvedBase = path.resolve(settingsDataDir);
   const resolvedTarget = path.resolve(resolvedBase, fileName);
   if (path.dirname(resolvedTarget) !== resolvedBase) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_PATH_ESCAPE', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_PATH_ESCAPE', updatedAt);
   }
 
   try {
     if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
-      return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt };
+      return makeSettingsReadError('ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt);
     }
   } catch (err) {
-    return {
-      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-      data: null,
-      sha256: null,
-      reason: 'ERR_SETTINGS_STAT_FAILED',
-      transient: isTransientLockError(err),
-      updatedAt,
-    };
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
   }
 
   const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
   if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_PATH', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
   let lstat;
@@ -177,27 +191,20 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     if (err && err.code === 'ENOENT') {
       return { status: CONFIG_SNAPSHOT_STATUSES.MISSING, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_MISSING', updatedAt };
     }
-    return {
-      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-      data: null,
-      sha256: null,
-      reason: 'ERR_SETTINGS_STAT_FAILED',
-      transient: isTransientLockError(err),
-      updatedAt,
-    };
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
   }
 
   if (lstat.isSymbolicLink()) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_SYMLINK_FORBIDDEN', updatedAt);
   }
   if (!lstat.isFile()) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_NOT_REGULAR_FILE', updatedAt);
   }
   if (statNlinkExceedsOne(lstat)) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_HARDLINK_FORBIDDEN', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_HARDLINK_FORBIDDEN', updatedAt);
   }
   if (statSizeExceedsLimit(lstat, maxBytes)) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_FILE_TOO_LARGE', updatedAt);
   }
 
   let realBase;
@@ -206,22 +213,15 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     realBase = fsImpl.realpathSync(resolvedBase);
     realTarget = fsImpl.realpathSync(resolvedTarget);
   } catch (err) {
-    return {
-      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-      data: null,
-      sha256: null,
-      reason: 'ERR_SETTINGS_REALPATH_FAILED',
-      transient: isTransientLockError(err),
-      updatedAt,
-    };
+    return makeSettingsReadError('ERR_SETTINGS_REALPATH_FAILED', updatedAt, { transient: isTransientLockError(err) });
   }
 
   const rel = path.relative(realBase, realTarget);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realBase) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_REALPATH_ESCAPE', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_REALPATH_ESCAPE', updatedAt);
   }
   if (reservedKeys.has(normalizePathKey(realTarget))) {
-    return { status: CONFIG_SNAPSHOT_STATUSES.ERROR, data: null, sha256: null, reason: 'ERR_SETTINGS_RESERVED_PATH', updatedAt };
+    return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
   let buf;
@@ -321,16 +321,16 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
   const maxBytes = clampMaxBytes(spec && spec.maxBytes);
 
   if (!settingsDataDir || typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
-    return { ok: false, reason: 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_DATA_DIR_UNAVAILABLE');
   }
   if (!fileName || isReservedSettingsFileName(fileName) || isUnsafePlatformPath(fileName)) {
-    return { ok: false, reason: 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_OR_INVALID_FILE');
   }
   if (typeof rawJson !== 'string') {
-    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_INVALID_JSON, sha256: null };
+    return makeSettingsWriteFailure(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
   if (Buffer.byteLength(rawJson, 'utf8') > maxBytes) {
-    return { ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_FILE_TOO_LARGE');
   }
 
   let parsed;
@@ -339,52 +339,47 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
   } catch (err) {
     const code =
       err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
-    return { ok: false, reason: code, sha256: null };
+    return makeSettingsWriteFailure(code);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, reason: CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT, diagnostic: normalizeHostDiagnostic(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT), sha256: null };
+    return makeSettingsWriteFailure(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT);
   }
   if (!spec || spec.rejectSecrets !== false) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
-      return {
-        ok: false,
-        reason: CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
-        diagnostic: normalizeHostDiagnostic(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN),
-        sha256: null,
-      };
+      return makeSettingsWriteFailure(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN);
     }
   }
 
   const formatted = JSON.stringify(parsed, null, 2) + '\n';
   const formattedBuf = Buffer.from(formatted, 'utf8');
   if (formattedBuf.length > maxBytes) {
-    return { ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_FILE_TOO_LARGE');
   }
 
   const resolvedBase = path.resolve(settingsDataDir);
   const resolvedTarget = path.resolve(resolvedBase, fileName);
   if (path.dirname(resolvedTarget) !== resolvedBase) {
-    return { ok: false, reason: 'ERR_SETTINGS_PATH_ESCAPE', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_PATH_ESCAPE');
   }
 
   const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
   if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
-    return { ok: false, reason: 'ERR_SETTINGS_RESERVED_PATH', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
 
   try {
     if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
-      return { ok: false, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_SYMLINK_FORBIDDEN');
     }
   } catch (_ancErr) {
-    return { ok: false, reason: 'ERR_SETTINGS_STAT_FAILED', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
   }
 
   try {
     fsImpl.mkdirSync(resolvedBase, { recursive: true, mode: 0o700 });
     if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
-      return { ok: false, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_SYMLINK_FORBIDDEN');
     }
     if (typeof fsImpl.chmodSync === 'function') {
       try {
@@ -392,30 +387,33 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
       } catch (_dirChmodErr) {}
     }
   } catch (_err) {
-    return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   }
 
   let realBase;
   try {
     realBase = fsImpl.realpathSync(resolvedBase);
   } catch (_err) {
-    return { ok: false, reason: 'ERR_SETTINGS_REALPATH_FAILED', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_FAILED');
   }
 
-  // If the target already exists, strictly forbid symlinks, non-regular files, realpath escapes, and reserved files
+  // If the target already exists, strictly forbid symlinks, hardlinks, non-regular files, realpath escapes, and reserved files
   let exists = false;
   try {
-    const lstat = fsImpl.lstatSync(resolvedTarget);
+    const lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
     exists = true;
     if (lstat.isSymbolicLink()) {
-      return { ok: false, reason: 'ERR_SETTINGS_SYMLINK_FORBIDDEN', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_SYMLINK_FORBIDDEN');
     }
     if (!lstat.isFile()) {
-      return { ok: false, reason: 'ERR_SETTINGS_NOT_REGULAR_FILE', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_NOT_REGULAR_FILE');
+    }
+    if (statNlinkExceedsOne(lstat)) {
+      return makeSettingsWriteFailure('ERR_SETTINGS_HARDLINK_FORBIDDEN');
     }
   } catch (err) {
     if (!err || err.code !== 'ENOENT') {
-      return { ok: false, reason: 'ERR_SETTINGS_STAT_FAILED', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
     }
   }
 
@@ -424,14 +422,14 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     try {
       realTarget = fsImpl.realpathSync(resolvedTarget);
     } catch (_err) {
-      return { ok: false, reason: 'ERR_SETTINGS_REALPATH_FAILED', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_FAILED');
     }
     const rel = path.relative(realBase, realTarget);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realBase) {
-      return { ok: false, reason: 'ERR_SETTINGS_REALPATH_ESCAPE', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_ESCAPE');
     }
     if (reservedKeys.has(normalizePathKey(realTarget))) {
-      return { ok: false, reason: 'ERR_SETTINGS_RESERVED_PATH', sha256: null };
+      return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
     }
   }
 
@@ -458,7 +456,7 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
     renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl, retryCount: WRITE_RENAME_RETRY_DELAYS_MS.length });
     return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
   } catch (_err) {
-    return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   } finally {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
   }
@@ -482,7 +480,7 @@ async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { 
     await renameWithTransientRetryAsync(tmpPath, finalTarget, { fsImpl, retryDelaysMs: WRITE_RENAME_RETRY_DELAYS_MS });
     return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
   } catch (_err) {
-    return { ok: false, reason: 'ERR_SETTINGS_WRITE_FAILED', sha256: null };
+    return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   } finally {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
   }

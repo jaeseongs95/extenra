@@ -377,11 +377,11 @@ test('TC-V373-COPY-CLEANUP-01: syncPluginDirectoryPreservingData cleans stageDir
 
     const failOnBoomFs = {
       ...fs,
-      copyFileSync(src, dst) {
-        if (path.basename(src) === 'boom.js') {
+      writeFileSync(p, data, opts) {
+        if (path.basename(String(p)).startsWith('.boom.js.tmp.')) {
           throw Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' });
         }
-        return fs.copyFileSync(src, dst);
+        return fs.writeFileSync(p, data, opts);
       },
     };
 

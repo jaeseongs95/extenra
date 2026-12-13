@@ -23,6 +23,7 @@ const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
 const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
 const _DateToISOString = Function.prototype.call.bind(Date.prototype.toISOString);
+const { CORE_ERROR_CODES } = require('./domain-enums');
 
 function isNativeDate(val) {
   // Fast prototype check skips plain objects/arrays without V8 TypeError overhead
@@ -74,21 +75,25 @@ function safeJsonStringify(value, opts) {
   let visitedNodes = 0;
   let totalOutputChars = 0;
 
-  function accountOutput(str) {
-    totalOutputChars += str.length;
+  function accountChars(count) {
+    totalOutputChars += count;
     if (totalOutputChars > maxOutputChars) {
-      throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
+      throw new _TypeError(CORE_ERROR_CODES.JSON_OUTPUT_TOO_LARGE);
     }
+  }
+
+  function accountOutput(str) {
+    accountChars(str.length);
     return str;
   }
 
   function serialize(val, depth) {
     if (depth > maxDepth) {
-      throw new _TypeError('ERR_JSON_MAX_DEPTH_EXCEEDED');
+      throw new _TypeError(CORE_ERROR_CODES.JSON_MAX_DEPTH_EXCEEDED);
     }
     visitedNodes += 1;
     if (visitedNodes > maxNodes) {
-      throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+      throw new _TypeError(CORE_ERROR_CODES.JSON_MAX_NODES_EXCEEDED);
     }
     if (val === null) return accountOutput('null');
     const t = typeof val;
@@ -111,24 +116,27 @@ function safeJsonStringify(value, opts) {
       if (_ArrayIsArray(val)) {
         const len = val.length;
         if (len > maxArrayLength || len > maxNodes - visitedNodes + 1) {
-          throw new _TypeError('ERR_JSON_ARRAY_TOO_LARGE');
+          throw new _TypeError(CORE_ERROR_CODES.JSON_ARRAY_TOO_LARGE);
         }
+        accountChars(1); // '['
         let out = '[';
         for (let i = 0; i < len; i += 1) {
-          if (i > 0) out += ',';
+          if (i > 0) {
+            accountChars(1); // ','
+            out += ',';
+          }
           const elem = _ObjectHasOwn(val, i) ? val[i] : undefined;
           const part = serialize(elem, depth + 1);
-          out += part === undefined ? 'null' : part;
-          if (out.length > maxOutputChars) {
-            throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
-          }
+          out += part === undefined ? accountOutput('null') : part;
         }
+        accountChars(1); // ']'
         return `${out}]`;
       }
       const keys = _ObjectKeys(val);
       if (keys.length > maxNodes - visitedNodes + 1) {
-        throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+        throw new _TypeError(CORE_ERROR_CODES.JSON_MAX_NODES_EXCEEDED);
       }
+      accountChars(1); // '{'
       let out = '{';
       let first = true;
       for (let i = 0; i < keys.length; i += 1) {
@@ -136,14 +144,16 @@ function safeJsonStringify(value, opts) {
         if (!_ObjectHasOwn(val, k)) continue;
         const part = serialize(val[k], depth + 1);
         if (part === undefined) continue;
-        if (!first) out += ',';
+        if (!first) {
+          accountChars(1); // ','
+          out += ',';
+        }
         first = false;
         const keyJson = accountOutput(stringifyPrimitiveString(k));
+        accountChars(1); // ':'
         out += `${keyJson}:${part}`;
-        if (out.length > maxOutputChars) {
-          throw new _TypeError('ERR_JSON_OUTPUT_TOO_LARGE');
-        }
       }
+      accountChars(1); // '}'
       return `${out}}`;
     } finally {
       _SetDelete(seen, val);

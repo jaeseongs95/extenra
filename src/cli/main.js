@@ -1,6 +1,13 @@
 'use strict';
 
-const { CORE_ERROR_CODES, UPDATE_TARGETS } = require('../core/domain-enums');
+const { CORE_ERROR_CODES, UPDATE_TARGETS, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  statNlinkExceedsOne,
+  readFileBoundedNoFollowSync,
+} = require('../runtime/main/fs-safety');
 
 /**
  * Zero-Daemon Host-Agnostic CLI Factory (SOLID: SRP / OCP / LSP / ISP / DIP — v2.0.0).
@@ -53,9 +60,19 @@ function createCliApp({
   const baseProfile = lifecycle.validateProfile(defaultProfile);
 
   function loadHostProfileFromFile(profilePath) {
+    if (!profilePath || typeof profilePath !== 'string' || isUnsafePlatformPath(profilePath)) {
+      throw new Error('ERR_PROFILE_UNSAFE_PATH');
+    }
     const abs = path.resolve(profilePath);
-    if (!fs.existsSync(abs)) {
+    if (hasUnsafeAncestorDirectory(abs)) {
+      throw new Error(`ERR_PROFILE_SYMLINK_FORBIDDEN:${abs}`);
+    }
+    const st = lstatSafeNoFollow(abs, fs, { bigint: true });
+    if (!st) {
       throw new Error(`ERR_PROFILE_NOT_FOUND:${abs}`);
+    }
+    if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+      throw new Error(`ERR_PROFILE_SYMLINK_FORBIDDEN:${abs}`);
     }
     const mod = require(abs);
     const candidate = (mod && (mod.HOST_PROFILE || mod.default)) || mod;
@@ -135,11 +152,34 @@ function createCliApp({
   }
 
   function readManifestFile(manifestFilePath) {
-    if (!manifestFilePath || String(manifestFilePath).startsWith('-') || !fs.existsSync(manifestFilePath)) {
+    if (!manifestFilePath || typeof manifestFilePath !== 'string' || manifestFilePath.startsWith('-')) {
       return { ok: false, reason: 'ERR_MANIFEST_FILE_NOT_FOUND' };
     }
+    if (isUnsafePlatformPath(manifestFilePath)) {
+      return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH' };
+    }
+    const abs = path.resolve(manifestFilePath);
+    if (hasUnsafeAncestorDirectory(abs)) {
+      return { ok: false, reason: 'ERR_MANIFEST_SYMLINK_FORBIDDEN' };
+    }
+    const readRes = readFileBoundedNoFollowSync(abs, { maxBytes: 1024 * 1024, encoding: 'utf8' });
+    if (!readRes.ok) {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+        return { ok: false, reason: 'ERR_MANIFEST_FILE_NOT_FOUND' };
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
+        return { ok: false, reason: 'ERR_MANIFEST_HARDLINK_FORBIDDEN' };
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK || readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
+        return { ok: false, reason: 'ERR_MANIFEST_SYMLINK_FORBIDDEN' };
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
+        return { ok: false, reason: 'ERR_MANIFEST_FILE_TOO_LARGE' };
+      }
+      return { ok: false, reason: 'ERR_MANIFEST_READ_FAILED' };
+    }
     try {
-      return { ok: true, manifest: JSON.parse(fs.readFileSync(manifestFilePath, 'utf8')) };
+      return { ok: true, manifest: JSON.parse(readRes.text) };
     } catch (_err) {
       return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
     }
@@ -276,9 +316,30 @@ function createCliApp({
     throw new Error(`Unsupported update subcommand: ${String(sub || '')}`);
   }
 
+  function readBoundedPubkeyPem(pubkeyPath) {
+    if (isUnsafePlatformPath(pubkeyPath)) {
+      throw new Error('ERR_PUBKEY_UNSAFE_PATH');
+    }
+    const abs = path.resolve(pubkeyPath);
+    if (hasUnsafeAncestorDirectory(abs)) {
+      throw new Error('ERR_PUBKEY_SYMLINK_FORBIDDEN');
+    }
+    const readRes = readFileBoundedNoFollowSync(abs, { maxBytes: 64 * 1024, encoding: 'utf8' });
+    if (!readRes.ok) {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
+        throw new Error('ERR_PUBKEY_HARDLINK_FORBIDDEN');
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK || readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
+        throw new Error('ERR_PUBKEY_SYMLINK_FORBIDDEN');
+      }
+      throw new Error(`ERR_PUBKEY_READ_FAILED:${readRes.kind || 'UNKNOWN'}`);
+    }
+    return readRes.text;
+  }
+
   function buildAddRepoTrustPayload(args, repo) {
     const pubkeyPath = readCliFlagVal(args, '--pubkey');
-    const publicKeyPem = pubkeyPath ? fs.readFileSync(path.resolve(pubkeyPath), 'utf8') : null;
+    const publicKeyPem = pubkeyPath ? readBoundedPubkeyPem(pubkeyPath) : null;
     const idsRaw = readCliFlagVal(args, '--plugin-ids');
     const allowedPluginIds = idsRaw ? idsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
     return {

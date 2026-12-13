@@ -226,6 +226,7 @@ function isSameOriginUrl(targetUrl, expectedOrigin, opts) {
 }
 
 const _Set = Set;
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _ObjectDefineProperty = Object.defineProperty;
 
 const originGuardExports = {
@@ -241,7 +242,7 @@ _ObjectDefineProperty(originGuardExports, 'LOOPBACK_HOSTS', {
   enumerable: true,
   get() {
     const s = new _Set();
-    for (let i = 0; i < LOOPBACK_HOST_LIST.length; i += 1) s.add(LOOPBACK_HOST_LIST[i]);
+    for (let i = 0; i < LOOPBACK_HOST_LIST.length; i += 1) _SetAdd(s, LOOPBACK_HOST_LIST[i]);
     return s;
   },
 });

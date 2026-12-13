@@ -7,7 +7,7 @@
  * - Blocks duplicate `isolation.storageNamespace` and colliding `isolation.ipcChannelPrefix`.
  */
 
-const { SLOT_KINDS, SLOT_SCOPES, ACCESS_MODES } = require('./domain-enums');
+const { SLOT_KINDS, SLOT_SCOPES, ACCESS_MODES, CORE_ERROR_CODES } = require('./domain-enums');
 
 /**
  * @typedef {object} SlotRegistrySnapshot
@@ -43,7 +43,7 @@ function createSlotRegistry() {
     for (const s of uiSlots) {
       if (localSeen.has(s.slotId)) {
         conflicts.push({
-          code: 'ERR_SLOT_CONFLICT',
+          code: CORE_ERROR_CODES.SLOT_CONFLICT,
           kind: 'DUPLICATE_SLOT_ID_IN_MANIFEST',
           slot: s.slot,
           slotId: s.slotId,
@@ -59,7 +59,7 @@ function createSlotRegistry() {
       const existingOwner = ownersBySlotId.get(s.slotId);
       if (existingOwner && existingOwner !== pluginId) {
         conflicts.push({
-          code: 'ERR_SLOT_CONFLICT',
+          code: CORE_ERROR_CODES.SLOT_CONFLICT,
           kind: 'DUPLICATE_SLOT_ID',
           slot: s.slot,
           slotId: s.slotId,
@@ -74,7 +74,7 @@ function createSlotRegistry() {
           if (ex.pluginId === pluginId) continue;
           if (ex.exclusive || Boolean(s.exclusive)) {
             conflicts.push({
-              code: 'ERR_SLOT_CONFLICT',
+              code: CORE_ERROR_CODES.SLOT_CONFLICT,
               kind: 'EXCLUSIVE_SLOT_CONFLICT',
               slot: s.slot,
               slotId: s.slotId,
@@ -105,7 +105,7 @@ function createSlotRegistry() {
         : null;
     if (permStorageNs && isoStorageNs && permStorageNs !== isoStorageNs) {
       conflicts.push({
-        code: 'ERR_NAMESPACE_CONFLICT',
+        code: CORE_ERROR_CODES.NAMESPACE_CONFLICT,
         kind: 'STORAGE_NAMESPACE_MISMATCH',
         storageNamespace: permStorageNs,
         isolationStorageNamespace: isoStorageNs,
@@ -121,7 +121,7 @@ function createSlotRegistry() {
       const exNsOwner = ownersByStorageNs.get(storageNs);
       if (exNsOwner && exNsOwner !== pluginId) {
         conflicts.push({
-          code: 'ERR_NAMESPACE_CONFLICT',
+          code: CORE_ERROR_CODES.NAMESPACE_CONFLICT,
           kind: 'STORAGE_NAMESPACE_CONFLICT',
           storageNamespace: storageNs,
           existingPluginId: exNsOwner,

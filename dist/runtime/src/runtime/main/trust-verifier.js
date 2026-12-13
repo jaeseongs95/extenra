@@ -31,6 +31,9 @@ const { parseSafeJson } = require('../shared/safe-json');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
+  statSizeExceedsLimit,
+  hasSameFileIdentity,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
 } = require('./fs-safety');
@@ -165,7 +168,7 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
         throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
       }
       const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
-      const entryStat = isSymEnt ? null : lstatSafeNoFollow(full);
+      const entryStat = isSymEnt ? null : lstatSafeNoFollow(full, fs, { bigint: true });
       if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
         throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
       }
@@ -174,7 +177,10 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
       if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
         throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
       }
-      const st = fs.statSync(realFull);
+      const st = lstatSafeNoFollow(realFull, fs, { bigint: true });
+      if (!st || st.isSymbolicLink() || !hasSameFileIdentity(entryStat, st)) {
+        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+      }
       if (st.isDirectory()) {
         if (visitedDirs.has(realFull)) {
           throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${ent.name}`);
@@ -185,13 +191,16 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
         visitedDirs.add(realFull);
         walk(realFull);
       } else if (st.isFile()) {
+        if (statNlinkExceedsOne(st)) {
+          throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+        }
         const ext = path.extname(realFull).toLowerCase();
         if (!ALLOWED_BUNDLE_EXTS.has(ext)) continue;
         if (files.size >= MAX_BUNDLE_FILES) {
           throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
         }
         const remainingBudget = MAX_BUNDLE_TOTAL_BYTES - totalBytes;
-        if (st.size > MAX_BUNDLE_TOTAL_BYTES || st.size > remainingBudget) {
+        if (statSizeExceedsLimit(st, MAX_BUNDLE_TOTAL_BYTES) || statSizeExceedsLimit(st, remainingBudget)) {
           throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
         }
         const readRes = readFileBoundedNoFollowSync(realFull, { maxBytes: remainingBudget });

@@ -24,13 +24,10 @@ const _ReflectConstruct = Reflect.construct;
 const _Error = Error;
 
 const _ArrayIsArray = Array.isArray;
-const _ArraySlice = _uncurry(Array.prototype.slice);
 const _ArrayJoin = _uncurry(Array.prototype.join);
 const _ArrayIncludes = _uncurry(Array.prototype.includes);
 const _ArrayIndexOf = _uncurry(Array.prototype.indexOf);
 const _ArraySort = _uncurry(Array.prototype.sort);
-const _ArrayFilter = _uncurry(Array.prototype.filter);
-const _ArrayMap = _uncurry(Array.prototype.map);
 const _ArraySome = _uncurry(Array.prototype.some);
 
 const _String = String;
@@ -38,14 +35,20 @@ const _StringTrim = _uncurry(String.prototype.trim);
 const _StringToLowerCase = _uncurry(String.prototype.toLowerCase);
 const _StringToUpperCase = _uncurry(String.prototype.toUpperCase);
 const _StringSlice = _uncurry(String.prototype.slice);
-const _StringSplit = _uncurry(String.prototype.split);
 const _StringStartsWith = _uncurry(String.prototype.startsWith);
 const _StringEndsWith = _uncurry(String.prototype.endsWith);
 const _StringIncludes = _uncurry(String.prototype.includes);
 const _StringIndexOf = _uncurry(String.prototype.indexOf);
-const _StringReplace = _uncurry(String.prototype.replace);
+const _StringPadStart = _uncurry(String.prototype.padStart);
 
+const _Number = Number;
+const _NumberToString = _uncurry(Number.prototype.toString);
+
+const _RegExp = RegExp;
 const _RegExpExec = _uncurry(RegExp.prototype.exec);
+const _RegExpGlobal = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'global').get);
+const _RegExpSource = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'source').get);
+const _RegExpFlags = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'flags').get);
 
 const _Map = Map;
 const _MapGet = _uncurry(Map.prototype.get);
@@ -76,10 +79,12 @@ const _WeakSetHas = _uncurry(WeakSet.prototype.has);
 const _WeakSetDelete = _uncurry(WeakSet.prototype.delete);
 
 const _NumberIsFinite = Number.isFinite;
+const _NumberIsInteger = Number.isInteger;
 const _MathMax = Math.max;
 const _MathMin = Math.min;
 const _MathRound = Math.round;
 const _MathFloor = Math.floor;
+const _MathCeil = Math.ceil;
 const _MathAbs = Math.abs;
 
 const _DateNow = Date.now;
@@ -129,6 +134,260 @@ function pushSafeOwn(arr, value) {
   const idx = arr.length;
   defineSafeDataProp(arr, idx, value);
   return idx + 1;
+}
+
+/**
+ * Species-free array slice immune to `Array[Symbol.species]` and `Array.prototype[i]` tampering.
+ *
+ * @template T
+ * @param {ArrayLike<T>} arr
+ * @param {number} [start]
+ * @param {number} [end]
+ * @returns {T[]}
+ */
+function _ArraySlice(arr, start, end) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  let s = start === undefined ? 0 : start | 0;
+  if (s < 0) s = _MathMax(len + s, 0);
+  else if (s > len) s = len;
+  let e = end === undefined ? len : end | 0;
+  if (e < 0) e = _MathMax(len + e, 0);
+  else if (e > len) e = len;
+  for (let i = s; i < e; i += 1) {
+    if (_ObjectHasOwn(arr, i)) {
+      pushSafeOwn(out, arr[i]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Species-free array filter immune to `Array[Symbol.species]` tampering.
+ *
+ * @template T
+ * @param {ArrayLike<T>} arr
+ * @param {(val: T, idx: number, list: ArrayLike<T>) => unknown} pred
+ * @param {unknown} [thisArg]
+ * @returns {T[]}
+ */
+function _ArrayFilter(arr, pred, thisArg) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  for (let i = 0; i < len; i += 1) {
+    if (!_ObjectHasOwn(arr, i)) continue;
+    const v = arr[i];
+    if (_ReflectApply(pred, thisArg, [v, i, arr])) {
+      pushSafeOwn(out, v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Species-free array map immune to `Array[Symbol.species]` tampering.
+ *
+ * @template T, U
+ * @param {ArrayLike<T>} arr
+ * @param {(val: T, idx: number, list: ArrayLike<T>) => U} fn
+ * @param {unknown} [thisArg]
+ * @returns {U[]}
+ */
+function _ArrayMap(arr, fn, thisArg) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  for (let i = 0; i < len; i += 1) {
+    if (!_ObjectHasOwn(arr, i)) continue;
+    pushSafeOwn(out, _ReflectApply(fn, thisArg, [arr[i], i, arr]));
+  }
+  return out;
+}
+
+function resolveNumericBackref(repl, i, next, groups) {
+  const two = i + 2 < repl.length ? _StringSlice(repl, i + 1, i + 3) : '';
+  let num = _Number(next);
+  let step = 1;
+  if (two.length === 2 && two[1] >= '0' && two[1] <= '9') {
+    const twoNum = _Number(two);
+    if (twoNum >= 1 && twoNum <= groups.length) {
+      num = twoNum;
+      step = 2;
+    }
+  }
+  if (num >= 1 && num <= groups.length) {
+    const g = groups[num - 1];
+    return { text: g === undefined ? '' : _String(g), advance: step };
+  }
+  return { text: '$', advance: 0 };
+}
+
+function resolveDollarEscape(repl, i, matchStr, groups, matchIndex, wholeStr) {
+  const next = _StringSlice(repl, i + 1, i + 2);
+  if (next === '$') return { text: '$', advance: 1 };
+  if (next === '&') return { text: matchStr, advance: 1 };
+  if (next === '`') return { text: _StringSlice(wholeStr, 0, matchIndex), advance: 1 };
+  if (next === "'") return { text: _StringSlice(wholeStr, matchIndex + matchStr.length), advance: 1 };
+  if (next >= '0' && next <= '9') return resolveNumericBackref(repl, i, next, groups);
+  return { text: '$', advance: 0 };
+}
+
+function expandReplacePattern(repl, matchStr, groups, matchIndex, wholeStr) {
+  if (_StringIndexOf(repl, '$') === -1) return repl;
+  let res = '';
+  for (let i = 0; i < repl.length; i += 1) {
+    const ch = _StringSlice(repl, i, i + 1);
+    if (ch !== '$' || i + 1 >= repl.length) {
+      res += ch;
+      continue;
+    }
+    const token = resolveDollarEscape(repl, i, matchStr, groups, matchIndex, wholeStr);
+    res += token.text;
+    i += token.advance;
+  }
+  return res;
+}
+
+function invokeReplaceCallback(replacement, matchStr, groups, matchIndex, wholeStr) {
+  const args = [];
+  pushSafeOwn(args, matchStr);
+  for (let i = 0; i < groups.length; i += 1) {
+    pushSafeOwn(args, groups[i]);
+  }
+  pushSafeOwn(args, matchIndex);
+  pushSafeOwn(args, wholeStr);
+  return _String(_ReflectApply(replacement, undefined, args));
+}
+
+function computeReplacementSegment(replacement, matchStr, groups, matchIndex, wholeStr) {
+  if (typeof replacement === 'function') {
+    return invokeReplaceCallback(replacement, matchStr, groups, matchIndex, wholeStr);
+  }
+  return expandReplacePattern(_String(replacement), matchStr, groups, matchIndex, wholeStr);
+}
+
+function extractMatchGroups(m) {
+  const groups = [];
+  for (let g = 1; g < m.length; g += 1) pushSafeOwn(groups, m[g]);
+  return groups;
+}
+
+function replaceGlobalRegExp(str, rx, replacement) {
+  let out = '';
+  let lastEnd = 0;
+  let m = _RegExpExec(rx, str);
+  while (m !== null) {
+    out += _StringSlice(str, lastEnd, m.index);
+    out += computeReplacementSegment(replacement, m[0], extractMatchGroups(m), m.index, str);
+    lastEnd = m.index + m[0].length;
+    if (m[0].length === 0) {
+      rx.lastIndex = m.index + 1;
+      if (rx.lastIndex > str.length) break;
+    }
+    m = _RegExpExec(rx, str);
+  }
+  return out + _StringSlice(str, lastEnd);
+}
+
+/**
+ * Primordial-safe string replace immune to `RegExp.prototype[Symbol.replace]` and `RegExp.prototype.exec` tampering.
+ *
+ * @param {string} rawStr
+ * @param {string | RegExp} search
+ * @param {string | ((...args: unknown[]) => string)} replacement
+ * @returns {string}
+ */
+function _StringReplace(rawStr, search, replacement) {
+  const str = _String(rawStr);
+  if (typeof search === 'string') {
+    const idx = _StringIndexOf(str, search);
+    if (idx === -1) return str;
+    const seg = computeReplacementSegment(replacement, search, [], idx, str);
+    return _StringSlice(str, 0, idx) + seg + _StringSlice(str, idx + search.length);
+  }
+  if (!search || typeof search !== 'object') return str;
+  const rx = new _RegExp(_RegExpSource(search), _RegExpFlags(search));
+  rx.lastIndex = 0;
+  if (_RegExpGlobal(search)) return replaceGlobalRegExp(str, rx, replacement);
+  const m = _RegExpExec(rx, str);
+  if (!m) return str;
+  const seg = computeReplacementSegment(replacement, m[0], extractMatchGroups(m), m.index, str);
+  return _StringSlice(str, 0, m.index) + seg + _StringSlice(str, m.index + m[0].length);
+}
+
+function splitByStringSeparator(str, sep, maxItems, out) {
+  if (sep === '') {
+    const cap = _MathMin(str.length, maxItems);
+    for (let i = 0; i < cap; i += 1) pushSafeOwn(out, _StringSlice(str, i, i + 1));
+    return out;
+  }
+  let pos = 0;
+  while (out.length < maxItems) {
+    const idx = _StringIndexOf(str, sep, pos);
+    if (idx === -1) {
+      pushSafeOwn(out, _StringSlice(str, pos));
+      break;
+    }
+    pushSafeOwn(out, _StringSlice(str, pos, idx));
+    pos = idx + sep.length;
+  }
+  return out;
+}
+
+function appendSplitMatchGroups(m, out, maxItems) {
+  for (let g = 1; g < m.length && out.length < maxItems; g += 1) {
+    pushSafeOwn(out, m[g]);
+  }
+}
+
+function advanceZeroWidthRegExp(rx, m, strLen) {
+  if (m[0].length !== 0) return true;
+  rx.lastIndex = m.index + 1;
+  return rx.lastIndex <= strLen;
+}
+
+function splitByRegExpSeparator(str, sep, maxItems, out) {
+  const origFlags = _RegExpFlags(sep);
+  const gFlags = _StringIncludes(origFlags, 'g') ? origFlags : `${origFlags}g`;
+  const rx = new _RegExp(_RegExpSource(sep), gFlags);
+  rx.lastIndex = 0;
+  let lastEnd = 0;
+  let m = _RegExpExec(rx, str);
+  while (m !== null && out.length < maxItems) {
+    const skipEmpty = m[0].length === 0 && (m.index === lastEnd || m.index === str.length);
+    if (!skipEmpty) {
+      pushSafeOwn(out, _StringSlice(str, lastEnd, m.index));
+      appendSplitMatchGroups(m, out, maxItems);
+      lastEnd = m.index + m[0].length;
+    }
+    if (!advanceZeroWidthRegExp(rx, m, str.length)) break;
+    m = _RegExpExec(rx, str);
+  }
+  if (out.length < maxItems) pushSafeOwn(out, _StringSlice(str, lastEnd));
+  return out;
+}
+
+/**
+ * Primordial-safe string split immune to `RegExp.prototype[Symbol.split]` and `Array[Symbol.species]` tampering.
+ *
+ * @param {string} rawStr
+ * @param {string | RegExp | undefined} sep
+ * @param {number} [limit]
+ * @returns {string[]}
+ */
+function _StringSplit(rawStr, sep, limit) {
+  const str = _String(rawStr);
+  const maxItems = limit === undefined ? 0xffffffff : limit >>> 0;
+  const out = [];
+  if (maxItems === 0) return out;
+  if (sep === undefined) {
+    pushSafeOwn(out, str);
+    return out;
+  }
+  if (typeof sep === 'string') return splitByStringSeparator(str, sep, maxItems, out);
+  return splitByRegExpSeparator(str, sep, maxItems, out);
 }
 
 /**
@@ -233,7 +492,10 @@ out._StringStartsWith = _StringStartsWith;
 out._StringEndsWith = _StringEndsWith;
 out._StringIncludes = _StringIncludes;
 out._StringIndexOf = _StringIndexOf;
+out._StringPadStart = _StringPadStart;
 out._StringReplace = _StringReplace;
+out._Number = _Number;
+out._NumberToString = _NumberToString;
 out._RegExpExec = _RegExpExec;
 out._Map = _Map;
 out._MapGet = _MapGet;
@@ -260,10 +522,12 @@ out._WeakSetAdd = _WeakSetAdd;
 out._WeakSetHas = _WeakSetHas;
 out._WeakSetDelete = _WeakSetDelete;
 out._NumberIsFinite = _NumberIsFinite;
+out._NumberIsInteger = _NumberIsInteger;
 out._MathMax = _MathMax;
 out._MathMin = _MathMin;
 out._MathRound = _MathRound;
 out._MathFloor = _MathFloor;
+out._MathCeil = _MathCeil;
 out._MathAbs = _MathAbs;
 out._DateNow = _DateNow;
 out._JSONParse = _JSONParse;

@@ -247,51 +247,21 @@ function createRendererInjector({
     return { ok: true, alreadyBooted: false, hasBridge: Boolean(res.hasBridge) };
   }
 
-  async function reconcilePluginsInDocument(contents, expectedGenId, expectedNavSeq) {
-    const wcId = contents.id;
-    const startNavSeq = expectedNavSeq !== undefined ? expectedNavSeq : navAttemptSeqByWcId.get(wcId) || 0;
-    const isStillCurrent = () => {
-      if ((navAttemptSeqByWcId.get(wcId) || 0) !== startNavSeq) return false;
-      const latest = originResolver.getState(wcId);
-      if (!latest || latest.docGenId !== expectedGenId) return false;
-      const curUrl = typeof contents.getURL === 'function' ? contents.getURL() : latest.pinnedUrl;
-      return originResolver.isAllowedUrl(curUrl);
-    };
-    if (!isStillCurrent()) return;
+  function getOrCreateWcMap(store, wcId) {
+    let map = store.get(wcId);
+    if (!map) {
+      map = new Map();
+      store.set(wcId, map);
+    }
+    return map;
+  }
 
-    const plan = planProvider();
-    const policy = policyProvider();
-    const activeRendererAddons = (plan.active || []).filter(
-      (a) => a && a.resolvedEntries && a.resolvedEntries.rendererScript
-    );
-    const activeIds = new Set(activeRendererAddons.map((a) => a.pluginId));
-    const injectedSet = injectedPluginsByWcId.get(wcId) || new Set();
-    let trustedSettingsMap = trustedSettingsByWcId.get(wcId);
-    if (!trustedSettingsMap) {
-      trustedSettingsMap = new Map();
-      trustedSettingsByWcId.set(wcId, trustedSettingsMap);
-    }
-    let trustedConfigMap = trustedConfigByWcId.get(wcId);
-    if (!trustedConfigMap) {
-      trustedConfigMap = new Map();
-      trustedConfigByWcId.set(wcId, trustedConfigMap);
-    }
-    let trustedSecretsMap = trustedSecretsByWcId.get(wcId);
-    if (!trustedSecretsMap) {
-      trustedSecretsMap = new Map();
-      trustedSecretsByWcId.set(wcId, trustedSecretsMap);
-    }
-    let pluginNetMap = pluginNetByWcId.get(wcId);
-    if (!pluginNetMap) {
-      pluginNetMap = new Map();
-      pluginNetByWcId.set(wcId, pluginNetMap);
-    }
-    let pluginStorageMap = pluginStorageByWcId.get(wcId);
-    if (!pluginStorageMap) {
-      pluginStorageMap = new Map();
-      pluginStorageByWcId.set(wcId, pluginStorageMap);
-    }
-
+  function ensureWcBindingMaps(wcId) {
+    const trustedSettingsMap = getOrCreateWcMap(trustedSettingsByWcId, wcId);
+    const trustedConfigMap = getOrCreateWcMap(trustedConfigByWcId, wcId);
+    const trustedSecretsMap = getOrCreateWcMap(trustedSecretsByWcId, wcId);
+    const pluginNetMap = getOrCreateWcMap(pluginNetByWcId, wcId);
+    const pluginStorageMap = getOrCreateWcMap(pluginStorageByWcId, wcId);
     const clearPluginBindings = (targetPluginId) => {
       trustedSettingsMap.delete(targetPluginId);
       trustedConfigMap.delete(targetPluginId);
@@ -301,201 +271,143 @@ function createRendererInjector({
       const delivMap = deliveredSettingsKeyByWcId.get(wcId);
       if (delivMap) delivMap.delete(targetPluginId);
     };
+    return {
+      trustedSettingsMap,
+      trustedConfigMap,
+      trustedSecretsMap,
+      pluginNetMap,
+      pluginStorageMap,
+      clearPluginBindings,
+    };
+  }
 
-    // Dispose any previously injected plugins that are now disabled/unregistered
-    const hostToken = hostTokensByWcId.get(wcId) || null;
-    try {
-      for (const oldId of Array.from(injectedSet)) {
-        if (!isStillCurrent()) return;
-        if (!activeIds.has(oldId)) {
-          try {
-            await execInWorld(
-              contents,
-              `globalThis.__addonHostKernel && globalThis.__addonHostKernel.disposePlugin(${JSON.stringify(oldId)}, ${JSON.stringify(hostToken)})`,
-              `dispose:${oldId}`
-            );
-            injectedSet.delete(oldId);
-            clearPluginBindings(oldId);
-            setWindowLifecycleState(wcId, oldId, LIFECYCLE_STATES.DISPOSED);
-          } catch (err) {
-            if (!isStillCurrent()) return;
-            recordRendererError(oldId, err && err.message ? err.message : String(err));
-          }
+  function buildConfigScopesForAddon(configSpec) {
+    return configSpec.scopes.map((s) => {
+      const hostSpec =
+        hostConfigScopes &&
+        typeof hostConfigScopes === 'object' &&
+        Object.hasOwn(hostConfigScopes, s.scopeId)
+          ? hostConfigScopes[s.scopeId]
+          : null;
+      return {
+        scopeId: s.scopeId,
+        access: s.access,
+        maxBytes: s.maxBytes,
+        displayPath: hostSpec ? deriveScopeDisplayPath(hostSpec) : null,
+        supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
+        supportsBackups: Boolean(
+          hostSpec &&
+            hostSpec.backupDir &&
+            hostSpec.access === ACCESS_MODES.READ_WRITE &&
+            s.access === ACCESS_MODES.READ_WRITE
+        ),
+        actions:
+          hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
+            ? Object.keys(hostSpec.scopeActions)
+            : [],
+      };
+    });
+  }
+
+  function extractAddonNetAndSecrets(manifest, effectiveTrustLevel, pluginId) {
+    const netSpec =
+      manifest.permissions && manifest.permissions.net && typeof manifest.permissions.net === 'object'
+        ? manifest.permissions.net
+        : null;
+    const httpsHosts = netSpec && Array.isArray(netSpec.httpsHosts) ? netSpec.httpsHosts.slice() : [];
+    const userApprovedHttps = Boolean(
+      netSpec && netSpec.userApprovedHttps === true && effectiveTrustLevel === TRUST_LEVELS.TRUSTED
+    );
+    const allowLoopback = effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
+    const localLoopback =
+      allowLoopback && netSpec && Array.isArray(netSpec.localLoopback) ? netSpec.localLoopback.slice() : [];
+    const netBinding =
+      httpsHosts.length > 0 || userApprovedHttps || localLoopback.length > 0
+        ? { pluginId, httpsHosts, userApprovedHttps, localLoopback, allowLoopback }
+        : null;
+
+    const rawSecrets =
+      effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
+      manifest.permissions &&
+      manifest.permissions.secrets &&
+      typeof manifest.permissions.secrets === 'object'
+        ? manifest.permissions.secrets
+        : null;
+    const secretsSpec = rawSecrets
+      ? {
+          maxKeys: rawSecrets.maxKeys,
+          maxBytes: rawSecrets.maxBytes,
+          allowRead: rawSecrets.allowRead === true,
         }
-      }
+      : null;
+    return { netBinding, secretsSpec };
+  }
 
-      // Inject active plugins in deterministic loadOrder (Single-Buffer Read-Then-Execute + CSP-safe two-phase staged handle)
-      for (const addon of activeRendererAddons) {
-        if (!isStillCurrent()) return;
-        if (injectedSet.has(addon.pluginId)) continue;
+  function extractAddonBridgeSpecs(manifest, isTrusted, pluginId) {
+    const rawSettings = manifest.settingsBridge;
+    const settingsSpec =
+      rawSettings && typeof rawSettings === 'object' && typeof rawSettings.fileName === 'string' && rawSettings.fileName.length > 0
+        ? rawSettings
+        : null;
+    const hasSettingsBridge = Boolean(settingsSpec && isTrusted);
+    const initialSettingsSnapshot =
+      hasSettingsBridge && settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function'
+        ? settingsBridge.readSnapshotForPlugin(pluginId, settingsSpec)
+        : null;
 
-        const scriptPath = addon.resolvedEntries.rendererScript;
-        if (!scriptPath) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_SCRIPT_MISSING', addon.pluginId);
-          continue;
-        }
+    const rawConfig = manifest.configBridge;
+    const configSpec =
+      rawConfig && typeof rawConfig === 'object' && Array.isArray(rawConfig.scopes) && rawConfig.scopes.length > 0
+        ? rawConfig
+        : null;
+    const hasConfigBridge = Boolean(configSpec && isTrusted);
+    const configScopes = hasConfigBridge ? buildConfigScopesForAddon(configSpec) : [];
+    return { settingsSpec, hasSettingsBridge, initialSettingsSnapshot, hasConfigBridge, configScopes };
+  }
 
-        const verified = readVerifiedRendererScript(scriptPath, addon.manifest, policy, {
-          strictTrustPolicy,
-        });
-        if (!verified.ok) {
-          setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-          if (verified.reason === 'ERR_RENDERER_SCRIPT_READ_FAILED' && verified.error === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_SCRIPT_MISSING', addon.pluginId);
-          } else {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_TRUST_REJECTED', `${addon.pluginId}: ${verified.reason}`);
-          }
-          continue;
-        }
+  function extractAddonStorageSnapshot(manifest, pluginId) {
+    const storagePerm = manifest.permissions && manifest.permissions.storage;
+    const rawMax = storagePerm && typeof storagePerm === 'object' ? Number(storagePerm.maxBytes) : 65536;
+    const storageMaxBytes = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 65536;
+    const initialStorageRead =
+      pluginStorageStore && typeof pluginStorageStore.readBucket === 'function'
+        ? pluginStorageStore.readBucket(pluginId, { maxBytes: storageMaxBytes })
+        : null;
+    const initialStorageSnapshot =
+      initialStorageRead && initialStorageRead.ok && initialStorageRead.data ? initialStorageRead.data : null;
+    return { storageMaxBytes, initialStorageSnapshot };
+  }
 
-        const settingsSpec =
-          addon.manifest.settingsBridge &&
-          typeof addon.manifest.settingsBridge === 'object' &&
-          typeof addon.manifest.settingsBridge.fileName === 'string' &&
-          addon.manifest.settingsBridge.fileName.length > 0
-            ? addon.manifest.settingsBridge
-            : null;
-        const hasSettingsBridge = Boolean(settingsSpec && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
-        const initialSettingsSnapshot =
-          hasSettingsBridge && settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function'
-            ? settingsBridge.readSnapshotForPlugin(addon.pluginId, settingsSpec)
-            : null;
+  function buildAddonInjectionSpec(addon, verified) {
+    const manifest = addon.manifest;
+    const isTrusted = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
+    const bridgeSpecs = extractAddonBridgeSpecs(manifest, isTrusted, addon.pluginId);
+    const { netBinding, secretsSpec } = extractAddonNetAndSecrets(manifest, verified.effectiveTrustLevel, addon.pluginId);
+    const { storageMaxBytes, initialStorageSnapshot } = extractAddonStorageSnapshot(manifest, addon.pluginId);
 
-        const configSpec =
-          addon.manifest.configBridge &&
-          typeof addon.manifest.configBridge === 'object' &&
-          Array.isArray(addon.manifest.configBridge.scopes) &&
-          addon.manifest.configBridge.scopes.length > 0
-            ? addon.manifest.configBridge
-            : null;
-        const hasConfigBridge = Boolean(configSpec && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
-        let configScopes = [];
-        if (hasConfigBridge) {
-          configScopes = configSpec.scopes.map((s) => {
-            const hostSpec =
-              hostConfigScopes &&
-              typeof hostConfigScopes === 'object' &&
-              Object.hasOwn(hostConfigScopes, s.scopeId)
-                ? hostConfigScopes[s.scopeId]
-                : null;
-            return {
-              scopeId: s.scopeId,
-              access: s.access,
-              maxBytes: s.maxBytes,
-              displayPath: hostSpec ? deriveScopeDisplayPath(hostSpec) : null,
-              supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
-              supportsBackups: Boolean(hostSpec && hostSpec.backupDir && hostSpec.access === ACCESS_MODES.READ_WRITE && s.access === ACCESS_MODES.READ_WRITE),
-              actions:
-                hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
-                  ? Object.keys(hostSpec.scopeActions)
-                  : [],
-            };
-          });
-        }
+    const pluginMeta = {
+      pluginId: addon.pluginId,
+      displayName: manifest.displayName || addon.pluginId,
+      version: manifest.version,
+      apiVersion: 3,
+      sourceSchemaVersion: 3,
+      trustLevel: verified.effectiveTrustLevel,
+      hasDocumentTransformSlot: Boolean(addon.hasDocumentTransformSlot),
+      hasSettingsBridge: bridgeSpecs.hasSettingsBridge,
+      hasConfigBridge: bridgeSpecs.hasConfigBridge,
+      hasSecrets: Boolean(secretsSpec),
+      configScopes: bridgeSpecs.configScopes,
+      permissions: manifest.permissions || null,
+      uiSlots: manifest.uiSlots || [],
+      isolation: manifest.isolation || {},
+    };
+    return { ...bridgeSpecs, netBinding, secretsSpec, storageMaxBytes, initialStorageSnapshot, pluginMeta };
+  }
 
-        const netSpec =
-          addon.manifest.permissions &&
-          addon.manifest.permissions.net &&
-          typeof addon.manifest.permissions.net === 'object'
-            ? addon.manifest.permissions.net
-            : null;
-        const httpsHosts = netSpec && Array.isArray(netSpec.httpsHosts) ? netSpec.httpsHosts.slice() : [];
-        const userApprovedHttps = Boolean(netSpec && netSpec.userApprovedHttps === true && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
-        const allowLoopback = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
-        const localLoopback =
-          allowLoopback && netSpec && Array.isArray(netSpec.localLoopback) ? netSpec.localLoopback.slice() : [];
-        const hasNetBinding = httpsHosts.length > 0 || userApprovedHttps || localLoopback.length > 0;
-
-        const secretsSpec =
-          verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
-          addon.manifest.permissions &&
-          addon.manifest.permissions.secrets &&
-          typeof addon.manifest.permissions.secrets === 'object'
-            ? {
-                maxKeys: addon.manifest.permissions.secrets.maxKeys,
-                maxBytes: addon.manifest.permissions.secrets.maxBytes,
-                allowRead: addon.manifest.permissions.secrets.allowRead === true,
-              }
-            : null;
-        const hasSecrets = Boolean(secretsSpec);
-
-        const pluginMeta = {
-          pluginId: addon.pluginId,
-          displayName: addon.manifest.displayName || addon.pluginId,
-          version: addon.manifest.version,
-          apiVersion: 3,
-          sourceSchemaVersion: 3,
-          trustLevel: verified.effectiveTrustLevel,
-          hasDocumentTransformSlot: Boolean(addon.hasDocumentTransformSlot),
-          hasSettingsBridge,
-          hasConfigBridge,
-          hasSecrets,
-          configScopes,
-          permissions: addon.manifest.permissions || null,
-          uiSlots: addon.manifest.uiSlots || [],
-          isolation: addon.manifest.isolation || {},
-        };
-
-        const rawStorageMaxBytes =
-          addon.manifest.permissions &&
-          addon.manifest.permissions.storage &&
-          typeof addon.manifest.permissions.storage === 'object'
-            ? Number(addon.manifest.permissions.storage.maxBytes)
-            : 65536;
-        const storageMaxBytes = Number.isFinite(rawStorageMaxBytes) && rawStorageMaxBytes > 0 ? rawStorageMaxBytes : 65536;
-        const initialStorageRead =
-          pluginStorageStore && typeof pluginStorageStore.readBucket === 'function'
-            ? pluginStorageStore.readBucket(addon.pluginId, { maxBytes: storageMaxBytes })
-            : null;
-        const initialStorageSnapshot =
-          initialStorageRead && initialStorageRead.ok && initialStorageRead.data ? initialStorageRead.data : null;
-
-        // Phase 1 (Host-only): authenticate with hostToken and stage handle behind a single-use runNonce
-        let stageRes;
-        try {
-          stageRes = await execInWorld(
-            contents,
-            `(() => {
-              if (!globalThis.__addonHostKernel) {
-                return Object.defineProperty({ ok: false, reason: 'NO_KERNEL' }, 'then', { value: undefined, configurable: true, writable: true });
-              }
-              return globalThis.__addonHostKernel.stagePluginHandle(${serializeSafeInlineJson(pluginMeta)}, ${JSON.stringify(hostToken)}, ${serializeSafeInlineJson(initialSettingsSnapshot)}, ${serializeSafeInlineJson(initialStorageSnapshot)});
-            })()`,
-            `stage:${addon.pluginId}`
-          );
-        } catch (stageErr) {
-          if (!isStillCurrent()) return;
-          injectedSet.add(addon.pluginId);
-          setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-          recordRendererError(addon.pluginId, stageErr && stageErr.message ? stageErr.message : String(stageErr));
-          continue;
-        }
-
-        if (!isStillCurrent()) {
-          if (stageRes && stageRes.ok && stageRes.runNonce) {
-            try {
-              await execInWorld(
-                contents,
-                `globalThis.__addonHostKernel && globalThis.__addonHostKernel.clearStagedHandle(${JSON.stringify(stageRes.runNonce)}, ${JSON.stringify(hostToken)})`,
-                `clear-staged-abort:${addon.pluginId}`
-              );
-            } catch (_c) {}
-          }
-          return;
-        }
-
-        if (!stageRes || !stageRes.ok || typeof stageRes.runNonce !== 'string') {
-          injectedSet.add(addon.pluginId);
-          setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-          recordRendererError(addon.pluginId, (stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED');
-          continue;
-        }
-
-        const runNonce = stageRes.runNonce;
-
-        // Phase 2 (Plugin-only, ZERO hostToken in script text, strict mode, CSP-safe without new Function/eval,
-        // hardened outer promise + primordial-captured kernel.runStagedPlugin immune to Promise.prototype & Object.prototype.then pollution)
-        const runCode = `(() => {
+  function buildPluginPhase2Code(verifiedSource, runNonce) {
+    // Phase 2 (Plugin-only, ZERO hostToken in script text, strict mode, CSP-safe without new Function/eval,
+    // hardened outer promise + primordial-captured kernel.runStagedPlugin immune to Promise.prototype & Object.prototype.then pollution)
+    return `(() => {
           'use strict';
           if (!globalThis.__addonHostKernel || typeof globalThis.__addonHostKernel.runStagedPlugin !== 'function') {
             return Object.defineProperty({ ok: false, reason: 'NO_KERNEL' }, 'then', { value: undefined, configurable: true, writable: true });
@@ -503,7 +415,7 @@ function createRendererInjector({
           const __p = (async () => {
             const __fn = (function(addonHost) {
               'use strict';
-${verified.source}
+${verifiedSource}
             });
             return globalThis.__addonHostKernel.runStagedPlugin(${JSON.stringify(runNonce)}, __fn);
           })();
@@ -511,96 +423,219 @@ ${verified.source}
             ? globalThis.__addonHostKernel.hardenPromise(__p)
             : __p;
         })()`;
+  }
 
-        pluginStorageMap.set(addon.pluginId, {
-          pluginId: addon.pluginId,
-          maxBytes: storageMaxBytes,
-        });
-        if (hasConfigBridge) {
-          // Bind before Phase 2 execution so verified trusted plugins can call readConfigScope during async startup.
-          trustedConfigMap.set(addon.pluginId, {
-            pluginId: addon.pluginId,
-            scopes: configScopes,
-          });
-        }
-        if (hasSecrets && secretsSpec) {
-          trustedSecretsMap.set(addon.pluginId, {
-            pluginId: addon.pluginId,
-            maxKeys: secretsSpec.maxKeys,
-            maxBytes: secretsSpec.maxBytes,
-            allowRead: secretsSpec.allowRead === true,
-          });
-        }
-        if (hasNetBinding) {
-          pluginNetMap.set(addon.pluginId, {
-            pluginId: addon.pluginId,
-            httpsHosts,
-            userApprovedHttps,
-            localLoopback,
-            allowLoopback,
-          });
-        }
+  async function clearAndDisposeAfterFailure(contents, pluginId, runNonce, hostToken, tag) {
+    try {
+      await execInWorld(
+        contents,
+        `globalThis.__addonHostKernel && (globalThis.__addonHostKernel.clearStagedHandle(${JSON.stringify(runNonce)}, ${JSON.stringify(hostToken)}), globalThis.__addonHostKernel.disposePlugin(${JSON.stringify(pluginId)}, ${JSON.stringify(hostToken)}))`,
+        `${tag}:${pluginId}`
+      );
+    } catch (_disposeErr) {}
+  }
 
-        try {
-          const execRes = await execInWorld(contents, runCode, `plugin:${addon.pluginId}`);
-          if (!isStillCurrent()) {
-            clearPluginBindings(addon.pluginId);
-            return;
-          }
-          if (execRes && execRes.ok) {
-            injectedSet.add(addon.pluginId);
-            if (hasSettingsBridge && settingsSpec) {
-              trustedSettingsMap.set(addon.pluginId, {
-                pluginId: addon.pluginId,
-                fileName: settingsSpec.fileName,
-                maxBytes: settingsSpec.maxBytes,
-                rejectSecrets: settingsSpec.rejectSecrets !== false,
-              });
-              setDeliveredSettingsKey(wcId, addon.pluginId, initialSettingsSnapshot);
-              // Reconcile any settings file edit that arrived while async plugin startup ran
-              if (settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function') {
-                const postSnap = settingsBridge.readSnapshotForPlugin(addon.pluginId, settingsSpec);
-                if (
-                  postSnap &&
-                  settingsDeliveryKey(postSnap) !== settingsDeliveryKey(initialSettingsSnapshot)
-                ) {
-                  await execInWorld(
-                    contents,
-                    `globalThis.__addonHostKernel && globalThis.__addonHostKernel.pushPluginSettings(${JSON.stringify(addon.pluginId)}, ${serializeSafeInlineJson(postSnap)}, ${JSON.stringify(hostToken)})`,
-                    `settings-catchup:${addon.pluginId}`
-                  );
-                  setDeliveredSettingsKey(wcId, addon.pluginId, postSnap);
-                }
+  function bindPreExecCapabilities(maps, pluginId, spec) {
+    maps.pluginStorageMap.set(pluginId, { pluginId, maxBytes: spec.storageMaxBytes });
+    if (spec.hasConfigBridge) {
+      // Bind before Phase 2 execution so verified trusted plugins can call readConfigScope during async startup.
+      maps.trustedConfigMap.set(pluginId, { pluginId, scopes: spec.configScopes });
+    }
+    if (spec.secretsSpec) {
+      maps.trustedSecretsMap.set(pluginId, {
+        pluginId,
+        maxKeys: spec.secretsSpec.maxKeys,
+        maxBytes: spec.secretsSpec.maxBytes,
+        allowRead: spec.secretsSpec.allowRead === true,
+      });
+    }
+    if (spec.netBinding) {
+      maps.pluginNetMap.set(pluginId, spec.netBinding);
+    }
+  }
+
+  async function finalizeAddonSettingsBinding(contents, wcId, pluginId, spec, hostToken, trustedSettingsMap) {
+    if (!spec.hasSettingsBridge || !spec.settingsSpec) return;
+    trustedSettingsMap.set(pluginId, {
+      pluginId,
+      fileName: spec.settingsSpec.fileName,
+      maxBytes: spec.settingsSpec.maxBytes,
+      rejectSecrets: spec.settingsSpec.rejectSecrets !== false,
+    });
+    setDeliveredSettingsKey(wcId, pluginId, spec.initialSettingsSnapshot);
+    if (!settingsBridge || typeof settingsBridge.readSnapshotForPlugin !== 'function') return;
+    const postSnap = settingsBridge.readSnapshotForPlugin(pluginId, spec.settingsSpec);
+    if (postSnap && settingsDeliveryKey(postSnap) !== settingsDeliveryKey(spec.initialSettingsSnapshot)) {
+      await execInWorld(
+        contents,
+        `globalThis.__addonHostKernel && globalThis.__addonHostKernel.pushPluginSettings(${JSON.stringify(pluginId)}, ${serializeSafeInlineJson(postSnap)}, ${JSON.stringify(hostToken)})`,
+        `settings-catchup:${pluginId}`
+      );
+      setDeliveredSettingsKey(wcId, pluginId, postSnap);
+    }
+  }
+
+  async function disposeInactivePlugins(contents, wcId, injectedSet, activeIds, hostToken, isStillCurrent, clearPluginBindings) {
+    for (const oldId of Array.from(injectedSet)) {
+      if (!isStillCurrent()) return false;
+      if (activeIds.has(oldId)) continue;
+      try {
+        await execInWorld(
+          contents,
+          `globalThis.__addonHostKernel && globalThis.__addonHostKernel.disposePlugin(${JSON.stringify(oldId)}, ${JSON.stringify(hostToken)})`,
+          `dispose:${oldId}`
+        );
+        injectedSet.delete(oldId);
+        clearPluginBindings(oldId);
+        setWindowLifecycleState(wcId, oldId, LIFECYCLE_STATES.DISPOSED);
+      } catch (err) {
+        if (!isStillCurrent()) return false;
+        recordRendererError(oldId, err && err.message ? err.message : String(err));
+      }
+    }
+    return true;
+  }
+
+  async function clearStagedHandleOnAbort(contents, pluginId, stageRes, hostToken) {
+    if (!stageRes || !stageRes.ok || !stageRes.runNonce) return;
+    try {
+      await execInWorld(
+        contents,
+        `globalThis.__addonHostKernel && globalThis.__addonHostKernel.clearStagedHandle(${JSON.stringify(stageRes.runNonce)}, ${JSON.stringify(hostToken)})`,
+        `clear-staged-abort:${pluginId}`
+      );
+    } catch (_c) {}
+  }
+
+  function markAddonStageFailed(wcId, pluginId, injectedSet, reason) {
+    injectedSet.add(pluginId);
+    setWindowLifecycleState(wcId, pluginId, LIFECYCLE_STATES.FAILED);
+    recordRendererError(pluginId, reason);
+  }
+
+  async function stagePluginInWorld(contents, wcId, addon, spec, hostToken, injectedSet, isStillCurrent) {
+    let stageRes;
+    try {
+      stageRes = await execInWorld(
+        contents,
+        `(() => {
+              if (!globalThis.__addonHostKernel) {
+                return Object.defineProperty({ ok: false, reason: 'NO_KERNEL' }, 'then', { value: undefined, configurable: true, writable: true });
               }
-            }
-            setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.ACTIVE);
-          } else {
-            injectedSet.add(addon.pluginId);
-            clearPluginBindings(addon.pluginId);
-            setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-            recordRendererError(addon.pluginId, (execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
-            try {
-              await execInWorld(
-                contents,
-                `globalThis.__addonHostKernel && (globalThis.__addonHostKernel.clearStagedHandle(${JSON.stringify(runNonce)}, ${JSON.stringify(hostToken)}), globalThis.__addonHostKernel.disposePlugin(${JSON.stringify(addon.pluginId)}, ${JSON.stringify(hostToken)}))`,
-                `dispose-after-fail:${addon.pluginId}`
-              );
-            } catch (_disposeErr) {}
-          }
-        } catch (err) {
-          clearPluginBindings(addon.pluginId);
-          if (!isStillCurrent()) return;
-          injectedSet.add(addon.pluginId);
-          setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-          recordRendererError(addon.pluginId, err && err.message ? err.message : String(err));
-          try {
-            await execInWorld(
-              contents,
-              `globalThis.__addonHostKernel && (globalThis.__addonHostKernel.clearStagedHandle(${JSON.stringify(runNonce)}, ${JSON.stringify(hostToken)}), globalThis.__addonHostKernel.disposePlugin(${JSON.stringify(addon.pluginId)}, ${JSON.stringify(hostToken)}))`,
-              `dispose-after-err:${addon.pluginId}`
-            );
-          } catch (_disposeErr) {}
-        }
+              return globalThis.__addonHostKernel.stagePluginHandle(${serializeSafeInlineJson(spec.pluginMeta)}, ${JSON.stringify(hostToken)}, ${serializeSafeInlineJson(spec.initialSettingsSnapshot)}, ${serializeSafeInlineJson(spec.initialStorageSnapshot)});
+            })()`,
+        `stage:${addon.pluginId}`
+      );
+    } catch (stageErr) {
+      if (!isStillCurrent()) return { aborted: true };
+      markAddonStageFailed(wcId, addon.pluginId, injectedSet, stageErr && stageErr.message ? stageErr.message : String(stageErr));
+      return { aborted: false, runNonce: null };
+    }
+    if (!isStillCurrent()) {
+      await clearStagedHandleOnAbort(contents, addon.pluginId, stageRes, hostToken);
+      return { aborted: true };
+    }
+    if (!stageRes || !stageRes.ok || typeof stageRes.runNonce !== 'string') {
+      markAddonStageFailed(wcId, addon.pluginId, injectedSet, (stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED');
+      return { aborted: false, runNonce: null };
+    }
+    return { aborted: false, runNonce: stageRes.runNonce };
+  }
+
+  async function executeStagedPluginInWorld(contents, wcId, addon, spec, runNonce, verifiedSource, hostToken, injectedSet, maps, isStillCurrent) {
+    const runCode = buildPluginPhase2Code(verifiedSource, runNonce);
+    bindPreExecCapabilities(maps, addon.pluginId, spec);
+    try {
+      const execRes = await execInWorld(contents, runCode, `plugin:${addon.pluginId}`);
+      if (!isStillCurrent()) {
+        maps.clearPluginBindings(addon.pluginId);
+        return false;
+      }
+      injectedSet.add(addon.pluginId);
+      if (execRes && execRes.ok) {
+        await finalizeAddonSettingsBinding(contents, wcId, addon.pluginId, spec, hostToken, maps.trustedSettingsMap);
+        setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.ACTIVE);
+        return true;
+      }
+      maps.clearPluginBindings(addon.pluginId);
+      setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
+      recordRendererError(addon.pluginId, (execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
+      await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-fail');
+    } catch (err) {
+      maps.clearPluginBindings(addon.pluginId);
+      if (!isStillCurrent()) return false;
+      markAddonStageFailed(wcId, addon.pluginId, injectedSet, err && err.message ? err.message : String(err));
+      await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-err');
+    }
+    return true;
+  }
+
+  async function injectSingleAddon(contents, wcId, addon, policy, hostToken, injectedSet, maps, isStillCurrent) {
+    const scriptPath = addon.resolvedEntries.rendererScript;
+    if (!scriptPath) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_SCRIPT_MISSING', addon.pluginId);
+      return true;
+    }
+    const verified = readVerifiedRendererScript(scriptPath, addon.manifest, policy, { strictTrustPolicy });
+    if (!verified.ok) {
+      setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
+      const isMissing =
+        verified.reason === 'ERR_RENDERER_SCRIPT_READ_FAILED' && verified.error === BOUNDED_READ_FAILURE_KINDS.ENOENT;
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        isMissing ? 'RENDERER_SCRIPT_MISSING' : 'RENDERER_TRUST_REJECTED',
+        isMissing ? addon.pluginId : `${addon.pluginId}: ${verified.reason}`
+      );
+      return true;
+    }
+    const spec = buildAddonInjectionSpec(addon, verified);
+    const staged = await stagePluginInWorld(contents, wcId, addon, spec, hostToken, injectedSet, isStillCurrent);
+    if (staged.aborted) return false;
+    if (!staged.runNonce) return true;
+    return executeStagedPluginInWorld(contents, wcId, addon, spec, staged.runNonce, verified.source, hostToken, injectedSet, maps, isStillCurrent);
+  }
+
+  function createDocumentCurrencyChecker(contents, wcId, expectedGenId, startNavSeq) {
+    return () => {
+      if ((navAttemptSeqByWcId.get(wcId) || 0) !== startNavSeq) return false;
+      const latest = originResolver.getState(wcId);
+      if (!latest || latest.docGenId !== expectedGenId) return false;
+      const curUrl = typeof contents.getURL === 'function' ? contents.getURL() : latest.pinnedUrl;
+      return originResolver.isAllowedUrl(curUrl);
+    };
+  }
+
+  async function reconcilePluginsInDocument(contents, expectedGenId, expectedNavSeq) {
+    const wcId = contents.id;
+    const startNavSeq = expectedNavSeq !== undefined ? expectedNavSeq : navAttemptSeqByWcId.get(wcId) || 0;
+    const isStillCurrent = createDocumentCurrencyChecker(contents, wcId, expectedGenId, startNavSeq);
+    if (!isStillCurrent()) return;
+
+    const plan = planProvider();
+    const policy = policyProvider();
+    const activeRendererAddons = (plan.active || []).filter((a) => Boolean(a?.resolvedEntries?.rendererScript));
+    const activeIds = new Set(activeRendererAddons.map((a) => a.pluginId));
+    const injectedSet = injectedPluginsByWcId.get(wcId) || new Set();
+    const maps = ensureWcBindingMaps(wcId);
+    const hostToken = hostTokensByWcId.get(wcId) || null;
+
+    try {
+      const keepGoing = await disposeInactivePlugins(
+        contents,
+        wcId,
+        injectedSet,
+        activeIds,
+        hostToken,
+        isStillCurrent,
+        maps.clearPluginBindings
+      );
+      if (!keepGoing) return;
+
+      for (const addon of activeRendererAddons) {
+        if (!isStillCurrent()) return;
+        if (injectedSet.has(addon.pluginId)) continue;
+        const ok = await injectSingleAddon(contents, wcId, addon, policy, hostToken, injectedSet, maps, isStillCurrent);
+        if (!ok) return;
       }
 
       injectedPluginsByWcId.set(wcId, injectedSet);

@@ -24,7 +24,7 @@ const {
   sanitizeError,
   isStrictDiagnosticCode,
 } = require('../../src/core/diagnostic-normalizer');
-const { redactSecretString } = require('../../src/core/secrets-policy');
+const { redactSensitiveText } = require('../../src/core/text-redactor');
 const { safeJsonStringify } = require('../../src/core/primordial-json');
 const { parseSafeJson, hasDangerousProtoKey } = require('../../src/runtime/shared/safe-json');
 const { validateServiceName, sanitizeBusPayload } = require('../../src/core/service-bus-policy');
@@ -443,11 +443,12 @@ test('TC-V501-02: diagnostic-normalizer enforces closed allowlist, unbounded sec
   // Unbounded 4KB JWT and 220-char sk-proj- token must be completely redacted with zero tail leak
   const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(2048)}.${'b'.repeat(2048)}`;
   const longOpenAiKey = `sk-proj-${'Z'.repeat(220)}`;
-  const redacted = typeof redactSecretString === 'function'
-    ? redactSecretString(`jwt=${longJwt} key=${longOpenAiKey} tail=ok`)
-    : sanitizeError(new Error(`jwt=${longJwt} key=${longOpenAiKey} tail=ok`)).safeSummary;
+  const redacted = redactSensitiveText(`jwt=${longJwt} key=${longOpenAiKey} tail=ok`);
   assert.equal(redacted.includes('aaaaaaa'), false, '4KB JWT payload must not leak tail');
+  assert.equal(redacted.includes('bbbbbbb'), false, '4KB JWT signature must not leak tail');
   assert.equal(redacted.includes('ZZZZZZZ'), false, '220-char sk-proj- token must not leak tail');
+  assert.equal(redacted.includes('[REDACTED]'), true, 'secret values must be replaced with [REDACTED]');
+  assert.equal(redacted.includes('tail=ok'), true, 'non-sensitive trailing text must be preserved');
   const sanLong = sanitizeError(new Error(`jwt=${longJwt} key=${longOpenAiKey}`));
   assert.equal(sanLong.safeSummary.includes('aaaaaaa'), false);
   assert.equal(sanLong.safeSummary.includes('ZZZZZZZ'), false);

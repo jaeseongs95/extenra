@@ -1045,272 +1045,336 @@ function createHostAdminService({
     ? profile.remoteSupportedCapabilities
     : [CAPABILITIES.RENDERER];
 
+  function verifyTrustedAddonPinning(rendererScript, activeManifest, policy, approvedEntry, hasMainHookEntry, liveMainHookBundleSha256) {
+    let trustApproved;
+    let trustRejectReason = null;
+    let liveRendererSha256 = null;
+    if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
+      const verified = readVerifiedRendererScript(rendererScript, activeManifest, policy, { strictTrustPolicy });
+      trustApproved = verified.ok;
+      liveRendererSha256 = typeof verified.sha256 === 'string' ? verified.sha256 : null;
+      if (!verified.ok) trustRejectReason = verified.reason;
+    } else {
+      trustApproved = Boolean(approvedEntry);
+      if (!trustApproved) trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
+    }
+    if (trustApproved && hasMainHookEntry) {
+      if (!liveMainHookBundleSha256) {
+        trustApproved = false;
+        trustRejectReason = 'ERR_MAIN_HOOK_SNAPSHOT_FAILED';
+      } else if (!approvedEntry || approvedEntry.mainHookBundleSha256 !== liveMainHookBundleSha256) {
+        trustApproved = false;
+        trustRejectReason = 'ERR_TRUST_MAIN_HOOK_SHA_MISMATCH';
+      }
+    }
+    return { trustApproved, trustRejectReason, liveRendererSha256 };
+  }
+
+  function snapshotLiveMainHookSha(hasMainHookEntry, safePluginRoot) {
+    if (!hasMainHookEntry || !safePluginRoot) return null;
+    try {
+      return snapshotPluginBundleInMemory(safePluginRoot).bundleSha256;
+    } catch (_mhErr) {
+      return null;
+    }
+  }
+
+  function evaluateAddonTrustAndHashes(pluginId, activeManifest, trustLevel, policy, candidateAddon) {
+    const approvedEntry = getOwnPlainObject(policy?.approved, pluginId);
+    const hasMainHookEntry = Boolean(activeManifest.entry?.mainHookScript);
+    const pluginDirInfo = inspectContainedPluginDir(pluginsRootDir, pluginId);
+    const safePluginRoot = pluginDirInfo.ok ? pluginDirInfo.dir : null;
+    const liveMainHookBundleSha256 = snapshotLiveMainHookSha(hasMainHookEntry, safePluginRoot);
+    const fallbackRendererScript =
+      safePluginRoot && activeManifest.entry?.rendererScript
+        ? resolveContainedChildFile(safePluginRoot, String(activeManifest.entry.rendererScript).replace(/^\.\//, ''))
+        : null;
+    const rendererScript = candidateAddon?.resolvedEntries?.rendererScript || fallbackRendererScript;
+
+    if (trustLevel === TRUST_LEVELS.TRUSTED) {
+      const trusted = verifyTrustedAddonPinning(
+        rendererScript,
+        activeManifest,
+        policy,
+        approvedEntry,
+        hasMainHookEntry,
+        liveMainHookBundleSha256
+      );
+      return { approvedEntry, hasMainHookEntry, liveMainHookBundleSha256, ...trusted };
+    }
+    let liveRendererSha256 = null;
+    if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
+      const rendererRead = readFileBoundedNoFollowSync(rendererScript, { maxBytes: 8 * 1024 * 1024 });
+      liveRendererSha256 = rendererRead.ok && rendererRead.buffer ? sha256Hex(rendererRead.buffer) : null;
+    }
+    return {
+      approvedEntry,
+      hasMainHookEntry,
+      trustApproved: null,
+      trustRejectReason: null,
+      liveRendererSha256,
+      liveMainHookBundleSha256,
+    };
+  }
+
+  function deriveDesktopAddonStatus(desktopDisabled, desktopRejected, trustLevel, trustApproved, trustRejectReason, liveState, desktopActive) {
+    if (desktopDisabled) {
+      return { desktopStatus: DESKTOP_ADDON_STATUSES.DISABLED, desktopReason: desktopDisabled.reason || 'DISABLED_IN_CONFIG' };
+    }
+    if (desktopRejected) {
+      return { desktopStatus: DESKTOP_ADDON_STATUSES.REJECTED, desktopReason: desktopRejected.reason || 'ERR_REJECTED' };
+    }
+    if (trustLevel === TRUST_LEVELS.TRUSTED && trustApproved === false) {
+      return { desktopStatus: DESKTOP_ADDON_STATUSES.REJECTED, desktopReason: trustRejectReason || 'ERR_TRUST_POLICY_NOT_APPROVED' };
+    }
+    if (liveState === LIFECYCLE_STATES.FAILED) {
+      return { desktopStatus: DESKTOP_ADDON_STATUSES.FAILED, desktopReason: null };
+    }
+    if (liveState === LIFECYCLE_STATES.ACTIVE || desktopActive) {
+      return { desktopStatus: DESKTOP_ADDON_STATUSES.ACTIVE, desktopReason: null };
+    }
+    return { desktopStatus: DESKTOP_ADDON_STATUSES.PENDING, desktopReason: null };
+  }
+
+  function deriveRemoteAddonEligibility(pluginId, activeManifest, trustLevel, trustApproved, trustRejectReason, remoteMaps) {
+    if (!effectiveRemoteProfileId) return { remoteEligible: false, remoteBlockedReason: 'ERR_REMOTE_PROFILE_UNCONFIGURED' };
+    if (remoteMaps.disabledById.has(pluginId)) {
+      return { remoteEligible: false, remoteBlockedReason: remoteMaps.disabledById.get(pluginId).reason || 'DISABLED_IN_CONFIG' };
+    }
+    if (remoteMaps.rejectedById.has(pluginId)) {
+      return { remoteEligible: false, remoteBlockedReason: remoteMaps.rejectedById.get(pluginId).reason || 'ERR_INCOMPATIBLE_HOST_PROFILE' };
+    }
+    if (!remoteMaps.activeById.has(pluginId)) {
+      return { remoteEligible: false, remoteBlockedReason: 'ERR_UNSUPPORTED_HOST_CAPABILITY' };
+    }
+    if (isOfflineConfigBridgeManifest(activeManifest, effectiveRemoteProfileId)) {
+      return { remoteEligible: false, remoteBlockedReason: 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE' };
+    }
+    if (trustLevel === TRUST_LEVELS.TRUSTED && trustApproved === false) {
+      return { remoteEligible: false, remoteBlockedReason: trustRejectReason || 'ERR_TRUST_POLICY_NOT_APPROVED' };
+    }
+    return { remoteEligible: true, remoteBlockedReason: null };
+  }
+
+  function resolveAddonUpdateView(pluginId, activeManifest, version, cachedPluginsMap, pluginSourcesMap) {
+    const boundSource = getOwnPlainObject(pluginSourcesMap, pluginId);
+    const manifestGithub = typeof activeManifest.update?.github === 'string' ? activeManifest.update.github : null;
+    const hasBoundSlug = typeof boundSource?.owner === 'string' && typeof boundSource?.repo === 'string';
+    const updateSource = hasBoundSlug ? `${boundSource.owner}/${boundSource.repo}` : manifestGithub;
+    const cached = getOwnPlainObject(cachedPluginsMap, pluginId);
+    let updateBoundBy = null;
+    if (boundSource) updateBoundBy = boundSource.boundBy || UPDATE_BIND_SOURCES.INSTALLED;
+    else if (manifestGithub) updateBoundBy = UPDATE_BIND_SOURCES.MANIFEST;
+    return {
+      updateSource,
+      updateBoundBy,
+      updateAvailable: Boolean(cached?.updateAvailable),
+      latestVersion: cached?.latestVersion || version,
+      latestReleaseTag: cached?.releaseTag || null,
+      latestReleaseUrl: cached?.releaseUrl || null,
+      updateTrustedSource: cached ? Boolean(cached.trustedSource) : Boolean(updateSource),
+      updateReason: cached?.reason || null,
+    };
+  }
+
+  function extractBasicAddonFields(entry, desktopActive) {
+    const manifest = entry?.manifest && typeof entry.manifest === 'object' ? entry.manifest : null;
+    const pluginId =
+      typeof manifest?.pluginId === 'string' && manifest.pluginId.trim()
+        ? manifest.pluginId.trim()
+        : path.basename(String(entry?.source || 'unknown'), '.json');
+    const activeManifest = desktopActive?.manifest || manifest || {};
+    const displayName =
+      typeof activeManifest.displayName === 'string' && activeManifest.displayName.trim()
+        ? activeManifest.displayName.trim()
+        : pluginId;
+    const version = typeof activeManifest.version === 'string' ? activeManifest.version : '0.0.0';
+    const loadOrder = Number.isFinite(Number(activeManifest.loadOrder)) ? Number(activeManifest.loadOrder) : 100;
+    const trustLevel = activeManifest.trustLevel === TRUST_LEVELS.TRUSTED ? TRUST_LEVELS.TRUSTED : TRUST_LEVELS.RESTRICTED;
+    const capabilities = Array.isArray(activeManifest.capabilities) ? activeManifest.capabilities.slice() : [CAPABILITIES.RENDERER];
+    return { pluginId, activeManifest, displayName, version, loadOrder, trustLevel, capabilities };
+  }
+
+  function buildAddonStateItem(entry, stateCtx) {
+    const rawId =
+      typeof entry?.manifest?.pluginId === 'string' && entry.manifest.pluginId.trim()
+        ? entry.manifest.pluginId.trim()
+        : path.basename(String(entry?.source || 'unknown'), '.json');
+    if (stateCtx.seenIds.has(rawId)) return null;
+    stateCtx.seenIds.add(rawId);
+
+    const desktopActive = stateCtx.desktopMaps.activeById.get(rawId) || null;
+    const base = extractBasicAddonFields(entry, desktopActive);
+    const privReqs = getPrivilegedRequirements(base.activeManifest);
+    const candidateAddon = desktopActive || stateCtx.remoteMaps.activeById.get(base.pluginId) || null;
+    const trustInfo = evaluateAddonTrustAndHashes(base.pluginId, base.activeManifest, base.trustLevel, stateCtx.policy, candidateAddon);
+    const liveState = getOwnString(stateCtx.lifecycleMap, base.pluginId);
+    const { desktopStatus, desktopReason } = deriveDesktopAddonStatus(
+      stateCtx.desktopMaps.disabledById.get(base.pluginId) || null,
+      stateCtx.desktopMaps.rejectedById.get(base.pluginId) || null,
+      base.trustLevel,
+      trustInfo.trustApproved,
+      trustInfo.trustRejectReason,
+      liveState,
+      desktopActive
+    );
+    const { remoteEligible, remoteBlockedReason } = deriveRemoteAddonEligibility(
+      base.pluginId,
+      base.activeManifest,
+      base.trustLevel,
+      trustInfo.trustApproved,
+      trustInfo.trustRejectReason,
+      stateCtx.remoteMaps
+    );
+    const remoteEnabled = remoteEligible && isAddonEnabledInRemotePreferences(stateCtx.remotePrefs, base.pluginId);
+    if (remoteEnabled) {
+      stateCtx.liveRemoteSnapshotById.set(base.pluginId, { version: base.version, rendererSha256: trustInfo.liveRendererSha256 });
+    }
+    const updateView = resolveAddonUpdateView(
+      base.pluginId,
+      base.activeManifest,
+      base.version,
+      stateCtx.cachedPluginsMap,
+      stateCtx.pluginSourcesMap
+    );
+
+    return {
+      pluginId: base.pluginId,
+      displayName: base.displayName,
+      version: base.version,
+      loadOrder: base.loadOrder,
+      trustLevel: base.trustLevel,
+      trustApproved: trustInfo.trustApproved,
+      trustRejectReason: trustInfo.trustRejectReason,
+      liveRendererSha256: trustInfo.liveRendererSha256,
+      approvedRendererSha256: trustInfo.approvedEntry?.rendererSha256 || null,
+      liveMainHookBundleSha256: trustInfo.liveMainHookBundleSha256,
+      approvedMainHookBundleSha256: trustInfo.approvedEntry?.mainHookBundleSha256 || null,
+      approvedVersion: trustInfo.approvedEntry?.version || null,
+      hasMainHook: trustInfo.hasMainHookEntry,
+      capabilities: base.capabilities,
+      hasSettingsBridge: privReqs.hasSettingsBridge,
+      hasConfigBridge: privReqs.hasConfigBridge,
+      desktopStatus,
+      desktopLifecycleState: liveState,
+      desktopReason,
+      remoteEligible,
+      remoteEnabled,
+      remoteToggleable: remoteEligible,
+      remoteBlockedReason,
+      ...updateView,
+    };
+  }
+
+  function computeStaleRemotePluginIds(remoteBundle, remoteEnabledIds, liveRemoteSnapshotById) {
+    const stalePluginIds = [];
+    if (!remoteBundle.built) return stalePluginIds;
+    const packedMap = remoteBundle.packedAddonsById || {};
+    for (const id of remoteEnabledIds) {
+      const packed = getOwnPlainObject(packedMap, id);
+      const live = liveRemoteSnapshotById.get(id);
+      if (!packed || !live) continue;
+      const shaChanged = Boolean(packed.rendererSha256 && live.rendererSha256 && packed.rendererSha256 !== live.rendererSha256);
+      const versionChanged = Boolean(packed.version && live.version && packed.version !== live.version);
+      if (shaChanged || versionChanged) stalePluginIds.push(id);
+    }
+    return stalePluginIds;
+  }
+
+  function indexPlanByPluginId(plan) {
+    return {
+      activeById: new Map((plan.active || []).map((a) => [a.pluginId, a])),
+      disabledById: new Map((plan.disabled || []).map((d) => [d.pluginId, d])),
+      rejectedById: new Map((plan.rejected || []).map((r) => [r.pluginId, r])),
+    };
+  }
+
+  function buildRemoteBundleStatusView(remoteEnabledIds, liveRemoteSnapshotById) {
+    const remoteBundle = readRemoteBundleStatus(effectiveRemoteDistDir);
+    const stalePluginIds = computeStaleRemotePluginIds(remoteBundle, remoteEnabledIds, liveRemoteSnapshotById);
+    const needsRebuild =
+      !remoteBundle.built ||
+      !remoteBundle.hasUserscript ||
+      !sameStringArray(remoteBundle.packedPluginIds, remoteEnabledIds) ||
+      stalePluginIds.length > 0;
+    const cmdOpts = {
+      remoteDistDir: effectiveRemoteDistDir,
+      cliCommandName,
+      cliEntryPath,
+      hostCliMetaPath: effectiveHostCliMetaPath,
+      pathEnv,
+      pathExtEnv,
+      platform,
+    };
+    const resolvedBuildCmd = resolveBuildRemoteCommand(cmdOpts);
+    const resolvedServeCmd = resolveServeRemoteCommand(cmdOpts);
+    const canRebuildInApp = Boolean(
+      typeof runBuildRemote === 'function' ||
+        resolvedBuildCmd.cliEntryPath ||
+        (resolvedBuildCmd.source === 'path' && resolvedBuildCmd.runnable)
+    );
+    return {
+      ...remoteBundle,
+      needsRebuild,
+      expectedPluginIds: remoteEnabledIds,
+      stalePluginIds,
+      canRebuildInApp,
+      cliMetaError: resolvedBuildCmd.cliMetaError || null,
+      buildCommand: resolvedBuildCmd.command,
+      buildCommandSource: resolvedBuildCmd.source,
+      buildCommandRunnable: resolvedBuildCmd.runnable,
+      serveCommand: resolvedServeCmd.command,
+      serveCommandSource: resolvedServeCmd.source,
+      serveCommandRunnable: resolvedServeCmd.runnable,
+    };
+  }
+
+  function planRemoteAddonsIfConfigured(rawEntries) {
+    if (!effectiveRemoteProfileId) return { active: [], disabled: [], rejected: [] };
+    return planAddonExecution(rawEntries, {
+      pluginsRootDir,
+      checkFilesExist: true,
+      hostProfileId: effectiveRemoteProfileId,
+      hostSurface: HOST_SURFACES.REMOTE_WEB,
+      compatibleHostProfiles: profile.id ? [profile.id] : null,
+      supportedCapabilities: effectiveRemoteCapabilities,
+      forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : null,
+      hostVersion,
+      fsPort,
+      isEnabled: isEnabledInDesktopConfig,
+    });
+  }
+
   function getState() {
     const rawEntries = loadRawManifests(addonsDir);
     const desktopPlan = planDesktopAddons();
     const policy = readCurrentPolicy();
     const lifecycleMap = getLifecycleStates() || {};
     const remotePrefs = readRemotePreferencesFile(effectiveRemotePrefsPath);
-
-    // Evaluate Remote Web compatibility using the exact same core planner
-    let remotePlan = { active: [], disabled: [], rejected: [] };
-    if (effectiveRemoteProfileId) {
-      remotePlan = planAddonExecution(rawEntries, {
-        pluginsRootDir,
-        checkFilesExist: true,
-        hostProfileId: effectiveRemoteProfileId,
-        hostSurface: HOST_SURFACES.REMOTE_WEB,
-        compatibleHostProfiles: profile.id ? [profile.id] : null,
-        supportedCapabilities: effectiveRemoteCapabilities,
-        forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : null,
-        hostVersion,
-        fsPort,
-        isEnabled: isEnabledInDesktopConfig,
-      });
-    }
-
-    const desktopActiveById = new Map((desktopPlan.active || []).map((a) => [a.pluginId, a]));
-    const desktopDisabledById = new Map((desktopPlan.disabled || []).map((d) => [d.pluginId, d]));
-    const desktopRejectedById = new Map((desktopPlan.rejected || []).map((r) => [r.pluginId, r]));
-
-    const remoteActiveById = new Map((remotePlan.active || []).map((a) => [a.pluginId, a]));
-    const remoteDisabledById = new Map((remotePlan.disabled || []).map((d) => [d.pluginId, d]));
-    const remoteRejectedById = new Map((remotePlan.rejected || []).map((r) => [r.pluginId, r]));
-
-    const seenIds = new Set();
-    const addons = [];
-    const liveRemoteSnapshotById = new Map();
+    const remotePlan = planRemoteAddonsIfConfigured(rawEntries);
     const updatesState = activeUpdateManager.getCachedState();
-    const cachedPluginsMap = updatesState && updatesState.plugins ? updatesState.plugins : {};
-    const pluginSourcesMap = updatesState && updatesState.pluginSources ? updatesState.pluginSources : {};
+    const stateCtx = {
+      seenIds: new Set(),
+      desktopMaps: indexPlanByPluginId(desktopPlan),
+      remoteMaps: indexPlanByPluginId(remotePlan),
+      policy,
+      lifecycleMap,
+      remotePrefs,
+      liveRemoteSnapshotById: new Map(),
+      cachedPluginsMap: updatesState?.plugins || {},
+      pluginSourcesMap: updatesState?.pluginSources || {},
+    };
 
+    const addons = [];
     for (const entry of rawEntries) {
-      const manifest = entry && entry.manifest && typeof entry.manifest === 'object' ? entry.manifest : null;
-      const pluginId =
-        manifest && typeof manifest.pluginId === 'string' && manifest.pluginId.trim()
-          ? manifest.pluginId.trim()
-          : path.basename(String((entry && entry.source) || 'unknown'), '.json');
-      if (seenIds.has(pluginId)) continue;
-      seenIds.add(pluginId);
-
-      const desktopActive = desktopActiveById.get(pluginId) || null;
-      const desktopDisabled = desktopDisabledById.get(pluginId) || null;
-      const desktopRejected = desktopRejectedById.get(pluginId) || null;
-
-      const activeManifest = (desktopActive && desktopActive.manifest) || manifest || {};
-      const privReqs = getPrivilegedRequirements(activeManifest);
-      const displayName =
-        typeof activeManifest.displayName === 'string' && activeManifest.displayName.trim()
-          ? activeManifest.displayName.trim()
-          : pluginId;
-      const version = typeof activeManifest.version === 'string' ? activeManifest.version : '0.0.0';
-      const loadOrder = Number.isFinite(Number(activeManifest.loadOrder)) ? Number(activeManifest.loadOrder) : 100;
-      const trustLevel = activeManifest.trustLevel === TRUST_LEVELS.TRUSTED ? TRUST_LEVELS.TRUSTED : TRUST_LEVELS.RESTRICTED;
-      const capabilities = Array.isArray(activeManifest.capabilities) ? activeManifest.capabilities.slice() : [CAPABILITIES.RENDERER];
-      const hasSettingsBridge = privReqs.hasSettingsBridge;
-      const hasConfigBridge = privReqs.hasConfigBridge;
-
-      const approvedEntry = getOwnPlainObject(policy && policy.approved, pluginId);
-      let trustApproved = null;
-      let trustRejectReason = null;
-      let liveRendererSha256 = null;
-      let liveMainHookBundleSha256 = null;
-      const hasMainHookEntry = Boolean(activeManifest.entry && activeManifest.entry.mainHookScript);
-      const pluginDirInfo = inspectContainedPluginDir(pluginsRootDir, pluginId);
-      const safePluginRoot = pluginDirInfo.ok ? pluginDirInfo.dir : null;
-      if (hasMainHookEntry && safePluginRoot) {
-        try {
-          liveMainHookBundleSha256 = snapshotPluginBundleInMemory(safePluginRoot).bundleSha256;
-        } catch (_mhErr) {
-          liveMainHookBundleSha256 = null;
-        }
-      }
-      const candidateAddon = desktopActive || remoteActiveById.get(pluginId) || null;
-      const fallbackRendererScript =
-        safePluginRoot && activeManifest && activeManifest.entry && activeManifest.entry.rendererScript
-          ? resolveContainedChildFile(safePluginRoot, String(activeManifest.entry.rendererScript).replace(/^\.\//, ''))
-          : null;
-      const rendererScript =
-        (candidateAddon && candidateAddon.resolvedEntries ? candidateAddon.resolvedEntries.rendererScript : null) ||
-        fallbackRendererScript;
-      if (trustLevel === TRUST_LEVELS.TRUSTED) {
-        if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
-          const verified = readVerifiedRendererScript(rendererScript, activeManifest, policy, {
-            strictTrustPolicy,
-          });
-          trustApproved = verified.ok;
-          liveRendererSha256 = typeof verified.sha256 === 'string' ? verified.sha256 : null;
-          if (!verified.ok) trustRejectReason = verified.reason;
-        } else {
-          trustApproved = Boolean(approvedEntry);
-          if (!trustApproved) trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
-        }
-        if (trustApproved && hasMainHookEntry) {
-          if (!liveMainHookBundleSha256) {
-            trustApproved = false;
-            trustRejectReason = 'ERR_MAIN_HOOK_SNAPSHOT_FAILED';
-          } else if (!approvedEntry || approvedEntry.mainHookBundleSha256 !== liveMainHookBundleSha256) {
-            trustApproved = false;
-            trustRejectReason = 'ERR_TRUST_MAIN_HOOK_SHA_MISMATCH';
-          }
-        }
-      } else if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
-        const rendererRead = readFileBoundedNoFollowSync(rendererScript, { maxBytes: 8 * 1024 * 1024 });
-        liveRendererSha256 = rendererRead.ok && rendererRead.buffer ? sha256Hex(rendererRead.buffer) : null;
-      }
-
-      const liveState = getOwnString(lifecycleMap, pluginId);
-      let desktopStatus = DESKTOP_ADDON_STATUSES.PENDING;
-      let desktopReason = null;
-      if (desktopDisabled) {
-        desktopStatus = DESKTOP_ADDON_STATUSES.DISABLED;
-        desktopReason = desktopDisabled.reason || 'DISABLED_IN_CONFIG';
-      } else if (desktopRejected) {
-        desktopStatus = DESKTOP_ADDON_STATUSES.REJECTED;
-        desktopReason = desktopRejected.reason || 'ERR_REJECTED';
-      } else if (trustLevel === TRUST_LEVELS.TRUSTED && trustApproved === false) {
-        desktopStatus = DESKTOP_ADDON_STATUSES.REJECTED;
-        desktopReason = trustRejectReason || 'ERR_TRUST_POLICY_NOT_APPROVED';
-      } else if (liveState === LIFECYCLE_STATES.FAILED) {
-        desktopStatus = DESKTOP_ADDON_STATUSES.FAILED;
-      } else if (liveState === LIFECYCLE_STATES.ACTIVE || desktopActive) {
-        desktopStatus = DESKTOP_ADDON_STATUSES.ACTIVE;
-      }
-
-      // Remote Web eligibility & user visibility preference
-      let remoteEligible = false;
-      let remoteBlockedReason = null;
-      if (!effectiveRemoteProfileId) {
-        remoteBlockedReason = 'ERR_REMOTE_PROFILE_UNCONFIGURED';
-      } else if (remoteDisabledById.has(pluginId)) {
-        remoteBlockedReason = remoteDisabledById.get(pluginId).reason || 'DISABLED_IN_CONFIG';
-      } else if (remoteRejectedById.has(pluginId)) {
-        remoteBlockedReason = remoteRejectedById.get(pluginId).reason || 'ERR_INCOMPATIBLE_HOST_PROFILE';
-      } else if (!remoteActiveById.has(pluginId)) {
-        remoteBlockedReason = 'ERR_UNSUPPORTED_HOST_CAPABILITY';
-      } else if (isOfflineConfigBridgeManifest(activeManifest, effectiveRemoteProfileId)) {
-        remoteBlockedReason = 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE';
-      } else if (trustLevel === TRUST_LEVELS.TRUSTED && trustApproved === false) {
-        remoteBlockedReason = trustRejectReason || 'ERR_TRUST_POLICY_NOT_APPROVED';
-      } else {
-        remoteEligible = true;
-      }
-
-      const prefEnabled = isAddonEnabledInRemotePreferences(remotePrefs, pluginId);
-      const remoteEnabled = remoteEligible && prefEnabled;
-      if (remoteEnabled) {
-        liveRemoteSnapshotById.set(pluginId, {
-          version,
-          rendererSha256: liveRendererSha256,
-        });
-      }
-
-      const boundSource = getOwnPlainObject(pluginSourcesMap, pluginId);
-      const manifestUpdateGithub =
-        activeManifest.update && typeof activeManifest.update.github === 'string' ? activeManifest.update.github : null;
-      const updateSourceSlug =
-        boundSource && typeof boundSource.owner === 'string' && typeof boundSource.repo === 'string'
-          ? `${boundSource.owner}/${boundSource.repo}`
-          : manifestUpdateGithub;
-      const cachedPluginUpdate = getOwnPlainObject(cachedPluginsMap, pluginId);
-      let updateBoundBy = null;
-      if (boundSource) {
-        updateBoundBy = boundSource.boundBy || UPDATE_BIND_SOURCES.INSTALLED;
-      } else if (manifestUpdateGithub) {
-        updateBoundBy = UPDATE_BIND_SOURCES.MANIFEST;
-      }
-      addons.push({
-        pluginId,
-        displayName,
-        version,
-        loadOrder,
-        trustLevel,
-        trustApproved,
-        trustRejectReason,
-        liveRendererSha256,
-        approvedRendererSha256: (approvedEntry && approvedEntry.rendererSha256) || null,
-        liveMainHookBundleSha256,
-        approvedMainHookBundleSha256: (approvedEntry && approvedEntry.mainHookBundleSha256) || null,
-        approvedVersion: (approvedEntry && approvedEntry.version) || null,
-        hasMainHook: hasMainHookEntry,
-        capabilities,
-        hasSettingsBridge,
-        hasConfigBridge,
-        desktopStatus,
-        desktopLifecycleState: liveState,
-        desktopReason,
-        remoteEligible,
-        remoteEnabled,
-        remoteToggleable: remoteEligible,
-        remoteBlockedReason,
-        updateSource: updateSourceSlug,
-        updateBoundBy,
-        updateAvailable: Boolean(cachedPluginUpdate && cachedPluginUpdate.updateAvailable),
-        latestVersion: (cachedPluginUpdate && cachedPluginUpdate.latestVersion) || version,
-        latestReleaseTag: (cachedPluginUpdate && cachedPluginUpdate.releaseTag) || null,
-        latestReleaseUrl: (cachedPluginUpdate && cachedPluginUpdate.releaseUrl) || null,
-        updateTrustedSource: cachedPluginUpdate ? Boolean(cachedPluginUpdate.trustedSource) : Boolean(updateSourceSlug),
-        updateReason: (cachedPluginUpdate && cachedPluginUpdate.reason) || null,
-      });
+      const item = buildAddonStateItem(entry, stateCtx);
+      if (item) addons.push(item);
     }
-
     addons.sort((a, b) => (a.loadOrder !== b.loadOrder ? a.loadOrder - b.loadOrder : a.pluginId.localeCompare(b.pluginId)));
-
     const remoteEnabledIds = addons
       .filter((a) => a.remoteEnabled)
       .map((a) => a.pluginId)
       .sort((a, b) => (a < b ? -1 : Number(a > b)));
-    const remoteBundle = readRemoteBundleStatus(effectiveRemoteDistDir);
-    const stalePluginIds = [];
-    if (remoteBundle.built) {
-      const packedMap = remoteBundle.packedAddonsById || {};
-      for (const id of remoteEnabledIds) {
-        const packed = getOwnPlainObject(packedMap, id);
-        const live = liveRemoteSnapshotById.get(id);
-        if (!packed || !live) continue;
-        const shaChanged = Boolean(
-          packed.rendererSha256 && live.rendererSha256 && packed.rendererSha256 !== live.rendererSha256
-        );
-        const versionChanged = Boolean(packed.version && live.version && packed.version !== live.version);
-        if (shaChanged || versionChanged) {
-          stalePluginIds.push(id);
-        }
-      }
-    }
-    const remoteBundleNeedsRebuild =
-      !remoteBundle.built ||
-      !remoteBundle.hasUserscript ||
-      !sameStringArray(remoteBundle.packedPluginIds, remoteEnabledIds) ||
-      stalePluginIds.length > 0;
-    const resolvedBuildCmd = resolveBuildRemoteCommand({
-      remoteDistDir: effectiveRemoteDistDir,
-      cliCommandName,
-      cliEntryPath,
-      hostCliMetaPath: effectiveHostCliMetaPath,
-      pathEnv,
-      pathExtEnv,
-      platform,
-    });
-    const resolvedServeCmd = resolveServeRemoteCommand({
-      remoteDistDir: effectiveRemoteDistDir,
-      cliCommandName,
-      cliEntryPath,
-      hostCliMetaPath: effectiveHostCliMetaPath,
-      pathEnv,
-      pathExtEnv,
-      platform,
-    });
-
-    const canRebuildInApp = Boolean(
-      typeof runBuildRemote === 'function' ||
-        resolvedBuildCmd.cliEntryPath ||
-        (resolvedBuildCmd.source === 'path' && resolvedBuildCmd.runnable)
-    );
-
-    const remoteBridgeStatus =
-      remoteBridgeServer && typeof remoteBridgeServer.getStatus === 'function'
-        ? remoteBridgeServer.getStatus({ includeSecrets: false })
-        : null;
 
     return {
       ok: true,
@@ -1329,26 +1393,9 @@ function createHostAdminService({
         remoteEnabledCount: remoteEnabledIds.length,
       },
       addons,
-      remoteBridge: remoteBridgeStatus,
-      remoteBundle: {
-        ...remoteBundle,
-        needsRebuild: remoteBundleNeedsRebuild,
-        expectedPluginIds: remoteEnabledIds,
-        stalePluginIds,
-        canRebuildInApp,
-        cliMetaError: resolvedBuildCmd.cliMetaError || null,
-        buildCommand: resolvedBuildCmd.command,
-        buildCommandSource: resolvedBuildCmd.source,
-        buildCommandRunnable: resolvedBuildCmd.runnable,
-        serveCommand: resolvedServeCmd.command,
-        serveCommandSource: resolvedServeCmd.source,
-        serveCommandRunnable: resolvedServeCmd.runnable,
-      },
-      remotePreferences: {
-        ok: remotePrefs.ok,
-        updatedAt: remotePrefs.updatedAt,
-        error: remotePrefs.error,
-      },
+      remoteBridge: getSanitizedRemoteBridgeStatus(),
+      remoteBundle: buildRemoteBundleStatusView(remoteEnabledIds, stateCtx.liveRemoteSnapshotById),
+      remotePreferences: { ok: remotePrefs.ok, updatedAt: remotePrefs.updatedAt, error: remotePrefs.error },
       updates: updatesState,
     };
   }

@@ -11,6 +11,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const {
+  freezeEnum,
   CAPABILITIES,
   HOST_SURFACES,
   ACCESS_MODES,
@@ -18,6 +19,15 @@ const {
   CONFIG_SCOPE_KINDS,
   CONFIG_ACTION_KINDS,
 } = require('../core/domain-enums');
+
+const ANTIGRAVITY_ANCHOR_KEYS = freezeEnum({
+  ACTIVE_COMPOSER: 'active-composer',
+  CONVERSATION_VIEW: 'conversation-view',
+  AUTOMATION_PAGE: 'automation-page',
+  CUSTOMIZATIONS_PAGE: 'customizations-page',
+  MODAL_ROOT: 'modal-root',
+  WORKSPACE: 'workspace',
+});
 
 const PATCH_MARKER = 'ADDON_HOST_LOADER_V2';
 const PRIOR_HOST_MARKERS = Object.freeze(['ADDON_HOST_LOADER_V1']);
@@ -189,14 +199,14 @@ const SHARED_BASE_UI_ANCHORS = Object.freeze({
     '[data-testid="status-bar"]',
     '[data-testid="app-status-bar"]',
   ]),
-  'active-composer': Object.freeze(['[data-testid="agent-input-box"]']),
-  'conversation-view': Object.freeze([
+  [ANTIGRAVITY_ANCHOR_KEYS.ACTIVE_COMPOSER]: Object.freeze(['[data-testid="agent-input-box"]']),
+  [ANTIGRAVITY_ANCHOR_KEYS.CONVERSATION_VIEW]: Object.freeze([
     '[data-testid="conversation-view"]',
     '[data-testid$="-tab-conversation"]',
   ]),
   [SLOT_KINDS.SETTINGS_PANE]: Object.freeze(['.settings-modal-container', '[data-testid="settings-panel"]']),
-  'automation-page': Object.freeze(['[data-testid="sidecars-view"]', '[data-testid="automation-view"]']),
-  'customizations-page': Object.freeze([
+  [ANTIGRAVITY_ANCHOR_KEYS.AUTOMATION_PAGE]: Object.freeze(['[data-testid="sidecars-view"]', '[data-testid="automation-view"]']),
+  [ANTIGRAVITY_ANCHOR_KEYS.CUSTOMIZATIONS_PAGE]: Object.freeze([
     '[data-testid="customizations-view"]',
     '[data-testid="customizations-installed"]',
     '[data-testid="customizations-marketplace"]',
@@ -265,7 +275,7 @@ function buildAntigravityUiAnchors({ includeRemoteSlotFallback = false } = {}) {
       includeRemoteSlotFallback ? [...selectors, `[data-remote-addon-host-slot-host="${slotId}"]`] : selectors.slice()
     );
   }
-  out['modal-root'] = Object.freeze(['body']);
+  out[ANTIGRAVITY_ANCHOR_KEYS.MODAL_ROOT] = Object.freeze(['body']);
   return Object.freeze(out);
 }
 
@@ -298,13 +308,13 @@ function buildAntigravityUiSurfaces(topInset = 36) {
       ]),
       safeInsets,
     }),
-    'customizations-page': makeChromeExcludedSurface(80, ['[data-testid="customizations-view"]'], safeInsets),
-    'automation-page': makeChromeExcludedSurface(
+    [ANTIGRAVITY_ANCHOR_KEYS.CUSTOMIZATIONS_PAGE]: makeChromeExcludedSurface(80, ['[data-testid="customizations-view"]'], safeInsets),
+    [ANTIGRAVITY_ANCHOR_KEYS.AUTOMATION_PAGE]: makeChromeExcludedSurface(
       75,
       ['[data-testid="sidecars-view"]', '[data-testid="automation-view"]'],
       safeInsets
     ),
-    workspace: makeChromeExcludedSurface(
+    [ANTIGRAVITY_ANCHOR_KEYS.WORKSPACE]: makeChromeExcludedSurface(
       50,
       ['[data-testid="conversation-view"]', '[data-testid="workspace-main"]', 'main', '[role="main"]'],
       safeInsets
@@ -373,6 +383,7 @@ const ANTIGRAVITY_HOST_PROFILE = Object.freeze({
 });
 
 module.exports = {
+  ANTIGRAVITY_ANCHOR_KEYS,
   PATCH_MARKER,
   PRIOR_HOST_MARKERS,
   LOADER_ENV_VAR,

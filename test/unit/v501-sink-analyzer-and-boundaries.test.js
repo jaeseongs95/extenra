@@ -391,7 +391,9 @@ test('domain-enums and shared constants expose frozen null-prototype enum bags',
   assert.equal(Object.isFrozen(domainEnums.LIFECYCLE_STATES), true);
   assert.equal(Object.getPrototypeOf(domainEnums.PORTAL_ARBITER_MODES), null);
   assert.equal(Object.getPrototypeOf(domainEnums.SHADOW_MODES), null);
-  assert.equal(Object.getPrototypeOf(domainEnums.ANCHOR_KEYS), null);
+  assert.equal(Object.getPrototypeOf(domainEnums.REMOTE_STORAGE_BACKENDS), null);
+  assert.equal(Object.getPrototypeOf(domainEnums.TRUST_VERIFICATION_MODES), null);
+  assert.equal(Object.getPrototypeOf(domainEnums.LOCK_RECLAIM_STATES), null);
   assert.equal(Object.getPrototypeOf(domainEnums.BUILD_MODES), null);
   assert.equal(Object.getPrototypeOf(domainEnums.DESKTOP_ADDON_STATUSES), null);
   assert.equal(Object.getPrototypeOf(domainEnums.REMOTE_ADDON_STATUSES), null);
