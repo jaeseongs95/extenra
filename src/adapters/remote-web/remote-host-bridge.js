@@ -1593,12 +1593,12 @@ function createRemoteHostBridge({
         immediate: safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res)),
       };
     }
-    if (!hasSecretHeaders) return { headers: baseHeaders, injectedNamesSet: null };
+    if (!hasSecretHeaders) return { immediate: null, headers: baseHeaders, injectedNamesSet: null };
     const merged = mergeSessionSecretHeaders(pluginId, rawSecretHeaders, baseHeaders);
     if (!merged.ok) {
       return { immediate: makeResolvedPromise(makeBridgeFailure({ ok: false, reason: merged.reason })) };
     }
-    return { headers: merged.headers, injectedNamesSet: merged.injectedNamesSet };
+    return { immediate: null, headers: merged.headers, injectedNamesSet: merged.injectedNamesSet };
   }
 
   function parseGmXhrFetchInit(initObj) {
@@ -1653,7 +1653,7 @@ function createRemoteHostBridge({
       init,
       buildPlainHeadersFromPlan(plan)
     );
-    if (secretPlan.immediate) return secretPlan.immediate;
+    if (secretPlan.immediate !== null) return secretPlan.immediate;
 
     const xhrFn = detectGmXhr();
     if (!xhrFn) return tryRemoteTransportFallback(pluginId, rawUrl, initObj, isExternalDynamic);

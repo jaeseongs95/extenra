@@ -86,6 +86,7 @@ const _MathRound = Math.round;
 const _MathFloor = Math.floor;
 const _MathCeil = Math.ceil;
 const _MathAbs = Math.abs;
+const _MathTrunc = Math.trunc;
 
 const _DateNow = Date.now;
 const _JSONParse = JSON.parse;
@@ -149,10 +150,10 @@ function _ArraySlice(arr, start, end) {
   const out = [];
   if (!arr || typeof arr.length !== 'number') return out;
   const len = arr.length >>> 0;
-  let s = start === undefined ? 0 : start | 0;
+  let s = start === undefined ? 0 : _MathTrunc(_Number(start)) || 0;
   if (s < 0) s = _MathMax(len + s, 0);
   else if (s > len) s = len;
-  let e = end === undefined ? len : end | 0;
+  let e = end === undefined ? len : _MathTrunc(_Number(end)) || 0;
   if (e < 0) e = _MathMax(len + e, 0);
   else if (e > len) e = len;
   for (let i = s; i < e; i += 1) {

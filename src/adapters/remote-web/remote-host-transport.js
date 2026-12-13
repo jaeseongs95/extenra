@@ -435,7 +435,7 @@ function createChromeLocalStorageAdapter(storageArea) {
             defineOwnDataProp(keyArr, 0, key);
             const ret = storageArea.get(keyArr, (items) => resolve(shadowThenableOnResolvedValue(items || {})));
             if (ret && typeof ret.then === 'function') {
-              safeResolveAndThen(
+              void safeResolveAndThen(
                 ret,
                 (items) => resolve(shadowThenableOnResolvedValue(items || {})),
                 () => resolve(shadowThenableOnResolvedValue({}))
@@ -473,7 +473,7 @@ function createChromeLocalStorageAdapter(storageArea) {
         const payload = _ObjectCreate(null);
         defineOwnDataProp(payload, key, val);
         const r = storageArea.set(payload);
-        if (r && typeof r.then === 'function') safeResolveAndThen(r, undefined, () => {});
+        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
       } catch (_e) {}
     },
     removeItem(k) {
@@ -483,7 +483,7 @@ function createChromeLocalStorageAdapter(storageArea) {
         const keyArr = [];
         defineOwnDataProp(keyArr, 0, key);
         const r = storageArea.remove(keyArr);
-        if (r && typeof r.then === 'function') safeResolveAndThen(r, undefined, () => {});
+        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
       } catch (_e) {}
     },
   };
@@ -625,7 +625,7 @@ function createGmAsyncStorageAdapter(gmObj) {
       _MapSet(cache, key, val);
       try {
         const r = gmObj.setValue(key, val);
-        if (r && typeof r.then === 'function') safeResolveAndThen(r, undefined, () => {});
+        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
       } catch (_e) {
         // Keep in-memory cache coherent if async write rejects.
       }
@@ -635,7 +635,7 @@ function createGmAsyncStorageAdapter(gmObj) {
       _MapDelete(cache, key);
       try {
         const r = typeof gmObj.deleteValue === 'function' ? gmObj.deleteValue(key) : gmObj.setValue(key, null);
-        if (r && typeof r.then === 'function') safeResolveAndThen(r, undefined, () => {});
+        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
       } catch (_e) {
         // Best-effort async delete.
       }

@@ -1081,7 +1081,7 @@ function prepareAtomicCopyDestination(dstPath, fsSync) {
   if (!dStat.isFile()) throw new Error('ERR_NON_REGULAR_TARGET_NOT_ALLOWED');
   if (statNlinkExceedsOne(dStat)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
   try {
-    if (typeof fsSync.chmodSync === 'function') fsSync.chmodSync(dstPath, 0o666);
+    if (typeof fsSync.chmodSync === 'function') fsSync.chmodSync(dstPath, 0o600);
   } catch (_chmodErr) {}
 }
 

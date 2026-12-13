@@ -2404,6 +2404,13 @@ test('primordials _StringReplace and _StringSplit preserve full ECMAScript seman
     assert.deepEqual(prim._StringSplit('a1b2c', /(\d)/), ['a', '1', 'b', '2', 'c']);
     assert.deepEqual(prim._StringSplit('a1b2c', /(\d)/g, 3), ['a', '1', 'b']);
     assert.deepEqual(prim._StringSplit('ab', /a*/), ['', 'b']);
+
+    // _ArraySlice index boundaries (NaN, negative, out-of-range, non-array-like)
+    assert.deepEqual(prim._ArraySlice(null), []);
+    assert.deepEqual(prim._ArraySlice(['a', 'b', 'c'], Number.NaN, 2), ['a', 'b']);
+    assert.deepEqual(prim._ArraySlice(['a', 'b', 'c'], -2, -1), ['b']);
+    assert.deepEqual(prim._ArraySlice(['a', 'b', 'c'], 5, 10), []);
+    assert.deepEqual(prim._ArraySlice(['a', 'b', 'c'], 1, Number.NaN), []);
   } finally {
     RegExp.prototype[Symbol.replace] = origReplace;
     RegExp.prototype[Symbol.split] = origSplit;

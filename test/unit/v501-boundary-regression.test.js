@@ -2945,19 +2945,21 @@ test('cli/main, secrets-vault, remote-bridge-server, github-addon-installer, and
     assert.equal(fs.readFileSync(victimFile, 'utf8'), '{"trusted":true}', 'external hardlink target must never be overwritten');
 
     // 3. secrets-vault differentiates 64-bit BigInt inodes 2n**53n vs 2n**53n + 1n (no float64 collision stale cache)
-    const vaultPath = path.join(tmp, 'bigint-vault.json');
+    const realTmp = fs.realpathSync(tmp);
+    const vaultPath = path.join(realTmp, 'bigint-vault.json');
     let diskPayload = JSON.stringify({
       schemaVersion: 1,
       backend: 'electron-safeStorage',
       plugins: { 'demo-p': { k: { enc: Buffer.from('v1').toString('base64'), byteLen: 2, updatedAt: '2026-01-01T00:00:00Z' } } },
     });
     fs.writeFileSync(vaultPath, diskPayload, 'utf8');
+    const resolvedVaultPath = path.resolve(vaultPath);
     let curIno = 2n ** 53n;
     const mockFsVault = {
       ...fs,
       lstatSync(p, opts) {
         const realSt = origLstat.call(fs, p, opts);
-        if (path.resolve(String(p)) === path.resolve(vaultPath)) {
+        if (path.resolve(String(p)) === resolvedVaultPath) {
           return {
             isSymbolicLink: () => false,
             isFile: () => true,
