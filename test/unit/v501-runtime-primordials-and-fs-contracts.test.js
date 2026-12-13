@@ -140,6 +140,17 @@ test('Static sink analyzer blocks TypedArray/loop/comparator/non-static string t
     `const k = 'ev' + (Math.random() > 2 ? 'x' : 'al'); document.body.contentWindow[k]('1');`,
     `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.body.contentDocument.body[k] = '<b>x</b>';`,
     `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); new DOMParser().parseFromString('<p/>', 'text/html').body[k] = '<b>x</b>';`,
+    // Truly unresolvable function parameters (0 coercible candidates) must fail closed
+    `function run(i) { const k = 'xeval'.slice(i); globalThis[k]('1'); }`,
+    `function run(n) { const k = 'val'.padStart(n, 'e'); globalThis[k]('1'); }`,
+    `function run(n) { const k = 'e'.repeat(n) + 'val'; globalThis[k]('1'); }`,
+    `function run(n) { const a = ['x','e','v','a','l'].toSpliced(0, n); globalThis[a.join('')]('1'); }`,
+    `function run(i) { const a = ['x','e','v','a','l'].slice(i); globalThis[a.join('')]('1'); }`,
+    `function run(i) { const a = ['e','v','a','l','x'].slice(0, i); globalThis[a.join('')]('1'); }`,
+    `const a = Array.prototype.sort.call(['l','a','v','e'], (x, y) => 0); globalThis[a.join('')]('1');`,
+    `function run(i) { const k = ['x', 'eval'].at(i); globalThis[k]('1'); }`,
+    `function run(sep) { const k = Array.prototype.join.call(['e','v','a','l'], sep); globalThis[k]('1'); }`,
+    `function run(sep) { const k = ['e','v','a','l'].join(sep); globalThis[k]('1'); }`,
   ];
 
   for (let i = 0; i < blockedVectors.length; i += 1) {
@@ -435,8 +446,16 @@ test('Exception handling contracts: config-bridge ENOSPC orphan lock prevention,
     const protectedOrig = path.join(backupsDir, 'app-v1.0.0-aaaa.orig');
     fs.writeFileSync(protectedOrig, 'orig-protected-bytes', 'utf8');
     fs.writeFileSync(`${protectedOrig}.json`, '{corrupt-json', 'utf8');
+    const missingShaOrig = path.join(backupsDir, 'app-v1.0.0-msha.orig');
+    fs.writeFileSync(missingShaOrig, 'orig-missing-sha-bytes', 'utf8');
+    fs.writeFileSync(`${missingShaOrig}.json`, JSON.stringify({ note: 'no-sha' }), 'utf8');
+    const oversizeMetaOrig = path.join(backupsDir, 'app-v1.0.0-over.orig');
+    fs.writeFileSync(oversizeMetaOrig, 'orig-oversize-meta-bytes', 'utf8');
+    fs.writeFileSync(`${oversizeMetaOrig}.json`, 'x'.repeat(130000), 'utf8');
     const oldTime = new Date(Date.now() - 60000);
     fs.utimesSync(protectedOrig, oldTime, oldTime);
+    fs.utimesSync(missingShaOrig, oldTime, oldTime);
+    fs.utimesSync(oversizeMetaOrig, oldTime, oldTime);
     for (let i = 0; i < 3; i += 1) {
       const p = path.join(backupsDir, `app-v1.0.${i + 1}-bbbb${i}.orig`);
       fs.writeFileSync(p, `newer-${i}`, 'utf8');
@@ -444,6 +463,8 @@ test('Exception handling contracts: config-bridge ENOSPC orphan lock prevention,
     }
     pruneBackups(backupsDir, { pinnedShas: [], activeOrigSha256: null }, 1);
     assert.equal(fs.existsSync(protectedOrig), true, 'Backup with corrupt .orig.json must be protected from pruning');
+    assert.equal(fs.existsSync(missingShaOrig), true, 'Backup with missing sha256 field must be protected from pruning');
+    assert.equal(fs.existsSync(oversizeMetaOrig), true, 'Backup with oversized unreadable .orig.json must be protected from pruning');
 
     // installAsarAddonHost precheck fail-closed paths (missing path, missing file, directory target)
     assert.equal(installAsarAddonHost({}, ANTIGRAVITY_HOST_PROFILE).status, 'SKIPPED_NO_ASAR');
@@ -636,7 +657,24 @@ test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive
     const syncFallbackRes = await writeFileScopeSnapshotAsync('s1', { path: asyncCfg }, 4096, '{"k":3}', {}, { fsImpl: syncFallbackFs });
     assert.equal(syncFallbackRes.ok, true);
 
-    // ag-addon cmdInit refuses to overwrite hardlinked target file
+    // writeFileScopeSnapshotAsync tolerates fsyncSync failure, fails closed on unreadable target & blocked backupDir
+    const fsyncFailFs = {
+      ...syncFallbackFs,
+      fsyncSync() {
+        throw Object.assign(new Error('EINVAL: fsync unsupported'), { code: 'EINVAL' });
+      },
+    };
+    assert.equal((await writeFileScopeSnapshotAsync('s1', { path: asyncCfg }, 4096, '{"k":4}', {}, { fsImpl: fsyncFailFs })).ok, true);
+    const dirAsCfg = path.join(tmpDir, 'cfg-is-dir');
+    fs.mkdirSync(dirAsCfg, { recursive: true });
+    const dirWriteRes = await writeFileScopeSnapshotAsync('s1', { path: dirAsCfg }, 4096, '{"k":5}');
+    assert.equal(dirWriteRes.ok, false);
+    const blockedBackupDir = path.join(tmpDir, 'backup-blocker-file');
+    fs.writeFileSync(blockedBackupDir, 'not-a-dir', 'utf8');
+    const badBackupRes = await writeFileScopeSnapshotAsync('s1', { path: asyncCfg, backupDir: blockedBackupDir }, 4096, '{"k":6}');
+    assert.equal(badBackupRes.ok, false);
+
+    // ag-addon cmdInit refuses to overwrite hardlinked target file or directory target
     const initDir = path.join(tmpDir, 'sdk-hl-init');
     fs.mkdirSync(initDir, { recursive: true });
     const hlOrigin = path.join(tmpDir, 'hl-origin.json');
@@ -646,10 +684,23 @@ test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive
     assert.equal(hlInitRes.ok, false);
     assert.match(hlInitRes.errors.join(' '), /hardlinked/i);
     fs.unlinkSync(path.join(initDir, 'addon-manifest.json'));
+    fs.mkdirSync(path.join(initDir, 'addon-manifest.json'));
+    const dirInitRes = cmdInit(initDir, 'demo.hl');
+    assert.equal(dirInitRes.ok, false);
+    assert.match(dirInitRes.errors.join(' '), /non-regular/i);
+    fs.rmdirSync(path.join(initDir, 'addon-manifest.json'));
     const okInitRes = cmdInit(initDir, 'demo.hl');
     assert.equal(okInitRes.ok, true);
     const okCheckRes = cmdCheck(initDir);
     assert.equal(okCheckRes.ok, true);
+    // Non-MODULE_NOT_FOUND validator load error preserves diagnostic details
+    const brokenValidatorPath = path.join(tmpDir, 'broken-validator.js');
+    fs.writeFileSync(brokenValidatorPath, "throw new Error('VALIDATOR_SYNTAX_LOAD_BOOM');\n", 'utf8');
+    const brokenCheckRes = cmdCheck(initDir, {
+      validatorCandidates: [path.join(tmpDir, 'missing-validator.js'), brokenValidatorPath],
+    });
+    assert.equal(brokenCheckRes.ok, false);
+    assert.match(brokenCheckRes.errors.join(' '), /VALIDATOR_SYNTAX_LOAD_BOOM/);
     assert.equal(cmdInit(initDir, 'host.forbidden').ok, false);
     assert.equal(cmdInit('\\\\evil-unc\\share\\dir', 'demo.ok').ok, false);
 
@@ -695,6 +746,13 @@ test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive
     assert.equal(scrubbed.includes('BootStrap.js'), false);
     assert.equal(scrubbed.includes('--max-old-space-size=2048'), true);
     assert.equal(scrubbed.includes('--trace-warnings'), true);
+    // Relative / non-drive-letter path exercises OS-neutral lstat case probe directly
+    const relTarget = './package.json';
+    const scrubbedRel = scrubOwnRequireFromNodeOptions(`--require "${relTarget}" --trace-warnings`, './package.json');
+    assert.equal(scrubbedRel.includes('package.json'), false);
+    assert.equal(scrubbedRel.includes('--trace-warnings'), true);
+    const scrubbedMissing = scrubOwnRequireFromNodeOptions('--require ./nonexistent-dir/boot.js --trace-warnings', './nonexistent-dir/boot.js');
+    assert.equal(scrubbedMissing.includes('boot.js'), false);
   } finally {
     rmSafe(tmpDir);
   }
@@ -1013,6 +1071,168 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     assert.equal((await ipcHandle2.get(IPC_CHANNELS.CLIPBOARD_WRITE)(ev2, { docGenId: gen2, text: 'hi' })).reason, 'ERR_CLIPBOARD_WRITE_FAILED');
     assert.equal((await ipcHandle2.get(IPC_CHANNELS.OPEN_EXTERNAL)(ev2, { docGenId: gen2, url: 'https://example.com' })).reason, 'ERR_OPEN_EXTERNAL_FAILED');
     ctrl2.dispose();
+
+    // Bound trusted & restricted plugin IPC routing: CONFIG_REFRESH, CONFIG_ACTION empty actionId, and NET_PORT_* trust/lifecycle
+    const boundAddonsDir = path.join(tmpDir, 'bound-addons.d');
+    const boundPluginsRoot = path.join(tmpDir, 'bound-plugins');
+    const boundDataDir = path.join(tmpDir, 'bound-host-data');
+    const scopeFile = path.join(boundDataDir, 'managed-scope.json');
+    fs.mkdirSync(path.join(boundPluginsRoot, 'demo.trusted'), { recursive: true });
+    fs.mkdirSync(path.join(boundPluginsRoot, 'demo.restricted'), { recursive: true });
+    fs.mkdirSync(boundAddonsDir, { recursive: true });
+    fs.mkdirSync(boundDataDir, { recursive: true });
+    fs.writeFileSync(scopeFile, '{"mode":"ok"}\n', 'utf8');
+    const trustedRenderer = path.join(boundPluginsRoot, 'demo.trusted', 'index.js');
+    const restrictedRenderer = path.join(boundPluginsRoot, 'demo.restricted', 'index.js');
+    fs.writeFileSync(trustedRenderer, 'module.exports = { mount() {} };\n', 'utf8');
+    fs.writeFileSync(restrictedRenderer, 'module.exports = { mount() {} };\n', 'utf8');
+    fs.writeFileSync(
+      path.join(boundAddonsDir, 'demo.trusted.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'demo.trusted',
+        displayName: 'Demo Trusted',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'index.js' },
+        permissions: {
+          configBridge: { scopes: [{ scopeId: 'demo:s1', access: 'rw' }] },
+          net: { localLoopback: ['api'] },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(boundAddonsDir, 'demo.restricted.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'demo.restricted',
+        displayName: 'Demo Restricted',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'index.js' },
+        permissions: {
+          net: { httpsHosts: ['example.com'] },
+        },
+      }),
+      'utf8'
+    );
+    const crypto = require('node:crypto');
+    const trustedSha = crypto.hash('sha256', fs.readFileSync(trustedRenderer), 'hex');
+    const trustPolicyPath3 = path.join(boundDataDir, 'trust-policy.json');
+
+    const ipcHandle3 = new Map();
+    const ipcOn3 = new Map();
+    const app3 = new EventEmitter();
+    app3.isReady = () => true;
+    app3.whenReady = () => Promise.resolve();
+    const ctrl3 = createHostRuntimeController(
+      {
+        addonsDir: boundAddonsDir,
+        pluginsRootDir: boundPluginsRoot,
+        settingsDataDir: boundDataDir,
+        trustPolicyPath: trustPolicyPath3,
+        hostVersion: '5.0.1',
+        kernelBundleSource: '/* test */',
+        configScopes: { 'demo:s1': { path: scopeFile, access: 'rw', maxBytes: 4096 } },
+        profile: {
+          id: 'test-host',
+          supportedCapabilities: ['renderer'],
+        },
+      },
+      {
+        app: app3,
+        session: { defaultSession },
+        ipcMain: {
+          on: (ch, fn) => ipcOn3.set(ch, fn),
+          handle: (ch, fn) => ipcHandle3.set(ch, fn),
+          removeHandler: (ch) => ipcHandle3.delete(ch),
+        },
+        disableUpdateScheduler: true,
+      }
+    );
+    ctrl3.start();
+    const approveRes3 = await ctrl3.approveAddonTrust('demo.trusted', {
+      expectedRendererSha256: trustedSha,
+    });
+    assert.equal(approveRes3.ok, true);
+    const wc3 = new EventEmitter();
+    wc3.id = 204;
+    wc3.session = defaultSession;
+    wc3.isDestroyed = () => false;
+    wc3.getURL = () => 'http://127.0.0.1:4300/';
+    wc3.mainFrame = { url: 'http://127.0.0.1:4300/', origin: 'http://127.0.0.1:4300', parent: null, detached: false };
+    let nonce3 = null;
+    wc3.executeJavaScriptInIsolatedWorld = async (_wId, scripts) => {
+      const m = scripts[0].code.match(/"claimNonce":"([^"]+)"/);
+      if (m) nonce3 = m[1];
+      return { ok: true, hasBridge: true, runNonce: 'run-nonce-bound' };
+    };
+    app3.emit('web-contents-created', {}, wc3);
+    wc3.emit('dom-ready');
+    await new Promise((r) => setTimeout(r, 80));
+    const ev3 = { sender: wc3, senderFrame: wc3.mainFrame, returnValue: null };
+    ipcOn3.get(IPC_CHANNELS.CLAIM_NONCE)(ev3, nonce3);
+    const gen3 = ev3.returnValue.docGenId;
+    assert.equal(ev3.returnValue.ok, true);
+
+    // CONFIG_REFRESH succeeds or reports host refresh contract; CONFIG_ACTION rejects empty actionId fail-closed
+    const refreshRes = await ipcHandle3.get(IPC_CHANNELS.CONFIG_REFRESH)(ev3, {
+      docGenId: gen3,
+      pluginId: 'demo.trusted',
+      scopeId: 'demo:s1',
+    });
+    assert.equal(refreshRes.scopeId, 'demo:s1');
+    const emptyActionRes = await ipcHandle3.get(IPC_CHANNELS.CONFIG_ACTION)(ev3, {
+      docGenId: gen3,
+      pluginId: 'demo.trusted',
+      scopeId: 'demo:s1',
+      actionId: '',
+    });
+    assert.equal(emptyActionRes.ok, false);
+    assert.equal(emptyActionRes.reason, 'ERR_INVALID_PAYLOAD');
+
+    // Restricted plugin with net capability (allowLoopback !== true) is denied port allocation fail-closed
+    const restrictedPortRes = await ipcHandle3.get(IPC_CHANNELS.NET_PORT_RESOLVE)(ev3, {
+      docGenId: gen3,
+      pluginId: 'demo.restricted',
+      target: 'api',
+    });
+    assert.equal(restrictedPortRes.ok, false);
+    assert.equal(restrictedPortRes.reason, 'ERR_PORT_ALLOC_TRUSTED_REQUIRED');
+
+    // Trusted plugin executes full loopback port allocate -> resolve -> list -> release IPC lifecycle
+    const allocRes = await ipcHandle3.get(IPC_CHANNELS.NET_PORT_ALLOCATE)(ev3, {
+      docGenId: gen3,
+      pluginId: 'demo.trusted',
+      target: 'api',
+      forceRotate: false,
+    });
+    assert.equal(allocRes.ok, true);
+    assert.equal(Number.isInteger(allocRes.port), true);
+    const resolveRes = await ipcHandle3.get(IPC_CHANNELS.NET_PORT_RESOLVE)(ev3, {
+      docGenId: gen3,
+      pluginId: 'demo.trusted',
+      target: 'api',
+    });
+    assert.equal(resolveRes.ok, true);
+    assert.equal(resolveRes.port, allocRes.port);
+    const listRes = await ipcHandle3.get(IPC_CHANNELS.NET_PORT_LIST)(ev3, {
+      docGenId: gen3,
+      pluginId: 'demo.trusted',
+    });
+    assert.equal(listRes.ok, true);
+    assert.ok(Array.isArray(listRes.ports) && listRes.ports.length >= 1);
+    const releaseRes = await ipcHandle3.get(IPC_CHANNELS.NET_PORT_RELEASE)(ev3, {
+      docGenId: gen3,
+      pluginId: 'demo.trusted',
+      target: 'api',
+    });
+    assert.equal(releaseRes.ok, true);
+    assert.equal(releaseRes.released, true);
+    await ctrl3.dispose();
   } finally {
     rmSafe(tmpDir);
   }
