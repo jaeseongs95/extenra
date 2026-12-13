@@ -1096,7 +1096,11 @@ async function copyRegularFileNoHardlinkAtomicAsync(srcPath, dstPath, { fsPromis
   const tmpName = `.${path.basename(dstPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
   const tmpPath = path.join(path.dirname(dstPath), tmpName);
   try {
-    await fsPromises.writeFile(tmpPath, readRes.buffer, { mode: 0o600, flag: 'wx' });
+    if (fsSync === fs) {
+      await fsPromises.writeFile(tmpPath, readRes.buffer, { mode: 0o600, flag: 'wx' });
+    } else {
+      fsSync.writeFileSync(tmpPath, readRes.buffer, { mode: 0o600, flag: 'wx' });
+    }
     await renameWithTransientRetryAsync(tmpPath, dstPath, { fsImpl: fsSync });
   } finally {
     await unlinkTempNoFollowSafeAsync(tmpPath, fsSync);
