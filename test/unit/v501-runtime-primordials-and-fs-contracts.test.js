@@ -25,7 +25,8 @@ const {
 const { writeFileScopeSnapshot, writeFileScopeSnapshotAsync } = require('../../src/runtime/main/config-bridge');
 const { writeSettingsFileSnapshotAsync } = require('../../src/runtime/main/settings-bridge');
 const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
-const { pruneBackups } = require('../../src/adapters/electron/asar-patcher');
+const { pruneBackups, installAsarAddonHost } = require('../../src/adapters/electron/asar-patcher');
+const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const {
   spawnAppDetached,
   spawnAppDetachedAsync,
@@ -99,12 +100,40 @@ test('Static sink analyzer blocks TypedArray/loop/comparator/non-static string t
     `const u = Math.random() > 2 ? 'https://example.com' : 'javascript:alert(1)'; window.open(u);`,
     // Indirect Blob URL creation (webkitURL, destructuring, alias, bind, call, apply, Reflect.apply)
     `const b = new Blob(['<script>1</script>'], { type: 'text/html' }); window.open(webkitURL.createObjectURL(b));`,
+    `const b = new Blob(['<svg onload=1/>'], { type: 'image/svg+xml' }); location.href = URL.createObjectURL(b);`,
     `const { createObjectURL } = URL; const b = new Blob(['<script>1</script>'], { type: 'text/html' }); window.open(createObjectURL(b));`,
     `const mk = URL.createObjectURL; const b = new Blob(['<script>1</script>'], { type: 'text/html' }); location.href = mk(b);`,
     `const mk = URL.createObjectURL.bind(URL); const b = new Blob(['<script>1</script>'], { type: 'text/html' }); window.open(mk(b));`,
     `const b = new Blob(['<script>1</script>'], { type: 'text/html' }); window.open(URL.createObjectURL.call(URL, b));`,
     `const b = new Blob(['<script>1</script>'], { type: 'text/html' }); window.open(URL.createObjectURL.apply(URL, [b]));`,
     `const b = new Blob(['<script>1</script>'], { type: 'text/html' }); window.open(Reflect.apply(URL.createObjectURL, URL, [b]));`,
+    // Additional TypedArray factory (.from/.of), encoding, splice/slice/pad/substr, and DOM receiver boundaries
+    `const k = new TextDecoder('utf-16le').decode(Uint16Array.from([101, 118, 97, 108])); globalThis[k]('1');`,
+    `const k = new TextDecoder('utf-16le').decode(Uint16Array.of(101, 118, 97, 108)); globalThis[k]('1');`,
+    `const k = new TextDecoder('utf-16le').decode(Uint32Array.from([7733349, 7077985])); globalThis[k]('1');`,
+    `const k = new TextDecoder('utf-8').decode(Float32Array.from([101])); globalThis[k]('1');`,
+    `const enc = Math.random() > 2 ? 'utf-8' : 'utf-16le'; const k = new TextDecoder(enc).decode(new Uint8Array([101,118,97,108])); globalThis[k]('1');`,
+    `const k = new TextDecoder('utf-16be').decode(new Uint8Array([0,101,0,118,0,97,0,108])); globalThis[k]('1');`,
+    `const idx = Math.floor(Math.random() * 5); const k = 'evalx'.slice(0, idx); globalThis[k]('1');`,
+    `const idx = Math.floor(Math.random() * 5); const k = 'evalx'.substring(0, idx); globalThis[k]('1');`,
+    `const idx = Math.floor(Math.random() * 5); const k = 'evalx'.substr(0, idx); globalThis[k]('1');`,
+    `const fill = String(Math.random()); const k = 'val'.padStart(4, fill); globalThis[k]('1');`,
+    `const fill = String(Math.random()); const k = 'eva'.padEnd(4, fill); globalThis[k]('1');`,
+    `const a = ['x','e','v','a','l']; const s = Math.floor(Math.random() * 2); a.splice(s, 1); globalThis[a.join('')]('1');`,
+    `const s = Math.floor(Math.random() * 2); const a = ['x','e','v','a','l'].toSpliced(s, 1); globalThis[a.join('')]('1');`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.anchors[0][k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.embeds[0][k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.plugins[0][k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.createDocumentFragment().firstChild[k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.createTreeWalker(document.body).nextNode()[k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.createNodeIterator(document.body).nextNode()[k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); const slot = document.body.assignedSlot; slot.assignedElements()[0][k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); const slot = document.body.assignedSlot; slot.assignedNodes()[0][k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.body.host[k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.body.content.firstChild[k] = '<b>x</b>';`,
+    `const k = 'ev' + (Math.random() > 2 ? 'x' : 'al'); document.body.contentWindow[k]('1');`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); document.body.contentDocument.body[k] = '<b>x</b>';`,
+    `const k = 'inner' + (Math.random() > 2 ? 'Text' : 'HTML'); new DOMParser().parseFromString('<p/>', 'text/html').body[k] = '<b>x</b>';`,
   ];
 
   for (let i = 0; i < blockedVectors.length; i += 1) {
@@ -115,10 +144,16 @@ test('Static sink analyzer blocks TypedArray/loop/comparator/non-static string t
     assert.equal(remoteRes.ok, false, `Remote AST verifier must block vector #${i + 1}: ${code}`);
   }
 
-  // Benign static UTF-8 TextDecoder access to safe property stays allowed
-  const benignCode = `const label = new TextDecoder('utf-8').decode(new Uint8Array([100, 97, 116, 97])); const obj = { data: 'ok' }; console.log(obj[label]);`;
-  assert.equal(scanUnsafeSinksAst(benignCode).ok, true);
-  assert.equal(verifyAddonRendererAst(benignCode, 'demo.benign').ok, true);
+  // Benign static UTF-8 TextDecoder, safe array sort/slice, and plain-text Blob stay allowed
+  const benignVectors = [
+    `const label = new TextDecoder('utf-8').decode(new Uint8Array([100, 97, 116, 97])); const obj = { data: 'ok' }; console.log(obj[label]);`,
+    `const a = ['b', 'a'].sort(); const b = ['a', 'b'].toSorted(); const c = ['a', 'b', 'c'].slice(0, 2); console.log(a.join(''), b.join(''), c.join(''));`,
+    `const plainBlob = new Blob(['hello'], { type: 'text/plain' }); const safeUrl = URL.createObjectURL(plainBlob); console.log(safeUrl);`,
+  ];
+  for (const benignCode of benignVectors) {
+    assert.equal(scanUnsafeSinksAst(benignCode).ok, true);
+    assert.equal(verifyAddonRendererAst(benignCode, 'demo.benign').ok, true);
+  }
 });
 
 test('Shared-realm renderer and Remote Web modules contain zero uncaptured global references inside function bodies', () => {
@@ -337,6 +372,17 @@ test('Exception handling contracts: config-bridge ENOSPC orphan lock prevention,
     }
     pruneBackups(backupsDir, { pinnedShas: [], activeOrigSha256: null }, 1);
     assert.equal(fs.existsSync(protectedOrig), true, 'Backup with corrupt .orig.json must be protected from pruning');
+
+    // installAsarAddonHost precheck fail-closed paths (missing path, missing file, directory target)
+    assert.equal(installAsarAddonHost({}, ANTIGRAVITY_HOST_PROFILE).status, 'SKIPPED_NO_ASAR');
+    assert.equal(
+      installAsarAddonHost({ ASAR_PATH: path.join(tmpDir, 'nope.asar') }, ANTIGRAVITY_HOST_PROFILE).status,
+      'SKIPPED_NO_ASAR'
+    );
+    assert.equal(
+      installAsarAddonHost({ ASAR_PATH: backupsDir }, ANTIGRAVITY_HOST_PROFILE).status,
+      'ERR_ASAR_SYMLINK_FORBIDDEN'
+    );
 
     // 3. update-reconciler spawnAppDetached & spawnAppDetachedAsync return launched:false for nonexistent executable
     const missingBin = path.join(tmpDir, 'does-not-exist-app.exe');
