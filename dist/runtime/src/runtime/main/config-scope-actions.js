@@ -18,7 +18,7 @@ const {
   classifyRawRuntimeError,
   normalizeHostDiagnostic,
 } = require('../../core/diagnostic-normalizer');
-const { ACCESS_MODES, CONFIG_ACTION_KINDS } = require('../../core/domain-enums');
+const { ACCESS_MODES, CONFIG_ACTION_KINDS, freezeEnum } = require('../../core/domain-enums');
 
 const ALLOWED_OAUTH_MODES = new Set([
   'PLUGIN_AUTH_SIGN_IN_MODE_REDIRECT',
@@ -486,7 +486,7 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
   }
 }
 
-const COMPACT_ACTION_KIND_MAP = Object.freeze({
+const COMPACT_ACTION_KIND_MAP = freezeEnum({
   s: CONFIG_ACTION_KINDS.STATE_MAP,
   a: CONFIG_ACTION_KINDS.OAUTH_START,
   c: CONFIG_ACTION_KINDS.OAUTH_COMPLETE,

@@ -309,7 +309,7 @@ function createSecretsVault({
       const entryKeys = Object.keys(entries || {});
       if (entryKeys.length === 0) continue;
       plainPlugins[pid] = {};
-      for (const k of entryKeys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      for (const k of entryKeys.sort((a, b) => (a < b ? -1 : Number(a > b)))) {
         plainPlugins[pid][k] = entries[k];
       }
     }
@@ -556,7 +556,8 @@ function createSecretsVault({
     const loaded = readVaultFile();
     if (!loaded.ok) return { ok: false, keys: [], reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
-    const keys = bucket ? Object.keys(bucket).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : [];
+    const keys = bucket ? Object.keys(bucket) : [];
+    keys.sort((a, b) => (a < b ? -1 : Number(a > b)));
     return { ok: true, keys, persistence: isAvailable() ? 'os-encrypted' : 'unavailable', reason: null };
   }
 

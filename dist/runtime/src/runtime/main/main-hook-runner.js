@@ -171,14 +171,14 @@ function createMainHookRunner({
     };
     const broker = createLeastPrivilegeBroker(pluginId, record, netBinding);
     const exp = loaded.exports;
-    const hookFn =
-      typeof exp === 'function'
-        ? exp
-        : exp && typeof exp.onMainReady === 'function'
-          ? exp.onMainReady
-          : exp && typeof exp.activate === 'function'
-            ? exp.activate
-            : null;
+    let hookFn = null;
+    if (typeof exp === 'function') {
+      hookFn = exp;
+    } else if (exp && typeof exp.onMainReady === 'function') {
+      hookFn = exp.onMainReady;
+    } else if (exp && typeof exp.activate === 'function') {
+      hookFn = exp.activate;
+    }
     if (exp && typeof exp.dispose === 'function') {
       record.dispose = () => exp.dispose(broker);
     }

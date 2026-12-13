@@ -25,7 +25,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, freezeEnum } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -35,7 +35,7 @@ const {
   readFileBoundedNoFollowSync,
 } = require('./fs-safety');
 
-const SAFE_MAIN_HOOK_BUILTINS = Object.freeze({
+const SAFE_MAIN_HOOK_BUILTINS = freezeEnum({
   path: require('node:path'),
   'node:path': require('node:path'),
   crypto: require('node:crypto'),
@@ -157,7 +157,7 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
 
   function walk(dirPath) {
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    entries.sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
     for (const ent of entries) {
       if (ent.name === 'node_modules' || ent.name === '.git') continue;
       const full = path.join(dirPath, ent.name);
@@ -214,7 +214,7 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
 
   walk(realRoot);
 
-  const sortedKeys = Array.from(files.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sortedKeys = Array.from(files.keys()).sort((a, b) => (a < b ? -1 : Number(a > b)));
   const hasher = crypto.createHash('sha256');
   for (const k of sortedKeys) {
     hasher.update(k, 'utf8');

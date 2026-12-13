@@ -11,13 +11,15 @@
  * and inlines these IPC names so it has ZERO relative requires under `sandbox: true`.
  */
 
+const { LIFECYCLE_STATES, freezeEnum } = require('../../core/domain-enums');
+
 const HOST_VERSION = '5.0.1';
 const ISOLATED_WORLD_ID = 998;
 const MAIN_INIT_SYMBOL = Symbol.for('antigravity.addonHost.v2.mainInitialized');
 const PRELOAD_SCRIPT_ID = 'antigravity-addon-host-v2-preload';
 const BOOTSTRAP_GLOBAL_NAME = '__addonHostBootstrap';
 
-const IPC_CHANNELS = Object.freeze({
+const IPC_CHANNELS = freezeEnum({
   VERIFY_FRAME: 'addon-host:v2:verify-frame',
   CLAIM_NONCE: 'addon-host:v2:claim-nonce',
   PORTAL_CLAIM: 'addon-host:v2:portal-claim',
@@ -64,15 +66,6 @@ const IPC_CHANNELS = Object.freeze({
   STORAGE_WRITE: 'addon-host:v3:storage-write',
   REPORT_ERROR: 'addon-host:v2:report-error',
   PING: 'addon-host:v2:ping',
-});
-
-const LIFECYCLE_STATES = Object.freeze({
-  PENDING: 'PENDING',
-  ACTIVATING: 'ACTIVATING',
-  ACTIVE: 'ACTIVE',
-  FAILED: 'FAILED',
-  DISPOSING: 'DISPOSING',
-  DISPOSED: 'DISPOSED',
 });
 
 module.exports = {
@@ -318,6 +311,54 @@ const CORE_ERROR_CODES = freezeEnum({
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
+const LIFECYCLE_STATES = freezeEnum({
+  PENDING: 'PENDING',
+  ACTIVATING: 'ACTIVATING',
+  ACTIVE: 'ACTIVE',
+  FAILED: 'FAILED',
+  DISPOSING: 'DISPOSING',
+  DISPOSED: 'DISPOSED',
+});
+
+const PORTAL_ARBITER_MODES = freezeEnum({
+  ARMED: 'ARMED',
+  DISABLED: 'DISABLED',
+  ACTIVE_ARBITER: 'ACTIVE_ARBITER',
+  DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
+});
+
+const REMOTE_ADDON_STATUSES = freezeEnum({
+  ACTIVE: 'active',
+  FAILED: 'failed',
+});
+
+const DESKTOP_ADDON_STATUSES = freezeEnum({
+  PENDING: 'pending',
+  DISABLED: 'disabled',
+  REJECTED: 'rejected',
+  FAILED: 'failed',
+  ACTIVE: 'active',
+});
+
+const SHADOW_MODES = freezeEnum({
+  OPEN: 'open',
+  CLOSED: 'closed',
+});
+
+const ANCHOR_KEYS = freezeEnum({
+  STATUS_BAR: 'status-bar',
+  SIDEBAR: 'sidebar',
+  OVERVIEW_PANE: 'overview-pane',
+  SETTINGS_PANE: 'settings-pane',
+  AUTOMATION_PAGE: 'automation-page',
+  CUSTOMIZATIONS_PAGE: 'customizations-page',
+});
+
+const BUILD_MODES = freezeEnum({
+  CHECK: 'check',
+  BUILD: 'build',
+});
+
 const ASAR_STATUSES = freezeEnum({
   INSTALLED: 'INSTALLED',
   UPGRADED: 'UPGRADED',
@@ -352,7 +393,20 @@ const ASAR_STATUSES = freezeEnum({
   ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION: 'ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION',
 });
 
+const RECONCILE_STATUSES = freezeEnum({
+  UPDATED_UNPATCHED: ASAR_STATUSES.UPDATED_UNPATCHED,
+  DIAG_MISSING: 'DIAG_MISSING',
+  NO_TARGET: ASAR_STATUSES.NO_ASAR,
+  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
+  ALREADY_PATCHED: 'ALREADY_PATCHED',
+  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
+  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
+  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
+  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
+});
+
 module.exports = _ObjectFreeze({
+  freezeEnum,
   TRUST_LEVELS,
   CAPABILITIES,
   HOST_SURFACES,
@@ -376,7 +430,15 @@ module.exports = _ObjectFreeze({
   LOCK_ERROR_CODES,
   BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
+  LIFECYCLE_STATES,
+  PORTAL_ARBITER_MODES,
+  REMOTE_ADDON_STATUSES,
+  DESKTOP_ADDON_STATUSES,
+  SHADOW_MODES,
+  ANCHOR_KEYS,
+  BUILD_MODES,
   ASAR_STATUSES,
+  RECONCILE_STATUSES,
 });
 
   },
@@ -2886,7 +2948,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return { ok: false, reason: CORE_ERROR_CODES.NET_SCHEME_FORBIDDEN };
     }
-    const explicitPort = parsed.port ? _Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+    const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
+    const explicitPort = parsed.port ? _Number(parsed.port) : defaultPort;
     if (!_NumberIsInteger(explicitPort) || explicitPort < 1024 || explicitPort > 65535) {
       return { ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_PORT_FORBIDDEN };
     }
@@ -3276,7 +3339,8 @@ function findPlaintextSecretInObject(data, options) {
       const k = keys[i];
       if (!_ObjectHasOwn(node, k)) continue;
       const isIndexKey = isArr && _RegExpExec(_ArrayIndexRe, k) !== null;
-      const nextPath = isIndexKey ? `${currentPath}[${k}]` : currentPath ? `${currentPath}.${k}` : k;
+      const propPath = currentPath ? `${currentPath}.${k}` : k;
+      const nextPath = isIndexKey ? `${currentPath}[${k}]` : propPath;
       const val = node[k];
       if (!isIndexKey) {
         const normKey = normalizeFieldNameForSecretCheck(k);
@@ -5413,12 +5477,12 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
   // Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events
   const isDomNode = typeof nodeOrEvent.nodeType === 'number';
   if (!isDomNode && typeof nodeOrEvent === 'object' && ('target' in nodeOrEvent || typeof nodeOrEvent.composedPath === 'function')) {
-    const pathNodes =
-      typeof nodeOrEvent.composedPath === 'function'
-        ? nodeOrEvent.composedPath()
-        : nodeOrEvent.target
-          ? [nodeOrEvent.target]
-          : [];
+    let pathNodes = [];
+    if (typeof nodeOrEvent.composedPath === 'function') {
+      pathNodes = nodeOrEvent.composedPath();
+    } else if (nodeOrEvent.target) {
+      pathNodes = [nodeOrEvent.target];
+    }
     const visited = new Set();
     for (let i = 0; i < pathNodes.length; i += 1) {
       const n = pathNodes[i];
@@ -5455,12 +5519,12 @@ function matchesDomSelector(el, sel, getAttr = null) {
     if (attrMatch[1] && String(el.tagName || '').toLowerCase() !== attrMatch[1].toLowerCase()) {
       return false;
     }
-    const val =
-      typeof getAttr === 'function'
-        ? getAttr(el, attrMatch[2])
-        : typeof el.getAttribute === 'function'
-          ? el.getAttribute(attrMatch[2])
-          : null;
+    let val = null;
+    if (typeof getAttr === 'function') {
+      val = getAttr(el, attrMatch[2]);
+    } else if (typeof el.getAttribute === 'function') {
+      val = el.getAttribute(attrMatch[2]);
+    }
     if (val === null || val === undefined) return false;
     if (attrMatch[3] === '$=') return String(val).endsWith(attrMatch[4]);
     return attrMatch[3] === undefined || val === attrMatch[4];
@@ -6710,7 +6774,7 @@ module.exports = {
  *   - Anchor miss: returns `null`.
  */
 
-const { TRUST_LEVELS, SLOT_KINDS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, SLOT_KINDS, SHADOW_MODES } = require('../../core/domain-enums');
 
 const _Error = Error;
 const _Map = Map;
@@ -6849,14 +6913,14 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     if (!isTrusted && optShadow === false) {
       throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
     }
-    const useShadow =
-      slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM
-        ? false
-        : !isTrusted
-          ? true
-          : typeof optShadow === 'boolean' && (optShadow === true || !slotShadow)
-            ? optShadow
-            : slotShadow;
+    let useShadow = slotShadow;
+    if (slotKind === SLOT_KINDS.DOCUMENT_TRANSFORM) {
+      useShadow = false;
+    } else if (!isTrusted) {
+      useShadow = true;
+    } else if (typeof optShadow === 'boolean' && (optShadow === true || !slotShadow)) {
+      useShadow = optShadow;
+    }
     if (!isTrusted && !useShadow) {
       throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
     }
@@ -6876,7 +6940,7 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
 
     if (useShadow && typeof hostEl.attachShadow === 'function') {
       const shadowInit = _ObjectCreate(null);
-      shadowInit.mode = 'open';
+      shadowInit.mode = SHADOW_MODES.OPEN;
       shadowRoot = hostEl.attachShadow(shadowInit);
       const inner = doc.createElement('div');
       inner.className = 'addon-host-slot-root';
@@ -7060,7 +7124,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     const pa = surfaceSpecs.get(a).priority;
     const pb = surfaceSpecs.get(b).priority;
     if (pb !== pa) return pb - pa;
-    return a < b ? -1 : a > b ? 1 : 0;
+    return a < b ? -1 : _Number(a > b);
   });
 
   // Compute default viewport safeInsets from the highest-priority declared surface if any
@@ -7084,18 +7148,18 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
 
   function getViewportSize() {
     const docEl = doc && doc.documentElement ? doc.documentElement : null;
-    const w =
-      win && _NumberIsFinite(_Number(win.innerWidth)) && _Number(win.innerWidth) > 0
-        ? _Number(win.innerWidth)
-        : docEl && _NumberIsFinite(_Number(docEl.clientWidth)) && _Number(docEl.clientWidth) > 0
-          ? _Number(docEl.clientWidth)
-          : 0;
-    const h =
-      win && _NumberIsFinite(_Number(win.innerHeight)) && _Number(win.innerHeight) > 0
-        ? _Number(win.innerHeight)
-        : docEl && _NumberIsFinite(_Number(docEl.clientHeight)) && _Number(docEl.clientHeight) > 0
-          ? _Number(docEl.clientHeight)
-          : 0;
+    let w = 0;
+    if (win && _NumberIsFinite(_Number(win.innerWidth)) && _Number(win.innerWidth) > 0) {
+      w = _Number(win.innerWidth);
+    } else if (docEl && _NumberIsFinite(_Number(docEl.clientWidth)) && _Number(docEl.clientWidth) > 0) {
+      w = _Number(docEl.clientWidth);
+    }
+    let h = 0;
+    if (win && _NumberIsFinite(_Number(win.innerHeight)) && _Number(win.innerHeight) > 0) {
+      h = _Number(win.innerHeight);
+    } else if (docEl && _NumberIsFinite(_Number(docEl.clientHeight)) && _Number(docEl.clientHeight) > 0) {
+      h = _Number(docEl.clientHeight);
+    }
     return { width: w, height: h };
   }
 
@@ -8318,12 +8382,12 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
         ? Math.floor(Number(maxPendingRecords))
         : 1000;
-    const effectiveMaxWaitMs =
-      maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0
-        ? Math.floor(Number(maxWaitMs))
-        : debounceMs > 0
-          ? Math.max(debounceMs * 4, 250)
-          : 250;
+    let effectiveMaxWaitMs = 250;
+    if (maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0) {
+      effectiveMaxWaitMs = Math.floor(Number(maxWaitMs));
+    } else if (debounceMs > 0) {
+      effectiveMaxWaitMs = Math.max(debounceMs * 4, 250);
+    }
     let targetEl = null;
     if (typeof targetOrSelector === 'string') {
       try {
@@ -10332,7 +10396,7 @@ function createSchemaUiController(doc, containerEl, {
     return wrapperEl;
   }
 
-  function reconcileNode(node, parentEl, nextSeenIds) {
+  function reconcileNode(node, nextSeenIds) {
     if (node.id && elementsById.has(node.id)) {
       const ref = elementsById.get(node.id);
       if (ref.nodeType === node.type) {
@@ -10342,7 +10406,7 @@ function createSchemaUiController(doc, containerEl, {
         if (ref.childrenMountEl && Array.isArray(node.children)) {
           const desiredChildren = [];
           for (let i = 0; i < node.children.length; i += 1) {
-            desiredChildren.push(reconcileNode(node.children[i], ref.childrenMountEl, nextSeenIds));
+            desiredChildren.push(reconcileNode(node.children[i], nextSeenIds));
           }
           syncChildOrder(ref.childrenMountEl, desiredChildren, ref.labelEl);
         }
@@ -10420,7 +10484,7 @@ function createSchemaUiController(doc, containerEl, {
         throw new Error(`${check.reason}: ${(check.errors || []).join('; ')}`);
       }
       const nextSeenIds = new Set();
-      const nextRootEl = reconcileNode(nextTree, containerEl, nextSeenIds);
+      const nextRootEl = reconcileNode(nextTree, nextSeenIds);
       if (nextRootEl !== containerEl.firstChild) {
         while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
         containerEl.appendChild(nextRootEl);
@@ -10477,13 +10541,11 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
   ];
   const buttons = [];
   const sync = (nextLocale) => {
-    const active = normalizeHeaderLang(
-      nextLocale !== undefined
-        ? nextLocale
-        : themeAndI18n && typeof themeAndI18n.getLocale === 'function'
-          ? themeAndI18n.getLocale()
-          : 'en'
-    );
+    let rawLocale = nextLocale;
+    if (rawLocale === undefined) {
+      rawLocale = themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en';
+    }
+    const active = normalizeHeaderLang(rawLocale);
     for (let i = 0; i < buttons.length; i += 1) {
       const entry = buttons[i];
       entry.btn.setAttribute('aria-pressed', active === entry.code ? 'true' : 'false');
@@ -10890,6 +10952,10 @@ function createToastAndDialogManager(
   let unsubToastTheme = null;
   const toastsByPlugin = new Map(); // pluginId -> Set<{ dismiss }>
   const dialogsByPlugin = new Map(); // pluginId -> Set<{ close }>
+  const scheduleTimer =
+    win && typeof win.setTimeout === 'function' ? (fn, ms) => win.setTimeout(fn, ms) : setTimeout;
+  const cancelTimer =
+    win && typeof win.clearTimeout === 'function' ? (id) => win.clearTimeout(id) : clearTimeout;
   let seq = 0;
 
   function localize(dict) {
@@ -10996,7 +11062,7 @@ function createToastAndDialogManager(
       if (dismissed) return;
       dismissed = true;
       if (timer) {
-        clearTimeout(timer);
+        cancelTimer(timer);
         timer = null;
       }
       if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
@@ -11055,7 +11121,7 @@ function createToastAndDialogManager(
 
     const durationMs = Number.isFinite(Number(spec.durationMs)) ? Number(spec.durationMs) : 4000;
     if (durationMs > 0) {
-      timer = setTimeout(dismiss, durationMs);
+      timer = scheduleTimer(dismiss, durationMs);
     }
 
     const handle = Object.freeze({ id, dismiss });
@@ -11224,17 +11290,18 @@ function createToastAndDialogManager(
       confirmBtn.type = 'button';
       confirmBtn.className = 'ag-btn';
       confirmBtn.setAttribute('data-ag-dialog-confirm', '1');
-      const confirmVariant =
-        opts.destructive || opts.variant === UI_BUTTON_VARIANTS.DANGER
-          ? UI_BUTTON_VARIANTS.DANGER
-          : opts.variant === UI_BUTTON_VARIANTS.WARNING
-            ? UI_BUTTON_VARIANTS.WARNING
-            : UI_BUTTON_VARIANTS.PRIMARY;
+      let confirmVariant = UI_BUTTON_VARIANTS.PRIMARY;
+      if (opts.destructive || opts.variant === UI_BUTTON_VARIANTS.DANGER) {
+        confirmVariant = UI_BUTTON_VARIANTS.DANGER;
+      } else if (opts.variant === UI_BUTTON_VARIANTS.WARNING) {
+        confirmVariant = UI_BUTTON_VARIANTS.WARNING;
+      }
       confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
-        finish(mode === DIALOG_MODES.PROMPT ? (inputEl ? inputEl.value : '') : true);
+        const promptValue = inputEl ? inputEl.value : '';
+        finish(mode === DIALOG_MODES.PROMPT ? promptValue : true);
       });
 
       btnRow.appendChild(cancelBtn);
@@ -13196,7 +13263,8 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     }
     const BlobCtor = isNativeWin ? _Blob : (win && win.Blob) || _Blob;
     const hasNativeUrl = !!(_URL && _URLCreateObjectURL);
-    const UrlApi = isNativeWin ? (hasNativeUrl ? _URL : null) : (win && win.URL) || _URL;
+    const nativeUrlApi = hasNativeUrl ? _URL : null;
+    const UrlApi = isNativeWin ? nativeUrlApi : (win && win.URL) || _URL;
     const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
     const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
     if (!canCreateDoc || typeof BlobCtor !== 'function' || !canCreateUrl) {
@@ -13685,7 +13753,8 @@ function createStatusItemRegistry(
       let j = i - 1;
       while (j >= 0) {
         const prev = sorted[j];
-        const cmp = prev.priority !== cur.priority ? prev.priority - cur.priority : prev.key < cur.key ? -1 : 1;
+        const keyCmp = prev.key < cur.key ? -1 : 1;
+        const cmp = prev.priority !== cur.priority ? prev.priority - cur.priority : keyCmp;
         if (cmp <= 0) break;
         defineSafeDataProp(sorted, j + 1, prev);
         j -= 1;
@@ -15039,6 +15108,7 @@ module.exports = {
   "./settings-page-coordinator.js": function(module, exports, require) {
 'use strict';
 
+const { PLACEMENT_ZONES } = require('../../core/domain-enums');
 const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 
@@ -15156,7 +15226,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
           title: liveTitle,
           getTitle: typeof spec.getTitle === 'function' ? resolveTitle : null,
           showLocaleSwitch,
-          placement: { zone: 'surface-center', width: spec.width || 560 },
+          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: spec.width || 560 },
           tree: typeof spec.getSchema === 'function' ? spec.getSchema() : spec.schema,
           state: typeof spec.getState === 'function' ? spec.getState() : spec.state || {},
           onChange: spec.onChange || null,
@@ -15177,7 +15247,7 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
           title: liveTitle,
           getTitle: typeof spec.getTitle === 'function' ? resolveTitle : null,
           showLocaleSwitch,
-          placement: { zone: 'surface-center', width: spec.width || 560 },
+          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: spec.width || 560 },
           onClose: () => {
             onClosed();
             if (typeof spec.onClose === 'function') spec.onClose();
@@ -15245,7 +15315,10 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
   function listSettingsPages() {
     const records = [];
     _MapForEach(pagesByKey, (rec) => { records[records.length] = rec; });
-    records.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.key < b.key ? -1 : 1));
+    records.sort((a, b) => {
+      if (a.order !== b.order) return a.order - b.order;
+      return a.key < b.key ? -1 : 1;
+    });
     const out = [];
     for (let i = 0; i < records.length; i += 1) {
       const r = records[i];
@@ -16049,12 +16122,12 @@ function createAddonContextV3({
       } catch (_e) {}
     }
 
-    const defaultZone =
-      kind === 'panel'
-        ? PLACEMENT_ZONES.DRAWER
-        : kind === 'modal'
-          ? PLACEMENT_ZONES.SURFACE_CENTER
-          : PLACEMENT_ZONES.ANCHOR;
+    let defaultZone = PLACEMENT_ZONES.ANCHOR;
+    if (kind === 'panel') {
+      defaultZone = PLACEMENT_ZONES.DRAWER;
+    } else if (kind === 'modal') {
+      defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
+    }
     const placementSpec = {
       zone: defaultZone,
       ...(opts.placement && typeof opts.placement === 'object' ? opts.placement : {}),
@@ -17162,9 +17235,10 @@ function createAddonContextV3({
         },
         observeMutations(targetOrSelector, callback, opts) {
           assertActive();
-          return regionObserver && typeof regionObserver.observeMutations === 'function'
-            ? regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts)
-            : { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
+          if (regionObserver && typeof regionObserver.observeMutations === 'function') {
+            return regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts);
+          }
+          return { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
         },
         queryAnchor(anchorKey) {
           assertActive();
@@ -18954,9 +19028,11 @@ function resolveLanguage(win, doc, overrideLang) {
         : null;
     if (docLang) return docLang;
     const nav = win && win.navigator;
-    const navLang = nav
-      ? normalizeLang(nav.language || (Array.isArray(nav.languages) ? nav.languages[0] : ''))
-      : null;
+    let navLang = null;
+    if (nav) {
+      const fallbackNavLang = Array.isArray(nav.languages) ? nav.languages[0] : '';
+      navLang = normalizeLang(nav.language || fallbackNavLang);
+    }
     if (navLang) return navLang;
   } catch (_err) {}
   return 'en';
@@ -19446,9 +19522,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const container = cur.parentElement;
       const curRect = typeof cur.getBoundingClientRect === 'function' ? cur.getBoundingClientRect() : null;
       const hasLayout = Boolean(curRect && curRect.width > 0 && curRect.height > 0);
-      const rightBoundary = hasLayout
-        ? Math.max(curRect.right, sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : 0)
-        : 0;
+      const sidebarRight = sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : 0;
+      const rightBoundary = hasLayout ? Math.max(curRect.right, sidebarRight) : 0;
       const siblings = snapshotChildren(container.children).filter((child) => child !== cur);
       const viableList = siblings.filter((sib) => {
         if (!sib || sib.nodeType !== 1) return false;
@@ -20750,11 +20825,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function readScrollOffset(el, axis) {
     if (!el) return 0;
     try {
-      const getter = domPrims.hasNativeDom
-        ? axis === 'scrollTop'
-          ? domPrims.scrollTopGet
-          : domPrims.scrollLeftGet
-        : null;
+      let getter = null;
+      if (domPrims.hasNativeDom) {
+        getter = axis === 'scrollTop' ? domPrims.scrollTopGet : domPrims.scrollLeftGet;
+      }
       const val = getter ? getter(el) : el[axis];
       return Number.isFinite(val) && val > 0 ? val : 0;
     } catch (_err) {
@@ -20766,11 +20840,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!el) return;
     const clamped = Number.isFinite(value) && value > 0 ? value : 0;
     try {
-      const setter = domPrims.hasNativeDom
-        ? axis === 'scrollTop'
-          ? domPrims.scrollTopSet
-          : domPrims.scrollLeftSet
-        : null;
+      let setter = null;
+      if (domPrims.hasNativeDom) {
+        setter = axis === 'scrollTop' ? domPrims.scrollTopSet : domPrims.scrollLeftSet;
+      }
       if (setter) setter(el, clamped);
       else el[axis] = clamped;
     } catch (_err) {}
@@ -20892,12 +20965,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const t = COPY[lang] || COPY.en;
 
     const scrollSnap = collectScrollSnapshots();
-    const anchorContainer =
-      scrollSnap.rootTop > 0
-        ? panelRootEl
-        : scrollSnap.ancestors.length > 0 && scrollSnap.ancestors[0].top > 0
-          ? scrollSnap.ancestors[0].el
-          : null;
+    let anchorContainer = null;
+    if (scrollSnap.rootTop > 0) {
+      anchorContainer = panelRootEl;
+    } else if (scrollSnap.ancestors.length > 0 && scrollSnap.ancestors[0].top > 0) {
+      anchorContainer = scrollSnap.ancestors[0].el;
+    }
     const visibleAnchor = anchorContainer ? captureVisibleAnchor(panelRootEl, anchorContainer) : null;
 
     const root = ensurePanelContainers();
@@ -21020,11 +21093,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const statBundle = createEl('div', 'ah-stat-card');
     safeAppendChild(statBundle, createEl('div', 'ah-stat-label', t.summaryBundle));
     const bundleRow = createEl('div', 'ah-stat-value-row');
-    const bundleLabel = !bundle.built
-      ? t.bundleNotBuilt
-      : bundle.needsRebuild
-        ? t.bundleNeedsRebuild
-        : t.bundleUpToDate;
+    let bundleLabel = t.bundleUpToDate;
+    if (!bundle.built) {
+      bundleLabel = t.bundleNotBuilt;
+    } else if (bundle.needsRebuild) {
+      bundleLabel = t.bundleNeedsRebuild;
+    }
     const bundleValueClass = !bundle.built || bundle.needsRebuild ? 'ah-stat-value ah-stat-value--warn' : 'ah-stat-value ah-stat-value--ok';
     safeAppendChild(bundleRow, createEl('span', bundleValueClass, bundleLabel));
     safeAppendChild(statBundle, bundleRow);
@@ -21212,11 +21286,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
         safeAppendChild(toggleRow, switchBtn);
         safeAppendChild(ctrl, toggleRow);
 
-        const hintText = addon.remoteToggleable
-          ? addon.remoteEnabled
-            ? t.remoteToggleOn
-            : t.remoteToggleOff
-          : resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
+        let hintText;
+        if (addon.remoteToggleable) {
+          hintText = addon.remoteEnabled ? t.remoteToggleOn : t.remoteToggleOff;
+        } else {
+          hintText = resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
+        }
         safeAppendChild(ctrl, createEl('div', 'ah-toggle-hint', hintText));
         safeAppendChild(card, ctrl);
 
@@ -21419,20 +21494,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const needsAttention = !bundle.built || bundle.needsRebuild;
     const syncCard = createEl('div', needsAttention ? 'ah-sync-card ah-sync-card--warn' : 'ah-sync-card');
     const syncHead = createEl('div', 'ah-sync-head');
-    const syncTitleText = !bundle.built
-      ? t.syncTitleNotBuilt
-      : bundle.needsRebuild
-        ? t.syncTitleNeedsRebuild
-        : t.syncTitleUpToDate;
+    let syncTitleText = t.syncTitleUpToDate;
+    if (!bundle.built) {
+      syncTitleText = t.syncTitleNotBuilt;
+    } else if (bundle.needsRebuild) {
+      syncTitleText = t.syncTitleNeedsRebuild;
+    }
     safeAppendChild(syncHead, createEl('h3', 'ah-sync-title', syncTitleText));
     safeAppendChild(syncHead, createBadge(bundleLabel, needsAttention ? 'warn' : 'ok', true));
     safeAppendChild(syncCard, syncHead);
 
-    const syncDescText = !bundle.built
-      ? t.syncDescNotBuilt
-      : bundle.needsRebuild
-        ? t.syncDescNeedsRebuild
-        : t.syncDescUpToDate;
+    let syncDescText = t.syncDescUpToDate;
+    if (!bundle.built) {
+      syncDescText = t.syncDescNotBuilt;
+    } else if (bundle.needsRebuild) {
+      syncDescText = t.syncDescNeedsRebuild;
+    }
     safeAppendChild(syncCard, createEl('p', 'ah-sync-desc', syncDescText));
 
     const cmdRow = createEl('div', 'ah-cmd-row');
@@ -21608,7 +21685,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return Boolean(!disposed && mountedContentPane && mountedContentPane.isConnected);
   }
 
-  function mountInlinePage({ pluginMeta, pageId, key, title, kind, spec, showLocaleSwitch = true, onClosed }) {
+  function mountInlinePage({ pluginMeta, key, title, kind, spec, showLocaleSwitch = true, onClosed }) {
     if (!canMountInline()) return null;
 
     closePanel({ restoreNative: false });
@@ -24027,9 +24104,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     getHostLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en'),
     setHostLocale: (locale, token, opts) => {
       assertHostToken(token);
-      return themeAndI18n && typeof themeAndI18n.setLocale === 'function'
-        ? themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined)
-        : 'en';
+      if (!themeAndI18n || typeof themeAndI18n.setLocale !== 'function') return 'en';
+      return themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined);
     },
     listHostActions,
     invokeHostAction,

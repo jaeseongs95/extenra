@@ -370,7 +370,7 @@ function createLoopbackPortAllocator({
     if (!clearAll) {
       const sortedEntries = Array.from(leasesByKey.values()).sort((a, b) => {
         if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
-        return a.target < b.target ? -1 : a.target > b.target ? 1 : 0;
+        return a.target < b.target ? -1 : Number(a.target > b.target);
       });
       for (let i = 0; i < sortedEntries.length; i += 1) {
         const lease = sortedEntries[i];
@@ -694,7 +694,7 @@ function createLoopbackPortAllocator({
         out.push(formatLeaseResult(lease, { includeToken }));
       }
     }
-    out.sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
+    out.sort((a, b) => (a.target < b.target ? -1 : Number(a.target > b.target)));
     return Object.freeze({ ok: true, ports: Object.freeze(out), reason: null });
   }
 

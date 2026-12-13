@@ -97,16 +97,18 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, plat
     const parent = path.dirname(resDir);
     if (parent && parent !== resDir) forbidden.push(parent);
   }
-  const runtimeExec =
-    typeof electronExecPath === 'string' && electronExecPath.trim()
-      ? electronExecPath.trim()
-      : typeof process !== 'undefined' &&
-          process.versions &&
-          process.versions.electron &&
-          typeof process.execPath === 'string' &&
-          process.execPath.trim()
-        ? process.execPath.trim()
-        : null;
+  let runtimeExec = null;
+  if (typeof electronExecPath === 'string' && electronExecPath.trim()) {
+    runtimeExec = electronExecPath.trim();
+  } else if (
+    typeof process !== 'undefined' &&
+    process.versions &&
+    process.versions.electron &&
+    typeof process.execPath === 'string' &&
+    process.execPath.trim()
+  ) {
+    runtimeExec = process.execPath.trim();
+  }
   if (runtimeExec) {
     forbidden.push(path.dirname(path.resolve(runtimeExec)));
   }

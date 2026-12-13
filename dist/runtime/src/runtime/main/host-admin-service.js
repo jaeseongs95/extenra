@@ -20,7 +20,15 @@ const { planAddonExecution } = require('../../core/lifecycle-coordinator');
 const { getPrivilegedRequirements } = require('../../core/trust-policy-port');
 const { normalizeHostName, isPublicFqdnHost } = require('../../core/net-policy');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, HOST_SURFACES, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const {
+  TRUST_LEVELS,
+  HOST_SURFACES,
+  CAPABILITIES,
+  BOUNDED_READ_FAILURE_KINDS,
+  CORE_ERROR_CODES,
+  LIFECYCLE_STATES,
+  DESKTOP_ADDON_STATUSES,
+} = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   readVerifiedRendererScript,
@@ -148,12 +156,14 @@ function resolveCommandOnPath(
   }
   const activePlatform = platform || process.platform;
   const isWin = activePlatform === 'win32';
-  const rawPath =
-    typeof pathEnv === 'string'
-      ? pathEnv
-      : isWin
-        ? process.env.PATH || process.env.Path || ''
-        : process.env.PATH || '';
+  let rawPath;
+  if (typeof pathEnv === 'string') {
+    rawPath = pathEnv;
+  } else if (isWin) {
+    rawPath = process.env.PATH || process.env.Path || '';
+  } else {
+    rawPath = process.env.PATH || '';
+  }
   if (!rawPath) {
     return { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
   }
@@ -184,7 +194,8 @@ function resolveCommandOnPath(
       }
     }
     const hasExt = path.extname(commandName) !== '';
-    exts = hasExt ? ['', ...parsedExts] : parsedExts.length > 0 ? parsedExts : ['.EXE', '.exe', '.CMD', '.cmd', '.BAT', '.bat'];
+    const defaultExts = parsedExts.length > 0 ? parsedExts : ['.EXE', '.exe', '.CMD', '.cmd', '.BAT', '.bat'];
+    exts = hasExt ? ['', ...parsedExts] : defaultExts;
   }
 
   for (const dir of dirs) {
@@ -830,19 +841,18 @@ function readRemoteBundleStatus(remoteDistDir) {
       return empty;
     }
     const packedAddonsById = {};
-    const packedPluginIds = Array.isArray(parsed.addons)
-      ? parsed.addons
-          .map((a) => {
-            if (!a || typeof a !== 'object' || typeof a.pluginId !== 'string' || !a.pluginId) return null;
-            packedAddonsById[a.pluginId] = {
-              version: typeof a.version === 'string' && a.version ? a.version : null,
-              rendererSha256: typeof a.rendererSha256 === 'string' && a.rendererSha256 ? a.rendererSha256 : null,
-            };
-            return a.pluginId;
-          })
-          .filter(Boolean)
-          .sort()
-      : [];
+    const rawPackedAddons = Array.isArray(parsed.addons) ? parsed.addons : [];
+    const packedPluginIds = rawPackedAddons
+      .map((a) => {
+        if (!a || typeof a !== 'object' || typeof a.pluginId !== 'string' || !a.pluginId) return null;
+        packedAddonsById[a.pluginId] = {
+          version: typeof a.version === 'string' && a.version ? a.version : null,
+          rendererSha256: typeof a.rendererSha256 === 'string' && a.rendererSha256 ? a.rendererSha256 : null,
+        };
+        return a.pluginId;
+      })
+      .filter(Boolean)
+      .sort();
     const manifestFiles = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
     const userscriptFileName = manifestFiles.find((name) => typeof name === 'string' && name.endsWith('.user.js')) || null;
     const candidateUserscriptPath = userscriptFileName
@@ -1148,21 +1158,21 @@ function createHostAdminService({
       }
 
       const liveState = getOwnString(lifecycleMap, pluginId);
-      let desktopStatus = 'pending';
+      let desktopStatus = DESKTOP_ADDON_STATUSES.PENDING;
       let desktopReason = null;
       if (desktopDisabled) {
-        desktopStatus = 'disabled';
+        desktopStatus = DESKTOP_ADDON_STATUSES.DISABLED;
         desktopReason = desktopDisabled.reason || 'DISABLED_IN_CONFIG';
       } else if (desktopRejected) {
-        desktopStatus = 'rejected';
+        desktopStatus = DESKTOP_ADDON_STATUSES.REJECTED;
         desktopReason = desktopRejected.reason || 'ERR_REJECTED';
       } else if (trustLevel === TRUST_LEVELS.TRUSTED && trustApproved === false) {
-        desktopStatus = 'rejected';
+        desktopStatus = DESKTOP_ADDON_STATUSES.REJECTED;
         desktopReason = trustRejectReason || 'ERR_TRUST_POLICY_NOT_APPROVED';
-      } else if (liveState === 'FAILED') {
-        desktopStatus = 'failed';
-      } else if (liveState === 'ACTIVE' || desktopActive) {
-        desktopStatus = 'active';
+      } else if (liveState === LIFECYCLE_STATES.FAILED) {
+        desktopStatus = DESKTOP_ADDON_STATUSES.FAILED;
+      } else if (liveState === LIFECYCLE_STATES.ACTIVE || desktopActive) {
+        desktopStatus = DESKTOP_ADDON_STATUSES.ACTIVE;
       }
 
       // Remote Web eligibility & user visibility preference
@@ -1201,6 +1211,12 @@ function createHostAdminService({
           ? `${boundSource.owner}/${boundSource.repo}`
           : manifestUpdateGithub;
       const cachedPluginUpdate = getOwnPlainObject(cachedPluginsMap, pluginId);
+      let updateBoundBy = null;
+      if (boundSource) {
+        updateBoundBy = boundSource.boundBy || 'installed';
+      } else if (manifestUpdateGithub) {
+        updateBoundBy = 'manifest';
+      }
       addons.push({
         pluginId,
         displayName,
@@ -1226,7 +1242,7 @@ function createHostAdminService({
         remoteToggleable: remoteEligible,
         remoteBlockedReason,
         updateSource: updateSourceSlug,
-        updateBoundBy: boundSource ? boundSource.boundBy || 'installed' : manifestUpdateGithub ? 'manifest' : null,
+        updateBoundBy,
         updateAvailable: Boolean(cachedPluginUpdate && cachedPluginUpdate.updateAvailable),
         latestVersion: (cachedPluginUpdate && cachedPluginUpdate.latestVersion) || version,
         latestReleaseTag: (cachedPluginUpdate && cachedPluginUpdate.releaseTag) || null,
@@ -1241,7 +1257,7 @@ function createHostAdminService({
     const remoteEnabledIds = addons
       .filter((a) => a.remoteEnabled)
       .map((a) => a.pluginId)
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      .sort((a, b) => (a < b ? -1 : Number(a > b)));
     const remoteBundle = readRemoteBundleStatus(effectiveRemoteDistDir);
     const stalePluginIds = [];
     if (remoteBundle.built) {
@@ -1306,7 +1322,7 @@ function createHostAdminService({
       },
       summary: {
         totalCount: addons.length,
-        desktopActiveCount: addons.filter((a) => a.desktopStatus === 'active').length,
+        desktopActiveCount: addons.filter((a) => a.desktopStatus === DESKTOP_ADDON_STATUSES.ACTIVE).length,
         remoteEligibleCount: addons.filter((a) => a.remoteEligible).length,
         remoteEnabledCount: remoteEnabledIds.length,
       },

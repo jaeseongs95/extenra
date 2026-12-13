@@ -84,6 +84,41 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
   const rawIso = manifest && manifest.isolation && typeof manifest.isolation === 'object' ? manifest.isolation : {};
   const fallbackIsoNs = typeof rawIso.storageNamespace === 'string' ? rawIso.storageNamespace.trim() : '';
 
+  let normalizedSecrets = null;
+  if (secrets) {
+    normalizedSecrets = {
+      maxKeys:
+        Number.isInteger(secrets.maxKeys) && secrets.maxKeys >= 1 && secrets.maxKeys <= 64
+          ? secrets.maxKeys
+          : 32,
+      maxBytes:
+        Number.isInteger(secrets.maxBytes) && secrets.maxBytes >= 1024 && secrets.maxBytes <= 65536
+          ? secrets.maxBytes
+          : 32768,
+      allowRead: secrets.allowRead === true,
+    };
+  }
+  const rawProvide = Array.isArray(services.provide) ? services.provide : [];
+  const normalizedProvide = rawProvide.map((p) => ({
+    name: p.name,
+    allowedCallers: Array.isArray(p.allowedCallers) ? p.allowedCallers.slice() : [],
+  }));
+  let normalizedNet = null;
+  if (net) {
+    normalizedNet = {
+      httpsHosts: Array.isArray(net.httpsHosts) ? net.httpsHosts.map((h) => String(h).trim().toLowerCase()) : [],
+      localLoopback: Array.isArray(net.localLoopback) ? net.localLoopback.slice() : [],
+      ...(net.userApprovedHttps === true ? { userApprovedHttps: true } : {}),
+    };
+  }
+  let normalizedDom = null;
+  if (dom) {
+    normalizedDom = {
+      documentTransform: Boolean(dom.documentTransform),
+      anchors: Array.isArray(dom.anchors) ? dom.anchors.slice() : [],
+    };
+  }
+
   return {
     ui: {
       toasts: ui.toasts !== false,
@@ -102,45 +137,17 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
           : 65536,
       namespace: (typeof storage.namespace === 'string' && storage.namespace) || fallbackIsoNs || manifest.pluginId,
     },
-    secrets: secrets
-      ? {
-          maxKeys:
-            Number.isInteger(secrets.maxKeys) && secrets.maxKeys >= 1 && secrets.maxKeys <= 64
-              ? secrets.maxKeys
-              : 32,
-          maxBytes:
-            Number.isInteger(secrets.maxBytes) && secrets.maxBytes >= 1024 && secrets.maxBytes <= 65536
-              ? secrets.maxBytes
-              : 32768,
-          allowRead: secrets.allowRead === true,
-        }
-      : null,
+    secrets: normalizedSecrets,
     events: {
       subscribe: Array.isArray(events.subscribe) ? events.subscribe.slice() : [],
       emit: Array.isArray(events.emit) ? events.emit.slice() : [],
     },
     services: {
-      provide: Array.isArray(services.provide)
-        ? services.provide.map((p) => ({
-            name: p.name,
-            allowedCallers: Array.isArray(p.allowedCallers) ? p.allowedCallers.slice() : [],
-          }))
-        : [],
+      provide: normalizedProvide,
       consume: Array.isArray(services.consume) ? services.consume.slice() : [],
     },
-    net: net
-      ? {
-          httpsHosts: Array.isArray(net.httpsHosts) ? net.httpsHosts.map((h) => String(h).trim().toLowerCase()) : [],
-          localLoopback: Array.isArray(net.localLoopback) ? net.localLoopback.slice() : [],
-          ...(net.userApprovedHttps === true ? { userApprovedHttps: true } : {}),
-        }
-      : null,
-    dom: dom
-      ? {
-          documentTransform: Boolean(dom.documentTransform),
-          anchors: Array.isArray(dom.anchors) ? dom.anchors.slice() : [],
-        }
-      : null,
+    net: normalizedNet,
+    dom: normalizedDom,
     configBridge: rawConfigBridge && rawConfigBridge.scopes.length > 0 ? rawConfigBridge : null,
   };
 }
@@ -163,54 +170,58 @@ function normalizeManifest(manifest) {
     manifest.isolation && typeof manifest.isolation === 'object' && !Array.isArray(manifest.isolation)
       ? manifest.isolation
       : {};
-  const rawSettingsBridge =
+  let rawSettingsBridge = null;
+  if (
     manifest.settingsBridge &&
     typeof manifest.settingsBridge === 'object' &&
     typeof manifest.settingsBridge.fileName === 'string' &&
     manifest.settingsBridge.fileName.length > 0
-      ? {
-          fileName: manifest.settingsBridge.fileName,
-          maxBytes:
-            Number.isInteger(manifest.settingsBridge.maxBytes) &&
-            manifest.settingsBridge.maxBytes >= 1024 &&
-            manifest.settingsBridge.maxBytes <= 262144
-              ? manifest.settingsBridge.maxBytes
-              : 65536,
-          rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
-        }
-      : null;
+  ) {
+    rawSettingsBridge = {
+      fileName: manifest.settingsBridge.fileName,
+      maxBytes:
+        Number.isInteger(manifest.settingsBridge.maxBytes) &&
+        manifest.settingsBridge.maxBytes >= 1024 &&
+        manifest.settingsBridge.maxBytes <= 262144
+          ? manifest.settingsBridge.maxBytes
+          : 65536,
+      rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
+    };
+  }
 
   const rawConfigSource =
     manifest.configBridge ||
     (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
-  const rawConfigBridge =
+  let rawConfigBridge = null;
+  if (
     rawConfigSource &&
     typeof rawConfigSource === 'object' &&
     Array.isArray(rawConfigSource.scopes) &&
     rawConfigSource.scopes.length > 0
-      ? {
-          scopes: rawConfigSource.scopes
-            .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
-            .map((s) => ({
-              scopeId: s.scopeId,
-              access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
-              maxBytes:
-                Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
-            })),
-        }
-      : null;
+  ) {
+    rawConfigBridge = {
+      scopes: rawConfigSource.scopes
+        .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
+        .map((s) => ({
+          scopeId: s.scopeId,
+          access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
+          maxBytes:
+            Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
+        })),
+    };
+  }
 
   const normalizedSlots = rawSlots.map((s) => normalizeSlot(s));
   const normalizedPermissions = normalizePermissionsV3(manifest, rawConfigBridge);
-  const rawUpdate =
-    manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)
-      ? {
-          github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
-          assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
-          checksumAsset: typeof manifest.update.checksumAsset === 'string' ? manifest.update.checksumAsset.trim() : null,
-          channel: manifest.update.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE,
-        }
-      : null;
+  let rawUpdate = null;
+  if (manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)) {
+    rawUpdate = {
+      github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
+      assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
+      checksumAsset: typeof manifest.update.checksumAsset === 'string' ? manifest.update.checksumAsset.trim() : null,
+      channel: manifest.update.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE,
+    };
+  }
 
   return {
     ...manifest,

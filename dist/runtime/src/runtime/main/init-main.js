@@ -72,7 +72,7 @@ function loadRawManifestsFromDir(addonsDir) {
   }
   let names = [];
   try {
-    names = fs.readdirSync(addonsDir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    names = fs.readdirSync(addonsDir).sort((a, b) => (a < b ? -1 : Number(a > b)));
   } catch (_err) {
     return entries;
   }
@@ -103,10 +103,18 @@ function loadRawManifestsFromDir(addonsDir) {
  * @returns {Record<string, unknown>}
  */
 function createHostRuntimeController(cfg, deps = {}) {
-  const electron = deps.electron || require('electron');
-  const app = deps.app || electron.app;
-  const sessionModule = deps.session || electron.session;
-  const ipcMain = deps.ipcMain || electron.ipcMain;
+  let cachedElectron = deps.electron || null;
+  const hasAllCoreDi = Boolean(deps.app && deps.session && deps.ipcMain);
+  function getElectronModule() {
+    if (!cachedElectron) {
+      cachedElectron = require('electron');
+    }
+    return cachedElectron;
+  }
+  const app = deps.app || getElectronModule().app;
+  const sessionModule = deps.session || getElectronModule().session;
+  const ipcMain = deps.ipcMain || getElectronModule().ipcMain;
+  const electron = cachedElectron || (hasAllCoreDi ? null : getElectronModule());
   const fsPort = deps.fsPort || createNodeFileSystemPort();
 
   const diagnostics = [];

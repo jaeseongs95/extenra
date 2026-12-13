@@ -369,28 +369,29 @@ function createRendererInjector({
             ? addon.manifest.configBridge
             : null;
         const hasConfigBridge = Boolean(configSpec && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
-        const configScopes = hasConfigBridge
-          ? configSpec.scopes.map((s) => {
-              const hostSpec =
-                hostConfigScopes &&
-                typeof hostConfigScopes === 'object' &&
-                Object.hasOwn(hostConfigScopes, s.scopeId)
-                  ? hostConfigScopes[s.scopeId]
-                  : null;
-              return {
-                scopeId: s.scopeId,
-                access: s.access,
-                maxBytes: s.maxBytes,
-                displayPath: hostSpec ? deriveScopeDisplayPath(hostSpec) : null,
-                supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
-                supportsBackups: Boolean(hostSpec && hostSpec.backupDir && hostSpec.access === ACCESS_MODES.READ_WRITE && s.access === ACCESS_MODES.READ_WRITE),
-                actions:
-                  hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
-                    ? Object.keys(hostSpec.scopeActions)
-                    : [],
-              };
-            })
-          : [];
+        let configScopes = [];
+        if (hasConfigBridge) {
+          configScopes = configSpec.scopes.map((s) => {
+            const hostSpec =
+              hostConfigScopes &&
+              typeof hostConfigScopes === 'object' &&
+              Object.hasOwn(hostConfigScopes, s.scopeId)
+                ? hostConfigScopes[s.scopeId]
+                : null;
+            return {
+              scopeId: s.scopeId,
+              access: s.access,
+              maxBytes: s.maxBytes,
+              displayPath: hostSpec ? deriveScopeDisplayPath(hostSpec) : null,
+              supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
+              supportsBackups: Boolean(hostSpec && hostSpec.backupDir && hostSpec.access === ACCESS_MODES.READ_WRITE && s.access === ACCESS_MODES.READ_WRITE),
+              actions:
+                hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
+                  ? Object.keys(hostSpec.scopeActions)
+                  : [],
+            };
+          });
+        }
 
         const netSpec =
           addon.manifest.permissions &&

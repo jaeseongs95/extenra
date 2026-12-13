@@ -197,7 +197,7 @@ function canonicalItemKey(val) {
     }
     return `${acc}]`;
   }
-  const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : Number(a > b)));
   let acc = `o:${keys.length}:`;
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
@@ -217,7 +217,11 @@ function hasDuplicateItems(arr) {
   for (let i = 0; i < arr.length; i += 1) {
     const item = arr[i];
     if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
-      const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
+      let primKey = 'n:null';
+      if (item !== null) {
+        const strVal = Object.is(item, -0) ? '0' : String(item);
+        primKey = `${typeof item}:${strVal}`;
+      }
       if (seenPrimitives.has(primKey)) return true;
       seenPrimitives.add(primKey);
     } else {

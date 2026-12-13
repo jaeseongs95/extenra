@@ -277,7 +277,7 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
     }
   }
 
-  const keys = Object.keys(buildManifest.files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const keys = Object.keys(buildManifest.files).sort((a, b) => (a < b ? -1 : Number(a > b)));
   if (Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
