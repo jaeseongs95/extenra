@@ -953,9 +953,9 @@ function retrySyncOnTransientLock(fn, retryDelaysMs = DEFAULT_SYNC_RENAME_RETRY_
 
 async function lstatSafeAsync(fsPromises, targetPath) {
   try {
-    return await fsPromises.lstat(targetPath);
+    return await fsPromises.lstat(targetPath, { bigint: true });
   } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
     throw err;
   }
 }
