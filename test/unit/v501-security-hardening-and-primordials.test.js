@@ -144,6 +144,15 @@ test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 bui
     ['Symbol.description', `function run(el) { el[Symbol('innerHTML').description] = '<b>1</b>'; }`],
     ['Class.name', `class innerHTML {} function run(el) { el[innerHTML.name] = '<b>1</b>'; }`],
     ['URL.parse(javascript:).href', `const a = document.createElement('a'); a.href = URL.parse('javascript:alert(1)').href;`],
+    ['Error() without new message', `const err = Error('innerHTML'); document.body[err.message] = 'x';`],
+    ['structuredClone object key', `const cloned = structuredClone({ k: 'innerHTML' }); document.body[cloned.k] = 'x';`],
+    ['ClassExpression static prop', `const Cls = class { static k = 'innerHTML'; }; document.body[Cls.k] = 'x';`],
+    ['Tagged template call', `const tag = (parts) => parts[0]; const k = tag\`innerHTML\`; document.body[k] = 'x';`],
+    ['Bound tagged template call', `const btag = ((p, parts) => p + parts[0]).bind(null, 'inner'); const k = btag\`HTML\`; document.body[k] = 'x';`],
+    ['Deep >9 nested object merge overflow', `let deep = { a: { b: { c: { d: { e: { f: { g: { h: { i: { j: { k: 'innerHTML' } } } } } } } } } } }; deep = { a: { b: { c: { d: { e: { f: { g: { h: { i: { j: { k: 'outerHTML' } } } } } } } } } } }; document.body[deep.a.b.c.d.e.f.g.h.i.j.k] = 'x';`],
+    ['Wide >64 node object merge overflow', `let wide = {}; wide = { a0:{v:0},a1:{v:1},a2:{v:2},a3:{v:3},a4:{v:4},a5:{v:5},a6:{v:6},a7:{v:7},a8:{v:8},a9:{v:9},b0:{v:0},b1:{v:1},b2:{v:2},b3:{v:3},b4:{v:4},b5:{v:5},b6:{v:6},b7:{v:7},b8:{v:8},b9:{v:9},c0:{v:0},c1:{v:1},c2:{v:2},c3:{v:3},c4:{v:4},c5:{v:5},c6:{v:6},c7:{v:7},c8:{v:8},c9:{v:9},d0:{v:0},d1:{v:1},d2:{v:2},d3:{v:3},d4:{v:4},d5:{v:5},d6:{v:6},d7:{v:7},d8:{v:8},d9:{v:9} }; wide = { ...wide, e0:{v:0},e1:{v:1},e2:{v:2},e3:{v:3},e4:{v:4},e5:{v:5},e6:{v:6},e7:{v:7},e8:{v:8},e9:{v:9},f0:{v:0},f1:{v:1},f2:{v:2},f3:{v:3},f4:{v:4},f5:{v:5},f6:{v:6},f7:{v:7},f8:{v:8},f9:{v:9},g0:{v:0},g1:{v:1},g2:{v:2},g3:{v:3},g4:{v:4},g5:{v:5},g6:{v:6},g7:{v:7} }; document.body[wide.g7] = 'x';`],
+    ['Template dynamic javascript prefix', `const u = \`javascript:\${dyn()}\`; location.href = u;`],
+    ['Join dynamic javascript prefix', `const u2 = ['javascript:', dyn()].join(''); location.href = u2;`],
   ];
 
   for (const [label, code] of blockedVectors) {
@@ -748,13 +757,36 @@ test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps 
     const writeOk = writeFileScopeSnapshot('s1', { path: filePath }, 4096, '{"updated":1}');
     assert.equal(writeOk.ok, true);
 
-    // 6. fs-lock-atomic records BigInt dir & owner identities and survives heartbeat + clean release
+    // 6. fs-lock-atomic records BigInt dir & owner identities, survives clean heartbeat, and refuses tampered owner/dir replacement
     const lockPath = path.join(tmpDir, 'atomic.lock');
     const acquired = acquireExclusiveLockDetailed(lockPath, { timeoutMs: 200, heartbeatIntervalMs: 15 });
     assert.equal(acquired.ok, true);
     await new Promise((r) => setTimeout(r, 40));
     releaseExclusiveLock(lockPath, acquired.token);
     assert.equal(fs.existsSync(lockPath), false);
+
+    // Tampered owner.json replacement (new inode) & corrupt JSON during active heartbeat must not crash or touch foreign file
+    const lockPath2 = path.join(tmpDir, 'atomic-tamper-owner.lock');
+    const acq2 = acquireExclusiveLockDetailed(lockPath2, { timeoutMs: 200, heartbeatIntervalMs: 15 });
+    assert.equal(acq2.ok, true);
+    const owner2 = path.join(lockPath2, 'owner.json');
+    fs.unlinkSync(owner2);
+    await new Promise((r) => setTimeout(r, 30));
+    fs.writeFileSync(owner2, '{corrupt', 'utf8');
+    await new Promise((r) => setTimeout(r, 30));
+    releaseExclusiveLock(lockPath2, acq2.token);
+    fs.rmSync(lockPath2, { recursive: true, force: true });
+
+    // Replaced lock directory (new dir inode) during active heartbeat fails identity check safely
+    const lockPath3 = path.join(tmpDir, 'atomic-tamper-dir.lock');
+    const acq3 = acquireExclusiveLockDetailed(lockPath3, { timeoutMs: 200, heartbeatIntervalMs: 15 });
+    assert.equal(acq3.ok, true);
+    fs.rmSync(lockPath3, { recursive: true, force: true });
+    fs.mkdirSync(lockPath3);
+    fs.writeFileSync(path.join(lockPath3, 'owner.json'), JSON.stringify({ token: acq3.token }), 'utf8');
+    await new Promise((r) => setTimeout(r, 35));
+    releaseExclusiveLock(lockPath3, acq3.token);
+    fs.rmSync(lockPath3, { recursive: true, force: true });
   } finally {
     rmSafe(tmpDir);
   }

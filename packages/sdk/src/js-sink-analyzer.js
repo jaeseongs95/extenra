@@ -2024,7 +2024,7 @@ function evalStringConcatFromRecs(baseVals, argRecs, state) {
   let acc = baseVals;
   for (const aRec of argRecs) {
     const part = recToCoercibleStrings(aRec);
-    if (part.length === 0) return acc.filter(isDangerousUriString);
+    if (part.length === 0) return acc.filter((s) => isDangerousUriString(s));
     acc = combineCandidateLists(acc, part, MAX_CONST_CANDIDATES, state);
   }
   return acc;
@@ -3916,7 +3916,7 @@ function evalAstTemplateQuasis(quasi, state, depth, useRaw = false) {
     acc = combineCandidateLists(acc, [readQuasiText(quasi.quasis[i], useRaw)], MAX_CONST_CANDIDATES, state);
     if (i >= exprs.length) continue;
     const parts = evalCoercibleStringCandidates(exprs[i], state, depth + 1, { includeNumbers: true });
-    if (parts.length === 0) return acc.filter(isDangerousUriString);
+    if (parts.length === 0) return acc.filter((s) => isDangerousUriString(s));
     acc = combineCandidateLists(acc, parts, MAX_CONST_CANDIDATES, state);
   }
   return acc;
@@ -3927,7 +3927,7 @@ function joinSingleSepCandidateList(partLists, sep, state, out) {
   for (let i = 0; i < partLists.length; i += 1) {
     if (i > 0) sepAcc = combineCandidateLists(sepAcc, [sep], MAX_CONST_CANDIDATES, state);
     if (!Array.isArray(partLists[i]) || partLists[i].length === 0) {
-      out.push(...sepAcc.filter(isDangerousUriString));
+      out.push(...sepAcc.filter((s) => isDangerousUriString(s)));
       return;
     }
     sepAcc = combineCandidateLists(sepAcc, partLists[i], MAX_CONST_CANDIDATES, state);
