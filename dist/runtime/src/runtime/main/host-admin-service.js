@@ -168,7 +168,7 @@ function parsePathExtensionCandidates(commandName, pathExtEnv) {
   }
   const hasExt = path.extname(commandName) !== '';
   const defaultExts = parsedExts.length > 0 ? parsedExts : ['.EXE', '.exe', '.CMD', '.cmd', '.BAT', '.bat'];
-  return hasExt ? ['', ...parsedExts] : defaultExts;
+  return hasExt ? ['', ...parsedExts] : [...defaultExts, ''];
 }
 
 function classifyFoundCommandCandidate(commandName, candidate) {
@@ -1788,13 +1788,15 @@ function createHostAdminService({
       if (!rendererPath || !rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile()) {
         return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: getState() };
       }
+      let canonicalPluginRoot;
       let realRendererPath;
       try {
+        canonicalPluginRoot = await fs.promises.realpath(realPluginRoot);
         realRendererPath = await fs.promises.realpath(rendererPath);
       } catch (_err) {
         return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: getState() };
       }
-      const relRenderer = path.relative(realPluginRoot, realRendererPath);
+      const relRenderer = path.relative(canonicalPluginRoot, realRendererPath);
       if (!relRenderer || relRenderer.startsWith('..') || path.isAbsolute(relRenderer)) {
         return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId: cleanId, state: getState() };
       }

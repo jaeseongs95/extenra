@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "53e204c4",
-  "buildSha256": "53e204c4367e54bd5af435dfee412947da96e55da8285815c7393f2d3bced162",
+  "buildSha8": "75221336",
+  "buildSha256": "752213361696a2e737e5dd7fb6a05c89a2d697fd5b1333144cb03ca5af568427",
   "fileCount": 55,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -10,7 +10,7 @@
     "schemas/addon-manifest.v3.schema.json": "336d4bce7474a7d3812598a84282a73a2575d86b093db7f6c8e526506a878d3f",
     "src/adapters/config-reader.js": "52833daf7bea330d91a3fe9184855b07660075e7ebc1a7a966a524b19babdda3",
     "src/adapters/electron/config-reader.js": "9bd68daa1e7dc6ae45aca548670f4cb077a5a4a96e08aa0a4f570998b950817a",
-    "src/adapters/fs-safety.js": "276a49ac35af87c60d08cdaa45261dffea9befd934f86487204daefc3e2549ef",
+    "src/adapters/fs-safety.js": "6430d40ced99b99f02873c7810eacd7caf5df7422e503c98758474f1a01f4f34",
     "src/adapters/manifest-loader.js": "c37769004beafe5771f011702c643c1fdc8d97fc438aa38d74dae418161977d2",
     "src/adapters/node-fs-port.js": "192d22aa40a3d4c05d3a6e65546d5dcc458e5786f3538ca14818fbd7b4e5280a",
     "src/core/diagnostic-code-allowlist.js": "4e375bd500b555decaefd3b025a1052ab3b3b5d737641674ff592a67f65bc55d",
@@ -39,7 +39,7 @@
     "src/runtime/main/config-scope-actions.js": "f5ce67d3b3b2f135bdd2f422bee5750e94edb96b0e55103f00be9a3c199ceebe",
     "src/runtime/main/fs-safety.js": "d1a86c0bd215dc4bc265eb78f06c995fe92b051bc131ee06e753616facbfd10b",
     "src/runtime/main/github-addon-installer.js": "88f21017e74a2e30110b2395eedc6761323bca9ee7f6a67b2948706b674bcd72",
-    "src/runtime/main/host-admin-service.js": "edc4442cd9ef0555e70d7c71e9d78415c64d439a7b95d5fd4bdb6366b1a2ecfb",
+    "src/runtime/main/host-admin-service.js": "888eaf5f6f5ab65e8be5165f45a12faf75b50fdeda91275d089dae625bf6a662",
     "src/runtime/main/host-origin-resolver.js": "e4446a845606310bafa3b75fabe657e0fcab2ea8536567b8364a95bd9498c410",
     "src/runtime/main/host-self-updater.js": "67df1a57f07d9dbc11a9b51e7d39e8b86abfb457f7f198064c399adc50cb2264",
     "src/runtime/main/init-main.js": "e9687ebd1ad41a935d245251a2fb98fcd37e9287a86ae0732946d9a027312ae2",

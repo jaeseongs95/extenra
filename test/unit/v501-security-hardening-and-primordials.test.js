@@ -1328,11 +1328,12 @@ test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps 
     const lockPath3 = path.join(tmpDir, 'atomic-tamper-dir.lock');
     const acq3 = acquireExclusiveLockDetailed(lockPath3, 2000);
     assert.equal(acq3.ok, true);
-    const preservedOwnerTmp = path.join(tmpDir, 'preserved-owner.json');
-    fs.renameSync(path.join(lockPath3, 'owner.json'), preservedOwnerTmp);
+    // Create replacement directory BEFORE removing old lockPath3 so ext4/APFS/NTFS cannot reuse the freed dir inode.
+    const newLockTmp = path.join(tmpDir, 'atomic-tamper-dir-replacement.lock');
+    fs.mkdirSync(newLockTmp);
+    fs.renameSync(path.join(lockPath3, 'owner.json'), path.join(newLockTmp, 'owner.json'));
     fs.rmdirSync(lockPath3);
-    fs.mkdirSync(lockPath3);
-    fs.renameSync(preservedOwnerTmp, path.join(lockPath3, 'owner.json'));
+    fs.renameSync(newLockTmp, lockPath3);
     releaseExclusiveLock(lockPath3, acq3.token);
     assert.equal(fs.existsSync(lockPath3), true, 'Replaced lock directory with new dir inode must NOT be deleted');
     assert.equal(

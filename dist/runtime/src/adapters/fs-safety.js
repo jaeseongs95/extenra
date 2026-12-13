@@ -724,8 +724,10 @@ function sanitizeChildSpawnEnv(baseEnv = process.env) {
 function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
   if (typeof probePath !== 'string' || !probePath) return false;
   let current = path.resolve(probePath);
+  if (isUnsafePlatformPath(current)) return false;
   let stOrig = null;
   for (let depth = 0; depth < 32; depth += 1) {
+    if (isUnsafePlatformPath(current)) return false;
     stOrig = lstatSafeNoFollow(current, fsImpl, { bigint: true });
     if (stOrig) break;
     const parent = path.dirname(current);
