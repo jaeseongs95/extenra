@@ -31,7 +31,13 @@ const {
   spawnAppDetached,
   spawnAppDetachedAsync,
   runDetachedHandoffReconcile,
+  resolveExternalNodeExecutable,
+  isPathInsideDir,
 } = require('../../src/adapters/electron/update-reconciler');
+const { isCommandOnPath } = require('../../src/runtime/main/host-admin-service');
+const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
+const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
+const domGuard = require('../../src/adapters/remote-web/dom-guard');
 const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
 const { createPluginStorageStore } = require('../../src/runtime/main/plugin-storage-store');
 const { planAddonExecution } = require('../../src/core/lifecycle-coordinator');
@@ -221,7 +227,7 @@ test('Shared-realm renderer and Remote Web modules contain zero uncaptured globa
   assert.deepEqual(hits, [], `Unexpected uncaptured globals inside shared-realm functions: ${hits.join(', ')}`);
 });
 
-test('Shared-realm Remote Web runtime bundle remains isolated under globalThis.String/Boolean/Number and Date.prototype.toISOString tampering', () => {
+test('Shared-realm Remote Web runtime bundle remains isolated under globalThis.String/Boolean/Number and Date.prototype.toISOString tampering', async () => {
   const bundleSrc = buildRemoteRuntimeBundleSource();
   const sandbox = {
     console,
@@ -296,6 +302,72 @@ test('Shared-realm Remote Web runtime bundle remains isolated under globalThis.S
   assert.equal(domGuardResult.hasApi, true);
   assert.equal(domGuardResult.stolenCount, 0);
   assert.equal(stolenStrings, 0);
+
+  // Direct module-level tampering resilience for dom-guard, remote-host-transport, and remote-host-bridge
+  const origString = globalThis.String;
+  const origBoolean = globalThis.Boolean;
+  const origNumber = globalThis.Number;
+  const origDateIso = Date.prototype.toISOString;
+  const storageMap = new Map();
+  const storagePort = {
+    getValue: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setValue: (k, v) => {
+      storageMap.set(k, v);
+    },
+    deleteValue: (k) => {
+      storageMap.delete(k);
+    },
+  };
+  const transport = createRemoteHostTransport({ storagePort, fetchFn: async () => ({ ok: false, status: 503, text: async () => '' }) });
+  const bridge = createRemoteHostBridge({ storagePort, transport });
+  let globalHijackHits = 0;
+  try {
+    globalThis.String = () => {
+      globalHijackHits += 1;
+      return 'HIJACKED';
+    };
+    globalThis.Boolean = () => {
+      globalHijackHits += 1;
+      return false;
+    };
+    globalThis.Number = () => {
+      globalHijackHits += 1;
+      return Number.NaN;
+    };
+    Date.prototype.toISOString = () => {
+      globalHijackHits += 1;
+      throw new Error('HIJACKED_DATE_ISO');
+    };
+
+    const fakeNode = { textContent: '' };
+    domGuard.setTextSafe(fakeNode, 'trusted-label');
+    assert.equal(fakeNode.textContent, 'trusted-label');
+    assert.equal(domGuard.hasForbiddenUrlScheme('javascript:alert(1)'), true);
+    assert.equal(domGuard.hasForbiddenUrlScheme('https://example.com'), false);
+
+    assert.equal((await transport.connectWithPairingCode('invalid-code')).ok, false);
+    assert.equal((await transport.connect({ baseUrl: 'http://user:pass@127.0.0.1:9999', token: 't' })).ok, false);
+    assert.equal((await transport.connect({ baseUrl: 'ftp://127.0.0.1:9999', token: 't' })).ok, false);
+    assert.equal((await transport.readSettings('demo.rw')).ok, false);
+    assert.equal((await transport.saveSettings('demo.rw', '{}')).ok, false);
+    assert.equal((await transport.readConfigScope('demo.rw', 's1')).ok, false);
+    assert.equal((await transport.writeConfigScope('demo.rw', 's1', '{}')).ok, false);
+    assert.equal((await transport.netFetch('demo.rw', 'https://example.com')).ok, false);
+    assert.equal((await transport.secretsGet('demo.rw', 'k')).ok, false);
+
+    bridge.bindSettingsPlugin('demo.rw', { fileName: 'prefs.json', maxBytes: 4096 });
+    const saveRes = await bridge.port.saveSettings('demo.rw', JSON.stringify({ theme: 'dark', count: 3 }));
+    assert.equal(saveRes.ok, true);
+    const snap = bridge.loadPersistedSettings('demo.rw');
+    assert.equal(snap.status, 'ok');
+    assert.equal(snap.data.theme, 'dark');
+    assert.equal(globalHijackHits, 0);
+  } finally {
+    globalThis.String = origString;
+    globalThis.Boolean = origBoolean;
+    globalThis.Number = origNumber;
+    Date.prototype.toISOString = origDateIso;
+  }
 });
 
 test('github-addon-installer resolvePluginSyncTempRoot detects cross-volume BigIntStats dev (100n vs 200n) and falls back to parentDir', () => {
@@ -578,6 +650,43 @@ test('Defense-in-depth FS safety: trailing dot/space rejection, case-insensitive
     assert.equal(okInitRes.ok, true);
     const okCheckRes = cmdCheck(initDir);
     assert.equal(okCheckRes.ok, true);
+    assert.equal(cmdInit(initDir, 'host.forbidden').ok, false);
+    assert.equal(cmdInit('\\\\evil-unc\\share\\dir', 'demo.ok').ok, false);
+
+    // host-admin-service isCommandOnPath covers .exe, .cmd with JS entry, bare .cmd, UNC dir skip, and empty PATH
+    const cmdDir = path.join(tmpDir, 'cmd-bin');
+    fs.mkdirSync(cmdDir, { recursive: true });
+    fs.writeFileSync(path.join(cmdDir, 'tool-direct.exe'), 'MZ', 'utf8');
+    fs.writeFileSync(path.join(cmdDir, 'tool-shim-entry.js'), "'use strict';\n", 'utf8');
+    fs.writeFileSync(
+      path.join(cmdDir, 'tool-shim.cmd'),
+      '@echo off\r\n"%_prog%" "%dp0%\\tool-shim-entry.js" %*\r\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(cmdDir, 'tool-bare.cmd'), '@echo off\r\n', 'utf8');
+    assert.equal(isCommandOnPath('tool-direct', { pathEnv: cmdDir, pathExtEnv: '.EXE;.CMD' }), true);
+    assert.equal(isCommandOnPath('tool-shim', { pathEnv: cmdDir, pathExtEnv: '.EXE;.CMD' }), true);
+    assert.equal(isCommandOnPath('tool-bare', { pathEnv: cmdDir, pathExtEnv: '.EXE;.CMD' }), true);
+    assert.equal(isCommandOnPath('tool-direct', { pathEnv: '\\\\evil\\share', pathExtEnv: '.EXE' }), false);
+    assert.equal(isCommandOnPath('tool-direct', { pathEnv: '' }), false);
+
+    // update-reconciler isPathInsideDir & resolveExternalNodeExecutable staged-host-bin discovery
+    const hostDataDir = path.join(tmpDir, 'host-data-node');
+    const stagedBinDir = path.join(hostDataDir, 'bin');
+    fs.mkdirSync(stagedBinDir, { recursive: true });
+    const stagedNodeName = process.env.PATHEXT && process.env.PATHEXT.toLowerCase().includes('.exe') ? 'node.exe' : 'node';
+    const stagedNode = path.join(stagedBinDir, stagedNodeName);
+    fs.writeFileSync(stagedNode, 'stub-node', 'utf8');
+    const foundStaged = resolveExternalNodeExecutable({
+      hostDataDir,
+      appExecutablePath: path.join(tmpDir, 'instdir', 'app.exe'),
+      currentExecPath: '',
+      envPath: '',
+    });
+    assert.equal(foundStaged.ok, true);
+    assert.equal(foundStaged.source, 'staged-host-bin');
+    assert.equal(isPathInsideDir(stagedNode, hostDataDir), true);
+    assert.equal(isPathInsideDir(probeFile, hostDataDir), false);
 
     // env-launcher-transport scrubOwnRequireFromNodeOptions removes matching --require path OS-neutrally
     const bootPath = path.join(tmpDir, 'BootStrap.js');
