@@ -155,12 +155,13 @@ test('TC-V36-GH-01: parseGitHubRepoUrl & requestGitHubUrl enforce strict GitHub 
   assert.equal(validateAllowedGitHubUrl('not-a-url').reason, 'ERR_GITHUB_UNSAFE_URL');
 
   // Redirect chain exceeding 3 hops & untrusted redirect rejection
+  const publicLookupFn = async () => [{ address: '140.82.121.6', family: 4 }];
   let hopCalls = 0;
   const manyHopsHttps = createFakeHttps((_opts, _req, cb) => {
     hopCalls += 1;
     emitHttpsResponse(cb, { statusCode: 302, headers: { location: 'https://objects.githubusercontent.com/next' } });
   });
-  const hopRes = await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: manyHopsHttps });
+  const hopRes = await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: manyHopsHttps, lookupFn: publicLookupFn });
   assert.equal(hopRes.ok, false);
   assert.equal(hopRes.reason, 'ERR_GITHUB_REDIRECT_LIMIT');
   assert.equal(hopCalls, 4);
@@ -168,7 +169,7 @@ test('TC-V36-GH-01: parseGitHubRepoUrl & requestGitHubUrl enforce strict GitHub 
   const badRedirectHttps = createFakeHttps((_opts, _req, cb) => {
     emitHttpsResponse(cb, { statusCode: 302, headers: { location: 'https://evil.example.com/payload.tgz' } });
   });
-  const badRedRes = await requestGitHubUrl('https://codeload.github.com/a/b/tar.gz/main', { httpsModule: badRedirectHttps });
+  const badRedRes = await requestGitHubUrl('https://codeload.github.com/a/b/tar.gz/main', { httpsModule: badRedirectHttps, lookupFn: publicLookupFn });
   assert.equal(badRedRes.reason, 'ERR_GITHUB_UNTRUSTED_HOST');
 
   // Size limit enforcement
@@ -177,6 +178,7 @@ test('TC-V36-GH-01: parseGitHubRepoUrl & requestGitHubUrl enforce strict GitHub 
   });
   const bigRes = await requestGitHubUrl('https://codeload.github.com/a/b/tar.gz/main', {
     httpsModule: bigHttps,
+    lookupFn: publicLookupFn,
     maxBytes: 128,
   });
   assert.equal(bigRes.reason, 'ERR_GITHUB_DOWNLOAD_TOO_LARGE');
@@ -190,7 +192,7 @@ test('TC-V36-GH-01: parseGitHubRepoUrl & requestGitHubUrl enforce strict GitHub 
       return req;
     },
   };
-  assert.equal((await requestGitHubUrl('https://api.github.com/x', { httpsModule: timeoutHttps })).reason, 'ERR_GITHUB_TIMEOUT');
+  assert.equal((await requestGitHubUrl('https://api.github.com/x', { httpsModule: timeoutHttps, lookupFn: publicLookupFn })).reason, 'ERR_GITHUB_TIMEOUT');
 });
 
 test('TC-V36-GH-02: extractTarGzSafe handles PAX/GNU LongName and blocks traversal, symlinks, UNC, reserved names, and bombs', () => {
