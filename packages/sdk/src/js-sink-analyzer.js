@@ -3683,19 +3683,26 @@ function evalObjectArrayBuilderTag(tag, argRecs, rawArgs, state, depth, out) {
   const srcProps = objMap || (argRecs[0] ? argRecs[0].objProps : null);
   if (!srcProps || srcProps.size === 0) return;
   const entries = Array.from(srcProps.entries()).filter(([k]) => typeof k === 'string');
+  const ov = (objMap && objMap.get(OBJ_OVERFLOW_KEY)) || (argRecs[0] && argRecs[0].objOverflow);
+  const truncated =
+    entries.length > MAX_ARR_ITEMS ||
+    Boolean(ov) ||
+    Boolean(argRecs[0] && argRecs[0].flags.has(OBJ_FLAG.FOLD_OVERFLOW));
+  if (truncated) {
+    markFoldOverflow(state);
+    out.push([makeOverflowRec()]);
+    return;
+  }
   if (tag === 'Object.keys') {
-    out.push(entries.slice(0, MAX_ARR_ITEMS).map(([k]) => makeStringRec(k)));
+    out.push(entries.map(([k]) => makeStringRec(k)));
     return;
   }
   if (tag === 'Object.values') {
-    const vals = entries.slice(0, MAX_ARR_ITEMS).map(([, v]) => cloneRec(v, 0));
-    const ov = (objMap && objMap.get(OBJ_OVERFLOW_KEY)) || (argRecs[0] && argRecs[0].objOverflow);
-    if (ov && vals.length < MAX_ARR_ITEMS) vals.push(cloneRec(ov, 0));
-    out.push(vals);
+    out.push(entries.map(([, v]) => cloneRec(v, 0)));
     return;
   }
   out.push(
-    entries.slice(0, MAX_ARR_ITEMS).map(([k, v]) => {
+    entries.map(([k, v]) => {
       const pair = createEmptyRec();
       pair.arrItems.push(makeStringRec(k), cloneRec(v, 0));
       return pair;
@@ -4328,7 +4335,13 @@ function lookupDirectObjProp(parentRec, key, state = null, seen = null) {
   const visited = seen || new Set();
   if (visited.has(parentRec)) return null;
   visited.add(parentRec);
-  if (parentRec.objProps.has(key)) return parentRec.objProps.get(key);
+  if (parentRec.objProps.has(key)) {
+    const direct = parentRec.objProps.get(key);
+    if (!parentRec.objOverflow || isRecEmpty(parentRec.objOverflow)) return direct;
+    const merged = cloneRec(direct, 0);
+    mergeRecInto(merged, parentRec.objOverflow, 0);
+    return merged;
+  }
   if (state && parentRec.protoRefs.size > 0) {
     for (const protoName of parentRec.protoRefs) {
       const hit = lookupDirectObjProp(getBindingRec(state, protoName), key, state, visited);
@@ -4357,8 +4370,9 @@ function evalDirectNonComputedMember(memberNode, state) {
 function mergeParentObjPropsIntoRec(memberNode, parentObj, state, out) {
   const ov = parentObj.get(OBJ_OVERFLOW_KEY) || null;
   for (const prop of extractMemberPropertyCandidates(memberNode, state)) {
-    const sub = parentObj.get(prop) || ov;
+    const sub = parentObj.get(prop);
     if (sub) mergeRecInto(out, sub, 0);
+    if (ov) mergeRecInto(out, ov, 0);
   }
 }
 
@@ -6405,6 +6419,7 @@ function applyMemberWriteToRec(targetRec, memberNode, rhsRec, state, operator, r
       Boolean(propRec && (propRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) || propRec.flags.has(OBJ_FLAG.NON_EXACT_STRING)));
     if (hasUnresolvedKey && !idxMutated) {
       targetRec.flags.add(OBJ_FLAG.HAS_DYNAMIC_KEY);
+      mergeIntoOverflowSlot(targetRec, 'objOverflow', rhsRec, 0);
       if (targetRec.arrItems.length > 0 || targetRec.flags.has(OBJ_FLAG.BYTE_ARRAY)) {
         targetRec.flags.add(OBJ_FLAG.NON_EXACT_STRING);
         targetRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);

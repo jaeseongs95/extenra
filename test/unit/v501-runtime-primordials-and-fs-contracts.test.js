@@ -6241,3 +6241,169 @@ test('browser-io export/import/openExternal guards, preload-registrar lifecycle 
     rmSafe(tmpDir);
   }
 });
+
+test('origin/main..HEAD delta contracts: init-main malformed IPC payloads, host-admin prefs/status errors, and sink-analyzer overflow/normalization guards', async () => {
+  const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+  const bundledAcorn = require('../../packages/sdk/dist/acorn.cjs');
+  const {
+    readRemotePreferencesFile,
+    createHostAdminService,
+  } = require('../../src/runtime/main/host-admin-service');
+
+  // 1. js-sink-analyzer remaining overflow / normalization / computed-key / recursion-budget vectors
+  const bigFnBody = Array.from({ length: 135 }, (_, i) => `const t${i} = ${i};`).join(' ');
+  const bigArr60 = Array.from({ length: 60 }, (_, i) => `"v${i}"`).join(', ');
+  const bigObj70 = Array.from({ length: 70 }, (_, i) => `k${i}: "eval"`).join(', ');
+  const deepNestedExpr = '('.repeat(36) + '"ev" + "al"' + ')'.repeat(36);
+  const deltaVectors = [
+    'const s = "eval".normalize(); globalThis[s]("1");',
+    `function big() { ${bigFnBody} return "eval"; } globalThis[big()]("1");`,
+    'function rec(n) { return rec(n - 1); } const k = rec(10); globalThis[k]("1");',
+    `const a = [${bigArr60}]; const j = a.join(""); globalThis[j]("1");`,
+    'const a = [unknownGlobal, "x"]; globalThis[a.join("")]("1");',
+    `const o = { ${bigObj70}, eval: 1 }; const ks = Object.keys(o); globalThis[ks.at(-1)]("1");`,
+    `const o = { ${bigObj70} }; const vs = Object.values(o); globalThis[vs[0]]("1");`,
+    `const pairs = [${Array.from({ length: 65 }, (_, i) => `["p${i}", "eval"]`).join(', ')}]; const m = Object.fromEntries(pairs); globalThis[m.p0]("1");`,
+    'const dynKey = unknownGlobal; const obj = { [dynKey]: "eval" }; const merged = { ...obj }; globalThis[merged.any]("1");',
+    `const arr = [${bigArr60}]; arr[55] = "eval"; globalThis[arr[55]]("1");`,
+    `const deep = ${deepNestedExpr}; globalThis[deep]("1");`,
+    'const b = BigInt("not_a_num"); const n = Number("not_a_num"); globalThis["ev" + String(b) + String(n)]("1");',
+    'const obj = { a: "x" }; obj[unknownGlobal] = "eval"; globalThis[obj.a]("1");',
+  ];
+  for (let i = 0; i < deltaVectors.length; i += 1) {
+    const ast = bundledAcorn.parse(deltaVectors[i], {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+    });
+    const res = analyzeEstreeProgram(ast);
+    assert.equal(res.ok, false, `Expected deltaVector #${i} blocked: ${deltaVectors[i].slice(0, 90)}`);
+  }
+
+  // 2. host-admin-service preferences parsing errors + failed/unsupported addon status derivation
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'delta-admin-init-'));
+  try {
+    // readRemotePreferencesFile: oversized, hardlinked, directory, array JSON, corrupt JSON
+    const dirPrefs = path.join(tmpDir, 'prefs-is-dir');
+    fs.mkdirSync(dirPrefs, { recursive: true });
+    assert.equal(readRemotePreferencesFile(dirPrefs).ok, false);
+
+    const arrPrefs = path.join(tmpDir, 'prefs-arr.json');
+    fs.writeFileSync(arrPrefs, '[]', 'utf8');
+    assert.equal(readRemotePreferencesFile(arrPrefs).ok, false);
+
+    const badPrefs = path.join(tmpDir, 'prefs-bad.json');
+    fs.writeFileSync(badPrefs, '{corrupt', 'utf8');
+    assert.equal(readRemotePreferencesFile(badPrefs).ok, false);
+
+    const bigPrefs = path.join(tmpDir, 'prefs-big.json');
+    fs.writeFileSync(bigPrefs, JSON.stringify({ pad: 'x'.repeat(260 * 1024) }), 'utf8');
+    assert.equal(readRemotePreferencesFile(bigPrefs).ok, false);
+
+    const hlPrefs = path.join(tmpDir, 'prefs-hl.json');
+    fs.writeFileSync(hlPrefs, '{"disabledPluginIds":[]}', 'utf8');
+    fs.linkSync(hlPrefs, path.join(tmpDir, 'prefs-hl-peer.json'));
+    assert.equal(readRemotePreferencesFile(hlPrefs).ok, false);
+
+    // createHostAdminService with failed liveState + desktop-only plugin (unsupported on remote)
+    const addonsDir = path.join(tmpDir, 'addons.d');
+    const pluginsDir = path.join(tmpDir, 'plugins');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginsDir, 'demo.failed'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsDir, 'demo.failed', 'index.js'), 'module.exports = { mount() {} };\n', 'utf8');
+    const failedManifest = {
+      schemaVersion: 3,
+      pluginId: 'demo.failed',
+      displayName: 'Failed Demo',
+      version: '1.0.0',
+      trustLevel: 'restricted',
+      capabilities: ['renderer'],
+      entry: { rendererScript: path.join(pluginsDir, 'demo.failed', 'index.js') },
+    };
+    fs.writeFileSync(path.join(addonsDir, 'demo.failed.json'), JSON.stringify(failedManifest), 'utf8');
+    const adm = createHostAdminService({
+      addonsDir,
+      pluginsRootDir: pluginsDir,
+      trustPolicyPath: path.join(tmpDir, 'trust-policy.json'),
+      remotePrefsPath: '',
+      profile: { id: 'antigravity', remoteProfileId: 'antigravity-remote-web' },
+      hostVersion: '5.0.1',
+      loadRawManifests: () => [{ manifest: failedManifest, source: path.join(addonsDir, 'demo.failed.json') }],
+      planDesktopAddons: () => ({
+        active: [{ manifest: failedManifest, pluginId: 'demo.failed', source: path.join(addonsDir, 'demo.failed.json') }],
+        disabled: [],
+        rejected: [],
+      }),
+      getLifecycleStates: () => ({ 'demo.failed': 'FAILED' }),
+    });
+    const st = await adm.getStateAsync();
+    assert.equal(st.ok, true);
+    const failedAddon = st.addons.find((a) => a.pluginId === 'demo.failed');
+    assert.ok(failedAddon);
+    assert.equal(failedAddon.desktopStatus, 'failed');
+    assert.equal(failedAddon.remoteEligible, false);
+
+    // 3. init-main malformed IPC event senders / non-string pluginIds / non-object payloads
+    const handlers = new Map();
+    const mockApp = new EventEmitter();
+    mockApp.isReady = () => true;
+    mockApp.whenReady = () => Promise.resolve();
+    const mockIpcMain = {
+      handle(ch, fn) { handlers.set(ch, fn); },
+      on() {},
+      removeHandler(ch) { handlers.delete(ch); },
+    };
+    const mockSession = {
+      defaultSession: {
+        getPreloadScripts: () => [],
+        registerPreloadScript: (s) => s.id,
+        unregisterPreloadScript() {},
+      },
+    };
+    const ctrl = createHostRuntimeController(
+      {
+        addonsDir,
+        pluginsRootDir: pluginsDir,
+        settingsDataDir: path.join(tmpDir, 'settings-data'),
+        trustPolicyPath: path.join(tmpDir, 'trust-policy.json'),
+        hostVersion: '5.0.1',
+        kernelBundleSource: '/* test */',
+        profile: { id: 'antigravity', supportedCapabilities: ['renderer'] },
+      },
+      {
+        app: mockApp,
+        ipcMain: mockIpcMain,
+        session: mockSession,
+        clipboard: { writeText() {} },
+        shell: { openExternal: async () => {} },
+        safeStorage: { isEncryptionAvailable: () => false },
+      }
+    );
+    await ctrl.start();
+    try {
+      const badEv = { sender: { id: 'not-a-number', getURL: () => 'https://app.example.com/' } };
+      for (const ch of [
+        IPC_CHANNELS.PORTAL_CLAIM,
+        IPC_CHANNELS.SAVE_SETTINGS,
+        IPC_CHANNELS.CONFIG_READ,
+        IPC_CHANNELS.CONFIG_WRITE,
+        IPC_CHANNELS.CONFIG_REFRESH,
+        IPC_CHANNELS.CONFIG_ACTION,
+        IPC_CHANNELS.CONFIG_LIST_BACKUPS,
+        IPC_CHANNELS.CONFIG_RESTORE_BACKUP,
+      ]) {
+        const fn = handlers.get(ch);
+        if (typeof fn === 'function') {
+          const r1 = await fn(badEv, null);
+          assert.equal(r1.ok, false);
+          const r2 = await fn(badEv, { docGenId: 1, pluginId: 123, scopeId: 456, rawJson: 789, actionId: 999, payload: 'bad', expectedSha256: 'abc' });
+          assert.equal(r2.ok, false);
+        }
+      }
+    } finally {
+      if (ctrl && typeof ctrl.stop === 'function') await ctrl.stop();
+    }
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
