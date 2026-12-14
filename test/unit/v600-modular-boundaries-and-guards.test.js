@@ -3194,6 +3194,39 @@ test('TC-V600-38: trust-policy v2 persistence on revoke, async snapshot zero-syn
 
     // 5. computeBundleStatVector rejects mainHookScript overlap inside rendererBundle rootDir
     assert.equal(computeBundleStatVector(pluginDir, manifest.entry.rendererBundle, { mainHookScript: 'src/hook.js' }), null);
+
+    // 6. Async snapshot covers nested subdirs, excludeDirs, missing roots/entry, non-dir root, and mainHook overlap
+    fs.mkdirSync(path.join(pluginDir, 'src', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'sub', 'helper.js'), 'module.exports = { v: 1 };\n', 'utf8');
+    fs.mkdirSync(path.join(pluginDir, 'src', 'ignored'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'ignored', 'skip.js'), 'module.exports = {};\n', 'utf8');
+    const nestedAsync = await snapshotRendererBundleInMemoryAsync(pluginDir, {
+      ...manifest.entry.rendererBundle,
+      excludeDirs: ['ignored'],
+    });
+    assert.equal(nestedAsync.files.has('sub/helper.js'), true);
+    assert.equal(nestedAsync.files.has('ignored/skip.js'), false);
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(path.join(tmpDir, 'no-such-plugin'), manifest.entry.rendererBundle),
+      /ERR_BUNDLE_ROOT_NOT_FOUND/
+    );
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(pluginDir, { rootDir: 'missing-dir', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_ROOT_NOT_FOUND/
+    );
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(pluginDir, { rootDir: 'src', entryFile: 'no-such.js', format: 'cjs' }),
+      /ERR_BUNDLE_MODULE_NOT_FOUND/
+    );
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(pluginDir, manifest.entry.rendererBundle, { mainHookScript: 'src/hook.js' }),
+      /ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN/
+    );
+    fs.writeFileSync(path.join(pluginDir, 'not-a-dir'), 'file', 'utf8');
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(pluginDir, { rootDir: 'not-a-dir', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_SYMLINK_ESCAPE/
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

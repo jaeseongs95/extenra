@@ -769,16 +769,18 @@ test('v2.3.0 Main IPC CONFIG_READ / CONFIG_WRITE enforces claimed origin and tru
 
     // Wait for kernel boot to rotate generation & grab nonce from originResolver? Better: claim via captured boot code
     let capturedNonce = null;
+    let secondExecDone = false;
     mockWc.executeJavaScriptInIsolatedWorld = async (_w, [{ code }]) => {
       const m = code.match(/"claimNonce":"([^"]+)"/);
       if (m) capturedNonce = m[1];
       if (code.includes('.boot(')) return { ok: true, hasBridge: true };
       if (code.includes('.stagePluginHandle(')) return { ok: true, runNonce: 'rn-2' };
+      if (code.includes('runStagedModuleBundle')) secondExecDone = true;
       return { ok: true };
     };
     events['did-navigate']({}, 'https://127.0.0.1:4567/app');
     events['did-finish-load']();
-    for (let i = 0; i < 1000 && controller.getAddonLifecycleStates()['mcp-manager'] !== 'ACTIVE'; i += 1) {
+    for (let i = 0; i < 1000 && !(capturedNonce && secondExecDone); i += 1) {
       await new Promise((r) => setTimeout(r, 10));
     }
     assert.ok(capturedNonce && capturedNonce.length >= 16);
