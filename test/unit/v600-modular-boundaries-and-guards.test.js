@@ -1094,6 +1094,8 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
     const spec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
     // 1. Simulated POSIX case collision (INDEX.js & index.js) fails closed in both snapshot and statVector
+    const realIndexPath = fs.realpathSync(path.join(srcDir, 'index.js'));
+    const origRealpath = fs.realpathSync;
     fs.readdirSync = (dir, opts) => {
       if (path.resolve(String(dir)).toLowerCase() === realSrc.toLowerCase()) {
         return [
@@ -1103,8 +1105,21 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
       }
       return origReaddir.call(fs, dir, opts);
     };
-    assert.throws(() => snapshotRendererBundleInMemory(pluginDir, spec), /ERR_RENDERER_BUNDLE_CASE_COLLISION/);
-    assert.equal(computeBundleStatVector(pluginDir, spec), null);
+    fs.lstatSync = (p, opts) => {
+      if (path.basename(String(p)) === 'INDEX.js') return origLstat.call(fs, realIndexPath, opts);
+      return origLstat.call(fs, p, opts);
+    };
+    fs.realpathSync = (p, opts) => {
+      if (path.basename(String(p)) === 'INDEX.js') return realIndexPath;
+      return origRealpath.call(fs, p, opts);
+    };
+    try {
+      assert.throws(() => snapshotRendererBundleInMemory(pluginDir, spec), /ERR_RENDERER_BUNDLE_CASE_COLLISION/);
+      assert.equal(computeBundleStatVector(pluginDir, spec), null);
+    } finally {
+      fs.lstatSync = origLstat;
+      fs.realpathSync = origRealpath;
+    }
 
     // 2. Simulated unsafe segment name (trailing dot) fails closed in both snapshot and statVector
     fs.readdirSync = (dir, opts) => {
@@ -1274,9 +1289,9 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
     assert.equal(failedSwap.ok, false);
     assert.equal(fs.readFileSync(path.join(swapProj, 'dist', 'src', 'index.js'), 'utf8'), prevDistContent);
 
-    const distIdx = path.join(swapProj, 'dist', 'src', 'index.js');
+    const distIdx = fs.realpathSync(path.join(swapProj, 'dist', 'src', 'index.js'));
     fs.lstatSync = (p, opts) => {
-      if (path.resolve(String(p)).toLowerCase() === path.resolve(distIdx).toLowerCase()) {
+      if (path.resolve(String(p)).toLowerCase() === distIdx.toLowerCase()) {
         return {
           nlink: 1n,
           isSymbolicLink: () => false,
@@ -1525,6 +1540,8 @@ test('TC-V600-20: ag-addon malformed/array/invalid-schema manifests and esm-cjs-
     };
     assert.throws(() => transpileEsmTreeToCjsDir(stubEsmDir, stubOutDir, { acorn }), /unsafe-entry-name/);
 
+    const realStubIndex = fs.realpathSync(path.join(stubEsmDir, 'index.mjs'));
+    const origLstatEsm = fs.lstatSync;
     fs.readdirSync = (dir, opts) => {
       if (path.resolve(String(dir)).toLowerCase() === realStubEsm.toLowerCase()) {
         return [
@@ -1534,8 +1551,16 @@ test('TC-V600-20: ag-addon malformed/array/invalid-schema manifests and esm-cjs-
       }
       return origReaddir.call(fs, dir, opts);
     };
-    assert.throws(() => transpileEsmTreeToCjsDir(stubEsmDir, stubOutDir, { acorn }), /case-collision/);
-    fs.readdirSync = origReaddir;
+    fs.lstatSync = (p, opts) => {
+      if (path.basename(String(p)) === 'INDEX.mjs') return origLstatEsm.call(fs, realStubIndex, opts);
+      return origLstatEsm.call(fs, p, opts);
+    };
+    try {
+      assert.throws(() => transpileEsmTreeToCjsDir(stubEsmDir, stubOutDir, { acorn }), /case-collision/);
+    } finally {
+      fs.lstatSync = origLstatEsm;
+      fs.readdirSync = origReaddir;
+    }
   } finally {
     fs.readdirSync = origReaddir;
     fs.rmSync(tmpDir, { recursive: true, force: true });
