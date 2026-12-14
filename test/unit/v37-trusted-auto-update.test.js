@@ -106,17 +106,17 @@ test('TC-V37-TRUST-01: trusted-sources policy validation, release verification, 
     assert.ok(RESERVED_SETTINGS_BRIDGE_FILES.has('plugin-sources.json'));
     assert.ok(RESERVED_SETTINGS_BRIDGE_FILES.has('update-state.json'));
 
-    const rawV3 = {
-      schemaVersion: 3,
-      pluginId: 'v3-upd-plugin',
-      displayName: 'V3 Update Plugin',
+    const rawV4 = {
+      schemaVersion: 4,
+      pluginId: 'v4-upd-plugin',
+      displayName: 'V4 Update Plugin',
       version: '1.2.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       update: { github: 'jaeseongs95/sample-repo', channel: 'stable', checksumAsset: 'SHA256SUMS.txt' },
     };
-    const norm = normalizeManifest(rawV3);
+    const norm = normalizeManifest(rawV4);
     assert.equal(norm.update.github, 'jaeseongs95/sample-repo');
     assert.equal(norm.update.channel, 'stable');
     assert.equal(norm.update.checksumAsset, 'SHA256SUMS.txt');
@@ -295,20 +295,26 @@ test('TC-V37-INSTALL-01: installAddonFromGitHub blocks untrusted sources, branch
         },
       ],
     };
-    const rendererSrc = "export default () => 'v2';\n";
+    const { computeRendererBundleSha256 } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+    const rendererSrc = "module.exports = () => 'v2';\n";
+    const expectedRendererBundleSha = computeRendererBundleSha256(
+      new Map([['index.js', { buf: Buffer.from(rendererSrc, 'utf8'), sha256: sha256(rendererSrc), realPath: 'index.js' }]]),
+      'cjs',
+      'index.js'
+    );
     const manifestV2 = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'signed-plugin',
       displayName: 'Signed Plugin',
       version: '2.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
-      integrity: { rendererSha256: sha256(rendererSrc) },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+      integrity: { rendererBundleSha256: expectedRendererBundleSha },
     };
     const tarV2 = buildDeterministicTarGz([
       { name: 'signed-plugin-v2.0.0/addon-manifest.json', content: JSON.stringify(manifestV2) },
-      { name: 'signed-plugin-v2.0.0/renderer.js', content: rendererSrc },
+      { name: 'signed-plugin-v2.0.0/src/index.js', content: rendererSrc },
     ]);
     const sumsText = `${sha256(tarV2)}  signed-plugin-v2.0.0.tar.gz\n`;
     const sumsBuf = Buffer.from(sumsText, 'utf8');
@@ -389,21 +395,21 @@ test('TC-V37-INSTALL-01: installAddonFromGitHub blocks untrusted sources, branch
     assert.equal(spoofRes.reason, 'ERR_UPDATE_PLUGIN_ID_MISMATCH');
 
     // manifest.integrity mismatch blocked
-    const badIntegManifest = { ...manifestV2, pluginId: 'bad-integ-plugin', integrity: { rendererSha256: '0'.repeat(64) } };
+    const badIntegManifest = { ...manifestV2, pluginId: 'bad-integ-plugin', integrity: { rendererBundleSha256: '0'.repeat(64) } };
     const badIntegTar = buildDeterministicTarGz([
       { name: 'r/addon-manifest.json', content: JSON.stringify(badIntegManifest) },
-      { name: 'r/renderer.js', content: rendererSrc },
+      { name: 'r/src/index.js', content: rendererSrc },
     ]);
     const badIntegRes = await installAddonFromGitHub({
       repoUrl: 'jaeseongs95/bad-integ',
       addonsDir,
       pluginsRootDir,
-      hostVersion: '3.7.0',
+      hostVersion: '6.0.0',
       fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v2.0.0', assets: [] } }),
       fetchBuffer: async () => ({ ok: true, status: 200, buffer: badIntegTar }),
     });
     assert.equal(badIntegRes.ok, false);
-    assert.equal(badIntegRes.reason, 'ERR_MANIFEST_INTEGRITY_MISMATCH');
+    assert.equal(badIntegRes.reason, 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -545,39 +551,40 @@ test('TC-V37-PLUGIN-01: update-manager binds sources, updates restricted vs trus
     fs.mkdirSync(pluginsRootDir, { recursive: true });
 
     const restrManifestV1 = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'my-restr',
       displayName: 'My Restricted',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     };
     const trustManifestV1 = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'my-trusted',
       displayName: 'My Trusted',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     };
+    fs.mkdirSync(path.join(pluginsRootDir, 'my-restr', 'src'), { recursive: true });
     fs.mkdirSync(path.join(pluginsRootDir, 'my-restr', 'data'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRootDir, 'my-restr', 'renderer.js'), 'export default () => 1;', 'utf8');
+    fs.writeFileSync(path.join(pluginsRootDir, 'my-restr', 'src', 'index.js'), 'module.exports = () => 1;', 'utf8');
     fs.writeFileSync(path.join(pluginsRootDir, 'my-restr', 'data', 'keep.txt'), 'preserve-me', 'utf8');
     fs.writeFileSync(path.join(addonsDir, 'my-restr.json'), JSON.stringify(restrManifestV1), 'utf8');
 
-    fs.mkdirSync(path.join(pluginsRootDir, 'my-trusted'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRootDir, 'my-trusted', 'renderer.js'), 'export default () => 1;', 'utf8');
+    fs.mkdirSync(path.join(pluginsRootDir, 'my-trusted', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRootDir, 'my-trusted', 'src', 'index.js'), 'module.exports = () => 1;', 'utf8');
     fs.writeFileSync(path.join(addonsDir, 'my-trusted.json'), JSON.stringify(trustManifestV1), 'utf8');
 
     const tarRestrV2 = buildDeterministicTarGz([
       { name: 'r/addon-manifest.json', content: JSON.stringify({ ...restrManifestV1, version: '2.0.0' }) },
-      { name: 'r/renderer.js', content: 'export default () => 2;' },
+      { name: 'r/src/index.js', content: 'module.exports = () => 2;' },
     ]);
     const tarTrustV2 = buildDeterministicTarGz([
       { name: 'r/addon-manifest.json', content: JSON.stringify({ ...trustManifestV1, version: '2.0.0' }) },
-      { name: 'r/renderer.js', content: 'export default () => 2;' },
+      { name: 'r/src/index.js', content: 'module.exports = () => 2;' },
     ]);
 
     let reconcileCalls = 0;
@@ -1104,36 +1111,36 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsRootDir, { recursive: true });
     const unboundManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'unbound-p',
       displayName: 'Unbound',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     };
     const manifestUpdPlugin = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'manifest-upd-p',
       displayName: 'ManifestUpd',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       update: { github: 'jaeseongs95/manifest-upd-p' },
     };
     fs.writeFileSync(path.join(addonsDir, 'unbound-p.json'), JSON.stringify(unboundManifest), 'utf8');
     fs.writeFileSync(path.join(addonsDir, 'manifest-upd-p.json'), JSON.stringify(manifestUpdPlugin), 'utf8');
-    fs.mkdirSync(path.join(pluginsRootDir, 'unbound-p'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRootDir, 'manifest-upd-p'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRootDir, 'unbound-p', 'renderer.js'), 'export default () => {};', 'utf8');
-    fs.writeFileSync(path.join(pluginsRootDir, 'manifest-upd-p', 'renderer.js'), 'export default () => {};', 'utf8');
+    fs.mkdirSync(path.join(pluginsRootDir, 'unbound-p', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'manifest-upd-p', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRootDir, 'unbound-p', 'src', 'index.js'), 'module.exports = () => {};', 'utf8');
+    fs.writeFileSync(path.join(pluginsRootDir, 'manifest-upd-p', 'src', 'index.js'), 'module.exports = () => {};', 'utf8');
 
     const packedDir = path.join(root, 'packed-host');
     const hostPack = packRuntimeRelease({ outDir: packedDir });
     const tarPlugV2 = buildDeterministicTarGz([
       { name: 'r/addon-manifest.json', content: JSON.stringify({ ...manifestUpdPlugin, version: '1.5.0' }) },
-      { name: 'r/renderer.js', content: 'export default () => 2;' },
+      { name: 'r/src/index.js', content: 'module.exports = () => 2;' },
     ]);
 
     const mgr = createUpdateManager({
@@ -1282,22 +1289,22 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     // Concurrent check & scheduler tick with autoApplyRestrictedPlugins
     const plugAutoPath = path.join(root, 'sched-plug');
     fs.mkdirSync(path.join(plugAutoPath, 'addons.d'), { recursive: true });
-    fs.mkdirSync(path.join(plugAutoPath, 'plugins', 'sched-a'), { recursive: true });
+    fs.mkdirSync(path.join(plugAutoPath, 'plugins', 'sched-a', 'src'), { recursive: true });
     const schedManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'sched-a',
       displayName: 'Sched A',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       update: { github: 'jaeseongs95/sched-a' },
     };
     fs.writeFileSync(path.join(plugAutoPath, 'addons.d', 'sched-a.json'), JSON.stringify(schedManifest), 'utf8');
-    fs.writeFileSync(path.join(plugAutoPath, 'plugins', 'sched-a', 'renderer.js'), 'export default () => 1;', 'utf8');
+    fs.writeFileSync(path.join(plugAutoPath, 'plugins', 'sched-a', 'src', 'index.js'), 'module.exports = () => 1;', 'utf8');
     const schedTarV2 = buildDeterministicTarGz([
       { name: 's/addon-manifest.json', content: JSON.stringify({ ...schedManifest, version: '1.1.0' }) },
-      { name: 's/renderer.js', content: 'export default () => 2;' },
+      { name: 's/src/index.js', content: 'module.exports = () => 2;' },
     ]);
     const schedMgr = createUpdateManager({
       hostVersion: '3.7.0',

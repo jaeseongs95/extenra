@@ -30,6 +30,7 @@ const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback
 const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 const { acquireExclusiveLockDetailed, releaseExclusiveLock, writeAtomicSync } = require('../../src/adapters/fs-lock-atomic');
 const { createUpdateSurvivalHook } = require('../../src/runtime/main/update-survival-hook');
 const { validateAddonManifest, resolveConfinedScriptPath } = require('../../src/core/manifest-validator');
@@ -214,28 +215,35 @@ test('TC-V396-03: remote-bridge-server statSignature and cache-miss path reject 
     const pluginsDir = path.join(root, 'plugins');
     const outsideDir = path.join(root, 'outside');
     const plugDir = path.join(pluginsDir, 'swap-plug');
+    const plugBundleRoot = path.join(plugDir, 'src');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(plugDir, { recursive: true });
+    fs.mkdirSync(plugBundleRoot, { recursive: true });
     fs.mkdirSync(outsideDir, { recursive: true });
 
-    const rendererPath = path.join(plugDir, 'index.js');
-    fs.writeFileSync(rendererPath, '/* v1 */\n', 'utf8');
+    const rendererPath = path.join(plugBundleRoot, 'index.js');
+    fs.writeFileSync(rendererPath, 'module.exports = function() {};\n', 'utf8');
+    const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
     const manifestObj = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'swap-plug',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'index.js' },
+      entry: { rendererBundle: bundleSpec },
       settingsBridge: { fileName: 'swap.json' },
     };
     const manifestPath = path.join(addonsDir, 'swap-plug.json');
     fs.writeFileSync(manifestPath, JSON.stringify(manifestObj), 'utf8');
     const trustPolicyPath = path.join(root, 'trust-policy.json');
-    const rSha = sha256(fs.readFileSync(rendererPath));
+    const rSha = snapshotRendererBundleInMemory(plugDir, bundleSpec).bundleSha256;
     fs.writeFileSync(
       trustPolicyPath,
-      JSON.stringify({ schemaVersion: 1, approved: { 'swap-plug': { pluginId: 'swap-plug', version: '1.0.0', rendererSha256: rSha } } }),
+      JSON.stringify({
+        schemaVersion: 2,
+        approved: {
+          'swap-plug': { pluginId: 'swap-plug', version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: rSha },
+        },
+      }),
       'utf8'
     );
 
@@ -263,7 +271,7 @@ test('TC-V396-03: remote-bridge-server statSignature and cache-miss path reject 
               pluginId: 'swap-plug',
               source: manifestPath,
               manifest: manifestObj,
-              resolvedEntries: { rendererScript: rendererPath },
+              resolvedEntries: { pluginRootDir: plugDir, rendererBundleRoot: plugBundleRoot },
             },
           ],
           disabled: [],
@@ -299,7 +307,7 @@ test('TC-V396-03: remote-bridge-server statSignature and cache-miss path reject 
 
     const r2 = await callSettings();
     assert.equal(r2.ok, false, 'junctioned ancestor directory must invalidate cache and fail closed');
-    assert.equal(r2.reason, 'ERR_REMOTE_BRIDGE_RENDERER_MISSING');
+    assert.equal(r2.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
     assert.equal(planCalls, 2);
 
     await bridge.dispose();
@@ -336,13 +344,13 @@ test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams a
 
       const manifestRes = validateAddonManifest(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'ads-plug',
           displayName: 'ADS Plug',
           version: '1.0.0',
-          trustLevel: 'restricted',
-          capabilities: ['renderer'],
-          entry: { rendererScript: rel },
+          trustLevel: 'trusted',
+          capabilities: ['mainHook'],
+          entry: { mainHookScript: rel },
         },
         {
           pluginsRootDir,
@@ -353,19 +361,37 @@ test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams a
       assert.equal(manifestRes.ok, false, `validateAddonManifest must reject ${rel}`);
       assert.equal(manifestRes.reason, 'ERR_ENTRY_ESCAPES_PLUGIN_DIR', `expected entry confinement rejection for ${rel}`);
 
-      const sdkRes = resolveContainedRelativePath(plugDir, rel, { mustExist: false, label: 'rendererScript' });
+      const bundleManifestRes = validateAddonManifest(
+        {
+          schemaVersion: 4,
+          pluginId: 'ads-plug',
+          displayName: 'ADS Plug',
+          version: '1.0.0',
+          trustLevel: 'restricted',
+          capabilities: ['renderer'],
+          entry: { rendererBundle: { rootDir: 'src', entryFile: rel, format: 'cjs' } },
+        },
+        {
+          pluginsRootDir,
+          fsPort,
+          checkFilesExist: true,
+        }
+      );
+      assert.equal(bundleManifestRes.ok, false, `validateAddonManifest rendererBundle must reject ${rel}`);
+
+      const sdkRes = resolveContainedRelativePath(plugDir, rel, { mustExist: false, label: 'rendererBundle' });
       assert.equal(sdkRes.ok, false, `ag-addon resolveContainedRelativePath must reject ${rel}`);
     }
 
     const validManifestRes = validateAddonManifest(
       {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'ads-plug',
         displayName: 'ADS Plug',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'src/index.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       },
       {
         pluginsRootDir,
@@ -377,13 +403,13 @@ test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams a
 
     const missingManifestRes = validateAddonManifest(
       {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'ads-plug',
         displayName: 'ADS Plug',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'src/missing.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'missing.js', format: 'cjs' } },
       },
       {
         pluginsRootDir,
@@ -392,7 +418,7 @@ test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams a
       }
     );
     assert.equal(missingManifestRes.ok, false, 'validateAddonManifest with checkFilesExist:true must reject missing file');
-    assert.equal(missingManifestRes.reason, 'ERR_ENTRY_SCRIPT_NOT_FOUND');
+    assert.equal(missingManifestRes.reason, 'ERR_BUNDLE_MODULE_NOT_FOUND');
 
     const okRes = resolveContainedRelativePath(plugDir, 'src/index.js', { mustExist: true, label: 'rendererScript' });
     assert.equal(okRes.ok, true);

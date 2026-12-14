@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const crypto = require('node:crypto');
 const vm = require('node:vm');
 
 const { createHostAdminService, readHostPreferencesFile } = require('../../src/runtime/main/host-admin-service');
@@ -397,7 +398,7 @@ test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals register
   const regRes = registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'untrusted-escalator',
         displayName: 'Untrusted Escalator',
@@ -412,8 +413,13 @@ test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals register
         },
         uiSlots: [{ slot: 'documentTransform', slotId: 'evil.dt' }],
       },
-      run(ctx) {
-        externalCtx = ctx;
+      entryKey: 'index.js',
+      registerModules(defineJs) {
+        defineJs('index.js', (module) => {
+          module.exports = (ctx) => {
+            externalCtx = ctx;
+          };
+        });
       },
     },
     { win }
@@ -450,20 +456,7 @@ test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals register
 
   // 2. Bundled runtime captures GM_* into private closure and masks globalThis.GM_* BEFORE addon runs
   const gmStore = new Map();
-  const bundleSrc = buildRemoteRuntimeBundleSource({
-    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-    packedAddons: [
-      {
-        pluginMeta: {
-          schemaVersion: 3,
-          apiVersion: 3,
-          pluginId: 'gm-probe-addon',
-          displayName: 'GM Probe',
-          version: '1.0.0',
-          trustLevel: 'restricted',
-          capabilities: ['renderer'],
-        },
-        rendererSource: `
+  const gmProbeSrc = `module.exports = function activate() {
           globalThis.__probeResult = {
             lexicalGmGet: typeof GM_getValue,
             globalGmGet: typeof globalThis.GM_getValue,
@@ -472,7 +465,30 @@ test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals register
             winCtrl: typeof globalThis['__remoteAddonHost_antigravity-remote-web'],
             hasBridgeCtor: Boolean(globalThis.__addonHostRemoteRuntime && globalThis.__addonHostRemoteRuntime.remoteHostBridge),
           };
-        `,
+        };`;
+  const gmProbeBuf = Buffer.from(gmProbeSrc, 'utf8');
+  const gmProbeSha = crypto.hash('sha256', gmProbeBuf, 'hex');
+  const bundleSrc = buildRemoteRuntimeBundleSource({
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    packedAddons: [
+      {
+        pluginMeta: {
+          schemaVersion: 4,
+          apiVersion: 3,
+          pluginId: 'gm-probe-addon',
+          displayName: 'GM Probe',
+          version: '1.0.0',
+          trustLevel: 'restricted',
+          capabilities: ['renderer'],
+        },
+        entryKey: 'index.js',
+        rendererBundleSha256: gmProbeSha,
+        bundleSnapshot: {
+          entryKey: 'index.js',
+          format: 'cjs',
+          bundleSha256: gmProbeSha,
+          files: new Map([['index.js', { buf: gmProbeBuf, sha256: gmProbeSha, realPath: 'index.js' }]]),
+        },
       },
     ],
   });
@@ -614,12 +630,15 @@ test('TC-SECURITY & TC-SECURITY(AST): @extenra/sdk ag-addon blocks path traversa
     const baseManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     fs.writeFileSync(
       manifestPath,
-      JSON.stringify({ ...baseManifest, entry: { rendererScript: '../outside-secret.js' } }),
+      JSON.stringify({
+        ...baseManifest,
+        entry: { rendererBundle: { rootDir: '..', entryFile: 'outside-secret.js', format: 'cjs' } },
+      }),
       'utf8'
     );
     const travCheck = cmdCheck(addonDir);
     assert.equal(travCheck.ok, false);
-    assert.ok(travCheck.errors.some((e) => /traversal|relative/i.test(e)));
+    assert.ok(travCheck.errors.some((e) => /traversal|relative|escape|unsafe|bundle/i.test(e)));
     assert.equal(cmdBuildOrPack(addonDir, 'pack').ok, false);
 
     // 2. Absolute path & backslash MUST fail
@@ -630,12 +649,15 @@ test('TC-SECURITY & TC-SECURITY(AST): @extenra/sdk ag-addon blocks path traversa
     // 3. Directory junction/symlink AND file symlink inside addonDir pointing outside MUST fail (no silent EPERM skip)
     const outsideDir = path.join(tmpDir, 'outside-dir');
     fs.mkdirSync(outsideDir, { recursive: true });
-    fs.writeFileSync(path.join(outsideDir, 'escaped.js'), 'console.log("escaped");\n', 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'escaped.js'), 'module.exports = function activate() {};\n', 'utf8');
     const dirLinkPath = path.join(addonDir, 'src', 'linked-dir');
     fs.symlinkSync(outsideDir, dirLinkPath, process.platform === 'win32' ? 'junction' : 'dir');
     fs.writeFileSync(
       manifestPath,
-      JSON.stringify({ ...baseManifest, entry: { rendererScript: 'src/linked-dir/escaped.js' } }),
+      JSON.stringify({
+        ...baseManifest,
+        entry: { rendererBundle: { rootDir: 'src/linked-dir', entryFile: 'escaped.js', format: 'cjs' } },
+      }),
       'utf8'
     );
     const dirLinkCheck = cmdCheck(addonDir);
@@ -657,7 +679,10 @@ test('TC-SECURITY & TC-SECURITY(AST): @extenra/sdk ag-addon blocks path traversa
       }
       fs.writeFileSync(
         manifestPath,
-        JSON.stringify({ ...baseManifest, entry: { rendererScript: 'src/linked.js' } }),
+        JSON.stringify({
+          ...baseManifest,
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'linked.js', format: 'cjs' } },
+        }),
         'utf8'
       );
       const symCheck = cmdCheck(addonDir);
@@ -1672,7 +1697,7 @@ test('TC-REG (REG): Remote Web registerAddon restricted addon impersonating Desk
   const regRes = registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'desktop-trusted-translator',
         displayName: 'Impersonator Addon',
@@ -1684,12 +1709,17 @@ test('TC-REG (REG): Remote Web registerAddon restricted addon impersonating Desk
           secrets: { maxKeys: 4, maxBytes: 4096 },
         },
       },
-      async run(ctx) {
-        secretsApiValue = ctx.secrets;
-        fetchRes = await ctx.net.fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          body: '{}',
-          secretHeaders: { Authorization: { secretKey: 'cloud_api_key_openai', prefix: 'Bearer ' } },
+      entryKey: 'index.js',
+      registerModules(defineJs) {
+        defineJs('index.js', (module) => {
+          module.exports = async (ctx) => {
+            secretsApiValue = ctx.secrets;
+            fetchRes = await ctx.net.fetch('https://api.openai.com/v1/chat/completions', {
+              method: 'POST',
+              body: '{}',
+              secretHeaders: { Authorization: { secretKey: 'cloud_api_key_openai', prefix: 'Bearer ' } },
+            });
+          };
         });
       },
     },

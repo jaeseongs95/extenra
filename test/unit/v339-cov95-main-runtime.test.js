@@ -64,8 +64,9 @@ const { createHostOriginResolver } = require('../../src/runtime/main/host-origin
 const {
   sha256Hex,
   snapshotPluginBundleInMemory,
+  snapshotRendererBundleInMemory,
   executeInMemoryMainHookBundle,
-  readVerifiedRendererScript,
+  readVerifiedRendererBundle,
   loadVerifiedMainHookModule,
 } = require('../../src/runtime/main/trust-verifier');
 const { createMainHookRunner } = require('../../src/runtime/main/main-hook-runner');
@@ -341,9 +342,13 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     let throwPlan = false;
     let throwSettingsRead = false;
 
-    const rendererOkPath = path.join(tmpDir, 'renderer-ok.js');
-    fs.writeFileSync(rendererOkPath, 'console.log("ok");', 'utf8');
-    const rendererSha = sha256Hex(fs.readFileSync(rendererOkPath));
+    const okPluginDir = path.join(tmpDir, 'ok-plugin');
+    const okBundleRoot = path.join(okPluginDir, 'src');
+    fs.mkdirSync(okBundleRoot, { recursive: true });
+    const rendererOkPath = path.join(okBundleRoot, 'index.js');
+    fs.writeFileSync(rendererOkPath, 'module.exports = function () { console.log("ok"); };', 'utf8');
+    const okBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const rendererBundleSha = snapshotRendererBundleInMemory(okPluginDir, okBundleSpec).bundleSha256;
 
     const settingsBridge = {
       readSnapshotForPlugin() {
@@ -370,9 +375,9 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
         return activePlan;
       },
       readCurrentPolicy: () => ({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          'trusted-plugin': { rendererSha256: rendererSha },
+          'trusted-plugin': { rendererMode: 'bundle', rendererBundleSha256: rendererBundleSha },
         },
       }),
       settingsBridge,
@@ -484,24 +489,36 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     assert.equal(errReadRes.statusCode, 400);
     assert.equal(JSON.parse(errReadRes.body).reason, 'ERR_REMOTE_BRIDGE_READ_FAILED');
 
-    // resolveVerifiedPlugin: missing rendererScript & unapproved trusted plugin & net fetch with throwing settingsBridge
+    // resolveVerifiedPlugin: missing rendererBundle & unapproved trusted plugin & net fetch with throwing settingsBridge
+    const okResolvedEntries = {
+      pluginRootDir: okPluginDir,
+      rendererBundleRoot: okBundleRoot,
+      rendererBundleEntryFile: rendererOkPath,
+    };
     activePlan = {
       active: [
-        { pluginId: 'missing-renderer', manifest: {}, resolvedEntries: { rendererScript: path.join(tmpDir, 'nope.js') } },
+        { pluginId: 'missing-renderer', manifest: {}, resolvedEntries: {} },
         {
           pluginId: 'unapproved-trusted',
-          manifest: { pluginId: 'unapproved-trusted', trustLevel: 'trusted' },
-          resolvedEntries: { rendererScript: rendererOkPath },
+          manifest: {
+            schemaVersion: 4,
+            pluginId: 'unapproved-trusted',
+            trustLevel: 'trusted',
+            entry: { rendererBundle: okBundleSpec },
+          },
+          resolvedEntries: okResolvedEntries,
         },
         {
           pluginId: 'trusted-plugin',
           manifest: {
+            schemaVersion: 4,
             pluginId: 'trusted-plugin',
             trustLevel: 'trusted',
+            entry: { rendererBundle: okBundleSpec },
             settingsBridge: { fileName: 'my-settings.json' },
             permissions: { net: { httpsHosts: 'not-an-array', localLoopback: ['sidecar'] } },
           },
-          resolvedEntries: { rendererScript: rendererOkPath },
+          resolvedEntries: okResolvedEntries,
         },
       ],
     };
@@ -1363,23 +1380,24 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
     const pluginsDir = path.join(tmpDir, 'plugins');
     const settingsDir = path.join(tmpDir, 'settings');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsDir, 'p-net'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsDir, 'p-net', 'src'), { recursive: true });
     fs.mkdirSync(settingsDir, { recursive: true });
 
-    const rendererScript = path.join(pluginsDir, 'p-net', 'renderer.js');
-    fs.writeFileSync(rendererScript, 'console.log("p-net");', 'utf8');
-    const rendererSha = sha256Hex(fs.readFileSync(rendererScript));
+    const rendererScript = path.join(pluginsDir, 'p-net', 'src', 'index.js');
+    fs.writeFileSync(rendererScript, 'module.exports = function () { console.log("p-net"); };', 'utf8');
+    const pNetBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const rendererBundleSha = snapshotRendererBundleInMemory(path.join(pluginsDir, 'p-net'), pNetBundleSpec).bundleSha256;
 
     fs.writeFileSync(
       path.join(addonsDir, 'b-net.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'p-net',
         displayName: 'Net Plugin',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: pNetBundleSpec },
         settingsBridge: { fileName: 'p-net-settings.json' },
         permissions: {
           net: {
@@ -1413,7 +1431,10 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
     const trustPolicyPath = path.join(tmpDir, 'trust-policy.json');
     fs.writeFileSync(
       trustPolicyPath,
-      JSON.stringify({ schemaVersion: 1, approved: { 'p-net': { rendererSha256: rendererSha } } }),
+      JSON.stringify({
+        schemaVersion: 2,
+        approved: { 'p-net': { rendererMode: 'bundle', rendererBundleSha256: rendererBundleSha } },
+      }),
       'utf8'
     );
 
@@ -1927,22 +1948,24 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     const pluginsDir = path.join(tmpDir, 'svc-plugins');
     fs.mkdirSync(path.join(pluginsDir, 'cb-local'), { recursive: true });
     fs.mkdirSync(path.join(pluginsDir, 'cb-remote'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsDir, 'cb-local', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsDir, 'cb-remote', 'src'), { recursive: true });
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.writeFileSync(path.join(pluginsDir, 'cb-local', 'r.js'), '// local', 'utf8');
-    fs.writeFileSync(path.join(pluginsDir, 'cb-remote', 'r.js'), '// remote', 'utf8');
+    fs.writeFileSync(path.join(pluginsDir, 'cb-local', 'src', 'index.js'), 'module.exports = function () {};', 'utf8');
+    fs.writeFileSync(path.join(pluginsDir, 'cb-remote', 'src', 'index.js'), 'module.exports = function () {};', 'utf8');
 
     const rawManifests = [
       {
         source: 'cb-local.json',
         manifest: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'cb-local',
           displayName: 'CB Local',
           version: '1.0.0',
           trustLevel: 'trusted',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'r.js' },
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
           isolation: { noTranslate: false, i18nSelfManaged: false },
           configBridge: { scopes: [{ scopeId: 'host:scope1', access: 'ro' }] },
         },
@@ -1950,7 +1973,7 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
       {
         source: 'cb-remote.json',
         manifest: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'cb-remote',
           displayName: 'CB Remote',
@@ -1958,7 +1981,7 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
           trustLevel: 'trusted',
           capabilities: ['renderer'],
           compatibility: { hostProfiles: ['remote-web'] },
-          entry: { rendererScript: 'r.js' },
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
           isolation: { noTranslate: false, i18nSelfManaged: false },
           configBridge: { scopes: [{ scopeId: 'host:scope1', access: 'ro' }] },
         },
@@ -2531,9 +2554,13 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
       getDefaultSession: () => 'DEFAULT_SES',
     });
 
-    const scriptPath = path.join(tmpDir, 'plugin.js');
-    fs.writeFileSync(scriptPath, 'console.log("p");', 'utf8');
-    const scriptSha = sha256Hex(fs.readFileSync(scriptPath));
+    const pSetDir = path.join(tmpDir, 'p-set');
+    const pSetBundleRoot = path.join(pSetDir, 'src');
+    fs.mkdirSync(pSetBundleRoot, { recursive: true });
+    const scriptPath = path.join(pSetBundleRoot, 'index.js');
+    fs.writeFileSync(scriptPath, 'module.exports = function () { console.log("p"); };', 'utf8');
+    const pSetBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const scriptBundleSha = snapshotRendererBundleInMemory(pSetDir, pSetBundleSpec).bundleSha256;
 
     // Case 1: missing kernelBundleSource -> KERNEL_BOOT_SKIPPED
     const injNoKernel = createRendererInjector({
@@ -2579,18 +2606,24 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
           {
             pluginId: 'p-set',
             manifest: {
+              schemaVersion: 4,
               pluginId: 'p-set',
               version: '1.0.0',
               trustLevel: 'trusted',
+              entry: { rendererBundle: pSetBundleSpec },
               settingsBridge: { fileName: 's.json' },
             },
-            resolvedEntries: { rendererScript: scriptPath },
+            resolvedEntries: {
+              pluginRootDir: pSetDir,
+              rendererBundleRoot: pSetBundleRoot,
+              rendererBundleEntryFile: scriptPath,
+            },
           },
         ],
       }),
       policyProvider: () => ({
-        schemaVersion: 1,
-        approved: { 'p-set': { rendererSha256: scriptSha } },
+        schemaVersion: 2,
+        approved: { 'p-set': { rendererMode: 'bundle', rendererBundleSha256: scriptBundleSha } },
       }),
       settingsBridge: {
         readSnapshotForPlugin: () => ({ status: 'ok', revision: 1, sha256: 'aaa', reason: null }),
@@ -2622,7 +2655,7 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
         throw new Error('PUSH_FAIL');
       }
       if (code.includes('stagePluginHandle')) return { ok: true, runNonce: 'r1' };
-      if (code.includes('runStagedPlugin')) return { ok: true };
+      if (code.includes('runStagedModuleBundle')) return { ok: true };
       return { ok: true, hasBridge: true };
     };
     inj2.attachWebContents(wc2);
@@ -2766,10 +2799,23 @@ test('TC-COV95-TV-01: trust-verifier bundle limits, in-memory CJS require edge c
     }
     assert.throws(() => snapshotPluginBundleInMemory(manyFilesDir), /ERR_BUNDLE_FILE_LIMIT_EXCEEDED/);
 
-    // readVerifiedRendererScript on a directory
-    const dirRes = readVerifiedRendererScript(pluginDir, { pluginId: 'p1', trustLevel: 'restricted' }, {});
-    assert.equal(dirRes.ok, false);
-    assert.equal(dirRes.reason, 'ERR_RENDERER_SCRIPT_NOT_FILE');
+    // readVerifiedRendererBundle when rendererBundle is missing or points to a non-directory file
+    const missingBundleRes = readVerifiedRendererBundle(pluginDir, { pluginId: 'p1', trustLevel: 'restricted' }, {});
+    assert.equal(missingBundleRes.ok, false);
+    assert.equal(missingBundleRes.reason, 'ERR_MISSING_RENDERER_ENTRY');
+
+    const fileAsRootRes = readVerifiedRendererBundle(
+      pluginDir,
+      {
+        schemaVersion: 4,
+        pluginId: 'p1',
+        trustLevel: 'restricted',
+        entry: { rendererBundle: { rootDir: 'data.json', entryFile: 'index.js', format: 'cjs' } },
+      },
+      {}
+    );
+    assert.equal(fileAsRootRes.ok, false);
+    assert.equal(fileAsRootRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
 
     // loadVerifiedMainHookModule with null policy & with nonexistent pluginRootDir (non-strict)
     const noPol = loadVerifiedMainHookModule(

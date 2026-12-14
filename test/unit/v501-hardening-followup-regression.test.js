@@ -10,7 +10,7 @@ const acorn = require('../../packages/sdk/dist/acorn.cjs');
 const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
 const rootExports = require('../../src/index');
 const remoteWebExports = require('../../src/adapters/remote-web');
-const { MANIFEST_SCHEMA_V3 } = require('../../src/core/manifest-validator');
+const { MANIFEST_SCHEMA_V4 } = require('../../src/core/manifest-validator');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { createStyleManager } = require('../../src/runtime/renderer/style-manager');
@@ -118,10 +118,10 @@ test('root and remote-web exports are frozen, preserve live getters, and POLICY_
     assert.notEqual(target.LOOPBACK_HOSTS, target.LOOPBACK_HOSTS);
   }
 
-  assert.equal(Object.isFrozen(MANIFEST_SCHEMA_V3), true);
-  assert.equal(Object.isFrozen(MANIFEST_SCHEMA_V3.properties), true);
+  assert.equal(Object.isFrozen(MANIFEST_SCHEMA_V4), true);
+  assert.equal(Object.isFrozen(MANIFEST_SCHEMA_V4.properties), true);
   assert.throws(() => {
-    MANIFEST_SCHEMA_V3.properties.id.type = 'number';
+    MANIFEST_SCHEMA_V4.properties.pluginId.type = 'number';
   }, TypeError);
 });
 
@@ -688,7 +688,7 @@ test('ASAR_STATUSES lives in Electron adapter boundary and Core domain-enums sta
   const { ANTIGRAVITY_ANCHOR_KEYS } = require('../../src/profiles/antigravity');
   const { TRANSIENT_LOCK_REASONS, evaluateReconcileEligibility } = require('../../src/core/update-survival-port');
   const { TRUST_LEVEL } = require('../../scripts/build-remote');
-  const manifestV3Schema = require('../../schemas/addon-manifest.v3.schema.json');
+  const manifestV4Schema = require('../../schemas/addon-manifest.v4.schema.json');
 
   assert.equal(Object.hasOwn(domainEnums, 'ASAR_STATUSES'), false);
   assert.equal(Object.hasOwn(domainEnums, 'ANCHOR_KEYS'), false);
@@ -702,7 +702,7 @@ test('ASAR_STATUSES lives in Electron adapter boundary and Core domain-enums sta
   assert.equal(elig.reason, domainEnums.RECONCILE_STATUSES.NO_TARGET);
   assert.equal(TRUST_LEVEL, domainEnums.TRUST_LEVELS);
 
-  const schemaSlots = manifestV3Schema.properties.uiSlots.items.properties.slot.enum.slice().sort();
+  const schemaSlots = manifestV4Schema.properties.uiSlots.items.properties.slot.enum.slice().sort();
   const enumSlots = Object.values(domainEnums.SLOT_KINDS).slice().sort();
   assert.deepEqual(enumSlots, schemaSlots);
 });

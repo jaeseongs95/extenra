@@ -5,17 +5,17 @@ const assert = require('node:assert/strict');
 const Ajv = require('ajv');
 
 const { compileSchemaValidator, deepEqual } = require('../../src/core/json-schema-validator');
-const V3_SCHEMA = require('../../schemas/addon-manifest.v3.schema.json');
+const V4_SCHEMA = require('../../schemas/addon-manifest.v4.schema.json');
 
-function validV3Base() {
+function validV4Base() {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
-    pluginId: 'parity-v3',
-    displayName: 'Parity V3',
-    version: '3.0.0',
+    pluginId: 'parity-v4',
+    displayName: 'Parity V4',
+    version: '4.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     permissions: {
       net: {
         httpsHosts: ['api.example.com'],
@@ -25,62 +25,68 @@ function validV3Base() {
   };
 }
 
-test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v3 cases', () => {
+test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v4 cases', () => {
   const suites = [
     {
-      name: 'v3',
-      schema: V3_SCHEMA,
+      name: 'v4',
+      schema: V4_SCHEMA,
       cases: [
-        ['valid baseline with oneOf localLoopback', validV3Base(), true],
-        ['missing required displayName', { ...validV3Base(), displayName: undefined }, false],
-        ['extra root property', { ...validV3Base(), rogue: true }, false],
-        ['wrong schemaVersion const', { ...validV3Base(), schemaVersion: 2 }, false],
-        ['invalid pluginId pattern', { ...validV3Base(), pluginId: 'BAD_ID!' }, false],
-        ['duplicate capabilities uniqueItems', { ...validV3Base(), capabilities: ['renderer', 'renderer'] }, false],
-        ['empty capabilities minItems', { ...validV3Base(), capabilities: [] }, false],
-        ['unknown capability enum', { ...validV3Base(), capabilities: ['unknown'] }, false],
-        ['loadOrder below minimum', { ...validV3Base(), loadOrder: -1 }, false],
-        ['loadOrder above maximum', { ...validV3Base(), loadOrder: 1001 }, false],
-        ['loadOrder non-integer float', { ...validV3Base(), loadOrder: 10.5 }, false],
-        ['displayName empty minLength', { ...validV3Base(), displayName: '' }, false],
-        ['displayName too long maxLength', { ...validV3Base(), displayName: 'a'.repeat(121) }, false],
-        ['displayName 120 astral emoji code points', { ...validV3Base(), displayName: '😀'.repeat(120) }, true],
-        ['displayName 121 astral emoji code points', { ...validV3Base(), displayName: '😀'.repeat(121) }, false],
-        ['nullable entry script', { ...validV3Base(), entry: { rendererScript: null } }, true],
+        ['valid baseline with oneOf localLoopback', validV4Base(), true],
+        ['missing required displayName', { ...validV4Base(), displayName: undefined }, false],
+        ['extra root property', { ...validV4Base(), rogue: true }, false],
+        ['wrong schemaVersion const', { ...validV4Base(), schemaVersion: 3 }, false],
+        ['invalid pluginId pattern', { ...validV4Base(), pluginId: 'BAD_ID!' }, false],
+        ['duplicate capabilities uniqueItems', { ...validV4Base(), capabilities: ['renderer', 'renderer'] }, false],
+        ['empty capabilities minItems', { ...validV4Base(), capabilities: [] }, false],
+        ['unknown capability enum', { ...validV4Base(), capabilities: ['unknown'] }, false],
+        ['loadOrder below minimum', { ...validV4Base(), loadOrder: -1 }, false],
+        ['loadOrder above maximum', { ...validV4Base(), loadOrder: 1001 }, false],
+        ['loadOrder non-integer float', { ...validV4Base(), loadOrder: 10.5 }, false],
+        ['displayName empty minLength', { ...validV4Base(), displayName: '' }, false],
+        ['displayName too long maxLength', { ...validV4Base(), displayName: 'a'.repeat(121) }, false],
+        ['displayName 120 astral emoji code points', { ...validV4Base(), displayName: '😀'.repeat(120) }, true],
+        ['displayName 121 astral emoji code points', { ...validV4Base(), displayName: '😀'.repeat(121) }, false],
+        ['nullable entry rendererBundle', { ...validV4Base(), entry: { rendererBundle: null } }, true],
+        ['legacy entry rendererScript rejected', { ...validV4Base(), entry: { rendererScript: 'renderer.js' } }, false],
+        [
+          'invalid rendererBundle format rejected',
+          { ...validV4Base(), entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'esm' } } },
+          false,
+        ],
         ['invalid non-object root', ['not-an-object'], false],
         [
           'valid configBridge + integrity',
           {
-            ...validV3Base(),
-            integrity: { rendererSha256: 'a'.repeat(64), mainHookBundleSha256: null },
+            ...validV4Base(),
+            integrity: { rendererBundleSha256: 'a'.repeat(64), mainHookBundleSha256: null },
             configBridge: { scopes: [{ scopeId: 'host:prefs', access: 'rw', maxBytes: 4096 }] },
           },
           true,
         ],
         [
           'invalid integrity hash pattern',
-          { ...validV3Base(), integrity: { rendererSha256: 'not-hex' } },
+          { ...validV4Base(), integrity: { rendererBundleSha256: 'not-hex' } },
           false,
         ],
         [
           'invalid configBridge scope access enum',
-          { ...validV3Base(), configBridge: { scopes: [{ scopeId: 'host:prefs', access: 'admin' }] } },
+          { ...validV4Base(), configBridge: { scopes: [{ scopeId: 'host:prefs', access: 'admin' }] } },
           false,
         ],
         [
           'invalid oneOf localLoopback port out of range',
-          { ...validV3Base(), permissions: { net: { localLoopback: [80] } } },
+          { ...validV4Base(), permissions: { net: { localLoopback: [80] } } },
           false,
         ],
         [
           'invalid oneOf localLoopback boolean',
-          { ...validV3Base(), permissions: { net: { localLoopback: [true] } } },
+          { ...validV4Base(), permissions: { net: { localLoopback: [true] } } },
           false,
         ],
         [
           'too many surfaces maxItems',
           {
-            ...validV3Base(),
+            ...validV4Base(),
             compatibility: { surfaces: ['desktop', 'remote-web', 'desktop', 'remote-web', 'desktop'] },
           },
           false,
@@ -88,7 +94,7 @@ test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v
         [
           'valid uiSlots with shadow flag',
           {
-            ...validV3Base(),
+            ...validV4Base(),
             uiSlots: [{ slot: 'status-bar', slotId: 'parity.bar', shadow: true }],
           },
           true,
@@ -117,12 +123,12 @@ test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v
 
     // Raw JS object parity WITHOUT JSON.parse(JSON.stringify(...)) masking explicit `undefined` / null-proto / non-finite values
     const rawJsCases = [
-      ['raw undefined required displayName', { ...validV3Base(), displayName: undefined }, false],
-      ['raw undefined optional loadOrder', { ...validV3Base(), loadOrder: undefined }, true],
-      ['raw undefined unknown key', { ...validV3Base(), rogue: undefined }, false],
-      ['raw NaN loadOrder', { ...validV3Base(), loadOrder: Number.NaN }, false],
-      ['raw Infinity loadOrder', { ...validV3Base(), loadOrder: Number.POSITIVE_INFINITY }, false],
-      ['raw null-prototype valid object', Object.assign(Object.create(null), validV3Base()), true],
+      ['raw undefined required displayName', { ...validV4Base(), displayName: undefined }, false],
+      ['raw undefined optional loadOrder', { ...validV4Base(), loadOrder: undefined }, true],
+      ['raw undefined unknown key', { ...validV4Base(), rogue: undefined }, false],
+      ['raw NaN loadOrder', { ...validV4Base(), loadOrder: Number.NaN }, false],
+      ['raw Infinity loadOrder', { ...validV4Base(), loadOrder: Number.POSITIVE_INFINITY }, false],
+      ['raw null-prototype valid object', Object.assign(Object.create(null), validV4Base()), true],
     ];
     for (const [label, sample, expected] of rawJsCases) {
       const ajvOk = Boolean(ajvValidate(sample));

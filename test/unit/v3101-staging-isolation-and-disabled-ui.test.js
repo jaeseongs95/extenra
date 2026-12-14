@@ -31,6 +31,7 @@ const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { buildDeterministicTarGz } = require('../../scripts/pack-runtime-release');
+const { computeRendererBundleSha256 } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 const LINK_TYPE_DIR = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -404,16 +405,21 @@ test('TC-V3101-01: in-place plugin update isolates staging & backup outside plug
 
     // End-to-end installAddonFromGitHub in-place update also keeps plugins/ free of temp dirs
     const rendererV120 = 'module.exports = () => "v120";\n';
-    const rendererSha = crypto.createHash('sha256').update(rendererV120).digest('hex');
+    const rendererV120Buf = Buffer.from(rendererV120, 'utf8');
+    const rendererBundleSha = computeRendererBundleSha256(
+      new Map([['renderer.js', { buf: rendererV120Buf, sha256: crypto.hash('sha256', rendererV120Buf, 'hex') }]]),
+      'cjs',
+      'renderer.js'
+    );
     const manifestV120 = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId,
       displayName: 'Demo MCP Manager',
       version: '1.2.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
-      integrity: { rendererSha256: rendererSha },
+      entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
+      integrity: { rendererBundleSha256: rendererBundleSha },
       update: { github: 'jaeseongs95/demo-mcp-manager' },
     };
     fs.writeFileSync(
@@ -422,7 +428,7 @@ test('TC-V3101-01: in-place plugin update isolates staging & backup outside plug
       'utf8'
     );
     const tarBuf = buildDeterministicTarGz([
-      { name: 'repo-v1.2.0/addon-manifest.v3.json', content: JSON.stringify(manifestV120, null, 2) + '\n' },
+      { name: 'repo-v1.2.0/addon-manifest.v4.json', content: JSON.stringify(manifestV120, null, 2) + '\n' },
       { name: 'repo-v1.2.0/plugin.json', content: JSON.stringify({ name: pluginId, version: '1.2.0' }) + '\n' },
       { name: 'repo-v1.2.0/dist/renderer.js', content: rendererV120 },
     ]);
@@ -619,7 +625,7 @@ test('TC-V3101-02: resolvePluginSyncTempRoot enforces symlink/junction/UNC/lock-
   }
 });
 
-test('TC-V3101-03: disabled AddonManifest.v3 plugin preserves configBridge badge and displays config.json disabled reason on Desktop & Remote Web UI', async () => {
+test('TC-V3101-03: disabled AddonManifest.v4 plugin preserves configBridge badge and displays config.json disabled reason on Desktop & Remote Web UI', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v3101-ui-dis-'));
   try {
     const hostDataDir = path.join(root, 'antigravity');
@@ -630,14 +636,19 @@ test('TC-V3101-03: disabled AddonManifest.v3 plugin preserves configBridge badge
     fs.mkdirSync(pluginsRootDir, { recursive: true });
 
     const rendererCode = 'module.exports = function activate() {};\n';
-    const rendererSha = crypto.createHash('sha256').update(rendererCode).digest('hex');
+    const rendererBuf = Buffer.from(rendererCode, 'utf8');
+    const rendererBundleSha = computeRendererBundleSha256(
+      new Map([['renderer.js', { buf: rendererBuf, sha256: crypto.hash('sha256', rendererBuf, 'hex') }]]),
+      'cjs',
+      'renderer.js'
+    );
 
-    // Plugin 1: Remote-capable v3 plugin with permissions.configBridge (no top-level configBridge), disabled in config.json
+    // Plugin 1: Remote-capable v4 plugin with permissions.configBridge (no top-level configBridge), disabled in config.json
     const mcpPluginId = 'mcp-manager-v3';
     fs.mkdirSync(path.join(pluginsRootDir, mcpPluginId, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(pluginsRootDir, mcpPluginId, 'dist', 'renderer.js'), rendererCode, 'utf8');
     const rawV3RemoteManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: mcpPluginId,
       displayName: 'MCP Manager V3',
       version: '4.10.5',
@@ -646,7 +657,7 @@ test('TC-V3101-03: disabled AddonManifest.v3 plugin preserves configBridge badge
         hostProfiles: ['antigravity-desktop', 'antigravity-remote-web'],
       },
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
+      entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
       permissions: {
         configBridge: {
           scopes: [{ scopeId: 'antigravity:mcp-config', access: 'rw' }],
@@ -654,12 +665,12 @@ test('TC-V3101-03: disabled AddonManifest.v3 plugin preserves configBridge badge
       },
     };
 
-    // Plugin 2: Desktop-excluded v3 plugin with permissions.configBridge (desktopActive === null) and NO explicit remote opt-in
+    // Plugin 2: Desktop-excluded v4 plugin with permissions.configBridge (desktopActive === null) and NO explicit remote opt-in
     const localOnlyId = 'local-cfg-v3';
     fs.mkdirSync(path.join(pluginsRootDir, localOnlyId, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(pluginsRootDir, localOnlyId, 'dist', 'renderer.js'), rendererCode, 'utf8');
     const rawV3OfflineCfgManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: localOnlyId,
       displayName: 'Local Config V3',
       version: '1.0.0',
@@ -668,7 +679,7 @@ test('TC-V3101-03: disabled AddonManifest.v3 plugin preserves configBridge badge
         excludeHostProfiles: ['antigravity-desktop'],
       },
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
+      entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
       permissions: {
         configBridge: {
           scopes: [{ scopeId: 'antigravity:mcp-config', access: 'ro' }],
@@ -681,10 +692,10 @@ test('TC-V3101-03: disabled AddonManifest.v3 plugin preserves configBridge badge
     fs.writeFileSync(
       trustPolicyPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          [mcpPluginId]: { pluginId: mcpPluginId, version: '4.10.5', rendererSha256: rendererSha },
-          [localOnlyId]: { pluginId: localOnlyId, version: '1.0.0', rendererSha256: rendererSha },
+          [mcpPluginId]: { pluginId: mcpPluginId, version: '4.10.5', rendererMode: 'bundle', rendererBundleSha256: rendererBundleSha },
+          [localOnlyId]: { pluginId: localOnlyId, version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: rendererBundleSha },
         },
       }),
       'utf8'

@@ -311,17 +311,17 @@ test('TC-V382-05: installAddonFromGitHub re-validates install collision inside a
     fs.mkdirSync(pluginsRootDir, { recursive: true });
 
     const manifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'race-addon',
       displayName: 'Race Addon',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     };
     const tarball = buildDeterministicTarGz([
       { name: 'pkg/addon-manifest.json', content: JSON.stringify(manifest) },
-      { name: 'pkg/renderer.js', content: 'export default () => {};' },
+      { name: 'pkg/src/index.js', content: 'module.exports = function () {};' },
     ]);
 
     // Pre-check loadRawManifests returns [] on first call, then injects conflicting manifest before lock critical section

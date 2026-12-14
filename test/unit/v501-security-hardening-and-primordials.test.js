@@ -49,6 +49,7 @@ const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settin
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 const { buildRemoteRuntimeBundleSource, verifyAddonRendererAst } = require('../../scripts/build-remote');
 const { scanPublicHygiene } = require('../../scripts/build-runtime');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -833,12 +834,22 @@ test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise t
         drawerShadowMode: 'open',
         packedAddons: [
           {
-            pluginMeta: { schemaVersion: 3, pluginId: 'addon-alpha', displayName: 'Alpha', version: '1.0.0', trustLevel: 'restricted' },
-            run: () => {},
+            pluginMeta: { schemaVersion: 4, pluginId: 'addon-alpha', displayName: 'Alpha', version: '1.0.0', trustLevel: 'restricted' },
+            entryKey: 'index.js',
+            registerModules(defineJs) {
+              defineJs('index.js', function (module) {
+                module.exports = function () {};
+              });
+            },
           },
           {
-            pluginMeta: { schemaVersion: 3, pluginId: 'addon-beta', displayName: 'Beta', version: '1.0.0', trustLevel: 'restricted' },
-            run: () => {},
+            pluginMeta: { schemaVersion: 4, pluginId: 'addon-beta', displayName: 'Beta', version: '1.0.0', trustLevel: 'restricted' },
+            entryKey: 'index.js',
+            registerModules(defineJs) {
+              defineJs('index.js', function (module) {
+                module.exports = function () {};
+              });
+            },
           },
         ],
       });
@@ -1157,24 +1168,21 @@ test('dangling junctions fail closed across addon-collector, preload-registrar, 
       const addonsDir = path.join(tmpDir, 'addons.d');
       const plugDir = path.join(tmpDir, 'plugins', 'demo');
       fs.mkdirSync(addonsDir, { recursive: true });
-      fs.mkdirSync(plugDir, { recursive: true });
-      fs.writeFileSync(path.join(plugDir, 'index.js'), 'addonHost.log("ok");\n', 'utf8');
+      fs.mkdirSync(path.join(plugDir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(plugDir, 'src', 'index.js'), 'module.exports = function activate() {};\n', 'utf8');
       fs.writeFileSync(
         path.join(addonsDir, 'demo.json'),
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'demo',
           displayName: 'Demo',
           version: '1.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'index.js' },
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
           isolation: { noTranslate: true, i18nSelfManaged: false },
         }),
         'utf8'
       );
-      const pluginDir = path.join(tmpDir, 'plugins', 'demo');
-      fs.mkdirSync(pluginDir, { recursive: true });
-      fs.writeFileSync(path.join(pluginDir, 'index.js'), 'export default function activate() {}\n', 'utf8');
       const collected = collectRemoteWebAddons({
         profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
         addonsDir,
@@ -1942,100 +1950,71 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
     const ambigDir = path.join(tmpDir, 'ambig');
     fs.mkdirSync(ambigDir, { recursive: true });
     fs.writeFileSync(path.join(ambigDir, 'addon-manifest.json'), '{}', 'utf8');
-    fs.writeFileSync(path.join(ambigDir, 'addon-manifest.v3.json'), '{}', 'utf8');
+    fs.writeFileSync(path.join(ambigDir, 'addon-manifest.v4.json'), '{}', 'utf8');
     const ambigBuild = agAddonCli.cmdBuildOrPack(ambigDir, 'build');
     assert.equal(ambigBuild.ok, false);
     assert.equal(ambigBuild.reason, 'ERR_AMBIGUOUS_MANIFEST');
 
-    // 3. Nested --manifest with rendererScript + mainHookScript builds & packs cleanly with SHA256SUMS.txt
+    // 3. Nested --manifest with rendererBundle + mainHookScript builds & packs cleanly with SHA256SUMS.txt
     const projDir = path.join(tmpDir, 'nested-proj');
     fs.mkdirSync(path.join(projDir, 'meta'), { recursive: true });
     fs.mkdirSync(path.join(projDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(projDir, 'src', 'renderer.js'), 'addonHost.log("ok");\n', 'utf8');
-    fs.writeFileSync(path.join(projDir, 'src', 'hook.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.mkdirSync(path.join(projDir, 'main'), { recursive: true });
+    fs.writeFileSync(path.join(projDir, 'src', 'renderer.js'), 'module.exports = function(addonHost) { addonHost.log("ok"); };\n', 'utf8');
+    fs.writeFileSync(path.join(projDir, 'main', 'hook.js'), 'module.exports = () => {};\n', 'utf8');
     fs.writeFileSync(
       path.join(projDir, 'meta', 'addon-manifest.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'com.example.nested',
         displayName: 'Nested Addon',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer', 'mainHook'],
-        entry: { rendererScript: 'src/renderer.js', mainHookScript: 'src/hook.js' },
+        entry: {
+          rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' },
+          mainHookScript: 'main/hook.js',
+        },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
     );
     const packRes = agAddonCli.runSdkCli(['pack', '--manifest', 'meta/addon-manifest.json', projDir]);
     assert.equal(packRes.ok, true, `Unexpected pack errors: ${JSON.stringify(packRes.errors)}`);
-    assert.ok(packRes.rendererSha256);
+    assert.ok(packRes.rendererBundleSha256);
     assert.ok(packRes.mainHookBundleSha256);
 
-    // 4. Hardlinked target files inside dist/ are rejected on overwrite
-    const distManifest = path.join(projDir, 'dist', 'meta', 'addon-manifest.json');
-    const hlManifest = path.join(tmpDir, 'hl-manifest.json');
-    fs.linkSync(distManifest, hlManifest);
-    const hlManifestRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(hlManifestRes.ok, false);
-    assert.ok(hlManifestRes.errors.some((e) => /hardlink/i.test(e)));
-    fs.unlinkSync(hlManifest);
+    // 4. Hardlinked source files fail closed and atomic dist swap never overwrites external hardlinked target
+    const srcRendererBuild = path.join(projDir, 'src', 'renderer.js');
+    const hlSrcRendererBuild = path.join(tmpDir, 'hl-src-renderer-build.js');
+    fs.linkSync(srcRendererBuild, hlSrcRendererBuild);
+    const hlSrcRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
+    assert.equal(hlSrcRes.ok, false);
+    fs.unlinkSync(hlSrcRendererBuild);
 
     const distRenderer = path.join(projDir, 'dist', 'src', 'renderer.js');
-    const hlRenderer = path.join(tmpDir, 'hl-renderer.js');
-    fs.linkSync(distRenderer, hlRenderer);
-    const hlRendererRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(hlRendererRes.ok, false);
-    assert.ok(hlRendererRes.errors.some((e) => /hardlink/i.test(e)));
-    fs.unlinkSync(hlRenderer);
+    const hlDistSentinel = path.join(tmpDir, 'hl-dist-sentinel.js');
+    fs.linkSync(distRenderer, hlDistSentinel);
+    const prevSentinel = fs.readFileSync(hlDistSentinel, 'utf8');
+    const swapRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
+    assert.equal(swapRes.ok, true);
+    assert.equal(fs.readFileSync(hlDistSentinel, 'utf8'), prevSentinel, 'atomic staging swap must not mutate external hardlink');
+    assert.equal(fs.lstatSync(hlDistSentinel).nlink, 1);
+    fs.unlinkSync(hlDistSentinel);
 
-    const distSums = path.join(projDir, 'dist', 'SHA256SUMS.txt');
-    const hlSums = path.join(tmpDir, 'hl-sums.txt');
-    fs.linkSync(distSums, hlSums);
-    const hlSumsRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(hlSumsRes.ok, false);
-    assert.ok(hlSumsRes.errors.some((e) => /hardlink/i.test(e)));
-    fs.unlinkSync(hlSums);
-
-    // 5. Non-regular directory targets inside dist/ (manifest, renderer, SHA256SUMS.txt) and file-in-place-of-dir fail cleanly
-    fs.rmSync(distSums, { force: true });
-    fs.mkdirSync(distSums);
-    const dirSumsRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(dirSumsRes.ok, false);
-    fs.rmSync(distSums, { recursive: true, force: true });
-
-    fs.rmSync(distRenderer, { force: true });
-    fs.mkdirSync(distRenderer);
-    const dirRendererRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(dirRendererRes.ok, false);
-    fs.rmSync(distRenderer, { recursive: true, force: true });
-
-    fs.rmSync(distManifest, { force: true });
-    fs.mkdirSync(distManifest);
-    const dirManifestRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(dirManifestRes.ok, false);
+    // 5. Non-regular file or junction at dist/ target fails closed without replacement
     fs.rmSync(path.join(projDir, 'dist'), { recursive: true, force: true });
-
     fs.writeFileSync(path.join(projDir, 'dist'), 'not-a-dir', 'utf8');
     const distIsFileRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
     assert.equal(distIsFileRes.ok, false);
     fs.unlinkSync(path.join(projDir, 'dist'));
 
-    fs.mkdirSync(path.join(projDir, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(projDir, 'dist', 'meta'), 'not-a-dir', 'utf8');
-    const distMetaIsFile = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(distMetaIsFile.ok, false);
-    fs.unlinkSync(path.join(projDir, 'dist', 'meta'));
-
-    fs.writeFileSync(path.join(projDir, 'dist', 'src'), 'not-a-dir', 'utf8');
-    const distSrcIsFile = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(distSrcIsFile.ok, false);
-    fs.rmSync(path.join(projDir, 'dist'), { recursive: true, force: true });
-
-    fs.mkdirSync(path.join(projDir, 'dist', 'src', 'hook.js'), { recursive: true });
-    const distHookIsDir = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(distHookIsDir.ok, false);
+    const outsideDistTarget = path.join(tmpDir, 'outside-dist');
+    fs.mkdirSync(outsideDistTarget, { recursive: true });
+    fs.symlinkSync(outsideDistTarget, path.join(projDir, 'dist'), process.platform === 'win32' ? 'junction' : 'dir');
+    const distIsJuncRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
+    assert.equal(distIsJuncRes.ok, false);
     fs.rmSync(path.join(projDir, 'dist'), { recursive: true, force: true });
 
     // 6. Validator fallback handles throwing candidate cleanly and falls through to valid validator
@@ -2201,29 +2180,32 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
     assert.equal(minCheck.pluginId, null);
     assert.equal(minCheck.schemaVersion, null);
 
-    // 4. cmdBuildOrPack with root-level entry script and dist subdirectory collision
+    // 4. cmdBuildOrPack refuses non-directory dist target and packs custom rendererBundle.rootDir cleanly
     const projDir = path.join(tmp, 'proj-root-entry');
     const initOk = agAddonCli.cmdInit(projDir, 'edge-addon');
     assert.equal(initOk.ok, true);
-    const distSubCollisionDir = path.join(projDir, 'dist');
-    fs.mkdirSync(distSubCollisionDir, { recursive: true });
-    fs.writeFileSync(path.join(distSubCollisionDir, 'src'), 'file-blocking-dir', 'utf8');
+    fs.writeFileSync(path.join(projDir, 'dist'), 'file-blocking-dist', 'utf8');
     const buildDirCollision = agAddonCli.cmdBuildOrPack(projDir, 'build');
     assert.equal(buildDirCollision.ok, false);
-    assert.match(buildDirCollision.errors.join(' '), /non-symlink directory|Non-directory/i);
-    fs.unlinkSync(path.join(distSubCollisionDir, 'src'));
+    assert.match(buildDirCollision.errors.join(' '), /non-directory|non-symlink directory/i);
+    fs.unlinkSync(path.join(projDir, 'dist'));
 
-    // Root-level rendererScript (no parent slash in normalizedRel) builds cleanly
-    const rootEntryProj = path.join(tmp, 'proj-flat');
-    assert.equal(agAddonCli.cmdInit(rootEntryProj, 'flat-addon').ok, true);
-    const flatManifestPath = path.join(rootEntryProj, 'addon-manifest.json');
+    // Custom rendererBundle rootDir builds cleanly
+    const customBundleProj = path.join(tmp, 'proj-custom-bundle');
+    assert.equal(agAddonCli.cmdInit(customBundleProj, 'flat-addon').ok, true);
+    const flatManifestPath = path.join(customBundleProj, 'addon-manifest.json');
     const flatManifest = JSON.parse(fs.readFileSync(flatManifestPath, 'utf8'));
-    flatManifest.entry.rendererScript = 'index.js';
+    flatManifest.entry.rendererBundle = { rootDir: 'bundle', entryFile: 'index.js', format: 'cjs' };
     fs.writeFileSync(flatManifestPath, JSON.stringify(flatManifest, null, 2), 'utf8');
-    fs.writeFileSync(path.join(rootEntryProj, 'index.js'), 'addonHost.ui.showToast({ message: "hi" });\n', 'utf8');
-    const flatBuild = agAddonCli.cmdBuildOrPack(rootEntryProj, 'pack');
+    fs.mkdirSync(path.join(customBundleProj, 'bundle'), { recursive: true });
+    fs.writeFileSync(
+      path.join(customBundleProj, 'bundle', 'index.js'),
+      'module.exports = function(addonHost) { addonHost.ui.showToast({ message: "hi" }); };\n',
+      'utf8'
+    );
+    const flatBuild = agAddonCli.cmdBuildOrPack(customBundleProj, 'pack');
     assert.equal(flatBuild.ok, true);
-    assert.equal(fs.existsSync(path.join(rootEntryProj, 'dist', 'index.js')), true);
+    assert.equal(fs.existsSync(path.join(customBundleProj, 'dist', 'bundle', 'index.js')), true);
 
     // 5. Atomic write failure cleans up temp file and surfaces error cleanly in cmdInit & cmdBuildOrPack
     const failWriteDir = path.join(tmp, 'fail-write-init');
@@ -2274,8 +2256,9 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
       const shaFail = agAddonCli.cmdBuildOrPack(projDir, 'build');
       assert.equal(shaFail.ok, false);
       assert.match(shaFail.errors.join(' '), /SIMULATED_SHA_RENAME_FAIL/);
-      const leftoverDistTmp = fs.readdirSync(path.join(projDir, 'dist')).filter((n) => n.includes('.tmp.'));
-      assert.deepEqual(leftoverDistTmp, [], 'Atomic rename failure must clean up dist .tmp files');
+      assert.equal(fs.existsSync(path.join(projDir, 'dist')), false, 'Failed atomic build must not materialize partial dist/');
+      const leftoverStageOrTmp = fs.readdirSync(projDir).filter((n) => n.includes('.tmp.') || n.startsWith('dist.stage') || n.startsWith('.dist-stage'));
+      assert.deepEqual(leftoverStageOrTmp, [], 'Atomic rename failure must clean up staging and .tmp artifacts');
     } finally {
       fs.renameSync = origRenameSync;
     }
@@ -2514,16 +2497,16 @@ test('CLI createCliApp enforces unsafe UNC/symlink guards on --profile and trust
 
 test('manifest-validator and js-sink-analyzer enforce surface, document-transform, Blob, BigInt, and DOM-list boundaries', () => {
   const { createManifestValidator } = require('../../src/core/manifest-validator');
-  const customValidator = createManifestValidator({ validators: { 3: () => true } });
+  const customValidator = createManifestValidator({ validators: { 4: () => true } });
   const baseManifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'com.example.mvbound',
     displayName: 'MV Bound',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'src/index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
   };
 
   // Surface incompatibility rejected
@@ -2594,12 +2577,19 @@ test('renderer-injector handles stage errors, denied stage handles, mid-stage na
   const crypto = require('node:crypto');
   const tmp = makeTempDir('extenra-rinj-edge-');
   try {
-    const scriptA = path.join(tmp, 'a.js');
-    const scriptB = path.join(tmp, 'b.js');
-    const scriptC = path.join(tmp, 'c.js');
-    const scriptD = path.join(tmp, 'd.js');
-    for (const s of [scriptA, scriptB, scriptC, scriptD]) fs.writeFileSync(s, 'addonHost.log("ok");\n', 'utf8');
-    const sha = crypto.hash('sha256', fs.readFileSync(scriptA), 'hex');
+    const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const makeBundleDir = (name) => {
+      const pDir = path.join(tmp, name);
+      const bRoot = path.join(pDir, 'src');
+      fs.mkdirSync(bRoot, { recursive: true });
+      fs.writeFileSync(path.join(bRoot, 'index.js'), 'module.exports = function(addonHost) { addonHost.log("ok"); };\n', 'utf8');
+      return { pluginRootDir: pDir, rendererBundleRoot: bRoot };
+    };
+    const bundleA = makeBundleDir('plug-a');
+    const bundleB = makeBundleDir('plug-b');
+    const bundleC = makeBundleDir('plug-c');
+    const bundleD = makeBundleDir('plug-d');
+    const catchupSha = snapshotRendererBundleInMemory(bundleC.pluginRootDir, bundleSpec).bundleSha256;
 
     let curUrl = 'https://app.example.test/home';
     let docGenId = 1;
@@ -2620,26 +2610,29 @@ test('renderer-injector handles stage errors, denied stage handles, mid-stage na
       syncPlugins: () => {},
     };
 
-    const makeAddon = (id, scriptPath, extra = {}) => ({
+    const makeAddon = (id, bundleDirs, extra = {}) => ({
       pluginId: id,
-      resolvedEntries: { rendererScript: scriptPath },
+      resolvedEntries: {
+        pluginRootDir: bundleDirs.pluginRootDir,
+        rendererBundleRoot: bundleDirs.rendererBundleRoot,
+      },
       manifest: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: id,
         displayName: id,
         version: '1.0.0',
         trustLevel: extra.trustLevel || 'restricted',
-        entry: { rendererScript: path.basename(scriptPath) },
+        entry: { rendererBundle: bundleSpec },
         capabilities: ['renderer'],
         ...(extra.settingsBridge ? { settingsBridge: extra.settingsBridge } : {}),
       },
     });
 
     let activeAddons = [
-      makeAddon('com.example.stage-throw', scriptA),
-      makeAddon('com.example.stage-deny', scriptB),
-      makeAddon('com.example.catchup', scriptC, {
+      makeAddon('com.example.stage-throw', bundleA),
+      makeAddon('com.example.stage-deny', bundleB),
+      makeAddon('com.example.catchup', bundleC, {
         trustLevel: 'trusted',
         settingsBridge: { fileName: 'prefs.json', maxBytes: 4096 },
       }),
@@ -2652,7 +2645,10 @@ test('renderer-injector handles stage errors, denied stage handles, mid-stage na
       strictTrustPolicy: true,
       lifecycleStates,
       planProvider: () => ({ active: activeAddons }),
-      policyProvider: () => ({ approved: { 'com.example.catchup': { rendererSha256: sha } } }),
+      policyProvider: () => ({
+        schemaVersion: 2,
+        approved: { 'com.example.catchup': { rendererMode: 'bundle', rendererBundleSha256: catchupSha } },
+      }),
       settingsBridge,
     });
 
@@ -2673,7 +2669,7 @@ test('renderer-injector handles stage errors, denied stage handles, mid-stage na
           docGenId += 1;
           return { ok: true, runNonce: 'nonce-abort' };
         }
-        if (code.includes('runStagedPlugin')) return { ok: true };
+        if (code.includes('runStagedModuleBundle')) return { ok: true };
         return { ok: true };
       },
     };
@@ -2693,7 +2689,7 @@ test('renderer-injector handles stage errors, denied stage handles, mid-stage na
     );
 
     // Mid-stage document generation change clears staged handle cleanly
-    activeAddons = [makeAddon('com.example.abort', scriptD)];
+    activeAddons = [makeAddon('com.example.abort', bundleD)];
     await injector.scheduleSync(contents);
     assert.ok(
       calls.some((c) => c.includes('clearStagedHandle("nonce-abort"')),

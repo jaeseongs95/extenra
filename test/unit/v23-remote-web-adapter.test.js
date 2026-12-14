@@ -50,6 +50,21 @@ const {
   verifyRemoteBundleAst,
   buildDistRemote,
 } = require('../../scripts/build-remote');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+function makeModuleBundleAddon(pluginMeta, activateFn, extra = {}) {
+  return {
+    pluginMeta: { schemaVersion: 4, ...pluginMeta },
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (module) => {
+        module.exports = activateFn;
+      });
+    },
+    ...extra,
+  };
+}
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -442,40 +457,44 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
 
     // 1. Existing antigravity-desktop restricted renderer addon -> auto-included
     const p1Dir = path.join(pluginsRootDir, 'desktop-statusbar');
-    fs.mkdirSync(p1Dir, { recursive: true });
-    fs.writeFileSync(path.join(p1Dir, 'renderer.js'), 'addonHost.ui.registerCommand("ping", { label: "Ping", run: () => "ok" });\n', 'utf8');
+    fs.mkdirSync(path.join(p1Dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(p1Dir, 'src', 'index.js'),
+      'module.exports = function(addonHost) { addonHost.ui.registerCommand("ping", { label: "Ping", run: () => "ok" }); };\n',
+      'utf8'
+    );
     fs.writeFileSync(
       path.join(addonsDir, 'desktop-statusbar.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'desktop-statusbar',
         displayName: 'Desktop Statusbar',
         version: '3.0.0',
         trustLevel: 'restricted',
         compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.0.0' },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         isolation: { noTranslate: true, i18nSelfManaged: true },
       })
     );
 
     // 2. Dual-capability (renderer + mainHook) trusted & SHA-256 pinned addon -> mainHook safely skipped, renderer packed
     const p2Dir = path.join(pluginsRootDir, 'dual-trusted');
-    fs.mkdirSync(p2Dir, { recursive: true });
-    const p2RendererSrc = 'const snap = addonHost.settingsBridge.getSettings(); /* dual renderer */\n';
-    fs.writeFileSync(path.join(p2Dir, 'renderer.js'), p2RendererSrc, 'utf8');
+    fs.mkdirSync(path.join(p2Dir, 'src'), { recursive: true });
+    const p2RendererSrc = 'module.exports = function(addonHost) { const snap = addonHost.settingsBridge.getSettings(); /* dual renderer */ };\n';
+    fs.writeFileSync(path.join(p2Dir, 'src', 'index.js'), p2RendererSrc, 'utf8');
     fs.writeFileSync(path.join(p2Dir, 'main-hook.js'), 'SECRET_MAIN_HOOK_MARKER_DO_NOT_PACK();\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'dual-trusted.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'dual-trusted',
         displayName: 'Dual Trusted',
         version: '1.2.0',
         trustLevel: 'trusted',
         compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.3.0' },
         capabilities: ['renderer', 'mainHook'],
-        entry: { rendererScript: 'renderer.js', mainHookScript: 'main-hook.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: 'main-hook.js' },
         isolation: { noTranslate: true, i18nSelfManaged: true },
         settingsBridge: { fileName: 'dual-settings.json', maxBytes: 4096 },
       })
@@ -484,19 +503,19 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
 
     // 3. Explicit opt-out addon -> rejected with ERR_INCOMPATIBLE_HOST_PROFILE
     const p3Dir = path.join(pluginsRootDir, 'desktop-only-optout');
-    fs.mkdirSync(p3Dir, { recursive: true });
-    fs.writeFileSync(path.join(p3Dir, 'renderer.js'), '/* optout */\n', 'utf8');
+    fs.mkdirSync(path.join(p3Dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(p3Dir, 'src', 'index.js'), 'module.exports = function() { /* optout */ };\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'desktop-only-optout.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'desktop-only-optout',
         displayName: 'OptOut',
         version: '1.0.0',
         trustLevel: 'restricted',
         compatibility: { hostProfile: 'antigravity-desktop', excludeHostProfiles: ['antigravity-remote-web'] },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         isolation: { noTranslate: true, i18nSelfManaged: true },
       })
     );
@@ -508,7 +527,7 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
     fs.writeFileSync(
       path.join(addonsDir, 'main-only.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'main-only',
         displayName: 'Main Only',
         version: '1.0.0',
@@ -521,28 +540,29 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
 
     // 5. Unapproved trusted addon -> rejected with ERR_TRUST_POLICY_NOT_APPROVED
     const p5Dir = path.join(pluginsRootDir, 'unapproved-trusted');
-    fs.mkdirSync(p5Dir, { recursive: true });
-    fs.writeFileSync(path.join(p5Dir, 'renderer.js'), '/* unapproved */\n', 'utf8');
+    fs.mkdirSync(path.join(p5Dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(p5Dir, 'src', 'index.js'), 'module.exports = function() { /* unapproved */ };\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'unapproved-trusted.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'unapproved-trusted',
         displayName: 'Unapproved',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         isolation: { noTranslate: true, i18nSelfManaged: true },
       })
     );
 
+    const p2Snap = snapshotRendererBundleInMemory(p2Dir, V4_BUNDLE_SPEC, { mainHookScript: 'main-hook.js' });
     fs.writeFileSync(
       trustPolicyPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          'dual-trusted': { rendererSha256: sha256(p2RendererSrc) },
+          'dual-trusted': { rendererMode: 'bundle', rendererBundleSha256: p2Snap.bundleSha256 },
         },
       })
     );
@@ -565,7 +585,8 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
 
     const dual = collected.addons.find((a) => a.pluginMeta.pluginId === 'dual-trusted');
     assert.deepEqual(dual.pluginMeta.skippedCapabilities, ['mainHook']);
-    assert.equal(dual.rendererSource.includes('SECRET_MAIN_HOOK_MARKER'), false);
+    const dualCombinedSrc = Array.from(dual.bundleSnapshot.files.values()).map((f) => f.buf.toString('utf8')).join('\n');
+    assert.equal(dualCombinedSrc.includes('SECRET_MAIN_HOOK_MARKER'), false);
     assert.deepEqual(dual.initialSettingsSnapshot.data, { mode: 'compact' });
 
     const serializedMeta = JSON.stringify(collected.addons.map((a) => a.pluginMeta));
@@ -591,12 +612,12 @@ test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and r
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
     kernel: blockedKernel,
     packedAddons: [
-      {
-        pluginMeta: { pluginId: 'should-not-run', version: '1.0.0', trustLevel: 'restricted', uiSlots: [] },
-        run() {
+      makeModuleBundleAddon(
+        { pluginId: 'should-not-run', version: '1.0.0', trustLevel: 'restricted', uiSlots: [] },
+        () => {
           ranOnBlocked = true;
-        },
-      },
+        }
+      ),
     ],
   });
   assert.equal(blockedRes.ok, false);
@@ -615,21 +636,21 @@ test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and r
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
     kernel: okKernel,
     packedAddons: [
-      {
-        pluginMeta: {
+      makeModuleBundleAddon(
+        {
           pluginId: 'hello-remote',
           displayName: 'Hello Remote',
           version: '1.0.0',
           trustLevel: 'restricted',
           uiSlots: [{ slot: 'status-bar', slotId: 'hello-remote.bar', anchor: 'status-bar', shadow: true }],
         },
-        run(addonHost) {
+        (addonHost) => {
           capturedSurface = addonHost.env.surface;
           const slotRoot = addonHost.ui.mountCanvas('hello-remote.bar');
           assert.ok(slotRoot, 'Fallback anchor dock should allow status-bar canvas mount');
           slotRoot.textContent = 'HELLO_REMOTE_OK';
-        },
-      },
+        }
+      ),
     ],
   });
   assert.equal(okRes.ok, true);
@@ -814,8 +835,8 @@ test('TC-RW-010: Regressions (check:remote mode mismatch, control-char URL & ext
   }
   const store1 = makeMemStore();
   const store2 = makeMemStore();
-  const addonSpec = {
-    pluginMeta: {
+  const addonSpec = makeModuleBundleAddon(
+    {
       pluginId: 'reboot-addon',
       displayName: 'Reboot Addon',
       version: '1.0.0',
@@ -825,11 +846,11 @@ test('TC-RW-010: Regressions (check:remote mode mismatch, control-char URL & ext
       capabilities: ['renderer'],
       skippedCapabilities: [],
     },
-    settingsSpec: { maxBytes: 4096 },
-    async run(handle) {
+    async (handle) => {
       await handle.settingsBridge.saveSettings({ bootRun: handle.env.surface, ts: 1 });
     },
-  };
+    { settingsSpec: { maxBytes: 4096 } }
+  );
 
   const settingsKey = `${ANTIGRAVITY_REMOTE_WEB_PROFILE.storageNamespace}:settings:reboot-addon`;
   const boot1 = await bootRemoteWebHost({
@@ -871,24 +892,26 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsRootDir, { recursive: true });
 
-    const enabledSrc = 'addonHost.ui.registerCommand("ok", { label: "OK", run: () => 1 });\n';
-    const disabledSrc = 'addonHost.ui.registerCommand("off", { label: "OFF", run: () => 0 });\n';
-    fs.mkdirSync(path.join(pluginsRootDir, 'trusted-enabled'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRootDir, 'trusted-disabled'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRootDir, 'trusted-enabled', 'renderer.js'), enabledSrc, 'utf8');
-    fs.writeFileSync(path.join(pluginsRootDir, 'trusted-disabled', 'renderer.js'), disabledSrc, 'utf8');
+    const enabledSrc = 'module.exports = function(addonHost) { addonHost.ui.registerCommand("ok", { label: "OK", run: () => 1 }); };\n';
+    const disabledSrc = 'module.exports = function(addonHost) { addonHost.ui.registerCommand("off", { label: "OFF", run: () => 0 }); };\n';
+    const enabledDir = path.join(pluginsRootDir, 'trusted-enabled');
+    const disabledDir = path.join(pluginsRootDir, 'trusted-disabled');
+    fs.mkdirSync(path.join(enabledDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(disabledDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(enabledDir, 'src', 'index.js'), enabledSrc, 'utf8');
+    fs.writeFileSync(path.join(disabledDir, 'src', 'index.js'), disabledSrc, 'utf8');
 
     for (const id of ['trusted-enabled', 'trusted-disabled']) {
       fs.writeFileSync(
         path.join(addonsDir, `${id}.json`),
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: id,
           displayName: id,
           version: '1.0.0',
           trustLevel: 'trusted',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'renderer.js' },
+          entry: { rendererBundle: V4_BUNDLE_SPEC },
           compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.3.0' },
           isolation: { noTranslate: true, i18nSelfManaged: true },
         }),
@@ -899,10 +922,10 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
     fs.writeFileSync(
       trustPolicyPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          'trusted-enabled': { rendererSha256: sha256(enabledSrc) },
-          'trusted-disabled': { rendererSha256: sha256(disabledSrc) },
+          'trusted-enabled': { rendererMode: 'bundle', rendererBundleSha256: snapshotRendererBundleInMemory(enabledDir, V4_BUNDLE_SPEC).bundleSha256 },
+          'trusted-disabled': { rendererMode: 'bundle', rendererBundleSha256: snapshotRendererBundleInMemory(disabledDir, V4_BUNDLE_SPEC).bundleSha256 },
         },
       }),
       'utf8'
@@ -962,19 +985,19 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
         extraNoTranslateAttributes: ['data-safe-f7', 'onclick', 'bad attr', '123invalid'],
       },
       packedAddons: [
-        {
-          pluginMeta: {
+        makeModuleBundleAddon(
+          {
             pluginId: 'f7-slot-addon',
             displayName: 'Extra Attr Slot',
             version: '1.0.0',
             trustLevel: 'restricted',
             uiSlots: [{ slot: 'status-bar', slotId: 'f7.bar', anchor: 'status-bar', shadow: false }],
           },
-          run(handle) {
+          (handle) => {
             const modal = handle.ui.openModal({ title: 'Attr Test', tree: { type: 'text', text: 'ok' } });
             mountedHostEl = modal && modal.element ? modal.element : doc.body.children[doc.body.children.length - 1];
-          },
-        },
+          }
+        ),
       ],
     });
     assert.equal(f7Res.ok, true);
@@ -1074,18 +1097,18 @@ test('TC-RW-013: Remote Web kernel slimming removes host-settings-ui; bootRemote
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
     kernel: k1,
     packedAddons: [
-      {
-        pluginMeta: {
+      makeModuleBundleAddon(
+        {
           pluginId: 'boom-addon',
           displayName: 'Boom Addon',
           version: '1.0.0',
           trustLevel: 'restricted',
           uiSlots: [],
         },
-        run() {
+        () => {
           throw new Error('BOOM_IN_ADDON');
-        },
-      },
+        }
+      ),
     ],
   });
   assert.equal(boot1.ok, true);

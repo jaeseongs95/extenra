@@ -157,29 +157,32 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
     fs.mkdirSync(pluginDir, { recursive: true });
     fs.writeFileSync(path.join(outsideDir, 'escape.js'), 'module.exports = 1;\n', 'utf8');
 
-    const rendererSrc = 'globalThis.__mhRenderer = 1;\n';
+    const rendererSrc = 'module.exports = function () { globalThis.__mhRenderer = 1; };\n';
     const mainHookSrcV1 = 'module.exports = { register() { return "v1"; } };\n';
-    fs.writeFileSync(path.join(pluginDir, 'renderer.js'), rendererSrc, 'utf8');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), rendererSrc, 'utf8');
     fs.writeFileSync(path.join(pluginDir, 'main-hook.js'), mainHookSrcV1, 'utf8');
 
+    const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
     const manifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'mh-trusted',
       displayName: 'Main Hook Trusted',
       version: '1.2.0',
       trustLevel: 'trusted',
       capabilities: ['renderer', 'mainHook'],
-      entry: { rendererScript: 'renderer.js', mainHookScript: 'main-hook.js' },
+      entry: { rendererBundle: bundleSpec, mainHookScript: 'main-hook.js' },
       compatibility: { hostProfile: 'test-desktop', minHostVersion: '3.0.0' },
     };
     const manifestPath = path.join(addonsDir, 'mh-trusted.json');
     fs.writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
 
-    const expectedRendererSha = sha256(rendererSrc);
+    const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+    const expectedRendererBundleSha = snapshotRendererBundleInMemory(pluginDir, bundleSpec, { mainHookScript: 'main-hook.js' }).bundleSha256;
     const expectedBundleShaV1 = snapshotPluginBundleInMemory(pluginDir).bundleSha256;
 
     const svc = createHostAdminService({
-      hostVersion: '3.7.2',
+      hostVersion: '6.0.0',
       profile: { id: 'test-desktop', remoteProfileId: 'test-remote', remoteSupportedCapabilities: ['renderer'] },
       addonsDir,
       pluginsRootDir,
@@ -192,7 +195,9 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
             pluginId: 'mh-trusted',
             manifest,
             resolvedEntries: {
-              rendererScript: path.join(pluginDir, 'renderer.js'),
+              pluginRootDir: pluginDir,
+              rendererBundleRoot: path.join(pluginDir, 'src'),
+              rendererBundleEntryFile: path.join(pluginDir, 'src', 'index.js'),
               mainHookScript: path.join(pluginDir, 'main-hook.js'),
             },
           },
@@ -201,7 +206,7 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
         rejected: [],
       }),
       readCurrentPolicy: () => {
-        if (!fs.existsSync(trustPolicyPath)) return { schemaVersion: 1, approved: {} };
+        if (!fs.existsSync(trustPolicyPath)) return { schemaVersion: 2, approved: {} };
         return JSON.parse(fs.readFileSync(trustPolicyPath, 'utf8'));
       },
     });
@@ -211,7 +216,7 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
     const rec0 = s0.addons.find((a) => a.pluginId === 'mh-trusted');
     assert.ok(rec0);
     assert.equal(rec0.hasMainHook, true);
-    assert.equal(rec0.liveRendererSha256, expectedRendererSha);
+    assert.equal(rec0.liveRendererBundleSha256, expectedRendererBundleSha);
     assert.equal(rec0.liveMainHookBundleSha256, expectedBundleShaV1);
     assert.equal(rec0.approvedMainHookBundleSha256, null);
     assert.equal(rec0.trustApproved, false);
@@ -220,12 +225,12 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
 
     // 2. Approve with matching renderer + mainHook bundle hashes
     const approveRes = await svc.approveAddonTrust('mh-trusted', {
-      expectedRendererSha256: expectedRendererSha,
+      expectedRendererBundleSha256: expectedRendererBundleSha,
       expectedMainHookBundleSha256: expectedBundleShaV1,
       requireExpectedHashes: true,
     });
     assert.equal(approveRes.ok, true);
-    assert.equal(approveRes.record.rendererSha256, expectedRendererSha);
+    assert.equal(approveRes.record.rendererBundleSha256, expectedRendererBundleSha);
     assert.equal(approveRes.record.mainHookBundleSha256, expectedBundleShaV1);
 
     const savedPolicy = JSON.parse(fs.readFileSync(trustPolicyPath, 'utf8'));
@@ -237,14 +242,14 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
     assert.equal(rec1.approvedMainHookBundleSha256, expectedBundleShaV1);
     assert.equal(rec1.desktopStatus, 'active');
 
-    // 3. Mutate main-hook.js on disk while renderer.js stays identical -> ERR_TRUST_MAIN_HOOK_SHA_MISMATCH
+    // 3. Mutate main-hook.js on disk while renderer bundle stays identical -> ERR_TRUST_MAIN_HOOK_SHA_MISMATCH
     fs.writeFileSync(path.join(pluginDir, 'main-hook.js'), 'module.exports = { register() { return "tampered"; } };\n', 'utf8');
     const expectedBundleShaV2 = snapshotPluginBundleInMemory(pluginDir).bundleSha256;
     assert.notEqual(expectedBundleShaV2, expectedBundleShaV1);
 
     const s2 = svc.getState();
     const rec2 = s2.addons.find((a) => a.pluginId === 'mh-trusted');
-    assert.equal(rec2.liveRendererSha256, expectedRendererSha);
+    assert.equal(rec2.liveRendererBundleSha256, expectedRendererBundleSha);
     assert.equal(rec2.liveMainHookBundleSha256, expectedBundleShaV2);
     assert.equal(rec2.approvedMainHookBundleSha256, expectedBundleShaV1);
     assert.equal(rec2.trustApproved, false);
@@ -262,7 +267,7 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
       assert.equal(rec3.trustRejectReason, 'ERR_MAIN_HOOK_SNAPSHOT_FAILED');
 
       const snapFailApprove = await svc.approveAddonTrust('mh-trusted', {
-        expectedRendererSha256: expectedRendererSha,
+        expectedRendererBundleSha256: expectedRendererBundleSha,
         expectedMainHookBundleSha256: expectedBundleShaV2,
         requireExpectedHashes: true,
       });
@@ -288,23 +293,26 @@ test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU 
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginDir, { recursive: true });
 
-    const rendererSrc = 'console.log("sec");\n';
+    const rendererSrc = 'module.exports = function () { console.log("sec"); };\n';
     const hookSrc = 'module.exports = () => {};\n';
-    fs.writeFileSync(path.join(pluginDir, 'renderer.js'), rendererSrc, 'utf8');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), rendererSrc, 'utf8');
     fs.writeFileSync(path.join(pluginDir, 'hook.js'), hookSrc, 'utf8');
 
+    const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
     const manifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'sec-plugin',
       version: '2.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer', 'mainHook'],
-      entry: { rendererScript: 'renderer.js', mainHookScript: 'hook.js' },
+      entry: { rendererBundle: bundleSpec, mainHookScript: 'hook.js' },
     };
     fs.writeFileSync(path.join(addonsDir, 'sec-plugin.json'), JSON.stringify(manifest), 'utf8');
     fs.writeFileSync(path.join(addonsDir, 'broken-json.json'), '{bad json', 'utf8');
 
-    const rendererSha = sha256(rendererSrc);
+    const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+    const rendererBundleSha = snapshotRendererBundleInMemory(pluginDir, bundleSpec, { mainHookScript: 'hook.js' }).bundleSha256;
     const mainHookSha = snapshotPluginBundleInMemory(pluginDir).bundleSha256;
     const diags = [];
     let notifyThrows = false;
@@ -322,25 +330,25 @@ test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU 
       recordDiag: (lvl, code, detail) => diags.push({ lvl, code, detail }),
     });
 
-    // Missing expectedRendererSha256 when requireExpectedHashes: true
+    // Missing expectedRendererBundleSha256 when requireExpectedHashes: true
     const missRen = await svc.approveAddonTrust('sec-plugin', { requireExpectedHashes: true });
     assert.equal(missRen.ok, false);
     assert.equal(missRen.reason, 'ERR_TRUST_RENDERER_SHA_REQUIRED');
-    assert.equal(missRen.liveRendererSha256, rendererSha);
+    assert.equal(missRen.liveRendererBundleSha256, rendererBundleSha);
 
-    // Mismatched expectedRendererSha256
+    // Mismatched expectedRendererBundleSha256
     const badRen = await svc.approveAddonTrust('sec-plugin', {
-      expectedRendererSha256: '0'.repeat(64),
+      expectedRendererBundleSha256: '0'.repeat(64),
       expectedMainHookBundleSha256: mainHookSha,
       requireExpectedHashes: true,
     });
     assert.equal(badRen.ok, false);
     assert.equal(badRen.reason, 'ERR_TRUST_SHA_CHANGED');
-    assert.equal(badRen.liveRendererSha256, rendererSha);
+    assert.equal(badRen.liveRendererBundleSha256, rendererBundleSha);
 
     // Missing expectedMainHookBundleSha256 when requireExpectedHashes: true
     const missMh = await svc.approveAddonTrust('sec-plugin', {
-      expectedRendererSha256: rendererSha,
+      expectedRendererBundleSha256: rendererBundleSha,
       requireExpectedHashes: true,
     });
     assert.equal(missMh.ok, false);
@@ -349,7 +357,7 @@ test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU 
 
     // Mismatched expectedMainHookBundleSha256 (TOCTOU defense)
     const badMh = await svc.approveAddonTrust('sec-plugin', {
-      expectedRendererSha256: rendererSha,
+      expectedRendererBundleSha256: rendererBundleSha,
       expectedMainHookBundleSha256: 'f'.repeat(64),
       requireExpectedHashes: true,
     });
@@ -365,26 +373,34 @@ test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU 
     // Missing plugin dir
     fs.writeFileSync(
       path.join(addonsDir, 'no-dir.json'),
-      JSON.stringify({ schemaVersion: 3, pluginId: 'no-dir', entry: { rendererScript: 'r.js' } }),
+      JSON.stringify({
+        schemaVersion: 4,
+        pluginId: 'no-dir',
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+      }),
       'utf8'
     );
     assert.equal((await svc.approveAddonTrust('no-dir')).reason, 'ERR_PLUGIN_DIR_NOT_FOUND');
 
-    // Missing rendererScript file
-    fs.mkdirSync(path.join(pluginsRootDir, 'no-ren'), { recursive: true });
+    // Missing rendererBundle entry file
+    fs.mkdirSync(path.join(pluginsRootDir, 'no-ren', 'src'), { recursive: true });
     fs.writeFileSync(
       path.join(addonsDir, 'no-ren.json'),
-      JSON.stringify({ schemaVersion: 3, pluginId: 'no-ren', entry: { rendererScript: 'missing.js' } }),
+      JSON.stringify({
+        schemaVersion: 4,
+        pluginId: 'no-ren',
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'missing.js', format: 'cjs' } },
+      }),
       'utf8'
     );
-    assert.equal((await svc.approveAddonTrust('no-ren')).reason, 'ERR_RENDERER_SCRIPT_NOT_FOUND');
+    assert.equal((await svc.approveAddonTrust('no-ren')).reason, 'ERR_BUNDLE_MODULE_NOT_FOUND');
 
     // Corrupted trust-policy.json rejected on approve & revoke
     fs.writeFileSync(trustPolicyPath, '[]', 'utf8');
     assert.equal(
       (
         await svc.approveAddonTrust('sec-plugin', {
-          expectedRendererSha256: rendererSha,
+          expectedRendererBundleSha256: rendererBundleSha,
           expectedMainHookBundleSha256: mainHookSha,
           requireExpectedHashes: true,
         })
@@ -397,7 +413,7 @@ test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU 
     // Successful approve even when onPolicyOrAddonsChanged throws -> activatedLive=false + diag recorded
     notifyThrows = true;
     const okRes = await svc.approveAddonTrust('sec-plugin', {
-      expectedRendererSha256: rendererSha,
+      expectedRendererBundleSha256: rendererBundleSha,
       expectedMainHookBundleSha256: mainHookSha,
       requireExpectedHashes: true,
     });
@@ -918,7 +934,7 @@ test('TC-V372-PRELOAD-01: preload-bridge.js enforces all guards and forwards eve
 
     const renSha = 'a'.repeat(64);
     const mhSha = 'b'.repeat(64);
-    await bridge.approveAddonTrust('p-mh', { expectedRendererSha256: renSha, expectedMainHookBundleSha256: mhSha });
+    await bridge.approveAddonTrust('p-mh', { expectedRendererBundleSha256: renSha, expectedMainHookBundleSha256: mhSha });
     await bridge.approveAddonTrust('p-mh', null);
     await bridge.revokeAddonTrust('p-mh');
     await bridge.installAddonFromGitHub('https://github.com/acme/repo', { ref: 'v1.2.3' });
@@ -967,7 +983,7 @@ test('TC-V372-PRELOAD-01: preload-bridge.js enforces all guards and forwards eve
     const byChannel = (ch) => run.invoked.filter((e) => e.channel === ch).map((e) => e.payload);
 
     assert.deepEqual(byChannel(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON), [
-      { docGenId: 88, pluginId: 'p-mh', expectedRendererSha256: renSha, expectedMainHookBundleSha256: mhSha },
+      { docGenId: 88, pluginId: 'p-mh', expectedRendererBundleSha256: renSha, expectedMainHookBundleSha256: mhSha },
       { docGenId: 88, pluginId: 'p-mh' },
     ]);
     assert.deepEqual(byChannel(IPC_CHANNELS.HOST_ADMIN_REVOKE_ADDON), [{ docGenId: 88, pluginId: 'p-mh' }]);
@@ -1052,44 +1068,46 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
 
     // Create a restricted active plugin (so PLUGIN_UPDATES_* and STORAGE_* bind it in rendererInjector)
     const activeDir = path.join(pluginsRootDir, 'active-ui');
-    fs.mkdirSync(activeDir, { recursive: true });
-    fs.writeFileSync(path.join(activeDir, 'renderer.js'), 'globalThis.__activeUi = 1;\n', 'utf8');
+    fs.mkdirSync(path.join(activeDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(activeDir, 'src', 'index.js'), 'module.exports = function () { globalThis.__activeUi = 1; };\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'active-ui.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'active-ui',
         displayName: 'Active UI',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
         permissions: { storage: { maxBytes: 4096 } },
         update: { github: 'acme/active-ui' },
       }),
       'utf8'
     );
 
-    // Create a trusted plugin with BOTH rendererScript and mainHookScript
+    // Create a trusted plugin with BOTH rendererBundle and mainHookScript
     const mhDir = path.join(pluginsRootDir, 'mh-ipc');
-    fs.mkdirSync(mhDir, { recursive: true });
-    const mhRendererSrc = 'globalThis.__mhIpc = 1;\n';
-    fs.writeFileSync(path.join(mhDir, 'renderer.js'), mhRendererSrc, 'utf8');
+    fs.mkdirSync(path.join(mhDir, 'src'), { recursive: true });
+    const mhRendererSrc = 'module.exports = function () { globalThis.__mhIpc = 1; };\n';
+    fs.writeFileSync(path.join(mhDir, 'src', 'index.js'), mhRendererSrc, 'utf8');
     fs.writeFileSync(path.join(mhDir, 'main-hook.js'), 'module.exports = { register() {} };\n', 'utf8');
+    const mhBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
     fs.writeFileSync(
       path.join(addonsDir, 'mh-ipc.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'mh-ipc',
         displayName: 'MH IPC',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer', 'mainHook'],
-        entry: { rendererScript: 'renderer.js', mainHookScript: 'main-hook.js' },
+        entry: { rendererBundle: mhBundleSpec, mainHookScript: 'main-hook.js' },
       }),
       'utf8'
     );
-    const mhRendererSha = sha256(mhRendererSrc);
+    const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+    const mhRendererBundleSha = snapshotRendererBundleInMemory(mhDir, mhBundleSpec, { mainHookScript: 'main-hook.js' }).bundleSha256;
     const mhBundleSha = snapshotPluginBundleInMemory(mhDir).bundleSha256;
 
     const ipcOn = new Map();
@@ -1212,7 +1230,7 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     const missingMh = await approveHandler(ev, {
       docGenId,
       pluginId: 'mh-ipc',
-      expectedRendererSha256: mhRendererSha,
+      expectedRendererBundleSha256: mhRendererBundleSha,
     });
     assert.equal(missingMh.ok, false);
     assert.equal(missingMh.reason, 'ERR_TRUST_MAIN_HOOK_SHA_REQUIRED');
@@ -1220,7 +1238,7 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     const wrongMh = await approveHandler(ev, {
       docGenId,
       pluginId: 'mh-ipc',
-      expectedRendererSha256: mhRendererSha,
+      expectedRendererBundleSha256: mhRendererBundleSha,
       expectedMainHookBundleSha256: '0'.repeat(64),
     });
     assert.equal(wrongMh.ok, false);
@@ -1229,7 +1247,7 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     const okApprove = await approveHandler(ev, {
       docGenId,
       pluginId: 'mh-ipc',
-      expectedRendererSha256: mhRendererSha,
+      expectedRendererBundleSha256: mhRendererBundleSha,
       expectedMainHookBundleSha256: mhBundleSha,
     });
     assert.equal(okApprove.ok, true);
@@ -1631,8 +1649,8 @@ test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bi
           version: '2.0.0',
           trustLevel: 'trusted',
           trustApproved: false,
-          liveRendererSha256: renSha,
-          approvedRendererSha256: null,
+          liveRendererBundleSha256: renSha,
+          approvedRendererBundleSha256: null,
           liveMainHookBundleSha256: mhSha,
           approvedMainHookBundleSha256: approvedMainHookSha,
           hasMainHook: true,
@@ -1678,7 +1696,7 @@ test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bi
         assert.ok(stripText.includes('메인 프로세스 Node.js 훅(`mainHookScript`)'));
       }
 
-      // Click Confirm -> forwards BOTH expectedRendererSha256 and expectedMainHookBundleSha256
+      // Click Confirm -> forwards BOTH expectedRendererBundleSha256 and expectedMainHookBundleSha256
       findByAttr(shadow, 'data-ah-approve-confirm', 'mh-ui-plugin').click();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(approveCalls.length, 1);
@@ -1687,7 +1705,7 @@ test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bi
         { pluginId: approveCalls[0].pluginId, opts: { ...approveCalls[0].opts } },
         {
           pluginId: 'mh-ui-plugin',
-          opts: { expectedRendererSha256: renSha, expectedMainHookBundleSha256: mhSha },
+          opts: { expectedRendererBundleSha256: renSha, expectedMainHookBundleSha256: mhSha },
         }
       );
 

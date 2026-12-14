@@ -165,23 +165,23 @@ function emitHttpsResponse(cb, { statusCode = 200, headers = {}, chunks = [], em
 
 function makeRestrictedManifest(pluginId, version = '1.0.0', extra = {}) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId,
     displayName: `Plugin ${pluginId}`,
     version,
     trustLevel: 'restricted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     ...extra,
   };
 }
 
-function makePluginTarGz(manifest, { rendererCode = 'export default () => 1;\n', extraFiles = [], omitRenderer = false } = {}) {
+function makePluginTarGz(manifest, { rendererCode = 'module.exports = () => 1;\n', extraFiles = [], omitRenderer = false } = {}) {
   const files = [
     { name: `${manifest.pluginId}-v${manifest.version}/addon-manifest.json`, content: JSON.stringify(manifest) },
   ];
   if (!omitRenderer) {
-    files.push({ name: `${manifest.pluginId}-v${manifest.version}/renderer.js`, content: rendererCode });
+    files.push({ name: `${manifest.pluginId}-v${manifest.version}/src/index.js`, content: rendererCode });
   }
   for (const ef of extraFiles) {
     files.push({ name: `${manifest.pluginId}-v${manifest.version}/${ef.rel}`, content: ef.content });
@@ -650,16 +650,16 @@ test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-d
     assert.equal(missingCodeloadCs.ok, false);
     assert.equal(missingCodeloadCs.reason, 'ERR_ASSET_CHECKSUM_MISSING');
 
-    // (c) fallback renderer release asset missing from SHA256SUMS.txt (codeload tarball IS in SHA256SUMS.txt)
+    // (c) v6.0.0 removed single-file renderer.js release-asset fallback: archive omitting rendererBundle directory fails closed
     const tarNoRenderer = makePluginTarGz(makeRestrictedManifest('fb-cs-plug', '1.0.0'), { omitRenderer: true });
-    const fbRendererBuf = Buffer.from('export default () => "fb";\n', 'utf8');
+    const fbRendererBuf = Buffer.from('module.exports = () => "fb";\n', 'utf8');
     const sumsOnlyCodeload = Buffer.from(`${sha256(tarNoRenderer)}  fb-cs-plug-v1.0.0.tar.gz\n`, 'utf8');
     const missingFallbackRendererCs = await installAddonFromGitHub({
       repoUrl: 'jaeseongs95/fb-cs-plug',
       addonsDir,
       pluginsRootDir,
       profile: DESKTOP_PROFILE,
-      hostVersion: '3.7.2',
+      hostVersion: '6.0.0',
       fetchJson: async () => ({
         ok: true,
         status: 200,
@@ -678,7 +678,7 @@ test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-d
       },
     });
     assert.equal(missingFallbackRendererCs.ok, false);
-    assert.equal(missingFallbackRendererCs.reason, 'ERR_ASSET_CHECKSUM_MISSING');
+    assert.equal(missingFallbackRendererCs.reason, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
 
     // 9. Codeload tarball mismatch against SHA256SUMS.txt returns ERR_ASSET_CHECKSUM_MISMATCH
     const badCodeloadSums = Buffer.from(`${'b'.repeat(64)}  v1.0.0.tar.gz\n`, 'utf8');
@@ -791,15 +791,15 @@ test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-d
     assert.equal(tierDigestRes.verifiedTier, 'release-digest-verified');
     assert.equal(tierDigestRes.signatureVerified, false);
 
-    // Tier C2: fallback renderer asset with GitHub digest upgrades 'trusted-release-tag' -> 'release-digest-verified'
+    // Tier C2: single-file renderer.js release asset CANNOT substitute for a missing rendererBundle directory in v6.0.0
     const tarTierFbDigest = makePluginTarGz(makeRestrictedManifest('tier-fb-digest', '1.0.0'), { omitRenderer: true });
-    const fbCode = Buffer.from('export default () => "digested";\n', 'utf8');
+    const fbCode = Buffer.from('module.exports = () => "digested";\n', 'utf8');
     const tierFbDigestRes = await installAddonFromGitHub({
       repoUrl: 'jaeseongs95/tier-fb-digest',
       addonsDir,
       pluginsRootDir,
       profile: DESKTOP_PROFILE,
-      hostVersion: '3.7.2',
+      hostVersion: '6.0.0',
       fetchJson: async () => ({
         ok: true,
         status: 200,
@@ -816,8 +816,8 @@ test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-d
       }),
       fetchBuffer: async (u) => ({ ok: true, status: 200, buffer: u.endsWith('renderer.js') ? fbCode : tarTierFbDigest }),
     });
-    assert.equal(tierFbDigestRes.ok, true);
-    assert.equal(tierFbDigestRes.verifiedTier, 'release-digest-verified');
+    assert.equal(tierFbDigestRes.ok, false);
+    assert.equal(tierFbDigestRes.reason, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
 
     // Tier D: 'branch-tarball' (explicit branch ref with permissive branch policy)
     const tarTierBranch = makePluginTarGz(makeRestrictedManifest('tier-branch', '1.0.0'));
@@ -1102,13 +1102,16 @@ test('TC-V372-INST-EDGE-01: github-addon-installer URL/HTTP/tar/manifest/integri
 
     // Missing mainHookScript & mainHookBundleSha256 mismatch + match
     const mainHookMissingManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'mh-missing',
       displayName: 'MH Missing',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer', 'mainHook'],
-      entry: { rendererScript: 'renderer.js', mainHookScript: 'main.js' },
+      entry: {
+        rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' },
+        mainHookScript: 'main.js',
+      },
     };
     const mhMissRes = await installAddonFromGitHub({
       repoUrl: 'jaeseongs95/mh-missing',
@@ -1290,8 +1293,8 @@ test('TC-V372-UPDMGR-01: update-manager isolates per-plugin busy locks, enforces
 
     for (const m of [mA, mB, mExp, mTrust]) {
       fs.writeFileSync(path.join(addonsDir, `${m.pluginId}.json`), JSON.stringify(m), 'utf8');
-      fs.mkdirSync(path.join(pluginsRootDir, m.pluginId), { recursive: true });
-      fs.writeFileSync(path.join(pluginsRootDir, m.pluginId, 'renderer.js'), 'export default () => 1;\n', 'utf8');
+      fs.mkdirSync(path.join(pluginsRootDir, m.pluginId, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(pluginsRootDir, m.pluginId, 'src', 'index.js'), 'module.exports = () => 1;\n', 'utf8');
     }
 
     const tarA2 = makePluginTarGz({ ...mA, version: '2.0.0' }, { rendererCode: 'export default () => 2;\n' });
@@ -1414,8 +1417,8 @@ test('TC-V372-UPDMGR-01: update-manager isolates per-plugin busy locks, enforces
     const sTrust = { ...makeRestrictedManifest('s-trust', '1.0.0', { update: { github: 'jaeseongs95/s-trust' } }), trustLevel: 'trusted' };
     for (const m of [sSafe, sExp, sTrust]) {
       fs.writeFileSync(path.join(sAddons, `${m.pluginId}.json`), JSON.stringify(m), 'utf8');
-      fs.mkdirSync(path.join(sPlugins, m.pluginId), { recursive: true });
-      fs.writeFileSync(path.join(sPlugins, m.pluginId, 'renderer.js'), 'export default () => 1;\n', 'utf8');
+      fs.mkdirSync(path.join(sPlugins, m.pluginId, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(sPlugins, m.pluginId, 'src', 'index.js'), 'module.exports = () => 1;\n', 'utf8');
     }
 
     const { tarBuf: hostTar, buildSha8: nextHostSha8 } = buildFakeRuntimeArchive({ version: '3.8.0' });
@@ -1592,8 +1595,8 @@ test('TC-V372-UPDMGR-02: update-manager handles corrupted stores, untrusted/fail
 
     for (const m of [pUntrusted, pApiFail, pDraft, pBadTag, pGood]) {
       fs.writeFileSync(path.join(addonsDir, `${m.pluginId}.json`), JSON.stringify(m), 'utf8');
-      fs.mkdirSync(path.join(pluginsRootDir, m.pluginId), { recursive: true });
-      fs.writeFileSync(path.join(pluginsRootDir, m.pluginId, 'renderer.js'), 'export default () => 1;\n', 'utf8');
+      fs.mkdirSync(path.join(pluginsRootDir, m.pluginId, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(pluginsRootDir, m.pluginId, 'src', 'index.js'), 'module.exports = () => 1;\n', 'utf8');
     }
 
     const diags = [];

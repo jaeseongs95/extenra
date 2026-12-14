@@ -27,16 +27,16 @@ const { scanSolidZero } = require('../../scripts/check-solid-zero');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 
-test('TC-V30-01: AddonManifest.v3 validates permissions and enforces default-deny restricted boundaries', () => {
+test('TC-V30-01: AddonManifest.v4 validates permissions and enforces default-deny restricted boundaries', () => {
   const validRestricted = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'sample-v3',
     displayName: 'Sample V3',
     version: '1.0.0',
     trustLevel: 'restricted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     permissions: {
       ui: { toasts: true, overlays: true, statusItems: true, settingsPages: true },
       storage: { maxBytes: 32768 },
@@ -54,7 +54,7 @@ test('TC-V30-01: AddonManifest.v3 validates permissions and enforces default-den
     forbiddenNetHosts: ['antigravity.google.com', 'accounts.google.com'],
   });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.sourceSchemaVersion, 3);
+  assert.equal(okRes.sourceSchemaVersion, 4);
   assert.equal(okRes.trustLevel, 'restricted');
   assert.equal(okRes.requiresTrustApproval, false);
 
@@ -295,25 +295,25 @@ test('TC-V30-04: SOLID #0 zero-vendor-literal CI gate passes & thin shim stays s
 
   // REG: Restricted plugin cannot declare well-known host.statusbar service in manifest
   const badHostSvc = validateAddonManifest({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'evil-bar',
     displayName: 'Evil Bar',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     permissions: { services: { provide: [{ name: 'host.statusbar', allowedCallers: ['*'] }] } },
   });
   assert.equal(badHostSvc.ok, false);
   assert.equal(badHostSvc.reason, 'ERR_RESTRICTED_HOST_SERVICE_FORBIDDEN');
 
   const trustedHostSvc = validateAddonManifest({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'good-bar',
     displayName: 'Good Bar',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     permissions: { services: { provide: [{ name: 'host.statusbar', allowedCallers: ['*'] }] } },
   });
   assert.equal(trustedHostSvc.ok, true);
@@ -321,9 +321,9 @@ test('TC-V30-04: SOLID #0 zero-vendor-literal CI gate passes & thin shim stays s
 
   // REG: verifyRemoteBundleAst blocks require() traversal bypasses
   const { verifyRemoteBundleAst } = require('../../scripts/build-remote');
-  assert.equal(verifyRemoteBundleAst("require('./../../../etc/passwd');").ok, false);
-  assert.equal(verifyRemoteBundleAst("require('../../../../core/..');").ok, false);
-  assert.equal(verifyRemoteBundleAst("require('../../core/net-policy');").ok, true);
+  assert.equal(verifyRemoteBundleAst("require('./../../../etc/passwd');", { isHostBundle: true }).ok, false);
+  assert.equal(verifyRemoteBundleAst("require('../../../../core/..');", { isHostBundle: true }).ok, false);
+  assert.equal(verifyRemoteBundleAst("require('../../core/net-policy');", { isHostBundle: true }).ok, true);
 
   // REG: Special-use IPv6 blocks (RFC 8215, 6to4, Teredo, Discard)
   assert.equal(isPrivateOrReservedIp('64:ff9b:1::1'), true);

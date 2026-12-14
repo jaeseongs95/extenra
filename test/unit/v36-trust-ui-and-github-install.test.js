@@ -251,24 +251,31 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsRootDir, { recursive: true });
 
-    // 1. Trusted plugin whose dist/renderer.js comes from release asset fallback & default-deny trust
+    // 1. Trusted plugin whose release archive asset comes from objects.githubusercontent.com & default-deny trust
+    const { computeRendererBundleSha256, snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
     const trustedManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'gh-trusted-addon',
       displayName: 'GH Trusted',
       version: '1.2.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
+      entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
       compatibility: { minHostVersion: '3.5.0' },
       permissions: { ui: { statusItems: true } },
     };
+    const builtRenderer = Buffer.from('module.exports = function mount() {};\n', 'utf8');
+    const expectedTrustedBundleSha = computeRendererBundleSha256(
+      new Map([['renderer.js', { buf: builtRenderer, sha256: sha256(builtRenderer), realPath: 'renderer.js' }]]),
+      'cjs',
+      'renderer.js'
+    );
     const tarRelease = buildTarGz([
       { name: 'gh-trusted-repo-v1.2.0/', typeflag: '5' },
-      { name: 'gh-trusted-repo-v1.2.0/addon-manifest.v3.json', content: JSON.stringify(trustedManifest) },
+      { name: 'gh-trusted-repo-v1.2.0/addon-manifest.v4.json', content: JSON.stringify(trustedManifest) },
+      { name: 'gh-trusted-repo-v1.2.0/dist/renderer.js', content: builtRenderer },
       { name: 'gh-trusted-repo-v1.2.0/scripts/evil-build.js', content: 'throw new Error("MUST_NEVER_RUN");' },
     ]);
-    const builtRenderer = Buffer.from('module.exports = function mount() {};\n', 'utf8');
 
     const testAcmePolicy = {
       trustedOwners: ['acme'],
@@ -281,7 +288,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       addonsDir,
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
-      hostVersion: '3.6.0',
+      hostVersion: '6.0.0',
       trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async (url) => {
         if (url.endsWith('/releases/latest')) {
@@ -292,8 +299,8 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
               tag_name: 'v1.2.0',
               assets: [
                 {
-                  name: 'renderer.js',
-                  browser_download_url: 'https://objects.githubusercontent.com/releases/gh-trusted/renderer.js',
+                  name: 'gh-trusted-repo-v1.2.0.tar.gz',
+                  browser_download_url: 'https://objects.githubusercontent.com/releases/gh-trusted/gh-trusted-repo-v1.2.0.tar.gz',
                 },
               ],
             },
@@ -302,8 +309,9 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
         return { ok: false, status: 404, data: null };
       },
       fetchBuffer: async (url) => {
-        if (url.includes('codeload.github.com')) return { ok: true, status: 200, buffer: tarRelease };
-        if (url.includes('objects.githubusercontent.com')) return { ok: true, status: 200, buffer: builtRenderer };
+        if (url.includes('objects.githubusercontent.com') || url.includes('codeload.github.com')) {
+          return { ok: true, status: 200, buffer: tarRelease };
+        }
         return { ok: false, status: 404, buffer: null };
       },
     });
@@ -311,7 +319,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
     assert.equal(resTrusted.pluginId, 'gh-trusted-addon');
     assert.equal(resTrusted.trustLevel, 'trusted');
     assert.equal(resTrusted.requiresTrustApproval, true);
-    assert.equal(resTrusted.liveRendererSha256, sha256(builtRenderer));
+    assert.equal(resTrusted.liveRendererBundleSha256, expectedTrustedBundleSha);
     assert.equal(fs.existsSync(path.join(addonsDir, 'gh-trusted-addon.json')), true);
     // Trust policy must NOT be auto-written
     assert.equal(fs.existsSync(path.join(root, 'trust-policy.json')), false);
@@ -329,18 +337,22 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       addonsDir,
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
-      hostVersion: '3.6.0',
+      hostVersion: '6.0.0',
       trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async () => ({
         ok: true,
         status: 200,
         data: {
           tag_name: 'v1.2.0',
-          assets: [{ name: 'renderer.js', browser_download_url: 'https://objects.githubusercontent.com/releases/gh-trusted/renderer.js' }],
+          assets: [
+            {
+              name: 'gh-trusted-repo-v1.2.0.tar.gz',
+              browser_download_url: 'https://objects.githubusercontent.com/releases/gh-trusted/gh-trusted-repo-v1.2.0.tar.gz',
+            },
+          ],
         },
       }),
-      fetchBuffer: async (url) =>
-        url.includes('codeload.github.com') ? { ok: true, status: 200, buffer: tarRelease } : { ok: true, status: 200, buffer: builtRenderer },
+      fetchBuffer: async () => ({ ok: true, status: 200, buffer: tarRelease }),
     });
     assert.equal(resUpgrade.ok, true);
     assert.equal(fs.readFileSync(path.join(userDataDir, 'prefs.json'), 'utf8'), '{"keep":true}');
@@ -348,25 +360,25 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
 
     // 2. Fallback to default branch when repo has no releases (/releases/latest returns 404)
     const restrManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'gh-restricted-addon',
       displayName: 'GH Restricted',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       compatibility: { minHostVersion: '3.5.0' },
     };
     const tarBranch = buildTarGz([
       { name: 'repo-main/addon-manifest.json', content: JSON.stringify(restrManifest) },
-      { name: 'repo-main/renderer.js', content: 'export default () => {};' },
+      { name: 'repo-main/src/index.js', content: 'module.exports = function () {};' },
     ]);
     const resBranch = await installAddonFromGitHub({
       repoUrl: 'https://github.com/acme/restr-repo',
       addonsDir,
       pluginsRootDir,
       profile: { id: 'antigravity-desktop', compatibleHostProfiles: ['antigravity-desktop'], supportedCapabilities: ['renderer'] },
-      hostVersion: '3.6.0',
+      hostVersion: '6.0.0',
       trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async (url) => {
         if (url.endsWith('/releases/latest')) return { ok: false, status: 404, reason: 'ERR_GITHUB_REPO_NOT_FOUND', data: null };
@@ -399,11 +411,12 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
       repoUrl: 'acme/missing-bundle@main',
       addonsDir,
       pluginsRootDir,
-      hostVersion: '3.6.0',
+      hostVersion: '6.0.0',
       trustedSourcesPolicy: testAcmePolicy,
       fetchJson: async () => ({ ok: false, status: 404, data: null }),
       fetchBuffer: async () => ({ ok: true, status: 200, buffer: missingBundleTar }),
     });
+    assert.equal(resMissing.ok, false);
     assert.equal(resMissing.reason, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
 
     // Reject symlink/NTFS junction as targetPluginDir
@@ -414,7 +427,7 @@ test('TC-V36-GH-03: installAddonFromGitHub validates, falls back to release asse
     const juncManifest = { ...restrManifest, pluginId: 'gh-junc-addon' };
     const tarJunc = buildTarGz([
       { name: 'r/addon-manifest.json', content: JSON.stringify(juncManifest) },
-      { name: 'r/renderer.js', content: 'export default () => {};' },
+      { name: 'r/src/index.js', content: 'module.exports = function () {};' },
     ]);
     const resJunc = await installAddonFromGitHub({
       repoUrl: 'acme/junc@main',
@@ -444,32 +457,35 @@ test('TC-V36-ADM-01: hostAdminService approveAddonTrust, revokeAddonTrust, insta
 
     const pluginDir = path.join(pluginsRootDir, 'live-trusted');
     fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
-    const rendererBytes = 'globalThis.__LIVE_APPROVED__ = true;\n';
+    const rendererBytes = 'module.exports = function () { globalThis.__LIVE_APPROVED__ = true; };\n';
     fs.writeFileSync(path.join(pluginDir, 'dist', 'renderer.js'), rendererBytes, 'utf8');
+    const bundleSpec = { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' };
+    const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+    const liveBundleSha = snapshotRendererBundleInMemory(pluginDir, bundleSpec).bundleSha256;
     const manifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'live-trusted',
       displayName: 'Live Trusted',
       version: '2.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
+      entry: { rendererBundle: bundleSpec },
       compatibility: { minHostVersion: '3.5.0' },
     };
     fs.writeFileSync(path.join(addonsDir, 'live-trusted.json'), JSON.stringify(manifest), 'utf8');
 
     const policyRead = () => {
-      if (!fs.existsSync(trustPolicyPath)) return { schemaVersion: 1, approved: {} };
+      if (!fs.existsSync(trustPolicyPath)) return { schemaVersion: 2, approved: {} };
       try {
         return JSON.parse(fs.readFileSync(trustPolicyPath, 'utf8'));
       } catch (_e) {
-        return { schemaVersion: 1, approved: {} };
+        return { schemaVersion: 2, approved: {} };
       }
     };
 
     let liveNotifyCount = 0;
     const svc = createHostAdminService({
-      hostVersion: '3.6.0',
+      hostVersion: '6.0.0',
       buildSha8: 't36',
       profile: { id: 'antigravity-desktop', supportedCapabilities: ['renderer'] },
       addonsDir,
@@ -482,7 +498,11 @@ test('TC-V36-ADM-01: hostAdminService approveAddonTrust, revokeAddonTrust, insta
           {
             pluginId: 'live-trusted',
             manifest,
-            resolvedEntries: { rendererScript: path.join(pluginDir, 'dist', 'renderer.js') },
+            resolvedEntries: {
+              pluginRootDir: pluginDir,
+              rendererBundleRoot: path.join(pluginDir, 'dist'),
+              rendererBundleEntryFile: path.join(pluginDir, 'dist', 'renderer.js'),
+            },
           },
         ],
         disabled: [],
@@ -499,15 +519,15 @@ test('TC-V36-ADM-01: hostAdminService approveAddonTrust, revokeAddonTrust, insta
 
     const st0 = svc.getState();
     assert.equal(st0.addons[0].trustApproved, false);
-    assert.equal(st0.addons[0].liveRendererSha256, sha256(rendererBytes));
+    assert.equal(st0.addons[0].liveRendererBundleSha256, liveBundleSha);
 
     // SHA mismatch fails closed
-    const badSha = await svc.approveAddonTrust('live-trusted', { expectedRendererSha256: '0'.repeat(64) });
+    const badSha = await svc.approveAddonTrust('live-trusted', { expectedRendererBundleSha256: '0'.repeat(64) });
     assert.equal(badSha.ok, false);
     assert.equal(badSha.reason, 'ERR_TRUST_SHA_CHANGED');
 
     // Happy approve writes policy and notifies live reconcile
-    const appRes = await svc.approveAddonTrust('live-trusted', { expectedRendererSha256: sha256(rendererBytes) });
+    const appRes = await svc.approveAddonTrust('live-trusted', { expectedRendererBundleSha256: liveBundleSha });
     assert.equal(appRes.ok, true);
     assert.equal(appRes.activatedLive, true);
     assert.equal(liveNotifyCount, 1);
@@ -616,7 +636,7 @@ test('TC-V36-ADM-01: hostAdminService approveAddonTrust, revokeAddonTrust, insta
     assert.equal((await ghHandler(unauthEv, { docGenId: 99, repoUrl: 'acme/repo' })).ok, false);
 
     // Controller direct methods + rendererInjector.reconcileAllWindows
-    const cApp = await hostCtx.approveAddonTrust('live-trusted', { expectedRendererSha256: sha256(rendererBytes) });
+    const cApp = await hostCtx.approveAddonTrust('live-trusted', { expectedRendererBundleSha256: liveBundleSha });
     assert.equal(cApp.ok, true);
     const cRev = await hostCtx.revokeAddonTrust('live-trusted');
     assert.equal(cRev.ok, true);
@@ -698,8 +718,8 @@ test('TC-V36-UI-01: host-settings-ui supports in-screen trust approval/revocatio
         version: '4.5.0',
         trustLevel: 'trusted',
         trustApproved: approvedState,
-        liveRendererSha256: liveSha,
-        approvedRendererSha256: approvedState ? liveSha : null,
+        liveRendererBundleSha256: liveSha,
+        approvedRendererBundleSha256: approvedState ? liveSha : null,
         capabilities: ['renderer', 'mainHook'],
         hasSettingsBridge: false,
         hasConfigBridge: true,
@@ -717,8 +737,8 @@ test('TC-V36-UI-01: host-settings-ui supports in-screen trust approval/revocatio
               version: '1.0.0',
               trustLevel: 'trusted',
               trustApproved: false,
-              liveRendererSha256: 'b'.repeat(64),
-              approvedRendererSha256: null,
+              liveRendererBundleSha256: 'b'.repeat(64),
+              approvedRendererBundleSha256: null,
               capabilities: ['renderer'],
               hasSettingsBridge: false,
               hasConfigBridge: false,
@@ -796,7 +816,7 @@ test('TC-V36-UI-01: host-settings-ui supports in-screen trust approval/revocatio
   confirmBtn.click();
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(approveCalls.length, 1);
-  assert.equal(approveCalls[0].opts.expectedRendererSha256, liveSha);
+  assert.equal(approveCalls[0].opts.expectedRendererBundleSha256, liveSha);
   assert.equal(approvedState, true);
 
   // 2. Click '승인 해제' -> '해제 확정'
@@ -852,18 +872,18 @@ test('TC-V36-CLI-01: CLI --install-github delegates to AddonStorePort.installFro
     fs.mkdirSync(pluginsRootDir, { recursive: true });
 
     const manifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'cli-gh-addon',
       displayName: 'CLI GH Addon',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       compatibility: { minHostVersion: '3.5.0' },
     };
     const tar = buildTarGz([
       { name: 'repo/addon-manifest.json', content: JSON.stringify(manifest) },
-      { name: 'repo/renderer.js', content: 'export default () => {};' },
+      { name: 'repo/src/index.js', content: 'module.exports = function () {};' },
     ]);
 
     const port = createElectronAddonStorePort();

@@ -15,13 +15,13 @@ const { detectSlotConflicts } = require('../../src/core/slot-registry');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 
 const KO_TRANSLATOR_MANIFEST = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   pluginId: 'ko-thought-translator',
   displayName: 'Antigravity Korean Translator',
   version: '2.0.0',
   compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '1.0.0' },
   capabilities: ['renderer'],
-  entry: { rendererScript: 'dist/renderer.js', mainHookScript: null },
+  entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }, mainHookScript: null },
   uiSlots: [{ slot: 'document-transform', slotId: 'ko-translator.native-app', scope: 'native-host-only' }],
   isolation: {
     noTranslate: false,
@@ -33,12 +33,12 @@ const KO_TRANSLATOR_MANIFEST = {
 };
 
 const STATUSBAR_MANIFEST = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   pluginId: 'antigravity-statusbar',
   displayName: 'Antigravity Statusbar',
   version: '3.1.0',
   capabilities: ['renderer'],
-  entry: { rendererScript: 'dist/renderer.js', mainHookScript: null },
+  entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }, mainHookScript: null },
   uiSlots: [{ slot: 'status-bar', slotId: 'antigravity-statusbar.root', exclusive: true }],
   isolation: {
     noTranslate: true,
@@ -50,12 +50,12 @@ const STATUSBAR_MANIFEST = {
 };
 
 const MCP_MANAGER_MANIFEST = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   pluginId: 'antigravity-mcp-manager',
   displayName: 'Antigravity MCP Manager',
   version: '2.1.0',
   capabilities: ['mainHook', 'renderer'],
-  entry: { rendererScript: 'dist/renderer.js', mainHookScript: 'scripts/electron-hook.cjs' },
+  entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }, mainHookScript: 'scripts/electron-hook.cjs' },
   uiSlots: [{ slot: 'settings-pane', slotId: 'antigravity-mcp-manager.pane', exclusive: false }],
   isolation: {
     noTranslate: true,
@@ -67,46 +67,50 @@ const MCP_MANAGER_MANIFEST = {
   loadOrder: 60,
 };
 
-test('TC-002: valid AddonManifest.v3 manifests pass and default strictTrustPolicy enforces trustLevel:"trusted" for privileged capabilities; v1/v2 rejected', () => {
-  // v1/v2 manifests are fail-closed rejected in v5.0.0
+test('TC-002: valid AddonManifest.v4 manifests pass and default strictTrustPolicy enforces trustLevel:"trusted" for privileged capabilities; v1/v2/v3 rejected', () => {
+  // v1/v2/v3 manifests are fail-closed rejected in v6.0.0
   assert.equal(
-    validateAddonManifest({ ...STATUSBAR_MANIFEST, schemaVersion: 1 }, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
-    'ERR_MANIFEST_SCHEMA_INVALID'
+    validateAddonManifest({ ...STATUSBAR_MANIFEST, schemaVersion: 1 }, { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }).reason,
+    'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION'
   );
   assert.equal(
-    validateAddonManifest({ ...STATUSBAR_MANIFEST, schemaVersion: 2 }, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
-    'ERR_MANIFEST_SCHEMA_INVALID'
+    validateAddonManifest({ ...STATUSBAR_MANIFEST, schemaVersion: 2 }, { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }).reason,
+    'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION'
+  );
+  assert.equal(
+    validateAddonManifest({ ...STATUSBAR_MANIFEST, schemaVersion: 3 }, { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }).reason,
+    'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION'
   );
 
   // Default strictTrustPolicy: true requires explicit trustLevel: 'trusted' for document-transform & mainHook
   assert.equal(
-    validateAddonManifest(STATUSBAR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).ok,
+    validateAddonManifest(STATUSBAR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }).ok,
     true
   );
   assert.equal(
-    validateAddonManifest(KO_TRANSLATOR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
+    validateAddonManifest(KO_TRANSLATOR_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }).reason,
     'ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN'
   );
   assert.equal(
-    validateAddonManifest(MCP_MANAGER_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }).reason,
+    validateAddonManifest(MCP_MANAGER_MANIFEST, { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }).reason,
     'ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN'
   );
 
-  // With explicit trustLevel: 'trusted', privileged v3 manifests pass validation & flag requiresTrustApproval: true
+  // With explicit trustLevel: 'trusted', privileged v4 manifests pass validation & flag requiresTrustApproval: true
   const trustedKo = validateAddonManifest(
     { ...KO_TRANSLATOR_MANIFEST, trustLevel: 'trusted' },
-    { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }
+    { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }
   );
   assert.equal(trustedKo.ok, true);
   assert.equal(trustedKo.requiresTrustApproval, true);
   const trustedMcp = validateAddonManifest(
     { ...MCP_MANAGER_MANIFEST, trustLevel: 'trusted' },
-    { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' }
+    { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' }
   );
   assert.equal(trustedMcp.ok, true);
   assert.equal(trustedMcp.requiresTrustApproval, true);
 
-  // Explicit strictTrustPolicy: false still enforces explicit trustLevel: "trusted" on v3 privileged manifests
+  // Explicit strictTrustPolicy: false still enforces explicit trustLevel: "trusted" on v4 privileged manifests
   for (const m of [
     { ...KO_TRANSLATOR_MANIFEST, trustLevel: 'trusted' },
     STATUSBAR_MANIFEST,
@@ -114,7 +118,7 @@ test('TC-002: valid AddonManifest.v3 manifests pass and default strictTrustPolic
   ]) {
     const res = validateAddonManifest(m, {
       hostProfileId: 'antigravity-desktop',
-      hostVersion: '5.0.0',
+      hostVersion: '6.0.0',
       strictTrustPolicy: false,
     });
     assert.equal(res.ok, true, `Expected ${m.pluginId} manifest to be valid: ${JSON.stringify(res)}`);
@@ -125,7 +129,7 @@ test('TC-003: invalid schema, duplicate slotId in manifest, compatibility mismat
   assert.equal(validateAddonManifest({ ...STATUSBAR_MANIFEST, extraKey: true }).reason, 'ERR_MANIFEST_SCHEMA_INVALID');
   assert.equal(validateAddonManifest({ ...STATUSBAR_MANIFEST, version: 'v3.1' }).reason, 'ERR_MANIFEST_SCHEMA_INVALID');
   assert.equal(
-    validateAddonManifest({ ...STATUSBAR_MANIFEST, entry: { rendererScript: null, mainHookScript: null } }).reason,
+    validateAddonManifest({ ...STATUSBAR_MANIFEST, entry: { rendererBundle: null, mainHookScript: null } }).reason,
     'ERR_MISSING_RENDERER_ENTRY'
   );
   // compatibility.hostProfile & minHostVersion enforcement
@@ -211,9 +215,9 @@ test('TC-004: path traversal, absolute paths, and <pluginsRoot>/<pluginId> symli
   try {
     const pluginsRoot = path.join(dir, 'plugins');
     const pluginDir = path.join(pluginsRoot, 'antigravity-statusbar');
-    fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'dist', 'renderer.js'), '// ok\n', 'utf8');
-    fs.writeFileSync(path.join(dir, 'escape.js'), '// bad\n', 'utf8');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), 'module.exports = function activate() {};\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'escape.js'), 'module.exports = function activate() {};\n', 'utf8');
 
     // P2: checkFilesExist:true without fsPort must fail closed explicitly
     const noPortRes = validateAddonManifest(STATUSBAR_MANIFEST, {
@@ -231,23 +235,30 @@ test('TC-004: path traversal, absolute paths, and <pluginsRoot>/<pluginId> symli
     assert.equal(okRes.ok, true);
 
     const traversal = validateAddonManifest(
-      { ...STATUSBAR_MANIFEST, entry: { rendererScript: '../../escape.js', mainHookScript: null } },
+      { ...STATUSBAR_MANIFEST, entry: { rendererBundle: { rootDir: 'src', entryFile: '../../escape.js', format: 'cjs' }, mainHookScript: null } },
       { pluginsRootDir: pluginsRoot, checkFilesExist: true, fsPort: nodeFsPort }
     );
     assert.equal(traversal.ok, false);
-    assert.equal(traversal.reason, 'ERR_ENTRY_ESCAPES_PLUGIN_DIR');
+    assert.equal(traversal.reason, 'ERR_RENDERER_BUNDLE_ENTRY_ESCAPE');
+
+    const rootTraversal = validateAddonManifest(
+      { ...STATUSBAR_MANIFEST, entry: { rendererBundle: { rootDir: '../../outside', entryFile: 'index.js', format: 'cjs' }, mainHookScript: null } },
+      { pluginsRootDir: pluginsRoot, checkFilesExist: true, fsPort: nodeFsPort }
+    );
+    assert.equal(rootTraversal.ok, false);
+    assert.equal(rootTraversal.reason, 'ERR_BUNDLE_UNSAFE_PATH');
 
     const abs = validateAddonManifest(
-      { ...STATUSBAR_MANIFEST, entry: { rendererScript: path.join(dir, 'escape.js'), mainHookScript: null } },
+      { ...STATUSBAR_MANIFEST, entry: { rendererBundle: { rootDir: 'src', entryFile: path.join(dir, 'escape.js'), format: 'cjs' }, mainHookScript: null } },
       { pluginsRootDir: pluginsRoot, checkFilesExist: true, fsPort: nodeFsPort }
     );
     assert.equal(abs.ok, false);
-    assert.equal(abs.reason, 'ERR_ENTRY_ESCAPES_PLUGIN_DIR');
+    assert.equal(abs.reason, 'ERR_BUNDLE_UNSAFE_PATH');
 
     // symlinked <pluginsRoot>/<pluginId> pointing outside pluginsRoot must be rejected
     const outsidePluginDir = path.join(dir, 'outside-evil-plugin');
-    fs.mkdirSync(path.join(outsidePluginDir, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(outsidePluginDir, 'dist', 'renderer.js'), '// escaped\n', 'utf8');
+    fs.mkdirSync(path.join(outsidePluginDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(outsidePluginDir, 'src', 'index.js'), 'module.exports = function activate() {};\n', 'utf8');
     const symlinkDir = path.join(pluginsRoot, 'symlink-escape-plugin');
     fs.symlinkSync(outsidePluginDir, symlinkDir, 'junction');
 
@@ -256,7 +267,7 @@ test('TC-004: path traversal, absolute paths, and <pluginsRoot>/<pluginId> symli
       { pluginsRootDir: pluginsRoot, checkFilesExist: true, fsPort: nodeFsPort }
     );
     assert.equal(symRes.ok, false);
-    assert.equal(symRes.reason, 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE');
+    assert.equal(symRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -390,8 +401,15 @@ test('TC-021a: trustLevel policy blocks mainHook & document-transform for restri
 
 test('TC-023b: createManifestValidator works purely with an in-memory FileSystemPort without OS fs access', () => {
   const virtualFiles = new Set([
-    '/mem/plugins/antigravity-statusbar/dist/renderer.js',
-    '/mem/plugins/evil-link/dist/renderer.js',
+    '/mem/plugins/antigravity-statusbar/src/index.js',
+    '/mem/plugins/evil-link/src/index.js',
+  ]);
+  const virtualDirs = new Set([
+    '/mem/plugins',
+    '/mem/plugins/antigravity-statusbar',
+    '/mem/plugins/antigravity-statusbar/src',
+    '/mem/plugins/evil-link',
+    '/mem/plugins/evil-link/src',
   ]);
   const virtualSymlinks = new Map([['/mem/plugins/evil-link', '/outside/evil']]);
   const normalize = (p) => {
@@ -436,7 +454,7 @@ test('TC-023b: createManifestValidator works purely with an in-memory FileSystem
     },
     existsSync(p) {
       const n = normalize(p);
-      return virtualFiles.has(n) || virtualSymlinks.has(n) || n === '/mem/plugins' || n === '/mem/plugins/antigravity-statusbar';
+      return virtualFiles.has(n) || virtualDirs.has(n) || virtualSymlinks.has(n);
     },
     realpathSync(p) {
       const n = normalize(p);
@@ -450,6 +468,12 @@ test('TC-023b: createManifestValidator works purely with an in-memory FileSystem
     isFileSync(p) {
       return virtualFiles.has(normalize(p));
     },
+    isDirectorySync(p) {
+      return virtualDirs.has(normalize(p));
+    },
+    isSymbolicLinkSync(p) {
+      return virtualSymlinks.has(normalize(p));
+    },
   });
 
   const validator = createManifestValidator({ fsPort: memFsPort });
@@ -458,32 +482,34 @@ test('TC-023b: createManifestValidator works purely with an in-memory FileSystem
     checkFilesExist: true,
   });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.resolvedEntries.rendererScript, '/mem/plugins/antigravity-statusbar/dist/renderer.js');
+  assert.equal(okRes.resolvedEntries.rendererBundleRoot, '/mem/plugins/antigravity-statusbar/src');
+  assert.equal(okRes.resolvedEntries.rendererBundleEntry, '/mem/plugins/antigravity-statusbar/src/index.js');
+  assert.equal(okRes.resolvedEntries.rendererBundleEntryKey, 'index.js');
 
   const missingRes = validator.validate(
-    { ...STATUSBAR_MANIFEST, entry: { rendererScript: 'dist/missing.js', mainHookScript: null } },
+    { ...STATUSBAR_MANIFEST, entry: { rendererBundle: { rootDir: 'src', entryFile: 'missing.js', format: 'cjs' }, mainHookScript: null } },
     { pluginsRootDir: '/mem/plugins', checkFilesExist: true }
   );
   assert.equal(missingRes.ok, false);
-  assert.equal(missingRes.reason, 'ERR_ENTRY_SCRIPT_NOT_FOUND');
+  assert.equal(missingRes.reason, 'ERR_BUNDLE_MODULE_NOT_FOUND');
 
   const symEscape = validator.validate(
     { ...STATUSBAR_MANIFEST, pluginId: 'evil-link' },
     { pluginsRootDir: '/mem/plugins', checkFilesExist: true }
   );
   assert.equal(symEscape.ok, false);
-  assert.equal(symEscape.reason, 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE');
+  assert.equal(symEscape.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
 });
 
 test('TC-025a (Framework UI Regions & Modal Slots): schema and slot-registry support overview-pane, page-section, modal, and semantic anchor metadata', () => {
   const multiRegionManifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'multi-region-addon',
     displayName: 'Multi-Region Addon',
     version: '1.0.0',
     trustLevel: 'restricted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js', mainHookScript: null },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }, mainHookScript: null },
     uiSlots: [
       { slot: 'overview-pane', slotId: 'multi-region.overview', anchor: 'overview-pane' },
       { slot: 'page-section', slotId: 'multi-region.automation', anchor: 'automation-page' },

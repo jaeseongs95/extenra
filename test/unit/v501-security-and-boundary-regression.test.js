@@ -18,9 +18,10 @@ const {
 const { readSettingsFileSnapshot } = require('../../src/runtime/main/settings-bridge');
 const {
   loadTrustPolicyFile,
-  readVerifiedRendererScript,
+  readVerifiedRendererBundle,
   snapshotPluginBundleInMemory,
 } = require('../../src/runtime/main/trust-verifier');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 const {
   loadTrustedSourcesPolicy,
   verifyDownloadedAssetIntegrity,
@@ -453,32 +454,40 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
     assert.equal(tpRes.ok, false);
     assert.equal(tpRes.reason, 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE');
 
-    const renGoodPath = path.join(tmp, 'renderer-good.js');
-    fs.writeFileSync(renGoodPath, 'console.log("ok");\n', 'utf8');
-    const renGoodSha = crypto.createHash('sha256').update(fs.readFileSync(renGoodPath)).digest('hex');
+    const renGoodPlugDir = path.join(tmp, 'hl-plugin-good');
+    fs.mkdirSync(path.join(renGoodPlugDir, 'src'), { recursive: true });
+    const renGoodPath = path.join(renGoodPlugDir, 'src', 'index.js');
+    fs.writeFileSync(renGoodPath, 'module.exports = function() { console.log("ok"); };\n', 'utf8');
+    const renBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const renGoodSha = snapshotRendererBundleInMemory(renGoodPlugDir, renBundleSpec).bundleSha256;
     const renManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'hl-plugin',
       displayName: 'HL Plugin',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer-good.js' },
+      entry: { rendererBundle: renBundleSpec },
       uiSlots: [],
     };
-    const renPolicy = { schemaVersion: 1, approved: { 'hl-plugin': { rendererSha256: renGoodSha } } };
-    // Positive control: genuine nlink=1 script passes with exact SHA-256
-    const renGoodRes = readVerifiedRendererScript(renGoodPath, renManifest, renPolicy);
-    assert.equal(renGoodRes.ok, true, `Expected positive nlink=1 renderer script to succeed, got ${renGoodRes.reason}`);
-    assert.equal(renGoodRes.sha256, renGoodSha);
+    const renPolicy = {
+      schemaVersion: 2,
+      approved: { 'hl-plugin': { rendererMode: 'bundle', rendererBundleSha256: renGoodSha } },
+    };
+    // Positive control: genuine nlink=1 bundle passes with exact SHA-256
+    const renGoodRes = readVerifiedRendererBundle(renGoodPlugDir, renManifest, renPolicy);
+    assert.equal(renGoodRes.ok, true, `Expected positive nlink=1 renderer bundle to succeed, got ${renGoodRes.reason}`);
+    assert.equal(renGoodRes.bundleSha256, renGoodSha);
 
+    const renBadPlugDir = path.join(tmp, 'hl-plugin-bad');
+    fs.mkdirSync(path.join(renBadPlugDir, 'src'), { recursive: true });
     const renPath = path.join(tmp, 'renderer.js');
-    const renLink = path.join(tmp, 'renderer-link.js');
-    fs.writeFileSync(renPath, 'console.log("ok");\n', 'utf8');
+    const renLink = path.join(renBadPlugDir, 'src', 'index.js');
+    fs.writeFileSync(renPath, 'module.exports = function() { console.log("ok"); };\n', 'utf8');
     fs.linkSync(renPath, renLink);
-    const renRes = readVerifiedRendererScript(renLink, renManifest, renPolicy);
+    const renRes = readVerifiedRendererBundle(renBadPlugDir, renManifest, renPolicy);
     assert.equal(renRes.ok, false);
-    assert.equal(renRes.reason, 'ERR_RENDERER_SCRIPT_NOT_FILE');
+    assert.equal(renRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
 
     const bundleDir = path.join(tmp, 'bundle-hl');
     fs.mkdirSync(bundleDir, { recursive: true });
@@ -545,7 +554,7 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
       trustPolicyPath: path.join(tmp, 'admin-trust-policy.json'),
       loadRawManifests: () => [{ source: linkedManifest, manifest: renManifest }],
     });
-    const approveHl = await adminSvc.approveAddonTrust('hl-plugin', { expectedRendererSha256: renGoodSha });
+    const approveHl = await adminSvc.approveAddonTrust('hl-plugin', { expectedRendererBundleSha256: renGoodSha });
     assert.equal(approveHl.ok, false);
 
     const recOrig = path.join(tmp, 'reconcile-orig.json');
@@ -974,7 +983,7 @@ test('slot-manager & remote-bootstrap enforce Shadow DOM for restricted addons a
   const regRes = registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'ext-dt',
         displayName: 'External DT',
         version: '1.0.0',
@@ -984,14 +993,19 @@ test('slot-manager & remote-bootstrap enforce Shadow DOM for restricted addons a
           { slotId: 'ext-dt.bar', slot: 'status-bar', anchor: 'status-bar', shadow: false },
         ],
       },
-      run(addonHost) {
-        try {
-          addonHost.dom.mountSlot('ext-dt.dt');
-        } catch (err) {
-          capturedSlotMountError = err;
-        }
-        const bar = addonHost.dom.mountSlot('ext-dt.bar', { fallbackToBody: true });
-        capturedBarShadow = Boolean(bar && bar.parentNode && bar.parentNode.tagName === '#SHADOW-ROOT');
+      entryKey: 'index.js',
+      registerModules(defineJs) {
+        defineJs('index.js', function (module) {
+          module.exports = function activate(addonHost) {
+            try {
+              addonHost.dom.mountSlot('ext-dt.dt');
+            } catch (err) {
+              capturedSlotMountError = err;
+            }
+            const bar = addonHost.dom.mountSlot('ext-dt.bar', { fallbackToBody: true });
+            capturedBarShadow = Boolean(bar && bar.parentNode && bar.parentNode.tagName === '#SHADOW-ROOT');
+          };
+        });
       },
     },
     { win: rWin }

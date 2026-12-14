@@ -264,7 +264,7 @@ test('TC-CORE-03: host-profile-port, update-survival-port, fs-port, host-ports, 
   assert.throws(() => assertFileSystemPort(null), /ERR_FS_PORT:INVALID_PORT/);
   assert.throws(() => assertFileSystemPort({}), /ERR_FS_PORT:MISSING_METHOD/);
   const stubFs = {
-    existsSync() {}, isFileSync() {}, realpathSync() {}, resolve() {},
+    existsSync() {}, isFileSync() {}, isDirectorySync() {}, isSymbolicLinkSync() {}, realpathSync() {}, resolve() {},
     normalize() {}, relative() {}, isAbsolute() {}, join() {},
   };
   assert.throws(() => assertFileSystemPort(stubFs), /ERR_FS_PORT:MISSING_PROP:sep/);
@@ -278,15 +278,15 @@ test('TC-CORE-03: host-profile-port, update-survival-port, fs-port, host-ports, 
     pluginId: 'p1',
     trustLevel: 'trusted',
     capabilities: ['renderer', 'mainHook'],
-    entry: { rendererScript: 'r.js', mainHookScript: 'm.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'r.js', format: 'cjs' }, mainHookScript: 'm.js' },
   };
   assert.equal(evaluateTrustDecision(trustedManifest, {}, null, { strictTrustPolicy: false }).effectiveTrustLevel, 'trusted');
   assert.equal(
-    evaluateTrustDecision(trustedManifest, { rendererSha256: sha }, { approved: { p1: {} } }, { checkTarget: 'renderer' }).reason,
+    evaluateTrustDecision(trustedManifest, { rendererBundleSha256: sha }, { approved: { p1: {} } }, { checkTarget: 'renderer' }).reason,
     'ERR_TRUST_POLICY_MISSING_RENDERER_PIN'
   );
   assert.equal(
-    evaluateTrustDecision(trustedManifest, { mainHookBundleSha256: sha }, { approved: { p1: { rendererSha256: sha } } }, { checkTarget: 'mainHook' }).reason,
+    evaluateTrustDecision(trustedManifest, { mainHookBundleSha256: sha }, { approved: { p1: { rendererBundleSha256: sha } } }, { checkTarget: 'mainHook' }).reason,
     'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN'
   );
 });
@@ -328,14 +328,15 @@ test('TC-CORE-04: service-bus-policy, manifest-normalizer, net-policy, and manif
 
   // manifest-normalizer
   assert.throws(() => normalizeManifest(null), /ERR_INVALID_MANIFEST_FOR_NORMALIZATION/);
-  const normV3 = normalizeManifest({
-    schemaVersion: 3,
+  const normV4 = normalizeManifest({
+    schemaVersion: 4,
     pluginId: 'p1',
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     permissions: { dom: { documentTransform: true, anchors: ['.x'] }, net: { httpsHosts: ['API.EXAMPLE.COM'], userApprovedHttps: true } },
-    integrity: { rendererSha256: 'a'.repeat(64) },
+    integrity: { rendererBundleSha256: 'a'.repeat(64) },
   });
-  assert.equal(normV3.permissions.dom.documentTransform, true);
-  assert.equal(normV3.integrity.rendererSha256, 'a'.repeat(64));
+  assert.equal(normV4.permissions.dom.documentTransform, true);
+  assert.equal(normV4.integrity.rendererBundleSha256, 'a'.repeat(64));
 
   // net-policy
   assert.equal(normalizeLoopbackTarget(80), null);

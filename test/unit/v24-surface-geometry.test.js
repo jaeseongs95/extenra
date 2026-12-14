@@ -126,7 +126,7 @@ test('TC-SG-001: surface-geometry.js satisfies SOLID #0 (zero vendor literals, z
   for (const re of forbidden) {
     assert.equal(re.test(src), false, `Forbidden pattern ${re} leaked into surface-geometry.js`);
   }
-  const ast = verifyRemoteBundleAst(src);
+  const ast = verifyRemoteBundleAst(src, { isHostBundle: true });
   assert.equal(ast.ok, true, `AST violations: ${JSON.stringify(ast.violations)}`);
 });
 

@@ -2115,12 +2115,12 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
   });
   k.disposePlugin('p-v2', tok);
 
-  // Tier-3 canvas settings page opening via kernel (lines 429-430) + runStagedPlugin non-function runner
+  // Tier-3 canvas settings page opening via kernel + runStagedModuleBundle non-function runner
   const staged = k.stagePluginHandle(
-    { pluginId: 'p-v3', sourceSchemaVersion: 3, trustLevel: 'trusted' },
+    { pluginId: 'p-v3', sourceSchemaVersion: 4, trustLevel: 'trusted' },
     tok
   );
-  const runBad = k.runStagedPlugin(staged.runNonce, 'not-a-fn');
+  const runBad = k.runStagedModuleBundle(staged.runNonce, 'not-a-fn', 'index.js');
   assert.equal(runBad.ok, false);
   assert.equal(runBad.error, 'ERR_PLUGIN_RUNNER_REQUIRED');
 
@@ -2959,13 +2959,45 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
   kern.invokeHostAction('p-trust', 'async-str-rej', null);
 
   const st1 = kern.stagePluginHandle({ pluginId: 'p-st1', apiVersion: 3 });
-  assert.equal(kern.runStagedPlugin(st1.runNonce, () => 'sync-ok').ok, true);
-  const st2 = kern.stagePluginHandle({ pluginId: 'p-st2', apiVersion: 2 });
-  assert.equal((await kern.runStagedPlugin(st2.runNonce, async () => 'async-ok')).ok, true);
-  const st3 = kern.stagePluginHandle({ pluginId: 'p-st3', apiVersion: 2 });
-  assert.equal(kern.runStagedPlugin(st3.runNonce, () => { throw 'raw-sync-err'; }).ok, false);
-  const st4 = kern.stagePluginHandle({ pluginId: 'p-st4', apiVersion: 2 });
-  assert.equal((await kern.runStagedPlugin(st4.runNonce, () => Promise.reject('raw-async-err'))).ok, false);
+  assert.equal(
+    kern.runStagedModuleBundle(
+      st1.runNonce,
+      (defineJs) => defineJs('index.js', (m) => { m.exports = () => 'sync-ok'; }),
+      'index.js'
+    ).ok,
+    true
+  );
+  const st2 = kern.stagePluginHandle({ pluginId: 'p-st2', apiVersion: 3 });
+  assert.equal(
+    (
+      await kern.runStagedModuleBundle(
+        st2.runNonce,
+        (defineJs) => defineJs('index.js', (m) => { m.exports = async () => 'async-ok'; }),
+        'index.js'
+      )
+    ).ok,
+    true
+  );
+  const st3 = kern.stagePluginHandle({ pluginId: 'p-st3', apiVersion: 3 });
+  assert.equal(
+    kern.runStagedModuleBundle(
+      st3.runNonce,
+      (defineJs) => defineJs('index.js', (m) => { m.exports = () => { throw 'raw-sync-err'; }; }),
+      'index.js'
+    ).ok,
+    false
+  );
+  const st4 = kern.stagePluginHandle({ pluginId: 'p-st4', apiVersion: 3 });
+  assert.equal(
+    (
+      await kern.runStagedModuleBundle(
+        st4.runNonce,
+        (defineJs) => defineJs('index.js', (m) => { m.exports = () => Promise.reject('raw-async-err'); }),
+        'index.js'
+      )
+    ).ok,
+    false
+  );
 
   const targetEl = domK.makeEl('button');
   targetEl.removeEventListener = () => { throw new Error('RM_L_ERR'); };

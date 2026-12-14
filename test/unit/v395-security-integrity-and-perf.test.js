@@ -31,6 +31,7 @@ const { isUnsafePlatformPath } = require('../../src/runtime/main/fs-safety');
 const { extractTarGzSafe } = require('../../src/runtime/main/github-addon-installer');
 const { createElectronTrustPolicyPort } = require('../../src/adapters/electron/trust-policy-store');
 const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 const {
   isAllowedExternalNodePath,
   verifyAsarReadyForPatch,
@@ -492,8 +493,8 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
     const outsideDir = path.join(root, 'outside-evil');
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsRootDir, { recursive: true });
-    fs.mkdirSync(outsideDir, { recursive: true });
-    fs.writeFileSync(path.join(outsideDir, 'renderer.js'), 'console.log("evil");\n', 'utf8');
+    fs.mkdirSync(path.join(outsideDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'src', 'index.js'), 'module.exports = function() { console.log("evil"); };\n', 'utf8');
     fs.writeFileSync(path.join(outsideDir, 'main.js'), 'module.exports = {};\n', 'utf8');
 
     const juncPlug = path.join(pluginsRootDir, 'evil-plug');
@@ -501,12 +502,12 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
     fs.writeFileSync(
       path.join(addonsDir, 'evil-plug.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'evil-plug',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer', 'mainHook'],
-        entry: { rendererScript: 'renderer.js', mainHookScript: 'main.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }, mainHookScript: 'main.js' },
       }),
       'utf8'
     );
@@ -616,31 +617,32 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
     assert.equal(badRootRes.reason, 'ERR_PLUGIN_ROOT_UNSAFE_PATH');
 
     const realPlug = path.join(pluginsRootDir, 'real-plug');
-    fs.mkdirSync(realPlug, { recursive: true });
+    const realPlugSrc = path.join(realPlug, 'src');
+    fs.mkdirSync(realPlugSrc, { recursive: true });
     assert.equal(
       port.approvePlugin(
         { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
         'real-plug',
-        { pluginId: 'real-plug', entry: { rendererScript: 'missing.js' } }
+        { pluginId: 'real-plug', entry: { rendererBundle: { rootDir: 'src', entryFile: 'missing.js', format: 'cjs' } } }
       ).reason,
-      'ERR_RENDERER_SCRIPT_NOT_FOUND'
+      'ERR_BUNDLE_MODULE_NOT_FOUND'
     );
-    fs.mkdirSync(path.join(realPlug, 'dir-as-script.js'), { recursive: true });
+    fs.mkdirSync(path.join(realPlugSrc, 'dir-as-script.js'), { recursive: true });
     assert.equal(
       port.approvePlugin(
         { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
         'real-plug',
-        { pluginId: 'real-plug', entry: { rendererScript: 'dir-as-script.js' } }
+        { pluginId: 'real-plug', entry: { rendererBundle: { rootDir: 'src', entryFile: 'dir-as-script.js', format: 'cjs' } } }
       ).reason,
-      'ERR_RENDERER_SCRIPT_NOT_FILE'
+      'ERR_BUNDLE_MODULE_NOT_FOUND'
     );
     assert.equal(
       port.approvePlugin(
         { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
         'real-plug',
-        { pluginId: 'real-plug', entry: { rendererScript: 'evil.js:stream' } }
+        { pluginId: 'real-plug', entry: { rendererBundle: { rootDir: 'src', entryFile: 'evil.js:stream', format: 'cjs' } } }
       ).reason,
-      'ERR_RENDERER_SYMLINK_ESCAPE'
+      'ERR_BUNDLE_UNSAFE_PATH'
     );
     assert.equal(
       port.approvePlugin(
@@ -656,9 +658,9 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
       port.approvePlugin(
         { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
         'real-plug',
-        { pluginId: 'real-plug', entry: { rendererScript: 'junc-sub/renderer.js' } }
+        { pluginId: 'real-plug', entry: { rendererBundle: { rootDir: 'junc-sub', entryFile: 'index.js', format: 'cjs' } } }
       ).reason,
-      'ERR_RENDERER_SYMLINK_ESCAPE'
+      'ERR_BUNDLE_SYMLINK_ESCAPE'
     );
     const dirPlugAsFile = path.join(pluginsRootDir, 'file-plug');
     fs.writeFileSync(dirPlugAsFile, 'not-a-dir', 'utf8');
@@ -670,10 +672,12 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
       ).reason,
       'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN'
     );
-    await t.test('rejects file symlink rendererScript inside plugin dir', (sub) => {
-      const linkRenderer = path.join(realPlug, 'link-renderer.js');
+    await t.test('rejects file symlink renderer entry inside plugin bundle', (sub) => {
+      const symSrcDir = path.join(realPlug, 'sym-src');
+      fs.mkdirSync(symSrcDir, { recursive: true });
+      const linkRenderer = path.join(symSrcDir, 'link-renderer.js');
       try {
-        fs.symlinkSync(path.join(outsideDir, 'renderer.js'), linkRenderer, 'file');
+        fs.symlinkSync(path.join(outsideDir, 'src', 'index.js'), linkRenderer, 'file');
       } catch (err) {
         if (err && err.code === 'EPERM') {
           sub.skip('Unprivileged Windows host returned EPERM for file symlink creation');
@@ -685,9 +689,9 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
         port.approvePlugin(
           { paths: { HOST_DATA_DIR: root, ADDONS_DIR: addonsDir, PLUGINS_ROOT_DIR: pluginsRootDir, TRUST_POLICY_PATH: trustPolicyPath } },
           'real-plug',
-          { pluginId: 'real-plug', entry: { rendererScript: 'link-renderer.js' } }
+          { pluginId: 'real-plug', entry: { rendererBundle: { rootDir: 'sym-src', entryFile: 'link-renderer.js', format: 'cjs' } } }
         ).reason,
-        'ERR_RENDERER_SYMLINK_ESCAPE'
+        'ERR_BUNDLE_SYMLINK_ESCAPE'
       );
     });
 
@@ -874,21 +878,24 @@ test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enfor
     };
     const addonsDir = path.join(root, 'addons.d');
     const pluginsDir = path.join(root, 'plugins');
+    const netPlugDir = path.join(pluginsDir, 'net-plug');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsDir, 'net-plug'), { recursive: true });
+    fs.mkdirSync(path.join(netPlugDir, 'src'), { recursive: true });
     const plugScript = 'module.exports = function() { return true; };\n';
-    fs.writeFileSync(path.join(pluginsDir, 'net-plug', 'index.js'), plugScript, 'utf8');
+    fs.writeFileSync(path.join(netPlugDir, 'src', 'index.js'), plugScript, 'utf8');
+    const netBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const netBundleSha = snapshotRendererBundleInMemory(netPlugDir, netBundleSpec).bundleSha256;
     fs.writeFileSync(
       path.join(addonsDir, 'net-plug.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'net-plug',
         displayName: 'Net Plug',
         version: '1.0.0',
         trustLevel: 'trusted',
         compatibility: { minHostVersion: '3.0.0' },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'index.js' },
+        entry: { rendererBundle: netBundleSpec },
         permissions: { net: { httpsHosts: ['api.example.com'] } },
       }),
       'utf8'
@@ -896,11 +903,12 @@ test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enfor
     fs.writeFileSync(
       path.join(root, 'host-data-net-trust.json'),
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'net-plug': {
             version: '1.0.0',
-            rendererSha256: sha256(plugScript),
+            rendererMode: 'bundle',
+            rendererBundleSha256: netBundleSha,
             mainHookBundleSha256: null,
           },
         },
@@ -1371,25 +1379,32 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     const addonsDir = path.join(root, 'addons.d');
     const pluginsDir = path.join(root, 'plugins');
     const plugDir = path.join(pluginsDir, 'cached-plug');
+    const plugBundleRoot = path.join(plugDir, 'src');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(plugDir, { recursive: true });
-    const rendererPath = path.join(plugDir, 'index.js');
-    fs.writeFileSync(rendererPath, '/* v1 */\n', 'utf8');
+    fs.mkdirSync(plugBundleRoot, { recursive: true });
+    const rendererPath = path.join(plugBundleRoot, 'index.js');
+    fs.writeFileSync(rendererPath, 'module.exports = function() {};\n', 'utf8');
+    const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
     const manifestObj = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'cached-plug',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'index.js' },
+      entry: { rendererBundle: bundleSpec },
     };
     const manifestPath = path.join(addonsDir, 'cached-plug.json');
     fs.writeFileSync(manifestPath, JSON.stringify(manifestObj), 'utf8');
     const trustPolicyPath = path.join(root, 'trust-policy.json');
-    const rSha1 = sha256(fs.readFileSync(rendererPath));
+    const rSha1 = snapshotRendererBundleInMemory(plugDir, bundleSpec).bundleSha256;
     fs.writeFileSync(
       trustPolicyPath,
-      JSON.stringify({ schemaVersion: 1, approved: { 'cached-plug': { pluginId: 'cached-plug', version: '1.0.0', rendererSha256: rSha1 } } }),
+      JSON.stringify({
+        schemaVersion: 2,
+        approved: {
+          'cached-plug': { pluginId: 'cached-plug', version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: rSha1 },
+        },
+      }),
       'utf8'
     );
 
@@ -1417,7 +1432,7 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
               pluginId: 'cached-plug',
               source: manifestPath,
               manifest: manifestObj,
-              resolvedEntries: { rendererScript: rendererPath },
+              resolvedEntries: { pluginRootDir: plugDir, rendererBundleRoot: plugBundleRoot },
             },
           ],
           disabled: [],
@@ -1452,7 +1467,7 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
     assert.equal(policyCalls, 1);
 
     // Revoke policy on disk -> immediate cache miss and rejection
-    fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approved: {}, v: 2 }) + '   \n', 'utf8');
+    fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {}, v: 2 }) + '   \n', 'utf8');
     const r3 = await postPing();
     assert.equal(r3.ok, false);
     assert.equal(r3.reason, 'ERR_TRUST_POLICY_NOT_APPROVED');

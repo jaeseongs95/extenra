@@ -76,6 +76,9 @@ const {
   registerAddon,
   bootRemoteWebHost,
 } = require('../../src/adapters/remote-web/remote-bootstrap');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
 const SAMPLE_SHA_A = 'a'.repeat(64);
 const SAMPLE_SHA_B = 'b'.repeat(64);
@@ -734,16 +737,16 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v29-trust-'));
   try {
     const pluginDir = path.join(tmp, 'p');
-    fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
-    const rendererSrc = `addonHost.ui.registerCommand('ping', { label: 'Ping', run: () => ({ ok: true }) });\n`;
-    fs.writeFileSync(path.join(pluginDir, 'dist', 'renderer.js'), rendererSrc);
-    const rendererSha = crypto.createHash('sha256').update(Buffer.from(rendererSrc, 'utf8')).digest('hex');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    const rendererSrc = `module.exports = function(addonHost) { addonHost.ui.registerCommand('ping', { label: 'Ping', run: () => ({ ok: true }) }); };\n`;
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), rendererSrc);
+    const rendererBundleSha = snapshotRendererBundleInMemory(pluginDir, V4_BUNDLE_SPEC).bundleSha256;
 
     const manifestPath = path.join(pluginDir, 'addon-manifest.json');
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'trusted-sample',
         displayName: 'Trusted Sample',
         version: '1.0.0',
@@ -754,7 +757,7 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
           minHostVersion: '2.3.0',
         },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'dist/renderer.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         settingsBridge: { fileName: 'sample.json', maxBytes: 4096 },
         uiSlots: [],
         isolation: { storageNamespace: 'trusted-sample', noTranslate: true, i18nSelfManaged: true },
@@ -786,9 +789,9 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
     fs.writeFileSync(
       badPolicyPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          'trusted-sample': { rendererSha256: '0'.repeat(64) },
+          'trusted-sample': { rendererMode: 'bundle', rendererBundleSha256: '0'.repeat(64) },
         },
       })
     );
@@ -808,9 +811,9 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
     fs.writeFileSync(
       goodPolicyPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          'trusted-sample': { rendererSha256: rendererSha },
+          'trusted-sample': { rendererMode: 'bundle', rendererBundleSha256: rendererBundleSha },
         },
       })
     );
@@ -909,7 +912,7 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
   registerAddon(
     {
       pluginMeta: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'trusted-click-check',
         displayName: 'Click Check',
         version: '1.0.0',
@@ -917,9 +920,14 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
         capabilities: ['renderer'],
         uiSlots: [],
       },
-      run(addonHost) {
-        addonHost.ui.registerCommand('do-it', { label: 'Do It', run() { actionCalls += 1; } });
-        addonHost.ui.registerSettingsPage({ id: 'cfg', title: 'Cfg', render() { tabCalls += 1; } });
+      entryKey: 'index.js',
+      registerModules(defineJs) {
+        defineJs('index.js', (module) => {
+          module.exports = (addonHost) => {
+            addonHost.ui.registerCommand('do-it', { label: 'Do It', run() { actionCalls += 1; } });
+            addonHost.ui.registerSettingsPage({ id: 'cfg', title: 'Cfg', render() { tabCalls += 1; } });
+          };
+        });
       },
     },
     { win }

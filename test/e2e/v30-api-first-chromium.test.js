@@ -97,7 +97,7 @@ test(
               displayName: 'E2E V3 Plugin',
               version: '3.0.0',
               apiVersion: 3,
-              sourceSchemaVersion: 3,
+              sourceSchemaVersion: 4,
               trustLevel: 'restricted',
             }, tok, null);
             globalThis.__v3Ctx = ctx;

@@ -164,14 +164,14 @@ test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSyn
       path.join(addonsDir, 'junc-p1.json'),
       JSON.stringify(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'junc-p1',
           displayName: 'Junc P1',
           version: '1.0.0',
           trustLevel: 'trusted',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'dist/renderer.js' },
+          entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
         },
         null,
         2

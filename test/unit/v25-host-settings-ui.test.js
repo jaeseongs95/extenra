@@ -24,7 +24,8 @@ const { createElectronHostLifecyclePort } = require('../../src/adapters/electron
 const { createHostSettingsUi, NAV_ATTR, PANE_ATTR } = require('../../src/runtime/renderer/host-settings-ui');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { loadRawManifestsFromDir, buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
-const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
+const { snapshotPluginBundleInMemory, snapshotRendererBundleInMemory } = require('../../src/runtime/main/trust-verifier');
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 const { planAddonExecution } = require('../../src/core/lifecycle-coordinator');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 const { collectRemoteWebAddons } = require('../../src/adapters/remote-web/addon-collector');
@@ -325,21 +326,21 @@ function setupFixtureEnv() {
 
   // 1. Trusted renderer plugin (remote-compatible)
   const p1Dir = path.join(pluginsRootDir, 'ko-translator');
-  fs.mkdirSync(p1Dir, { recursive: true });
-  const p1Src = "'use strict'; void addonHost.pluginId;\n";
-  const p1Script = path.join(p1Dir, 'renderer.js');
+  fs.mkdirSync(path.join(p1Dir, 'src'), { recursive: true });
+  const p1Src = "'use strict'; module.exports = function(addonHost) { void addonHost.pluginId; };\n";
+  const p1Script = path.join(p1Dir, 'src', 'index.js');
   fs.writeFileSync(p1Script, p1Src, 'utf8');
   fs.writeFileSync(
     path.join(addonsDir, 'ko-translator.json'),
     JSON.stringify({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'ko-translator',
       displayName: 'Korean Translator',
       version: '2.3.0',
       loadOrder: 10,
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: V4_BUNDLE_SPEC },
       compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.0.0' },
       uiSlots: [{ slot: 'document-transform', slotId: 'ko-translator.doc', scope: 'native-host-only', shadow: false }],
       isolation: { noTranslate: false, i18nSelfManaged: true, respectsNoTranslate: true },
@@ -349,20 +350,20 @@ function setupFixtureEnv() {
 
   // 2. Restricted renderer plugin (remote-compatible)
   const p2Dir = path.join(pluginsRootDir, 'statusbar-ui');
-  fs.mkdirSync(p2Dir, { recursive: true });
-  const p2Src = "'use strict'; void addonHost.pluginId;\n";
-  fs.writeFileSync(path.join(p2Dir, 'renderer.js'), p2Src, 'utf8');
+  fs.mkdirSync(path.join(p2Dir, 'src'), { recursive: true });
+  const p2Src = "'use strict'; module.exports = function(addonHost) { void addonHost.pluginId; };\n";
+  fs.writeFileSync(path.join(p2Dir, 'src', 'index.js'), p2Src, 'utf8');
   fs.writeFileSync(
     path.join(addonsDir, 'statusbar-ui.json'),
     JSON.stringify({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'statusbar-ui',
       displayName: 'Statusbar UI',
       version: '1.2.0',
       loadOrder: 20,
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: V4_BUNDLE_SPEC },
       compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.0.0' },
       uiSlots: [{ slot: 'status-bar', slotId: 'statusbar-ui.bar' }],
       isolation: { noTranslate: true, i18nSelfManaged: false },
@@ -378,7 +379,7 @@ function setupFixtureEnv() {
   fs.writeFileSync(
     path.join(addonsDir, 'desktop-hook-only.json'),
     JSON.stringify({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'desktop-hook-only',
       displayName: 'Desktop Hook Only',
       version: '1.0.0',
@@ -395,9 +396,12 @@ function setupFixtureEnv() {
   fs.writeFileSync(
     trustPolicyPath,
     JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 2,
       approved: {
-        'ko-translator': { rendererSha256: sha256(p1Src) },
+        'ko-translator': {
+          rendererMode: 'bundle',
+          rendererBundleSha256: snapshotRendererBundleInMemory(p1Dir, V4_BUNDLE_SPEC).bundleSha256,
+        },
         'desktop-hook-only': { mainHookBundleSha256: snapshotPluginBundleInMemory(p3Dir).bundleSha256 },
       },
     }),
@@ -1211,17 +1215,19 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
   }
 });
 
-test('TC-V25-009: createHostAdminService marks remoteBundle needsRebuild=true when packed rendererSha256 or version becomes stale', () => {
+test('TC-V25-009: createHostAdminService marks remoteBundle needsRebuild=true when packed rendererBundleSha256 or version becomes stale', () => {
   const fx = setupFixtureEnv();
   try {
     const fsPort = createNodeFileSystemPort();
-    const p1Path = path.join(fx.pluginsRootDir, 'ko-translator', 'renderer.js');
-    const p2Path = path.join(fx.pluginsRootDir, 'statusbar-ui', 'renderer.js');
+    const p1Dir = path.join(fx.pluginsRootDir, 'ko-translator');
+    const p2Dir = path.join(fx.pluginsRootDir, 'statusbar-ui');
+    const p1Path = path.join(p1Dir, 'src', 'index.js');
+    const p2Path = path.join(p2Dir, 'src', 'index.js');
     const p1ManifestPath = path.join(fx.addonsDir, 'ko-translator.json');
     const manifestOutPath = path.join(fx.remoteDistDir, 'build-manifest.json');
 
-    const p1InitSha = sha256(fs.readFileSync(p1Path, 'utf8'));
-    const p2InitSha = sha256(fs.readFileSync(p2Path, 'utf8'));
+    const p1InitSha = snapshotRendererBundleInMemory(p1Dir, V4_BUNDLE_SPEC).bundleSha256;
+    const p2InitSha = snapshotRendererBundleInMemory(p2Dir, V4_BUNDLE_SPEC).bundleSha256;
 
     fs.writeFileSync(
       manifestOutPath,
@@ -1230,8 +1236,8 @@ test('TC-V25-009: createHostAdminService marks remoteBundle needsRebuild=true wh
         buildSha8: '1a25fb86',
         mode: 'packed',
         addons: [
-          { pluginId: 'ko-translator', version: '2.3.0', rendererSha256: p1InitSha },
-          { pluginId: 'statusbar-ui', version: '1.2.0', rendererSha256: p2InitSha },
+          { pluginId: 'ko-translator', version: '2.3.0', rendererBundleSha256: p1InitSha },
+          { pluginId: 'statusbar-ui', version: '1.2.0', rendererBundleSha256: p2InitSha },
         ],
         files: { 'remote.user.js': 'abc', 'bookmarklet.txt': 'def' },
       }),
@@ -1271,22 +1277,22 @@ test('TC-V25-009: createHostAdminService marks remoteBundle needsRebuild=true wh
     assert.equal(stFresh.remoteBundle.needsRebuild, false);
     assert.deepEqual(stFresh.remoteBundle.stalePluginIds, []);
 
-    // 2. Upgrade trusted plugin renderer.js & trust-policy.json (same pluginId) -> stale!
-    const p1UpgradedSrc = "'use strict'; /* v2.3.1 */ void addonHost.pluginId;\n";
-    const p1UpgradedSha = sha256(p1UpgradedSrc);
+    // 2. Upgrade trusted plugin src/index.js & trust-policy.json (same pluginId) -> stale!
+    const p1UpgradedSrc = "'use strict'; /* v2.3.1 */ module.exports = function(addonHost) { void addonHost.pluginId; };\n";
     fs.writeFileSync(p1Path, p1UpgradedSrc, 'utf8');
+    const p1UpgradedSha = snapshotRendererBundleInMemory(p1Dir, V4_BUNDLE_SPEC).bundleSha256;
     const policy = JSON.parse(fs.readFileSync(fx.trustPolicyPath, 'utf8'));
-    policy.approved['ko-translator'].rendererSha256 = p1UpgradedSha;
+    policy.approved['ko-translator'].rendererBundleSha256 = p1UpgradedSha;
     fs.writeFileSync(fx.trustPolicyPath, JSON.stringify(policy), 'utf8');
 
     const stStaleTrusted = makeService().getState();
     assert.equal(stStaleTrusted.remoteBundle.needsRebuild, true);
     assert.deepEqual(stStaleTrusted.remoteBundle.stalePluginIds, ['ko-translator']);
 
-    // 3. Modify restricted plugin renderer.js as well -> both flagged stale!
-    const p2UpgradedSrc = "'use strict'; /* updated */ void addonHost.pluginId;\n";
-    const p2UpgradedSha = sha256(p2UpgradedSrc);
+    // 3. Modify restricted plugin src/index.js as well -> both flagged stale!
+    const p2UpgradedSrc = "'use strict'; /* updated */ module.exports = function(addonHost) { void addonHost.pluginId; };\n";
     fs.writeFileSync(p2Path, p2UpgradedSrc, 'utf8');
+    const p2UpgradedSha = snapshotRendererBundleInMemory(p2Dir, V4_BUNDLE_SPEC).bundleSha256;
 
     const stStaleBoth = makeService().getState();
     assert.equal(stStaleBoth.remoteBundle.needsRebuild, true);
@@ -1300,8 +1306,8 @@ test('TC-V25-009: createHostAdminService marks remoteBundle needsRebuild=true wh
         buildSha8: '2b36fc97',
         mode: 'packed',
         addons: [
-          { pluginId: 'ko-translator', version: '2.3.0', rendererSha256: p1UpgradedSha },
-          { pluginId: 'statusbar-ui', version: '1.2.0', rendererSha256: p2UpgradedSha },
+          { pluginId: 'ko-translator', version: '2.3.0', rendererBundleSha256: p1UpgradedSha },
+          { pluginId: 'statusbar-ui', version: '1.2.0', rendererBundleSha256: p2UpgradedSha },
         ],
         files: { 'remote.user.js': 'abc', 'bookmarklet.txt': 'def' },
       }),
@@ -1311,7 +1317,7 @@ test('TC-V25-009: createHostAdminService marks remoteBundle needsRebuild=true wh
     assert.equal(stRebuilt.remoteBundle.needsRebuild, false);
     assert.deepEqual(stRebuilt.remoteBundle.stalePluginIds, []);
 
-    // 5. Version-only bump in manifest -> flagged stale even with identical rendererSha256
+    // 5. Version-only bump in manifest -> flagged stale even with identical rendererBundleSha256
     const p1Manifest = JSON.parse(fs.readFileSync(p1ManifestPath, 'utf8'));
     p1Manifest.version = '2.3.1';
     fs.writeFileSync(p1ManifestPath, JSON.stringify(p1Manifest), 'utf8');

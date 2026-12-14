@@ -4,16 +4,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { createTestHost, h } = require('../../packages/sdk/src');
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
 test('TC-V30-05: AddonContextV3 enforces ISP separation (no hostProfileId, omitted undeclared capabilities) and lifecycle AbortSignal', async () => {
   const host = createTestHost({ surface: 'desktop', locale: 'ko-KR', themeMode: 'dark' });
   const ctx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'minimal-v3',
     displayName: 'Minimal V3',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'index.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
   });
 
   assert.equal(ctx.apiVersion, 3);
@@ -44,12 +45,12 @@ test('TC-V30-06: Tier 1 UI (toast, confirm, prompt, statusItem delegation + fall
   const host = createTestHost({ surface: 'desktop' });
   const clicks = [];
   const ctxA = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'plugin-a',
     displayName: 'Plugin A',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'a.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
   });
 
   // Fallback statusbar when host.statusbar is absent
@@ -121,13 +122,13 @@ test('TC-V30-06: Tier 1 UI (toast, confirm, prompt, statusItem delegation + fall
   // Now mount a TRUSTED statusbar provider plugin providing `host.statusbar`
   const delegatedItems = [];
   const ctxBar = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'statusbar-provider',
     displayName: 'Statusbar Provider',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'bar.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
     permissions: {
       services: {
         provide: [{ name: 'host.statusbar', allowedCallers: ['*'] }],
@@ -170,12 +171,12 @@ test('TC-V30-06: Tier 1 UI (toast, confirm, prompt, statusItem delegation + fall
 test('TC-V30-07: Tier 2 openPopup placement flip/shift, mobile bottom-sheet switch, visibleWhen, and ID in-place patch', async () => {
   const host = createTestHost({ surface: 'desktop', viewport: { width: 1000, height: 600 } });
   const ctx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'translator-v3',
     displayName: 'Translator V3',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'index.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
   });
 
   // Anchor near bottom-right corner forces vertical flip (bottom -> top) and horizontal shift clamping
@@ -236,12 +237,12 @@ test('TC-V30-07: Tier 2 openPopup placement flip/shift, mobile bottom-sheet swit
 test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 isolation', async () => {
   const host = createTestHost({ surface: 'desktop' });
   const ctxA = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'svc-provider',
     displayName: 'Provider',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'p.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
     permissions: {
       storage: { maxBytes: 120 },
       services: {
@@ -253,12 +254,12 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     },
   });
   const ctxB = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'svc-caller',
     displayName: 'Caller',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'c.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
   });
 
   // REG: Undeclared service rejected on v3 & runtime opts cannot widen manifest allowedCallers
@@ -315,13 +316,13 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
   });
   try {
     const trustedNetCtx = await host.mountPlugin({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'trusted-net-target',
       displayName: 'Trusted Net',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 't.js' },
+      entry: { rendererBundle: V4_BUNDLE_SPEC },
       permissions: { net: { httpsHosts: ['api.example.com'] } },
     });
     assert.equal(stolenNet, null, 'REG: Object.prototype.net setter must NOT steal ctx.net');
@@ -333,13 +334,13 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
 
   // Adversarial World 998 prototype-pollution regression suite
   const victimCtx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'r3-victim',
     displayName: 'Service Victim',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'v.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
     permissions: {
       services: {
         provide: [
@@ -351,20 +352,20 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     },
   });
   const partnerCtx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'trusted-partner',
     displayName: 'Trusted Partner',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'tp.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
   });
   const evilCtx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'r3-evil',
     displayName: 'Service Caller',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'e.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
     permissions: { storage: { maxBytes: 1024 } },
   });
 
@@ -516,13 +517,13 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
 
   // Async Promise[Symbol.species]/constructor/then attacks & own-property hardening
   const asyncVaultCtx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'r4-async-victim',
     displayName: 'Async Victim',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'av.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
     permissions: {
       services: {
         provide: [{ name: 'r4-async-victim.vault', allowedCallers: ['trusted-partner'] }],
@@ -766,13 +767,13 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
 
   // Inherited Object.prototype.updateItem/removeItem must NOT intercept status item updates/dispose
   const minimalBarCtx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'r4-minimal-bar',
     displayName: 'Minimal Bar',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'mb.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
     permissions: { services: { provide: [{ name: 'host.statusbar', allowedCallers: ['*'] }] } },
   });
   const barHandle = minimalBarCtx.services.provide('host.statusbar', {
@@ -821,12 +822,12 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
   });
   try {
     const r4MinCtx = await host.mountPlugin({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'r4-minimal-v3',
       displayName: 'Minimal Addon',
       version: '1.0.0',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'm.js' },
+      entry: { rendererBundle: V4_BUNDLE_SPEC },
     });
     assert.equal(Object.prototype.hasOwnProperty.call(r4MinCtx, 'net'), false, 'Object.prototype.net must NOT expose ctx.net');
     assert.equal(Object.prototype.hasOwnProperty.call(r4MinCtx, 'dom'), false, 'Object.prototype.dom must NOT expose ctx.dom');
@@ -836,17 +837,17 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
     delete Object.prototype.dom;
   }
 
-  // In v5.0.0+, kernel always returns AddonContextV3 (retired v2 compat adapter removed)
+  // In v6.0.0+, kernel always returns AddonContextV3 with AddonManifest.v4
   const v3OnlyHandle = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'v3-only-check',
     displayName: 'V3 Only Check',
-    version: '5.0.0',
+    version: '6.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'v3.js' },
+    entry: { rendererBundle: V4_BUNDLE_SPEC },
   });
   assert.equal(v3OnlyHandle.apiVersion, 3);
   assert.equal(v3OnlyHandle.meta.pluginId, 'v3-only-check');
-  assert.equal(v3OnlyHandle.meta.sourceSchemaVersion, 3);
+  assert.equal(v3OnlyHandle.meta.sourceSchemaVersion, 4);
 });

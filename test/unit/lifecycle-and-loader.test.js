@@ -14,7 +14,8 @@ const {
 } = require('../../src/adapters/electron/host-loader-builder');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
-const { snapshotPluginBundleInMemory, sha256Hex } = require('../../src/runtime/main/trust-verifier');
+const { snapshotPluginBundleInMemory, snapshotRendererBundleInMemory } = require('../../src/runtime/main/trust-verifier');
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
 const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
 const PRELOAD_BRIDGE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'preload', 'preload-bridge.cjs');
@@ -269,12 +270,12 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'b.json',
         manifest: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'plugin-b',
           displayName: 'B',
           version: '1.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'index.js', mainHookScript: null },
+          entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: null },
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: 50,
         },
@@ -282,12 +283,12 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'a.json',
         manifest: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'plugin-a',
           displayName: 'A',
           version: '1.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'index.js', mainHookScript: null },
+          entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: null },
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: 10,
         },
@@ -295,12 +296,12 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'disabled.json',
         manifest: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'plugin-disabled',
           displayName: 'Disabled',
           version: '1.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'index.js', mainHookScript: null },
+          entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: null },
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: 5,
         },
@@ -309,12 +310,12 @@ test('TC-006: planAddonExecution sorts by loadOrder, skips disabled plugins, and
       {
         source: 'a-duplicate.json',
         manifest: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'plugin-a',
           displayName: 'A Dup',
           version: '1.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'index.js', mainHookScript: null },
+          entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: null },
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: 10,
         },
@@ -359,17 +360,17 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.mkdirSync(pluginsRoot, { recursive: true });
 
     // Malicious traversal pluginId -> rejected by manifest validator
-    fs.mkdirSync(path.join(dir, 'outside'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'outside', 'evil.js'), 'window.__EVIL_RAN__ = true;\n', 'utf8');
+    fs.mkdirSync(path.join(dir, 'outside', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'outside', 'src', 'index.js'), 'module.exports = function() { window.__EVIL_RAN__ = true; };\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, '00-evil.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: '../../outside',
         displayName: 'Evil',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'evil.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         isolation: { noTranslate: true, i18nSelfManaged: true },
         loadOrder: 1,
       }),
@@ -378,39 +379,41 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
 
     // Plugin 1 (loadOrder 10)
     const p1Dir = path.join(pluginsRoot, 'plugin-first');
-    fs.mkdirSync(p1Dir, { recursive: true });
+    fs.mkdirSync(path.join(p1Dir, 'src'), { recursive: true });
     fs.writeFileSync(
-      path.join(p1Dir, 'entry.js'),
+      path.join(p1Dir, 'src', 'index.js'),
       `
-      window.__ORDER__ = window.__ORDER__ || [];
-      window.__ORDER__.push('first');
-      const el = addonHost.dom.mountSlot('plugin-first.bar');
-      el.textContent = 'FIRST';
-      addonHost.ui.injectStyle('theme', '.p1{color:green}');
-      window.__STYLE_REMOVED__ = addonHost.ui.removeStyle('theme');
-      window.__SLOT_UNMOUNTED__ = addonHost.dom.unmountSlot('plugin-first.bar');
-      const el2 = addonHost.dom.mountSlot('plugin-first.bar');
-      el2.textContent = 'FIRST_REMOUNTED';
-      addonHost.ui.injectStyle('theme', '.p1{color:blue}');
-      addonHost.lifecycle.onDispose(() => { window.__FIRST_DISPOSED__ = true; });
-      try {
-        addonHost.dom.mountSlot('undeclared.slot');
-        window.__UNDECLARED_ALLOWED__ = true;
-      } catch (e) {
-        window.__UNDECLARED_ERR__ = e.message;
-      }
+      module.exports = function activate(addonHost) {
+        window.__ORDER__ = window.__ORDER__ || [];
+        window.__ORDER__.push('first');
+        const el = addonHost.dom.mountSlot('plugin-first.bar');
+        el.textContent = 'FIRST';
+        addonHost.ui.injectStyle('theme', '.p1{color:green}');
+        window.__STYLE_REMOVED__ = addonHost.ui.removeStyle('theme');
+        window.__SLOT_UNMOUNTED__ = addonHost.dom.unmountSlot('plugin-first.bar');
+        const el2 = addonHost.dom.mountSlot('plugin-first.bar');
+        el2.textContent = 'FIRST_REMOUNTED';
+        addonHost.ui.injectStyle('theme', '.p1{color:blue}');
+        addonHost.lifecycle.onDispose(() => { window.__FIRST_DISPOSED__ = true; });
+        try {
+          addonHost.dom.mountSlot('undeclared.slot');
+          window.__UNDECLARED_ALLOWED__ = true;
+        } catch (e) {
+          window.__UNDECLARED_ERR__ = e.message;
+        }
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, 'plugin-first.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'plugin-first',
         displayName: 'First',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js', mainHookScript: null },
+        entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: null },
         permissions: { dom: { anchors: ['status-bar'] } },
         uiSlots: [{ slot: 'status-bar', slotId: 'plugin-first.bar', anchor: 'status-bar', exclusive: true }],
         isolation: { noTranslate: true, i18nSelfManaged: true, storageNamespace: 'plugin-first' },
@@ -421,26 +424,28 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
 
     // Plugin 2 (loadOrder 20): mounts partial slot + style then throws -> must clean up immediately & never re-run
     const p2Dir = path.join(pluginsRoot, 'plugin-boom');
-    fs.mkdirSync(p2Dir, { recursive: true });
+    fs.mkdirSync(path.join(p2Dir, 'src'), { recursive: true });
     fs.writeFileSync(
-      path.join(p2Dir, 'entry.js'),
+      path.join(p2Dir, 'src', 'index.js'),
       `
-      window.__BOOM_RUN_COUNT__ = (window.__BOOM_RUN_COUNT__ || 0) + 1;
-      addonHost.ui.mountCanvas('plugin-boom.partial', { fallbackToBody: true });
-      addonHost.ui.injectStyle('partial-css', '.boom{display:none}');
-      throw new Error('BOOM_PEER');
+      module.exports = function activate(addonHost) {
+        window.__BOOM_RUN_COUNT__ = (window.__BOOM_RUN_COUNT__ || 0) + 1;
+        addonHost.ui.mountCanvas('plugin-boom.partial', { fallbackToBody: true });
+        addonHost.ui.injectStyle('partial-css', '.boom{display:none}');
+        throw new Error('BOOM_PEER');
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, 'plugin-boom.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'plugin-boom',
         displayName: 'Boom',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js', mainHookScript: null },
+        entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: null },
         uiSlots: [{ slot: 'overlay', slotId: 'plugin-boom.partial' }],
         isolation: { noTranslate: true, i18nSelfManaged: true, storageNamespace: 'plugin-boom' },
         loadOrder: 20,
@@ -450,24 +455,26 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
 
     // Plugin 3 (loadOrder 30): trusted with SHA-256 pinned mainHook + renderer
     const p3Dir = path.join(pluginsRoot, 'plugin-second');
-    fs.mkdirSync(p3Dir, { recursive: true });
-    const p3Renderer = path.join(p3Dir, 'entry.js');
+    fs.mkdirSync(path.join(p3Dir, 'src'), { recursive: true });
+    const p3Renderer = path.join(p3Dir, 'src', 'index.js');
     fs.writeFileSync(
       p3Renderer,
       `
-      window.__ORDER__ = window.__ORDER__ || [];
-      window.__ORDER__.push('second');
-      const s2 = addonHost.dom.mountSlot('plugin-second.overlay', { fallbackToBody: true });
-      s2.textContent = 'SECOND';
-      addonHost.ui.injectStyle('overlay-css', '.p2{color:red}');
-      window.__SECOND_HANDLE__ = addonHost;
-      addonHost.lifecycle.onDispose(() => { window.__SECOND_DISPOSED__ = true; });
-      try {
-        addonHost.dom.unmountSlot('plugin-first.bar');
-        window.__CROSS_UNMOUNT_ALLOWED__ = true;
-      } catch (e) {
-        window.__CROSS_UNMOUNT_ERR__ = e.message;
-      }
+      module.exports = function activate(addonHost) {
+        window.__ORDER__ = window.__ORDER__ || [];
+        window.__ORDER__.push('second');
+        const s2 = addonHost.dom.mountSlot('plugin-second.overlay', { fallbackToBody: true });
+        s2.textContent = 'SECOND';
+        addonHost.ui.injectStyle('overlay-css', '.p2{color:red}');
+        window.__SECOND_HANDLE__ = addonHost;
+        addonHost.lifecycle.onDispose(() => { window.__SECOND_DISPOSED__ = true; });
+        try {
+          addonHost.dom.unmountSlot('plugin-first.bar');
+          window.__CROSS_UNMOUNT_ALLOWED__ = true;
+        } catch (e) {
+          window.__CROSS_UNMOUNT_ERR__ = e.message;
+        }
+      };
       `,
       'utf8'
     );
@@ -491,13 +498,13 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.writeFileSync(
       path.join(addonsDir, 'plugin-second.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'plugin-second',
         displayName: 'Second',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['mainHook', 'renderer'],
-        entry: { rendererScript: 'entry.js', mainHookScript: 'hook.cjs' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: 'hook.cjs' },
         permissions: { dom: { anchors: ['overlay'] } },
         uiSlots: [{ slot: 'overlay', slotId: 'plugin-second.overlay', shadow: false }],
         isolation: { noTranslate: true, i18nSelfManaged: true, storageNamespace: 'plugin-second' },
@@ -507,15 +514,17 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     );
 
     const p3Bundle = snapshotPluginBundleInMemory(p3Dir);
+    const p3RendererSnap = snapshotRendererBundleInMemory(p3Dir, V4_BUNDLE_SPEC, { mainHookScript: 'hook.cjs' });
     fs.writeFileSync(
       trustPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'plugin-second': {
             pluginId: 'plugin-second',
             version: '1.0.0',
-            rendererSha256: sha256Hex(fs.readFileSync(p3Renderer)),
+            rendererMode: 'bundle',
+            rendererBundleSha256: p3RendererSnap.bundleSha256,
             mainHookBundleSha256: p3Bundle.bundleSha256,
             approvedAt: new Date().toISOString(),
           },
@@ -621,21 +630,21 @@ test('TC-015 (TOCTOU Navigation Guard): mid-loop redirect to disallowed origin a
     const addonsDir = path.join(dir, 'addons.d');
     const configPath = path.join(dir, 'config.json');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'p-one'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'p-two'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'p-one', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'p-two', 'src'), { recursive: true });
 
-    fs.writeFileSync(path.join(pluginsRoot, 'p-one', 'entry.js'), 'window.__P1_RAN__ = true;\n', 'utf8');
-    fs.writeFileSync(path.join(pluginsRoot, 'p-two', 'entry.js'), 'window.__P2_RAN__ = true;\n', 'utf8');
+    fs.writeFileSync(path.join(pluginsRoot, 'p-one', 'src', 'index.js'), 'module.exports = function() { window.__P1_RAN__ = true; };\n', 'utf8');
+    fs.writeFileSync(path.join(pluginsRoot, 'p-two', 'src', 'index.js'), 'module.exports = function() { window.__P2_RAN__ = true; };\n', 'utf8');
     for (const [id, order] of [['p-one', 10], ['p-two', 20]]) {
       fs.writeFileSync(
         path.join(addonsDir, `${id}.json`),
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: id,
           displayName: id,
           version: '1.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'entry.js' },
+          entry: { rendererBundle: V4_BUNDLE_SPEC },
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: order,
         }),
@@ -692,17 +701,17 @@ test('TC-017 (Custom Protocol & Document Generation Rotation): custom scheme pas
     const addonsDir = path.join(dir, 'addons.d');
     const configPath = path.join(dir, 'config.json');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'custom-p1'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRoot, 'custom-p1', 'entry.js'), 'window.__CUSTOM_RUNS__ = (window.__CUSTOM_RUNS__ || 0) + 1;\n', 'utf8');
+    fs.mkdirSync(path.join(pluginsRoot, 'custom-p1', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRoot, 'custom-p1', 'src', 'index.js'), 'module.exports = function() { window.__CUSTOM_RUNS__ = (window.__CUSTOM_RUNS__ || 0) + 1; };\n', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'custom-p1.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'custom-p1',
         displayName: 'Custom P1',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         isolation: { noTranslate: true, i18nSelfManaged: true },
         loadOrder: 10,
       }),
@@ -842,44 +851,46 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     const configPath = path.join(dir, 'config.json');
     const trustPath = path.join(dir, 'trust-policy.json');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'restricted-ui'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'trusted-transform'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'restricted-ui', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'trusted-transform', 'src'), { recursive: true });
 
-    // 1) Restricted v3 UI addon (default shadow: true -> Option B2 HTMLElement inside ShadowRoot)
+    // 1) Restricted v4 UI addon (default shadow: true -> Option B2 HTMLElement inside ShadowRoot)
     fs.writeFileSync(
-      path.join(pluginsRoot, 'restricted-ui', 'entry.js'),
+      path.join(pluginsRoot, 'restricted-ui', 'src', 'index.js'),
       `
-      const rootEl = addonHost.ui.mountCanvas('restricted-ui.panel', { fallbackToBody: true });
-      rootEl.style.padding = '4px';
-      window.__ROOT_IS_SHADOW_CHILD__ = Boolean(rootEl.getRootNode() && rootEl.getRootNode()._isShadowRoot);
-      window.__ROOT_TAG__ = rootEl.tagName;
-      const st = addonHost.ui.injectStyle('base', 'body { margin: 0 } .btn, #id { color: red } @media (min-width: 1px) { .m { display: flex } }', { slotId: 'restricted-ui.panel' });
-      window.__SCOPED_CSS__ = st.textContent;
-      window.__SCOPED_ATTR__ = st.getAttribute('data-addon-host-style-scope');
-      window.__STYLE_IN_SHADOW__ = Boolean(st.parentNode && st.parentNode._isShadowRoot);
-      const errs = {};
-      for (const [k, fn] of [
-        ['import', () => addonHost.ui.injectStyle('bad1', '@import url("https://evil.example/x.css");')],
-        ['jsUrl', () => addonHost.ui.injectStyle('bad2', '.a{background:url(javascript:alert(1))}')],
-        ['expr', () => addonHost.ui.injectStyle('bad3', '.a{width:expression(alert(1))}')],
-        ['globalDenied', () => addonHost.ui.injectStyle('bad4', 'body{display:none}', { scope: 'global' })],
-      ]) {
-        try { fn(); errs[k] = 'ALLOWED'; } catch (e) { errs[k] = e.message; }
-      }
-      window.__CSS_ERRORS__ = errs;
+      module.exports = function activate(addonHost) {
+        const rootEl = addonHost.ui.mountCanvas('restricted-ui.panel', { fallbackToBody: true });
+        rootEl.style.padding = '4px';
+        window.__ROOT_IS_SHADOW_CHILD__ = Boolean(rootEl.getRootNode() && rootEl.getRootNode()._isShadowRoot);
+        window.__ROOT_TAG__ = rootEl.tagName;
+        const st = addonHost.ui.injectStyle('base', 'body { margin: 0 } .btn, #id { color: red } @media (min-width: 1px) { .m { display: flex } }', { slotId: 'restricted-ui.panel' });
+        window.__SCOPED_CSS__ = st.textContent;
+        window.__SCOPED_ATTR__ = st.getAttribute('data-addon-host-style-scope');
+        window.__STYLE_IN_SHADOW__ = Boolean(st.parentNode && st.parentNode._isShadowRoot);
+        const errs = {};
+        for (const [k, fn] of [
+          ['import', () => addonHost.ui.injectStyle('bad1', '@import url("https://evil.example/x.css");')],
+          ['jsUrl', () => addonHost.ui.injectStyle('bad2', '.a{background:url(javascript:alert(1))}')],
+          ['expr', () => addonHost.ui.injectStyle('bad3', '.a{width:expression(alert(1))}')],
+          ['globalDenied', () => addonHost.ui.injectStyle('bad4', 'body{display:none}', { scope: 'global' })],
+        ]) {
+          try { fn(); errs[k] = 'ALLOWED'; } catch (e) { errs[k] = e.message; }
+        }
+        window.__CSS_ERRORS__ = errs;
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, 'restricted-ui.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'restricted-ui',
         displayName: 'Restricted UI',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [{ slot: 'overlay', slotId: 'restricted-ui.panel' }],
         isolation: { noTranslate: true, i18nSelfManaged: true },
         loadOrder: 10,
@@ -888,32 +899,35 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     );
 
     // 2) Trusted document-transform addon (approved via SHA-256 in trust-policy.json)
-    const transformScript = path.join(pluginsRoot, 'trusted-transform', 'entry.js');
+    const transformDir = path.join(pluginsRoot, 'trusted-transform');
+    const transformScript = path.join(transformDir, 'src', 'index.js');
     fs.writeFileSync(
       transformScript,
       `
-      const st = addonHost.ui.injectStyle('overlay', '.cursor-edit { display: block }');
-      window.__GLOBAL_CSS__ = st.textContent;
-      window.__GLOBAL_SCOPE__ = st.getAttribute('data-addon-host-style-scope');
-      try {
-        addonHost.ui.injectStyle('bad-global', '@import url("x.css");');
-        window.__GLOBAL_IMPORT_ERR__ = 'ALLOWED';
-      } catch (e) {
-        window.__GLOBAL_IMPORT_ERR__ = e.message;
-      }
+      module.exports = function activate(addonHost) {
+        const st = addonHost.ui.injectStyle('overlay', '.cursor-edit { display: block }');
+        window.__GLOBAL_CSS__ = st.textContent;
+        window.__GLOBAL_SCOPE__ = st.getAttribute('data-addon-host-style-scope');
+        try {
+          addonHost.ui.injectStyle('bad-global', '@import url("x.css");');
+          window.__GLOBAL_IMPORT_ERR__ = 'ALLOWED';
+        } catch (e) {
+          window.__GLOBAL_IMPORT_ERR__ = e.message;
+        }
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, 'trusted-transform.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'trusted-transform',
         displayName: 'Trusted Transform',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [{ slot: 'document-transform', slotId: 'trusted-transform.doc', scope: 'native-host-only' }],
         isolation: { noTranslate: false, i18nSelfManaged: true, respectsNoTranslate: true },
         loadOrder: 20,
@@ -921,15 +935,17 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
       'utf8'
     );
 
+    const transformSnap = snapshotRendererBundleInMemory(transformDir, V4_BUNDLE_SPEC);
     fs.writeFileSync(
       trustPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'trusted-transform': {
             pluginId: 'trusted-transform',
             version: '1.0.0',
-            rendererSha256: sha256Hex(fs.readFileSync(transformScript)),
+            rendererMode: 'bundle',
+            rendererBundleSha256: transformSnap.bundleSha256,
             approvedAt: new Date().toISOString(),
           },
         },
@@ -988,7 +1004,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     const trustPath = path.join(dir, 'trust-policy.json');
     fs.mkdirSync(addonsDir, { recursive: true });
     for (const id of ['async-reject-hook', 'async-timeout-hook', 'async-fail-renderer', 'healthy-peer']) {
-      fs.mkdirSync(path.join(pluginsRoot, id), { recursive: true });
+      fs.mkdirSync(path.join(pluginsRoot, id, 'src'), { recursive: true });
     }
 
     fs.writeFileSync(
@@ -1015,30 +1031,34 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
       'utf8'
     );
     fs.writeFileSync(
-      path.join(pluginsRoot, 'async-fail-renderer', 'entry.js'),
+      path.join(pluginsRoot, 'async-fail-renderer', 'src', 'index.js'),
       `
-      addonHost.ui.mountCanvas('async-fail-renderer.slot', { fallbackToBody: true });
-      return Promise.reject(new Error('ASYNC_RENDERER_BOOM'));
+      module.exports = function activate(addonHost) {
+        addonHost.ui.mountCanvas('async-fail-renderer.slot', { fallbackToBody: true });
+        return Promise.reject(new Error('ASYNC_RENDERER_BOOM'));
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
-      path.join(pluginsRoot, 'healthy-peer', 'entry.js'),
+      path.join(pluginsRoot, 'healthy-peer', 'src', 'index.js'),
       `
-      const el = addonHost.ui.mountCanvas('healthy-peer.slot', { fallbackToBody: true });
-      el.textContent = 'HEALTHY_OK';
-      addonHost.lifecycle.runSafe(async () => { throw new Error('CONTAINED_ASYNC_ERROR'); });
-      addonHost.lifecycle.addManagedListener(window.__FAKE_TARGET__, 'ping', async () => {
-        window.__PING_COUNT__ = (window.__PING_COUNT__ || 0) + 1;
-        throw new Error('CONTAINED_LISTENER_ERROR');
-      });
+      module.exports = function activate(addonHost) {
+        const el = addonHost.ui.mountCanvas('healthy-peer.slot', { fallbackToBody: true });
+        el.textContent = 'HEALTHY_OK';
+        addonHost.lifecycle.runSafe(async () => { throw new Error('CONTAINED_ASYNC_ERROR'); });
+        addonHost.lifecycle.addManagedListener(window.__FAKE_TARGET__, 'ping', async () => {
+          window.__PING_COUNT__ = (window.__PING_COUNT__ || 0) + 1;
+          throw new Error('CONTAINED_LISTENER_ERROR');
+        });
+      };
       `,
       'utf8'
     );
 
     const manifests = [
       {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'async-reject-hook',
         displayName: 'Reject Hook',
         version: '1.0.0',
@@ -1049,7 +1069,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
         loadOrder: 10,
       },
       {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'async-timeout-hook',
         displayName: 'Timeout Hook',
         version: '1.0.0',
@@ -1060,23 +1080,23 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
         loadOrder: 20,
       },
       {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'async-fail-renderer',
         displayName: 'Fail Renderer',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [{ slot: 'overlay', slotId: 'async-fail-renderer.slot', shadow: false }],
         isolation: { noTranslate: true, i18nSelfManaged: true },
         loadOrder: 30,
       },
       {
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'healthy-peer',
         displayName: 'Healthy Peer',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [{ slot: 'status-bar', slotId: 'healthy-peer.slot', shadow: false }],
         isolation: { noTranslate: true, i18nSelfManaged: true },
         loadOrder: 40,
@@ -1089,7 +1109,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     fs.writeFileSync(
       trustPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'async-reject-hook': {
             pluginId: 'async-reject-hook',
@@ -1189,87 +1209,95 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
     const trustPath = path.join(dir, 'trust-policy.json');
     fs.mkdirSync(addonsDir, { recursive: true });
     for (const id of ['css-attacker', 'async-victim-after-poison', 'hanging-addon', 'after-hang-peer', 'slow-dispose-hook']) {
-      fs.mkdirSync(path.join(pluginsRoot, id), { recursive: true });
+      fs.mkdirSync(path.join(pluginsRoot, id, 'src'), { recursive: true });
     }
 
     fs.writeFileSync(
-      path.join(pluginsRoot, 'css-attacker', 'entry.js'),
+      path.join(pluginsRoot, 'css-attacker', 'src', 'index.js'),
       `
-      const blocked = {};
-      const payloads = [
-        ['ownerSibling', '[data-addon-host-owner="css-attacker"] ~ * { color: red }'],
-        ['bodySibling', 'body ~ * { color: red }'],
-        ['hexImport', '@\\\\69mport url("https://evil.example/x.css");'],
-        ['hexJsUrl', '.a { background: url(j\\\\61vascript:alert(1)); }'],
-        ['atScope', '@scope (body) { div { color: red } }'],
-        ['atProperty', '@property --x { syntax: "*"; inherits: false; }'],
-        ['atStarting', '@starting-style { body { opacity: 0 } }'],
-        ['atFontFace', '@font-face { font-family: evil; }'],
-        ['badStringBody', '.a { content: "\\n} body { color: red } }'],
-        ['unclosedString', '.a { content: "unterminated }'],
-        ['unbalancedBrace', '.a { color: red'],
-        ['strayBrace', '} body { color: red }'],
-        ['nestingAmpSibling', '[data-addon-host-owner="css-attacker"] { & ~ * { color: red } }'],
-        ['nestingBodyHas', '[data-addon-host-owner="css-attacker"] { body:has(&) { color: red } }'],
-      ];
-      for (const [k, css] of payloads) {
-        try { addonHost.ui.injectStyle('b_' + k, css); blocked[k] = 'ALLOWED'; } catch (e) { blocked[k] = e.message; }
-      }
-      window.__TC024_CSS_BLOCKED__ = blocked;
-      // Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
-      Promise.prototype.then = null;
-      Promise.prototype.catch = function() { throw new Error('HIJACKED_PROMISE_CATCH'); };
-      Promise.prototype.finally = function() { throw new Error('HIJACKED_PROMISE_FINALLY'); };
-      Promise.prototype.constructor = function PoisonCtor() { throw new Error('POISON_PROMISE_CTOR'); };
-      Promise.resolve = function() { throw new Error('HIJACKED_PROMISE_RESOLVE'); };
-      Promise.reject = function() { throw new Error('HIJACKED_PROMISE_REJECT'); };
-      Object.defineProperty(Promise, Symbol.species, {
-        configurable: true,
-        get() { throw new Error('POISON_PROMISE_SPECIES'); },
-      });
+      module.exports = function activate(addonHost) {
+        const blocked = {};
+        const payloads = [
+          ['ownerSibling', '[data-addon-host-owner="css-attacker"] ~ * { color: red }'],
+          ['bodySibling', 'body ~ * { color: red }'],
+          ['hexImport', '@\\\\69mport url("https://evil.example/x.css");'],
+          ['hexJsUrl', '.a { background: url(j\\\\61vascript:alert(1)); }'],
+          ['atScope', '@scope (body) { div { color: red } }'],
+          ['atProperty', '@property --x { syntax: "*"; inherits: false; }'],
+          ['atStarting', '@starting-style { body { opacity: 0 } }'],
+          ['atFontFace', '@font-face { font-family: evil; }'],
+          ['badStringBody', '.a { content: "\\n} body { color: red } }'],
+          ['unclosedString', '.a { content: "unterminated }'],
+          ['unbalancedBrace', '.a { color: red'],
+          ['strayBrace', '} body { color: red }'],
+          ['nestingAmpSibling', '[data-addon-host-owner="css-attacker"] { & ~ * { color: red } }'],
+          ['nestingBodyHas', '[data-addon-host-owner="css-attacker"] { body:has(&) { color: red } }'],
+        ];
+        for (const [k, css] of payloads) {
+          try { addonHost.ui.injectStyle('b_' + k, css); blocked[k] = 'ALLOWED'; } catch (e) { blocked[k] = e.message; }
+        }
+        window.__TC024_CSS_BLOCKED__ = blocked;
+        // Pollute World 998 Promise.prototype, constructor, Promise.resolve/reject, and Symbol.species
+        Promise.prototype.then = null;
+        Promise.prototype.catch = function() { throw new Error('HIJACKED_PROMISE_CATCH'); };
+        Promise.prototype.finally = function() { throw new Error('HIJACKED_PROMISE_FINALLY'); };
+        Promise.prototype.constructor = function PoisonCtor() { throw new Error('POISON_PROMISE_CTOR'); };
+        Promise.resolve = function() { throw new Error('HIJACKED_PROMISE_RESOLVE'); };
+        Promise.reject = function() { throw new Error('HIJACKED_PROMISE_REJECT'); };
+        Object.defineProperty(Promise, Symbol.species, {
+          configurable: true,
+          get() { throw new Error('POISON_PROMISE_SPECIES'); },
+        });
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
-      path.join(pluginsRoot, 'async-victim-after-poison', 'entry.js'),
+      path.join(pluginsRoot, 'async-victim-after-poison', 'src', 'index.js'),
       `
-      const el = addonHost.ui.mountCanvas('async-victim-after-poison.slot', { fallbackToBody: true });
-      el.textContent = 'LEAKED_PARTIAL_DOM';
-      return new Promise((_, reject) => setTimeout(() => reject(new Error('VICTIM_ASYNC_REJECT_AFTER_POISON')), 10));
+      module.exports = function activate(addonHost) {
+        const el = addonHost.ui.mountCanvas('async-victim-after-poison.slot', { fallbackToBody: true });
+        el.textContent = 'LEAKED_PARTIAL_DOM';
+        return new Promise((_, reject) => setTimeout(() => reject(new Error('VICTIM_ASYNC_REJECT_AFTER_POISON')), 10));
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
-      path.join(pluginsRoot, 'hanging-addon', 'entry.js'),
+      path.join(pluginsRoot, 'hanging-addon', 'src', 'index.js'),
       `
-      addonHost.ui.mountCanvas('hanging-addon.slot', { fallbackToBody: true });
-      return new Promise(() => {});
+      module.exports = function activate(addonHost) {
+        addonHost.ui.mountCanvas('hanging-addon.slot', { fallbackToBody: true });
+        return new Promise(() => {});
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
-      path.join(pluginsRoot, 'after-hang-peer', 'entry.js'),
+      path.join(pluginsRoot, 'after-hang-peer', 'src', 'index.js'),
       `
-      const el = addonHost.ui.mountCanvas('after-hang-peer.slot', { fallbackToBody: true });
-      el.textContent = 'SURVIVED_HANG';
-      addonHost.lifecycle.runSafe(() => new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_RUNSAFE_ERR')), 5)));
-      addonHost.lifecycle.addManagedListener(window.__POISON_TARGET__, 'boom', () =>
-        new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_LISTENER_ERR')), 5))
-      );
-      addonHost.ui.registerCommand('async-boom', {
-        label: 'Async Boom',
-        run() {
-          return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_ACTION_ERR')), 5));
-        },
-      });
-      addonHost.ui.registerSettingsPage({
-        id: 'async-tab',
-        title: 'Async Tab',
-        render() {
-          return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_TAB_ERR')), 5));
-        },
-      });
-      window.__AFTER_HANG_RAN__ = true;
+      module.exports = function activate(addonHost) {
+        const el = addonHost.ui.mountCanvas('after-hang-peer.slot', { fallbackToBody: true });
+        el.textContent = 'SURVIVED_HANG';
+        addonHost.lifecycle.runSafe(() => new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_RUNSAFE_ERR')), 5)));
+        addonHost.lifecycle.addManagedListener(window.__POISON_TARGET__, 'boom', () =>
+          new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_LISTENER_ERR')), 5))
+        );
+        addonHost.ui.registerCommand('async-boom', {
+          label: 'Async Boom',
+          run() {
+            return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_ACTION_ERR')), 5));
+          },
+        });
+        addonHost.ui.registerSettingsPage({
+          id: 'async-tab',
+          title: 'Async Tab',
+          render() {
+            return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_TAB_ERR')), 5));
+          },
+        });
+        window.__AFTER_HANG_RAN__ = true;
+      };
       `,
       'utf8'
     );
@@ -1286,11 +1314,11 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
     );
 
     const manifests = [
-      { schemaVersion: 3, pluginId: 'css-attacker', displayName: 'CSS', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 10 },
-      { schemaVersion: 3, pluginId: 'async-victim-after-poison', displayName: 'Victim', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'async-victim-after-poison.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 15 },
-      { schemaVersion: 3, pluginId: 'hanging-addon', displayName: 'Hang', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'overlay', slotId: 'hanging-addon.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 20 },
-      { schemaVersion: 3, pluginId: 'after-hang-peer', displayName: 'Peer', version: '1.0.0', capabilities: ['renderer'], entry: { rendererScript: 'entry.js' }, uiSlots: [{ slot: 'status-bar', slotId: 'after-hang-peer.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 30 },
-      { schemaVersion: 3, pluginId: 'slow-dispose-hook', displayName: 'Slow', version: '1.0.0', trustLevel: 'trusted', capabilities: ['mainHook'], entry: { mainHookScript: 'hook.cjs' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 40 },
+      { schemaVersion: 4, pluginId: 'css-attacker', displayName: 'CSS', version: '1.0.0', capabilities: ['renderer'], entry: { rendererBundle: V4_BUNDLE_SPEC }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 10 },
+      { schemaVersion: 4, pluginId: 'async-victim-after-poison', displayName: 'Victim', version: '1.0.0', capabilities: ['renderer'], entry: { rendererBundle: V4_BUNDLE_SPEC }, uiSlots: [{ slot: 'overlay', slotId: 'async-victim-after-poison.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 15 },
+      { schemaVersion: 4, pluginId: 'hanging-addon', displayName: 'Hang', version: '1.0.0', capabilities: ['renderer'], entry: { rendererBundle: V4_BUNDLE_SPEC }, uiSlots: [{ slot: 'overlay', slotId: 'hanging-addon.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 20 },
+      { schemaVersion: 4, pluginId: 'after-hang-peer', displayName: 'Peer', version: '1.0.0', capabilities: ['renderer'], entry: { rendererBundle: V4_BUNDLE_SPEC }, uiSlots: [{ slot: 'status-bar', slotId: 'after-hang-peer.slot', shadow: false }], isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 30 },
+      { schemaVersion: 4, pluginId: 'slow-dispose-hook', displayName: 'Slow', version: '1.0.0', trustLevel: 'trusted', capabilities: ['mainHook'], entry: { mainHookScript: 'hook.cjs' }, isolation: { noTranslate: true, i18nSelfManaged: true }, loadOrder: 40 },
     ];
     for (const m of manifests) {
       fs.writeFileSync(path.join(addonsDir, `${m.pluginId}.json`), JSON.stringify(m), 'utf8');
@@ -1298,7 +1326,7 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
     fs.writeFileSync(
       trustPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'slow-dispose-hook': {
             pluginId: 'slow-dispose-hook',
@@ -1426,32 +1454,34 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     const addonsDir = path.join(dir, 'addons.d');
     const configPath = path.join(dir, 'config.json');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'ko-contributor'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'surface-bar'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'ko-contributor', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'surface-bar', 'src'), { recursive: true });
 
     fs.writeFileSync(
-      path.join(pluginsRoot, 'ko-contributor', 'entry.js'),
+      path.join(pluginsRoot, 'ko-contributor', 'src', 'index.js'),
       `
-      window.__MISSING_ANCHOR__ = addonHost.ui.mountCanvas('ko-contributor.overview');
-      const autoSlot = addonHost.ui.mountCanvas('ko-contributor.automation');
-      autoSlot.textContent = 'KO_AUTO';
-      addonHost.ui.registerCommand('engine-btn', {
-        label: 'Toggle Engine',
-        run(arg) { window.__ACTION_ARG__ = arg; return 'RAN_OK'; },
-      });
-      window.__KO_HANDLE__ = addonHost;
+      module.exports = function activate(addonHost) {
+        window.__MISSING_ANCHOR__ = addonHost.ui.mountCanvas('ko-contributor.overview');
+        const autoSlot = addonHost.ui.mountCanvas('ko-contributor.automation');
+        autoSlot.textContent = 'KO_AUTO';
+        addonHost.ui.registerCommand('engine-btn', {
+          label: 'Toggle Engine',
+          run(arg) { window.__ACTION_ARG__ = arg; return 'RAN_OK'; },
+        });
+        window.__KO_HANDLE__ = addonHost;
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, '01-ko-contributor.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'ko-contributor',
         displayName: 'KO Contributor',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [
           { slot: 'overview-pane', slotId: 'ko-contributor.overview', anchor: 'overview-pane' },
           { slot: 'page-section', slotId: 'ko-contributor.automation', anchor: 'automation-page' },
@@ -1465,24 +1495,26 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     );
 
     fs.writeFileSync(
-      path.join(pluginsRoot, 'surface-bar', 'entry.js'),
+      path.join(pluginsRoot, 'surface-bar', 'src', 'index.js'),
       `
-      const s2 = addonHost.ui.mountCanvas('surface-bar.automation');
-      s2.textContent = 'SB_AUTO';
-      window.__ACTIONS__ = addonHost.ui.listCommands();
-      window.__ACTION_RESULT__ = addonHost.ui.invokeCommand('ko-contributor', 'engine-btn', 'hello');
+      module.exports = function activate(addonHost) {
+        const s2 = addonHost.ui.mountCanvas('surface-bar.automation');
+        s2.textContent = 'SB_AUTO';
+        window.__ACTIONS__ = addonHost.ui.listCommands();
+        window.__ACTION_RESULT__ = addonHost.ui.invokeCommand('ko-contributor', 'engine-btn', 'hello');
+      };
       `,
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, '02-surface-bar.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'surface-bar',
         displayName: 'Surface Bar',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'entry.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [
           { slot: 'status-bar', slotId: 'surface-bar.root', anchor: 'status-bar', exclusive: true },
           { slot: 'page-section', slotId: 'surface-bar.automation', anchor: 'automation-page' },

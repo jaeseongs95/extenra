@@ -29,7 +29,7 @@ function createTmpDir(prefix) {
 
 test('TC-V383-01: detectManifestPermissionExpansion catches isolation, compatibility, and uiSlots vectors', () => {
   const base = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'plug-a',
     version: '1.0.0',
     trustLevel: 'restricted',
@@ -39,7 +39,7 @@ test('TC-V383-01: detectManifestPermissionExpansion catches isolation, compatibi
       excludeHostProfiles: ['other-host'],
       surfaces: ['desktop'],
     },
-    entry: { rendererScript: 'src/index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     isolation: {
       storageNamespace: 'plug-a-ns',
       ipcChannelPrefix: 'plug-a:',
@@ -74,13 +74,13 @@ test('TC-V383-01: detectManifestPermissionExpansion catches isolation, compatibi
     ['compatibility.hostProfiles remove', (m) => { delete m.compatibility.hostProfiles; }],
     ['uiSlots.scope escalate', (m) => { m.uiSlots[0].scope = 'native-host-only'; }],
     ['uiSlots.anchor change', (m) => { m.uiSlots[0].anchor = 'modal-root'; }],
-    ['entry.rendererScript added', (m) => { delete m.entry.rendererScript; }],
+    ['entry.rendererBundle added', (m) => { delete m.entry.rendererBundle; }],
   ];
 
   for (const [label, mutate] of vectors) {
-    if (label === 'entry.rendererScript added') {
+    if (label === 'entry.rendererBundle added') {
       const noRenderer = JSON.parse(JSON.stringify(base));
-      delete noRenderer.entry.rendererScript;
+      delete noRenderer.entry.rendererBundle;
       const res = detectManifestPermissionExpansion(noRenderer, base);
       assert.equal(res.expanded, true, `Expected expansion for ${label}`);
       continue;

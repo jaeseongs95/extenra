@@ -1249,7 +1249,7 @@ test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like direc
     const checkRes = runSdkCli(['check', '--', addonDir]);
     assert.equal(checkRes.ok, true);
     assert.equal(checkRes.command, 'check');
-    assert.match(checkRes.rendererSha256, /^[0-9a-f]{64}$/);
+    assert.match(checkRes.rendererBundleSha256, /^[0-9a-f]{64}$/);
 
     const devRes = runSdkCli(['dev', '--', addonDir]);
     assert.equal(devRes.ok, true);
@@ -1263,12 +1263,17 @@ test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like direc
     const packRes = runSdkCli(['pack', '--', addonDir]);
     assert.equal(packRes.ok, true);
     assert.equal(packRes.command, 'pack');
+    assert.match(packRes.rendererBundleSha256, /^[0-9a-f]{64}$/);
     const sums = fs.readFileSync(path.join(addonDir, 'dist', 'SHA256SUMS.txt'), 'utf8');
+    const actualIndexSha = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.join(addonDir, 'dist', 'src', 'index.js')))
+      .digest('hex');
     const actualManifestSha = crypto
       .createHash('sha256')
       .update(fs.readFileSync(path.join(addonDir, 'dist', 'addon-manifest.json')))
       .digest('hex');
-    assert.ok(sums.includes(`${packRes.rendererSha256}  src/index.js`));
+    assert.ok(sums.includes(`${actualIndexSha}  src/index.js`));
     assert.ok(sums.includes(`${actualManifestSha}  addon-manifest.json`));
 
     // 4. resolveContainedRelativePath error branches
@@ -1299,13 +1304,16 @@ test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like direc
       JSON.stringify({
         schemaVersion: 2,
         pluginId: 'BAD ID!',
-        entry: { rendererScript: 'src/index.js', mainHookScript: 'src/missing-hook.js' },
+        entry: {
+          rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' },
+          mainHookScript: 'hooks/missing-hook.js',
+        },
       }),
       'utf8'
     );
     const badFieldsRes = cmdCheck(invalidFieldsDir);
     assert.equal(badFieldsRes.ok, false);
-    assert.ok(badFieldsRes.errors.some((e) => /schemaVersion: 3/.test(e)));
+    assert.ok(badFieldsRes.errors.some((e) => /schemaVersion: 4/.test(e)));
     assert.ok(badFieldsRes.errors.some((e) => /Invalid pluginId/.test(e)));
     assert.ok(badFieldsRes.errors.some((e) => /Unsafe DOM\/eval sink/.test(e)));
     assert.ok(badFieldsRes.errors.some((e) => /Missing mainHookScript/.test(e)));
@@ -1316,7 +1324,7 @@ test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like direc
     fs.writeFileSync(path.join(fileDistAddon, 'dist'), 'not-a-dir', 'utf8');
     const fileDistRes = cmdBuildOrPack(fileDistAddon, 'pack');
     assert.equal(fileDistRes.ok, false);
-    assert.match(fileDistRes.errors[0], /dist directory must be a non-symlink directory/);
+    assert.match(fileDistRes.errors[0], /Refusing to replace non-directory or symlink dist target/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

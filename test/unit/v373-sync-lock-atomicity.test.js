@@ -315,16 +315,16 @@ test('TC-V373-SWEEP-01: sweepStalePluginTempDirs preserves live-PID/fresh dirs a
     );
 
     const manifestObj = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'busy-plugin',
       displayName: 'Busy Plugin',
       version: '1.1.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
+      entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     };
     const pluginTar = buildDeterministicTarGz([
-      { name: 'repo-main/addon-manifest.v3.json', content: Buffer.from(JSON.stringify(manifestObj, null, 2) + '\n', 'utf8') },
+      { name: 'repo-main/addon-manifest.v4.json', content: Buffer.from(JSON.stringify(manifestObj, null, 2) + '\n', 'utf8') },
       { name: 'repo-main/dist/renderer.js', content: Buffer.from('module.exports = () => {};\n', 'utf8') },
     ]);
     const installRes = await installAddonFromGitHub({

@@ -197,9 +197,9 @@ test('TC-V340-02: ctx.settingsBridge exposes .get(), .onChange(), and .save() sh
   assert.equal(boot.ok, true);
 
   const meta = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
-    sourceSchemaVersion: 3,
+    sourceSchemaVersion: 4,
     pluginId: 'alias-settings-plugin',
     displayName: 'Alias Settings Plugin',
     version: '1.0.0',
@@ -212,19 +212,27 @@ test('TC-V340-02: ctx.settingsBridge exposes .get(), .onChange(), and .save() sh
   assert.equal(staged.ok, true);
 
   let observedEvents = [];
-  await kernel.runStagedPlugin(staged.runNonce, async (ctx) => {
-    assert.equal(typeof ctx.settingsBridge.get, 'function');
-    assert.equal(typeof ctx.settingsBridge.onChange, 'function');
-    assert.equal(typeof ctx.settingsBridge.save, 'function');
-    assert.equal(ctx.settingsBridge.get().data.translateThinking, false);
-    assert.equal(ctx.settingsBridge.getSettings().data.translateThinking, false);
+  await kernel.runStagedModuleBundle(
+    staged.runNonce,
+    (defineJs) => {
+      defineJs('index.js', (module) => {
+        module.exports = async (ctx) => {
+          assert.equal(typeof ctx.settingsBridge.get, 'function');
+          assert.equal(typeof ctx.settingsBridge.onChange, 'function');
+          assert.equal(typeof ctx.settingsBridge.save, 'function');
+          assert.equal(ctx.settingsBridge.get().data.translateThinking, false);
+          assert.equal(ctx.settingsBridge.getSettings().data.translateThinking, false);
 
-    const unsub = ctx.settingsBridge.onChange((snap) => observedEvents.push(snap.data.translateThinking));
-    const saveRes = await ctx.settingsBridge.save({ translateThinking: true, showThinking: true });
-    assert.equal(saveRes.ok, true);
-    assert.equal(saveRes.snapshot.data.translateThinking, true);
-    assert.equal(typeof unsub, 'function');
-  });
+          const unsub = ctx.settingsBridge.onChange((snap) => observedEvents.push(snap.data.translateThinking));
+          const saveRes = await ctx.settingsBridge.save({ translateThinking: true, showThinking: true });
+          assert.equal(saveRes.ok, true);
+          assert.equal(saveRes.snapshot.data.translateThinking, true);
+          assert.equal(typeof unsub, 'function');
+        };
+      });
+    },
+    'index.js'
+  );
 
   kernel.pushPluginSettings(
     'alias-settings-plugin',
@@ -244,9 +252,9 @@ test('TC-V340-03: ctx.storage persists to host file and survives Desktop random-
     const store = createPluginStorageStore({ storageDir: path.join(tmpDir, 'plugin-storage') });
     const pluginId = 'port-rotation-addon';
     const meta = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       apiVersion: 3,
-      sourceSchemaVersion: 3,
+      sourceSchemaVersion: 4,
       pluginId,
       displayName: 'Port Rotation Addon',
       version: '1.0.0',
@@ -274,24 +282,32 @@ test('TC-V340-03: ctx.storage persists to host file and survives Desktop random-
     const initSnap1 = store.readBucket(pluginId, { maxBytes: 16384 }).data;
     const st1 = kernel1.stagePluginHandle(meta, token1, null, initSnap1);
     const changeLog = [];
-    await kernel1.runStagedPlugin(st1.runNonce, async (ctx) => {
-      assert.equal(ctx.storage.getPersistenceMode(), 'host-file');
-      ctx.storage.onDidChange((ev) => changeLog.push(ev.key));
-      assert.equal(await ctx.storage.set('provider', 'local-llm'), true);
-      assert.equal(
-        await ctx.storage.setMany({
-          translateThinking: true,
-          showThinking: true,
-          nested: { model: 'gemma3:4b' },
-        }),
-        true
-      );
-      assert.deepEqual((await ctx.storage.keys()).sort(), ['nested', 'provider', 'showThinking', 'translateThinking']);
-      const all = await ctx.storage.getAll();
-      assert.equal(all.provider, 'local-llm');
-      assert.equal(all.translateThinking, true);
-      assert.equal(all.nested.model, 'gemma3:4b');
-    });
+    await kernel1.runStagedModuleBundle(
+      st1.runNonce,
+      (defineJs) => {
+        defineJs('index.js', (module) => {
+          module.exports = async (ctx) => {
+            assert.equal(ctx.storage.getPersistenceMode(), 'host-file');
+            ctx.storage.onDidChange((ev) => changeLog.push(ev.key));
+            assert.equal(await ctx.storage.set('provider', 'local-llm'), true);
+            assert.equal(
+              await ctx.storage.setMany({
+                translateThinking: true,
+                showThinking: true,
+                nested: { model: 'gemma3:4b' },
+              }),
+              true
+            );
+            assert.deepEqual((await ctx.storage.keys()).sort(), ['nested', 'provider', 'showThinking', 'translateThinking']);
+            const all = await ctx.storage.getAll();
+            assert.equal(all.provider, 'local-llm');
+            assert.equal(all.translateThinking, true);
+            assert.equal(all.nested.model, 'gemma3:4b');
+          };
+        });
+      },
+      'index.js'
+    );
     assert.deepEqual(changeLog, ['provider', 'translateThinking', 'showThinking', 'nested']);
 
     // Session 2: Desktop restarted on DIFFERENT random port 62999 -> fresh EMPTY window.localStorage!
@@ -313,19 +329,27 @@ test('TC-V340-03: ctx.storage persists to host file and survives Desktop random-
     });
     const initSnap2 = store.readBucket(pluginId, { maxBytes: 16384 }).data;
     const st2 = kernel2.stagePluginHandle(meta, token2, null, initSnap2);
-    await kernel2.runStagedPlugin(st2.runNonce, async (ctx) => {
-      assert.equal(await ctx.storage.get('provider'), 'local-llm');
-      assert.equal(await ctx.storage.get('translateThinking'), true);
-      assert.equal(await ctx.storage.get('showThinking'), true);
-      const all = await ctx.storage.getAll();
-      assert.deepEqual(all.nested, { model: 'gemma3:4b' });
-      // Delete and clear persist durably too
-      assert.equal(await ctx.storage.delete('nested'), true);
-      assert.equal(await ctx.storage.get('nested'), undefined);
-      await assert.rejects(() => ctx.storage.setMany('not-an-object'), /ERR_INVALID_STORAGE_ENTRIES/);
-      await ctx.storage.clear();
-      assert.deepEqual(await ctx.storage.getAll(), {});
-    });
+    await kernel2.runStagedModuleBundle(
+      st2.runNonce,
+      (defineJs) => {
+        defineJs('index.js', (module) => {
+          module.exports = async (ctx) => {
+            assert.equal(await ctx.storage.get('provider'), 'local-llm');
+            assert.equal(await ctx.storage.get('translateThinking'), true);
+            assert.equal(await ctx.storage.get('showThinking'), true);
+            const all = await ctx.storage.getAll();
+            assert.deepEqual(all.nested, { model: 'gemma3:4b' });
+            // Delete and clear persist durably too
+            assert.equal(await ctx.storage.delete('nested'), true);
+            assert.equal(await ctx.storage.get('nested'), undefined);
+            await assert.rejects(() => ctx.storage.setMany('not-an-object'), /ERR_INVALID_STORAGE_ENTRIES/);
+            await ctx.storage.clear();
+            assert.deepEqual(await ctx.storage.getAll(), {});
+          };
+        });
+      },
+      'index.js'
+    );
     assert.deepEqual(store.readBucket(pluginId, { maxBytes: 16384 }).data, {});
 
     // Host write failure propagates fail-closed instead of silently pretending success
@@ -451,9 +475,9 @@ test('TC-V340-05: Remote Web ctx.storage persists via isolated GM_* storage acro
   };
 
   const addonMeta = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
-    sourceSchemaVersion: 3,
+    sourceSchemaVersion: 4,
     pluginId: 'remote-durable-addon',
     displayName: 'Remote Durable Addon',
     version: '1.0.0',
@@ -477,9 +501,14 @@ test('TC-V340-05: Remote Web ctx.storage persists via isolated GM_* storage acro
     packedAddons: [
       {
         pluginMeta: addonMeta,
-        async run(ctx) {
-          persistedMode = ctx.storage.getPersistenceMode();
-          await ctx.storage.setMany({ enabled: true, engine: 'cloud-api' });
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = async (ctx) => {
+              persistedMode = ctx.storage.getPersistenceMode();
+              await ctx.storage.setMany({ enabled: true, engine: 'cloud-api' });
+            };
+          });
         },
       },
     ],
@@ -505,8 +534,13 @@ test('TC-V340-05: Remote Web ctx.storage persists via isolated GM_* storage acro
     packedAddons: [
       {
         pluginMeta: addonMeta,
-        async run(ctx) {
-          restored = await ctx.storage.getAll();
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = async (ctx) => {
+              restored = await ctx.storage.getAll();
+            };
+          });
         },
       },
     ],

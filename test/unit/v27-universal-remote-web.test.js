@@ -31,6 +31,20 @@ const { createHostAdminService } = require('../../src/runtime/main/host-admin-se
 const { loadRawManifestsFromDir } = require('../../src/adapters/electron/host-loader-builder');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 const { buildDistRemote } = require('../../scripts/build-remote');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+function makeModuleBundleAddon(pluginMeta, activateFn) {
+  return {
+    pluginMeta: { schemaVersion: 4, ...pluginMeta },
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (module) => {
+        module.exports = activateFn;
+      });
+    },
+  };
+}
 
 function sha256(str) {
   return crypto.createHash('sha256').update(str, 'utf8').digest('hex');
@@ -231,14 +245,15 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
 
   // Invalid descriptors fail closed
   assert.equal(registerAddon(null, { win }).reason, 'ERR_INVALID_ADDON_DESCRIPTOR');
-  assert.equal(registerAddon({ run() {} }, { win }).reason, 'ERR_INVALID_ADDON_META');
-  assert.equal(registerAddon({ pluginMeta: { pluginId: 'no-fn' } }, { win }).reason, 'ERR_PACKED_ADDON_RUN_FN_REQUIRED');
+  assert.equal(registerAddon({ registerModules() {}, entryKey: 'index.js' }, { win }).reason, 'ERR_INVALID_ADDON_META');
+  assert.equal(registerAddon({ pluginMeta: { pluginId: 'no-schema' } }, { win }).reason, 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION');
+  assert.equal(registerAddon({ pluginMeta: { schemaVersion: 4, pluginId: 'no-fn' } }, { win }).reason, 'ERR_PACKED_ADDON_BUNDLE_INVALID');
+  assert.equal(registerAddon({ pluginMeta: { schemaVersion: 4, pluginId: 'legacy-run' }, run() {} }, { win }).reason, 'ERR_PACKED_ADDON_BUNDLE_INVALID');
 
   // Pre-boot registration queues addon
   const preRes = registerAddon(
-    {
-      pluginMeta: {
-        schemaVersion: 3,
+    makeModuleBundleAddon(
+      {
         pluginId: 'mod-pre-addon',
         displayName: 'Modular Pre Addon',
         version: '1.0.0',
@@ -246,10 +261,10 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
         capabilities: ['renderer'],
         uiSlots: [{ slot: 'status-bar', slotId: 'mod-pre-addon.bar', anchor: 'status-bar', shadow: true }],
       },
-      run(addonHost) {
+      (addonHost) => {
         ranOrder.push('pre:' + addonHost.env.surface);
-      },
-    },
+      }
+    ),
     { win }
   );
   assert.equal(preRes.ok, true);
@@ -259,10 +274,7 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
 
   // Duplicate ID is rejected
   const dupRes = registerAddon(
-    {
-      pluginMeta: { pluginId: 'mod-pre-addon' },
-      run() {},
-    },
+    makeModuleBundleAddon({ pluginId: 'mod-pre-addon' }, () => {}),
     { win }
   );
   assert.equal(dupRes.ok, false);
@@ -283,9 +295,8 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
 
   // Post-boot dynamic registration mounts immediately
   const postRes = registerAddon(
-    {
-      pluginMeta: {
-        schemaVersion: 3,
+    makeModuleBundleAddon(
+      {
         pluginId: 'mod-post-addon',
         displayName: 'Modular Post Addon',
         version: '1.2.0',
@@ -293,10 +304,10 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
         capabilities: ['renderer'],
         uiSlots: [],
       },
-      run() {
+      () => {
         ranOrder.push('post');
-      },
-    },
+      }
+    ),
     { win }
   );
   assert.equal(postRes.ok, true);
@@ -307,9 +318,8 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
 
   // Throwing dynamic addon is isolated and does not crash host
   const badRes = registerAddon(
-    {
-      pluginMeta: {
-        schemaVersion: 3,
+    makeModuleBundleAddon(
+      {
         pluginId: 'mod-crash-addon',
         displayName: 'Crash Addon',
         version: '1.0.0',
@@ -317,10 +327,10 @@ test('TC-U1: modular registerAddon() supports pre-boot queueing, post-boot dynam
         capabilities: ['renderer'],
         uiSlots: [],
       },
-      run() {
+      () => {
         throw new Error('BOOM_ISOLATED');
-      },
-    },
+      }
+    ),
     { win }
   );
   const badOutcome = await badRes.promise;
@@ -344,18 +354,18 @@ test('TC-U2: desktop-only configBridge addons excluded by default (ERR_REMOTE_RE
 
     // Addon 1: desktop-only configBridge plugin (like antigravity-mcp-manager)
     const mcpDir = path.join(pluginsRootDir, 'local-mcp');
-    fs.mkdirSync(mcpDir, { recursive: true });
-    const mcpCode = 'addonHost.mountSlot("local-mcp.slot");';
-    fs.writeFileSync(path.join(mcpDir, 'renderer.js'), mcpCode, 'utf8');
+    fs.mkdirSync(path.join(mcpDir, 'src'), { recursive: true });
+    const mcpCode = 'module.exports = function(addonHost) { addonHost.mountSlot("local-mcp.slot"); };';
+    fs.writeFileSync(path.join(mcpDir, 'src', 'index.js'), mcpCode, 'utf8');
     const mcpManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'local-mcp',
       displayName: 'Local MCP',
       version: '1.0.0',
       trustLevel: 'trusted',
       compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.3.0' },
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: V4_BUNDLE_SPEC },
       uiSlots: [{ slot: 'settings-pane', slotId: 'local-mcp.slot', anchor: 'settings-pane', shadow: true }],
       isolation: { noTranslate: true, i18nSelfManaged: true },
       configBridge: { scopes: [{ scopeId: 'antigravity:mcp-config', access: 'rw' }] },
@@ -365,9 +375,9 @@ test('TC-U2: desktop-only configBridge addons excluded by default (ERR_REMOTE_RE
 
     // Addon 2: explicit remote-web opt-in configBridge plugin
     const optInDir = path.join(pluginsRootDir, 'optin-cfg');
-    fs.mkdirSync(optInDir, { recursive: true });
-    const optInCode = 'addonHost.mountSlot("optin-cfg.slot");';
-    fs.writeFileSync(path.join(optInDir, 'renderer.js'), optInCode, 'utf8');
+    fs.mkdirSync(path.join(optInDir, 'src'), { recursive: true });
+    const optInCode = 'module.exports = function(addonHost) { addonHost.mountSlot("optin-cfg.slot"); };';
+    fs.writeFileSync(path.join(optInDir, 'src', 'index.js'), optInCode, 'utf8');
     const optInManifest = {
       ...mcpManifest,
       pluginId: 'optin-cfg',
@@ -382,20 +392,20 @@ test('TC-U2: desktop-only configBridge addons excluded by default (ERR_REMOTE_RE
 
     // Addon 3: normal renderer addon (no configBridge)
     const trDir = path.join(pluginsRootDir, 'normal-ui');
-    fs.mkdirSync(trDir, { recursive: true });
-    const trCode = 'addonHost.mountSlot("normal-ui.slot");';
-    fs.writeFileSync(path.join(trDir, 'renderer.js'), trCode, 'utf8');
+    fs.mkdirSync(path.join(trDir, 'src'), { recursive: true });
+    const trCode = 'module.exports = function(addonHost) { addonHost.mountSlot("normal-ui.slot"); };';
+    fs.writeFileSync(path.join(trDir, 'src', 'index.js'), trCode, 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'normal-ui.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'normal-ui',
         displayName: 'Normal UI',
         version: '1.0.0',
         trustLevel: 'restricted',
         compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.0.0' },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [{ slot: 'status-bar', slotId: 'normal-ui.slot', anchor: 'status-bar', shadow: true }],
         isolation: { noTranslate: true, i18nSelfManaged: true },
         loadOrder: 30,
@@ -404,10 +414,10 @@ test('TC-U2: desktop-only configBridge addons excluded by default (ERR_REMOTE_RE
     );
 
     const policy = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       approved: {
-        'local-mcp': { rendererSha256: sha256(mcpCode) },
-        'optin-cfg': { rendererSha256: sha256(optInCode) },
+        'local-mcp': { rendererMode: 'bundle', rendererBundleSha256: snapshotRendererBundleInMemory(mcpDir, V4_BUNDLE_SPEC).bundleSha256 },
+        'optin-cfg': { rendererMode: 'bundle', rendererBundleSha256: snapshotRendererBundleInMemory(optInDir, V4_BUNDLE_SPEC).bundleSha256 },
       },
     };
     fs.writeFileSync(trustPolicyPath, JSON.stringify(policy), 'utf8');
@@ -513,9 +523,8 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
     kernel,
     packedAddons: [
-      {
-        pluginMeta: {
-          schemaVersion: 3,
+      makeModuleBundleAddon(
+        {
           pluginId: 'interactive-addon',
           displayName: 'Interactive Addon',
           version: '1.0.0',
@@ -523,7 +532,7 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
           capabilities: ['renderer'],
           uiSlots: [],
         },
-        run(addonHost) {
+        (addonHost) => {
           capturedHandle = addonHost;
           addonHost.ui.registerSettingsPage({
             id: 'prefs',
@@ -539,8 +548,8 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
               return { toggled: true };
             },
           });
-        },
-      },
+        }
+      ),
     ],
   });
   assert.equal(boot.ok, true);

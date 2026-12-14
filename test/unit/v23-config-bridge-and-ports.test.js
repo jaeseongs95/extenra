@@ -24,6 +24,9 @@ const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
 const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
 const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
 function makeTmpDir(prefix = 'agy-v23-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -36,7 +39,7 @@ function sha256(str) {
 function makeBaseManifest(overrides = {}) {
   const { compatibility, entry, ...rest } = overrides;
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'test-v23-addon',
     displayName: 'Test v2.3 Addon',
     version: '1.0.0',
@@ -47,7 +50,7 @@ function makeBaseManifest(overrides = {}) {
     },
     capabilities: ['renderer'],
     entry: entry || {
-      rendererScript: 'dist/renderer.js',
+      rendererBundle: V4_BUNDLE_SPEC,
     },
     isolation: {
       noTranslate: true,
@@ -95,15 +98,15 @@ test('v2.3.0 HostProfile multi-profile compatibility & fail-closed supportedCapa
   const tmpDir = makeTmpDir('agy-v23-profile-');
   try {
     const pluginsRootDir = path.join(tmpDir, 'plugins');
-    const addonDir = path.join(pluginsRootDir, 'dual-cap-addon', 'dist');
-    fs.mkdirSync(addonDir, { recursive: true });
-    fs.writeFileSync(path.join(addonDir, 'renderer.js'), '/* renderer */\n', 'utf8');
-    fs.writeFileSync(path.join(addonDir, 'main-hook.js'), 'module.exports = () => {};\n', 'utf8');
+    const addonRootDir = path.join(pluginsRootDir, 'dual-cap-addon');
+    fs.mkdirSync(path.join(addonRootDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(addonRootDir, 'src', 'index.js'), 'module.exports = function() {};\n', 'utf8');
+    fs.writeFileSync(path.join(addonRootDir, 'main-hook.js'), 'module.exports = () => {};\n', 'utf8');
 
     const dualManifest = makeBaseManifest({
       pluginId: 'dual-cap-addon',
       capabilities: ['renderer', 'mainHook'],
-      entry: { rendererScript: 'dist/renderer.js', mainHookScript: 'dist/main-hook.js' },
+      entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: 'main-hook.js' },
       compatibility: { hostProfile: 'antigravity-desktop' },
     });
 
@@ -121,7 +124,7 @@ test('v2.3.0 HostProfile multi-profile compatibility & fail-closed supportedCapa
     assert.equal(webRes.ok, true);
     assert.deepEqual(webRes.skippedCapabilities, ['mainHook']);
     assert.equal(webRes.resolvedEntries.mainHookScript, null);
-    assert.ok(webRes.resolvedEntries.rendererScript.endsWith('renderer.js'));
+    assert.ok(webRes.resolvedEntries.rendererBundleEntry.endsWith('index.js'));
 
     // Explicit hostProfiles allowlist restricts to listed profiles only
     const explicitOnlyRes = validateAddonManifest(
@@ -648,21 +651,24 @@ test('v2.3.0 Main IPC CONFIG_READ / CONFIG_WRITE enforces claimed origin and tru
     const configJsonPath = path.join(configDir, 'config.json');
     const trustPolicyPath = path.join(hostDataDir, 'trust-policy.json');
 
-    fs.mkdirSync(path.join(pluginsDir, 'mcp-manager', 'dist'), { recursive: true });
+    const mcpPluginDir = path.join(pluginsDir, 'mcp-manager');
+    fs.mkdirSync(path.join(mcpPluginDir, 'src'), { recursive: true });
     fs.mkdirSync(addonsDir, { recursive: true });
 
-    const rendererSrc = '/* mcp-manager renderer startup */\n';
-    const rendererPath = path.join(pluginsDir, 'mcp-manager', 'dist', 'renderer.js');
+    const rendererSrc = 'module.exports = function() { /* mcp-manager renderer startup */ };\n';
+    const rendererPath = path.join(mcpPluginDir, 'src', 'index.js');
     fs.writeFileSync(rendererPath, rendererSrc, 'utf8');
     fs.writeFileSync(configJsonPath, JSON.stringify({ plugins: { 'mcp-manager': { enabled: true } } }), 'utf8');
+    const mcpRendererSnap = snapshotRendererBundleInMemory(mcpPluginDir, V4_BUNDLE_SPEC);
     fs.writeFileSync(
       trustPolicyPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'mcp-manager': {
             approvedAt: new Date().toISOString(),
-            rendererSha256: sha256(rendererSrc),
+            rendererMode: 'bundle',
+            rendererBundleSha256: mcpRendererSnap.bundleSha256,
           },
         },
       }),
@@ -848,11 +854,11 @@ test('TC-V23-006: CLI --profile remote-web, --build-remote, and src/index.js int
     const addonsDir = path.join(agyDir, 'addons.d');
     const remoteDistDir = path.join(agyDir, 'remote-dist');
     const pluginDir = path.join(pluginsRoot, 'desktop-compat-ui');
-    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
     fs.mkdirSync(addonsDir, { recursive: true });
 
-    const rendererPath = path.join(pluginDir, 'renderer.js');
-    fs.writeFileSync(rendererPath, 'void 0;\n', 'utf8');
+    const rendererPath = path.join(pluginDir, 'src', 'index.js');
+    fs.writeFileSync(rendererPath, 'module.exports = function() {};\n', 'utf8');
     const mainHookPath = path.join(pluginDir, 'main-hook.js');
     fs.writeFileSync(mainHookPath, 'module.exports = {};\n', 'utf8');
 
@@ -860,7 +866,7 @@ test('TC-V23-006: CLI --profile remote-web, --build-remote, and src/index.js int
       pluginId: 'desktop-compat-ui',
       trustLevel: 'trusted',
       capabilities: ['renderer', 'mainHook'],
-      entry: { rendererScript: 'renderer.js', mainHookScript: 'main-hook.js' },
+      entry: { rendererBundle: V4_BUNDLE_SPEC, mainHookScript: 'main-hook.js' },
       compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.0.0' },
     });
     fs.writeFileSync(path.join(addonsDir, 'desktop-compat-ui.json'), JSON.stringify(manifest, null, 2), 'utf8');

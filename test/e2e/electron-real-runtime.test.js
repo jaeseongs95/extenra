@@ -26,6 +26,7 @@ const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
 const { readDistRuntimeBuildInfo } = require('../../src/adapters/electron/electron-host-lifecycle-port');
 const { snapshotPluginBundleInMemory, sha256Hex } = require('../../src/runtime/main/trust-verifier');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 let ELECTRON_BIN = null;
 try {
@@ -49,13 +50,14 @@ test(
       const trustPolicyPath = path.join(dir, 'trust-policy.json');
       const loaderPath = path.join(dir, 'addon-host-loader.js');
       fs.mkdirSync(addonsDir, { recursive: true });
-      fs.mkdirSync(path.join(pluginsRoot, 'e2e-first'), { recursive: true });
-      fs.mkdirSync(path.join(pluginsRoot, 'e2e-second'), { recursive: true });
+      fs.mkdirSync(path.join(pluginsRoot, 'e2e-first', 'src'), { recursive: true });
+      fs.mkdirSync(path.join(pluginsRoot, 'e2e-second', 'src'), { recursive: true });
 
-      // Plugin 1 (v3 restricted): pollutes Object.prototype.get in World 998, mounts Option B2 ShadowRoot + dangerous CSS rejection + native <dialog>/<popover>
+      // Plugin 1 (v4 restricted): pollutes Object.prototype.get in World 998, mounts Option B2 ShadowRoot + dangerous CSS rejection + native <dialog>/<popover>
       fs.writeFileSync(
-        path.join(pluginsRoot, 'e2e-first', 'renderer.js'),
+        path.join(pluginsRoot, 'e2e-first', 'src', 'index.js'),
         `
+        module.exports = function activate(addonHost) {
         Object.defineProperty(Object.prototype, 'get', {
           configurable: true,
           writable: true,
@@ -120,18 +122,19 @@ test(
           document.documentElement.setAttribute('data-e2e-pop-clicked', 'yes');
         });
         pop.bodyEl.appendChild(popBtn);
+        };
         `,
         'utf8'
       );
       fs.writeFileSync(
         path.join(addonsDir, 'e2e-first.json'),
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'e2e-first',
           displayName: 'E2E First',
           version: '2.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'renderer.js' },
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
           permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [
             { slot: 'status-bar', slotId: 'e2e-first.bar', anchor: 'status-bar', exclusive: true },
@@ -145,11 +148,12 @@ test(
         'utf8'
       );
 
-      // Plugin 2 (v3 trusted): SHA-256 pinned renderer + mainHook, invokes e2e-first action, then disabled & disposed
-      const p2RendererPath = path.join(pluginsRoot, 'e2e-second', 'renderer.js');
+      // Plugin 2 (v4 trusted): SHA-256 pinned renderer bundle + mainHook, invokes e2e-first action, then disabled & disposed
+      const p2RendererPath = path.join(pluginsRoot, 'e2e-second', 'src', 'index.js');
       fs.writeFileSync(
         p2RendererPath,
         `
+        module.exports = function activate(addonHost) {
         const el = addonHost.dom.mountSlot('e2e-second.overlay', { fallbackToBody: true });
         el.textContent = 'E2E_SECOND_READY';
         addonHost.ui.injectStyle('s2', '.e2e-second{color:blue}');
@@ -157,6 +161,7 @@ test(
         addonHost.lifecycle.onDispose(() => {
           document.documentElement.setAttribute('data-e2e-second-disposed', 'yes');
         });
+        };
         `,
         'utf8'
       );
@@ -177,16 +182,17 @@ test(
         `,
         'utf8'
       );
+      const p2BundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
       fs.writeFileSync(
         path.join(addonsDir, 'e2e-second.json'),
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'e2e-second',
           displayName: 'E2E Second',
           version: '2.0.0',
           trustLevel: 'trusted',
           capabilities: ['mainHook', 'renderer'],
-          entry: { rendererScript: 'renderer.js', mainHookScript: 'hook.cjs' },
+          entry: { rendererBundle: p2BundleSpec, mainHookScript: 'hook.cjs' },
           permissions: { dom: { anchors: ['overlay'] } },
           uiSlots: [{ slot: 'overlay', slotId: 'e2e-second.overlay', shadow: false }],
           isolation: { noTranslate: true, i18nSelfManaged: true },
@@ -198,12 +204,13 @@ test(
       fs.writeFileSync(
         trustPolicyPath,
         JSON.stringify({
-          schemaVersion: 1,
+          schemaVersion: 2,
           approved: {
             'e2e-second': {
               pluginId: 'e2e-second',
               version: '2.0.0',
-              rendererSha256: sha256Hex(fs.readFileSync(p2RendererPath)),
+              rendererMode: 'bundle',
+              rendererBundleSha256: snapshotRendererBundleInMemory(path.join(pluginsRoot, 'e2e-second'), p2BundleSpec, { mainHookScript: 'hook.cjs' }).bundleSha256,
               mainHookBundleSha256: snapshotPluginBundleInMemory(path.join(pluginsRoot, 'e2e-second')).bundleSha256,
               approvedAt: new Date().toISOString(),
             },
@@ -472,7 +479,7 @@ test(
       fs.mkdirSync(addonsDir, { recursive: true });
       fs.mkdirSync(pluginsRoot, { recursive: true });
       fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
-      fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+      fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
 
       const loaderSrc = buildHostLoaderScriptSource(
         {

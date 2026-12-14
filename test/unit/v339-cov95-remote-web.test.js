@@ -880,28 +880,28 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     const addonsDir = path.join(tmpDir, 'addons');
     const pluginsRoot = path.join(tmpDir, 'plugins');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'ok-addon'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'disabled-addon'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'ok-addon', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'disabled-addon', 'src'), { recursive: true });
     fs.mkdirSync(path.join(pluginsRoot, 'mainhook-only'), { recursive: true });
 
-    const okScript = path.join(pluginsRoot, 'ok-addon', 'renderer.js');
-    fs.writeFileSync(okScript, 'addonHost.log("ok");\n', 'utf8');
-    const disScript = path.join(pluginsRoot, 'disabled-addon', 'renderer.js');
-    fs.writeFileSync(disScript, 'addonHost.log("dis");\n', 'utf8');
+    const okScript = path.join(pluginsRoot, 'ok-addon', 'src', 'index.js');
+    fs.writeFileSync(okScript, 'module.exports = function (addonHost) { addonHost.log("ok"); };\n', 'utf8');
+    const disScript = path.join(pluginsRoot, 'disabled-addon', 'src', 'index.js');
+    fs.writeFileSync(disScript, 'module.exports = function (addonHost) { addonHost.log("dis"); };\n', 'utf8');
     const hookScript = path.join(pluginsRoot, 'mainhook-only', 'hook.js');
     fs.writeFileSync(hookScript, 'module.exports = function() {};\n', 'utf8');
 
     fs.writeFileSync(
       path.join(addonsDir, 'ok-addon.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'ok-addon',
         displayName: 'OK Addon',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
@@ -909,14 +909,14 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     fs.writeFileSync(
       path.join(addonsDir, 'disabled-addon.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'disabled-addon',
         displayName: 'Disabled Addon',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
@@ -924,7 +924,7 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     fs.writeFileSync(
       path.join(addonsDir, 'mainhook-only.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'mainhook-only',
         displayName: 'MainHook Only',
@@ -938,7 +938,7 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
     );
     fs.writeFileSync(
       path.join(addonsDir, 'broken.json'),
-      JSON.stringify({ schemaVersion: 3, pluginId: 'BAD ID!!' }),
+      JSON.stringify({ schemaVersion: 4, pluginId: 'BAD ID!!' }),
       'utf8'
     );
 
@@ -1737,14 +1737,18 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
       if (stageBehavior === 'fail') return { ok: false, reason: 'ERR_STAGE_DENIED' };
       return { ok: true, runNonce: `nonce-${meta.pluginId}` };
     },
-    async runStagedPlugin(nonce, fn) {
+    async runStagedModuleBundle(nonce, registerModulesFn, entryKey) {
       const handle = {
         nonce,
         dispose() {
           throw new Error('handle_dispose_boom');
         },
       };
-      await fn(handle);
+      const mods = new Map();
+      registerModulesFn((k, factory) => mods.set(k, factory), () => {});
+      const mod = { exports: {} };
+      mods.get(entryKey)(mod, mod.exports, () => ({}));
+      if (typeof mod.exports === 'function') await mod.exports(handle);
       return { ok: true };
     },
     clearStagedHandle() {},
@@ -1766,14 +1770,20 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
     packedAddons: [
       {
         pluginMeta: {
+          schemaVersion: 4,
           pluginId: 'trusted-sec-addon',
           displayName: 'Trusted Sec',
           version: '1.0.0',
           trustLevel: 'trusted',
           permissions: { secrets: { maxKeys: 4, maxBytes: 4096, allowRead: true } },
         },
-        async run() {
-          await Promise.resolve();
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = async () => {
+              await Promise.resolve();
+            };
+          });
         },
       },
     ],
@@ -1824,16 +1834,29 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
   assert.equal((await ctrl.mountAddon({})).error, 'ERR_INVALID_ADDON_META');
   assert.equal((await ctrl.mountAddon({ pluginMeta: { pluginId: 'trusted-sec-addon' } })).error, 'ERR_DUPLICATE_ADDON_ID');
 
+  const dummyBundle = {
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (m) => {
+        m.exports = () => {};
+      });
+    },
+  };
   stageBehavior = 'throw';
-  assert.equal((await ctrl.mountAddon({ pluginMeta: { pluginId: 'p-stage-throw' }, run() {} })).error, 'stage_sync_boom');
+  assert.equal((await ctrl.mountAddon({ pluginMeta: { pluginId: 'p-stage-throw' }, ...dummyBundle })).error, 'stage_sync_boom');
   stageBehavior = 'fail';
-  assert.equal((await ctrl.mountAddon({ pluginMeta: { pluginId: 'p-stage-fail' }, run() {} })).error, 'ERR_STAGE_DENIED');
+  assert.equal((await ctrl.mountAddon({ pluginMeta: { pluginId: 'p-stage-fail' }, ...dummyBundle })).error, 'ERR_STAGE_DENIED');
   stageBehavior = 'ok';
-  assert.equal((await ctrl.mountAddon({ pluginMeta: { pluginId: 'p-norun' } })).error, 'ERR_PACKED_ADDON_RUN_FN_REQUIRED');
+  assert.equal((await ctrl.mountAddon({ pluginMeta: { pluginId: 'p-norun' } })).error, 'ERR_PACKED_ADDON_BUNDLE_INVALID');
   const runThrowRes = await ctrl.mountAddon({
     pluginMeta: { pluginId: 'p-run-throw' },
-    run() {
-      throw new Error('run_boom');
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (m) => {
+        m.exports = () => {
+          throw new Error('run_boom');
+        };
+      });
     },
   });
   assert.equal(runThrowRes.ok, false);
@@ -2286,7 +2309,7 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, and CLI pa
 
   // buildModularAddonUserscriptMetaHeader with minimal manifest fields
   const minMeta = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-    manifest: { schemaVersion: 3, pluginId: 'min-p' },
+    manifest: { schemaVersion: 4, pluginId: 'min-p' },
     hostLibUrl: 'https://cdn.example.com/lib.js',
   });
   assert.ok(minMeta.includes('@version      1.0.0'));
@@ -2344,7 +2367,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
 
     // Invalid manifest
     const badManifest = path.join(pluginDir, 'bad.json');
-    fs.writeFileSync(badManifest, JSON.stringify({ schemaVersion: 3, pluginId: 'INVALID!!' }), 'utf8');
+    fs.writeFileSync(badManifest, JSON.stringify({ schemaVersion: 4, pluginId: 'INVALID!!' }), 'utf8');
     assert.throws(
       () => buildRemoteMod.buildAddonUserscript({ manifestPath: badManifest, targetDir: outDir }),
       /ERR_INVALID_ADDON_MANIFEST/
@@ -2355,7 +2378,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.writeFileSync(
       hookOnlyManifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'hook-only-p',
         displayName: 'Hook Only',
@@ -2377,10 +2400,10 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       /ERR_UNSUPPORTED_HOST_CAPABILITY/
     );
 
-    // Directory junction escape outside pluginDir -> ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR
+    // Directory junction escape outside pluginDir -> ERR_BUNDLE_SYMLINK_ESCAPE
     const outsideDir = path.join(tmpDir, 'outside-dir');
     fs.mkdirSync(outsideDir, { recursive: true });
-    fs.writeFileSync(path.join(outsideDir, 'evil.js'), 'addonHost.log("escaped");\n', 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'evil.js'), 'module.exports = function (addonHost) { addonHost.log("escaped"); };\n', 'utf8');
     const junctionPath = path.join(pluginDir, 'ext-link');
     let junctionCreated = false;
     let junctionErr = null;
@@ -2402,38 +2425,39 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       fs.writeFileSync(
         escManifest,
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'escape-addon',
           displayName: 'Escape',
           version: '1.0.0',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'ext-link/evil.js' },
+          entry: { rendererBundle: { rootDir: 'ext-link', entryFile: 'evil.js', format: 'cjs' } },
           isolation: { noTranslate: true, i18nSelfManaged: false },
         }),
         'utf8'
       );
       assert.throws(
         () => buildRemoteMod.buildAddonUserscript({ manifestPath: escManifest, pluginDir, targetDir: outDir }),
-        /ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR/
+        /ERR_BUNDLE_SYMLINK_ESCAPE/
       );
       assert.equal(fs.existsSync(path.join(outDir, 'escape-addon.user.js')), false);
     });
 
-    // Valid trusted v3 addon with allowUnpinnedTrusted: true, permissions.net, permissions.dom, settingsBridge
-    const rendererPath = path.join(pluginDir, 'renderer.js');
-    fs.writeFileSync(rendererPath, 'addonHost.log("trusted-v3");\n', 'utf8');
-    const v3Manifest = path.join(pluginDir, 'v3-trusted.json');
+    // Valid trusted v4 addon with allowUnpinnedTrusted: true, permissions.net, permissions.dom, settingsBridge
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    const rendererPath = path.join(pluginDir, 'src', 'index.js');
+    fs.writeFileSync(rendererPath, 'module.exports = function (addonHost) { addonHost.log("trusted-v4"); };\n', 'utf8');
+    const v3Manifest = path.join(pluginDir, 'v4-trusted.json');
     fs.writeFileSync(
       v3Manifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'trusted-v3-addon',
         displayName: 'Trusted V3',
         version: '2.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
         settingsBridge: { fileName: 'trusted-v3.json', maxBytes: 4096 },
         permissions: {
           ui: { toasts: true, statusItems: true },
@@ -2539,19 +2563,19 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     const badAddonsDir = path.join(tmpDir, 'bad-addons');
     const badPluginsRoot = path.join(tmpDir, 'bad-plugins');
     fs.mkdirSync(badAddonsDir, { recursive: true });
-    fs.mkdirSync(path.join(badPluginsRoot, 'evil-ast'), { recursive: true });
-    fs.writeFileSync(path.join(badPluginsRoot, 'evil-ast', 'renderer.js'), 'eval("1");\n', 'utf8');
+    fs.mkdirSync(path.join(badPluginsRoot, 'evil-ast', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badPluginsRoot, 'evil-ast', 'src', 'index.js'), 'eval("1");\n', 'utf8');
     fs.writeFileSync(
       path.join(badAddonsDir, 'evil-ast.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'evil-ast',
         displayName: 'Evil AST',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
@@ -2601,30 +2625,38 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     const settingsDir = path.join(tmpDir, 'data');
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(settingsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'pref-off'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'dual-trusted'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'unapproved-trusted'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'pref-off', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'dual-trusted', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRoot, 'unapproved-trusted', 'src'), { recursive: true });
 
-    const prefScript = path.join(pluginsRoot, 'pref-off', 'renderer.js');
-    fs.writeFileSync(prefScript, 'addonHost.log("pref");\n', 'utf8');
-    const dualScript = path.join(pluginsRoot, 'dual-trusted', 'renderer.js');
-    const dualSrc = 'addonHost.log("dual");\n';
+    const prefScript = path.join(pluginsRoot, 'pref-off', 'src', 'index.js');
+    fs.writeFileSync(prefScript, 'module.exports = function (addonHost) { addonHost.log("pref"); };\n', 'utf8');
+    const dualScript = path.join(pluginsRoot, 'dual-trusted', 'src', 'index.js');
+    const dualSrc = 'module.exports = function (addonHost) { addonHost.log("dual"); };\n';
     fs.writeFileSync(dualScript, dualSrc, 'utf8');
     fs.writeFileSync(path.join(pluginsRoot, 'dual-trusted', 'hook.js'), 'module.exports = () => {};\n', 'utf8');
-    const unappScript = path.join(pluginsRoot, 'unapproved-trusted', 'renderer.js');
-    fs.writeFileSync(unappScript, 'addonHost.log("unapp");\n', 'utf8');
+    const unappScript = path.join(pluginsRoot, 'unapproved-trusted', 'src', 'index.js');
+    fs.writeFileSync(unappScript, 'module.exports = function (addonHost) { addonHost.log("unapp"); };\n', 'utf8');
+
+    const stdBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+    const dualBundleSha = snapshotRendererBundleInMemory(
+      path.join(pluginsRoot, 'dual-trusted'),
+      stdBundleSpec,
+      { mainHookScript: 'hook.js' }
+    ).bundleSha256;
 
     fs.writeFileSync(
       path.join(addonsDir, 'pref-off.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'pref-off',
         displayName: 'Pref Off',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: stdBundleSpec },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
@@ -2632,14 +2664,14 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     fs.writeFileSync(
       path.join(addonsDir, 'dual-trusted.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'dual-trusted',
         displayName: 'Dual Trusted',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer', 'mainHook'],
-        entry: { rendererScript: 'renderer.js', mainHookScript: 'hook.js' },
+        entry: { rendererBundle: stdBundleSpec, mainHookScript: 'hook.js' },
         settingsBridge: { fileName: 'dual-settings.json', maxBytes: 4096 },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
@@ -2648,14 +2680,14 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     fs.writeFileSync(
       path.join(addonsDir, 'unapproved-trusted.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'unapproved-trusted',
         displayName: 'Unapproved Trusted',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: stdBundleSpec },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
@@ -2665,9 +2697,9 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     fs.writeFileSync(
       trustPolicyPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          'dual-trusted': { rendererSha256: sha256Hex(Buffer.from(dualSrc, 'utf8')) },
+          'dual-trusted': { rendererMode: 'bundle', rendererBundleSha256: dualBundleSha },
         },
       }),
       'utf8'
@@ -2905,7 +2937,7 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'trusted-persisted',
           displayName: 'Trusted Persisted',
@@ -2916,12 +2948,17 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
           uiSlots: [],
         },
         settingsSpec: { fileName: 'tp.json', maxBytes: 4096 },
-        run(handle) {
-          runCalled = true;
-          capturedInitSettings =
-            handle && handle.settingsBridge && typeof handle.settingsBridge.getSettings === 'function'
-              ? handle.settingsBridge.getSettings()
-              : null;
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = (handle) => {
+              runCalled = true;
+              capturedInitSettings =
+                handle && handle.settingsBridge && typeof handle.settingsBridge.getSettings === 'function'
+                  ? handle.settingsBridge.getSettings()
+                  : null;
+            };
+          });
         },
       },
     ],
@@ -2988,7 +3025,7 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'peer-tab-addon',
           displayName: 'Peer Tab Addon',
@@ -2997,7 +3034,12 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
           capabilities: ['renderer'],
           uiSlots: [],
         },
-        run() {},
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = () => {};
+          });
+        },
       },
     ],
   });
@@ -3049,7 +3091,7 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
 
     // 2. buildModularAddonUserscriptMetaHeader with updateBaseUrl
     const withUpd = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-      manifest: { schemaVersion: 3, pluginId: 'upd-p', displayName: 'Upd', version: '1.0.0' },
+      manifest: { schemaVersion: 4, pluginId: 'upd-p', displayName: 'Upd', version: '1.0.0' },
       hostLibUrl: 'https://cdn.example.com/lib.js',
       updateBaseUrl: 'https://upd.example.com/rel/',
     });
@@ -3064,22 +3106,24 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     // 4. buildAddonUserscript with trustPolicyPath (invalid policy, unpinned mismatch, approved, and AST violation)
     const pluginDir = path.join(tmpDir, 'p-trust');
     const outDir = path.join(tmpDir, 'out-trust');
-    fs.mkdirSync(pluginDir, { recursive: true });
-    const goodSrc = 'addonHost.log("approved");\n';
-    fs.writeFileSync(path.join(pluginDir, 'renderer.js'), goodSrc, 'utf8');
-    const goodSha = sha256Hex(Buffer.from(goodSrc, 'utf8'));
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    const goodSrc = 'module.exports = function (addonHost) { addonHost.log("approved"); };\n';
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), goodSrc, 'utf8');
+    const stdBundle = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+    const goodBundleSha = snapshotRendererBundleInMemory(pluginDir, stdBundle).bundleSha256;
     const manifestPath = path.join(pluginDir, 'manifest.json');
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'p-trust',
         displayName: 'P Trust',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: stdBundle },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
@@ -3093,14 +3137,22 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     );
 
     const wrongPolicy = path.join(tmpDir, 'wrong-policy.json');
-    fs.writeFileSync(wrongPolicy, JSON.stringify({ schemaVersion: 1, approved: { 'p-trust': { rendererSha256: wrongSha } } }), 'utf8');
+    fs.writeFileSync(
+      wrongPolicy,
+      JSON.stringify({ schemaVersion: 2, approved: { 'p-trust': { rendererMode: 'bundle', rendererBundleSha256: wrongSha } } }),
+      'utf8'
+    );
     assert.throws(
       () => buildRemoteMod.buildAddonUserscript({ manifestPath, pluginDir, targetDir: outDir, trustPolicyPath: wrongPolicy }),
-      /ERR_ADDON_TRUST_NOT_APPROVED:p-trust:SHA_MISMATCH_OR_UNPINNED/
+      /ERR_ADDON_TRUST_NOT_APPROVED:p-trust:/
     );
 
     const okPolicy = path.join(tmpDir, 'ok-policy.json');
-    fs.writeFileSync(okPolicy, JSON.stringify({ schemaVersion: 1, approved: { 'p-trust': { rendererSha256: goodSha } } }), 'utf8');
+    fs.writeFileSync(
+      okPolicy,
+      JSON.stringify({ schemaVersion: 2, approved: { 'p-trust': { rendererMode: 'bundle', rendererBundleSha256: goodBundleSha } } }),
+      'utf8'
+    );
     const approvedBuilt = buildRemoteMod.buildAddonUserscript({
       manifestPath,
       pluginDir,
@@ -3113,20 +3165,20 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
 
     // AST violation in buildAddonUserscript
     const badAstDir = path.join(tmpDir, 'p-bad-ast');
-    fs.mkdirSync(badAstDir, { recursive: true });
-    fs.writeFileSync(path.join(badAstDir, 'renderer.js'), 'eval("boom");\n', 'utf8');
+    fs.mkdirSync(path.join(badAstDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badAstDir, 'src', 'index.js'), 'eval("boom");\n', 'utf8');
     const badAstManifest = path.join(badAstDir, 'manifest.json');
     fs.writeFileSync(
       badAstManifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'p-bad-ast',
         displayName: 'Bad AST',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: stdBundle },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'
@@ -3140,19 +3192,19 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     const packAddons = path.join(tmpDir, 'pack-addons');
     const packPlugins = path.join(tmpDir, 'pack-plugins');
     fs.mkdirSync(packAddons, { recursive: true });
-    fs.mkdirSync(path.join(packPlugins, 'good-one'), { recursive: true });
-    fs.writeFileSync(path.join(packPlugins, 'good-one', 'renderer.js'), 'addonHost.log("hi");\n', 'utf8');
+    fs.mkdirSync(path.join(packPlugins, 'good-one', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(packPlugins, 'good-one', 'src', 'index.js'), 'module.exports = function (addonHost) { addonHost.log("hi"); };\n', 'utf8');
     fs.writeFileSync(
       path.join(packAddons, 'good-one.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'good-one',
         displayName: 'Good One',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: stdBundle },
         isolation: { noTranslate: true, i18nSelfManaged: false },
       }),
       'utf8'

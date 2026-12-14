@@ -321,7 +321,7 @@ test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects U
       return origExists.call(fs, p);
     };
 
-    const runInjectCheck = async (pluginId, scriptPath) => {
+    const runInjectCheck = async (pluginId, pluginRootDir, bundleRootDir) => {
       const diags = [];
       const lifecycleStates = new Map();
       const inj = createRendererInjector({
@@ -338,12 +338,19 @@ test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects U
           active: [
             {
               pluginId,
-              manifest: { pluginId, version: '1.0.0', trustLevel: 'restricted', capabilities: ['renderer'] },
-              resolvedEntries: { rendererScript: scriptPath },
+              manifest: {
+                schemaVersion: 4,
+                pluginId,
+                version: '1.0.0',
+                trustLevel: 'restricted',
+                capabilities: ['renderer'],
+                entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+              },
+              resolvedEntries: { pluginRootDir, rendererBundleRoot: bundleRootDir },
             },
           ],
         }),
-        policyProvider: () => ({ schemaVersion: 1, approved: {} }),
+        policyProvider: () => ({ schemaVersion: 2, approved: {} }),
         lifecycleStates,
         recordDiag: (lvl, code, msg) => diags.push({ lvl, code, msg }),
       });
@@ -360,12 +367,12 @@ test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects U
       return { diags, states: Object.fromEntries(lifecycleStates.entries()) };
     };
 
-    const uncPath = '\\\\evil-smb.example\\share\\renderer.js';
-    const uncOut = await runInjectCheck('p-unc', uncPath);
+    const uncRoot = '\\\\evil-smb.example\\share\\p-unc';
+    const uncOut = await runInjectCheck('p-unc', uncRoot, path.join(uncRoot, 'src'));
     assert.equal(
       existsCalls.some((p) => p.includes('evil-smb.example')),
       false,
-      'fs.existsSync must never be invoked on UNC rendererScript path'
+      'fs.existsSync must never be invoked on UNC renderer bundle path'
     );
     assert.equal(uncOut.states['p-unc'], 'FAILED');
     assert.ok(uncOut.diags.some((d) => d.code === 'RENDERER_TRUST_REJECTED'));
@@ -376,13 +383,16 @@ test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects U
     fs.mkdirSync(missingTarget, { recursive: true });
     fs.symlinkSync(missingTarget, juncDir, LINK_DIR_TYPE);
     fs.rmSync(missingTarget, { recursive: true, force: true });
-    const juncOut = await runInjectCheck('p-junc', path.join(juncDir, 'renderer.js'));
+    const juncOut = await runInjectCheck('p-junc', juncDir, path.join(juncDir, 'src'));
     assert.equal(juncOut.states['p-junc'], 'FAILED');
     assert.ok(juncOut.diags.some((d) => d.code === 'RENDERER_TRUST_REJECTED'));
 
     // Dangling file symlink in isolated subtest with explicit EPERM skip
     await t.test('dangling file symlink fails closed as FAILED/RENDERER_TRUST_REJECTED', async (sub) => {
-      const danglingFile = path.join(root, 'dangling-renderer.js');
+      const danglingPlugDir = path.join(root, 'p-dangling');
+      const danglingSrcDir = path.join(danglingPlugDir, 'src');
+      fs.mkdirSync(danglingSrcDir, { recursive: true });
+      const danglingFile = path.join(danglingSrcDir, 'index.js');
       try {
         fs.symlinkSync(path.join(root, 'nonexistent-target.js'), danglingFile, 'file');
       } catch (err) {
@@ -392,7 +402,7 @@ test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects U
         }
         throw err;
       }
-      const symOut = await runInjectCheck('p-dangling', danglingFile);
+      const symOut = await runInjectCheck('p-dangling', danglingPlugDir, danglingSrcDir);
       assert.equal(symOut.states['p-dangling'], 'FAILED');
       assert.ok(symOut.diags.some((d) => d.code === 'RENDERER_TRUST_REJECTED'));
     });

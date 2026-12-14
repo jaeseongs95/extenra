@@ -22,6 +22,7 @@ const {
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
 const { verifyRemoteBundleAst, normalizeHostLibUrl, buildModularAddonUserscriptMetaHeader } = require('../../scripts/build-remote');
+const { REMOTE_WRAPPER_PARAMS } = require('../../src/runtime/shared/plugin-module-emitter');
 const { packRuntimeRelease } = require('../../scripts/pack-runtime-release');
 const { requestGitHubUrl, detectManifestPermissionExpansion } = require('../../src/runtime/main/github-addon-installer');
 const agAddonCli = require('../../packages/sdk/bin/ag-addon');
@@ -499,19 +500,19 @@ test('src/index.js public CLI facade wrappers delegate cleanly to default CLI co
     assert.equal(doctor.hostProfileId, loadedProfile.id);
 
     const pluginDir = path.join(pluginsDir, 'com.example.facade');
-    fs.mkdirSync(pluginDir, { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'renderer.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), 'module.exports = function() {};\n', 'utf8');
     const manifestPath = path.join(pluginDir, 'addon-manifest.json');
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'com.example.facade',
         displayName: 'Facade Plugin',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: [domainEnums.CAPABILITIES.RENDERER],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -979,11 +980,16 @@ test('AST analyzer blocks class super/this flows, generators, bound coercion, ov
 // 10. build-remote, pack-runtime-release, and test-host Port/Remote Boundaries
 // ============================================================================
 test('build-remote AST check catches quoted run keys & binary string timers, and pack-runtime-release rejects unsafe paths/hardlinks', () => {
-  // Quoted literal 'run' inside PACKED_ADDONS triggers analyzeEstreeProgram even in host-bundle mode
+  // Legacy quoted literal 'run' inside PACKED_ADDONS is forbidden in v6.0.0, and quoted 'registerModules' triggers analyzeEstreeProgram even in host-bundle mode
   const quotedRunOnly = `const PACKED_ADDONS = Object.freeze([{ 'run': (h) => { location.href = 'javascript:1'; } }]);`;
   const quotedRunRes = verifyRemoteBundleAst(quotedRunOnly, { isHostBundle: true });
   assert.equal(quotedRunRes.ok, false);
-  assert.ok(quotedRunRes.violations.some((v) => /JAVASCRIPT|URI|LOCATION/i.test(v)), `Unexpected violations: ${JSON.stringify(quotedRunRes.violations)}`);
+  assert.ok(quotedRunRes.violations.includes('FORBIDDEN_DESCRIPTOR_KEY:run'), `Unexpected violations: ${JSON.stringify(quotedRunRes.violations)}`);
+
+  const quotedRegMods = `const PACKED_ADDONS = Object.freeze([{ entryKey: 'index.js', 'registerModules': function(defineJs, defineJson) { defineJs('index.js', function(${REMOTE_WRAPPER_PARAMS.join(', ')}) { module.exports = function(h) { location.href = 'javascript:1'; }; }); } }]);`;
+  const quotedRegModsRes = verifyRemoteBundleAst(quotedRegMods, { isHostBundle: true });
+  assert.equal(quotedRegModsRes.ok, false);
+  assert.ok(quotedRegModsRes.violations.some((v) => /JAVASCRIPT|URI|LOCATION/i.test(v)), `Unexpected violations: ${JSON.stringify(quotedRegModsRes.violations)}`);
 
   // Non-static string-concat timer triggers FORBIDDEN_STRING_TIMER independently
   const timerOnlyRes = verifyRemoteBundleAst(`setTimeout('a' + dyn, 0);`, { isHostBundle: true });

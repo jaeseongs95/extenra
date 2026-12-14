@@ -191,13 +191,18 @@ test('TC-V330-I18N-03: Remote Web drawer language switcher drives ctx.i18n.onDid
           pluginId: 'remote-i18n-addon',
           displayName: 'Remote i18n Addon',
           version: '1.0.0',
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
-          sourceSchemaVersion: 3,
+          sourceSchemaVersion: 4,
           trustLevel: 'restricted',
         },
-        run(ctx) {
-          ctx.i18n.onDidChange((loc) => observedLocales.push(loc));
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = (ctx) => {
+              ctx.i18n.onDidChange((loc) => observedLocales.push(loc));
+            };
+          });
         },
       },
     ],
