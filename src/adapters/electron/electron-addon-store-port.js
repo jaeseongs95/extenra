@@ -1,14 +1,15 @@
 'use strict';
 
+const { CORE_ERROR_CODES, UPDATE_TARGETS } = require('../../core/domain-enums');
+
 /**
- * Electron implementation of `AddonStorePort` (ISP / DIP / SRP — v2.0.0).
+ * Electron implementation of `AddonStorePort` (ISP / DIP / SRP).
  *
  * - Owns manifest directory planning, locked atomic registration/unregistration,
  *   and duplicate non-canonical manifest cleanup with strict ADDONS_DIR confinement.
- * - Default `strictTrustPolicy = true` (D-R4-7).
- * - ZERO host loader / runtime file rewrites during register/unregister (D-R4-6):
+ * - ZERO host loader / runtime file rewrites during register/unregister:
  *   `HostLifecyclePort` is the single writer of `LOADER_SCRIPT_PATH` & `RUNTIME_DIR`.
- * - Strictly decoupled from archive patching and AST parsing (`TC-001d`).
+ * - Strictly decoupled from archive patching and AST parsing.
  */
 
 const fs = require('node:fs');
@@ -29,6 +30,29 @@ const {
 const { installAddonFromGitHub } = require('../../runtime/main/github-addon-installer');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('../../runtime/main/trusted-asset-verifier');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
+const { lstatSafeNoFollow } = require('../fs-safety');
+
+function removeManifestEntryNoFollow(filePath) {
+  const st = lstatSafeNoFollow(filePath);
+  if (!st) return false;
+  if (st.isSymbolicLink()) {
+    try {
+      fs.unlinkSync(filePath);
+      return true;
+    } catch (unlinkErr) {
+      if (unlinkErr && (unlinkErr.code === 'EPERM' || unlinkErr.code === 'EISDIR')) {
+        fs.rmdirSync(filePath);
+        return true;
+      }
+      throw unlinkErr;
+    }
+  }
+  if (st.isFile()) {
+    fs.unlinkSync(filePath);
+    return true;
+  }
+  return false;
+}
 
 function isDirectChildOfDir(dirPath, candidatePath) {
   const resolvedDir = path.resolve(dirPath);
@@ -37,6 +61,12 @@ function isDirectChildOfDir(dirPath, candidatePath) {
   return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.includes(path.sep));
 }
 
+/**
+ * Creates and returns a configured electron addon store port instance.
+ *
+ * @param {{ fsPort?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createElectronAddonStorePort({ fsPort = null } = {}) {
   const activeFsPort = fsPort || createNodeFileSystemPort();
 
@@ -56,8 +86,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       addonsDir: paths.ADDONS_DIR,
       pluginsRootDir: paths.PLUGINS_ROOT_DIR,
       profile: activeProfile || {},
-      strictTrustPolicy: opts.strictTrustPolicy !== false,
-      fsPort: activeFsPort,
+        fsPort: activeFsPort,
       loadRawManifests: loadRawManifestsFromDir,
       trustedSourcesPolicy: opts.trustedSourcesPolicy || null,
       httpsModule: opts.httpsModule || null,
@@ -68,16 +97,16 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
   }
 
   return Object.freeze({
-    planAddons(ctx, { checkFilesExist = true, hostVersion = pkg.version, strictTrustPolicy = true } = {}) {
+    planAddons(ctx, { checkFilesExist = true, hostVersion = pkg.version } = {}) {
       const { activeProfile, paths } = ctx;
       return collectExecutableAddons(paths, {
         checkFilesExist,
         hostProfileId: activeProfile.id,
+        hostSurface: activeProfile.surface || null,
         compatibleHostProfiles: activeProfile.compatibleHostProfiles,
         supportedCapabilities: activeProfile.supportedCapabilities,
         forbiddenNetHosts: activeProfile.forbiddenNetHosts,
         hostVersion,
-        strictTrustPolicy,
         fsPort: activeFsPort,
       });
     },
@@ -85,18 +114,18 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
     validateManifest(
       ctx,
       manifest,
-      { checkFilesExist = false, hostVersion = pkg.version, strictTrustPolicy = true } = {}
+      { checkFilesExist = false, hostVersion = pkg.version } = {}
     ) {
       const { activeProfile, paths } = ctx;
       return validateAddonManifest(manifest, {
         pluginsRootDir: paths.PLUGINS_ROOT_DIR,
         checkFilesExist,
         hostProfileId: activeProfile.id,
+        hostSurface: activeProfile.surface || null,
         compatibleHostProfiles: activeProfile.compatibleHostProfiles,
         supportedCapabilities: activeProfile.supportedCapabilities,
         forbiddenNetHosts: activeProfile.forbiddenNetHosts,
         hostVersion,
-        strictTrustPolicy,
         fsPort: activeFsPort,
       });
     },
@@ -106,7 +135,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       manifest,
       {
         hostVersion = pkg.version,
-        strictTrustPolicy = true,
       } = {}
     ) {
       const { activeProfile, paths } = ctx;
@@ -119,11 +147,11 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           pluginsRootDir: paths.PLUGINS_ROOT_DIR,
           checkFilesExist: true,
           hostProfileId: activeProfile.id,
+          hostSurface: activeProfile.surface || null,
           compatibleHostProfiles: activeProfile.compatibleHostProfiles,
           supportedCapabilities: activeProfile.supportedCapabilities,
           forbiddenNetHosts: activeProfile.forbiddenNetHosts,
           hostVersion,
-          strictTrustPolicy,
           fsPort: activeFsPort,
         });
         if (!check.ok) {
@@ -140,7 +168,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
 
         const targetPath = path.join(paths.ADDONS_DIR, `${manifest.pluginId}.json`);
         if (!isDirectChildOfDir(paths.ADDONS_DIR, targetPath)) {
-          return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+          return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
         }
         for (const entry of existingEntries) {
           if (
@@ -148,9 +176,9 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
             entry.manifest.pluginId === manifest.pluginId &&
             path.resolve(entry.source) !== path.resolve(targetPath) &&
             isDirectChildOfDir(paths.ADDONS_DIR, entry.source) &&
-            fs.existsSync(entry.source)
+            lstatSafeNoFollow(entry.source)
           ) {
-            fs.unlinkSync(entry.source);
+            removeManifestEntryNoFollow(entry.source);
           }
         }
 
@@ -171,11 +199,11 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       const { paths } = ctx;
       const idCheck = validatePluginId(pluginId);
       if (!idCheck.ok) {
-        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', detail: idCheck.reason };
+        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, detail: idCheck.reason };
       }
       const targetPath = path.join(paths.ADDONS_DIR, `${pluginId}.json`);
       if (!isDirectChildOfDir(paths.ADDONS_DIR, targetPath)) {
-        return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
       }
 
       const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
@@ -184,7 +212,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       }
       try {
         const toDelete = new Set();
-        if (fs.existsSync(targetPath)) {
+        if (lstatSafeNoFollow(targetPath)) {
           toDelete.add(path.resolve(targetPath));
         }
         for (const entry of loadRawManifestsFromDir(paths.ADDONS_DIR)) {
@@ -192,7 +220,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
             entry.manifest &&
             entry.manifest.pluginId === pluginId &&
             isDirectChildOfDir(paths.ADDONS_DIR, entry.source) &&
-            fs.existsSync(entry.source)
+            lstatSafeNoFollow(entry.source)
           ) {
             toDelete.add(path.resolve(entry.source));
           }
@@ -200,10 +228,13 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
         if (toDelete.size === 0) {
           return { ok: true, removed: false, pluginId };
         }
+        let removedCount = 0;
         for (const filePath of toDelete) {
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+          if (removeManifestEntryNoFollow(filePath)) {
+            removedCount += 1;
+          }
         }
-        return { ok: true, removed: true, removedCount: toDelete.size, pluginId };
+        return { ok: true, removed: removedCount > 0, removedCount, pluginId };
       } finally {
         releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
       }
@@ -215,7 +246,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       {
         ref = null,
         hostVersion = pkg.version,
-        strictTrustPolicy = true,
         trustedSourcesPath = null,
         trustedSourcesPolicy = null,
         httpsModule = null,
@@ -236,7 +266,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           (hostDataDir ? path.join(hostDataDir, DEFAULT_TRUSTED_SOURCES_FILENAME) : null);
         const cliUpdMgr = createCliUpdateManager(ctx, {
           hostVersion,
-          strictTrustPolicy,
           trustedSourcesPath: resolvedTrustedPath,
           trustedSourcesPolicy,
         });
@@ -247,7 +276,6 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           pluginsRootDir: paths.PLUGINS_ROOT_DIR,
           profile: activeProfile || {},
           hostVersion,
-          strictTrustPolicy,
           trustedSourcesPath: resolvedTrustedPath,
           trustedSourcesPolicy,
           existingPluginSources: cliUpdMgr.getPluginSources().plugins,
@@ -269,7 +297,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
     async checkUpdates(ctx, opts = {}) {
       const mgr = createCliUpdateManager(ctx, opts);
       return mgr.checkAllUpdates({
-        target: opts.target || 'all',
+        target: opts.target || UPDATE_TARGETS.ALL,
         pluginId: opts.pluginId || null,
       });
     },

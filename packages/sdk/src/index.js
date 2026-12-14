@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * `@extenra/sdk` Entry (v3.2.0 — Zero external npm dependencies).
+ * `@extenra/sdk` Entry (v5.0.1 — Zero external npm dependencies).
  *
  * Exports:
  * - `defineAddon(def)`: ergonomic plugin definition wrapper with runtime contract check.

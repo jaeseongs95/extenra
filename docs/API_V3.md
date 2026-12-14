@@ -1,6 +1,6 @@
 # AddonManifest.v3 & `AddonContextV3` API Reference
 
-[한국어](API_V3.ko.md) · [Documentation Index](guide.md)
+**English** | [한국어](API_V3.ko.md) · [Documentation Index](guide.md)
 
 Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifest.v3` + `AddonContextV3`) with strict capability gating on the unified `schemaVersion: 3` contract.
 
@@ -40,9 +40,13 @@ Plugins may optionally declare a top-level `update` object (`{ github: "owner/re
 
 Each namespace below is `undefined` unless declared in the manifest, permitted by trust policy, and supported on the active surface:
 
-#### `ctx.net` (`canFetch`, `fetch`)
+#### `ctx.net` (`canFetch`, `fetch`, `resolvePort`, `allocatePort`, `releasePort`, `listPorts`)
 - **`canFetch(url)`**: Synchronous pre-flight check returning `{ allowed, channel, reason, requiresUserApproval }` against the plugin's declared URL policy without invoking the broker.
 - **`fetch(url, init?)`**: Supports `init.signal` (`AbortSignal`) for live request cancellation (resolves `{ ok: false, reason: 'ERR_NET_ABORTED', aborted: true }`) and exposes non-enumerable `.text()` / `.json()` response helpers.
+- **`resolvePort(target)`**: Resolves the active host-owned loopback lease (`{ ok, pluginId, target, host, port, origin, leaseId, preferredPort, fallbackUsed, allocatedAt, hostPid, reason }`) for a declared named `localLoopback` target on Desktop (or read-only via authenticated Remote Host Bridge on Remote Web).
+- **`allocatePort(target, options?)`**: Desktop `trusted`-only port lease allocation (supports `{ forceRotate?: boolean }` to rotate an existing lease to a fresh free `127.0.0.1` port). Returns `ERR_PORT_MUTATION_DESKTOP_ONLY` on Remote Web.
+- **`releasePort(target)`**: Desktop `trusted`-only lease release returning `{ ok, pluginId, target, released, reason }`. Returns `ERR_PORT_MUTATION_DESKTOP_ONLY` on Remote Web.
+- **`listPorts()`**: Lists all active loopback port leases owned by the calling plugin (`{ ok, ports, reason }`).
 - **`permissions.net.httpsHosts`** (Desktop and Remote Web):
   - Public HTTPS FQDNs only (`<= 253` chars; raw IPs, `localhost`, internal suffixes, and forbidden authentication origins are blocked).
   - Enforces `credentials: 'omit'`, manual redirect validation (maximum 3 hops with per-hop allowlist checks and cross-origin sensitive header removal), and Desktop Main-process DNS pre-resolution rejecting private/loopback/link-local/IMDS addresses with pinned IP + TLS SNI connections.

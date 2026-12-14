@@ -1,7 +1,8 @@
 'use strict';
+const { DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 /**
- * HostOriginResolver (D-R4-3): Session/Surface Isolation + Per-Document-Generation Navigation Pinning.
+ * HostOriginResolver: Session/Surface Isolation + Per-Document-Generation Navigation Pinning.
  *
  * - Zero dependency on private Antigravity internals (`_activeLsPort`, `LS_RESTART_EXIT_CODE = 42`).
  * - Enforces defaultSession isolation when `defaultSessionOnly !== false` (excludes scriptJail,
@@ -22,6 +23,13 @@ function normalizeHostEntry(h) {
   return String(h || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
 }
 
+/**
+ * Checks whether allowed renderer url.
+ *
+ * @param {string} rawUrl
+ * @param {Record<string, unknown>} [opts]
+ * @returns {boolean}
+ */
 function isAllowedRendererUrl(rawUrl, opts = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   const parsed = URL.parse(rawUrl);
@@ -121,7 +129,7 @@ function createHostOriginResolver({
     if (!contents) return false;
     if (profile.defaultSessionOnly === false) return true;
     const defaultSes = getDefaultSession();
-    // Narrow mock bypass strictly to unit-test mocks that lack BOTH defaultSes and contents.session (SEC-04)
+    // Narrow mock bypass strictly to unit-test mocks that lack BOTH defaultSes and contents.session
     if (!defaultSes && !contents.session) return true;
     if (!defaultSes) return false;
     return contents.session === defaultSes;
@@ -179,7 +187,7 @@ function createHostOriginResolver({
       return { ok: false, reason: 'ERR_INVALID_FRAME_URL' };
     }
 
-    // Reject opaque 'null' frameOrigin on standard HTTP/HTTPS documents (sandboxed/opaque origin bypass, SEC-04)
+    // Reject opaque 'null' frameOrigin on standard HTTP/HTTPS documents (sandboxed/opaque origin guard)
     const frameOrigin = typeof frame.origin === 'string' ? frame.origin : '';
     const isStandardHttp = parsedFrame.protocol === 'http:' || parsedFrame.protocol === 'https:';
     if (frameOrigin === 'null' && isStandardHttp) {
@@ -207,7 +215,7 @@ function createHostOriginResolver({
     if (!st || st.claimedGenId !== st.docGenId) {
       return { ok: false, reason: 'ERR_BRIDGE_NOT_CLAIMED_FOR_GENERATION' };
     }
-    // S-4: Fail-closed whenever docGenId is omitted, non-integer, or stale
+    // Fail-closed whenever docGenId is omitted, non-integer, or stale
     if (!Number.isInteger(claimedDocGenId) || claimedDocGenId !== st.docGenId) {
       return { ok: false, reason: 'ERR_STALE_DOCUMENT_GENERATION' };
     }
@@ -231,7 +239,7 @@ function createHostOriginResolver({
       return { ok: false, reason: 'ERR_INVALID_NONCE' };
     }
     if (!crypto.timingSafeEqual(a, b)) {
-      recordDiag('warn', 'CLAIM_NONCE_MISMATCH', `wcId=${ev.sender.id}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_MISMATCH', `wcId=${ev.sender.id}`);
       return { ok: false, reason: 'ERR_NONCE_MISMATCH' };
     }
     st.claimedGenId = st.docGenId;

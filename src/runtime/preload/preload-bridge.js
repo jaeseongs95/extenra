@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Self-contained Electron sandboxed Preload Bridge (T-A Option A1, D-R4-2).
+ * Self-contained Electron sandboxed Preload Bridge (Document-Generation Single-Claim).
  *
  * STRICT INVARIANTS (enforced by scripts/build-runtime.js acorn AST gate):
  * - ZERO relative requires (`./`, `../`) and ZERO Node.js built-in imports.
@@ -126,7 +126,7 @@ try {
         },
         writeConfigScope(pluginId, scopeId, rawJson, opts) {
           const hasExpected =
-            opts && typeof opts === 'object' && Object.prototype.hasOwnProperty.call(opts, 'expectedSha256');
+            opts && typeof opts === 'object' && Object.hasOwn(opts, 'expectedSha256');
           const payload = {
             docGenId,
             pluginId: String(pluginId || ''),
@@ -171,7 +171,7 @@ try {
           if (typeof safeOpts.backupFileName === 'string' && safeOpts.backupFileName) {
             payload.backupFileName = safeOpts.backupFileName;
           }
-          if (Object.prototype.hasOwnProperty.call(safeOpts, 'expectedSha256') && safeOpts.expectedSha256 !== undefined) {
+          if (Object.hasOwn(safeOpts, 'expectedSha256') && safeOpts.expectedSha256 !== undefined) {
             payload.expectedSha256 = safeOpts.expectedSha256;
           }
           return ipcRenderer.invoke(IPC_CONFIG_RESTORE_BACKUP, payload);
@@ -314,11 +314,15 @@ try {
           }
           return ipcRenderer.invoke(IPC_NET_FETCH, payload);
         },
-        abortNetFetch(requestId) {
-          return ipcRenderer.invoke(IPC_NET_FETCH_ABORT, {
+        abortNetFetch(requestId, pluginId) {
+          const payload = {
             docGenId,
             requestId: String(requestId || ''),
-          });
+          };
+          if (typeof pluginId === 'string' && pluginId) {
+            payload.pluginId = pluginId;
+          }
+          return ipcRenderer.invoke(IPC_NET_FETCH_ABORT, payload);
         },
         resolveNetPort(pluginId, target) {
           return ipcRenderer.invoke(IPC_NET_PORT_RESOLVE, {
@@ -416,7 +420,11 @@ try {
               pluginId: String(pluginId || ''),
               detail: String(detail || ''),
             });
-          } catch (_e) {}
+          } catch (reportErr) {
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+              console.warn('[extenra-preload] reportError IPC failed:', reportErr && reportErr.message ? reportErr.message : String(reportErr));
+            }
+          }
         },
         ping() {
           return ipcRenderer.invoke(IPC_PING, { docGenId });
@@ -424,6 +432,9 @@ try {
       });
     },
   });
-} catch (_exposeErr) {
-  // Fail-open: never crash host renderer preload if isolated world exposure fails.
+} catch (exposeErr) {
+  // Fail-open: never crash host renderer preload if isolated world exposure fails, but emit warning diagnostics.
+  if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn('[extenra-preload] isolated world bridge exposure failed:', exposeErr && exposeErr.message ? exposeErr.message : String(exposeErr));
+  }
 }

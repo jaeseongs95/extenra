@@ -17,11 +17,55 @@ function loadSinkAnalyzer() {
   return require('../src/js-sink-analyzer').analyzeEstreeProgram;
 }
 
-const WIN_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+function loadSdkDomainEnums() {
+  const monoPath = path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'domain-enums.js');
+  let st = null;
+  try {
+    st = fs.lstatSync(monoPath);
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
+  }
+  if (st && !st.isSymbolicLink() && st.isFile()) {
+    try {
+      return require(monoPath);
+    } catch (loadErr) {
+      if (!loadErr || loadErr.code !== 'MODULE_NOT_FOUND') throw loadErr;
+    }
+  }
+  return require(path.resolve(__dirname, '..', 'dist', 'domain-enums.cjs'));
+}
+
+const {
+  freezeEnum,
+  TRUST_LEVELS: SDK_TRUST_LEVELS,
+  CAPABILITIES: SDK_CAPABILITIES,
+  CORE_ERROR_CODES: SDK_CORE_ERROR_CODES,
+} = loadSdkDomainEnums();
+
+const WIN_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|LPT[1-9])$/i;
 const RAW_UNC_OR_EXTENDED_PREFIX_RE = /^(?:\\\\|\/\/|\\\/|\/\\|\\\?)/;
 const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/;
+const DIGITS_ONLY_RE = /^\d+$/;
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
 const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v3.json', 'addon-manifest.json']);
+const SDK_COMMAND = freezeEnum({
+  INIT: 'init',
+  CHECK: 'check',
+  DEV: 'dev',
+  BUILD: 'build',
+  PACK: 'pack',
+});
+const SDK_CLI_ERROR = freezeEnum({
+  INVALID_CLI_OPTION: 'ERR_INVALID_CLI_OPTION',
+  UNSUPPORTED_NODE_VERSION: 'ERR_UNSUPPORTED_NODE_VERSION',
+  INVALID_MANIFEST_PATH: 'ERR_INVALID_MANIFEST_PATH',
+  AMBIGUOUS_MANIFEST: 'ERR_AMBIGUOUS_MANIFEST',
+  MANIFEST_VALIDATOR_UNAVAILABLE: 'ERR_SDK_MANIFEST_VALIDATOR_UNAVAILABLE',
+  INVALID_PLUGIN_ID: SDK_CORE_ERROR_CODES.INVALID_PLUGIN_ID,
+  ACORN_UNAVAILABLE: 'ERR_SDK_ACORN_UNAVAILABLE',
+});
 
 function lstatOrNull(filePath) {
   try {
@@ -39,27 +83,14 @@ const STRICT_SDK_NODE_SEMVER_RE =
 
 function parseStrictSdkNodeSemver(versionStr) {
   if (typeof versionStr !== 'string') return null;
-  const trimmed = versionStr.trim();
-  if (!trimmed || trimmed.length > MAX_SDK_VERSION_LENGTH) return null;
-  const match = STRICT_SDK_NODE_SEMVER_RE.exec(trimmed);
+  const clean = versionStr.trim();
+  const match = clean && clean.length <= MAX_SDK_VERSION_LENGTH ? STRICT_SDK_NODE_SEMVER_RE.exec(clean) : null;
   if (!match) return null;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (![major, minor, patch].every(Number.isSafeInteger)) return null;
+  const prerelease = match[4] ? match[4].split('.') : null;
+  if (prerelease && prerelease.some((id) => DIGITS_ONLY_RE.test(id) && ((id.length > 1 && id[0] === '0') || !Number.isSafeInteger(Number(id))))) {
     return null;
-  }
-  let prerelease = null;
-  if (match[4]) {
-    prerelease = match[4].split('.');
-    for (let i = 0; i < prerelease.length; i += 1) {
-      const id = prerelease[i];
-      if (/^\d+$/.test(id)) {
-        if ((id.length > 1 && id.startsWith('0')) || !Number.isSafeInteger(Number(id))) {
-          return null;
-        }
-      }
-    }
   }
   return { major, minor, patch, prerelease };
 }
@@ -104,12 +135,37 @@ function sha256File(filePath) {
   return crypto.hash('sha256', fs.readFileSync(filePath), 'hex');
 }
 
-function isInsideDir(parentReal, childPath) {
-  const normParent = parentReal.endsWith(path.sep) ? parentReal : parentReal + path.sep;
-  if (process.platform === 'win32') {
-    return childPath.toLowerCase().startsWith(normParent.toLowerCase());
+function isFilesystemCaseInsensitiveAtPath(probePath) {
+  let cur = path.resolve(probePath);
+  for (let depth = 0; depth < 32; depth += 1) {
+    let stOrig = null;
+    try {
+      stOrig = fs.lstatSync(cur, { bigint: true });
+    } catch (_err) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) return false;
+      cur = parent;
+      continue;
+    }
+    const lower = cur.toLowerCase();
+    const flipped = lower === cur ? cur.toUpperCase() : lower;
+    if (flipped === cur) return false;
+    try {
+      const stFlip = fs.lstatSync(flipped, { bigint: true });
+      return stOrig.dev === stFlip.dev && stOrig.ino === stFlip.ino;
+    } catch (_flipErr) {
+      return false;
+    }
   }
-  return childPath.startsWith(normParent);
+  return false;
+}
+
+function isInsideDir(parentReal, childPath) {
+  const caseInsensitive = isFilesystemCaseInsensitiveAtPath(parentReal);
+  const cmpParent = caseInsensitive ? parentReal.toLowerCase() : parentReal;
+  const cmpChild = caseInsensitive ? childPath.toLowerCase() : childPath;
+  const rel = path.relative(cmpParent, cmpChild);
+  return Boolean(rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !rel.startsWith('../') && !path.isAbsolute(rel));
 }
 
 function isReservedWinEntrySegment(rawSeg) {
@@ -119,6 +175,75 @@ function isReservedWinEntrySegment(rawSeg) {
   let baseEnd = dotPos === -1 ? end : dotPos;
   while (baseEnd > 0 && (rawSeg[baseEnd - 1] === '.' || rawSeg[baseEnd - 1] === ' ')) baseEnd -= 1;
   return WIN_RESERVED_ENTRY_BASE_RE.test(rawSeg.slice(0, baseEnd));
+}
+
+function isValidSdkPluginId(rawId) {
+  if (typeof rawId !== 'string' || !PLUGIN_ID_RE.test(rawId)) return false;
+  if (rawId.includes('..') || rawId.endsWith('.')) return false;
+  if (FORBIDDEN_PLUGIN_IDS.has(rawId) || rawId.startsWith('host.')) return false;
+  if (isReservedWinEntrySegment(rawId)) return false;
+  return true;
+}
+
+function cleanupTmpFileBestEffort(tmpPath) {
+  try {
+    if (lstatOrNull(tmpPath)) {
+      fs.unlinkSync(tmpPath);
+    }
+  } catch (unlinkErr) {
+    if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+      return unlinkErr;
+    }
+  }
+  return null;
+}
+
+function assertWritableRegularNoFollow(targetPath, verb) {
+  const st = lstatOrNull(targetPath);
+  if (!st) return;
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Refusing to ${verb} non-regular or symlink target: ${path.basename(targetPath)}`);
+  }
+  if (typeof st.nlink === 'number' && st.nlink > 1) {
+    throw new Error(`Refusing to ${verb} hardlinked target: ${path.basename(targetPath)}`);
+  }
+}
+
+function writeFileAtomicNoFollow(targetPath, data) {
+  assertWritableRegularNoFollow(targetPath, 'overwrite');
+  const dir = path.dirname(targetPath);
+  const tmpName = `${path.basename(targetPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(dir, tmpName);
+  const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+  const fd = fs.openSync(tmpPath, openFlags, 0o600);
+  let fdClosed = false;
+  let committed = false;
+  let primaryErr = null;
+  let secondaryErr = null;
+  try {
+    fs.writeFileSync(fd, data);
+    fs.closeSync(fd);
+    fdClosed = true;
+    assertWritableRegularNoFollow(targetPath, 'replace');
+    fs.renameSync(tmpPath, targetPath);
+    committed = true;
+  } catch (err) {
+    primaryErr = err;
+    throw err;
+  } finally {
+    if (!fdClosed) {
+      try {
+        fs.closeSync(fd);
+      } catch (closeErr) {
+        secondaryErr = closeErr;
+      }
+    }
+    if (!committed) {
+      const cleanupErr = cleanupTmpFileBestEffort(tmpPath);
+      if (cleanupErr && !secondaryErr) secondaryErr = cleanupErr;
+    }
+  }
+  if (!primaryErr && secondaryErr) throw secondaryErr;
 }
 
 /**
@@ -143,6 +268,17 @@ function isUnsafeSdkPath(rawPath) {
   return false;
 }
 
+function isCanonicalPrivateSystemSymlink(cur) {
+  if (!DARWIN_SYSTEM_SYMLINK_DIRS.has(cur)) return false;
+  try {
+    const rawTarget = fs.readlinkSync(cur);
+    const resolvedTarget = path.resolve(path.dirname(cur), rawTarget);
+    return resolvedTarget === `/private${cur}`;
+  } catch (_readlinkErr) {
+    return false;
+  }
+}
+
 function hasUnsafeSdkAncestorDirectory(resolvedPath) {
   let cur = path.dirname(resolvedPath);
   let prev = null;
@@ -150,7 +286,7 @@ function hasUnsafeSdkAncestorDirectory(resolvedPath) {
     const st = lstatOrNull(cur);
     if (st) {
       if (st.isSymbolicLink()) {
-        if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINK_DIRS.has(cur)) {
+        if (isCanonicalPrivateSystemSymlink(cur)) {
           prev = cur;
           cur = path.dirname(cur);
           continue;
@@ -206,8 +342,13 @@ function inspectSegmentEntry(rootReal, cursor, isLast, expectDir, rel, label) {
   if ((!isLast || expectDir) && !st.isDirectory()) {
     return { ok: false, error: `Non-directory entry forbidden in ${label} path: ${rel}` };
   }
-  if (isLast && !expectDir && !st.isFile()) {
-    return { ok: false, error: `Non-regular file entry forbidden in ${label} path: ${rel}` };
+  if (isLast && !expectDir) {
+    if (!st.isFile()) {
+      return { ok: false, error: `Non-regular file entry forbidden in ${label} path: ${rel}` };
+    }
+    if (typeof st.nlink === 'number' && st.nlink > 1) {
+      return { ok: false, error: `Hardlinked file entry forbidden in ${label} path: ${rel}` };
+    }
   }
   const segReal = fs.realpathSync(cursor);
   if (!isInsideDir(rootReal, segReal)) {
@@ -291,10 +432,15 @@ function tryLoadAcorn() {
     path.resolve(__dirname, '..', '..', '..', 'node_modules', 'acorn'),
   ];
   for (const candidate of candidates) {
+    if (path.isAbsolute(candidate)) {
+      const st = lstatOrNull(candidate);
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    }
     try {
       return require(candidate);
-    } catch (_err) {
-      // fall through
+    } catch (loadErr) {
+      if (loadErr && loadErr.code === 'MODULE_NOT_FOUND') continue;
+      throw loadErr;
     }
   }
   return null;
@@ -323,7 +469,7 @@ function scanWithAcornAst(acorn, source) {
 function scanUnsafeSinksAst(source) {
   const acorn = tryLoadAcorn();
   if (!acorn) {
-    return { ok: false, violations: ['ERR_SDK_ACORN_UNAVAILABLE'] };
+    return { ok: false, violations: [SDK_CLI_ERROR.ACORN_UNAVAILABLE] };
   }
   return scanWithAcornAst(acorn, source);
 }
@@ -333,47 +479,55 @@ function scanUnsafeSinksAst(source) {
  *
  * @param {string} targetDir
  * @param {string} [pluginId='my-addon']
- * @returns {{ ok: boolean, command: 'init', dir?: string, pluginId?: string, errors?: string[] }}
+ * @returns {{ ok: boolean, command: 'init', dir?: string, pluginId?: string, reason?: string, errors?: string[] }}
  */
 function cmdInit(targetDir, pluginId = 'my-addon') {
+  if (!isValidSdkPluginId(pluginId)) {
+    return {
+      ok: false,
+      command: SDK_COMMAND.INIT,
+      reason: SDK_CLI_ERROR.INVALID_PLUGIN_ID,
+      errors: [`Invalid pluginId: ${String(pluginId)}`],
+    };
+  }
   const rawDir = targetDir || '.';
   if (isUnsafeSdkPath(rawDir)) {
-    return { ok: false, command: 'init', errors: ['Forbidden unsafe target directory path'] };
+    return { ok: false, command: SDK_COMMAND.INIT, errors: ['Forbidden unsafe target directory path'] };
   }
   const dir = path.resolve(rawDir.trim());
   try {
     if (hasUnsafeSdkAncestorDirectory(dir)) {
-      return { ok: false, command: 'init', errors: ['Symlink ancestor forbidden for init directory'] };
+      return { ok: false, command: SDK_COMMAND.INIT, errors: ['Symlink ancestor forbidden for init directory'] };
     }
     const existingStat = lstatOrNull(dir);
     if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isDirectory())) {
-      return { ok: false, command: 'init', errors: ['Target init directory must be a non-symlink directory'] };
+      return { ok: false, command: SDK_COMMAND.INIT, errors: ['Target init directory must be a non-symlink directory'] };
     }
     if (!existingStat) fs.mkdirSync(dir, { recursive: true });
   } catch (err) {
-    return { ok: false, command: 'init', errors: [`Cannot inspect init directory: ${err.message}`] };
+    return { ok: false, command: SDK_COMMAND.INIT, errors: [`Cannot inspect init directory: ${err.message}`] };
   }
   const srcCheck = ensureContainedSubdir(dir, 'src', 'init src');
-  if (!srcCheck.ok) return { ok: false, command: 'init', errors: [srcCheck.error] };
+  if (!srcCheck.ok) return { ok: false, command: SDK_COMMAND.INIT, errors: [srcCheck.error] };
   const manifestPathCheck = resolveContainedRelativePath(dir, 'addon-manifest.json', {
     mustExist: false,
     label: 'addon-manifest.json',
   });
-  if (!manifestPathCheck.ok) return { ok: false, command: 'init', errors: [manifestPathCheck.error] };
+  if (!manifestPathCheck.ok) return { ok: false, command: SDK_COMMAND.INIT, errors: [manifestPathCheck.error] };
   const entryPathCheck = resolveContainedRelativePath(dir, 'src/index.js', {
     mustExist: false,
     label: 'src/index.js',
   });
-  if (!entryPathCheck.ok) return { ok: false, command: 'init', errors: [entryPathCheck.error] };
+  if (!entryPathCheck.ok) return { ok: false, command: SDK_COMMAND.INIT, errors: [entryPathCheck.error] };
   const manifest = {
     schemaVersion: 3,
     apiVersion: 3,
     pluginId,
     displayName: pluginId,
-    description: 'Antigravity AddonManifest.v3 plugin',
+    description: 'Extenra AddonManifest.v3 plugin',
     version: '0.1.0',
-    trustLevel: 'restricted',
-    capabilities: ['renderer'],
+    trustLevel: SDK_TRUST_LEVELS.RESTRICTED,
+    capabilities: [SDK_CAPABILITIES.RENDERER],
     entry: {
       rendererScript: 'src/index.js',
     },
@@ -382,7 +536,6 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
       storage: { maxBytes: 65536 },
     },
   };
-  fs.writeFileSync(manifestPathCheck.resolvedPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   const entryCode = `'use strict';
 
 // AddonManifest.v3 renderer entry receives frozen AddonContextV3 as \`addonHost\`.
@@ -411,36 +564,65 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
   });
 })(addonHost);
 `;
-  fs.writeFileSync(entryPathCheck.resolvedPath, entryCode, 'utf8');
-  return { ok: true, command: 'init', dir, pluginId };
+  try {
+    writeFileAtomicNoFollow(manifestPathCheck.resolvedPath, Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8'));
+    writeFileAtomicNoFollow(entryPathCheck.resolvedPath, Buffer.from(entryCode, 'utf8'));
+  } catch (writeErr) {
+    return { ok: false, command: SDK_COMMAND.INIT, errors: [writeErr.message] };
+  }
+  return { ok: true, command: SDK_COMMAND.INIT, dir, pluginId };
 }
 
-function runOptionalWorkspaceSchemaCheck(manifest, errors) {
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'manifest-validator.js'),
-    path.resolve(__dirname, '..', 'dist', 'manifest-validator.cjs'),
-  ];
+function runRequiredWorkspaceSchemaCheck(manifest, errors, validatorCandidates = null) {
+  const candidates = Array.isArray(validatorCandidates)
+    ? validatorCandidates
+    : [
+        path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'manifest-validator.js'),
+        path.resolve(__dirname, '..', 'dist', 'manifest-validator.cjs'),
+      ];
+  let loadFailure = null;
   for (let i = 0; i < candidates.length; i += 1) {
     const validatorPath = candidates[i];
+    const validatorStat = lstatOrNull(validatorPath);
+    if (!validatorStat || validatorStat.isSymbolicLink() || !validatorStat.isFile()) {
+      continue;
+    }
+    let loaded;
     try {
-      const validatorStat = lstatOrNull(validatorPath);
-      if (validatorStat && !validatorStat.isSymbolicLink() && validatorStat.isFile()) {
-        const { validateAddonManifest } = require(validatorPath);
-        const res = validateAddonManifest(manifest, { checkFilesExist: false, strictTrustPolicy: true });
-        if (!res.ok) errors.push(...(res.errors || [res.reason]));
-        return;
+      loaded = require(validatorPath);
+    } catch (loadErr) {
+      if (loadErr && loadErr.code === 'MODULE_NOT_FOUND') {
+        continue;
       }
-    } catch (_e) {
-      // fall through to next validator candidate
+      loadFailure = loadErr;
+      continue;
+    }
+    const validateAddonManifest = loaded && loaded.validateAddonManifest;
+    if (typeof validateAddonManifest === 'function') {
+      const res = validateAddonManifest(manifest, { checkFilesExist: false });
+      if (!res.ok) errors.push(...(res.errors || [res.reason]));
+      return { ok: true };
     }
   }
+  if (loadFailure) {
+    errors.push(
+      `${SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE}: ${loadFailure.message || String(loadFailure)}`
+    );
+  } else {
+    errors.push(SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE);
+  }
+  return { ok: false, reason: SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE };
 }
 
 function resolveProjectManifest(dir, explicitManifest = null) {
   if (explicitManifest !== null && explicitManifest !== undefined) {
     const cleanRel = typeof explicitManifest === 'string' ? explicitManifest.trim() : '';
     if (!cleanRel || !cleanRel.toLowerCase().endsWith('.json')) {
-      return { ok: false, reason: 'ERR_INVALID_MANIFEST_PATH', error: `Invalid --manifest path: ${String(explicitManifest)}` };
+      return {
+        ok: false,
+        reason: SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+        error: `Invalid --manifest path: ${String(explicitManifest)}`,
+      };
     }
     const check = resolveContainedRelativePath(dir, cleanRel, { mustExist: true, label: cleanRel });
     if (!check.ok) return { ok: false, error: check.error };
@@ -454,8 +636,8 @@ function resolveProjectManifest(dir, explicitManifest = null) {
     if (!probe.ok) return { ok: false, error: probe.error };
     const st = lstatOrNull(probe.resolvedPath);
     if (st) {
-      if (st.isSymbolicLink() || !st.isFile()) {
-        return { ok: false, error: `Invalid manifest entry (must be regular non-symlink file): ${candidate}` };
+      if (st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) {
+        return { ok: false, error: `Invalid manifest entry (must be regular non-symlink, non-hardlinked file): ${candidate}` };
       }
       existing.push({ candidate, resolvedPath: fs.realpathSync(probe.resolvedPath), normalizedRel: probe.normalizedRel });
     }
@@ -463,8 +645,8 @@ function resolveProjectManifest(dir, explicitManifest = null) {
   if (existing.length > 1) {
     return {
       ok: false,
-      reason: 'ERR_AMBIGUOUS_MANIFEST',
-      error: 'ERR_AMBIGUOUS_MANIFEST: Both addon-manifest.v3.json and addon-manifest.json exist; specify --manifest <path>',
+      reason: SDK_CLI_ERROR.AMBIGUOUS_MANIFEST,
+      error: `${SDK_CLI_ERROR.AMBIGUOUS_MANIFEST}: Both addon-manifest.v3.json and addon-manifest.json exist; specify --manifest <path>`,
     };
   }
   if (existing.length === 1) {
@@ -476,6 +658,7 @@ function resolveProjectManifest(dir, explicitManifest = null) {
 function checkManifestEntries(dir, manifest, errors) {
   const rendererRel = manifest.entry && manifest.entry.rendererScript;
   let rendererSha256 = null;
+  let mainHookBundleSha256 = null;
   if (rendererRel) {
     const pathCheck = resolveContainedRelativePath(dir, rendererRel, { mustExist: true, label: 'rendererScript' });
     if (!pathCheck.ok) {
@@ -489,22 +672,26 @@ function checkManifestEntries(dir, manifest, errors) {
   const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
   if (mainHookRel) {
     const hookCheck = resolveContainedRelativePath(dir, mainHookRel, { mustExist: true, label: 'mainHookScript' });
-    if (!hookCheck.ok) errors.push(hookCheck.error);
+    if (!hookCheck.ok) {
+      errors.push(hookCheck.error);
+    } else {
+      mainHookBundleSha256 = sha256File(hookCheck.resolvedPath);
+    }
   }
-  return rendererSha256;
+  return { rendererSha256, mainHookBundleSha256 };
 }
 
 /**
  * Validates an addon project's manifest, confined entry scripts, and static sink compliance.
  *
  * @param {string} targetDir
- * @param {{ manifest?: string | null }} [options]
- * @returns {{ ok: boolean, command: 'check', pluginId?: string | null, schemaVersion?: number | null, manifestFileName?: string | null, rendererSha256?: string | null, reason?: string, errors: string[] }}
+ * @param {{ manifest?: string | null, validatorCandidates?: string[] }} [options]
+ * @returns {{ ok: boolean, command: 'check', pluginId?: string | null, schemaVersion?: number | null, manifestFileName?: string | null, rendererSha256?: string | null, mainHookBundleSha256?: string | null, reason?: string, errors: string[] }}
  */
 function cmdCheck(targetDir, options = {}) {
   const rawDir = targetDir || '.';
   if (isUnsafeSdkPath(rawDir)) {
-    return { ok: false, command: 'check', errors: ['Forbidden unsafe target directory path'] };
+    return { ok: false, command: SDK_COMMAND.CHECK, errors: ['Forbidden unsafe target directory path'] };
   }
   const dir = path.resolve(rawDir.trim());
   const explicitManifest = options && typeof options === 'object' && options.manifest !== undefined ? options.manifest : null;
@@ -513,14 +700,14 @@ function cmdCheck(targetDir, options = {}) {
     if (manifestCheck.reason) {
       return {
         ok: false,
-        command: 'check',
+        command: SDK_COMMAND.CHECK,
         reason: manifestCheck.reason,
         errors: [manifestCheck.error],
       };
     }
     return {
       ok: false,
-      command: 'check',
+      command: SDK_COMMAND.CHECK,
       errors: [manifestCheck.error],
     };
   }
@@ -529,41 +716,68 @@ function cmdCheck(targetDir, options = {}) {
   try {
     manifest = JSON.parse(fs.readFileSync(manifestCheck.resolvedPath, 'utf8'));
   } catch (err) {
-    return { ok: false, command: 'check', errors: [`Invalid JSON: ${err.message}`] };
+    return { ok: false, command: SDK_COMMAND.CHECK, errors: [`Invalid JSON: ${err.message}`] };
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { ok: false, command: SDK_COMMAND.CHECK, errors: ['Manifest JSON must be an object'] };
   }
 
   const errors = [];
   if (manifest.schemaVersion !== 3) errors.push(`Expected schemaVersion: 3 (got ${String(manifest.schemaVersion)})`);
-  if (typeof manifest.pluginId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,63}$/.test(manifest.pluginId)) {
+  if (!isValidSdkPluginId(manifest.pluginId)) {
     errors.push(`Invalid pluginId: ${String(manifest.pluginId)}`);
   }
-  runOptionalWorkspaceSchemaCheck(manifest, errors);
-  const rendererSha256 = checkManifestEntries(dir, manifest, errors);
+  const validatorRes = runRequiredWorkspaceSchemaCheck(
+    manifest,
+    errors,
+    options && Array.isArray(options.validatorCandidates) ? options.validatorCandidates : null
+  );
+  const { rendererSha256, mainHookBundleSha256 } = checkManifestEntries(dir, manifest, errors);
+
+  if (validatorRes && !validatorRes.ok) {
+    return {
+      ok: false,
+      command: SDK_COMMAND.CHECK,
+      reason: validatorRes.reason,
+      pluginId: manifest.pluginId || null,
+      schemaVersion: manifest.schemaVersion || null,
+      manifestFileName: manifestCheck.manifestFileName,
+      rendererSha256,
+      mainHookBundleSha256,
+      errors,
+    };
+  }
 
   return {
     ok: errors.length === 0,
-    command: 'check',
+    command: SDK_COMMAND.CHECK,
     pluginId: manifest.pluginId || null,
     schemaVersion: manifest.schemaVersion || null,
     manifestFileName: manifestCheck.manifestFileName,
     rendererSha256,
+    mainHookBundleSha256,
     errors,
   };
 }
 
-function copyRendererToDist(dir, distDir, rendererRel) {
-  const srcCheck = resolveContainedRelativePath(dir, rendererRel, { mustExist: true, label: 'rendererScript' });
-  const dstCheck = resolveContainedRelativePath(distDir, rendererRel, { mustExist: false, label: 'dist rendererScript' });
+function copyEntryToDist(dir, distDir, entryRel, label) {
+  const srcCheck = resolveContainedRelativePath(dir, entryRel, { mustExist: true, label });
+  const dstCheck = resolveContainedRelativePath(distDir, entryRel, { mustExist: false, label: `dist ${label}` });
   if (!srcCheck.ok || !dstCheck.ok) return { ok: false, error: srcCheck.error || dstCheck.error };
   const relParent = dstCheck.normalizedRel.includes('/')
     ? dstCheck.normalizedRel.slice(0, dstCheck.normalizedRel.lastIndexOf('/'))
     : '';
   if (relParent) {
-    const dirCheck = ensureContainedSubdir(distDir, relParent, 'dist rendererScript dir');
+    const dirCheck = ensureContainedSubdir(distDir, relParent, `dist ${label} dir`);
     if (!dirCheck.ok) return { ok: false, error: dirCheck.error };
   }
-  fs.copyFileSync(srcCheck.resolvedPath, dstCheck.resolvedPath);
-  return { ok: true };
+  try {
+    const content = fs.readFileSync(srcCheck.resolvedPath);
+    writeFileAtomicNoFollow(dstCheck.resolvedPath, content);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+  return { ok: true, normalizedRel: dstCheck.normalizedRel };
 }
 
 /**
@@ -571,10 +785,10 @@ function copyRendererToDist(dir, distDir, rendererRel) {
  *
  * @param {string} targetDir
  * @param {'build' | 'pack'} [mode='build']
- * @param {{ manifest?: string | null }} [options]
- * @returns {{ ok: boolean, command: 'build' | 'pack', distDir?: string, pluginId?: string, manifestFileName?: string, rendererSha256?: string | null, reason?: string, errors?: string[] }}
+ * @param {{ manifest?: string | null, validatorCandidates?: string[] }} [options]
+ * @returns {{ ok: boolean, command: 'build' | 'pack', distDir?: string, pluginId?: string, manifestFileName?: string, rendererSha256?: string | null, mainHookBundleSha256?: string | null, reason?: string, errors?: string[] }}
  */
-function cmdBuildOrPack(targetDir, mode = 'build', options = {}) {
+function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
   const check = cmdCheck(targetDir, options);
   if (!check.ok) {
     if (check.reason) {
@@ -586,6 +800,7 @@ function cmdBuildOrPack(targetDir, mode = 'build', options = {}) {
       pluginId: check.pluginId,
       manifestFileName: check.manifestFileName,
       rendererSha256: check.rendererSha256,
+      mainHookBundleSha256: check.mainHookBundleSha256,
       errors: check.errors,
     };
   }
@@ -603,7 +818,13 @@ function cmdBuildOrPack(targetDir, mode = 'build', options = {}) {
 
   const manifest = JSON.parse(fs.readFileSync(manifestCheck.resolvedPath, 'utf8'));
   const rendererRel = manifest.entry && manifest.entry.rendererScript;
-  const outManifest = { ...manifest, integrity: { ...(manifest.integrity || {}), rendererSha256: check.rendererSha256 } };
+  const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
+  const nextIntegrity = {
+    ...(manifest.integrity || {}),
+    ...(rendererRel ? { rendererSha256: check.rendererSha256 } : {}),
+    ...(mainHookRel && check.mainHookBundleSha256 ? { mainHookBundleSha256: check.mainHookBundleSha256 } : {}),
+  };
+  const outManifest = { ...manifest, integrity: nextIntegrity };
   const outManifestRel = manifestCheck.normalizedRel;
   if (outManifestRel.includes('/')) {
     const manifestParent = outManifestRel.slice(0, outManifestRel.lastIndexOf('/'));
@@ -615,11 +836,23 @@ function cmdBuildOrPack(targetDir, mode = 'build', options = {}) {
     label: `dist ${outManifestRel}`,
   });
   if (!outManifestCheck.ok) return { ok: false, command: mode, errors: [outManifestCheck.error] };
-  fs.writeFileSync(outManifestCheck.resolvedPath, JSON.stringify(outManifest, null, 2) + '\n', 'utf8');
+  try {
+    writeFileAtomicNoFollow(outManifestCheck.resolvedPath, Buffer.from(JSON.stringify(outManifest, null, 2) + '\n', 'utf8'));
+  } catch (writeErr) {
+    return { ok: false, command: mode, errors: [writeErr.message] };
+  }
 
+  let copiedRendererRel = rendererRel;
   if (rendererRel) {
-    const copied = copyRendererToDist(dir, distDir, rendererRel);
+    const copied = copyEntryToDist(dir, distDir, rendererRel, 'rendererScript');
     if (!copied.ok) return { ok: false, command: mode, errors: [copied.error] };
+    copiedRendererRel = copied.normalizedRel;
+  }
+  let copiedMainHookRel = mainHookRel;
+  if (mainHookRel) {
+    const copiedHook = copyEntryToDist(dir, distDir, mainHookRel, 'mainHookScript');
+    if (!copiedHook.ok) return { ok: false, command: mode, errors: [copiedHook.error] };
+    copiedMainHookRel = copiedHook.normalizedRel;
   }
   const shaCheck = resolveContainedRelativePath(distDir, 'SHA256SUMS.txt', {
     mustExist: false,
@@ -628,9 +861,14 @@ function cmdBuildOrPack(targetDir, mode = 'build', options = {}) {
   if (!shaCheck.ok) return { ok: false, command: mode, errors: [shaCheck.error] };
 
   const lines = [];
-  if (check.rendererSha256 && rendererRel) lines.push(`${check.rendererSha256}  ${rendererRel}`);
+  if (check.rendererSha256 && copiedRendererRel) lines.push(`${check.rendererSha256}  ${copiedRendererRel}`);
+  if (check.mainHookBundleSha256 && copiedMainHookRel) lines.push(`${check.mainHookBundleSha256}  ${copiedMainHookRel}`);
   lines.push(`${sha256File(outManifestCheck.resolvedPath)}  ${outManifestRel}`);
-  fs.writeFileSync(shaCheck.resolvedPath, lines.join('\n') + '\n', 'utf8');
+  try {
+    writeFileAtomicNoFollow(shaCheck.resolvedPath, Buffer.from(lines.join('\n') + '\n', 'utf8'));
+  } catch (writeErr) {
+    return { ok: false, command: mode, errors: [writeErr.message] };
+  }
   return {
     ok: true,
     command: mode,
@@ -638,6 +876,7 @@ function cmdBuildOrPack(targetDir, mode = 'build', options = {}) {
     pluginId: manifest.pluginId,
     manifestFileName: outManifestRel,
     rendererSha256: check.rendererSha256,
+    mainHookBundleSha256: check.mainHookBundleSha256,
   };
 }
 
@@ -652,16 +891,16 @@ function parseSdkCliArgs(rest, cmd) {
       continue;
     }
     if (!seenDoubleDash && (tok === '--manifest' || tok.startsWith('--manifest='))) {
-      if (cmd === 'init') {
-        return { ok: false, reason: 'ERR_INVALID_CLI_OPTION', error: 'Option --manifest is not supported for init' };
+      if (cmd === SDK_COMMAND.INIT) {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Option --manifest is not supported for init' };
       }
       if (manifestPath !== null) {
-        return { ok: false, reason: 'ERR_INVALID_CLI_OPTION', error: 'Duplicate --manifest option' };
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Duplicate --manifest option' };
       }
       let val;
       if (tok === '--manifest') {
         if (i + 1 >= rest.length) {
-          return { ok: false, reason: 'ERR_INVALID_CLI_OPTION', error: 'Missing value for --manifest option' };
+          return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Missing value for --manifest option' };
         }
         i += 1;
         val = rest[i];
@@ -669,7 +908,7 @@ function parseSdkCliArgs(rest, cmd) {
         val = tok.slice('--manifest='.length);
       }
       if (typeof val !== 'string' || !val.trim() || val.trim().startsWith('-')) {
-        return { ok: false, reason: 'ERR_INVALID_CLI_OPTION', error: `Invalid --manifest option value: ${String(val)}` };
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: `Invalid --manifest option value: ${String(val)}` };
       }
       manifestPath = val.trim();
       continue;
@@ -677,7 +916,7 @@ function parseSdkCliArgs(rest, cmd) {
     if (!seenDoubleDash && typeof tok === 'string' && tok.startsWith('-')) {
       return {
         ok: false,
-        reason: 'ERR_INVALID_CLI_OPTION',
+        reason: SDK_CLI_ERROR.INVALID_CLI_OPTION,
         error: `Unsafe option-like directory argument: ${tok}`,
       };
     }
@@ -696,7 +935,7 @@ function parseSdkCliArgs(rest, cmd) {
 function runSdkCli(argv = process.argv.slice(2), options = {}) {
   const nodeCheck = checkSdkNodeVersion(options.nodeVersion);
   if (!nodeCheck.ok) {
-    return { ok: false, reason: 'ERR_UNSUPPORTED_NODE_VERSION', errors: [nodeCheck.error] };
+    return { ok: false, reason: SDK_CLI_ERROR.UNSUPPORTED_NODE_VERSION, errors: [nodeCheck.error] };
   }
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') {
@@ -709,13 +948,13 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
   const arg1 = parsedArgs.positional[0];
   const arg2 = parsedArgs.positional[1];
   if (typeof arg1 === 'string' && arg1.startsWith('-')) {
-    return { ok: false, reason: 'ERR_INVALID_CLI_OPTION', errors: [`Unsafe option-like directory argument: ${arg1}`] };
+    return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, errors: [`Unsafe option-like directory argument: ${arg1}`] };
   }
   const cmdOpts = parsedArgs.manifestPath ? { manifest: parsedArgs.manifestPath } : {};
-  if (cmd === 'init') return cmdInit(arg1 || '.', arg2 || 'my-addon');
-  if (cmd === 'check') return cmdCheck(arg1 || '.', cmdOpts);
-  if (cmd === 'dev') return { ...cmdCheck(arg1 || '.', cmdOpts), command: 'dev', watchReady: true };
-  if (cmd === 'build' || cmd === 'pack') return cmdBuildOrPack(arg1 || '.', cmd, cmdOpts);
+  if (cmd === SDK_COMMAND.INIT) return cmdInit(arg1 || '.', arg2 || 'my-addon');
+  if (cmd === SDK_COMMAND.CHECK) return cmdCheck(arg1 || '.', cmdOpts);
+  if (cmd === SDK_COMMAND.DEV) return { ...cmdCheck(arg1 || '.', cmdOpts), command: SDK_COMMAND.DEV, watchReady: true };
+  if (cmd === SDK_COMMAND.BUILD || cmd === SDK_COMMAND.PACK) return cmdBuildOrPack(arg1 || '.', cmd, cmdOpts);
   return { ok: false, errors: [`Unknown command: ${cmd}`] };
 }
 
@@ -727,6 +966,8 @@ if (require.main === module) {
 
 module.exports = {
   MIN_SDK_NODE_MAJOR,
+  SDK_COMMAND,
+  SDK_CLI_ERROR,
   checkSdkNodeVersion,
   isUnsafeSdkPath,
   resolveContainedRelativePath,

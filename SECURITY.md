@@ -4,11 +4,11 @@
 
 ## Supported Versions
 
-Security updates are provided for the release lines listed below. Users on unsupported versions are advised to upgrade to the latest supported release.
+The `5.x` release line (`v5.0.1`) has reached **End of Life (EOL)** as active development transitions to `6.0.0`. No general bug fixes or feature updates are planned for `5.x`; only critical security fixes may be backported on an exceptional basis. Users on older releases should upgrade to `v5.0.1` until `6.0.0` is available.
 
 | Version | Supported |
 | --- | :---: |
-| `5.0.x` | Yes |
+| `5.x` (`v5.0.1`) | End of Life (critical security fixes only) |
 | `< 5.0.0` | No |
 
 ## Reporting a Vulnerability

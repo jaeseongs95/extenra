@@ -3,22 +3,489 @@
 (function() {
   const __mods = {
   "../../schemas/addon-manifest.v3.schema.json": function(module) {
-    module.exports = {"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v3.schema.json","title":"AddonManifest.v3","description":"Declarative v3 API-First contract with ISP capability permissions, dual-key net allowlists, service bus ACLs, and 3-Tier host UI.","type":"object","additionalProperties":false,"required":["schemaVersion","pluginId","displayName","version","capabilities","entry"],"properties":{"$schema":{"type":"string","maxLength":512},"schemaVersion":{"const":3},"apiVersion":{"const":3},"pluginId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"displayName":{"type":"string","minLength":1,"maxLength":120},"description":{"type":"string","maxLength":512},"version":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"},"trustLevel":{"type":"string","enum":["trusted","restricted"],"description":"Declarative trust level. Privileged capabilities still require host trust-policy.json SHA-256 pinning at runtime."},"compatibility":{"type":"object","additionalProperties":false,"properties":{"hostProfile":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"hostProfiles":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"excludeHostProfiles":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"surfaces":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","enum":["desktop","remote-web"]}},"minHostVersion":{"type":"string","pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"}}},"capabilities":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","enum":["renderer","mainHook"]}},"entry":{"type":"object","additionalProperties":false,"properties":{"rendererScript":{"type":["string","null"],"minLength":1,"maxLength":256},"mainHookScript":{"type":["string","null"],"minLength":1,"maxLength":256}}},"integrity":{"type":"object","additionalProperties":false,"properties":{"rendererSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"},"mainHookBundleSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"}}},"permissions":{"type":"object","additionalProperties":false,"properties":{"ui":{"type":"object","additionalProperties":false,"properties":{"toasts":{"type":"boolean"},"dialogs":{"type":"boolean"},"overlays":{"type":"boolean"},"commands":{"type":"boolean"},"statusItems":{"type":"boolean"},"sectionActions":{"type":"boolean"},"settingsPages":{"type":"boolean"},"canvas":{"type":"boolean"}}},"storage":{"type":"object","additionalProperties":false,"properties":{"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"namespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}}},"secrets":{"type":"object","additionalProperties":false,"properties":{"maxKeys":{"type":"integer","minimum":1,"maximum":64},"maxBytes":{"type":"integer","minimum":1024,"maximum":65536},"allowRead":{"type":"boolean"}}},"events":{"type":"object","additionalProperties":false,"properties":{"subscribe":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}},"emit":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}}}},"services":{"type":"object","additionalProperties":false,"properties":{"provide":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"},"allowedCallers":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^(\\*|[a-z0-9][a-z0-9._-]{1,63})$"}}}}},"consume":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"}}}},"net":{"type":"object","additionalProperties":false,"properties":{"httpsHosts":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":4,"maxLength":253}},"userApprovedHttps":{"type":"boolean"},"localLoopback":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"oneOf":[{"type":"integer","minimum":1024,"maximum":65535},{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}]}}}},"dom":{"type":"object","additionalProperties":false,"properties":{"documentTransform":{"type":"boolean"},"anchors":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"}}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}}}},"uiSlots":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["slot","slotId"],"properties":{"slot":{"type":"string","enum":["title-bar","sidebar","overview-pane","status-bar","composer-toolbar","settings-pane","page-section","aux-pane","modal","overlay","theme","document-transform","custom"]},"slotId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,95}$"},"anchor":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"},"exclusive":{"type":"boolean"},"scope":{"type":"string","enum":["addon-owned-slot","native-host-only"]},"shadow":{"type":"boolean"}}}},"isolation":{"type":"object","additionalProperties":false,"properties":{"noTranslate":{"type":"boolean"},"i18nSelfManaged":{"type":"boolean"},"respectsNoTranslate":{"type":"boolean"},"storageNamespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"ipcChannelPrefix":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,63}$"}}},"settingsBridge":{"type":"object","additionalProperties":false,"required":["fileName"],"properties":{"fileName":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.json$"},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"rejectSecrets":{"type":"boolean","default":true,"description":"Reject plaintext secret-like keys or values in settings files (default: true; set explicitly to false only for intentional opt-out)."}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}},"update":{"type":"object","additionalProperties":false,"properties":{"github":{"type":"string","pattern":"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"},"assetName":{"type":"string","minLength":1,"maxLength":128},"checksumAsset":{"type":"string","minLength":1,"maxLength":128},"channel":{"type":"string","enum":["stable","prerelease"]}}},"loadOrder":{"type":"integer","minimum":0,"maximum":1000}}};
+    module.exports = {"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v3.schema.json","title":"AddonManifest.v3","description":"Declarative v3 API-First contract with ISP capability permissions, dual-key net allowlists, service bus ACLs, and 3-Tier host UI.","type":"object","additionalProperties":false,"required":["schemaVersion","pluginId","displayName","version","capabilities","entry"],"properties":{"$schema":{"type":"string","maxLength":512},"schemaVersion":{"const":3},"apiVersion":{"const":3},"pluginId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"displayName":{"type":"string","minLength":1,"maxLength":120},"description":{"type":"string","maxLength":512},"version":{"type":"string","maxLength":256,"pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"},"trustLevel":{"type":"string","enum":["trusted","restricted"],"description":"Declarative trust level. Privileged capabilities still require host trust-policy.json SHA-256 pinning at runtime."},"compatibility":{"type":"object","additionalProperties":false,"properties":{"hostProfile":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"hostProfiles":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"excludeHostProfiles":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}},"surfaces":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"type":"string","enum":["desktop","remote-web"]}},"minHostVersion":{"type":"string","maxLength":256,"pattern":"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"}}},"capabilities":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","enum":["renderer","mainHook"]}},"entry":{"type":"object","additionalProperties":false,"properties":{"rendererScript":{"type":["string","null"],"minLength":1,"maxLength":256},"mainHookScript":{"type":["string","null"],"minLength":1,"maxLength":256}}},"integrity":{"type":"object","additionalProperties":false,"properties":{"rendererSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"},"mainHookBundleSha256":{"type":["string","null"],"pattern":"^[a-f0-9]{64}$"}}},"permissions":{"type":"object","additionalProperties":false,"properties":{"ui":{"type":"object","additionalProperties":false,"properties":{"toasts":{"type":"boolean"},"dialogs":{"type":"boolean"},"overlays":{"type":"boolean"},"commands":{"type":"boolean"},"statusItems":{"type":"boolean"},"sectionActions":{"type":"boolean"},"settingsPages":{"type":"boolean"},"canvas":{"type":"boolean"}}},"storage":{"type":"object","additionalProperties":false,"properties":{"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"namespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}}},"secrets":{"type":"object","additionalProperties":false,"properties":{"maxKeys":{"type":"integer","minimum":1,"maximum":64},"maxBytes":{"type":"integer","minimum":1024,"maximum":65536},"allowRead":{"type":"boolean"}}},"events":{"type":"object","additionalProperties":false,"properties":{"subscribe":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}},"emit":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,95}$"}}}},"services":{"type":"object","additionalProperties":false,"properties":{"provide":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"},"allowedCallers":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^(\\*|[a-z0-9][a-z0-9._-]{1,63})$"}}}}},"consume":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.[a-z0-9][a-z0-9._-]{1,63}$"}}}},"net":{"type":"object","additionalProperties":false,"properties":{"httpsHosts":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":4,"maxLength":253}},"userApprovedHttps":{"type":"boolean"},"localLoopback":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"oneOf":[{"type":"integer","minimum":1024,"maximum":65535},{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"}]}}}},"dom":{"type":"object","additionalProperties":false,"properties":{"documentTransform":{"type":"boolean"},"anchors":{"type":"array","maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"}}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}}}},"uiSlots":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["slot","slotId"],"properties":{"slot":{"type":"string","enum":["title-bar","sidebar","overview-pane","status-bar","composer-toolbar","settings-pane","page-section","aux-pane","modal","overlay","theme","document-transform","custom"]},"slotId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,95}$"},"anchor":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,63}$"},"exclusive":{"type":"boolean"},"scope":{"type":"string","enum":["addon-owned-slot","native-host-only"]},"shadow":{"type":"boolean"}}}},"isolation":{"type":"object","additionalProperties":false,"properties":{"noTranslate":{"type":"boolean"},"i18nSelfManaged":{"type":"boolean"},"respectsNoTranslate":{"type":"boolean"},"storageNamespace":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}$"},"ipcChannelPrefix":{"type":"string","pattern":"^[a-z0-9][a-z0-9._:-]{1,63}$"}}},"settingsBridge":{"type":"object","additionalProperties":false,"required":["fileName"],"properties":{"fileName":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,63}\\.json$"},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144},"rejectSecrets":{"type":"boolean","default":true,"description":"Reject plaintext secret-like keys or values in settings files (default: true; set explicitly to false only for intentional opt-out)."}}},"configBridge":{"type":"object","additionalProperties":false,"required":["scopes"],"properties":{"scopes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["scopeId","access"],"properties":{"scopeId":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{1,31}:[a-z0-9][a-z0-9._-]{1,63}$"},"access":{"type":"string","enum":["ro","rw"]},"maxBytes":{"type":"integer","minimum":1024,"maximum":262144}}}}}},"update":{"type":"object","additionalProperties":false,"properties":{"github":{"type":"string","pattern":"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"},"assetName":{"type":"string","minLength":1,"maxLength":128},"checksumAsset":{"type":"string","minLength":1,"maxLength":128},"channel":{"type":"string","enum":["stable","prerelease"]}}},"loadOrder":{"type":"integer","minimum":0,"maximum":1000}}};
+  },
+  "./domain-enums.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Pure vendor- & runtime-neutral frozen domain enumerations (Single Source of Truth).
+ *
+ * ZERO Node.js built-in imports, ZERO external dependencies, ZERO vendor literals.
+ * All enumerations are deeply frozen at module load time for safe use across Main,
+ * Isolated World 998, Remote Web, SDK, and build tooling.
+ */
+
+const _ObjectFreeze = Object.freeze;
+const _ObjectCreate = Object.create;
+const _ObjectKeys = Object.keys;
+
+/**
+ * Creates a null-prototype deeply frozen enum dictionary from a literal map.
+ *
+ * @template {Record<string, string>} T
+ * @param {T} entries
+ * @returns {Readonly<T>}
+ */
+function freezeEnum(entries) {
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    out[k] = entries[k];
+  }
+  return _ObjectFreeze(out);
+}
+
+const TRUST_LEVELS = freezeEnum({
+  RESTRICTED: 'restricted',
+  TRUSTED: 'trusted',
+});
+
+const CAPABILITIES = freezeEnum({
+  RENDERER: 'renderer',
+  MAIN_HOOK: 'mainHook',
+});
+
+const HOST_SURFACES = freezeEnum({
+  DESKTOP: 'desktop',
+  REMOTE_WEB: 'remote-web',
+});
+
+const ACCESS_MODES = freezeEnum({
+  READ_ONLY: 'ro',
+  READ_WRITE: 'rw',
+});
+
+const SLOT_KINDS = freezeEnum({
+  TITLE_BAR: 'title-bar',
+  SIDEBAR: 'sidebar',
+  OVERVIEW_PANE: 'overview-pane',
+  STATUS_BAR: 'status-bar',
+  COMPOSER_TOOLBAR: 'composer-toolbar',
+  SETTINGS_PANE: 'settings-pane',
+  PAGE_SECTION: 'page-section',
+  AUX_PANE: 'aux-pane',
+  MODAL: 'modal',
+  OVERLAY: 'overlay',
+  THEME: 'theme',
+  DOCUMENT_TRANSFORM: 'document-transform',
+  CUSTOM: 'custom',
+});
+
+const SLOT_SCOPES = freezeEnum({
+  ADDON_OWNED: 'addon-owned-slot',
+  NATIVE_HOST_ONLY: 'native-host-only',
+});
+
+const DIAGNOSTIC_CATEGORY = freezeEnum({
+  AUTH: 'auth',
+  NETWORK: 'network',
+  TIMEOUT: 'timeout',
+  VALIDATION: 'validation',
+  PERMISSION: 'permission',
+  CONFLICT: 'conflict',
+  FILESYSTEM: 'filesystem',
+  UNAVAILABLE: 'unavailable',
+  RATE_LIMIT: 'rate_limit',
+  INTERNAL: 'internal',
+});
+
+const UI_NODE_TYPE = freezeEnum({
+  STACK: 'stack',
+  ROW: 'row',
+  SECTION: 'section',
+  HEADING: 'heading',
+  TEXT: 'text',
+  BADGE: 'badge',
+  DIVIDER: 'divider',
+  ALERT: 'alert',
+  BUTTON: 'button',
+  TOGGLE: 'toggle',
+  INPUT: 'input',
+  TEXTAREA: 'textarea',
+  SELECT: 'select',
+  SEGMENTED: 'segmented',
+  TABS: 'tabs',
+  SLIDER: 'slider',
+  PROGRESS: 'progress',
+  LIST: 'list',
+});
+
+const STYLE_SCOPES = freezeEnum({
+  OWNER: 'owner',
+  GLOBAL: 'global',
+});
+
+const DIALOG_MODES = freezeEnum({
+  CONFIRM: 'confirm',
+  PROMPT: 'prompt',
+});
+
+const UI_BUTTON_VARIANTS = freezeEnum({
+  PRIMARY: 'primary',
+  DANGER: 'danger',
+  WARNING: 'warning',
+});
+
+const THEME_MODES = freezeEnum({
+  DARK: 'dark',
+  LIGHT: 'light',
+});
+
+const PLACEMENT_ZONES = freezeEnum({
+  SHEET: 'sheet',
+  ANCHOR: 'anchor',
+  CORNER: 'corner',
+  DRAWER: 'drawer',
+  SURFACE_CENTER: 'surface-center',
+});
+
+const PLACEMENT_SIDES = freezeEnum({
+  TOP: 'top',
+  BOTTOM: 'bottom',
+  LEFT: 'left',
+  RIGHT: 'right',
+});
+
+const REMOTE_DOCK_MODES = freezeEnum({
+  DRAWER: 'drawer',
+  PINNED: 'pinned',
+});
+
+const CONFIG_SCOPE_KINDS = freezeEnum({
+  FILE: 'file',
+  PLUGIN_FILES: 'plugin-files',
+});
+
+const CONFIG_SNAPSHOT_STATUSES = freezeEnum({
+  OK: 'ok',
+  MISSING: 'missing',
+  CORRUPT: 'corrupt',
+  ERROR: 'error',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CONFIG_ACTION_KINDS = freezeEnum({
+  STATE_MAP: 'state-map',
+  OAUTH_START: 'oauth-start',
+  OAUTH_COMPLETE: 'oauth-complete',
+  OAUTH_DISCONNECT: 'oauth-disconnect',
+  SERVER_REFRESH: 'server-refresh',
+});
+
+const UPDATE_CHANNELS = freezeEnum({
+  STABLE: 'stable',
+  PRERELEASE: 'prerelease',
+});
+
+const ASSET_VERIFICATION_TIERS = freezeEnum({
+  ED25519_SIGNED: 'ed25519-signed',
+  RELEASE_CHECKSUM_VERIFIED: 'release-checksum-verified',
+  RELEASE_DIGEST_VERIFIED: 'release-digest-verified',
+  TRUSTED_RELEASE_TAG: 'trusted-release-tag',
+  BRANCH_TARBALL: 'branch-tarball',
+});
+
+const LOCK_ERROR_CODES = freezeEnum({
+  PATH_MISSING: 'ERR_LOCK_PATH_MISSING',
+  SYMLINK_REJECTED: 'ERR_LOCK_SYMLINK_REJECTED',
+  LOCK_BUSY: 'LOCK_BUSY',
+  FS_ERROR: 'ERR_LOCK_FS_ERROR',
+  LOCK_TIMEOUT: 'ERR_LOCK_TIMEOUT',
+  LOCK_FAILED: 'ERR_LOCK_FAILED',
+  TARGET_LOCKED_APP_RUNNING: 'ERR_TARGET_LOCKED_APP_RUNNING',
+});
+
+const LOCK_RECLAIM_STATES = freezeEnum({
+  RETRY: 'RETRY',
+  BUSY: 'BUSY',
+});
+
+const TRUST_VERIFICATION_MODES = freezeEnum({
+  STRICT: 'strict',
+  PERMISSIVE: 'permissive',
+});
+
+const REMOTE_STORAGE_BACKENDS = freezeEnum({
+  GM_SYNC: 'gm-sync',
+  GM_ASYNC: 'gm-async',
+  CHROME_STORAGE_LOCAL: 'chrome-storage-local',
+  LOCAL_STORAGE: 'localStorage',
+  MEMORY_EPHEMERAL: 'memory-ephemeral',
+  GM_STORAGE: 'gm-storage',
+  EXTENSION_STORAGE: 'extension-storage',
+  LOCAL_STORAGE_PERSISTENCE: 'local-storage',
+  MEMORY: 'memory',
+});
+
+const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
+  UNSAFE_PATH: 'UNSAFE_PATH',
+  TOO_LARGE: 'TOO_LARGE',
+  ENOENT: 'ENOENT',
+  SYMLINK: 'SYMLINK',
+  NOT_REGULAR: 'NOT_REGULAR',
+  HARDLINK: 'HARDLINK',
+  READ_FAILED: 'READ_FAILED',
+  STAT_FAILED: 'STAT_FAILED',
+});
+
+const CORE_ERROR_CODES = freezeEnum({
+  INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+  ENTRY_ESCAPES_PLUGIN_DIR: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR',
+  MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
+  UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
+  NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
+  NET_URL_TOO_LONG: 'ERR_NET_URL_TOO_LONG',
+  NET_HTTPS_REQUIRED: 'ERR_NET_HTTPS_REQUIRED',
+  NET_INVALID_URL: 'ERR_NET_INVALID_URL',
+  NET_URL_SYNTAX_FORBIDDEN: 'ERR_NET_URL_SYNTAX_FORBIDDEN',
+  NET_URL_FRAGMENT_FORBIDDEN: 'ERR_NET_URL_FRAGMENT_FORBIDDEN',
+  NET_URL_MATRIX_FORBIDDEN: 'ERR_NET_URL_MATRIX_FORBIDDEN',
+  NET_HOST_FORBIDDEN: 'ERR_NET_HOST_FORBIDDEN',
+  NET_HOST_NOT_ALLOWED: 'ERR_NET_HOST_NOT_ALLOWED',
+  NET_METHOD_FORBIDDEN: 'ERR_NET_METHOD_FORBIDDEN',
+  NET_LOOPBACK_PORT_NOT_ALLOWED: 'ERR_NET_LOOPBACK_PORT_NOT_ALLOWED',
+  NET_LOOPBACK_NOT_SUPPORTED: 'ERR_NET_LOOPBACK_NOT_SUPPORTED',
+  NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
+  NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
+  NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
+  NET_CONNECTION_REFUSED: 'ERR_NET_CONNECTION_REFUSED',
+  NET_CONNECTION_RESET: 'ERR_NET_CONNECTION_RESET',
+  NET_DNS_RESOLUTION_FAILED: 'ERR_NET_DNS_RESOLUTION_FAILED',
+  NET_TIMEOUT: 'ERR_NET_TIMEOUT',
+  NET_REQUEST_FAILED: 'ERR_NET_REQUEST_FAILED',
+  NET_ABORTED: 'ERR_NET_ABORTED',
+  RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
+  RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
+  SETTINGS_UNSAFE_PROTO_KEY: 'ERR_SETTINGS_UNSAFE_PROTO_KEY',
+  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
+  FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
+  FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
+  FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
+  FS_NO_SPACE: 'ERR_FS_NO_SPACE',
+  FS_TOO_MANY_OPEN_FILES: 'ERR_FS_TOO_MANY_OPEN_FILES',
+  AUTH_REQUIRED: 'ERR_AUTH_REQUIRED',
+  PERMISSION_DENIED: 'ERR_PERMISSION_DENIED',
+  TIMEOUT: 'ERR_TIMEOUT',
+  CONFLICT: 'ERR_CONFLICT',
+  RATE_LIMITED: 'ERR_RATE_LIMITED',
+  INVALID_REQUEST: 'ERR_INVALID_REQUEST',
+  SERVICE_UNAVAILABLE: 'ERR_SERVICE_UNAVAILABLE',
+  MCP_AUTH_REQUIRED: 'ERR_MCP_AUTH_REQUIRED',
+  MCP_CONNECTION_FAILED: 'ERR_MCP_CONNECTION_FAILED',
+  MCP_TIMEOUT: 'ERR_MCP_TIMEOUT',
+  MCP_RATE_LIMITED: 'ERR_MCP_RATE_LIMITED',
+  MCP_PROCESS_UNAVAILABLE: 'ERR_MCP_PROCESS_UNAVAILABLE',
+  MCP_PROTOCOL_ERROR: 'ERR_MCP_PROTOCOL_ERROR',
+  MCP_UPSTREAM_UNAVAILABLE: 'ERR_MCP_UPSTREAM_UNAVAILABLE',
+  MCP_RUNTIME_ERROR: 'ERR_MCP_RUNTIME_ERROR',
+  INCOMPATIBLE_HOST_PROFILE: 'ERR_INCOMPATIBLE_HOST_PROFILE',
+  DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
+  SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+  BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+  INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+  UI_CONDITION_INVALID: 'ERR_UI_CONDITION_INVALID',
+  UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
+  SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
+  NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
+  JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
+  JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
+  JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
+  JSON_ARRAY_TOO_LARGE: 'ERR_JSON_ARRAY_TOO_LARGE',
+  UNKNOWN: 'ERR_UNKNOWN',
+});
+
+const LIFECYCLE_STATES = freezeEnum({
+  PENDING: 'PENDING',
+  ACTIVATING: 'ACTIVATING',
+  ACTIVE: 'ACTIVE',
+  FAILED: 'FAILED',
+  DISPOSING: 'DISPOSING',
+  DISPOSED: 'DISPOSED',
+});
+
+const PORTAL_ARBITER_MODES = freezeEnum({
+  ARMED: 'ARMED',
+  DISABLED: 'DISABLED',
+  ACTIVE_ARBITER: 'ACTIVE_ARBITER',
+  DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
+});
+
+const REMOTE_ADDON_STATUSES = freezeEnum({
+  ACTIVE: 'active',
+  FAILED: 'failed',
+  PENDING: 'pending',
+  REJECTED: 'rejected',
+  DUPLICATE: 'duplicate',
+});
+
+const NET_CHANNELS = freezeEnum({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
+const SECRETS_PERSISTENCE_MODES = freezeEnum({
+  NONE: 'none',
+  OS_ENCRYPTED: 'os-encrypted',
+  REMOTE_BRIDGE: 'remote-bridge',
+  SESSION_MEMORY: 'session-memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const SETTINGS_PAGE_KINDS = freezeEnum({
+  SCHEMA: 'schema',
+  CANVAS: 'canvas',
+});
+
+const OVERLAY_KINDS = freezeEnum({
+  POPUP: 'popup',
+  MODAL: 'modal',
+  PANEL: 'panel',
+});
+
+const UPDATE_TARGETS = freezeEnum({
+  ALL: 'all',
+  HOST: 'host',
+  PLUGINS: 'plugins',
+});
+
+const UPDATE_BIND_SOURCES = freezeEnum({
+  INSTALLED: 'installed',
+  MANIFEST: 'manifest',
+  USER: 'user',
+});
+
+const DIAGNOSTIC_LOG_LEVELS = freezeEnum({
+  INFO: 'info',
+  WARN: 'warn',
+  ERROR: 'error',
+});
+
+const DESKTOP_ADDON_STATUSES = freezeEnum({
+  PENDING: 'pending',
+  DISABLED: 'disabled',
+  REJECTED: 'rejected',
+  FAILED: 'failed',
+  ACTIVE: 'active',
+});
+
+const SHADOW_MODES = freezeEnum({
+  OPEN: 'open',
+  CLOSED: 'closed',
+});
+
+const BUILD_MODES = freezeEnum({
+  CHECK: 'check',
+  BUILD: 'build',
+});
+
+const PLACEMENT_ALIGNS = freezeEnum({
+  START: 'start',
+  CENTER: 'center',
+  END: 'end',
+});
+
+const RESERVED_SURFACE_IDS = freezeEnum({
+  VIEWPORT: 'viewport',
+  AUTO: 'auto',
+  ACTIVE: 'active',
+});
+
+const STORAGE_PERSISTENCE_MODES = freezeEnum({
+  HOST_FILE: 'host-file',
+  LOCAL_STORAGE: 'local-storage',
+  MEMORY: 'memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CLI_COMMAND_SOURCES = freezeEnum({
+  CLI_ENTRY: 'cli-entry',
+  PATH: 'path',
+  FALLBACK: 'fallback',
+});
+
+const RECONCILE_STATUSES = freezeEnum({
+  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
+  DIAG_MISSING: 'DIAG_MISSING',
+  NO_TARGET: 'NO_TARGET',
+  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
+  ALREADY_PATCHED: 'ALREADY_PATCHED',
+  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
+  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
+  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
+  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
+});
+
+module.exports = _ObjectFreeze({
+  freezeEnum,
+  TRUST_LEVELS,
+  CAPABILITIES,
+  HOST_SURFACES,
+  ACCESS_MODES,
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  DIAGNOSTIC_CATEGORY,
+  UI_NODE_TYPE,
+  STYLE_SCOPES,
+  DIALOG_MODES,
+  UI_BUTTON_VARIANTS,
+  THEME_MODES,
+  PLACEMENT_ZONES,
+  PLACEMENT_SIDES,
+  PLACEMENT_ALIGNS,
+  RESERVED_SURFACE_IDS,
+  STORAGE_PERSISTENCE_MODES,
+  CLI_COMMAND_SOURCES,
+  REMOTE_DOCK_MODES,
+  CONFIG_SCOPE_KINDS,
+  CONFIG_SNAPSHOT_STATUSES,
+  CONFIG_ACTION_KINDS,
+  UPDATE_CHANNELS,
+  ASSET_VERIFICATION_TIERS,
+  LOCK_ERROR_CODES,
+  LOCK_RECLAIM_STATES,
+  TRUST_VERIFICATION_MODES,
+  REMOTE_STORAGE_BACKENDS,
+  BOUNDED_READ_FAILURE_KINDS,
+  CORE_ERROR_CODES,
+  LIFECYCLE_STATES,
+  PORTAL_ARBITER_MODES,
+  REMOTE_ADDON_STATUSES,
+  NET_CHANNELS,
+  SECRETS_PERSISTENCE_MODES,
+  SETTINGS_PAGE_KINDS,
+  OVERLAY_KINDS,
+  UPDATE_TARGETS,
+  UPDATE_BIND_SOURCES,
+  DIAGNOSTIC_LOG_LEVELS,
+  DESKTOP_ADDON_STATUSES,
+  SHADOW_MODES,
+  BUILD_MODES,
+  RECONCILE_STATUSES,
+});
+
   },
   "./json-schema-validator.js": function(module, exports, require) {
 'use strict';
 
 /**
- * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest v1/v2/v3.
+ * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest.v3.
  *
  * Pure JavaScript with ZERO Node.js built-ins, ZERO external packages, and ZERO vendor literals.
- * Supports all validation keywords used by `schemas/addon-manifest.v{1,2,3}.schema.json`:
+ * Supports all validation keywords used by `schemas/addon-manifest.v3.schema.json`:
  *   type, const, enum, pattern, minLength, maxLength, minimum, maximum,
  *   items, minItems, maxItems, uniqueItems, required, properties, additionalProperties, oneOf.
  */
 
-const hasOwn = Object.prototype.hasOwnProperty;
-
+/**
+ * Checks whether plain object.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -31,38 +498,61 @@ function appendPointer(basePath, segment) {
   return `${basePath}/${escapeJsonPointer(segment)}`;
 }
 
-function deepEqualArrays(a, b) {
+const MAX_SCHEMA_VALUE_DEPTH = 64;
+
+function hasPairSeen(seenPairs, a, b) {
+  const inner = seenPairs.get(a);
+  return Boolean(inner && inner.has(b));
+}
+
+function recordPairSeen(seenPairs, a, b) {
+  let inner = seenPairs.get(a);
+  if (!inner) {
+    inner = new Set();
+    seenPairs.set(a, inner);
+  }
+  inner.add(b);
+}
+
+function deepEqualArrays(a, b, seenPairs, depth) {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (!deepEqual(a[i], b[i])) return false;
+    if (!deepEqual(a[i], b[i], seenPairs, depth + 1)) return false;
   }
   return true;
 }
 
-function deepEqualObjects(a, b) {
+function deepEqualObjects(a, b, seenPairs, depth) {
   const keysA = Object.keys(a);
   const keysB = Object.keys(b);
   if (keysA.length !== keysB.length) return false;
   for (const k of keysA) {
-    if (!hasOwn.call(b, k) || !deepEqual(a[k], b[k])) return false;
+    if (!Object.hasOwn(b, k) || !deepEqual(a[k], b[k], seenPairs, depth + 1)) return false;
   }
   return true;
 }
 
 /**
- * Performs structural deep equality comparison across primitives, arrays, and plain objects.
+ * Performs cycle- and depth-bounded structural deep equality comparison across primitives, arrays, and plain objects.
  *
  * @param {unknown} a
  * @param {unknown} b
+ * @param {Map<object, Set<object>>} [seenPairs]
+ * @param {number} [depth=0]
  * @returns {boolean}
  */
-function deepEqual(a, b) {
+function deepEqual(a, b, seenPairs, depth = 0) {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a)) return deepEqualArrays(a, b);
-  if (typeof a === 'object') return deepEqualObjects(a, b);
-  return false;
+  if (typeof a !== 'object') return false;
+  if (depth >= MAX_SCHEMA_VALUE_DEPTH) return false;
+  const activePairs = seenPairs || new Map();
+  if (hasPairSeen(activePairs, a, b)) return true;
+  recordPairSeen(activePairs, a, b);
+  return Array.isArray(a)
+    ? deepEqualArrays(a, b, activePairs, depth)
+    : deepEqualObjects(a, b, activePairs, depth);
 }
 
 function matchesSingleType(value, expectedType) {
@@ -127,7 +617,7 @@ function prepareNode(rawSchema) {
   const patternSource = optionalString(rawSchema.pattern);
   return {
     type: rawSchema.type,
-    hasConst: hasOwn.call(rawSchema, 'const'),
+    hasConst: Object.hasOwn(rawSchema, 'const'),
     constVal: rawSchema.const,
     enumVals: Array.isArray(rawSchema.enum) ? rawSchema.enum : null,
     pattern: patternSource === null ? null : new RegExp(patternSource, 'u'),
@@ -147,13 +637,30 @@ function prepareNode(rawSchema) {
   };
 }
 
-function validateStringKeywords(node, data, instancePath, errors) {
-  const codePointLen = [...data].length;
-  if (node.minLength !== null && codePointLen < node.minLength) {
-    pushError(errors, instancePath, 'minLength', `must NOT have fewer than ${node.minLength} characters`);
+function countUnicodeCodePoints(str) {
+  let count = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
   }
-  if (node.maxLength !== null && codePointLen > node.maxLength) {
-    pushError(errors, instancePath, 'maxLength', `must NOT have more than ${node.maxLength} characters`);
+  return count;
+}
+
+function validateStringKeywords(node, data, instancePath, errors) {
+  if (node.minLength !== null || node.maxLength !== null) {
+    const codePointLen = countUnicodeCodePoints(data);
+    if (node.minLength !== null && codePointLen < node.minLength) {
+      pushError(errors, instancePath, 'minLength', `must NOT have fewer than ${node.minLength} characters`);
+    }
+    if (node.maxLength !== null && codePointLen > node.maxLength) {
+      pushError(errors, instancePath, 'maxLength', `must NOT have more than ${node.maxLength} characters`);
+    }
   }
   if (node.pattern && !node.pattern.test(data)) {
     pushError(errors, instancePath, 'pattern', `must match pattern "${node.patternSource}"`);
@@ -169,76 +676,141 @@ function validateNumberKeywords(node, data, instancePath, errors) {
   }
 }
 
+function canonicalPrimitiveKey(val) {
+  if (val === null) return 'n:null';
+  const t = typeof val;
+  if (t === 'string') return `s:${val}`;
+  if (t === 'number') return `d:${Object.is(val, -0) ? '0' : String(val)}`;
+  if (t === 'boolean') return val ? 'b:1' : 'b:0';
+  if (t === 'undefined') return 'u:';
+  return t === 'object' ? null : `x:${t}`;
+}
+
+function canonicalContainerKey(val, seen, depth) {
+  if (Array.isArray(val)) {
+    const parts = [];
+    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1));
+    return `a:${val.length}:${parts.join(',')}]`;
+  }
+  const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : Number(a > b)));
+  const parts = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1)}`);
+  }
+  return `o:${keys.length}:${parts.join(',')}}`;
+}
+
+function canonicalItemKey(val, seen, depth) {
+  const prim = canonicalPrimitiveKey(val);
+  if (prim !== null) return prim;
+  if (depth >= MAX_SCHEMA_VALUE_DEPTH) return '~depth';
+  if (seen.has(val)) return '~cycle';
+  seen.add(val);
+  try {
+    return canonicalContainerKey(val, seen, depth);
+  } finally {
+    seen.delete(val);
+  }
+}
+
+function registerComplexDuplicateCheck(item, seenComplexBuckets) {
+  const bucketKey = canonicalItemKey(item, new Set(), 0);
+  const bucket = seenComplexBuckets.get(bucketKey);
+  if (!bucket) {
+    seenComplexBuckets.set(bucketKey, [item]);
+    return false;
+  }
+  for (let j = 0; j < bucket.length; j += 1) {
+    if (deepEqual(bucket[j], item)) return true;
+  }
+  bucket.push(item);
+  return false;
+}
+
 function hasDuplicateItems(arr) {
+  // Fast-path sparse arrays with >= 2 holes: multiple missing slots represent duplicate undefined values.
+  if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) return true;
+  const seenPrimitives = new Set();
+  const seenComplexBuckets = new Map();
   for (let i = 0; i < arr.length; i += 1) {
-    for (let j = i + 1; j < arr.length; j += 1) {
-      if (deepEqual(arr[i], arr[j])) return true;
+    const item = arr[i];
+    if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
+      const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
+      if (seenPrimitives.has(primKey)) return true;
+      seenPrimitives.add(primKey);
+    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets)) {
+      return true;
     }
   }
   return false;
 }
 
-function validateArrayKeywords(node, data, instancePath, errors) {
+function validateArrayKeywords(node, data, instancePath, errors, seenObjects, depth) {
   if (node.minItems !== null && data.length < node.minItems) {
     pushError(errors, instancePath, 'minItems', `must NOT have fewer than ${node.minItems} items`);
   }
-  if (node.maxItems !== null && data.length > node.maxItems) {
+  const exceedsMaxItems = node.maxItems !== null && data.length > node.maxItems;
+  if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && hasDuplicateItems(data)) {
+  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256) && hasDuplicateItems(data)) {
     pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
   }
-  if (node.items) {
+  if (node.items && !exceedsMaxItems) {
     for (let i = 0; i < data.length; i += 1) {
-      validateNode(node.items, data[i], appendPointer(instancePath, i), errors);
+      validateNode(node.items, data[i], appendPointer(instancePath, i), errors, seenObjects, depth + 1);
     }
   }
 }
 
 function validateRequiredProps(required, data, instancePath, errors) {
   for (const reqKey of required) {
-    if (!hasOwn.call(data, reqKey)) {
+    if (!Object.hasOwn(data, reqKey) || data[reqKey] === undefined) {
       pushError(errors, instancePath, 'required', `must have required property '${reqKey}'`);
     }
   }
 }
 
-function validateKnownProps(props, data, instancePath, errors) {
+function validateKnownProps(props, data, instancePath, errors, seenObjects, depth) {
   for (const key of Object.keys(props)) {
-    if (hasOwn.call(data, key)) {
-      validateNode(props[key], data[key], appendPointer(instancePath, key), errors);
+    if (Object.hasOwn(data, key) && data[key] !== undefined) {
+      validateNode(props[key], data[key], appendPointer(instancePath, key), errors, seenObjects, depth + 1);
     }
   }
 }
 
-function validateAdditionalProps(additionalSchema, props, data, instancePath, errors) {
+function validateAdditionalProps(additionalSchema, props, data, instancePath, errors, seenObjects, depth) {
   for (const key of Object.keys(data)) {
-    if (props && hasOwn.call(props, key)) continue;
+    if (props && Object.hasOwn(props, key)) continue;
     if (additionalSchema === false) {
       pushError(errors, instancePath, 'additionalProperties', `must NOT have additional properties (${key})`);
     } else {
-      validateNode(additionalSchema, data[key], appendPointer(instancePath, key), errors);
+      validateNode(additionalSchema, data[key], appendPointer(instancePath, key), errors, seenObjects, depth + 1);
     }
   }
 }
 
-function validateObjectKeywords(node, data, instancePath, errors) {
+function validateObjectKeywords(node, data, instancePath, errors, seenObjects, depth) {
   if (node.required) {
     validateRequiredProps(node.required, data, instancePath, errors);
   }
   if (node.properties) {
-    validateKnownProps(node.properties, data, instancePath, errors);
+    validateKnownProps(node.properties, data, instancePath, errors, seenObjects, depth);
   }
   if (node.additionalProperties !== undefined) {
-    validateAdditionalProps(node.additionalProperties, node.properties, data, instancePath, errors);
+    validateAdditionalProps(node.additionalProperties, node.properties, data, instancePath, errors, seenObjects, depth);
   }
 }
 
-function validateOneOf(branches, data, instancePath, errors) {
+function validateOneOf(branches, data, instancePath, errors, seenObjects, depth) {
   let matches = 0;
   for (const branch of branches) {
     const branchErrors = [];
-    validateNode(branch, data, instancePath, branchErrors);
+    // Pass a shallow clone of seenObjects without current `data` so oneOf checks the same node cleanly.
+    const branchSeen = new Set(seenObjects);
+    branchSeen.delete(data);
+    validateNode(branch, data, instancePath, branchErrors, branchSeen, depth);
     if (branchErrors.length === 0) {
       matches += 1;
     }
@@ -248,32 +820,45 @@ function validateOneOf(branches, data, instancePath, errors) {
   }
 }
 
-function validateByRuntimeType(node, data, instancePath, errors) {
+function validateByRuntimeType(node, data, instancePath, errors, seenObjects, depth) {
   if (typeof data === 'string') {
     validateStringKeywords(node, data, instancePath, errors);
   } else if (typeof data === 'number' && Number.isFinite(data)) {
     validateNumberKeywords(node, data, instancePath, errors);
   } else if (Array.isArray(data)) {
-    validateArrayKeywords(node, data, instancePath, errors);
+    validateArrayKeywords(node, data, instancePath, errors, seenObjects, depth);
   } else if (isPlainObject(data)) {
-    validateObjectKeywords(node, data, instancePath, errors);
+    validateObjectKeywords(node, data, instancePath, errors, seenObjects, depth);
   }
 }
 
-function validateNode(node, data, instancePath, errors) {
-  if (node.type !== undefined && !matchesSchemaType(data, node.type)) {
-    const label = Array.isArray(node.type) ? node.type.join(',') : node.type;
-    pushError(errors, instancePath, 'type', `must be ${label}`);
+function validateNode(node, data, instancePath, errors, seenObjects = new Set(), depth = 0) {
+  if (data !== null && typeof data === 'object') {
+    if (depth >= MAX_SCHEMA_VALUE_DEPTH || seenObjects.has(data)) {
+      pushError(errors, instancePath, 'type', 'must not contain circular or excessively nested values');
+      return;
+    }
+    seenObjects.add(data);
   }
-  if (node.hasConst && !deepEqual(data, node.constVal)) {
-    pushError(errors, instancePath, 'const', 'must be equal to constant');
-  }
-  if (node.enumVals && !node.enumVals.some((item) => deepEqual(data, item))) {
-    pushError(errors, instancePath, 'enum', 'must be equal to one of the allowed values');
-  }
-  validateByRuntimeType(node, data, instancePath, errors);
-  if (node.oneOf) {
-    validateOneOf(node.oneOf, data, instancePath, errors);
+  try {
+    if (node.type !== undefined && !matchesSchemaType(data, node.type)) {
+      const label = Array.isArray(node.type) ? node.type.join(',') : node.type;
+      pushError(errors, instancePath, 'type', `must be ${label}`);
+    }
+    if (node.hasConst && !deepEqual(data, node.constVal)) {
+      pushError(errors, instancePath, 'const', 'must be equal to constant');
+    }
+    if (node.enumVals && !node.enumVals.some((item) => deepEqual(data, item))) {
+      pushError(errors, instancePath, 'enum', 'must be equal to one of the allowed values');
+    }
+    validateByRuntimeType(node, data, instancePath, errors, seenObjects, depth);
+    if (node.oneOf) {
+      validateOneOf(node.oneOf, data, instancePath, errors, seenObjects, depth);
+    }
+  } finally {
+    if (data !== null && typeof data === 'object') {
+      seenObjects.delete(data);
+    }
   }
 }
 
@@ -375,6 +960,14 @@ module.exports = {
  * - `settingsBridge.rejectSecrets` defaults to `true` (Default-Deny) unless explicitly `false`.
  */
 
+const {
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  ACCESS_MODES,
+  UPDATE_CHANNELS,
+  CORE_ERROR_CODES,
+} = require('./domain-enums');
+
 /**
  * @typedef {object} NormalizedUiSlot
  * @property {string} slot
@@ -392,7 +985,8 @@ module.exports = {
  * @property {string} pluginId
  * @property {string} displayName
  * @property {string} version
- * @property {'restricted' | 'trusted'} trustLevel
+ * @property {number} loadOrder
+ * @property {'restricted' | 'trusted'} [trustLevel]
  * @property {string[]} capabilities
  * @property {Record<string, unknown>} entry
  * @property {NormalizedUiSlot[]} uiSlots
@@ -411,12 +1005,12 @@ module.exports = {
  * @returns {NormalizedUiSlot}
  */
 function normalizeSlot(slot) {
-  const isDocTransform = slot.slot === 'document-transform';
+  const isDocTransform = slot.slot === SLOT_KINDS.DOCUMENT_TRANSFORM;
   const shadow = isDocTransform ? false : slot.shadow !== false;
   return {
     ...slot,
     exclusive: Boolean(slot.exclusive),
-    scope: slot.scope || 'addon-owned-slot',
+    scope: slot.scope || SLOT_SCOPES.ADDON_OWNED,
     shadow,
   };
 }
@@ -440,6 +1034,41 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
   const rawIso = manifest && manifest.isolation && typeof manifest.isolation === 'object' ? manifest.isolation : {};
   const fallbackIsoNs = typeof rawIso.storageNamespace === 'string' ? rawIso.storageNamespace.trim() : '';
 
+  let normalizedSecrets = null;
+  if (secrets) {
+    normalizedSecrets = {
+      maxKeys:
+        Number.isInteger(secrets.maxKeys) && secrets.maxKeys >= 1 && secrets.maxKeys <= 64
+          ? secrets.maxKeys
+          : 32,
+      maxBytes:
+        Number.isInteger(secrets.maxBytes) && secrets.maxBytes >= 1024 && secrets.maxBytes <= 65536
+          ? secrets.maxBytes
+          : 32768,
+      allowRead: secrets.allowRead === true,
+    };
+  }
+  const rawProvide = Array.isArray(services.provide) ? services.provide : [];
+  const normalizedProvide = rawProvide.map((p) => ({
+    name: p.name,
+    allowedCallers: Array.isArray(p.allowedCallers) ? p.allowedCallers.slice() : [],
+  }));
+  let normalizedNet = null;
+  if (net) {
+    normalizedNet = {
+      httpsHosts: Array.isArray(net.httpsHosts) ? net.httpsHosts.map((h) => String(h).trim().toLowerCase()) : [],
+      localLoopback: Array.isArray(net.localLoopback) ? net.localLoopback.slice() : [],
+      ...(net.userApprovedHttps === true ? { userApprovedHttps: true } : {}),
+    };
+  }
+  let normalizedDom = null;
+  if (dom) {
+    normalizedDom = {
+      documentTransform: Boolean(dom.documentTransform),
+      anchors: Array.isArray(dom.anchors) ? dom.anchors.slice() : [],
+    };
+  }
+
   return {
     ui: {
       toasts: ui.toasts !== false,
@@ -458,45 +1087,17 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
           : 65536,
       namespace: (typeof storage.namespace === 'string' && storage.namespace) || fallbackIsoNs || manifest.pluginId,
     },
-    secrets: secrets
-      ? {
-          maxKeys:
-            Number.isInteger(secrets.maxKeys) && secrets.maxKeys >= 1 && secrets.maxKeys <= 64
-              ? secrets.maxKeys
-              : 32,
-          maxBytes:
-            Number.isInteger(secrets.maxBytes) && secrets.maxBytes >= 1024 && secrets.maxBytes <= 65536
-              ? secrets.maxBytes
-              : 32768,
-          allowRead: secrets.allowRead === true,
-        }
-      : null,
+    secrets: normalizedSecrets,
     events: {
       subscribe: Array.isArray(events.subscribe) ? events.subscribe.slice() : [],
       emit: Array.isArray(events.emit) ? events.emit.slice() : [],
     },
     services: {
-      provide: Array.isArray(services.provide)
-        ? services.provide.map((p) => ({
-            name: p.name,
-            allowedCallers: Array.isArray(p.allowedCallers) ? p.allowedCallers.slice() : [],
-          }))
-        : [],
+      provide: normalizedProvide,
       consume: Array.isArray(services.consume) ? services.consume.slice() : [],
     },
-    net: net
-      ? {
-          httpsHosts: Array.isArray(net.httpsHosts) ? net.httpsHosts.map((h) => String(h).trim().toLowerCase()) : [],
-          localLoopback: Array.isArray(net.localLoopback) ? net.localLoopback.slice() : [],
-          ...(net.userApprovedHttps === true ? { userApprovedHttps: true } : {}),
-        }
-      : null,
-    dom: dom
-      ? {
-          documentTransform: Boolean(dom.documentTransform),
-          anchors: Array.isArray(dom.anchors) ? dom.anchors.slice() : [],
-        }
-      : null,
+    net: normalizedNet,
+    dom: normalizedDom,
     configBridge: rawConfigBridge && rawConfigBridge.scopes.length > 0 ? rawConfigBridge : null,
   };
 }
@@ -512,58 +1113,65 @@ function normalizeManifest(manifest) {
     throw new Error('ERR_INVALID_MANIFEST_FOR_NORMALIZATION');
   }
   if (manifest.schemaVersion !== 3) {
-    throw new Error('ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION');
+    throw new Error(CORE_ERROR_CODES.UNSUPPORTED_MANIFEST_SCHEMA_VERSION);
   }
   const rawSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
-  const rawIsolation = manifest.isolation && typeof manifest.isolation === 'object' ? manifest.isolation : {};
-  const rawSettingsBridge =
+  const rawIsolation =
+    manifest.isolation && typeof manifest.isolation === 'object' && !Array.isArray(manifest.isolation)
+      ? manifest.isolation
+      : {};
+  let rawSettingsBridge = null;
+  if (
     manifest.settingsBridge &&
     typeof manifest.settingsBridge === 'object' &&
     typeof manifest.settingsBridge.fileName === 'string' &&
     manifest.settingsBridge.fileName.length > 0
-      ? {
-          fileName: manifest.settingsBridge.fileName,
-          maxBytes:
-            Number.isInteger(manifest.settingsBridge.maxBytes) &&
-            manifest.settingsBridge.maxBytes >= 1024 &&
-            manifest.settingsBridge.maxBytes <= 262144
-              ? manifest.settingsBridge.maxBytes
-              : 65536,
-          rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
-        }
-      : null;
+  ) {
+    rawSettingsBridge = {
+      fileName: manifest.settingsBridge.fileName,
+      maxBytes:
+        Number.isInteger(manifest.settingsBridge.maxBytes) &&
+        manifest.settingsBridge.maxBytes >= 1024 &&
+        manifest.settingsBridge.maxBytes <= 262144
+          ? manifest.settingsBridge.maxBytes
+          : 65536,
+      rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
+    };
+  }
 
   const rawConfigSource =
     manifest.configBridge ||
     (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
-  const rawConfigBridge =
+  let rawConfigBridge = null;
+  if (
     rawConfigSource &&
     typeof rawConfigSource === 'object' &&
     Array.isArray(rawConfigSource.scopes) &&
     rawConfigSource.scopes.length > 0
-      ? {
-          scopes: rawConfigSource.scopes
-            .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
-            .map((s) => ({
-              scopeId: s.scopeId,
-              access: s.access === 'rw' ? 'rw' : 'ro',
-              maxBytes:
-                Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
-            })),
-        }
-      : null;
+  ) {
+    rawConfigBridge = {
+      scopes: rawConfigSource.scopes
+        .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
+        .map((s) => ({
+          scopeId: s.scopeId,
+          access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
+          maxBytes:
+            Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
+        })),
+    };
+  }
 
   const normalizedSlots = rawSlots.map((s) => normalizeSlot(s));
   const normalizedPermissions = normalizePermissionsV3(manifest, rawConfigBridge);
-  const rawUpdate =
-    manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)
-      ? {
-          github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
-          assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
-          checksumAsset: typeof manifest.update.checksumAsset === 'string' ? manifest.update.checksumAsset.trim() : null,
-          channel: manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
-        }
-      : null;
+  let rawUpdate = null;
+  if (manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)) {
+    rawUpdate = {
+      github: typeof manifest.update.github === 'string' ? manifest.update.github.trim() : null,
+      assetName: typeof manifest.update.assetName === 'string' ? manifest.update.assetName.trim() : null,
+      checksumAsset: typeof manifest.update.checksumAsset === 'string' ? manifest.update.checksumAsset.trim() : null,
+      channel: manifest.update.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE,
+    };
+  }
 
   return {
     ...manifest,
@@ -573,9 +1181,14 @@ function normalizeManifest(manifest) {
     loadOrder: typeof manifest.loadOrder === 'number' ? manifest.loadOrder : 100,
     uiSlots: normalizedSlots,
     isolation: {
+      ...(typeof rawIsolation.storageNamespace === 'string' && rawIsolation.storageNamespace.length > 0
+        ? { storageNamespace: rawIsolation.storageNamespace }
+        : {}),
+      ...(typeof rawIsolation.ipcChannelPrefix === 'string' && rawIsolation.ipcChannelPrefix.length > 0
+        ? { ipcChannelPrefix: rawIsolation.ipcChannelPrefix }
+        : {}),
       noTranslate: rawIsolation.noTranslate !== false,
       i18nSelfManaged: Boolean(rawIsolation.i18nSelfManaged),
-      ...rawIsolation,
       respectsNoTranslate: rawIsolation.respectsNoTranslate !== false,
     },
     settingsBridge: rawSettingsBridge,
@@ -611,6 +1224,8 @@ module.exports = {
  * ZERO Node.js fs/path/os/child_process or vendor imports (TC-001 / TC-023).
  */
 
+const { TRUST_LEVELS, CAPABILITIES, SLOT_KINDS } = require('./domain-enums');
+
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 const TRUST_POLICY_PORT_METHODS = Object.freeze([
@@ -621,6 +1236,12 @@ const TRUST_POLICY_PORT_METHODS = Object.freeze([
   'listApproved',
 ]);
 
+/**
+ * Verifies that an injected object implements all required `TrustPolicyPort` methods.
+ *
+ * @param {Record<string, unknown>} port
+ * @returns {Record<string, Function>}
+ */
 function assertTrustPolicyPort(port) {
   if (!port || typeof port !== 'object') {
     throw new Error('ERR_TRUST_POLICY_PORT:INVALID_PORT');
@@ -633,13 +1254,29 @@ function assertTrustPolicyPort(port) {
   return port;
 }
 
+/**
+ * Inspects an addon manifest to enumerate privileged capabilities requiring host trust approval.
+ *
+ * @param {Record<string, unknown> | null | undefined} manifest
+ * @returns {{
+ *   hasMainHook: boolean,
+ *   hasDocumentTransform: boolean,
+ *   hasSettingsBridge: boolean,
+ *   hasConfigBridge: boolean,
+ *   hasLocalLoopback: boolean,
+ *   hasHostServiceProvide: boolean,
+ *   hasSecrets: boolean,
+ *   requiresTrustApproval: boolean,
+ *   privilegedCapabilities: string[],
+ * }}
+ */
 function getPrivilegedRequirements(manifest) {
   const caps = new Set(Array.isArray(manifest && manifest.capabilities) ? manifest.capabilities : []);
   const slots = Array.isArray(manifest && manifest.uiSlots) ? manifest.uiSlots : [];
   const perms = manifest && manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
-  const hasMainHook = caps.has('mainHook');
+  const hasMainHook = caps.has(CAPABILITIES.MAIN_HOOK);
   const hasDocumentTransform =
-    slots.some((s) => s && s.slot === 'document-transform') ||
+    slots.some((s) => s && s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) ||
     Boolean(perms && perms.dom && perms.dom.documentTransform === true);
   const hasSettingsBridge = Boolean(
     manifest &&
@@ -674,8 +1311,8 @@ function getPrivilegedRequirements(manifest) {
     perms && perms.secrets && typeof perms.secrets === 'object' && !Array.isArray(perms.secrets)
   );
   const required = [];
-  if (hasMainHook) required.push('mainHook');
-  if (hasDocumentTransform) required.push('document-transform');
+  if (hasMainHook) required.push(CAPABILITIES.MAIN_HOOK);
+  if (hasDocumentTransform) required.push(SLOT_KINDS.DOCUMENT_TRANSFORM);
   if (hasSettingsBridge) required.push('settingsBridge');
   if (hasConfigBridge) required.push('configBridge');
   if (hasLocalLoopback) required.push('net.localLoopback');
@@ -689,7 +1326,7 @@ function getPrivilegedRequirements(manifest) {
     hasLocalLoopback,
     hasHostServiceProvide,
     hasSecrets,
-    requiresTrustApproval: required.length > 0 || (manifest && manifest.trustLevel === 'trusted'),
+    requiresTrustApproval: required.length > 0 || (manifest && manifest.trustLevel === TRUST_LEVELS.TRUSTED),
     privilegedCapabilities: required,
   };
 }
@@ -715,7 +1352,7 @@ function evaluateTrustDecision(
   if (!reqs.requiresTrustApproval) {
     return {
       ok: true,
-      effectiveTrustLevel: 'restricted',
+      effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
       pinned: false,
       privilegedCapabilities: [],
     };
@@ -724,7 +1361,7 @@ function evaluateTrustDecision(
   if (!strictTrustPolicy) {
     return {
       ok: true,
-      effectiveTrustLevel: manifest.trustLevel === 'restricted' ? 'restricted' : 'trusted',
+      effectiveTrustLevel: manifest.trustLevel === TRUST_LEVELS.RESTRICTED ? TRUST_LEVELS.RESTRICTED : TRUST_LEVELS.TRUSTED,
       pinned: false,
       privilegedCapabilities: reqs.privilegedCapabilities,
     };
@@ -739,23 +1376,23 @@ function evaluateTrustDecision(
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_NOT_APPROVED',
-      effectiveTrustLevel: 'restricted',
+      effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
       privilegedCapabilities: reqs.privilegedCapabilities,
     };
   }
 
-  const shouldCheckRenderer = checkTarget === 'all' || checkTarget === 'renderer';
-  const shouldCheckMainHook = checkTarget === 'all' || checkTarget === 'mainHook';
+  const shouldCheckRenderer = checkTarget === 'all' || checkTarget === CAPABILITIES.RENDERER;
+  const shouldCheckMainHook = checkTarget === 'all' || checkTarget === CAPABILITIES.MAIN_HOOK;
 
   if (shouldCheckRenderer && manifest.entry && manifest.entry.rendererScript) {
     if (!record.rendererSha256 || !SHA256_HEX_RE.test(record.rendererSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN', effectiveTrustLevel: 'restricted' };
+      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
     }
     if (!digests.rendererSha256 || digests.rendererSha256 !== record.rendererSha256) {
       return {
         ok: false,
         reason: 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH',
-        effectiveTrustLevel: 'restricted',
+        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         expectedSha256: record.rendererSha256,
         actualSha256: digests.rendererSha256 || null,
       };
@@ -764,13 +1401,13 @@ function evaluateTrustDecision(
 
   if (shouldCheckMainHook && reqs.hasMainHook) {
     if (!record.mainHookBundleSha256 || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: 'restricted' };
+      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
     }
     if (!digests.mainHookBundleSha256 || digests.mainHookBundleSha256 !== record.mainHookBundleSha256) {
       return {
         ok: false,
         reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
-        effectiveTrustLevel: 'restricted',
+        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         expectedSha256: record.mainHookBundleSha256,
         actualSha256: digests.mainHookBundleSha256 || null,
       };
@@ -779,19 +1416,27 @@ function evaluateTrustDecision(
 
   return {
     ok: true,
-    effectiveTrustLevel: 'trusted',
+    effectiveTrustLevel: TRUST_LEVELS.TRUSTED,
     pinned: true,
     privilegedCapabilities: reqs.privilegedCapabilities,
   };
 }
 
-module.exports = {
-  SHA256_HEX_RE,
+const trustPolicyPortExports = {
   TRUST_POLICY_PORT_METHODS,
   assertTrustPolicyPort,
   getPrivilegedRequirements,
   evaluateTrustDecision,
 };
+
+Object.defineProperty(trustPolicyPortExports, 'SHA256_HEX_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(SHA256_HEX_RE.source, SHA256_HEX_RE.flags);
+  },
+});
+
+module.exports = trustPolicyPortExports;
 
   },
   "./net-policy.js": function(module, exports, require) {
@@ -817,9 +1462,13 @@ module.exports = {
  *    - Strictly omitted / denied on Remote Web.
  */
 
+const { TRUST_LEVELS, CORE_ERROR_CODES, NET_CHANNELS } = require('./domain-enums');
+
 // Capture JS & WHATWG URL primordials at module load so shared World 998 prototype/global tampering
 // cannot bypass httpsHosts/secretHeaders policy gates, and browsers without URL.parse remain supported.
 const _URL = typeof URL === 'function' ? URL : null;
+const _Headers = typeof Headers === 'function' ? Headers : null;
+const _HeadersForEach = _Headers ? Function.prototype.call.bind(_Headers.prototype.forEach) : null;
 const _urlGetters = _URL
   ? {
       href: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_URL.prototype, 'href').get),
@@ -837,6 +1486,7 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectEntries = Object.entries;
+const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _Set = Set;
@@ -857,12 +1507,15 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 
 const FORBIDDEN_URL_BIDI_ZW_RE = /[\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
+const IPV4_OCTET_RE = /^\d{1,3}$/;
+const IPV6_GROUP_RE = /^[0-9a-f]{1,4}$/;
 
 const MAX_FQDN_LENGTH = 253;
 const MAX_URL_LENGTH = 8192;
+const MAX_NET_POLICY_ARRAY_ITEMS = 256;
+const MAX_NET_HEADER_ENTRIES = 256;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
@@ -917,69 +1570,74 @@ function validateRawUrlSyntax(rawUrl, options) {
   const allowBackslash =
     options && typeof options === 'object' && _ObjectHasOwn(options, 'allowBackslash') ? options.allowBackslash === true : false;
   if (typeof rawUrl !== 'string') {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   if (rawUrl.length > MAX_URL_LENGTH) {
-    return { ok: false, reason: 'ERR_NET_URL_TOO_LONG' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_TOO_LONG };
   }
   for (let i = 0; i < rawUrl.length; i += 1) {
     const code = _StringCharCodeAt(rawUrl, i);
     if (code <= 0x1f || code === 0x7f) {
-      return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
     }
   }
   const trimmed = _StringTrim(rawUrl);
   if (!trimmed) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
-  if (_RegExpTest(FORBIDDEN_URL_BIDI_ZW_RE, trimmed)) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  if (_RegExpExec(FORBIDDEN_URL_BIDI_ZW_RE, trimmed) !== null) {
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   if (!allowBackslash && _StringIndexOf(trimmed, '\\') !== -1) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   const hashIdx = _StringIndexOf(trimmed, '#');
   if (!allowFragment && hashIdx !== -1) {
-    return { ok: false, reason: 'ERR_NET_URL_FRAGMENT_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_FRAGMENT_FORBIDDEN };
   }
   const schemeEnd = _StringIndexOf(trimmed, '://');
   if (schemeEnd <= 0) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   const rawScheme = _StringSlice(trimmed, 0, schemeEnd);
-  if (!_RegExpTest(STRICT_URL_SCHEME_RE, rawScheme)) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  if (_RegExpExec(STRICT_URL_SCHEME_RE, rawScheme) === null) {
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   const authStart = schemeEnd + 3;
   if (authStart >= trimmed.length) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
-  if (_StringCharCodeAt(trimmed, authStart) === 0x2f) {
-    return { ok: false, reason: 'ERR_NET_URL_SYNTAX_FORBIDDEN' };
+  const firstAuthChar = _StringCharCodeAt(trimmed, authStart);
+  if (firstAuthChar === 0x2f || firstAuthChar === 0x5c) {
+    return { ok: false, reason: CORE_ERROR_CODES.NET_URL_SYNTAX_FORBIDDEN };
   }
   let authEnd = trimmed.length;
   for (let i = authStart; i < trimmed.length; i += 1) {
     const c = _StringCharCodeAt(trimmed, i);
-    if (c === 0x2f || c === 0x3f || c === 0x23) {
+    if (c === 0x2f || c === 0x5c || c === 0x3f || c === 0x23) {
       authEnd = i;
       break;
     }
   }
   const rawAuthority = _StringSlice(trimmed, authStart, authEnd);
   if (!rawAuthority) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   if (_StringIndexOf(rawAuthority, '@') !== -1) {
-    return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN };
   }
-  if (!allowMatrixParams && authEnd < trimmed.length && _StringCharCodeAt(trimmed, authEnd) === 0x2f) {
+  if (
+    !allowMatrixParams &&
+    authEnd < trimmed.length &&
+    (_StringCharCodeAt(trimmed, authEnd) === 0x2f || _StringCharCodeAt(trimmed, authEnd) === 0x5c)
+  ) {
     const queryIdx = _StringIndexOf(trimmed, '?', authEnd);
     let pathEnd = trimmed.length;
     if (queryIdx !== -1 && queryIdx < pathEnd) pathEnd = queryIdx;
     if (hashIdx !== -1 && hashIdx > authEnd && hashIdx < pathEnd) pathEnd = hashIdx;
     const rawPathname = _StringSlice(trimmed, authEnd, pathEnd);
     if (_StringIndexOf(rawPathname, ';') !== -1) {
-      return { ok: false, reason: 'ERR_NET_URL_MATRIX_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_URL_MATRIX_FORBIDDEN };
     }
   }
   return { ok: true, url: trimmed };
@@ -1006,21 +1664,34 @@ function parseUrlSafe(rawStr) {
   };
 }
 
+/**
+ * Normalizes a hostname string to lowercase without a trailing FQDN dot, returning `''` on invalid inputs.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
 function normalizeHostName(raw) {
   if (typeof raw !== 'string') return '';
   let s = _StringToLowerCase(_StringTrim(raw));
+  if (_StringIncludes(s, '..')) return '';
   if (_StringEndsWith(s, '.')) s = _StringSlice(s, 0, -1);
   return s;
 }
 
-function isForbiddenHostMatch(host, forbiddenHosts = []) {
+const MAX_FORBIDDEN_HOSTS = 256;
+
+function isForbiddenHostMatch(host, forbiddenHosts) {
   if (!host) return true;
   if (host === 'localhost') return true;
   for (let i = 0; i < FORBIDDEN_INTERNAL_SUFFIXES.length; i += 1) {
     if (_StringEndsWith(host, FORBIDDEN_INTERNAL_SUFFIXES[i])) return true;
   }
   if (_ArrayIsArray(forbiddenHosts)) {
+    if (forbiddenHosts.length > MAX_FORBIDDEN_HOSTS) {
+      return true;
+    }
     for (let i = 0; i < forbiddenHosts.length; i += 1) {
+      if (!_ObjectHasOwn(forbiddenHosts, i)) continue;
       const f = normalizeHostName(forbiddenHosts[i]);
       if (!f) continue;
       if (host === f || _StringEndsWith(host, `.${f}`)) return true;
@@ -1029,6 +1700,13 @@ function isForbiddenHostMatch(host, forbiddenHosts = []) {
   return false;
 }
 
+/**
+ * Checks whether a hostname is a valid public HTTPS FQDN permitted by host network policy.
+ *
+ * @param {unknown} rawHost
+ * @param {{ forbiddenHosts?: string[] }} [opts]
+ * @returns {boolean}
+ */
 function isPublicFqdnHost(rawHost, opts) {
   const forbiddenHosts =
     opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'forbiddenHosts') ? opts.forbiddenHosts : [];
@@ -1072,7 +1750,7 @@ function parseIpv4Octets(ip) {
   if (parts.length !== 4) return null;
   const out = [];
   for (let i = 0; i < 4; i += 1) {
-    if (!_RegExpTest(/^\d{1,3}$/, parts[i])) return null;
+    if (_RegExpExec(IPV4_OCTET_RE, parts[i]) === null) return null;
     if (parts[i].length > 1 && _StringCharCodeAt(parts[i], 0) === 0x30) return null;
     const n = _Number(parts[i]);
     if (!_NumberIsInteger(n) || n < 0 || n > 255) return null;
@@ -1093,6 +1771,7 @@ function isPrivateOrReservedIpv4Octets(octets) {
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
   if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
   if (a === 192 && b === 0 && (octets[2] === 0 || octets[2] === 2)) return true; // IETF / TEST-NET-1
+  if (a === 192 && b === 88 && octets[2] === 99) return true; // 192.88.99.0/24 (6to4 Relay Anycast, RFC 7526)
   if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
   if (a === 198 && b === 51 && octets[2] === 100) return true; // TEST-NET-2
   if (a === 203 && b === 0 && octets[2] === 113) return true; // TEST-NET-3
@@ -1131,7 +1810,7 @@ function expandIpv6Groups(rawIp) {
   const left = halves[0] ? splitLiteralSafe(halves[0], ':') : [];
   const right = halves.length === 2 && halves[1] ? splitLiteralSafe(halves[1], ':') : [];
   const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
-  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  if ((halves.length === 2 && missing < 1) || (halves.length === 1 && left.length !== 8)) return null;
 
   const groups = [];
   for (let i = 0; i < left.length; i += 1) pushOwnSlot(groups, left[i]);
@@ -1140,15 +1819,18 @@ function expandIpv6Groups(rawIp) {
   if (groups.length !== 8) return null;
   const nums = [];
   for (let i = 0; i < 8; i += 1) {
-    if (!_RegExpTest(/^[0-9a-f]{1,4}$/, groups[i])) return null;
+    if (_RegExpExec(IPV6_GROUP_RE, groups[i]) === null) return null;
     pushOwnSlot(nums, _NumberParseInt(groups[i], 16));
   }
   return nums;
 }
 
 /**
- * Returns true if the IP address is private, loopback, link-local, IMDS, multicast,
- * reserved, IPv4-mapped private IPv6, or unparseable (fail-closed).
+ * Returns `true` if the IP address is private, loopback, link-local, IMDS, multicast,
+ * reserved, IPv4-mapped/translated IPv6, NAT64, or unparseable (fail-closed).
+ *
+ * @param {unknown} rawIp
+ * @returns {boolean}
  */
 function isPrivateOrReservedIp(rawIp) {
   if (typeof rawIp !== 'string') return true;
@@ -1184,6 +1866,10 @@ function isPrivateOrReservedIp(rawIp) {
   if (v6[0] === 0x2002) return true;
   // Teredo 2001:0000::/32
   if (v6[0] === 0x2001 && v6[1] === 0x0000) return true;
+  // Benchmarking 2001:2::/48 (RFC 5180)
+  if (v6[0] === 0x2001 && v6[1] === 0x0002 && v6[2] === 0x0000) return true;
+  // ORCHID 2001:10::/28 (RFC 4843) & ORCHIDv2 2001:20::/28 (RFC 7343)
+  if (v6[0] === 0x2001 && ((v6[1] & 0xfff0) === 0x0010 || (v6[1] & 0xfff0) === 0x0020)) return true;
   // Unique Local fc00::/7
   if ((v6[0] & 0xfe00) === 0xfc00) return true;
   // Link-Local fe80::/10
@@ -1192,27 +1878,43 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xffc0) === 0xfec0) return true;
   // Multicast ff00::/8
   if ((v6[0] & 0xff00) === 0xff00) return true;
-  // Documentation 2001:db8::/32
+  // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
+  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
   return false;
 }
 
+/**
+ * Parses a single `permissions.net.localLoopback` entry into a port or named target descriptor.
+ *
+ * @param {unknown} entry
+ * @returns {{ kind: 'port', port: number } | { kind: 'named', name: string } | null}
+ */
 function normalizeLoopbackTarget(entry) {
   if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
     return { kind: 'port', port: entry };
   }
   if (typeof entry === 'string') {
     const trimmed = _StringTrim(entry);
-    if (_RegExpTest(NAMED_LOOPBACK_TARGET_RE, trimmed)) {
+    if (_RegExpExec(NAMED_LOOPBACK_TARGET_RE, trimmed) !== null) {
       return { kind: 'named', name: trimmed };
     }
   }
   return null;
 }
 
+/**
+ * Validates and normalizes a manifest `permissions.net` policy declaration.
+ *
+ * @param {Record<string, unknown> | null | undefined} netPerm
+ * @param {{ trustLevel?: 'restricted' | 'trusted', forbiddenHosts?: string[] }} [opts]
+ * @returns {{ ok: boolean, httpsHosts?: string[], localLoopback?: Array<number | string>, userApprovedHttps?: boolean, reason?: string, errors?: string[] }}
+ */
 function validateNetPermissions(netPerm, opts) {
   const trustLevel =
-    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'trustLevel') ? opts.trustLevel : 'restricted';
+    opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'trustLevel')
+      ? opts.trustLevel
+      : TRUST_LEVELS.RESTRICTED;
   const forbiddenHosts =
     opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'forbiddenHosts') ? opts.forbiddenHosts : [];
   if (netPerm === null || netPerm === undefined) {
@@ -1228,15 +1930,19 @@ function validateNetPermissions(netPerm, opts) {
   if (rawHttpsHosts !== undefined) {
     if (!_ArrayIsArray(rawHttpsHosts)) {
       pushOwnSlot(errors, 'permissions.net.httpsHosts must be an array');
+    } else if (rawHttpsHosts.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+      pushOwnSlot(errors, `permissions.net.httpsHosts exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
     } else {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
-        const norm = normalizeHostName(raw);
-        if (!isPublicFqdnHost(norm, { forbiddenHosts })) {
+        if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
           pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
-        } else if (!_SetHas(seenHosts, norm)) {
-          _SetAdd(seenHosts, norm);
-          pushOwnSlot(httpsHosts, norm);
+        } else {
+          const norm = normalizeHostName(raw);
+          if (!_SetHas(seenHosts, norm)) {
+            _SetAdd(seenHosts, norm);
+            pushOwnSlot(httpsHosts, norm);
+          }
         }
       }
     }
@@ -1259,23 +1965,27 @@ function validateNetPermissions(netPerm, opts) {
     if (!_ArrayIsArray(rawLocalLoopback)) {
       pushOwnSlot(errors, 'permissions.net.localLoopback must be an array');
     } else {
-      if (rawLocalLoopback.length > 0 && trustLevel !== 'trusted') {
+      if (rawLocalLoopback.length > 0 && trustLevel !== TRUST_LEVELS.TRUSTED) {
         return {
           ok: false,
-          reason: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
+          reason: CORE_ERROR_CODES.RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN,
           errors: ['permissions.net.localLoopback requires trustLevel: "trusted" and Desktop host trust approval'],
         };
       }
-      for (let i = 0; i < rawLocalLoopback.length; i += 1) {
-        const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
-        const parsed = normalizeLoopbackTarget(item);
-        if (!parsed) {
-          pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
-        } else {
-          const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
-          if (!_SetHas(seenLoopback, key)) {
-            _SetAdd(seenLoopback, key);
-            pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+      if (rawLocalLoopback.length > MAX_NET_POLICY_ARRAY_ITEMS) {
+        pushOwnSlot(errors, `permissions.net.localLoopback exceeds maximum allowed entries (${MAX_NET_POLICY_ARRAY_ITEMS})`);
+      } else {
+        for (let i = 0; i < rawLocalLoopback.length; i += 1) {
+          const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
+          const parsed = normalizeLoopbackTarget(item);
+          if (!parsed) {
+            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+          } else {
+            const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
+            if (!_SetHas(seenLoopback, key)) {
+              _SetAdd(seenLoopback, key);
+              pushOwnSlot(localLoopback, parsed.kind === 'port' ? parsed.port : parsed.name);
+            }
           }
         }
       }
@@ -1288,11 +1998,53 @@ function validateNetPermissions(netPerm, opts) {
   return { ok: true, httpsHosts, localLoopback, userApprovedHttps };
 }
 
+/**
+ * Sanitizes outbound HTTP request headers (plain object, entry tuples, or WHATWG `Headers`)
+ * into a null-prototype map, stripping forbidden headers and control-character values.
+ *
+ * @param {Headers | Array<[string, unknown]> | Record<string, unknown> | null | undefined} rawHeaders
+ * @returns {Record<string, string>}
+ */
 function sanitizeNetHeaders(rawHeaders) {
   const clean = _ObjectCreate(null);
   if (!rawHeaders || typeof rawHeaders !== 'object') return clean;
-  const entries = _ArrayIsArray(rawHeaders) ? rawHeaders : _ObjectEntries(rawHeaders);
-  for (let i = 0; i < entries.length; i += 1) {
+  let entries = null;
+  if (_HeadersForEach) {
+    const headerPairs = [];
+    let isHeadersInstance = false;
+    try {
+      _HeadersForEach(rawHeaders, (val, key) => {
+        pushOwnSlot(headerPairs, [key, val]);
+      });
+      isHeadersInstance = true;
+    } catch (_notHeaders) {
+      isHeadersInstance = false;
+    }
+    if (isHeadersInstance) {
+      entries = headerPairs;
+    }
+  }
+  if (entries === null) {
+    if (_ArrayIsArray(rawHeaders)) {
+      if (rawHeaders.length > MAX_NET_HEADER_ENTRIES) {
+        return clean;
+      }
+      entries = rawHeaders;
+    } else {
+      const objKeys = _ObjectKeys(rawHeaders);
+      const bounded = [];
+      const limit = objKeys.length < MAX_NET_HEADER_ENTRIES ? objKeys.length : MAX_NET_HEADER_ENTRIES;
+      for (let i = 0; i < limit; i += 1) {
+        const k = objKeys[i];
+        if (_ObjectHasOwn(rawHeaders, k)) {
+          pushOwnSlot(bounded, [k, rawHeaders[k]]);
+        }
+      }
+      entries = bounded;
+    }
+  }
+  const entryLimit = entries.length < MAX_NET_HEADER_ENTRIES ? entries.length : MAX_NET_HEADER_ENTRIES;
+  for (let i = 0; i < entryLimit; i += 1) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
@@ -1343,10 +2095,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   }
   const parsed = parseUrlSafe(syntaxCheck.url);
   if (!parsed) {
-    return { ok: false, reason: 'ERR_NET_INVALID_URL' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_INVALID_URL };
   }
   if (parsed.username || parsed.password) {
-    return { ok: false, reason: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_CREDENTIALS_IN_URL_FORBIDDEN };
   }
 
   const rawInit = init && typeof init === 'object' ? init : null;
@@ -1354,25 +2106,27 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
   const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
   if (!_SetHas(ALLOWED_METHODS, method)) {
-    return { ok: false, reason: `ERR_NET_METHOD_FORBIDDEN:${method}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
 
   const initHeaders = rawInit && _ObjectHasOwn(rawInit, 'headers') ? rawInit.headers : null;
   const headers = sanitizeNetHeaders(initHeaders);
-  const rawHost = normalizeHostName(parsed.hostname);
+  const rawParsedHostname = parsed.hostname;
+  const rawHost = normalizeHostName(rawParsedHostname);
   const isLoopbackHost = rawHost === 'localhost' || rawHost === '127.0.0.1' || rawHost === '[::1]' || rawHost === '::1';
 
   if (isLoopbackHost) {
     const allowLoopback = rawPolicy && _ObjectHasOwn(rawPolicy, 'allowLoopback') ? rawPolicy.allowLoopback === true : false;
     if (!allowLoopback) {
-      return { ok: false, reason: 'ERR_NET_LOOPBACK_NOT_SUPPORTED' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED };
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { ok: false, reason: 'ERR_NET_SCHEME_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_SCHEME_FORBIDDEN };
     }
-    const explicitPort = parsed.port ? _Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+    const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
+    const explicitPort = parsed.port ? _Number(parsed.port) : defaultPort;
     if (!_NumberIsInteger(explicitPort) || explicitPort < 1024 || explicitPort > 65535) {
-      return { ok: false, reason: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN' };
+      return { ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_PORT_FORBIDDEN };
     }
     const allowedPorts = new _Set();
     const rawDeclared = rawPolicy && _ObjectHasOwn(rawPolicy, 'localLoopback') ? rawPolicy.localLoopback : null;
@@ -1380,7 +2134,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     const rawNamedMap = rawPolicy && _ObjectHasOwn(rawPolicy, 'namedLoopbackPorts') ? rawPolicy.namedLoopbackPorts : null;
     const namedMap = rawNamedMap && typeof rawNamedMap === 'object' ? rawNamedMap : {};
     let hasNamedTarget = false;
-    for (let i = 0; i < declared.length; i += 1) {
+    const declaredLimit = declared.length < MAX_NET_POLICY_ARRAY_ITEMS ? declared.length : MAX_NET_POLICY_ARRAY_ITEMS;
+    for (let i = 0; i < declaredLimit; i += 1) {
       if (!_ObjectHasOwn(declared, i)) continue;
       const entry = declared[i];
       if (typeof entry === 'number' && _NumberIsInteger(entry) && entry >= 1024 && entry <= 65535) {
@@ -1397,7 +2152,8 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
     }
     const rawDynPorts = rawPolicy && _ObjectHasOwn(rawPolicy, 'dynamicLoopbackPorts') ? rawPolicy.dynamicLoopbackPorts : null;
     if (hasNamedTarget && _ArrayIsArray(rawDynPorts)) {
-      for (let i = 0; i < rawDynPorts.length; i += 1) {
+      const dynLimit = rawDynPorts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawDynPorts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+      for (let i = 0; i < dynLimit; i += 1) {
         if (!_ObjectHasOwn(rawDynPorts, i)) continue;
         const dynPort = _Number(rawDynPorts[i]);
         if (_NumberIsInteger(dynPort) && dynPort >= 1024 && dynPort <= 65535) {
@@ -1406,13 +2162,13 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
       }
     }
     if (!_SetHas(allowedPorts, explicitPort)) {
-      return { ok: false, reason: `ERR_NET_LOOPBACK_PORT_NOT_ALLOWED:${explicitPort}` };
+      return { ok: false, reason: `${CORE_ERROR_CODES.NET_LOOPBACK_PORT_NOT_ALLOWED}:${explicitPort}` };
     }
     // Always normalize localhost / ::1 -> 127.0.0.1 literal, 0 redirects
     const normalizedUrl = `${parsed.protocol}//127.0.0.1:${explicitPort}${parsed.pathname}${parsed.search}`;
     return {
       ok: true,
-      channel: 'localLoopback',
+      channel: NET_CHANNELS.LOCAL_LOOPBACK,
       method,
       url: normalizedUrl,
       hostname: '127.0.0.1',
@@ -1427,34 +2183,35 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
 
   // Public HTTPS FQDN channel
   if (parsed.protocol !== 'https:') {
-    return { ok: false, reason: 'ERR_NET_HTTPS_REQUIRED' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_HTTPS_REQUIRED };
   }
   const port = parsed.port ? _Number(parsed.port) : 443;
   if (!_NumberIsInteger(port) || port !== 443) {
-    return { ok: false, reason: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN' };
+    return { ok: false, reason: CORE_ERROR_CODES.NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN };
   }
   const rawForbidden = rawPolicy && _ObjectHasOwn(rawPolicy, 'forbiddenHosts') ? rawPolicy.forbiddenHosts : null;
   const forbiddenHosts = _ArrayIsArray(rawForbidden) ? rawForbidden : [];
-  if (!isPublicFqdnHost(rawHost, { forbiddenHosts })) {
-    return { ok: false, reason: `ERR_NET_HOST_FORBIDDEN:${rawHost}` };
+  if (!rawHost || !isPublicFqdnHost(rawParsedHostname, { forbiddenHosts })) {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_HOST_FORBIDDEN}:${rawHost || _StringToLowerCase(_StringTrim(_String(rawParsedHostname || '')))}` };
   }
   const allowSet = new _Set();
   const rawHttpsPolicy = rawPolicy && _ObjectHasOwn(rawPolicy, 'httpsHosts') ? rawPolicy.httpsHosts : null;
   const rawHttpsHosts = _ArrayIsArray(rawHttpsPolicy) ? rawHttpsPolicy : [];
-  for (let i = 0; i < rawHttpsHosts.length; i += 1) {
+  const httpsLimit = rawHttpsHosts.length < MAX_NET_POLICY_ARRAY_ITEMS ? rawHttpsHosts.length : MAX_NET_POLICY_ARRAY_ITEMS;
+  for (let i = 0; i < httpsLimit; i += 1) {
     if (!_ObjectHasOwn(rawHttpsHosts, i)) continue;
     const normAllowed = normalizeHostName(rawHttpsHosts[i]);
     if (normAllowed) _SetAdd(allowSet, normAllowed);
   }
   if (!_SetHas(allowSet, rawHost)) {
-    return { ok: false, reason: `ERR_NET_HOST_NOT_ALLOWED:${rawHost}` };
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_HOST_NOT_ALLOWED}:${rawHost}` };
   }
 
   return {
     ok: true,
-    channel: 'https',
+    channel: NET_CHANNELS.HTTPS,
     method,
-    url: `${parsed.origin}${parsed.pathname}${parsed.search}`,
+    url: `https://${rawHost}${parsed.pathname}${parsed.search}`,
     hostname: rawHost,
     port: 443,
     protocol: 'https:',
@@ -1465,10 +2222,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   };
 }
 
-module.exports = {
+const _RegExpCtor = RegExp;
+
+const netPolicyExports = {
   MAX_FQDN_LENGTH,
-  PUBLIC_FQDN_RE,
-  NAMED_LOOPBACK_TARGET_RE,
   MAX_HTTPS_REDIRECTS,
   MAX_LOOPBACK_REDIRECTS,
   FORBIDDEN_INTERNAL_SUFFIXES,
@@ -1483,9 +2240,36 @@ module.exports = {
   evaluateNetRequest,
 };
 
+_ObjectDefineProperty(netPolicyExports, 'PUBLIC_FQDN_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(PUBLIC_FQDN_RE.source, PUBLIC_FQDN_RE.flags);
+  },
+});
+_ObjectDefineProperty(netPolicyExports, 'NAMED_LOOPBACK_TARGET_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(NAMED_LOOPBACK_TARGET_RE.source, NAMED_LOOPBACK_TARGET_RE.flags);
+  },
+});
+
+module.exports = netPolicyExports;
+
   },
   "./service-bus-policy.js": function(module, exports, require) {
 'use strict';
+
+const CORE_ERROR_CODES =
+  typeof require === 'function'
+    ? require('./domain-enums').CORE_ERROR_CODES
+    : Object.freeze(
+        Object.assign(Object.create(null), {
+          INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+          SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+          BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+          INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+        })
+      );
 
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).
@@ -1498,7 +2282,7 @@ module.exports = {
  *   and rejecting functions / circular references / excessive nesting depth.
  */
 
-// NEW-BLK-01 / R3-BLK-01..04: Capture JS primordials at module load so shared World 998 prototype tampering cannot bypass policy checks.
+// Capture JS primordials at module load so shared World 998 prototype tampering cannot bypass policy checks.
 const _Error = Error;
 const _String = String;
 const _ObjectFreeze = Object.freeze;
@@ -1506,10 +2290,17 @@ const _ObjectKeys = Object.keys;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
 const _NumberIsFinite = Number.isFinite;
 const _Date = Date;
 const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
+const _NodeProto = typeof Node === 'function' ? Node.prototype : null;
+const _nodeTypeDesc = _NodeProto ? _ObjectGetOwnPropertyDescriptor(_NodeProto, 'nodeType') : null;
+const _nodeTypeGetter =
+  _nodeTypeDesc && typeof _nodeTypeDesc.get === 'function'
+    ? Function.prototype.call.bind(_nodeTypeDesc.get)
+    : null;
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
@@ -1517,15 +2308,27 @@ const _WeakSet = WeakSet;
 const _WeakSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
 const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
 const _WeakSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
-// R3-BLK-04: Capture RegExp.prototype.exec directly (RegExp.prototype.test delegates dynamically to this.exec).
+// Capture RegExp.prototype.exec directly so shared-realm prototype hooks cannot intercept matches.
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpCtor = RegExp;
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
-const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9._-]{1,63}$/;
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
+const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 12;
+const MAX_PAYLOAD_NODES = 4096;
+const MAX_PROVIDED_SERVICES = 64;
+const MAX_CONSUMED_SERVICES = 128;
+const MAX_ALLOWED_CALLERS = 128;
 
 function defineSafeDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -1554,8 +2357,29 @@ function isNativeDate(val) {
   }
 }
 
+function isDomNodeObject(val) {
+  if (_nodeTypeGetter) {
+    try {
+      if (typeof _nodeTypeGetter(val) === 'number') {
+        return true;
+      }
+    } catch (_e) {
+      // Not a genuine DOM Node instance
+    }
+  }
+  // Reject own-property DOM node mocks (e.g., non-browser tests) without reading Object.prototype.
+  return (
+    _ObjectHasOwn(val, 'nodeType') &&
+    _ObjectHasOwn(val, 'nodeName') &&
+    typeof val.nodeType === 'number' &&
+    typeof val.nodeName === 'string'
+  );
+}
+
 /**
  * Validates a namespaced inter-addon service name (`<pluginId>.<service>`).
+ * Rejects reserved `host` plugin namespaces, checks `host.*` well-known slots before prefix
+ * matching, and requires a single dot-free service segment to prevent cross-plugin hijacking.
  *
  * @param {string} pluginId
  * @param {string} serviceName
@@ -1563,21 +2387,38 @@ function isNativeDate(val) {
  * @returns {{ ok: boolean, serviceName?: string, isWellKnownHostService?: boolean, reason?: string }}
  */
 function validateServiceName(pluginId, serviceName, opts) {
-  // R3-BLK-03: Never read inherited Object.prototype.allowWellKnownHostServices
+  // Read only own property to ignore inherited prototype values.
   const allowWellKnownHostServices = !!getOwn(opts, 'allowWellKnownHostServices');
   if (typeof pluginId !== 'string' || !pluginId) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
+  }
+  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.') || _RegExpExec(WINDOWS_DOS_DEVICE_RE, pluginId) !== null) {
+    return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
+  }
+  if (
+    _RegExpExec(PLUGIN_ID_RE, pluginId) === null ||
+    _StringIndexOf(pluginId, '..') !== -1 ||
+    _StringEndsWith(pluginId, '.') ||
+    _SetHas(FORBIDDEN_KEYS, pluginId)
+  ) {
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (typeof serviceName !== 'string' || _RegExpExec(SERVICE_NAME_RE, serviceName) === null) {
     return { ok: false, reason: 'ERR_INVALID_SERVICE_NAME' };
   }
+  if (_StringStartsWith(serviceName, 'host.')) {
+    if (allowWellKnownHostServices && _SetHas(WELL_KNOWN_HOST_SERVICE_SET, serviceName)) {
+      return { ok: true, serviceName, isWellKnownHostService: true };
+    }
+    return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
+  }
   if (_StringStartsWith(serviceName, `${pluginId}.`)) {
-    return { ok: true, serviceName, isWellKnownHostService: false };
+    const suffix = _StringSlice(serviceName, pluginId.length + 1);
+    if (_RegExpExec(SERVICE_SEGMENT_RE, suffix) !== null) {
+      return { ok: true, serviceName, isWellKnownHostService: false };
+    }
   }
-  if (allowWellKnownHostServices && _SetHas(WELL_KNOWN_HOST_SERVICE_SET, serviceName)) {
-    return { ok: true, serviceName, isWellKnownHostService: true };
-  }
-  return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
+  return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
 }
 
 /**
@@ -1591,8 +2432,8 @@ function validateServiceName(pluginId, serviceName, opts) {
 function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   if (typeof callerPluginId !== 'string' || !callerPluginId) return false;
   if (callerPluginId === providerPluginId) return true;
-  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0) {
-    return false; // Default-deny
+  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0 || allowedCallers.length > MAX_ALLOWED_CALLERS) {
+    return false; // Default-deny / fail-closed on oversized or sparse arrays
   }
   for (let i = 0; i < allowedCallers.length; i += 1) {
     if (!_ObjectHasOwn(allowedCallers, i)) continue;
@@ -1605,18 +2446,26 @@ function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
 }
 
 /**
- * Deep-clones and sanitizes an untrusted service-bus payload, stripping unsafe prototype keys and capping recursion depth.
+ * Deep-clones and sanitizes an untrusted service-bus payload, stripping unsafe prototype keys
+ * and enforcing strict recursion depth and total visited node budgets.
  *
  * @param {unknown} value
  * @param {number} [maxDepth=MAX_PAYLOAD_DEPTH]
+ * @param {number} [maxNodes=MAX_PAYLOAD_NODES]
  * @returns {unknown}
  */
-function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
+function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH, maxNodes = MAX_PAYLOAD_NODES) {
   const seen = new _WeakSet();
+  const nodeBudget = typeof maxNodes === 'number' && _NumberIsFinite(maxNodes) && maxNodes >= 1 ? maxNodes : MAX_PAYLOAD_NODES;
+  let visitedNodes = 0;
 
   function clone(val, depth) {
     if (depth > maxDepth) {
       throw new _Error('ERR_BUS_PAYLOAD_TOO_DEEP');
+    }
+    visitedNodes += 1;
+    if (visitedNodes > nodeBudget) {
+      throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
     }
     if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'string') {
       return val;
@@ -1631,13 +2480,16 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
       if (_WeakSetHas(seen, val)) {
         throw new _Error('ERR_BUS_PAYLOAD_CIRCULAR');
       }
-      // Reject DOM nodes or host objects cleanly
-      if (typeof val.nodeType === 'number' && typeof val.nodeName === 'string') {
+      // Reject DOM nodes or host objects using brand check & own-property guard (prototype-pollution safe)
+      if (isDomNodeObject(val)) {
         throw new _Error('ERR_BUS_PAYLOAD_DOM_NODE_FORBIDDEN');
       }
       _WeakSetAdd(seen, val);
       try {
         if (_ArrayIsArray(val)) {
+          if (val.length > nodeBudget - visitedNodes) {
+            throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
+          }
           const arr = [];
           for (let i = 0; i < val.length; i += 1) {
             const elem = _ObjectHasOwn(val, i) ? val[i] : undefined;
@@ -1645,7 +2497,7 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
           }
           return arr;
         }
-        // R3-NB-03: Use internal [[DateValue]] brand check via captured Date.prototype.getTime (immune to Date[Symbol.hasInstance])
+        // Use internal [[DateValue]] brand check via captured Date.prototype.getTime
         if (isNativeDate(val)) {
           return new _Date(_DateGetTime(val));
         }
@@ -1675,86 +2527,133 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
  *
  * @param {string} pluginId
  * @param {Record<string, unknown> | null | undefined} servicesPerm
- * @returns {{ ok: boolean, provide?: Array<{ name: string, allowedCallers: string[], isWellKnownHostService: boolean }>, consume?: string[], reason?: string, errors?: string[] }}
+ * @returns {{ ok: boolean, provide?: Array<{ name: string, allowedCallers: string[] }>, consume?: string[], reason?: string, errors?: string[] }}
  */
 function validateServicePermissions(pluginId, servicesPerm) {
   if (servicesPerm === null || servicesPerm === undefined) {
     return { ok: true, provide: [], consume: [] };
   }
   if (typeof servicesPerm !== 'object' || _ArrayIsArray(servicesPerm)) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors: ['permissions.services must be an object'] };
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS,
+      errors: ['permissions.services must be an object'],
+    };
   }
   const errors = [];
   const provide = [];
   const seenProvide = new _Set();
 
   const rawProvide = getOwn(servicesPerm, 'provide');
-  if (_ArrayIsArray(rawProvide)) {
-    for (let i = 0; i < rawProvide.length; i += 1) {
-      const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
-      if (!entry || typeof entry !== 'object') {
-        pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
-        continue;
-      }
-      const entryName = getOwn(entry, 'name');
-      const nameOpts = _ObjectCreate(null);
-      nameOpts.allowWellKnownHostServices = true;
-      const check = validateServiceName(pluginId, entryName, nameOpts);
-      if (!check.ok) {
-        pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
-        continue;
-      }
-      if (_SetHas(seenProvide, entryName)) {
-        pushSafe(errors, `Duplicate provided service "${entryName}"`);
-        continue;
-      }
-      _SetAdd(seenProvide, entryName);
-      const callersCopy = [];
-      const rawCallers = getOwn(entry, 'allowedCallers');
-      if (_ArrayIsArray(rawCallers)) {
-        for (let j = 0; j < rawCallers.length; j += 1) {
-          if (_ObjectHasOwn(rawCallers, j)) {
-            pushSafe(callersCopy, rawCallers[j]);
+  if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
+    pushSafe(errors, 'permissions.services.provide must be an array');
+  } else if (_ArrayIsArray(rawProvide)) {
+    if (rawProvide.length > MAX_PROVIDED_SERVICES) {
+      pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawProvide.length; i += 1) {
+        const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
+        if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
+          pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
+          continue;
+        }
+        const entryName = getOwn(entry, 'name');
+        const nameOpts = _ObjectCreate(null);
+        nameOpts.allowWellKnownHostServices = true;
+        const check = validateServiceName(pluginId, entryName, nameOpts);
+        if (!check.ok) {
+          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          continue;
+        }
+        if (_SetHas(seenProvide, entryName)) {
+          pushSafe(errors, `Duplicate provided service "${entryName}"`);
+          continue;
+        }
+        _SetAdd(seenProvide, entryName);
+        const callersCopy = [];
+        const seenCallers = new _Set();
+        const rawCallers = getOwn(entry, 'allowedCallers');
+        if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
+          pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
+          continue;
+        }
+        if (_ArrayIsArray(rawCallers)) {
+          if (rawCallers.length > MAX_ALLOWED_CALLERS) {
+            pushSafe(
+              errors,
+              `permissions.services.provide[${i}].allowedCallers exceeds maximum entries (${MAX_ALLOWED_CALLERS})`
+            );
+            continue;
+          }
+          for (let j = 0; j < rawCallers.length; j += 1) {
+            const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
+            if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+            } else if (!_SetHas(seenCallers, caller)) {
+              _SetAdd(seenCallers, caller);
+              pushSafe(callersCopy, caller);
+            }
           }
         }
+        pushSafe(provide, {
+          name: entryName,
+          allowedCallers: callersCopy,
+        });
       }
-      pushSafe(provide, {
-        name: entryName,
-        allowedCallers: callersCopy,
-      });
     }
   }
 
   const consume = [];
   const seenConsume = new _Set();
   const rawConsume = getOwn(servicesPerm, 'consume');
-  if (_ArrayIsArray(rawConsume)) {
-    for (let i = 0; i < rawConsume.length; i += 1) {
-      const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
-      if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-        pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
-      } else if (!_SetHas(seenConsume, name)) {
-        _SetAdd(seenConsume, name);
-        pushSafe(consume, name);
+  if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
+    pushSafe(errors, 'permissions.services.consume must be an array');
+  } else if (_ArrayIsArray(rawConsume)) {
+    if (rawConsume.length > MAX_CONSUMED_SERVICES) {
+      pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawConsume.length; i += 1) {
+        const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
+        if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
+          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+        } else if (!_SetHas(seenConsume, name)) {
+          _SetAdd(seenConsume, name);
+          pushSafe(consume, name);
+        }
       }
     }
   }
 
   if (errors.length > 0) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS, errors };
   }
   return { ok: true, provide, consume };
 }
 
-module.exports = {
+const serviceBusPolicyExports = {
   WELL_KNOWN_HOST_SERVICES,
-  SERVICE_NAME_RE,
   MAX_PAYLOAD_DEPTH,
+  MAX_PAYLOAD_NODES,
   validateServiceName,
   isCallerAllowed,
   sanitizeBusPayload,
   validateServicePermissions,
 };
+
+_ObjectDefineProperty(serviceBusPolicyExports, 'SERVICE_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SERVICE_NAME_RE.source, SERVICE_NAME_RE.flags);
+  },
+});
+_ObjectDefineProperty(serviceBusPolicyExports, 'ALLOWED_CALLER_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(ALLOWED_CALLER_RE.source, ALLOWED_CALLER_RE.flags);
+  },
+});
+
+module.exports = serviceBusPolicyExports;
 
   },
   "./secrets-policy.js": function(module, exports, require) {
@@ -1768,6 +2667,8 @@ module.exports = {
  * (e.g., `RegExp.prototype.test`, `Object.prototype` setters, `Array.prototype.push`, `Set.prototype.has`)
  * cannot exfiltrate `allowRead: false` secrets or bypass header/settings validation.
  */
+
+const { TRUST_LEVELS, CORE_ERROR_CODES } = require('./domain-enums');
 
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
@@ -1786,7 +2687,6 @@ const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWi
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
 const _sharedTextEncoder = new TextEncoder();
@@ -1796,7 +2696,12 @@ const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyD
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const HEADER_CTRL_RE = /[\r\n\0]/;
-const FORBIDDEN_SECRET_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEY_LIST = _ObjectFreeze(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEYS = new _Set(FORBIDDEN_SECRET_KEY_LIST);
+const MAX_SECRET_SCAN_NODES = 131072;
+const MAX_SECRET_SCAN_KEYS = 262144;
+const _RegExpCtor = RegExp;
+const _ArrayIndexRe = /^(?:0|[1-9]\d*)$/;
 const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
@@ -1866,11 +2771,11 @@ const NORMALIZED_SECRET_FIELD_SET = new _Set(NORMALIZED_SECRET_FIELD_LIST);
 
 const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
-  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
-const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]{0,502}|[^\s"',;}\])]{8,512})/gi;
+  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/;
+const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
-  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){4,512})/gi;
+  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26)){4,})/gi;
 
 function defineHeaderProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -1954,9 +2859,9 @@ function containsPlaintextSecretSignature(str) {
   if (typeof str !== 'string' || str.length < 8) return false;
   const trimmed = _StringTrim(str);
   if (!trimmed || isSentinelMaskValue(trimmed)) return false;
-  if (_RegExpTest(PLAINTEXT_PEM_RE, trimmed)) return true;
-  if (_RegExpTest(PLAINTEXT_KNOWN_TOKEN_RE, trimmed)) return true;
-  if (_RegExpTest(PLAINTEXT_JWT_RE, trimmed)) return true;
+  if (_RegExpExec(PLAINTEXT_PEM_RE, trimmed) !== null) return true;
+  if (_RegExpExec(PLAINTEXT_KNOWN_TOKEN_RE, trimmed) !== null) return true;
+  if (_RegExpExec(PLAINTEXT_JWT_RE, trimmed) !== null) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
@@ -1975,6 +2880,8 @@ function findPlaintextSecretInObject(data, options) {
   const rawMaxDepth = options && typeof options === 'object' && _ObjectHasOwn(options, 'maxDepth') ? options.maxDepth : 32;
   const depthLimit = _NumberIsInteger(rawMaxDepth) && rawMaxDepth > 0 ? rawMaxDepth : 32;
   const visited = new _Set();
+  let scannedNodes = 0;
+  let scannedKeys = 0;
 
   function walk(node, currentPath, depth) {
     if (node === null || node === undefined) return null;
@@ -1989,29 +2896,35 @@ function findPlaintextSecretInObject(data, options) {
     if (depth > depthLimit) {
       return currentPath || '$';
     }
+    scannedNodes += 1;
+    if (scannedNodes > MAX_SECRET_SCAN_NODES) {
+      return currentPath || '$';
+    }
     _SetAdd(visited, node);
 
-    if (_ArrayIsArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        if (!_ObjectHasOwn(node, i)) continue;
-        const hit = walk(node[i], `${currentPath}[${i}]`, depth + 1);
-        if (hit) return hit;
-      }
-      return null;
-    }
-
+    const isArr = _ArrayIsArray(node);
+    // Use Object.keys for both arrays and objects: skips sparse array holes in O(actual keys)
+    // AND catches non-index enumerable secret properties attached to arrays (e.g., arr.apiKey).
     const keys = _ObjectKeys(node);
+    if (scannedKeys + keys.length > MAX_SECRET_SCAN_KEYS) {
+      return currentPath || '$';
+    }
+    scannedKeys += keys.length;
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
       if (!_ObjectHasOwn(node, k)) continue;
-      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      const isIndexKey = isArr && _RegExpExec(_ArrayIndexRe, k) !== null;
+      const propPath = currentPath ? `${currentPath}.${k}` : k;
+      const nextPath = isIndexKey ? `${currentPath}[${k}]` : propPath;
       const val = node[k];
-      const normKey = normalizeFieldNameForSecretCheck(k);
-      if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
-        if (typeof val === 'string') {
-          const trimmed = _StringTrim(val);
-          if (trimmed && !isSentinelMaskValue(trimmed)) {
-            return nextPath;
+      if (!isIndexKey) {
+        const normKey = normalizeFieldNameForSecretCheck(k);
+        if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
+          if (typeof val === 'string') {
+            const trimmed = _StringTrim(val);
+            if (trimmed && !isSentinelMaskValue(trimmed)) {
+              return nextPath;
+            }
           }
         }
       }
@@ -2026,7 +2939,7 @@ function findPlaintextSecretInObject(data, options) {
     return {
       found: true,
       path: hitPath,
-      reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+      reason: CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
     };
   }
   return { found: false, path: null, reason: null };
@@ -2054,7 +2967,7 @@ function validateSecretKey(rawKey) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
   const key = _StringTrim(rawKey);
-  if (!key || _SetHas(FORBIDDEN_SECRET_KEYS, key) || !_RegExpTest(SECRET_KEY_RE, key)) {
+  if (!key || _SetHas(FORBIDDEN_SECRET_KEYS, key) || _RegExpExec(SECRET_KEY_RE, key) === null) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
   return { ok: true, key };
@@ -2099,7 +3012,9 @@ function validateSecretValue(rawValue, options) {
  */
 function validateSecretsPermissions(secretsPerm, options) {
   const trustLevel =
-    options && typeof options === 'object' && _ObjectHasOwn(options, 'trustLevel') ? options.trustLevel : 'restricted';
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'trustLevel')
+      ? options.trustLevel
+      : TRUST_LEVELS.RESTRICTED;
   if (secretsPerm === null || secretsPerm === undefined) {
     return {
       ok: true,
@@ -2116,10 +3031,10 @@ function validateSecretsPermissions(secretsPerm, options) {
       errors: ['permissions.secrets must be an object'],
     };
   }
-  if (trustLevel !== 'trusted') {
+  if (trustLevel !== TRUST_LEVELS.TRUSTED) {
     return {
       ok: false,
-      reason: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+      reason: CORE_ERROR_CODES.RESTRICTED_SECRETS_FORBIDDEN,
       errors: ['permissions.secrets requires trustLevel: "trusted" and host trust approval'],
     };
   }
@@ -2213,7 +3128,7 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
   for (let i = 0; i < keys.length; i += 1) {
     const rawHeaderName = _StringTrim(_String(keys[i] || ''));
     const lower = _StringToLowerCase(rawHeaderName);
-    if (!rawHeaderName || !_RegExpTest(HEADER_NAME_RE, rawHeaderName) || isForbiddenSecretHeaderName(lower)) {
+    if (!rawHeaderName || _RegExpExec(HEADER_NAME_RE, rawHeaderName) === null || isForbiddenSecretHeaderName(lower)) {
       return { ok: false, reason: `ERR_NET_SECRET_HEADER_FORBIDDEN:${rawHeaderName || 'empty'}` };
     }
     if (_SetHas(seenLower, lower)) {
@@ -2231,14 +3146,14 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
       secretKeyRaw = _ObjectHasOwn(spec, 'secretKey') ? spec.secretKey : undefined;
       const rawPrefix = _ObjectHasOwn(spec, 'prefix') ? spec.prefix : undefined;
       if (rawPrefix !== undefined) {
-        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawPrefix)) {
+        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawPrefix) !== null) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_PREFIX' };
         }
         prefix = rawPrefix;
       }
       const rawSuffix = _ObjectHasOwn(spec, 'suffix') ? spec.suffix : undefined;
       if (rawSuffix !== undefined) {
-        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawSuffix)) {
+        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawSuffix) !== null) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_SUFFIX' };
         }
         suffix = rawSuffix;
@@ -2302,7 +3217,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpTest(HEADER_CTRL_RE, lookupVal)) {
+    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',
@@ -2317,10 +3232,8 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   return { ok: true, reason: null, headers, injectedHeaderNames };
 }
 
-module.exports = {
-  SECRET_KEY_RE,
-  HEADER_NAME_RE,
-  FORBIDDEN_SECRET_KEYS,
+const secretsPolicyExports = {
+  FORBIDDEN_SECRET_KEYS: FORBIDDEN_SECRET_KEY_LIST,
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
   DEFAULT_MAX_SECRET_BYTES,
@@ -2329,7 +3242,7 @@ module.exports = {
   MAX_SINGLE_SECRET_VALUE_BYTES,
   MAX_SECRET_HEADERS_PER_REQUEST,
   SENSITIVE_REDIRECT_STRIP_HEADERS,
-  NORMALIZED_SECRET_FIELD_SET,
+  NORMALIZED_SECRET_FIELD_LIST,
   findPlaintextSecretInObject,
   utf8ByteLength,
   validateSecretKey,
@@ -2338,6 +3251,21 @@ module.exports = {
   normalizeSecretHeadersSpec,
   resolveSecretHeaders,
 };
+
+_ObjectDefineProperty(secretsPolicyExports, 'SECRET_KEY_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SECRET_KEY_RE.source, SECRET_KEY_RE.flags);
+  },
+});
+_ObjectDefineProperty(secretsPolicyExports, 'HEADER_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(HEADER_NAME_RE.source, HEADER_NAME_RE.flags);
+  },
+});
+
+module.exports = secretsPolicyExports;
 
   },
   "./manifest-validator.js": function(module, exports, require) {
@@ -2352,7 +3280,22 @@ module.exports = {
  * or runtime `ajv` imports (SOLID DIP — TC-001 / TC-023 / 0-dep AST gate).
  */
 
-const MANIFEST_SCHEMA_V3 = require('../../schemas/addon-manifest.v3.schema.json');
+/**
+ * Recursively freezes a schema object.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function deepFreezeSchema(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) {
+    deepFreezeSchema(value[key]);
+  }
+  return value;
+}
+
+const MANIFEST_SCHEMA_V3 = deepFreezeSchema(require('../../schemas/addon-manifest.v3.schema.json'));
 const { compileSchemaValidator } = require('./json-schema-validator');
 const defaultValidateV3 = compileSchemaValidator(MANIFEST_SCHEMA_V3);
 const { assertFileSystemPort } = require('./fs-port');
@@ -2361,9 +3304,18 @@ const { getPrivilegedRequirements } = require('./trust-policy-port');
 const { validateNetPermissions } = require('./net-policy');
 const { validateServicePermissions } = require('./service-bus-policy');
 const { validateSecretsPermissions } = require('./secrets-policy');
+const {
+  TRUST_LEVELS,
+  CAPABILITIES,
+  HOST_SURFACES,
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  CORE_ERROR_CODES,
+} = require('./domain-enums');
 
-const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
-const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
+const FORBIDDEN_ID_LIST = Object.freeze(['__proto__', 'constructor', 'prototype', 'host']);
+const FORBIDDEN_IDS = new Set(FORBIDDEN_ID_LIST);
+const RESERVED_SETTINGS_BRIDGE_FILE_LIST = Object.freeze([
   'trust-policy.json',
   'trusted-sources.json',
   'plugin-sources.json',
@@ -2379,9 +3331,11 @@ const RESERVED_SETTINGS_BRIDGE_FILES = new Set([
   'build-manifest.json',
   'package.json',
 ]);
+const RESERVED_SETTINGS_BRIDGE_FILES = new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?:\.|$))/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const DIGITS_ONLY_RE = /^\d+$/;
 const MAX_SEMVER_LENGTH = 256;
 
 /**
@@ -2410,9 +3364,12 @@ const SEMVER_RE =
  */
 function validatePluginId(pluginId) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
-  if (FORBIDDEN_IDS.has(pluginId)) {
+  if (pluginId.includes('..') || pluginId.endsWith('.')) {
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
+  }
+  if (FORBIDDEN_IDS.has(pluginId) || pluginId.startsWith('host.') || WINDOWS_DOS_DEVICE_RE.test(pluginId)) {
     return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
   }
   return { ok: true, pluginId };
@@ -2440,7 +3397,7 @@ function parseSemver(ver) {
   if (prerelease) {
     for (let i = 0; i < prerelease.length; i += 1) {
       const id = prerelease[i];
-      if (/^\d+$/.test(id)) {
+      if (DIGITS_ONLY_RE.test(id)) {
         if ((id.length > 1 && id.startsWith('0')) || !Number.isSafeInteger(Number(id))) {
           return null;
         }
@@ -2481,8 +3438,8 @@ function compareSemver(a, b) {
     if (ia === undefined) return -1;
     if (ib === undefined) return 1;
     if (ia === ib) continue;
-    const na = /^\d+$/.test(ia);
-    const nb = /^\d+$/.test(ib);
+    const na = DIGITS_ONLY_RE.test(ia);
+    const nb = DIGITS_ONLY_RE.test(ib);
     if (na && nb) return Number(ia) - Number(ib);
     if (na) return -1;
     if (nb) return 1;
@@ -2493,6 +3450,9 @@ function compareSemver(a, b) {
 
 /**
  * Pure JS portable path-only fallback used when `checkExists` is false and no `fsPort` was supplied.
+ *
+ * @param {string} rawPath
+ * @returns {Record<string, unknown>}
  */
 function normalizePortableSegments(rawPath) {
   const slashNorm = String(rawPath || '').replace(/\\/g, '/');
@@ -2523,7 +3483,7 @@ function stripTrailingPathSeparators(rawPath) {
   return end === s.length ? s : s.slice(0, end);
 }
 
-const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 
 function trimRightDotsAndSpaces(s) {
   let end = s.length;
@@ -2564,7 +3524,7 @@ function resolveConfinedScriptPath(
     relScript.startsWith('/') ||
     relScript.startsWith('\\')
   ) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (!fsPort) {
@@ -2573,7 +3533,7 @@ function resolveConfinedScriptPath(
     }
     const { isAbs, normalized } = normalizePortableSegments(relScript);
     if (isAbs || !normalized || normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
-      return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+      return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     const baseClean = stripTrailingPathSeparators(pluginDir);
     return { ok: true, resolvedPath: baseClean ? `${baseClean}/${normalized}` : normalized };
@@ -2581,17 +3541,17 @@ function resolveConfinedScriptPath(
 
   const io = assertFileSystemPort(fsPort);
   if (io.isAbsolute(relScript)) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const normalized = io.normalize(relScript);
   if (normalized === '..' || normalized.startsWith(`..${io.sep}`) || normalized.includes(`${io.sep}..${io.sep}`) || normalized.startsWith('..')) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const resolvedBase = io.resolve(pluginDir);
   const resolvedTarget = io.resolve(resolvedBase, normalized);
   const rel = io.relative(resolvedBase, resolvedTarget);
   if (!rel || rel.startsWith('..') || io.isAbsolute(rel)) {
-    return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (pluginsRootDir) {
@@ -2612,7 +3572,7 @@ function resolveConfinedScriptPath(
 
   try {
     const realBase = io.realpathSync(resolvedBase);
-    if (pluginsRootDir && io.existsSync(pluginsRootDir)) {
+    if (pluginsRootDir) {
       const realRoot = io.realpathSync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
       if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
@@ -2622,12 +3582,343 @@ function resolveConfinedScriptPath(
     const realTarget = io.realpathSync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
     if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
-      return { ok: false, reason: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR' };
+      return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
   } catch (_err) {
     return { ok: false, reason: 'ERR_ENTRY_REALPATH_FAILED' };
   }
+}
+
+function resolveEffectiveHostSurface(hostSurface, hostProfileId) {
+  if (typeof hostSurface === 'string' && hostSurface.trim()) {
+    return hostSurface.trim();
+  }
+  if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-remote-web')) {
+    return HOST_SURFACES.REMOTE_WEB;
+  }
+  if (typeof hostProfileId === 'string' && hostProfileId.endsWith('-desktop')) {
+    return HOST_SURFACES.DESKTOP;
+  }
+  return null;
+}
+
+function validateHostProfileCompatibility(compat, hostProfileId, compatibleHostProfiles) {
+  if (!hostProfileId) return null;
+  if (Array.isArray(compat.excludeHostProfiles) && compat.excludeHostProfiles.includes(hostProfileId)) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.INCOMPATIBLE_HOST_PROFILE,
+      errors: [`Host profile "${hostProfileId}" is excluded by compatibility.excludeHostProfiles`],
+    };
+  }
+  if (Array.isArray(compat.hostProfiles) && compat.hostProfiles.length > 0) {
+    if (!compat.hostProfiles.includes(hostProfileId)) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.INCOMPATIBLE_HOST_PROFILE,
+        errors: [`Requires hostProfile in [${compat.hostProfiles.join(', ')}], current is "${hostProfileId}"`],
+      };
+    }
+    return null;
+  }
+  if (compat.hostProfile && compat.hostProfile !== hostProfileId) {
+    const acceptedCompat =
+      Array.isArray(compatibleHostProfiles) && compatibleHostProfiles.includes(compat.hostProfile);
+    if (!acceptedCompat) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.INCOMPATIBLE_HOST_PROFILE,
+        errors: [`Requires hostProfile "${compat.hostProfile}", current is "${hostProfileId}"`],
+      };
+    }
+  }
+  return null;
+}
+
+function validateMinHostVersionCompatibility(minHostVersion, hostVersion) {
+  if (!minHostVersion) return null;
+  if (!parseSemver(minHostVersion)) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: [`Invalid SemVer 2.0.0 minHostVersion: ${minHostVersion}`],
+    };
+  }
+  if (hostVersion !== undefined) {
+    const cmp = compareSemver(hostVersion, minHostVersion);
+    if (cmp === null || cmp < 0) {
+      return {
+        ok: false,
+        reason: 'ERR_INCOMPATIBLE_HOST_VERSION',
+        errors: [`Requires hostVersion >= ${minHostVersion}, current is ${hostVersion}`],
+      };
+    }
+  }
+  return null;
+}
+
+function validateCompatibilityBlock(compat, { hostSurface, hostProfileId, compatibleHostProfiles, hostVersion }) {
+  if (!compat) return null;
+  const effectiveHostSurface = resolveEffectiveHostSurface(hostSurface, hostProfileId);
+  if (
+    effectiveHostSurface &&
+    Array.isArray(compat.surfaces) &&
+    compat.surfaces.length > 0 &&
+    !compat.surfaces.includes(effectiveHostSurface)
+  ) {
+    return {
+      ok: false,
+      reason: 'ERR_INCOMPATIBLE_HOST_SURFACE',
+      errors: [`Requires host surface in [${compat.surfaces.join(', ')}], current is "${effectiveHostSurface}"`],
+    };
+  }
+  return (
+    validateHostProfileCompatibility(compat, hostProfileId, compatibleHostProfiles) ||
+    validateMinHostVersionCompatibility(compat.minHostVersion, hostVersion)
+  );
+}
+
+function filterSupportedCapabilities(caps, supportedCapabilities) {
+  const skippedCapabilities = [];
+  if (!Array.isArray(supportedCapabilities) || supportedCapabilities.length === 0) {
+    return { ok: true, skippedCapabilities };
+  }
+  const supportedSet = new Set(supportedCapabilities);
+  let supportedCount = 0;
+  for (const c of caps) {
+    if (supportedSet.has(c)) supportedCount += 1;
+    else skippedCapabilities.push(c);
+  }
+  if (supportedCount === 0) {
+    return {
+      ok: false,
+      reason: 'ERR_UNSUPPORTED_HOST_CAPABILITY',
+      errors: [
+        `None of declared capabilities [${Array.from(caps).join(', ')}] are supported by host [${supportedCapabilities.join(', ')}]`,
+      ],
+    };
+  }
+  return { ok: true, skippedCapabilities };
+}
+
+function validateCapabilitiesAndEntries(manifest, supportedCapabilities) {
+  const caps = new Set(manifest.capabilities || []);
+  const supportRes = filterSupportedCapabilities(caps, supportedCapabilities);
+  if (!supportRes.ok) return supportRes;
+  const entry = manifest.entry || {};
+  const checks = [
+    [caps.has(CAPABILITIES.RENDERER) && !entry.rendererScript, 'ERR_MISSING_RENDERER_ENTRY', 'Capability "renderer" requires entry.rendererScript'],
+    [caps.has(CAPABILITIES.MAIN_HOOK) && !entry.mainHookScript, 'ERR_MISSING_MAIN_HOOK_ENTRY', 'Capability "mainHook" requires entry.mainHookScript'],
+    [!caps.has(CAPABILITIES.RENDERER) && Boolean(entry.rendererScript), 'ERR_UNDECLARED_RENDERER_CAPABILITY', 'entry.rendererScript declared without "renderer" capability'],
+    [!caps.has(CAPABILITIES.MAIN_HOOK) && Boolean(entry.mainHookScript), 'ERR_UNDECLARED_MAIN_HOOK_CAPABILITY', 'entry.mainHookScript declared without "mainHook" capability'],
+  ];
+  for (const [failed, reason, message] of checks) {
+    if (failed) return { ok: false, reason, errors: [message] };
+  }
+  return { ok: true, caps, skippedCapabilities: supportRes.skippedCapabilities, entry };
+}
+
+function validateDocumentTransformSlot(slotDef, manifest) {
+  if (slotDef.shadow === true) {
+    return {
+      ok: false,
+      reason: 'ERR_DOCUMENT_TRANSFORM_CANNOT_USE_SHADOW',
+      errors: ['document-transform slot cannot set shadow: true'],
+    };
+  }
+  if (slotDef.scope !== SLOT_SCOPES.NATIVE_HOST_ONLY) {
+    return {
+      ok: false,
+      reason: 'ERR_DOCUMENT_TRANSFORM_SCOPE_REQUIRED',
+      errors: ['document-transform slot MUST explicitly set scope: "native-host-only"'],
+    };
+  }
+  if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE,
+      errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
+    };
+  }
+  return null;
+}
+
+function validateUiSlotsAndDomTransform(manifest, perms) {
+  const uiSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
+  const seenSlotIds = new Set();
+  let hasDocumentTransformSlot = false;
+  for (const s of uiSlots) {
+    if (seenSlotIds.has(s.slotId)) {
+      return {
+        ok: false,
+        reason: 'ERR_DUPLICATE_SLOT_ID_IN_MANIFEST',
+        errors: [`Duplicate slotId "${s.slotId}" within the same manifest`],
+      };
+    }
+    seenSlotIds.add(s.slotId);
+    if (s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) {
+      hasDocumentTransformSlot = true;
+      const dtErr = validateDocumentTransformSlot(s, manifest);
+      if (dtErr) return dtErr;
+    }
+  }
+  if (perms && perms.dom && perms.dom.documentTransform === true) {
+    hasDocumentTransformSlot = true;
+    if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE,
+        errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
+      };
+    }
+  }
+  return { ok: true, hasDocumentTransformSlot };
+}
+
+function validateSettingsBridgeDecl(settingsBridge) {
+  if (!settingsBridge || typeof settingsBridge !== 'object') return null;
+  if (isReservedSettingsFileName(settingsBridge.fileName)) {
+    return {
+      ok: false,
+      reason: 'ERR_RESERVED_SETTINGS_BRIDGE_FILE',
+      errors: [`settingsBridge.fileName "${String(settingsBridge.fileName || '')}" is reserved or invalid`],
+    };
+  }
+  if (
+    Object.hasOwn(settingsBridge, 'rejectSecrets') &&
+    settingsBridge.rejectSecrets !== undefined &&
+    typeof settingsBridge.rejectSecrets !== 'boolean'
+  ) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: ['settingsBridge.rejectSecrets must be a boolean'],
+    };
+  }
+  return null;
+}
+
+function validateConfigBridgeDecl(manifest) {
+  const permsConfig =
+    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
+  const configBridgeSource = manifest.configBridge || permsConfig;
+  if (!configBridgeSource || typeof configBridgeSource !== 'object' || !Array.isArray(configBridgeSource.scopes)) {
+    return null;
+  }
+  const seenScopes = new Set();
+  for (const sc of configBridgeSource.scopes) {
+    if (!sc || typeof sc.scopeId !== 'string') continue;
+    if (seenScopes.has(sc.scopeId)) {
+      return {
+        ok: false,
+        reason: 'ERR_DUPLICATE_CONFIG_SCOPE_IN_MANIFEST',
+        errors: [`Duplicate configBridge scopeId "${sc.scopeId}" within the same manifest`],
+      };
+    }
+    seenScopes.add(sc.scopeId);
+  }
+  return null;
+}
+
+function validateBridgeDeclarations(manifest) {
+  return validateSettingsBridgeDecl(manifest.settingsBridge) || validateConfigBridgeDecl(manifest);
+}
+
+function validateRestrictedTrustPolicy(caps, hasDocumentTransformSlot, reqs) {
+  const forbiddenChecks = [
+    [caps.has(CAPABILITIES.MAIN_HOOK), 'ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN', 'Restricted plugins cannot declare "mainHook" capability; requires trustLevel: "trusted" and host trust approval'],
+    [hasDocumentTransformSlot, 'ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN', 'Restricted plugins cannot declare "document-transform" slot; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasSettingsBridge, 'ERR_RESTRICTED_SETTINGS_BRIDGE_FORBIDDEN', 'Restricted plugins cannot declare "settingsBridge"; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasConfigBridge, 'ERR_RESTRICTED_CONFIG_BRIDGE_FORBIDDEN', 'Restricted plugins cannot declare "configBridge"; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasLocalLoopback, CORE_ERROR_CODES.RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN, 'Restricted plugins cannot declare "permissions.net.localLoopback"; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasHostServiceProvide, 'ERR_RESTRICTED_HOST_SERVICE_FORBIDDEN', 'Restricted plugins cannot provide well-known "host.*" services; requires trustLevel: "trusted" and host trust approval'],
+    [reqs.hasSecrets, CORE_ERROR_CODES.RESTRICTED_SECRETS_FORBIDDEN, 'Restricted plugins cannot declare "permissions.secrets"; requires trustLevel: "trusted" and host trust approval'],
+  ];
+  for (const [violated, reason, msg] of forbiddenChecks) {
+    if (violated) return { ok: false, reason, errors: [msg] };
+  }
+  return null;
+}
+
+function validateManifestPermissions(manifest, perms, effectiveTrustLevel, forbiddenNetHosts) {
+  if (!perms) return null;
+  if (perms.net) {
+    const netCheck = validateNetPermissions(perms.net, {
+      trustLevel: effectiveTrustLevel,
+      forbiddenHosts: Array.isArray(forbiddenNetHosts) ? forbiddenNetHosts : [],
+    });
+    if (!netCheck.ok) return { ok: false, reason: netCheck.reason, errors: netCheck.errors || [netCheck.reason] };
+  }
+  if (perms.secrets) {
+    const secretsCheck = validateSecretsPermissions(perms.secrets, { trustLevel: effectiveTrustLevel });
+    if (!secretsCheck.ok) {
+      return { ok: false, reason: secretsCheck.reason, errors: secretsCheck.errors || [secretsCheck.reason] };
+    }
+  }
+  if (perms.services) {
+    const svcCheck = validateServicePermissions(manifest.pluginId, perms.services);
+    if (!svcCheck.ok) return { ok: false, reason: svcCheck.reason, errors: svcCheck.errors || [svcCheck.reason] };
+  }
+  return null;
+}
+
+function computePluginDirectory(pluginId, pluginsRootDir, activeFsPort) {
+  if (activeFsPort) {
+    return pluginsRootDir ? activeFsPort.join(pluginsRootDir, pluginId) : activeFsPort.join('plugins', pluginId);
+  }
+  return pluginsRootDir ? `${stripTrailingPathSeparators(pluginsRootDir)}/${pluginId}` : `plugins/${pluginId}`;
+}
+
+function resolveManifestEntryPaths(manifest, entry, skippedCapabilities, { pluginsRootDir, checkFilesExist, activeFsPort }) {
+  const resolvedEntries = { rendererScript: null, mainHookScript: null };
+  const pluginDir = computePluginDirectory(manifest.pluginId, pluginsRootDir, activeFsPort);
+  const resolveOpts = {
+    pluginsRootDir,
+    checkExists: Boolean(checkFilesExist && pluginsRootDir),
+    fsPort: activeFsPort,
+  };
+  const pairs = [
+    ['rendererScript', CAPABILITIES.RENDERER],
+    ['mainHookScript', CAPABILITIES.MAIN_HOOK],
+  ];
+  for (const [field, cap] of pairs) {
+    if (entry[field] && !skippedCapabilities.includes(cap)) {
+      const res = resolveConfinedScriptPath(entry[field], pluginDir, resolveOpts);
+      if (!res.ok) return { ok: false, reason: res.reason, errors: [`${field}: ${res.reason}`] };
+      resolvedEntries[field] = res.resolvedPath;
+    }
+  }
+  return { ok: true, resolvedEntries };
+}
+
+function validateManifestEnvelope(manifest, validateV3) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { ok: false, reason: 'INVALID_MANIFEST_OBJECT', errors: ['Manifest must be a JSON object'] };
+  }
+  if (manifest.schemaVersion !== 3) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: [`/schemaVersion must be 3 (got ${String(manifest.schemaVersion)})`],
+    };
+  }
+  if (!validateV3(manifest)) {
+    const errors = (validateV3.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
+    return { ok: false, reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID, errors };
+  }
+  const idCheck = validatePluginId(manifest.pluginId);
+  if (!idCheck.ok) {
+    return { ok: false, reason: idCheck.reason, errors: [`Invalid or forbidden pluginId: ${manifest.pluginId}`] };
+  }
+  if (manifest.version !== undefined && !parseSemver(manifest.version)) {
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+      errors: [`Invalid SemVer 2.0.0 version: ${String(manifest.version)}`],
+    };
+  }
+  return null;
 }
 
 /**
@@ -2646,6 +3937,7 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       pluginsRootDir = null,
       checkFilesExist = false,
       hostProfileId = null,
+      hostSurface = null,
       compatibleHostProfiles = null,
       supportedCapabilities = null,
       forbiddenNetHosts = null,
@@ -2653,344 +3945,50 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       fsPort: callFsPort = null,
     } = {}
   ) {
-    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-      return { ok: false, reason: 'INVALID_MANIFEST_OBJECT', errors: ['Manifest must be a JSON object'] };
-    }
+    const envErr = validateManifestEnvelope(manifest, validateV3);
+    if (envErr) return envErr;
 
-    const schemaVer = manifest.schemaVersion;
-    if (schemaVer !== 3) {
-      return {
-        ok: false,
-        reason: 'ERR_MANIFEST_SCHEMA_INVALID',
-        errors: [`/schemaVersion must be 3 (got ${String(schemaVer)})`],
-      };
-    }
+    const compatErr = validateCompatibilityBlock(manifest.compatibility, {
+      hostSurface,
+      hostProfileId,
+      compatibleHostProfiles,
+      hostVersion,
+    });
+    if (compatErr) return compatErr;
 
-    const schemaOk = validateV3(manifest);
-    if (!schemaOk) {
-      const errors = (validateV3.errors || []).map((e) => `${e.instancePath || '/'} ${e.message}`);
-      return { ok: false, reason: 'ERR_MANIFEST_SCHEMA_INVALID', errors };
-    }
-
-    if (FORBIDDEN_IDS.has(manifest.pluginId)) {
-      return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID', errors: [`Forbidden pluginId: ${manifest.pluginId}`] };
-    }
-
-    if (manifest.compatibility) {
-      const compat = manifest.compatibility;
-      if (hostProfileId) {
-        if (Array.isArray(compat.excludeHostProfiles) && compat.excludeHostProfiles.includes(hostProfileId)) {
-          return {
-            ok: false,
-            reason: 'ERR_INCOMPATIBLE_HOST_PROFILE',
-            errors: [`Host profile "${hostProfileId}" is excluded by compatibility.excludeHostProfiles`],
-          };
-        }
-        if (Array.isArray(compat.hostProfiles) && compat.hostProfiles.length > 0) {
-          if (!compat.hostProfiles.includes(hostProfileId)) {
-            return {
-              ok: false,
-              reason: 'ERR_INCOMPATIBLE_HOST_PROFILE',
-              errors: [`Requires hostProfile in [${compat.hostProfiles.join(', ')}], current is "${hostProfileId}"`],
-            };
-          }
-        } else if (compat.hostProfile && compat.hostProfile !== hostProfileId) {
-          const acceptedCompat =
-            Array.isArray(compatibleHostProfiles) && compatibleHostProfiles.includes(compat.hostProfile);
-          if (!acceptedCompat) {
-            return {
-              ok: false,
-              reason: 'ERR_INCOMPATIBLE_HOST_PROFILE',
-              errors: [`Requires hostProfile "${compat.hostProfile}", current is "${hostProfileId}"`],
-            };
-          }
-        }
-      }
-      if (compat.minHostVersion) {
-        if (!parseSemver(compat.minHostVersion)) {
-          return {
-            ok: false,
-            reason: 'ERR_MANIFEST_SCHEMA_INVALID',
-            errors: [`Invalid SemVer 2.0.0 minHostVersion: ${compat.minHostVersion}`],
-          };
-        }
-        if (hostVersion !== undefined) {
-          const cmp = compareSemver(hostVersion, compat.minHostVersion);
-          if (cmp === null || cmp < 0) {
-            return {
-              ok: false,
-              reason: 'ERR_INCOMPATIBLE_HOST_VERSION',
-              errors: [`Requires hostVersion >= ${compat.minHostVersion}, current is ${hostVersion}`],
-            };
-          }
-        }
-      }
-    }
-
-    const caps = new Set(manifest.capabilities || []);
-    const skippedCapabilities = [];
-    if (Array.isArray(supportedCapabilities) && supportedCapabilities.length > 0) {
-      const supportedSet = new Set(supportedCapabilities);
-      let supportedCount = 0;
-      for (const c of caps) {
-        if (supportedSet.has(c)) {
-          supportedCount += 1;
-        } else {
-          skippedCapabilities.push(c);
-        }
-      }
-      if (supportedCount === 0) {
-        return {
-          ok: false,
-          reason: 'ERR_UNSUPPORTED_HOST_CAPABILITY',
-          errors: [
-            `None of declared capabilities [${Array.from(caps).join(', ')}] are supported by host [${supportedCapabilities.join(', ')}]`,
-          ],
-        };
-      }
-    }
-    const entry = manifest.entry || {};
-    if (caps.has('renderer') && !entry.rendererScript) {
-      return {
-        ok: false,
-        reason: 'ERR_MISSING_RENDERER_ENTRY',
-        errors: ['Capability "renderer" requires entry.rendererScript'],
-      };
-    }
-    if (caps.has('mainHook') && !entry.mainHookScript) {
-      return {
-        ok: false,
-        reason: 'ERR_MISSING_MAIN_HOOK_ENTRY',
-        errors: ['Capability "mainHook" requires entry.mainHookScript'],
-      };
-    }
-    if (!caps.has('renderer') && entry.rendererScript) {
-      return {
-        ok: false,
-        reason: 'ERR_UNDECLARED_RENDERER_CAPABILITY',
-        errors: ['entry.rendererScript declared without "renderer" capability'],
-      };
-    }
-    if (!caps.has('mainHook') && entry.mainHookScript) {
-      return {
-        ok: false,
-        reason: 'ERR_UNDECLARED_MAIN_HOOK_CAPABILITY',
-        errors: ['entry.mainHookScript declared without "mainHook" capability'],
-      };
-    }
-
-    const uiSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
-    const seenSlotIds = new Set();
-    let hasDocumentTransformSlot = false;
-    for (const s of uiSlots) {
-      if (seenSlotIds.has(s.slotId)) {
-        return {
-          ok: false,
-          reason: 'ERR_DUPLICATE_SLOT_ID_IN_MANIFEST',
-          errors: [`Duplicate slotId "${s.slotId}" within the same manifest`],
-        };
-      }
-      seenSlotIds.add(s.slotId);
-      if (s.slot === 'document-transform') {
-        hasDocumentTransformSlot = true;
-        if (s.shadow === true) {
-          return {
-            ok: false,
-            reason: 'ERR_DOCUMENT_TRANSFORM_CANNOT_USE_SHADOW',
-            errors: ['document-transform slot cannot set shadow: true'],
-          };
-        }
-        if (s.scope !== 'native-host-only') {
-          return {
-            ok: false,
-            reason: 'ERR_DOCUMENT_TRANSFORM_SCOPE_REQUIRED',
-            errors: ['document-transform slot MUST explicitly set scope: "native-host-only"'],
-          };
-        }
-        if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
-          return {
-            ok: false,
-            reason: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
-            errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
-          };
-        }
-      }
-    }
-
-    if (manifest.settingsBridge && typeof manifest.settingsBridge === 'object') {
-      if (isReservedSettingsFileName(manifest.settingsBridge.fileName)) {
-        return {
-          ok: false,
-          reason: 'ERR_RESERVED_SETTINGS_BRIDGE_FILE',
-          errors: [`settingsBridge.fileName "${String(manifest.settingsBridge.fileName || '')}" is reserved or invalid`],
-        };
-      }
-      if (
-        Object.hasOwn(manifest.settingsBridge, 'rejectSecrets') &&
-        manifest.settingsBridge.rejectSecrets !== undefined &&
-        typeof manifest.settingsBridge.rejectSecrets !== 'boolean'
-      ) {
-        return {
-          ok: false,
-          reason: 'ERR_INVALID_MANIFEST_SCHEMA',
-          errors: ['settingsBridge.rejectSecrets must be a boolean'],
-        };
-      }
-    }
-
-    const configBridgeSource =
-      manifest.configBridge ||
-      (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
-    if (configBridgeSource && typeof configBridgeSource === 'object' && Array.isArray(configBridgeSource.scopes)) {
-      const seenScopes = new Set();
-      for (const sc of configBridgeSource.scopes) {
-        if (!sc || typeof sc.scopeId !== 'string') continue;
-        if (seenScopes.has(sc.scopeId)) {
-          return {
-            ok: false,
-            reason: 'ERR_DUPLICATE_CONFIG_SCOPE_IN_MANIFEST',
-            errors: [`Duplicate configBridge scopeId "${sc.scopeId}" within the same manifest`],
-          };
-        }
-        seenScopes.add(sc.scopeId);
-      }
-    }
+    const capRes = validateCapabilitiesAndEntries(manifest, supportedCapabilities);
+    if (!capRes.ok) return capRes;
 
     const perms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
-    if (perms && perms.dom && perms.dom.documentTransform === true) {
-      hasDocumentTransformSlot = true;
-      if (manifest.isolation && manifest.isolation.respectsNoTranslate === false) {
-        return {
-          ok: false,
-          reason: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
-          errors: ['document-transform addons must keep isolation.respectsNoTranslate !== false'],
-        };
-      }
-    }
+    const bridgeErr = validateBridgeDeclarations(manifest);
+    if (bridgeErr) return bridgeErr;
+
+    const slotRes = validateUiSlotsAndDomTransform(manifest, perms);
+    if (!slotRes.ok) return slotRes;
 
     // Declarative trust validation (v3 Default-Deny):
-    // - Omitting `trustLevel` always defaults to `restricted`, blocking `mainHook`,
-    //   `document-transform`, `settingsBridge`, `configBridge`, `net.localLoopback`,
-    //   `host.*` services, and `permissions.secrets`.
-    // - Declaring `trustLevel: "trusted"` passes static manifest validation with `requiresTrustApproval: true`;
-    //   actual runtime execution STILL requires host `trust-policy.json` SHA-256 pinning (TrustPolicyPort / TrustVerifier).
+    // - Omitting `trustLevel` defaults to `restricted`; declaring `trustLevel: "trusted"` still
+    //   requires host `trust-policy.json` SHA-256 pinning at runtime.
     const declaredTrust = manifest.trustLevel || null;
     const reqs = getPrivilegedRequirements(manifest);
-    const effectiveTrustLevel = declaredTrust || 'restricted';
-    if (effectiveTrustLevel === 'restricted') {
-      if (caps.has('mainHook')) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "mainHook" capability; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (hasDocumentTransformSlot) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "document-transform" slot; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasSettingsBridge) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_SETTINGS_BRIDGE_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "settingsBridge"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasConfigBridge) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_CONFIG_BRIDGE_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "configBridge"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasLocalLoopback) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "permissions.net.localLoopback"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasHostServiceProvide) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_HOST_SERVICE_FORBIDDEN',
-          errors: ['Restricted plugins cannot provide well-known "host.*" services; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
-      if (reqs.hasSecrets) {
-        return {
-          ok: false,
-          reason: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
-          errors: ['Restricted plugins cannot declare "permissions.secrets"; requires trustLevel: "trusted" and host trust approval'],
-        };
-      }
+    const effectiveTrustLevel = declaredTrust || TRUST_LEVELS.RESTRICTED;
+    if (effectiveTrustLevel === TRUST_LEVELS.RESTRICTED) {
+      const trustErr = validateRestrictedTrustPolicy(capRes.caps, slotRes.hasDocumentTransformSlot, reqs);
+      if (trustErr) return trustErr;
     }
 
-    if (perms && perms.net) {
-      const netCheck = validateNetPermissions(perms.net, {
-        trustLevel: effectiveTrustLevel,
-        forbiddenHosts: Array.isArray(forbiddenNetHosts) ? forbiddenNetHosts : [],
-      });
-      if (!netCheck.ok) {
-        return { ok: false, reason: netCheck.reason, errors: netCheck.errors || [netCheck.reason] };
-      }
-    }
-
-    if (perms && perms.secrets) {
-      const secretsCheck = validateSecretsPermissions(perms.secrets, {
-        trustLevel: effectiveTrustLevel,
-      });
-      if (!secretsCheck.ok) {
-        return { ok: false, reason: secretsCheck.reason, errors: secretsCheck.errors || [secretsCheck.reason] };
-      }
-    }
-
-    if (perms && perms.services) {
-      const svcCheck = validateServicePermissions(manifest.pluginId, perms.services);
-      if (!svcCheck.ok) {
-        return { ok: false, reason: svcCheck.reason, errors: svcCheck.errors || [svcCheck.reason] };
-      }
-    }
+    const permErr = validateManifestPermissions(manifest, perms, effectiveTrustLevel, forbiddenNetHosts);
+    if (permErr) return permErr;
 
     const activeFsPort = callFsPort ? assertFileSystemPort(callFsPort) : defaultFsPort;
-    const resolvedEntries = { rendererScript: null, mainHookScript: null };
-    const pluginDir = activeFsPort
-      ? pluginsRootDir
-        ? activeFsPort.join(pluginsRootDir, manifest.pluginId)
-        : activeFsPort.join('plugins', manifest.pluginId)
-      : pluginsRootDir
-        ? `${stripTrailingPathSeparators(pluginsRootDir)}/${manifest.pluginId}`
-        : `plugins/${manifest.pluginId}`;
-
-    if (entry.rendererScript && !skippedCapabilities.includes('renderer')) {
-      const res = resolveConfinedScriptPath(entry.rendererScript, pluginDir, {
-        pluginsRootDir,
-        checkExists: Boolean(checkFilesExist && pluginsRootDir),
-        fsPort: activeFsPort,
-      });
-      if (!res.ok) {
-        return { ok: false, reason: res.reason, errors: [`rendererScript: ${res.reason}`] };
-      }
-      resolvedEntries.rendererScript = res.resolvedPath;
-    }
-
-    if (entry.mainHookScript && !skippedCapabilities.includes('mainHook')) {
-      const res = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
-        pluginsRootDir,
-        checkExists: Boolean(checkFilesExist && pluginsRootDir),
-        fsPort: activeFsPort,
-      });
-      if (!res.ok) {
-        return { ok: false, reason: res.reason, errors: [`mainHookScript: ${res.reason}`] };
-      }
-      resolvedEntries.mainHookScript = res.resolvedPath;
-    }
+    const entryRes = resolveManifestEntryPaths(manifest, capRes.entry, capRes.skippedCapabilities, {
+      pluginsRootDir,
+      checkFilesExist,
+      activeFsPort,
+    });
+    if (!entryRes.ok) return entryRes;
 
     const normalizedManifest = normalizeManifest(manifest);
-
     return {
       ok: true,
       pluginId: manifest.pluginId,
@@ -3000,12 +3998,12 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
       implicitTrustLevel: !declaredTrust,
       requiresTrustApproval: reqs.requiresTrustApproval,
       privilegedCapabilities: reqs.privilegedCapabilities,
-      hasDocumentTransformSlot,
+      hasDocumentTransformSlot: slotRes.hasDocumentTransformSlot,
       hasSettingsBridge: reqs.hasSettingsBridge,
       hasConfigBridge: reqs.hasConfigBridge,
       hasSecrets: reqs.hasSecrets,
-      skippedCapabilities,
-      resolvedEntries,
+      skippedCapabilities: capRes.skippedCapabilities,
+      resolvedEntries: entryRes.resolvedEntries,
       manifest: normalizedManifest,
       rawManifest: manifest,
     };
@@ -3021,18 +4019,33 @@ const defaultValidator = createManifestValidator();
  *
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown>} [opts={}]
- * @returns {{ ok: boolean, reason?: string, errors?: string[], pluginId?: string, loadOrder?: number, manifest?: import('./manifest-normalizer').NormalizedAddonManifest, resolvedEntries?: Record<string, string | null> }}
+ * @returns {{
+ *   ok: boolean,
+ *   reason?: string,
+ *   errors?: string[],
+ *   pluginId?: string,
+ *   sourceSchemaVersion?: number,
+ *   loadOrder?: number,
+ *   trustLevel?: string,
+ *   implicitTrustLevel?: boolean,
+ *   requiresTrustApproval?: boolean,
+ *   privilegedCapabilities?: string[],
+ *   hasDocumentTransformSlot?: boolean,
+ *   hasSettingsBridge?: boolean,
+ *   hasConfigBridge?: boolean,
+ *   hasSecrets?: boolean,
+ *   skippedCapabilities?: string[],
+ *   resolvedEntries?: Record<string, string | null>,
+ *   manifest?: import('./manifest-normalizer').NormalizedAddonManifest,
+ *   rawManifest?: Record<string, unknown>,
+ * }}
  */
 function validateAddonManifest(manifest, opts = {}) {
   return defaultValidator.validate(manifest, opts);
 }
 
-module.exports = {
+const manifestValidatorExports = {
   MANIFEST_SCHEMA_V3,
-  FORBIDDEN_IDS,
-  RESERVED_SETTINGS_BRIDGE_FILES,
-  SETTINGS_FILE_RE,
-  PLUGIN_ID_RE,
   isReservedSettingsFileName,
   validatePluginId,
   parseSemver,
@@ -3041,6 +4054,33 @@ module.exports = {
   createManifestValidator,
   validateAddonManifest,
 };
+
+Object.defineProperty(manifestValidatorExports, 'FORBIDDEN_IDS', {
+  enumerable: true,
+  get() {
+    return new Set(FORBIDDEN_ID_LIST);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'RESERVED_SETTINGS_BRIDGE_FILES', {
+  enumerable: true,
+  get() {
+    return new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'SETTINGS_FILE_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(SETTINGS_FILE_RE.source, SETTINGS_FILE_RE.flags);
+  },
+});
+Object.defineProperty(manifestValidatorExports, 'PLUGIN_ID_RE', {
+  enumerable: true,
+  get() {
+    return new RegExp(PLUGIN_ID_RE.source, PLUGIN_ID_RE.flags);
+  },
+});
+
+module.exports = manifestValidatorExports;
 
   }
   };

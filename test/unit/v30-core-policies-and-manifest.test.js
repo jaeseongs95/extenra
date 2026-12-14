@@ -257,7 +257,7 @@ test('TC-V30-04: SOLID #0 zero-vendor-literal CI gate passes & thin shim stays s
   });
   assert.ok(Buffer.byteLength(linuxShim, 'utf8') < 4096, `Linux-style thin shim exceeded 4096B: ${Buffer.byteLength(linuxShim, 'utf8')}`);
 
-  // BLK-03: Token-aware dedup must NEVER corrupt object keys matching deduplicated string values or prefixes
+  // REG: Token-aware dedup must NEVER corrupt object keys matching deduplicated string values or prefixes
   const acorn = require('acorn');
   const collisionProfile = {
     ...ANTIGRAVITY_HOST_PROFILE,
@@ -293,7 +293,7 @@ test('TC-V30-04: SOLID #0 zero-vendor-literal CI gate passes & thin shim stays s
   assert.equal(sandboxMod.exports.HOST_CFG.profile.namedLoopbackTargets['antigravity.google.com'], 18911);
   assert.equal(sandboxMod.exports.HOST_CFG.profile.namedLoopbackTargets['[data-testid="sidebar"]'], 18912);
 
-  // BLK-01: Restricted plugin cannot declare well-known host.statusbar service in manifest
+  // REG: Restricted plugin cannot declare well-known host.statusbar service in manifest
   const badHostSvc = validateAddonManifest({
     schemaVersion: 3,
     pluginId: 'evil-bar',
@@ -319,13 +319,13 @@ test('TC-V30-04: SOLID #0 zero-vendor-literal CI gate passes & thin shim stays s
   assert.equal(trustedHostSvc.ok, true);
   assert.equal(trustedHostSvc.requiresTrustApproval, true);
 
-  // BLK-04: verifyRemoteBundleAst blocks require() traversal bypasses
+  // REG: verifyRemoteBundleAst blocks require() traversal bypasses
   const { verifyRemoteBundleAst } = require('../../scripts/build-remote');
   assert.equal(verifyRemoteBundleAst("require('./../../../etc/passwd');").ok, false);
   assert.equal(verifyRemoteBundleAst("require('../../../../core/..');").ok, false);
   assert.equal(verifyRemoteBundleAst("require('../../core/net-policy');").ok, true);
 
-  // NB-04: Special-use IPv6 blocks (RFC 8215, 6to4, Teredo, Discard)
+  // REG: Special-use IPv6 blocks (RFC 8215, 6to4, Teredo, Discard)
   assert.equal(isPrivateOrReservedIp('64:ff9b:1::1'), true);
   assert.equal(isPrivateOrReservedIp('2002:0a00:0001::1'), true);
   assert.equal(isPrivateOrReservedIp('2001:0000:4136:e378::1'), true);

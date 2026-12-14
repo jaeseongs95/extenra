@@ -17,6 +17,29 @@ const { evaluateNetRequest } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { redactSensitiveText, sanitizeError } = require('./security-redactor');
 const { createBrowserIo, hasActiveUserGesture } = require('./browser-io');
+const { HOST_VERSION } = require('../shared/constants');
+const {
+  TRUST_LEVELS,
+  HOST_SURFACES,
+  PLACEMENT_ZONES,
+  CORE_ERROR_CODES,
+  SHADOW_MODES,
+  STYLE_SCOPES,
+  OVERLAY_KINDS,
+  SECRETS_PERSISTENCE_MODES,
+} = require('../../core/domain-enums');
+const {
+  _WeakSet,
+  _WeakSetAdd,
+  _WeakSetHas,
+  _SetSize,
+  _Error,
+  _NumberIsFinite,
+  captureSafeTimers,
+  createSafeAbortController,
+  _Number,
+  _Boolean,
+} = require('./primordials');
 const {
   _Promise,
   hardenReturnedPromise,
@@ -48,8 +71,7 @@ const _WeakMap = WeakMap;
 const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
 
-// BLK-02: Null-prototype descriptor avoids both Object.prototype.<prop> setter theft
-// AND Object.prototype.get/set descriptor collision throws in shared World 998.
+// Null-prototype descriptor isolates property definition from inherited Object.prototype accessors.
 function defineSafeReadOnlyProp(target, key, value) {
   const desc = _ObjectCreate(null);
   desc.value = value;
@@ -136,7 +158,7 @@ function cloneAndFreezeSecretsResult(res) {
   return _ObjectFreeze(out);
 }
 
-// NB-01 / R4-NB-02: Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
+// Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
 const v3EscapeStack = [];
 const v3ActiveModals = [];
 let v3OverlaySeq = 0;
@@ -285,12 +307,12 @@ dialog[data-addon-host-modal-dialog="1"]::backdrop {
   -webkit-backdrop-filter: blur(4px);
 }
 `;
-const modalBackdropDocs = typeof WeakSet === 'function' ? new WeakSet() : null;
+const modalBackdropDocs = typeof _WeakSet === 'function' ? new _WeakSet() : null;
 
 function ensureModalBackdropStyle(doc) {
   if (!doc || typeof doc.createElement !== 'function') return;
   try {
-    if (modalBackdropDocs && modalBackdropDocs.has(doc)) return;
+    if (modalBackdropDocs && _WeakSetHas(modalBackdropDocs, doc)) return;
     const targetParent = doc.head || doc.documentElement || doc.body;
     const existing =
       (targetParent && typeof targetParent.querySelector === 'function'
@@ -298,7 +320,7 @@ function ensureModalBackdropStyle(doc) {
         : null) ||
       (typeof doc.querySelector === 'function' ? doc.querySelector(`[${MODAL_BACKDROP_STYLE_ATTR}="1"]`) : null);
     if (existing) {
-      if (modalBackdropDocs) modalBackdropDocs.add(doc);
+      if (modalBackdropDocs) _WeakSetAdd(modalBackdropDocs, doc);
       return;
     }
     if (!targetParent || typeof targetParent.appendChild !== 'function') return;
@@ -306,7 +328,7 @@ function ensureModalBackdropStyle(doc) {
     styleEl.setAttribute(MODAL_BACKDROP_STYLE_ATTR, '1');
     styleEl.textContent = MODAL_BACKDROP_CSS;
     targetParent.appendChild(styleEl);
-    if (modalBackdropDocs) modalBackdropDocs.add(doc);
+    if (modalBackdropDocs) _WeakSetAdd(modalBackdropDocs, doc);
   } catch (_e) {}
 }
 
@@ -326,10 +348,10 @@ function removeFromEscapeStack(fn) {
 }
 
 function detectLayoutMode(win) {
-  const w = win && Number.isFinite(Number(win.innerWidth)) ? Number(win.innerWidth) : 1280;
+  const w = win && _NumberIsFinite(_Number(win.innerWidth)) ? _Number(win.innerWidth) : 1280;
   if (w > 0 && w <= 640) return 'mobile';
   if (w > 0 && w <= 1024) return 'compact';
-  return 'desktop';
+  return HOST_SURFACES.DESKTOP;
 }
 
 /**
@@ -342,8 +364,8 @@ function createAddonContextV3({
   doc,
   win,
   pluginMeta,
-  surface = 'desktop',
-  hostVersion = '5.0.0',
+  surface = HOST_SURFACES.DESKTOP,
+  hostVersion = HOST_VERSION,
   uiAnchors = {},
   hostBridge = null,
   extraNoTranslateAttributes = [],
@@ -385,11 +407,12 @@ function createAddonContextV3({
   disposeSelf,
   runSafe,
   addManagedListener,
+  safeTimers,
 }) {
-  // R4-NB-02: Use own-property lookups so inherited Object.prototype.net/dom/trustLevel cannot expose undeclared capabilities.
+  // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
-  const effectiveTrustLevel = getOwn(pluginMeta, 'trustLevel') || 'restricted';
+  const effectiveTrustLevel = getOwn(pluginMeta, 'trustLevel') || TRUST_LEVELS.RESTRICTED;
   const rawPerms = getOwn(pluginMeta, 'permissions');
   const perms = rawPerms && typeof rawPerms === 'object' ? rawPerms : null;
   const rawNet = getOwn(perms, 'net');
@@ -410,10 +433,10 @@ function createAddonContextV3({
 
   const hasNetHttps = !!(
     (_ArrayIsArray(netHttpsHosts) && netHttpsHosts.length > 0) ||
-      (netUserApprovedHttps && (surface === 'remote-web' || effectiveTrustLevel === 'trusted'))
+      (netUserApprovedHttps && (surface === HOST_SURFACES.REMOTE_WEB || effectiveTrustLevel === TRUST_LEVELS.TRUSTED))
   );
   const supportsRemoteHostBridge = !!(
-    surface === 'remote-web' && hostBridge && typeof hostBridge.getRemoteBridgeStatus === 'function'
+    surface === HOST_SURFACES.REMOTE_WEB && hostBridge && typeof hostBridge.getRemoteBridgeStatus === 'function'
   );
   const isRemoteHostBridgeConnected = () => {
     if (!supportsRemoteHostBridge) return false;
@@ -425,11 +448,11 @@ function createAddonContextV3({
     }
   };
   const hasDeclaredTrustedLoopback = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       _ArrayIsArray(netLocalLoopback) &&
       netLocalLoopback.length > 0
   );
-  const hasDesktopLoopback = !!(surface === 'desktop' && hasDeclaredTrustedLoopback);
+  const hasDesktopLoopback = !!(surface === HOST_SURFACES.DESKTOP && hasDeclaredTrustedLoopback);
   const hasRemoteLoopbackViaBridge = !!(supportsRemoteHostBridge && hasDeclaredTrustedLoopback);
   const hasNetCapability = !!(
     (hasNetHttps || hasDesktopLoopback || hasRemoteLoopbackViaBridge) &&
@@ -437,7 +460,7 @@ function createAddonContextV3({
       typeof hostBridge.netFetch === 'function'
   );
   const hasSecretsCapability = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       secretsPerm &&
       hostBridge &&
       typeof hostBridge.secretsSet === 'function' &&
@@ -451,14 +474,16 @@ function createAddonContextV3({
       typeof hostBridge.secretsGet === 'function'
   );
   const getSecretsPersistenceMode = () => {
-    if (!hasSecretsCapability) return 'none';
-    if (surface === 'remote-web') {
-      return isRemoteHostBridgeConnected() ? 'remote-bridge' : 'session-memory';
+    if (!hasSecretsCapability) return SECRETS_PERSISTENCE_MODES.NONE;
+    if (surface === HOST_SURFACES.REMOTE_WEB) {
+      return isRemoteHostBridgeConnected()
+        ? SECRETS_PERSISTENCE_MODES.REMOTE_BRIDGE
+        : SECRETS_PERSISTENCE_MODES.SESSION_MEMORY;
     }
-    return 'os-encrypted';
+    return SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED;
   };
   const hasDocumentTransform = !!(
-    effectiveTrustLevel === 'trusted' &&
+    effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
       (getOwn(pluginMeta, 'hasDocumentTransformSlot') || getOwn(domPerm, 'documentTransform') === true)
   );
   const hasDomCapability = !!(
@@ -467,29 +492,28 @@ function createAddonContextV3({
       (_ArrayIsArray(uiSlots) && uiSlots.length > 0)
   );
 
-  // Lifecycle AbortController
-  const abortController = typeof AbortController === 'function' ? new AbortController() : null;
-  if (abortController) {
-    addDisposer(() => {
-      try {
-        abortController.abort();
-      } catch (_e) {}
-    });
-  }
+  // Lifecycle AbortController (backed by boot-captured primordials)
+  const abortController = createSafeAbortController();
+  addDisposer(() => {
+    try {
+      abortController.abort();
+    } catch (_e) {}
+  });
 
+  const timers = safeTimers || captureSafeTimers(win);
   const browserIo = createBrowserIo(doc, win, { hostBridge, assertActive });
   const activeTimeouts = new _Set();
   const activeIntervals = new _Set();
   addDisposer(() => {
     _SetForEach(activeTimeouts, (tid) => {
       try {
-        clearTimeout(tid);
+        if (timers.clearTimeout) timers.clearTimeout(tid);
       } catch (_e) {}
     });
     _SetClear(activeTimeouts);
     _SetForEach(activeIntervals, (iid) => {
       try {
-        clearInterval(iid);
+        if (timers.clearInterval) timers.clearInterval(iid);
       } catch (_e) {}
     });
     _SetClear(activeIntervals);
@@ -512,7 +536,7 @@ function createAddonContextV3({
 
   function openPositionedOverlay(kind, opts = {}) {
     assertActive();
-    const isModal = kind === 'modal';
+    const isModal = kind === OVERLAY_KINDS.MODAL;
     const prevFocus = doc && doc.activeElement ? doc.activeElement : null;
     const el = doc.createElement(isModal ? 'dialog' : 'div');
     if (isModal) {
@@ -540,7 +564,7 @@ function createAddonContextV3({
       el.style.background = 'transparent';
       el.style.overflow = 'hidden';
       el.style.boxSizing = 'border-box';
-      el.style.zIndex = String(2147483200 + activeOverlays.size + 1);
+      el.style.zIndex = _String(2147483200 + _SetSize(activeOverlays) + 1);
     }
 
     const shadowHost = isModal ? doc.createElement('div') : el;
@@ -555,7 +579,7 @@ function createAddonContextV3({
       }
       el.appendChild(shadowHost);
     }
-    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow({ mode: 'open' }) : shadowHost;
+    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow({ mode: SHADOW_MODES.OPEN }) : shadowHost;
 
     let closed = false;
     let modalEntry = null;
@@ -647,7 +671,8 @@ function createAddonContextV3({
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
     const resolvedTitle =
-      typeof opts.getTitle === 'function' ? String(opts.getTitle() || opts.title || '') : opts.title || '';
+      typeof opts.getTitle === 'function' ? _String(opts.getTitle() || opts.title || '') : opts.title || '';
+    el.setAttribute('aria-label', _String(resolvedTitle || displayName || pluginId));
     const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
@@ -658,12 +683,33 @@ function createAddonContextV3({
       themeAndI18n,
     });
     chromeCleanup = disposeChrome;
+    if (isModal && typeof el.addEventListener === 'function') {
+      el.addEventListener('keydown', (ev) => {
+        if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+        const focusables = sr.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        if (!focusables || focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = sr.activeElement || doc.activeElement;
+        if (ev.shiftKey && active === first) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof last.focus === 'function') last.focus();
+        } else if (!ev.shiftKey && active === last) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof first.focus === 'function') first.focus();
+        }
+      });
+    }
     if (typeof opts.getTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       try {
         titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
           if (closed) return;
           try {
-            setTitle(String(opts.getTitle() || opts.title || ''));
+            const nextTitle = _String(opts.getTitle() || opts.title || '');
+            setTitle(nextTitle);
+            el.setAttribute('aria-label', nextTitle || displayName || pluginId);
           } catch (_e) {}
         });
       } catch (_e) {
@@ -678,10 +724,11 @@ function createAddonContextV3({
         state: opts.state || {},
         onChange: opts.onChange || null,
         onAction: opts.onAction || null,
+        themeAndI18n,
       });
     }
 
-    if (kind === 'popup') {
+    if (kind === OVERLAY_KINDS.POPUP) {
       parentModalEntry = findActiveModalHostForPopup(doc, pluginId);
     }
     const parent = (parentModalEntry && parentModalEntry.el) || doc.body || doc.documentElement;
@@ -710,7 +757,12 @@ function createAddonContextV3({
       } catch (_e) {}
     }
 
-    const defaultZone = kind === 'panel' ? 'drawer' : kind === 'modal' ? 'surface-center' : 'anchor';
+    let defaultZone = PLACEMENT_ZONES.ANCHOR;
+    if (kind === OVERLAY_KINDS.PANEL) {
+      defaultZone = PLACEMENT_ZONES.DRAWER;
+    } else if (kind === OVERLAY_KINDS.MODAL) {
+      defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
+    }
     const placementSpec = {
       zone: defaultZone,
       ...(opts.placement && typeof opts.placement === 'object' ? opts.placement : {}),
@@ -793,7 +845,7 @@ function createAddonContextV3({
       reposition: () => (tracker ? tracker.reposition() : null),
       update(nextTree, nextState) {
         if (!schemaController) {
-          throw new Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
+          throw new _Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
         }
         schemaController.update(nextTree, nextState);
         if (tracker) tracker.reposition();
@@ -809,13 +861,13 @@ function createAddonContextV3({
 
   function createStyleElementSafe(cssText) {
     assertActive();
-    const check = validateSafeCssText(cssText, { scope: 'owner' });
+    const check = validateSafeCssText(cssText, { scope: STYLE_SCOPES.OWNER });
     if (!check.ok) {
-      throw new Error(check.reason || 'ERR_UNSAFE_CSS_CONSTRUCT');
+      throw new _Error(check.reason || 'ERR_UNSAFE_CSS_CONSTRUCT');
     }
     const styleEl = doc.createElement('style');
     styleEl.setAttribute('data-addon-host-owner', pluginId);
-    styleEl.textContent = String(cssText);
+    styleEl.textContent = _String(cssText);
     return styleEl;
   }
 
@@ -831,7 +883,7 @@ function createAddonContextV3({
     if (targetRoot && targetRoot !== doc && themeAndI18n) {
       const modeNow = themeAndI18n.getSnapshot().mode;
       const existingTokenStyle = _WeakMapGet(canvasTokenStyles, targetRoot);
-      const isAttached = Boolean(
+      const isAttached = _Boolean(
         existingTokenStyle &&
           (existingTokenStyle.parentNode === targetRoot ||
             (existingTokenStyle.parentNode === undefined &&
@@ -892,8 +944,8 @@ function createAddonContextV3({
 
   // ISP + SOLID #0: Expose ONLY abstract capabilities and surface — NEVER raw hostProfileId
   const env = _ObjectFreeze({
-    surface: surface === 'remote-web' ? 'remote-web' : 'desktop',
-    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0',
+    surface: surface === HOST_SURFACES.REMOTE_WEB ? HOST_SURFACES.REMOTE_WEB : HOST_SURFACES.DESKTOP,
+    hostVersion: typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION,
     get layoutMode() {
       return detectLayoutMode(win);
     },
@@ -926,7 +978,7 @@ function createAddonContextV3({
     },
     onRemoteBridgeChange(cb) {
       assertActive();
-      if (typeof cb !== 'function') throw new Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
+      if (typeof cb !== 'function') throw new _Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
       const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
         cb(
           _ObjectFreeze({
@@ -979,10 +1031,10 @@ function createAddonContextV3({
     registerSectionAction(spec) {
       assertActive();
       if (!allowSectionActions) {
-        throw new Error('ERR_UI_SECTION_ACTIONS_FORBIDDEN');
+        throw new _Error('ERR_UI_SECTION_ACTIONS_FORBIDDEN');
       }
       if (!sectionActionRegistry || typeof sectionActionRegistry.registerSectionAction !== 'function') {
-        throw new Error('ERR_SECTION_ACTIONS_UNAVAILABLE');
+        throw new _Error('ERR_SECTION_ACTIONS_UNAVAILABLE');
       }
       const handle = sectionActionRegistry.registerSectionAction(pluginId, spec);
       addDisposer(() => handle.dispose());
@@ -1016,13 +1068,13 @@ function createAddonContextV3({
 
     // Tier 2: Host-Positioned Overlays + Typed Declarative Schema
     openPopup(opts) {
-      return openPositionedOverlay('popup', opts);
+      return openPositionedOverlay(OVERLAY_KINDS.POPUP, opts);
     },
     openModal(opts) {
-      return openPositionedOverlay('modal', opts);
+      return openPositionedOverlay(OVERLAY_KINDS.MODAL, opts);
     },
     openPanel(opts) {
-      return openPositionedOverlay('panel', opts);
+      return openPositionedOverlay(OVERLAY_KINDS.PANEL, opts);
     },
 
     // Tier 3: Controlled Escape Hatch
@@ -1097,7 +1149,7 @@ function createAddonContextV3({
       assertActive();
       return serviceBus.list(pluginId);
     },
-    // R3-BLK-01: Avoid `...args` spread (which invokes Array.prototype[Symbol.iterator]) and element assignment setters.
+    // Avoid rest/spread iteration over Array.prototype[Symbol.iterator] when forwarding arguments.
     call() {
       assertActive();
       const callArgs = [];
@@ -1132,7 +1184,7 @@ function createAddonContextV3({
     },
     onVisibilityChange(cb) {
       assertActive();
-      if (typeof cb !== 'function') throw new Error('ERR_INVALID_VISIBILITY_LISTENER');
+      if (typeof cb !== 'function') throw new _Error('ERR_INVALID_VISIBILITY_LISTENER');
       let lastVisible = doc ? !doc.hidden : true;
       const emit = (reason) => {
         const nextVisible = doc ? !doc.hidden : true;
@@ -1196,30 +1248,34 @@ function createAddonContextV3({
     },
     setTimeout(fn, delayMs) {
       assertActive();
-      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
-      const id = setTimeout(() => {
-        _SetDelete(activeTimeouts, id);
-        runSafe(fn);
-      }, delayMs);
+      if (typeof fn !== 'function') throw new _Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = timers.setTimeout
+        ? timers.setTimeout(() => {
+            _SetDelete(activeTimeouts, id);
+            runSafe(fn);
+          }, delayMs)
+        : null;
       _SetAdd(activeTimeouts, id);
       return id;
     },
     clearTimeout(id) {
       _SetDelete(activeTimeouts, id);
-      clearTimeout(id);
+      if (timers.clearTimeout) timers.clearTimeout(id);
     },
     setInterval(fn, intervalMs) {
       assertActive();
-      if (typeof fn !== 'function') throw new Error('ERR_INVALID_TIMER_CALLBACK');
-      const id = setInterval(() => {
-        runSafe(fn);
-      }, intervalMs);
+      if (typeof fn !== 'function') throw new _Error('ERR_INVALID_TIMER_CALLBACK');
+      const id = timers.setInterval
+        ? timers.setInterval(() => {
+            runSafe(fn);
+          }, intervalMs)
+        : null;
       _SetAdd(activeIntervals, id);
       return id;
     },
     clearInterval(id) {
       _SetDelete(activeIntervals, id);
-      clearInterval(id);
+      if (timers.clearInterval) timers.clearInterval(id);
     },
     createDisposableStore() {
       assertActive();
@@ -1295,9 +1351,9 @@ function createAddonContextV3({
     },
   });
 
-  const isDesktopSurface = surface === 'desktop';
+  const isDesktopSurface = surface === HOST_SURFACES.DESKTOP;
   const pluginVersion = typeof getOwn(pluginMeta, 'version') === 'string' ? getOwn(pluginMeta, 'version') : null;
-  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : '5.0.0';
+  const effectiveHostVersion = typeof hostVersion === 'string' && hostVersion ? hostVersion : HOST_VERSION;
   const updates = _ObjectFreeze({
     getStatus() {
       assertActive();
@@ -1322,8 +1378,8 @@ function createAddonContextV3({
         });
       }
       return makeResolvedPromise(
-        _ObjectFreeze(
-          shadowThenableOnResolvedValue({
+        freezeUpdateResult(
+          {
             ok: true,
             supported: false,
             pluginId,
@@ -1331,14 +1387,15 @@ function createAddonContextV3({
             latestVersion: pluginVersion,
             updateAvailable: false,
             reason: 'ERR_UPDATE_DESKTOP_ONLY',
-            host: _ObjectFreeze({
+            host: {
               currentVersion: effectiveHostVersion,
               latestVersion: effectiveHostVersion,
               updateAvailable: false,
               restartRequired: false,
               stagedVersion: null,
-            }),
-          })
+            },
+          },
+          'ERR_UPDATE_DESKTOP_ONLY'
         )
       );
     },
@@ -1428,7 +1485,7 @@ function createAddonContextV3({
     onStatusChange(callback) {
       assertActive();
       if (typeof callback !== 'function') {
-        throw new Error('ERR_INVALID_UPDATE_LISTENER');
+        throw new _Error('ERR_INVALID_UPDATE_LISTENER');
       }
       if (typeof onUpdateStatusChange === 'function') {
         return onUpdateStatusChange(callback);
@@ -1454,8 +1511,7 @@ function createAddonContextV3({
   defineSafeReadOnlyProp(ctx, 'updates', updates);
 
   // Capability-gated namespaces: strictly omitted when not declared/permitted/supported.
-  // BLK-02: defineSafeReadOnlyProp uses a null-prototype descriptor so neither
-  // Object.prototype.<prop> setters nor Object.prototype.get/set can hijack or crash World 998.
+  // Uses null-prototype property descriptors to isolate capability registration in shared World 998.
   if (hasNetCapability) {
     const baseNetHttps = _ArrayIsArray(netHttpsHosts) ? netHttpsHosts : [];
     const baseNetLoopback = _ArrayIsArray(netLocalLoopback) ? netLocalLoopback : [];
@@ -1492,9 +1548,9 @@ function createAddonContextV3({
             return makeResolvedPromise(
               decorateNetResponse({
                 ok: false,
-                reason: 'ERR_NET_ABORTED',
+                reason: CORE_ERROR_CODES.NET_ABORTED,
                 aborted: true,
-                diagnostic: makeLocalDiag('ERR_NET_ABORTED'),
+                diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED),
               })
             );
           }
@@ -1540,10 +1596,10 @@ function createAddonContextV3({
               const onAbort = () => {
                 if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
                   try {
-                    observeAsyncValue(hostBridge.abortNetFetch(requestId), undefined, () => undefined);
+                    observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
                   } catch (_e) {}
                 }
-                finish({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true, diagnostic: makeLocalDiag('ERR_NET_ABORTED') });
+                finish({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED) });
               };
               if (typeof reqSignal.addEventListener === 'function') {
                 reqSignal.addEventListener('abort', onAbort, { once: true });
@@ -1727,7 +1783,7 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'set', function set(key, value) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsSet(pluginId, key, value), (res) => {
-        const resOk = Boolean(res && getOwn(res, 'ok') === true);
+        const resOk = _Boolean(res && getOwn(res, 'ok') === true);
         if (resOk && typeof emitSecretsChange === 'function') {
           const resKey = getOwn(res, 'key');
           emitSecretsChange('set', typeof resKey === 'string' ? resKey : _String(key || ''));
@@ -1738,13 +1794,13 @@ function createAddonContextV3({
     defineSafeReadOnlyProp(secretsApi, 'has', function has(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsHas(pluginId, key), (res) =>
-        Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
+        _Boolean(res && getOwn(res, 'ok') && getOwn(res, 'exists'))
       );
     });
     defineSafeReadOnlyProp(secretsApi, 'delete', function remove(key) {
       assertActive();
       return safeResolveAndThen(hostBridge.secretsDelete(pluginId, key), (res) => {
-        const deleted = Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
+        const deleted = _Boolean(res && getOwn(res, 'ok') && getOwn(res, 'deleted'));
         if (deleted && typeof emitSecretsChange === 'function') {
           emitSecretsChange('delete', _String(key || ''));
         }
@@ -1819,9 +1875,10 @@ function createAddonContextV3({
         },
         observeMutations(targetOrSelector, callback, opts) {
           assertActive();
-          return regionObserver && typeof regionObserver.observeMutations === 'function'
-            ? regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts)
-            : { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
+          if (regionObserver && typeof regionObserver.observeMutations === 'function') {
+            return regionObserver.observeMutations(pluginId, targetOrSelector, callback, opts);
+          }
+          return { takeRecords: () => [], pauseWhile: (fn) => (typeof fn === 'function' ? fn() : undefined), disconnect() {} };
         },
         queryAnchor(anchorKey) {
           assertActive();

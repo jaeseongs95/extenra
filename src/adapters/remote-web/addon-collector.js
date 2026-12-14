@@ -17,13 +17,13 @@
  * - Zero machine-local absolute paths leaked into packed addon metadata.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { assertValidHostProfile } = require('../../core/host-profile-port');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
+const { TRUST_LEVELS, CAPABILITIES, CONFIG_SNAPSHOT_STATUSES } = require('../../core/domain-enums');
 const { createNodeFileSystemPort } = require('../node-fs-port');
-const { isPluginEnabledInConfig } = require('../electron/config-reader');
-const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
+const { isPluginEnabledInConfig } = require('../config-reader');
+const { loadRawManifestsFromDir } = require('../manifest-loader');
 const { loadTrustPolicyFile, readVerifiedRendererScript } = require('../../runtime/main/trust-verifier');
 const { readSettingsFileSnapshot } = require('../../runtime/main/settings-bridge');
 const {
@@ -31,7 +31,15 @@ const {
   readRemotePreferencesFile,
   isAddonEnabledInRemotePreferences,
 } = require('../../runtime/main/host-admin-service');
+const { HOST_VERSION } = require('../../runtime/shared/constants');
 
+/**
+ * Builds packed plugin meta.
+ *
+ * @param {unknown} addon
+ * @param {unknown} verified
+ * @returns {Record<string, unknown>}
+ */
 function buildPackedPluginMeta(addon, verified) {
   const manifest = addon.manifest;
   const settingsSpec =
@@ -45,7 +53,7 @@ function buildPackedPluginMeta(addon, verified) {
           rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
         }
       : null;
-  const hasSettingsBridge = Boolean(settingsSpec && verified.effectiveTrustLevel === 'trusted');
+  const hasSettingsBridge = Boolean(settingsSpec && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
 
   const configSpec =
     manifest.configBridge &&
@@ -54,7 +62,7 @@ function buildPackedPluginMeta(addon, verified) {
     manifest.configBridge.scopes.length > 0
       ? manifest.configBridge
       : null;
-  const hasConfigBridge = Boolean(configSpec && verified.effectiveTrustLevel === 'trusted');
+  const hasConfigBridge = Boolean(configSpec && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
   const configScopes = hasConfigBridge
     ? configSpec.scopes.map((s) => ({
         scopeId: s.scopeId,
@@ -63,14 +71,14 @@ function buildPackedPluginMeta(addon, verified) {
       }))
     : [];
 
-  // BLK-06: Forward apiVersion & Remote-Web-sanitized permissions (strictly stripping localLoopback & desktop-only configBridge)
+  // Forward apiVersion and Remote-Web-sanitized permissions (omitting desktop-only bindings).
   const rawPerms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
   let remotePermissions = null;
   if (rawPerms) {
     remotePermissions = {};
     if (rawPerms.ui && typeof rawPerms.ui === 'object') remotePermissions.ui = rawPerms.ui;
     if (rawPerms.storage && typeof rawPerms.storage === 'object') remotePermissions.storage = rawPerms.storage;
-    if (rawPerms.secrets && typeof rawPerms.secrets === 'object' && verified.effectiveTrustLevel === 'trusted') {
+    if (rawPerms.secrets && typeof rawPerms.secrets === 'object' && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED) {
       remotePermissions.secrets = {
         maxKeys: rawPerms.secrets.maxKeys,
         maxBytes: rawPerms.secrets.maxBytes,
@@ -83,7 +91,7 @@ function buildPackedPluginMeta(addon, verified) {
       remotePermissions.net = {
         httpsHosts: Array.isArray(rawPerms.net.httpsHosts) ? rawPerms.net.httpsHosts.slice() : [],
         localLoopback:
-          verified.effectiveTrustLevel === 'trusted' && Array.isArray(rawPerms.net.localLoopback)
+          verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED && Array.isArray(rawPerms.net.localLoopback)
             ? rawPerms.net.localLoopback.slice()
             : [],
         ...(rawPerms.net.userApprovedHttps === true ? { userApprovedHttps: true } : {}),
@@ -92,7 +100,7 @@ function buildPackedPluginMeta(addon, verified) {
     if (rawPerms.dom && typeof rawPerms.dom === 'object') {
       remotePermissions.dom = {
         anchors: Array.isArray(rawPerms.dom.anchors) ? rawPerms.dom.anchors.slice() : [],
-        documentTransform: Boolean(rawPerms.dom.documentTransform && verified.effectiveTrustLevel === 'trusted'),
+        documentTransform: Boolean(rawPerms.dom.documentTransform && verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED),
       };
     }
   }
@@ -118,6 +126,13 @@ function buildPackedPluginMeta(addon, verified) {
   };
 }
 
+/**
+ * Checks whether offline config bridge addon.
+ *
+ * @param {Record<string, unknown>} manifest
+ * @param {string} profileId
+ * @returns {boolean}
+ */
 function isOfflineConfigBridgeAddon(manifest, profileId) {
   if (!manifest || typeof manifest !== 'object') return false;
   const hasConfigBridge = Boolean(
@@ -150,7 +165,7 @@ function collectRemoteWebAddons({
   trustPolicyPath = undefined,
   remotePrefsPath = undefined,
   settingsDataDir = null,
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   strictTrustPolicy = true,
   includeSettingsSnapshots = false,
   includeOfflineConfigBridge = false,
@@ -165,12 +180,14 @@ function collectRemoteWebAddons({
   const effectivePluginsRoot = pluginsRootDir || resolvedPaths.PLUGINS_ROOT_DIR || null;
   const effectiveConfigPath = configJsonPath !== undefined ? configJsonPath : resolvedPaths.CONFIG_JSON_PATH || null;
   const effectiveTrustPath = trustPolicyPath !== undefined ? trustPolicyPath : resolvedPaths.TRUST_POLICY_PATH || null;
-  const effectiveRemotePrefsPath =
-    remotePrefsPath !== undefined
-      ? remotePrefsPath
-      : addonsDir
-        ? path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_REMOTE_PREFS_FILENAME)
-        : resolvedPaths.REMOTE_PREFS_PATH || null;
+  let effectiveRemotePrefsPath;
+  if (remotePrefsPath !== undefined) {
+    effectiveRemotePrefsPath = remotePrefsPath;
+  } else if (addonsDir) {
+    effectiveRemotePrefsPath = path.join(path.dirname(path.resolve(addonsDir)), DEFAULT_REMOTE_PREFS_FILENAME);
+  } else {
+    effectiveRemotePrefsPath = resolvedPaths.REMOTE_PREFS_PATH || null;
+  }
   const effectiveSettingsDir =
     settingsDataDir ||
     (effectiveAddonsDir ? path.dirname(path.resolve(effectiveAddonsDir)) : resolvedPaths.HOST_DATA_DIR || null);
@@ -180,9 +197,11 @@ function collectRemoteWebAddons({
     typeof isEnabled === 'function'
       ? isEnabled
       : (pluginId) => {
-          if (!effectiveConfigPath || !fs.existsSync(effectiveConfigPath)) {
+          if (!effectiveConfigPath) {
             return true;
           }
+          // Delegate directly to readFileBoundedNoFollowSync-backed config reader (never fs.existsSync)
+          // so dangling symlinks / NTFS junctions fail closed instead of defaulting to enabled.
           return isPluginEnabledInConfig(effectiveConfigPath, pluginId);
         };
 
@@ -191,10 +210,10 @@ function collectRemoteWebAddons({
     pluginsRootDir: effectivePluginsRoot,
     checkFilesExist: true,
     hostProfileId: profile.id,
+    hostSurface: profile.surface || null,
     compatibleHostProfiles: Array.isArray(profile.compatibleHostProfiles) ? profile.compatibleHostProfiles : null,
-    supportedCapabilities: Array.isArray(profile.supportedCapabilities) ? profile.supportedCapabilities : ['renderer'],
+    supportedCapabilities: Array.isArray(profile.supportedCapabilities) ? profile.supportedCapabilities : [CAPABILITIES.RENDERER],
     hostVersion,
-    strictTrustPolicy,
     forbiddenNetHosts: Array.isArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [],
     fsPort: activeFsPort,
     isEnabled: enabledCheck,
@@ -236,7 +255,7 @@ function collectRemoteWebAddons({
       continue;
     }
 
-    if (Array.isArray(addon.skippedCapabilities) && addon.skippedCapabilities.includes('mainHook')) {
+    if (Array.isArray(addon.skippedCapabilities) && addon.skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
       skippedMainHookPlugins.push(addon.pluginId);
     }
 
@@ -269,9 +288,9 @@ function collectRemoteWebAddons({
       const snap = readSettingsFileSnapshot(effectiveSettingsDir, settingsSpec, {
         reservedFilePaths: [effectiveTrustPath, effectiveConfigPath].filter(Boolean),
       });
-      if (snap && snap.status === 'ok' && snap.data && typeof snap.data === 'object') {
+      if (snap && snap.status === CONFIG_SNAPSHOT_STATUSES.OK && snap.data && typeof snap.data === 'object') {
         initialSettingsSnapshot = {
-          status: 'ok',
+          status: CONFIG_SNAPSHOT_STATUSES.OK,
           data: snap.data,
           sha256: snap.sha256 || null,
           reason: null,

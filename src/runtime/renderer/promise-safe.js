@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Shared-world (World 998) Promise & Thenable Primordial Guard (D-0013 / R1-F2 / R2-F3 / R3-F1).
+ * Shared-world (World 998) Promise & Thenable Primordial Guard.
  *
  * Captures native Promise & Object/Reflect primordials at module load BEFORE any plugin
  * executes, so host async runners, service-bus calls, event/settings callbacks, and bridge
@@ -11,6 +11,7 @@
  */
 
 const _Error = Error;
+const _Boolean = Boolean;
 const _Promise = Promise;
 const _PromisePrototype = Promise.prototype;
 const _PromiseProtoThen = Promise.prototype.then;
@@ -39,9 +40,8 @@ function makeDataDesc(value, writable, enumerable, configurable) {
   return desc;
 }
 
-// F1-b: Unforgeable [[PromiseState]] brand probe via ECMA-262 27.2.5.4 Step 2 (IsPromise) ->
-// Step 3 (SpeciesConstructor) -> Step 4 (NewPromiseCapability) BEFORE Step 5 (PerformPromiseThen).
-// Throws _PROMISE_BRAND_SENTINEL before any reaction is attached, immune to Symbol.toStringTag spoofing.
+// Unforgeable [[PromiseState]] brand probe via ECMA-262 Promise.prototype.then species lookup
+// before reaction attachment, avoiding Symbol.toStringTag spoofing.
 const _PROMISE_BRAND_SENTINEL = new _Error('PROMISE_BRAND_PROBE');
 const _PROMISE_BRAND_PROBE_CTOR = _ObjectCreate(null);
 if (_SymbolSpecies) {
@@ -59,18 +59,37 @@ if (_SymbolSpecies) {
   );
 }
 
+function cloneOwnDescriptorSafe(rawDesc) {
+  if (!rawDesc || typeof rawDesc !== 'object') return null;
+  const out = _ObjectCreate(null);
+  if (_ObjectHasOwn(rawDesc, 'enumerable')) out.enumerable = _Boolean(rawDesc.enumerable);
+  if (_ObjectHasOwn(rawDesc, 'configurable')) out.configurable = _Boolean(rawDesc.configurable);
+  if (_ObjectHasOwn(rawDesc, 'get') || _ObjectHasOwn(rawDesc, 'set')) {
+    if (_ObjectHasOwn(rawDesc, 'get')) out.get = rawDesc.get;
+    if (_ObjectHasOwn(rawDesc, 'set')) out.set = rawDesc.set;
+  } else {
+    if (_ObjectHasOwn(rawDesc, 'value')) out.value = rawDesc.value;
+    if (_ObjectHasOwn(rawDesc, 'writable')) out.writable = _Boolean(rawDesc.writable);
+  }
+  return out;
+}
+
 function isPromiseSpeciesUnpoisoned() {
   if (!_SymbolSpecies) return true;
   const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
-  return Boolean(speciesDesc?.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
+  if (!speciesDesc) return false;
+  const speciesGet = _ObjectHasOwn(speciesDesc, 'get') ? speciesDesc.get : undefined;
+  const speciesSet = _ObjectHasOwn(speciesDesc, 'set') ? speciesDesc.set : undefined;
+  return _Boolean(speciesGet === _OrigPromiseSpeciesGetter && !speciesSet);
 }
 
 function isNonExtensiblePromiseSpeciesSafe(p) {
   if (_ObjectHasOwn(p, 'constructor')) {
     const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    if (!ownDesc || ownDesc.get || ownDesc.set) return false;
-    if (ownDesc.value === undefined) return true;
-    return ownDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
+    if (!ownDesc || _ObjectHasOwn(ownDesc, 'get') || _ObjectHasOwn(ownDesc, 'set')) return false;
+    const ownVal = _ObjectHasOwn(ownDesc, 'value') ? ownDesc.value : undefined;
+    if (ownVal === undefined) return true;
+    return ownVal === _Promise && isPromiseSpeciesUnpoisoned();
   }
   const proto = _ObjectGetPrototypeOf(p);
   if (proto === null) {
@@ -80,7 +99,14 @@ function isNonExtensiblePromiseSpeciesSafe(p) {
     return false;
   }
   const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  return Boolean(protoDesc && !protoDesc.get && !protoDesc.set && protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned());
+  return _Boolean(
+    protoDesc &&
+      !_ObjectHasOwn(protoDesc, 'get') &&
+      !_ObjectHasOwn(protoDesc, 'set') &&
+      _ObjectHasOwn(protoDesc, 'value') &&
+      protoDesc.value === _Promise &&
+      isPromiseSpeciesUnpoisoned()
+  );
 }
 
 function tryPatchOwnConstructor(target, ctorValue) {
@@ -89,7 +115,7 @@ function tryPatchOwnConstructor(target, ctorValue) {
   }
   try {
     const hadOwn = _ObjectHasOwn(target, 'constructor');
-    const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
+    const prevDesc = hadOwn ? cloneOwnDescriptorSafe(_ObjectGetOwnPropertyDescriptor(target, 'constructor')) : null;
     _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
     return { hadOwn, prevDesc };
   } catch {
@@ -101,7 +127,7 @@ function restoreOwnConstructor(target, saved) {
   if (!saved) return;
   try {
     if (saved.hadOwn && saved.prevDesc) {
-      _ObjectDefineProperty(target, 'constructor', saved.prevDesc);
+      _ObjectDefineProperty(target, 'constructor', cloneOwnDescriptorSafe(saved.prevDesc));
     } else {
       delete target.constructor;
     }
@@ -110,6 +136,13 @@ function restoreOwnConstructor(target, saved) {
   }
 }
 
+/**
+ * Captures and pins safe promise constructor.
+ *
+ * @param {unknown} p
+ * @param {string} [errorCode]
+ * @returns {void}
+ */
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
     try {
@@ -119,17 +152,22 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
       // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
     }
   }
-  // R4-BLK-01: Non-extensible or non-configurable Promise — fail closed unless species is provably unpoisoned.
+  // Non-extensible or non-configurable Promise — fail closed unless species is provably unpoisoned.
   if (isNonExtensiblePromiseSpeciesSafe(p)) {
     return;
   }
   throw new _Error(errorCode);
 }
 
+/**
+ * Shadows thenable on resolved value.
+ *
+ * @param {unknown} val
+ * @returns {Record<string, unknown>}
+ */
 function shadowThenableOnResolvedValue(val) {
-  // R5-BLK-01 / R6-BLK-01 / F1-d: Shadow non-enumerable own `then: undefined` on extensible objects/arrays/Dates
-  // so ECMA-262 Promise Resolve Functions & caller `await` never walk `Object.prototype.then`,
-  // without throwing TypeError on frozen/sealed/non-extensible values.
+  // Shadow non-enumerable own `then: undefined` on extensible objects so promise resolution
+  // stays isolated from inherited Object.prototype.then without failing on frozen values.
   if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
     _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
   }
@@ -148,8 +186,8 @@ function hasCustomProtoThen(val) {
 }
 
 function readThenableFn(val) {
-  // F1-d: When Object.prototype.then is polluted, ignore inheritance solely from Object.prototype
-  // so normal host/plugin objects are never misclassified as hanging/throwing thenables.
+  // Ignore thenable properties inherited solely from Object.prototype so plain objects
+  // are never misclassified as custom thenables.
   if (_ObjectHasOwn(_ObjectPrototype, 'then') && !hasCustomProtoThen(val)) {
     return null;
   }
@@ -162,6 +200,12 @@ function invokePromiseBrandProbe(target) {
   void _ReflectApply(_PromiseProtoThen, target, [undefined, undefined]);
 }
 
+/**
+ * Checks whether native promise.
+ *
+ * @param {unknown} val
+ * @returns {boolean}
+ */
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
   const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
@@ -221,9 +265,8 @@ function invokeThenableOnce(val, thenFn, onFulfill, onReject) {
   }
 }
 
-// F1-a & F1-c: Unified recursive unwrapper for native Promises and custom thenables.
-// Never passes an unhardened native Promise or Object.prototype.then-inherited object to resolve(),
-// and recursively observes rejecting native Promises resolved inside custom thenables.
+// Unified recursive unwrapper for native Promises and custom thenables.
+// Keeps resolution isolated from unhardened Promises and inherited thenables.
 function unwrapThenableChain(val, onValue, onError, depth = 0) {
   if (depth > MAX_RESOLVE_DEPTH) {
     onError(new _Error('ERR_PROMISE_RESOLUTION_DEPTH'));
@@ -294,6 +337,14 @@ function observeThenableChain(val, onFulfilled, onRejected, resolve, reject, dep
   );
 }
 
+/**
+ * Attaches native promise handlers.
+ *
+ * @param {unknown} nativePromise
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function attachNativePromiseHandlers(nativePromise, onFulfilled, onRejected) {
   return hardenReturnedPromise(
     new _Promise((resolve, reject) => {
@@ -342,6 +393,12 @@ function createHardenedFinally(p, onFinally) {
   return hardenReturnedPromise(settled);
 }
 
+/**
+ * Hardens returned promise.
+ *
+ * @param {unknown} p
+ * @returns {Record<string, unknown>}
+ */
 function hardenReturnedPromise(p) {
   pinSafePromiseConstructor(p);
   _ObjectDefineProperty(
@@ -357,7 +414,7 @@ function hardenReturnedPromise(p) {
     )
   );
 
-  // R5-BLK-02: Pin own non-enumerable `catch` and `finally` so poisoned Promise.prototype.catch/finally cannot hijack chains.
+  // Pin own non-enumerable `catch` and `finally` to isolate chained handlers from prototype overrides.
   _ObjectDefineProperty(
     p,
     'catch',
@@ -387,6 +444,12 @@ function hardenReturnedPromise(p) {
   return p;
 }
 
+/**
+ * Constructs resolved promise.
+ *
+ * @param {unknown} val
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function makeResolvedPromise(val) {
   return hardenReturnedPromise(
     new _Promise((resolve, reject) => {
@@ -395,6 +458,12 @@ function makeResolvedPromise(val) {
   );
 }
 
+/**
+ * Constructs rejected promise.
+ *
+ * @param {unknown} err
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function makeRejectedPromise(err) {
   return hardenReturnedPromise(
     new _Promise((_resolve, reject) => {
@@ -403,6 +472,14 @@ function makeRejectedPromise(err) {
   );
 }
 
+/**
+ * Observes async value.
+ *
+ * @param {unknown} val
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Record<string, unknown>}
+ */
 function observeAsyncValue(val, onFulfilled, onRejected) {
   if (isNativePromise(val)) {
     return { isAsync: true, promise: attachNativePromiseHandlers(val, onFulfilled, onRejected) };
@@ -438,6 +515,14 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
   return { isAsync: false, value: val };
 }
 
+/**
+ * Safely executes resolve and then.
+ *
+ * @param {unknown} val
+ * @param {unknown} onFulfilled
+ * @param {unknown} onRejected
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function safeResolveAndThen(val, onFulfilled, onRejected) {
   const obs = observeAsyncValue(val, onFulfilled, onRejected);
   if (obs.isAsync) {
@@ -460,6 +545,14 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
   return makeResolvedPromise(obs.value);
 }
 
+/**
+ * Invokes promise safe.
+ *
+ * @param {Function} invokeFn
+ * @param {unknown} onResolved
+ * @param {unknown} onFailed
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function invokePromiseSafe(invokeFn, onResolved, onFailed) {
   let callVal;
   try {

@@ -6,6 +6,7 @@
  * update/trust verifiers, and the lazy host-agnostic CLI controller.
  */
 
+const domainEnums = require('./core/domain-enums');
 const hostProfilePort = require('./core/host-profile-port');
 const nodeVersionGuard = require('./core/node-version-guard');
 const hostPorts = require('./core/host-ports');
@@ -37,8 +38,13 @@ const hostSelfUpdater = require('./runtime/main/host-self-updater');
 const updateManager = require('./runtime/main/update-manager');
 const cliFactory = require('./cli/main');
 
-// NB3: Lazy default CLI app factory (zero side effects or eager instantiation at module import time)
+// Lazy default CLI app factory (zero side effects or eager instantiation at module import time)
 let cachedDefaultCliApp = null;
+/**
+ * Lazily instantiates and caches the default Electron host CLI application controller.
+ *
+ * @returns {ReturnType<typeof cliFactory.createCliApp>}
+ */
 function getDefaultCliApp() {
   if (!cachedDefaultCliApp) {
     cachedDefaultCliApp = cliFactory.createCliApp({
@@ -51,45 +57,168 @@ function getDefaultCliApp() {
   return cachedDefaultCliApp;
 }
 
-module.exports = {
-  ...hostProfilePort,
-  ...nodeVersionGuard,
-  ...hostPorts,
-  ...trustPolicyPort,
-  ...fsPort,
-  ...manifestNormalizer,
-  ...manifestValidator,
-  ...netPolicy,
-  ...uiSchemaValidator,
-  ...serviceBusPolicy,
-  ...slotRegistry,
-  ...lifecycleCoordinator,
-  ...nodeFsPort,
-  ...fsLockAtomic,
-  ...electronHostProfilePort,
-  ...electronHostLifecyclePort,
-  ...electronAddonStorePort,
-  ...trustPolicyStore,
-  ...configReader,
-  ...asarPatcher,
-  ...asarPatchTransport,
-  ...envLauncherTransport,
-  ...hostLoaderBuilder,
-  ...antigravityProfile,
-  ...antigravityRemoteWebProfile,
-  ...remoteWebAdapter,
-  ...trustedAssetVerifier,
-  ...hostSelfUpdater,
-  ...updateManager,
-  ...cliFactory,
+/**
+ * Loads and validates a host profile definition JSON file using the default CLI controller.
+ *
+ * @param {string} filePath
+ * @returns {Record<string, unknown>}
+ */
+function loadHostProfileFromFile(filePath) {
+  return getDefaultCliApp().loadHostProfileFromFile(filePath);
+}
+
+/**
+ * Resolves the active host profile and filesystem paths from CLI flags and environment variables.
+ *
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function resolveContext(flags, env) {
+  return getDefaultCliApp().resolveContext(flags, env);
+}
+
+/**
+ * Builds a structured installation, patch, and addon inventory status report for the target host.
+ *
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function buildStatusReport(flags, env) {
+  return getDefaultCliApp().buildStatusReport(flags, env);
+}
+
+/**
+ * Runs host diagnostic checks and returns a structured doctor report.
+ *
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function buildDoctorReport(flags, env) {
+  return getDefaultCliApp().buildDoctorReport(flags, env);
+}
+
+/**
+ * Validates an addon manifest JSON file on disk against `AddonManifest.v3` and host constraints.
+ *
+ * @param {string} manifestPath
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Record<string, unknown>}
+ */
+function validateAddonManifestFile(manifestPath, opts) {
+  return getDefaultCliApp().validateAddonManifestFile(manifestPath, opts);
+}
+
+/**
+ * Registers a validated addon manifest JSON file into the host addon registry directory.
+ *
+ * @param {string} manifestPath
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function registerAddonManifestFile(manifestPath, flags, env) {
+  return getDefaultCliApp().registerAddonManifestFile(manifestPath, flags, env);
+}
+
+/**
+ * Removes an addon manifest registration by plugin identifier from the host addon directory.
+ *
+ * @param {string} pluginId
+ * @param {Record<string, unknown>} [flags]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
+function unregisterAddonManifest(pluginId, flags, env) {
+  return getDefaultCliApp().unregisterAddonManifest(pluginId, flags, env);
+}
+
+/**
+ * Returns formatted CLI usage and command reference help text.
+ *
+ * @returns {string}
+ */
+function getHelpText() {
+  return getDefaultCliApp().getHelpText();
+}
+
+/**
+ * Executes the Extenra host CLI with the given command-line arguments and I/O streams.
+ *
+ * @param {string[]} [argv]
+ * @param {Record<string, unknown>} [io]
+ * @returns {Promise<number>}
+ */
+function runCli(argv, io) {
+  return getDefaultCliApp().runCli(argv, io);
+}
+
+function copyOwnDescriptors(target, source, omitKeys = null) {
+  const descriptors = Object.getOwnPropertyDescriptors(source);
+  for (const key of Object.keys(descriptors)) {
+    if (omitKeys && omitKeys.has(key)) continue;
+    Object.defineProperty(target, key, descriptors[key]);
+  }
+}
+
+const HOST_PORTS_OMIT = new Set(['TRUST_POLICY_PORT_METHODS', 'assertTrustPolicyPort']);
+const ASAR_PATCHER_OMIT = new Set([
+  'acquireExclusiveLockDetailed',
+  'acquireExclusiveLock',
+  'releaseExclusiveLock',
+  'writeAtomicSync',
+]);
+
+// Preserve property descriptors (including defensive Set/RegExp getters) across all facade re-exports.
+const publicExports = {};
+for (const [mod, omit] of [
+  [domainEnums, null],
+  [hostProfilePort, null],
+  [nodeVersionGuard, null],
+  [hostPorts, HOST_PORTS_OMIT],
+  [trustPolicyPort, null],
+  [fsPort, null],
+  [manifestNormalizer, null],
+  [manifestValidator, null],
+  [netPolicy, null],
+  [uiSchemaValidator, null],
+  [serviceBusPolicy, null],
+  [slotRegistry, null],
+  [lifecycleCoordinator, null],
+  [nodeFsPort, null],
+  [fsLockAtomic, null],
+  [electronHostProfilePort, null],
+  [electronHostLifecyclePort, null],
+  [electronAddonStorePort, null],
+  [trustPolicyStore, null],
+  [configReader, null],
+  [asarPatcher, ASAR_PATCHER_OMIT],
+  [asarPatchTransport, null],
+  [envLauncherTransport, null],
+  [hostLoaderBuilder, null],
+  [antigravityProfile, null],
+  [antigravityRemoteWebProfile, null],
+  [remoteWebAdapter, null],
+  [trustedAssetVerifier, null],
+  [hostSelfUpdater, null],
+  [updateManager, null],
+  [cliFactory, null],
+]) {
+  copyOwnDescriptors(publicExports, mod, omit);
+}
+copyOwnDescriptors(publicExports, {
   getDefaultCliApp,
-  loadHostProfileFromFile: (...args) => getDefaultCliApp().loadHostProfileFromFile(...args),
-  resolveContext: (...args) => getDefaultCliApp().resolveContext(...args),
-  buildStatusReport: (...args) => getDefaultCliApp().buildStatusReport(...args),
-  buildDoctorReport: (...args) => getDefaultCliApp().buildDoctorReport(...args),
-  validateAddonManifestFile: (...args) => getDefaultCliApp().validateAddonManifestFile(...args),
-  registerAddonManifestFile: (...args) => getDefaultCliApp().registerAddonManifestFile(...args),
-  unregisterAddonManifest: (...args) => getDefaultCliApp().unregisterAddonManifest(...args),
-  getHelpText: (...args) => getDefaultCliApp().getHelpText(...args),
-  runCli: (...args) => getDefaultCliApp().runCli(...args),
-};
+  loadHostProfileFromFile,
+  resolveContext,
+  buildStatusReport,
+  buildDoctorReport,
+  validateAddonManifestFile,
+  registerAddonManifestFile,
+  unregisterAddonManifest,
+  getHelpText,
+  runCli,
+});
+
+module.exports = Object.freeze(publicExports);

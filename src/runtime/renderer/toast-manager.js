@@ -10,7 +10,29 @@
  */
 
 const { buildOverlayChrome } = require('./ui-schema-renderer');
-const { hardenReturnedPromise } = require('./promise-safe');
+const { _Promise, hardenReturnedPromise } = require('./promise-safe');
+const { DIALOG_MODES, UI_BUTTON_VARIANTS, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
+const {
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapForEach,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _ArrayIsArray,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _String,
+  _StringTrim,
+  _NumberIsFinite,
+  freezeNullDict,
+  pushSafeOwn,
+  captureSafeTimers,
+  _Number,
+} = require('./primordials');
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -175,13 +197,33 @@ const TOAST_CSS = `
 }
 `;
 
-const VARIANT_LABELS = Object.freeze({
-  info: Object.freeze({ ko: '안내', en: 'Info' }),
-  success: Object.freeze({ ko: '완료', en: 'Success' }),
-  warning: Object.freeze({ ko: '주의', en: 'Warning' }),
-  error: Object.freeze({ ko: '오류', en: 'Error' }),
+const VARIANT_LABELS = freezeNullDict({
+  info: freezeNullDict({ ko: '안내', en: 'Info' }),
+  success: freezeNullDict({ ko: '완료', en: 'Success' }),
+  warning: freezeNullDict({ ko: '주의', en: 'Warning' }),
+  error: freezeNullDict({ ko: '오류', en: 'Error' }),
 });
 
+const DIALOG_STRINGS = freezeNullDict({
+  notificationsLabel: freezeNullDict({ ko: '애드온 알림', en: 'Addon Notifications' }),
+  close: freezeNullDict({ ko: '닫기', en: 'Close' }),
+  confirmTitle: freezeNullDict({ ko: '확인', en: 'Confirm' }),
+  promptTitle: freezeNullDict({ ko: '입력 필요', en: 'Input Required' }),
+  cancel: freezeNullDict({ ko: '취소', en: 'Cancel' }),
+  ok: freezeNullDict({ ko: '확인', en: 'OK' }),
+});
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Creates and returns a configured toast and dialog manager instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createToastAndDialogManager(
   doc,
   win,
@@ -189,10 +231,24 @@ function createToastAndDialogManager(
 ) {
   let toastHostEl = null;
   let toastShadowRoot = null;
+  let toastStyleEl = null;
   let toastListEl = null;
-  const toastsByPlugin = new Map(); // pluginId -> Set<{ dismiss }>
-  const dialogsByPlugin = new Map(); // pluginId -> Set<{ close }>
+  let unsubToastTheme = null;
+  const toastsByPlugin = new _Map(); // pluginId -> Set<{ dismiss }>
+  const dialogsByPlugin = new _Map(); // pluginId -> Set<{ close }>
+  const timers = captureSafeTimers(win);
+  const scheduleTimer = (fn, ms) => (timers.setTimeout ? timers.setTimeout(fn, ms) : null);
+  const cancelTimer = (id) => {
+    if (timers.clearTimeout) timers.clearTimeout(id);
+  };
   let seq = 0;
+
+  function localize(dict) {
+    if (themeAndI18n && typeof themeAndI18n.t === 'function') {
+      return themeAndI18n.t(dict.en, dict);
+    }
+    return dict.en;
+  }
 
   function applyNoTranslate(el) {
     if (!el || typeof el.setAttribute !== 'function') return;
@@ -204,21 +260,40 @@ function createToastAndDialogManager(
     }
   }
 
+  function updateToastThemeCss(mode) {
+    if (!toastStyleEl) return;
+    const effectiveMode = mode || (themeAndI18n ? themeAndI18n.getSnapshot().mode : THEME_MODES.DARK);
+    const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(effectiveMode) : '';
+    toastStyleEl.textContent = `${tokenCss}\n${TOAST_CSS}`;
+  }
+
+  function ensureToastThemeSubscription() {
+    if (unsubToastTheme || !themeAndI18n || typeof themeAndI18n.createThemeHandle !== 'function') return;
+    try {
+      const th = themeAndI18n.createThemeHandle();
+      if (th && typeof th.onDidChange === 'function') {
+        unsubToastTheme = th.onDidChange((snap) => {
+          updateToastThemeCss(snap && snap.mode ? snap.mode : null);
+        });
+      }
+    } catch (_e) {}
+  }
+
   function ensureToastContainer() {
     if (toastListEl && toastHostEl && toastHostEl.isConnected !== false) return toastListEl;
     toastHostEl = doc.createElement('div');
     toastHostEl.setAttribute('data-addon-host-toast-root', '1');
     applyNoTranslate(toastHostEl);
     if (typeof toastHostEl.attachShadow === 'function') {
-      toastShadowRoot = toastHostEl.attachShadow({ mode: 'open' });
-      const styleEl = doc.createElement('style');
-      const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
-      styleEl.textContent = `${tokenCss}\n${TOAST_CSS}`;
-      toastShadowRoot.appendChild(styleEl);
+      toastShadowRoot = toastHostEl.attachShadow({ mode: SHADOW_MODES.OPEN });
+      toastStyleEl = doc.createElement('style');
+      updateToastThemeCss();
+      ensureToastThemeSubscription();
+      toastShadowRoot.appendChild(toastStyleEl);
       toastListEl = doc.createElement('div');
       toastListEl.className = 'ag-toast-host';
       toastListEl.setAttribute('role', 'region');
-      toastListEl.setAttribute('aria-label', 'Addon Notifications');
+      toastListEl.setAttribute('aria-label', localize(DIALOG_STRINGS.notificationsLabel));
       toastShadowRoot.appendChild(toastListEl);
     } else {
       toastListEl = toastHostEl;
@@ -234,7 +309,7 @@ function createToastAndDialogManager(
     const spec = typeof opts === 'string' ? { message: opts } : opts || {};
     const list = ensureToastContainer();
     const id = `toast-${++seq}`;
-    const variant = ['info', 'success', 'warning', 'error'].includes(spec.variant) ? spec.variant : 'info';
+    const variant = typeof spec.variant === 'string' && _ObjectHasOwn(VARIANT_LABELS, spec.variant) ? spec.variant : 'info';
 
     const card = doc.createElement('div');
     card.className = 'ag-toast';
@@ -245,7 +320,7 @@ function createToastAndDialogManager(
     card.setAttribute('data-toast-id', id);
 
     const resolveDefaultToastTitle = (v) => {
-      const dict = VARIANT_LABELS[v] || VARIANT_LABELS.info;
+      const dict = _ObjectHasOwn(VARIANT_LABELS, v) ? VARIANT_LABELS[v] : VARIANT_LABELS.info;
       if (themeAndI18n && typeof themeAndI18n.t === 'function') {
         return themeAndI18n.t(dict.en, dict);
       }
@@ -262,7 +337,7 @@ function createToastAndDialogManager(
     dotEl.setAttribute('aria-hidden', 'true');
     const titleEl = doc.createElement('span');
     titleEl.className = 'ag-toast-title';
-    titleEl.textContent = String(spec.title || resolveDefaultToastTitle(variant));
+    titleEl.textContent = _String(spec.title || resolveDefaultToastTitle(variant));
     headLeft.appendChild(dotEl);
     headLeft.appendChild(titleEl);
 
@@ -272,14 +347,14 @@ function createToastAndDialogManager(
       if (dismissed) return;
       dismissed = true;
       if (timer) {
-        clearTimeout(timer);
+        cancelTimer(timer);
         timer = null;
       }
       if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
         card.parentNode.removeChild(card);
       }
-      const set = toastsByPlugin.get(pluginMeta.pluginId);
-      if (set) set.delete(handle);
+      const set = _MapGet(toastsByPlugin, pluginMeta.pluginId);
+      if (set) _SetDelete(set, handle);
     };
 
     const headRight = doc.createElement('div');
@@ -287,11 +362,11 @@ function createToastAndDialogManager(
     const badgeEl = doc.createElement('span');
     badgeEl.className = 'ag-toast-badge';
     badgeEl.setAttribute('data-addon-host-attribution', '1');
-    badgeEl.textContent = `Addon: ${String(pluginMeta.displayName || pluginMeta.pluginId)}`;
+    badgeEl.textContent = `Addon: ${_String(pluginMeta.displayName || pluginMeta.pluginId)}`;
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ag-toast-close';
-    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.setAttribute('aria-label', localize(DIALOG_STRINGS.close));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
@@ -306,7 +381,7 @@ function createToastAndDialogManager(
 
     const msgEl = doc.createElement('div');
     msgEl.className = 'ag-toast-msg';
-    msgEl.textContent = String(spec.message || '');
+    msgEl.textContent = _String(spec.message || '');
     card.appendChild(msgEl);
 
     if (spec.action && typeof spec.action.label === 'string' && typeof spec.action.onClick === 'function') {
@@ -329,29 +404,33 @@ function createToastAndDialogManager(
 
     list.appendChild(card);
 
-    const durationMs = Number.isFinite(Number(spec.durationMs)) ? Number(spec.durationMs) : 4000;
+    const durationMs = _NumberIsFinite(_Number(spec.durationMs)) ? _Number(spec.durationMs) : 4000;
     if (durationMs > 0) {
-      timer = setTimeout(dismiss, durationMs);
+      timer = scheduleTimer(dismiss, durationMs);
     }
 
-    const handle = Object.freeze({ id, dismiss });
-    let set = toastsByPlugin.get(pluginMeta.pluginId);
+    const handle = _ObjectFreeze({ id, dismiss });
+    let set = _MapGet(toastsByPlugin, pluginMeta.pluginId);
     if (!set) {
-      set = new Set();
-      toastsByPlugin.set(pluginMeta.pluginId, set);
+      set = new _Set();
+      _MapSet(toastsByPlugin, pluginMeta.pluginId, set);
     }
-    set.add(handle);
+    _SetAdd(set, handle);
     return handle;
   }
 
   function openSimpleDialog(pluginMeta, mode, opts = {}) {
-    return new Promise((resolve) => {
+    return new _Promise((resolve) => {
       const prevFocus = doc.activeElement || null;
+      const defaultTitle =
+        mode === DIALOG_MODES.PROMPT ? localize(DIALOG_STRINGS.promptTitle) : localize(DIALOG_STRINGS.confirmTitle);
+      const resolvedTitle = _String(opts.title || defaultTitle);
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
       dlg.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
       dlg.setAttribute('role', 'dialog');
       dlg.setAttribute('aria-modal', 'true');
+      dlg.setAttribute('aria-label', resolvedTitle);
       applyNoTranslate(dlg);
       if (dlg.style) {
         dlg.style.position = 'fixed';
@@ -366,10 +445,11 @@ function createToastAndDialogManager(
 
       const wrap = doc.createElement('div');
       dlg.appendChild(wrap);
-      const sr = typeof wrap.attachShadow === 'function' ? wrap.attachShadow({ mode: 'open' }) : wrap;
+      const sr = typeof wrap.attachShadow === 'function' ? wrap.attachShadow({ mode: SHADOW_MODES.OPEN }) : wrap;
       const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
 
       let settled = false;
+      let unsubDialogTheme = null;
       seq += 1;
       const claimId = `v3:dialog:${pluginMeta.pluginId}:${seq}`;
       const notifyPortalClaim = (active) => {
@@ -382,9 +462,15 @@ function createToastAndDialogManager(
       const finish = (value) => {
         if (settled) return;
         settled = true;
+        if (typeof unsubDialogTheme === 'function') {
+          try {
+            unsubDialogTheme();
+          } catch (_e) {}
+          unsubDialogTheme = null;
+        }
         notifyPortalClaim(false);
-        const set = dialogsByPlugin.get(pluginMeta.pluginId);
-        if (set) set.delete(tracker);
+        const set = _MapGet(dialogsByPlugin, pluginMeta.pluginId);
+        if (set) _SetDelete(set, tracker);
         try {
           if (typeof dlg.close === 'function' && dlg.open) dlg.close();
         } catch (_e) {}
@@ -399,24 +485,45 @@ function createToastAndDialogManager(
         resolve(value);
       };
 
-      const { body } = buildOverlayChrome(doc, sr, {
-        title: String(opts.title || (mode === 'prompt' ? 'Input Required' : 'Confirm')),
+      const chrome = buildOverlayChrome(doc, sr, {
+        title: resolvedTitle,
         displayName: pluginMeta.displayName || pluginMeta.pluginId,
         tokenCss,
         closable: true,
-        onClose: () => finish(mode === 'prompt' ? null : false),
+        closeLabel: localize(DIALOG_STRINGS.close),
+        onClose: () => finish(mode === DIALOG_MODES.PROMPT ? null : false),
       });
+      const { body } = chrome;
+
+      if (chrome && chrome.styleEl && themeAndI18n && typeof themeAndI18n.createThemeHandle === 'function') {
+        try {
+          const th = themeAndI18n.createThemeHandle();
+          if (th && typeof th.onDidChange === 'function') {
+            unsubDialogTheme = th.onDidChange((snap) => {
+              if (settled || !chrome.styleEl) return;
+              const nextTokenCss = themeAndI18n.buildTokenCss(snap && snap.mode ? snap.mode : themeAndI18n.getSnapshot().mode);
+              if (typeof chrome.updateTokenCss === 'function') {
+                chrome.updateTokenCss(nextTokenCss);
+              }
+            });
+          }
+        } catch (_e) {}
+      }
 
       if (opts.message) {
         const msg = doc.createElement('p');
         msg.className = 'ag-text';
-        msg.textContent = String(opts.message);
+        msg.textContent = _String(opts.message);
         body.appendChild(msg);
       }
 
-      if (mode === 'confirm' && opts.details !== undefined && opts.details !== null) {
-        const detailItems = Array.isArray(opts.details) ? opts.details : [String(opts.details)];
-        const filtered = detailItems.map((d) => String(d || '').trim()).filter(Boolean);
+      if (mode === DIALOG_MODES.CONFIRM && opts.details !== undefined && opts.details !== null) {
+        const detailItems = _ArrayIsArray(opts.details) ? opts.details : [_String(opts.details)];
+        const filtered = [];
+        for (let i = 0; i < detailItems.length; i += 1) {
+          const item = _StringTrim(_String(detailItems[i] || ''));
+          if (item) pushSafeOwn(filtered, item);
+        }
         if (filtered.length > 0) {
           const list = doc.createElement('ul');
           list.className = 'ag-dialog-details';
@@ -429,7 +536,7 @@ function createToastAndDialogManager(
         }
       }
 
-      if (mode === 'confirm' && typeof opts.codeBlock === 'string' && opts.codeBlock) {
+      if (mode === DIALOG_MODES.CONFIRM && typeof opts.codeBlock === 'string' && opts.codeBlock) {
         const pre = doc.createElement('pre');
         pre.className = 'ag-dialog-code';
         const code = doc.createElement('code');
@@ -439,12 +546,13 @@ function createToastAndDialogManager(
       }
 
       let inputEl = null;
-      if (mode === 'prompt') {
+      if (mode === DIALOG_MODES.PROMPT) {
         inputEl = doc.createElement('input');
         inputEl.type = opts.inputType === 'password' ? 'password' : 'text';
         inputEl.className = 'ag-input';
-        inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? String(opts.defaultValue) : '';
-        if (opts.placeholder) inputEl.setAttribute('placeholder', String(opts.placeholder));
+        inputEl.setAttribute('aria-label', resolvedTitle);
+        inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? _String(opts.defaultValue) : '';
+        if (opts.placeholder) inputEl.setAttribute('placeholder', _String(opts.placeholder));
         inputEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
           if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
@@ -461,27 +569,28 @@ function createToastAndDialogManager(
       cancelBtn.type = 'button';
       cancelBtn.className = 'ag-btn';
       cancelBtn.setAttribute('data-ag-dialog-cancel', '1');
-      cancelBtn.textContent = String(opts.cancelLabel || 'Cancel');
+      cancelBtn.textContent = _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
       cancelBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
-        finish(mode === 'prompt' ? null : false);
+        finish(mode === DIALOG_MODES.PROMPT ? null : false);
       });
 
       const confirmBtn = doc.createElement('button');
       confirmBtn.type = 'button';
       confirmBtn.className = 'ag-btn';
       confirmBtn.setAttribute('data-ag-dialog-confirm', '1');
-      const confirmVariant =
-        opts.destructive || opts.variant === 'danger'
-          ? 'danger'
-          : opts.variant === 'warning'
-            ? 'warning'
-            : 'primary';
+      let confirmVariant = UI_BUTTON_VARIANTS.PRIMARY;
+      if (opts.destructive || opts.variant === UI_BUTTON_VARIANTS.DANGER) {
+        confirmVariant = UI_BUTTON_VARIANTS.DANGER;
+      } else if (opts.variant === UI_BUTTON_VARIANTS.WARNING) {
+        confirmVariant = UI_BUTTON_VARIANTS.WARNING;
+      }
       confirmBtn.setAttribute('data-variant', confirmVariant);
-      confirmBtn.textContent = String(opts.confirmLabel || 'OK');
+      confirmBtn.textContent = _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
-        finish(mode === 'prompt' ? (inputEl ? inputEl.value : '') : true);
+        const promptValue = inputEl ? inputEl.value : '';
+        finish(mode === DIALOG_MODES.PROMPT ? promptValue : true);
       });
 
       btnRow.appendChild(cancelBtn);
@@ -491,17 +600,32 @@ function createToastAndDialogManager(
       if (typeof dlg.addEventListener === 'function') {
         dlg.addEventListener('cancel', (ev) => {
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-          finish(mode === 'prompt' ? null : false);
+          finish(mode === DIALOG_MODES.PROMPT ? null : false);
+        });
+        dlg.addEventListener('keydown', (ev) => {
+          if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+          const focusables = sr.querySelectorAll(FOCUSABLE_SELECTOR);
+          if (!focusables || focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = sr.activeElement || doc.activeElement;
+          if (ev.shiftKey && active === first) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof last.focus === 'function') last.focus();
+          } else if (!ev.shiftKey && active === last) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof first.focus === 'function') first.focus();
+          }
         });
       }
 
-      const tracker = { close: () => finish(mode === 'prompt' ? null : false) };
-      let set = dialogsByPlugin.get(pluginMeta.pluginId);
+      const tracker = { close: () => finish(mode === DIALOG_MODES.PROMPT ? null : false) };
+      let set = _MapGet(dialogsByPlugin, pluginMeta.pluginId);
       if (!set) {
-        set = new Set();
-        dialogsByPlugin.set(pluginMeta.pluginId, set);
+        set = new _Set();
+        _MapSet(dialogsByPlugin, pluginMeta.pluginId, set);
       }
-      set.add(tracker);
+      _SetAdd(set, tracker);
 
       const parent = doc.body || doc.documentElement;
       if (parent && typeof parent.appendChild === 'function') {
@@ -513,40 +637,79 @@ function createToastAndDialogManager(
           dlg.showModal();
         } catch (_e) {}
       }
-      if (inputEl && typeof inputEl.focus === 'function') {
+      const focusTarget =
+        inputEl || (opts.destructive === true || opts.variant === UI_BUTTON_VARIANTS.DANGER ? cancelBtn : confirmBtn);
+      if (focusTarget && typeof focusTarget.focus === 'function') {
         try {
-          inputEl.focus();
+          focusTarget.focus();
         } catch (_e) {}
       }
     });
   }
 
   function confirm(pluginMeta, opts) {
-    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'confirm', typeof opts === 'string' ? { message: opts } : opts || {}));
+    return hardenReturnedPromise(
+      openSimpleDialog(pluginMeta, DIALOG_MODES.CONFIRM, typeof opts === 'string' ? { message: opts } : opts || {})
+    );
   }
 
   function prompt(pluginMeta, opts) {
-    return hardenReturnedPromise(openSimpleDialog(pluginMeta, 'prompt', typeof opts === 'string' ? { message: opts } : opts || {}));
+    return hardenReturnedPromise(
+      openSimpleDialog(pluginMeta, DIALOG_MODES.PROMPT, typeof opts === 'string' ? { message: opts } : opts || {})
+    );
   }
 
   function disposePlugin(pluginId) {
-    const tSet = toastsByPlugin.get(pluginId);
+    const tSet = _MapGet(toastsByPlugin, pluginId);
     if (tSet) {
-      Array.from(tSet).forEach((h) => h.dismiss());
-      toastsByPlugin.delete(pluginId);
+      const toasts = [];
+      _SetForEach(tSet, (h) => { pushSafeOwn(toasts, h); });
+      for (let i = 0; i < toasts.length; i += 1) toasts[i].dismiss();
+      _MapDelete(toastsByPlugin, pluginId);
     }
-    const dSet = dialogsByPlugin.get(pluginId);
+    const dSet = _MapGet(dialogsByPlugin, pluginId);
     if (dSet) {
-      Array.from(dSet).forEach((d) => d.close());
-      dialogsByPlugin.delete(pluginId);
+      const dialogs = [];
+      _SetForEach(dSet, (d) => { pushSafeOwn(dialogs, d); });
+      for (let i = 0; i < dialogs.length; i += 1) dialogs[i].close();
+      _MapDelete(dialogsByPlugin, pluginId);
     }
   }
 
-  return Object.freeze({
+  function dispose() {
+    const toastPluginIds = [];
+    _MapForEach(toastsByPlugin, (_v, pluginId) => { pushSafeOwn(toastPluginIds, pluginId); });
+    for (let i = 0; i < toastPluginIds.length; i += 1) {
+      disposePlugin(toastPluginIds[i]);
+    }
+    const dialogPluginIds = [];
+    _MapForEach(dialogsByPlugin, (_v, pluginId) => { pushSafeOwn(dialogPluginIds, pluginId); });
+    for (let i = 0; i < dialogPluginIds.length; i += 1) {
+      disposePlugin(dialogPluginIds[i]);
+    }
+    if (typeof unsubToastTheme === 'function') {
+      try {
+        unsubToastTheme();
+      } catch (_e) {}
+      unsubToastTheme = null;
+    }
+    if (toastHostEl && toastHostEl.parentNode) {
+      try {
+        toastHostEl.parentNode.removeChild(toastHostEl);
+      } catch (_e) {}
+    }
+    toastHostEl = null;
+    toastShadowRoot = null;
+    toastStyleEl = null;
+    toastListEl = null;
+  }
+
+  return _ObjectFreeze({
     showToast,
     confirm,
     prompt,
     disposePlugin,
+    dispose,
   });
 }
 

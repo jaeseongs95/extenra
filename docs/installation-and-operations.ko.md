@@ -1,6 +1,6 @@
 # 설치 및 운영 가이드
 
-[English](installation-and-operations.md) · [문서 목차](guide.ko.md)
+[English](installation-and-operations.md) | **한국어** · [문서 목차](guide.ko.md)
 
 이 가이드는 Extenra 데스크톱 및 원격 웹 호스트의 설치, 업그레이드, 앱 자동 업데이트 후 복구, SHA-256 신뢰 승인 관리, Remote Host Bridge 페어링 및 롤백 절차를 안내합니다.
 

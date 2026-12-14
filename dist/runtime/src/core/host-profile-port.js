@@ -8,7 +8,15 @@
  * fields and resolved path checks.
  */
 
+const { PLACEMENT_SIDES } = require('./domain-enums');
+
 const CORE_PROFILE_STRING_FIELDS = Object.freeze(['id']);
+const SAFE_INSET_EDGES = Object.freeze([
+  PLACEMENT_SIDES.TOP,
+  PLACEMENT_SIDES.RIGHT,
+  PLACEMENT_SIDES.BOTTOM,
+  PLACEMENT_SIDES.LEFT,
+]);
 
 /**
  * @typedef {object} HostProfileValidationResult
@@ -84,7 +92,7 @@ function validateHostProfile(profile) {
         if (!spec.safeInsets || typeof spec.safeInsets !== 'object' || Array.isArray(spec.safeInsets)) {
           return { ok: false, reason: `INVALID_HOST_PROFILE_UI_SURFACE_INSETS:${surfaceId}` };
         }
-        for (const edge of ['top', 'right', 'bottom', 'left']) {
+        for (const edge of SAFE_INSET_EDGES) {
           const val = spec.safeInsets[edge];
           if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val) || val < 0)) {
             return { ok: false, reason: `INVALID_HOST_PROFILE_UI_SURFACE_INSETS:${surfaceId}:${edge}` };

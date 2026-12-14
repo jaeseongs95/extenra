@@ -1,39 +1,51 @@
 'use strict';
 
+const {
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapForEach,
+  _ObjectFreeze,
+  _Error,
+  _String,
+  pushSafeOwn,
+} = require('./primordials');
+
 /**
  * Fail-Open Settings Tab Coordinator with per-plugin cleanup.
  */
 
 function createSettingsTabCoordinator() {
-  const tabsByPlugin = new Map(); // pluginId -> Map<tabId, { tabId, label, onSelect }>
+  const tabsByPlugin = new _Map(); // pluginId -> Map<tabId, { tabId, label, onSelect }>
 
   function registerSettingsTab(pluginId, tabId, { label, onSelect } = {}) {
-    if (!tabId || typeof tabId !== 'string') throw new Error('ERR_INVALID_TAB_ID');
-    let map = tabsByPlugin.get(pluginId);
+    if (!tabId || typeof tabId !== 'string') throw new _Error('ERR_INVALID_TAB_ID');
+    let map = _MapGet(tabsByPlugin, pluginId);
     if (!map) {
-      map = new Map();
-      tabsByPlugin.set(pluginId, map);
+      map = new _Map();
+      _MapSet(tabsByPlugin, pluginId, map);
     }
-    map.set(tabId, { tabId, label: String(label || tabId), onSelect: typeof onSelect === 'function' ? onSelect : null });
-    return {
+    _MapSet(map, tabId, { tabId, label: _String(label || tabId), onSelect: typeof onSelect === 'function' ? onSelect : null });
+    return _ObjectFreeze({
       unregister() {
-        map.delete(tabId);
+        _MapDelete(map, tabId);
       },
-    };
+    });
   }
 
   function listTabs() {
     const out = [];
-    for (const [pluginId, map] of tabsByPlugin.entries()) {
-      for (const tab of map.values()) {
-        out.push({
+    _MapForEach(tabsByPlugin, (map, pluginId) => {
+      _MapForEach(map, (tab) => {
+        pushSafeOwn(out, {
           pluginId,
           tabId: tab.tabId,
           label: tab.label,
           selectable: typeof tab.onSelect === 'function',
         });
-      }
-    }
+      });
+    });
     return out;
   }
 
@@ -41,8 +53,8 @@ function createSettingsTabCoordinator() {
     if (typeof pluginId !== 'string' || !pluginId || typeof tabId !== 'string' || !tabId) {
       return { ok: false, reason: 'ERR_SETTINGS_TAB_NOT_FOUND' };
     }
-    const map = tabsByPlugin.get(pluginId);
-    const tab = map ? map.get(tabId) : null;
+    const map = _MapGet(tabsByPlugin, pluginId);
+    const tab = map ? _MapGet(map, tabId) : null;
     if (!tab) {
       return { ok: false, reason: 'ERR_SETTINGS_TAB_NOT_FOUND' };
     }
@@ -56,16 +68,16 @@ function createSettingsTabCoordinator() {
       return {
         ok: false,
         reason: 'ERR_SETTINGS_TAB_SELECT_FAILED',
-        error: err && err.message ? err.message : String(err),
+        error: err && err.message ? err.message : _String(err),
       };
     }
   }
 
   function disposePluginTabs(pluginId) {
-    tabsByPlugin.delete(pluginId);
+    _MapDelete(tabsByPlugin, pluginId);
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     registerSettingsTab,
     listTabs,
     selectTab,

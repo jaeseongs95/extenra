@@ -1,4 +1,5 @@
 'use strict';
+const { DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 /**
  * Main-Process Layer-1 Fail-Open Update Survival Hook (Axis 3B — Option 3B-1).
@@ -26,7 +27,10 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
+  sanitizeChildSpawnEnv,
+  isFilesystemCaseInsensitiveAtPath,
 } = require('./fs-safety');
 
 const WRAPPED_FN_SYMBOL = Symbol.for('addonHost.updateSurvival.wrappedFn.v1');
@@ -41,9 +45,9 @@ function safeRealpath(p) {
   }
 }
 
-function normalizePathForCompare(p, platform) {
+function normalizePathForCompare(p, caseInsensitive = false) {
   const res = path.resolve(p);
-  return platform === 'win32' ? res.toLowerCase() : res;
+  return caseInsensitive ? res.toLowerCase() : res;
 }
 
 function isRelInside(rel) {
@@ -53,23 +57,36 @@ function isRelInside(rel) {
   );
 }
 
-function isInsideDir(candidate, baseDir, platform) {
+function isInsideDir(candidate, baseDir) {
   if (!candidate || !baseDir) return false;
-  const c1 = normalizePathForCompare(candidate, platform);
-  const b1 = normalizePathForCompare(baseDir, platform);
+  const caseInsensitive = isFilesystemCaseInsensitiveAtPath(baseDir);
+  const c1 = normalizePathForCompare(candidate, caseInsensitive);
+  const b1 = normalizePathForCompare(baseDir, caseInsensitive);
   if (isRelInside(path.relative(b1, c1))) return true;
-  const c2 = normalizePathForCompare(safeRealpath(candidate), platform);
-  const b2 = normalizePathForCompare(safeRealpath(baseDir), platform);
+  const c2 = normalizePathForCompare(safeRealpath(candidate), caseInsensitive);
+  const b2 = normalizePathForCompare(safeRealpath(baseDir), caseInsensitive);
   return isRelInside(path.relative(b2, c2));
 }
 
-function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, platform, electronExecPath = null }) {
+function resolveCandidateNodeBinaryNames() {
+  const hasExePathext =
+    typeof process.env.PATHEXT === 'string' && process.env.PATHEXT.toLowerCase().includes('.exe');
+  return hasExePathext ? ['node.exe', 'node'] : ['node', 'node.exe'];
+}
+
+/**
+ * Checks whether valid external node binary.
+ *
+ * @param {string} nodePath
+ * @param {{ appExecutablePath?: unknown, asarPath?: unknown, electronExecPath?: unknown | null }} options
+ * @returns {boolean}
+ */
+function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, electronExecPath = null } = {}) {
   if (typeof nodePath !== 'string' || !nodePath.trim() || isUnsafePlatformPath(nodePath) || !path.isAbsolute(nodePath)) {
     return false;
   }
   const base = path.basename(nodePath);
-  const expected = platform === 'win32' ? 'node.exe' : 'node';
-  if ((platform === 'win32' ? base.toLowerCase() : base) !== expected) {
+  if (base !== 'node' && base.toLowerCase() !== 'node.exe') {
     return false;
   }
   try {
@@ -89,21 +106,23 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, plat
     const parent = path.dirname(resDir);
     if (parent && parent !== resDir) forbidden.push(parent);
   }
-  const runtimeExec =
-    typeof electronExecPath === 'string' && electronExecPath.trim()
-      ? electronExecPath.trim()
-      : typeof process !== 'undefined' &&
-          process.versions &&
-          process.versions.electron &&
-          typeof process.execPath === 'string' &&
-          process.execPath.trim()
-        ? process.execPath.trim()
-        : null;
+  let runtimeExec = null;
+  if (typeof electronExecPath === 'string' && electronExecPath.trim()) {
+    runtimeExec = electronExecPath.trim();
+  } else if (
+    typeof process !== 'undefined' &&
+    process.versions &&
+    process.versions.electron &&
+    typeof process.execPath === 'string' &&
+    process.execPath.trim()
+  ) {
+    runtimeExec = process.execPath.trim();
+  }
   if (runtimeExec) {
     forbidden.push(path.dirname(path.resolve(runtimeExec)));
   }
   for (let i = 0; i < forbidden.length; i += 1) {
-    if (isInsideDir(nodePath, forbidden[i], platform)) return false;
+    if (isInsideDir(nodePath, forbidden[i])) return false;
   }
   return true;
 }
@@ -115,10 +134,9 @@ function readHostCliMeta(hostDataDir) {
     const dirStat = lstatSafeNoFollow(hostDataDir);
     if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
     const metaPath = path.join(hostDataDir, HOST_CLI_META_FILENAME);
-    if (isUnsafePlatformPath(metaPath) || hasUnsafeAncestorDirectory(metaPath)) return null;
-    const lstat = lstatSafeNoFollow(metaPath);
-    if (!lstat || lstat.isSymbolicLink() || !lstat.isFile()) return null;
-    const parsed = parseSafeJson(fs.readFileSync(metaPath, 'utf8'));
+    const readRes = readFileBoundedNoFollowSync(metaPath, { maxBytes: 256 * 1024, encoding: 'utf8' });
+    if (!readRes.ok || typeof readRes.text !== 'string') return null;
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     return parsed;
   } catch (_err) {
@@ -166,6 +184,15 @@ function unlinkRegularFileSafe(filePath) {
   } catch (_rmErr) {}
 }
 
+/**
+ * Waits until for ack file sync.
+ *
+ * @param {string} ackFilePath
+ * @param {number} timeoutMs
+ * @param {Function} [sleepFn]
+ * @param {(() => boolean) | null} [isAbortedFn]
+ * @returns {boolean}
+ */
 function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, isAbortedFn = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
@@ -173,11 +200,9 @@ function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, 
       return false;
     }
     try {
-      if (isSafeRegularFile(ackFilePath)) {
-        const content = fs.readFileSync(ackFilePath, 'utf8');
-        if (typeof content === 'string' && content.startsWith('READY:')) {
-          return true;
-        }
+      const ackRead = readFileBoundedNoFollowSync(ackFilePath, { maxBytes: 16 * 1024, encoding: 'utf8' });
+      if (ackRead.ok && typeof ackRead.text === 'string' && ackRead.text.startsWith('READY:')) {
+        return true;
       }
     } catch (_err) {}
     const remaining = deadline - Date.now();
@@ -187,17 +212,24 @@ function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, 
   return false;
 }
 
-function matchesUpdaterCacheKey(cacheKey, updaterModule, platform) {
+function matchesUpdaterCacheKey(cacheKey, updaterModule) {
   if (typeof cacheKey !== 'string' || !cacheKey || typeof updaterModule !== 'string' || !updaterModule) {
     return false;
   }
-  const normKey = (platform === 'win32' ? cacheKey.toLowerCase() : cacheKey).replace(/\\/g, '/');
-  const normMod = (platform === 'win32' ? updaterModule.toLowerCase() : updaterModule).replace(/\\/g, '/');
+  const caseInsensitive = isFilesystemCaseInsensitiveAtPath(cacheKey);
+  const normKey = (caseInsensitive ? cacheKey.toLowerCase() : cacheKey).replace(/\\/g, '/');
+  const normMod = (caseInsensitive ? updaterModule.toLowerCase() : updaterModule).replace(/\\/g, '/');
   if (normKey === normMod) return true;
   const marker = `/node_modules/${normMod}`;
   return normKey.includes(`${marker}/`) || normKey.endsWith(marker) || normKey.endsWith(`${marker}.js`);
 }
 
+/**
+ * Creates and returns a configured update survival hook instance.
+ *
+ * @param {{ updateSurvival?: unknown | null, hostDataDir?: unknown | null, platform?: unknown, moduleApi?: unknown, spawnFn?: unknown, sleepSyncFn?: unknown, recordDiag?: unknown }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createUpdateSurvivalHook({
   updateSurvival = null,
   hostDataDir = null,
@@ -211,7 +243,7 @@ function createUpdateSurvivalHook({
   try {
     config = assertValidUpdateSurvivalConfig(updateSurvival);
   } catch (err) {
-    recordDiag('warn', 'UPDATE_SURVIVAL_CONFIG_REJECTED', err && err.message ? err.message : String(err));
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_CONFIG_REJECTED', err && err.message ? err.message : String(err));
     config = null;
   }
 
@@ -246,7 +278,9 @@ function createUpdateSurvivalHook({
     const asarPath = typeof meta.asarPath === 'string' ? meta.asarPath : null;
     const candidates = [];
     if (hostDataDir) {
-      candidates.push(path.join(hostDataDir, 'bin', platform === 'win32' ? 'node.exe' : 'node'));
+      for (const binName of resolveCandidateNodeBinaryNames()) {
+        candidates.push(path.join(hostDataDir, 'bin', binName));
+      }
     }
     if (typeof meta.nodeExecPath === 'string' && meta.nodeExecPath.trim()) {
       candidates.push(meta.nodeExecPath.trim());
@@ -254,7 +288,7 @@ function createUpdateSurvivalHook({
 
     let externalNode = null;
     for (let i = 0; i < candidates.length; i += 1) {
-      if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath, platform })) {
+      if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath })) {
         const resolved = safeRealpath(candidates[i]);
         if (!isUnsafePlatformPath(resolved)) {
           externalNode = resolved;
@@ -278,7 +312,7 @@ function createUpdateSurvivalHook({
     const resolved = resolveHandoffMeta();
     if (!resolved.ok) {
       lastHandoff = { ok: false, failOpen: true, reason: resolved.reason };
-      recordDiag('warn', 'UPDATE_SURVIVAL_FAIL_OPEN', resolved.reason);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_FAIL_OPEN', resolved.reason);
       return false;
     }
 
@@ -311,6 +345,7 @@ function createUpdateSurvivalHook({
         stdio: 'ignore',
         shell: false,
         windowsHide: true,
+        env: sanitizeChildSpawnEnv(process.env),
       });
       let spawnErr = null;
       if (child && typeof child.on === 'function') {
@@ -328,7 +363,7 @@ function createUpdateSurvivalHook({
         unlinkRegularFileSafe(ackFilePath);
         const reason = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
         lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
-        recordDiag('warn', 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
         return false;
       }
 
@@ -342,7 +377,7 @@ function createUpdateSurvivalHook({
         } catch (_killErr) {}
         unlinkRegularFileSafe(ackFilePath);
         lastHandoff = { ok: false, failOpen: true, reason: 'ERR_RECONCILE_ACK_TIMEOUT' };
-        recordDiag('warn', 'UPDATE_SURVIVAL_ACK_TIMEOUT_FAIL_OPEN', `timeoutMs=${config.ackTimeoutMs}`);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_ACK_TIMEOUT_FAIL_OPEN', `timeoutMs=${config.ackTimeoutMs}`);
         return false;
       }
 
@@ -354,13 +389,13 @@ function createUpdateSurvivalHook({
         reason: 'ACK_RECEIVED',
         helperPid: child && child.pid ? child.pid : null,
       };
-      recordDiag('info', 'UPDATE_SURVIVAL_HANDOFF_ARMED', `helperPid=${lastHandoff.helperPid || 'unknown'}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'UPDATE_SURVIVAL_HANDOFF_ARMED', `helperPid=${lastHandoff.helperPid || 'unknown'}`);
       return true;
     } catch (err) {
       unlinkRegularFileSafe(ackFilePath);
       const reason = err && err.message ? err.message : String(err);
       lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
-      recordDiag('warn', 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
       return false;
     }
   }
@@ -375,8 +410,8 @@ function createUpdateSurvivalHook({
       return;
     }
 
-    const wrapped = function updateSurvivalWrappedMethod(isSilent, isForceRunAfter) {
-      const args = Array.prototype.slice.call(arguments);
+    const wrapped = function updateSurvivalWrappedMethod(...args) {
+      const isForceRunAfter = args[1];
       // Only intercept when upstream intends immediate force-run-after relaunch.
       if (isForceRunAfter === true) {
         const armed = trySpawnHandoffHelper();
@@ -394,7 +429,7 @@ function createUpdateSurvivalHook({
       targetObj[methodName] = wrapped;
       wrappedTargets.push({ targetObj, methodName, origFn, wrapped });
     } catch (_assignErr) {
-      recordDiag('warn', 'UPDATE_SURVIVAL_WRAP_SKIPPED', 'updater_target_readonly');
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_WRAP_SKIPPED', 'updater_target_readonly');
     }
   }
 
@@ -408,8 +443,9 @@ function createUpdateSurvivalHook({
     }
 
     origLoad = moduleApi._load;
-    const hookLoad = function updateSurvivalModuleLoad(request, parent, isMain) {
-      const res = origLoad.apply(this, arguments);
+    const hookLoad = function updateSurvivalModuleLoad(...args) {
+      const request = args[0];
+      const res = origLoad.apply(this, args);
       if (request === config.updaterModule) {
         try {
           wrapUpdaterExport(res);
@@ -419,12 +455,12 @@ function createUpdateSurvivalHook({
     };
     moduleApi._load = hookLoad;
 
-    // F1: Also wrap already-cached updater modules loaded before initMain() ran.
+    // Also wrap already-cached updater modules loaded before initMain() ran.
     if (moduleApi._cache && typeof moduleApi._cache === 'object') {
       const cacheKeys = Object.keys(moduleApi._cache);
       for (let i = 0; i < cacheKeys.length; i += 1) {
         const key = cacheKeys[i];
-        if (!matchesUpdaterCacheKey(key, config.updaterModule, platform)) continue;
+        if (!matchesUpdaterCacheKey(key, config.updaterModule)) continue;
         try {
           const cachedMod = moduleApi._cache[key];
           if (cachedMod && cachedMod.exports) {
@@ -435,7 +471,7 @@ function createUpdateSurvivalHook({
     }
 
     installed = true;
-    recordDiag('info', 'UPDATE_SURVIVAL_HOOK_INSTALLED', `module=${config.updaterModule} method=${config.method}`);
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'UPDATE_SURVIVAL_HOOK_INSTALLED', `module=${config.updaterModule} method=${config.method}`);
     return true;
   }
 

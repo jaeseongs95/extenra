@@ -7,6 +7,8 @@
  * - Blocks duplicate `isolation.storageNamespace` and colliding `isolation.ipcChannelPrefix`.
  */
 
+const { SLOT_KINDS, SLOT_SCOPES, ACCESS_MODES, CORE_ERROR_CODES } = require('./domain-enums');
+
 /**
  * @typedef {object} SlotRegistrySnapshot
  * @property {Record<string, string>} bySlotId
@@ -41,7 +43,7 @@ function createSlotRegistry() {
     for (const s of uiSlots) {
       if (localSeen.has(s.slotId)) {
         conflicts.push({
-          code: 'ERR_SLOT_CONFLICT',
+          code: CORE_ERROR_CODES.SLOT_CONFLICT,
           kind: 'DUPLICATE_SLOT_ID_IN_MANIFEST',
           slot: s.slot,
           slotId: s.slotId,
@@ -57,7 +59,7 @@ function createSlotRegistry() {
       const existingOwner = ownersBySlotId.get(s.slotId);
       if (existingOwner && existingOwner !== pluginId) {
         conflicts.push({
-          code: 'ERR_SLOT_CONFLICT',
+          code: CORE_ERROR_CODES.SLOT_CONFLICT,
           kind: 'DUPLICATE_SLOT_ID',
           slot: s.slot,
           slotId: s.slotId,
@@ -66,13 +68,13 @@ function createSlotRegistry() {
         });
       }
 
-      if (s.slot !== 'custom') {
+      if (s.slot !== SLOT_KINDS.CUSTOM) {
         const existingKindEntries = entriesBySlotKind.get(s.slot) || [];
         for (const ex of existingKindEntries) {
           if (ex.pluginId === pluginId) continue;
           if (ex.exclusive || Boolean(s.exclusive)) {
             conflicts.push({
-              code: 'ERR_SLOT_CONFLICT',
+              code: CORE_ERROR_CODES.SLOT_CONFLICT,
               kind: 'EXCLUSIVE_SLOT_CONFLICT',
               slot: s.slot,
               slotId: s.slotId,
@@ -84,18 +86,42 @@ function createSlotRegistry() {
       }
     }
 
-    // 3) Storage namespace collision (defaults to pluginId when omitted so implicit defaults cannot collide)
-    const storageNs =
+    // 3) Storage namespace collision using canonical v3 precedence:
+    //    permissions.storage.namespace || isolation.storageNamespace || pluginId.
+    //    If both explicit fields are declared with distinct values, fail closed with ERR_NAMESPACE_CONFLICT.
+    const permStorageNs =
+      manifest &&
+      manifest.permissions &&
+      typeof manifest.permissions === 'object' &&
+      manifest.permissions.storage &&
+      typeof manifest.permissions.storage === 'object' &&
+      typeof manifest.permissions.storage.namespace === 'string' &&
+      manifest.permissions.storage.namespace.trim()
+        ? manifest.permissions.storage.namespace.trim()
+        : null;
+    const isoStorageNs =
       typeof isolation.storageNamespace === 'string' && isolation.storageNamespace.trim()
         ? isolation.storageNamespace.trim()
-        : typeof pluginId === 'string' && pluginId.trim()
-          ? pluginId.trim()
-          : null;
+        : null;
+    if (permStorageNs && isoStorageNs && permStorageNs !== isoStorageNs) {
+      conflicts.push({
+        code: CORE_ERROR_CODES.NAMESPACE_CONFLICT,
+        kind: 'STORAGE_NAMESPACE_MISMATCH',
+        storageNamespace: permStorageNs,
+        isolationStorageNamespace: isoStorageNs,
+        existingPluginId: pluginId,
+        incomingPluginId: pluginId,
+      });
+    }
+    const storageNs =
+      permStorageNs ||
+      isoStorageNs ||
+      (typeof pluginId === 'string' && pluginId.trim() ? pluginId.trim() : null);
     if (storageNs) {
       const exNsOwner = ownersByStorageNs.get(storageNs);
       if (exNsOwner && exNsOwner !== pluginId) {
         conflicts.push({
-          code: 'ERR_NAMESPACE_CONFLICT',
+          code: CORE_ERROR_CODES.NAMESPACE_CONFLICT,
           kind: 'STORAGE_NAMESPACE_CONFLICT',
           storageNamespace: storageNs,
           existingPluginId: exNsOwner,
@@ -159,7 +185,7 @@ function createSlotRegistry() {
     const rwScopeIds = [];
     for (const sc of configScopes) {
       if (!sc || typeof sc.scopeId !== 'string' || !sc.scopeId.trim()) continue;
-      if (sc.access === 'rw') {
+      if (sc.access === ACCESS_MODES.READ_WRITE) {
         const key = sc.scopeId.trim();
         const exWriter = writersByConfigScope.get(key);
         if (exWriter && exWriter !== pluginId) {
@@ -188,7 +214,7 @@ function createSlotRegistry() {
         pluginId,
         slotId: s.slotId,
         exclusive: Boolean(s.exclusive),
-        scope: s.scope || 'addon-owned-slot',
+        scope: s.scope || SLOT_SCOPES.ADDON_OWNED,
         anchor: typeof s.anchor === 'string' && s.anchor ? s.anchor : null,
       });
     }

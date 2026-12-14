@@ -10,6 +10,24 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const {
+  freezeEnum,
+  CAPABILITIES,
+  HOST_SURFACES,
+  ACCESS_MODES,
+  SLOT_KINDS,
+  CONFIG_SCOPE_KINDS,
+  CONFIG_ACTION_KINDS,
+} = require('../core/domain-enums');
+
+const ANTIGRAVITY_ANCHOR_KEYS = freezeEnum({
+  ACTIVE_COMPOSER: 'active-composer',
+  CONVERSATION_VIEW: 'conversation-view',
+  AUTOMATION_PAGE: 'automation-page',
+  CUSTOMIZATIONS_PAGE: 'customizations-page',
+  MODAL_ROOT: 'modal-root',
+  WORKSPACE: 'workspace',
+});
 
 const PATCH_MARKER = 'ADDON_HOST_LOADER_V2';
 const PRIOR_HOST_MARKERS = Object.freeze(['ADDON_HOST_LOADER_V1']);
@@ -25,6 +43,12 @@ const MAIN_ANCHOR_REPLACEMENT =
   "/*ADDON_HOST_LOADER_V2*/try{const _p=require('path').join(require('os').homedir(),'.gemini','antigravity','addon-host-loader.js');if(require('path').isAbsolute(_p)&&require('fs').existsSync(_p))require(_p).initMain(electron_1.app);}catch(_e){try{process.stderr.write('[addon-host] '+(_e&&_e.message||_e)+'\\n');}catch(_i){}}" +
   MAIN_ANCHOR_TARGET;
 
+/**
+ * Resolves antigravity paths.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Record<string, unknown>}
+ */
 function resolveAntigravityPaths(env = process.env) {
   const home = env.USERPROFILE || env.HOME || os.homedir();
   const agyDir = path.join(home, '.gemini', 'antigravity');
@@ -93,6 +117,12 @@ function resolveAntigravityPaths(env = process.env) {
   };
 }
 
+/**
+ * Resolves antigravity config scopes.
+ *
+ * @param {Record<string, unknown>} [paths]
+ * @returns {Record<string, unknown>}
+ */
 function resolveAntigravityConfigScopes(paths = {}) {
   const home = paths.HOME_DIR || os.homedir();
   const configDir = paths.CONFIG_JSON_PATH ? path.dirname(paths.CONFIG_JSON_PATH) : path.join(home, '.gemini', 'config');
@@ -104,8 +134,8 @@ function resolveAntigravityConfigScopes(paths = {}) {
 
   return Object.freeze({
     'antigravity:mcp-config': Object.freeze({
-      kind: 'file',
-      access: 'rw',
+      kind: CONFIG_SCOPE_KINDS.FILE,
+      access: ACCESS_MODES.READ_WRITE,
       maxBytes: 262144,
       path: mcpConfigPath,
       displayPath: '~/.gemini/config/mcp_config.json',
@@ -122,16 +152,16 @@ function resolveAntigravityConfigScopes(paths = {}) {
         body: Object.freeze({ shallow: false }),
       }),
       scopeActions: Object.freeze({
-        'get-states': Object.freeze({ access: 'ro', method: 'GetMcpServerStates', kind: 'state-map' }),
-        'start-oauth': Object.freeze({ method: 'StartMcpOAuthSignIn', kind: 'oauth-start', fallback: 'GetMcpServerStates' }),
-        'complete-oauth': Object.freeze({ method: 'CompleteMcpOAuth', kind: 'oauth-complete', refresh: true }),
-        'disconnect-oauth': Object.freeze({ method: 'DisconnectMcpOAuth', kind: 'oauth-disconnect', refresh: true }),
-        'refresh-server': Object.freeze({ method: 'RefreshMcpServers', kind: 'server-refresh' }),
+        'get-states': Object.freeze({ access: ACCESS_MODES.READ_ONLY, method: 'GetMcpServerStates', kind: CONFIG_ACTION_KINDS.STATE_MAP }),
+        'start-oauth': Object.freeze({ method: 'StartMcpOAuthSignIn', kind: CONFIG_ACTION_KINDS.OAUTH_START, fallback: 'GetMcpServerStates' }),
+        'complete-oauth': Object.freeze({ method: 'CompleteMcpOAuth', kind: CONFIG_ACTION_KINDS.OAUTH_COMPLETE, refresh: true }),
+        'disconnect-oauth': Object.freeze({ method: 'DisconnectMcpOAuth', kind: CONFIG_ACTION_KINDS.OAUTH_DISCONNECT, refresh: true }),
+        'refresh-server': Object.freeze({ method: 'RefreshMcpServers', kind: CONFIG_ACTION_KINDS.SERVER_REFRESH }),
       }),
     }),
     'antigravity:plugin-mcp-configs': Object.freeze({
-      kind: 'plugin-files',
-      access: 'ro',
+      kind: CONFIG_SCOPE_KINDS.PLUGIN_FILES,
+      access: ACCESS_MODES.READ_ONLY,
       maxBytes: 262144,
       rootDir: pluginsRootDir,
       fileName: 'mcp_config.json',
@@ -141,8 +171,8 @@ function resolveAntigravityConfigScopes(paths = {}) {
       allowRawRecovery: true,
     }),
     'antigravity:mcp-config-legacy': Object.freeze({
-      kind: 'file',
-      access: 'ro',
+      kind: CONFIG_SCOPE_KINDS.FILE,
+      access: ACCESS_MODES.READ_ONLY,
       maxBytes: 262144,
       path: mcpConfigLegacyPath,
       displayPath: '~/.gemini/antigravity/mcp_config.json',
@@ -153,30 +183,30 @@ function resolveAntigravityConfigScopes(paths = {}) {
 }
 
 const SHARED_BASE_UI_ANCHORS = Object.freeze({
-  sidebar: Object.freeze([
+  [SLOT_KINDS.SIDEBAR]: Object.freeze([
     '[data-testid="sidebar-split"] > :first-child',
     '[data-testid="conversation-list-sidebar"]',
     '[data-testid="sidebar"]',
     '[data-testid="left-sidebar"]',
   ]),
-  'overview-pane': Object.freeze([
+  [SLOT_KINDS.OVERVIEW_PANE]: Object.freeze([
     '[data-testid="overview-panel"]',
     '[data-testid="overview-panel-host"]',
     '[data-testid="right-sidebar"]',
   ]),
-  'status-bar': Object.freeze([
+  [SLOT_KINDS.STATUS_BAR]: Object.freeze([
     '[data-testid="layout-status-bar"]',
     '[data-testid="status-bar"]',
     '[data-testid="app-status-bar"]',
   ]),
-  'active-composer': Object.freeze(['[data-testid="agent-input-box"]']),
-  'conversation-view': Object.freeze([
+  [ANTIGRAVITY_ANCHOR_KEYS.ACTIVE_COMPOSER]: Object.freeze(['[data-testid="agent-input-box"]']),
+  [ANTIGRAVITY_ANCHOR_KEYS.CONVERSATION_VIEW]: Object.freeze([
     '[data-testid="conversation-view"]',
     '[data-testid$="-tab-conversation"]',
   ]),
-  'settings-pane': Object.freeze(['.settings-modal-container', '[data-testid="settings-panel"]']),
-  'automation-page': Object.freeze(['[data-testid="sidecars-view"]', '[data-testid="automation-view"]']),
-  'customizations-page': Object.freeze([
+  [SLOT_KINDS.SETTINGS_PANE]: Object.freeze(['.settings-modal-container', '[data-testid="settings-panel"]']),
+  [ANTIGRAVITY_ANCHOR_KEYS.AUTOMATION_PAGE]: Object.freeze(['[data-testid="sidecars-view"]', '[data-testid="automation-view"]']),
+  [ANTIGRAVITY_ANCHOR_KEYS.CUSTOMIZATIONS_PAGE]: Object.freeze([
     '[data-testid="customizations-view"]',
     '[data-testid="customizations-installed"]',
     '[data-testid="customizations-marketplace"]',
@@ -232,6 +262,12 @@ const SHARED_FORBIDDEN_NET_HOSTS = Object.freeze([
   'myaccount.google.com',
 ]);
 
+/**
+ * Builds antigravity ui anchors.
+ *
+ * @param {{ includeRemoteSlotFallback?: boolean }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function buildAntigravityUiAnchors({ includeRemoteSlotFallback = false } = {}) {
   const out = {};
   for (const [slotId, selectors] of Object.entries(SHARED_BASE_UI_ANCHORS)) {
@@ -239,7 +275,7 @@ function buildAntigravityUiAnchors({ includeRemoteSlotFallback = false } = {}) {
       includeRemoteSlotFallback ? [...selectors, `[data-remote-addon-host-slot-host="${slotId}"]`] : selectors.slice()
     );
   }
-  out['modal-root'] = Object.freeze(['body']);
+  out[ANTIGRAVITY_ANCHOR_KEYS.MODAL_ROOT] = Object.freeze(['body']);
   return Object.freeze(out);
 }
 
@@ -254,10 +290,16 @@ function makeChromeExcludedSurface(priority, selectors, safeInsets) {
   });
 }
 
+/**
+ * Builds antigravity ui surfaces.
+ *
+ * @param {number} [topInset]
+ * @returns {Record<string, unknown>}
+ */
 function buildAntigravityUiSurfaces(topInset = 36) {
   const safeInsets = Object.freeze({ top: Number(topInset) || 0, right: 0, bottom: 0, left: 0 });
   return Object.freeze({
-    'settings-pane': Object.freeze({
+    [SLOT_KINDS.SETTINGS_PANE]: Object.freeze({
       priority: 100,
       selectors: Object.freeze([
         '.settings-modal-container',
@@ -266,13 +308,13 @@ function buildAntigravityUiSurfaces(topInset = 36) {
       ]),
       safeInsets,
     }),
-    'customizations-page': makeChromeExcludedSurface(80, ['[data-testid="customizations-view"]'], safeInsets),
-    'automation-page': makeChromeExcludedSurface(
+    [ANTIGRAVITY_ANCHOR_KEYS.CUSTOMIZATIONS_PAGE]: makeChromeExcludedSurface(80, ['[data-testid="customizations-view"]'], safeInsets),
+    [ANTIGRAVITY_ANCHOR_KEYS.AUTOMATION_PAGE]: makeChromeExcludedSurface(
       75,
       ['[data-testid="sidecars-view"]', '[data-testid="automation-view"]'],
       safeInsets
     ),
-    workspace: makeChromeExcludedSurface(
+    [ANTIGRAVITY_ANCHOR_KEYS.WORKSPACE]: makeChromeExcludedSurface(
       50,
       ['[data-testid="conversation-view"]', '[data-testid="workspace-main"]', 'main', '[role="main"]'],
       safeInsets
@@ -282,9 +324,10 @@ function buildAntigravityUiSurfaces(topInset = 36) {
 
 const ANTIGRAVITY_HOST_PROFILE = Object.freeze({
   id: 'antigravity-desktop',
-  supportedCapabilities: Object.freeze(['renderer', 'mainHook']),
+  surface: HOST_SURFACES.DESKTOP,
+  supportedCapabilities: Object.freeze([CAPABILITIES.RENDERER, CAPABILITIES.MAIN_HOOK]),
   remoteProfileId: 'antigravity-remote-web',
-  remoteSupportedCapabilities: Object.freeze(['renderer']),
+  remoteSupportedCapabilities: Object.freeze([CAPABILITIES.RENDERER]),
   remoteAllowedOrigins: Object.freeze([
     'https://antigravity.google.com',
     'https://antigravity.static.usercontent.goog',
@@ -340,6 +383,7 @@ const ANTIGRAVITY_HOST_PROFILE = Object.freeze({
 });
 
 module.exports = {
+  ANTIGRAVITY_ANCHOR_KEYS,
   PATCH_MARKER,
   PRIOR_HOST_MARKERS,
   LOADER_ENV_VAR,

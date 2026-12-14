@@ -12,34 +12,63 @@
  */
 
 const { isInsideSelectorList } = require('./ignore-guard');
+const { THEME_MODES, HOST_SURFACES } = require('../../core/domain-enums');
+const {
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ArrayIsArray,
+  _ArrayFilter,
+  _ArrayMap,
+  _ArraySome,
+  _ArrayIncludes,
+  _ArrayIndexOf,
+  _ArraySort,
+  _ArrayJoin,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapHas,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _MapSize,
+  _Set,
+  _SetAdd,
+  _SetHas,
+  _SetForEach,
+  _NumberIsFinite,
+  _MathMin,
+  _String,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringToUpperCase,
+  _StringSlice,
+  _StringReplace,
+  _Error,
+  pushSafeOwn: pushSafe,
+  regexTestSafe,
+  captureSafeTimers,
+  _Boolean,
+} = require('./primordials');
 
-const _ObjectCreate = Object.create;
-const _ObjectFreeze = Object.freeze;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectKeys = Object.keys;
-const _ArrayIsArray = Array.isArray;
-const _ArrayFrom = Array.from;
-const _Map = Map;
-const _Set = Set;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapValues = Function.prototype.call.bind(Map.prototype.values);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
 const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _String = String;
-
-function pushSafe(arr, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(arr, arr.length, desc);
+const _NumberIsInteger = Number.isInteger;
+const _WHITESPACE_RE = /\s+/g;
+const _SINGLE_WS_RE = /\s/;
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
+function snapshotArrayLike(list) {
+  const out = [];
+  if (!list || typeof list.length !== 'number') return out;
+  for (let i = 0; i < list.length; i += 1) pushSafe(out, list[i]);
+  return out;
+}
+function resolveMutationObserver(win) {
+  if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
+  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
 }
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
@@ -49,14 +78,11 @@ const SECTION_GROUP_ATTR = 'data-addon-host-section-actions';
 const SECTION_BTN_ATTR = 'data-addon-host-section-action-btn';
 
 function normalizeText(value) {
-  return _String(value || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  return _StringToLowerCase(_StringTrim(_StringReplace(_String(value || ''), _WHITESPACE_RE, ' ')));
 }
 
 function buildSectionActionCss(mode) {
-  const isLight = mode === 'light';
+  const isLight = mode === THEME_MODES.LIGHT;
   const bg = isLight ? 'rgba(15, 23, 42, 0.05)' : 'rgba(255, 255, 255, 0.06)';
   const hoverBg = isLight ? 'rgba(15, 23, 42, 0.1)' : 'rgba(255, 255, 255, 0.12)';
   const border = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.14)';
@@ -140,27 +166,27 @@ const MAX_LABEL_TEXT_LEN = 64;
 
 function stripCountSuffix(txt) {
   let end = txt.length;
-  while (end > 0 && /\s/.test(txt[end - 1])) end -= 1;
+  while (end > 0 && regexTestSafe(_SINGLE_WS_RE, txt[end - 1])) end -= 1;
   if (end === 0) return '';
   if (txt[end - 1] === ')') {
     let idx = end - 1;
-    while (idx > 0 && /\s/.test(txt[idx - 1])) idx -= 1;
+    while (idx > 0 && regexTestSafe(_SINGLE_WS_RE, txt[idx - 1])) idx -= 1;
     const digitsEnd = idx;
     while (idx > 0 && txt[idx - 1] >= '0' && txt[idx - 1] <= '9') idx -= 1;
     if (idx < digitsEnd) {
-      while (idx > 0 && /\s/.test(txt[idx - 1])) idx -= 1;
+      while (idx > 0 && regexTestSafe(_SINGLE_WS_RE, txt[idx - 1])) idx -= 1;
       if (idx > 0 && txt[idx - 1] === '(') {
-        return txt.slice(0, idx - 1).trim();
+        return _StringTrim(_StringSlice(txt, 0, idx - 1));
       }
     }
-    return txt.slice(0, end);
+    return _StringSlice(txt, 0, end);
   }
   const digitsEnd = end;
   while (end > 0 && txt[end - 1] >= '0' && txt[end - 1] <= '9') end -= 1;
   if (end < digitsEnd) {
-    return txt.slice(0, end).trim();
+    return _StringTrim(_StringSlice(txt, 0, end));
   }
-  return txt.slice(0, digitsEnd);
+  return _StringSlice(txt, 0, digitsEnd);
 }
 
 function buildExcludeList(excludeSelectors, defaultExcludes = []) {
@@ -175,8 +201,8 @@ function buildExcludeList(excludeSelectors, defaultExcludes = []) {
     const list = sources[s];
     if (!_ArrayIsArray(list)) continue;
     for (let i = 0; i < list.length; i += 1) {
-      if (typeof list[i] === 'string' && list[i].trim()) {
-        _SetAdd(seen, list[i].trim());
+      if (typeof list[i] === 'string' && _StringTrim(list[i])) {
+        _SetAdd(seen, _StringTrim(list[i]));
       }
     }
   }
@@ -190,17 +216,17 @@ function buildExcludeList(excludeSelectors, defaultExcludes = []) {
 function matchesHeadingText(rawText, headingSet, allowCountSuffix) {
   const txt = normalizeText(rawText);
   if (!txt || txt.length > MAX_LABEL_TEXT_LEN) return false;
-  if (headingSet.has(txt)) return true;
+  if (_SetHas(headingSet, txt)) return true;
   if (allowCountSuffix !== false) {
     const stripped = stripCountSuffix(txt);
-    if (stripped && headingSet.has(stripped)) return true;
+    if (stripped && _SetHas(headingSet, stripped)) return true;
   }
   return false;
 }
 
 function isInteractiveNode(node) {
   if (!node || node.nodeType !== 1) return false;
-  const tag = _String(node.tagName || '').toUpperCase();
+  const tag = _StringToUpperCase(_String(node.tagName || ''));
   if (tag === 'BUTTON' || tag === 'A') return true;
   if (typeof node.getAttribute === 'function' && node.getAttribute('role') === 'button') return true;
   return false;
@@ -208,8 +234,8 @@ function isInteractiveNode(node) {
 
 function findHeaderRowMount(matchedEl, doc, targetConfig) {
   const maxDepth =
-    Number.isInteger(targetConfig.maxParentDepth) && targetConfig.maxParentDepth >= 1
-      ? Math.min(8, targetConfig.maxParentDepth)
+    _NumberIsInteger(targetConfig.maxParentDepth) && targetConfig.maxParentDepth >= 1
+      ? _MathMin(8, targetConfig.maxParentDepth)
       : 5;
   const requireSiblingActions = targetConfig.requireSiblingActions === true;
 
@@ -220,22 +246,23 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
     if (row === doc || row === doc.body || row === doc.documentElement) {
       break;
     }
-    const rawChildren = _ArrayFrom(row.children || row.childNodes || []).filter(
+    const rawChildren = _ArrayFilter(
+      snapshotArrayLike(row.children || row.childNodes || []),
       (node) =>
         node &&
         node.nodeType === 1 &&
         !(typeof node.getAttribute === 'function' && node.getAttribute(SECTION_GROUP_ATTR))
     );
-    const branchIdx = rawChildren.indexOf(branch);
-    const siblings = rawChildren.filter((node) => node !== branch);
+    const branchIdx = _ArrayIndexOf(rawChildren, branch);
+    const siblings = _ArrayFilter(rawChildren, (node) => node !== branch);
 
     // Priority 1: sibling container (div/span/nav) holding interactive buttons on the same header row
     for (let i = siblings.length - 1; i >= 0; i -= 1) {
       const sib = siblings[i];
-      const tag = _String(sib.tagName || '').toUpperCase();
+      const tag = _StringToUpperCase(_String(sib.tagName || ''));
       if (tag === 'DIV' || tag === 'SPAN' || tag === 'NAV') {
         const hasInteractive =
-          typeof sib.querySelector === 'function' && Boolean(sib.querySelector('button, a, [role="button"]'));
+          typeof sib.querySelector === 'function' && _Boolean(sib.querySelector('button, a, [role="button"]'));
         if (hasInteractive) {
           return {
             container: sib,
@@ -291,7 +318,7 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   if (rootSelectors.length > 0 && typeof doc.querySelector === 'function') {
     for (let i = 0; i < rootSelectors.length; i += 1) {
       const sel = rootSelectors[i];
-      if (typeof sel !== 'string' || !sel.trim()) continue;
+      if (typeof sel !== 'string' || !_StringTrim(sel)) continue;
       try {
         const hit = doc.querySelector(sel);
         if (hit) {
@@ -315,7 +342,7 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   if (containerSelectors.length > 0 && root && typeof root.querySelector === 'function') {
     for (let i = 0; i < containerSelectors.length; i += 1) {
       const sel = containerSelectors[i];
-      if (typeof sel !== 'string' || !sel.trim()) continue;
+      if (typeof sel !== 'string' || !_StringTrim(sel)) continue;
       try {
         const hit = root.querySelector(sel);
         if (hit) {
@@ -329,23 +356,24 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   }
 
   const headingTexts = _ArrayIsArray(targetConfig.headingTexts)
-    ? targetConfig.headingTexts.map((t) => normalizeText(t)).filter(Boolean)
+    ? _ArrayFilter(_ArrayMap(targetConfig.headingTexts, (t) => normalizeText(t)), _Boolean)
     : [];
   if (headingTexts.length === 0 || !root || typeof root.querySelectorAll !== 'function') {
     return null;
   }
-  const headingSet = new _Set(headingTexts);
+  const headingSet = new _Set();
+  for (let i = 0; i < headingTexts.length; i += 1) _SetAdd(headingSet, headingTexts[i]);
 
   const labelSelectorStr =
     _ArrayIsArray(targetConfig.labelSelectors) && targetConfig.labelSelectors.length > 0
-      ? targetConfig.labelSelectors.filter((s) => typeof s === 'string' && s.trim()).join(', ')
+      ? _ArrayJoin(_ArrayFilter(targetConfig.labelSelectors, (s) => typeof s === 'string' && _StringTrim(s)), ', ')
       : DEFAULT_LABEL_SELECTORS;
   const allowCountSuffix = targetConfig.allowCountSuffix !== false;
   const allExcludes = buildExcludeList(targetConfig.excludeAncestorSelectors, defaultExcludeAncestorSelectors);
 
   let candidates = [];
   try {
-    candidates = _ArrayFrom(root.querySelectorAll(labelSelectorStr || DEFAULT_LABEL_SELECTORS));
+    candidates = snapshotArrayLike(root.querySelectorAll(labelSelectorStr || DEFAULT_LABEL_SELECTORS));
   } catch (_e) {
     candidates = [];
   }
@@ -361,10 +389,15 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
   if (matched.length === 0) return null;
 
   // Prefer innermost matching nodes first (e.g., <span>MCP 서버</span> before its wrapping <button>)
-  const innermost = matched.filter(
-    (el) => !matched.some((other) => other !== el && typeof el.contains === 'function' && el.contains(other))
+  const innermost = _ArrayFilter(
+    matched,
+    (el) => !_ArraySome(matched, (other) => other !== el && typeof el.contains === 'function' && el.contains(other))
   );
-  const ordered = innermost.concat(matched.filter((el) => !innermost.includes(el)));
+  const ordered = [];
+  for (let i = 0; i < innermost.length; i += 1) pushSafe(ordered, innermost[i]);
+  for (let i = 0; i < matched.length; i += 1) {
+    if (!_ArrayIncludes(innermost, matched[i])) pushSafe(ordered, matched[i]);
+  }
 
   for (let i = 0; i < ordered.length; i += 1) {
     const mount = findHeaderRowMount(ordered[i], doc, targetConfig);
@@ -397,7 +430,7 @@ function syncOptionalSpan(doc, btn, currentEl, value, className, insertBeforeEl)
 }
 
 function isExactChildList(parent, expected) {
-  const current = _ArrayFrom(parent.childNodes || []);
+  const current = snapshotArrayLike(parent.childNodes || []);
   if (current.length !== expected.length) return false;
   for (let i = 0; i < expected.length; i += 1) {
     if (current[i] !== expected[i]) return false;
@@ -407,10 +440,11 @@ function isExactChildList(parent, expected) {
 
 function reconcileGroupChildren(grp, desiredButtons) {
   if (isExactChildList(grp, desiredButtons)) return;
-  const desiredSet = new _Set(desiredButtons);
-  const existing = _ArrayFrom(grp.childNodes || []);
+  const desiredSet = new _Set();
+  for (let i = 0; i < desiredButtons.length; i += 1) _SetAdd(desiredSet, desiredButtons[i]);
+  const existing = snapshotArrayLike(grp.childNodes || []);
   for (let i = 0; i < existing.length; i += 1) {
-    if (!desiredSet.has(existing[i])) {
+    if (!_SetHas(desiredSet, existing[i])) {
       grp.removeChild(existing[i]);
     }
   }
@@ -426,6 +460,14 @@ function reconcileGroupChildren(grp, desiredButtons) {
   }
 }
 
+/**
+ * Creates and returns a configured section action registry instance.
+ *
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: string[], themeAndI18n?: Record<string, unknown> | null, extraNoTranslateAttributes?: string[], surface?: string }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSectionActionRegistry(
   doc,
   win,
@@ -434,9 +476,10 @@ function createSectionActionRegistry(
     defaultExcludeAncestorSelectors = [],
     themeAndI18n = null,
     extraNoTranslateAttributes = [],
-    surface = 'desktop',
+    surface = HOST_SURFACES.DESKTOP,
   } = {}
 ) {
+  const timers = captureSafeTimers(win);
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
   const baseExcludeSelectors = _ArrayIsArray(defaultExcludeAncestorSelectors) ? defaultExcludeAncestorSelectors : [];
   const items = new _Map(); // key (`${pluginId}:${id}`) -> record
@@ -450,7 +493,7 @@ function createSectionActionRegistry(
 
   function ensureStyle() {
     if (!doc || typeof doc.createElement !== 'function') return;
-    const mode = themeAndI18n && typeof themeAndI18n.getSnapshot === 'function' ? themeAndI18n.getSnapshot().mode : 'dark';
+    const mode = themeAndI18n && typeof themeAndI18n.getSnapshot === 'function' ? themeAndI18n.getSnapshot().mode : THEME_MODES.DARK;
     const css = buildSectionActionCss(mode);
     if (styleEl && styleEl.isConnected !== false) {
       if (styleEl.textContent !== css) styleEl.textContent = css;
@@ -510,7 +553,7 @@ function createSectionActionRegistry(
       _SetAdd(seenTargets, target);
       const grp = _MapGet(mountedGroups, target);
       if (isMountedGroupLive(grp)) return;
-      const cfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+      const cfg = _ObjectHasOwn(targetsConfig, target) ? targetsConfig[target] : null;
       pushSafe(excludeLists, buildExcludeList(cfg && cfg.excludeAncestorSelectors, baseExcludeSelectors));
     });
     return excludeLists;
@@ -544,7 +587,7 @@ function createSectionActionRegistry(
 
   function disconnectObserver() {
     if (syncTimer) {
-      clearTimeout(syncTimer);
+      if (timers.clearTimeout) timers.clearTimeout(syncTimer);
       syncTimer = null;
     }
     if (observer) {
@@ -556,16 +599,18 @@ function createSectionActionRegistry(
   }
 
   function ensureObserver() {
-    if (disposed || observer || items.size === 0) return;
-    const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+    if (disposed || observer || _MapSize(items) === 0) return;
+    const MO = resolveMutationObserver(win);
     const observeTarget = doc && (doc.body || doc.documentElement);
-    if (!MO || !observeTarget) return;
+    if (typeof MO !== 'function' || !observeTarget) return;
     observer = new MO((mutations) => {
       if (disposed || syncTimer || isSelfOnlyMutations(mutations)) return;
-      syncTimer = setTimeout(() => {
-        syncTimer = null;
-        if (!disposed) syncDomNow();
-      }, 30);
+      syncTimer = timers.setTimeout
+        ? timers.setTimeout(() => {
+            syncTimer = null;
+            if (!disposed) syncDomNow();
+          }, 30)
+        : null;
     });
     try {
       observer.observe(observeTarget, { childList: true, subtree: true });
@@ -617,10 +662,10 @@ function createSectionActionRegistry(
     btn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
       invokeRecord(rec, {
-        shiftKey: Boolean(ev && ev.shiftKey),
-        ctrlKey: Boolean(ev && ev.ctrlKey),
-        metaKey: Boolean(ev && ev.metaKey),
-        altKey: Boolean(ev && ev.altKey),
+        shiftKey: _Boolean(ev && ev.shiftKey),
+        ctrlKey: _Boolean(ev && ev.ctrlKey),
+        metaKey: _Boolean(ev && ev.metaKey),
+        altKey: _Boolean(ev && ev.altKey),
         anchorEl: btn,
       });
     });
@@ -640,10 +685,10 @@ function createSectionActionRegistry(
       pluginId: rec.pluginId,
       actionId: rec.id,
       target: rec.target,
-      shiftKey: Boolean(clickEv && clickEv.shiftKey),
-      ctrlKey: Boolean(clickEv && clickEv.ctrlKey),
-      metaKey: Boolean(clickEv && clickEv.metaKey),
-      altKey: Boolean(clickEv && clickEv.altKey),
+      shiftKey: _Boolean(clickEv && clickEv.shiftKey),
+      ctrlKey: _Boolean(clickEv && clickEv.ctrlKey),
+      metaKey: _Boolean(clickEv && clickEv.metaKey),
+      altKey: _Boolean(clickEv && clickEv.altKey),
       anchorEl: (clickEv && clickEv.anchorEl) || rec.buttonEl || null,
     });
     try {
@@ -660,38 +705,49 @@ function createSectionActionRegistry(
     try {
       // Group active items by target
       const byTarget = new _Map();
-      for (const rec of _MapValues(items)) {
+      _MapForEach(items, (rec) => {
         let arr = _MapGet(byTarget, rec.target);
         if (!arr) {
           arr = [];
           _MapSet(byTarget, rec.target, arr);
         }
         pushSafe(arr, rec);
-      }
+      });
 
       // Remove mounted groups whose targets no longer have items
-      for (const existingTarget of _ArrayFrom(mountedGroups.keys())) {
-        if (!byTarget.has(existingTarget)) {
+      const mountedTargets = [];
+      _MapForEach(mountedGroups, (_grp, existingTarget) => {
+        pushSafe(mountedTargets, existingTarget);
+      });
+      for (let i = 0; i < mountedTargets.length; i += 1) {
+        const existingTarget = mountedTargets[i];
+        if (!_MapHas(byTarget, existingTarget)) {
           removeGroupForTarget(existingTarget);
         }
       }
 
-      if (byTarget.size === 0) {
+      if (_MapSize(byTarget) === 0) {
         disconnectObserver();
         return;
       }
 
       ensureStyle();
 
-      for (const [target, targetItems] of byTarget.entries()) {
-        targetItems.sort((a, b) => {
+      const groupedEntries = [];
+      _MapForEach(byTarget, (targetItems, target) => {
+        pushSafe(groupedEntries, { target, targetItems });
+      });
+      for (let gi = 0; gi < groupedEntries.length; gi += 1) {
+        const target = groupedEntries[gi].target;
+        const targetItems = groupedEntries[gi].targetItems;
+        _ArraySort(targetItems, (a, b) => {
           if (a.order !== b.order) return a.order - b.order;
           return a.seq - b.seq;
         });
 
         let grp = _MapGet(mountedGroups, target);
         if (!isMountedGroupLive(grp)) {
-          const targetCfg = Object.prototype.hasOwnProperty.call(targetsConfig, target) ? targetsConfig[target] : null;
+          const targetCfg = _ObjectHasOwn(targetsConfig, target) ? targetsConfig[target] : null;
           const mount = resolveTargetMountPoint(doc, targetCfg, baseExcludeSelectors);
           if (!mount || !mount.container) {
             removeGroupForTarget(target);
@@ -757,16 +813,16 @@ function createSectionActionRegistry(
       unsubLocale = themeAndI18n.onLocaleDidChange(() => {
         if (disposed) return;
         let changed = false;
-        for (const rec of _MapValues(items)) {
-          if (typeof rec.getLabel !== 'function') continue;
+        _MapForEach(items, (rec) => {
+          if (typeof rec.getLabel !== 'function') return;
           try {
             const next = rec.getLabel();
-            if (typeof next === 'string' && next.trim() && next.trim() !== rec.label) {
-              rec.label = next.trim();
+            if (typeof next === 'string' && _StringTrim(next) && _StringTrim(next) !== rec.label) {
+              rec.label = _StringTrim(next);
               changed = true;
             }
           } catch (_e) {}
-        }
+        });
         if (changed) syncDomNow();
       });
     } catch (_e) {
@@ -775,23 +831,23 @@ function createSectionActionRegistry(
   }
 
   function hasTarget(targetId) {
-    if (typeof targetId !== 'string' || !targetId.trim()) return false;
-    return Object.prototype.hasOwnProperty.call(targetsConfig, targetId.trim());
+    if (typeof targetId !== 'string' || !_StringTrim(targetId)) return false;
+    return _ObjectHasOwn(targetsConfig, _StringTrim(targetId));
   }
 
   function registerSectionAction(pluginId, spec = {}) {
     if (!spec || typeof spec !== 'object') {
-      throw new Error('ERR_INVALID_SECTION_ACTION_SPEC');
+      throw new _Error('ERR_INVALID_SECTION_ACTION_SPEC');
     }
-    const id = typeof spec.id === 'string' ? spec.id.trim() : '';
-    if (!id || !SAFE_ACTION_ID_RE.test(id)) {
-      throw new Error('ERR_INVALID_SECTION_ACTION_ID');
+    const id = typeof spec.id === 'string' ? _StringTrim(spec.id) : '';
+    if (!id || !regexTestSafe(SAFE_ACTION_ID_RE, id)) {
+      throw new _Error('ERR_INVALID_SECTION_ACTION_ID');
     }
-    const target = typeof spec.target === 'string' ? spec.target.trim() : '';
-    if (!target || !SAFE_TARGET_ID_RE.test(target)) {
-      throw new Error('ERR_INVALID_SECTION_ACTION_TARGET');
+    const target = typeof spec.target === 'string' ? _StringTrim(spec.target) : '';
+    if (!target || !regexTestSafe(SAFE_TARGET_ID_RE, target)) {
+      throw new _Error('ERR_INVALID_SECTION_ACTION_TARGET');
     }
-    if (_ArrayIsArray(spec.surfaces) && spec.surfaces.length > 0 && !spec.surfaces.includes(surface)) {
+    if (_ArrayIsArray(spec.surfaces) && spec.surfaces.length > 0 && !_ArrayIncludes(spec.surfaces, surface)) {
       return _ObjectFreeze({
         id,
         target,
@@ -800,15 +856,15 @@ function createSectionActionRegistry(
       });
     }
     const getLabelFn = typeof spec.getLabel === 'function' ? spec.getLabel : null;
-    let label = typeof spec.label === 'string' && spec.label.trim() ? spec.label.trim() : '';
+    let label = typeof spec.label === 'string' && _StringTrim(spec.label) ? _StringTrim(spec.label) : '';
     if (getLabelFn) {
       try {
         const dyn = getLabelFn();
-        if (typeof dyn === 'string' && dyn.trim()) label = dyn.trim();
+        if (typeof dyn === 'string' && _StringTrim(dyn)) label = _StringTrim(dyn);
       } catch (_e) {}
     }
     if (!label) {
-      throw new Error('ERR_INVALID_SECTION_ACTION_LABEL');
+      throw new _Error('ERR_INVALID_SECTION_ACTION_LABEL');
     }
 
     const key = `${pluginId}:${id}`;
@@ -841,7 +897,7 @@ function createSectionActionRegistry(
       target,
       update(patch = {}) {
         if (handleDisposed || disposed || !patch || typeof patch !== 'object') return;
-        if (typeof patch.label === 'string' && patch.label.trim()) record.label = patch.label.trim();
+        if (typeof patch.label === 'string' && _StringTrim(patch.label)) record.label = _StringTrim(patch.label);
         if (patch.icon !== undefined) record.icon = typeof patch.icon === 'string' ? patch.icon : '';
         if (patch.tooltip !== undefined) record.tooltip = typeof patch.tooltip === 'string' ? patch.tooltip : '';
         if (patch.badge !== undefined) record.badge = patch.badge === null ? null : _String(patch.badge);
@@ -861,7 +917,7 @@ function createSectionActionRegistry(
 
   function listSectionActions() {
     const out = [];
-    for (const rec of _MapValues(items)) {
+    _MapForEach(items, (rec) => {
       pushSafe(
         out,
         _ObjectFreeze({
@@ -873,10 +929,10 @@ function createSectionActionRegistry(
           tooltip: rec.tooltip,
           badge: rec.badge,
           order: rec.order,
-          mounted: Boolean(rec.buttonEl && rec.buttonEl.parentNode && rec.buttonEl.parentNode.parentNode),
+          mounted: _Boolean(rec.buttonEl && rec.buttonEl.parentNode && rec.buttonEl.parentNode.parentNode),
         })
       );
-    }
+    });
     return _ObjectFreeze(out);
   }
 
@@ -890,11 +946,15 @@ function createSectionActionRegistry(
 
   function disposePlugin(pluginId) {
     let changed = false;
-    for (const rec of _ArrayFrom(_MapValues(items))) {
+    const keysToDelete = [];
+    _MapForEach(items, (rec) => {
       if (rec.pluginId === pluginId) {
-        _MapDelete(items, rec.key);
-        changed = true;
+        pushSafe(keysToDelete, rec.key);
       }
+    });
+    for (let i = 0; i < keysToDelete.length; i += 1) {
+      _MapDelete(items, keysToDelete[i]);
+      changed = true;
     }
     if (changed) syncDomNow();
   }
@@ -915,9 +975,13 @@ function createSectionActionRegistry(
       } catch (_e) {}
       unsubLocale = null;
     }
-    items.clear();
-    for (const target of _ArrayFrom(mountedGroups.keys())) {
-      removeGroupForTarget(target);
+    _MapClear(items);
+    const targets = [];
+    _MapForEach(mountedGroups, (_grp, target) => {
+      pushSafe(targets, target);
+    });
+    for (let i = 0; i < targets.length; i += 1) {
+      removeGroupForTarget(targets[i]);
     }
     if (styleEl && styleEl.parentNode && typeof styleEl.parentNode.removeChild === 'function') {
       try {

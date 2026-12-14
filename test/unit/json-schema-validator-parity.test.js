@@ -114,6 +114,22 @@ test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v
         assert.ok(Array.isArray(localValidate.errors) && localValidate.errors.length > 0);
       }
     }
+
+    // Raw JS object parity WITHOUT JSON.parse(JSON.stringify(...)) masking explicit `undefined` / null-proto / non-finite values
+    const rawJsCases = [
+      ['raw undefined required displayName', { ...validV3Base(), displayName: undefined }, false],
+      ['raw undefined optional loadOrder', { ...validV3Base(), loadOrder: undefined }, true],
+      ['raw undefined unknown key', { ...validV3Base(), rogue: undefined }, false],
+      ['raw NaN loadOrder', { ...validV3Base(), loadOrder: Number.NaN }, false],
+      ['raw Infinity loadOrder', { ...validV3Base(), loadOrder: Number.POSITIVE_INFINITY }, false],
+      ['raw null-prototype valid object', Object.assign(Object.create(null), validV3Base()), true],
+    ];
+    for (const [label, sample, expected] of rawJsCases) {
+      const ajvOk = Boolean(ajvValidate(sample));
+      const localOk = Boolean(localValidate(sample));
+      assert.equal(localOk, expected, `[${suite.name}] Local raw-JS expectation mismatch for ${label}`);
+      assert.equal(localOk, ajvOk, `[${suite.name}] Local vs Ajv raw-JS parity mismatch for ${label}`);
+    }
   }
 });
 

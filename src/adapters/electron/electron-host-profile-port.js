@@ -26,6 +26,12 @@ const ELECTRON_REQUIRED_PATH_KEYS = Object.freeze([
   'ASAR_LOCK_PATH',
 ]);
 
+/**
+ * Validates electron host profile.
+ *
+ * @param {Record<string, unknown>} profile
+ * @returns {Record<string, unknown>}
+ */
 function validateElectronHostProfile(profile) {
   const base = validateHostProfile(profile);
   if (!base.ok) return base;
@@ -127,6 +133,12 @@ function validateElectronHostProfile(profile) {
   return { ok: true };
 }
 
+/**
+ * Asserts that valid electron host profile.
+ *
+ * @param {Record<string, unknown>} profile
+ * @returns {Record<string, unknown>}
+ */
 function assertValidElectronHostProfile(profile) {
   const res = validateElectronHostProfile(profile);
   if (!res.ok) {
@@ -135,6 +147,13 @@ function assertValidElectronHostProfile(profile) {
   return profile;
 }
 
+/**
+ * Validates resolved electron paths.
+ *
+ * @param {Record<string, unknown>} paths
+ * @param {readonly string[]} [requiredKeys]
+ * @returns {{ ok: boolean, reason?: string }}
+ */
 function validateResolvedElectronPaths(paths, requiredKeys = ELECTRON_REQUIRED_PATH_KEYS) {
   if (!paths || typeof paths !== 'object' || Array.isArray(paths)) {
     return { ok: false, reason: 'INVALID_RESOLVED_PATHS_OBJECT' };
@@ -147,6 +166,13 @@ function validateResolvedElectronPaths(paths, requiredKeys = ELECTRON_REQUIRED_P
   return { ok: true };
 }
 
+/**
+ * Asserts that valid resolved electron paths.
+ *
+ * @param {Record<string, unknown>} paths
+ * @param {readonly string[]} [requiredKeys]
+ * @returns {Record<string, unknown>}
+ */
 function assertValidResolvedElectronPaths(paths, requiredKeys = ELECTRON_REQUIRED_PATH_KEYS) {
   const res = validateResolvedElectronPaths(paths, requiredKeys);
   if (!res.ok) {

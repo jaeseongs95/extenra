@@ -377,11 +377,11 @@ test('TC-V373-COPY-CLEANUP-01: syncPluginDirectoryPreservingData cleans stageDir
 
     const failOnBoomFs = {
       ...fs,
-      copyFileSync(src, dst) {
-        if (path.basename(src) === 'boom.js') {
+      writeFileSync(p, data, opts) {
+        if (path.basename(String(p)).startsWith('.boom.js.tmp.')) {
           throw Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' });
         }
-        return fs.copyFileSync(src, dst);
+        return fs.writeFileSync(p, data, opts);
       },
     };
 
@@ -507,7 +507,7 @@ test('TC-V373-HOST-ATOM-01: applyHostUpdate cleans stageTmp on staged validation
       fetchBuffer: async () => ({ ok: true, status: 200, buffer: tar394 }),
     });
     assert.equal(swapErrRes.ok, false);
-    assert.equal(swapErrRes.reason, 'EXDEV');
+    assert.equal(swapErrRes.reason, 'ERR_HOST_SELF_UPDATE_FAILED');
     assert.equal(fs.readFileSync(path.join(preRt4, 'stale.txt'), 'utf8'), 'swap-err-restore');
     assert.equal(
       fs.readdirSync(path.join(hostDir4, 'runtime')).some((n) => n.startsWith('.stage.') || n.startsWith('.bak.')),

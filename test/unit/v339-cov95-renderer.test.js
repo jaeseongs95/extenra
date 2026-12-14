@@ -1457,7 +1457,7 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
 // ============================================================================
 // 10. section-action-registry.js
 // ============================================================================
-test('TC-COV95-R10: section-action-registry covers shield attrs, existing style reuse, heading/sibling row mounts, order tie-break, dedup, click args, observer errors, and invoke error isolation', () => {
+test('TC-COV95-REN-01: section-action-registry covers shield attrs, existing style reuse, heading/sibling row mounts, order tie-break, dedup, click args, observer errors, and invoke error isolation', () => {
   const { doc, win, head, body } = createFullMockDom();
 
   // Pre-existing style reused by ensureStyle()
@@ -1770,7 +1770,7 @@ test('TC-COV95-R10: section-action-registry covers shield attrs, existing style 
 // ============================================================================
 // 11. context-v3.js
 // ============================================================================
-test('TC-COV95-R11: context-v3 covers layoutModes, remote bridge secrets persistence, mountCanvas tokens, overlay LIFO/cancel/outside-click/panel, dom & ui guards', async () => {
+test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets persistence, mountCanvas tokens, overlay LIFO/cancel/outside-click/panel, dom & ui guards', async () => {
   const { doc, win, head, body } = createFullMockDom({ withShadow: true });
 
   // Pre-seed backdrop style so ensureModalBackdropStyle hits existing-element branch (lines 84-87)
@@ -1953,7 +1953,7 @@ test('TC-COV95-R11: context-v3 covers layoutModes, remote bridge secrets persist
 // ============================================================================
 // 12. kernel.js
 // ============================================================================
-test('TC-COV95-R12: kernel covers grid merge CSS, pre-boot guards, deepFreezeClone arrays/cycles, sanitizeJsonPayload, portal claims, Tier-3 modal, re-entrant dispose, and config/settings errors', async () => {
+test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreezeClone arrays/cycles, sanitizeJsonPayload, portal claims, Tier-3 modal, re-entrant dispose, and config/settings errors', async () => {
   // Grid merge selector validation & CSS generation
   assert.equal(isSafeGridMergeSelector(123), false);
   assert.equal(isSafeGridMergeSelector(''), false);
@@ -2142,7 +2142,7 @@ test('TC-COV95-R12: kernel covers grid merge CSS, pre-boot guards, deepFreezeClo
 // ============================================================================
 // 13. host-settings-ui.js
 // ============================================================================
-test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reasons/statuses, clipboard fallback, bridge error/throw paths, extra pages, inline panes, MO & dispose timers', async (t) => {
+test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote reasons/statuses, clipboard fallback, bridge error/throw paths, extra pages, inline panes, MO & dispose timers', async (t) => {
   const { doc, win, body, makeEl, makeTextNode } = createFullMockDom({ withShadow: true });
 
   // Build realistic 2-pane Settings modal DOM:
@@ -2320,8 +2320,6 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
       serveCommand: 'npx serve',
       hasExtension: true,
       extensionDir: '/tmp/ext-dir',
-      hasBookmarklet: true,
-      bookmarkletText: 'javascript:void(0)',
     },
     ...extra,
   });
@@ -2406,6 +2404,8 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
   };
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  win.setTimeout = globalThis.setTimeout;
+  win.clearTimeout = globalThis.clearTimeout;
   const ui = createHostSettingsUi(doc, win, {
     hostBridge,
     settingsPageCoordinator: spc,
@@ -2447,29 +2447,62 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
     pubInput.value = 'https://new.example';
     pubInput.dispatchEvent({ type: 'input', isTrusted: true });
 
-    // Copy pairing code -> Main IPC copyRemotePairingCode (SEC-01)
+    // Copy pairing code -> Main IPC copyRemotePairingCode (SECURITY)
     const copyPairBtn = sr.querySelector('[data-ah-bridge-copy-pairing="1"]');
     copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(bridgeCalls.copyPairing, 1);
 
-    // Copy userscript path -> clipboard throws -> execCommand('copy') succeeds (lines 1600-1616)
+    // Copy userscript path -> clipboard throws -> fails closed without calling deprecated execCommand('copy')
     const copyUserBtn = sr.querySelector('[data-ah-action="copy-userscript-path"]');
+    const prevCopyUserLabel = copyUserBtn.textContent;
     copyUserBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();
     await Promise.resolve();
-    assert.ok(execCopyCalls >= 1);
+    assert.equal(execCopyCalls, 0, 'Deprecated document.execCommand must never be invoked');
+    assert.notEqual(copyUserBtn.textContent, prevCopyUserLabel);
 
-    // Copy command with execCommand throwing -> copyFailed branch
+    // Copy command with clipboard throwing -> copyFailed branch without execCommand
     execCopyShouldThrow = true;
     const copyCmdBtn = sr.querySelector('[data-ah-action="copy-command"]');
     const prevCopyCmdLabel = copyCmdBtn.textContent;
     copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await Promise.resolve();
     await Promise.resolve();
+    assert.equal(execCopyCalls, 0);
     assert.notEqual(copyCmdBtn.textContent, prevCopyCmdLabel);
     execCopyShouldThrow = false;
+
+    // Exercise hostBridge.writeClipboardText success & rejection paths
+    let hostClipCalls = 0;
+    hostBridge.writeClipboardText = async () => {
+      hostClipCalls += 1;
+      if (hostClipCalls === 1) return { ok: true };
+      throw new Error('bridge clipboard denied');
+    };
+    copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(hostClipCalls, 2);
+    delete hostBridge.writeClipboardText;
+
+    // Exercise live theme mode sync observer (dark -> light) on mounted host-settings-ui
+    doc.body.className = 'theme-light light';
+    for (const mo of moInstances) {
+      if (typeof mo.cb === 'function') mo.cb([]);
+    }
+    doc.body.className = 'theme-dark dark';
+    for (const mo of moInstances) {
+      if (typeof mo.cb === 'function') mo.cb([]);
+    }
+
+    const getActionErrorBanner = () =>
+      sr.querySelectorAll('.ah-banner--error').find((el) => el.textContent !== 'Previous warning') || null;
+    assert.ok(sr.querySelectorAll('[role="alert"]').some((el) => el.textContent === 'Previous warning'));
 
     // Exercise failure, throw, and success for configureRemoteBridge, rotateRemoteBridgeToken, rebuildRemoteBundle, setRemoteAddonPreference
     const saveBridgeBtn = sr.querySelector('[data-ah-bridge-save="1"]');
@@ -2482,85 +2515,85 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
       port: 19999,
       publicUrl: 'https://new.example',
     });
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('CFG_FAIL'));
 
     configBridgeMode = 'throw';
     sr.querySelector('[data-ah-bridge-toggle="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 2);
     assert.equal(bridgeCalls.configure[1].enabled, false);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('CFG_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('CFG_THROW'));
 
     configBridgeMode = 'ok';
     sr.querySelector('[data-ah-bridge-save="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 3);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), true);
 
     // Rotate token fail -> throw -> ok
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 1);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('ROT_FAIL'));
 
     rotateMode = 'throw';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 2);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('ROT_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('ROT_THROW'));
 
     rotateMode = 'ok';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 3);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), true);
 
     // Rebuild bundle fail -> throw -> ok
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 1);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('REBUILD_FAIL'));
 
     rebuildMode = 'throw';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 2);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('REBUILD_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('REBUILD_THROW'));
 
     rebuildMode = 'ok';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 3);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.ok(sr.querySelector('[role="status"]').textContent.includes('deadbeef'));
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.ok(sr.querySelector('.ah-banner--ok').textContent.includes('deadbeef'));
 
     // Toggle remote addon fail -> throw -> ok
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 1);
     assert.deepEqual(bridgeCalls.toggle[0], ['p-act', true]);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_FAIL'));
+    assert.ok(getActionErrorBanner().textContent.includes('TOG_FAIL'));
 
     toggleMode = 'throw';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 2);
     assert.deepEqual(bridgeCalls.toggle[1], ['p-act', true]);
-    assert.ok(sr.querySelector('[role="alert"]').textContent.includes('TOG_THROW'));
+    assert.ok(getActionErrorBanner().textContent.includes('TOG_THROW'));
 
     toggleMode = 'ok';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 3);
     assert.deepEqual(bridgeCalls.toggle[2], ['p-act', true]);
-    assert.equal(Boolean(sr.querySelector('[role="alert"]')), false);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), true);
+    assert.equal(Boolean(getActionErrorBanner()), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), true);
 
     // Tick mocked timers to fire flashTimer (lines 1585-1589) & copyText restore timer (lines 1620-1624)!
     t.mock.timers.tick(3000);
-    assert.equal(Boolean(sr.querySelector('[role="status"]')), false);
+    assert.equal(Boolean(sr.querySelector('.ah-banner--ok')), false);
 
     // Refresh fail, throw, and minimal state (lines 1827-1840, 2312-2318)
     adminMode = 'fail';
@@ -2651,11 +2684,13 @@ test('TC-COV95-R13: host-settings-ui covers sidebar discovery, all remote reason
 // ============================================================================
 // 14. Additional branch & edge-case polish across renderer modules
 // ============================================================================
-test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, section-action-registry, modal-portal, toast-manager, surface-geometry, and kernel', async (t) => {
+test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, section-action-registry, toast-manager, surface-geometry, and kernel', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
   // A. host-settings-ui: without themeAndI18n (writeStoredLanguage catch, resolveLanguage 'en', no setProperty/removeProperty, SVG nav clone, not-built & extension-only bundle, extraPage click)
   const domH = createFullMockDom({ withShadow: true, withStyleMethods: false });
+  domH.win.setTimeout = globalThis.setTimeout;
+  domH.win.clearTimeout = globalThis.clearTimeout;
   domH.win.localStorage = {
     getItem() { return null; },
     setItem() { throw new Error('NO_QUOTA'); },
@@ -2718,8 +2753,6 @@ test('TC-COV95-R14: extra branch polish for host-settings-ui, context-v3, sectio
             hasUserscript: false,
             hasExtension: true,
             extensionDir: '/tmp/ext',
-            hasBookmarklet: true,
-            bookmarkletText: 'javascript:1',
           },
         };
       },

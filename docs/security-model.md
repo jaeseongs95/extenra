@@ -1,6 +1,6 @@
 # Security Model & Trust Boundaries
 
-[한국어](security-model.ko.md) · [Documentation Index](guide.md)
+**English** | [한국어](security-model.ko.md) · [Documentation Index](guide.md)
 
 This document explains Extenra's security architecture, isolation boundaries, and safe operational practices. To report a security vulnerability privately, see [SECURITY.md](../SECURITY.md).
 

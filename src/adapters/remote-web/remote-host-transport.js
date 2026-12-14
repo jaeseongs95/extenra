@@ -1,4 +1,5 @@
 'use strict';
+const { CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, REMOTE_STORAGE_BACKENDS } = require('../../core/domain-enums');
 
 /**
  * Browser-side Authenticated Remote Host Bridge Transport (v3.1.0 — SOLID #0).
@@ -13,7 +14,15 @@
  *   for ALL plugins through one unified framework transport.
  */
 
-const { _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('../../runtime/renderer/promise-safe');
+const {
+  _Promise,
+  hardenReturnedPromise,
+  makeResolvedPromise,
+  safeResolveAndThen,
+  invokePromiseSafe,
+  shadowThenableOnResolvedValue,
+} = require('../../runtime/renderer/promise-safe');
+const { captureSafeTimers, createSafeAbortController } = require('../../runtime/renderer/primordials');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 
@@ -23,6 +32,7 @@ const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectFreeze = Object.freeze;
 const _ArrayIsArray = Array.isArray;
 const _JsonParse = JSON.parse;
@@ -45,16 +55,75 @@ const _StringIndexOf = _FunctionCall.bind(String.prototype.indexOf);
 const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
 const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
 const _StringRepeat = _FunctionCall.bind(String.prototype.repeat);
-const _StringFromCharCode = String.fromCharCode;
 const _Number = Number;
+const _NumberNaN = Number.NaN;
+const _Boolean = Boolean;
+const _ReflectApply = Reflect.apply;
+const _Response = typeof Response === 'function' ? Response : null;
+const _ResponseProto = _Response && _Response.prototype ? _Response.prototype : null;
+const _ResponseProtoText =
+  _ResponseProto && typeof _ResponseProto.text === 'function' ? _ResponseProto.text : null;
+const _ResponseStatusDesc = _ResponseProto ? _ObjectGetOwnPropertyDescriptor(_ResponseProto, 'status') : null;
+const _getResponseStatusGetter =
+  _ResponseStatusDesc && typeof _ResponseStatusDesc.get === 'function' ? _ResponseStatusDesc.get : null;
+
+function isNativeResponse(resp) {
+  if (!resp || typeof resp !== 'object' || !_getResponseStatusGetter) return false;
+  try {
+    _ReflectApply(_getResponseStatusGetter, resp, []);
+    return true;
+  } catch (_brandErr) {
+    return false;
+  }
+}
+
+function readSafeResponseText(resp) {
+  if (!resp || typeof resp !== 'object') return '';
+  if (_ResponseProtoText && isNativeResponse(resp)) {
+    return _ReflectApply(_ResponseProtoText, resp, []);
+  }
+  const ownText = _ObjectHasOwn(resp, 'text') ? resp.text : null;
+  return typeof ownText === 'function' ? _ReflectApply(ownText, resp, []) : '';
+}
+
+function readSafeResponseOk(resp) {
+  if (!resp || typeof resp !== 'object') return false;
+  if (_getResponseStatusGetter) {
+    try {
+      const status = _Number(_ReflectApply(_getResponseStatusGetter, resp, []));
+      return status >= 200 && status <= 299;
+    } catch (_brandErr) {
+      // Non-native mock Response object in tests; fall back to own property only.
+    }
+  }
+  if (_ObjectHasOwn(resp, 'ok')) return _Boolean(resp.ok);
+  if (_ObjectHasOwn(resp, 'status')) {
+    const ownStatus = _Number(resp.status);
+    return ownStatus >= 200 && ownStatus <= 299;
+  }
+  return false;
+}
+
+function readSafeResponseStatus(resp) {
+  if (!resp || typeof resp !== 'object') return 0;
+  if (_getResponseStatusGetter) {
+    try {
+      return _Number(_ReflectApply(_getResponseStatusGetter, resp, [])) || 0;
+    } catch (_brandErr) {
+      // Non-native mock Response object in tests; fall back to own property only.
+    }
+  }
+  return _ObjectHasOwn(resp, 'status') ? _Number(resp.status) || 0 : 0;
+}
 const _NumberIsFinite = Number.isFinite;
-const _RegExpTest = _FunctionCall.bind(RegExp.prototype.test);
+const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
+const _RegExpTest = (re, str) => _RegExpExec(re, str) !== null;
 const _Uint8Array = Uint8Array;
 const _TextDecoder = TextDecoder;
 const _textDecoderDecode = _FunctionCall.bind(_TextDecoder.prototype.decode);
 const _URL = typeof URL === 'function' ? URL : null;
 const _getUrlGetter = (prop) => {
-  const desc = _URL && _URL.prototype ? Object.getOwnPropertyDescriptor(_URL.prototype, prop) : null;
+  const desc = _URL && _URL.prototype ? _ObjectGetOwnPropertyDescriptor(_URL.prototype, prop) : null;
   if (desc && typeof desc.get === 'function') return _FunctionCall.bind(desc.get);
   return (u) => (u ? u[prop] : '');
 };
@@ -71,6 +140,11 @@ const _capturedGlobalFetch =
     : null;
 const _Date = Date;
 const _dateToIso = _FunctionCall.bind(Date.prototype.toISOString);
+const _TypeError = TypeError;
+
+const MAX_JSON_SAFE_DEPTH = 64;
+const MAX_JSON_SAFE_NODES = 16384;
+const MAX_JSON_SAFE_ARRAY_LENGTH = 4096;
 
 function defineOwnDataProp(target, key, value, enumerable = true) {
   const desc = _ObjectCreate(null);
@@ -81,9 +155,19 @@ function defineOwnDataProp(target, key, value, enumerable = true) {
   _ObjectDefineProperty(target, key, desc);
 }
 
-function copyArrayOwn(src) {
+/**
+ * Copies own elements of an array into a fresh array while failing closed on oversized or sparse arrays.
+ *
+ * @param {unknown} src
+ * @param {number} [maxLength=MAX_JSON_SAFE_ARRAY_LENGTH]
+ * @returns {unknown[]}
+ */
+function copyArrayOwn(src, maxLength = MAX_JSON_SAFE_ARRAY_LENGTH) {
   const out = [];
   if (!_ArrayIsArray(src)) return out;
+  if (src.length > maxLength) {
+    throw new _TypeError('ERR_JSON_ARRAY_TOO_LARGE');
+  }
   for (let i = 0; i < src.length; i += 1) {
     if (_ObjectHasOwn(src, i)) {
       defineOwnDataProp(out, out.length, src[i]);
@@ -92,18 +176,35 @@ function copyArrayOwn(src) {
   return out;
 }
 
-function toNullProtoJsonSafe(value, depth = 0) {
+/**
+ * Recursively clones a JSON-compatible payload into null-prototype objects with strict depth,
+ * visited-node (anti-DAG), and array-length budgets.
+ *
+ * @param {unknown} value
+ * @param {number} [depth=0]
+ * @param {{ nodes: number } | null} [budget=null]
+ * @returns {unknown}
+ */
+function toNullProtoJsonSafe(value, depth = 0, budget = null) {
+  const activeBudget = budget || { nodes: 0 };
+  activeBudget.nodes += 1;
+  if (activeBudget.nodes > MAX_JSON_SAFE_NODES) {
+    throw new _TypeError('ERR_JSON_MAX_NODES_EXCEEDED');
+  }
   if (value === null || value === undefined || typeof value !== 'object') {
     return value;
   }
-  if (depth > 24) {
-    return null;
+  if (depth > MAX_JSON_SAFE_DEPTH) {
+    throw new _TypeError('ERR_JSON_MAX_DEPTH_EXCEEDED');
   }
   if (_ArrayIsArray(value)) {
+    if (value.length > MAX_JSON_SAFE_ARRAY_LENGTH || value.length > MAX_JSON_SAFE_NODES - activeBudget.nodes + 1) {
+      throw new _TypeError('ERR_JSON_ARRAY_TOO_LARGE');
+    }
     const arr = [];
     for (let i = 0; i < value.length; i += 1) {
       if (_ObjectHasOwn(value, i)) {
-        defineOwnDataProp(arr, arr.length, toNullProtoJsonSafe(value[i], depth + 1));
+        defineOwnDataProp(arr, arr.length, toNullProtoJsonSafe(value[i], depth + 1, activeBudget));
       }
     }
     // Shadow Array.prototype.toJSON without exposing an enumerable property.
@@ -117,7 +218,7 @@ function toNullProtoJsonSafe(value, depth = 0) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     const v = _ObjectHasOwn(value, k) ? value[k] : undefined;
     if (v !== undefined) {
-      defineOwnDataProp(copy, k, toNullProtoJsonSafe(v, depth + 1));
+      defineOwnDataProp(copy, k, toNullProtoJsonSafe(v, depth + 1, activeBudget));
     }
   }
   return copy;
@@ -133,27 +234,37 @@ function sanitizeTransportReason(rawReason, status) {
 
 function attachTransportDiagnostic(obj, httpStatus = null) {
   if (!obj || typeof obj !== 'object') return obj;
-  if (!_ObjectHasOwn(obj, 'ok') || obj.ok !== false) {
+  const isFailure = _ObjectHasOwn(obj, 'ok') && obj.ok === false;
+  const ownRefreshed = _ObjectHasOwn(obj, 'hostRefreshed') ? obj.hostRefreshed : undefined;
+  const ownRefreshReason = _ObjectHasOwn(obj, 'hostRefreshReason') ? obj.hostRefreshReason : null;
+  const ownRefreshDiag = _ObjectHasOwn(obj, 'hostRefreshDiagnostic') ? obj.hostRefreshDiagnostic : null;
+  const needsRefreshDiag = ownRefreshed === false && _Boolean(ownRefreshReason || ownRefreshDiag);
+  if (!isFailure && !needsRefreshDiag) {
     return shadowThenableOnResolvedValue(obj);
   }
-  const ownDiag = _ObjectHasOwn(obj, 'diagnostic') ? obj.diagnostic : null;
-  const ownReason = _ObjectHasOwn(obj, 'reason') ? obj.reason : null;
-  const ownRefreshReason = _ObjectHasOwn(obj, 'hostRefreshReason') ? obj.hostRefreshReason : null;
-  const diag =
-    ownDiag && typeof ownDiag === 'object'
-      ? ownDiag
-      : normalizeHostDiagnostic({ code: ownReason || ownRefreshReason, httpStatus });
   const out = {};
   const keys = _ObjectKeys(obj);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
     defineOwnDataProp(out, k, obj[k]);
   }
-  defineOwnDataProp(out, 'diagnostic', diag);
-  const ownRefreshed = _ObjectHasOwn(out, 'hostRefreshed') ? out.hostRefreshed : undefined;
-  const ownRefreshDiag = _ObjectHasOwn(out, 'hostRefreshDiagnostic') ? out.hostRefreshDiagnostic : null;
-  if (ownRefreshed === false && ownRefreshReason && !ownRefreshDiag) {
-    defineOwnDataProp(out, 'hostRefreshDiagnostic', normalizeHostDiagnostic({ code: ownRefreshReason, httpStatus }));
+  if (isFailure) {
+    const ownDiag = _ObjectHasOwn(obj, 'diagnostic') ? obj.diagnostic : null;
+    const ownReason = _ObjectHasOwn(obj, 'reason') ? obj.reason : null;
+    const fallbackCode = ownReason || ownRefreshReason || 'ERR_REMOTE_REQUEST_FAILED';
+    const diag =
+      ownDiag && typeof ownDiag === 'object'
+        ? normalizeHostDiagnostic(ownDiag, { fallbackCode, httpStatus })
+        : normalizeHostDiagnostic({ code: fallbackCode, httpStatus });
+    defineOwnDataProp(out, 'diagnostic', diag);
+  }
+  if (needsRefreshDiag) {
+    const refreshFallback = ownRefreshReason || 'ERR_REMOTE_CONFIG_REFRESH_FAILED';
+    const refreshDiag =
+      ownRefreshDiag && typeof ownRefreshDiag === 'object'
+        ? normalizeHostDiagnostic(ownRefreshDiag, { fallbackCode: refreshFallback, httpStatus })
+        : normalizeHostDiagnostic({ code: refreshFallback, httpStatus });
+    defineOwnDataProp(out, 'hostRefreshDiagnostic', refreshDiag);
   }
   return shadowThenableOnResolvedValue(out);
 }
@@ -169,18 +280,29 @@ function pushOwnSlot(arr, value) {
   defineOwnDataProp(arr, arr.length, value);
 }
 
+/**
+ * Iteratively checks whether an object graph contains dangerous prototype keys or exceeds
+ * safe node/array traversal bounds (failing closed by returning `true` on budget overflow).
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
 function hasDangerousProtoKey(value) {
   if (!value || typeof value !== 'object') return false;
   const stack = [];
   pushOwnSlot(stack, value);
   let sp = 1;
+  let visitedNodes = 0;
   const seen = new _Set();
   while (sp > 0) {
     sp -= 1;
     const cur = _ObjectHasOwn(stack, sp) ? stack[sp] : null;
     if (!cur || typeof cur !== 'object' || _SetHas(seen, cur)) continue;
+    visitedNodes += 1;
+    if (visitedNodes > MAX_JSON_SAFE_NODES) return true;
     _SetAdd(seen, cur);
     if (_ArrayIsArray(cur)) {
+      if (cur.length > MAX_JSON_SAFE_ARRAY_LENGTH) return true;
       for (let i = 0; i < cur.length; i += 1) {
         if (!_ObjectHasOwn(cur, i)) continue;
         const item = cur[i];
@@ -261,6 +383,12 @@ function decodeBase64UrlToUtf8(input) {
   return _textDecoderDecode(new _TextDecoder('utf-8'), u8);
 }
 
+/**
+ * Normalizes bridge base url.
+ *
+ * @param {string} rawUrl
+ * @returns {Record<string, unknown>}
+ */
 function normalizeBridgeBaseUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !_StringTrim(rawUrl)) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
@@ -271,7 +399,8 @@ function normalizeBridgeBaseUrl(rawUrl) {
   }
   let parsed;
   try {
-    parsed = _URL ? new _URL(trimmed) : new URL(trimmed);
+    if (!_URL) return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
+    parsed = new _URL(trimmed);
   } catch (_err) {
     return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_URL' };
   }
@@ -294,6 +423,12 @@ function normalizeBridgeBaseUrl(rawUrl) {
   return { ok: true, baseUrl };
 }
 
+/**
+ * Parses pairing code.
+ *
+ * @param {string} rawCode
+ * @returns {Record<string, unknown>}
+ */
 function parsePairingCode(rawCode) {
   if (typeof rawCode !== 'string') {
     return { ok: false, reason: 'ERR_INVALID_PAIRING_CODE' };
@@ -322,6 +457,11 @@ function parsePairingCode(rawCode) {
   return { ok: true, baseUrl: urlCheck.baseUrl, token: rawTok };
 }
 
+/**
+ * Creates and returns a configured memory storage fallback instance.
+ *
+ * @returns {Record<string, unknown>}
+ */
 function createMemoryStorageFallback() {
   const map = new _Map();
   return {
@@ -338,19 +478,42 @@ function createMemoryStorageFallback() {
   };
 }
 
-function createChromeLocalStorageAdapter(storageArea) {
+/**
+ * Creates and returns a configured chrome local storage adapter instance.
+ *
+ * @param {unknown} storageArea
+ * @param {((detail: string) => void) | null} [onStorageError=null]
+ * @returns {Record<string, unknown>}
+ */
+function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
   const cache = new _Map();
-  return {
-    async hydrateKey(k) {
-      const key = _String(k);
+  let lastStorageError = null;
+  const reportErr = (op, err) => {
+    lastStorageError = `${op}:${err && err.message ? err.message : _String(err)}`;
+    if (typeof onStorageError === 'function') {
       try {
-        const res = await new _Promise((resolve) => {
+        onStorageError(lastStorageError);
+      } catch (_cbErr) {
+        // Ignore secondary callback errors while keeping lastStorageError recorded.
+        lastStorageError = `${lastStorageError}:cb_failed`;
+      }
+    }
+  };
+  return {
+    getLastError() {
+      return lastStorageError;
+    },
+    hydrateKey(k) {
+      const key = _String(k);
+      const readPromise = hardenReturnedPromise(
+        new _Promise((resolve) => {
           try {
             const keyArr = [];
             defineOwnDataProp(keyArr, 0, key);
             const ret = storageArea.get(keyArr, (items) => resolve(shadowThenableOnResolvedValue(items || {})));
             if (ret && typeof ret.then === 'function') {
-              ret.then(
+              void safeResolveAndThen(
+                ret,
                 (items) => resolve(shadowThenableOnResolvedValue(items || {})),
                 () => resolve(shadowThenableOnResolvedValue({}))
               );
@@ -358,18 +521,22 @@ function createChromeLocalStorageAdapter(storageArea) {
           } catch (_err) {
             resolve(shadowThenableOnResolvedValue({}));
           }
-        });
-        const val = res && _ObjectHasOwn(res, key) ? res[key] : null;
-        if (val === undefined || val === null) {
-          _MapDelete(cache, key);
-          return null;
-        }
-        const s = _String(val);
-        _MapSet(cache, key, s);
-        return s;
-      } catch (_e) {
-        return null;
-      }
+        })
+      );
+      return safeResolveAndThen(
+        readPromise,
+        (res) => {
+          const val = res && _ObjectHasOwn(res, key) ? res[key] : null;
+          if (val === undefined || val === null) {
+            _MapDelete(cache, key);
+            return null;
+          }
+          const s = _String(val);
+          _MapSet(cache, key, s);
+          return s;
+        },
+        () => null
+      );
     },
     getItem(k) {
       const key = _String(k);
@@ -383,8 +550,14 @@ function createChromeLocalStorageAdapter(storageArea) {
         const payload = _ObjectCreate(null);
         defineOwnDataProp(payload, key, val);
         const r = storageArea.set(payload);
-        if (r && typeof r.catch === 'function') r.catch(() => {});
-      } catch (_e) {}
+        if (r && typeof r.then === 'function') {
+          void safeResolveAndThen(r, undefined, (err) => reportErr('set_reject', err));
+        }
+        return true;
+      } catch (err) {
+        reportErr('set_throw', err);
+        return false;
+      }
     },
     removeItem(k) {
       const key = _String(k);
@@ -393,28 +566,49 @@ function createChromeLocalStorageAdapter(storageArea) {
         const keyArr = [];
         defineOwnDataProp(keyArr, 0, key);
         const r = storageArea.remove(keyArr);
-        if (r && typeof r.catch === 'function') r.catch(() => {});
-      } catch (_e) {}
+        if (r && typeof r.then === 'function') {
+          void safeResolveAndThen(r, undefined, (err) => reportErr('remove_reject', err));
+        }
+        return true;
+      } catch (err) {
+        reportErr('remove_throw', err);
+        return false;
+      }
     },
   };
 }
 
+/**
+ * Detects a genuine own-property extension `chrome.storage.local` or `browser.storage.local` area
+ * without consulting `Object.prototype` properties.
+ *
+ * @param {Record<string, unknown> | null | undefined} win
+ * @returns {{ get: Function, set: Function, remove: Function } | null}
+ */
 function detectChromeLocalStorage(win) {
+  const g = typeof globalThis !== 'undefined' ? globalThis : null;
   const candidates = [
-    win && win.chrome && win.chrome.storage && win.chrome.storage.local,
-    win && win.browser && win.browser.storage && win.browser.storage.local,
-    typeof globalThis !== 'undefined' && globalThis.chrome && globalThis.chrome.storage && globalThis.chrome.storage.local,
-    typeof globalThis !== 'undefined' && globalThis.browser && globalThis.browser.storage && globalThis.browser.storage.local,
+    getOwnObj(getOwnObj(getOwnObj(win, 'chrome'), 'storage'), 'local'),
+    getOwnObj(getOwnObj(getOwnObj(win, 'browser'), 'storage'), 'local'),
+    getOwnObj(getOwnObj(getOwnObj(g, 'chrome'), 'storage'), 'local'),
+    getOwnObj(getOwnObj(getOwnObj(g, 'browser'), 'storage'), 'local'),
   ];
   for (let i = 0; i < candidates.length; i += 1) {
     const area = candidates[i];
-    if (area && typeof area.get === 'function' && typeof area.set === 'function' && typeof area.remove === 'function') {
+    if (area && getOwnFn(area, 'get') && getOwnFn(area, 'set') && getOwnFn(area, 'remove')) {
       return area;
     }
   }
   return null;
 }
 
+/**
+ * Returns an own function property from an object, ignoring prototype-chain properties.
+ *
+ * @param {unknown} obj
+ * @param {string} key
+ * @returns {Function | null}
+ */
 function getOwnFn(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return null;
   try {
@@ -424,6 +618,13 @@ function getOwnFn(obj, key) {
   }
 }
 
+/**
+ * Returns an own object property from an object, ignoring prototype-chain properties.
+ *
+ * @param {unknown} obj
+ * @param {string} key
+ * @returns {Record<string, unknown> | null}
+ */
 function getOwnObj(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return null;
   try {
@@ -487,20 +688,21 @@ function createGmSyncStorageAdapter({ getFn, setFn, delFn }) {
 function createGmAsyncStorageAdapter(gmObj) {
   const cache = new _Map();
   return {
-    async hydrateKey(k) {
+    hydrateKey(k) {
       const key = _String(k);
-      try {
-        const val = await gmObj.getValue(key, null);
-        if (val === undefined || val === null) {
-          _MapDelete(cache, key);
-          return null;
-        }
-        const strVal = typeof val === 'string' ? val : _String(val);
-        _MapSet(cache, key, strVal);
-        return strVal;
-      } catch (_e) {
-        return null;
-      }
+      return invokePromiseSafe(
+        () => gmObj.getValue(key, null),
+        (val) => {
+          if (val === undefined || val === null) {
+            _MapDelete(cache, key);
+            return null;
+          }
+          const strVal = typeof val === 'string' ? val : _String(val);
+          _MapSet(cache, key, strVal);
+          return strVal;
+        },
+        () => null
+      );
     },
     getItem(k) {
       const key = _String(k);
@@ -512,7 +714,7 @@ function createGmAsyncStorageAdapter(gmObj) {
       _MapSet(cache, key, val);
       try {
         const r = gmObj.setValue(key, val);
-        if (r && typeof r.catch === 'function') r.catch(() => {});
+        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
       } catch (_e) {
         // Keep in-memory cache coherent if async write rejects.
       }
@@ -522,7 +724,7 @@ function createGmAsyncStorageAdapter(gmObj) {
       _MapDelete(cache, key);
       try {
         const r = typeof gmObj.deleteValue === 'function' ? gmObj.deleteValue(key) : gmObj.setValue(key, null);
-        if (r && typeof r.catch === 'function') r.catch(() => {});
+        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
       } catch (_e) {
         // Best-effort async delete.
       }
@@ -530,6 +732,14 @@ function createGmAsyncStorageAdapter(gmObj) {
   };
 }
 
+/**
+ * Resolves browser storage.
+ *
+ * @param {unknown} storage
+ * @param {Record<string, unknown>} win
+ * @param {{ allowLocalStorage?: boolean, capturedGm?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capturedGm = null } = {}) {
   if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
     return { store: storage, kind: 'injected' };
@@ -537,7 +747,7 @@ function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capture
   try {
     const syncGm = detectSyncGmApi(win, capturedGm);
     if (syncGm) {
-      return { store: createGmSyncStorageAdapter(syncGm), kind: 'gm-sync' };
+      return { store: createGmSyncStorageAdapter(syncGm), kind: REMOTE_STORAGE_BACKENDS.GM_SYNC };
     }
   } catch (_err) {
     // Fall through if GM_* probe fails.
@@ -545,7 +755,7 @@ function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capture
   try {
     const asyncGm = detectAsyncGmApi(win, capturedGm);
     if (asyncGm) {
-      return { store: createGmAsyncStorageAdapter(asyncGm), kind: 'gm-async' };
+      return { store: createGmAsyncStorageAdapter(asyncGm), kind: REMOTE_STORAGE_BACKENDS.GM_ASYNC };
     }
   } catch (_err) {
     // Fall through if GM.* probe fails.
@@ -553,7 +763,7 @@ function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capture
   try {
     const chromeArea = detectChromeLocalStorage(win);
     if (chromeArea) {
-      return { store: createChromeLocalStorageAdapter(chromeArea), kind: 'chrome-storage-local' };
+      return { store: createChromeLocalStorageAdapter(chromeArea), kind: REMOTE_STORAGE_BACKENDS.CHROME_STORAGE_LOCAL };
     }
   } catch (_err) {
     // Fall through if chrome.storage.local probe fails.
@@ -561,21 +771,27 @@ function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capture
   if (allowLocalStorage) {
     try {
       if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
-        return { store: win.localStorage, kind: 'localStorage' };
+        return { store: win.localStorage, kind: REMOTE_STORAGE_BACKENDS.LOCAL_STORAGE };
       }
     } catch (_err) {
       // Storage access may be restricted by browser privacy settings; fall back explicitly.
     }
   }
-  return { store: createMemoryStorageFallback(), kind: 'memory-ephemeral' };
+  return { store: createMemoryStorageFallback(), kind: REMOTE_STORAGE_BACKENDS.MEMORY_EPHEMERAL };
 }
 
 function resolveTransportStorage(storage, win, capturedGm = null) {
-  // SEC-03: NEVER persist Bearer tokens into page-shared window.localStorage.
+  // Never persist Bearer tokens into page-shared window.localStorage.
   // Fail closed to ephemeral in-memory storage when neither GM_* nor chrome.storage.local is available.
   return resolveBrowserStorage(storage, win, { allowLocalStorage: false, capturedGm }).store;
 }
 
+/**
+ * Creates and returns a configured remote host transport instance.
+ *
+ * @param {Record<string, unknown>} rawOpts
+ * @returns {Record<string, unknown>}
+ */
 function createRemoteHostTransport(rawOpts) {
   const optsObj = rawOpts && typeof rawOpts === 'object' ? rawOpts : null;
   const win = optsObj && _ObjectHasOwn(optsObj, 'win') ? optsObj.win : null;
@@ -609,7 +825,7 @@ function createRemoteHostTransport(rawOpts) {
     (typeof globalThis !== 'undefined' ? getOwnFn(globalThis, 'GM_xmlhttpRequest') : null) ||
     getOwnFn(getOwnObj(win, 'GM'), 'xmlHttpRequest') ||
     null;
-  const capturedAbortController = typeof AbortController === 'function' ? AbortController : null;
+  const safeTimers = captureSafeTimers(win);
 
   let baseUrl = '';
   let token = '';
@@ -657,7 +873,11 @@ function createRemoteHostTransport(rawOpts) {
       } else {
         store.setItem(storageKey, '');
       }
-    } catch (_err) {}
+      return true;
+    } catch (_err) {
+      lastError = 'ERR_REMOTE_STORAGE_CLEAR_FAILED';
+      return false;
+    }
   }
 
   function getStatus() {
@@ -684,7 +904,9 @@ function createRemoteHostTransport(rawOpts) {
     for (let i = 0; i < list.length; i += 1) {
       try {
         list[i](snap);
-      } catch (_err) {}
+      } catch (err) {
+        lastError = `ERR_REMOTE_LISTENER_FAILED:${err && err.message ? err.message : _String(err)}`;
+      }
     }
   }
 
@@ -699,112 +921,115 @@ function createRemoteHostTransport(rawOpts) {
     return null;
   }
 
-  async function requestJson(method, routePath, bodyObj, overrideCreds = null, extraOpts = {}) {
-    const activeBase = overrideCreds ? overrideCreds.baseUrl : baseUrl;
-    const activeToken = overrideCreds ? overrideCreds.token : token;
-    if (!activeBase || !activeToken) {
-      return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_HOST_NOT_CONFIGURED', data: null });
+  function executeFetchRequest(activeFetch, method, targetUrl, headers, serializedBody, extSignal) {
+    if (!activeFetch) {
+      return makeResolvedPromise(
+        attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null })
+      );
     }
-    const extSignal = extraOpts && _ObjectHasOwn(extraOpts, 'signal') && extraOpts.signal && typeof extraOpts.signal === 'object'
-      ? extraOpts.signal
-      : null;
-    if (extSignal && extSignal.aborted) {
-      return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
+    let controller = null;
+    try {
+      controller = createSafeAbortController();
+    } catch (_acErr) {
+      controller = null;
     }
-    const targetUrl = `${activeBase}${routePath}`;
-    const headers = _ObjectCreate(null);
-    defineOwnDataProp(headers, 'Authorization', `Bearer ${activeToken}`);
-    let serializedBody = undefined;
-    if (method !== 'GET' && method !== 'HEAD') {
-      defineOwnDataProp(headers, 'Content-Type', 'application/json');
-      serializedBody = _JsonStringify(toNullProtoJsonSafe(bodyObj || {}));
-    }
-
-    const activeFetch = detectFetch();
-    const activeGmXhr = detectGmXhr();
-
-    // Prefer injected fetchFn when explicitly provided (unit tests), else prefer GM_xmlhttpRequest when available, else standard CORS fetch
-    if (typeof fetchFn === 'function' || (!activeGmXhr && activeFetch)) {
-      if (!activeFetch) {
-        return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null });
-      }
-      let controller = null;
+    let extAborted = !!(extSignal && extSignal.aborted);
+    const abortSafely = () => {
+      if (!controller) return;
       try {
-        if (capturedAbortController) controller = new capturedAbortController();
-      } catch (_acErr) {
-        controller = null;
+        controller.abort();
+      } catch (_abortErr) {
+        lastError = 'ERR_REMOTE_ABORT_FAILED';
       }
-      let extAborted = !!(extSignal && extSignal.aborted);
-      const onExtAbort = () => {
-        extAborted = true;
-        if (controller) {
-          try {
-            controller.abort();
-          } catch (_e) {}
-        }
-      };
-      if (extSignal && typeof extSignal.addEventListener === 'function') {
-        extSignal.addEventListener('abort', onExtAbort, { once: true });
-      }
-      const timer = controller
-        ? setTimeout(() => {
-            try {
-              controller.abort();
-            } catch (_e) {}
-          }, timeoutMs)
+    };
+    const onExtAbort = () => {
+      extAborted = true;
+      abortSafely();
+    };
+    if (extSignal && typeof extSignal.addEventListener === 'function') {
+      extSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
+    const timer =
+      controller && controller.signal && typeof safeTimers.setTimeout === 'function'
+        ? safeTimers.setTimeout(abortSafely, timeoutMs)
         : null;
-      try {
-        const fetchInit = _ObjectCreate(null);
-        defineOwnDataProp(fetchInit, 'method', method);
-        defineOwnDataProp(fetchInit, 'headers', headers);
-        defineOwnDataProp(fetchInit, 'body', serializedBody);
-        defineOwnDataProp(fetchInit, 'mode', 'cors');
-        defineOwnDataProp(fetchInit, 'credentials', 'omit');
-        if (controller) {
-          defineOwnDataProp(fetchInit, 'signal', controller.signal);
-        }
-        const resp = await activeFetch(targetUrl, fetchInit);
-        const text = typeof resp.text === 'function' ? await resp.text() : '';
-        const parsed = parseSafeJsonObject(text);
-        if (!resp.ok) {
-          const status = _Number(resp.status) || 0;
-          const safeReason = sanitizeTransportReason(
-            parsed && _ObjectHasOwn(parsed, 'reason') ? parsed.reason : null,
-            status
-          );
-          return attachTransportDiagnostic(
-            {
-              ok: false,
-              status,
-              reason: safeReason,
-              data: parsed,
-            },
-            status >= 100 && status <= 599 ? status : null
-          );
-        }
-        return shadowThenableOnResolvedValue({ ok: true, status: _Number(resp.status) || 200, reason: null, data: parsed || {} });
-      } catch (err) {
-        if (extAborted || (extSignal && extSignal.aborted)) {
-          return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null });
-        }
-        return attachTransportDiagnostic({
-          ok: false,
-          status: 0,
-          reason: err && err.name === 'AbortError' ? 'ERR_REMOTE_BRIDGE_TIMEOUT' : 'ERR_REMOTE_BRIDGE_UNREACHABLE',
-          data: null,
-        });
-      } finally {
-        if (timer) clearTimeout(timer);
-        if (extSignal && typeof extSignal.removeEventListener === 'function') {
-          try {
-            extSignal.removeEventListener('abort', onExtAbort);
-          } catch (_e) {}
+
+    const cleanupFetch = () => {
+      if (timer && typeof safeTimers.clearTimeout === 'function') safeTimers.clearTimeout(timer);
+      if (extSignal && typeof extSignal.removeEventListener === 'function') {
+        try {
+          extSignal.removeEventListener('abort', onExtAbort);
+        } catch (_rmErr) {
+          // Listener may already be detached by a closed signal.
+          extAborted = true;
         }
       }
+    };
+
+    const handleFetchError = (err) => {
+      cleanupFetch();
+      if (extAborted || (extSignal && extSignal.aborted)) {
+        return attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null });
+      }
+      return attachTransportDiagnostic({
+        ok: false,
+        status: 0,
+        reason: err && err.name === 'AbortError' ? 'ERR_REMOTE_BRIDGE_TIMEOUT' : 'ERR_REMOTE_BRIDGE_UNREACHABLE',
+        data: null,
+      });
+    };
+
+    const fetchInit = _ObjectCreate(null);
+    defineOwnDataProp(fetchInit, 'method', method);
+    defineOwnDataProp(fetchInit, 'headers', headers);
+    defineOwnDataProp(fetchInit, 'body', serializedBody);
+    defineOwnDataProp(fetchInit, 'mode', 'cors');
+    defineOwnDataProp(fetchInit, 'credentials', 'omit');
+    if (controller && controller.signal) {
+      defineOwnDataProp(fetchInit, 'signal', controller.signal);
     }
 
-    if (activeGmXhr) {
-      return hardenReturnedPromise(new _Promise((resolve) => {
+    return invokePromiseSafe(
+      () => activeFetch(targetUrl, fetchInit),
+      (resp) =>
+        invokePromiseSafe(
+          () => readSafeResponseText(resp),
+          (text) => {
+            cleanupFetch();
+            const parsed = parseSafeJsonObject(text);
+            const respOk = readSafeResponseOk(resp);
+            const status = readSafeResponseStatus(resp);
+            if (!resp || !respOk) {
+              const safeReason = sanitizeTransportReason(
+                parsed && _ObjectHasOwn(parsed, 'reason') ? parsed.reason : null,
+                status
+              );
+              return attachTransportDiagnostic(
+                {
+                  ok: false,
+                  status,
+                  reason: safeReason,
+                  data: parsed,
+                },
+                status >= 100 && status <= 599 ? status : null
+              );
+            }
+            return shadowThenableOnResolvedValue({
+              ok: true,
+              status: status || 200,
+              reason: null,
+              data: parsed || {},
+            });
+          },
+          handleFetchError
+        ),
+      handleFetchError
+    );
+  }
+
+  function executeGmXhrRequest(activeGmXhr, method, targetUrl, headers, serializedBody, extSignal) {
+    return hardenReturnedPromise(
+      new _Promise((resolve) => {
         let settled = false;
         let xhrHandle = null;
         let onExtAbort = null;
@@ -825,7 +1050,9 @@ function createRemoteHostTransport(rawOpts) {
                 xhrHandle.abort();
               } catch (_e) {}
             }
-            finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_NET_ABORTED', aborted: true, data: null }));
+            finish(
+              attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null })
+            );
           };
           extSignal.addEventListener('abort', onExtAbort, { once: true });
         }
@@ -867,91 +1094,144 @@ function createRemoteHostTransport(rawOpts) {
         } catch (_err) {
           finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
         }
-      }));
-    }
-
-    return attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null });
+      })
+    );
   }
 
-  async function ping(overrideCreds = null) {
-    const res = await requestJson('GET', '/v1/ping', null, overrideCreds);
-    const nowIso = _dateToIso(new _Date());
-    if (!overrideCreds) {
-      lastCheckedAt = nowIso;
+  function requestJson(method, routePath, bodyObj, overrideCreds = null, extraOpts = {}) {
+    const activeBase = overrideCreds ? overrideCreds.baseUrl : baseUrl;
+    const activeToken = overrideCreds ? overrideCreds.token : token;
+    if (!activeBase || !activeToken) {
+      return makeResolvedPromise(
+        attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_HOST_NOT_CONFIGURED', data: null })
+      );
     }
-    if (res.ok && res.data && _ObjectHasOwn(res.data, 'ok') && res.data.ok === true) {
+    const extSignal =
+      extraOpts && _ObjectHasOwn(extraOpts, 'signal') && extraOpts.signal && typeof extraOpts.signal === 'object'
+        ? extraOpts.signal
+        : null;
+    if (extSignal && extSignal.aborted) {
+      return makeResolvedPromise(
+        attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null })
+      );
+    }
+    const targetUrl = `${activeBase}${routePath}`;
+    const headers = _ObjectCreate(null);
+    defineOwnDataProp(headers, 'Authorization', `Bearer ${activeToken}`);
+    let serializedBody = undefined;
+    if (method !== 'GET' && method !== 'HEAD') {
+      defineOwnDataProp(headers, 'Content-Type', 'application/json');
+      try {
+        serializedBody = _JsonStringify(toNullProtoJsonSafe(bodyObj || {}));
+      } catch (serErr) {
+        const reason =
+          serErr && typeof serErr.message === 'string' && isStrictDiagnosticCode(serErr.message)
+            ? serErr.message
+            : 'ERR_REMOTE_REQUEST_FAILED';
+        return makeResolvedPromise(attachTransportDiagnostic({ ok: false, status: 0, reason, data: null }));
+      }
+    }
+
+    const activeFetch = detectFetch();
+    const activeGmXhr = detectGmXhr();
+
+    // Prefer injected fetchFn when explicitly provided (unit tests), else prefer GM_xmlhttpRequest when available, else standard CORS fetch
+    if (typeof fetchFn === 'function' || (!activeGmXhr && activeFetch)) {
+      return executeFetchRequest(activeFetch, method, targetUrl, headers, serializedBody, extSignal);
+    }
+    if (activeGmXhr) {
+      return executeGmXhrRequest(activeGmXhr, method, targetUrl, headers, serializedBody, extSignal);
+    }
+
+    return makeResolvedPromise(
+      attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE', data: null })
+    );
+  }
+
+  function ping(overrideCreds = null) {
+    return safeResolveAndThen(requestJson('GET', '/v1/ping', null, overrideCreds), (res) => {
+      const nowIso = _dateToIso(new _Date());
       if (!overrideCreds) {
-        connected = true;
-        hostVersion = _ObjectHasOwn(res.data, 'hostVersion') && typeof res.data.hostVersion === 'string' ? res.data.hostVersion : null;
-        buildSha8 = _ObjectHasOwn(res.data, 'buildSha8') && typeof res.data.buildSha8 === 'string' ? res.data.buildSha8 : null;
-        activePlugins = _ObjectHasOwn(res.data, 'activePlugins') && _ArrayIsArray(res.data.activePlugins) ? copyArrayOwn(res.data.activePlugins) : [];
-        lastError = null;
+        lastCheckedAt = nowIso;
+      }
+      if (res && res.ok && res.data && _ObjectHasOwn(res.data, 'ok') && res.data.ok === true) {
+        if (!overrideCreds) {
+          connected = true;
+          hostVersion = _ObjectHasOwn(res.data, 'hostVersion') && typeof res.data.hostVersion === 'string' ? res.data.hostVersion : null;
+          buildSha8 = _ObjectHasOwn(res.data, 'buildSha8') && typeof res.data.buildSha8 === 'string' ? res.data.buildSha8 : null;
+          activePlugins = _ObjectHasOwn(res.data, 'activePlugins') && _ArrayIsArray(res.data.activePlugins) ? copyArrayOwn(res.data.activePlugins) : [];
+          lastError = null;
+          notifyListeners();
+        }
+        return shadowThenableOnResolvedValue({ ok: true, reason: null, data: res.data });
+      }
+      const reason = (res && res.reason) || 'ERR_REMOTE_BRIDGE_PING_FAILED';
+      if (!overrideCreds) {
+        connected = false;
+        lastError = reason;
         notifyListeners();
       }
-      return shadowThenableOnResolvedValue({ ok: true, reason: null, data: res.data });
-    }
-    const reason = res.reason || 'ERR_REMOTE_BRIDGE_PING_FAILED';
-    if (!overrideCreds) {
-      connected = false;
-      lastError = reason;
-      notifyListeners();
-    }
-    return attachTransportDiagnostic({ ok: false, reason, data: null, diagnostic: res.diagnostic });
+      return attachTransportDiagnostic({ ok: false, reason, data: null, diagnostic: res && res.diagnostic });
+    });
   }
 
-  async function hydrate() {
+  function hydrate() {
+    const finishHydrate = () => {
+      loadStoredConfig();
+      return getStatus();
+    };
     if (store && typeof store.hydrateKey === 'function') {
-      try {
-        await store.hydrateKey(storageKey);
-      } catch (_err) {}
+      return invokePromiseSafe(() => store.hydrateKey(storageKey), finishHydrate, finishHydrate);
     }
-    loadStoredConfig();
-    return getStatus();
+    return makeResolvedPromise(finishHydrate());
   }
 
-  async function connect({ baseUrl: rawUrl, token: rawToken } = {}) {
+  function connect({ baseUrl: rawUrl, token: rawToken } = {}) {
     const urlCheck = normalizeBridgeBaseUrl(rawUrl);
     if (!urlCheck.ok) {
       lastError = urlCheck.reason;
       notifyListeners();
-      return attachTransportDiagnostic({ ok: false, reason: urlCheck.reason, status: getStatus() });
+      return makeResolvedPromise(attachTransportDiagnostic({ ok: false, reason: urlCheck.reason, status: getStatus() }));
     }
     const cleanToken = typeof rawToken === 'string' ? _StringTrim(rawToken) : '';
     if (cleanToken.length < 32 || cleanToken.length > 256 || _RegExpTest(/\s/, cleanToken)) {
       lastError = 'ERR_REMOTE_BRIDGE_INVALID_TOKEN';
       notifyListeners();
-      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_TOKEN', status: getStatus() });
+      return makeResolvedPromise(
+        attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_TOKEN', status: getStatus() })
+      );
     }
-    const checkRes = await ping({ baseUrl: urlCheck.baseUrl, token: cleanToken });
-    if (!checkRes.ok) {
-      lastError = checkRes.reason;
+    return safeResolveAndThen(ping({ baseUrl: urlCheck.baseUrl, token: cleanToken }), (checkRes) => {
+      if (!checkRes || !checkRes.ok) {
+        lastError = (checkRes && checkRes.reason) || 'ERR_REMOTE_BRIDGE_PING_FAILED';
+        notifyListeners();
+        return attachTransportDiagnostic({
+          ok: false,
+          reason: lastError,
+          diagnostic: checkRes && checkRes.diagnostic,
+          status: getStatus(),
+        });
+      }
+      baseUrl = urlCheck.baseUrl;
+      token = cleanToken;
+      connected = true;
+      hostVersion = typeof checkRes.data.hostVersion === 'string' ? checkRes.data.hostVersion : null;
+      buildSha8 = typeof checkRes.data.buildSha8 === 'string' ? checkRes.data.buildSha8 : null;
+      activePlugins = _ArrayIsArray(checkRes.data.activePlugins) ? copyArrayOwn(checkRes.data.activePlugins) : [];
+      lastCheckedAt = _dateToIso(new _Date());
+      lastError = null;
+      persistConfig(baseUrl, token);
       notifyListeners();
-      return attachTransportDiagnostic({
-        ok: false,
-        reason: checkRes.reason,
-        diagnostic: checkRes.diagnostic,
-        status: getStatus(),
-      });
-    }
-    baseUrl = urlCheck.baseUrl;
-    token = cleanToken;
-    connected = true;
-    hostVersion = typeof checkRes.data.hostVersion === 'string' ? checkRes.data.hostVersion : null;
-    buildSha8 = typeof checkRes.data.buildSha8 === 'string' ? checkRes.data.buildSha8 : null;
-    activePlugins = _ArrayIsArray(checkRes.data.activePlugins) ? copyArrayOwn(checkRes.data.activePlugins) : [];
-    lastCheckedAt = _dateToIso(new _Date());
-    lastError = null;
-    persistConfig(baseUrl, token);
-    notifyListeners();
-    return shadowThenableOnResolvedValue({ ok: true, reason: null, status: getStatus() });
+      return shadowThenableOnResolvedValue({ ok: true, reason: null, status: getStatus() });
+    });
   }
 
-  async function connectWithPairingCode(rawCode) {
+  function connectWithPairingCode(rawCode) {
     const parsed = parsePairingCode(rawCode);
     if (!parsed.ok) {
       lastError = parsed.reason;
       notifyListeners();
-      return attachTransportDiagnostic({ ok: false, reason: parsed.reason, status: getStatus() });
+      return makeResolvedPromise(attachTransportDiagnostic({ ok: false, reason: parsed.reason, status: getStatus() }));
     }
     return connect({ baseUrl: parsed.baseUrl, token: parsed.token });
   }
@@ -974,56 +1254,63 @@ function createRemoteHostTransport(rawOpts) {
     return shadowThenableOnResolvedValue({ ok: true, status: getStatus() });
   }
 
-  async function readSettings(pluginId) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', snapshot: null });
-    const res = await requestJson('POST', '/v1/settings/read', { pluginId });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, reason: res.reason || 'ERR_REMOTE_SETTINGS_READ_FAILED', snapshot: null, diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
-  }
-
-  async function saveSettings(pluginId, rawJson) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', snapshot: null });
-    const res = await requestJson('POST', '/v1/settings/save', { pluginId, rawJson });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, reason: res.reason || 'ERR_REMOTE_SETTINGS_SAVE_FAILED', snapshot: null, diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
-  }
-
-  async function readConfigScope(pluginId, scopeId) {
+  function postConnectedJson(routePath, bodyObj, fallbackReason, makeFailure, extraOpts) {
     if (!connected) {
-      return attachTransportDiagnostic({
+      return makeResolvedPromise(attachTransportDiagnostic(makeFailure('ERR_REMOTE_HOST_NOT_CONNECTED', undefined, true)));
+    }
+    return safeResolveAndThen(requestJson('POST', routePath, bodyObj, null, extraOpts), (res) => {
+      if (!res || !res.ok || !res.data) {
+        return attachTransportDiagnostic(
+          makeFailure((res && res.reason) || fallbackReason, res && res.diagnostic, false, res)
+        );
+      }
+      return attachTransportDiagnostic(res.data);
+    });
+  }
+
+  function readSettings(pluginId) {
+    return postConnectedJson('/v1/settings/read', { pluginId }, 'ERR_REMOTE_SETTINGS_READ_FAILED', (reason, diagnostic) => ({
+      ok: false,
+      reason,
+      snapshot: null,
+      diagnostic,
+    }));
+  }
+
+  function saveSettings(pluginId, rawJson) {
+    return postConnectedJson(
+      '/v1/settings/save',
+      { pluginId, rawJson },
+      'ERR_REMOTE_SETTINGS_SAVE_FAILED',
+      (reason, diagnostic) => ({
         ok: false,
-        scopeId: String(scopeId || ''),
-        status: 'unavailable',
+        reason,
+        snapshot: null,
+        diagnostic,
+      })
+    );
+  }
+
+  function readConfigScope(pluginId, scopeId) {
+    const sid = _String(scopeId || '');
+    return postConnectedJson(
+      '/v1/config/read',
+      { pluginId, scopeId },
+      'ERR_REMOTE_CONFIG_READ_FAILED',
+      (reason, diagnostic, disconnected) => ({
+        ok: false,
+        scopeId: sid,
+        status: disconnected ? CONFIG_SNAPSHOT_STATUSES.UNAVAILABLE : CONFIG_SNAPSHOT_STATUSES.ERROR,
         data: null,
         rawText: null,
         sha256: null,
-        reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
-      });
-    }
-    const res = await requestJson('POST', '/v1/config/read', { pluginId, scopeId });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({
-        ok: false,
-        scopeId: String(scopeId || ''),
-        status: 'error',
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: res.reason || 'ERR_REMOTE_CONFIG_READ_FAILED',
-        diagnostic: res.diagnostic,
-      });
-    }
-    return attachTransportDiagnostic(res.data);
+        reason,
+        diagnostic,
+      })
+    );
   }
 
-  async function writeConfigScope(pluginId, scopeId, rawJson, opts = {}) {
-    if (!connected) {
-      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', currentSha256: null, snapshot: null });
-    }
+  function writeConfigScope(pluginId, scopeId, rawJson, opts = {}) {
     const payload = _ObjectCreate(null);
     defineOwnDataProp(payload, 'pluginId', pluginId);
     defineOwnDataProp(payload, 'scopeId', scopeId);
@@ -1031,92 +1318,71 @@ function createRemoteHostTransport(rawOpts) {
     if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'expectedSha256')) {
       defineOwnDataProp(payload, 'expectedSha256', opts.expectedSha256);
     }
-    const res = await requestJson('POST', '/v1/config/write', payload);
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({
-        ok: false,
-        reason: res.reason || 'ERR_REMOTE_CONFIG_WRITE_FAILED',
-        currentSha256: null,
-        snapshot: null,
-        diagnostic: res.diagnostic,
-      });
-    }
-    return attachTransportDiagnostic(res.data);
+    return postConnectedJson('/v1/config/write', payload, 'ERR_REMOTE_CONFIG_WRITE_FAILED', (reason, diagnostic) => ({
+      ok: false,
+      reason,
+      currentSha256: null,
+      snapshot: null,
+      diagnostic,
+    }));
   }
 
-  async function refreshConfigScope(pluginId, scopeId) {
-    if (!connected) {
-      return attachTransportDiagnostic({
+  function refreshConfigScope(pluginId, scopeId) {
+    const sid = _String(scopeId || '');
+    return postConnectedJson(
+      '/v1/config/refresh',
+      { pluginId, scopeId },
+      'ERR_REMOTE_CONFIG_REFRESH_FAILED',
+      (reason, diagnostic) => ({
         ok: false,
-        scopeId: String(scopeId || ''),
-        hostRefreshed: false,
-        hostRefreshReason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
-        reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
-      });
-    }
-    const res = await requestJson('POST', '/v1/config/refresh', { pluginId, scopeId });
-    if (!res.ok || !res.data) {
-      const reason = res.reason || 'ERR_REMOTE_CONFIG_REFRESH_FAILED';
-      return attachTransportDiagnostic({
-        ok: false,
-        scopeId: String(scopeId || ''),
+        scopeId: sid,
         hostRefreshed: false,
         hostRefreshReason: reason,
         reason,
-        diagnostic: res.diagnostic,
-      });
-    }
-    return attachTransportDiagnostic(res.data);
+        diagnostic,
+      })
+    );
   }
 
-  async function invokeConfigAction(pluginId, scopeId, actionId, actionPayload = {}) {
-    if (!connected) {
-      return attachTransportDiagnostic({
+  function invokeConfigAction(pluginId, scopeId, actionId, actionPayload = {}) {
+    const sid = _String(scopeId || '');
+    const aid = _String(actionId || '');
+    return postConnectedJson(
+      '/v1/config/action',
+      {
+        pluginId,
+        scopeId,
+        actionId,
+        payload: actionPayload && typeof actionPayload === 'object' ? actionPayload : {},
+      },
+      'ERR_REMOTE_CONFIG_ACTION_FAILED',
+      (reason, diagnostic) => ({
         ok: false,
-        scopeId: String(scopeId || ''),
-        actionId: String(actionId || ''),
-        reason: 'ERR_REMOTE_HOST_NOT_CONNECTED',
-      });
-    }
-    const res = await requestJson('POST', '/v1/config/action', {
-      pluginId,
-      scopeId,
-      actionId,
-      payload: actionPayload && typeof actionPayload === 'object' ? actionPayload : {},
-    });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({
-        ok: false,
-        scopeId: String(scopeId || ''),
-        actionId: String(actionId || ''),
-        reason: res.reason || 'ERR_REMOTE_CONFIG_ACTION_FAILED',
-        diagnostic: res.diagnostic,
-      });
-    }
-    return attachTransportDiagnostic(res.data);
+        scopeId: sid,
+        actionId: aid,
+        reason,
+        diagnostic,
+      })
+    );
   }
 
-  async function listConfigBackups(pluginId, scopeId) {
-    if (!connected) {
-      return attachTransportDiagnostic({ ok: false, scopeId: String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    }
-    const res = await requestJson('POST', '/v1/config/backups', { pluginId, scopeId });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({
+  function listConfigBackups(pluginId, scopeId) {
+    const sid = _String(scopeId || '');
+    return postConnectedJson(
+      '/v1/config/backups',
+      { pluginId, scopeId },
+      'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED',
+      (reason, diagnostic) => ({
         ok: false,
-        scopeId: String(scopeId || ''),
+        scopeId: sid,
         backups: [],
-        reason: res.reason || 'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED',
-        diagnostic: res.diagnostic,
-      });
-    }
-    return attachTransportDiagnostic(res.data);
+        reason,
+        diagnostic,
+      })
+    );
   }
 
-  async function restoreConfigBackup(pluginId, scopeId, opts = {}) {
-    if (!connected) {
-      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED', currentSha256: null, snapshot: null });
-    }
+  function restoreConfigBackup(pluginId, scopeId, opts = {}) {
     const payload = _ObjectCreate(null);
     defineOwnDataProp(payload, 'pluginId', pluginId);
     defineOwnDataProp(payload, 'scopeId', scopeId);
@@ -1128,27 +1394,28 @@ function createRemoteHostTransport(rawOpts) {
         defineOwnDataProp(payload, 'expectedSha256', opts.expectedSha256);
       }
     }
-    const res = await requestJson('POST', '/v1/config/restore', payload);
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({
+    return postConnectedJson(
+      '/v1/config/restore',
+      payload,
+      'ERR_REMOTE_CONFIG_BACKUP_RESTORE_FAILED',
+      (reason, diagnostic) => ({
         ok: false,
-        reason: res.reason || 'ERR_REMOTE_CONFIG_BACKUP_RESTORE_FAILED',
+        reason,
         currentSha256: null,
         snapshot: null,
-        diagnostic: res.diagnostic,
-      });
-    }
-    return attachTransportDiagnostic(res.data);
+        diagnostic,
+      })
+    );
   }
 
-  async function netFetch(pluginId, url, init = {}) {
+  function netFetch(pluginId, url, init = {}) {
     if (!connected) {
-      return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
+      return makeResolvedPromise(attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
     }
     const safeInit = init && typeof init === 'object' ? init : null;
     const initSignal = safeInit && _ObjectHasOwn(safeInit, 'signal') ? safeInit.signal : null;
     if (initSignal && initSignal.aborted) {
-      return attachTransportDiagnostic({ ok: false, reason: 'ERR_NET_ABORTED', aborted: true });
+      return makeResolvedPromise(attachTransportDiagnostic({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     }
     const reqBody = _ObjectCreate(null);
     defineOwnDataProp(reqBody, 'pluginId', pluginId);
@@ -1170,7 +1437,7 @@ function createRemoteHostTransport(rawOpts) {
       'body',
       safeInit && _ObjectHasOwn(safeInit, 'body') && typeof safeInit.body === 'string' ? safeInit.body : null
     );
-    const rawTimeout = safeInit && _ObjectHasOwn(safeInit, 'timeoutMs') ? _Number(safeInit.timeoutMs) : Number.NaN;
+    const rawTimeout = safeInit && _ObjectHasOwn(safeInit, 'timeoutMs') ? _Number(safeInit.timeoutMs) : _NumberNaN;
     defineOwnDataProp(reqBody, 'timeoutMs', _NumberIsFinite(rawTimeout) ? rawTimeout : undefined);
     const initSecretHeaders = safeInit && _ObjectHasOwn(safeInit, 'secretHeaders') ? safeInit.secretHeaders : null;
     if (initSecretHeaders && typeof initSecretHeaders === 'object' && !_ArrayIsArray(initSecretHeaders)) {
@@ -1178,79 +1445,92 @@ function createRemoteHostTransport(rawOpts) {
     }
     const reqExtra = _ObjectCreate(null);
     defineOwnDataProp(reqExtra, 'signal', initSignal);
-    const res = await requestJson('POST', '/v1/net/fetch', reqBody, null, reqExtra);
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({
+    return postConnectedJson(
+      '/v1/net/fetch',
+      reqBody,
+      'ERR_REMOTE_NET_REQUEST_FAILED',
+      (reason, diagnostic, _disc, res) => ({
         ok: false,
-        reason: res.reason || 'ERR_REMOTE_NET_REQUEST_FAILED',
-        ...(res.aborted ? { aborted: true } : {}),
-        diagnostic: res.diagnostic,
-      });
-    }
-    return attachTransportDiagnostic(res.data);
+        reason,
+        ...(res && res.aborted ? { aborted: true } : {}),
+        diagnostic,
+      }),
+      reqExtra
+    );
   }
 
-  async function resolveNetPort(pluginId, target) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, target: String(target || ''), reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    const res = await requestJson('POST', '/v1/net/port-resolve', { pluginId, target });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, target: String(target || ''), reason: res.reason || 'ERR_REMOTE_PORT_RESOLVE_FAILED', diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
+  function resolveNetPort(pluginId, target) {
+    const tgt = _String(target || '');
+    return postConnectedJson(
+      '/v1/net/port-resolve',
+      { pluginId, target },
+      'ERR_REMOTE_PORT_RESOLVE_FAILED',
+      (reason, diagnostic) => ({
+        ok: false,
+        target: tgt,
+        reason,
+        diagnostic,
+      })
+    );
   }
 
-  async function listNetPorts(pluginId) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, ports: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    const res = await requestJson('POST', '/v1/net/port-list', { pluginId });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, ports: [], reason: res.reason || 'ERR_REMOTE_PORT_LIST_FAILED', diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
+  function listNetPorts(pluginId) {
+    return postConnectedJson('/v1/net/port-list', { pluginId }, 'ERR_REMOTE_PORT_LIST_FAILED', (reason, diagnostic) => ({
+      ok: false,
+      ports: [],
+      reason,
+      diagnostic,
+    }));
   }
 
-  async function secretsSet(pluginId, key, value) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    const res = await requestJson('POST', '/v1/secrets/set', { pluginId, key, value });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, reason: res.reason || 'ERR_REMOTE_SECRETS_SET_FAILED', diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
+  function secretsSet(pluginId, key, value) {
+    return postConnectedJson('/v1/secrets/set', { pluginId, key, value }, 'ERR_REMOTE_SECRETS_SET_FAILED', (reason, diagnostic) => ({
+      ok: false,
+      reason,
+      diagnostic,
+    }));
   }
 
-  async function secretsGet(pluginId, key) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, exists: false, value: undefined, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    const res = await requestJson('POST', '/v1/secrets/get', { pluginId, key });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, exists: false, value: undefined, reason: res.reason || 'ERR_REMOTE_SECRETS_GET_FAILED', diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
+  function secretsGet(pluginId, key) {
+    return postConnectedJson('/v1/secrets/get', { pluginId, key }, 'ERR_REMOTE_SECRETS_GET_FAILED', (reason, diagnostic) => ({
+      ok: false,
+      exists: false,
+      value: undefined,
+      reason,
+      diagnostic,
+    }));
   }
 
-  async function secretsHas(pluginId, key) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, exists: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    const res = await requestJson('POST', '/v1/secrets/has', { pluginId, key });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, exists: false, reason: res.reason || 'ERR_REMOTE_SECRETS_HAS_FAILED', diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
+  function secretsHas(pluginId, key) {
+    return postConnectedJson('/v1/secrets/has', { pluginId, key }, 'ERR_REMOTE_SECRETS_HAS_FAILED', (reason, diagnostic) => ({
+      ok: false,
+      exists: false,
+      reason,
+      diagnostic,
+    }));
   }
 
-  async function secretsDelete(pluginId, key) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, deleted: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    const res = await requestJson('POST', '/v1/secrets/delete', { pluginId, key });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, deleted: false, reason: res.reason || 'ERR_REMOTE_SECRETS_DELETE_FAILED', diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
+  function secretsDelete(pluginId, key) {
+    return postConnectedJson(
+      '/v1/secrets/delete',
+      { pluginId, key },
+      'ERR_REMOTE_SECRETS_DELETE_FAILED',
+      (reason, diagnostic) => ({
+        ok: false,
+        deleted: false,
+        reason,
+        diagnostic,
+      })
+    );
   }
 
-  async function secretsList(pluginId) {
-    if (!connected) return attachTransportDiagnostic({ ok: false, keys: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' });
-    const res = await requestJson('POST', '/v1/secrets/list', { pluginId });
-    if (!res.ok || !res.data) {
-      return attachTransportDiagnostic({ ok: false, keys: [], reason: res.reason || 'ERR_REMOTE_SECRETS_LIST_FAILED', diagnostic: res.diagnostic });
-    }
-    return attachTransportDiagnostic(res.data);
+  function secretsList(pluginId) {
+    return postConnectedJson('/v1/secrets/list', { pluginId }, 'ERR_REMOTE_SECRETS_LIST_FAILED', (reason, diagnostic) => ({
+      ok: false,
+      keys: [],
+      reason,
+      diagnostic,
+    }));
   }
 
   function onStatusChange(cb) {

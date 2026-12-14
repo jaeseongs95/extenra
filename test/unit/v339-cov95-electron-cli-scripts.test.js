@@ -1046,13 +1046,13 @@ test('host-loader-builder: covers directory/corrupt manifest entries, compactUiS
       }
     );
     acorn.parse(shimSrc, { ecmaVersion: 'latest', sourceType: 'script' });
-    assert.ok(shimSrc.includes('strictTrustPolicy:false'));
+    assert.match(shimSrc, /strictTrustPolicy:(?:false|!1)/);
     assert.ok(shimSrc.includes('mainHookTimeoutMs:7500'));
     assert.ok(shimSrc.includes('rendererExecTimeoutMs:15000'));
     assert.ok(shimSrc.includes('isolatedWorldId:500'));
     assert.ok(shimSrc.includes('excludeTopSelectors'));
-    assert.ok(shimSrc.includes('strictWindowOrigin:true'));
-    assert.ok(shimSrc.includes('defaultSessionOnly:false'));
+    assert.match(shimSrc, /strictWindowOrigin:(?:true|!0)/);
+    assert.match(shimSrc, /defaultSessionOnly:(?:false|!1)/);
 
     // Also test invalid timeouts & default worldId=998 fallback and zero-def minimal profile
     const bareProfile = makeTestProfile({
@@ -1571,8 +1571,12 @@ test('update-reconciler: covers external node resolution, state paths, failure e
     assert.equal(updateReconciler.isAllowedExternalNodePath(dirNamedNode, { platform: 'win32', checkExists: false }), true);
 
     // resolveExternalNodeExecutable default args + win32 + linux PATH separator + preferred linux node + no external node
-    assert.ok(typeof updateReconciler.resolveExternalNodeExecutable().ok === 'boolean');
-    assert.ok(typeof updateReconciler.resolveExternalNodeExecutable({ envPath: undefined }).ok === 'boolean');
+    const defaultExtNode = updateReconciler.resolveExternalNodeExecutable();
+    assert.equal(defaultExtNode.ok, true);
+    assert.equal(typeof defaultExtNode.nodePath, 'string');
+    const defaultEnvExtNode = updateReconciler.resolveExternalNodeExecutable({ envPath: undefined });
+    assert.equal(defaultEnvExtNode.ok, true);
+    assert.equal(typeof defaultEnvExtNode.nodePath, 'string');
     const linuxBinDir = path.join(tmpDir, 'lbin');
     fs.mkdirSync(linuxBinDir, { recursive: true });
     const fakeLinuxNode = path.join(linuxBinDir, 'node');
@@ -1791,7 +1795,8 @@ test('update-reconciler: covers external node resolution, state paths, failure e
       }
     );
     assert.equal(errObjHandoff.error, 'handoff-err-obj');
-    assert.equal(errObjHandoff.relaunch.reason, 'spawn-err-obj');
+    assert.equal(errObjHandoff.relaunch.reason, 'ERR_APP_SPAWN_FAILED');
+    assert.equal(errObjHandoff.relaunch.error, 'spawn-err-obj');
 
     const launchErrObj = updateReconciler.launchHostWithReconcile(
       { paths: {} },
@@ -1918,7 +1923,8 @@ test('update-reconciler: covers external node resolution, state paths, failure e
     assert.equal(throwHandoff.ok, false);
     assert.equal(throwHandoff.error, 'raw-handoff-fail');
     assert.equal(throwHandoff.relaunch.launched, false);
-    assert.equal(throwHandoff.relaunch.reason, 'raw-spawn-fail');
+    assert.equal(throwHandoff.relaunch.reason, 'ERR_APP_SPAWN_FAILED');
+    assert.equal(throwHandoff.relaunch.error, 'raw-spawn-fail');
 
     // launchHostWithReconcile when reconcile throws string and ctx is null
     const launchThrow = updateReconciler.launchHostWithReconcile(
@@ -2031,7 +2037,7 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
     });
     assert.ok(emptyAddonCurated.includes('GM_xmlhttpRequest'));
 
-    // AST violation throws CURATED_BUNDLE_AST_VIOLATIONS
+    // AST violation throws PACKED_ADDON_AST_VIOLATIONS / CURATED_BUNDLE_AST_VIOLATIONS
     assert.throws(
       () =>
         buildHub.buildCuratedAllInOneUserscript({
@@ -2042,7 +2048,7 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
             },
           ],
         }),
-      /CURATED_BUNDLE_AST_VIOLATIONS/
+      /PACKED_ADDON_AST_VIOLATIONS|CURATED_BUNDLE_AST_VIOLATIONS/
     );
 
     // buildHubFiles with & without hostLibSha256 + buildHubToDir

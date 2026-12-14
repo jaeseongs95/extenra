@@ -1,6 +1,6 @@
 # 아키텍처 개요
 
-[English](ARCHITECTURE.md) · [문서 목차](guide.ko.md)
+[English](ARCHITECTURE.md) | **한국어** · [문서 목차](guide.ko.md)
 
 Extenra는 벤더 중립 애드온 정책을 데스크톱 Electron/ASAR 패키징, 브라우저 배포 및 개별 호스트 프로필로부터 엄격히 분리하기 위해 헥사고날(포트·어댑터) 아키텍처를 따릅니다.
 

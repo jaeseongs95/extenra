@@ -605,13 +605,13 @@ test('TC-V340-06: plugin-storage-store & storage-v3 fault injection, TTL pruning
       storageDir,
       fsImpl: {
         ...fs,
-        lstatSync(p) {
+        lstatSync(p, opts) {
           if (p.endsWith('stat-err.json')) {
             const err = new Error('EIO');
             err.code = 'EIO';
             throw err;
           }
-          return fs.lstatSync(p);
+          return fs.lstatSync(p, opts);
         },
       },
     });

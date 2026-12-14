@@ -235,7 +235,7 @@ test('TC-CORE-03: host-profile-port, update-survival-port, fs-port, host-ports, 
   assert.equal(normState.lastSuccess.asarSha256, sha);
 
   assert.equal(evaluateReconcileEligibility({ diag: null }).reason, 'DIAG_MISSING');
-  assert.equal(evaluateReconcileEligibility({ diag: { asarExists: false } }).reason, 'NO_ASAR');
+  assert.equal(evaluateReconcileEligibility({ diag: { asarExists: false } }).reason, 'NO_TARGET');
   assert.equal(evaluateReconcileEligibility({ diag: { asarExists: true, rolledBackAt: '2026-01-01' } }).reason, 'INTENTIONAL_ROLLBACK_PRESERVED');
   assert.equal(evaluateReconcileEligibility({ diag: { asarExists: true, hostInstalled: true, status: 'PATCHED' } }).reason, 'ALREADY_PATCHED');
   assert.equal(evaluateReconcileEligibility({ diag: { asarExists: true, hostInstalled: false, status: 'UNPATCHED' } }).reason, 'NOT_UPDATED_UNPATCHED');

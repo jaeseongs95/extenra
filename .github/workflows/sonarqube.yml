@@ -5,7 +5,9 @@ permissions:
 
 on:
   push:
-    branches: ['develop']
+    branches: ['develop', 'main']
+  pull_request:
+    branches: ['develop', 'main']
   workflow_dispatch:
 
 concurrency:
@@ -15,6 +17,8 @@ concurrency:
 jobs:
   sonarqube:
     name: SonarQube Analysis
+    timeout-minutes: 20
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,8 +41,8 @@ jobs:
       - name: Pre-download Electron binary
         run: node -e "require('electron')"
 
-      - name: Build runtime and remote bundles
-        run: npm run build:runtime && npm run build:remote -- --no-addons
+      - name: Build and verify all distribution bundles
+        run: npm run build:sdk && npm run build:runtime && npm run build:remote -- --no-addons && npm run build:hub
 
       - name: Run tests with LCOV coverage
         run: xvfb-run -a npm run test:coverage

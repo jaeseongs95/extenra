@@ -16,10 +16,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const {
+  UPDATE_CHANNELS,
+  UPDATE_TARGETS,
+  UPDATE_BIND_SOURCES,
+  TRUST_LEVELS,
+  CORE_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
+  DIAGNOSTIC_LOG_LEVELS,
+} = require('../../core/domain-enums');
+const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
   DEFAULT_TRUSTED_SOURCES_FILENAME,
   loadTrustedSourcesPolicy,
+  loadTrustedSourcesPolicyAsync,
   updateTrustedSourcesPolicy,
   normalizeTrustedSourcesPolicy,
   evaluateTrustedSource,
@@ -28,6 +39,8 @@ const {
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   hasUnsafeAncestorDirectory,
 } = require('./fs-safety');
 const {
@@ -63,30 +76,30 @@ const DEFAULT_PLUGIN_CHECK_COOLDOWN_MS = 15000;
 const DEFAULT_PLUGIN_REQUEST_COOLDOWN_MS = 30000;
 const MAX_JSON_STORE_BYTES = 512 * 1024;
 
-function readSafeJsonStore(filePath, emptyFactory) {
-  if (!filePath || typeof filePath !== 'string') {
-    return { ok: true, missing: true, data: emptyFactory() };
-  }
-  if (isUnsafePlatformPath(filePath)) {
-    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
-  }
-  let st;
-  try {
-    if (hasUnsafeAncestorDirectory(filePath)) {
+function parseSafeJsonStoreReadRes(readRes, emptyFactory) {
+  if (!readRes.ok) {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+      return { ok: true, missing: true, data: emptyFactory() };
+    }
+    if (
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
+    ) {
       return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
     }
-    st = lstatSafeNoFollow(filePath);
-  } catch (err) {
-    return { ok: false, reason: 'ERR_STORE_READ_FAILED', error: err && err.message ? err.message : String(err), data: emptyFactory() };
-  }
-  if (!st) {
-    return { ok: true, missing: true, data: emptyFactory() };
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_JSON_STORE_BYTES) {
-    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+    const readErr = readRes.err;
+    return {
+      ok: false,
+      reason: 'ERR_STORE_READ_FAILED',
+      error: readErr && readErr.message ? readErr.message : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED),
+      data: emptyFactory(),
+    };
   }
   try {
-    const parsed = parseSafeJson(fs.readFileSync(filePath, 'utf8'));
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, reason: 'ERR_STORE_CORRUPTED', data: emptyFactory() };
     }
@@ -94,6 +107,34 @@ function readSafeJsonStore(filePath, emptyFactory) {
   } catch (err) {
     return { ok: false, reason: 'ERR_STORE_CORRUPTED', error: err && err.message ? err.message : String(err), data: emptyFactory() };
   }
+}
+
+function readSafeJsonStore(filePath, emptyFactory) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { ok: true, missing: true, data: emptyFactory() };
+  }
+  if (isUnsafePlatformPath(filePath)) {
+    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+  }
+  const readRes = readFileBoundedNoFollowSync(filePath, {
+    maxBytes: MAX_JSON_STORE_BYTES,
+    encoding: 'utf8',
+  });
+  return parseSafeJsonStoreReadRes(readRes, emptyFactory);
+}
+
+async function readSafeJsonStoreAsync(filePath, emptyFactory) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { ok: true, missing: true, data: emptyFactory() };
+  }
+  if (isUnsafePlatformPath(filePath)) {
+    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+  }
+  const readRes = await readFileBoundedNoFollowAsync(filePath, {
+    maxBytes: MAX_JSON_STORE_BYTES,
+    encoding: 'utf8',
+  });
+  return parseSafeJsonStoreReadRes(readRes, emptyFactory);
 }
 
 function readRegisteredManifestsFallback(addonsDir) {
@@ -110,10 +151,13 @@ function readRegisteredManifestsFallback(addonsDir) {
   const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
-    const st = lstatSafeNoFollow(full);
-    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    const readRes = readFileBoundedNoFollowSync(full, {
+      maxBytes: MAX_JSON_STORE_BYTES,
+      encoding: 'utf8',
+    });
+    if (!readRes.ok || typeof readRes.text !== 'string') continue;
     try {
-      const manifest = parseSafeJson(fs.readFileSync(full, 'utf8'));
+      const manifest = parseSafeJson(readRes.text);
       if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
         out.push({ source: full, manifest });
       }
@@ -139,7 +183,7 @@ function normalizePluginSourceEntry(raw) {
     signatureVerified: Boolean(raw.signatureVerified),
     installedAt: typeof raw.installedAt === 'string' ? raw.installedAt : null,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
-    boundBy: typeof raw.boundBy === 'string' && raw.boundBy ? raw.boundBy : 'installed',
+    boundBy: typeof raw.boundBy === 'string' && raw.boundBy ? raw.boundBy : UPDATE_BIND_SOURCES.INSTALLED,
   };
 }
 
@@ -157,6 +201,14 @@ function emptyUpdateState() {
   };
 }
 
+/**
+ * Checks whether pending host restart satisfied.
+ *
+ * @param {unknown} staged
+ * @param {string} currentHostVersion
+ * @param {unknown} currentBuildSha8
+ * @returns {boolean}
+ */
 function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildSha8) {
   if (!staged || typeof staged !== 'object') return false;
   const stagedVersion = typeof staged.version === 'string' ? staged.version.trim() : '';
@@ -172,13 +224,19 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
     const fromSha = typeof staged.fromBuildSha8 === 'string' ? staged.fromBuildSha8.trim() : '';
     if (fromSha && hasConcreteCurSha) return fromSha !== curSha;
     const fromVer = typeof staged.fromVersion === 'string' ? staged.fromVersion.trim() : '';
-    return Boolean(!fromSha && fromVer && curVer && compareSemver(curVer, fromVer) !== 0);
+    if (!fromSha && fromVer && curVer) {
+      const cmp = compareSemver(curVer, fromVer);
+      return typeof cmp === 'number' && cmp !== 0;
+    }
+    return false;
   }
 
   if (stagedVersion && curVer) {
     const cmp = compareSemver(curVer, stagedVersion);
-    if (cmp > 0) return true;
-    if (cmp === 0) return !stagedSha || !hasConcreteCurSha;
+    if (typeof cmp === 'number') {
+      if (cmp > 0) return true;
+      if (cmp === 0) return !stagedSha || !hasConcreteCurSha;
+    }
   }
   return false;
 }
@@ -190,7 +248,7 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
  * @returns {Record<string, Function>}
  */
 function createUpdateManager({
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   buildSha8 = 'dev',
   hostDataDir = null,
   trustedSourcesPath = null,
@@ -201,7 +259,6 @@ function createUpdateManager({
   addonsDir = null,
   pluginsRootDir = null,
   profile = {},
-  strictTrustPolicy = true,
   fsPort = null,
   loadRawManifests = null,
   onPolicyOrAddonsChanged = null,
@@ -267,7 +324,7 @@ function createUpdateManager({
       writeAtomicUtf8File(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n');
       return true;
     } catch (err) {
-      recordDiag('warn', 'UPDATE_STATE_WRITE_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', err && err.message ? err.message : String(err));
       return false;
     }
   }
@@ -283,13 +340,17 @@ function createUpdateManager({
       }
       changed = true;
     }
-    if (
+    const hostLatestCmp =
       stateCache.host &&
       typeof stateCache.host === 'object' &&
       typeof stateCache.host.latestVersion === 'string' &&
       stateCache.host.latestVersion &&
-      hostVersion &&
-      compareSemver(hostVersion, stateCache.host.latestVersion) >= 0 &&
+      hostVersion
+        ? compareSemver(hostVersion, stateCache.host.latestVersion)
+        : null;
+    if (
+      typeof hostLatestCmp === 'number' &&
+      hostLatestCmp >= 0 &&
       stateCache.host.updateAvailable === true
     ) {
       stateCache.host.updateAvailable = false;
@@ -315,6 +376,17 @@ function createUpdateManager({
     return loaded;
   }
 
+  async function getTrustedSourcesAsync() {
+    if (inMemoryPolicy && !effectiveTrustedSourcesPath) {
+      return { ok: true, missing: false, path: null, reason: null, error: null, policy: inMemoryPolicy };
+    }
+    const loaded = await loadTrustedSourcesPolicyAsync(effectiveTrustedSourcesPath);
+    if (inMemoryPolicy && loaded.missing) {
+      return { ok: true, missing: true, path: effectiveTrustedSourcesPath, reason: null, error: null, policy: inMemoryPolicy };
+    }
+    return loaded;
+  }
+
   function updateTrustedSources(patch = {}) {
     if (disposed) {
       return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', policy: inMemoryPolicy };
@@ -325,13 +397,30 @@ function createUpdateManager({
     const res = updateTrustedSourcesPolicy(effectiveTrustedSourcesPath, patch);
     if (res.ok && res.policy) {
       inMemoryPolicy = null;
-      recordDiag('info', 'TRUSTED_SOURCES_UPDATED', `owners=${res.policy.trustedOwners.length}, repos=${res.policy.trustedRepos.length}`);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'TRUSTED_SOURCES_UPDATED', `owners=${res.policy.trustedOwners.length}, repos=${res.policy.trustedRepos.length}`);
     }
     return res;
   }
 
   function getPluginSources() {
     const res = readSafeJsonStore(effectivePluginSourcesPath, emptyPluginSources);
+    const plugins = {};
+    if (res.ok && res.data && res.data.plugins && typeof res.data.plugins === 'object') {
+      for (const [id, rec] of Object.entries(res.data.plugins)) {
+        const norm = normalizePluginSourceEntry(rec);
+        if (norm) plugins[id] = norm;
+      }
+    }
+    return {
+      ok: res.ok,
+      reason: res.reason || null,
+      path: effectivePluginSourcesPath,
+      plugins,
+    };
+  }
+
+  async function getPluginSourcesAsync() {
+    const res = await readSafeJsonStoreAsync(effectivePluginSourcesPath, emptyPluginSources);
     const plugins = {};
     if (res.ok && res.data && res.data.plugins && typeof res.data.plugins === 'object') {
       for (const [id, rec] of Object.entries(res.data.plugins)) {
@@ -390,7 +479,7 @@ function createUpdateManager({
       signatureVerified: Boolean(installResult.signatureVerified),
       installedAt: (existing && existing.installedAt) || nowIso,
       updatedAt: nowIso,
-      boundBy: installResult.boundBy || (existing && existing.boundBy) || 'installed',
+      boundBy: installResult.boundBy || (existing && existing.boundBy) || UPDATE_BIND_SOURCES.INSTALLED,
     });
     if (!nextEntry) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
 
@@ -407,8 +496,11 @@ function createUpdateManager({
         owner: pinned.owner,
         repo: pinned.repo,
         url: pinned.url,
-        boundBy: pinned.boundBy || 'installed',
-        channel: manifest && manifest.update && manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+        boundBy: pinned.boundBy || UPDATE_BIND_SOURCES.INSTALLED,
+        channel:
+          manifest && manifest.update && manifest.update.channel === UPDATE_CHANNELS.PRERELEASE
+            ? UPDATE_CHANNELS.PRERELEASE
+            : UPDATE_CHANNELS.STABLE,
         assetName: manifest && manifest.update && manifest.update.assetName ? manifest.update.assetName : null,
         checksumAsset: manifest && manifest.update && manifest.update.checksumAsset ? manifest.update.checksumAsset : null,
       };
@@ -423,8 +515,11 @@ function createUpdateManager({
           owner: parsed.owner,
           repo: parsed.repo,
           url: parsed.repoUrl,
-          boundBy: 'manifest',
-          channel: manifest.update.channel === 'prerelease' ? 'prerelease' : 'stable',
+          boundBy: UPDATE_BIND_SOURCES.MANIFEST,
+          channel:
+            manifest.update.channel === UPDATE_CHANNELS.PRERELEASE
+              ? UPDATE_CHANNELS.PRERELEASE
+              : UPDATE_CHANNELS.STABLE,
           assetName: manifest.update.assetName || null,
           checksumAsset: manifest.update.checksumAsset || null,
         };
@@ -435,7 +530,7 @@ function createUpdateManager({
 
   function bindPluginSource(pluginId, repoUrl) {
     const idCheck = validatePluginId(pluginId);
-    if (!idCheck.ok) return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId };
+    if (!idCheck.ok) return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
 
     const parsed = parseGitHubRepoUrl(repoUrl);
     if (!parsed.ok) return { ok: false, reason: parsed.reason, pluginId };
@@ -457,7 +552,7 @@ function createUpdateManager({
 
     const rec = recordPluginSource(pluginId, {
       version: manifest.version || null,
-      boundBy: 'user',
+      boundBy: UPDATE_BIND_SOURCES.USER,
       source: {
         owner: parsed.owner,
         repo: parsed.repo,
@@ -535,7 +630,7 @@ function createUpdateManager({
       };
     }
 
-    const relMeta = verifyGitHubReleaseMetadata(res.data, policy, { channel: src.channel || 'stable' });
+    const relMeta = verifyGitHubReleaseMetadata(res.data, policy);
     if (!relMeta.ok) {
       return {
         ok: false,
@@ -619,105 +714,127 @@ function createUpdateManager({
     };
   }
 
+  async function getCachedStateAsync() {
+    const [tsRes, psRes] = await Promise.all([getTrustedSourcesAsync(), getPluginSourcesAsync()]);
+    return {
+      trustedSources: tsRes.ok ? tsRes.policy : null,
+      trustedSourcesOk: Boolean(tsRes.ok),
+      trustedSourcesReason: tsRes.reason || null,
+      host: buildHostSummary(),
+      plugins: { ...stateCache.plugins },
+      pluginSources: psRes.plugins,
+      pendingHostRestart: stateCache.pendingHostRestart ? { ...stateCache.pendingHostRestart } : null,
+      lastCheckedAt: stateCache.lastCheckedAt,
+      checking: Boolean(checkingInFlight),
+      hostUpdateBusy,
+      pluginUpdateBusy: pluginUpdateBusyIds.size > 0,
+    };
+  }
+
   function emitUpdateNotification(payload) {
     if (disposed || typeof onUpdateAvailable !== 'function') return;
     try {
       onUpdateAvailable(payload);
     } catch (err) {
-      recordDiag('warn', 'UPDATE_NOTIFY_CALLBACK_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_NOTIFY_CALLBACK_ERR', err && err.message ? err.message : String(err));
     }
   }
 
-  async function checkAllUpdates({ target = 'all', pluginId = null } = {}) {
-    if (disposed) {
-      return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: getCachedState() };
+  async function checkHostUpdateTarget(policy, prevHostAvail) {
+    const hostRes = await checkHostUpdate({
+      currentHostVersion: hostVersion,
+      trustedSourcesPath: effectiveTrustedSourcesPath,
+      trustedSourcesPolicy: policy,
+      httpsModule,
+      lookupFn,
+      fetchJson,
+    });
+    if (disposed) return { disposed: true, newlyAvailable: false };
+    stateCache.host = hostRes;
+    return { disposed: false, newlyAvailable: Boolean(hostRes.ok && hostRes.updateAvailable && !prevHostAvail) };
+  }
+
+  function pruneMissingCachedPlugins(manifestsById) {
+    for (const existingId of Object.keys(stateCache.plugins)) {
+      if (!manifestsById.has(existingId)) {
+        delete stateCache.plugins[existingId];
+      }
     }
-    if (checkingInFlight) {
-      return checkingInFlight;
+  }
+
+  async function checkPluginsUpdateTarget(policy, pluginId) {
+    const manifestsById = readAllRegisteredManifests();
+    const pluginSourcesMap = getPluginSources().plugins;
+    let targetIds;
+    if (!pluginId) {
+      targetIds = Array.from(manifestsById.keys());
+      pruneMissingCachedPlugins(manifestsById);
+    } else {
+      targetIds = manifestsById.has(pluginId) ? [pluginId] : [];
     }
+    let newlyAvailable = false;
+    for (let i = 0; i < targetIds.length; i += 1) {
+      if (disposed) return { disposed: true, newlyAvailable: false };
+      const id = targetIds[i];
+      const prevPlugin = getOwnPlainRecord(stateCache.plugins, id);
+      const prevPluginAvail = Boolean(prevPlugin && prevPlugin.updateAvailable);
+      const pRes = await checkSinglePluginUpdate(id, {
+        manifest: manifestsById.get(id),
+        policy,
+        pluginSourcesMap,
+      });
+      if (disposed) return { disposed: true, newlyAvailable: false };
+      stateCache.plugins[id] = pRes;
+      lastPluginCheckAt.set(id, Date.now());
+      if (pRes.ok && pRes.updateAvailable && !prevPluginAvail) {
+        newlyAvailable = true;
+      }
+    }
+    return { disposed: false, newlyAvailable };
+  }
+
+  async function executeSelectedUpdateTargets(target, pluginId, policy, prevHostAvail) {
+    let newlyAvailable = false;
+    if (target === UPDATE_TARGETS.ALL || target === UPDATE_TARGETS.HOST) {
+      const hostStep = await checkHostUpdateTarget(policy, prevHostAvail);
+      if (hostStep.disposed) return { disposed: true, newlyAvailable: false };
+      newlyAvailable = newlyAvailable || hostStep.newlyAvailable;
+    }
+    if (target === UPDATE_TARGETS.ALL || target === UPDATE_TARGETS.PLUGINS) {
+      const pluginsStep = await checkPluginsUpdateTarget(policy, pluginId);
+      if (pluginsStep.disposed) return { disposed: true, newlyAvailable: false };
+      newlyAvailable = newlyAvailable || pluginsStep.newlyAvailable;
+    }
+    return { disposed: false, newlyAvailable };
+  }
+
+  async function runCheckAllUpdatesInner(target, pluginId) {
+    const tsRes = getTrustedSources();
+    if (!tsRes.ok || !tsRes.policy) {
+      return { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', state: getCachedState() };
+    }
+    const nowIso = new Date().toISOString();
+    const prevHostAvail = Boolean(stateCache.host && stateCache.host.updateAvailable);
+    const step = await executeSelectedUpdateTargets(target, pluginId, tsRes.policy, prevHostAvail);
+    if (step.disposed || disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: getCachedState() };
+    stateCache.lastCheckedAt = nowIso;
+    if (target === UPDATE_TARGETS.ALL || target === UPDATE_TARGETS.HOST) reconcileStaleHostState();
+    persistUpdateState();
+    const snapshot = getCachedState();
+    if (step.newlyAvailable && !disposed) emitUpdateNotification({ kind: 'updates-checked', state: snapshot });
+    return { ok: true, reason: null, ...snapshot };
+  }
+
+  async function checkAllUpdates({ target = UPDATE_TARGETS.ALL, pluginId = null } = {}) {
+    if (disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: getCachedState() };
+    if (checkingInFlight) return checkingInFlight;
     checkingInFlight = (async () => {
       try {
-        const tsRes = getTrustedSources();
-        if (!tsRes.ok || !tsRes.policy) {
-          return { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', state: getCachedState() };
-        }
-        const policy = tsRes.policy;
-        const nowIso = new Date().toISOString();
-        const prevHostAvail = Boolean(stateCache.host && stateCache.host.updateAvailable);
-        let newlyAvailable = false;
-
-        if (target === 'all' || target === 'host') {
-          const hostRes = await checkHostUpdate({
-            currentHostVersion: hostVersion,
-            trustedSourcesPath: effectiveTrustedSourcesPath,
-            trustedSourcesPolicy: policy,
-            httpsModule,
-            lookupFn,
-            fetchJson,
-          });
-          if (disposed) {
-            return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: getCachedState() };
-          }
-          stateCache.host = hostRes;
-          if (hostRes.ok && hostRes.updateAvailable && !prevHostAvail) {
-            newlyAvailable = true;
-          }
-        }
-
-        if (target === 'all' || target === 'plugins') {
-          const manifestsById = readAllRegisteredManifests();
-          const pluginSourcesMap = getPluginSources().plugins;
-          const targetIds = pluginId ? (manifestsById.has(pluginId) ? [pluginId] : []) : Array.from(manifestsById.keys());
-
-          if (!pluginId) {
-            for (const existingId of Object.keys(stateCache.plugins)) {
-              if (!manifestsById.has(existingId)) {
-                delete stateCache.plugins[existingId];
-              }
-            }
-          }
-
-          for (let i = 0; i < targetIds.length; i += 1) {
-            if (disposed) {
-              return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: getCachedState() };
-            }
-            const id = targetIds[i];
-            const prevPlugin = getOwnPlainRecord(stateCache.plugins, id);
-            const prevPluginAvail = Boolean(prevPlugin && prevPlugin.updateAvailable);
-            const pRes = await checkSinglePluginUpdate(id, {
-              manifest: manifestsById.get(id),
-              policy,
-              pluginSourcesMap,
-            });
-            if (disposed) {
-              return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: getCachedState() };
-            }
-            stateCache.plugins[id] = pRes;
-            lastPluginCheckAt.set(id, Date.now());
-            if (pRes.ok && pRes.updateAvailable && !prevPluginAvail) {
-              newlyAvailable = true;
-            }
-          }
-        }
-
-        if (disposed) {
-          return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: getCachedState() };
-        }
-        stateCache.lastCheckedAt = nowIso;
-        if (target === 'all' || target === 'host') {
-          reconcileStaleHostState();
-        }
-        persistUpdateState();
-
-        const snapshot = getCachedState();
-        if (newlyAvailable && !disposed) {
-          emitUpdateNotification({ kind: 'updates-checked', state: snapshot });
-        }
-        return { ok: true, reason: null, ...snapshot };
+        return await runCheckAllUpdatesInner(target, pluginId);
       } catch (err) {
         const rawMsg = err && typeof err.message === 'string' ? err.message : '';
         const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_UPDATE_CHECK_FAILED';
-        recordDiag('warn', 'UPDATE_CHECK_ERR', reason);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_CHECK_ERR', reason);
         return makeUpdateFailure({ ok: false, reason, state: getCachedState() });
       } finally {
         checkingInFlight = null;
@@ -801,7 +918,7 @@ function createUpdateManager({
     }
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID', pluginId, state: getCachedState() };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId, state: getCachedState() };
     }
     if (pluginUpdateBusyIds.has(pluginId)) {
       return { ok: false, reason: 'ERR_PLUGIN_UPDATE_BUSY', pluginId, state: getCachedState() };
@@ -830,7 +947,6 @@ function createUpdateManager({
           pluginsRootDir,
           profile,
           hostVersion,
-          strictTrustPolicy,
           trustedSourcesPath: effectiveTrustedSourcesPath,
           trustedSourcesPolicy: tsRes.policy,
           expectedPluginId: pluginId,
@@ -859,7 +975,7 @@ function createUpdateManager({
 
         recordPluginSource(pluginId, {
           ...installRes,
-          boundBy: effectiveSource.boundBy || 'installed',
+          boundBy: effectiveSource.boundBy || UPDATE_BIND_SOURCES.INSTALLED,
         });
         stateCache.plugins[pluginId] = {
           ok: true,
@@ -870,7 +986,7 @@ function createUpdateManager({
           releaseTag: installRes.releaseTag || null,
           releaseUrl: installRes.releaseUrl || null,
           source: `${effectiveSource.owner}/${effectiveSource.repo}`,
-          boundBy: effectiveSource.boundBy || 'installed',
+          boundBy: effectiveSource.boundBy || UPDATE_BIND_SOURCES.INSTALLED,
           trustedSource: true,
           verifiedTier: installRes.verifiedTier || null,
           signatureVerified: Boolean(installRes.signatureVerified),
@@ -883,7 +999,7 @@ function createUpdateManager({
           try {
             await onPolicyOrAddonsChanged();
           } catch (cbErr) {
-            recordDiag('warn', 'PLUGIN_UPDATE_RECONCILE_ERR', cbErr && cbErr.message ? cbErr.message : String(cbErr));
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PLUGIN_UPDATE_RECONCILE_ERR', cbErr && cbErr.message ? cbErr.message : String(cbErr));
           }
         }
 
@@ -906,7 +1022,7 @@ function createUpdateManager({
   function getPluginSelfUpdateStatus(pluginId, { pendingTrustApproval = false } = {}) {
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return makeUpdateFailure({ ok: false, supported: true, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeUpdateFailure({ ok: false, supported: true, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const manifestsById = readAllRegisteredManifests();
     const manifest = manifestsById.get(pluginId);
@@ -942,20 +1058,20 @@ function createUpdateManager({
   async function checkPluginSelfUpdate(pluginId, { pendingTrustApproval = false } = {}) {
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return makeUpdateFailure({ ok: false, supported: true, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeUpdateFailure({ ok: false, supported: true, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const lastTs = lastPluginCheckAt.get(pluginId) || 0;
     if (lastTs > 0 && Date.now() - lastTs < pluginCheckCooldownMs && getOwnPlainRecord(stateCache.plugins, pluginId)) {
       return getPluginSelfUpdateStatus(pluginId, { pendingTrustApproval });
     }
-    await checkAllUpdates({ target: 'plugins', pluginId });
+    await checkAllUpdates({ target: UPDATE_TARGETS.PLUGINS, pluginId });
     return getPluginSelfUpdateStatus(pluginId, { pendingTrustApproval });
   }
 
   async function requestPluginSelfUpdate(pluginId) {
     const idCheck = validatePluginId(pluginId);
     if (!idCheck.ok) {
-      return makeUpdateFailure({ ok: false, supported: true, applied: false, pluginId, reason: 'ERR_INVALID_PLUGIN_ID' });
+      return makeUpdateFailure({ ok: false, supported: true, applied: false, pluginId, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const nowMs = Date.now();
     const prevReqAt = lastPluginRequestAt.get(pluginId) || 0;
@@ -996,8 +1112,8 @@ function createUpdateManager({
     if (!currentManifest) {
       return makeUpdateFailure({ ok: false, supported: true, applied: false, pluginId, reason: 'ERR_MANIFEST_NOT_REGISTERED' });
     }
-    const effectiveTrust = currentManifest.trustLevel === 'trusted' ? 'trusted' : 'restricted';
-    if (effectiveTrust === 'trusted') {
+    const effectiveTrust = currentManifest.trustLevel === TRUST_LEVELS.TRUSTED ? TRUST_LEVELS.TRUSTED : TRUST_LEVELS.RESTRICTED;
+    if (effectiveTrust === TRUST_LEVELS.TRUSTED) {
       return makeUpdateFailure({
         ok: false,
         supported: true,
@@ -1053,7 +1169,7 @@ function createUpdateManager({
       const au = tsRes.policy.autoUpdate || {};
       if (!au.enabled) return;
 
-      const checkRes = await checkAllUpdates({ target: 'all' });
+      const checkRes = await checkAllUpdates({ target: UPDATE_TARGETS.ALL });
       if (disposed || !checkRes || !checkRes.ok) return;
 
       if (au.autoApplyHost && checkRes.host && checkRes.host.updateAvailable && !stateCache.pendingHostRestart) {
@@ -1067,7 +1183,7 @@ function createUpdateManager({
           if (disposed) break;
           const [pId, pInfo] = pluginEntries[i];
           const m = manifestsById.get(pId);
-          if (pInfo && pInfo.updateAvailable && m && m.trustLevel === 'restricted') {
+          if (pInfo && pInfo.updateAvailable && m && m.trustLevel === TRUST_LEVELS.RESTRICTED) {
             await applyPluginSelfUpdate(pId, { disallowPermissionExpansionFrom: m });
           }
         }
@@ -1126,6 +1242,7 @@ function createUpdateManager({
     resolveEffectivePluginSource,
     bindPluginSource,
     getCachedState,
+    getCachedStateAsync,
     checkAllUpdates,
     applyHostUpdate: applyHostSelfUpdate,
     applyPluginUpdate: applyPluginSelfUpdate,

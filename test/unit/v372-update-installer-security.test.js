@@ -441,7 +441,7 @@ test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every AddonMani
 // =============================================================================
 // 2. installAddonFromGitHub Security Regressions & Truthful verifiedTier
 // =============================================================================
-test('TC-V372-INST-SEC-01: installAddonFromGitHub enforces anti-hijack, anti-downgrade, permission guard, symlink safety, checksum completeness, and truthful verifiedTier', async () => {
+test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-downgrade, permission guard, symlink safety, checksum completeness, and truthful verifiedTier', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-inst-sec-'));
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -858,26 +858,27 @@ test('TC-V372-INST-EDGE-01: github-addon-installer URL/HTTP/tar/manifest/integri
     assert.equal(parseGitHubRepoUrl('org/re\x07po').ok, false);
 
     // 2. requestGitHubUrl & createGitHubFetchers HTTP error, stream error, bad JSON, redirect success
+    const publicLookupFn = async () => [{ address: '140.82.121.6', family: 4 }];
     const http500 = createFakeHttps((_o, _req, cb) => emitHttpsResponse(cb, { statusCode: 500 }));
-    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: http500 })).reason, 'ERR_GITHUB_HTTP_500');
+    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: http500, lookupFn: publicLookupFn })).reason, 'ERR_GITHUB_HTTP_500');
 
     const http404 = createFakeHttps((_o, _req, cb) => emitHttpsResponse(cb, { statusCode: 404 }));
-    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: http404 })).reason, 'ERR_GITHUB_REPO_NOT_FOUND');
+    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: http404, lookupFn: publicLookupFn })).reason, 'ERR_GITHUB_REPO_NOT_FOUND');
 
     const resErrHttps = createFakeHttps((_o, _req, cb) =>
       emitHttpsResponse(cb, { statusCode: 200, chunks: [Buffer.from('part')], emitResError: true })
     );
-    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: resErrHttps })).reason, 'ERR_GITHUB_NETWORK_FAILED');
+    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: resErrHttps, lookupFn: publicLookupFn })).reason, 'ERR_GITHUB_NETWORK_FAILED');
 
     const badLocHttps = createFakeHttps((_o, _req, cb) =>
       emitHttpsResponse(cb, { statusCode: 302, headers: { location: 'http://[::1' } })
     );
-    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: badLocHttps })).reason, 'ERR_GITHUB_UNSAFE_URL');
+    assert.equal((await requestGitHubUrl('https://api.github.com/repos/a/b', { httpsModule: badLocHttps, lookupFn: publicLookupFn })).reason, 'ERR_GITHUB_UNSAFE_URL');
 
     const badJsonHttps = createFakeHttps((_o, _req, cb) =>
       emitHttpsResponse(cb, { statusCode: 200, chunks: [Buffer.from('{not valid json')] })
     );
-    const { fetchJsonFn: badFetchJson, fetchBufferFn: goodFetchBuf } = createGitHubFetchers({ httpsModule: badJsonHttps });
+    const { fetchJsonFn: badFetchJson, fetchBufferFn: goodFetchBuf } = createGitHubFetchers({ httpsModule: badJsonHttps, lookupFn: publicLookupFn });
     const badJsonRes = await badFetchJson('https://api.github.com/repos/a/b');
     assert.equal(badJsonRes.ok, false);
     assert.equal(badJsonRes.reason, 'ERR_GITHUB_INVALID_JSON');
@@ -889,7 +890,7 @@ test('TC-V372-INST-EDGE-01: github-addon-installer URL/HTTP/tar/manifest/integri
     const okJsonHttps = createFakeHttps((_o, _req, cb) =>
       emitHttpsResponse(cb, { statusCode: 200, chunks: [Buffer.from('{"tag_name":"v1.0.0"}')] })
     );
-    const { fetchJsonFn: okFetchJson } = createGitHubFetchers({ httpsModule: okJsonHttps });
+    const { fetchJsonFn: okFetchJson } = createGitHubFetchers({ httpsModule: okJsonHttps, lookupFn: publicLookupFn });
     assert.equal((await okFetchJson('https://api.github.com/repos/a/b')).data.tag_name, 'v1.0.0');
 
     // 3. extractTarGzSafe edge cases (global PAX 'g', control chars, invalid binary/non-octal entry size)
@@ -1571,7 +1572,7 @@ test('TC-V372-UPDMGR-02: update-manager handles corrupted stores, untrusted/fail
     });
     const throwChk = await throwMgr.checkAllUpdates({ target: 'host' });
     assert.equal(throwChk.ok, false);
-    assert.equal(throwChk.reason, 'ERR_UNEXPECTED_NETWORK_CRASH');
+    assert.equal(throwChk.reason, 'ERR_UPDATE_CHECK_FAILED');
     assert.ok(throwDiags.some((d) => d.code === 'UPDATE_CHECK_ERR'));
     throwMgr.dispose();
 

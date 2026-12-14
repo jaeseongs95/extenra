@@ -1,16 +1,20 @@
 'use strict';
 
 /**
- * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest v1/v2/v3.
+ * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest.v3.
  *
  * Pure JavaScript with ZERO Node.js built-ins, ZERO external packages, and ZERO vendor literals.
- * Supports all validation keywords used by `schemas/addon-manifest.v{1,2,3}.schema.json`:
+ * Supports all validation keywords used by `schemas/addon-manifest.v3.schema.json`:
  *   type, const, enum, pattern, minLength, maxLength, minimum, maximum,
  *   items, minItems, maxItems, uniqueItems, required, properties, additionalProperties, oneOf.
  */
 
-const hasOwn = Object.prototype.hasOwnProperty;
-
+/**
+ * Checks whether plain object.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -23,38 +27,61 @@ function appendPointer(basePath, segment) {
   return `${basePath}/${escapeJsonPointer(segment)}`;
 }
 
-function deepEqualArrays(a, b) {
+const MAX_SCHEMA_VALUE_DEPTH = 64;
+
+function hasPairSeen(seenPairs, a, b) {
+  const inner = seenPairs.get(a);
+  return Boolean(inner && inner.has(b));
+}
+
+function recordPairSeen(seenPairs, a, b) {
+  let inner = seenPairs.get(a);
+  if (!inner) {
+    inner = new Set();
+    seenPairs.set(a, inner);
+  }
+  inner.add(b);
+}
+
+function deepEqualArrays(a, b, seenPairs, depth) {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (!deepEqual(a[i], b[i])) return false;
+    if (!deepEqual(a[i], b[i], seenPairs, depth + 1)) return false;
   }
   return true;
 }
 
-function deepEqualObjects(a, b) {
+function deepEqualObjects(a, b, seenPairs, depth) {
   const keysA = Object.keys(a);
   const keysB = Object.keys(b);
   if (keysA.length !== keysB.length) return false;
   for (const k of keysA) {
-    if (!hasOwn.call(b, k) || !deepEqual(a[k], b[k])) return false;
+    if (!Object.hasOwn(b, k) || !deepEqual(a[k], b[k], seenPairs, depth + 1)) return false;
   }
   return true;
 }
 
 /**
- * Performs structural deep equality comparison across primitives, arrays, and plain objects.
+ * Performs cycle- and depth-bounded structural deep equality comparison across primitives, arrays, and plain objects.
  *
  * @param {unknown} a
  * @param {unknown} b
+ * @param {Map<object, Set<object>>} [seenPairs]
+ * @param {number} [depth=0]
  * @returns {boolean}
  */
-function deepEqual(a, b) {
+function deepEqual(a, b, seenPairs, depth = 0) {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a)) return deepEqualArrays(a, b);
-  if (typeof a === 'object') return deepEqualObjects(a, b);
-  return false;
+  if (typeof a !== 'object') return false;
+  if (depth >= MAX_SCHEMA_VALUE_DEPTH) return false;
+  const activePairs = seenPairs || new Map();
+  if (hasPairSeen(activePairs, a, b)) return true;
+  recordPairSeen(activePairs, a, b);
+  return Array.isArray(a)
+    ? deepEqualArrays(a, b, activePairs, depth)
+    : deepEqualObjects(a, b, activePairs, depth);
 }
 
 function matchesSingleType(value, expectedType) {
@@ -119,7 +146,7 @@ function prepareNode(rawSchema) {
   const patternSource = optionalString(rawSchema.pattern);
   return {
     type: rawSchema.type,
-    hasConst: hasOwn.call(rawSchema, 'const'),
+    hasConst: Object.hasOwn(rawSchema, 'const'),
     constVal: rawSchema.const,
     enumVals: Array.isArray(rawSchema.enum) ? rawSchema.enum : null,
     pattern: patternSource === null ? null : new RegExp(patternSource, 'u'),
@@ -139,13 +166,30 @@ function prepareNode(rawSchema) {
   };
 }
 
-function validateStringKeywords(node, data, instancePath, errors) {
-  const codePointLen = [...data].length;
-  if (node.minLength !== null && codePointLen < node.minLength) {
-    pushError(errors, instancePath, 'minLength', `must NOT have fewer than ${node.minLength} characters`);
+function countUnicodeCodePoints(str) {
+  let count = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
   }
-  if (node.maxLength !== null && codePointLen > node.maxLength) {
-    pushError(errors, instancePath, 'maxLength', `must NOT have more than ${node.maxLength} characters`);
+  return count;
+}
+
+function validateStringKeywords(node, data, instancePath, errors) {
+  if (node.minLength !== null || node.maxLength !== null) {
+    const codePointLen = countUnicodeCodePoints(data);
+    if (node.minLength !== null && codePointLen < node.minLength) {
+      pushError(errors, instancePath, 'minLength', `must NOT have fewer than ${node.minLength} characters`);
+    }
+    if (node.maxLength !== null && codePointLen > node.maxLength) {
+      pushError(errors, instancePath, 'maxLength', `must NOT have more than ${node.maxLength} characters`);
+    }
   }
   if (node.pattern && !node.pattern.test(data)) {
     pushError(errors, instancePath, 'pattern', `must match pattern "${node.patternSource}"`);
@@ -161,76 +205,141 @@ function validateNumberKeywords(node, data, instancePath, errors) {
   }
 }
 
+function canonicalPrimitiveKey(val) {
+  if (val === null) return 'n:null';
+  const t = typeof val;
+  if (t === 'string') return `s:${val}`;
+  if (t === 'number') return `d:${Object.is(val, -0) ? '0' : String(val)}`;
+  if (t === 'boolean') return val ? 'b:1' : 'b:0';
+  if (t === 'undefined') return 'u:';
+  return t === 'object' ? null : `x:${t}`;
+}
+
+function canonicalContainerKey(val, seen, depth) {
+  if (Array.isArray(val)) {
+    const parts = [];
+    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1));
+    return `a:${val.length}:${parts.join(',')}]`;
+  }
+  const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : Number(a > b)));
+  const parts = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1)}`);
+  }
+  return `o:${keys.length}:${parts.join(',')}}`;
+}
+
+function canonicalItemKey(val, seen, depth) {
+  const prim = canonicalPrimitiveKey(val);
+  if (prim !== null) return prim;
+  if (depth >= MAX_SCHEMA_VALUE_DEPTH) return '~depth';
+  if (seen.has(val)) return '~cycle';
+  seen.add(val);
+  try {
+    return canonicalContainerKey(val, seen, depth);
+  } finally {
+    seen.delete(val);
+  }
+}
+
+function registerComplexDuplicateCheck(item, seenComplexBuckets) {
+  const bucketKey = canonicalItemKey(item, new Set(), 0);
+  const bucket = seenComplexBuckets.get(bucketKey);
+  if (!bucket) {
+    seenComplexBuckets.set(bucketKey, [item]);
+    return false;
+  }
+  for (let j = 0; j < bucket.length; j += 1) {
+    if (deepEqual(bucket[j], item)) return true;
+  }
+  bucket.push(item);
+  return false;
+}
+
 function hasDuplicateItems(arr) {
+  // Fast-path sparse arrays with >= 2 holes: multiple missing slots represent duplicate undefined values.
+  if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) return true;
+  const seenPrimitives = new Set();
+  const seenComplexBuckets = new Map();
   for (let i = 0; i < arr.length; i += 1) {
-    for (let j = i + 1; j < arr.length; j += 1) {
-      if (deepEqual(arr[i], arr[j])) return true;
+    const item = arr[i];
+    if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
+      const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
+      if (seenPrimitives.has(primKey)) return true;
+      seenPrimitives.add(primKey);
+    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets)) {
+      return true;
     }
   }
   return false;
 }
 
-function validateArrayKeywords(node, data, instancePath, errors) {
+function validateArrayKeywords(node, data, instancePath, errors, seenObjects, depth) {
   if (node.minItems !== null && data.length < node.minItems) {
     pushError(errors, instancePath, 'minItems', `must NOT have fewer than ${node.minItems} items`);
   }
-  if (node.maxItems !== null && data.length > node.maxItems) {
+  const exceedsMaxItems = node.maxItems !== null && data.length > node.maxItems;
+  if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && hasDuplicateItems(data)) {
+  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256) && hasDuplicateItems(data)) {
     pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
   }
-  if (node.items) {
+  if (node.items && !exceedsMaxItems) {
     for (let i = 0; i < data.length; i += 1) {
-      validateNode(node.items, data[i], appendPointer(instancePath, i), errors);
+      validateNode(node.items, data[i], appendPointer(instancePath, i), errors, seenObjects, depth + 1);
     }
   }
 }
 
 function validateRequiredProps(required, data, instancePath, errors) {
   for (const reqKey of required) {
-    if (!hasOwn.call(data, reqKey)) {
+    if (!Object.hasOwn(data, reqKey) || data[reqKey] === undefined) {
       pushError(errors, instancePath, 'required', `must have required property '${reqKey}'`);
     }
   }
 }
 
-function validateKnownProps(props, data, instancePath, errors) {
+function validateKnownProps(props, data, instancePath, errors, seenObjects, depth) {
   for (const key of Object.keys(props)) {
-    if (hasOwn.call(data, key)) {
-      validateNode(props[key], data[key], appendPointer(instancePath, key), errors);
+    if (Object.hasOwn(data, key) && data[key] !== undefined) {
+      validateNode(props[key], data[key], appendPointer(instancePath, key), errors, seenObjects, depth + 1);
     }
   }
 }
 
-function validateAdditionalProps(additionalSchema, props, data, instancePath, errors) {
+function validateAdditionalProps(additionalSchema, props, data, instancePath, errors, seenObjects, depth) {
   for (const key of Object.keys(data)) {
-    if (props && hasOwn.call(props, key)) continue;
+    if (props && Object.hasOwn(props, key)) continue;
     if (additionalSchema === false) {
       pushError(errors, instancePath, 'additionalProperties', `must NOT have additional properties (${key})`);
     } else {
-      validateNode(additionalSchema, data[key], appendPointer(instancePath, key), errors);
+      validateNode(additionalSchema, data[key], appendPointer(instancePath, key), errors, seenObjects, depth + 1);
     }
   }
 }
 
-function validateObjectKeywords(node, data, instancePath, errors) {
+function validateObjectKeywords(node, data, instancePath, errors, seenObjects, depth) {
   if (node.required) {
     validateRequiredProps(node.required, data, instancePath, errors);
   }
   if (node.properties) {
-    validateKnownProps(node.properties, data, instancePath, errors);
+    validateKnownProps(node.properties, data, instancePath, errors, seenObjects, depth);
   }
   if (node.additionalProperties !== undefined) {
-    validateAdditionalProps(node.additionalProperties, node.properties, data, instancePath, errors);
+    validateAdditionalProps(node.additionalProperties, node.properties, data, instancePath, errors, seenObjects, depth);
   }
 }
 
-function validateOneOf(branches, data, instancePath, errors) {
+function validateOneOf(branches, data, instancePath, errors, seenObjects, depth) {
   let matches = 0;
   for (const branch of branches) {
     const branchErrors = [];
-    validateNode(branch, data, instancePath, branchErrors);
+    // Pass a shallow clone of seenObjects without current `data` so oneOf checks the same node cleanly.
+    const branchSeen = new Set(seenObjects);
+    branchSeen.delete(data);
+    validateNode(branch, data, instancePath, branchErrors, branchSeen, depth);
     if (branchErrors.length === 0) {
       matches += 1;
     }
@@ -240,32 +349,45 @@ function validateOneOf(branches, data, instancePath, errors) {
   }
 }
 
-function validateByRuntimeType(node, data, instancePath, errors) {
+function validateByRuntimeType(node, data, instancePath, errors, seenObjects, depth) {
   if (typeof data === 'string') {
     validateStringKeywords(node, data, instancePath, errors);
   } else if (typeof data === 'number' && Number.isFinite(data)) {
     validateNumberKeywords(node, data, instancePath, errors);
   } else if (Array.isArray(data)) {
-    validateArrayKeywords(node, data, instancePath, errors);
+    validateArrayKeywords(node, data, instancePath, errors, seenObjects, depth);
   } else if (isPlainObject(data)) {
-    validateObjectKeywords(node, data, instancePath, errors);
+    validateObjectKeywords(node, data, instancePath, errors, seenObjects, depth);
   }
 }
 
-function validateNode(node, data, instancePath, errors) {
-  if (node.type !== undefined && !matchesSchemaType(data, node.type)) {
-    const label = Array.isArray(node.type) ? node.type.join(',') : node.type;
-    pushError(errors, instancePath, 'type', `must be ${label}`);
+function validateNode(node, data, instancePath, errors, seenObjects = new Set(), depth = 0) {
+  if (data !== null && typeof data === 'object') {
+    if (depth >= MAX_SCHEMA_VALUE_DEPTH || seenObjects.has(data)) {
+      pushError(errors, instancePath, 'type', 'must not contain circular or excessively nested values');
+      return;
+    }
+    seenObjects.add(data);
   }
-  if (node.hasConst && !deepEqual(data, node.constVal)) {
-    pushError(errors, instancePath, 'const', 'must be equal to constant');
-  }
-  if (node.enumVals && !node.enumVals.some((item) => deepEqual(data, item))) {
-    pushError(errors, instancePath, 'enum', 'must be equal to one of the allowed values');
-  }
-  validateByRuntimeType(node, data, instancePath, errors);
-  if (node.oneOf) {
-    validateOneOf(node.oneOf, data, instancePath, errors);
+  try {
+    if (node.type !== undefined && !matchesSchemaType(data, node.type)) {
+      const label = Array.isArray(node.type) ? node.type.join(',') : node.type;
+      pushError(errors, instancePath, 'type', `must be ${label}`);
+    }
+    if (node.hasConst && !deepEqual(data, node.constVal)) {
+      pushError(errors, instancePath, 'const', 'must be equal to constant');
+    }
+    if (node.enumVals && !node.enumVals.some((item) => deepEqual(data, item))) {
+      pushError(errors, instancePath, 'enum', 'must be equal to one of the allowed values');
+    }
+    validateByRuntimeType(node, data, instancePath, errors, seenObjects, depth);
+    if (node.oneOf) {
+      validateOneOf(node.oneOf, data, instancePath, errors, seenObjects, depth);
+    }
+  } finally {
+    if (data !== null && typeof data === 'object') {
+      seenObjects.delete(data);
+    }
   }
 }
 

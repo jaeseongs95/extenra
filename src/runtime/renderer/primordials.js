@@ -1,0 +1,590 @@
+'use strict';
+
+/**
+ * Boot-time captured JavaScript primordials for shared-realm (World 998 & Remote Web)
+ * renderer host modules.
+ *
+ * Captured once before any addon activates so prototype or global tampering by restricted
+ * plugins cannot hijack Map/Set/WeakMap/WeakSet/Array/String/RegExp/Object/Error/Timer/
+ * AbortController operations.
+ */
+
+const _FunctionCall = Function.prototype.call;
+const _uncurry = (fn) => _FunctionCall.bind(fn);
+
+const _ObjectCreate = Object.create;
+const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
+const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _ObjectHasOwn = Object.hasOwn;
+const _ReflectApply = Reflect.apply;
+const _ReflectConstruct = Reflect.construct;
+
+const _Error = Error;
+const _bootConsole = typeof console === 'object' && console ? console : null;
+const _bootConsoleWarn = _bootConsole && typeof _bootConsole.warn === 'function' ? _bootConsole.warn : null;
+
+const _ArrayIsArray = Array.isArray;
+const _ArrayJoin = _uncurry(Array.prototype.join);
+const _ArrayIncludes = _uncurry(Array.prototype.includes);
+const _ArrayIndexOf = _uncurry(Array.prototype.indexOf);
+const _ArraySort = _uncurry(Array.prototype.sort);
+const _ArraySome = _uncurry(Array.prototype.some);
+
+const _String = String;
+const _StringTrim = _uncurry(String.prototype.trim);
+const _StringToLowerCase = _uncurry(String.prototype.toLowerCase);
+const _StringToUpperCase = _uncurry(String.prototype.toUpperCase);
+const _StringSlice = _uncurry(String.prototype.slice);
+const _StringStartsWith = _uncurry(String.prototype.startsWith);
+const _StringEndsWith = _uncurry(String.prototype.endsWith);
+const _StringIncludes = _uncurry(String.prototype.includes);
+const _StringIndexOf = _uncurry(String.prototype.indexOf);
+const _StringPadStart = _uncurry(String.prototype.padStart);
+
+const _Number = Number;
+const _NumberNaN = Number.NaN;
+const _NumberToString = _uncurry(Number.prototype.toString);
+const _Boolean = Boolean;
+
+const _RegExp = RegExp;
+const _RegExpExec = _uncurry(RegExp.prototype.exec);
+const _RegExpGlobal = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'global').get);
+const _RegExpSource = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'source').get);
+const _RegExpFlags = _uncurry(_ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'flags').get);
+
+const _Map = Map;
+const _MapGet = _uncurry(Map.prototype.get);
+const _MapSet = _uncurry(Map.prototype.set);
+const _MapHas = _uncurry(Map.prototype.has);
+const _MapDelete = _uncurry(Map.prototype.delete);
+const _MapClear = _uncurry(Map.prototype.clear);
+const _MapForEach = _uncurry(Map.prototype.forEach);
+const _MapSize = _uncurry(_ObjectGetOwnPropertyDescriptor(Map.prototype, 'size').get);
+
+const _Set = Set;
+const _SetAdd = _uncurry(Set.prototype.add);
+const _SetHas = _uncurry(Set.prototype.has);
+const _SetDelete = _uncurry(Set.prototype.delete);
+const _SetClear = _uncurry(Set.prototype.clear);
+const _SetForEach = _uncurry(Set.prototype.forEach);
+const _SetSize = _uncurry(_ObjectGetOwnPropertyDescriptor(Set.prototype, 'size').get);
+
+const _WeakMap = WeakMap;
+const _WeakMapGet = _uncurry(WeakMap.prototype.get);
+const _WeakMapSet = _uncurry(WeakMap.prototype.set);
+const _WeakMapHas = _uncurry(WeakMap.prototype.has);
+const _WeakMapDelete = _uncurry(WeakMap.prototype.delete);
+
+const _WeakSet = WeakSet;
+const _WeakSetAdd = _uncurry(WeakSet.prototype.add);
+const _WeakSetHas = _uncurry(WeakSet.prototype.has);
+const _WeakSetDelete = _uncurry(WeakSet.prototype.delete);
+
+const _NumberIsFinite = Number.isFinite;
+const _NumberIsInteger = Number.isInteger;
+const _MathMax = Math.max;
+const _MathMin = Math.min;
+const _MathRound = Math.round;
+const _MathFloor = Math.floor;
+const _MathCeil = Math.ceil;
+const _MathAbs = Math.abs;
+const _MathTrunc = Math.trunc;
+
+const _Date = Date;
+const _DateNow = Date.now;
+const _DateToISOString = _uncurry(Date.prototype.toISOString);
+const _JSONParse = JSON.parse;
+
+function toIsoTimestamp(ms) {
+  return _DateToISOString(ms === undefined ? new _Date() : new _Date(ms));
+}
+
+const _rootGlobal = globalThis;
+const _URL = typeof _rootGlobal.URL === 'function' ? _rootGlobal.URL : null;
+const _CustomEvent = typeof _rootGlobal.CustomEvent === 'function' ? _rootGlobal.CustomEvent : null;
+const _Event = typeof _rootGlobal.Event === 'function' ? _rootGlobal.Event : null;
+function bindGlobalFn(name) {
+  const fn = _rootGlobal[name];
+  return typeof fn === 'function' ? fn.bind(_rootGlobal) : null;
+}
+const _bootSetTimeout = bindGlobalFn('setTimeout');
+const _bootClearTimeout = bindGlobalFn('clearTimeout');
+const _bootSetInterval = bindGlobalFn('setInterval');
+const _bootClearInterval = bindGlobalFn('clearInterval');
+
+const _AbortController = typeof _rootGlobal.AbortController === 'function' ? _rootGlobal.AbortController : null;
+const _AbortControllerAbort = _AbortController ? _uncurry(_AbortController.prototype.abort) : null;
+const _AbortControllerSignal = _AbortController
+  ? _uncurry(_ObjectGetOwnPropertyDescriptor(_AbortController.prototype, 'signal').get)
+  : null;
+
+/**
+ * Defines a non-accessor own data property without invoking inherited setters.
+ *
+ * @param {object} obj
+ * @param {string | number} key
+ * @param {unknown} value
+ * @returns {void}
+ */
+function defineSafeDataProp(obj, key, value) {
+  const desc = _ObjectCreate(null);
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(obj, key, desc);
+}
+
+/**
+ * Appends an item onto an array via own data property assignment.
+ *
+ * @param {unknown[]} arr
+ * @param {unknown} value
+ * @returns {number}
+ */
+function pushSafeOwn(arr, value) {
+  const idx = arr.length;
+  defineSafeDataProp(arr, idx, value);
+  return idx + 1;
+}
+
+/**
+ * Species-free array slice immune to `Array[Symbol.species]` and `Array.prototype[i]` tampering.
+ *
+ * @template T
+ * @param {ArrayLike<T>} arr
+ * @param {number} [start]
+ * @param {number} [end]
+ * @returns {T[]}
+ */
+function _ArraySlice(arr, start, end) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  let s = start === undefined ? 0 : _MathTrunc(_Number(start)) || 0;
+  if (s < 0) s = _MathMax(len + s, 0);
+  else if (s > len) s = len;
+  let e = end === undefined ? len : _MathTrunc(_Number(end)) || 0;
+  if (e < 0) e = _MathMax(len + e, 0);
+  else if (e > len) e = len;
+  for (let i = s; i < e; i += 1) {
+    if (_ObjectHasOwn(arr, i)) {
+      pushSafeOwn(out, arr[i]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Species-free array filter immune to `Array[Symbol.species]` tampering.
+ *
+ * @template T
+ * @param {ArrayLike<T>} arr
+ * @param {(val: T, idx: number, list: ArrayLike<T>) => unknown} pred
+ * @param {unknown} [thisArg]
+ * @returns {T[]}
+ */
+function _ArrayFilter(arr, pred, thisArg) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  for (let i = 0; i < len; i += 1) {
+    if (!_ObjectHasOwn(arr, i)) continue;
+    const v = arr[i];
+    if (_ReflectApply(pred, thisArg, [v, i, arr])) {
+      pushSafeOwn(out, v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Species-free array map immune to `Array[Symbol.species]` tampering.
+ *
+ * @template T, U
+ * @param {ArrayLike<T>} arr
+ * @param {(val: T, idx: number, list: ArrayLike<T>) => U} fn
+ * @param {unknown} [thisArg]
+ * @returns {U[]}
+ */
+function _ArrayMap(arr, fn, thisArg) {
+  const out = [];
+  if (!arr || typeof arr.length !== 'number') return out;
+  const len = arr.length >>> 0;
+  for (let i = 0; i < len; i += 1) {
+    if (!_ObjectHasOwn(arr, i)) continue;
+    pushSafeOwn(out, _ReflectApply(fn, thisArg, [arr[i], i, arr]));
+  }
+  return out;
+}
+
+function resolveNumericBackref(repl, i, next, groups) {
+  const two = i + 2 < repl.length ? _StringSlice(repl, i + 1, i + 3) : '';
+  let num = _Number(next);
+  let step = 1;
+  if (two.length === 2 && two[1] >= '0' && two[1] <= '9') {
+    const twoNum = _Number(two);
+    if (twoNum >= 1 && twoNum <= groups.length) {
+      num = twoNum;
+      step = 2;
+    }
+  }
+  if (num >= 1 && num <= groups.length) {
+    const g = groups[num - 1];
+    return { text: g === undefined ? '' : _String(g), advance: step };
+  }
+  return { text: '$', advance: 0 };
+}
+
+function resolveDollarEscape(repl, i, matchStr, groups, matchIndex, wholeStr) {
+  const next = _StringSlice(repl, i + 1, i + 2);
+  if (next === '$') return { text: '$', advance: 1 };
+  if (next === '&') return { text: matchStr, advance: 1 };
+  if (next === '`') return { text: _StringSlice(wholeStr, 0, matchIndex), advance: 1 };
+  if (next === "'") return { text: _StringSlice(wholeStr, matchIndex + matchStr.length), advance: 1 };
+  if (next >= '0' && next <= '9') return resolveNumericBackref(repl, i, next, groups);
+  return { text: '$', advance: 0 };
+}
+
+function expandReplacePattern(repl, matchStr, groups, matchIndex, wholeStr) {
+  if (_StringIndexOf(repl, '$') === -1) return repl;
+  let res = '';
+  for (let i = 0; i < repl.length; i += 1) {
+    const ch = _StringSlice(repl, i, i + 1);
+    if (ch !== '$' || i + 1 >= repl.length) {
+      res += ch;
+      continue;
+    }
+    const token = resolveDollarEscape(repl, i, matchStr, groups, matchIndex, wholeStr);
+    res += token.text;
+    i += token.advance;
+  }
+  return res;
+}
+
+function invokeReplaceCallback(replacement, matchStr, groups, matchIndex, wholeStr) {
+  const args = [];
+  pushSafeOwn(args, matchStr);
+  for (let i = 0; i < groups.length; i += 1) {
+    pushSafeOwn(args, groups[i]);
+  }
+  pushSafeOwn(args, matchIndex);
+  pushSafeOwn(args, wholeStr);
+  return _String(_ReflectApply(replacement, undefined, args));
+}
+
+function computeReplacementSegment(replacement, matchStr, groups, matchIndex, wholeStr) {
+  if (typeof replacement === 'function') {
+    return invokeReplaceCallback(replacement, matchStr, groups, matchIndex, wholeStr);
+  }
+  return expandReplacePattern(_String(replacement), matchStr, groups, matchIndex, wholeStr);
+}
+
+function extractMatchGroups(m) {
+  const groups = [];
+  for (let g = 1; g < m.length; g += 1) pushSafeOwn(groups, m[g]);
+  return groups;
+}
+
+function replaceGlobalRegExp(str, rx, replacement) {
+  let out = '';
+  let lastEnd = 0;
+  let m = _RegExpExec(rx, str);
+  while (m !== null) {
+    out += _StringSlice(str, lastEnd, m.index);
+    out += computeReplacementSegment(replacement, m[0], extractMatchGroups(m), m.index, str);
+    lastEnd = m.index + m[0].length;
+    if (m[0].length === 0) {
+      rx.lastIndex = m.index + 1;
+      if (rx.lastIndex > str.length) break;
+    }
+    m = _RegExpExec(rx, str);
+  }
+  return out + _StringSlice(str, lastEnd);
+}
+
+/**
+ * Primordial-safe string replace immune to `RegExp.prototype[Symbol.replace]` and `RegExp.prototype.exec` tampering.
+ *
+ * @param {string} rawStr
+ * @param {string | RegExp} search
+ * @param {string | ((...args: unknown[]) => string)} replacement
+ * @returns {string}
+ */
+function _StringReplace(rawStr, search, replacement) {
+  const str = _String(rawStr);
+  if (typeof search === 'string') {
+    const idx = _StringIndexOf(str, search);
+    if (idx === -1) return str;
+    const seg = computeReplacementSegment(replacement, search, [], idx, str);
+    return _StringSlice(str, 0, idx) + seg + _StringSlice(str, idx + search.length);
+  }
+  if (!search || typeof search !== 'object') return str;
+  const rx = new _RegExp(_RegExpSource(search), _RegExpFlags(search));
+  rx.lastIndex = 0;
+  if (_RegExpGlobal(search)) return replaceGlobalRegExp(str, rx, replacement);
+  const m = _RegExpExec(rx, str);
+  if (!m) return str;
+  const seg = computeReplacementSegment(replacement, m[0], extractMatchGroups(m), m.index, str);
+  return _StringSlice(str, 0, m.index) + seg + _StringSlice(str, m.index + m[0].length);
+}
+
+function splitByStringSeparator(str, sep, maxItems, out) {
+  if (sep === '') {
+    const cap = _MathMin(str.length, maxItems);
+    for (let i = 0; i < cap; i += 1) pushSafeOwn(out, _StringSlice(str, i, i + 1));
+    return out;
+  }
+  let pos = 0;
+  while (out.length < maxItems) {
+    const idx = _StringIndexOf(str, sep, pos);
+    if (idx === -1) {
+      pushSafeOwn(out, _StringSlice(str, pos));
+      break;
+    }
+    pushSafeOwn(out, _StringSlice(str, pos, idx));
+    pos = idx + sep.length;
+  }
+  return out;
+}
+
+function appendSplitMatchGroups(m, out, maxItems) {
+  for (let g = 1; g < m.length && out.length < maxItems; g += 1) {
+    pushSafeOwn(out, m[g]);
+  }
+}
+
+function advanceZeroWidthRegExp(rx, m, strLen) {
+  if (m[0].length !== 0) return true;
+  rx.lastIndex = m.index + 1;
+  return rx.lastIndex <= strLen;
+}
+
+function splitByRegExpSeparator(str, sep, maxItems, out) {
+  const origFlags = _RegExpFlags(sep);
+  const gFlags = _StringIncludes(origFlags, 'g') ? origFlags : `${origFlags}g`;
+  const rx = new _RegExp(_RegExpSource(sep), gFlags);
+  rx.lastIndex = 0;
+  let lastEnd = 0;
+  let m = _RegExpExec(rx, str);
+  while (m !== null && out.length < maxItems) {
+    const skipEmpty = m[0].length === 0 && (m.index === lastEnd || m.index === str.length);
+    if (!skipEmpty) {
+      pushSafeOwn(out, _StringSlice(str, lastEnd, m.index));
+      appendSplitMatchGroups(m, out, maxItems);
+      lastEnd = m.index + m[0].length;
+    }
+    if (!advanceZeroWidthRegExp(rx, m, str.length)) break;
+    m = _RegExpExec(rx, str);
+  }
+  if (out.length < maxItems) pushSafeOwn(out, _StringSlice(str, lastEnd));
+  return out;
+}
+
+/**
+ * Primordial-safe string split immune to `RegExp.prototype[Symbol.split]` and `Array[Symbol.species]` tampering.
+ *
+ * @param {string} rawStr
+ * @param {string | RegExp | undefined} sep
+ * @param {number} [limit]
+ * @returns {string[]}
+ */
+function _StringSplit(rawStr, sep, limit) {
+  const str = _String(rawStr);
+  const maxItems = limit === undefined ? 0xffffffff : limit >>> 0;
+  const out = [];
+  if (maxItems === 0) return out;
+  if (sep === undefined) {
+    pushSafeOwn(out, str);
+    return out;
+  }
+  if (typeof sep === 'string') return splitByStringSeparator(str, sep, maxItems, out);
+  return splitByRegExpSeparator(str, sep, maxItems, out);
+}
+
+/**
+ * Returns a null-prototype frozen shallow copy of a plain lookup dictionary.
+ *
+ * @template {Record<string, unknown>} T
+ * @param {T} entries
+ * @returns {Readonly<T>}
+ */
+function freezeNullDict(entries) {
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    out[k] = entries[k];
+  }
+  return _ObjectFreeze(out);
+}
+
+/**
+ * Tests a RegExp safely via captured RegExp.prototype.exec (immune to Symbol/test tampering).
+ *
+ * @param {RegExp} re
+ * @param {string} str
+ * @returns {boolean}
+ */
+function regexTestSafe(re, str) {
+  return _RegExpExec(re, str) !== null;
+}
+
+/**
+ * Captures timer functions for a given window object at initialization time.
+ * Uses boot-captured global timers when `win` is omitted or is `globalThis`, and binds
+ * injected test-window timer functions once at init time before addons execute.
+ *
+ * @param {Record<string, unknown> | null | undefined} win
+ * @returns {{
+ *   setTimeout: ((fn: (...args: unknown[]) => void, ms?: number) => unknown) | null,
+ *   clearTimeout: ((id: unknown) => void) | null,
+ *   setInterval: ((fn: (...args: unknown[]) => void, ms?: number) => unknown) | null,
+ *   clearInterval: ((id: unknown) => void) | null,
+ * }}
+ */
+function captureSafeTimers(win) {
+  const isCustomWin = _Boolean(win && win !== _rootGlobal);
+  const rawSetT = isCustomWin && typeof win.setTimeout === 'function' ? win.setTimeout : null;
+  const rawClearT = isCustomWin && typeof win.clearTimeout === 'function' ? win.clearTimeout : null;
+  const rawSetI = isCustomWin && typeof win.setInterval === 'function' ? win.setInterval : null;
+  const rawClearI = isCustomWin && typeof win.clearInterval === 'function' ? win.clearInterval : null;
+  return _ObjectFreeze({
+    setTimeout: rawSetT ? (fn, ms) => _ReflectApply(rawSetT, win, [fn, ms]) : _bootSetTimeout,
+    clearTimeout: rawClearT ? (id) => _ReflectApply(rawClearT, win, [id]) : _bootClearTimeout,
+    setInterval: rawSetI ? (fn, ms) => _ReflectApply(rawSetI, win, [fn, ms]) : _bootSetInterval,
+    clearInterval: rawClearI ? (id) => _ReflectApply(rawClearI, win, [id]) : _bootClearInterval,
+  });
+}
+
+/**
+ * Creates an AbortController wrapper backed by boot-captured AbortController primordials.
+ *
+ * @returns {{ signal: AbortSignal | null, abort: () => void }}
+ */
+function createSafeAbortController() {
+  if (!_AbortController) {
+    return _ObjectFreeze({ signal: null, abort: () => {} });
+  }
+  const ctrl = _ReflectConstruct(_AbortController, []);
+  const signal = _AbortControllerSignal(ctrl);
+  return _ObjectFreeze({
+    signal,
+    abort() {
+      _AbortControllerAbort(ctrl);
+    },
+  });
+}
+
+/**
+ * Reports an operational warning using boot-captured console.warn without trusting
+ * tampered globals or throwing back into caller control flow.
+ *
+ * @param {string} tag
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function reportSafeWarn(tag, err) {
+  if (!_bootConsoleWarn) return false;
+  let detail = '';
+  try {
+    detail = err && typeof err.message === 'string' ? err.message : _String(err);
+  } catch (_fmtErr) {
+    detail = 'ERR_UNSERIALIZABLE_ERROR';
+  }
+  try {
+    _ReflectApply(_bootConsoleWarn, _bootConsole, [`[addon-host] ${tag}: ${detail}`]);
+    return true;
+  } catch (_warnErr) {
+    return false;
+  }
+}
+
+const out = _ObjectCreate(null);
+out._ObjectCreate = _ObjectCreate;
+out._ObjectFreeze = _ObjectFreeze;
+out._ObjectKeys = _ObjectKeys;
+out._ObjectDefineProperty = _ObjectDefineProperty;
+out._ObjectGetOwnPropertyDescriptor = _ObjectGetOwnPropertyDescriptor;
+out._ObjectHasOwn = _ObjectHasOwn;
+out._ReflectApply = _ReflectApply;
+out._Error = _Error;
+out._ArrayIsArray = _ArrayIsArray;
+out._ArraySlice = _ArraySlice;
+out._ArrayJoin = _ArrayJoin;
+out._ArrayIncludes = _ArrayIncludes;
+out._ArrayIndexOf = _ArrayIndexOf;
+out._ArraySort = _ArraySort;
+out._ArrayFilter = _ArrayFilter;
+out._ArrayMap = _ArrayMap;
+out._ArraySome = _ArraySome;
+out._String = _String;
+out._StringTrim = _StringTrim;
+out._StringToLowerCase = _StringToLowerCase;
+out._StringToUpperCase = _StringToUpperCase;
+out._StringSlice = _StringSlice;
+out._StringSplit = _StringSplit;
+out._StringStartsWith = _StringStartsWith;
+out._StringEndsWith = _StringEndsWith;
+out._StringIncludes = _StringIncludes;
+out._StringIndexOf = _StringIndexOf;
+out._StringPadStart = _StringPadStart;
+out._StringReplace = _StringReplace;
+out._Number = _Number;
+out._NumberNaN = _NumberNaN;
+out._NumberToString = _NumberToString;
+out._Boolean = _Boolean;
+out._RegExpExec = _RegExpExec;
+out._Map = _Map;
+out._MapGet = _MapGet;
+out._MapSet = _MapSet;
+out._MapHas = _MapHas;
+out._MapDelete = _MapDelete;
+out._MapClear = _MapClear;
+out._MapForEach = _MapForEach;
+out._MapSize = _MapSize;
+out._Set = _Set;
+out._SetAdd = _SetAdd;
+out._SetHas = _SetHas;
+out._SetDelete = _SetDelete;
+out._SetClear = _SetClear;
+out._SetForEach = _SetForEach;
+out._SetSize = _SetSize;
+out._WeakMap = _WeakMap;
+out._WeakMapGet = _WeakMapGet;
+out._WeakMapSet = _WeakMapSet;
+out._WeakMapHas = _WeakMapHas;
+out._WeakMapDelete = _WeakMapDelete;
+out._WeakSet = _WeakSet;
+out._WeakSetAdd = _WeakSetAdd;
+out._WeakSetHas = _WeakSetHas;
+out._WeakSetDelete = _WeakSetDelete;
+out._NumberIsFinite = _NumberIsFinite;
+out._NumberIsInteger = _NumberIsInteger;
+out._MathMax = _MathMax;
+out._MathMin = _MathMin;
+out._MathRound = _MathRound;
+out._MathFloor = _MathFloor;
+out._MathCeil = _MathCeil;
+out._MathAbs = _MathAbs;
+out._Date = _Date;
+out._DateNow = _DateNow;
+out._DateToISOString = _DateToISOString;
+out.toIsoTimestamp = toIsoTimestamp;
+out._URL = _URL;
+out._CustomEvent = _CustomEvent;
+out._Event = _Event;
+out._JSONParse = _JSONParse;
+out._bootSetTimeout = _bootSetTimeout;
+out._bootClearTimeout = _bootClearTimeout;
+out.defineSafeDataProp = defineSafeDataProp;
+out.pushSafeOwn = pushSafeOwn;
+out.freezeNullDict = freezeNullDict;
+out.regexTestSafe = regexTestSafe;
+out.captureSafeTimers = captureSafeTimers;
+out.createSafeAbortController = createSafeAbortController;
+out.reportSafeWarn = reportSafeWarn;
+
+module.exports = _ObjectFreeze(out);

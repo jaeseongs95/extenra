@@ -1,17 +1,20 @@
 'use strict';
 
 /**
- * Shared v2.0.0 runtime constants (zero external dependencies).
+ * Shared Extenra v5.0.1 runtime constants (zero external dependencies).
  * NOTE: preload-bridge.js is built as a single self-contained file by scripts/build-runtime.js
  * and inlines these IPC names so it has ZERO relative requires under `sandbox: true`.
  */
 
+const { LIFECYCLE_STATES, freezeEnum } = require('../../core/domain-enums');
+
+const HOST_VERSION = '5.0.1';
 const ISOLATED_WORLD_ID = 998;
 const MAIN_INIT_SYMBOL = Symbol.for('antigravity.addonHost.v2.mainInitialized');
 const PRELOAD_SCRIPT_ID = 'antigravity-addon-host-v2-preload';
 const BOOTSTRAP_GLOBAL_NAME = '__addonHostBootstrap';
 
-const IPC_CHANNELS = Object.freeze({
+const IPC_CHANNELS = freezeEnum({
   VERIFY_FRAME: 'addon-host:v2:verify-frame',
   CLAIM_NONCE: 'addon-host:v2:claim-nonce',
   PORTAL_CLAIM: 'addon-host:v2:portal-claim',
@@ -60,16 +63,8 @@ const IPC_CHANNELS = Object.freeze({
   PING: 'addon-host:v2:ping',
 });
 
-const LIFECYCLE_STATES = Object.freeze({
-  PENDING: 'PENDING',
-  ACTIVATING: 'ACTIVATING',
-  ACTIVE: 'ACTIVE',
-  FAILED: 'FAILED',
-  DISPOSING: 'DISPOSING',
-  DISPOSED: 'DISPOSED',
-});
-
 module.exports = {
+  HOST_VERSION,
   ISOLATED_WORLD_ID,
   MAIN_INIT_SYMBOL,
   PRELOAD_SCRIPT_ID,

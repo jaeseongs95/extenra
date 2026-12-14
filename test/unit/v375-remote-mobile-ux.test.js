@@ -671,7 +671,10 @@ test('TC-V375-RUX-04: pointer drag repositions pill vertically, backdrop dismiss
     assert.ok(koBtn);
     koBtn.click();
     assert.equal(sr.querySelector('[data-rah-dock-pin-toggle="1"]').textContent, '하단 고정');
-    assert.equal(sr.querySelector('[aria-label="Close remote addon host panel"]').textContent, '닫기');
+    const closeBtnKo = sr.querySelector('[data-rah-close="1"]');
+    assert.ok(closeBtnKo);
+    assert.equal(closeBtnKo.textContent, '닫기');
+    assert.equal(closeBtnKo.getAttribute('aria-label'), '원격 애드온 호스트 패널 닫기');
 
     // Escape during IME composition must NOT close drawer
     win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, isTrusted: true });

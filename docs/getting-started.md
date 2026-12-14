@@ -1,6 +1,6 @@
 # Getting Started with Extenra
 
-[한국어](getting-started.ko.md) · [Documentation Index](guide.md)
+**English** | [한국어](getting-started.ko.md) · [Documentation Index](guide.md)
 
 In this tutorial, you will verify the Extenra CLI, scaffold a minimal `AddonManifest.v3` plugin with `@extenra/sdk`, validate and pack it, and verify it with the Extenra host validator.
 
@@ -27,7 +27,7 @@ node bin/addon-host.js --version
 Expected output:
 
 ```text
-5.0.0
+5.0.1
 ```
 
 ## Step 2: Check host diagnostics (read-only)
