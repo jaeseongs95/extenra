@@ -2267,3 +2267,1003 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
     rmSafe(tmpDir);
   }
 });
+
+test('Async Main services enforce trust approval/revocation, backup rotation/restore, watcher safety, vault confinement, sync temp root, and self-update integrity contracts', async () => {
+  const crypto = require('node:crypto');
+  const zlib = require('node:zlib');
+  const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
+  const {
+    createConfigBridge,
+    readFileScopeSnapshot,
+    writeFileScopeSnapshotAsync,
+  } = require('../../src/runtime/main/config-bridge');
+  const {
+    createSettingsBridge,
+    readSettingsFileSnapshotAsync,
+    writeSettingsFileSnapshotAsync,
+  } = require('../../src/runtime/main/settings-bridge');
+  const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
+  const { syncPluginDirectoryPreservingData } = require('../../src/runtime/main/github-addon-installer');
+  const { applyHostUpdate, REQUIRED_RUNTIME_FILES } = require('../../src/runtime/main/host-self-updater');
+  const {
+    writeAtomicUtf8FileSafeAsync,
+    readFileBoundedNoFollowAsync,
+  } = require('../../src/adapters/fs-safety');
+  const {
+    loadTrustPolicyFileAsync,
+    snapshotPluginBundleInMemoryAsync,
+  } = require('../../src/runtime/main/trust-verifier');
+
+  const tmpDir = makeTempDir('extenra-async-contracts-');
+  try {
+    // 1. host-admin-service async: approveAddonTrust, revokeAddonTrust, installAddonFromGitHub, update delegations, CLI meta
+    const addonsDir = path.join(tmpDir, 'addons.d');
+    const pluginsRootDir = path.join(tmpDir, 'plugins');
+    const trustPolicyPath = path.join(tmpDir, 'host-data', 'trust-policy.json');
+    const hostCliMetaPath = path.join(tmpDir, 'host-data', 'host-cli-meta.json');
+    const cliEntryFile = path.join(tmpDir, 'bin', 'addon-host.js');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.trusted'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.hook'), { recursive: true });
+    fs.mkdirSync(path.dirname(trustPolicyPath), { recursive: true });
+    fs.mkdirSync(path.dirname(cliEntryFile), { recursive: true });
+    fs.writeFileSync(cliEntryFile, '#!/usr/bin/env node\n', 'utf8');
+    fs.writeFileSync(
+      hostCliMetaPath,
+      JSON.stringify({ cliEntryPath: cliEntryFile, nodeExecPath: process.execPath, updatedAt: '2026-12-14T00:00:00.000Z' }),
+      'utf8'
+    );
+
+    const trustedRendererPath = path.join(pluginsRootDir, 'demo.trusted', 'index.js');
+    const hookRendererPath = path.join(pluginsRootDir, 'demo.hook', 'index.js');
+    const hookMainPath = path.join(pluginsRootDir, 'demo.hook', 'main.js');
+    fs.writeFileSync(trustedRendererPath, 'module.exports = { mount() {} };\n', 'utf8');
+    fs.writeFileSync(hookRendererPath, 'module.exports = { mount() {} };\n', 'utf8');
+    fs.writeFileSync(hookMainPath, 'module.exports = { register() {} };\n', 'utf8');
+    const trustedRendererSha = crypto.createHash('sha256').update(fs.readFileSync(trustedRendererPath)).digest('hex');
+    const hookRendererSha = crypto.createHash('sha256').update(fs.readFileSync(hookRendererPath)).digest('hex');
+
+    // Named manifest with alternate filename exercises fallback scan in findRegisteredManifestForPluginAsync
+    fs.writeFileSync(
+      path.join(addonsDir, 'alt-trusted-file.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'demo.trusted',
+        displayName: 'Demo Trusted',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'index.js' },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(addonsDir, 'demo.hook.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'demo.hook',
+        displayName: 'Demo Hook',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer', 'mainHook'],
+        entry: { rendererScript: 'index.js', mainHookScript: 'main.js' },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(addonsDir, 'demo.corrupt.json'), '{not-valid-json', 'utf8');
+    fs.writeFileSync(
+      path.join(addonsDir, 'demo.nodir.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'demo.nodir',
+        displayName: 'Missing Dir',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'index.js' },
+      }),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.norenderer'), { recursive: true });
+    fs.writeFileSync(
+      path.join(addonsDir, 'demo.norenderer.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'demo.norenderer',
+        displayName: 'Missing Renderer',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'missing.js' },
+      }),
+      'utf8'
+    );
+
+    const noPolicyAdmin = createHostAdminService({
+      addonsDir: null,
+      pluginsRootDir,
+      trustPolicyPath: null,
+      hostCliMetaPath,
+      hostVersion: '5.0.1',
+    });
+    assert.equal((await noPolicyAdmin.approveAddonTrust('bad id!')).reason, 'ERR_INVALID_PLUGIN_ID');
+    assert.equal((await noPolicyAdmin.approveAddonTrust('demo.trusted')).reason, 'ERR_TRUST_POLICY_PATH_UNCONFIGURED');
+    assert.equal((await noPolicyAdmin.revokeAddonTrust('bad id!')).reason, 'ERR_INVALID_PLUGIN_ID');
+    assert.equal((await noPolicyAdmin.revokeAddonTrust('demo.trusted')).reason, 'ERR_TRUST_POLICY_PATH_UNCONFIGURED');
+
+    let policyChangeCount = 0;
+    let resolveSlowInstall = null;
+    const fakeUpdateMgr = {
+      getCachedState: () => ({ host: null, plugins: {}, trustedSources: { allowAll: false, owners: [] } }),
+      getPluginSources: () => ({ plugins: {} }),
+      recordPluginSource: () => {},
+      checkAllUpdates: async () => ({ ok: true, host: { hasUpdate: false }, plugins: [] }),
+      applyHostUpdate: async () => ({ ok: false, reason: 'ERR_HOST_UPDATE_UNSUPPORTED' }),
+      applyPluginUpdate: async () => ({ ok: false, reason: 'ERR_PLUGIN_UPDATE_UNAVAILABLE' }),
+      bindPluginSource: () => ({ ok: true }),
+      updateTrustedSources: () => ({ ok: true }),
+      getTrustedSources: () => ({ allowAll: false, owners: [] }),
+    };
+    const altManifestObj = JSON.parse(fs.readFileSync(path.join(addonsDir, 'alt-trusted-file.json'), 'utf8'));
+    const admin = createHostAdminService({
+      addonsDir,
+      pluginsRootDir,
+      trustPolicyPath,
+      hostCliMetaPath,
+      pathEnv: '',
+      hostVersion: '5.0.1',
+      updateManager: fakeUpdateMgr,
+      loadRawManifests: () => [{ filePath: path.join(addonsDir, 'alt-trusted-file.json'), manifest: altManifestObj }],
+      onPolicyOrAddonsChanged: async () => {
+        policyChangeCount += 1;
+        return true;
+      },
+      githubInstaller: async ({ repoUrl }) => {
+        if (repoUrl.includes('slow')) {
+          return new Promise((resolve) => {
+            resolveSlowInstall = () => resolve({ ok: true, pluginId: 'demo.slow', trustLevel: 'restricted' });
+          });
+        }
+        if (repoUrl.includes('strict-err')) throw new Error('ERR_GITHUB_PRIVATE_IP_BLOCKED');
+        if (repoUrl.includes('boom')) throw new Error('unexpected internal failure');
+        return { ok: true, pluginId: 'demo.remote', trustLevel: 'restricted' };
+      },
+    });
+
+    assert.equal((await admin.approveAddonTrust('demo.unregistered')).reason, 'ERR_MANIFEST_NOT_REGISTERED');
+    assert.equal((await admin.approveAddonTrust('demo.corrupt')).reason, 'ERR_MANIFEST_INVALID_JSON');
+    assert.equal((await admin.approveAddonTrust('demo.nodir')).reason, 'ERR_PLUGIN_DIR_NOT_FOUND');
+    assert.equal((await admin.approveAddonTrust('demo.norenderer')).reason, 'ERR_RENDERER_SCRIPT_NOT_FOUND');
+    assert.equal(
+      (await admin.approveAddonTrust('demo.trusted', { requireExpectedHashes: true })).reason,
+      'ERR_TRUST_RENDERER_SHA_REQUIRED'
+    );
+    assert.equal(
+      (await admin.approveAddonTrust('demo.trusted', { expectedRendererSha256: '0'.repeat(64) })).reason,
+      'ERR_TRUST_SHA_CHANGED'
+    );
+    const okTrusted = await admin.approveAddonTrust('demo.trusted', {
+      requireExpectedHashes: true,
+      expectedRendererSha256: trustedRendererSha,
+    });
+    assert.equal(okTrusted.ok, true);
+    assert.equal(okTrusted.record.rendererSha256, trustedRendererSha);
+    assert.equal(okTrusted.state.ok, true);
+    assert.equal(okTrusted.state.remoteBundle.cliMetaError, null);
+    assert.match(okTrusted.state.remoteBundle.buildCommand, /--build-remote/);
+
+    assert.equal(
+      (await admin.approveAddonTrust('demo.hook', { requireExpectedHashes: true, expectedRendererSha256: hookRendererSha })).reason,
+      'ERR_TRUST_MAIN_HOOK_SHA_REQUIRED'
+    );
+    assert.equal(
+      (
+        await admin.approveAddonTrust('demo.hook', {
+          expectedRendererSha256: hookRendererSha,
+          expectedMainHookBundleSha256: 'f'.repeat(64),
+        })
+      ).reason,
+      'ERR_TRUST_MAIN_HOOK_SHA_CHANGED'
+    );
+    const snapHook = await snapshotPluginBundleInMemoryAsync(path.join(pluginsRootDir, 'demo.hook'));
+    const okHook = await admin.approveAddonTrust('demo.hook', {
+      requireExpectedHashes: true,
+      expectedRendererSha256: hookRendererSha,
+      expectedMainHookBundleSha256: snapHook.bundleSha256,
+    });
+    assert.equal(okHook.ok, true);
+    assert.equal(okHook.record.mainHookBundleSha256, snapHook.bundleSha256);
+
+    // Hardlink inside mainHook plugin fails snapshot fail-closed
+    const extSeed = path.join(tmpDir, 'ext-seed.js');
+    fs.writeFileSync(extSeed, 'module.exports = 1;\n', 'utf8');
+    const hookHardlink = path.join(pluginsRootDir, 'demo.hook', 'linked.js');
+    fs.linkSync(extSeed, hookHardlink);
+    assert.equal((await admin.approveAddonTrust('demo.hook')).reason, 'ERR_MAIN_HOOK_SNAPSHOT_FAILED');
+    fs.unlinkSync(hookHardlink);
+
+    // Revoke approved and already-absent plugin; corrupt trust policy fails closed
+    const revOk = await admin.revokeAddonTrust('demo.trusted');
+    assert.equal(revOk.ok, true);
+    assert.equal(revOk.revoked, true);
+    const revAbsent = await admin.revokeAddonTrust('demo.trusted');
+    assert.equal(revAbsent.ok, true);
+    assert.equal(revAbsent.revoked, false);
+
+    fs.writeFileSync(trustPolicyPath, '{corrupt', 'utf8');
+    assert.equal((await admin.approveAddonTrust('demo.trusted')).ok, false);
+    assert.equal((await admin.revokeAddonTrust('demo.hook')).ok, false);
+    fs.unlinkSync(trustPolicyPath);
+
+    // CLI meta error states (missing cli entry, unsafe UNC path, corrupt JSON)
+    fs.writeFileSync(hostCliMetaPath, JSON.stringify({ cliEntryPath: path.join(tmpDir, 'missing-cli.js') }), 'utf8');
+    assert.equal((await admin.getStateAsync()).remoteBundle.cliMetaError, 'ERR_HOST_CLI_ENTRY_MISSING');
+    fs.writeFileSync(hostCliMetaPath, JSON.stringify({ cliEntryPath: '\\\\evil\\share\\cli.js' }), 'utf8');
+    assert.equal((await admin.getStateAsync()).remoteBundle.cliMetaError, 'ERR_HOST_CLI_ENTRY_INVALID');
+    fs.writeFileSync(hostCliMetaPath, '{bad-meta', 'utf8');
+    assert.ok(typeof (await admin.getStateAsync()).remoteBundle.cliMetaError === 'string');
+
+    // Concurrent GitHub install busy guard, strict vs generic error normalization, and update delegations
+    const slowPromise = admin.installAddonFromGitHub('https://github.com/org/slow');
+    const busyInstall = await admin.installAddonFromGitHub('https://github.com/org/other');
+    assert.equal(busyInstall.ok, false);
+    assert.equal(busyInstall.reason, 'ERR_GITHUB_INSTALL_BUSY');
+    resolveSlowInstall();
+    assert.equal((await slowPromise).ok, true);
+    assert.equal((await admin.installAddonFromGitHub('https://github.com/org/strict-err')).reason, 'ERR_GITHUB_PRIVATE_IP_BLOCKED');
+    assert.equal((await admin.installAddonFromGitHub('https://github.com/org/boom')).reason, 'ERR_GITHUB_INSTALL_FAILED');
+    assert.equal((await admin.checkUpdates()).ok, true);
+    assert.equal((await admin.applyHostUpdate()).reason, 'ERR_HOST_UPDATE_UNSUPPORTED');
+    assert.equal((await admin.applyPluginUpdate('demo.trusted')).reason, 'ERR_PLUGIN_UPDATE_UNAVAILABLE');
+    assert.ok(policyChangeCount >= 4);
+
+    // 2. config-bridge async: writePrivateBackupAsync, prepareConfigScopeWriteAsync, readFileScopeSnapshotAsync, list/restore backups
+    const cfgDir = path.join(tmpDir, 'cfg-bridge');
+    const cfgFile = path.join(cfgDir, 'app.json');
+    const bakDir = path.join(cfgDir, 'backups');
+    const cfgScope = { path: cfgFile, backupDir: bakDir, maxBackups: 1, maxBytes: 4096 };
+
+    const w1 = await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":1}');
+    assert.equal(w1.ok, true);
+    assert.equal(w1.backupFileName, null);
+    const w2 = await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":2}');
+    assert.equal(w2.ok, true);
+    assert.ok(typeof w2.backupFileName === 'string' && w2.backupFileName.startsWith('app.json.'));
+    await new Promise((r) => setTimeout(r, 15));
+    const w3 = await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":3}');
+    assert.equal(w3.ok, true);
+    const remainingBaks = fs.readdirSync(bakDir).filter((n) => n.startsWith('app.json.'));
+    assert.equal(remainingBaks.length, 1);
+
+    // Backup directory non-dir / symlink / mkdir-fail / realpath-fail / open-fail / readdir-fail
+    const fileAsBakDir = path.join(cfgDir, 'not-a-dir');
+    fs.writeFileSync(fileAsBakDir, 'x', 'utf8');
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', { ...cfgScope, backupDir: fileAsBakDir }, 4096, '{"v":4}')).reason,
+      'ERR_CONFIG_BACKUP_NOT_DIRECTORY'
+    );
+    const bakSymFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (p === path.resolve(bakDir)) return { isSymbolicLink: () => true, isDirectory: () => false };
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":4}', {}, { fsImpl: bakSymFs })).reason,
+      'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN'
+    );
+    const bakErrFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (p === path.resolve(bakDir)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":4}', {}, { fsImpl: bakErrFs })).reason,
+      'ERR_CONFIG_BACKUP_FAILED'
+    );
+    const bakMkdirFailFs = {
+      promises: {
+        ...fs.promises,
+        async mkdir(p, opts) {
+          if (p === path.resolve(path.join(cfgDir, 'new-baks'))) throw new Error('MKDIR_BAK_FAIL');
+          return fs.promises.mkdir(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', { ...cfgScope, backupDir: path.join(cfgDir, 'new-baks') }, 4096, '{"v":4}', {}, { fsImpl: bakMkdirFailFs })).reason,
+      'ERR_CONFIG_BACKUP_FAILED'
+    );
+    const bakRealpathFailFs = {
+      promises: {
+        ...fs.promises,
+        async realpath(p) {
+          if (p === path.resolve(bakDir)) throw new Error('RP_BAK_FAIL');
+          return fs.promises.realpath(p);
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":4}', {}, { fsImpl: bakRealpathFailFs })).reason,
+      'ERR_CONFIG_BACKUP_FAILED'
+    );
+    const bakOpenFailFs = {
+      promises: {
+        ...fs.promises,
+        async open(p, flags, mode) {
+          if (String(p).includes(path.basename(bakDir))) throw new Error('OPEN_BAK_FAIL');
+          return fs.promises.open(p, flags, mode);
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":4}', {}, { fsImpl: bakOpenFailFs })).reason,
+      'ERR_CONFIG_BACKUP_FAILED'
+    );
+    const bakReaddirFailFs = {
+      promises: {
+        ...fs.promises,
+        async readdir() { throw new Error('READDIR_ROT_FAIL'); },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":4}', {}, { fsImpl: bakReaddirFailFs })).ok,
+      true
+    );
+
+    // prepareConfigScopeWriteAsync: reserved path, mkdir error, realpath error
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":5}', {}, { reservedKeys: new Set([cfgFile.toLowerCase(), cfgFile]) })).reason,
+      'ERR_CONFIG_RESERVED_PATH'
+    );
+    const cfgMkdirFailFs = {
+      promises: {
+        ...fs.promises,
+        async mkdir() { throw new Error('CFG_MKDIR_FAIL'); },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":5}', {}, { fsImpl: cfgMkdirFailFs })).reason,
+      'ERR_CONFIG_WRITE_FAILED'
+    );
+    const cfgRealpathFailFs = {
+      promises: {
+        ...fs.promises,
+        async realpath() { throw new Error('CFG_RP_FAIL'); },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"v":5}', {}, { fsImpl: cfgRealpathFailFs })).reason,
+      'ERR_CONFIG_REALPATH_FAILED'
+    );
+
+    // readFileScopeSnapshot: missing, reserved, directory, invalid JSON
+    assert.equal(readFileScopeSnapshot('main', { path: path.join(cfgDir, 'missing.json') }, 4096).status, 'missing');
+    assert.equal(
+      readFileScopeSnapshot('main', cfgScope, 4096, { reservedKeys: new Set([cfgFile.toLowerCase(), cfgFile]) }).reason,
+      'ERR_CONFIG_RESERVED_PATH'
+    );
+    assert.equal(readFileScopeSnapshot('main', { path: cfgDir }, 4096).reason, 'ERR_CONFIG_NOT_REGULAR_FILE');
+    const badJsonCfg = path.join(cfgDir, 'corrupt.json');
+    fs.writeFileSync(badJsonCfg, '{corrupt', 'utf8');
+    const badJsonRead = readFileScopeSnapshot('main', { path: badJsonCfg }, 4096);
+    assert.equal(badJsonRead.status, 'error');
+    assert.equal(badJsonRead.reason, 'ERR_CONFIG_INVALID_JSON');
+
+    // createConfigBridge writeScopeForPluginAsync & restoreBackupForPlugin (exercising listBackupsForPluginAsync & resolveBackupDirContextAsync)
+    const rwBinding = { scopes: [{ scopeId: 's:rw', access: 'rw', maxBytes: 4096 }] };
+    const noBakBridge = createConfigBridge({ configScopes: { 's:rw': { kind: 'file', path: cfgFile, access: 'rw' } } });
+    assert.equal((await noBakBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_BACKUPS_UNSUPPORTED');
+    assert.equal((await noBakBridge.restoreBackupForPlugin('p1', rwBinding, 's:missing')).reason, 'ERR_CONFIG_SCOPE_NOT_DECLARED');
+
+    const emptyBakBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', path: cfgFile, access: 'rw', backupDir: path.join(cfgDir, 'no-such-bak') } },
+    });
+    assert.equal((await emptyBakBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_NO_BACKUPS_AVAILABLE');
+
+    const failListBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', ...cfgScope, access: 'rw' } },
+      fsImpl: bakReaddirFailFs,
+    });
+    assert.equal((await failListBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_BACKUP_LIST_FAILED');
+
+    const failRpBakBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', ...cfgScope, access: 'rw' } },
+      fsImpl: bakRealpathFailFs,
+    });
+    assert.equal((await failRpBakBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_REALPATH_FAILED');
+
+    const failStatBakBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', ...cfgScope, access: 'rw' } },
+      fsImpl: bakErrFs,
+    });
+    assert.equal((await failStatBakBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_BACKUP_STAT_FAILED');
+
+    const symBakBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', ...cfgScope, access: 'rw' } },
+      fsImpl: bakSymFs,
+    });
+    assert.equal((await symBakBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN');
+
+    const nonDirBakBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', ...cfgScope, access: 'rw', backupDir: fileAsBakDir } },
+    });
+    assert.equal((await nonDirBakBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_BACKUP_NOT_DIRECTORY');
+
+    const cfgBridge = createConfigBridge({ configScopes: { 's:rw': { kind: 'file', ...cfgScope, access: 'rw' } } });
+    const listed = cfgBridge.listBackupsForPlugin('p1', rwBinding, 's:rw');
+    assert.equal(listed.ok, true);
+    assert.ok(listed.backups.length >= 1);
+    assert.equal(
+      (await cfgBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw', { backupFileName: '../evil.bak' })).reason,
+      'ERR_CONFIG_INVALID_BACKUP_NAME'
+    );
+    assert.equal(
+      (await cfgBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw', { backupFileName: 'app.json.20990101T000000000Z.000000.bak' })).reason,
+      'ERR_CONFIG_BACKUP_NOT_FOUND'
+    );
+    const badBakName = 'app.json.20260101T000000000Z.abcdef.bak';
+    fs.writeFileSync(path.join(bakDir, badBakName), '{bad-json', 'utf8');
+    assert.equal(
+      (await cfgBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw', { backupFileName: badBakName })).reason,
+      'ERR_CONFIG_INVALID_JSON'
+    );
+    fs.unlinkSync(path.join(bakDir, badBakName));
+    // Auto-select latest backup via listBackupsForPluginAsync when backupFileName is omitted
+    const restoredAuto = await cfgBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw');
+    assert.equal(restoredAuto.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(cfgFile, 'utf8')).v, 3);
+    const viaBridgeWrite = await cfgBridge.writeScopeForPluginAsync('p1', rwBinding, 's:rw', '{"v":9}');
+    assert.equal(viaBridgeWrite.ok, true);
+    assert.equal(viaBridgeWrite.snapshot.data.v, 9);
+
+    // 3. settings-bridge async: writeSnapshotForPluginAsync, ensureWatcherAsync unsafe/error/valid paths, hardlink/dir rejections
+    const sbDir = path.join(tmpDir, 'sb-async');
+    fs.mkdirSync(sbDir, { recursive: true });
+    const sbGood = createSettingsBridge({ settingsDataDir: sbDir, debounceMs: 10 });
+    const sbFailWrite = await sbGood.writeSnapshotForPluginAsync('p1', { fileName: 'bad/name.json' }, '{"a":1}');
+    assert.equal(sbFailWrite.ok, false);
+    const sbOkWrite = await sbGood.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json', maxBytes: 4096 }, '{"theme":"dark"}');
+    assert.equal(sbOkWrite.ok, true);
+    assert.equal(sbOkWrite.snapshot.data.theme, 'dark');
+    sbGood.dispose();
+
+    const sbUnsafe = createSettingsBridge({ settingsDataDir: '\\\\evil\\share\\settings' });
+    assert.equal((await sbUnsafe.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{}')).ok, false);
+    sbUnsafe.dispose();
+
+    let sbWatchLstatHits = 0;
+    const sbStatErrFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (p === sbDir && (!opts || !opts.bigint)) {
+            sbWatchLstatHits += 1;
+            if (sbWatchLstatHits >= 3) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          }
+          return fs.promises.lstat(p, opts);
+        },
+      },
+      watch: () => { throw new Error('should not watch on stat error'); },
+    };
+    const sbWatchErr = createSettingsBridge({ settingsDataDir: sbDir, fsImpl: sbStatErrFs });
+    const sbWatchWriteRes = await sbWatchErr.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"ok":true}');
+    assert.equal(sbWatchWriteRes.ok, true);
+    assert.ok(sbWatchLstatHits >= 3);
+    sbWatchErr.dispose();
+
+    // Existing hardlink and directory rejected by settings-bridge async
+    const sbHlSrc = path.join(tmpDir, 'sb-hl-src.json');
+    fs.writeFileSync(sbHlSrc, '{"x":1}', 'utf8');
+    const sbHlDst = path.join(sbDir, 'hl.json');
+    fs.linkSync(sbHlSrc, sbHlDst);
+    assert.equal((await writeSettingsFileSnapshotAsync(sbDir, { fileName: 'hl.json' }, '{"x":2}')).reason, 'ERR_SETTINGS_HARDLINK_FORBIDDEN');
+    fs.unlinkSync(sbHlDst);
+    fs.mkdirSync(path.join(sbDir, 'dir-as-file.json'));
+    assert.equal((await writeSettingsFileSnapshotAsync(sbDir, { fileName: 'dir-as-file.json' }, '{"x":2}')).reason, 'ERR_SETTINGS_NOT_REGULAR_FILE');
+    assert.equal((await readSettingsFileSnapshotAsync(sbDir, { fileName: 'dir-as-file.json' })).reason, 'ERR_SETTINGS_NOT_REGULAR_FILE');
+
+    // 4. secrets-vault async: mkdir fail, dir/hardlink target, chmod error tolerance, realpath escape
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(`enc:${s}`, 'utf8'),
+      decryptString: (b) => b.toString('utf8').replace(/^enc:/, ''),
+    };
+    const secBinding = { maxKeys: 8, maxBytes: 4096, allowRead: true };
+    const vaultDir = path.join(tmpDir, 'vault-edges');
+    fs.mkdirSync(vaultDir, { recursive: true });
+    const dirVaultPath = path.join(vaultDir, 'vault-dir.json');
+    fs.mkdirSync(dirVaultPath);
+    const dirVault = createSecretsVault({ vaultPath: dirVaultPath, safeStorage: fakeSafeStorage });
+    assert.equal((await dirVault.setSecretAsync('p1', secBinding, 'k', 'v')).reason, 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE');
+
+    const hlVaultPath = path.join(vaultDir, 'vault-hl.json');
+    fs.linkSync(sbHlSrc, hlVaultPath);
+    const hlVault = createSecretsVault({ vaultPath: hlVaultPath, safeStorage: fakeSafeStorage });
+    assert.equal((await hlVault.setSecretAsync('p1', secBinding, 'k', 'v')).reason, 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN');
+    fs.unlinkSync(hlVaultPath);
+
+    const chmodFailVaultPath = path.join(vaultDir, 'vault-chmod.json');
+    const chmodFailFs = {
+      promises: {
+        ...fs.promises,
+        async chmod() { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+      },
+    };
+    const chmodVault = createSecretsVault({ vaultPath: chmodFailVaultPath, safeStorage: fakeSafeStorage, fsImpl: chmodFailFs });
+    assert.equal((await chmodVault.setSecretAsync('p1', secBinding, 'k', 'v')).ok, true);
+    const mkdirFailVault = createSecretsVault({
+      vaultPath: path.join(vaultDir, 'sub-fail', 'v.json'),
+      safeStorage: fakeSafeStorage,
+      fsImpl: cfgMkdirFailFs,
+    });
+    assert.equal((await mkdirFailVault.setSecretAsync('p1', secBinding, 'k', 'v')).reason, 'ERR_SECRETS_VAULT_WRITE_FAILED');
+
+    // 5. github-addon-installer async: explicit tempRootDir, read-only grandparent fallback, cross-device fallback, non-dir target
+    const syncBase = path.join(tmpDir, 'sync-async-edge');
+    const syncParent = path.join(syncBase, 'plugins');
+    const syncStaged = path.join(syncBase, 'staged-p');
+    const syncTarget = path.join(syncParent, 'demo-edge');
+    fs.mkdirSync(syncParent, { recursive: true });
+    fs.mkdirSync(syncStaged, { recursive: true });
+    fs.writeFileSync(path.join(syncStaged, 'index.js'), 'module.exports = 1;\n', 'utf8');
+
+    const explicitTmp = path.join(syncBase, 'explicit-work');
+    await syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncParent, tempRootDir: explicitTmp });
+    assert.equal(fs.readFileSync(path.join(syncTarget, 'index.js'), 'utf8'), 'module.exports = 1;\n');
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncParent, tempRootDir: '\\\\evil\\share\\tmp' }),
+      /ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/
+    );
+
+    const roGrandparentFs = {
+      ...fs.promises,
+      async mkdir(p, opts) {
+        if (String(p).includes('.extenra-plugin-sync')) throw Object.assign(new Error('EROFS'), { code: 'EROFS' });
+        return fs.promises.mkdir(p, opts);
+      },
+    };
+    await syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncParent, fsPromises: roGrandparentFs });
+
+    const xdevFs = {
+      ...fs.promises,
+      async lstat(p, opts) {
+        const st = await fs.promises.lstat(p, opts);
+        if (String(p).includes('.extenra-plugin-sync')) {
+          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+            dev: typeof st.dev === 'bigint' ? st.dev + 99n : st.dev + 99,
+            isSymbolicLink: () => false,
+            isDirectory: () => true,
+          });
+        }
+        return st;
+      },
+    };
+    await syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncParent, fsPromises: xdevFs });
+
+    const fileAsPluginTarget = path.join(syncParent, 'not-a-dir-plugin');
+    fs.writeFileSync(fileAsPluginTarget, 'file', 'utf8');
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(syncStaged, fileAsPluginTarget, { pluginsRootDir: syncParent }),
+      /ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/
+    );
+
+    // 6. fs-safety async: writeAtomicUtf8FileSafeAsync & readFileBoundedNoFollowAsync + trust-verifier async
+    const atomicFile = path.join(tmpDir, 'atomic-async.txt');
+    assert.equal(
+      (await writeAtomicUtf8FileSafeAsync(atomicFile, '0123456789', { maxBytes: 4 })).reason,
+      'ERR_ATOMIC_FILE_TOO_LARGE'
+    );
+    assert.equal(
+      (await writeAtomicUtf8FileSafeAsync('\\\\evil\\share\\a.txt', 'x')).reason,
+      'ERR_ATOMIC_FILE_SYMLINK_REJECTED'
+    );
+    assert.equal(
+      (await writeAtomicUtf8FileSafeAsync(atomicFile, 'ok-chmod', { chmodAfterRename: true, fsImpl: chmodFailFs })).ok,
+      true
+    );
+    const atomicHl = path.join(tmpDir, 'atomic-hl.txt');
+    fs.linkSync(atomicFile, atomicHl);
+    assert.equal(
+      (await writeAtomicUtf8FileSafeAsync(atomicHl, 'blocked')).reason,
+      'ERR_ATOMIC_FILE_SYMLINK_REJECTED'
+    );
+    fs.unlinkSync(atomicHl);
+    await assert.rejects(
+      () => writeAtomicUtf8FileSafeAsync(path.join(tmpDir, 'no-mkdir', 'f.txt'), 'x', { fsImpl: cfgMkdirFailFs, throwOnError: true }),
+      /CFG_MKDIR_FAIL/
+    );
+    assert.equal((await readFileBoundedNoFollowAsync(atomicFile, { maxBytes: 2 })).kind, 'TOO_LARGE');
+    assert.equal((await loadTrustPolicyFileAsync('\\\\evil\\share\\tp.json')).ok, false);
+    await assert.rejects(() => snapshotPluginBundleInMemoryAsync('\\\\evil\\share\\plug'), /ERR_BUNDLE_UNSAFE_PATH/);
+
+    // 7. host-self-updater async: verifyDistRuntimeTreeIntegrityAsync missing file, hash mismatch, and fileCount mismatch via applyHostUpdate
+    const makeTarEntry = (name, buf) => {
+      const hdr = Buffer.alloc(512, 0);
+      hdr.write(name, 0, Math.min(name.length, 100), 'utf8');
+      hdr.write('0000644\0', 100, 8, 'ascii');
+      hdr.write('0000000\0', 108, 8, 'ascii');
+      hdr.write('0000000\0', 116, 8, 'ascii');
+      hdr.write(`${buf.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+      hdr.write('00000000000\0', 136, 12, 'ascii');
+      hdr.write('        ', 148, 8, 'ascii');
+      hdr[156] = '0'.charCodeAt(0);
+      hdr.write('ustar\0', 257, 6, 'ascii');
+      hdr.write('00', 263, 2, 'ascii');
+      let sum = 0;
+      for (let i = 0; i < 512; i += 1) sum += hdr[i];
+      hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+      const padLen = (512 - (buf.length % 512)) % 512;
+      return Buffer.concat([hdr, buf, Buffer.alloc(padLen, 0)]);
+    };
+    const buildRuntimeTarGz = (mode) => {
+      const files = {};
+      const entries = [];
+      const hasher = crypto.createHash('sha256');
+      const reqFiles = REQUIRED_RUNTIME_FILES.filter((f) => f !== 'build-manifest.json').sort();
+      for (const rel of reqFiles) {
+        if (mode === 'missing' && rel === reqFiles[reqFiles.length - 1]) continue;
+        const content = Buffer.from(`// ${rel}\n`, 'utf8');
+        const sha = crypto.createHash('sha256').update(content).digest('hex');
+        files[rel] = sha;
+        hasher.update(`${rel}\0${sha}\n`, 'utf8');
+        const actualBuf = mode === 'tampered' && rel === reqFiles[0] ? Buffer.from('// tampered\n', 'utf8') : content;
+        entries.push(makeTarEntry(`pkg/dist/runtime/${rel}`, actualBuf));
+      }
+      const buildSha256 = hasher.digest('hex');
+      const manifestObj = {
+        schemaVersion: 1,
+        hostVersion: '5.0.2',
+        buildSha8: buildSha256.slice(0, 8),
+        buildSha256,
+        fileCount: mode === 'count' ? reqFiles.length + 1 : reqFiles.length,
+        files,
+      };
+      entries.push(makeTarEntry('pkg/dist/runtime/build-manifest.json', Buffer.from(JSON.stringify(manifestObj), 'utf8')));
+      return zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
+    };
+    const { createDefaultTrustedSourcesPolicy } = require('../../src/runtime/main/trusted-asset-verifier');
+    const updRoot = path.join(tmpDir, 'self-upd');
+    const loaderPath = path.join(updRoot, 'loader.js');
+    const runtimeBase = path.join(updRoot, 'runtime');
+    fs.mkdirSync(runtimeBase, { recursive: true });
+    fs.writeFileSync(loaderPath, "const HOST_VERSION = '5.0.1';\nconst RUNTIME_DIR = 'runtime';\n", 'utf8');
+    const trustedSourcesPolicy = {
+      ...createDefaultTrustedSourcesPolicy(),
+      hostSource: {
+        owner: 'jaeseongs95',
+        repo: 'extenra',
+        publicKeyPem: null,
+        requireSignature: false,
+      },
+    };
+    for (const [mode, expectedRe] of [
+      ['missing', /ERR_RUNTIME_FILE_MISSING/],
+      ['tampered', /ERR_RUNTIME_INTEGRITY_MISMATCH/],
+      ['count', /ERR_RUNTIME_INTEGRITY_MISMATCH/],
+    ]) {
+      const tarGzBuf = buildRuntimeTarGz(mode);
+      const tarSha = crypto.createHash('sha256').update(tarGzBuf).digest('hex');
+      const sumsBuf = Buffer.from(`${tarSha}  extenra-runtime-v5.0.2.tar.gz\n`, 'utf8');
+      const releaseMeta = {
+        tag_name: 'v5.0.2',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/jaeseongs95/extenra/releases/tag/v5.0.2',
+        published_at: '2026-12-14T00:00:00Z',
+        assets: [
+          {
+            name: 'extenra-runtime-v5.0.2.tar.gz',
+            browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v5.0.2.tar.gz',
+            digest: `sha256:${tarSha}`,
+          },
+          {
+            name: 'SHA256SUMS.txt',
+            browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt',
+          },
+        ],
+      };
+      const updRes = await applyHostUpdate({
+        currentHostVersion: '5.0.1',
+        hostDataDir: updRoot,
+        loaderScriptPath: loaderPath,
+        runtimeBaseDir: runtimeBase,
+        trustedSourcesPolicy,
+        fetchJson: async () => ({ ok: true, status: 200, data: releaseMeta }),
+        fetchBuffer: async (u) => ({
+          ok: true,
+          status: 200,
+          buffer: String(u).endsWith('SHA256SUMS.txt') ? sumsBuf : tarGzBuf,
+        }),
+      });
+      assert.equal(updRes.ok, false);
+      assert.match(updRes.reason, expectedRe);
+    }
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
+
+test('Async advisory lock write/close/unlink faults, settings bounded-read/watcher guards, sync lock symlink rejection, vault ancestor checks, and system-alias readlink failures fail closed', async () => {
+  const { createConfigBridge, writeFileScopeSnapshotAsync } = require('../../src/runtime/main/config-bridge');
+  const {
+    createSettingsBridge,
+    readSettingsFileSnapshotAsync,
+    writeSettingsFileSnapshotAsync,
+  } = require('../../src/runtime/main/settings-bridge');
+  const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
+  const { syncPluginDirectoryPreservingData } = require('../../src/runtime/main/github-addon-installer');
+  const {
+    writeAtomicUtf8FileSafeAsync,
+    hasUnsafeAncestorDirectory,
+    hasUnsafeAncestorDirectoryAsync,
+  } = require('../../src/adapters/fs-safety');
+
+  const tmpDir = makeTempDir('extenra-async-faults2-');
+  try {
+    // 1. config-bridge async advisory lock ENOSPC cleanup, noisy close/fsync/chmod/unlink, and backup ancestor symlink
+    const cfgDir = path.join(tmpDir, 'cfg-lock');
+    const cfgFile = path.join(cfgDir, 'app.json');
+    const bakDir = path.join(cfgDir, 'baks');
+    fs.mkdirSync(bakDir, { recursive: true });
+    fs.writeFileSync(cfgFile, '{"v":1}\n', 'utf8');
+
+    const lockWriteFailFs = {
+      promises: {
+        ...fs.promises,
+        async open(p, flags, mode) {
+          const fh = await fs.promises.open(p, flags, mode);
+          if (String(p).endsWith('.addon-host.lock')) {
+            return {
+              writeFile: async () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); },
+              stat: (...a) => fh.stat(...a),
+              close: async () => {
+                await fh.close();
+                throw new Error('NOISY_CLOSE');
+              },
+            };
+          }
+          return fh;
+        },
+      },
+    };
+    const lockFailRes = await writeFileScopeSnapshotAsync('main', { path: cfgFile, maxBytes: 4096 }, 4096, '{"v":2}', {}, { fsImpl: lockWriteFailFs });
+    assert.equal(lockFailRes.ok, false);
+    assert.equal(lockFailRes.reason, 'ERR_CONFIG_LOCK_FAILED');
+    assert.equal(fs.existsSync(path.join(cfgDir, '.app.json.addon-host.lock')), false);
+
+    // Noisy backup fh.sync, fh.close, chmod, and concurrent lock unlink are tolerated while write succeeds
+    const noisyWriteFs = {
+      promises: {
+        ...fs.promises,
+        async chmod() { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+        async open(p, flags, mode) {
+          const fh = await fs.promises.open(p, flags, mode);
+          if (String(p).includes('baks')) {
+            return {
+              writeFile: (...a) => fh.writeFile(...a),
+              sync: async () => { throw new Error('FSYNC_NOISE'); },
+              close: async () => {
+                await fh.close();
+                throw new Error('CLOSE_NOISE');
+              },
+            };
+          }
+          return fh;
+        },
+        async unlink(p) {
+          await fs.promises.unlink(p);
+          if (String(p).endsWith('.addon-host.lock')) {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          }
+        },
+      },
+    };
+    const noisyRes = await writeFileScopeSnapshotAsync(
+      'main',
+      { path: cfgFile, backupDir: bakDir, maxBytes: 4096 },
+      4096,
+      '{"v":3}',
+      {},
+      { fsImpl: noisyWriteFs }
+    );
+    assert.equal(noisyRes.ok, true);
+
+    // Backup ancestor symlink rejected both in writePrivateBackupAsync and resolveBackupDirContextAsync
+    const nestedBakDir = path.join(bakDir, 'nested');
+    fs.mkdirSync(nestedBakDir, { recursive: true });
+    const bakAncestorSymFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (path.resolve(p) === path.resolve(bakDir)) return { isSymbolicLink: () => true, isDirectory: () => false };
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', { path: cfgFile, backupDir: nestedBakDir, maxBytes: 4096 }, 4096, '{"v":4}', {}, { fsImpl: bakAncestorSymFs })).reason,
+      'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN'
+    );
+    const rwBinding = { scopes: [{ scopeId: 's:rw', access: 'rw', maxBytes: 4096 }] };
+    const bakAncBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', path: cfgFile, access: 'rw', backupDir: nestedBakDir, maxBytes: 4096 } },
+      fsImpl: bakAncestorSymFs,
+    });
+    assert.equal((await bakAncBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).reason, 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN');
+
+    // Concurrent backup entry removal during listBackupsForPluginAsync is skipped cleanly
+    const vanishedBakFs = {
+      promises: {
+        ...fs.promises,
+        async readdir(p) {
+          const list = await fs.promises.readdir(p);
+          return ['app.json.20260101T000000000Z.dead00.bak', ...list];
+        },
+      },
+    };
+    const vanishedBridge = createConfigBridge({
+      configScopes: { 's:rw': { kind: 'file', path: cfgFile, access: 'rw', backupDir: bakDir, maxBytes: 4096 } },
+      fsImpl: vanishedBakFs,
+    });
+    assert.equal((await vanishedBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw')).ok, true);
+
+    // 2. settings-bridge async: path escape, bounded read failures (ENOENT/TOO_LARGE/EACCES), reserved realpath throw, watcher symlink ancestor & disposed
+    const sbDir = path.join(tmpDir, 'sb-faults');
+    fs.mkdirSync(sbDir, { recursive: true });
+    const sbFile = path.join(sbDir, 'big.json');
+    fs.writeFileSync(sbFile, JSON.stringify({ data: 'x'.repeat(2048) }), 'utf8');
+    assert.equal((await readSettingsFileSnapshotAsync(sbDir, { fileName: 'sub/escape.json' })).reason, 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE');
+    assert.equal((await readSettingsFileSnapshotAsync(sbDir, { fileName: 'big.json', maxBytes: 16 })).reason, 'ERR_SETTINGS_FILE_TOO_LARGE');
+
+    const sbRaceReadFs = {
+      promises: {
+        ...fs.promises,
+        async open(p, flags, mode) {
+          if (path.basename(String(p)) === 'big.json') throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+          return fs.promises.open(p, flags, mode);
+        },
+      },
+    };
+    const sbRaceRes = await readSettingsFileSnapshotAsync(sbDir, { fileName: 'big.json', maxBytes: 8192 }, { fsImpl: sbRaceReadFs });
+    assert.equal(sbRaceRes.reason, 'ERR_SETTINGS_READ_FAILED');
+    assert.equal(sbRaceRes.transient, true);
+
+    const sbEnoentOpenFs = {
+      promises: {
+        ...fs.promises,
+        async open(p, flags, mode) {
+          if (path.basename(String(p)) === 'big.json') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          return fs.promises.open(p, flags, mode);
+        },
+      },
+    };
+    assert.equal(
+      (await readSettingsFileSnapshotAsync(sbDir, { fileName: 'big.json', maxBytes: 8192 }, { fsImpl: sbEnoentOpenFs })).status,
+      'missing'
+    );
+
+    const sbAncestorSymFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (path.resolve(p) === path.resolve(sbDir)) return { isSymbolicLink: () => true, isDirectory: () => false };
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await readSettingsFileSnapshotAsync(sbDir, { fileName: 'big.json' }, { fsImpl: sbAncestorSymFs })).reason,
+      'ERR_SETTINGS_SYMLINK_FORBIDDEN'
+    );
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(sbDir, { fileName: 'big.json' }, '{"a":1}', { fsImpl: sbAncestorSymFs })).reason,
+      'ERR_SETTINGS_SYMLINK_FORBIDDEN'
+    );
+    // Sync-only fallback and disposed state in createSettingsBridge.writeSnapshotForPluginAsync
+    const syncOnlyFs = {
+      lstatSync: (...a) => fs.lstatSync(...a),
+      statSync: (...a) => fs.statSync(...a),
+      fstatSync: (...a) => fs.fstatSync(...a),
+      realpathSync: (...a) => fs.realpathSync(...a),
+      mkdirSync: (...a) => fs.mkdirSync(...a),
+      openSync: (...a) => fs.openSync(...a),
+      readSync: (...a) => fs.readSync(...a),
+      writeSync: (...a) => fs.writeSync(...a),
+      fsyncSync: (...a) => fs.fsyncSync(...a),
+      closeSync: (...a) => fs.closeSync(...a),
+      writeFileSync: (...a) => fs.writeFileSync(...a),
+      renameSync: (...a) => fs.renameSync(...a),
+      unlinkSync: (...a) => fs.unlinkSync(...a),
+      readdirSync: (...a) => fs.readdirSync(...a),
+      readlinkSync: (...a) => fs.readlinkSync(...a),
+      chmodSync: (...a) => fs.chmodSync(...a),
+      constants: fs.constants,
+    };
+    const sbSyncBridge = createSettingsBridge({ settingsDataDir: sbDir, fsImpl: syncOnlyFs });
+    assert.equal((await sbSyncBridge.writeSnapshotForPluginAsync('p1', { fileName: 'sync-prefs.json' }, '{"s":1}')).ok, true);
+    sbSyncBridge.dispose();
+    const sbDisposed = createSettingsBridge({ settingsDataDir: sbDir });
+    sbDisposed.dispose();
+    const sbDisposedRes = await sbDisposed.writeSnapshotForPluginAsync('p1', { fileName: 'sync-prefs.json' }, '{"s":2}');
+    assert.equal(sbDisposedRes.ok, false);
+    assert.equal(sbDisposedRes.reason, 'ERR_SETTINGS_BRIDGE_DISPOSED');
+
+    // 3. secrets-vault async: unsafe ancestor symlink rejected before write
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(`enc:${s}`, 'utf8'),
+      decryptString: (b) => b.toString('utf8').replace(/^enc:/, ''),
+    };
+    const secBinding = { maxKeys: 8, maxBytes: 4096, allowRead: true };
+    const symVault = createSecretsVault({
+      vaultPath: path.join(sbDir, 'v.json'),
+      safeStorage: fakeSafeStorage,
+      fsImpl: sbAncestorSymFs,
+    });
+    assert.equal((await symVault.setSecretAsync('p1', secBinding, 'k', 'v')).reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+    assert.equal((await symVault.deleteSecretAsync('p1', secBinding, 'k')).reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+
+    // 4. github-addon-installer async: pre-existing hardlink/dir at sync lock path & unsafe ancestor rejected fail-closed
+    const syncParent = path.join(tmpDir, 'sync-lock-parent');
+    const syncStaged = path.join(tmpDir, 'sync-lock-staged');
+    const syncTarget = path.join(syncParent, 'demo-lock');
+    fs.mkdirSync(syncParent, { recursive: true });
+    fs.mkdirSync(syncStaged, { recursive: true });
+    fs.writeFileSync(path.join(syncStaged, 'index.js'), 'module.exports = 1;\n', 'utf8');
+    const dirLockPath = path.join(syncParent, '.demo-lock.extenra-sync.lock');
+    fs.mkdirSync(dirLockPath);
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncParent, tempRootDir: syncParent }),
+      /ERR_SYMLINK_NOT_ALLOWED/
+    );
+    fs.rmdirSync(dirLockPath);
+    const hlSeed = path.join(tmpDir, 'lock-seed.txt');
+    fs.writeFileSync(hlSeed, 'seed', 'utf8');
+    fs.linkSync(hlSeed, dirLockPath);
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncParent, tempRootDir: syncParent }),
+      /ERR_SYMLINK_NOT_ALLOWED/
+    );
+    fs.unlinkSync(dirLockPath);
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(syncStaged, '\\\\evil\\share\\demo', { pluginsRootDir: syncParent }),
+      /ERR_SYMLINK_NOT_ALLOWED|ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/
+    );
+
+    // 5. fs-safety async: writeAtomicUtf8FileSafeAsync sync fallback & symlink ancestor + system alias readlink failure
+    const atomicFallback = path.join(tmpDir, 'atomic-sync-fb.txt');
+    assert.equal((await writeAtomicUtf8FileSafeAsync(atomicFallback, 'fb', { fsImpl: syncOnlyFs })).ok, true);
+    assert.equal(
+      (await writeAtomicUtf8FileSafeAsync(path.join(sbDir, 'a.txt'), 'blocked', { fsImpl: sbAncestorSymFs })).reason,
+      'ERR_ATOMIC_FILE_SYMLINK_REJECTED'
+    );
+    const brokenAliasSyncFs = {
+      lstatSync(p) {
+        if (p === '/var') return { isSymbolicLink: () => true, isDirectory: () => false };
+        return { isSymbolicLink: () => false, isDirectory: () => true };
+      },
+      readlinkSync() { throw new Error('EACCES_READLINK'); },
+    };
+    const brokenAliasAsyncFs = {
+      async lstat(p) {
+        if (p === '/var') return { isSymbolicLink: () => true, isDirectory: () => false };
+        return { isSymbolicLink: () => false, isDirectory: () => true };
+      },
+      async readlink() { throw new Error('EACCES_READLINK'); },
+    };
+    if (path.resolve('/var/folders/x') === '/var/folders/x') {
+      assert.equal(hasUnsafeAncestorDirectory('/var/folders/x', { fsImpl: brokenAliasSyncFs }), true);
+      assert.equal(await hasUnsafeAncestorDirectoryAsync('/var/folders/x', { fsPromises: brokenAliasAsyncFs }), true);
+    }
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
