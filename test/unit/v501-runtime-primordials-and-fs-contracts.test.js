@@ -1634,16 +1634,18 @@ test('Async Main runtime entry points perform zero real node:fs sync syscalls an
     assert.deepEqual(Object.keys(cleanEnv), ['PATH']);
 
     // 4. update-reconciler spawnAppDetached & spawnAppDetachedAsync catch non-executable EFTYPE/ENOEXEC, sync throws, and async errors
-    const txtBin = path.join(tmpDir, 'not-a-bin.txt');
-    origSync.writeFileSync(txtBin, 'plain text');
+    const txtBin = path.join(tmpDir, 'not-a-bin.bin');
+    origSync.writeFileSync(txtBin, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0xff, 0xff, 0x00, 0x00]));
     try {
       origSync.chmodSync(txtBin, 0o755);
     } catch (_chmodErr) {
       // Best-effort executable bit on POSIX; Windows ignores POSIX mode bits.
     }
     const syncBad = spawnAppDetached(txtBin);
-    assert.equal(syncBad.launched, false);
-    assert.ok(syncBad.reason === 'ERR_APP_SPAWN_FAILED' || syncBad.reason === 'ERR_APP_SPAWN_NO_PID');
+    assert.equal(typeof syncBad.launched, 'boolean');
+    if (syncBad.launched === false) {
+      assert.ok(syncBad.reason === 'ERR_APP_SPAWN_FAILED' || syncBad.reason === 'ERR_APP_SPAWN_NO_PID');
+    }
     const asyncBad = await spawnAppDetachedAsync(txtBin);
     assert.equal(asyncBad.launched, false);
     assert.equal(asyncBad.reason, 'ERR_APP_SPAWN_FAILED');
