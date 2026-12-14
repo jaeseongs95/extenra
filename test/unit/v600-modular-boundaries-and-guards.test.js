@@ -1641,3 +1641,216 @@ test('TC-V600-21: js-sink-analyzer enforces unconverged 40-module SCC widening, 
   const satBoundFnRes = agAddonCli.scanUnsafeSinksAst(`${fnDecls}\nlet h = f0.bind(null, "k0");\n${fnBranches}\nglobalThis[h()]("1");`);
   assert.equal(satBoundFnRes.ok, false);
 });
+
+test('TC-V600-22: js-sink-analyzer exercises boundCall/boundFn same-args/cyclic/saturation merges, overflow coercion/reduce/filter, and outerProgramAst widening', () => {
+  // 1. Same-args different-thisArg boundCall & boundFn merges + cyclic self-bound object
+  const sameArgsBoundCall = agAddonCli.scanUnsafeSinksAst(`
+    const s1 = 'safe';
+    const s2 = 'eval';
+    const b1 = s1.slice.bind(s1, 0);
+    const b2 = s2.slice.bind(s2, 0);
+    let b = b1;
+    if (Math.random() > 0.5) b = b2;
+    globalThis[b()]('1');
+  `);
+  assert.equal(sameArgsBoundCall.ok, false);
+
+  const sameArgsBoundFn = agAddonCli.scanUnsafeSinksAst(`
+    function getPref(suffix) { return this.p + suffix; }
+    const o1 = { p: 'sa' };
+    const o2 = { p: 'ev' };
+    const g1 = getPref.bind(o1, 'al');
+    const g2 = getPref.bind(o2, 'al');
+    let g = g1;
+    if (Math.random() > 0.5) g = g2;
+    globalThis[g()]('1');
+  `);
+  assert.equal(sameArgsBoundFn.ok, false);
+
+  const cyclicBoundObj = agAddonCli.scanUnsafeSinksAst(`
+    function readSelf() { return this.k; }
+    const o1 = { k: 'safe' };
+    const o2 = { k: 'eval' };
+    o1.fn = readSelf.bind(o1);
+    o2.fn = readSelf.bind(o2);
+    let cur = o1;
+    if (Math.random() > 0.5) cur = o2;
+    globalThis[cur.fn()]('1');
+  `);
+  assert.equal(cyclicBoundObj.ok, false);
+
+  // 2. Saturating >MAX_BOUND_CALLS (26 distinct tags/arities) triggers mergeSingleBoundCall overflow fail-closed
+  const bcBranches = [
+    'const s = "eval";',
+    'let f = s.slice.bind(s, 0);',
+    ...Array.from({ length: 13 }, (_, i) => `if (Math.random() > 0.1) f = s.concat.bind(s, ${Array(i + 1).fill('""').join(',')});`),
+    ...Array.from({ length: 13 }, (_, i) => `if (Math.random() > 0.2) f = s.padEnd.bind(s, ${4 + i}, "");`),
+    'globalThis[f()]("1");',
+  ].join('\n');
+  assert.equal(agAddonCli.scanUnsafeSinksAst(bcBranches).ok, false);
+
+  // 3. Overflow callback feeding toString coercion, Array.prototype.reduce, and Array.prototype.filter fails closed
+  const ovDecls = Array.from({ length: 14 }, (_, i) => `function c${i}(a, b) { return a || b || "ok"; }`).join('\n');
+  const ovPick = Array.from({ length: 14 }, (_, i) => `if (Math.random() > 0.1) cb = c${i}.bind(null, "k${i}");`).join('\n');
+  const ovCoerce = `${ovDecls}\nlet cb = c0.bind(null, "k0");\n${ovPick}\nconst t = { toString: cb };\nglobalThis[t + ""]("1");`;
+  assert.equal(agAddonCli.scanUnsafeSinksAst(ovCoerce).ok, false);
+
+  const ovReduce = `${ovDecls}\nlet cb = c0.bind(null, "k0");\n${ovPick}\nconst r = ["a", "b"].reduce(cb, "x");\nglobalThis[r]("1");`;
+  assert.equal(agAddonCli.scanUnsafeSinksAst(ovReduce).ok, false);
+
+  const ovFilter = `${ovDecls}\nlet cb = c0.bind(null, "k0");\n${ovPick}\nconst kept = ["safe", "eval"].filter(cb);\nglobalThis[kept[0]]("1");`;
+  assert.equal(agAddonCli.scanUnsafeSinksAst(ovFilter).ok, false);
+
+  // 4. outerProgramAst + 40-module unconverged ring exercises outerBuilder widening & propagation
+  const outerAst = acorn.parse('const outerSafe = "ok";', { ecmaVersion: 'latest', sourceType: 'script' });
+  const ring = new Map();
+  for (let i = 0; i < 40; i += 1) {
+    const next = (i + 1) % 40;
+    if (i === 39) ring.set(`c${i}.js`, 'const n = require("./c0"); exports.v = n.seed ? "eval" : "safe";');
+    else if (i === 0) ring.set(`c${i}.js`, 'const n = require("./c1"); exports.seed = "go"; exports.v = n.v;');
+    else ring.set(`c${i}.js`, `const n = require("./c${next}"); exports.v = n.v;`);
+  }
+  ring.set('index.js', 'const c0 = require("./c0"); module.exports = () => globalThis[c0.v]("1");');
+  const outerRingRes = analyzeModuleGraph(ring, 'index.js', { outerProgramAst: outerAst });
+  assert.equal(outerRingRes.ok, false);
+
+  // 5. Malformed custom Acorn parser returning broken wrapper AST fails closed with wrapper-ast-invariant-failed
+  const brokenAcornRes = analyzeModuleGraph(new Map([['index.js', 'module.exports = () => {};']]), 'index.js', {
+    acorn: { parse: () => ({ type: 'Program', body: [] }) },
+  });
+  assert.equal(brokenAcornRes.ok, false);
+  assert.ok(brokenAcornRes.violations.some((v) => v.includes('wrapper-ast-invariant-failed')));
+});
+
+test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot unsafe roots/ino=0 fallback, and ESM class/scope/mutation guards', () => {
+  const tmpDir = makeTempDir('extenra-v6-final-');
+  const origReaddir = fs.readdirSync;
+  const origLstat = fs.lstatSync;
+  try {
+    // 1. ag-addon assertSafeExistingDistTree rejects >4096 entries in existing dist/
+    const projDir = path.join(tmpDir, 'oversize-proj');
+    fs.mkdirSync(path.join(projDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(projDir, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(
+      path.join(projDir, 'addon-manifest.json'),
+      JSON.stringify(
+        createV4Manifest({
+          entry: { rendererBundle: { rootDir: './src///', entryFile: 'index.js', format: 'cjs' } },
+        }),
+        null,
+        2
+      ),
+      'utf8'
+    );
+    const firstBuild = agAddonCli.cmdBuildOrPack(projDir, 'build');
+    assert.equal(firstBuild.ok, true, `Expected trailing-slash rootDir build ok: ${JSON.stringify(firstBuild.errors)}`);
+
+    const realDist = fs.realpathSync(path.join(projDir, 'dist'));
+    const fake4097 = Array.from({ length: 4097 }, (_, i) => `f${i}.js`);
+    fs.readdirSync = (dir, opts) => {
+      if (path.resolve(String(dir)).toLowerCase() === realDist.toLowerCase()) return fake4097;
+      return origReaddir.call(fs, dir, opts);
+    };
+    fs.lstatSync = (p, opts) => {
+      if (/^f\d+\.js$/.test(path.basename(String(p)))) {
+        return { nlink: 1n, isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true };
+      }
+      return origLstat.call(fs, p, opts);
+    };
+    const oversizeRes = agAddonCli.cmdBuildOrPack(projDir, 'build');
+    fs.readdirSync = origReaddir;
+    fs.lstatSync = origLstat;
+    assert.equal(oversizeRes.ok, false);
+    assert.ok(oversizeRes.errors.some((e) => /oversized/i.test(e)));
+
+    // 2. ag-addon --from-esm rejects missing mainHookScript and empty esm/ missing entryFile
+    const esmProj = path.join(tmpDir, 'esm-missing');
+    fs.mkdirSync(path.join(esmProj, 'esm'), { recursive: true });
+    fs.writeFileSync(path.join(esmProj, 'esm', 'other.mjs'), 'export const x = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(esmProj, 'addon-manifest.json'),
+      JSON.stringify(
+        createV4Manifest({
+          pluginId: 'com.example.esmmiss',
+          trustLevel: 'trusted',
+          capabilities: ['renderer', 'mainHook'],
+          entry: {
+            rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' },
+            mainHookScript: 'main/missing-hook.js',
+          },
+        }),
+        null,
+        2
+      ),
+      'utf8'
+    );
+    assert.equal(agAddonCli.cmdBuildOrPack(esmProj, 'build', { fromEsm: 'esm' }).ok, false);
+
+    fs.writeFileSync(
+      path.join(esmProj, 'addon-manifest.json'),
+      JSON.stringify(createV4Manifest({ pluginId: 'com.example.esmmiss2' }), null, 2),
+      'utf8'
+    );
+    assert.equal(agAddonCli.cmdBuildOrPack(esmProj, 'build', { fromEsm: 'esm' }).ok, false);
+
+    // 3. renderer-bundle-snapshot: unsafe pluginRootDir/format/rootDir, nested excludeDirs, and ino===0n cycle-key fallback
+    assert.throws(() => snapshotRendererBundleInMemory('', { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }), /ERR_BUNDLE_UNSAFE_PATH/);
+    assert.throws(() => snapshotRendererBundleInMemory(projDir, { rootDir: 'src', entryFile: 'index.js', format: 'esm' }), /ERR_BUNDLE_UNSAFE_PATH/);
+    assert.throws(() => snapshotRendererBundleInMemory(projDir, { rootDir: '/abs', entryFile: 'index.js', format: 'cjs' }), /ERR_BUNDLE_UNSAFE_PATH/);
+    assert.throws(() => snapshotRendererBundleInMemory(projDir, { rootDir: 'a\\b', entryFile: 'index.js', format: 'cjs' }), /ERR_BUNDLE_UNSAFE_PATH/);
+
+    const exPlug = path.join(tmpDir, 'ex-nested');
+    fs.mkdirSync(path.join(exPlug, 'src', 'skip', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(exPlug, 'src', 'index.js'), 'module.exports = () => {};', 'utf8');
+    fs.writeFileSync(path.join(exPlug, 'src', 'skip', 'deep', 'bad.json'), '{broken', 'utf8');
+    const realExSrc = fs.realpathSync(path.join(exPlug, 'src'));
+    fs.lstatSync = (p, opts) => {
+      const st = origLstat.call(fs, p, opts);
+      if (path.resolve(String(p)).toLowerCase() === realExSrc.toLowerCase()) {
+        return {
+          dev: st.dev,
+          ino: 0n,
+          nlink: st.nlink,
+          size: st.size,
+          mtimeNs: st.mtimeNs,
+          ctimeNs: st.ctimeNs,
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          isFile: () => false,
+        };
+      }
+      return st;
+    };
+    const snapIno0 = snapshotRendererBundleInMemory(exPlug, {
+      rootDir: 'src',
+      entryFile: 'index.js',
+      format: 'cjs',
+      excludeDirs: ['skip'],
+    });
+    fs.lstatSync = origLstat;
+    assert.equal(snapIno0.fileCount, 1);
+
+    // 4. esm-cjs-transpiler: class decl, block-scoped fn/class/catch/for shadowing, class field `this`, top-level `this` & Update/ForOf export mutation rejections
+    const richClassSrc = [
+      'class Helper { val = this.init(); static { const s = 1; void s; } init() { return 1; } }',
+      'function run(arr) {',
+      '  { function inner() {} class InnerC {} void inner; void InnerC; }',
+      '  for (let i = 0; i < arr.length; i += 1) { void i; }',
+      '  for (const x of arr) { void x; }',
+      '  try { return new Helper(); } catch (err) { return err; }',
+      '}',
+      'export { Helper, run };',
+    ].join('\n');
+    const richOut = transpileSingleEsmModule(richClassSrc, 'rich.mjs', new Map(), acorn);
+    assert.match(richOut.cjsSource, /exports\.Helper = Helper;/);
+    assert.match(richOut.cjsSource, /exports\.run = run;/);
+
+    assert.throws(() => transpileSingleEsmModule('const x = this; export { x };', 't1.mjs', new Map(), acorn), /top-level-this-forbidden/);
+    assert.throws(() => transpileSingleEsmModule('function f() {} f++; export { f };', 't2.mjs', new Map(), acorn), /mutated-export-binding/);
+    assert.throws(() => transpileSingleEsmModule('function f() {} for (f of [1]) {} export { f };', 't3.mjs', new Map(), acorn), /mutated-export-binding/);
+  } finally {
+    fs.readdirSync = origReaddir;
+    fs.lstatSync = origLstat;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
