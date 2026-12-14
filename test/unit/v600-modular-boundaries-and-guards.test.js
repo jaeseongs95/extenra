@@ -2798,6 +2798,16 @@ test('TC-V600-34: js-sink-analyzer blocks regex replace callbacks, Annex B __loo
     'index.js'
   );
   assert.equal(graphProtoRes.ok, false);
+
+  // 4. String.prototype.replace callback edge boundaries (multi-param, bound callback, non-static pattern)
+  const replaceCallbackEdges = [
+    "const k = 'eval'.replace('a', (m, offset) => m); globalThis[k]('1');",
+    "const fn = ((p, m) => p + m).bind(null, 'ev'); const k = 'al'.replace('al', fn); globalThis[k]('1');",
+    "function run(pat) { const k = 'ev'.replace(pat, () => 'al'); globalThis[k]('1'); }",
+  ];
+  for (const src of replaceCallbackEdges) {
+    assert.equal(agAddonCli.scanUnsafeSinksAst(src).ok, false, `Expected callback replace rejection: ${src}`);
+  }
 });
 
 test('TC-V600-35: plugin-module-emitter enforces raw forbidden sequences before shebang stripping and rejects all 5 breakout sequences directly', () => {
@@ -3227,6 +3237,70 @@ test('TC-V600-38: trust-policy v2 persistence on revoke, async snapshot zero-syn
       () => snapshotRendererBundleInMemoryAsync(pluginDir, { rootDir: 'not-a-dir', entryFile: 'index.js', format: 'cjs' }),
       /ERR_BUNDLE_SYMLINK_ESCAPE/
     );
+
+    // 7. readVerifiedRendererBundleAsync error boundaries + async snapshot case collision & inode swap guards
+    const missingEntryVer = await readVerifiedRendererBundleAsync(
+      pluginDir,
+      { ...manifest, entry: {} },
+      { schemaVersion: 2, approved: {} },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(missingEntryVer.ok, false);
+    assert.equal(missingEntryVer.reason, 'ERR_MISSING_RENDERER_ENTRY');
+
+    const missingRootVer = await readVerifiedRendererBundleAsync(
+      path.join(tmpDir, 'no-such-plugin'),
+      manifest,
+      { schemaVersion: 2, approved: {} },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(missingRootVer.ok, false);
+    assert.equal(missingRootVer.reason, 'ERR_BUNDLE_ROOT_NOT_FOUND');
+    assert.equal(missingRootVer.diagnostic.code, 'ERR_BUNDLE_ROOT_NOT_FOUND');
+
+    // Stubbed async readdir case collision & inode swap TOCTOU fail closed
+    const dupFile = path.join(pluginDir, 'src', 'DUP.js');
+    fs.writeFileSync(dupFile, 'module.exports = 1;\n', 'utf8');
+    const origReaddirAsync = fs.promises.readdir;
+    fs.promises.readdir = async (p, opts) => {
+      if (String(p).endsWith(path.join(pluginId, 'src'))) {
+        return [
+          { name: 'dup.js', isSymbolicLink: () => false },
+          { name: 'DUP.js', isSymbolicLink: () => false },
+        ];
+      }
+      return origReaddirAsync.call(fs.promises, p, opts);
+    };
+    try {
+      await assert.rejects(
+        () => snapshotRendererBundleInMemoryAsync(pluginDir, manifest.entry.rendererBundle),
+        /ERR_RENDERER_BUNDLE_CASE_COLLISION/
+      );
+    } finally {
+      fs.promises.readdir = origReaddirAsync;
+      fs.unlinkSync(dupFile);
+    }
+
+    const origLstatAsync = fs.promises.lstat;
+    let indexLstatCalls = 0;
+    fs.promises.lstat = async (p, opts) => {
+      const st = await origLstatAsync.call(fs.promises, p, opts);
+      if (String(p).endsWith(path.join('src', 'index.js'))) {
+        indexLstatCalls += 1;
+        if (indexLstatCalls === 2) {
+          return { ...st, isSymbolicLink: () => false, isFile: () => true, isDirectory: () => false, dev: st.dev, ino: st.ino + 1n, nlink: 1n, size: st.size };
+        }
+      }
+      return st;
+    };
+    try {
+      await assert.rejects(
+        () => snapshotRendererBundleInMemoryAsync(pluginDir, manifest.entry.rendererBundle),
+        /ERR_BUNDLE_SYMLINK_ESCAPE/
+      );
+    } finally {
+      fs.promises.lstat = origLstatAsync;
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -3299,6 +3373,67 @@ test('TC-V600-39: SDK TS contract v4, strict diagnostic ERR_MANIFEST_FILE_NOT_FO
     }
     const leftovers = fs.readdirSync(packOutDir).filter((f) => f.includes('.tmp.'));
     assert.deepEqual(leftovers, [], 'Expected zero leftover .tmp files after closeSync EIO');
+
+    // Also verify writeReleaseFileSafe logs warnings and propagates original error when cleanup closeSync/unlinkSync fail
+    const packOutDir2 = path.join(tmpDir, 'pack-out-2');
+    fs.mkdirSync(packOutDir2, { recursive: true });
+    const origWriteFile = fs.writeFileSync;
+    const origUnlink = fs.unlinkSync;
+    const origStderrWrite = process.stderr.write;
+    const stderrChunks = [];
+    let tmpFd2 = null;
+    let tmpPath2 = null;
+    fs.openSync = (p, ...rest) => {
+      const fd = origOpen.call(fs, p, ...rest);
+      if (String(p).includes('pack-out-2') && String(p).includes('.tmp.')) {
+        tmpFd2 = fd;
+        tmpPath2 = p;
+      }
+      return fd;
+    };
+    fs.writeFileSync = (target, ...rest) => {
+      if (tmpFd2 !== null && target === tmpFd2) {
+        const e = new Error('SIMULATED_WRITE_FAIL');
+        e.code = 'ENOSPC';
+        throw e;
+      }
+      return origWriteFile.call(fs, target, ...rest);
+    };
+    fs.closeSync = (fd) => {
+      if (tmpFd2 !== null && fd === tmpFd2) {
+        tmpFd2 = null;
+        origClose.call(fs, fd);
+        const e = new Error('SIMULATED_CLEANUP_CLOSE_ERR');
+        e.code = 'EIO';
+        throw e;
+      }
+      return origClose.call(fs, fd);
+    };
+    fs.unlinkSync = (p) => {
+      if (tmpPath2 && p === tmpPath2) {
+        const e = new Error('SIMULATED_CLEANUP_UNLINK_ERR');
+        e.code = 'EACCES';
+        throw e;
+      }
+      return origUnlink.call(fs, p);
+    };
+    process.stderr.write = (chunk) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    };
+    try {
+      assert.throws(() => packRuntimeRelease({ outDir: packOutDir2 }), /SIMULATED_WRITE_FAIL/);
+    } finally {
+      fs.openSync = origOpen;
+      fs.writeFileSync = origWriteFile;
+      fs.closeSync = origClose;
+      fs.unlinkSync = origUnlink;
+      process.stderr.write = origStderrWrite;
+      if (tmpPath2 && fs.existsSync(tmpPath2)) origUnlink.call(fs, tmpPath2);
+    }
+    const stderrAll = stderrChunks.join('');
+    assert.match(stderrAll, /cleanup closeSync warning/);
+    assert.match(stderrAll, /cleanup unlinkSync warning/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
