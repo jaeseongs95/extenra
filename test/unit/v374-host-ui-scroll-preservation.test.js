@@ -780,7 +780,8 @@ test('TC-V374-VERSION-FALLBACK-01: host-self-updater and host-settings-ui fall b
     allowPrerelease: false,
   };
 
-  const checkRes = await checkHostUpdate({ trustedSourcesPolicy, httpsModule });
+  const lookupFn = async () => [{ address: '93.184.216.34', family: 4 }];
+  const checkRes = await checkHostUpdate({ trustedSourcesPolicy, httpsModule, lookupFn });
   assert.equal(checkRes.ok, false);
   assert.ok(userAgents.length >= 1 && userAgents[0].includes(pkgVersion));
 
@@ -796,6 +797,7 @@ test('TC-V374-VERSION-FALLBACK-01: host-self-updater and host-settings-ui fall b
       loaderScriptPath,
       trustedSourcesPolicy,
       httpsModule,
+      lookupFn,
     });
     assert.equal(applyRes.ok, false);
     assert.ok(userAgents.length >= 2 && userAgents[1].includes(pkgVersion));
