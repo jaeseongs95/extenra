@@ -1126,9 +1126,10 @@ function createTestHost({
     const emitterSurface =
       effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB ? EMITTER_SURFACES.REMOTE : EMITTER_SURFACES.DESKTOP;
     const registerModulesSource = emitRegisterModulesFunctionSource(bundleInput, { surface: emitterSurface });
-    const registerFn = vm.runInThisContext(`(${registerModulesSource})`, {
+    const registerFactory = vm.compileFunction(`return (${registerModulesSource});`, [], {
       filename: `${pluginId}.register-modules.js`,
     });
+    const registerFn = registerFactory();
     const stageRes = kernel.stagePluginHandle(pluginMeta, hostToken, initialSnap);
     if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
       throw new Error((stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED');

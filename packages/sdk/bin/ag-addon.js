@@ -840,8 +840,20 @@ function copyEntryToStage(srcRootDir, stageDir, entryRel, label) {
   return { ok: true, normalizedRel: dstCheck.normalizedRel, resolvedPath: dstCheck.resolvedPath };
 }
 
+function stripDotSlashAndTrailingSlashes(relPath) {
+  let out = String(relPath || '');
+  if (out.startsWith('./')) {
+    out = out.slice(2);
+  }
+  let end = out.length;
+  while (end > 0 && out.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === out.length ? out : out.slice(0, end);
+}
+
 function writeStagedBundleFiles(stageDir, rootDirRel, filesMap) {
-  const rootPrefix = rootDirRel.replace(/^\.\//, '').replace(/\/+$/, '');
+  const rootPrefix = stripDotSlashAndTrailingSlashes(rootDirRel);
   const checksumEntries = [];
   const sortedKeys = Array.from(filesMap.keys()).sort((a, b) => (a < b ? -1 : Number(a > b)));
   for (let i = 0; i < sortedKeys.length; i += 1) {
@@ -934,8 +946,8 @@ function swapStagingDirToDist(projectRootReal, stageDir) {
 }
 
 function pathsOverlapCaseInsensitive(relA, relB) {
-  const a = relA.replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase();
-  const b = relB.replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase();
+  const a = stripDotSlashAndTrailingSlashes(relA).toLowerCase();
+  const b = stripDotSlashAndTrailingSlashes(relB).toLowerCase();
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
@@ -996,7 +1008,7 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, 
     return { ok: false, reason: finalCheck.reason, errors: finalCheck.errors };
   }
 
-  const rootPrefix = bundleSpec.rootDir.replace(/^\.\//, '').replace(/\/+$/, '');
+  const rootPrefix = stripDotSlashAndTrailingSlashes(bundleSpec.rootDir);
   const checksumEntries = [];
   for (const [posixKey, meta] of snap.files.entries()) {
     checksumEntries.push({ rel: `${rootPrefix}/${posixKey}`, sha256: meta.sha256 });
@@ -1202,10 +1214,12 @@ function parseSdkCliArgs(rest, cmd) {
   let manifestPath = null;
   let fromEsm = null;
   let seenDoubleDash = false;
-  for (let i = 0; i < rest.length; i += 1) {
+  let i = 0;
+  while (i < rest.length) {
     const tok = rest[i];
     if (!seenDoubleDash && tok === '--') {
       seenDoubleDash = true;
+      i += 1;
       continue;
     }
     if (!seenDoubleDash && (tok === '--manifest' || tok.startsWith('--manifest='))) {
@@ -1218,7 +1232,7 @@ function parseSdkCliArgs(rest, cmd) {
       const parsed = parseNamedOptionValue(rest, i, '--manifest');
       if (!parsed.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: parsed.error };
       manifestPath = parsed.value;
-      i = parsed.nextIdx;
+      i = parsed.nextIdx + 1;
       continue;
     }
     if (!seenDoubleDash && (tok === '--from-esm' || tok.startsWith('--from-esm='))) {
@@ -1231,7 +1245,7 @@ function parseSdkCliArgs(rest, cmd) {
       const parsed = parseNamedOptionValue(rest, i, '--from-esm');
       if (!parsed.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: parsed.error };
       fromEsm = parsed.value;
-      i = parsed.nextIdx;
+      i = parsed.nextIdx + 1;
       continue;
     }
     if (!seenDoubleDash && typeof tok === 'string' && tok.startsWith('-')) {
@@ -1242,6 +1256,7 @@ function parseSdkCliArgs(rest, cmd) {
       };
     }
     positional.push(tok);
+    i += 1;
   }
   return { ok: true, positional, manifestPath, fromEsm };
 }

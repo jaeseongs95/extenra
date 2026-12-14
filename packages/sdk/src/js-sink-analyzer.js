@@ -709,47 +709,6 @@ function addConstValItems(target, source, limit) {
   return changed;
 }
 
-function getFnNodeId(fnNode, fnIdxMap) {
-  if (!fnIdxMap.has(fnNode)) fnIdxMap.set(fnNode, fnIdxMap.size);
-  return fnIdxMap.get(fnNode);
-}
-
-function compareUniqueStrings(a, b) {
-  return a < b ? -1 : 1;
-}
-
-function recFlatSig(a, depth = 0, fnIdxMap = null, seen = null) {
-  if (!a || depth > 4) return '';
-  const visited = seen || new Set();
-  if (visited.has(a)) return '@';
-  visited.add(a);
-  try {
-    const map = fnIdxMap || new Map();
-    const base = `${Array.from(a.constVals).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.prefixVals).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.coercedVals).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.numVals).toSorted((x, y) => x - y).join('|')}:${Array.from(a.flags).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.specialTags).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.protoRefs).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.deferredIds).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.settlerIds).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.cjsExportMods).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.cjsModuleMods).toSorted(compareUniqueStrings).join('|')}:${Array.from(a.exportOriginPaths).toSorted(compareUniqueStrings).join('|')}`;
-    if (depth >= 4) return base;
-    const arrSig = a.arrItems.length > 0 ? `[${a.arrItems.map((it) => recFlatSig(it, depth + 1, map, visited)).join(',')}]` : '';
-    let objSig = '';
-    if (a.objProps.size > 0) {
-      const keys = Array.from(a.objProps.keys()).toSorted(compareUniqueStrings);
-      objSig = `{${keys.map((k) => `${k}=${recFlatSig(a.objProps.get(k), depth + 1, map, visited)}`).join(',')}}`;
-    }
-    const ovSig = `${a.objOverflow ? recFlatSig(a.objOverflow, depth + 1, map, visited) : ''}/${a.arrOverflow ? recFlatSig(a.arrOverflow, depth + 1, map, visited) : ''}`;
-    const fnSig = a.fnNodes.length > 0 ? a.fnNodes.map((fn) => `f${getFnNodeId(fn, map)}`).join(',') : '';
-    const bcSig = depth < 2 && a.boundCalls.length > 0 ? a.boundCalls.map((bc) => boundCallSignature(bc, depth + 1, map, visited)).join(';') : '';
-    const bfSig = depth < 2 && a.boundFnNodes.length > 0 ? a.boundFnNodes.map((bf) => boundFnSig(bf, map, depth + 1, visited)).join(';') : '';
-    return `${base}:${arrSig}:${objSig}:${ovSig}:${fnSig}:${bcSig}:${bfSig}`;
-  } finally {
-    visited.delete(a);
-  }
-}
-
-function boundCallSignature(bc, depth = 0, fnIdxMap = null, seen = null) {
-  const map = fnIdxMap || new Map();
-  const thisSig = bc.thisArg ? recFlatSig(bc.thisArg, depth, map, seen) : '';
-  const argSig = bc.args.map((a) => recFlatSig(a, depth, map, seen)).join(',');
-  return `${bc.tag}@${thisSig}(${argSig})`;
-}
-
 function buildPreseededPairSeen(srcToTarget) {
   const subSeen = new Set();
   if (!srcToTarget) return subSeen;
@@ -892,15 +851,6 @@ function mergeFnNodes(target, source) {
     }
   }
   return changed;
-}
-
-function boundFnSig(bf, idxMap, depth = 0, seen = null) {
-  const fnId = getFnNodeId(bf.fnNode, idxMap);
-  const thisSig =
-    bf.boundThisRec === null || bf.boundThisRec === undefined
-      ? 'null'
-      : `this:${recFlatSig(bf.boundThisRec, depth, idxMap, seen)}`;
-  return `${fnId}@${thisSig}(${bf.args.map((a) => recFlatSig(a, depth, idxMap, seen)).join(',')})`;
 }
 
 function joinBoundFnEntriesInPlace(dst, src, ownerTarget, mergeCtx) {
@@ -1935,23 +1885,55 @@ function collectNewExprObjectFlags(node, state, out, depth) {
   }
 }
 
-function collectObjectFlags(node, state, depth = 0) {
-  const out = new Set();
-  if (!node || typeof node !== 'object' || depth > 6) return out;
-  for (const c of expandAstCandidates(node, 0, state)) {
-    if (c.type === 'Identifier') {
-      const rec = getBindingRec(state, c.name);
-      if (rec) addSetItems(out, rec.flags, 64);
-      else if (DOM_INTERFACE_CTOR_NAME_RE.test(c.name)) out.add(OBJ_FLAG.DOM_CTOR);
-    } else if (c.type === 'MemberExpression') {
-      collectMemberObjectFlags(c, state, out, depth);
-    } else if (c.type === 'NewExpression') {
-      collectNewExprObjectFlags(c, state, out, depth);
-    } else if (c.type === 'CallExpression') {
-      collectCallExprObjectFlags(c, state, out, depth);
-    }
+function runWithTransientMemoSlot(slotName, node, state, maxDepth, depth, cloneVal, computeFn) {
+  if (!state || typeof state !== 'object') {
+    return computeFn();
   }
-  return out;
+  const created = !state._tmpEvalMemo;
+  if (created) {
+    state._tmpEvalMemo = { str: new WeakMap(), arr: new WeakMap(), rhs: new WeakMap(), flags: new WeakMap() };
+  }
+  try {
+    const memo = depth <= maxDepth ? state._tmpEvalMemo[slotName] : null;
+    if (memo && memo.has(node)) {
+      const hit = memo.get(node);
+      if (hit.overflow) markFoldOverflow(state);
+      return cloneVal(hit.val);
+    }
+    const rootState = getRootEvalState(state);
+    const prevOverflow = rootState ? rootState.foldOverflow : false;
+    if (rootState) rootState.foldOverflow = false;
+    const val = computeFn();
+    const localOverflow = rootState ? rootState.foldOverflow : false;
+    if (rootState) rootState.foldOverflow = prevOverflow || localOverflow;
+    if (memo && node.type !== 'AssignmentExpression') {
+      memo.set(node, { val: cloneVal(val), overflow: localOverflow });
+    }
+    return val;
+  } finally {
+    if (created) state._tmpEvalMemo = null;
+  }
+}
+
+function collectObjectFlags(node, state, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 6) return new Set();
+  return runWithTransientMemoSlot('flags', node, state, 3, depth, (s) => new Set(s), () => {
+    const out = new Set();
+    for (const c of expandAstCandidates(node, 0, state)) {
+      if (c.type === 'Identifier') {
+        const rec = getBindingRec(state, c.name);
+        if (rec) addSetItems(out, rec.flags, 64);
+        else if (DOM_INTERFACE_CTOR_NAME_RE.test(c.name)) out.add(OBJ_FLAG.DOM_CTOR);
+      } else if (c.type === 'MemberExpression') {
+        collectMemberObjectFlags(c, state, out, depth);
+      } else if (c.type === 'NewExpression') {
+        collectNewExprObjectFlags(c, state, out, depth);
+      } else if (c.type === 'CallExpression') {
+        collectCallExprObjectFlags(c, state, out, depth);
+      }
+    }
+    return out;
+  });
 }
 
 function isStringCtorNode(node, state) {
@@ -4412,12 +4394,14 @@ function evalStaticArrayCandidates(node, state, depth = 0) {
     markFoldOverflow(state);
     return [[makeOverflowRec()]];
   }
-  const out = [];
-  for (const c of expandAstCandidates(node)) {
-    collectSingleArrayCand(c, state, depth, out);
-    if (out.length >= MAX_ARR_CANDIDATES) break;
-  }
-  return out.slice(0, MAX_ARR_CANDIDATES);
+  return runWithTransientMemoSlot('arr', node, state, 10, depth, (a) => a.slice(), () => {
+    const out = [];
+    for (const c of expandAstCandidates(node)) {
+      collectSingleArrayCand(c, state, depth, out);
+      if (out.length >= MAX_ARR_CANDIDATES) break;
+    }
+    return out.slice(0, MAX_ARR_CANDIDATES);
+  });
 }
 
 function mergeArrayCandidatesToRecs(arrays) {
@@ -5654,9 +5638,11 @@ function evalStaticStringCandidates(node, state = null, depth = 0) {
       state
     );
   }
-  const out = [];
-  for (const c of expandAstCandidates(node, 0, state)) evalSingleStringCandidate(c, state, depth, out);
-  return dedupeStrings(out);
+  return runWithTransientMemoSlot('str', node, state, 10, depth, (a) => a.slice(), () => {
+    const out = [];
+    for (const c of expandAstCandidates(node, 0, state)) evalSingleStringCandidate(c, state, depth, out);
+    return dedupeStrings(out);
+  });
 }
 
 function extractMemberPropertyCandidates(node, state = null) {
@@ -6903,21 +6889,18 @@ function extractAstRhsRec(rhsNode, state, depth = 0) {
   }
   const simple = extractSimpleAstRhsRec(rhsNode, state, depth);
   if (simple) return simple;
-  const rootState = getRootEvalState(state);
-  const prevOverflow = rootState ? rootState.foldOverflow : false;
-  if (rootState) rootState.foldOverflow = false;
-  const rec = createEmptyRec();
-  for (const s of evalStaticStringCandidates(rhsNode, state, depth + 1)) rec.constVals.add(s);
-  populateRhsPrefixVals(rec, rhsNode, state, depth);
-  for (const n of evalStaticNumberCandidates(rhsNode, state, depth + 1)) rec.numVals.add(n);
-  populateComplexRecFields(rec, rhsNode, state, depth);
-  propagateDangerousBlobUrlThroughStringExpr(rec, rhsNode, state, depth);
-  if (isStringProducingExpr(rhsNode, state, 0)) rec.flags.add(OBJ_FLAG.DYNAMIC_STRING);
-  if (rootState) {
-    if (rootState.foldOverflow) rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
-    rootState.foldOverflow = prevOverflow || rootState.foldOverflow;
-  }
-  return rec;
+  return runWithTransientMemoSlot('rhs', rhsNode, state, 10, depth, (r) => cloneRec(r, 0), () => {
+    const rootState = getRootEvalState(state);
+    const rec = createEmptyRec();
+    for (const s of evalStaticStringCandidates(rhsNode, state, depth + 1)) rec.constVals.add(s);
+    populateRhsPrefixVals(rec, rhsNode, state, depth);
+    for (const n of evalStaticNumberCandidates(rhsNode, state, depth + 1)) rec.numVals.add(n);
+    populateComplexRecFields(rec, rhsNode, state, depth);
+    propagateDangerousBlobUrlThroughStringExpr(rec, rhsNode, state, depth);
+    if (isStringProducingExpr(rhsNode, state, 0)) rec.flags.add(OBJ_FLAG.DYNAMIC_STRING);
+    if (rootState && rootState.foldOverflow) rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    return rec;
+  });
 }
 
 // ============================================================================
@@ -8562,7 +8545,8 @@ function isKnownNumericPropertyNode(propNode, state) {
 
 function hasNonExactPropertyFlag(propNode, state) {
   if (!propNode || !state) return false;
-  if (collectObjectFlags(propNode, state).has(OBJ_FLAG.NON_EXACT_STRING)) return true;
+  const flags = collectObjectFlags(propNode, state);
+  if (flags.has(OBJ_FLAG.NON_EXACT_STRING) || flags.has(OBJ_FLAG.FOLD_OVERFLOW)) return true;
   if (propNode.type === 'BinaryExpression' && propNode.operator === '+') {
     return hasNonExactPropertyFlag(propNode.left, state) || hasNonExactPropertyFlag(propNode.right, state);
   }
@@ -10449,6 +10433,20 @@ function runBundleFixedPoint({
       b.widenUnconvergedScopes();
       const expRec = bundleCtx.moduleExportRecs.get(modKey);
       if (expRec) expRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    }
+    // Propagate widened export FOLD_OVERFLOW flags into consumer module bindings (`const k = require(...)`).
+    for (const scc of sccs) {
+      for (const modKey of scc) {
+        const b = builders.get(modKey);
+        const passState = createModulePassState(modKey, bundleCtx);
+        b.collectPass(b.ast, b.programScope, passState, [], []);
+        if (bundleCtx.astNodeBudget.exceeded) return { budgetExceeded: true, unconverged: true };
+      }
+    }
+    if (outerBuilder) {
+      const outerPassState = createModulePassState('__outer_script__', bundleCtx);
+      outerBuilder.collectPass(outerBuilder.ast, outerBuilder.programScope, outerPassState, [], []);
+      if (bundleCtx.astNodeBudget.exceeded) return { budgetExceeded: true, unconverged: true };
     }
   }
   return { budgetExceeded: false, unconverged: bundleUnconverged };
