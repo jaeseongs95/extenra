@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic Remote Web Bundle Builder & Acorn AST Security Verifier (v5.0.1 — AddonManifest.v3 only).
+ * Deterministic Remote Web Bundle Builder & Acorn AST Security Verifier (v6.0.0 — AddonManifest.v4 only).
  *
  * Uses ONLY Node built-ins + existing `acorn` + `scripts/build-runtime.js` (ZERO new npm deps):
  * 1. Bundles the shared renderer kernel (`buildRendererKernelBundleSource()`) alongside
@@ -9,13 +9,13 @@
  *    `ANTIGRAVITY_REMOTE_WEB_PROFILE`.
  * 2. In `--no-addons` mode (CI / deterministic verification), emits a 0-addon host-only
  *    bundle with zero machine paths and zero personal data.
- * 3. In local packing mode, collects verified `AddonManifest.v3` renderer addons via
+ * 3. In local packing mode, collects verified `AddonManifest.v4` modular renderer addons via
  *    `collectRemoteWebAddons` (auto-including `antigravity-desktop` renderer addons,
- *    fail-closed skipping `mainHook`, verifying single-read SHA-256 & trust policy) and
- *    embeds each verified renderer script as a static `'use strict'` closure (ZERO `eval`
- *    or `new Function`).
- * 4. Runs unified sound Acorn AST sink analysis (`packages/sdk/src/js-sink-analyzer.js`)
- *    on every packed third-party addon renderer script and full AST + public hygiene verification
+ *    fail-closed skipping `mainHook`, verifying single-snapshot SHA-256 & trust policy) and
+ *    embeds each verified `rendererBundle` as a lexically isolated anonymous IIFE argument
+ *    (ZERO `eval` or `new Function`).
+ * 4. Runs unified sound Acorn AST cross-module sink analysis (`analyzeModuleGraph`)
+ *    on every packed third-party addon bundle and full AST + public hygiene verification
  *    across generated bundles.
  * 5. `--check` builds twice into clean `os.tmpdir()` directories to prove byte-exact
  *    reproducibility, runs full AST & hygiene verification, and compares against `dist/remote/`
@@ -29,7 +29,7 @@ const crypto = require('node:crypto');
 const acorn = require('acorn');
 
 const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
-const { analyzeEstreeProgram } = require('../packages/sdk/src/js-sink-analyzer');
+const { analyzeEstreeProgram, analyzeModuleGraph } = require('../packages/sdk/src/js-sink-analyzer');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -42,13 +42,22 @@ const {
 } = require('../src/profiles/antigravity-remote-web');
 const { validateAddonManifest } = require('../src/core/manifest-validator');
 const { CAPABILITIES, TRUST_LEVELS, SHADOW_MODES, BUILD_MODES } = require('../src/core/domain-enums');
-const { loadTrustPolicyFile } = require('../src/runtime/main/trust-verifier');
+const { loadTrustPolicyFile, readVerifiedRendererBundle } = require('../src/runtime/main/trust-verifier');
+const { snapshotRendererBundleInMemory } = require('../src/runtime/shared/renderer-bundle-snapshot');
+const {
+  GM_SHADOW_PARAMS,
+  REMOTE_WRAPPER_PARAMS,
+  EMITTER_SURFACES,
+  MAX_JSON_MODULE_DEPTH,
+  assertJsonDepthBounded,
+  emitRegisterModulesFunctionSource,
+} = require('../src/runtime/shared/plugin-module-emitter');
 const { collectRemoteWebAddons } = require('../src/adapters/remote-web/addon-collector');
 const {
   EXTENSION_CONTENT_SCRIPT_FILENAME,
   buildMv3ExtensionManifest,
 } = require('../src/adapters/remote-web/extension-manifest');
-const { serializeSafeInlineJson } = require('../src/runtime/shared/safe-json');
+const { parseSafeJson, serializeSafeInlineJson } = require('../src/runtime/shared/safe-json');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_DIST_REMOTE_DIR = path.join(REPO_ROOT, 'dist', 'remote');
@@ -284,49 +293,34 @@ function readPackageVersion(pkgPath = path.join(REPO_ROOT, 'package.json')) {
   return pkg.version.trim();
 }
 
-const GM_SHADOW_PARAMS = [
-  'GM',
-  'GM_xmlhttpRequest',
-  'GM_getValue',
-  'GM_setValue',
-  'GM_deleteValue',
-  'GM_listValues',
-  'GM_addStyle',
-  'GM_info',
-  'GM_openInTab',
-  'GM_registerMenuCommand',
-  'GM_notification',
-  'GM_download',
-  'GM_cookie',
-  'unsafeWindow',
-];
-
 function serializePackedAddonLiteral(addon) {
   const pluginId = addon && addon.pluginMeta && addon.pluginMeta.pluginId ? addon.pluginMeta.pluginId : 'addon';
-  const source = toLf((addon && addon.rendererSource) || '');
-  const addonAst = verifyAddonRendererAst(source, pluginId);
-  if (!addonAst.ok) {
-    throw new Error(`PACKED_ADDON_AST_VIOLATIONS:${pluginId}:${JSON.stringify(addonAst.violations)}`);
+  const snapshot = addon && addon.bundleSnapshot ? addon.bundleSnapshot : null;
+  if (!snapshot || !snapshot.files || !snapshot.entryKey) {
+    throw new Error(`ERR_PACKED_ADDON_BUNDLE_INVALID:${pluginId}:missing-snapshot`);
   }
+  const graphRes = analyzeModuleGraph(snapshot.files, snapshot.entryKey, {
+    wrapperParams: REMOTE_WRAPPER_PARAMS,
+    acorn,
+  });
+  if (!graphRes.ok) {
+    throw new Error(`PACKED_ADDON_AST_VIOLATIONS:${pluginId}:${JSON.stringify(graphRes.violations)}`);
+  }
+  const registerModulesSrc = emitRegisterModulesFunctionSource(snapshot, {
+    surface: EMITTER_SURFACES.REMOTE,
+  });
   const metaJson = serializeSafeInlineJson(addon.pluginMeta);
   const settingsSpecJson = serializeSafeInlineJson(addon.settingsSpec || null);
   const initSnapJson = serializeSafeInlineJson(addon.initialSettingsSnapshot || null);
-  const shaJson = serializeSafeInlineJson(addon.rendererSha256 || null);
-  // Shadow GM_* / unsafeWindow / __addonHostRemoteRuntime bindings inside every packed addon closure.
-  const shadowParams = [...GM_SHADOW_PARAMS, '__addonHostRemoteRuntime'].join(', ');
-  const shadowArgs = new Array(GM_SHADOW_PARAMS.length + 1).fill('undefined').join(', ');
+  const shaJson = serializeSafeInlineJson(addon.rendererBundleSha256 || snapshot.bundleSha256 || null);
+  const entryKeyJson = serializeSafeInlineJson(addon.entryKey || snapshot.entryKey);
   return `{
     pluginMeta: ${metaJson},
     settingsSpec: ${settingsSpecJson},
     initialSettingsSnapshot: ${initSnapJson},
-    rendererSha256: ${shaJson},
-    run: function(addonHost) {
-      'use strict';
-      return (function(addonHost, ${shadowParams}) {
-        'use strict';
-${source}
-      })(addonHost, ${shadowArgs});
-    }
+    rendererBundleSha256: ${shaJson},
+    entryKey: ${entryKeyJson},
+    registerModules: ${registerModulesSrc}
   }`;
 }
 
@@ -371,7 +365,7 @@ function buildRemoteRuntimeBundleSource({
 
   return `'use strict';
 // Auto-generated Remote Web Addon Host Runtime Bundle (zero external dependencies, zero HTML sinks).
-(function(root) {
+(function(root, __packedAddons) {
   // Capture GM_* APIs into private closure bindings before any addon executes,
   // then mask them on globalThis/window to prevent ambient token access.
   const __capturedGm = (function captureAndMaskGm(g) {
@@ -452,9 +446,6 @@ ${moduleEntries.join(',\n')}
   }
 
   const REMOTE_WEB_PROFILE = _ObjectFreeze(${serializeSafeInlineJson(browserProfile)});
-  const PACKED_ADDONS = _ObjectFreeze([
-${addonLiterals.join(',\n')}
-  ]);
 
   const promiseSafeMod = __remoteReq('../../runtime/renderer/promise-safe.js');
   const bootstrapMod = __remoteReq('./remote-bootstrap.js');
@@ -470,7 +461,7 @@ ${addonLiterals.join(',\n')}
     const opts = overrides && typeof overrides === 'object' ? overrides : {};
     return bootstrapMod.bootRemoteWebHost({
       profile: opts.profile || REMOTE_WEB_PROFILE,
-      packedAddons: _ArrayIsArray(opts.packedAddons) ? opts.packedAddons : PACKED_ADDONS,
+      packedAddons: _ArrayIsArray(opts.packedAddons) ? opts.packedAddons : __packedAddons,
       doc: opts.doc,
       win: opts.win,
       kernel: opts.kernel,
@@ -504,7 +495,7 @@ ${addonLiterals.join(',\n')}
       function () {
         return bootstrapMod.bootRemoteWebHost({
           profile: REMOTE_WEB_PROFILE,
-          packedAddons: PACKED_ADDONS,
+          packedAddons: __packedAddons,
           doc: root && root.document ? root.document : undefined,
           win: root,
           docGenId: 1,
@@ -548,7 +539,7 @@ ${addonLiterals.join(',\n')}
 
   const exported = _ObjectFreeze({
     REMOTE_WEB_PROFILE,
-    PACKED_ADDONS,
+    PACKED_ADDONS: __packedAddons,
     bootRemoteWebHost,
     registerAddon,
     getRegisteredAddons,
@@ -575,7 +566,12 @@ ${addonLiterals.join(',\n')}
     facadeDesc.enumerable = false;
     _ObjectDefineProperty(root, '__addonHostRemoteRuntime', facadeDesc);
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+})(
+  typeof globalThis !== 'undefined' ? globalThis : this,
+  Object.freeze([
+${addonLiterals.join(',\n')}
+  ])
+);
 `;
 }
 
@@ -767,8 +763,8 @@ function buildModularAddonUserscriptMetaHeader({
   const userscriptFileName = `${pluginId}.user.js`;
   const metaFileName = `${pluginId}.meta.js`;
 
-  const manifestSchemaVer = manifest.schemaVersion === 3 ? 3 : null;
-  if (manifestSchemaVer !== 3) {
+  const manifestSchemaVer = manifest.schemaVersion === 4 ? 4 : null;
+  if (manifestSchemaVer !== 4) {
     throw new Error(`ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION:${String(manifest.schemaVersion)}`);
   }
   const lines = [
@@ -792,56 +788,55 @@ function buildModularAddonUserscriptMetaHeader({
   return lines.join('\n');
 }
 
-function readContainedAddonRendererScript(absManifest, pluginDir, manifest) {
-  const relRenderer = manifest.entry && typeof manifest.entry.rendererScript === 'string' ? manifest.entry.rendererScript : '';
-  if (!relRenderer) throw new Error(`ERR_RENDERER_SCRIPT_REQUIRED:${manifest.pluginId}`);
+function readVerifiedModularAddonBundle(absManifest, pluginDir, manifest, trustPolicyPath, allowUnpinnedTrusted) {
+  const bundleSpec = manifest.entry && manifest.entry.rendererBundle;
+  if (!bundleSpec || typeof bundleSpec !== 'object') {
+    throw new Error(`ERR_MISSING_RENDERER_ENTRY:${manifest.pluginId}`);
+  }
   const resolvedPluginDir = pluginDir
     ? assertSafeLocalFilePath(pluginDir, 'ERR_UNSAFE_PLUGIN_DIR')
     : path.dirname(absManifest);
-  const absRenderer = path.resolve(resolvedPluginDir, relRenderer);
-  const relCheck = path.relative(resolvedPluginDir, absRenderer);
-  if (relCheck.startsWith('..') || path.isAbsolute(relCheck) || hasUnsafeAncestorDirectory(absRenderer)) {
-    throw new Error(`ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR:${relRenderer}`);
-  }
-  const realRelCheck = path.relative(fs.realpathSync(resolvedPluginDir), fs.realpathSync(absRenderer));
-  if (realRelCheck.startsWith('..') || path.isAbsolute(realRelCheck)) {
-    throw new Error(`ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR:${relRenderer}`);
-  }
-  const rendererRead = readFileBoundedNoFollowSync(absRenderer, { maxBytes: 8 * 1024 * 1024, encoding: null });
-  if (!rendererRead.ok || !rendererRead.buffer) {
-    throw new Error(`ERR_RENDERER_SCRIPT_UNSAFE:${rendererRead.kind || relRenderer}`);
-  }
-  return {
-    rendererSha256: sha256Hex(rendererRead.buffer),
-    rendererSource: toLf(rendererRead.buffer.toString('utf8')),
-  };
-}
+  const declaredTrust = manifest.trustLevel === TRUST_LEVEL.TRUSTED ? TRUST_LEVEL.TRUSTED : TRUST_LEVEL.RESTRICTED;
+  const hasPolicyPath = typeof trustPolicyPath === 'string' && trustPolicyPath.trim().length > 0;
 
-function verifyModularPinnedTrustSha(trustPolicyPath, pluginId, rendererSha256) {
-  const loaded = loadTrustPolicyFile(trustPolicyPath.trim());
-  if (!loaded || !loaded.ok || !loaded.policy) {
-    throw new Error(`ERR_ADDON_TRUST_NOT_APPROVED:${pluginId}:${loaded?.reason || 'POLICY_INVALID'}`);
-  }
-  const pin = (loaded.policy.approved || {})[pluginId];
-  const expectedSha = typeof pin?.rendererSha256 === 'string' ? pin.rendererSha256.toLowerCase() : null;
-  if (!expectedSha || expectedSha !== rendererSha256.toLowerCase()) {
-    throw new Error(`ERR_ADDON_TRUST_NOT_APPROVED:${pluginId}:SHA_MISMATCH_OR_UNPINNED`);
-  }
-}
-
-function resolveModularAddonTrust(effectiveTrustLevel, pluginId, rendererSha256, trustPolicyPath, allowUnpinnedTrusted) {
-  let trustPinned = false;
-  if (effectiveTrustLevel === TRUST_LEVEL.TRUSTED) {
-    if (typeof trustPolicyPath === 'string' && trustPolicyPath.trim()) {
-      verifyModularPinnedTrustSha(trustPolicyPath, pluginId, rendererSha256);
-      trustPinned = true;
-    } else if (allowUnpinnedTrusted === true) {
-      trustPinned = true;
+  if (declaredTrust === TRUST_LEVEL.TRUSTED && hasPolicyPath) {
+    const loaded = loadTrustPolicyFile(trustPolicyPath.trim());
+    if (!loaded || !loaded.ok || !loaded.policy) {
+      throw new Error(`ERR_ADDON_TRUST_NOT_APPROVED:${manifest.pluginId}:${loaded?.reason || 'POLICY_INVALID'}`);
     }
+    const verified = readVerifiedRendererBundle(resolvedPluginDir, manifest, loaded.policy, {
+      strictTrustPolicy: true,
+      mainHookScript: manifest.entry?.mainHookScript || null,
+    });
+    if (!verified.ok || !verified.snapshot) {
+      throw new Error(`ERR_ADDON_TRUST_NOT_APPROVED:${manifest.pluginId}:${verified.reason || 'SHA_MISMATCH_OR_UNPINNED'}`);
+    }
+    return {
+      snapshot: verified.snapshot,
+      rendererBundleSha256: verified.bundleSha256,
+      trustPinned: true,
+      finalTrustLevel: TRUST_LEVEL.TRUSTED,
+    };
   }
-  const finalTrustLevel =
-    effectiveTrustLevel === TRUST_LEVEL.TRUSTED && trustPinned ? TRUST_LEVEL.TRUSTED : TRUST_LEVEL.RESTRICTED;
-  return { trustPinned, finalTrustLevel };
+
+  const snapshot = snapshotRendererBundleInMemory(resolvedPluginDir, bundleSpec, {
+    mainHookScript: manifest.entry?.mainHookScript || null,
+  });
+  const declaredIntegritySha =
+    manifest.integrity && typeof manifest.integrity.rendererBundleSha256 === 'string'
+      ? manifest.integrity.rendererBundleSha256.trim().toLowerCase()
+      : null;
+  if (declaredIntegritySha && declaredIntegritySha !== snapshot.bundleSha256.toLowerCase()) {
+    throw new Error(`ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH:${manifest.pluginId}`);
+  }
+  const trustPinned = declaredTrust === TRUST_LEVEL.TRUSTED && allowUnpinnedTrusted === true;
+  const finalTrustLevel = trustPinned ? TRUST_LEVEL.TRUSTED : TRUST_LEVEL.RESTRICTED;
+  return {
+    snapshot,
+    rendererBundleSha256: snapshot.bundleSha256,
+    trustPinned,
+    finalTrustLevel,
+  };
 }
 
 function sanitizeModularNetAndDomPerms(rawPerms, finalTrustLevel, out) {
@@ -874,9 +869,9 @@ function sanitizeModularRemotePermissions(rawPerms, finalTrustLevel) {
 function buildModularAddonMetaAndSpec(manifest, validation, finalTrustLevel, skippedCapabilities, remotePermissions) {
   const isTrusted = finalTrustLevel === TRUST_LEVEL.TRUSTED;
   const pluginMeta = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
-    sourceSchemaVersion: 3,
+    sourceSchemaVersion: 4,
     pluginId: manifest.pluginId,
     displayName: manifest.displayName || manifest.pluginId,
     version: manifest.version || '1.0.0',
@@ -927,7 +922,7 @@ function writeModularUserscriptArtifacts(targetDir, outputFiles, manifestMeta) {
 
 function buildModularAddonBodySource(pluginId, addonLiteral) {
   return `'use strict';
-(function() {
+(function(__desc) {
   const rt = typeof globalThis !== 'undefined' ? globalThis.__addonHostRemoteRuntime : null;
   if (!rt || typeof rt.registerAddon !== 'function' || typeof rt.bootRemoteWebHost !== 'function') {
     if (typeof console !== 'undefined' && typeof console.warn === 'function') {
@@ -935,7 +930,7 @@ function buildModularAddonBodySource(pluginId, addonLiteral) {
     }
     return;
   }
-  rt.registerAddon(${addonLiteral});
+  rt.registerAddon(__desc);
   Promise.resolve(rt.bootRemoteWebHost())
     .then(function(res) {
       if (res && res.ok === false && typeof console !== 'undefined' && typeof console.warn === 'function') {
@@ -947,7 +942,7 @@ function buildModularAddonBodySource(pluginId, addonLiteral) {
         console.warn('[addon-host-remote] boot failed (${pluginId}):', err && err.message ? err.message : String(err));
       }
     });
-})();
+})(${addonLiteral});
 `;
 }
 
@@ -1001,20 +996,19 @@ function buildAddonUserscript({
   namespace = 'https://github.com/jaeseongs95/extenra',
 } = {}) {
   const { absManifest, validation, manifest, caps } = loadValidatedModularManifest(manifestPath, targetDir, profile);
-  const { rendererSha256, rendererSource } = readContainedAddonRendererScript(absManifest, pluginDir, manifest);
+  const { snapshot, rendererBundleSha256, trustPinned, finalTrustLevel } = readVerifiedModularAddonBundle(
+    absManifest,
+    pluginDir,
+    manifest,
+    trustPolicyPath,
+    allowUnpinnedTrusted
+  );
   const safeHostLibUrl = normalizeHostLibUrl(hostLibUrl, profile, { hostLibSha256, hostLibFile });
   const safeBaseUrl = normalizeUpdateBaseUrl(updateBaseUrl);
   const safeConnects = normalizeConnectHosts(connectHosts);
   const skippedCapabilities = Array.isArray(validation.skippedCapabilities)
     ? validation.skippedCapabilities.slice()
     : caps.filter((c) => c !== CAPABILITIES.RENDERER);
-  const { trustPinned, finalTrustLevel } = resolveModularAddonTrust(
-    validation.trustLevel || manifest.trustLevel || TRUST_LEVEL.RESTRICTED,
-    manifest.pluginId,
-    rendererSha256,
-    trustPolicyPath,
-    allowUnpinnedTrusted
-  );
   const remotePermissions = sanitizeModularRemotePermissions(manifest.permissions, finalTrustLevel);
   const { pluginMeta, settingsSpec } = buildModularAddonMetaAndSpec(
     manifest,
@@ -1036,8 +1030,9 @@ function buildAddonUserscript({
     pluginMeta,
     settingsSpec,
     initialSettingsSnapshot: null,
-    rendererSha256,
-    rendererSource,
+    rendererBundleSha256,
+    entryKey: snapshot.entryKey,
+    bundleSnapshot: snapshot,
   });
   const userscriptSource = `${metaSource}${buildModularAddonBodySource(manifest.pluginId, addonLiteral)}`;
   const astCheck = verifyRemoteBundleAst(userscriptSource);
@@ -1052,7 +1047,7 @@ function buildAddonUserscript({
       profileId: profile.id,
       pluginId: manifest.pluginId,
       version: manifest.version,
-      rendererSha256,
+      rendererBundleSha256,
       trustPinned,
       hasSettingsBridge: pluginMeta.hasSettingsBridge,
       hostLibUrl: safeHostLibUrl,
@@ -1095,7 +1090,7 @@ function buildUserscriptMetaHeader({
     `// @name         ${safeProfileName} Addon Host`,
     `// @namespace    ${safeNamespace}`,
     `// @version      ${safeVersion}`,
-    `// @description  Unified AddonManifest.v3 renderer addon host for ${safeProfileName}`,
+    `// @description  Unified AddonManifest.v4 renderer addon host for ${safeProfileName}`,
     ...matchLines,
     '// @run-at       document-idle',
     '// @inject-into  content',
@@ -1252,29 +1247,213 @@ function getWorkerConstructorName(node, constStrings = null) {
   return null;
 }
 
-function inspectPackedAddonObjectNode(objNode, violations) {
-  if (!objNode || objNode.type !== 'ObjectExpression') return;
+const ALLOWED_DESCRIPTOR_KEYS = new Set([
+  'pluginMeta',
+  'settingsSpec',
+  'initialSettingsSnapshot',
+  'rendererBundleSha256',
+  'entryKey',
+  'registerModules',
+]);
+
+function readStaticPropKey(prop) {
+  if (!prop || prop.type !== 'Property' || prop.computed || !prop.key) return null;
+  if (prop.key.type === 'Identifier') return prop.key.name;
+  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') return prop.key.value;
+  return null;
+}
+
+function isPureStaticJsonLiteralAst(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > MAX_JSON_MODULE_DEPTH) return false;
+  if (node.type === 'Literal') return !node.regex;
+  if (node.type === 'UnaryExpression') {
+    return node.operator === '-' && node.argument && node.argument.type === 'Literal' && typeof node.argument.value === 'number';
+  }
+  if (node.type === 'ArrayExpression') {
+    if (!Array.isArray(node.elements)) return false;
+    for (let i = 0; i < node.elements.length; i += 1) {
+      const el = node.elements[i];
+      if (!el || el.type === 'SpreadElement' || !isPureStaticJsonLiteralAst(el, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (node.type === 'ObjectExpression') {
+    if (!Array.isArray(node.properties)) return false;
+    const seen = new Set();
+    for (let i = 0; i < node.properties.length; i += 1) {
+      const prop = node.properties[i];
+      if (!prop || prop.type !== 'Property' || prop.kind !== 'init' || prop.computed) return false;
+      const keyName = readStaticPropKey(prop);
+      if (keyName === null || seen.has(keyName)) return false;
+      seen.add(keyName);
+      if (!isPureStaticJsonLiteralAst(prop.value, depth + 1)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isStrictUseStrictDirective(stmt) {
+  return Boolean(
+    stmt &&
+      stmt.type === 'ExpressionStatement' &&
+      stmt.expression &&
+      stmt.expression.type === 'Literal' &&
+      stmt.expression.value === 'use strict'
+  );
+}
+
+function matchesRemoteWrapperParams(fnNode) {
+  if (!fnNode || fnNode.type !== 'FunctionExpression' || fnNode.async || fnNode.generator) return false;
+  if (!Array.isArray(fnNode.params) || fnNode.params.length !== REMOTE_WRAPPER_PARAMS.length) return false;
+  for (let i = 0; i < REMOTE_WRAPPER_PARAMS.length; i += 1) {
+    const p = fnNode.params[i];
+    if (!p || p.type !== 'Identifier' || p.name !== REMOTE_WRAPPER_PARAMS[i]) return false;
+  }
+  return true;
+}
+
+function parseRegisterModulesAst(regFn, violations) {
+  if (!regFn || regFn.type !== 'FunctionExpression' || regFn.async || regFn.generator) {
+    violations.push('FORBIDDEN_REGISTER_MODULES_STATEMENT:invalid-fn');
+    return null;
+  }
+  const params = Array.isArray(regFn.params) ? regFn.params : [];
+  if (
+    params.length !== 2 ||
+    params[0]?.type !== 'Identifier' ||
+    params[1]?.type !== 'Identifier' ||
+    params[0].name === params[1].name
+  ) {
+    violations.push('FORBIDDEN_REGISTER_MODULES_STATEMENT:invalid-params');
+    return null;
+  }
+  const [p0Name, p1Name] = [params[0].name, params[1].name];
+  const bodyStmts = regFn.body && regFn.body.type === 'BlockStatement' ? regFn.body.body : null;
+  if (!Array.isArray(bodyStmts)) {
+    violations.push('FORBIDDEN_REGISTER_MODULES_STATEMENT:missing-block');
+    return null;
+  }
+
+  const preParsedJsAsts = new Map();
+  const jsonFilesMap = new Map();
+  const seenKeys = new Set();
+
+  for (let i = 0; i < bodyStmts.length; i += 1) {
+    const stmt = bodyStmts[i];
+    if (isStrictUseStrictDirective(stmt)) continue;
+    if (stmt.type !== 'ExpressionStatement' || stmt.expression?.type !== 'CallExpression') {
+      violations.push('FORBIDDEN_REGISTER_MODULES_STATEMENT:non-call-stmt');
+      return null;
+    }
+    const call = stmt.expression;
+    const args = Array.isArray(call.arguments) ? call.arguments : [];
+    if (
+      call.callee?.type !== 'Identifier' ||
+      args.length !== 2 ||
+      args.some((a) => !a || a.type === 'SpreadElement') ||
+      args[0].type !== 'Literal' ||
+      typeof args[0].value !== 'string'
+    ) {
+      violations.push('FORBIDDEN_REGISTER_MODULES_STATEMENT:invalid-call-shape');
+      return null;
+    }
+    const modKey = args[0].value;
+    if (seenKeys.has(modKey)) {
+      violations.push(`ERR_BUNDLE_DUPLICATE_MODULE:${modKey}`);
+      return null;
+    }
+    seenKeys.add(modKey);
+
+    if (call.callee.name === p0Name) {
+      if (!matchesRemoteWrapperParams(args[1])) {
+        violations.push(`FORBIDDEN_REGISTER_MODULES_STATEMENT:invalid-module-wrapper:${modKey}`);
+        return null;
+      }
+      preParsedJsAsts.set(modKey, args[1]);
+    } else if (call.callee.name === p1Name) {
+      if (args[1].type !== 'Literal' || typeof args[1].value !== 'string') {
+        violations.push(`FORBIDDEN_REGISTER_MODULES_STATEMENT:invalid-json-literal:${modKey}`);
+        return null;
+      }
+      try {
+        const parsedJson = parseSafeJson(args[1].value);
+        assertJsonDepthBounded(parsedJson, MAX_JSON_MODULE_DEPTH);
+      } catch (jsonErr) {
+        violations.push(`FORBIDDEN_REGISTER_MODULES_STATEMENT:invalid-json:${modKey}:${jsonErr && jsonErr.message ? jsonErr.message : String(jsonErr)}`);
+        return null;
+      }
+      jsonFilesMap.set(modKey, args[1].value);
+    } else {
+      violations.push(`FORBIDDEN_REGISTER_MODULES_STATEMENT:unknown-callee:${call.callee.name}`);
+      return null;
+    }
+  }
+  return { preParsedJsAsts, jsonFilesMap };
+}
+
+function inspectPackedAddonObjectNode(objNode, ctx) {
+  if (!objNode || objNode.type !== 'ObjectExpression') {
+    ctx.violations.push('FORBIDDEN_UNRESOLVED_ADDON_DESCRIPTOR');
+    return null;
+  }
+  if (ctx.inspectedDescriptors.has(objNode)) return null;
+  ctx.inspectedDescriptors.add(objNode);
+
+  const seenKeys = new Set();
+  let entryKey = null;
+  let regFn = null;
+  let structuralFailed = false;
+
   for (let i = 0; i < objNode.properties.length; i += 1) {
     const prop = objNode.properties[i];
-    if (!prop || prop.type !== 'Property') continue;
-    let keyName = null;
-    if (!prop.computed && prop.key && prop.key.type === 'Identifier') {
-      keyName = prop.key.name;
-    } else if (prop.key && prop.key.type === 'Literal') {
-      keyName = String(prop.key.value);
+    if (!prop || prop.type !== 'Property' || prop.kind !== 'init' || prop.computed) {
+      ctx.violations.push('FORBIDDEN_DESCRIPTOR_KEY:non-static-property');
+      structuralFailed = true;
+      continue;
     }
-    if (keyName !== 'run') continue;
-    if (prop.value && (prop.value.type === 'FunctionExpression' || prop.value.type === 'ArrowFunctionExpression')) {
-      const bodyNodes =
-        prop.value.body && prop.value.body.type === 'BlockStatement'
-          ? prop.value.body.body
-          : [{ type: 'ExpressionStatement', expression: prop.value.body }];
-      const res = analyzeEstreeProgram({ type: 'Program', body: bodyNodes, sourceType: 'script' });
-      if (!res.ok) {
-        violations.push(...res.violations);
+    const keyName = readStaticPropKey(prop);
+    if (keyName === null || !ALLOWED_DESCRIPTOR_KEYS.has(keyName) || seenKeys.has(keyName)) {
+      ctx.violations.push(`FORBIDDEN_DESCRIPTOR_KEY:${String(keyName)}`);
+      structuralFailed = true;
+      continue;
+    }
+    seenKeys.add(keyName);
+    if (keyName === 'registerModules') {
+      regFn = prop.value;
+    } else {
+      if (!isPureStaticJsonLiteralAst(prop.value)) {
+        ctx.violations.push(`FORBIDDEN_NON_STATIC_DESCRIPTOR_METADATA:${keyName}`);
+        structuralFailed = true;
+      }
+      if (keyName === 'entryKey') {
+        if (prop.value?.type === 'Literal' && typeof prop.value.value === 'string') {
+          entryKey = prop.value.value;
+        } else {
+          ctx.violations.push('FORBIDDEN_NON_STATIC_DESCRIPTOR_METADATA:entryKey');
+          structuralFailed = true;
+        }
       }
     }
   }
+
+  if (!entryKey || !regFn) {
+    ctx.violations.push('FORBIDDEN_REGISTER_MODULES_STATEMENT:missing-entry-or-registerModules');
+    return null;
+  }
+  const parsedMods = parseRegisterModulesAst(regFn, ctx.violations);
+  if (!parsedMods) return null;
+
+  const extracted = {
+    descriptorNode: objNode,
+    registerModulesNode: regFn,
+    entryKey,
+    preParsedJsAsts: parsedMods.preParsedJsAsts,
+    jsonFilesMap: parsedMods.jsonFilesMap,
+  };
+  ctx.extractedDescriptors.push(extracted);
+  if (structuralFailed) return null;
+  return extracted;
 }
 
 const ALLOWED_REMOTE_REQUIRE_RE =
@@ -1298,6 +1477,72 @@ function parseRemoteBundleAst(code) {
   }
 }
 
+function isObjectExpressionWithKey(node, keyName) {
+  if (!node || node.type !== 'ObjectExpression' || !Array.isArray(node.properties)) return false;
+  for (let i = 0; i < node.properties.length; i += 1) {
+    const p = node.properties[i];
+    if (p && p.type === 'Property' && readStaticPropKey(p) === keyName) return true;
+  }
+  return false;
+}
+
+function isHostFacadeRegisterAddonDelegation(callNode, ctx) {
+  if (!ctx.isHostBundle || ctx.inVerifiedSubtreeDepth > 0 || ctx.fnStack.length === 0) return false;
+  const enclosingFn = ctx.fnStack[ctx.fnStack.length - 1];
+  if (
+    enclosingFn.type !== 'FunctionDeclaration' ||
+    enclosingFn.id?.name !== 'registerAddon' ||
+    !Array.isArray(enclosingFn.params) ||
+    enclosingFn.params.length < 1 ||
+    enclosingFn.params[0]?.type !== 'Identifier'
+  ) {
+    return false;
+  }
+  const callee = callNode.callee;
+  if (
+    callee?.type !== 'MemberExpression' ||
+    callee.computed ||
+    callee.object?.type !== 'Identifier' ||
+    callee.object.name !== 'bootstrapMod' ||
+    callee.property?.type !== 'Identifier' ||
+    callee.property.name !== 'registerAddon'
+  ) {
+    return false;
+  }
+  return callNode.arguments[0]?.type === 'Identifier' && callNode.arguments[0].name === enclosingFn.params[0].name;
+}
+
+function resolveStaticDescriptorArg(argNode, ctx) {
+  if (!argNode) return null;
+  if (argNode.type === 'ObjectExpression') return argNode;
+  if (argNode.type === 'Identifier') {
+    for (let i = ctx.lexicalScopeStack.length - 1; i >= 0; i -= 1) {
+      const scope = ctx.lexicalScopeStack[i];
+      if (scope.has(argNode.name)) {
+        const entry = scope.get(argNode.name);
+        return entry && entry.isImmutableObj ? entry.node : null;
+      }
+    }
+  }
+  return null;
+}
+
+function inspectHostIifePackedAddonsArg(callNode, ctx) {
+  if (!ctx.isHostBundle || callNode.callee?.type !== 'FunctionExpression') return;
+  const secondArg = callNode.arguments[1];
+  if (
+    secondArg?.type === 'CallExpression' &&
+    secondArg.callee?.type === 'MemberExpression' &&
+    secondArg.callee.object?.name === 'Object' &&
+    secondArg.callee.property?.name === 'freeze' &&
+    secondArg.arguments[0]?.type === 'ArrayExpression'
+  ) {
+    for (const el of secondArg.arguments[0].elements) {
+      if (el) inspectPackedAddonObjectNode(el, ctx);
+    }
+  }
+}
+
 function inspectRemoteVarDeclarator(node, ctx) {
   if (!node.id || node.id.type !== 'Identifier' || !node.init) return;
   const strVal = evalSimpleConstString(node.init, ctx.constStrings);
@@ -1307,11 +1552,14 @@ function inspectRemoteVarDeclarator(node, ctx) {
     ctx.violations.push(`FORBIDDEN_EVAL_ALIAS:${node.id.name}`);
   }
   if (
+    ctx.isHostBundle &&
     node.id.name === 'PACKED_ADDONS' &&
     node.init.type === 'CallExpression' &&
     node.init.arguments[0]?.type === 'ArrayExpression'
   ) {
-    for (const el of node.init.arguments[0].elements) inspectPackedAddonObjectNode(el, ctx.violations);
+    for (const el of node.init.arguments[0].elements) {
+      if (el) inspectPackedAddonObjectNode(el, ctx);
+    }
   }
 }
 
@@ -1339,10 +1587,11 @@ function inspectRemoteIdentCall(node, ctx) {
     ctx.violations.push(`FORBIDDEN_STRING_TIMER:${fnName}`);
   }
   if (fnName !== 'require') return;
+  if (ctx.deferRequireCheck || ctx.inVerifiedSubtreeDepth > 0) return;
   const arg = node.arguments[0];
   if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'string') {
     ctx.violations.push('FORBIDDEN_DYNAMIC_REQUIRE');
-  } else if (!ALLOWED_REMOTE_REQUIRE_RE.test(arg.value)) {
+  } else if (!ctx.isHostBundle || !ALLOWED_REMOTE_REQUIRE_RE.test(arg.value)) {
     ctx.violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${arg.value}`);
   }
 }
@@ -1410,19 +1659,39 @@ function inspectRemoteCallExpr(node, ctx) {
       ctx.violations.push('FORBIDDEN_INDIRECT_EVAL');
     }
   }
+  inspectHostIifePackedAddonsArg(node, ctx);
   if (node.callee?.type === 'Identifier') inspectRemoteIdentCall(node, ctx);
   if (node.callee?.type !== 'MemberExpression') return;
   const methodName = getStaticMemberName(node.callee, ctx.constStrings);
-  if (methodName === 'registerAddon' && node.arguments[0]) inspectPackedAddonObjectNode(node.arguments[0], ctx.violations);
+  if (methodName === 'registerAddon' && !isHostFacadeRegisterAddonDelegation(node, ctx)) {
+    const resolvedDesc = resolveStaticDescriptorArg(node.arguments[0], ctx);
+    if (!resolvedDesc) {
+      ctx.violations.push('FORBIDDEN_UNRESOLVED_ADDON_DESCRIPTOR');
+    } else {
+      inspectPackedAddonObjectNode(resolvedDesc, ctx);
+    }
+  }
   if (methodName === 'constructor') ctx.violations.push('FORBIDDEN_CONSTRUCTOR_CALL');
   if (!methodName) return;
   inspectRemoteReflectOrGlobalMemberCall(methodName, node.callee.object, node.arguments, ctx);
   inspectRemoteDomAttrOrTagCall(methodName, node.arguments, ctx);
 }
 
+function isHostBootstrapSanitizerObject(ctx) {
+  if (!ctx.isHostBundle || ctx.fnStack.length === 0) return false;
+  const topFn = ctx.fnStack[ctx.fnStack.length - 1];
+  return topFn.type === 'FunctionDeclaration' && topFn.id?.name === 'sanitizeExternalAddonDescriptor';
+}
+
 function inspectRemoteAstNode(node, parent, ctx) {
   if (node.type === 'VariableDeclarator') inspectRemoteVarDeclarator(node, ctx);
-  else if (node.type === 'ImportExpression') ctx.violations.push('FORBIDDEN_DYNAMIC_IMPORT');
+  else if (
+    node.type === 'ObjectExpression' &&
+    isObjectExpressionWithKey(node, 'registerModules') &&
+    !isHostBootstrapSanitizerObject(ctx)
+  ) {
+    inspectPackedAddonObjectNode(node, ctx);
+  } else if (node.type === 'ImportExpression') ctx.violations.push('FORBIDDEN_DYNAMIC_IMPORT');
   else if (node.type === 'ImportDeclaration') ctx.violations.push('FORBIDDEN_STATIC_IMPORT');
   else if (node.type === 'WithStatement') ctx.violations.push('FORBIDDEN_WITH_STATEMENT');
   else if (node.type === 'NewExpression') inspectRemoteNewExpr(node, ctx);
@@ -1438,8 +1707,55 @@ function inspectRemoteAstNode(node, parent, ctx) {
   }
 }
 
+function recordScopeConstBindings(blockStmts, scopeMap) {
+  for (let i = 0; i < blockStmts.length; i += 1) {
+    const s = blockStmts[i];
+    if (s && s.type === 'VariableDeclaration') {
+      for (const d of s.declarations || []) {
+        if (d?.id?.type === 'Identifier') {
+          scopeMap.set(d.id.name, {
+            isImmutableObj: s.kind === 'const' && d.init?.type === 'ObjectExpression',
+            node: d.init || null,
+          });
+        }
+      }
+    }
+  }
+}
+
 function walkRemoteBundleAst(node, parent, ctx) {
   if (!node || typeof node !== 'object') return;
+  const isVerifiedSubtree = ctx.verifiedBundleSubtrees.has(node);
+  if (isVerifiedSubtree) ctx.inVerifiedSubtreeDepth += 1;
+
+  const isFn = node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
+  if (isFn) ctx.fnStack.push(node);
+
+  let pushedScope = false;
+  if (node.type === 'Program' || node.type === 'BlockStatement') {
+    const scopeMap = new Map();
+    if (Array.isArray(node.body)) recordScopeConstBindings(node.body, scopeMap);
+    ctx.lexicalScopeStack.push(scopeMap);
+    pushedScope = true;
+  } else if (
+    node.type === 'CallExpression' &&
+    (node.callee?.type === 'FunctionExpression' || node.callee?.type === 'ArrowFunctionExpression')
+  ) {
+    const iifeScope = new Map();
+    const params = Array.isArray(node.callee.params) ? node.callee.params : [];
+    const args = Array.isArray(node.arguments) ? node.arguments : [];
+    for (let i = 0; i < params.length; i += 1) {
+      if (params[i]?.type === 'Identifier' && args[i]) {
+        iifeScope.set(params[i].name, {
+          isImmutableObj: args[i].type === 'ObjectExpression',
+          node: args[i],
+        });
+      }
+    }
+    ctx.lexicalScopeStack.push(iifeScope);
+    pushedScope = true;
+  }
+
   inspectRemoteAstNode(node, parent, ctx);
   const keys = Object.keys(node);
   for (let i = 0; i < keys.length; i += 1) {
@@ -1450,11 +1766,415 @@ function walkRemoteBundleAst(node, parent, ctx) {
       walkRemoteBundleAst(val, node, ctx);
     }
   }
+
+  if (pushedScope) ctx.lexicalScopeStack.pop();
+  if (isFn) ctx.fnStack.pop();
+  if (isVerifiedSubtree) ctx.inVerifiedSubtreeDepth -= 1;
+}
+
+function isConsoleWarnGuardCondition(testNode) {
+  if (!testNode || testNode.type !== 'LogicalExpression' || testNode.operator !== '&&') return false;
+  const isTypeofConsole = (n) =>
+    n?.type === 'BinaryExpression' &&
+    n.operator === '!==' &&
+    n.left?.type === 'UnaryExpression' &&
+    n.left.operator === 'typeof' &&
+    n.left.argument?.type === 'Identifier' &&
+    n.left.argument.name === 'console' &&
+    n.right?.type === 'Literal' &&
+    n.right.value === 'undefined';
+  const isTypeofWarn = (n) =>
+    n?.type === 'BinaryExpression' &&
+    n.operator === '===' &&
+    n.left?.type === 'UnaryExpression' &&
+    n.left.operator === 'typeof' &&
+    n.left.argument?.type === 'MemberExpression' &&
+    !n.left.argument.computed &&
+    n.left.argument.object?.name === 'console' &&
+    n.left.argument.property?.name === 'warn' &&
+    n.right?.type === 'Literal' &&
+    n.right.value === 'function';
+  return isTypeofConsole(testNode.left) && isTypeofWarn(testNode.right);
+}
+
+function isAllowedBootWarnArg(argNode, paramName) {
+  if (!argNode) return false;
+  if (argNode.type === 'Literal' && typeof argNode.value === 'string') return true;
+  if (
+    argNode.type === 'LogicalExpression' &&
+    argNode.operator === '||' &&
+    argNode.left?.type === 'MemberExpression' &&
+    !argNode.left.computed &&
+    argNode.left.object?.name === paramName &&
+    (argNode.left.property?.name === 'reason' || argNode.left.property?.name === 'error') &&
+    argNode.right?.type === 'Literal' &&
+    typeof argNode.right.value === 'string'
+  ) {
+    return true;
+  }
+  if (
+    argNode.type === 'ConditionalExpression' &&
+    argNode.test?.type === 'LogicalExpression' &&
+    argNode.test.operator === '&&' &&
+    argNode.test.left?.name === paramName &&
+    argNode.test.right?.type === 'MemberExpression' &&
+    argNode.test.right.object?.name === paramName &&
+    argNode.test.right.property?.name === 'message' &&
+    argNode.consequent?.type === 'MemberExpression' &&
+    argNode.consequent.object?.name === paramName &&
+    argNode.consequent.property?.name === 'message' &&
+    argNode.alternate?.type === 'CallExpression' &&
+    argNode.alternate.callee?.name === 'String' &&
+    argNode.alternate.arguments.length === 1 &&
+    argNode.alternate.arguments[0]?.name === paramName
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function flattenLogicalAnd(expr, out = []) {
+  if (!expr) return out;
+  if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
+    flattenLogicalAnd(expr.left, out);
+    flattenLogicalAnd(expr.right, out);
+  } else {
+    out.push(expr);
+  }
+  return out;
+}
+
+function isAllowedConsoleWarnStmt(stmt, paramName = null) {
+  if (!stmt || stmt.type !== 'IfStatement' || stmt.alternate) return false;
+  let condOk = isConsoleWarnGuardCondition(stmt.test);
+  if (!condOk && paramName && stmt.test?.type === 'LogicalExpression' && stmt.test.operator === '&&') {
+    const terms = flattenLogicalAnd(stmt.test);
+    if (terms.length === 4) {
+      const isResOkFalse =
+        terms[0]?.type === 'Identifier' &&
+        terms[0].name === paramName &&
+        terms[1]?.type === 'BinaryExpression' &&
+        terms[1].operator === '===' &&
+        terms[1].left?.type === 'MemberExpression' &&
+        !terms[1].left.computed &&
+        terms[1].left.object?.name === paramName &&
+        terms[1].left.property?.name === 'ok' &&
+        terms[1].right?.type === 'Literal' &&
+        terms[1].right.value === false;
+      const tailAnd = { type: 'LogicalExpression', operator: '&&', left: terms[2], right: terms[3] };
+      condOk = Boolean(isResOkFalse && isConsoleWarnGuardCondition(tailAnd));
+    }
+  }
+  if (!condOk) return false;
+  const body = stmt.consequent?.type === 'BlockStatement' ? stmt.consequent.body : [];
+  if (body.length !== 1 || body[0].type !== 'ExpressionStatement' || body[0].expression?.type !== 'CallExpression') {
+    return false;
+  }
+  const call = body[0].expression;
+  if (
+    call.callee?.type !== 'MemberExpression' ||
+    call.callee.computed ||
+    call.callee.object?.name !== 'console' ||
+    call.callee.property?.name !== 'warn'
+  ) {
+    return false;
+  }
+  return call.arguments.every((a) => isAllowedBootWarnArg(a, paramName));
+}
+
+function isAllowedBootPromiseCallback(fnNode) {
+  if (!fnNode || fnNode.type !== 'FunctionExpression' || fnNode.async || fnNode.generator) return false;
+  if (fnNode.params.length !== 1 || fnNode.params[0]?.type !== 'Identifier') return false;
+  const body = fnNode.body?.type === 'BlockStatement' ? fnNode.body.body : [];
+  return body.length === 1 && isAllowedConsoleWarnStmt(body[0], fnNode.params[0].name);
+}
+
+function isAllowedRtMissingGuard(stmt, rtName) {
+  if (!stmt || stmt.type !== 'IfStatement' || stmt.alternate) return false;
+  const body = stmt.consequent?.type === 'BlockStatement' ? stmt.consequent.body : [];
+  if (body.length === 1 && body[0].type === 'ReturnStatement' && !body[0].argument) {
+    return Boolean(stmt.test && isRtGuardExpr(stmt.test, rtName));
+  }
+  if (
+    body.length === 2 &&
+    isAllowedConsoleWarnStmt(body[0], null) &&
+    body[1].type === 'ReturnStatement' &&
+    !body[1].argument
+  ) {
+    return Boolean(stmt.test && isRtGuardExpr(stmt.test, rtName));
+  }
+  return false;
+}
+
+function isRtGuardExpr(expr, rtName) {
+  if (!expr) return false;
+  if (expr.type === 'UnaryExpression' && expr.operator === '!' && expr.argument?.name === rtName) return true;
+  if (
+    expr.type === 'BinaryExpression' &&
+    expr.operator === '!==' &&
+    expr.left?.type === 'UnaryExpression' &&
+    expr.left.operator === 'typeof' &&
+    expr.left.argument?.type === 'MemberExpression' &&
+    !expr.left.argument.computed &&
+    expr.left.argument.object?.name === rtName &&
+    (expr.left.argument.property?.name === 'registerAddon' || expr.left.argument.property?.name === 'bootRemoteWebHost') &&
+    expr.right?.type === 'Literal' &&
+    expr.right.value === 'function'
+  ) {
+    return true;
+  }
+  if (expr.type === 'LogicalExpression' && expr.operator === '||') {
+    return isRtGuardExpr(expr.left, rtName) && isRtGuardExpr(expr.right, rtName);
+  }
+  return false;
+}
+
+function isAllowedBootCallStmt(stmt, rtName) {
+  if (!stmt || stmt.type !== 'ExpressionStatement') return false;
+  const expr = stmt.expression;
+  const isBootInvoke = (n) =>
+    n?.type === 'CallExpression' &&
+    n.callee?.type === 'MemberExpression' &&
+    !n.callee.computed &&
+    n.callee.object?.name === rtName &&
+    n.callee.property?.name === 'bootRemoteWebHost' &&
+    n.arguments.length === 0;
+  const isPromiseResolveBoot = (n) =>
+    n?.type === 'CallExpression' &&
+    n.callee?.type === 'MemberExpression' &&
+    !n.callee.computed &&
+    n.callee.object?.name === 'Promise' &&
+    n.callee.property?.name === 'resolve' &&
+    n.arguments.length === 1 &&
+    isBootInvoke(n.arguments[0]);
+
+  if (isBootInvoke(expr) || isPromiseResolveBoot(expr)) return true;
+  if (expr?.type === 'CallExpression' && expr.callee?.type === 'MemberExpression' && !expr.callee.computed) {
+    if (expr.callee.property?.name === 'catch' && expr.arguments.length === 1 && isAllowedBootPromiseCallback(expr.arguments[0])) {
+      const inner = expr.callee.object;
+      if (
+        inner?.type === 'CallExpression' &&
+        inner.callee?.type === 'MemberExpression' &&
+        !inner.callee.computed &&
+        inner.callee.property?.name === 'then' &&
+        inner.arguments.length === 1 &&
+        isAllowedBootPromiseCallback(inner.arguments[0])
+      ) {
+        return isPromiseResolveBoot(inner.callee.object);
+      }
+      return isPromiseResolveBoot(inner);
+    }
+    if (expr.callee.property?.name === 'then' && expr.arguments.length === 1 && isAllowedBootPromiseCallback(expr.arguments[0])) {
+      return isPromiseResolveBoot(expr.callee.object);
+    }
+  }
+  return false;
+}
+
+function isAllowedRtConstDecl(stmt) {
+  if (!stmt || stmt.type !== 'VariableDeclaration' || stmt.kind !== 'const' || stmt.declarations.length !== 1) return null;
+  const decl = stmt.declarations[0];
+  if (decl?.id?.type !== 'Identifier' || !decl.init) return null;
+  const isGlobalHostProp = (n) =>
+    n?.type === 'MemberExpression' &&
+    !n.computed &&
+    n.object?.name === 'globalThis' &&
+    n.property?.name === '__addonHostRemoteRuntime';
+  if (isGlobalHostProp(decl.init)) return decl.id.name;
+  if (
+    decl.init.type === 'ConditionalExpression' &&
+    decl.init.test?.type === 'BinaryExpression' &&
+    decl.init.test.operator === '!==' &&
+    decl.init.test.left?.type === 'UnaryExpression' &&
+    decl.init.test.left.operator === 'typeof' &&
+    decl.init.test.left.argument?.name === 'globalThis' &&
+    decl.init.test.right?.type === 'Literal' &&
+    decl.init.test.right.value === 'undefined' &&
+    isGlobalHostProp(decl.init.consequent) &&
+    decl.init.alternate?.type === 'Literal' &&
+    decl.init.alternate.value === null
+  ) {
+    return decl.id.name;
+  }
+  return null;
+}
+
+function validateCanonicalWrapperBody(stmts, descParamName, descriptorSet, violations) {
+  let rtName = null;
+  let localDescName = descParamName;
+  let sawRegisterCall = false;
+
+  for (let i = 0; i < stmts.length; i += 1) {
+    const s = stmts[i];
+    if (isStrictUseStrictDirective(s)) continue;
+    if (!localDescName && s.type === 'VariableDeclaration' && s.kind === 'const' && s.declarations.length === 1) {
+      const d = s.declarations[0];
+      if (d?.id?.type === 'Identifier' && d.init && descriptorSet.has(d.init)) {
+        localDescName = d.id.name;
+        continue;
+      }
+    }
+    const maybeRt = isAllowedRtConstDecl(s);
+    if (maybeRt && !rtName) {
+      rtName = maybeRt;
+      continue;
+    }
+    if (rtName && isAllowedRtMissingGuard(s, rtName)) continue;
+    if (
+      rtName &&
+      s.type === 'ExpressionStatement' &&
+      s.expression?.type === 'CallExpression' &&
+      s.expression.callee?.type === 'MemberExpression' &&
+      !s.expression.callee.computed &&
+      s.expression.callee.object?.name === rtName &&
+      s.expression.callee.property?.name === 'registerAddon' &&
+      s.expression.arguments.length === 1
+    ) {
+      const arg = s.expression.arguments[0];
+      const argOk = descriptorSet.has(arg) || (localDescName && arg?.type === 'Identifier' && arg.name === localDescName);
+      if (argOk) {
+        sawRegisterCall = true;
+        continue;
+      }
+    }
+    if (rtName && isAllowedBootCallStmt(s, rtName)) continue;
+    violations.push('FORBIDDEN_BUNDLE_WRAPPER_STATEMENT');
+    return;
+  }
+  if (!sawRegisterCall) {
+    violations.push('FORBIDDEN_BUNDLE_WRAPPER_STATEMENT');
+  }
+}
+
+function validateNonHostOuterWrapper(programAst, extractedDescriptors, violations) {
+  const descriptorSet = new Set(extractedDescriptors.map((d) => d.descriptorNode));
+  const stmts = (programAst.body || []).filter((s) => !isStrictUseStrictDirective(s));
+  if (
+    stmts.length === 1 &&
+    stmts[0].type === 'ExpressionStatement' &&
+    stmts[0].expression?.type === 'CallExpression' &&
+    stmts[0].expression.callee?.type === 'FunctionExpression' &&
+    !stmts[0].expression.callee.async &&
+    !stmts[0].expression.callee.generator
+  ) {
+    const iife = stmts[0].expression;
+    const params = iife.callee.params || [];
+    const args = iife.arguments || [];
+    if (params.length === 1 && params[0]?.type === 'Identifier' && args.length === 1 && descriptorSet.has(args[0])) {
+      validateCanonicalWrapperBody(iife.callee.body?.body || [], params[0].name, descriptorSet, violations);
+      return;
+    }
+    if (params.length === 0 && args.length === 0) {
+      validateCanonicalWrapperBody(iife.callee.body?.body || [], null, descriptorSet, violations);
+      return;
+    }
+  }
+  validateCanonicalWrapperBody(stmts, null, descriptorSet, violations);
+}
+
+function collectOuterDeclaredNames(programAst, prunedSubtrees) {
+  const names = new Set();
+  function walk(node) {
+    if (!node || typeof node !== 'object' || prunedSubtrees.has(node)) return;
+    if (Array.isArray(node)) {
+      for (const it of node) walk(it);
+      return;
+    }
+    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') names.add(node.id.name);
+    else if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id?.type === 'Identifier') {
+      names.add(node.id.name);
+    } else if (
+      node.type === 'CallExpression' &&
+      node.callee?.type === 'FunctionExpression' &&
+      Array.isArray(node.callee.params)
+    ) {
+      for (const p of node.callee.params) {
+        if (p?.type === 'Identifier') names.add(p.name);
+      }
+    }
+    for (const k of Object.keys(node)) {
+      if (k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'type') walk(node[k]);
+    }
+  }
+  walk(programAst);
+  return names;
+}
+
+function checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violations) {
+  if (!fnNode || outerDeclaredNames.size === 0) return;
+  const localStack = [new Set(REMOTE_WRAPPER_PARAMS)];
+  function isBoundLocally(name) {
+    for (let i = localStack.length - 1; i >= 0; i -= 1) {
+      if (localStack[i].has(name)) return true;
+    }
+    return false;
+  }
+  function collectDeclNames(pat, targetSet) {
+    if (!pat || typeof pat !== 'object') return;
+    if (pat.type === 'Identifier') targetSet.add(pat.name);
+    else if (pat.type === 'AssignmentPattern') collectDeclNames(pat.left, targetSet);
+    else if (pat.type === 'RestElement') collectDeclNames(pat.argument, targetSet);
+    else if (pat.type === 'ArrayPattern') {
+      for (const el of pat.elements || []) collectDeclNames(el, targetSet);
+    } else if (pat.type === 'ObjectPattern') {
+      for (const p of pat.properties || []) collectDeclNames(p?.type === 'RestElement' ? p.argument : p?.value, targetSet);
+    }
+  }
+  function walk(node, parent, parentKey) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const it of node) walk(it, parent, parentKey);
+      return;
+    }
+    const isScope =
+      node.type === 'BlockStatement' ||
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression' ||
+      node.type === 'CatchClause';
+    let pushed = false;
+    if (isScope) {
+      const s = new Set();
+      if (node.id?.type === 'Identifier') s.add(node.id.name);
+      if (Array.isArray(node.params)) {
+        for (const p of node.params) collectDeclNames(p, s);
+      }
+      if (node.type === 'CatchClause' && node.param) collectDeclNames(node.param, s);
+      if (node.type === 'BlockStatement' && Array.isArray(node.body)) {
+        for (const st of node.body) {
+          if (st?.type === 'VariableDeclaration') {
+            for (const d of st.declarations || []) collectDeclNames(d?.id, s);
+          } else if ((st?.type === 'FunctionDeclaration' || st?.type === 'ClassDeclaration') && st.id?.type === 'Identifier') {
+            s.add(st.id.name);
+          }
+        }
+      }
+      localStack.push(s);
+      pushed = true;
+    }
+    if (node.type === 'Identifier') {
+      const nonVal =
+        (parent?.type === 'MemberExpression' && parentKey === 'property' && !parent.computed) ||
+        (parent?.type === 'Property' && parentKey === 'key' && !parent.computed && !parent.shorthand) ||
+        ((parent?.type === 'MethodDefinition' || parent?.type === 'PropertyDefinition') && parentKey === 'key' && !parent.computed) ||
+        (parent?.type === 'VariableDeclarator' && parentKey === 'id') ||
+        ((parent?.type === 'FunctionDeclaration' || parent?.type === 'FunctionExpression' || parent?.type === 'ClassDeclaration' || parent?.type === 'ClassExpression') && parentKey === 'id') ||
+        (parent?.type === 'LabeledStatement' && parentKey === 'label');
+      if (!nonVal && outerDeclaredNames.has(node.name) && !isBoundLocally(node.name)) {
+        violations.push(`FORBIDDEN_OUTER_LEXICAL_CAPTURE:${node.name}`);
+      }
+    }
+    for (const k of Object.keys(node)) {
+      if (k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'type') walk(node[k], node, k);
+    }
+    if (pushed) localStack.pop();
+  }
+  if (fnNode.body) walk(fnNode.body, fnNode, 'body');
 }
 
 /**
  * Runs Acorn AST security verification over a generated Remote Web bundle, blocking HTML sinks,
- * indirect eval/constructor escapes, dynamic code execution, and unmodeled DOM sinks.
+ * indirect eval/constructor escapes, dynamic code execution, unmodeled DOM sinks, and cross-module smuggling.
  *
  * @param {string} code
  * @param {{ isHostBundle?: boolean }} [options]
@@ -1464,15 +2184,97 @@ function verifyRemoteBundleAst(code, { isHostBundle = false } = {}) {
   const parsed = parseRemoteBundleAst(code);
   if (!parsed.ok) return { ok: false, violations: [parsed.violation] };
   const violations = [];
-  if (!isHostBundle) {
+  const ctx = {
+    isHostBundle: Boolean(isHostBundle),
+    deferRequireCheck: true,
+    violations,
+    constStrings: new Map(),
+    evalAliases: new Set(),
+    inspectedDescriptors: new Set(),
+    extractedDescriptors: [],
+    verifiedBundleSubtrees: new WeakSet(),
+    inVerifiedSubtreeDepth: 0,
+    lexicalScopeStack: [],
+    fnStack: [],
+  };
+
+  // Pass 1: Walk AST to discover all bundle descriptors and structural violations (deferring require checks until Pass 3).
+  walkRemoteBundleAst(parsed.ast, null, ctx);
+
+  // Pass 2: Analyze extracted modular bundles via unified `analyzeModuleGraph`.
+  const prunedSubtrees = new WeakSet();
+  for (const ext of ctx.extractedDescriptors) {
+    prunedSubtrees.add(ext.registerModulesNode);
+  }
+
+  if (!isHostBundle && ctx.extractedDescriptors.length > 0) {
+    validateNonHostOuterWrapper(parsed.ast, ctx.extractedDescriptors, violations);
+    const outerDeclaredNames = collectOuterDeclaredNames(parsed.ast, prunedSubtrees);
+    for (const ext of ctx.extractedDescriptors) {
+      for (const fnNode of ext.preParsedJsAsts.values()) {
+        checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violations);
+      }
+      const graphRes = analyzeModuleGraph(ext.jsonFilesMap, ext.entryKey, {
+        preParsedJsAsts: ext.preParsedJsAsts,
+        outerProgramAst: parsed.ast,
+        prunedSubtrees,
+        wrapperParams: REMOTE_WRAPPER_PARAMS,
+        acorn,
+      });
+      if (!graphRes.ok) {
+        violations.push(...graphRes.violations);
+      } else {
+        ctx.verifiedBundleSubtrees.add(ext.registerModulesNode);
+      }
+    }
+  } else if (isHostBundle) {
+    for (const ext of ctx.extractedDescriptors) {
+      const graphRes = analyzeModuleGraph(ext.jsonFilesMap, ext.entryKey, {
+        preParsedJsAsts: ext.preParsedJsAsts,
+        wrapperParams: REMOTE_WRAPPER_PARAMS,
+        acorn,
+      });
+      if (!graphRes.ok) {
+        violations.push(...graphRes.violations);
+      } else {
+        ctx.verifiedBundleSubtrees.add(ext.registerModulesNode);
+      }
+    }
+  } else {
     const unified = analyzeEstreeProgram(parsed.ast);
     if (unified && Array.isArray(unified.violations) && unified.violations.length > 0) {
       violations.push(...unified.violations);
     }
   }
-  const ctx = { violations, constStrings: new Map(), evalAliases: new Set() };
-  walkRemoteBundleAst(parsed.ast, null, ctx);
-  return { ok: violations.length === 0, violations };
+
+  // Pass 3: Enforce `require(...)` boundary strictly outside verified bundle subtrees.
+  const reqViolations = [];
+  const reqCtx = {
+    ...ctx,
+    deferRequireCheck: false,
+    violations: reqViolations,
+    inspectedDescriptors: new Set(ctx.inspectedDescriptors),
+    inVerifiedSubtreeDepth: 0,
+    lexicalScopeStack: [],
+    fnStack: [],
+  };
+  walkRemoteBundleAst(parsed.ast, null, reqCtx);
+  for (const v of reqViolations) {
+    if (v.startsWith('FORBIDDEN_EXTERNAL_REQUIRE') || v.startsWith('FORBIDDEN_DYNAMIC_REQUIRE')) {
+      violations.push(v);
+    }
+  }
+
+  const finalViolations = [];
+  const seen = new Set();
+  for (let i = 0; i < violations.length; i += 1) {
+    const v = violations[i];
+    if (!seen.has(v)) {
+      seen.add(v);
+      finalViolations.push(v);
+    }
+  }
+  return { ok: finalViolations.length === 0, violations: finalViolations };
 }
 
 /**
@@ -1630,7 +2432,7 @@ function buildDistRemote({
       pluginId: a.pluginMeta.pluginId,
       version: a.pluginMeta.version,
       trustLevel: a.pluginMeta.trustLevel,
-      rendererSha256: a.rendererSha256,
+      rendererBundleSha256: a.rendererBundleSha256,
       skippedCapabilities: a.pluginMeta.skippedCapabilities,
     })),
     skippedMainHookPlugins: collection.skippedMainHookPlugins,

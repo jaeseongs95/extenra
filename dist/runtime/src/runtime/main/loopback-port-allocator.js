@@ -41,7 +41,7 @@ const {
   BOUNDED_READ_FAILURE_KINDS,
   DIAGNOSTIC_LOG_LEVELS,
 } = require('../../core/domain-enums');
-const { readVerifiedRendererScript, snapshotPluginBundleInMemory } = require('./trust-verifier');
+const { readVerifiedRendererBundle, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -720,25 +720,30 @@ function createLoopbackPortAllocator({
     if (!rec || typeof rec !== 'object') return false;
 
     const entries = addon.resolvedEntries && typeof addon.resolvedEntries === 'object' ? addon.resolvedEntries : null;
-    const rendererScript =
-      entries && typeof entries.rendererScript === 'string' && entries.rendererScript ? entries.rendererScript : null;
+    const rendererBundleRoot =
+      entries && typeof entries.rendererBundleRoot === 'string' && entries.rendererBundleRoot
+        ? entries.rendererBundleRoot
+        : null;
     const mainHookScript =
       entries && typeof entries.mainHookScript === 'string' && entries.mainHookScript ? entries.mainHookScript : null;
-    if (!rendererScript && !mainHookScript) return false;
+    if (!rendererBundleRoot && !mainHookScript) return false;
 
-    if (rendererScript) {
-      const checkManifest = {
-        ...manifest,
-        pluginId: addon.pluginId,
-        entry: { ...(manifest.entry || {}), rendererScript: (manifest.entry && manifest.entry.rendererScript) || path.basename(rendererScript) },
-      };
-      const rCheck = readVerifiedRendererScript(rendererScript, checkManifest, policy, { strictTrustPolicy: true });
-      if (!rCheck || !rCheck.ok || rCheck.sha256 !== rec.rendererSha256) return false;
+    const resolvedPluginDir =
+      (entries && typeof entries.pluginRootDir === 'string' && entries.pluginRootDir) ||
+      (entries && typeof entries.pluginDir === 'string' && entries.pluginDir) ||
+      (cleanPluginsRootDir ? path.join(cleanPluginsRootDir, addon.pluginId) : null);
+
+    if (rendererBundleRoot) {
+      if (!resolvedPluginDir || !manifest.entry || !manifest.entry.rendererBundle) return false;
+      const checkManifest = { ...manifest, pluginId: addon.pluginId };
+      const rCheck = readVerifiedRendererBundle(resolvedPluginDir, checkManifest, policy, {
+        strictTrustPolicy: true,
+        mainHookScript,
+      });
+      if (!rCheck || !rCheck.ok || rCheck.bundleSha256 !== rec.rendererBundleSha256) return false;
     }
     if (mainHookScript) {
-      const pluginDir =
-        (entries && typeof entries.pluginDir === 'string' && entries.pluginDir) ||
-        (cleanPluginsRootDir ? path.join(cleanPluginsRootDir, addon.pluginId) : path.dirname(mainHookScript));
+      const pluginDir = resolvedPluginDir || path.dirname(mainHookScript);
       if (!pluginDir || isUnsafePlatformPath(pluginDir)) {
         return false;
       }

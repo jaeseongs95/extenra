@@ -1,16 +1,22 @@
 'use strict';
 
 /**
- * Pure vendor- & runtime-neutral `AddonManifest.v3` normalizer (SRP / DIP).
+ * Pure vendor- & runtime-neutral `AddonManifest.v4` normalizer (SRP / DIP).
  *
  * Rules:
- * - Requires `schemaVersion === 3` (Extenra v5.0.0 dropped v1/v2 manifest support).
+ * - Requires `schemaVersion === 4` (Extenra v6.0.0 dropped v3 single-file manifest support).
+ * - Preserves `apiVersion: 3` (`AddonContextV3` runtime contract).
+ * - Normalizes `entry.rendererBundle` and `rendererMode` (`'none' | 'bundle'`).
+ * - Defaults omitted `trustLevel` to `'restricted'`.
+ * - Preserves `integrity: { rendererBundleSha256, mainHookBundleSha256 }`.
  * - UI slots default `shadow: true` unless explicitly `shadow: false`.
  * - `document-transform` slots are ALWAYS forced to `shadow: false`.
  * - `settingsBridge.rejectSecrets` defaults to `true` (Default-Deny) unless explicitly `false`.
  */
 
 const {
+  TRUST_LEVELS,
+  RENDERER_ENTRY_MODES,
   SLOT_KINDS,
   SLOT_SCOPES,
   ACCESS_MODES,
@@ -28,28 +34,37 @@ const {
  */
 
 /**
+ * @typedef {object} NormalizedRendererBundle
+ * @property {string} rootDir
+ * @property {string} entryFile
+ * @property {'cjs'} format
+ * @property {string[]} excludeDirs
+ */
+
+/**
  * @typedef {object} NormalizedAddonManifest
- * @property {3} schemaVersion
+ * @property {4} schemaVersion
  * @property {3} apiVersion
- * @property {3} sourceSchemaVersion
+ * @property {4} sourceSchemaVersion
+ * @property {'none' | 'bundle'} rendererMode
  * @property {string} pluginId
  * @property {string} displayName
  * @property {string} version
  * @property {number} loadOrder
- * @property {'restricted' | 'trusted'} [trustLevel]
+ * @property {'restricted' | 'trusted'} trustLevel
  * @property {string[]} capabilities
- * @property {Record<string, unknown>} entry
+ * @property {{ rendererBundle: NormalizedRendererBundle | null, mainHookScript: string | null }} entry
  * @property {NormalizedUiSlot[]} uiSlots
  * @property {Record<string, unknown>} isolation
  * @property {Record<string, unknown> | null} settingsBridge
  * @property {Record<string, unknown> | null} configBridge
  * @property {Record<string, unknown>} permissions
  * @property {Record<string, unknown> | null} update
- * @property {{ rendererSha256: string | null, mainHookBundleSha256: string | null }} integrity
+ * @property {{ rendererBundleSha256: string | null, mainHookBundleSha256: string | null }} integrity
  */
 
 /**
- * Normalizes a single UI slot definition into the canonical v3 slot shape.
+ * Normalizes a single UI slot definition into the canonical slot shape.
  *
  * @param {Record<string, unknown>} slot
  * @returns {NormalizedUiSlot}
@@ -65,8 +80,49 @@ function normalizeSlot(slot) {
   };
 }
 
+function normalizePortablePosixRel(raw) {
+  const parts = String(raw || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((seg) => seg && seg !== '.');
+  return parts.join('/');
+}
+
 /**
- * Normalizes an `AddonManifest.v3` permissions block with safe defaults and clamped limits.
+ * Normalizes an `entry.rendererBundle` specification into canonical POSIX paths.
+ *
+ * @param {unknown} rawBundle
+ * @returns {NormalizedRendererBundle | null}
+ */
+function normalizeRendererBundleSpec(rawBundle) {
+  if (!rawBundle || typeof rawBundle !== 'object' || Array.isArray(rawBundle)) {
+    return null;
+  }
+  const rootDir = normalizePortablePosixRel(rawBundle.rootDir);
+  const entryFile = normalizePortablePosixRel(rawBundle.entryFile);
+  const rawExclude = Array.isArray(rawBundle.excludeDirs) ? rawBundle.excludeDirs : [];
+  const excludeDirs = [];
+  const seenLower = new Set();
+  for (let i = 0; i < rawExclude.length; i += 1) {
+    const norm = normalizePortablePosixRel(rawExclude[i]);
+    if (!norm) continue;
+    const lower = norm.toLowerCase();
+    if (!seenLower.has(lower)) {
+      seenLower.add(lower);
+      excludeDirs.push(norm);
+    }
+  }
+  return {
+    rootDir,
+    entryFile,
+    format: 'cjs',
+    excludeDirs,
+  };
+}
+
+/**
+ * Normalizes an `AddonManifest` permissions block with safe defaults and clamped limits.
  *
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} rawConfigBridge
@@ -152,8 +208,45 @@ function normalizePermissionsV3(manifest, rawConfigBridge) {
   };
 }
 
+function normalizeSettingsBridgeBlock(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.fileName !== 'string' || raw.fileName.length === 0) {
+    return null;
+  }
+  return {
+    fileName: raw.fileName,
+    maxBytes:
+      Number.isInteger(raw.maxBytes) && raw.maxBytes >= 1024 && raw.maxBytes <= 262144
+        ? raw.maxBytes
+        : 65536,
+    rejectSecrets: raw.rejectSecrets !== false,
+  };
+}
+
+function normalizeConfigBridgeBlock(manifest) {
+  const rawConfigSource =
+    manifest.configBridge ||
+    (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
+  if (
+    !rawConfigSource ||
+    typeof rawConfigSource !== 'object' ||
+    !Array.isArray(rawConfigSource.scopes) ||
+    rawConfigSource.scopes.length === 0
+  ) {
+    return null;
+  }
+  const scopes = rawConfigSource.scopes
+    .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
+    .map((s) => ({
+      scopeId: s.scopeId,
+      access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
+      maxBytes:
+        Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
+    }));
+  return scopes.length > 0 ? { scopes } : null;
+}
+
 /**
- * Normalizes a validated `AddonManifest.v3` object into the canonical runtime manifest shape.
+ * Normalizes a validated `AddonManifest.v4` object into the canonical runtime manifest shape.
  *
  * @param {Record<string, unknown>} manifest
  * @returns {NormalizedAddonManifest}
@@ -162,7 +255,7 @@ function normalizeManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('ERR_INVALID_MANIFEST_FOR_NORMALIZATION');
   }
-  if (manifest.schemaVersion !== 3) {
+  if (manifest.schemaVersion !== 4) {
     throw new Error(CORE_ERROR_CODES.UNSUPPORTED_MANIFEST_SCHEMA_VERSION);
   }
   const rawSlots = Array.isArray(manifest.uiSlots) ? manifest.uiSlots : [];
@@ -170,49 +263,18 @@ function normalizeManifest(manifest) {
     manifest.isolation && typeof manifest.isolation === 'object' && !Array.isArray(manifest.isolation)
       ? manifest.isolation
       : {};
-  let rawSettingsBridge = null;
-  if (
-    manifest.settingsBridge &&
-    typeof manifest.settingsBridge === 'object' &&
-    typeof manifest.settingsBridge.fileName === 'string' &&
-    manifest.settingsBridge.fileName.length > 0
-  ) {
-    rawSettingsBridge = {
-      fileName: manifest.settingsBridge.fileName,
-      maxBytes:
-        Number.isInteger(manifest.settingsBridge.maxBytes) &&
-        manifest.settingsBridge.maxBytes >= 1024 &&
-        manifest.settingsBridge.maxBytes <= 262144
-          ? manifest.settingsBridge.maxBytes
-          : 65536,
-      rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
-    };
-  }
-
-  const rawConfigSource =
-    manifest.configBridge ||
-    (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
-  let rawConfigBridge = null;
-  if (
-    rawConfigSource &&
-    typeof rawConfigSource === 'object' &&
-    Array.isArray(rawConfigSource.scopes) &&
-    rawConfigSource.scopes.length > 0
-  ) {
-    rawConfigBridge = {
-      scopes: rawConfigSource.scopes
-        .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
-        .map((s) => ({
-          scopeId: s.scopeId,
-          access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
-          maxBytes:
-            Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
-        })),
-    };
-  }
-
+  const rawSettingsBridge = normalizeSettingsBridgeBlock(manifest.settingsBridge);
+  const rawConfigBridge = normalizeConfigBridgeBlock(manifest);
   const normalizedSlots = rawSlots.map((s) => normalizeSlot(s));
   const normalizedPermissions = normalizePermissionsV3(manifest, rawConfigBridge);
+  const rawEntry = manifest.entry && typeof manifest.entry === 'object' && !Array.isArray(manifest.entry) ? manifest.entry : {};
+  const normalizedRendererBundle = normalizeRendererBundleSpec(rawEntry.rendererBundle);
+  const mainHookScript =
+    typeof rawEntry.mainHookScript === 'string' && rawEntry.mainHookScript.trim().length > 0
+      ? rawEntry.mainHookScript.trim()
+      : null;
+  const rendererMode = normalizedRendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
+
   let rawUpdate = null;
   if (manifest.update && typeof manifest.update === 'object' && !Array.isArray(manifest.update)) {
     rawUpdate = {
@@ -223,12 +285,23 @@ function normalizeManifest(manifest) {
     };
   }
 
+  const rawIntegrity =
+    manifest.integrity && typeof manifest.integrity === 'object' && !Array.isArray(manifest.integrity)
+      ? manifest.integrity
+      : null;
+
   return {
     ...manifest,
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
-    sourceSchemaVersion: 3,
+    sourceSchemaVersion: 4,
+    rendererMode,
+    trustLevel: manifest.trustLevel === TRUST_LEVELS.TRUSTED ? TRUST_LEVELS.TRUSTED : TRUST_LEVELS.RESTRICTED,
     loadOrder: typeof manifest.loadOrder === 'number' ? manifest.loadOrder : 100,
+    entry: {
+      rendererBundle: normalizedRendererBundle,
+      mainHookScript,
+    },
     uiSlots: normalizedSlots,
     isolation: {
       ...(typeof rawIsolation.storageNamespace === 'string' && rawIsolation.storageNamespace.length > 0
@@ -242,24 +315,25 @@ function normalizeManifest(manifest) {
       respectsNoTranslate: rawIsolation.respectsNoTranslate !== false,
     },
     settingsBridge: rawSettingsBridge,
-    configBridge: rawConfigBridge && rawConfigBridge.scopes.length > 0 ? rawConfigBridge : null,
+    configBridge: rawConfigBridge,
     permissions: normalizedPermissions,
     update: rawUpdate,
-    integrity:
-      manifest.integrity && typeof manifest.integrity === 'object'
-        ? {
-            rendererSha256: manifest.integrity.rendererSha256 || null,
-            mainHookBundleSha256: manifest.integrity.mainHookBundleSha256 || null,
-          }
-        : {
-            rendererSha256: null,
-            mainHookBundleSha256: null,
-          },
+    integrity: {
+      rendererBundleSha256:
+        rawIntegrity && typeof rawIntegrity.rendererBundleSha256 === 'string'
+          ? rawIntegrity.rendererBundleSha256
+          : null,
+      mainHookBundleSha256:
+        rawIntegrity && typeof rawIntegrity.mainHookBundleSha256 === 'string'
+          ? rawIntegrity.mainHookBundleSha256
+          : null,
+    },
   };
 }
 
 module.exports = {
   normalizeSlot,
+  normalizeRendererBundleSpec,
   normalizePermissionsV3,
   normalizeManifest,
 };

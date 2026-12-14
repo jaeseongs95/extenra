@@ -6,7 +6,7 @@
  * ZERO Node.js fs/path/os/child_process or vendor imports (TC-001 / TC-023).
  */
 
-const { TRUST_LEVELS, CAPABILITIES, SLOT_KINDS } = require('./domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, RENDERER_ENTRY_MODES, SLOT_KINDS } = require('./domain-enums');
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
@@ -114,10 +114,10 @@ function getPrivilegedRequirements(manifest) {
 }
 
 /**
- * Pure Default-Deny trust decision against host-owned trust-policy.json data.
+ * Pure Default-Deny trust decision against host-owned trust-policy.json data (v6.0.0 rendererBundleSha256 only).
  *
- * @param {Record<string, unknown>} manifest - Validated/normalized manifest
- * @param {{ rendererSha256?: string | null, mainHookBundleSha256?: string | null }} [digests={}] - Computed from single-read buffers
+ * @param {Record<string, unknown>} manifest - Validated/normalized v4 manifest
+ * @param {{ rendererBundleSha256?: string | null, mainHookBundleSha256?: string | null }} [digests={}] - Computed from single-read snapshot buffers
  * @param {{ schemaVersion?: number, approved?: Record<string, object> } | null} [policy=null] - Host trust policy
  * @param {{ strictTrustPolicy?: boolean, checkTarget?: 'all' | 'renderer' | 'mainHook' }} [opts={}]
  * @returns {{ ok: boolean, reason?: string, effectiveTrustLevel: string, pinned?: boolean, privilegedCapabilities?: string[], expectedSha256?: string, actualSha256?: string | null }}
@@ -165,19 +165,50 @@ function evaluateTrustDecision(
 
   const shouldCheckRenderer = checkTarget === 'all' || checkTarget === CAPABILITIES.RENDERER;
   const shouldCheckMainHook = checkTarget === 'all' || checkTarget === CAPABILITIES.MAIN_HOOK;
+  const hasRendererBundle = Boolean(
+    manifest && manifest.entry && manifest.entry.rendererBundle && typeof manifest.entry.rendererBundle === 'object'
+  );
+  let effectiveRendererMode = RENDERER_ENTRY_MODES.NONE;
+  if (manifest && manifest.rendererMode) {
+    effectiveRendererMode = manifest.rendererMode;
+  } else if (hasRendererBundle) {
+    effectiveRendererMode = RENDERER_ENTRY_MODES.BUNDLE;
+  }
 
-  if (shouldCheckRenderer && manifest.entry && manifest.entry.rendererScript) {
-    if (!record.rendererSha256 || !SHA256_HEX_RE.test(record.rendererSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
-    }
-    if (!digests.rendererSha256 || digests.rendererSha256 !== record.rendererSha256) {
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH',
-        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-        expectedSha256: record.rendererSha256,
-        actualSha256: digests.rendererSha256 || null,
-      };
+  if (shouldCheckRenderer) {
+    if (effectiveRendererMode === RENDERER_ENTRY_MODES.NONE) {
+      if (record.rendererBundleSha256 !== undefined && record.rendererBundleSha256 !== null) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        };
+      }
+    } else if (hasRendererBundle) {
+      // Legacy v5.0.x `rendererSha256`-only records fail closed and require explicit v6.0.0 re-approval.
+      if (Object.hasOwn(record, 'rendererSha256') && record.rendererSha256 !== undefined) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        };
+      }
+      if (!record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        };
+      }
+      if (!digests.rendererBundleSha256 || digests.rendererBundleSha256 !== record.rendererBundleSha256) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+          expectedSha256: record.rendererBundleSha256,
+          actualSha256: digests.rendererBundleSha256 || null,
+        };
+      }
     }
   }
 

@@ -1147,7 +1147,7 @@ function createUpdateManager({
       requiresTrustApproval: Boolean(res && res.requiresTrustApproval),
       requiresHostApproval: Boolean(res && res.requiresHostApproval),
       expandedPermissions: Array.isArray(res && res.expandedPermissions) ? res.expandedPermissions : undefined,
-      liveRendererSha256: (res && res.liveRendererSha256) || null,
+      liveRendererBundleSha256: (res && res.liveRendererBundleSha256) || null,
       verifiedTier: (res && res.verifiedTier) || null,
       signatureVerified: Boolean(res && res.signatureVerified),
       reason: (res && res.reason) || null,

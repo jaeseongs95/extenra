@@ -13,7 +13,7 @@
  * 3. Constant-time `crypto.timingSafeEqual` Bearer token verification on EVERY route (including `/v1/ping`).
  * 4. Strict exact `Origin` allowlist CORS (NEVER `*`); forbidden origins receive HTTP 403.
  * 5. Zero arbitrary proxy: every `/v1/*` call validates `pluginId` against live `planCurrentAddons()`
- *    + `readCurrentPolicy()` + `readVerifiedRendererScript(...)` before delegating to the host's
+ *    + `readCurrentPolicy()` + `readVerifiedRendererBundle(...)` before delegating to the host's
  *    existing `settingsBridge`, `configBridge`, and `netFetchBroker`.
  * 6. Security response headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
  *    `Referrer-Policy: no-referrer`) and strict 512 KiB request body cap.
@@ -28,7 +28,8 @@ const { HOST_VERSION } = require('../shared/constants');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
-const { readVerifiedRendererScript } = require('./trust-verifier');
+const { computeBundleStatVector } = require('../shared/renderer-bundle-snapshot');
+const { readVerifiedRendererBundle } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -862,18 +863,19 @@ function createRemoteBridgeServer({
         const curManifestSig = statSignature(cached.manifestPath);
         const curConfigSig = statSignature(configJsonPath);
         const curPolicySig = statSignature(trustPolicyPath);
-        const curRendererSig = statSignature(cached.rendererPath);
+        const curBundleVec = computeBundleStatVector(cached.pluginRootDir, cached.bundleSpec);
+        const curBundleCacheKey = curBundleVec ? curBundleVec.cacheKey : null;
         if (
           curAddonsDirSig &&
           curManifestSig &&
           curConfigSig &&
           curPolicySig &&
-          curRendererSig &&
+          curBundleCacheKey &&
           curAddonsDirSig === cached.addonDirSig &&
           curManifestSig === cached.manifestSig &&
           curConfigSig === cached.configSig &&
           curPolicySig === cached.policySig &&
-          curRendererSig === cached.rendererSig
+          curBundleCacheKey === cached.bundleCacheKey
         ) {
           return cached.result;
         }
@@ -889,26 +891,29 @@ function createRemoteBridgeServer({
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_PLUGIN_NOT_ACTIVE' };
     }
     const manifest = addon.manifest || {};
-    const rendererScript = addon.resolvedEntries ? addon.resolvedEntries.rendererScript : null;
-    let rendererStat = null;
-    if (rendererScript) {
-      try {
-        if (!hasUnsafeAncestorDirectory(rendererScript)) {
-          rendererStat = lstatSafeNoFollow(rendererScript, fs, { bigint: true });
-        }
-      } catch (_stErr) {
-        rendererStat = null;
-      }
-    }
-    if (!rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile() || statNlinkExceedsOne(rendererStat)) {
+    const pluginRootDir = addon.resolvedEntries ? addon.resolvedEntries.pluginRootDir : null;
+    const bundleSpec = manifest.entry && manifest.entry.rendererBundle ? manifest.entry.rendererBundle : null;
+    const rendererBundleRoot = addon.resolvedEntries ? addon.resolvedEntries.rendererBundleRoot : null;
+    if (!pluginRootDir || !bundleSpec || !rendererBundleRoot) {
       verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_RENDERER_MISSING' };
     }
     const policy = readCurrentPolicy();
-    const verified = readVerifiedRendererScript(rendererScript, manifest, policy, { strictTrustPolicy });
+    const verified = readVerifiedRendererBundle(pluginRootDir, manifest, policy, {
+      strictTrustPolicy,
+      mainHookScript: addon.resolvedEntries ? addon.resolvedEntries.mainHookScript : null,
+    });
     if (!verified.ok) {
       verifiedPluginCache.delete(cleanId);
-      return { ok: false, reason: verified.reason || 'ERR_TRUST_POLICY_NOT_APPROVED' };
+      const isMissing =
+        verified.reason === 'ERR_BUNDLE_ROOT_NOT_FOUND' ||
+        verified.reason === 'ERR_BUNDLE_MODULE_NOT_FOUND' ||
+        verified.reason === 'ERR_BUNDLE_ROOT_MISSING' ||
+        verified.reason === 'ERR_BUNDLE_ENTRY_MISSING';
+      return {
+        ok: false,
+        reason: isMissing ? 'ERR_REMOTE_BRIDGE_RENDERER_MISSING' : verified.reason || 'ERR_TRUST_POLICY_NOT_APPROVED',
+      };
     }
     const isTrusted = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
     const settingsSpec =
@@ -988,16 +993,18 @@ function createRemoteBridgeServer({
       const manifestSig = statSignature(manifestPath);
       const configSig = statSignature(configJsonPath);
       const policySig = statSignature(trustPolicyPath);
-      const rendererSig = statSignature(rendererScript);
-      if (addonDirSig && manifestSig && configSig && policySig && rendererSig) {
+      const bundleVec = computeBundleStatVector(pluginRootDir, bundleSpec);
+      const bundleCacheKey = bundleVec ? bundleVec.cacheKey : null;
+      if (addonDirSig && manifestSig && configSig && policySig && bundleCacheKey) {
         verifiedPluginCache.set(cleanId, {
           addonDirSig,
           manifestPath,
           manifestSig,
           configSig,
           policySig,
-          rendererPath: rendererScript,
-          rendererSig,
+          pluginRootDir,
+          bundleSpec,
+          bundleCacheKey,
           result: verifiedResult,
         });
       }

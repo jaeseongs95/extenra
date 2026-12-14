@@ -2686,7 +2686,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!disposed && isOpen) renderPanel();
     };
     const approveOpts = _ObjectCreate(null);
-    if (addon.liveRendererSha256) defineSafeDataProp(approveOpts, 'expectedRendererSha256', addon.liveRendererSha256);
+    if (addon.rendererMode === 'bundle' && addon.liveRendererBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
+    } else if (!addon.rendererMode && addon.liveRendererBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
+    }
     if (addon.liveMainHookBundleSha256) {
       defineSafeDataProp(approveOpts, 'expectedMainHookBundleSha256', addon.liveMainHookBundleSha256);
     }
@@ -3287,12 +3291,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const box = createEl('div', 'ah-trust-confirm');
     safeSetAttribute(box, 'data-ah-trust-confirm', addon.pluginId);
     const titleText =
-      addon.approvedRendererSha256 || addon.approvedMainHookBundleSha256
+      addon.approvedRendererBundleSha256 || addon.approvedMainHookBundleSha256
         ? t.trustConfirmTitleChanged
         : t.trustConfirmTitleNew;
     safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', titleText));
-    if (addon.liveRendererSha256) {
-      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererSha256}`));
+    if (addon.liveRendererBundleSha256) {
+      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererBundleSha256}`));
     }
     if (addon.liveMainHookBundleSha256) {
       safeAppendChild(

@@ -20,7 +20,23 @@ function createNodeFileSystemPort() {
     },
     isFileSync(targetPath) {
       try {
-        return fs.statSync(targetPath).isFile();
+        const st = fs.lstatSync(targetPath);
+        return !st.isSymbolicLink() && st.isFile();
+      } catch (_err) {
+        return false;
+      }
+    },
+    isDirectorySync(targetPath) {
+      try {
+        const st = fs.lstatSync(targetPath);
+        return !st.isSymbolicLink() && st.isDirectory();
+      } catch (_err) {
+        return false;
+      }
+    },
+    isSymbolicLinkSync(targetPath) {
+      try {
+        return fs.lstatSync(targetPath).isSymbolicLink();
       } catch (_err) {
         return false;
       }

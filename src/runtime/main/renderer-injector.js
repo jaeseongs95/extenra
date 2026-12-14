@@ -5,7 +5,7 @@
  *
  * - Separates ONCE-per-document-generation kernel injection & `claim(nonce)` from
  *   idempotent plugin reconciliation (`did-finish-load`, `did-navigate-in-page`).
- * - Single-Buffer SHA-256 read-then-execute via `readVerifiedRendererScript`.
+ * - Single-snapshot SHA-256 read-then-execute via `readVerifiedRendererBundle`.
  * - Serializes per-`webContents` execution via `injectQueue` with `rendererExecTimeoutMs`.
  * - Preserves diagnostic/error inspection helpers (`collectRendererErrors`, `getDiagnostics`,
  *   `getAddonLifecycleStates`).
@@ -14,10 +14,11 @@
 const crypto = require('node:crypto');
 const { HOST_VERSION, ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared/constants');
 const { serializeSafeInlineJson } = require('../shared/safe-json');
-const { readVerifiedRendererScript } = require('./trust-verifier');
+const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = require('../shared/plugin-module-emitter');
+const { readVerifiedRendererBundle } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
 const { redactSensitiveText } = require('../../core/text-redactor');
-const { TRUST_LEVELS, ACCESS_MODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, ACCESS_MODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -390,7 +391,7 @@ function createRendererInjector({
       displayName: manifest.displayName || addon.pluginId,
       version: manifest.version,
       apiVersion: 3,
-      sourceSchemaVersion: 3,
+      sourceSchemaVersion: 4,
       trustLevel: verified.effectiveTrustLevel,
       hasDocumentTransformSlot: Boolean(addon.hasDocumentTransformSlot),
       hasSettingsBridge: bridgeSpecs.hasSettingsBridge,
@@ -404,20 +405,17 @@ function createRendererInjector({
     return { ...bridgeSpecs, netBinding, secretsSpec, storageMaxBytes, initialStorageSnapshot, pluginMeta };
   }
 
-  function buildPluginPhase2Code(verifiedSource, runNonce) {
+  function buildPluginPhase2Code(registerModulesSource, entryKey, runNonce) {
     // Phase 2 (Plugin-only, ZERO hostToken in script text, strict mode, CSP-safe without new Function/eval,
-    // hardened outer promise + primordial-captured kernel.runStagedPlugin immune to Promise.prototype & Object.prototype.then pollution)
+    // hardened outer promise + primordial-captured kernel.runStagedModuleBundle immune to prototype pollution)
     return `(() => {
           'use strict';
-          if (!globalThis.__addonHostKernel || typeof globalThis.__addonHostKernel.runStagedPlugin !== 'function') {
+          if (!globalThis.__addonHostKernel || typeof globalThis.__addonHostKernel.runStagedModuleBundle !== 'function') {
             return Object.defineProperty({ ok: false, reason: 'NO_KERNEL' }, 'then', { value: undefined, configurable: true, writable: true });
           }
           const __p = (async () => {
-            const __fn = (function(addonHost) {
-              'use strict';
-${verifiedSource}
-            });
-            return globalThis.__addonHostKernel.runStagedPlugin(${JSON.stringify(runNonce)}, __fn);
+            const __reg = (${registerModulesSource});
+            return globalThis.__addonHostKernel.runStagedModuleBundle(${JSON.stringify(runNonce)}, __reg, ${JSON.stringify(entryKey)});
           })();
           return typeof globalThis.__addonHostKernel.hardenPromise === 'function'
             ? globalThis.__addonHostKernel.hardenPromise(__p)
@@ -542,8 +540,9 @@ ${verifiedSource}
     return { aborted: false, runNonce: stageRes.runNonce };
   }
 
-  async function executeStagedPluginInWorld(contents, wcId, addon, spec, runNonce, verifiedSource, hostToken, injectedSet, maps, isStillCurrent) {
-    const runCode = buildPluginPhase2Code(verifiedSource, runNonce);
+  async function executeStagedPluginInWorld(worldCtx, addon, spec, runNonce, emittedBundle) {
+    const { contents, wcId, hostToken, injectedSet, maps, isStillCurrent } = worldCtx;
+    const runCode = buildPluginPhase2Code(emittedBundle.registerModulesSource, emittedBundle.entryKey, runNonce);
     bindPreExecCapabilities(maps, addon.pluginId, spec);
     try {
       const execRes = await execInWorld(contents, runCode, `plugin:${addon.pluginId}`);
@@ -570,29 +569,55 @@ ${verifiedSource}
     return true;
   }
 
-  async function injectSingleAddon(contents, wcId, addon, policy, hostToken, injectedSet, maps, isStillCurrent) {
-    const scriptPath = addon.resolvedEntries.rendererScript;
-    if (!scriptPath) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_SCRIPT_MISSING', addon.pluginId);
+  async function injectSingleAddon(worldCtx, addon, policy) {
+    const { contents, wcId, hostToken, injectedSet, isStillCurrent } = worldCtx;
+    const pluginRootDir = addon.resolvedEntries && addon.resolvedEntries.pluginRootDir;
+    const bundleRoot = addon.resolvedEntries && addon.resolvedEntries.rendererBundleRoot;
+    if (!pluginRootDir || !bundleRoot) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_BUNDLE_MISSING', addon.pluginId);
       return true;
     }
-    const verified = readVerifiedRendererScript(scriptPath, addon.manifest, policy, { strictTrustPolicy });
+    const verified = readVerifiedRendererBundle(pluginRootDir, addon.manifest, policy, {
+      strictTrustPolicy,
+      mainHookScript: addon.resolvedEntries.mainHookScript || null,
+    });
     if (!verified.ok) {
       setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
       const isMissing =
-        verified.reason === 'ERR_RENDERER_SCRIPT_READ_FAILED' && verified.error === BOUNDED_READ_FAILURE_KINDS.ENOENT;
+        verified.reason === 'ERR_BUNDLE_ROOT_NOT_FOUND' ||
+        verified.reason === 'ERR_BUNDLE_MODULE_NOT_FOUND' ||
+        verified.reason === 'ERR_BUNDLE_ENTRY_MISSING' ||
+        verified.reason === 'ERR_BUNDLE_ROOT_MISSING';
       recordDiag(
         DIAGNOSTIC_LOG_LEVELS.WARN,
-        isMissing ? 'RENDERER_SCRIPT_MISSING' : 'RENDERER_TRUST_REJECTED',
+        isMissing ? 'RENDERER_BUNDLE_MISSING' : 'RENDERER_TRUST_REJECTED',
         isMissing ? addon.pluginId : `${addon.pluginId}: ${verified.reason}`
       );
+      return true;
+    }
+    let registerModulesSource;
+    try {
+      registerModulesSource = emitRegisterModulesFunctionSource(verified.snapshot, {
+        surface: EMITTER_SURFACES.DESKTOP,
+      });
+    } catch (emitErr) {
+      const detail = emitErr && emitErr.message ? emitErr.message : String(emitErr);
+      setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
+      recordRendererError(addon.pluginId, detail);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_BUNDLE_EMIT_FAILED', `${addon.pluginId}: ${detail}`);
       return true;
     }
     const spec = buildAddonInjectionSpec(addon, verified);
     const staged = await stagePluginInWorld(contents, wcId, addon, spec, hostToken, injectedSet, isStillCurrent);
     if (staged.aborted) return false;
     if (!staged.runNonce) return true;
-    return executeStagedPluginInWorld(contents, wcId, addon, spec, staged.runNonce, verified.source, hostToken, injectedSet, maps, isStillCurrent);
+    return executeStagedPluginInWorld(
+      worldCtx,
+      addon,
+      spec,
+      staged.runNonce,
+      { registerModulesSource, entryKey: verified.snapshot.entryKey }
+    );
   }
 
   function createDocumentCurrencyChecker(contents, wcId, expectedGenId, startNavSeq) {
@@ -613,7 +638,7 @@ ${verifiedSource}
 
     const plan = planProvider();
     const policy = policyProvider();
-    const activeRendererAddons = (plan.active || []).filter((a) => Boolean(a?.resolvedEntries?.rendererScript));
+    const activeRendererAddons = (plan.active || []).filter((a) => Boolean(a?.resolvedEntries?.rendererBundleRoot));
     const activeIds = new Set(activeRendererAddons.map((a) => a.pluginId));
     const injectedSet = injectedPluginsByWcId.get(wcId) || new Set();
     const maps = ensureWcBindingMaps(wcId);
@@ -631,10 +656,11 @@ ${verifiedSource}
       );
       if (!keepGoing) return;
 
+      const worldCtx = { contents, wcId, hostToken, injectedSet, maps, isStillCurrent };
       for (const addon of activeRendererAddons) {
         if (!isStillCurrent()) return;
         if (injectedSet.has(addon.pluginId)) continue;
-        const ok = await injectSingleAddon(contents, wcId, addon, policy, hostToken, injectedSet, maps, isStillCurrent);
+        const ok = await injectSingleAddon(worldCtx, addon, policy);
         if (!ok) return;
       }
 

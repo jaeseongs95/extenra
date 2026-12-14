@@ -1,5 +1,5 @@
 'use strict';
-const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { BOUNDED_READ_FAILURE_KINDS, RENDERER_ENTRY_MODES } = require('../../core/domain-enums');
 
 /**
  * FileSystem implementation of `TrustPolicyPort` (`${HOST_DATA_DIR}/trust-policy.json`).
@@ -20,10 +20,11 @@ const {
   writeAtomicSync,
 } = require('../fs-lock-atomic');
 const {
-  sha256Hex,
   loadTrustPolicyFile,
   snapshotPluginBundleInMemory,
+  snapshotRendererBundleInMemory,
 } = require('../../runtime/main/trust-verifier');
+const { isStrictDiagnosticCode } = require('../../core/diagnostic-normalizer');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
@@ -34,7 +35,6 @@ const {
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_MANIFEST_BYTES = 512 * 1024;
-const MAX_RENDERER_SCRIPT_BYTES = 8 * 1024 * 1024;
 
 function resolveSafeNoFollowEntry(targetPath, expectedKind) {
   if (
@@ -175,38 +175,26 @@ function createElectronTrustPolicyPort() {
       }
 
       const entry = activeManifest.entry || {};
-      let rendererSha256 = null;
+      let rendererBundleSha256 = null;
       let mainHookBundleSha256 = null;
+      const rendererMode =
+        entry.rendererBundle && typeof entry.rendererBundle === 'object'
+          ? RENDERER_ENTRY_MODES.BUNDLE
+          : RENDERER_ENTRY_MODES.NONE;
 
-      if (entry.rendererScript) {
-        if (typeof entry.rendererScript !== 'string' || isUnsafePlatformPath(entry.rendererScript)) {
-          return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
-        }
-        const rendererEntry = resolveSafeNoFollowEntry(
-          path.resolve(pluginRootEntry.realPath, entry.rendererScript),
-          'file'
-        );
-        if (!rendererEntry.ok) {
-          let reason = 'ERR_RENDERER_SYMLINK_ESCAPE';
-          if (rendererEntry.code === 'MISSING') {
-            reason = 'ERR_RENDERER_SCRIPT_NOT_FOUND';
-          } else if (rendererEntry.code === 'NOT_FILE') {
-            reason = 'ERR_RENDERER_SCRIPT_NOT_FILE';
-          }
+      if (rendererMode === RENDERER_ENTRY_MODES.BUNDLE) {
+        try {
+          const snap = snapshotRendererBundleInMemory(pluginRoot, entry.rendererBundle, {
+            mainHookScript: entry.mainHookScript || null,
+          });
+          rendererBundleSha256 = snap.bundleSha256;
+        } catch (err) {
+          const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+          const colonIdx = rawMsg.indexOf(':');
+          const cand = colonIdx > 0 ? rawMsg.slice(0, colonIdx) : rawMsg;
+          const reason = isStrictDiagnosticCode(cand) ? cand : 'ERR_BUNDLE_SNAPSHOT_FAILED';
           return { ok: false, reason, pluginId };
         }
-        if (isOutsideRealDir(pluginRootEntry.realPath, rendererEntry.realPath)) {
-          return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId };
-        }
-        const rendererRead = readFileBoundedNoFollowSync(rendererEntry.realPath, {
-          maxBytes: MAX_RENDERER_SCRIPT_BYTES,
-        });
-        if (!rendererRead.ok) {
-          const reason =
-            rendererRead.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
-          return { ok: false, reason, pluginId };
-        }
-        rendererSha256 = sha256Hex(rendererRead.buffer);
       }
 
       if (entry.mainHookScript) {
@@ -228,15 +216,16 @@ function createElectronTrustPolicyPort() {
       }
       try {
         const loaded = loadTrustPolicyFile(trustPolicyPath);
-        // D-03: Never overwrite/wipe a corrupted trust-policy.json on approve/revoke!
         if (!loaded.ok) {
           return { ok: false, reason: loaded.reason, error: loaded.error };
         }
-        const policy = loaded.policy || { schemaVersion: 1, approved: {} };
+        const policy = loaded.policy || { schemaVersion: 2, approved: {} };
+        policy.schemaVersion = 2;
         const record = {
           pluginId,
           version: activeManifest.version || '0.0.0',
-          rendererSha256,
+          rendererMode,
+          rendererBundleSha256,
           mainHookBundleSha256,
           approvedAt: new Date().toISOString(),
         };
@@ -263,7 +252,8 @@ function createElectronTrustPolicyPort() {
         if (!loaded.ok) {
           return { ok: false, reason: loaded.reason, error: loaded.error };
         }
-        const policy = loaded.policy || { schemaVersion: 1, approved: {} };
+        const policy = loaded.policy || { schemaVersion: 2, approved: {} };
+        policy.schemaVersion = 2;
         const existed = Object.hasOwn(policy.approved, pluginId);
         if (existed) {
           delete policy.approved[pluginId];

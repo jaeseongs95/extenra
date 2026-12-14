@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic Extenra Runtime Release Packager (v5.0.1).
+ * Deterministic Extenra Runtime Release Packager (v6.0.0).
  *
  * Produces release artifacts ready for trusted auto-update verification and 1-Click Hub parity:
  *   1. `extenra-runtime-v<version>.tar.gz` — deterministic USTAR archive containing

@@ -238,7 +238,7 @@ function createCliApp({
       'Commands:',
       '  --status                               Read-only JSON status report',
       '  --doctor                               Read-only conflict & host integrity diagnostics',
-      '  --validate <manifest.json>             Validate an AddonManifest.v3 file',
+      '  --validate <manifest.json>             Validate an AddonManifest.v4 file',
       '  --register <manifest.json>             Validate & atomically register a manifest',
       '  --unregister <pluginId>                Unregister a plugin manifest',
       '  --install-github <url> [--ref <ref>]   Install & register an Extenra-compatible plugin from GitHub',

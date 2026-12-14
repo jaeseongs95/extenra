@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic GitHub Pages 1-Click Hub & Curated All-in-One Userscript Builder (v5.0.1).
+ * Deterministic GitHub Pages 1-Click Hub & Curated All-in-One Userscript Builder (v6.0.0).
  *
  * - Builds static 1-Click Hub (`docs/hub/index.html`, `docs/hub/hub.js`, `docs/hub/hub-manifest.json`).
  * - Zero inline `<script>` tags (external `hub.js` only, clean CSP compatibility).
@@ -10,8 +10,8 @@
  *   dependency until Safari Userscripts SRI support is empirically verified).
  * - Provides `buildCuratedAllInOneUserscript(...)` that wraps packed addons with:
  *   1. `drawerShadowMode: 'closed'` Shadow DOM isolation, and
- *   2. `GM_*` closure shadowing (`const GM_xmlhttpRequest = undefined, GM_getValue = undefined, ...`)
- *      around every plugin's `run(ctx)` body so plugins cannot bypass `AddonContextV3.net` or `storage`.
+ *   2. `GM_*` closure shadowing around every plugin module's `registerModules(defineJs, defineJson)`
+ *      body so plugins cannot bypass `AddonContextV3.net` or `storage`.
  * - `--check` mode verifies byte-exact equality against committed `docs/hub/`.
  */
 
@@ -316,7 +316,7 @@ function buildHubFiles({
     <header class="card">
       <span class="badge" id="hub-env-badge">Detecting environment...</span>
       <h1>Extenra — 1-Click Install Hub</h1>
-      <p>API-First AddonManifest.v3 Host Framework (v${version}) for Desktop &amp; Remote Web.</p>
+      <p>API-First AddonManifest.v4 Host Framework (v${version}) for Desktop &amp; Remote Web.</p>
       <div class="notice" id="hub-safari-notice" hidden>
         Safari detected: External <code>@require #sha256=</code> SRI links are hidden on Safari until Userscripts SRI support is verified. Use the Official Curated All-in-One <code>.user.js</code> bundle below.
       </div>

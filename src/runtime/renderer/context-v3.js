@@ -923,7 +923,7 @@ function createAddonContextV3({
     displayName,
     version: getOwn(pluginMeta, 'version') || '0.0.0',
     trustLevel: effectiveTrustLevel,
-    sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 3,
+    sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 4,
   });
 
   const getRemoteBridgeStateFn = () => {

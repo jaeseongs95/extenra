@@ -713,8 +713,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     handleClaimed(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, () => hostAdminService.rebuildRemoteBundle(), { state: null });
     handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (_ev, payload) =>
       hostAdminService.approveAddonTrust(payload.pluginId, {
-        expectedRendererSha256:
-          typeof payload.expectedRendererSha256 === 'string' ? payload.expectedRendererSha256 : undefined,
+        expectedRendererBundleSha256:
+          typeof payload.expectedRendererBundleSha256 === 'string' ? payload.expectedRendererBundleSha256 : undefined,
         expectedMainHookBundleSha256:
           typeof payload.expectedMainHookBundleSha256 === 'string' ? payload.expectedMainHookBundleSha256 : undefined,
         requireExpectedHashes: true,
