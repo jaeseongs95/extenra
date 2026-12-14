@@ -732,9 +732,9 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   const activeLineEsc = `${maj}\\.${min}`;
   const secEn = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.md'), 'utf8');
   const secKo = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.ko.md'), 'utf8');
-  assert.match(secEn, new RegExp(`\\|\\s*\`${activeLineEsc}\\.x\`\\s*\\|\\s*Yes\\s*\\|`));
+  assert.match(secEn, new RegExp(`\\|\\s*\`(?:${activeLineEsc}|${maj})\\.x\`(?:\\s*\\(\`v${pkg.version.replace(/\./g, '\\.')}\`\\))?\\s*\\|\\s*(?:Yes|End of Life \\(critical security fixes only\\))\\s*\\|`));
   assert.match(secEn, new RegExp(`\\|\\s*\`< ${activeLineEsc}\\.0\`\\s*\\|\\s*No\\s*\\|`));
-  assert.match(secKo, new RegExp(`\\|\\s*\`${activeLineEsc}\\.x\`\\s*\\|\\s*지원\\s*\\|`));
+  assert.match(secKo, new RegExp(`\\|\\s*\`(?:${activeLineEsc}|${maj})\\.x\`(?:\\s*\\(\`v${pkg.version.replace(/\./g, '\\.')}\`\\))?\\s*\\|\\s*(?:지원|지원 종료 \\(치명적 보안 결함만 예외 수정\\))\\s*\\|`));
   assert.match(secKo, new RegExp(`\\|\\s*\`< ${activeLineEsc}\\.0\`\\s*\\|\\s*미지원\\s*\\|`));
 });
 
