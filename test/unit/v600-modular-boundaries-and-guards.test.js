@@ -3461,4 +3461,151 @@ test('TC-V600-39: SDK TS contract v4, strict diagnostic ERR_MANIFEST_FILE_NOT_FO
   );
   assert.equal(dualFieldRes.ok, false);
   assert.equal(dualFieldRes.reason, 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN');
+
+  const noneMismatch = evaluateTrustDecision(
+    { pluginId: 'com.ex.none', trustLevel: 'trusted', rendererMode: 'none', entry: {}, capabilities: ['renderer'] },
+    {},
+    { approved: { 'com.ex.none': { rendererBundleSha256: sha } } }
+  );
+  assert.equal(noneMismatch.ok, false);
+  assert.equal(noneMismatch.reason, 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH');
+});
+
+test('TC-V600-40: ag-addon dist swap AggregateError & --from-esm overlap, async config-bridge scope guards, async mainHook snapshot limits, and profile detectOnly contract', async () => {
+  const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
+  const { snapshotPluginBundleInMemoryAsync } = require('../../src/runtime/main/trust-verifier');
+  const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+
+  // 1. Profile-injected updateSurvival detectOnly policy
+  assert.equal(ANTIGRAVITY_HOST_PROFILE.updateSurvival.resolveDetectOnly('darwin'), true);
+  assert.equal(ANTIGRAVITY_HOST_PROFILE.updateSurvival.resolveDetectOnly('win32'), false);
+  assert.equal(ANTIGRAVITY_HOST_PROFILE.updateSurvival.resolveDetectOnly('linux'), false);
+
+  const tmpDir = makeTempDir('extenra-v600-c40-');
+  try {
+    // 2. ag-addon --from-esm overlapping rendererBundle.rootDir or dist fails closed
+    const overlapProj = path.join(tmpDir, 'overlap-proj');
+    fs.mkdirSync(path.join(overlapProj, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(overlapProj, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(overlapProj, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(path.join(overlapProj, 'addon-manifest.json'), JSON.stringify(createV4Manifest(), null, 2), 'utf8');
+    const overlapRes = agAddonCli.cmdBuildOrPack(overlapProj, 'pack', { fromEsm: 'src' });
+    assert.equal(overlapRes.ok, false);
+    assert.equal(overlapRes.reason, 'ERR_INVALID_CLI_OPTION');
+    const overlapDistRes = agAddonCli.cmdBuildOrPack(overlapProj, 'pack', { fromEsm: 'dist' });
+    assert.equal(overlapDistRes.ok, false);
+    assert.equal(overlapDistRes.reason, 'ERR_INVALID_CLI_OPTION');
+
+    // 3. ag-addon dist swap + rollback dual failure wraps both errors in AggregateError cause; backup cleanup logs warning
+    const swapProj = path.join(tmpDir, 'swap-proj');
+    fs.mkdirSync(path.join(swapProj, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(swapProj, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(swapProj, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(path.join(swapProj, 'addon-manifest.json'), JSON.stringify(createV4Manifest(), null, 2), 'utf8');
+
+    const origRename = fs.renameSync;
+    let renameCalls = 0;
+    fs.renameSync = (from, to) => {
+      const f = String(from);
+      const t = String(to);
+      if (f.includes('swap-proj') && (f.endsWith(`${path.sep}dist`) || t.endsWith(`${path.sep}dist`))) {
+        renameCalls += 1;
+        if (renameCalls === 1) return origRename.call(fs, from, to); // dist -> dist.bak
+        if (renameCalls === 2) {
+          const e = new Error('SIMULATED_SWAP_FAIL');
+          e.code = 'EACCES';
+          throw e;
+        }
+        if (renameCalls === 3) {
+          const e = new Error('SIMULATED_ROLLBACK_FAIL');
+          e.code = 'EIO';
+          throw e;
+        }
+      }
+      return origRename.call(fs, from, to);
+    };
+    let dualRes = null;
+    try {
+      dualRes = agAddonCli.cmdBuildOrPack(swapProj, 'pack');
+    } finally {
+      fs.renameSync = origRename;
+    }
+    assert.equal(dualRes.ok, false);
+    assert.match(dualRes.errors.join(' '), /SIMULATED_SWAP_FAIL/);
+    assert.match(dualRes.errors.join(' '), /SIMULATED_ROLLBACK_FAIL/);
+
+    // Backup cleanup non-ENOENT failure warns on stderr without losing successful build
+    fs.mkdirSync(path.join(swapProj, 'dist'), { recursive: true });
+    const origRm = fs.rmSync;
+    const origStderr = process.stderr.write;
+    const warnings = [];
+    fs.rmSync = (p, opts) => {
+      if (String(p).includes('dist.bak-')) {
+        const e = new Error('SIMULATED_BAK_RM_ERR');
+        e.code = 'EBUSY';
+        throw e;
+      }
+      return origRm.call(fs, p, opts);
+    };
+    process.stderr.write = (chunk) => {
+      warnings.push(String(chunk));
+      return true;
+    };
+    try {
+      const okSwap = agAddonCli.cmdBuildOrPack(swapProj, 'pack');
+      assert.equal(okSwap.ok, true);
+    } finally {
+      fs.rmSync = origRm;
+      process.stderr.write = origStderr;
+    }
+    assert.match(warnings.join(''), /backup cleanup warning/);
+
+    // 4. Async config-bridge writeScopeForPluginAsync enforces all scope/access/unsupported/exception boundaries
+    const cfgFile = path.join(tmpDir, 'scope.json');
+    const roFile = path.join(tmpDir, 'ro.json');
+    fs.writeFileSync(cfgFile, '{"a":1}\n', 'utf8');
+    fs.writeFileSync(roFile, '{"b":2}\n', 'utf8');
+    const bridge = createConfigBridge({
+      configScopes: {
+        'demo:rw': { kind: 'file', path: cfgFile, access: 'rw', maxBytes: 4096 },
+        'demo:ro': { kind: 'file', path: roFile, access: 'ro', maxBytes: 4096 },
+      },
+    });
+    const binding = {
+      pluginId: 'com.ex.cfg',
+      scopes: [
+        { scopeId: 'demo:rw', access: 'rw', maxBytes: 4096 },
+        { scopeId: 'demo:ro', access: 'rw', maxBytes: 4096 },
+        { scopeId: 'demo:ro-plug', access: 'ro', maxBytes: 4096 },
+        { scopeId: 'demo:missing-host', access: 'rw', maxBytes: 4096 },
+      ],
+    };
+    assert.equal((await bridge.writeScopeForPluginAsync('com.ex.cfg', binding, '', '{}')).reason, 'ERR_INVALID_CONFIG_SCOPE_ID');
+    assert.equal((await bridge.writeScopeForPluginAsync('com.ex.cfg', binding, 'demo:undeclared', '{}')).reason, 'ERR_CONFIG_SCOPE_NOT_DECLARED');
+    assert.equal((await bridge.writeScopeForPluginAsync('com.ex.cfg', binding, 'demo:ro-plug', '{}')).reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
+    assert.equal((await bridge.writeScopeForPluginAsync('com.ex.cfg', binding, 'demo:missing-host', '{}')).reason, 'ERR_CONFIG_SCOPE_NOT_SUPPORTED');
+    assert.equal((await bridge.writeScopeForPluginAsync('com.ex.cfg', binding, 'demo:ro', '{}')).reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
+
+    // 5. Async mainHook bundle snapshot rejects oversized (>8 MiB) file and escaped realpath
+    const mhDir = path.join(tmpDir, 'mh-oversize');
+    fs.mkdirSync(mhDir, { recursive: true });
+    fs.writeFileSync(path.join(mhDir, 'big.js'), Buffer.alloc(8 * 1024 * 1024 + 64, 0x20));
+    await assert.rejects(() => snapshotPluginBundleInMemoryAsync(mhDir), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
+
+    const mhOkDir = path.join(tmpDir, 'mh-ok');
+    fs.mkdirSync(mhOkDir, { recursive: true });
+    fs.writeFileSync(path.join(mhOkDir, 'hook.js'), 'module.exports = {};\n', 'utf8');
+    const origRealpathAsync = fs.promises.realpath;
+    fs.promises.realpath = async (p) => {
+      if (String(p).endsWith('hook.js')) return path.join(tmpDir, 'outside.js');
+      return origRealpathAsync.call(fs.promises, p);
+    };
+    try {
+      await assert.rejects(() => snapshotPluginBundleInMemoryAsync(mhOkDir), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    } finally {
+      fs.promises.realpath = origRealpathAsync;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
