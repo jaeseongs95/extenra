@@ -1,8 +1,8 @@
 # Extenra v5.0.1
 
-**Release Date**: 2026-12-13
+**Release Date**: 2026-12-14
 
-Maintenance, security hardening, and SDK parity release for the Extenra v5.0.x line. Users running `v5.0.0` are strongly recommended to upgrade to `v5.0.1`.
+Final maintenance, security hardening, and SDK parity release for the Extenra `5.x` line. Users running `v5.0.0` are strongly recommended to upgrade to `v5.0.1`.
 
 ## Highlights
 
@@ -10,6 +10,11 @@ Maintenance, security hardening, and SDK parity release for the Extenra v5.0.x l
 - **Faster & Sounder `@extenra/sdk` Static Analysis**: Re-architected the ESTree sink analyzer with cycle-safe graph merging and expanded sink/indirection modeling, cutting analysis latency by over 100× on realistic plugins while closing static-verification gaps.
 - **Complete 1-Click Hub & Release Asset Parity**: Deterministically pins SHA-256 SRI digests on the Hub modular host library link, emits all advertised Remote Web userscripts alongside the runtime tarball in release packaging, and improves Safari hidden-section handling and light-mode contrast.
 - **Supply Chain & CI Modernization**: Upgrades `@electron/asar` to `^4.3.4` (0 production audit findings), adds `LICENSE` and third-party notices to `@extenra/sdk`, pins `actions/upload-artifact` to Node 24 (`v7.0.2`), and adds production audit and standalone SDK pack smoke checks to CI.
+
+## Upgrading & Support Lifecycle
+
+- **End of Life for `5.x`**: `v5.0.1` is the final release of the Extenra `5.x` line. The `5.x` line is now marked **End of Life (EOL)** — general bug fixes and new features will not be backported, and only critical security defects may be addressed on an exceptional basis.
+- **Next Major Line (`6.0.0`)**: Active development has moved to `6.0.0` with a clean-break modular multi-file addon architecture (`AddonManifest.v4`). See the [Security Policy](https://github.com/jaeseongs95/extenra/blob/v5.0.1/SECURITY.md) for current support status.
 
 ## Security
 
@@ -47,9 +52,9 @@ Maintenance, security hardening, and SDK parity release for the Extenra v5.0.x l
 
 # Extenra v5.0.1 (한국어)
 
-**배포일**: 2026-12-13
+**배포일**: 2026-12-14
 
-Extenra v5.0.x 라인의 보안 강화, SDK 정합성 개선 및 안정성 패치 릴리즈입니다. `v5.0.0` 사용자는 `v5.0.1` 이상으로 업그레이드하는 것을 권장합니다.
+Extenra `5.x` 라인의 최종 보안 강화, SDK 정합성 개선 및 안정성 패치 릴리즈입니다. `v5.0.0` 사용자는 `v5.0.1`로 업그레이드하는 것을 권장합니다.
 
 ## 핵심 변경사항
 
@@ -57,6 +62,11 @@ Extenra v5.0.x 라인의 보안 강화, SDK 정합성 개선 및 안정성 패�
 - **더 빠르고 건전한 `@extenra/sdk` 정적 분석기**: 순환 안전한 그래프 병합과 확장된 싱크·간접 호출 모델링을 도입하여 실제 플러그인 분석 지연을 100배 이상 단축하고 정적 검증 공백을 해소했습니다.
 - **1-Click 허브 및 릴리즈 산출물 1:1 일치**: 허브의 모듈형 호스트 라이브러리 링크에 결정적 SHA-256 SRI 해시를 고정하고, 릴리즈 패키징이 안내되는 모든 원격 웹 유저스크립트를 런타임 타르볼과 함께 생성하도록 통일했으며 Safari 숨김 영역 및 라이트 모드 대비를 개선했습니다.
 - **공급망 및 CI 현대화**: `@electron/asar`를 `^4.3.4`로 업그레이드(운영 의존성 취약점 0건)하고 `@extenra/sdk`에 `LICENSE`와 서드파티 고지를 포함했으며, `actions/upload-artifact`를 Node 24(`v7.0.2`)로 고정하고 CI에 운영 의존성 감사 및 단독 SDK `npm pack` 스모크 검증을 추가했습니다.
+
+## 업그레이드 및 지원 수명주기 안내
+
+- **`5.x` 지원 종료(EOL)**: `v5.0.1`은 Extenra `5.x` 라인의 최종 릴리즈입니다. `5.x` 버전은 **지원 종료 버전**으로 전환되어 일반 버그 수정이나 기능 추가가 제공되지 않으며, 치명적인 보안 결함에 한해서만 예외적으로 수정이 검토됩니다.
+- **차기 메이저(`6.0.0`) 전환**: 신규 개발은 하위호환 없이 깔끔하게 재설계되는 다중 파일 모듈러 애드온 아키텍처(`AddonManifest.v4`) 기반 `6.0.0`으로 이동합니다. 최신 지원 정책은 [보안 정책](https://github.com/jaeseongs95/extenra/blob/v5.0.1/SECURITY.ko.md)을 참고하세요.
 
 ## 보안 강화
 
