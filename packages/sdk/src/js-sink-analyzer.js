@@ -810,15 +810,19 @@ function mergeSingleBoundCall(target, sbc, depth, ownerTarget, mergeCtx) {
   return false;
 }
 
-function mergeBoundCalls(target, source, depth, ownerTarget, mergeCtx) {
-  if (!source || source.length === 0) return false;
-  const ctx = mergeCtx || {
+function createDefaultMergeCtx() {
+  return {
     seen: new Set(),
     srcToTarget: null,
     budget: { count: 0 },
     activeFnEntries: new Map(),
     activeCallEntries: new Map(),
   };
+}
+
+function mergeBoundCalls(target, source, depth, ownerTarget, mergeCtx) {
+  if (!source || source.length === 0) return false;
+  const ctx = mergeCtx || createDefaultMergeCtx();
   let changed = false;
   for (let i = 0; i < source.length; i += 1) {
     changed = mergeSingleBoundCall(target, source[i], depth, ownerTarget, ctx) || changed;
@@ -916,13 +920,7 @@ function mergeSingleBoundFn(target, sbf, depth, ownerTarget, mergeCtx) {
 
 function mergeBoundFnNodes(target, source, depth, ownerTarget, mergeCtx) {
   if (!source || source.length === 0) return false;
-  const ctx = mergeCtx || {
-    seen: new Set(),
-    srcToTarget: null,
-    budget: { count: 0 },
-    activeFnEntries: new Map(),
-    activeCallEntries: new Map(),
-  };
+  const ctx = mergeCtx || createDefaultMergeCtx();
   let changed = false;
   for (let i = 0; i < source.length; i += 1) {
     changed = mergeSingleBoundFn(target, source[i], depth, ownerTarget, ctx) || changed;

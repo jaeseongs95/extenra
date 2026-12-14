@@ -2036,3 +2036,204 @@ test('TC-V600-25: renderer-bundle-snapshot enforces realpath confinement escape,
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-26: js-sink-analyzer enforces overflow array map/reduce/filter, >64-key export mutation, and standalone analyzeEstreeProgram lexical-this fallback', () => {
+  const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+
+  // 1. >48-item array passed to reduce / reduceRight / map / filter triggers overflow fail-closed
+  const arr55 = JSON.stringify(Array.from({ length: 55 }, (_, i) => (i === 52 ? 'eval' : `k${i}`)));
+  assert.equal(
+    agAddonCli.scanUnsafeSinksAst(`const a = ${arr55}; const r = a.reduce((acc, x) => x, ""); globalThis[r]("1");`).ok,
+    false
+  );
+  assert.equal(
+    agAddonCli.scanUnsafeSinksAst(`const a = ${arr55}; const r = a.reduceRight((acc, x) => x, ""); globalThis[r]("1");`).ok,
+    false
+  );
+  assert.equal(
+    agAddonCli.scanUnsafeSinksAst(`const a = ${arr55}; const m = a.map((x) => x); globalThis[m[52]]("1");`).ok,
+    false
+  );
+  assert.equal(
+    agAddonCli.scanUnsafeSinksAst(`const a = ${arr55}; const f = a.filter((x) => x === "eval"); globalThis[f[0]]("1");`).ok,
+    false
+  );
+
+  // 2. Empty array reduce with initial value propagates initial sink string
+  assert.equal(
+    agAddonCli.scanUnsafeSinksAst(`const r = [].reduce((acc, x) => acc + x, "eval"); globalThis[r]("1");`).ok,
+    false
+  );
+
+  // 3. Cross-module >64-key exported object mutation hits mergeIntoExportPathTarget objOverflow slot
+  const bigExportInit = Array.from({ length: 68 }, (_, i) => `exports.p${i} = "ok";`).join('\n');
+  const bigExportMut = analyzeModuleGraph(
+    new Map([
+      ['big.js', bigExportInit],
+      ['mut.js', 'const b = require("./big"); b.extraKey = "eval"; exports.ok = 1;'],
+      ['index.js', 'const b = require("./big"); require("./mut"); module.exports = () => globalThis[b.extraKey]("1");'],
+    ]),
+    'index.js'
+  );
+  assert.equal(bigExportMut.ok, false);
+
+  // 4. Direct analyzeEstreeProgram without bundleCtx exercises standalone arrow/method lexical this fallback
+  const directAst = acorn.parse(
+    'const obj = { k: "eval", run() { const f = () => this.k; return f(); } }; globalThis[obj.run()]("1");',
+    { ecmaVersion: 'latest', sourceType: 'script' }
+  );
+  const directRes = analyzeEstreeProgram(directAst);
+  assert.equal(directRes.ok, false);
+});
+
+test('TC-V600-27: snapshot total-size >8 MiB limit, non-dir rootDir, and ag-addon --from-esm invalid bundle format/dir guards fail closed', () => {
+  const tmpDir = makeTempDir('extenra-v6-lim2-');
+  try {
+    // 1. Total bundle size exceeding 8 MiB (eighteen 500 KiB files) fails closed
+    const totDir = path.join(tmpDir, 'total-big');
+    fs.mkdirSync(path.join(totDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(totDir, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    const chunk500k = `exports.pad = "${'a'.repeat(500 * 1024)}";\n`;
+    for (let i = 0; i < 18; i += 1) {
+      fs.writeFileSync(path.join(totDir, 'src', `big${i}.js`), chunk500k, 'utf8');
+    }
+    assert.throws(
+      () => snapshotRendererBundleInMemory(totDir, { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/
+    );
+
+    // 2. File in place of rootDir fails closed with ERR_BUNDLE_SYMLINK_ESCAPE
+    const fileRootDir = path.join(tmpDir, 'file-root');
+    fs.mkdirSync(fileRootDir, { recursive: true });
+    fs.writeFileSync(path.join(fileRootDir, 'src'), 'not-a-dir', 'utf8');
+    assert.throws(
+      () => snapshotRendererBundleInMemory(fileRootDir, { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_SYMLINK_ESCAPE/
+    );
+
+    // 3. ag-addon --from-esm rejects manifest with non-cjs bundle format and non-dir rootDir conflict
+    const badFmtProj = path.join(tmpDir, 'bad-fmt-esm');
+    fs.mkdirSync(path.join(badFmtProj, 'esm'), { recursive: true });
+    fs.writeFileSync(path.join(badFmtProj, 'esm', 'index.mjs'), 'export default function() {}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(badFmtProj, 'addon-manifest.json'),
+      JSON.stringify(
+        createV4Manifest({
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'esm' } },
+        }),
+        null,
+        2
+      ),
+      'utf8'
+    );
+    const badFmtRes = agAddonCli.cmdBuildOrPack(badFmtProj, 'build', { fromEsm: 'esm' });
+    assert.equal(badFmtRes.ok, false);
+
+    // 4. ag-addon cmdBuildOrPack rejects missing mainHookScript file in normal CJS mode too
+    const missHookProj = path.join(tmpDir, 'miss-hook-cjs');
+    fs.mkdirSync(path.join(missHookProj, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(missHookProj, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(
+      path.join(missHookProj, 'addon-manifest.json'),
+      JSON.stringify(
+        createV4Manifest({
+          pluginId: 'com.ex.misshook',
+          trustLevel: 'trusted',
+          capabilities: ['renderer', 'mainHook'],
+          entry: {
+            rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' },
+            mainHookScript: 'main/absent.js',
+          },
+        }),
+        null,
+        2
+      ),
+      'utf8'
+    );
+    assert.equal(agAddonCli.cmdBuildOrPack(missHookProj, 'build').ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-28: ag-addon CLI option parser edges and trust-verifier readVerifiedRendererBundle failure boundaries fail closed', () => {
+  const { readVerifiedRendererBundle } = require('../../src/runtime/main/trust-verifier');
+  const tmpDir = makeTempDir('extenra-v6-tv-');
+  try {
+    // 1. ag-addon CLI option parser error paths (missing option values, duplicates, option-like dir arg, unknown cmd)
+    assert.equal(agAddonCli.runSdkCli(['check', '--manifest']).ok, false);
+    assert.equal(agAddonCli.runSdkCli(['check', '--manifest', '-bad']).ok, false);
+    assert.equal(agAddonCli.runSdkCli(['check', '--manifest', 'a.json', '--manifest', 'b.json']).ok, false);
+    assert.equal(agAddonCli.runSdkCli(['build', '--from-esm']).ok, false);
+    assert.equal(agAddonCli.runSdkCli(['build', '--from-esm=-bad']).ok, false);
+    assert.equal(agAddonCli.runSdkCli(['build', '-not-a-flag']).ok, false);
+
+    // 2. trust-verifier readVerifiedRendererBundle: missing approval, SHA mismatch, missing bundle root, and valid match
+    const plugDir = path.join(tmpDir, 'trusted-plug');
+    fs.mkdirSync(path.join(plugDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(plugDir, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    const manifest = createV4Manifest({
+      pluginId: 'com.ex.trustedv4',
+      trustLevel: 'trusted',
+      capabilities: ['renderer'],
+    });
+    const snap = snapshotRendererBundleInMemory(plugDir, manifest.entry.rendererBundle);
+
+    const unapprovedRes = readVerifiedRendererBundle(plugDir, manifest, { schemaVersion: 2, approved: {} }, { strictTrustPolicy: true });
+    assert.equal(unapprovedRes.ok, false);
+
+    const badShaRes = readVerifiedRendererBundle(
+      plugDir,
+      manifest,
+      {
+        schemaVersion: 2,
+        approved: {
+          'com.ex.trustedv4': { rendererBundleSha256: '0'.repeat(64) },
+        },
+      },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(badShaRes.ok, false);
+
+    const validRes = readVerifiedRendererBundle(
+      plugDir,
+      manifest,
+      {
+        schemaVersion: 2,
+        approved: {
+          'com.ex.trustedv4': { rendererBundleSha256: snap.bundleSha256 },
+        },
+      },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(validRes.ok, true);
+    assert.equal(validRes.bundleSha256, snap.bundleSha256);
+
+    const missingDirRes = readVerifiedRendererBundle(
+      path.join(tmpDir, 'absent-plug'),
+      manifest,
+      {
+        schemaVersion: 2,
+        approved: {
+          'com.ex.trustedv4': { rendererBundleSha256: snap.bundleSha256 },
+        },
+      },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(missingDirRes.ok, false);
+
+    // 3. ag-addon --from-esm rejects hardlinked source file inside esm/
+    const hlEsmProj = path.join(tmpDir, 'hl-esm-proj');
+    fs.mkdirSync(path.join(hlEsmProj, 'esm'), { recursive: true });
+    const esmIdx = path.join(hlEsmProj, 'esm', 'index.mjs');
+    fs.writeFileSync(esmIdx, 'export default function() {}\n', 'utf8');
+    const hlOutside = path.join(tmpDir, 'hl-outside.mjs');
+    fs.linkSync(esmIdx, hlOutside);
+    fs.writeFileSync(path.join(hlEsmProj, 'addon-manifest.json'), JSON.stringify(createV4Manifest(), null, 2), 'utf8');
+    const hlEsmRes = agAddonCli.cmdBuildOrPack(hlEsmProj, 'build', { fromEsm: 'esm' });
+    fs.unlinkSync(hlOutside);
+    assert.equal(hlEsmRes.ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
