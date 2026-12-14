@@ -5883,3 +5883,153 @@ test('js-sink-analyzer composedPath/JSON/Set/Map prototype-call vectors, remote-
     rmSafe(tmpDir);
   }
 });
+
+test('ag-addon CLI hardlink/non-regular refusal, asar-patcher backup/header guards, and remote-host-bridge cache/refresh error isolation', async () => {
+  const {
+    resolveContainedRelativePath,
+    cmdBuildOrPack,
+  } = require('../../packages/sdk/bin/ag-addon');
+  const {
+    writeBackupIndex,
+    pruneBackups,
+    readAsarArchive,
+    verifyOrigBackupStrict,
+  } = require('../../src/adapters/electron/asar-patcher');
+  const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-asar-rhb-bounds-'));
+  try {
+    // 1. ag-addon: resolveContainedRelativePath & cmdBuildOrPack hardlink / non-regular output guards
+    const sdkRoot = path.join(tmpDir, 'sdk-addon');
+    fs.mkdirSync(path.join(sdkRoot, 'src'), { recursive: true });
+    const entrySrc = path.join(sdkRoot, 'src', 'index.js');
+    fs.writeFileSync(entrySrc, 'module.exports = { mount() {} };\n', 'utf8');
+    fs.writeFileSync(
+      path.join(sdkRoot, 'addon.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        pluginId: 'demo.sdk.hl',
+        displayName: 'SDK HL',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer'],
+        entry: { rendererScript: 'src/index.js' },
+      }),
+      'utf8'
+    );
+    // Hardlinked input file rejected by resolveContainedRelativePath
+    const hlInput = path.join(sdkRoot, 'src', 'linked.js');
+    fs.writeFileSync(hlInput, '// linked\n', 'utf8');
+    fs.linkSync(hlInput, path.join(tmpDir, 'peer-linked.js'));
+    assert.equal(resolveContainedRelativePath(sdkRoot, 'src/linked.js', 'entry').ok, false);
+    assert.equal(resolveContainedRelativePath(sdkRoot, 'src', 'entry').ok, false);
+
+    // Output manifest is a directory -> cmdBuildOrPack refuses non-regular overwrite
+    const outDirNonReg = path.join(tmpDir, 'out-nonreg');
+    fs.mkdirSync(path.join(outDirNonReg, 'addon.json'), { recursive: true });
+    assert.equal(cmdBuildOrPack({ dir: sdkRoot, out: outDirNonReg, pack: false }).ok, false);
+
+    // Output manifest is hardlinked -> cmdBuildOrPack refuses hardlinked overwrite
+    const outDirHl = path.join(tmpDir, 'out-hl');
+    fs.mkdirSync(outDirHl, { recursive: true });
+    const outManifestHl = path.join(outDirHl, 'addon.json');
+    fs.writeFileSync(outManifestHl, '{}', 'utf8');
+    fs.linkSync(outManifestHl, path.join(tmpDir, 'out-manifest-peer.json'));
+    assert.equal(cmdBuildOrPack({ dir: sdkRoot, out: outDirHl, pack: false }).ok, false);
+
+    // 2. asar-patcher: writeBackupIndex unsafe dir, readAsarArchive invalid header & bounds, pruneBackups unreadable meta, verifyOrigBackupStrict unreadable meta
+    const fileAsDir = path.join(tmpDir, 'backup-not-dir');
+    fs.writeFileSync(fileAsDir, 'x', 'utf8');
+    assert.throws(() => writeBackupIndex(fileAsDir, { entries: [] }), /ERR_ASAR_UNSAFE_BACKUP_DIR/);
+    assert.throws(() => writeBackupIndex('\\\\unc\\share\\bak', { entries: [] }), /ERR_ASAR_UNSAFE_BACKUP_DIR/);
+
+    const badAsar = path.join(tmpDir, 'bad.asar');
+    fs.writeFileSync(badAsar, Buffer.from([1, 2, 3, 4]));
+    assert.throws(() => readAsarArchive(badAsar), /ERR_ASAR_INVALID_HEADER/);
+
+    // Valid header envelope pointing out-of-bounds entry offset/size -> ERR_ASAR_INVALID_ENTRY_BOUNDS
+    const hdrStr = JSON.stringify({
+      files: {
+        'package.json': { size: 99999, offset: '0' },
+      },
+    });
+    const hdrBuf = Buffer.from(hdrStr, 'utf8');
+    const alignedLen = Math.ceil(hdrBuf.length / 4) * 4;
+    const paddedHdr = Buffer.concat([hdrBuf, Buffer.alloc(alignedLen - hdrBuf.length, 0)]);
+    const pickleSize = 4 + paddedHdr.length;
+    const outer = Buffer.alloc(16 + paddedHdr.length);
+    outer.writeUInt32LE(4, 0);
+    outer.writeUInt32LE(pickleSize + 4, 4);
+    outer.writeUInt32LE(pickleSize, 8);
+    outer.writeUInt32LE(hdrBuf.length, 12);
+    paddedHdr.copy(outer, 16);
+    const oobAsar = path.join(tmpDir, 'oob.asar');
+    fs.writeFileSync(oobAsar, outer);
+    assert.throws(() => readAsarArchive(oobAsar), /ERR_ASAR_INVALID_ENTRY_BOUNDS/);
+
+    // pruneBackups protects backup whose metadata file is hardlinked (unreadable via bounded no-follow)
+    const bakDir = path.join(tmpDir, 'prune-baks');
+    fs.mkdirSync(bakDir, { recursive: true });
+    for (let i = 0; i < 3; i += 1) {
+      const bFile = path.join(bakDir, `app.asar.v1.0.${i}.1234567${i}.orig`);
+      fs.writeFileSync(bFile, `orig-${i}`, 'utf8');
+      const mFile = `${bFile}.json`;
+      fs.writeFileSync(mFile, JSON.stringify({ sha256: String(i).repeat(64) }), 'utf8');
+      if (i === 0) {
+        fs.linkSync(mFile, path.join(tmpDir, 'meta-hl-peer.json'));
+      }
+    }
+    pruneBackups(bakDir, { keepCount: 1 });
+    assert.equal(fs.existsSync(path.join(bakDir, 'app.asar.v1.0.0.12345670.orig')), true);
+
+    // verifyOrigBackupStrict fails cleanly on missing/corrupt backup
+    const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+    const strictRes = verifyOrigBackupStrict(badAsar, `${badAsar}.json`, null, ANTIGRAVITY_HOST_PROFILE);
+    assert.equal(strictRes.ok, false);
+
+    // 3. remote-host-bridge: throwing storage getItem/setItem & rejecting refreshConfigScope error isolation
+    const rhbErrors = [];
+    const flakyStorage = {
+      getItem() {
+        throw new Error('STORAGE_GET_FAIL');
+      },
+      setItem() {
+        throw new Error('STORAGE_SET_FAIL');
+      },
+      removeItem() {},
+    };
+    const rhb = createRemoteHostBridge({
+      storage: flakyStorage,
+      remoteTransport: {
+        isConnected: () => true,
+        readSettings: async () => ({
+          ok: true,
+          snapshot: { status: 'ok', revision: 1, data: { a: 1 }, sha256: 'a'.repeat(64) },
+        }),
+        saveSettings: async () => ({
+          ok: true,
+          snapshot: { status: 'ok', revision: 2, data: { a: 2 }, sha256: 'b'.repeat(64) },
+        }),
+        refreshConfigScope: async () => {
+          throw new Error('REFRESH_NET_BOOM');
+        },
+        readConfigScope: async () => null,
+      },
+      onError(ev) {
+        rhbErrors.push(ev);
+      },
+    });
+    rhb.bindSettingsPlugin('demo.rhb', { maxBytes: 4096 });
+    const hydRes = await rhb.hydrateSettings('demo.rhb');
+    assert.ok(hydRes && hydRes.status === 'ok');
+    const saveRes = await rhb.port.saveSettings('demo.rhb', JSON.stringify({ a: 2 }));
+    assert.equal(saveRes.ok, true);
+    const refRes = await rhb.port.refreshConfigScope('demo.rhb', 'cfg:rw');
+    assert.equal(refRes.ok, false);
+    const readNullRes = await rhb.port.readConfigScope('demo.rhb', 'cfg:ro');
+    assert.equal(readNullRes, null);
+    assert.ok(rhb.getErrors().length >= 2);
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
