@@ -2,7 +2,7 @@
 
 `@extenra/sdk` bundles the following third-party software inside `dist/`:
 
-## Acorn (v8.19.0)
+## Acorn (v8.19.2)
 
 - **Bundled File**: `dist/acorn.cjs`
 - **License**: MIT

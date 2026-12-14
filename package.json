@@ -40,10 +40,10 @@
   },
   "dependencies": {
     "@electron/asar": "^4.3.4",
-    "acorn": "^8.19.0"
+    "acorn": "^8.19.2"
   },
   "devDependencies": {
     "ajv": "^8.17.1",
-    "electron": "^45.4.1"
+    "electron": "^45.7.0"
   }
 }
