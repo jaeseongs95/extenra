@@ -6975,3 +6975,186 @@ test('host-admin-service: PATH cmd shim resolution, CLI metadata validation, and
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('config-bridge, settings-bridge, and remote-bridge-server async realpath, watcher, and bundle descriptor guards', async () => {
+  const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
+  const {
+    createSettingsBridge,
+    writeSettingsFileSnapshotAsync,
+  } = require('../../src/runtime/main/settings-bridge');
+  const { resolveRemoteBundleDescriptor } = require('../../src/runtime/main/remote-bridge-server');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-async-guards-'));
+  try {
+    // 1. config-bridge async writeScopeForPluginAsync & post-write refresh error diagnostics + sync-only fsImpl fallback
+    const cfgFile = path.join(tmpDir, 'app.json');
+    fs.writeFileSync(cfgFile, '{"a":1}\n', 'utf8');
+    const binding = { scopes: [{ scopeId: 's:main', access: 'rw' }] };
+
+    const cbReserved = createConfigBridge({
+      configScopes: { 's:main': { kind: 'file', path: cfgFile, access: 'rw', maxBytes: 4096 } },
+      reservedFilePaths: [cfgFile],
+    });
+    assert.equal(cbReserved.readScopeForPlugin('demo.cfg', binding, 's:main').reason, 'ERR_CONFIG_RESERVED_PATH');
+    assert.equal((await cbReserved.writeScopeForPluginAsync('demo.cfg', binding, 's:main', '{"a":2}')).reason, 'ERR_CONFIG_RESERVED_PATH');
+
+    const makeMockFsp = (overrides) => ({
+      lstatSync: fs.lstatSync,
+      statSync: fs.statSync,
+      realpathSync: fs.realpathSync,
+      promises: {
+        lstat: async (...a) => fs.promises.lstat(...a),
+        realpath: async (...a) => fs.promises.realpath(...a),
+        open: async (...a) => fs.promises.open(...a),
+        mkdir: async (...a) => fs.promises.mkdir(...a),
+        unlink: async (...a) => fs.promises.unlink(...a),
+        writeFile: async (...a) => fs.promises.writeFile(...a),
+        rename: async (...a) => fs.promises.rename(...a),
+        ...overrides,
+      },
+    });
+
+    const cbStatErr = createConfigBridge({
+      configScopes: { 's:main': { kind: 'file', path: cfgFile, access: 'rw', maxBytes: 4096 } },
+      fsImpl: makeMockFsp({
+        lstat: async (p) => {
+          if (path.resolve(p) === path.resolve(cfgFile)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          return fs.promises.lstat(p);
+        },
+      }),
+    });
+    const wStatErr = await cbStatErr.writeScopeForPluginAsync('demo.cfg', binding, 's:main', '{"a":2}');
+    assert.equal(wStatErr.ok, false);
+
+    const cbRealErr = createConfigBridge({
+      configScopes: { 's:main': { kind: 'file', path: cfgFile, access: 'rw', maxBytes: 4096 } },
+      fsImpl: makeMockFsp({
+        realpath: async () => {
+          throw new Error('ELOOP');
+        },
+      }),
+    });
+    const wRealErr = await cbRealErr.writeScopeForPluginAsync('demo.cfg', binding, 's:main', '{"a":2}');
+    assert.equal(wRealErr.ok, false);
+
+    const outsideFile = path.join(os.tmpdir(), 'outside-escape.json');
+    const cbRealEscape = createConfigBridge({
+      configScopes: { 's:main': { kind: 'file', path: cfgFile, access: 'rw', maxBytes: 4096 } },
+      fsImpl: makeMockFsp({
+        realpath: async (p) => (path.resolve(p) === path.resolve(cfgFile) ? outsideFile : fs.promises.realpath(p)),
+      }),
+    });
+    const wRealEscape = await cbRealEscape.writeScopeForPluginAsync('demo.cfg', binding, 's:main', '{"a":2}');
+    assert.equal(wRealEscape.ok, false);
+
+    // Sync-only fsImpl (no .promises) triggers sync fallback on writeScopeForPluginAsync + postWriteRpcRunner error path
+    const syncOnlyFs = { ...fs, promises: undefined };
+    const refreshDiags = [];
+    const cbSyncFallback = createConfigBridge({
+      configScopes: { 's:main': { kind: 'file', path: cfgFile, access: 'rw', maxBytes: 4096, postWriteRpc: 'reload' } },
+      fsImpl: syncOnlyFs,
+      postWriteRpcRunner: async () => {
+        throw new Error('RPC_DOWN');
+      },
+      recordDiag: (lvl, code) => refreshDiags.push(`${lvl}:${code}`),
+    });
+    const wSync = await cbSyncFallback.writeScopeForPluginWithRefresh('demo.cfg', binding, 's:main', '{"a":2}');
+    assert.equal(wSync.ok, true);
+    assert.equal(wSync.hostRefreshed, false);
+    assert.equal(wSync.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
+    assert.ok(refreshDiags.some((d) => d.includes('CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED')));
+
+    // 2. settings-bridge async realpath failure / escape / ancestor symlink & async watcher diagnostics
+    const setDir = path.join(tmpDir, 'settings-dir');
+    fs.mkdirSync(setDir, { recursive: true });
+    const setFile = path.join(setDir, 'prefs.json');
+    fs.writeFileSync(setFile, '{"k":1}\n', 'utf8');
+
+    const wRealFail = await writeSettingsFileSnapshotAsync(setDir, { fileName: 'prefs.json' }, '{"k":2}', {
+      fsImpl: makeMockFsp({
+        realpath: async (p) => {
+          if (path.resolve(p) === path.resolve(setFile)) throw new Error('EIO');
+          return fs.promises.realpath(p);
+        },
+      }),
+    });
+    assert.equal(wRealFail.reason, 'ERR_SETTINGS_REALPATH_FAILED');
+
+    const wRealEsc = await writeSettingsFileSnapshotAsync(setDir, { fileName: 'prefs.json' }, '{"k":2}', {
+      fsImpl: makeMockFsp({
+        realpath: async (p) => (path.resolve(p) === path.resolve(setFile) ? outsideFile : fs.promises.realpath(p)),
+      }),
+    });
+    assert.equal(wRealEsc.reason, 'ERR_SETTINGS_REALPATH_ESCAPE');
+
+    const wPostMkdirSym = await writeSettingsFileSnapshotAsync(setDir, { fileName: 'prefs.json' }, '{"k":2}', {
+      fsImpl: makeMockFsp({
+        lstat: async (p) => {
+          if (path.resolve(p) === path.resolve(setDir)) {
+            return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+          }
+          return fs.promises.lstat(p);
+        },
+      }),
+    });
+    assert.equal(wPostMkdirSym.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
+
+    const diagEvents = [];
+    const sbUnsafe = createSettingsBridge({
+      settingsDataDir: '\\\\evil\\share\\settings',
+      recordDiag: (lvl, code) => diagEvents.push(`${lvl}:${code}`),
+    });
+    sbUnsafe.syncPlugins([{ pluginId: 'demo.s', fileName: 'prefs.json' }]);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(diagEvents.some((e) => e.includes('SETTINGS_BRIDGE_WATCH_UNSAFE_PATH')));
+    sbUnsafe.dispose();
+
+    const statErrEvents = [];
+    const sbStatErr = createSettingsBridge({
+      settingsDataDir: setDir,
+      fsImpl: makeMockFsp({
+        lstat: async () => {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        },
+      }),
+      recordDiag: (lvl, code) => statErrEvents.push(`${lvl}:${code}`),
+    });
+    sbStatErr.syncPlugins([{ pluginId: 'demo.s', fileName: 'prefs.json' }]);
+    await new Promise((r) => setTimeout(r, 30));
+    sbStatErr.dispose();
+    assert.ok(statErrEvents.length >= 1);
+
+    // 3. remote-bridge-server resolveRemoteBundleDescriptor error branches
+    assert.equal(resolveRemoteBundleDescriptor('').reason, 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED');
+    assert.equal(resolveRemoteBundleDescriptor('\\\\evil\\share\\dist').reason, 'ERR_REMOTE_BUNDLE_UNSAFE_DIR');
+    const notDir = path.join(tmpDir, 'not-dir-file');
+    fs.writeFileSync(notDir, 'x', 'utf8');
+    assert.equal(resolveRemoteBundleDescriptor(notDir).reason, 'ERR_REMOTE_BUNDLE_UNSAFE_DIR');
+
+    const bDir = path.join(tmpDir, 'bundle-bad');
+    fs.mkdirSync(bDir, { recursive: true });
+    fs.writeFileSync(path.join(bDir, 'build-manifest.json'), '[1,2]', 'utf8');
+    assert.equal(resolveRemoteBundleDescriptor(bDir).reason, 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID');
+
+    fs.writeFileSync(
+      path.join(bDir, 'build-manifest.json'),
+      JSON.stringify({ userscript: { file: '../evil.user.js', metaFile: 'ok.meta.js' } }),
+      'utf8'
+    );
+    assert.equal(resolveRemoteBundleDescriptor(bDir).reason, 'ERR_REMOTE_BUNDLE_FILENAME_INVALID');
+
+    fs.writeFileSync(
+      path.join(bDir, 'build-manifest.json'),
+      JSON.stringify({ userscript: { file: 'ok.user.js', metaFile: 'ok.meta.js' } }),
+      'utf8'
+    );
+    assert.equal(resolveRemoteBundleDescriptor(bDir).reason, 'ERR_REMOTE_BUNDLE_FILE_INVALID');
+
+    fs.writeFileSync(path.join(bDir, 'ok.user.js'), '// ==UserScript==\n', 'utf8');
+    const okDesc = resolveRemoteBundleDescriptor(bDir);
+    assert.equal(okDesc.ok, true);
+    assert.equal(okDesc.userscriptFile, 'ok.user.js');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
