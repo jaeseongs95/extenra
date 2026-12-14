@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "c610af8f",
-  "buildSha256": "c610af8f40f9ce2726d2e590007a03fae310f195c67d9efbbe0d3b6a985a28ae",
+  "buildSha8": "3f3f7ec5",
+  "buildSha256": "3f3f7ec546fd876076c8d32f71888ab9077004d7b0cc3fa2580eb8ff15850ba3",
   "fileCount": 55,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -38,7 +38,7 @@
     "src/runtime/main/config-post-write-rpc.js": "034d4a4065497eb911b4f315f09a62e62c13a833716aaab67481c7a1eb7bea4f",
     "src/runtime/main/config-scope-actions.js": "f5ce67d3b3b2f135bdd2f422bee5750e94edb96b0e55103f00be9a3c199ceebe",
     "src/runtime/main/fs-safety.js": "d1a86c0bd215dc4bc265eb78f06c995fe92b051bc131ee06e753616facbfd10b",
-    "src/runtime/main/github-addon-installer.js": "5b1a387443c4da6d64cf8e9d33cfd46db5bd64297cba3a58dffe732739ce5d94",
+    "src/runtime/main/github-addon-installer.js": "685c6c3afeb4179d06baa4a7ca61eecc10a3870978b25ae66756044bab3bfcd8",
     "src/runtime/main/host-admin-service.js": "acdf805e1a787987f9339c66b35400e9283160b3660d3b680580a71df8b412aa",
     "src/runtime/main/host-origin-resolver.js": "e4446a845606310bafa3b75fabe657e0fcab2ea8536567b8364a95bd9498c410",
     "src/runtime/main/host-self-updater.js": "ff5e07f9588df26e5ef9996128a361205dbe696caac741aca5cb28dba9d077c8",

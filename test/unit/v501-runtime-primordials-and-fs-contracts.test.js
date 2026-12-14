@@ -2080,9 +2080,189 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
       const rHl = await fetch(bundleUrl);
       assert.equal(rHl.status, 404);
       fs.unlinkSync(manifestHl);
+
+      // Corrupt manifest JSON, invalid filename, and missing script all fail closed with 404
+      fs.writeFileSync(manifestFile, '{corrupt', 'utf8');
+      assert.equal((await fetch(bundleUrl)).status, 404);
+      fs.writeFileSync(manifestFile, JSON.stringify({ userscript: { file: '../evil.user.js', metaFile: metaName } }), 'utf8');
+      assert.equal((await fetch(bundleUrl)).status, 404);
+      fs.writeFileSync(manifestFile, JSON.stringify({ userscript: { file: 'missing.user.js', metaFile: metaName } }), 'utf8');
+      assert.equal((await fetch(bundleUrl)).status, 404);
     } finally {
       await bridgeSrv.stop();
     }
+
+    // 9. Async fault/fallback contracts: sync-only fsImpl, lock reclaim/contention, tar limits, chrome storage adapter errors
+    const syncOnlyFs = {
+      lstatSync: (...a) => fs.lstatSync(...a),
+      statSync: (...a) => fs.statSync(...a),
+      fstatSync: (...a) => fs.fstatSync(...a),
+      realpathSync: (...a) => fs.realpathSync(...a),
+      mkdirSync: (...a) => fs.mkdirSync(...a),
+      openSync: (...a) => fs.openSync(...a),
+      readSync: (...a) => fs.readSync(...a),
+      writeSync: (...a) => fs.writeSync(...a),
+      fsyncSync: (...a) => fs.fsyncSync(...a),
+      closeSync: (...a) => fs.closeSync(...a),
+      writeFileSync: (...a) => fs.writeFileSync(...a),
+      renameSync: (...a) => fs.renameSync(...a),
+      unlinkSync: (...a) => fs.unlinkSync(...a),
+      readdirSync: (...a) => fs.readdirSync(...a),
+      readlinkSync: (...a) => fs.readlinkSync(...a),
+      chmodSync: (...a) => fs.chmodSync(...a),
+      constants: fs.constants,
+    };
+
+    // Config-bridge async sync-only fallback, ancestor symlink/nondir/stat errors, stale lock reclaim & busy contention
+    const fbCfgFile = path.join(tmpDir, 'fb-cfg', 'c.json');
+    const fbCfgScope = { path: fbCfgFile, backupDir: path.join(tmpDir, 'fb-cfg', 'baks'), maxBytes: 4096 };
+    const fbWrite = await writeFileScopeSnapshotAsync('main', fbCfgScope, 4096, '{"fb":1}', {}, { fsImpl: syncOnlyFs });
+    assert.equal(fbWrite.ok, true);
+
+    const symParentFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (p === path.dirname(fbCfgFile)) return { isSymbolicLink: () => true, isDirectory: () => false };
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    const ancSymWrite = await writeFileScopeSnapshotAsync('main', fbCfgScope, 4096, '{"fb":2}', {}, { fsImpl: symParentFs });
+    assert.equal(ancSymWrite.ok, false);
+    assert.equal(ancSymWrite.reason, 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN');
+
+    const nonDirParentFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (p === path.dirname(fbCfgFile)) return { isSymbolicLink: () => false, isDirectory: () => false };
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    const ancNonDirWrite = await writeFileScopeSnapshotAsync('main', fbCfgScope, 4096, '{"fb":2}', {}, { fsImpl: nonDirParentFs });
+    assert.equal(ancNonDirWrite.ok, false);
+    assert.equal(ancNonDirWrite.reason, 'ERR_CONFIG_NOT_DIRECTORY');
+
+    const statErrParentFs = {
+      promises: {
+        ...fs.promises,
+        async lstat() {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        },
+      },
+    };
+    const ancStatErrWrite = await writeFileScopeSnapshotAsync('main', fbCfgScope, 4096, '{"fb":2}', {}, { fsImpl: statErrParentFs });
+    assert.equal(ancStatErrWrite.ok, false);
+    assert.equal(ancStatErrWrite.reason, 'ERR_CONFIG_STAT_FAILED');
+
+    // Stale advisory lock is reclaimed cleanly; fresh lock fails with ERR_CONFIG_LOCK_BUSY
+    const lockFile = path.join(path.dirname(fbCfgFile), '.c.json.addon-host.lock');
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, token: 'old', acquiredAt: 1 }), 'utf8');
+    const oldTime = new Date(Date.now() - 120_000);
+    fs.utimesSync(lockFile, oldTime, oldTime);
+    const reclaimWrite = await writeFileScopeSnapshotAsync('main', { ...fbCfgScope, staleLockMs: 1000 }, 4096, '{"fb":3}');
+    assert.equal(reclaimWrite.ok, true);
+
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: 'live', acquiredAt: Date.now() }), 'utf8');
+    const busyWrite = await writeFileScopeSnapshotAsync('main', { ...fbCfgScope, staleLockMs: 60_000 }, 4096, '{"fb":4}');
+    assert.equal(busyWrite.ok, false);
+    assert.equal(busyWrite.reason, 'ERR_CONFIG_LOCK_BUSY');
+    fs.unlinkSync(lockFile);
+
+    // Settings-bridge async sync-only fallback & fault paths (EACCES stat, realpath fail, mkdir fail, reserved write)
+    const fbSettingsDir = path.join(tmpDir, 'fb-settings');
+    assert.equal((await writeSettingsFileSnapshotAsync(fbSettingsDir, { fileName: 'fb-settings.json' }, '{"a":1}', { fsImpl: syncOnlyFs })).ok, true);
+    assert.equal((await readSettingsFileSnapshotAsync(fbSettingsDir, { fileName: 'fb-settings.json' }, { fsImpl: syncOnlyFs })).status, 'ok');
+    assert.equal(
+      (await readSettingsFileSnapshotAsync(fbSettingsDir, { fileName: 'fb-settings.json' }, { fsImpl: statErrParentFs })).reason,
+      'ERR_SETTINGS_STAT_FAILED'
+    );
+    const realpathErrFs = {
+      promises: {
+        ...fs.promises,
+        async realpath() { throw new Error('REALPATH_BOOM'); },
+      },
+    };
+    assert.equal(
+      (await readSettingsFileSnapshotAsync(fbSettingsDir, { fileName: 'fb-settings.json' }, { fsImpl: realpathErrFs })).reason,
+      'ERR_SETTINGS_REALPATH_FAILED'
+    );
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(fbSettingsDir, { fileName: 'fb-settings.json' }, '{"a":2}', { fsImpl: realpathErrFs })).reason,
+      'ERR_SETTINGS_REALPATH_FAILED'
+    );
+    const mkdirErrFs = {
+      promises: {
+        ...fs.promises,
+        async mkdir() { throw new Error('MKDIR_BOOM'); },
+      },
+    };
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(fbSettingsDir, { fileName: 'fb-settings.json' }, '{"a":2}', { fsImpl: mkdirErrFs })).reason,
+      'ERR_SETTINGS_WRITE_FAILED'
+    );
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(fbSettingsDir, { fileName: 'fb-settings.json' }, '{"a":2}', { reservedFilePaths: [path.join(fbSettingsDir, 'fb-settings.json')] })).reason,
+      'ERR_SETTINGS_RESERVED_PATH'
+    );
+
+    // Secrets-vault async sync-only fallback & FS fault paths
+    const fbVaultPath = path.join(tmpDir, 'fb-vault', 'secrets.vault.json');
+    const fbVault = createSecretsVault({ vaultPath: fbVaultPath, safeStorage: fakeSafeStorage, fsImpl: syncOnlyFs });
+    assert.equal((await fbVault.setSecretAsync('demo-p', secretBinding, 'token', 'v1')).ok, true);
+    const statErrVault = createSecretsVault({ vaultPath: fbVaultPath, safeStorage: fakeSafeStorage, fsImpl: statErrParentFs });
+    assert.equal((await statErrVault.setSecretAsync('demo-p', secretBinding, 'token', 'v2')).reason, 'ERR_SECRETS_VAULT_STAT_FAILED');
+    const realpathErrVault = createSecretsVault({ vaultPath: fbVaultPath, safeStorage: fakeSafeStorage, fsImpl: realpathErrFs });
+    assert.equal((await realpathErrVault.setSecretAsync('demo-p', secretBinding, 'token', 'v2')).reason, 'ERR_SECRETS_VAULT_REALPATH_FAILED');
+
+    // Tar async limits & directory entry handling
+    await assert.rejects(() => extractTarGzSafeAsync(Buffer.alloc(0), tarOut), /ERR_ARCHIVE_EMPTY/);
+    await assert.rejects(() => extractTarGzSafeAsync(badSymTar, '\\\\evil\\share\\tar'), /ERR_ARCHIVE_UNSAFE_PATH/);
+    const dirAndFileTar = zlib.gzipSync(
+      Buffer.concat([
+        makeTarBlock('pkg/sub/', Buffer.alloc(0), '5').subarray(0, 512),
+        makeTarBlock('pkg/sub/a.js', Buffer.from('0123456789'), '0'),
+      ])
+    );
+    const tarLimOut = path.join(tmpDir, 'tar-lim');
+    await assert.rejects(() => extractTarGzSafeAsync(dirAndFileTar, tarLimOut, { maxFiles: 0 }), /ERR_ARCHIVE_FILE_LIMIT_EXCEEDED/);
+    await assert.rejects(() => extractTarGzSafeAsync(dirAndFileTar, tarLimOut, { maxTotalBytes: 4 }), /ERR_ARCHIVE_SIZE_LIMIT_EXCEEDED/);
+    const tarOkOut = path.join(tmpDir, 'tar-ok');
+    const tarOkRes = await extractTarGzSafeAsync(dirAndFileTar, tarOkOut);
+    assert.equal(tarOkRes.fileCount, 1);
+
+    // Sync lock contention and stale lock reclaim inside syncPluginDirectoryPreservingData
+    const { acquirePluginSyncLock: acquireSyncLockForTest } = require('../../src/runtime/main/github-addon-installer');
+    const heldLock = acquireSyncLockForTest(syncPluginsRoot, 'demo-sync');
+    await assert.rejects(
+      () => syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncPluginsRoot }),
+      /ERR_PLUGIN_SYNC_LOCK_BUSY/
+    );
+    fs.writeFileSync(heldLock.lockPath, JSON.stringify({ pid: 999999, token: 'dead-tok', acquiredAt: 1 }), 'utf8');
+    fs.utimesSync(heldLock.lockPath, oldTime, oldTime);
+    await syncPluginDirectoryPreservingData(syncStaged, syncTarget, { pluginsRootDir: syncPluginsRoot });
+
+    // Remote Web chrome.storage.local adapter error reporting & secondary callback isolation
+    const { createChromeLocalStorageAdapter } = require('../../src/adapters/remote-web/remote-host-transport');
+    const adapterErrs = [];
+    const faultyStorage = {
+      get(_keys, cb) { cb({}); },
+      set() { return Promise.reject(new Error('QUOTA_EXCEEDED')); },
+      remove() { throw new Error('REMOVE_SYNC_BOOM'); },
+    };
+    const chromeAd = createChromeLocalStorageAdapter(faultyStorage, (detail) => {
+      adapterErrs.push(detail);
+      throw new Error('CB_BOOM');
+    });
+    assert.equal(await chromeAd.hydrateKey('k1'), null);
+    assert.equal(chromeAd.setItem('k1', 'v1'), true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.match(chromeAd.getLastError(), /set_reject:QUOTA_EXCEEDED:cb_failed/);
+    assert.equal(chromeAd.removeItem('k1'), false);
+    assert.match(chromeAd.getLastError(), /remove_throw:REMOVE_SYNC_BOOM:cb_failed/);
+    assert.equal(adapterErrs.length, 2);
   } finally {
     rmSafe(tmpDir);
   }

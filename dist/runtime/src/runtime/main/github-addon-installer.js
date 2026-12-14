@@ -808,7 +808,7 @@ async function discoverManifestFileAsync(rootDir, fsPromises = fs.promises) {
   return null;
 }
 
-async function resolveContainedRelativeFileAsync(rootDir, relPath, fsPromises = fs.promises) {
+function parseSafeContainedRelativeSegments(relPath) {
   if (typeof relPath !== 'string' || !relPath.trim()) return null;
   if (
     relPath.includes('\0') ||
@@ -825,6 +825,12 @@ async function resolveContainedRelativeFileAsync(rootDir, relPath, fsPromises = 
   if (segs.some((s) => !s || s === '.' || s === '..' || /[. ]$/.test(s) || WINDOWS_RESERVED_NAME_RE.test(s))) {
     return null;
   }
+  return segs;
+}
+
+async function resolveContainedRelativeFileAsync(rootDir, relPath, fsPromises = fs.promises) {
+  const segs = parseSafeContainedRelativeSegments(relPath);
+  if (!segs) return null;
   const realRoot = await fsPromises.realpath(rootDir);
   const full = path.join(realRoot, ...segs);
   const rel = path.relative(realRoot, full);
@@ -833,26 +839,8 @@ async function resolveContainedRelativeFileAsync(rootDir, relPath, fsPromises = 
 }
 
 function resolveContainedRelativeFile(rootDir, relPath) {
-  if (typeof relPath !== 'string' || !relPath.trim()) return null;
-  if (
-    relPath.includes('\0') ||
-    relPath.includes('\\') ||
-    relPath.includes(':') ||
-    path.isAbsolute(relPath) ||
-    isUnsafePlatformPath(relPath) ||
-    hasTrailingDotOrSpaceSegment(relPath)
-  ) {
-    return null;
-  }
-  const clean = relPath.replace(/^\.\//, '');
-  const segs = clean.split('/');
-  if (
-    segs.some(
-      (s) => !s || s === '.' || s === '..' || /[. ]$/.test(s) || WINDOWS_RESERVED_NAME_RE.test(s)
-    )
-  ) {
-    return null;
-  }
+  const segs = parseSafeContainedRelativeSegments(relPath);
+  if (!segs) return null;
   const realRoot = fs.realpathSync(rootDir);
   const full = path.join(realRoot, ...segs);
   const rel = path.relative(realRoot, full);
