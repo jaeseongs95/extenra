@@ -867,11 +867,43 @@ function writeStagedBundleFiles(stageDir, rootDirRel, filesMap) {
   return checksumEntries;
 }
 
+function assertSafeExistingDistTree(distDir) {
+  const stack = [distDir];
+  let visited = 0;
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    const entries = fs.readdirSync(cur);
+    for (let i = 0; i < entries.length; i += 1) {
+      visited += 1;
+      if (visited > 4096) {
+        throw new Error('Refusing to replace oversized existing dist tree');
+      }
+      const full = path.join(cur, entries[i]);
+      const st = fs.lstatSync(full, { bigint: true });
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing to replace dist tree containing symlink: ${entries[i]}`);
+      }
+      if (st.isDirectory()) {
+        stack.push(full);
+      } else if (st.isFile()) {
+        if (st.nlink > 1n) {
+          throw new Error(`Refusing to replace dist tree containing hardlink: ${entries[i]}`);
+        }
+      } else {
+        throw new Error(`Refusing to replace dist tree containing non-regular entry: ${entries[i]}`);
+      }
+    }
+  }
+}
+
 function swapStagingDirToDist(projectRootReal, stageDir) {
   const distDir = path.join(projectRootReal, 'dist');
   const distStat = lstatOrNull(distDir);
   if (distStat && (distStat.isSymbolicLink() || !distStat.isDirectory())) {
     throw new Error('Refusing to replace non-directory or symlink dist target');
+  }
+  if (distStat) {
+    assertSafeExistingDistTree(distDir);
   }
   const backupDir = path.join(projectRootReal, `dist.bak-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
   let backedUp = false;

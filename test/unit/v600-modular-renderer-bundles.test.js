@@ -715,6 +715,27 @@ test('TC-V600-05: --from-esm enforces immutable acyclic DAG semantics and integr
     const items = host.getStatusItems();
     assert.ok(items.some((it) => it && it.label === 'FACT:24:1:READY'));
     host.disposePlugin('esm-good-v6');
+
+    // Existing dist/ containing a junction/symlink or hardlink MUST be refused before backup-swap
+    const extTarget = path.join(goodDir, 'outside-dist-dir');
+    fs.mkdirSync(extTarget, { recursive: true });
+    const distLink = path.join(goodDir, 'dist', 'nested-link');
+    fs.symlinkSync(extTarget, distLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const { cmdBuildOrPack } = require('../../packages/sdk/bin/ag-addon');
+    const refusedSym = cmdBuildOrPack(goodDir, 'pack', { fromEsm: 'esm' });
+    assert.equal(refusedSym.ok, false);
+    assert.match(refusedSym.errors.join(' '), /symlink/i);
+    fs.rmSync(distLink, { recursive: true, force: true });
+
+    const hlTarget = path.join(goodDir, 'outside-dist-hl.js');
+    fs.linkSync(path.join(goodDir, 'dist', 'src', 'index.js'), hlTarget);
+    try {
+      const refusedHl = cmdBuildOrPack(goodDir, 'pack', { fromEsm: 'esm' });
+      assert.equal(refusedHl.ok, false);
+      assert.match(refusedHl.errors.join(' '), /hardlink/i);
+    } finally {
+      fs.unlinkSync(hlTarget);
+    }
   } finally {
     fs.rmSync(goodDir, { recursive: true, force: true });
   }
