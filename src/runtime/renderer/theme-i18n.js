@@ -33,6 +33,7 @@ const {
   freezeNullDict,
   pushSafeOwn,
   regexTestSafe,
+  reportSafeWarn,
 } = require('./primordials');
 
 const _Number = Number;
@@ -71,7 +72,9 @@ function readStoredHostLocale(win) {
     if (storage && typeof storage.getItem === 'function') {
       return normalizeHostLocale(storage.getItem(HOST_LOCALE_STORAGE_KEY));
     }
-  } catch (_e) {}
+  } catch (_e) {
+    return null;
+  }
   return null;
 }
 
@@ -82,7 +85,9 @@ function writeStoredHostLocale(win, locale) {
       storage.setItem(HOST_LOCALE_STORAGE_KEY, locale);
       return true;
     }
-  } catch (_e) {}
+  } catch (_e) {
+    return false;
+  }
   return false;
 }
 
@@ -291,7 +296,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     _SetForEach(listeners, (cb) => {
       try {
         cb(snap);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('theme-i18n.listener', cbErr);
+      }
     });
   };
 
@@ -355,7 +362,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     _SetForEach(localeListeners, (cb) => {
       try {
         cb(nextLocale);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('theme-i18n.localeListener', cbErr);
+      }
     });
   }
 

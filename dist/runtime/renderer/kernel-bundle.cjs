@@ -1,6 +1,10 @@
 'use strict';
 // Auto-generated World 998 Renderer Kernel Bundle (zero external dependencies).
 (function() {
+  const _Error = Error;
+  const _StrEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+  const _ObjectCreate = Object.create;
+  const _ObjectDefineProperty = Object.defineProperty;
   const __mods = {
   "../shared/constants.js": function(module, exports, require) {
 'use strict';
@@ -456,6 +460,31 @@ const BUILD_MODES = freezeEnum({
   BUILD: 'build',
 });
 
+const PLACEMENT_ALIGNS = freezeEnum({
+  START: 'start',
+  CENTER: 'center',
+  END: 'end',
+});
+
+const RESERVED_SURFACE_IDS = freezeEnum({
+  VIEWPORT: 'viewport',
+  AUTO: 'auto',
+  ACTIVE: 'active',
+});
+
+const STORAGE_PERSISTENCE_MODES = freezeEnum({
+  HOST_FILE: 'host-file',
+  LOCAL_STORAGE: 'local-storage',
+  MEMORY: 'memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CLI_COMMAND_SOURCES = freezeEnum({
+  CLI_ENTRY: 'cli-entry',
+  PATH: 'path',
+  FALLBACK: 'fallback',
+});
+
 const RECONCILE_STATUSES = freezeEnum({
   UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
   DIAG_MISSING: 'DIAG_MISSING',
@@ -484,6 +513,10 @@ module.exports = _ObjectFreeze({
   THEME_MODES,
   PLACEMENT_ZONES,
   PLACEMENT_SIDES,
+  PLACEMENT_ALIGNS,
+  RESERVED_SURFACE_IDS,
+  STORAGE_PERSISTENCE_MODES,
+  CLI_COMMAND_SOURCES,
   REMOTE_DOCK_MODES,
   CONFIG_SCOPE_KINDS,
   CONFIG_SNAPSHOT_STATUSES,
@@ -851,6 +884,7 @@ ERR_KERNEL_NOT_BOOTED
 ERR_KERNEL_SOURCE_MISSING
 ERR_LAUNCH_UNSUPPORTED
 ERR_LEGACY_DIRECT_PATCH_DETECTED
+ERR_LIFECYCLE_ENABLE_CHECK_FAILED
 ERR_LOADER_SCRIPT_MISSING
 ERR_LOADER_SCRIPT_UNREADABLE
 ERR_LOADER_SHIM_MISSING
@@ -1944,12 +1978,16 @@ const uiSchemaValidatorExports = {
   validateUiTree,
 };
 
-_ObjectDefineProperty(uiSchemaValidatorExports, 'CONTAINER_NODE_TYPES', {
-  enumerable: true,
-  get() {
-    return new _Set(CONTAINER_NODE_TYPE_LIST);
-  },
-});
+const containerGetterDesc = _ObjectCreate(null);
+containerGetterDesc.enumerable = true;
+containerGetterDesc.get = function getContainerNodeTypes() {
+  const copy = new _Set();
+  for (let i = 0; i < CONTAINER_NODE_TYPE_LIST.length; i += 1) {
+    _SetAdd(copy, CONTAINER_NODE_TYPE_LIST[i]);
+  }
+  return copy;
+};
+_ObjectDefineProperty(uiSchemaValidatorExports, 'CONTAINER_NODE_TYPES', containerGetterDesc);
 
 module.exports = uiSchemaValidatorExports;
 
@@ -4941,6 +4979,8 @@ const _ReflectApply = Reflect.apply;
 const _ReflectConstruct = Reflect.construct;
 
 const _Error = Error;
+const _bootConsole = typeof console === 'object' && console ? console : null;
+const _bootConsoleWarn = _bootConsole && typeof _bootConsole.warn === 'function' ? _bootConsole.warn : null;
 
 const _ArrayIsArray = Array.isArray;
 const _ArrayJoin = _uncurry(Array.prototype.join);
@@ -5363,7 +5403,7 @@ function regexTestSafe(re, str) {
  * }}
  */
 function captureSafeTimers(win) {
-  const isCustomWin = Boolean(win && win !== _rootGlobal);
+  const isCustomWin = _Boolean(win && win !== _rootGlobal);
   const rawSetT = isCustomWin && typeof win.setTimeout === 'function' ? win.setTimeout : null;
   const rawClearT = isCustomWin && typeof win.clearTimeout === 'function' ? win.clearTimeout : null;
   const rawSetI = isCustomWin && typeof win.setInterval === 'function' ? win.setInterval : null;
@@ -5393,6 +5433,30 @@ function createSafeAbortController() {
       _AbortControllerAbort(ctrl);
     },
   });
+}
+
+/**
+ * Reports an operational warning using boot-captured console.warn without trusting
+ * tampered globals or throwing back into caller control flow.
+ *
+ * @param {string} tag
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function reportSafeWarn(tag, err) {
+  if (!_bootConsoleWarn) return false;
+  let detail = '';
+  try {
+    detail = err && typeof err.message === 'string' ? err.message : _String(err);
+  } catch (_fmtErr) {
+    detail = 'ERR_UNSERIALIZABLE_ERROR';
+  }
+  try {
+    _ReflectApply(_bootConsoleWarn, _bootConsole, [`[addon-host] ${tag}: ${detail}`]);
+    return true;
+  } catch (_warnErr) {
+    return false;
+  }
 }
 
 const out = _ObjectCreate(null);
@@ -5478,6 +5542,7 @@ out.freezeNullDict = freezeNullDict;
 out.regexTestSafe = regexTestSafe;
 out.captureSafeTimers = captureSafeTimers;
 out.createSafeAbortController = createSafeAbortController;
+out.reportSafeWarn = reportSafeWarn;
 
 module.exports = _ObjectFreeze(out);
 
@@ -5496,6 +5561,7 @@ module.exports = _ObjectFreeze(out);
  */
 
 const _Error = Error;
+const _Boolean = Boolean;
 const _Promise = Promise;
 const _PromisePrototype = Promise.prototype;
 const _PromiseProtoThen = Promise.prototype.then;
@@ -5543,18 +5609,37 @@ if (_SymbolSpecies) {
   );
 }
 
+function cloneOwnDescriptorSafe(rawDesc) {
+  if (!rawDesc || typeof rawDesc !== 'object') return null;
+  const out = _ObjectCreate(null);
+  if (_ObjectHasOwn(rawDesc, 'enumerable')) out.enumerable = _Boolean(rawDesc.enumerable);
+  if (_ObjectHasOwn(rawDesc, 'configurable')) out.configurable = _Boolean(rawDesc.configurable);
+  if (_ObjectHasOwn(rawDesc, 'get') || _ObjectHasOwn(rawDesc, 'set')) {
+    if (_ObjectHasOwn(rawDesc, 'get')) out.get = rawDesc.get;
+    if (_ObjectHasOwn(rawDesc, 'set')) out.set = rawDesc.set;
+  } else {
+    if (_ObjectHasOwn(rawDesc, 'value')) out.value = rawDesc.value;
+    if (_ObjectHasOwn(rawDesc, 'writable')) out.writable = _Boolean(rawDesc.writable);
+  }
+  return out;
+}
+
 function isPromiseSpeciesUnpoisoned() {
   if (!_SymbolSpecies) return true;
   const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
-  return Boolean(speciesDesc?.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
+  if (!speciesDesc) return false;
+  const speciesGet = _ObjectHasOwn(speciesDesc, 'get') ? speciesDesc.get : undefined;
+  const speciesSet = _ObjectHasOwn(speciesDesc, 'set') ? speciesDesc.set : undefined;
+  return _Boolean(speciesGet === _OrigPromiseSpeciesGetter && !speciesSet);
 }
 
 function isNonExtensiblePromiseSpeciesSafe(p) {
   if (_ObjectHasOwn(p, 'constructor')) {
     const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    if (!ownDesc || ownDesc.get || ownDesc.set) return false;
-    if (ownDesc.value === undefined) return true;
-    return ownDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
+    if (!ownDesc || _ObjectHasOwn(ownDesc, 'get') || _ObjectHasOwn(ownDesc, 'set')) return false;
+    const ownVal = _ObjectHasOwn(ownDesc, 'value') ? ownDesc.value : undefined;
+    if (ownVal === undefined) return true;
+    return ownVal === _Promise && isPromiseSpeciesUnpoisoned();
   }
   const proto = _ObjectGetPrototypeOf(p);
   if (proto === null) {
@@ -5564,7 +5649,14 @@ function isNonExtensiblePromiseSpeciesSafe(p) {
     return false;
   }
   const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  return Boolean(protoDesc && !protoDesc.get && !protoDesc.set && protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned());
+  return _Boolean(
+    protoDesc &&
+      !_ObjectHasOwn(protoDesc, 'get') &&
+      !_ObjectHasOwn(protoDesc, 'set') &&
+      _ObjectHasOwn(protoDesc, 'value') &&
+      protoDesc.value === _Promise &&
+      isPromiseSpeciesUnpoisoned()
+  );
 }
 
 function tryPatchOwnConstructor(target, ctorValue) {
@@ -5573,7 +5665,7 @@ function tryPatchOwnConstructor(target, ctorValue) {
   }
   try {
     const hadOwn = _ObjectHasOwn(target, 'constructor');
-    const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
+    const prevDesc = hadOwn ? cloneOwnDescriptorSafe(_ObjectGetOwnPropertyDescriptor(target, 'constructor')) : null;
     _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
     return { hadOwn, prevDesc };
   } catch {
@@ -5585,7 +5677,7 @@ function restoreOwnConstructor(target, saved) {
   if (!saved) return;
   try {
     if (saved.hadOwn && saved.prevDesc) {
-      _ObjectDefineProperty(target, 'constructor', saved.prevDesc);
+      _ObjectDefineProperty(target, 'constructor', cloneOwnDescriptorSafe(saved.prevDesc));
     } else {
       delete target.constructor;
     }
@@ -7714,6 +7806,7 @@ module.exports = {
  *   (`insetLeft/insetTop/insetRight/insetBottom`).
  */
 
+const { RESERVED_SURFACE_IDS } = require('../../core/domain-enums');
 const {
   _ObjectFreeze,
   _ObjectKeys,
@@ -7782,7 +7875,14 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     const keys = _ObjectKeys(uiSurfaces);
     for (let i = 0; i < keys.length; i += 1) {
       const id = keys[i];
-      if (!id || id === 'viewport' || id === 'auto' || id === 'active') continue;
+      if (
+        !id ||
+        id === RESERVED_SURFACE_IDS.VIEWPORT ||
+        id === RESERVED_SURFACE_IDS.AUTO ||
+        id === RESERVED_SURFACE_IDS.ACTIVE
+      ) {
+        continue;
+      }
       const raw = uiSurfaces[id];
       if (!raw || typeof raw !== 'object' || _ArrayIsArray(raw)) continue;
       const anchorFallback = uiAnchors && _ObjectHasOwn(uiAnchors, id) && _ArrayIsArray(uiAnchors[id]) ? uiAnchors[id] : [];
@@ -8211,19 +8311,19 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       }
     }
 
-    if (requested === 'auto' || requested === 'active') {
+    if (requested === RESERVED_SURFACE_IDS.AUTO || requested === RESERVED_SURFACE_IDS.ACTIVE) {
       return getActiveSurface(anchorEl);
     }
 
     const { width: vw, height: vh } = getViewportSize();
 
-    if (requested === 'viewport') {
+    if (requested === RESERVED_SURFACE_IDS.VIEWPORT) {
       const safeRect = computeSafeViewportRect(defaultSafeInsets, vw, vh);
       return buildBoundsDto({
-        surfaceId: 'viewport',
-        requestedSurfaceId: 'viewport',
+        surfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
+        requestedSurfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
         matched: true,
-        source: 'viewport',
+        source: RESERVED_SURFACE_IDS.VIEWPORT,
         left: safeRect.left,
         top: safeRect.top,
         right: safeRect.right,
@@ -8371,7 +8471,7 @@ module.exports = {
  * - Live `resize` + `scroll` repositioning with deterministic disposer cleanup.
  */
 
-const { PLACEMENT_ZONES, PLACEMENT_SIDES } = require('../../core/domain-enums');
+const { PLACEMENT_ZONES, PLACEMENT_SIDES, PLACEMENT_ALIGNS } = require('../../core/domain-enums');
 const {
   _Set,
   _SetAdd,
@@ -8414,9 +8514,9 @@ const VALID_PLACEMENT_SIDES = (() => {
 })();
 const VALID_ALIGNS = (() => {
   const s = new _Set();
-  _SetAdd(s, 'start');
-  _SetAdd(s, 'center');
-  _SetAdd(s, 'end');
+  _SetAdd(s, PLACEMENT_ALIGNS.START);
+  _SetAdd(s, PLACEMENT_ALIGNS.CENTER);
+  _SetAdd(s, PLACEMENT_ALIGNS.END);
   return s;
 })();
 
@@ -8436,7 +8536,7 @@ function parsePrefer(rawPrefer) {
   const sideRaw = parts[0];
   const alignRaw = parts[1];
   const side = _SetHas(VALID_PLACEMENT_SIDES, sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
-  const align = _SetHas(VALID_ALIGNS, alignRaw) ? alignRaw : 'start';
+  const align = _SetHas(VALID_ALIGNS, alignRaw) ? alignRaw : PLACEMENT_ALIGNS.START;
   return { side, align };
 }
 
@@ -8474,18 +8574,18 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
 
   if (resolvedSide === PLACEMENT_SIDES.BOTTOM || resolvedSide === PLACEMENT_SIDES.TOP) {
     rawTop = resolvedSide === PLACEMENT_SIDES.BOTTOM ? anchorRect.bottom + offset : anchorRect.top - offset - boxHeight;
-    if (align === 'end') {
+    if (align === PLACEMENT_ALIGNS.END) {
       rawLeft = anchorRect.right - boxWidth;
-    } else if (align === 'center') {
+    } else if (align === PLACEMENT_ALIGNS.CENTER) {
       rawLeft = anchorRect.left + (anchorRect.width - boxWidth) / 2;
     } else {
       rawLeft = anchorRect.left;
     }
   } else {
     rawLeft = resolvedSide === PLACEMENT_SIDES.RIGHT ? anchorRect.right + offset : anchorRect.left - offset - boxWidth;
-    if (align === 'end') {
+    if (align === PLACEMENT_ALIGNS.END) {
       rawTop = anchorRect.bottom - boxHeight;
-    } else if (align === 'center') {
+    } else if (align === PLACEMENT_ALIGNS.CENTER) {
       rawTop = anchorRect.top + (anchorRect.height - boxHeight) / 2;
     } else {
       rawTop = anchorRect.top;
@@ -8932,6 +9032,7 @@ const {
   _MathMax,
   pushSafeOwn,
   captureSafeTimers,
+  reportSafeWarn,
   _Number,
   _Boolean,
 } = require('./primordials');
@@ -9060,7 +9161,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         lastMatch = el;
         try {
           callback(el);
-        } catch (_err) {}
+        } catch (cbErr) {
+          reportSafeWarn(`region-observer.observeRegion(${pluginId})`, cbErr);
+        }
       } else if (!el) {
         lastMatch = null;
       }
@@ -9167,7 +9270,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       pending = [];
       try {
         callback(batch);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn(`region-observer.observeMutations(${pluginId})`, cbErr);
+      }
     };
 
     const scheduleMaxWait = (force = false) => {
@@ -9442,6 +9547,7 @@ const {
   freezeNullDict,
   pushSafeOwn,
   regexTestSafe,
+  reportSafeWarn,
 } = require('./primordials');
 
 const _Number = Number;
@@ -9480,7 +9586,9 @@ function readStoredHostLocale(win) {
     if (storage && typeof storage.getItem === 'function') {
       return normalizeHostLocale(storage.getItem(HOST_LOCALE_STORAGE_KEY));
     }
-  } catch (_e) {}
+  } catch (_e) {
+    return null;
+  }
   return null;
 }
 
@@ -9491,7 +9599,9 @@ function writeStoredHostLocale(win, locale) {
       storage.setItem(HOST_LOCALE_STORAGE_KEY, locale);
       return true;
     }
-  } catch (_e) {}
+  } catch (_e) {
+    return false;
+  }
   return false;
 }
 
@@ -9700,7 +9810,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     _SetForEach(listeners, (cb) => {
       try {
         cb(snap);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('theme-i18n.listener', cbErr);
+      }
     });
   };
 
@@ -9764,7 +9876,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     _SetForEach(localeListeners, (cb) => {
       try {
         cb(nextLocale);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('theme-i18n.localeListener', cbErr);
+      }
     });
   }
 
@@ -13025,6 +13139,7 @@ module.exports = {
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
+const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
 
@@ -13171,10 +13286,10 @@ function populateMapFromObject(map, parsed) {
  * Creates and returns a configured storage v3 instance.
  *
  * @param {Record<string, unknown>} win
- * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null }} [options]
+ * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null, onError?: ((pluginId: string, detail: string) => void) | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null } = {}) {
+function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null, onError = null } = {}) {
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey, hydratedFromHost }
 
   function activeHostBridge() {
@@ -13196,7 +13311,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
         return win.localStorage;
       }
-    } catch (_e) {}
+    } catch (_e) {
+      return null;
+    }
     return null;
   }
 
@@ -13207,11 +13324,13 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         try {
           const mode = hb.getStoragePersistenceMode();
           if (typeof mode === 'string' && mode) return mode;
-        } catch (_e) {}
+        } catch (err) {
+          if (typeof onError === 'function') onError('storage', `persistence_mode_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
-      return 'host-file';
+      return STORAGE_PERSISTENCE_MODES.HOST_FILE;
     }
-    return resolveBackingStore() ? 'local-storage' : 'memory';
+    return resolveBackingStore() ? STORAGE_PERSISTENCE_MODES.LOCAL_STORAGE : STORAGE_PERSISTENCE_MODES.MEMORY;
   }
 
   function getBucket(pluginId, customNamespace) {
@@ -13226,7 +13345,11 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         try {
           const raw = store.getItem(storageKey);
           if (raw) populateMapFromObject(map, _JSONParse(raw));
-        } catch (_e) {}
+        } catch (err) {
+          if (typeof onError === 'function') {
+            onError(pluginId, `storage_hydrate_parse_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
+        }
       }
     }
     bucket = {
@@ -13252,12 +13375,18 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     return false;
   }
 
-  function persistRawJsonLocal(bucket, rawJson) {
+  function persistRawJsonLocal(pluginId, bucket, rawJson) {
     const store = resolveBackingStore();
-    if (!store) return;
+    if (!store) return false;
     try {
       store.setItem(bucket.storageKey, rawJson);
-    } catch (_e) {}
+      return true;
+    } catch (err) {
+      if (typeof onError === 'function') {
+        onError(pluginId, `storage_local_write_failed: ${err && err.message ? err.message : _String(err)}`);
+      }
+      return false;
+    }
   }
 
   function persistRawJsonDurable(pluginId, bucket, rawJson, returnValue) {
@@ -13270,7 +13399,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return returnValue;
       });
     }
-    persistRawJsonLocal(bucket, rawJson);
+    persistRawJsonLocal(pluginId, bucket, rawJson);
     return makeResolvedPromise(returnValue);
   }
 
@@ -13313,7 +13442,11 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     for (let i = 0; i < cbs.length; i += 1) {
       try {
         cbs[i](change);
-      } catch (_e) {}
+      } catch (err) {
+        if (typeof onError === 'function') {
+          onError(bucket.storageKey, `storage_listener_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
+      }
     }
   }
 
@@ -16144,6 +16277,7 @@ const {
   _StringTrim,
   _NumberIsFinite,
   pushSafeOwn,
+  reportSafeWarn,
   _Boolean,
   _Number,
 } = require('./primordials');
@@ -16179,7 +16313,9 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
     for (let i = 0; i < listeners.length; i += 1) {
       try {
         listeners[i]();
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('settings-page-coordinator.changeListener', cbErr);
+      }
     }
   }
 
@@ -16190,7 +16326,9 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
     if (prev && typeof prev.close === 'function') {
       try {
         prev.close();
-      } catch (_e) {}
+      } catch (closeErr) {
+        reportSafeWarn('settings-page-coordinator.closeActiveHandle', closeErr);
+      }
     }
   }
 
@@ -20112,7 +20250,9 @@ function readStoredLanguage(win) {
     if (storage && typeof storage.getItem === 'function') {
       return normalizeLang(storage.getItem(LANG_STORAGE_KEY));
     }
-  } catch (_err) {}
+  } catch (_err) {
+    return null;
+  }
   return null;
 }
 
@@ -20123,7 +20263,9 @@ function writeStoredLanguage(win, lang) {
       storage.setItem(LANG_STORAGE_KEY, lang);
       return true;
     }
-  } catch (_err) {}
+  } catch (_err) {
+    return false;
+  }
   return false;
 }
 
@@ -23668,6 +23810,8 @@ const { createToastAndDialogManager } = require('./toast-manager');
 const { createServiceBus } = require('./service-bus');
 const { createEventBus } = require('./event-bus');
 const { createStorageV3 } = require('./storage-v3');
+const _consoleWarn =
+  typeof console === 'object' && console && typeof console.warn === 'function' ? console.warn.bind(console) : null;
 const { createStatusItemRegistry } = require('./status-item-registry');
 const { createSectionActionRegistry } = require('./section-action-registry');
 const { createSettingsPageCoordinator } = require('./settings-page-coordinator');
@@ -24056,7 +24200,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (hostBridge && typeof hostBridge.reportError === 'function') {
       try {
         hostBridge.reportError(entry.pluginId, entry.detail);
-      } catch (_e) {}
+      } catch (err) {
+        if (_consoleWarn) _consoleWarn('[extenra] hostBridge.reportError failed:', err && err.message ? err.message : _String(err));
+      }
     }
   }
 
@@ -24132,7 +24278,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
         try {
           hostBridge.setPortalClaim(claimId, active);
-        } catch (_e) {}
+        } catch (err) {
+          reportPluginError('host', `portal_claim_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
     };
     regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
@@ -24144,7 +24292,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           ? (nextLocale) => {
               try {
                 observeAsyncValue(hostBridge.setHostLocale(nextLocale), undefined, () => undefined);
-              } catch (_e) {}
+              } catch (err) {
+                reportPluginError('host', `set_host_locale_failed: ${err && err.message ? err.message : _String(err)}`);
+              }
             }
           : null,
     });
@@ -24154,7 +24304,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       onPortalClaimChange,
     });
     eventBus = createEventBus({ reportPluginError });
-    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge });
+    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: reportPluginError });
     serviceBus = createServiceBus({
       onServiceRegistryChange: (serviceName) => {
         if (serviceName === 'host.statusbar' && statusItemRegistry) {
@@ -24265,7 +24415,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         for (let i = 0; i < marks.length; i++) {
           try {
             marks[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportPluginError(pluginId, `dispose_mark_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
         }
         _SetClear(markers);
         _MapDelete(pluginMarkDisposed, pluginId);
@@ -24401,7 +24553,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           const dyn = a.getLabel();
           if (typeof dyn === 'string' && dyn) return dyn;
-        } catch (_e) {}
+        } catch (err) {
+          reportPluginError('host', `action_label_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
       return a ? a.label : '';
     };
@@ -24448,7 +24602,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           if (typeof win.removeEventListener === 'function') {
             try {
               win.removeEventListener('keydown', onKey, false);
-            } catch (_e) {}
+            } catch (err) {
+              reportPluginError(pluginId, `shortcut_unbind_failed: ${err && err.message ? err.message : _String(err)}`);
+            }
           }
         };
         addPluginDisposer(pluginId, unbindShortcut);
@@ -24867,7 +25023,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof target.removeEventListener === 'function') {
           try {
             target.removeEventListener(type, safeListener, opts);
-          } catch (_e) {}
+          } catch (err) {
+            reportPluginError(pluginId, `listener_remove_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
         }
       };
       addPluginDisposer(pluginId, remove);
@@ -25113,10 +25271,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const detail = err && err.message ? _String(err.message) : _String(err);
       try {
         disposePluginInternal(pluginId);
-      } catch (_d) {}
+      } catch (disposeErr) {
+        if (_consoleWarn) _consoleWarn('[extenra] disposePluginInternal failed:', disposeErr && disposeErr.message ? disposeErr.message : _String(disposeErr));
+      }
       try {
         reportPluginError(pluginId, detail);
-      } catch (_r) {}
+      } catch (reportErr) {
+        if (_consoleWarn) _consoleWarn('[extenra] reportPluginError failed:', reportErr && reportErr.message ? reportErr.message : _String(reportErr));
+      }
       return shadowThenableOnResolvedValue({ ok: false, error: detail });
     };
     if (typeof runnerFn !== 'function') {
@@ -25355,12 +25517,12 @@ module.exports = {
 
   }
   };
-  const __cache = Object.create(null);
+  const __cache = _ObjectCreate(null);
   function __req(id) {
-    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    const key = _StrEndsWith(id, '.js') || _StrEndsWith(id, '.json') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
-    if (!fn) throw new Error('ERR_KERNEL_BUNDLE_MISSING_MOD:' + key);
+    if (!fn) throw new _Error('ERR_KERNEL_BUNDLE_MISSING_MOD:' + key);
     const mod = { exports: {} };
     __cache[key] = mod;
     fn(mod, mod.exports, __req);
@@ -25369,12 +25531,12 @@ module.exports = {
   const kernelMod = __req('./kernel.js');
   if (typeof globalThis !== 'undefined' && typeof globalThis.document !== 'undefined') {
     if (!globalThis.__addonHostKernel) {
-      Object.defineProperty(globalThis, '__addonHostKernel', {
-        value: kernelMod.createRendererKernel(globalThis.document, globalThis.window || globalThis),
-        writable: false,
-        configurable: false,
-        enumerable: false,
-      });
+      const kernelDesc = _ObjectCreate(null);
+      kernelDesc.value = kernelMod.createRendererKernel(globalThis.document, globalThis.window || globalThis);
+      kernelDesc.writable = false;
+      kernelDesc.configurable = false;
+      kernelDesc.enumerable = false;
+      _ObjectDefineProperty(globalThis, '__addonHostKernel', kernelDesc);
     }
   }
   if (typeof module !== 'undefined' && module.exports) {

@@ -31,11 +31,14 @@ const { parseSafeJson } = require('../shared/safe-json');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
   statSizeExceedsLimit,
   hasSameFileIdentity,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
 } = require('./fs-safety');
 
 const SAFE_MAIN_HOOK_BUILTINS = freezeEnum({
@@ -71,6 +74,37 @@ function toPosixPath(rel) {
   return String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
+function parseTrustPolicyReadRes(readRes) {
+  if (!readRes.ok) {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+      return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+    }
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
+      return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 1, approved: {} } };
+    }
+    if (
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
+    ) {
+      return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
+    }
+    return {
+      ok: false,
+      reason: 'ERR_TRUST_POLICY_READ_FAILED',
+      error: 'ERR_TRUST_POLICY_READ_FAILED',
+      policy: { schemaVersion: 1, approved: {} },
+    };
+  }
+  const parsed = parseSafeJson(readRes.text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 1, approved: {} } };
+  }
+  const approved = parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved) ? parsed.approved : {};
+  return { ok: true, policy: { schemaVersion: 1, approved }, missing: false };
+}
+
 /**
  * Loads and validates the host's SHA-256 trust policy JSON file with no-follow and size checks.
  *
@@ -94,34 +128,7 @@ function loadTrustPolicyFile(trustPolicyPath) {
       maxBytes: MAX_TRUST_POLICY_BYTES,
       encoding: 'utf8',
     });
-    if (!readRes.ok) {
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-        return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
-      }
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
-        return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 1, approved: {} } };
-      }
-      if (
-        readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
-        readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
-        readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
-        readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
-      ) {
-        return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
-      }
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_POLICY_READ_FAILED',
-        error: 'ERR_TRUST_POLICY_READ_FAILED',
-        policy: { schemaVersion: 1, approved: {} },
-      };
-    }
-    const parsed = parseSafeJson(readRes.text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 1, approved: {} } };
-    }
-    const approved = parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved) ? parsed.approved : {};
-    return { ok: true, policy: { schemaVersion: 1, approved }, missing: false };
+    return parseTrustPolicyReadRes(readRes);
   } catch (_err) {
     return {
       ok: false,
@@ -130,6 +137,79 @@ function loadTrustPolicyFile(trustPolicyPath) {
       policy: { schemaVersion: 1, approved: {} },
     };
   }
+}
+
+/**
+ * Asynchronously loads and validates the host's SHA-256 trust policy JSON file with no-follow and size checks.
+ *
+ * @param {string | null} trustPolicyPath
+ * @returns {Promise<{ ok: boolean, policy?: Record<string, unknown>, missing?: boolean, reason?: string, error?: string }>}
+ */
+async function loadTrustPolicyFileAsync(trustPolicyPath) {
+  if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
+    return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+  }
+  if (isUnsafePlatformPath(trustPolicyPath)) {
+    return {
+      ok: false,
+      reason: 'ERR_TRUST_POLICY_READ_FAILED',
+      error: 'ERR_UNSAFE_PLATFORM_PATH',
+      policy: { schemaVersion: 1, approved: {} },
+    };
+  }
+  try {
+    const readRes = await readFileBoundedNoFollowAsync(trustPolicyPath, {
+      maxBytes: MAX_TRUST_POLICY_BYTES,
+      encoding: 'utf8',
+    });
+    return parseTrustPolicyReadRes(readRes);
+  } catch (_err) {
+    return {
+      ok: false,
+      reason: 'ERR_TRUST_POLICY_READ_FAILED',
+      error: 'ERR_TRUST_POLICY_READ_FAILED',
+      policy: { schemaVersion: 1, approved: {} },
+    };
+  }
+}
+
+function computePluginBundleSha256(files) {
+  const sortedKeys = Array.from(files.keys()).sort((a, b) => (a < b ? -1 : Number(a > b)));
+  const hasher = crypto.createHash('sha256');
+  for (const k of sortedKeys) {
+    hasher.update(k, 'utf8');
+    hasher.update('\0', 'utf8');
+    hasher.update(files.get(k).sha256, 'utf8');
+    hasher.update('\n', 'utf8');
+  }
+  return hasher.digest('hex');
+}
+
+function assertBundleEntryConfined(realRoot, entName, entryStat, realFull, st) {
+  const relFromRoot = path.relative(realRoot, realFull);
+  if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+    throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
+  }
+  if (!st || st.isSymbolicLink() || !hasSameFileIdentity(entryStat, st)) {
+    throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
+  }
+  return relFromRoot;
+}
+
+function recordBundleReadResult(files, entName, relFromRoot, realFull, readRes, totalBytes) {
+  if (!readRes.ok) {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
+      throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
+    }
+    throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
+  }
+  const buf = readRes.buffer;
+  const nextTotal = totalBytes + buf.length;
+  if (nextTotal > MAX_BUNDLE_TOTAL_BYTES) {
+    throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
+  }
+  files.set(toPosixPath(relFromRoot), { buf, sha256: sha256Hex(buf), realPath: realFull });
+  return nextTotal;
 }
 
 /**
@@ -164,76 +244,97 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
     for (const ent of entries) {
       if (ent.name === 'node_modules' || ent.name === '.git') continue;
       const full = path.join(dirPath, ent.name);
-      if (isUnsafePlatformPath(full)) {
-        throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
-      }
+      if (isUnsafePlatformPath(full)) throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
       const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
       const entryStat = isSymEnt ? null : lstatSafeNoFollow(full, fs, { bigint: true });
       if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
         throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
       }
       const realFull = fs.realpathSync(full);
-      const relFromRoot = path.relative(realRoot, realFull);
-      if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
-        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-      }
       const st = lstatSafeNoFollow(realFull, fs, { bigint: true });
-      if (!st || st.isSymbolicLink() || !hasSameFileIdentity(entryStat, st)) {
-        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-      }
+      const relFromRoot = assertBundleEntryConfined(realRoot, ent.name, entryStat, realFull, st);
       if (st.isDirectory()) {
-        if (visitedDirs.has(realFull)) {
-          throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${ent.name}`);
-        }
-        if (visitedDirs.size >= MAX_BUNDLE_DIRS) {
-          throw new Error('ERR_BUNDLE_DIR_LIMIT_EXCEEDED');
-        }
+        if (visitedDirs.has(realFull)) throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${ent.name}`);
+        if (visitedDirs.size >= MAX_BUNDLE_DIRS) throw new Error('ERR_BUNDLE_DIR_LIMIT_EXCEEDED');
         visitedDirs.add(realFull);
         walk(realFull);
       } else if (st.isFile()) {
-        if (statNlinkExceedsOne(st)) {
-          throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-        }
-        const ext = path.extname(realFull).toLowerCase();
-        if (!ALLOWED_BUNDLE_EXTS.has(ext)) continue;
-        if (files.size >= MAX_BUNDLE_FILES) {
-          throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
-        }
+        if (statNlinkExceedsOne(st)) throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+        if (!ALLOWED_BUNDLE_EXTS.has(path.extname(realFull).toLowerCase())) continue;
+        if (files.size >= MAX_BUNDLE_FILES) throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
         const remainingBudget = MAX_BUNDLE_TOTAL_BYTES - totalBytes;
         if (statSizeExceedsLimit(st, MAX_BUNDLE_TOTAL_BYTES) || statSizeExceedsLimit(st, remainingBudget)) {
           throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
         }
         const readRes = readFileBoundedNoFollowSync(realFull, { maxBytes: remainingBudget });
-        if (!readRes.ok) {
-          if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
-            throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
-          }
-          throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-        }
-        const buf = readRes.buffer;
-        totalBytes += buf.length;
-        if (totalBytes > MAX_BUNDLE_TOTAL_BYTES) {
-          throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
-        }
-        const posixKey = toPosixPath(relFromRoot);
-        files.set(posixKey, { buf, sha256: sha256Hex(buf), realPath: realFull });
+        totalBytes = recordBundleReadResult(files, ent.name, relFromRoot, realFull, readRes, totalBytes);
       }
     }
   }
 
   walk(realRoot);
+  return { realRoot, files, bundleSha256: computePluginBundleSha256(files) };
+}
 
-  const sortedKeys = Array.from(files.keys()).sort((a, b) => (a < b ? -1 : Number(a > b)));
-  const hasher = crypto.createHash('sha256');
-  for (const k of sortedKeys) {
-    hasher.update(k, 'utf8');
-    hasher.update('\0', 'utf8');
-    hasher.update(files.get(k).sha256, 'utf8');
-    hasher.update('\n', 'utf8');
+/**
+ * Asynchronously snapshots a plugin JS/CJS/JSON tree in memory for deterministic SHA-256 bundle hashing.
+ *
+ * @param {string} pluginRootDir
+ * @returns {Promise<{ realRoot: string, files: Map<string, unknown>, bundleSha256: string }>}
+ */
+async function snapshotPluginBundleInMemoryAsync(pluginRootDir) {
+  if (typeof pluginRootDir !== 'string' || !pluginRootDir.trim() || isUnsafePlatformPath(pluginRootDir)) {
+    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
-  const bundleSha256 = hasher.digest('hex');
+  if (await hasUnsafeAncestorDirectoryAsync(pluginRootDir)) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:ancestor');
+  }
+  const rootStat = await lstatSafeNoFollowAsync(pluginRootDir);
+  if (!rootStat) throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:root');
+  }
+  const realRoot = await fs.promises.realpath(pluginRootDir);
+  const files = new Map();
+  const visitedDirs = new Set([realRoot]);
+  let totalBytes = 0;
 
-  return { realRoot, files, bundleSha256 };
+  async function walk(dirPath) {
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
+    for (const ent of entries) {
+      if (ent.name === 'node_modules' || ent.name === '.git') continue;
+      const full = path.join(dirPath, ent.name);
+      if (isUnsafePlatformPath(full)) throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
+      const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
+      const entryStat = isSymEnt ? null : await lstatSafeNoFollowAsync(full, fs.promises, { bigint: true });
+      if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
+        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+      }
+      const realFull = await fs.promises.realpath(full);
+      const st = await lstatSafeNoFollowAsync(realFull, fs.promises, { bigint: true });
+      const relFromRoot = assertBundleEntryConfined(realRoot, ent.name, entryStat, realFull, st);
+      if (st.isDirectory()) {
+        if (visitedDirs.has(realFull)) throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${ent.name}`);
+        if (visitedDirs.size >= MAX_BUNDLE_DIRS) throw new Error('ERR_BUNDLE_DIR_LIMIT_EXCEEDED');
+        visitedDirs.add(realFull);
+        await walk(realFull);
+      } else if (st.isFile()) {
+        if (statNlinkExceedsOne(st)) throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+        if (!ALLOWED_BUNDLE_EXTS.has(path.extname(realFull).toLowerCase())) continue;
+        if (files.size >= MAX_BUNDLE_FILES) throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
+        const remainingBudget = MAX_BUNDLE_TOTAL_BYTES - totalBytes;
+        if (statSizeExceedsLimit(st, MAX_BUNDLE_TOTAL_BYTES) || statSizeExceedsLimit(st, remainingBudget)) {
+          throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
+        }
+        const readRes = await readFileBoundedNoFollowAsync(realFull, { maxBytes: remainingBudget });
+        totalBytes = recordBundleReadResult(files, ent.name, relFromRoot, realFull, readRes, totalBytes);
+      }
+    }
+  }
+
+  await walk(realRoot);
+  return { realRoot, files, bundleSha256: computePluginBundleSha256(files) };
 }
 
 function resolveInMemorySpec(fromPosixKey, spec, filesMap) {
@@ -322,27 +423,15 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
   return loadKey(entryRelPosix);
 }
 
-/**
- * Reads a renderer script in a single file descriptor pass and verifies its SHA-256 against manifest/trust policy.
- *
- * @param {string} scriptPath
- * @param {Record<string, unknown>} manifest
- * @param {Record<string, unknown> | null} policy
- * @param {{ strictTrustPolicy?: boolean }} [options]
- * @returns {{ ok: boolean, source?: string, sha256?: string, effectiveTrustLevel?: string, pinned?: boolean, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown> }}
- */
-function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustPolicy = true } = {}) {
-  if (!scriptPath || typeof scriptPath !== 'string' || isUnsafePlatformPath(scriptPath)) {
-    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
-  }
-  let buf;
-  const readRes = readFileBoundedNoFollowSync(scriptPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
-  if (!readRes.ok) {
+function evaluateVerifiedRendererReadResult(readRes, manifest, policy, strictTrustPolicy, { enoentReason, tooLargeReason }) {
+  if (!readRes.ok || !readRes.buffer) {
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: BOUNDED_READ_FAILURE_KINDS.ENOENT };
+      return enoentReason === 'ERR_RENDERER_SCRIPT_READ_FAILED'
+        ? { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: BOUNDED_READ_FAILURE_KINDS.ENOENT }
+        : { ok: false, reason: enoentReason };
     }
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
-      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED' };
+      return { ok: false, reason: tooLargeReason };
     }
     if (
       readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
@@ -359,9 +448,8 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
       error: readErr && readErr.message ? readErr.message : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED),
     };
   }
-  buf = readRes.buffer;
+  const buf = readRes.buffer;
   const rendererSha256 = sha256Hex(buf);
-  // If manifest itself declares integrity.rendererSha256, verify consistency too
   if (manifest.integrity && manifest.integrity.rendererSha256 && manifest.integrity.rendererSha256 !== rendererSha256) {
     return {
       ok: false,
@@ -370,18 +458,12 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
       actualSha256: rendererSha256,
     };
   }
-
   const decision = evaluateTrustDecision(manifest, { rendererSha256 }, policy, {
     strictTrustPolicy,
     checkTarget: CAPABILITIES.RENDERER,
   });
   if (!decision.ok) {
-    return {
-      ok: false,
-      reason: decision.reason,
-      sha256: rendererSha256,
-      decision,
-    };
+    return { ok: false, reason: decision.reason, sha256: rendererSha256, decision };
   }
   return {
     ok: true,
@@ -390,6 +472,49 @@ function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustP
     effectiveTrustLevel: decision.effectiveTrustLevel,
     pinned: decision.pinned,
   };
+}
+
+/**
+ * Reads a renderer script in a single file descriptor pass and verifies its SHA-256 against manifest/trust policy.
+ *
+ * @param {string} scriptPath
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {{ ok: boolean, source?: string, sha256?: string, effectiveTrustLevel?: string, pinned?: boolean, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown> }}
+ */
+function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustPolicy = true } = {}) {
+  if (!scriptPath || typeof scriptPath !== 'string' || isUnsafePlatformPath(scriptPath)) {
+    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
+  }
+  const readRes = readFileBoundedNoFollowSync(scriptPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
+  return evaluateVerifiedRendererReadResult(readRes, manifest, policy, strictTrustPolicy, {
+    enoentReason: 'ERR_RENDERER_SCRIPT_READ_FAILED',
+    tooLargeReason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED',
+  });
+}
+
+/**
+ * Asynchronously reads a renderer script once, hashes its exact bytes, and evaluates trust policy pinning.
+ *
+ * @param {string} rendererPath
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function readVerifiedRendererScriptAsync(rendererPath, manifest, policy, { strictTrustPolicy = true } = {}) {
+  if (!rendererPath || typeof rendererPath !== 'string') {
+    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_MISSING' };
+  }
+  if (isUnsafePlatformPath(rendererPath)) {
+    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
+  }
+  const readRes = await readFileBoundedNoFollowAsync(rendererPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
+  return evaluateVerifiedRendererReadResult(readRes, manifest, policy, strictTrustPolicy, {
+    enoentReason: 'ERR_RENDERER_SCRIPT_MISSING',
+    tooLargeReason: 'ERR_RENDERER_SCRIPT_TOO_LARGE',
+  });
 }
 
 /**
@@ -527,8 +652,11 @@ module.exports = {
   SAFE_MAIN_HOOK_BUILTINS,
   sha256Hex,
   loadTrustPolicyFile,
+  loadTrustPolicyFileAsync,
   snapshotPluginBundleInMemory,
+  snapshotPluginBundleInMemoryAsync,
   executeInMemoryMainHookBundle,
   readVerifiedRendererScript,
+  readVerifiedRendererScriptAsync,
   loadVerifiedMainHookModule,
 };

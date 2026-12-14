@@ -65,13 +65,17 @@ function readHostVersion(pkgPath = path.join(REPO_ROOT, 'package.json')) {
 function buildCuratedAllInOneMetaHeader({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
   connectHosts = [],
-  version = readHostVersion(),
+  version,
   updateBaseUrl = DEFAULT_RELEASE_BASE,
   bundleName = 'Extenra — Curated All-in-One',
 } = {}) {
   const browserProfile = toBrowserRemoteWebProfile(profile);
   const safeBundleName = sanitizeUserscriptHeaderValue(bundleName, 'bundleName');
-  const safeVersion = sanitizeUserscriptHeaderValue(String(version || readHostVersion()), 'version', { maxLen: 128 });
+  const resolvedVersion = version === undefined ? readHostVersion() : typeof version === 'string' ? version.trim() : '';
+  if (!resolvedVersion) {
+    throw new Error('ERR_INVALID_HOST_PACKAGE_VERSION');
+  }
+  const safeVersion = sanitizeUserscriptHeaderValue(resolvedVersion, 'version', { maxLen: 128 });
   const safeUpdateBaseUrl = normalizeUpdateBaseUrl(updateBaseUrl) || DEFAULT_RELEASE_BASE;
   const safeConnects = normalizeConnectHosts(connectHosts);
   const matchLines = (browserProfile.allowedOrigins || []).map(

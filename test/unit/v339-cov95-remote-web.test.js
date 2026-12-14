@@ -2518,7 +2518,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       fs.writeFileSync = origWriteFileSync;
     }
 
-    // pruneStale readdirSync throw is caught cleanly
+    // pruneStale non-ENOENT readdirSync throw propagates fail-closed
     try {
       fs.readdirSync = function patchedReaddir(p, opts) {
         if (String(p) === syncDir) {
@@ -2526,7 +2526,10 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
         }
         return origReaddirSync.call(fs, p, opts);
       };
-      buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh2.js': 'var a = 1;\n' });
+      assert.throws(
+        () => buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh2.js': 'var a = 1;\n' }),
+        /readdir_boom/
+      );
     } finally {
       fs.readdirSync = origReaddirSync;
     }

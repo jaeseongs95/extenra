@@ -487,7 +487,13 @@ function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
       return { launched: false, pid: null, reason: check.reason, error: check.error };
     }
   }
-  const child = spawnFn(appExecutablePath, [], buildDetachedSpawnOptions());
+  let child;
+  try {
+    child = spawnFn(appExecutablePath, [], buildDetachedSpawnOptions());
+  } catch (spawnErr) {
+    const message = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
+    return { launched: false, pid: null, reason: 'ERR_APP_SPAWN_FAILED', error: message };
+  }
   let asyncError = null;
   if (child && typeof child.on === 'function') {
     child.on('error', (err) => {
@@ -508,22 +514,22 @@ function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
 }
 
 /**
- * Asynchronously spawns the target app detached and settles on `'spawn'` or `'error'` when using real `spawn`.
+ * Asynchronously spawns the target app detached and settles on `'spawn'` or `'error'`
+ * for both real `spawn` and injected `spawnFn` implementations without leaking exceptions.
  *
  * @param {string} appExecutablePath
  * @param {Function} [spawnFn]
  * @returns {Promise<Record<string, unknown>>}
  */
 function spawnAppDetachedAsync(appExecutablePath, spawnFn = spawn) {
-  if (spawnFn !== spawn) {
-    return Promise.resolve(spawnAppDetached(appExecutablePath, spawnFn));
-  }
   if (!appExecutablePath || typeof appExecutablePath !== 'string') {
     return Promise.resolve({ launched: false, pid: null, reason: 'ERR_APP_EXECUTABLE_MISSING', error: null });
   }
-  const check = validateExecutableForRealSpawn(appExecutablePath);
-  if (!check.ok) {
-    return Promise.resolve({ launched: false, pid: null, reason: check.reason, error: check.error });
+  if (spawnFn === spawn) {
+    const check = validateExecutableForRealSpawn(appExecutablePath);
+    if (!check.ok) {
+      return Promise.resolve({ launched: false, pid: null, reason: check.reason, error: check.error });
+    }
   }
   return new Promise((resolve) => {
     let child;
@@ -535,27 +541,48 @@ function spawnAppDetachedAsync(appExecutablePath, spawnFn = spawn) {
       return;
     }
     let settled = false;
+    let fallbackTimer = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
       if (child && typeof child.unref === 'function') {
         child.unref();
       }
       resolve(result);
     };
-    if (child && typeof child.once === 'function') {
-      child.once('error', (err) => {
+    const readPidResult = () => {
+      const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
+      return pid !== null
+        ? { launched: true, pid, error: null }
+        : { launched: false, pid: null, error: null, reason: 'ERR_APP_SPAWN_NO_PID' };
+    };
+    const attach =
+      child && typeof child.once === 'function'
+        ? child.once.bind(child)
+        : child && typeof child.on === 'function'
+          ? child.on.bind(child)
+          : null;
+    if (attach) {
+      attach('error', (err) => {
         const message = err && err.message ? err.message : String(err);
         finish({ launched: false, pid: null, reason: 'ERR_APP_SPAWN_FAILED', error: message });
       });
-      child.once('spawn', () => {
-        const pid = Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
-        finish({ launched: pid !== null, pid, error: null });
+      attach('spawn', () => {
+        finish(readPidResult());
       });
+      if (spawnFn !== spawn) {
+        fallbackTimer = setTimeout(() => finish(readPidResult()), 20);
+        if (fallbackTimer && typeof fallbackTimer.unref === 'function') {
+          fallbackTimer.unref();
+        }
+      }
       return;
     }
-    const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
-    finish({ launched: pid !== null, pid, error: null });
+    finish(readPidResult());
   });
 }
 

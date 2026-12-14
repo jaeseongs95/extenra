@@ -28,11 +28,14 @@ const { parseSafeJson } = require('../shared/safe-json');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
   statSizeExceedsLimit,
   toBigIntStatField,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
@@ -145,74 +148,50 @@ function createSecretsVault({
     return { ok: true, resolvedDir, resolvedTarget, fileName };
   }
 
-  function readVaultFile() {
-    const pathInfo = resolveConfinedVaultPath();
-    if (!pathInfo.ok) {
-      cachedVault = null;
-      return { ok: false, reason: pathInfo.reason, data: null };
-    }
-    const { resolvedDir, resolvedTarget } = pathInfo;
-    try {
-      if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
-        cachedVault = null;
-        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
-      }
-    } catch (_ancErr) {
-      cachedVault = null;
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
-    }
-    let lstat;
-    try {
-      lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
-    } catch (err) {
-      cachedVault = null;
-      if (err && err.code === 'ENOENT') {
-        return { ok: true, exists: false, data: createEmptyVault() };
-      }
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
-    }
-    if (lstat.isSymbolicLink()) {
-      cachedVault = null;
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
-    }
-    if (!lstat.isFile()) {
-      cachedVault = null;
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE', data: null };
-    }
-    if (statNlinkExceedsOne(lstat)) {
-      cachedVault = null;
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN', data: null };
-    }
-    if (statSizeExceedsLimit(lstat, MAX_VAULT_FILE_BYTES)) {
-      cachedVault = null;
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_TOO_LARGE', data: null };
-    }
+  function validateVaultLstatForRead(lstat) {
+    if (lstat.isSymbolicLink()) return 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN';
+    if (!lstat.isFile()) return 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE';
+    if (statNlinkExceedsOne(lstat)) return 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN';
+    if (statSizeExceedsLimit(lstat, MAX_VAULT_FILE_BYTES)) return 'ERR_SECRETS_VAULT_TOO_LARGE';
+    return null;
+  }
 
-    const lstatDev = toBigIntStatField(lstat.dev);
-    const lstatIno = toBigIntStatField(lstat.ino);
-    const lstatSize = toBigIntStatField(lstat.size);
-    const lstatMtimeKey =
+  function extractVaultCacheMeta(lstat) {
+    const dev = toBigIntStatField(lstat.dev);
+    const ino = toBigIntStatField(lstat.ino);
+    const size = toBigIntStatField(lstat.size);
+    const mtimeKey =
       typeof lstat.mtimeNs === 'bigint'
         ? `ns:${lstat.mtimeNs.toString()}`
         : Number.isFinite(lstat.mtimeMs)
           ? `ms:${lstat.mtimeMs}`
           : null;
-    const lstatCtimeKey =
+    const ctimeKey =
       typeof lstat.ctimeNs === 'bigint'
         ? `ns:${lstat.ctimeNs.toString()}`
         : Number.isFinite(lstat.ctimeMs)
           ? `ms:${lstat.ctimeMs}`
           : null;
-    const canCache = lstatMtimeKey !== null && lstatSize !== null && lstatIno !== null;
+    return {
+      dev,
+      ino,
+      size,
+      mtimeKey,
+      ctimeKey,
+      canCache: mtimeKey !== null && size !== null && ino !== null,
+    };
+  }
+
+  function getCachedVaultIfMatching(resolvedTarget, meta) {
     if (
-      canCache &&
+      meta.canCache &&
       cachedVault &&
       cachedVault.targetPath === resolvedTarget &&
-      cachedVault.dev === lstatDev &&
-      cachedVault.ino === lstatIno &&
-      cachedVault.size === lstatSize &&
-      cachedVault.mtimeKey === lstatMtimeKey &&
-      cachedVault.ctimeKey === lstatCtimeKey
+      cachedVault.dev === meta.dev &&
+      cachedVault.ino === meta.ino &&
+      cachedVault.size === meta.size &&
+      cachedVault.mtimeKey === meta.mtimeKey &&
+      cachedVault.ctimeKey === meta.ctimeKey
     ) {
       return {
         ok: true,
@@ -220,27 +199,10 @@ function createSecretsVault({
         data: cloneEncryptedVaultData(cachedVault.data),
       };
     }
+    return null;
+  }
 
-    let realDir;
-    let realTarget;
-    try {
-      realDir = fsImpl.realpathSync(resolvedDir);
-      realTarget = fsImpl.realpathSync(resolvedTarget);
-    } catch (_err) {
-      cachedVault = null;
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED', data: null };
-    }
-    const rel = path.relative(realDir, realTarget);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realDir) {
-      cachedVault = null;
-      return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_ESCAPE', data: null };
-    }
-
-    const readRes = readFileBoundedNoFollowSync(realTarget, {
-      maxBytes: MAX_VAULT_FILE_BYTES,
-      fsImpl,
-      encoding: 'utf8',
-    });
+  function parseReadResIntoVault(readRes, resolvedTarget, meta) {
     if (!readRes.ok) {
       cachedVault = null;
       if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
@@ -260,11 +222,10 @@ function createSecretsVault({
       }
       return { ok: false, reason: 'ERR_SECRETS_VAULT_READ_FAILED', data: null };
     }
-    const raw = readRes.text;
 
     let parsed;
     try {
-      parsed = parseSafeJson(raw);
+      parsed = parseSafeJson(readRes.text);
     } catch (err) {
       cachedVault = null;
       const code =
@@ -302,32 +263,139 @@ function createSecretsVault({
       backend: 'electron-safeStorage',
       plugins,
     };
-    if (canCache) {
+    if (meta.canCache) {
       cachedVault = {
         targetPath: resolvedTarget,
-        dev: lstatDev,
-        ino: lstatIno,
-        size: lstatSize,
-        mtimeKey: lstatMtimeKey,
-        ctimeKey: lstatCtimeKey,
+        dev: meta.dev,
+        ino: meta.ino,
+        size: meta.size,
+        mtimeKey: meta.mtimeKey,
+        ctimeKey: meta.ctimeKey,
         data: cloneEncryptedVaultData(resultData),
       };
     }
-
-    return {
-      ok: true,
-      exists: true,
-      data: resultData,
-    };
+    return { ok: true, exists: true, data: resultData };
   }
 
-  function prepareVaultWrite(vaultObj) {
+  function readVaultFile() {
     const pathInfo = resolveConfinedVaultPath();
     if (!pathInfo.ok) {
-      return { ok: false, reason: pathInfo.reason };
+      cachedVault = null;
+      return { ok: false, reason: pathInfo.reason, data: null };
     }
-    const { resolvedDir, resolvedTarget, fileName } = pathInfo;
+    const { resolvedDir, resolvedTarget } = pathInfo;
+    try {
+      if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
+        cachedVault = null;
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
+      }
+    } catch (_ancErr) {
+      cachedVault = null;
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
+    }
+    let lstat;
+    try {
+      lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
+    } catch (err) {
+      cachedVault = null;
+      if (err && err.code === 'ENOENT') {
+        return { ok: true, exists: false, data: createEmptyVault() };
+      }
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
+    }
+    const statReason = validateVaultLstatForRead(lstat);
+    if (statReason) {
+      cachedVault = null;
+      return { ok: false, reason: statReason, data: null };
+    }
+    const meta = extractVaultCacheMeta(lstat);
+    const hit = getCachedVaultIfMatching(resolvedTarget, meta);
+    if (hit) return hit;
 
+    let realDir;
+    let realTarget;
+    try {
+      realDir = fsImpl.realpathSync(resolvedDir);
+      realTarget = fsImpl.realpathSync(resolvedTarget);
+    } catch (_err) {
+      cachedVault = null;
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED', data: null };
+    }
+    const rel = path.relative(realDir, realTarget);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realDir) {
+      cachedVault = null;
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_ESCAPE', data: null };
+    }
+
+    const readRes = readFileBoundedNoFollowSync(realTarget, {
+      maxBytes: MAX_VAULT_FILE_BYTES,
+      fsImpl,
+      encoding: 'utf8',
+    });
+    return parseReadResIntoVault(readRes, resolvedTarget, meta);
+  }
+
+  async function readVaultFileAsync() {
+    const fsp = resolveAsyncFsPromises(fsImpl);
+    if (!fsp) return readVaultFile();
+    const pathInfo = resolveConfinedVaultPath();
+    if (!pathInfo.ok) {
+      cachedVault = null;
+      return { ok: false, reason: pathInfo.reason, data: null };
+    }
+    const { resolvedDir, resolvedTarget } = pathInfo;
+    try {
+      if (await hasUnsafeAncestorDirectoryAsync(resolvedTarget, { fsPromises: fsp })) {
+        cachedVault = null;
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
+      }
+    } catch (_ancErr) {
+      cachedVault = null;
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
+    }
+    let lstat;
+    try {
+      lstat = await fsp.lstat(resolvedTarget, { bigint: true });
+    } catch (err) {
+      cachedVault = null;
+      if (err && err.code === 'ENOENT') {
+        return { ok: true, exists: false, data: createEmptyVault() };
+      }
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
+    }
+    const statReason = validateVaultLstatForRead(lstat);
+    if (statReason) {
+      cachedVault = null;
+      return { ok: false, reason: statReason, data: null };
+    }
+    const meta = extractVaultCacheMeta(lstat);
+    const hit = getCachedVaultIfMatching(resolvedTarget, meta);
+    if (hit) return hit;
+
+    let realDir;
+    let realTarget;
+    try {
+      realDir = await fsp.realpath(resolvedDir);
+      realTarget = await fsp.realpath(resolvedTarget);
+    } catch (_err) {
+      cachedVault = null;
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED', data: null };
+    }
+    const rel = path.relative(realDir, realTarget);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realDir) {
+      cachedVault = null;
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_ESCAPE', data: null };
+    }
+
+    const readRes = await readFileBoundedNoFollowAsync(realTarget, {
+      maxBytes: MAX_VAULT_FILE_BYTES,
+      fsPromises: fsp,
+      encoding: 'utf8',
+    });
+    return parseReadResIntoVault(readRes, resolvedTarget, meta);
+  }
+
+  function serializeVaultPayload(vaultObj) {
     const plainPlugins = {};
     for (const [pid, entries] of Object.entries(vaultObj.plugins || {})) {
       const entryKeys = Object.keys(entries || {});
@@ -351,6 +419,58 @@ function createSecretsVault({
     if (buf.length > MAX_VAULT_FILE_BYTES) {
       return { ok: false, reason: 'ERR_SECRETS_VAULT_TOO_LARGE' };
     }
+    return { ok: true, plainPlugins, buf };
+  }
+
+  function validateExistingTargetStatForWrite(lstat) {
+    if (lstat.isSymbolicLink()) return 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN';
+    if (!lstat.isFile()) return 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE';
+    if (statNlinkExceedsOne(lstat)) return 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN';
+    return null;
+  }
+
+  function updateCachedVaultAfterStat(resolvedTarget, afterStat, plainPlugins) {
+    if (afterStat && !afterStat.isSymbolicLink() && afterStat.isFile() && !statNlinkExceedsOne(afterStat)) {
+      const meta = extractVaultCacheMeta(afterStat);
+      if (meta.canCache) {
+        cachedVault = {
+          targetPath: resolvedTarget,
+          dev: meta.dev,
+          ino: meta.ino,
+          size: meta.size,
+          mtimeKey: meta.mtimeKey,
+          ctimeKey: meta.ctimeKey,
+          data: cloneEncryptedVaultData({ plugins: plainPlugins }),
+        };
+        return;
+      }
+    }
+    cachedVault = null;
+  }
+
+  function isRealVaultTargetConfined(realDir, realTarget) {
+    const rel = path.relative(realDir, realTarget);
+    return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel) && path.dirname(realTarget) === realDir);
+  }
+
+  function buildPreparedVaultWriteResult(resolvedTarget, realDir, fileName, buf, plainPlugins) {
+    return {
+      ok: true,
+      resolvedTarget,
+      finalTarget: path.join(realDir, fileName),
+      tmpPath: path.join(realDir, `.${fileName}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`),
+      buf,
+      plainPlugins,
+    };
+  }
+
+  function prepareVaultWrite(vaultObj) {
+    const pathInfo = resolveConfinedVaultPath();
+    if (!pathInfo.ok) return { ok: false, reason: pathInfo.reason };
+    const { resolvedDir, resolvedTarget, fileName } = pathInfo;
+    const payload = serializeVaultPayload(vaultObj);
+    if (!payload.ok) return payload;
+    const { plainPlugins, buf } = payload;
 
     try {
       if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
@@ -365,7 +485,9 @@ function createSecretsVault({
       if (typeof fsImpl.chmodSync === 'function') {
         try {
           fsImpl.chmodSync(resolvedDir, 0o700);
-        } catch (_dirChmodErr) {}
+        } catch (_dirChmodErr) {
+          // Best-effort POSIX permission hardening.
+        }
       }
     } catch (_err) {
       cachedVault = null;
@@ -381,29 +503,65 @@ function createSecretsVault({
 
     try {
       const lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
-      if (lstat.isSymbolicLink()) {
-        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
-      }
-      if (!lstat.isFile()) {
-        return { ok: false, reason: 'ERR_SECRETS_VAULT_NOT_REGULAR_FILE' };
-      }
-      if (statNlinkExceedsOne(lstat)) {
-        return { ok: false, reason: 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN' };
-      }
-      const realTarget = fsImpl.realpathSync(resolvedTarget);
-      const rel = path.relative(realDir, realTarget);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.dirname(realTarget) !== realDir) {
+      const stReason = validateExistingTargetStatForWrite(lstat);
+      if (stReason) return { ok: false, reason: stReason };
+      if (!isRealVaultTargetConfined(realDir, fsImpl.realpathSync(resolvedTarget))) {
         return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_ESCAPE' };
       }
     } catch (err) {
-      if (!err || err.code !== 'ENOENT') {
-        return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED' };
+      if (!err || err.code !== 'ENOENT') return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED' };
+    }
+    return buildPreparedVaultWriteResult(resolvedTarget, realDir, fileName, buf, plainPlugins);
+  }
+
+  async function prepareVaultWriteAsync(vaultObj, fsp) {
+    const pathInfo = resolveConfinedVaultPath();
+    if (!pathInfo.ok) return { ok: false, reason: pathInfo.reason };
+    const { resolvedDir, resolvedTarget, fileName } = pathInfo;
+    const payload = serializeVaultPayload(vaultObj);
+    if (!payload.ok) return payload;
+    const { plainPlugins, buf } = payload;
+
+    try {
+      if (await hasUnsafeAncestorDirectoryAsync(resolvedTarget, { fsPromises: fsp })) {
+        cachedVault = null;
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
       }
+      await fsp.mkdir(resolvedDir, { recursive: true, mode: 0o700 });
+      if (await hasUnsafeAncestorDirectoryAsync(resolvedTarget, { fsPromises: fsp })) {
+        cachedVault = null;
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN' };
+      }
+      if (typeof fsp.chmod === 'function') {
+        try {
+          await fsp.chmod(resolvedDir, 0o700);
+        } catch (_dirChmodErr) {
+          // Best-effort POSIX permission hardening.
+        }
+      }
+    } catch (_err) {
+      cachedVault = null;
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     }
 
-    const finalTarget = path.join(realDir, fileName);
-    const tmpPath = path.join(realDir, `.${fileName}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`);
-    return { ok: true, resolvedTarget, finalTarget, tmpPath, buf, plainPlugins };
+    let realDir;
+    try {
+      realDir = await fsp.realpath(resolvedDir);
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED' };
+    }
+
+    try {
+      const lstat = await fsp.lstat(resolvedTarget, { bigint: true });
+      const stReason = validateExistingTargetStatForWrite(lstat);
+      if (stReason) return { ok: false, reason: stReason };
+      if (!isRealVaultTargetConfined(realDir, await fsp.realpath(resolvedTarget))) {
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_ESCAPE' };
+      }
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED' };
+    }
+    return buildPreparedVaultWriteResult(resolvedTarget, realDir, fileName, buf, plainPlugins);
   }
 
   function finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins) {
@@ -411,45 +569,29 @@ function createSecretsVault({
       if (typeof fsImpl.chmodSync === 'function') {
         fsImpl.chmodSync(finalTarget, 0o600);
       }
-    } catch (_chmodErr) {}
+    } catch (_chmodErr) {
+      // Best-effort POSIX permission hardening.
+    }
     try {
       const afterStat = lstatSafeNoFollow(resolvedTarget, fsImpl, { bigint: true });
-      const afterDev = afterStat ? toBigIntStatField(afterStat.dev) : null;
-      const afterIno = afterStat ? toBigIntStatField(afterStat.ino) : null;
-      const afterSize = afterStat ? toBigIntStatField(afterStat.size) : null;
-      const afterMtimeKey =
-        afterStat && typeof afterStat.mtimeNs === 'bigint'
-          ? `ns:${afterStat.mtimeNs.toString()}`
-          : afterStat && Number.isFinite(afterStat.mtimeMs)
-            ? `ms:${afterStat.mtimeMs}`
-            : null;
-      const afterCtimeKey =
-        afterStat && typeof afterStat.ctimeNs === 'bigint'
-          ? `ns:${afterStat.ctimeNs.toString()}`
-          : afterStat && Number.isFinite(afterStat.ctimeMs)
-            ? `ms:${afterStat.ctimeMs}`
-            : null;
-      if (
-        afterStat &&
-        !afterStat.isSymbolicLink() &&
-        afterStat.isFile() &&
-        !statNlinkExceedsOne(afterStat) &&
-        afterMtimeKey !== null &&
-        afterSize !== null &&
-        afterIno !== null
-      ) {
-        cachedVault = {
-          targetPath: resolvedTarget,
-          dev: afterDev,
-          ino: afterIno,
-          size: afterSize,
-          mtimeKey: afterMtimeKey,
-          ctimeKey: afterCtimeKey,
-          data: cloneEncryptedVaultData({ plugins: plainPlugins }),
-        };
-      } else {
-        cachedVault = null;
+      updateCachedVaultAfterStat(resolvedTarget, afterStat, plainPlugins);
+    } catch (_stAfterErr) {
+      cachedVault = null;
+    }
+    return { ok: true, reason: null };
+  }
+
+  async function finalizeVaultWriteSuccessAsync(resolvedTarget, finalTarget, plainPlugins, fsp) {
+    try {
+      if (typeof fsp.chmod === 'function') {
+        await fsp.chmod(finalTarget, 0o600);
       }
+    } catch (_chmodErr) {
+      // Best-effort POSIX permission hardening.
+    }
+    try {
+      const afterStat = await lstatSafeNoFollowAsync(resolvedTarget, fsp, { bigint: true });
+      updateCachedVaultAfterStat(resolvedTarget, afterStat, plainPlugins);
     } catch (_stAfterErr) {
       cachedVault = null;
     }
@@ -473,10 +615,10 @@ function createSecretsVault({
   }
 
   async function writeVaultFileAtomicAsync(vaultObj) {
-    const prep = prepareVaultWrite(vaultObj);
+    const customFsp = resolveAsyncFsPromises(fsImpl);
+    const prep = customFsp ? await prepareVaultWriteAsync(vaultObj, customFsp) : prepareVaultWrite(vaultObj);
     if (!prep.ok) return { ok: false, reason: prep.reason };
     const { resolvedTarget, finalTarget, tmpPath, buf, plainPlugins } = prep;
-    const customFsp = resolveAsyncFsPromises(fsImpl);
     try {
       if (customFsp && typeof customFsp.writeFile === 'function') {
         await customFsp.writeFile(tmpPath, buf, { mode: 0o600, flag: 'wx' });
@@ -484,7 +626,9 @@ function createSecretsVault({
         fsImpl.writeFileSync(tmpPath, buf, { mode: 0o600, flag: 'wx' });
       }
       await renameWithTransientRetryAsync(tmpPath, finalTarget, { fsImpl, retryDelaysMs: WRITE_RETRY_DELAYS_MS });
-      return finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins);
+      return customFsp
+        ? await finalizeVaultWriteSuccessAsync(resolvedTarget, finalTarget, plainPlugins, customFsp)
+        : finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins);
     } catch (_err) {
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
@@ -509,18 +653,7 @@ function createSecretsVault({
     };
   }
 
-  function prepareSetSecret(pluginId, binding, rawKey, rawValue) {
-    const b = validateBinding(pluginId, binding);
-    if (!b.ok) return { ok: false, reason: b.reason };
-    const kc = validateSecretKey(rawKey);
-    if (!kc.ok) return { ok: false, reason: kc.reason };
-    const vc = validateSecretValue(rawValue);
-    if (!vc.ok) return { ok: false, reason: vc.reason };
-    if (!isAvailable()) {
-      return { ok: false, reason: 'ERR_SECRETS_ENCRYPTION_UNAVAILABLE' };
-    }
-
-    const loaded = readVaultFile();
+  function applySetSecretOnLoadedVault(b, kc, vc, loaded) {
     if (!loaded.ok) return { ok: false, reason: loaded.reason };
     const vault = loaded.data;
     if (!vault.plugins[b.pluginId]) {
@@ -563,8 +696,23 @@ function createSecretsVault({
     return { ok: true, vault, key: kc.key, updatedAt };
   }
 
+  function validateSetSecretInputs(pluginId, binding, rawKey, rawValue) {
+    const b = validateBinding(pluginId, binding);
+    if (!b.ok) return { ok: false, reason: b.reason };
+    const kc = validateSecretKey(rawKey);
+    if (!kc.ok) return { ok: false, reason: kc.reason };
+    const vc = validateSecretValue(rawValue);
+    if (!vc.ok) return { ok: false, reason: vc.reason };
+    if (!isAvailable()) {
+      return { ok: false, reason: 'ERR_SECRETS_ENCRYPTION_UNAVAILABLE' };
+    }
+    return { ok: true, b, kc, vc };
+  }
+
   function setSecret(pluginId, binding, rawKey, rawValue) {
-    const prep = prepareSetSecret(pluginId, binding, rawKey, rawValue);
+    const v = validateSetSecretInputs(pluginId, binding, rawKey, rawValue);
+    if (!v.ok) return { ok: false, reason: v.reason };
+    const prep = applySetSecretOnLoadedVault(v.b, v.kc, v.vc, readVaultFile());
     if (!prep.ok) return { ok: false, reason: prep.reason };
     const writeRes = writeVaultFileAtomic(prep.vault);
     if (!writeRes.ok) {
@@ -574,7 +722,9 @@ function createSecretsVault({
   }
 
   async function setSecretAsync(pluginId, binding, rawKey, rawValue) {
-    const prep = prepareSetSecret(pluginId, binding, rawKey, rawValue);
+    const v = validateSetSecretInputs(pluginId, binding, rawKey, rawValue);
+    if (!v.ok) return { ok: false, reason: v.reason };
+    const prep = applySetSecretOnLoadedVault(v.b, v.kc, v.vc, await readVaultFileAsync());
     if (!prep.ok) return { ok: false, reason: prep.reason };
     const writeRes = await writeVaultFileAtomicAsync(prep.vault);
     if (!writeRes.ok) {
@@ -640,7 +790,7 @@ function createSecretsVault({
     if (!b.ok) return { ok: false, deleted: false, reason: b.reason };
     const kc = validateSecretKey(rawKey);
     if (!kc.ok) return { ok: false, deleted: false, reason: kc.reason };
-    const loaded = readVaultFile();
+    const loaded = await readVaultFileAsync();
     if (!loaded.ok) return { ok: false, deleted: false, reason: loaded.reason };
     const bucket = loaded.data.plugins[b.pluginId];
     if (!bucket || !Object.hasOwn(bucket, kc.key)) {

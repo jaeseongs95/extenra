@@ -22,7 +22,7 @@ const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|\\\?)/;
 const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
 const WINDOWS_RESERVED_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
-const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
+const SYSTEM_ALIAS_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
 const MAX_ANCESTOR_HOPS = 256;
 
 function trimTrailingDotsAndSpaces(value) {
@@ -193,7 +193,7 @@ function lstatSafeNoFollow(targetPath, fsImpl = fs, options = null) {
   }
 }
 
-function collectAncestorDirsToCheck(targetPath, platform) {
+function collectAncestorDirsToCheck(targetPath) {
   if (isUnsafePlatformPath(targetPath)) {
     return null;
   }
@@ -205,9 +205,7 @@ function collectAncestorDirsToCheck(targetPath, platform) {
   let current = path.dirname(abs);
   for (let i = 0; i < MAX_ANCESTOR_HOPS; i += 1) {
     if (!current) return null;
-    if (!(platform === 'darwin' && DARWIN_SYSTEM_SYMLINK_DIRS.has(current))) {
-      dirs.push(current);
-    }
+    dirs.push(current);
     const parent = path.dirname(current);
     if (parent === current) {
       return dirs;
@@ -217,8 +215,42 @@ function collectAncestorDirsToCheck(targetPath, platform) {
   return null;
 }
 
+function isAllowedSystemAliasTarget(dirPath, linkTarget) {
+  if (typeof linkTarget !== 'string' || !linkTarget) return false;
+  const resolved = path.resolve(path.dirname(dirPath), linkTarget);
+  return resolved === `/private${dirPath}`;
+}
+
+function isAllowedSystemAliasSymlinkSync(dirPath, st, fsImpl) {
+  if (!st || typeof st.isSymbolicLink !== 'function' || !st.isSymbolicLink()) return false;
+  if (!SYSTEM_ALIAS_SYMLINK_DIRS.has(dirPath)) return false;
+  if (!fsImpl || typeof fsImpl.readlinkSync !== 'function') return false;
+  try {
+    return isAllowedSystemAliasTarget(dirPath, fsImpl.readlinkSync(dirPath));
+  } catch (_err) {
+    return false;
+  }
+}
+
+async function isAllowedSystemAliasSymlinkAsync(dirPath, st, fsPromises) {
+  if (!st || typeof st.isSymbolicLink !== 'function' || !st.isSymbolicLink()) return false;
+  if (!SYSTEM_ALIAS_SYMLINK_DIRS.has(dirPath)) return false;
+  if (!fsPromises || typeof fsPromises.readlink !== 'function') return false;
+  try {
+    return isAllowedSystemAliasTarget(dirPath, await fsPromises.readlink(dirPath));
+  } catch (_err) {
+    return false;
+  }
+}
+
 function isUnsafeAncestorStat(st) {
   return Boolean(st && (st.isSymbolicLink() || (typeof st.isDirectory === 'function' && !st.isDirectory())));
+}
+
+function resolveEffectiveFsPromises(fsPromises, fsImpl) {
+  if (fsPromises) return fsPromises;
+  if (fsImpl !== undefined) return resolveAsyncFsPromises(fsImpl);
+  return fs.promises;
 }
 
 /**
@@ -226,14 +258,16 @@ function isUnsafeAncestorStat(st) {
  * if any ancestor is a symlink, NTFS junction, non-directory, or exceeds the hop bound.
  *
  * @param {string} targetPath
- * @param {{ fsImpl?: typeof fs, platform?: string }} [options]
+ * @param {{ fsImpl?: typeof fs }} [options]
  * @returns {boolean}
  */
-function hasUnsafeAncestorDirectory(targetPath, { fsImpl = fs, platform = process.platform } = {}) {
-  const dirs = collectAncestorDirsToCheck(targetPath, platform);
+function hasUnsafeAncestorDirectory(targetPath, { fsImpl = fs } = {}) {
+  const dirs = collectAncestorDirsToCheck(targetPath);
   if (!dirs) return true;
   for (let i = 0; i < dirs.length; i += 1) {
-    if (isUnsafeAncestorStat(lstatSafeNoFollow(dirs[i], fsImpl))) {
+    const dir = dirs[i];
+    const st = lstatSafeNoFollow(dir, fsImpl);
+    if (isUnsafeAncestorStat(st) && !isAllowedSystemAliasSymlinkSync(dir, st, fsImpl)) {
       return true;
     }
   }
@@ -265,14 +299,20 @@ async function lstatSafeNoFollowAsync(targetPath, fsPromises = fs.promises, opti
  * returns `true` if any ancestor is a symlink, NTFS junction, non-directory, or exceeds hop limits.
  *
  * @param {string} targetPath
- * @param {{ fsPromises?: typeof fs.promises, platform?: string }} [options]
+ * @param {{ fsPromises?: typeof fs.promises, fsImpl?: typeof fs }} [options]
  * @returns {Promise<boolean>}
  */
-async function hasUnsafeAncestorDirectoryAsync(targetPath, { fsPromises = fs.promises, platform = process.platform } = {}) {
-  const dirs = collectAncestorDirsToCheck(targetPath, platform);
+async function hasUnsafeAncestorDirectoryAsync(targetPath, { fsPromises, fsImpl } = {}) {
+  const effectiveFsp = resolveEffectiveFsPromises(fsPromises, fsImpl);
+  if (!effectiveFsp) {
+    return hasUnsafeAncestorDirectory(targetPath, { fsImpl: fsImpl || fs });
+  }
+  const dirs = collectAncestorDirsToCheck(targetPath);
   if (!dirs) return true;
   for (let i = 0; i < dirs.length; i += 1) {
-    if (isUnsafeAncestorStat(await lstatSafeNoFollowAsync(dirs[i], fsPromises))) {
+    const dir = dirs[i];
+    const st = await lstatSafeNoFollowAsync(dir, effectiveFsp);
+    if (isUnsafeAncestorStat(st) && !(await isAllowedSystemAliasSymlinkAsync(dir, st, effectiveFsp))) {
       return true;
     }
   }
@@ -341,18 +381,18 @@ function makeBoundedReadSuccess(readBuf, total, limit, encoding, st) {
  * ancestor validation, pre-open `lstat`, `O_NOFOLLOW`, and `fstat` inode parity.
  *
  * @param {string} filePath
- * @param {{ maxBytes: number, fsImpl?: typeof fs, platform?: string, encoding?: BufferEncoding | null, headOnly?: boolean }} [options]
+ * @param {{ maxBytes: number, fsImpl?: typeof fs, encoding?: BufferEncoding | null, headOnly?: boolean }} [options]
  * @returns {{ ok: boolean, kind: string | null, buffer: Buffer | null, text: string | null, stat: Record<string, unknown> | null, err?: unknown }}
  */
 function readFileBoundedNoFollowSync(
   filePath,
-  { maxBytes, fsImpl = fs, platform = process.platform, encoding = null, headOnly = false } = {}
+  { maxBytes, fsImpl = fs, encoding = null, headOnly = false } = {}
 ) {
   const { failure: inputFailure, limit } = validateBoundedReadInputs(filePath, maxBytes);
   if (inputFailure) return inputFailure;
   let preStat = null;
   try {
-    if (hasUnsafeAncestorDirectory(filePath, { fsImpl, platform })) {
+    if (hasUnsafeAncestorDirectory(filePath, { fsImpl })) {
       return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
     }
     preStat = lstatSafeNoFollow(filePath, fsImpl, { bigint: true });
@@ -395,19 +435,23 @@ function readFileBoundedNoFollowSync(
  * and `fstat` inode parity.
  *
  * @param {string} filePath
- * @param {{ maxBytes: number, fsPromises?: typeof fs.promises, platform?: string, encoding?: BufferEncoding | null, headOnly?: boolean }} [options]
+ * @param {{ maxBytes: number, fsPromises?: typeof fs.promises, fsImpl?: typeof fs, encoding?: BufferEncoding | null, headOnly?: boolean }} [options]
  * @returns {Promise<{ ok: boolean, kind: string | null, buffer: Buffer | null, text: string | null, stat: Record<string, unknown> | null, err?: unknown }>}
  */
 async function readFileBoundedNoFollowAsync(
   filePath,
-  { maxBytes, fsPromises = fs.promises, platform = process.platform, encoding = null, headOnly = false } = {}
+  { maxBytes, fsPromises, fsImpl, encoding = null, headOnly = false } = {}
 ) {
+  const effectiveFsp = resolveEffectiveFsPromises(fsPromises, fsImpl);
+  if (!effectiveFsp) {
+    return readFileBoundedNoFollowSync(filePath, { maxBytes, fsImpl: fsImpl || fs, encoding, headOnly });
+  }
   const { failure: inputFailure, limit } = validateBoundedReadInputs(filePath, maxBytes);
   if (inputFailure) return inputFailure;
   let preStat = null;
   try {
-    if (await hasUnsafeAncestorDirectoryAsync(filePath, { fsPromises, platform })) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
-    preStat = await lstatSafeNoFollowAsync(filePath, fsPromises, { bigint: true });
+    if (await hasUnsafeAncestorDirectoryAsync(filePath, { fsPromises: effectiveFsp })) return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.SYMLINK);
+    preStat = await lstatSafeNoFollowAsync(filePath, effectiveFsp, { bigint: true });
   } catch (err) {
     return makeBoundedReadFailure(BOUNDED_READ_FAILURE_KINDS.STAT_FAILED, err);
   }
@@ -417,7 +461,7 @@ async function readFileBoundedNoFollowAsync(
   let fh = null;
   try {
     const readFlags = (fs.constants.O_RDONLY || 0) | (fs.constants.O_NOFOLLOW || 0);
-    fh = await fsPromises.open(filePath, readFlags);
+    fh = await effectiveFsp.open(filePath, readFlags);
     const st = await fh.stat({ bigint: true });
     const openFailure = classifyOpenedStatFailure(preStat, st, limit);
     if (openFailure) return openFailure;
@@ -505,8 +549,8 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
       } catch (_dirChmodErr) {}
     }
 
-    const existingStat = lstatSafeNoFollow(absPath, fsImpl);
-    if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
+    const existingStat = lstatSafeNoFollow(absPath, fsImpl, { bigint: true });
+    if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile() || statNlinkExceedsOne(existingStat))) {
       return failAtomicWrite(symlinkCode, throwOnError);
     }
 
@@ -541,6 +585,89 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
         if (lstatSafeNoFollow(tmpPath, fsImpl)) fsImpl.unlinkSync(tmpPath);
       } catch (_cleanupErr) {}
     }
+    if (throwOnError) throw err;
+    return { ok: false, reason: writeFailedCode };
+  }
+}
+
+/**
+ * Asynchronously writes a UTF-8 file atomically via an exclusive temp file (`flag: 'wx'`) and
+ * non-blocking rename after verifying ancestor directories and target symlink/non-file safety.
+ *
+ * @param {string} filePath
+ * @param {unknown} content
+ * @param {Record<string, unknown>} [opts={}]
+ * @returns {Promise<{ ok: boolean, reason: string | null }>}
+ */
+async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
+  const {
+    fsImpl = fs,
+    maxBytes = null,
+    mode = 0o600,
+    dirMode = 0o700,
+    tmpPrefix = 'atomic',
+    errPrefix = 'ERR_ATOMIC_FILE',
+    chmodAfterRename = false,
+    errCodeSymlink = null,
+    errCodeTooLarge = null,
+    errCodeWriteFailed = null,
+    throwOnError = false,
+  } = opts;
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) {
+    return writeAtomicUtf8FileSafe(filePath, content, opts);
+  }
+  const symlinkCode = errCodeSymlink || `${errPrefix}_SYMLINK_REJECTED`;
+  const tooLargeCode = errCodeTooLarge || `${errPrefix}_TOO_LARGE`;
+  const writeFailedCode = errCodeWriteFailed || `${errPrefix}_WRITE_FAILED`;
+
+  if (!filePath || typeof filePath !== 'string' || isUnsafePlatformPath(filePath)) {
+    return failAtomicWrite(symlinkCode, throwOnError);
+  }
+  const text = typeof content === 'string' ? content : String(content ?? '');
+  const byteLen = Buffer.byteLength(text, 'utf8');
+  if (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && byteLen > maxBytes) {
+    return failAtomicWrite(tooLargeCode, throwOnError);
+  }
+
+  let tmpPath = null;
+  try {
+    const absPath = path.resolve(filePath);
+    const dir = path.dirname(absPath);
+    if (await hasUnsafeAncestorDirectoryAsync(absPath, { fsPromises: fsp })) {
+      return failAtomicWrite(symlinkCode, throwOnError);
+    }
+    await fsp.mkdir(dir, { recursive: true, mode: dirMode });
+    if (await hasUnsafeAncestorDirectoryAsync(absPath, { fsPromises: fsp })) {
+      return failAtomicWrite(symlinkCode, throwOnError);
+    }
+    if (dirMode && typeof fsp.chmod === 'function') {
+      try {
+        await fsp.chmod(dir, dirMode);
+      } catch (_dirChmodErr) {
+        // Best-effort POSIX permission hardening on parent directory.
+      }
+    }
+
+    const existingStat = await lstatSafeNoFollowAsync(absPath, fsp, { bigint: true });
+    if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile() || statNlinkExceedsOne(existingStat))) {
+      return failAtomicWrite(symlinkCode, throwOnError);
+    }
+
+    const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    tmpPath = path.join(dir, tmpName);
+    await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    await renameWithTransientRetryAsync(tmpPath, absPath, { fsImpl });
+    if (chmodAfterRename && typeof fsp.chmod === 'function') {
+      try {
+        await fsp.chmod(absPath, mode);
+      } catch (_chmodErr) {
+        // Best-effort POSIX permission hardening after rename.
+      }
+    }
+    return { ok: true, reason: null };
+  } catch (err) {
+    await unlinkTempNoFollowSafeAsync(tmpPath, fsImpl);
     if (throwOnError) throw err;
     return { ok: false, reason: writeFailedCode };
   }
@@ -693,6 +820,11 @@ const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'node_debug',
   'node_debug_native',
   'node_tls_reject_unauthorized',
+  'ld_preload',
+  'ld_library_path',
+  'dyld_insert_libraries',
+  'dyld_library_path',
+  'dyld_framework_path',
 ]);
 
 /**
@@ -737,6 +869,36 @@ function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
   const flipped = flipPathAsciiCase(current);
   if (!flipped) return false;
   const stFlip = lstatSafeNoFollow(flipped, fsImpl, { bigint: true });
+  if (!stFlip) return false;
+  return hasSameFileIdentity(stOrig, stFlip);
+}
+
+/**
+ * Asynchronously probes the underlying filesystem without OS name sniffing to determine whether
+ * `probePath` (or its nearest existing ancestor) resolves case-insensitively on its current mount.
+ *
+ * @param {string} probePath
+ * @param {typeof fs} [fsImpl=fs]
+ * @returns {Promise<boolean>}
+ */
+async function isFilesystemCaseInsensitiveAtPathAsync(probePath, fsImpl = fs) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) return isFilesystemCaseInsensitiveAtPath(probePath, fsImpl);
+  if (typeof probePath !== 'string' || !probePath || isUnsafePlatformPath(probePath)) return false;
+  let current = path.resolve(probePath);
+  let stOrig = null;
+  for (let depth = 0; depth < 32; depth += 1) {
+    if (isUnsafePlatformPath(current)) return false;
+    stOrig = await lstatSafeNoFollowAsync(current, fsp, { bigint: true });
+    if (stOrig) break;
+    const parent = path.dirname(current);
+    if (!parent || parent === current) break;
+    current = parent;
+  }
+  if (!stOrig) return false;
+  const flipped = flipPathAsciiCase(current);
+  if (!flipped) return false;
+  const stFlip = await lstatSafeNoFollowAsync(flipped, fsp, { bigint: true });
   if (!stFlip) return false;
   return hasSameFileIdentity(stOrig, stFlip);
 }
@@ -801,6 +963,7 @@ module.exports = {
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
+  writeAtomicUtf8FileSafeAsync,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
@@ -808,5 +971,6 @@ module.exports = {
   resolveAsyncFsPromises,
   sanitizeChildSpawnEnv,
   isFilesystemCaseInsensitiveAtPath,
+  isFilesystemCaseInsensitiveAtPathAsync,
   arePathsEquivalentOnFs,
 };

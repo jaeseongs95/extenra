@@ -11,6 +11,7 @@
  */
 
 const _Error = Error;
+const _Boolean = Boolean;
 const _Promise = Promise;
 const _PromisePrototype = Promise.prototype;
 const _PromiseProtoThen = Promise.prototype.then;
@@ -58,18 +59,37 @@ if (_SymbolSpecies) {
   );
 }
 
+function cloneOwnDescriptorSafe(rawDesc) {
+  if (!rawDesc || typeof rawDesc !== 'object') return null;
+  const out = _ObjectCreate(null);
+  if (_ObjectHasOwn(rawDesc, 'enumerable')) out.enumerable = _Boolean(rawDesc.enumerable);
+  if (_ObjectHasOwn(rawDesc, 'configurable')) out.configurable = _Boolean(rawDesc.configurable);
+  if (_ObjectHasOwn(rawDesc, 'get') || _ObjectHasOwn(rawDesc, 'set')) {
+    if (_ObjectHasOwn(rawDesc, 'get')) out.get = rawDesc.get;
+    if (_ObjectHasOwn(rawDesc, 'set')) out.set = rawDesc.set;
+  } else {
+    if (_ObjectHasOwn(rawDesc, 'value')) out.value = rawDesc.value;
+    if (_ObjectHasOwn(rawDesc, 'writable')) out.writable = _Boolean(rawDesc.writable);
+  }
+  return out;
+}
+
 function isPromiseSpeciesUnpoisoned() {
   if (!_SymbolSpecies) return true;
   const speciesDesc = _ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies);
-  return Boolean(speciesDesc?.get === _OrigPromiseSpeciesGetter && !speciesDesc.set);
+  if (!speciesDesc) return false;
+  const speciesGet = _ObjectHasOwn(speciesDesc, 'get') ? speciesDesc.get : undefined;
+  const speciesSet = _ObjectHasOwn(speciesDesc, 'set') ? speciesDesc.set : undefined;
+  return _Boolean(speciesGet === _OrigPromiseSpeciesGetter && !speciesSet);
 }
 
 function isNonExtensiblePromiseSpeciesSafe(p) {
   if (_ObjectHasOwn(p, 'constructor')) {
     const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    if (!ownDesc || ownDesc.get || ownDesc.set) return false;
-    if (ownDesc.value === undefined) return true;
-    return ownDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
+    if (!ownDesc || _ObjectHasOwn(ownDesc, 'get') || _ObjectHasOwn(ownDesc, 'set')) return false;
+    const ownVal = _ObjectHasOwn(ownDesc, 'value') ? ownDesc.value : undefined;
+    if (ownVal === undefined) return true;
+    return ownVal === _Promise && isPromiseSpeciesUnpoisoned();
   }
   const proto = _ObjectGetPrototypeOf(p);
   if (proto === null) {
@@ -79,7 +99,14 @@ function isNonExtensiblePromiseSpeciesSafe(p) {
     return false;
   }
   const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  return Boolean(protoDesc && !protoDesc.get && !protoDesc.set && protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned());
+  return _Boolean(
+    protoDesc &&
+      !_ObjectHasOwn(protoDesc, 'get') &&
+      !_ObjectHasOwn(protoDesc, 'set') &&
+      _ObjectHasOwn(protoDesc, 'value') &&
+      protoDesc.value === _Promise &&
+      isPromiseSpeciesUnpoisoned()
+  );
 }
 
 function tryPatchOwnConstructor(target, ctorValue) {
@@ -88,7 +115,7 @@ function tryPatchOwnConstructor(target, ctorValue) {
   }
   try {
     const hadOwn = _ObjectHasOwn(target, 'constructor');
-    const prevDesc = hadOwn ? _ObjectGetOwnPropertyDescriptor(target, 'constructor') : null;
+    const prevDesc = hadOwn ? cloneOwnDescriptorSafe(_ObjectGetOwnPropertyDescriptor(target, 'constructor')) : null;
     _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
     return { hadOwn, prevDesc };
   } catch {
@@ -100,7 +127,7 @@ function restoreOwnConstructor(target, saved) {
   if (!saved) return;
   try {
     if (saved.hadOwn && saved.prevDesc) {
-      _ObjectDefineProperty(target, 'constructor', saved.prevDesc);
+      _ObjectDefineProperty(target, 'constructor', cloneOwnDescriptorSafe(saved.prevDesc));
     } else {
       delete target.constructor;
     }

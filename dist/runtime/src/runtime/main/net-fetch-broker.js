@@ -313,7 +313,12 @@ function createNetFetchBroker({
     try {
       const resolved = resolver(pluginBinding);
       return Array.isArray(resolved) ? resolved : [];
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'NET_POLICY_RESOLVER_FAILED',
+        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${err && err.message ? err.message : String(err)}`
+      );
       return [];
     }
   }
@@ -327,7 +332,13 @@ function createNetFetchBroker({
       if (resolvedMap && typeof resolvedMap === 'object' && !Array.isArray(resolvedMap)) {
         return { ...namedLoopbackTargets, ...resolvedMap };
       }
-    } catch (_dynMapErr) {}
+    } catch (dynMapErr) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'NET_NAMED_LOOPBACK_RESOLVER_FAILED',
+        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${dynMapErr && dynMapErr.message ? dynMapErr.message : String(dynMapErr)}`
+      );
+    }
     return namedLoopbackTargets;
   }
 

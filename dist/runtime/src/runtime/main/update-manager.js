@@ -30,6 +30,7 @@ const { parseSafeJson } = require('../shared/safe-json');
 const {
   DEFAULT_TRUSTED_SOURCES_FILENAME,
   loadTrustedSourcesPolicy,
+  loadTrustedSourcesPolicyAsync,
   updateTrustedSourcesPolicy,
   normalizeTrustedSourcesPolicy,
   evaluateTrustedSource,
@@ -39,6 +40,7 @@ const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   hasUnsafeAncestorDirectory,
 } = require('./fs-safety');
 const {
@@ -74,17 +76,7 @@ const DEFAULT_PLUGIN_CHECK_COOLDOWN_MS = 15000;
 const DEFAULT_PLUGIN_REQUEST_COOLDOWN_MS = 30000;
 const MAX_JSON_STORE_BYTES = 512 * 1024;
 
-function readSafeJsonStore(filePath, emptyFactory) {
-  if (!filePath || typeof filePath !== 'string') {
-    return { ok: true, missing: true, data: emptyFactory() };
-  }
-  if (isUnsafePlatformPath(filePath)) {
-    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
-  }
-  const readRes = readFileBoundedNoFollowSync(filePath, {
-    maxBytes: MAX_JSON_STORE_BYTES,
-    encoding: 'utf8',
-  });
+function parseSafeJsonStoreReadRes(readRes, emptyFactory) {
   if (!readRes.ok) {
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return { ok: true, missing: true, data: emptyFactory() };
@@ -115,6 +107,34 @@ function readSafeJsonStore(filePath, emptyFactory) {
   } catch (err) {
     return { ok: false, reason: 'ERR_STORE_CORRUPTED', error: err && err.message ? err.message : String(err), data: emptyFactory() };
   }
+}
+
+function readSafeJsonStore(filePath, emptyFactory) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { ok: true, missing: true, data: emptyFactory() };
+  }
+  if (isUnsafePlatformPath(filePath)) {
+    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+  }
+  const readRes = readFileBoundedNoFollowSync(filePath, {
+    maxBytes: MAX_JSON_STORE_BYTES,
+    encoding: 'utf8',
+  });
+  return parseSafeJsonStoreReadRes(readRes, emptyFactory);
+}
+
+async function readSafeJsonStoreAsync(filePath, emptyFactory) {
+  if (!filePath || typeof filePath !== 'string') {
+    return { ok: true, missing: true, data: emptyFactory() };
+  }
+  if (isUnsafePlatformPath(filePath)) {
+    return { ok: false, reason: 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE', data: emptyFactory() };
+  }
+  const readRes = await readFileBoundedNoFollowAsync(filePath, {
+    maxBytes: MAX_JSON_STORE_BYTES,
+    encoding: 'utf8',
+  });
+  return parseSafeJsonStoreReadRes(readRes, emptyFactory);
 }
 
 function readRegisteredManifestsFallback(addonsDir) {
@@ -356,6 +376,17 @@ function createUpdateManager({
     return loaded;
   }
 
+  async function getTrustedSourcesAsync() {
+    if (inMemoryPolicy && !effectiveTrustedSourcesPath) {
+      return { ok: true, missing: false, path: null, reason: null, error: null, policy: inMemoryPolicy };
+    }
+    const loaded = await loadTrustedSourcesPolicyAsync(effectiveTrustedSourcesPath);
+    if (inMemoryPolicy && loaded.missing) {
+      return { ok: true, missing: true, path: effectiveTrustedSourcesPath, reason: null, error: null, policy: inMemoryPolicy };
+    }
+    return loaded;
+  }
+
   function updateTrustedSources(patch = {}) {
     if (disposed) {
       return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', policy: inMemoryPolicy };
@@ -373,6 +404,23 @@ function createUpdateManager({
 
   function getPluginSources() {
     const res = readSafeJsonStore(effectivePluginSourcesPath, emptyPluginSources);
+    const plugins = {};
+    if (res.ok && res.data && res.data.plugins && typeof res.data.plugins === 'object') {
+      for (const [id, rec] of Object.entries(res.data.plugins)) {
+        const norm = normalizePluginSourceEntry(rec);
+        if (norm) plugins[id] = norm;
+      }
+    }
+    return {
+      ok: res.ok,
+      reason: res.reason || null,
+      path: effectivePluginSourcesPath,
+      plugins,
+    };
+  }
+
+  async function getPluginSourcesAsync() {
+    const res = await readSafeJsonStoreAsync(effectivePluginSourcesPath, emptyPluginSources);
     const plugins = {};
     if (res.ok && res.data && res.data.plugins && typeof res.data.plugins === 'object') {
       for (const [id, rec] of Object.entries(res.data.plugins)) {
@@ -651,6 +699,23 @@ function createUpdateManager({
   function getCachedState() {
     const tsRes = getTrustedSources();
     const psRes = getPluginSources();
+    return {
+      trustedSources: tsRes.ok ? tsRes.policy : null,
+      trustedSourcesOk: Boolean(tsRes.ok),
+      trustedSourcesReason: tsRes.reason || null,
+      host: buildHostSummary(),
+      plugins: { ...stateCache.plugins },
+      pluginSources: psRes.plugins,
+      pendingHostRestart: stateCache.pendingHostRestart ? { ...stateCache.pendingHostRestart } : null,
+      lastCheckedAt: stateCache.lastCheckedAt,
+      checking: Boolean(checkingInFlight),
+      hostUpdateBusy,
+      pluginUpdateBusy: pluginUpdateBusyIds.size > 0,
+    };
+  }
+
+  async function getCachedStateAsync() {
+    const [tsRes, psRes] = await Promise.all([getTrustedSourcesAsync(), getPluginSourcesAsync()]);
     return {
       trustedSources: tsRes.ok ? tsRes.policy : null,
       trustedSourcesOk: Boolean(tsRes.ok),
@@ -1177,6 +1242,7 @@ function createUpdateManager({
     resolveEffectivePluginSource,
     bindPluginSource,
     getCachedState,
+    getCachedStateAsync,
     checkAllUpdates,
     applyHostUpdate: applyHostSelfUpdate,
     applyPluginUpdate: applyPluginSelfUpdate,

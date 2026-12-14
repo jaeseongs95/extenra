@@ -22,6 +22,8 @@ const { createToastAndDialogManager } = require('./toast-manager');
 const { createServiceBus } = require('./service-bus');
 const { createEventBus } = require('./event-bus');
 const { createStorageV3 } = require('./storage-v3');
+const _consoleWarn =
+  typeof console === 'object' && console && typeof console.warn === 'function' ? console.warn.bind(console) : null;
 const { createStatusItemRegistry } = require('./status-item-registry');
 const { createSectionActionRegistry } = require('./section-action-registry');
 const { createSettingsPageCoordinator } = require('./settings-page-coordinator');
@@ -410,7 +412,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (hostBridge && typeof hostBridge.reportError === 'function') {
       try {
         hostBridge.reportError(entry.pluginId, entry.detail);
-      } catch (_e) {}
+      } catch (err) {
+        if (_consoleWarn) _consoleWarn('[extenra] hostBridge.reportError failed:', err && err.message ? err.message : _String(err));
+      }
     }
   }
 
@@ -486,7 +490,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
         try {
           hostBridge.setPortalClaim(claimId, active);
-        } catch (_e) {}
+        } catch (err) {
+          reportPluginError('host', `portal_claim_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
     };
     regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
@@ -498,7 +504,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           ? (nextLocale) => {
               try {
                 observeAsyncValue(hostBridge.setHostLocale(nextLocale), undefined, () => undefined);
-              } catch (_e) {}
+              } catch (err) {
+                reportPluginError('host', `set_host_locale_failed: ${err && err.message ? err.message : _String(err)}`);
+              }
             }
           : null,
     });
@@ -508,7 +516,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       onPortalClaimChange,
     });
     eventBus = createEventBus({ reportPluginError });
-    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge });
+    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: reportPluginError });
     serviceBus = createServiceBus({
       onServiceRegistryChange: (serviceName) => {
         if (serviceName === 'host.statusbar' && statusItemRegistry) {
@@ -619,7 +627,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         for (let i = 0; i < marks.length; i++) {
           try {
             marks[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportPluginError(pluginId, `dispose_mark_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
         }
         _SetClear(markers);
         _MapDelete(pluginMarkDisposed, pluginId);
@@ -755,7 +765,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           const dyn = a.getLabel();
           if (typeof dyn === 'string' && dyn) return dyn;
-        } catch (_e) {}
+        } catch (err) {
+          reportPluginError('host', `action_label_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
       return a ? a.label : '';
     };
@@ -802,7 +814,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           if (typeof win.removeEventListener === 'function') {
             try {
               win.removeEventListener('keydown', onKey, false);
-            } catch (_e) {}
+            } catch (err) {
+              reportPluginError(pluginId, `shortcut_unbind_failed: ${err && err.message ? err.message : _String(err)}`);
+            }
           }
         };
         addPluginDisposer(pluginId, unbindShortcut);
@@ -1221,7 +1235,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof target.removeEventListener === 'function') {
           try {
             target.removeEventListener(type, safeListener, opts);
-          } catch (_e) {}
+          } catch (err) {
+            reportPluginError(pluginId, `listener_remove_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
         }
       };
       addPluginDisposer(pluginId, remove);
@@ -1467,10 +1483,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const detail = err && err.message ? _String(err.message) : _String(err);
       try {
         disposePluginInternal(pluginId);
-      } catch (_d) {}
+      } catch (disposeErr) {
+        if (_consoleWarn) _consoleWarn('[extenra] disposePluginInternal failed:', disposeErr && disposeErr.message ? disposeErr.message : _String(disposeErr));
+      }
       try {
         reportPluginError(pluginId, detail);
-      } catch (_r) {}
+      } catch (reportErr) {
+        if (_consoleWarn) _consoleWarn('[extenra] reportPluginError failed:', reportErr && reportErr.message ? reportErr.message : _String(reportErr));
+      }
       return shadowThenableOnResolvedValue({ ok: false, error: detail });
     };
     if (typeof runnerFn !== 'function') {

@@ -20,7 +20,9 @@ const path = require('node:path');
 const dns = require('node:dns');
 const https = require('node:https');
 const zlib = require('node:zlib');
+const util = require('node:util');
 const crypto = require('node:crypto');
+const gunzipAsync = util.promisify(zlib.gunzip);
 const { validateAddonManifest, validatePluginId, compareSemver } = require('../../core/manifest-validator');
 const { detectSlotConflicts } = require('../../core/slot-registry');
 const { isPrivateOrReservedIp, validateRawUrlSyntax } = require('../../core/net-policy');
@@ -53,9 +55,11 @@ const {
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
+  writeAtomicUtf8FileSafeAsync,
   unlinkTempNoFollowSafeAsync,
   renameWithTransientRetryAsync,
   isFilesystemCaseInsensitiveAtPath,
+  isFilesystemCaseInsensitiveAtPathAsync,
 } = require('./fs-safety');
 const {
   loadTrustedSourcesPolicy,
@@ -561,6 +565,154 @@ function assertPathTreeNoSymlink(baseDir, candidatePath) {
   return { realBase, resolved: cur };
 }
 
+async function assertPathTreeNoSymlinkAsync(baseDir, candidatePath, fsPromises = fs.promises) {
+  const resolvedBase = path.resolve(baseDir);
+  const realBase = await fsPromises.realpath(resolvedBase);
+  const resolved = path.resolve(candidatePath);
+  let rel = path.relative(realBase, resolved);
+  if ((!rel || rel.startsWith('..') || path.isAbsolute(rel)) && resolvedBase !== realBase) {
+    rel = path.relative(resolvedBase, resolved);
+  }
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('ERR_PATH_ESCAPES_BASE_DIR');
+  }
+  const parts = rel.split(path.sep).filter(Boolean);
+  let cur = realBase;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = path.join(cur, parts[i]);
+    const st = await lstatSafeNoFollowAsync(cur, fsPromises);
+    if (st && st.isSymbolicLink()) {
+      throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+    }
+  }
+  return { realBase, resolved: cur };
+}
+
+function parseTarEntriesFromBuffer(tarBuf, maxFileBytes) {
+  const parsedEntries = [];
+  let offset = 0;
+  let nextPaxPath = null;
+  let nextLongName = null;
+
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512);
+    offset += 512;
+    if (header.every((b) => b === 0)) {
+      break;
+    }
+    const nameField = readTarString(header, 0, 100);
+    const prefixField = readTarString(header, 345, 155);
+    const typeFlagByte = header[156];
+    const typeFlag = typeFlagByte === 0 ? '0' : String.fromCharCode(typeFlagByte);
+    const size = readTarOctal(header, 124, 12);
+    if (!Number.isFinite(size) || size > maxFileBytes || offset + size > tarBuf.length) {
+      throw new Error('ERR_ARCHIVE_INVALID_ENTRY_SIZE');
+    }
+    const dataBuf = tarBuf.subarray(offset, offset + size);
+    const paddedSize = Math.ceil(size / 512) * 512;
+    offset += paddedSize;
+
+    if (typeFlag === 'x') {
+      nextPaxPath = parsePaxPathAttribute(dataBuf);
+      continue;
+    }
+    if (typeFlag === 'g') {
+      continue;
+    }
+    if (typeFlag === 'L') {
+      const rawLong = dataBuf.toString('utf8');
+      const nulIdx = rawLong.indexOf('\0');
+      nextLongName = nulIdx === -1 ? rawLong : rawLong.slice(0, nulIdx);
+      continue;
+    }
+
+    const baseName = prefixField ? `${prefixField}/${nameField}` : nameField;
+    const rawName = (nextPaxPath || nextLongName || baseName).replace(/^\.\//, '');
+    nextPaxPath = null;
+    nextLongName = null;
+
+    if (typeFlag === '1' || typeFlag === '2' || (typeFlag !== '0' && typeFlag !== '5')) {
+      continue;
+    }
+
+    parsedEntries.push({
+      rawName,
+      isDir: typeFlag === '5' || rawName.endsWith('/'),
+      data: typeFlag === '0' ? dataBuf : null,
+    });
+  }
+  return parsedEntries;
+}
+
+/**
+ * Asynchronously extracts a gzip-compressed POSIX/PAX tar archive into `targetDir` with
+ * path confinement, symlink rejection, and byte/file count caps.
+ *
+ * @param {Buffer | Uint8Array} gzBuffer
+ * @param {string} targetDir
+ * @param {{ maxTotalBytes?: number, maxFileBytes?: number, maxFiles?: number, fsPromises?: typeof fs.promises }} [options]
+ * @returns {Promise<{ fileCount: number, totalBytes: number }>}
+ */
+async function extractTarGzSafeAsync(
+  gzBuffer,
+  targetDir,
+  {
+    maxTotalBytes = DEFAULT_MAX_EXTRACT_BYTES,
+    maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+    maxFiles = DEFAULT_MAX_FILES,
+    fsPromises = fs.promises,
+  } = {}
+) {
+  if (!Buffer.isBuffer(gzBuffer) || gzBuffer.length === 0) {
+    throw new Error('ERR_ARCHIVE_EMPTY');
+  }
+  if (typeof targetDir !== 'string' || !targetDir.trim() || isUnsafePlatformPath(targetDir)) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
+  const resolvedTargetDir = path.resolve(targetDir);
+  if (await hasUnsafeAncestorDirectoryAsync(resolvedTargetDir, { fsPromises })) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
+  const tarBuf = await gunzipAsync(gzBuffer, { maxOutputLength: maxTotalBytes + 1024 * 1024 });
+  await fsPromises.mkdir(resolvedTargetDir, { recursive: true });
+  const realTarget = await fsPromises.realpath(resolvedTargetDir);
+
+  const parsedEntries = parseTarEntriesFromBuffer(tarBuf, maxFileBytes);
+  const rootPrefix = detectCommonRootPrefix(parsedEntries);
+  let writtenFiles = 0;
+  let totalWrittenBytes = 0;
+
+  for (let i = 0; i < parsedEntries.length; i += 1) {
+    const ent = parsedEntries[i];
+    const check = normalizeAndValidateTarEntryPath(ent.rawName, rootPrefix);
+    if (check.skip || !check.relPath) continue;
+
+    const destPath = path.join(realTarget, ...check.segments);
+    await assertPathTreeNoSymlinkAsync(realTarget, destPath, fsPromises);
+
+    if (ent.isDir) {
+      await fsPromises.mkdir(destPath, { recursive: true });
+      continue;
+    }
+
+    writtenFiles += 1;
+    if (writtenFiles > maxFiles) {
+      throw new Error('ERR_ARCHIVE_FILE_LIMIT_EXCEEDED');
+    }
+    const fileBuf = ent.data || Buffer.alloc(0);
+    totalWrittenBytes += fileBuf.length;
+    if (totalWrittenBytes > maxTotalBytes) {
+      throw new Error('ERR_ARCHIVE_SIZE_LIMIT_EXCEEDED');
+    }
+
+    await fsPromises.mkdir(path.dirname(destPath), { recursive: true });
+    await assertPathTreeNoSymlinkAsync(realTarget, destPath, fsPromises);
+    await fsPromises.writeFile(destPath, fileBuf, { flag: 'wx' });
+  }
+
+  return { fileCount: writtenFiles, totalBytes: totalWrittenBytes };
+}
+
 function detectCommonRootPrefix(entries) {
   let firstTop = null;
   for (let i = 0; i < entries.length; i += 1) {
@@ -697,16 +849,40 @@ function extractTarGzSafe(
   return { fileCount: writtenFiles, totalBytes: totalWrittenBytes };
 }
 
-function discoverManifestFile(rootDir) {
+async function discoverManifestFileAsync(rootDir, fsPromises = fs.promises) {
   for (let i = 0; i < MANIFEST_DISCOVERY_ORDER.length; i += 1) {
     const fileName = MANIFEST_DISCOVERY_ORDER[i];
     const candidate = path.join(rootDir, fileName);
-    const st = lstatSafeNoFollow(candidate);
+    const st = await lstatSafeNoFollowAsync(candidate, fsPromises);
     if (st && st.isFile() && !st.isSymbolicLink()) {
       return { fileName, filePath: candidate };
     }
   }
   return null;
+}
+
+async function resolveContainedRelativeFileAsync(rootDir, relPath, fsPromises = fs.promises) {
+  if (typeof relPath !== 'string' || !relPath.trim()) return null;
+  if (
+    relPath.includes('\0') ||
+    relPath.includes('\\') ||
+    relPath.includes(':') ||
+    path.isAbsolute(relPath) ||
+    isUnsafePlatformPath(relPath) ||
+    hasTrailingDotOrSpaceSegment(relPath)
+  ) {
+    return null;
+  }
+  const clean = relPath.replace(/^\.\//, '');
+  const segs = clean.split('/');
+  if (segs.some((s) => !s || s === '.' || s === '..' || /[. ]$/.test(s) || WINDOWS_RESERVED_NAME_RE.test(s))) {
+    return null;
+  }
+  const realRoot = await fsPromises.realpath(rootDir);
+  const full = path.join(realRoot, ...segs);
+  const rel = path.relative(realRoot, full);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return full;
 }
 
 function resolveContainedRelativeFile(rootDir, relPath) {
@@ -817,7 +993,7 @@ function acquirePluginSyncLock(
       const st = lstatWithFsSync(fsSync, lockPath);
       if (!st) continue;
       if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
-        throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+        throw new Error('ERR_SYMLINK_NOT_ALLOWED', { cause: err });
       }
       let lockPid = null;
       let acquiredAt = Number(st.mtimeMs) || 0;
@@ -833,11 +1009,13 @@ function acquirePluginSyncLock(
             acquiredAt = parsed.acquiredAt;
           }
         }
-      } catch (_readErr) {}
+      } catch (_readErr) {
+        // Fallback to stat mtime when lock metadata is unreadable.
+      }
       const pidDead = Number.isInteger(lockPid) && lockPid > 0 ? !isPidAliveFn(lockPid) : false;
       const expired = nowFn() - acquiredAt > staleMs;
       if (!pidDead && !expired) {
-        throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
+        throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
       }
       if (attempt === 0) {
         try {
@@ -846,14 +1024,18 @@ function acquirePluginSyncLock(
             fsSync.renameSync(lockPath, staleTmp);
             try {
               fsSync.unlinkSync(staleTmp);
-            } catch (_rmStaleErr) {}
+            } catch (_rmStaleErr) {
+              // Best-effort stale lock temp cleanup.
+            }
           } else {
             fsSync.unlinkSync(lockPath);
           }
-        } catch (_reclaimErr) {}
+        } catch (_reclaimErr) {
+          // Concurrent reclaim race is handled on next attempt.
+        }
         continue;
       }
-      throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
+      throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
     }
   }
   throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
@@ -915,6 +1097,113 @@ function releasePluginSyncLock(handle) {
       fsSync.unlinkSync(handle.lockPath);
     }
   } catch (_err) {}
+}
+
+async function acquirePluginSyncLockAsync(
+  parentDir,
+  baseName,
+  { fsPromises = fs.promises, fsSync = fs, staleMs = DEFAULT_SYNC_LOCK_STALE_MS, isPidAliveFn = isPidAlive, nowFn = Date.now } = {}
+) {
+  if (fsSync !== fs) {
+    return acquirePluginSyncLock(parentDir, baseName, { fsSync, staleMs, isPidAliveFn, nowFn });
+  }
+  const resolvedParent = path.resolve(parentDir);
+  const lockPath = path.join(resolvedParent, `.${baseName}${SYNC_LOCK_MARKER}`);
+  if (
+    isUnsafePlatformPath(resolvedParent) ||
+    isUnsafePlatformPath(lockPath) ||
+    (await hasUnsafeAncestorDirectoryAsync(resolvedParent, { fsPromises })) ||
+    (await hasUnsafeAncestorDirectoryAsync(lockPath, { fsPromises }))
+  ) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
+  await fsPromises.mkdir(resolvedParent, { recursive: true });
+  if (await hasUnsafeAncestorDirectoryAsync(lockPath, { fsPromises })) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
+  const preStat = await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true });
+  if (preStat && (preStat.isSymbolicLink() || !preStat.isFile() || statNlinkExceedsOne(preStat))) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
+  const token = crypto.randomBytes(8).toString('hex');
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: nowFn() });
+    try {
+      await fsPromises.writeFile(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+      const createdStat = await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true });
+      let ownIno = null;
+      let ownInoExact = null;
+      if (createdStat && typeof createdStat.ino === 'bigint' && createdStat.ino !== 0n) {
+        ownIno = Number(createdStat.ino);
+        ownInoExact = createdStat.ino;
+      } else if (createdStat && typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
+        ownIno = createdStat.ino;
+      }
+      return { lockPath, token, ownIno, ownInoExact, fsSync, fsPromises };
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      const st = await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true });
+      if (!st) continue;
+      if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+        throw new Error('ERR_SYMLINK_NOT_ALLOWED', { cause: err });
+      }
+      let lockPid = null;
+      let acquiredAt = Number(st.mtimeMs) || 0;
+      try {
+        const readRes = await readFileBoundedNoFollowAsync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsPromises });
+        const parsed = readRes.ok && typeof readRes.text === 'string' ? parseSafeJson(readRes.text) : null;
+        if (parsed && typeof parsed === 'object') {
+          if (Number.isInteger(parsed.pid)) lockPid = parsed.pid;
+          if (typeof parsed.acquiredAt === 'number' && Number.isFinite(parsed.acquiredAt)) acquiredAt = parsed.acquiredAt;
+        }
+      } catch (_readErr) {
+        // Fallback to stat mtime when lock metadata is unreadable.
+      }
+      const pidDead = Number.isInteger(lockPid) && lockPid > 0 ? !isPidAliveFn(lockPid) : false;
+      const expired = nowFn() - acquiredAt > staleMs;
+      if (!pidDead && !expired) {
+        throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+      }
+      if (attempt === 0) {
+        try {
+          const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+          await fsPromises.rename(lockPath, staleTmp);
+          try {
+            await fsPromises.unlink(staleTmp);
+          } catch (_rmStaleErr) {
+            // Best-effort stale lock temp cleanup.
+          }
+        } catch (_reclaimErr) {
+          // Concurrent reclaim race is handled on next attempt.
+        }
+        continue;
+      }
+      throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+    }
+  }
+  throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY');
+}
+
+async function releasePluginSyncLockAsync(handle) {
+  if (!handle || !handle.lockPath) return;
+  if (handle.fsSync && handle.fsSync !== fs) {
+    releasePluginSyncLock(handle);
+    return;
+  }
+  const fsPromises = handle.fsPromises || fs.promises;
+  try {
+    if (isUnsafePlatformPath(handle.lockPath) || (await hasUnsafeAncestorDirectoryAsync(handle.lockPath, { fsPromises }))) return;
+    const st = await lstatSafeNoFollowAsync(handle.lockPath, fsPromises, { bigint: true });
+    if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return;
+    const exactIno = typeof st.ino === 'bigint' && st.ino !== 0n ? st.ino : null;
+    const readRes = await readFileBoundedNoFollowAsync(handle.lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsPromises });
+    if (readRes.ok && typeof readRes.text === 'string' && matchesLockOwnership(handle, readRes.text, readRes.stat || st, exactIno)) {
+      await fsPromises.unlink(handle.lockPath);
+    }
+  } catch (_err) {
+    // Best-effort lock release cleanup.
+  }
 }
 
 /**
@@ -1391,6 +1680,121 @@ function cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync) {
   } catch (_rmErr) {}
 }
 
+async function normalizeComparableDirPathAsync(dirPath, fsSync = fs) {
+  const resolved = path.resolve(dirPath);
+  return (await isFilesystemCaseInsensitiveAtPathAsync(resolved, fsSync)) ? resolved.toLowerCase() : resolved;
+}
+
+async function isSharedOsTempRootAsync(dirPath, fsPromises = fs.promises, fsSync = fs) {
+  const normCandidate = await normalizeComparableDirPathAsync(dirPath, fsSync);
+  const rawTmp = os.tmpdir();
+  if (normCandidate === (await normalizeComparableDirPathAsync(rawTmp, fsSync))) return true;
+  try {
+    return normCandidate === (await normalizeComparableDirPathAsync(await fsPromises.realpath(rawTmp), fsSync));
+  } catch (_err) {
+    return false;
+  }
+}
+
+async function ensureSafeSyncWorkDirAsync(candidateDir, fsPromises = fs.promises) {
+  if (isUnsafePlatformPath(candidateDir) || (await hasUnsafeAncestorDirectoryAsync(candidateDir, { fsPromises }))) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
+  const preStat = await lstatSafeNoFollowAsync(candidateDir, fsPromises, { bigint: true });
+  if (preStat && (preStat.isSymbolicLink() || !preStat.isDirectory())) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
+  await fsPromises.mkdir(candidateDir, { recursive: true, mode: 0o700 });
+  const postStat = await lstatSafeNoFollowAsync(candidateDir, fsPromises, { bigint: true });
+  if (
+    !postStat ||
+    postStat.isSymbolicLink() ||
+    !postStat.isDirectory() ||
+    (await hasUnsafeAncestorDirectoryAsync(candidateDir, { fsPromises }))
+  ) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
+  return postStat;
+}
+
+async function resolvePluginSyncTempRootAsync(parentDir, { fsPromises = fs.promises, fsSync = fs, tempRootDir = null } = {}) {
+  if (fsSync !== fs) {
+    return resolvePluginSyncTempRoot(parentDir, { fsSync, tempRootDir });
+  }
+  if (isUnsafePlatformPath(parentDir)) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
+  const resolvedParent = path.resolve(parentDir);
+  if (typeof tempRootDir === 'string' && tempRootDir.trim()) {
+    if (isUnsafePlatformPath(tempRootDir)) {
+      throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+    }
+    const explicitRoot = path.resolve(tempRootDir.trim());
+    await ensureSafeSyncWorkDirAsync(explicitRoot, fsPromises);
+    return explicitRoot;
+  }
+  const grandParent = path.dirname(resolvedParent);
+  if (!grandParent || grandParent === resolvedParent || (await isSharedOsTempRootAsync(grandParent, fsPromises, fsSync))) {
+    return resolvedParent;
+  }
+  const candidateRoot = path.join(grandParent, PLUGIN_SYNC_WORK_DIR);
+  let workStat;
+  try {
+    workStat = await ensureSafeSyncWorkDirAsync(candidateRoot, fsPromises);
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EROFS')) {
+      return resolvedParent;
+    }
+    throw err;
+  }
+  const parentStat = await lstatSafeNoFollowAsync(resolvedParent, fsPromises, { bigint: true });
+  if (!isSameFilesystemDevice(parentStat, workStat)) {
+    try {
+      await fsPromises.rmdir(candidateRoot);
+    } catch (_rmErr) {
+      // Best-effort cleanup of unused cross-device temp directory.
+    }
+    return resolvedParent;
+  }
+  return candidateRoot;
+}
+
+async function cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, { fsPromises = fs.promises, fsSync = fs } = {}) {
+  if (!tempRootDir || tempRootDir === parentDir) return;
+  if (fsSync !== fs) {
+    cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync);
+    return;
+  }
+  try {
+    await fsPromises.rmdir(tempRootDir);
+  } catch (_rmErr) {
+    // Directory is non-empty or already removed.
+  }
+}
+
+async function assertValidSyncPluginTargetAsync(stagedDir, targetPluginDir, { fsPromises = fs.promises, fsSync = fs } = {}) {
+  if (fsSync !== fs) {
+    return assertValidSyncPluginTarget(stagedDir, targetPluginDir, fsSync);
+  }
+  if (
+    isUnsafePlatformPath(stagedDir) ||
+    isUnsafePlatformPath(targetPluginDir) ||
+    (await hasUnsafeAncestorDirectoryAsync(targetPluginDir, { fsPromises }))
+  ) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
+  const existingTargetStat = await lstatSafeNoFollowAsync(targetPluginDir, fsPromises, { bigint: true });
+  if (!existingTargetStat) return null;
+  if (existingTargetStat.isSymbolicLink() || !existingTargetStat.isDirectory()) {
+    throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
+  }
+  const existingDataStat = await lstatSafeNoFollowAsync(path.join(targetPluginDir, 'data'), fsPromises, { bigint: true });
+  if (existingDataStat && existingDataStat.isSymbolicLink()) {
+    throw new Error('ERR_SYMLINK_NOT_ALLOWED');
+  }
+  return existingTargetStat;
+}
+
 async function tryRemovePathQuietly(targetPath, fsPromises) {
   try {
     await removePathWithRetries(targetPath, { fsPromises });
@@ -1483,13 +1887,13 @@ async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, b
 async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opts = {}) {
   const fsPromises = opts.fsPromises || fs.promises;
   const fsSync = opts.fsSync || fs;
-  const existingTargetStat = assertValidSyncPluginTarget(stagedDir, targetPluginDir, fsSync);
+  const existingTargetStat = await assertValidSyncPluginTargetAsync(stagedDir, targetPluginDir, { fsPromises, fsSync });
 
   const parentDir = path.dirname(path.resolve(targetPluginDir));
   const baseName = path.basename(path.resolve(targetPluginDir));
   if (fsSync === fs) {
     await fsPromises.mkdir(parentDir, { recursive: true });
-    if (await hasUnsafeAncestorDirectoryAsync(targetPluginDir, { fsImpl: fsSync })) {
+    if (await hasUnsafeAncestorDirectoryAsync(targetPluginDir, { fsPromises })) {
       throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
     }
   } else {
@@ -1498,13 +1902,13 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
       throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
     }
   }
-  const lockHandle = opts.lockHeld ? null : acquirePluginSyncLock(parentDir, baseName, { fsSync });
+  const lockHandle = opts.lockHeld ? null : await acquirePluginSyncLockAsync(parentDir, baseName, { fsPromises, fsSync });
   let tempRootDir = parentDir;
   let stageDir = null;
   let backupDir = null;
 
   try {
-    tempRootDir = resolvePluginSyncTempRoot(parentDir, { fsSync, tempRootDir: opts.tempRootDir });
+    tempRootDir = await resolvePluginSyncTempRootAsync(parentDir, { fsPromises, fsSync, tempRootDir: opts.tempRootDir });
     const token = `${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
     stageDir = path.join(tempRootDir, `.${baseName}${STAGE_TEMP_MARKER}${token}`);
     backupDir = path.join(tempRootDir, `.${baseName}${BACKUP_TEMP_MARKER}${token}`);
@@ -1523,8 +1927,8 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
   } finally {
     if (stageDir) activeSyncTempPaths.delete(stageDir);
     if (backupDir) activeSyncTempPaths.delete(backupDir);
-    cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync);
-    releasePluginSyncLock(lockHandle);
+    await cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, { fsPromises, fsSync });
+    await releasePluginSyncLockAsync(lockHandle);
   }
 }
 
@@ -2160,19 +2564,19 @@ async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ct
   return { ok: true, verifiedTier: nextTier };
 }
 
-function verifyDeclaredRendererSha(extractDir, entry, declaredRendererSha, pluginId) {
+async function verifyDeclaredRendererShaAsync(extractDir, entry, declaredRendererSha, pluginId) {
   if (!declaredRendererSha || !entry.rendererScript) return null;
-  const rPath = resolveContainedRelativeFile(extractDir, entry.rendererScript);
-  const rRead = rPath ? readFileBoundedNoFollowSync(rPath, { maxBytes: 16 * 1024 * 1024 }) : null;
+  const rPath = await resolveContainedRelativeFileAsync(extractDir, entry.rendererScript);
+  const rRead = rPath ? await readFileBoundedNoFollowAsync(rPath, { maxBytes: 16 * 1024 * 1024 }) : null;
   const actualRSha = rRead?.ok && rRead.buffer ? sha256Hex(rRead.buffer) : null;
   return actualRSha === declaredRendererSha ? null : { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
 }
 
-function verifyDeclaredManifestIntegrity(extractDir, preCheck, pluginId) {
+async function verifyDeclaredManifestIntegrityAsync(extractDir, preCheck, pluginId) {
   const entry = preCheck.manifest.entry || {};
   const integrity = preCheck.manifest.integrity || {};
   const declaredRendererSha = typeof integrity.rendererSha256 === 'string' ? integrity.rendererSha256 : null;
-  const rErr = verifyDeclaredRendererSha(extractDir, entry, declaredRendererSha, pluginId);
+  const rErr = await verifyDeclaredRendererShaAsync(extractDir, entry, declaredRendererSha, pluginId);
   if (rErr) return rErr;
   const declaredMainSha = typeof integrity.mainHookBundleSha256 === 'string' ? integrity.mainHookBundleSha256 : null;
   if (declaredMainSha && entry.mainHookScript && snapshotPluginBundleInMemory(extractDir).bundleSha256 !== declaredMainSha) {
@@ -2181,19 +2585,19 @@ function verifyDeclaredManifestIntegrity(extractDir, preCheck, pluginId) {
   return { ok: true };
 }
 
-function ensureSafeInstallDir(dirPath, pluginId) {
-  if (isUnsafePlatformPath(dirPath) || hasUnsafeAncestorDirectory(dirPath)) {
+async function ensureSafeInstallDirAsync(dirPath, pluginId) {
+  if (isUnsafePlatformPath(dirPath) || (await hasUnsafeAncestorDirectoryAsync(dirPath))) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
   }
-  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
-  const stat = lstatSafeNoFollow(dirPath);
-  if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || hasUnsafeAncestorDirectory(dirPath)) {
+  await fs.promises.mkdir(dirPath, { recursive: true, mode: 0o700 });
+  const stat = await lstatSafeNoFollowAsync(dirPath);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || (await hasUnsafeAncestorDirectoryAsync(dirPath))) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK', pluginId };
   }
   return { ok: true };
 }
 
-function pruneDuplicateManifestFiles(addonsDir, lockedEntries, pluginId, targetManifestPath) {
+async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath) {
   const resolvedAddons = path.resolve(addonsDir);
   const resolvedTarget = path.resolve(targetManifestPath);
   for (let i = 0; i < lockedEntries.length; i += 1) {
@@ -2202,7 +2606,11 @@ function pruneDuplicateManifestFiles(addonsDir, lockedEntries, pluginId, targetM
     if (path.resolve(existing.source) === resolvedTarget) continue;
     const dupRel = path.relative(resolvedAddons, path.resolve(existing.source));
     if (dupRel && !dupRel.startsWith('..') && !path.isAbsolute(dupRel) && !dupRel.includes(path.sep)) {
-      try { if (lstatSafeNoFollow(existing.source)) fs.unlinkSync(existing.source); } catch (_rmErr) {}
+      try {
+        if (await lstatSafeNoFollowAsync(existing.source)) await fs.promises.unlink(existing.source);
+      } catch (_rmErr) {
+        // Best-effort duplicate manifest cleanup.
+      }
     }
   }
 }
@@ -2210,7 +2618,7 @@ function pruneDuplicateManifestFiles(addonsDir, lockedEntries, pluginId, targetM
 async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, manifest, pluginId, addonsDir, pluginsRootDir, readManifests, collisionOpts }) {
   let syncLock = null;
   try {
-    syncLock = acquirePluginSyncLock(pluginsRootDir, pluginId);
+    syncLock = await acquirePluginSyncLockAsync(pluginsRootDir, pluginId);
   } catch (lockErr) {
     const code = toSafeClosedErrorCode(lockErr, 'ERR_PLUGIN_SYNC_LOCK_BUSY');
     return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
@@ -2221,23 +2629,27 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
     if (lockedCollisionErr) return lockedCollisionErr;
     try {
       await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
-      assertPathTreeNoSymlink(pluginsRootDir, targetPluginDir);
+      await assertPathTreeNoSymlinkAsync(pluginsRootDir, targetPluginDir);
     } catch (err) {
       const code = toSafeClosedErrorCode(err, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
       return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
     }
-    const addonsDirCheck = ensureSafeInstallDir(addonsDir, pluginId);
+    const addonsDirCheck = await ensureSafeInstallDirAsync(addonsDir, pluginId);
     if (!addonsDirCheck.ok) return addonsDirCheck;
     const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
     const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
     if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
     }
-    pruneDuplicateManifestFiles(addonsDir, lockedEntries, pluginId, targetManifestPath);
-    writeAtomicUtf8File(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    await pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath);
+    await writeAtomicUtf8FileSafeAsync(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n', {
+      tmpPrefix: 'gh-manifest',
+      errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
+      throwOnError: true,
+    });
     return { ok: true, targetManifestPath };
   } finally {
-    releasePluginSyncLock(syncLock);
+    await releasePluginSyncLockAsync(syncLock);
   }
 }
 
@@ -2259,17 +2671,17 @@ function computeInstalledAddonEntryHashes(targetPluginDir, entry) {
   return { liveRendererSha256, mainHookBundleSha256 };
 }
 
-function extractAndReadExtractedManifest(archiveBuffer, extractDir) {
+async function extractAndReadExtractedManifestAsync(archiveBuffer, extractDir) {
   try {
-    extractTarGzSafe(archiveBuffer, extractDir);
+    await extractTarGzSafeAsync(archiveBuffer, extractDir);
   } catch (err) {
     const code = toSafeClosedErrorCode(err, 'ERR_ARCHIVE_EXTRACT_FAILED');
     return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
   }
-  const foundManifest = discoverManifestFile(extractDir);
+  const foundManifest = await discoverManifestFileAsync(extractDir);
   if (!foundManifest) return { ok: false, reason: 'ERR_GITHUB_NOT_EXTENRA_PLUGIN' };
   try {
-    const mRead = readFileBoundedNoFollowSync(foundManifest.filePath, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    const mRead = await readFileBoundedNoFollowAsync(foundManifest.filePath, { maxBytes: 512 * 1024, encoding: 'utf8' });
     if (!mRead.ok || typeof mRead.text !== 'string') return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
     const manifest = parseSafeJson(mRead.text);
     const idCheck = validatePluginId(manifest && manifest.pluginId);
@@ -2310,7 +2722,7 @@ async function fetchAndVerifyGitHubAddonSource({ parsed, activePolicy, httpsModu
 
 async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
   const extractDir = path.join(tmpRoot, 'extracted');
-  const extracted = extractAndReadExtractedManifest(fetched.dl.archiveBuffer, extractDir);
+  const extracted = await extractAndReadExtractedManifestAsync(fetched.dl.archiveBuffer, extractDir);
   if (!extracted.ok) return extracted;
   const { foundManifest, manifest, pluginId } = extracted;
 
@@ -2362,7 +2774,7 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
     verifiedTier: fetched.dl.verifiedTier,
   });
   if (!entriesRes.ok) return entriesRes;
-  const integrityCheck = verifyDeclaredManifestIntegrity(extractDir, preCheck, pluginId);
+  const integrityCheck = await verifyDeclaredManifestIntegrityAsync(extractDir, preCheck, pluginId);
   if (!integrityCheck.ok) return integrityCheck;
 
   const stagedPluginsRoot = path.join(tmpRoot, 'plugins');
@@ -2502,7 +2914,7 @@ async function installAddonFromGitHub({
     });
     if (!prepared.ok) return prepared;
 
-    const rootDirCheck = ensureSafeInstallDir(pluginsRootDir, prepared.pluginId);
+    const rootDirCheck = await ensureSafeInstallDirAsync(pluginsRootDir, prepared.pluginId);
     if (!rootDirCheck.ok) return rootDirCheck;
 
     const targetPluginDir = path.join(pluginsRootDir, prepared.pluginId);
@@ -2534,6 +2946,7 @@ module.exports = {
   requestGitHubUrl,
   createGitHubFetchers,
   extractTarGzSafe,
+  extractTarGzSafeAsync,
   installAddonFromGitHub,
   lstatSafeNoFollow,
   assertPathTreeNoSymlink,

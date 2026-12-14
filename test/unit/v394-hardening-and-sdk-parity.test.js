@@ -684,68 +684,66 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
     );
     const { tarBuf, buildSha8 } = buildFakeRuntimeArchive('3.9.4');
     const sums = Buffer.from(`${sha256(tarBuf)}  extenra-runtime-v3.9.4.tar.gz\n`, 'utf8');
-    const origMkdirSync = fs.mkdirSync;
+    const origMkdirAsync = fs.promises.mkdir;
     const mkdirModes = [];
-    fs.mkdirSync = (dir, opts) => {
-      if (path.resolve(dir) === path.resolve(path.join(cleanHost, 'runtime'))) {
-        mkdirModes.push(opts && opts.mode);
-      }
-      return origMkdirSync.call(fs, dir, opts);
+    const spyingFsPromises = {
+      ...fs.promises,
+      mkdir: async (dir, opts) => {
+        if (path.resolve(dir) === path.resolve(path.join(cleanHost, 'runtime'))) {
+          mkdirModes.push(opts && opts.mode);
+        }
+        return origMkdirAsync.call(fs.promises, dir, opts);
+      },
     };
-    try {
-      const okRes = await applyHostUpdate({
-        currentHostVersion: '3.9.3',
-        hostDataDir: cleanHost,
-        trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
-        fetchJson: async () => ({
-          ok: true,
-          status: 200,
-          data: {
-            tag_name: 'v3.9.4',
-            assets: [
-              { name: 'extenra-runtime-v3.9.4.tar.gz', browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v3.9.4.tar.gz' },
-              { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
-            ],
-          },
-        }),
-        fetchBuffer: async (u) => ({
-          ok: true,
-          status: 200,
-          buffer: u.endsWith('SHA256SUMS.txt') ? sums : tarBuf,
-        }),
-      });
-      assert.equal(okRes.ok, true);
-      assert.equal(okRes.buildSha8, buildSha8);
-      assert.deepEqual(mkdirModes, [0o700]);
-    } finally {
-      fs.mkdirSync = origMkdirSync;
-    }
+    const okRes = await applyHostUpdate({
+      currentHostVersion: '3.9.3',
+      hostDataDir: cleanHost,
+      fsPromises: spyingFsPromises,
+      trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
+      fetchJson: async () => ({
+        ok: true,
+        status: 200,
+        data: {
+          tag_name: 'v3.9.4',
+          assets: [
+            { name: 'extenra-runtime-v3.9.4.tar.gz', browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v3.9.4.tar.gz' },
+            { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
+          ],
+        },
+      }),
+      fetchBuffer: async (u) => ({
+        ok: true,
+        status: 200,
+        buffer: u.endsWith('SHA256SUMS.txt') ? sums : tarBuf,
+      }),
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.buildSha8, buildSha8);
+    assert.deepEqual(mkdirModes, [0o700]);
 
-    // 5. EACCES during pre-network stat fails closed cleanly, plus TOCTOU before mkdirSync/readFileSync
-    const origLstat = fs.lstatSync;
-    fs.lstatSync = (p, opts) => {
-      if (path.resolve(p) === path.resolve(path.join(cleanHost, 'runtime'))) {
-        const e = new Error('EACCES');
-        e.code = 'EACCES';
-        throw e;
-      }
-      return origLstat.call(fs, p, opts);
+    // 5. EACCES during pre-network stat fails closed cleanly, plus TOCTOU before mkdir/readFile
+    const eaccesFsPromises = {
+      ...fs.promises,
+      lstat: async (p, opts) => {
+        if (path.resolve(p) === path.resolve(path.join(cleanHost, 'runtime'))) {
+          const e = new Error('EACCES');
+          e.code = 'EACCES';
+          throw e;
+        }
+        return fs.promises.lstat(p, opts);
+      },
     };
-    try {
-      const preErrRes = await applyHostUpdate({
-        currentHostVersion: '3.9.3',
-        hostDataDir: cleanHost,
-        fetchJson: countFetchJson,
-      });
-      assert.equal(preErrRes.ok, false);
-      assert.equal(preErrRes.reason, 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK');
-    } finally {
-      fs.lstatSync = origLstat;
-    }
+    const preErrRes = await applyHostUpdate({
+      currentHostVersion: '3.9.3',
+      hostDataDir: cleanHost,
+      fsPromises: eaccesFsPromises,
+      fetchJson: countFetchJson,
+    });
+    assert.equal(preErrRes.ok, false);
+    assert.equal(preErrRes.reason, 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK');
 
-    // Inject non-directory runtimeBaseDir after first pre-network check (right before mkdirSync)
+    // Inject non-directory runtimeBaseDir after first pre-network check (right before mkdir)
     let seenRuntimeLstats = 0;
-    const origMkdir2 = fs.mkdirSync;
     const toctouHost = path.join(root, 'toctou-host');
     fs.mkdirSync(toctouHost, { recursive: true });
     fs.writeFileSync(
@@ -753,45 +751,44 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
       'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst cfg = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={cfg, RUNTIME_DIR};\n',
       'utf8'
     );
-    fs.mkdirSync = (dir, opts) => {
-      if (path.resolve(dir) === path.resolve(path.join(toctouHost, 'runtime'))) {
-        // Turn runtime dir into symlink/file during mkdirSync simulation
-        seenRuntimeLstats += 1;
-        fs.symlinkSync(realOutsideRt, dir, LINK_DIR_TYPE);
-        return dir;
-      }
-      return origMkdir2.call(fs, dir, opts);
+    const toctouFsPromises = {
+      ...fs.promises,
+      mkdir: async (dir, opts) => {
+        if (path.resolve(dir) === path.resolve(path.join(toctouHost, 'runtime'))) {
+          seenRuntimeLstats += 1;
+          fs.symlinkSync(realOutsideRt, dir, LINK_DIR_TYPE);
+          return dir;
+        }
+        return fs.promises.mkdir(dir, opts);
+      },
     };
-    try {
-      const toctouRtRes = await applyHostUpdate({
-        currentHostVersion: '3.9.3',
-        hostDataDir: toctouHost,
-        trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
-        fetchJson: async () => ({
-          ok: true,
-          status: 200,
-          data: {
-            tag_name: 'v3.9.4',
-            assets: [
-              { name: 'extenra-runtime-v3.9.4.tar.gz', browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v3.9.4.tar.gz' },
-              { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
-            ],
-          },
-        }),
-        fetchBuffer: async (u) => ({
-          ok: true,
-          status: 200,
-          buffer: u.endsWith('SHA256SUMS.txt') ? sums : tarBuf,
-        }),
-      });
-      assert.equal(seenRuntimeLstats, 1);
-      assert.equal(toctouRtRes.ok, false);
-      assert.equal(toctouRtRes.reason, 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK');
-    } finally {
-      fs.mkdirSync = origMkdir2;
-    }
+    const toctouRtRes = await applyHostUpdate({
+      currentHostVersion: '3.9.3',
+      hostDataDir: toctouHost,
+      fsPromises: toctouFsPromises,
+      trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
+      fetchJson: async () => ({
+        ok: true,
+        status: 200,
+        data: {
+          tag_name: 'v3.9.4',
+          assets: [
+            { name: 'extenra-runtime-v3.9.4.tar.gz', browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v3.9.4.tar.gz' },
+            { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
+          ],
+        },
+      }),
+      fetchBuffer: async (u) => ({
+        ok: true,
+        status: 200,
+        buffer: u.endsWith('SHA256SUMS.txt') ? sums : tarBuf,
+      }),
+    });
+    assert.equal(seenRuntimeLstats, 1);
+    assert.equal(toctouRtRes.ok, false);
+    assert.equal(toctouRtRes.reason, 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK');
 
-    // 6. TOCTOU ancestor junction before mkdirSync (L601), after mkdirSync (L605), and before loader read (L653)
+    // 6. TOCTOU ancestor junction before mkdir, after mkdir, and before loader read
     const runSwapCase = async (phase) => {
       const caseRoot = path.join(root, `swap-${phase}`);
       const hostInner = path.join(caseRoot, 'host');
@@ -801,57 +798,54 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
         'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst cfg = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={cfg, RUNTIME_DIR};\n',
         'utf8'
       );
-      const origLstat = fs.lstatSync;
-      const origMkdir = fs.mkdirSync;
       let sawExtractedManifest = false;
       let sawMkdirRuntime = false;
       let sawPostMkdirBase = false;
-      fs.lstatSync = (p, opts) => {
-        const res = path.resolve(p);
-        if (res.endsWith('build-manifest.json') && res.includes('extracted')) sawExtractedManifest = true;
-        if (sawPostMkdirBase && res === path.resolve(path.join(hostInner, 'runtime'))) sawPostMkdirBase = 2;
-        if (
-          (phase === 'pre-mkdir' && sawExtractedManifest && res === path.resolve(hostInner)) ||
-          (phase === 'post-mkdir' && sawMkdirRuntime && res === path.resolve(hostInner)) ||
-          (phase === 'pre-read' && sawPostMkdirBase === 2 && res === path.resolve(hostInner))
-        ) {
-          return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
-        }
-        return origLstat.call(fs, p, opts);
+      const swapFsPromises = {
+        ...fs.promises,
+        lstat: async (p, opts) => {
+          const res = path.resolve(p);
+          if (res.endsWith('build-manifest.json') && res.includes('extracted')) sawExtractedManifest = true;
+          if (sawPostMkdirBase && res === path.resolve(path.join(hostInner, 'runtime'))) sawPostMkdirBase = 2;
+          if (
+            (phase === 'pre-mkdir' && sawExtractedManifest && res === path.resolve(hostInner)) ||
+            (phase === 'post-mkdir' && sawMkdirRuntime && res === path.resolve(hostInner)) ||
+            (phase === 'pre-read' && sawPostMkdirBase === 2 && res === path.resolve(hostInner))
+          ) {
+            return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+          }
+          return fs.promises.lstat(p, opts);
+        },
+        mkdir: async (d, opts) => {
+          if (path.resolve(d) === path.resolve(path.join(hostInner, 'runtime'))) {
+            sawMkdirRuntime = true;
+            sawPostMkdirBase = 1;
+          }
+          return fs.promises.mkdir(d, opts);
+        },
       };
-      fs.mkdirSync = (d, opts) => {
-        if (path.resolve(d) === path.resolve(path.join(hostInner, 'runtime'))) {
-          sawMkdirRuntime = true;
-          sawPostMkdirBase = 1;
-        }
-        return origMkdir.call(fs, d, opts);
-      };
-      try {
-        return await applyHostUpdate({
-          currentHostVersion: '3.9.3',
-          hostDataDir: hostInner,
-          trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
-          fetchJson: async () => ({
-            ok: true,
-            status: 200,
-            data: {
-              tag_name: 'v3.9.4',
-              assets: [
-                { name: 'extenra-runtime-v3.9.4.tar.gz', browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v3.9.4.tar.gz' },
-                { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
-              ],
-            },
-          }),
-          fetchBuffer: async (u) => ({
-            ok: true,
-            status: 200,
-            buffer: u.endsWith('SHA256SUMS.txt') ? sums : tarBuf,
-          }),
-        });
-      } finally {
-        fs.lstatSync = origLstat;
-        fs.mkdirSync = origMkdir;
-      }
+      return applyHostUpdate({
+        currentHostVersion: '3.9.3',
+        hostDataDir: hostInner,
+        fsPromises: swapFsPromises,
+        trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
+        fetchJson: async () => ({
+          ok: true,
+          status: 200,
+          data: {
+            tag_name: 'v3.9.4',
+            assets: [
+              { name: 'extenra-runtime-v3.9.4.tar.gz', browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v3.9.4.tar.gz' },
+              { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
+            ],
+          },
+        }),
+        fetchBuffer: async (u) => ({
+          ok: true,
+          status: 200,
+          buffer: u.endsWith('SHA256SUMS.txt') ? sums : tarBuf,
+        }),
+      });
     };
     const rPreMkdir = await runSwapCase('pre-mkdir');
     assert.equal(rPreMkdir.ok, false);

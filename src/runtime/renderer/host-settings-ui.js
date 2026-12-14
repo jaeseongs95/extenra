@@ -1501,7 +1501,9 @@ function readStoredLanguage(win) {
     if (storage && typeof storage.getItem === 'function') {
       return normalizeLang(storage.getItem(LANG_STORAGE_KEY));
     }
-  } catch (_err) {}
+  } catch (_err) {
+    return null;
+  }
   return null;
 }
 
@@ -1512,7 +1514,9 @@ function writeStoredLanguage(win, lang) {
       storage.setItem(LANG_STORAGE_KEY, lang);
       return true;
     }
-  } catch (_err) {}
+  } catch (_err) {
+    return false;
+  }
   return false;
 }
 

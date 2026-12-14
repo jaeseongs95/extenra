@@ -19,6 +19,7 @@
  *   (`insetLeft/insetTop/insetRight/insetBottom`).
  */
 
+const { RESERVED_SURFACE_IDS } = require('../../core/domain-enums');
 const {
   _ObjectFreeze,
   _ObjectKeys,
@@ -87,7 +88,14 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     const keys = _ObjectKeys(uiSurfaces);
     for (let i = 0; i < keys.length; i += 1) {
       const id = keys[i];
-      if (!id || id === 'viewport' || id === 'auto' || id === 'active') continue;
+      if (
+        !id ||
+        id === RESERVED_SURFACE_IDS.VIEWPORT ||
+        id === RESERVED_SURFACE_IDS.AUTO ||
+        id === RESERVED_SURFACE_IDS.ACTIVE
+      ) {
+        continue;
+      }
       const raw = uiSurfaces[id];
       if (!raw || typeof raw !== 'object' || _ArrayIsArray(raw)) continue;
       const anchorFallback = uiAnchors && _ObjectHasOwn(uiAnchors, id) && _ArrayIsArray(uiAnchors[id]) ? uiAnchors[id] : [];
@@ -516,19 +524,19 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       }
     }
 
-    if (requested === 'auto' || requested === 'active') {
+    if (requested === RESERVED_SURFACE_IDS.AUTO || requested === RESERVED_SURFACE_IDS.ACTIVE) {
       return getActiveSurface(anchorEl);
     }
 
     const { width: vw, height: vh } = getViewportSize();
 
-    if (requested === 'viewport') {
+    if (requested === RESERVED_SURFACE_IDS.VIEWPORT) {
       const safeRect = computeSafeViewportRect(defaultSafeInsets, vw, vh);
       return buildBoundsDto({
-        surfaceId: 'viewport',
-        requestedSurfaceId: 'viewport',
+        surfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
+        requestedSurfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
         matched: true,
-        source: 'viewport',
+        source: RESERVED_SURFACE_IDS.VIEWPORT,
         left: safeRect.left,
         top: safeRect.top,
         right: safeRect.right,

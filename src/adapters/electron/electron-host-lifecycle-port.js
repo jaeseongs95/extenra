@@ -37,6 +37,7 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
   readFileBoundedNoFollowSync,
 } = require('../fs-safety');
 const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
@@ -190,7 +191,7 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
     const full = path.join(runtimeDir, ...rel.split('/'));
     try {
       const fileStat = lstatSafeNoFollow(full);
-      if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || (typeof fileStat.nlink === 'number' && fileStat.nlink > 1)) {
+      if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || statNlinkExceedsOne(fileStat)) {
         return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
       }
     } catch (_err) {

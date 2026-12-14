@@ -5,13 +5,18 @@ const path = require('node:path');
 
 function loadMonorepoOrDist(monorepoParts, distFileName) {
   const monoPath = path.resolve(__dirname, ...monorepoParts);
+  let st = null;
   try {
-    const st = fs.lstatSync(monoPath);
-    if (st && !st.isSymbolicLink() && st.isFile()) {
+    st = fs.lstatSync(monoPath);
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
+  }
+  if (st && !st.isSymbolicLink() && st.isFile()) {
+    try {
       return require(monoPath);
+    } catch (loadErr) {
+      if (!loadErr || loadErr.code !== 'MODULE_NOT_FOUND') throw loadErr;
     }
-  } catch (_err) {
-    // Fall back to standalone packaged SDK dist module.
   }
   return require(path.resolve(__dirname, '..', 'dist', distFileName));
 }

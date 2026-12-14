@@ -28,6 +28,7 @@ const {
   _MathMax,
   pushSafeOwn,
   captureSafeTimers,
+  reportSafeWarn,
   _Number,
   _Boolean,
 } = require('./primordials');
@@ -156,7 +157,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         lastMatch = el;
         try {
           callback(el);
-        } catch (_err) {}
+        } catch (cbErr) {
+          reportSafeWarn(`region-observer.observeRegion(${pluginId})`, cbErr);
+        }
       } else if (!el) {
         lastMatch = null;
       }
@@ -263,7 +266,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       pending = [];
       try {
         callback(batch);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn(`region-observer.observeMutations(${pluginId})`, cbErr);
+      }
     };
 
     const scheduleMaxWait = (force = false) => {

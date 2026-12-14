@@ -1806,12 +1806,15 @@ test('pack-runtime-release: signs release via CLI --sign-key Ed25519 and rejects
 test('build-remote: rejects renderer path escape, syntax errors, hardlinked output targets, and handles minimal profile headers', () => {
   const tmp = makeTempDir('extenra-br-extra-');
   try {
-    // 1. Minimal profile meta headers exercise fallback defaults
+    // 1. Minimal profile meta headers default to package.json version and reject explicit empty version
     const minimalMeta = buildRemote.buildUserscriptMetaHeader({
       profile: { id: 'min', allowedOrigins: [] },
-      version: '',
     });
     assert.match(minimalMeta, /min Addon Host/);
+    assert.throws(
+      () => buildRemote.buildUserscriptMetaHeader({ profile: { id: 'min', allowedOrigins: [] }, version: '' }),
+      /ERR_INVALID_PACKAGE_VERSION/
+    );
     const minimalModMeta = buildRemote.buildModularAddonUserscriptMetaHeader({
       profile: { id: 'min', allowedOrigins: [] },
       manifest: { schemaVersion: 3, pluginId: 'min-addon', version: '1.0.0', displayName: 'Min' },
@@ -2762,14 +2765,17 @@ test('primordial-json & build-hub & github-addon-installer & remote-lan-server: 
   assert.equal(schemaDeepEqual(circObj, circObj2), true);
   assert.equal(schemaDeepEqual(circObj, { a: 2 }), false);
 
-  // 2. build-hub minimal profile header defaults
+  // 2. build-hub minimal profile header defaults to package.json version and rejects explicit empty version
   const hubHeader = buildCuratedAllInOneMetaHeader({
     profile: { id: 'min-hub', allowedOrigins: ['https://example.com'] },
-    version: '',
     updateBaseUrl: '',
   });
   assert.match(hubHeader, /@updateURL/);
   assert.match(hubHeader, /@match\s+https:\/\/example\.com\/\*/);
+  assert.throws(
+    () => buildCuratedAllInOneMetaHeader({ profile: { id: 'min-hub', allowedOrigins: ['https://example.com'] }, version: '' }),
+    /ERR_INVALID_HOST_PACKAGE_VERSION/
+  );
 
   // 3. github-addon-installer: rejects disallowed host & unsafe tarball paths
   assert.equal(validateAllowedGitHubUrl('https://evil.example/repo.tar.gz').ok, false);

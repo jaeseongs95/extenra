@@ -23,27 +23,31 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
-const { sleepAsyncMs, isTransientLockError, normalizePathKey, sha256Hex } = require('./settings-bridge');
+const { sleepAsyncMs, isTransientLockError, normalizePathKey, normalizePathKeyAsync, sha256Hex } = require('./settings-bridge');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   toBigIntStatField,
   statNlinkExceedsOne,
   statSizeExceedsLimit,
   hasSameFileIdentity,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
   unlinkTempNoFollowSafeAsync,
   resolveAsyncFsPromises,
   isFilesystemCaseInsensitiveAtPath,
+  isFilesystemCaseInsensitiveAtPathAsync,
 } = require('./fs-safety');
 const { invokePostWriteRpc, invokeLoopbackConnectRpcJson } = require('./config-post-write-rpc');
 const { normalizeScopeActionSpec, executeScopeAction } = require('./config-scope-actions');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const { BOUNDED_READ_FAILURE_KINDS, CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 const DEFAULT_MAX_BYTES = 262144;
 const MIN_MAX_BYTES = 1024;
@@ -161,6 +165,50 @@ function shortenHomePath(rawPath) {
   return resolved.replace(/\\/g, '/');
 }
 
+async function shortenHomePathAsync(rawPath, fsImpl = fs) {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) return null;
+  const resolved = path.resolve(trimmed);
+  const candidates = [];
+  for (const h of [os.homedir(), process.env.USERPROFILE, process.env.HOME]) {
+    if (typeof h === 'string' && h.trim()) {
+      const rh = path.resolve(h.trim());
+      if (!candidates.includes(rh)) candidates.push(rh);
+    }
+  }
+  for (const home of candidates) {
+    const caseInsensitive = await isFilesystemCaseInsensitiveAtPathAsync(home, fsImpl);
+    const cmpResolved = caseInsensitive ? resolved.toLowerCase() : resolved;
+    const cmpHome = caseInsensitive ? home.toLowerCase() : home;
+    if (cmpResolved === cmpHome) return '~';
+    const prefix = cmpHome.endsWith(path.sep) ? cmpHome : `${cmpHome}${path.sep}`;
+    if (cmpResolved.startsWith(prefix)) {
+      return `~/${resolved.slice(prefix.length).replace(/\\/g, '/')}`;
+    }
+  }
+  return resolved.replace(/\\/g, '/');
+}
+
+async function deriveScopeDisplayPathAsync(spec, fsImpl = fs) {
+  if (!spec || typeof spec !== 'object') return null;
+  if (typeof spec.displayPath === 'string' && spec.displayPath.trim()) {
+    return spec.displayPath.trim();
+  }
+  if (spec.kind === CONFIG_SCOPE_KINDS.FILE && typeof spec.path === 'string' && spec.path.trim()) {
+    return shortenHomePathAsync(spec.path, fsImpl);
+  }
+  if (
+    spec.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES &&
+    typeof spec.rootDir === 'string' &&
+    spec.rootDir.trim() &&
+    typeof spec.fileName === 'string' &&
+    spec.fileName.trim()
+  ) {
+    return `${await shortenHomePathAsync(spec.rootDir, fsImpl)}/<plugin>/${spec.fileName.trim()}`;
+  }
+  return null;
+}
+
 /**
  * Derives scope display path.
  *
@@ -251,6 +299,66 @@ function checkAncestorSymlinks(targetPath, _depth, fsImpl = fs) {
     current = parent;
   }
   return { ok: false, reason: 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' };
+}
+
+async function checkAncestorSymlinksAsync(targetPath, _depth, fsImpl = fs) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) return checkAncestorSymlinks(targetPath, _depth, fsImpl);
+  if (isUnsafePlatformPath(targetPath)) {
+    return { ok: false, reason: 'ERR_CONFIG_UNSAFE_PATH' };
+  }
+  try {
+    if (!(await hasUnsafeAncestorDirectoryAsync(targetPath, { fsPromises: fsp }))) {
+      return { ok: true, reason: null };
+    }
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_CONFIG_STAT_FAILED' };
+  }
+  let current = path.dirname(path.resolve(targetPath));
+  for (let i = 0; i < 256; i += 1) {
+    if (!current) break;
+    const parent = path.dirname(current);
+    try {
+      const st = await lstatSafeNoFollowAsync(current, fsp);
+      if (st) {
+        if (st.isSymbolicLink()) return { ok: false, reason: 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' };
+        if (!st.isDirectory()) return { ok: false, reason: 'ERR_CONFIG_NOT_DIRECTORY' };
+      }
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_CONFIG_STAT_FAILED' };
+    }
+    if (parent === current) break;
+    current = parent;
+  }
+  return { ok: false, reason: 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' };
+}
+
+const BOUNDED_KIND_TO_CONFIG_ERR = Object.freeze({
+  [BOUNDED_READ_FAILURE_KINDS.SYMLINK]: 'ERR_CONFIG_SYMLINK_FORBIDDEN',
+  [BOUNDED_READ_FAILURE_KINDS.HARDLINK]: 'ERR_CONFIG_HARDLINK_FORBIDDEN',
+  [BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR]: 'ERR_CONFIG_NOT_REGULAR_FILE',
+  [BOUNDED_READ_FAILURE_KINDS.TOO_LARGE]: 'ERR_CONFIG_FILE_TOO_LARGE',
+  [BOUNDED_READ_FAILURE_KINDS.STAT_FAILED]: 'ERR_CONFIG_STAT_FAILED',
+});
+
+function mapBoundedReadResultToConfig(res) {
+  if (res.ok && res.buffer) {
+    return { ok: true, status: CONFIG_SNAPSHOT_STATUSES.OK, buf: res.buffer, reason: null };
+  }
+  if (res.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+    return { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, buf: null, reason: null };
+  }
+  const reason = Object.hasOwn(BOUNDED_KIND_TO_CONFIG_ERR, res.kind)
+    ? BOUNDED_KIND_TO_CONFIG_ERR[res.kind]
+    : 'ERR_CONFIG_READ_FAILED';
+  return { ok: false, status: CONFIG_SNAPSHOT_STATUSES.ERROR, buf: null, reason };
+}
+
+async function readRegularFileBoundedAsync(filePath, maxBytes, fsImpl = fs) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) return readRegularFileBounded(filePath, maxBytes, fsImpl);
+  const res = await readFileBoundedNoFollowAsync(filePath, { maxBytes, fsPromises: fsp });
+  return mapBoundedReadResultToConfig(res);
 }
 
 function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
@@ -427,6 +535,59 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
     allowRawRecovery: hostScope.allowRawRecovery === true,
   });
 
+  return makeFileScopeSnapshot(scopeId, updatedAt, { ...parsed, displayPath });
+}
+
+async function readFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl = fs } = {}) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) return readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
+  const updatedAt = new Date().toISOString();
+  const displayPath = await deriveScopeDisplayPathAsync(hostScope, fsImpl);
+  const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
+  if (!targetPath) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SCOPE_PATH_MISSING', displayPath });
+  if (isUnsafePlatformPath(targetPath)) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_UNSAFE_PATH', displayPath });
+
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedParent = path.dirname(resolvedTarget);
+  const ancestorCheck = await checkAncestorSymlinksAsync(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
+  if (!ancestorCheck.ok) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: ancestorCheck.reason, displayPath });
+  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+  }
+
+  let lstat;
+  try {
+    lstat = await fsp.lstat(resolvedTarget);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, displayPath });
+    }
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
+  }
+  if (lstat.isSymbolicLink()) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SYMLINK_FORBIDDEN', displayPath });
+  if (!lstat.isFile()) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_NOT_REGULAR_FILE', displayPath });
+
+  let realParent;
+  let realTarget;
+  try {
+    realParent = await fsp.realpath(resolvedParent);
+    realTarget = await fsp.realpath(resolvedTarget);
+  } catch (_err) {
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_FAILED', displayPath });
+  }
+  if (path.dirname(realTarget) !== realParent) {
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_ESCAPE', displayPath });
+  }
+  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(realTarget, fsImpl))) {
+    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+  }
+
+  const readRes = await readRegularFileBoundedAsync(realTarget, effectiveMaxBytes, fsImpl);
+  if (!readRes.ok) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: readRes.reason, displayPath });
+  if (readRes.status === CONFIG_SNAPSHOT_STATUSES.MISSING) {
+    return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, displayPath });
+  }
+  const parsed = parseJsonObjectWithRecovery(readRes.buf, { allowRawRecovery: hostScope.allowRawRecovery === true });
   return makeFileScopeSnapshot(scopeId, updatedAt, { ...parsed, displayPath });
 }
 
@@ -716,9 +877,110 @@ function acquireAdvisoryLock(lockPath, { staleLockMs = DEFAULT_STALE_LOCK_MS, fs
   return { ok: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
 }
 
+async function releaseOwnedAdvisoryLockAsync(lockPath, token, ownIdentity, fsImpl) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) {
+    releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl);
+    return;
+  }
+  let verifiedOwned = false;
+  try {
+    const readRes = await readFileBoundedNoFollowAsync(lockPath, { maxBytes: 4096, encoding: 'utf8', fsPromises: fsp });
+    if (readRes.ok && typeof readRes.text === 'string') {
+      const parsed = parseSafeJson(readRes.text);
+      const tokenMatches = Boolean(parsed && typeof parsed === 'object' && parsed.token === token);
+      const identityMatches = !ownIdentity || !readRes.stat || hasSameFileIdentity(ownIdentity, readRes.stat);
+      verifiedOwned = tokenMatches && identityMatches;
+    }
+  } catch (_readErr) {
+    verifiedOwned = false;
+  }
+  if (verifiedOwned) {
+    try {
+      await fsp.unlink(lockPath);
+    } catch (_u) {
+      // Lock file already removed concurrently.
+    }
+  }
+}
+
+async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp || typeof fsp.open !== 'function') {
+    return tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl);
+  }
+  try {
+    const fh = await fsp.open(lockPath, 'wx', 0o600);
+    const token = crypto.randomBytes(16).toString('hex');
+    let ownIdentity = null;
+    let writeFailed = false;
+    try {
+      const meta = Buffer.from(JSON.stringify({ pid: process.pid, token, acquiredAt: Date.now() }) + '\n', 'utf8');
+      await fh.writeFile(meta);
+      if (typeof fh.stat === 'function') {
+        const st = await fh.stat({ bigint: true });
+        const dev = st ? toBigIntStatField(st.dev) : null;
+        const ino = st ? toBigIntStatField(st.ino) : null;
+        if (dev !== null || (ino !== null && ino !== 0n)) {
+          ownIdentity = { dev, ino };
+        }
+      }
+    } catch (_writeErr) {
+      writeFailed = true;
+    } finally {
+      try {
+        await fh.close();
+      } catch (_closeErr) {
+        // Metadata already written or writeFailed already set; do not mask write outcome on close noise.
+      }
+    }
+    if (writeFailed) {
+      await unlinkTempNoFollowSafeAsync(lockPath, fsImpl);
+      return { ok: false, retry: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
+    }
+    let released = false;
+    return {
+      ok: true,
+      token,
+      async release() {
+        if (released) return;
+        released = true;
+        await releaseOwnedAdvisoryLockAsync(lockPath, token, ownIdentity, fsImpl);
+      },
+    };
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      try {
+        const st = await fsp.lstat(lockPath);
+        if (!st.isSymbolicLink() && Date.now() - st.mtimeMs > staleLockMs) {
+          const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+          if (typeof fsp.rename === 'function') {
+            await fsp.rename(lockPath, staleTmp);
+            try {
+              await fsp.unlink(staleTmp);
+            } catch (_rmStaleErr) {
+              // Stale lock temp cleanup is best-effort.
+            }
+          } else {
+            await fsp.unlink(lockPath);
+          }
+          return { ok: false, retry: true, immediate: true, reason: 'ERR_CONFIG_LOCK_BUSY' };
+        }
+      } catch (_stErr) {
+        // Lock disappeared or raced while inspecting staleness.
+      }
+      return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
+    }
+    if (isTransientLockError(err)) {
+      return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
+    }
+    return { ok: false, retry: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
+  }
+}
+
 async function acquireAdvisoryLockAsync(lockPath, { staleLockMs = DEFAULT_STALE_LOCK_MS, fsImpl = fs } = {}) {
   for (let attempt = 0; attempt <= ADVISORY_LOCK_RETRY_DELAYS_MS.length; attempt += 1) {
-    const res = tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl);
+    const res = await tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl);
     if (res.ok) return res;
     if (!res.retry) return { ok: false, reason: res.reason };
     if (res.immediate) continue;
@@ -788,8 +1050,7 @@ function writePrivateBackup(
     return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
   }
 
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupFileName = `${baseName}.${stamp}.${crypto.randomBytes(4).toString('hex')}.bak`;
+  const backupFileName = makeBackupFileName(baseName);
   const backupFullPath = path.join(realBackupDir, backupFileName);
   let fd = null;
   try {
@@ -797,41 +1058,58 @@ function writePrivateBackup(
     fsImpl.writeSync(fd, existingRead.buf, 0, existingRead.buf.length, 0);
     try {
       fsImpl.fsyncSync(fd);
-    } catch (_fsyncErr) {}
+    } catch (_fsyncErr) {
+      // Best-effort backup fsync.
+    }
   } catch (_wErr) {
     return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
   } finally {
     if (fd !== null) {
       try {
         fsImpl.closeSync(fd);
-      } catch (_c) {}
+      } catch (_c) {
+        // Ignore close errors after backup write completes or fails.
+      }
     }
   }
 
   // Rotate older backups beyond maxBackups
-  const keepCount = Number.isInteger(maxBackups) && maxBackups > 0 ? Math.min(maxBackups, 100) : DEFAULT_MAX_BACKUPS;
   try {
-    const prefix = `${baseName}.`;
-    const allBaks = fsImpl
-      .readdirSync(realBackupDir)
-      .filter((n) => n.startsWith(prefix) && n.endsWith('.bak'))
-      .sort((a, b) => (a < b ? -1 : Number(a > b)))
-      .reverse();
-    for (let i = keepCount; i < allBaks.length; i += 1) {
-      const stalePath = path.join(realBackupDir, allBaks[i]);
+    const staleBaks = selectStaleBackupFiles(fsImpl.readdirSync(realBackupDir), baseName, maxBackups);
+    for (let i = 0; i < staleBaks.length; i += 1) {
+      const stalePath = path.join(realBackupDir, staleBaks[i]);
       try {
         const st = fsImpl.lstatSync(stalePath);
         if (!st.isSymbolicLink() && st.isFile()) {
           fsImpl.unlinkSync(stalePath);
         }
-      } catch (_delErr) {}
+      } catch (_delErr) {
+        // Best-effort stale backup rotation.
+      }
     }
-  } catch (_rotErr) {}
+  } catch (_rotErr) {
+    // Backup creation succeeded; rotation error is non-fatal.
+  }
 
   return { ok: true, backupFileName };
 }
 
-function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl = fs } = {}) {
+function makeBackupFileName(baseName) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `${baseName}.${stamp}.${crypto.randomBytes(4).toString('hex')}.bak`;
+}
+
+function selectStaleBackupFiles(entries, baseName, maxBackups) {
+  const keepCount = Number.isInteger(maxBackups) && maxBackups > 0 ? Math.min(maxBackups, 100) : DEFAULT_MAX_BACKUPS;
+  const prefix = `${baseName}.`;
+  const allBaks = entries
+    .filter((n) => n.startsWith(prefix) && n.endsWith('.bak'))
+    .sort((a, b) => (a < b ? -1 : Number(a > b)))
+    .reverse();
+  return allBaks.slice(keepCount);
+}
+
+function validateConfigScopeWriteInput(hostScope, effectiveMaxBytes, rawJson) {
   const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
   if (!targetPath) return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_PATH_MISSING') };
   if (isUnsafePlatformPath(targetPath)) return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_UNSAFE_PATH') };
@@ -842,7 +1120,6 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
   if (Buffer.byteLength(rawJson, 'utf8') > effectiveMaxBytes) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_FILE_TOO_LARGE') };
   }
-
   let parsed;
   try {
     parsed = parseSafeJson(rawJson);
@@ -854,15 +1131,167 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_MUST_BE_OBJECT') };
   }
-
   const formattedBuf = Buffer.from(JSON.stringify(parsed, null, 2) + '\n', 'utf8');
   if (formattedBuf.length > effectiveMaxBytes) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_FILE_TOO_LARGE') };
   }
-
   const resolvedTarget = path.resolve(targetPath);
-  const resolvedParent = path.dirname(resolvedTarget);
-  const baseName = path.basename(resolvedTarget);
+  return {
+    ok: true,
+    parsed,
+    formattedBuf,
+    resolvedTarget,
+    resolvedParent: path.dirname(resolvedTarget),
+    baseName: path.basename(resolvedTarget),
+  };
+}
+
+function buildPreparedConfigScopePlan(parsed, formattedBuf, baseName, realParent) {
+  return {
+    ok: true,
+    parsed,
+    formattedBuf,
+    baseName,
+    finalTarget: path.join(realParent, baseName),
+    lockPath: path.join(realParent, `.${baseName}.addon-host.lock`),
+    tmpPath: path.join(realParent, `.${baseName}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`),
+  };
+}
+
+async function writePrivateBackupAsync(
+  targetPath,
+  baseName,
+  backupDir,
+  maxBackups,
+  effectiveMaxBytes,
+  fsImpl = fs,
+  ancestorSymlinkDepth = DEFAULT_ANCESTOR_SYMLINK_DEPTH
+) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) {
+    return writePrivateBackup(targetPath, baseName, backupDir, maxBackups, effectiveMaxBytes, fsImpl, ancestorSymlinkDepth);
+  }
+  if (!backupDir || typeof backupDir !== 'string') return { ok: true, backupFileName: null };
+  const existingRead = await readRegularFileBoundedAsync(targetPath, effectiveMaxBytes, fsImpl);
+  if (!existingRead.ok) return { ok: false, reason: existingRead.reason, backupFileName: null };
+  if (existingRead.status === CONFIG_SNAPSHOT_STATUSES.MISSING || !existingRead.buf) {
+    return { ok: true, backupFileName: null };
+  }
+  const resolvedBackupDir = path.resolve(backupDir);
+  const ancestorCheck = await checkAncestorSymlinksAsync(resolvedBackupDir, ancestorSymlinkDepth, fsImpl);
+  if (!ancestorCheck.ok) {
+    return {
+      ok: false,
+      reason: ancestorCheck.reason === 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' ? 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN' : ancestorCheck.reason,
+      backupFileName: null,
+    };
+  }
+  try {
+    const bStat = await fsp.lstat(resolvedBackupDir);
+    if (bStat.isSymbolicLink()) return { ok: false, reason: 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN', backupFileName: null };
+    if (!bStat.isDirectory()) return { ok: false, reason: 'ERR_CONFIG_BACKUP_NOT_DIRECTORY', backupFileName: null };
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      try {
+        await fsp.mkdir(resolvedBackupDir, { recursive: true, mode: 0o700 });
+      } catch (_mkErr) {
+        return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
+      }
+    } else {
+      return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
+    }
+  }
+  let realBackupDir;
+  try {
+    realBackupDir = await fsp.realpath(resolvedBackupDir);
+  } catch (_rpErr) {
+    return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
+  }
+  const backupFileName = makeBackupFileName(baseName);
+  const backupFullPath = path.join(realBackupDir, backupFileName);
+  let fh = null;
+  try {
+    fh = await fsp.open(backupFullPath, 'wx', 0o600);
+    await fh.writeFile(existingRead.buf);
+    if (typeof fh.sync === 'function') {
+      try {
+        await fh.sync();
+      } catch (_fsyncErr) {
+        // Best-effort backup fsync.
+      }
+    }
+  } catch (_wErr) {
+    return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
+  } finally {
+    if (fh !== null) {
+      try {
+        await fh.close();
+      } catch (_c) {
+        // Ignore close errors after backup write completes or fails.
+      }
+    }
+  }
+  try {
+    const staleBaks = selectStaleBackupFiles(await fsp.readdir(realBackupDir), baseName, maxBackups);
+    for (let i = 0; i < staleBaks.length; i += 1) {
+      const stalePath = path.join(realBackupDir, staleBaks[i]);
+      try {
+        const st = await fsp.lstat(stalePath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          await fsp.unlink(stalePath);
+        }
+      } catch (_delErr) {
+        // Best-effort stale backup rotation.
+      }
+    }
+  } catch (_rotErr) {
+    // Backup creation succeeded; rotation error is non-fatal.
+  }
+  return { ok: true, backupFileName };
+}
+
+async function prepareConfigScopeWriteAsync(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl = fs } = {}) {
+  const fsp = resolveAsyncFsPromises(fsImpl);
+  if (!fsp) return prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
+  const checked = validateConfigScopeWriteInput(hostScope, effectiveMaxBytes, rawJson);
+  if (!checked.ok) return checked;
+  const { parsed, formattedBuf, resolvedTarget, resolvedParent, baseName } = checked;
+  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
+    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+  }
+  const preAncestor = await checkAncestorSymlinksAsync(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
+  if (!preAncestor.ok) return { ok: false, result: makeWriteFailureResult(preAncestor.reason) };
+  try {
+    await fsp.mkdir(resolvedParent, { recursive: true, mode: 0o700 });
+    if (typeof fsp.chmod === 'function') {
+      try {
+        await fsp.chmod(resolvedParent, 0o700);
+      } catch (_dirChmodErr) {
+        // Best-effort POSIX permission hardening.
+      }
+    }
+  } catch (_mkErr) {
+    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED') };
+  }
+  const postAncestor = await checkAncestorSymlinksAsync(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
+  if (!postAncestor.ok) return { ok: false, result: makeWriteFailureResult(postAncestor.reason) };
+  let realParent;
+  try {
+    realParent = await fsp.realpath(resolvedParent);
+  } catch (_rpErr) {
+    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_REALPATH_FAILED') };
+  }
+  const plan = buildPreparedConfigScopePlan(parsed, formattedBuf, baseName, realParent);
+  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(plan.finalTarget, fsImpl))) {
+    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+  }
+  return plan;
+}
+
+function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl = fs } = {}) {
+  const checked = validateConfigScopeWriteInput(hostScope, effectiveMaxBytes, rawJson);
+  if (!checked.ok) return checked;
+  const { parsed, formattedBuf, resolvedTarget, resolvedParent, baseName } = checked;
   if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget))) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
   }
@@ -875,7 +1304,9 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
     if (typeof fsImpl.chmodSync === 'function') {
       try {
         fsImpl.chmodSync(resolvedParent, 0o700);
-      } catch (_dirChmodErr) {}
+      } catch (_dirChmodErr) {
+        // Best-effort POSIX permission hardening.
+      }
     }
   } catch (_mkErr) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED') };
@@ -891,20 +1322,11 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_REALPATH_FAILED') };
   }
 
-  const finalTarget = path.join(realParent, baseName);
-  if (reservedKeys && reservedKeys.has(normalizePathKey(finalTarget))) {
+  const plan = buildPreparedConfigScopePlan(parsed, formattedBuf, baseName, realParent);
+  if (reservedKeys && reservedKeys.has(normalizePathKey(plan.finalTarget))) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
   }
-
-  return {
-    ok: true,
-    parsed,
-    formattedBuf,
-    baseName,
-    finalTarget,
-    lockPath: path.join(realParent, `.${baseName}.addon-host.lock`),
-    tmpPath: path.join(realParent, `.${baseName}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`),
-  };
+  return plan;
 }
 
 function stageConfigWriteInsideLock(scopeId, hostScope, effectiveMaxBytes, prep, opts, { reservedKeys, fsImpl }) {
@@ -1009,10 +1431,31 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
   }
 }
 
+async function buildConfigWriteSuccessAsync(scopeId, hostScope, prep, backupFileName, fsImpl = fs) {
+  const updatedAt = new Date().toISOString();
+  const newSha = sha256Hex(prep.formattedBuf);
+  const displayPath = await deriveScopeDisplayPathAsync(hostScope, fsImpl);
+  return {
+    ok: true,
+    reason: null,
+    backupFileName,
+    currentSha256: newSha,
+    snapshot: makeFileScopeSnapshot(scopeId, updatedAt, {
+      ok: true,
+      status: CONFIG_SNAPSHOT_STATUSES.OK,
+      data: prep.parsed,
+      sha256: newSha,
+      displayPath,
+    }),
+  };
+}
+
 async function writeTempConfigBufferAsync(tmpPath, formattedBuf, fsImpl) {
   const fsp = resolveAsyncFsPromises(fsImpl);
   if (fsp && typeof fsp.open === 'function') {
     let fh = null;
+    let primaryErr = null;
+    let closeErr = null;
     try {
       fh = await fsp.open(tmpPath, 'wx', 0o600);
       await fh.writeFile(formattedBuf);
@@ -1023,14 +1466,24 @@ async function writeTempConfigBufferAsync(tmpPath, formattedBuf, fsImpl) {
           // Some virtual filesystems do not support fsync on regular files.
         }
       }
+    } catch (err) {
+      primaryErr = err;
+      throw err;
     } finally {
       if (fh !== null) {
-        await fh.close();
+        try {
+          await fh.close();
+        } catch (err) {
+          closeErr = err;
+        }
       }
     }
+    if (!primaryErr && closeErr) throw closeErr;
     return;
   }
   let tmpFd = null;
+  let primaryErr = null;
+  let closeErr = null;
   try {
     tmpFd = fsImpl.openSync(tmpPath, 'wx', 0o600);
     fsImpl.writeSync(tmpFd, formattedBuf, 0, formattedBuf.length, 0);
@@ -1041,15 +1494,23 @@ async function writeTempConfigBufferAsync(tmpPath, formattedBuf, fsImpl) {
         // Some virtual filesystems do not support fsync on regular files.
       }
     }
+  } catch (err) {
+    primaryErr = err;
+    throw err;
   } finally {
     if (tmpFd !== null) {
-      fsImpl.closeSync(tmpFd);
+      try {
+        fsImpl.closeSync(tmpFd);
+      } catch (err) {
+        closeErr = err;
+      }
     }
   }
+  if (!primaryErr && closeErr) throw closeErr;
 }
 
 async function stageConfigWriteInsideLockAsync(scopeId, hostScope, effectiveMaxBytes, prep, opts, { reservedKeys, fsImpl }) {
-  const currentSnap = readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
+  const currentSnap = await readFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
   if (currentSnap.status === CONFIG_SNAPSHOT_STATUSES.ERROR) {
     return { ok: false, currentSnap, result: makeWriteFailureResult(currentSnap.reason || 'ERR_CONFIG_READ_FAILED', currentSnap) };
   }
@@ -1065,7 +1526,7 @@ async function stageConfigWriteInsideLockAsync(scopeId, hostScope, effectiveMaxB
     }
   }
 
-  const backupRes = writePrivateBackup(
+  const backupRes = await writePrivateBackupAsync(
     prep.finalTarget,
     prep.baseName,
     hostScope.backupDir || null,
@@ -1094,7 +1555,7 @@ async function stageConfigWriteInsideLockAsync(scopeId, hostScope, effectiveMaxB
  * @returns {Promise<Record<string, unknown>>}
  */
 async function writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, rawJson, opts = {}, { reservedKeys, fsImpl = fs } = {}) {
-  const prep = prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
+  const prep = await prepareConfigScopeWriteAsync(hostScope, effectiveMaxBytes, rawJson, { reservedKeys, fsImpl });
   if (!prep.ok) return prep.result;
   const lock = await acquireAdvisoryLockAsync(prep.lockPath, { staleLockMs: hostScope.staleLockMs, fsImpl });
   if (!lock.ok) return makeWriteFailureResult(lock.reason);
@@ -1108,12 +1569,12 @@ async function writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes
       fsImpl,
       retryDelaysMs: WRITE_RENAME_RETRY_DELAYS_MS,
     });
-    return buildConfigWriteSuccess(scopeId, hostScope, prep, staged.backupFileName);
+    return await buildConfigWriteSuccessAsync(scopeId, hostScope, prep, staged.backupFileName, fsImpl);
   } catch (_writeErr) {
     return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
   } finally {
     await unlinkTempNoFollowSafeAsync(prep.tmpPath, fsImpl);
-    lock.release();
+    await lock.release();
   }
 }
 
@@ -1520,13 +1981,87 @@ function createConfigBridge({
     return { ok: true, scopeId, backups, reason: null };
   }
 
+  async function resolveBackupDirContextAsync(hostScope) {
+    const fsp = resolveAsyncFsPromises(fsImpl);
+    if (!fsp) return resolveBackupDirContext(hostScope);
+    const backupDir = hostScope && typeof hostScope.backupDir === 'string' ? hostScope.backupDir.trim() : '';
+    const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
+    if (!backupDir || !targetPath) return { ok: false, reason: 'ERR_CONFIG_BACKUPS_UNSUPPORTED' };
+    const baseName = path.basename(path.resolve(targetPath));
+    const resolvedBackupDir = path.resolve(backupDir);
+    const ancestorCheck = await checkAncestorSymlinksAsync(resolvedBackupDir, hostScope.ancestorSymlinkDepth, fsImpl);
+    if (!ancestorCheck.ok) {
+      return {
+        ok: false,
+        reason: ancestorCheck.reason === 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' ? 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN' : ancestorCheck.reason,
+      };
+    }
+    let st;
+    try {
+      st = await fsp.lstat(resolvedBackupDir);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return { ok: true, exists: false, realBackupDir: null, baseName };
+      return { ok: false, reason: 'ERR_CONFIG_BACKUP_STAT_FAILED' };
+    }
+    if (st.isSymbolicLink()) return { ok: false, reason: 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN' };
+    if (!st.isDirectory()) return { ok: false, reason: 'ERR_CONFIG_BACKUP_NOT_DIRECTORY' };
+    let realBackupDir;
+    try {
+      realBackupDir = await fsp.realpath(resolvedBackupDir);
+    } catch (_rpErr) {
+      return { ok: false, reason: 'ERR_CONFIG_REALPATH_FAILED' };
+    }
+    return { ok: true, exists: true, realBackupDir, baseName };
+  }
+
+  async function listBackupsForPluginAsync(pluginId, binding, scopeId) {
+    const fsp = resolveAsyncFsPromises(fsImpl);
+    if (!fsp) return listBackupsForPlugin(pluginId, binding, scopeId);
+    const resolved = resolveRwFileScope(binding, scopeId);
+    if (!resolved.ok) {
+      return { ok: false, scopeId: typeof scopeId === 'string' ? scopeId : '', backups: [], reason: resolved.reason, diagnostic: normalizeHostDiagnostic(resolved.reason) };
+    }
+    const dirCtx = await resolveBackupDirContextAsync(resolved.hostScope);
+    if (!dirCtx.ok) {
+      return { ok: false, scopeId, backups: [], reason: dirCtx.reason, diagnostic: normalizeHostDiagnostic(dirCtx.reason) };
+    }
+    if (!dirCtx.exists || !dirCtx.realBackupDir) return { ok: true, scopeId, backups: [], reason: null };
+    let names;
+    try {
+      names = (await fsp.readdir(dirCtx.realBackupDir))
+        .filter((n) => SAFE_BACKUP_FILENAME_RE.test(n) && n.startsWith(`${dirCtx.baseName}.`))
+        .sort((a, b) => (a < b ? -1 : Number(a > b)))
+        .reverse();
+    } catch (_err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BACKUP_LIST_ERR', `${pluginId}@${scopeId}: ERR_CONFIG_BACKUP_LIST_FAILED`);
+      return { ok: false, scopeId, backups: [], reason: 'ERR_CONFIG_BACKUP_LIST_FAILED', diagnostic: normalizeHostDiagnostic('ERR_CONFIG_BACKUP_LIST_FAILED') };
+    }
+    const backups = [];
+    for (let i = 0; i < names.length && backups.length < 100; i += 1) {
+      const name = names[i];
+      const full = path.join(dirCtx.realBackupDir, name);
+      try {
+        const st = await fsp.lstat(full);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        backups.push({
+          fileName: name,
+          sizeBytes: st.size,
+          modifiedAt: st.mtime ? st.mtime.toISOString() : new Date(st.mtimeMs || 0).toISOString(),
+        });
+      } catch (_stErr) {
+        // Skip unreadable or concurrently rotated backup entry.
+      }
+    }
+    return { ok: true, scopeId, backups, reason: null };
+  }
+
   async function restoreBackupForPlugin(pluginId, binding, scopeId, opts = {}) {
     const resolved = resolveRwFileScope(binding, scopeId);
     if (!resolved.ok) {
       return makeWriteFailureResult(resolved.reason);
     }
     const { pluginScope, hostScope } = resolved;
-    const dirCtx = resolveBackupDirContext(hostScope);
+    const dirCtx = await resolveBackupDirContextAsync(hostScope);
     if (!dirCtx.ok) {
       return makeWriteFailureResult(dirCtx.reason);
     }
@@ -1539,7 +2074,7 @@ function createConfigBridge({
         ? opts.backupFileName.trim()
         : null;
     if (!backupFileName) {
-      const listed = listBackupsForPlugin(pluginId, binding, scopeId);
+      const listed = await listBackupsForPluginAsync(pluginId, binding, scopeId);
       if (!listed.ok) {
         return makeWriteFailureResult(listed.reason || 'ERR_CONFIG_BACKUP_LIST_FAILED');
       }
@@ -1553,13 +2088,14 @@ function createConfigBridge({
       return makeWriteFailureResult('ERR_CONFIG_INVALID_BACKUP_NAME');
     }
 
+    const fsp = resolveAsyncFsPromises(fsImpl);
     const candidate = path.join(dirCtx.realBackupDir, backupFileName);
     let realBackupFile;
     try {
-      const st = fsImpl.lstatSync(candidate);
+      const st = fsp ? await fsp.lstat(candidate) : fsImpl.lstatSync(candidate);
       if (st.isSymbolicLink()) return makeWriteFailureResult('ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN');
       if (!st.isFile()) return makeWriteFailureResult('ERR_CONFIG_BACKUP_NOT_FOUND');
-      realBackupFile = fsImpl.realpathSync(candidate);
+      realBackupFile = fsp ? await fsp.realpath(candidate) : fsImpl.realpathSync(candidate);
     } catch (err) {
       if (err && err.code === 'ENOENT') return makeWriteFailureResult('ERR_CONFIG_BACKUP_NOT_FOUND');
       return makeWriteFailureResult('ERR_CONFIG_BACKUP_READ_FAILED');
@@ -1569,7 +2105,7 @@ function createConfigBridge({
     }
 
     const effectiveMaxBytes = clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes);
-    const readRes = readRegularFileBounded(realBackupFile, effectiveMaxBytes, fsImpl);
+    const readRes = await readRegularFileBoundedAsync(realBackupFile, effectiveMaxBytes, fsImpl);
     if (!readRes.ok || readRes.status !== CONFIG_SNAPSHOT_STATUSES.OK || !readRes.buf) {
       return makeWriteFailureResult(readRes.reason || 'ERR_CONFIG_BACKUP_READ_FAILED');
     }

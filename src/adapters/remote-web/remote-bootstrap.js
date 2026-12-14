@@ -724,8 +724,12 @@ function writeUiPref(win, key, val) {
     const ls = win && win.localStorage;
     if (ls && typeof ls.setItem === 'function') {
       ls.setItem(key, _String(val));
+      return true;
     }
-  } catch (_err) {}
+    return false;
+  } catch (_err) {
+    return false;
+  }
 }
 
 function readElementRectSafe(el) {
@@ -3493,7 +3497,11 @@ function bootRemoteWebHost({
             if (snap) {
               try {
                 activeKernel.pushPluginSettings(pid, snap, hostToken);
-              } catch (_pushErr) {}
+              } catch (pushErr) {
+                if (typeof bridge.recordError === 'function') {
+                  bridge.recordError(pid, pushErr, 'settings.sync');
+                }
+              }
             }
             return nextPid();
           },

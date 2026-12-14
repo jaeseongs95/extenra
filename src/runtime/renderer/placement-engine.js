@@ -12,7 +12,7 @@
  * - Live `resize` + `scroll` repositioning with deterministic disposer cleanup.
  */
 
-const { PLACEMENT_ZONES, PLACEMENT_SIDES } = require('../../core/domain-enums');
+const { PLACEMENT_ZONES, PLACEMENT_SIDES, PLACEMENT_ALIGNS } = require('../../core/domain-enums');
 const {
   _Set,
   _SetAdd,
@@ -55,9 +55,9 @@ const VALID_PLACEMENT_SIDES = (() => {
 })();
 const VALID_ALIGNS = (() => {
   const s = new _Set();
-  _SetAdd(s, 'start');
-  _SetAdd(s, 'center');
-  _SetAdd(s, 'end');
+  _SetAdd(s, PLACEMENT_ALIGNS.START);
+  _SetAdd(s, PLACEMENT_ALIGNS.CENTER);
+  _SetAdd(s, PLACEMENT_ALIGNS.END);
   return s;
 })();
 
@@ -77,7 +77,7 @@ function parsePrefer(rawPrefer) {
   const sideRaw = parts[0];
   const alignRaw = parts[1];
   const side = _SetHas(VALID_PLACEMENT_SIDES, sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
-  const align = _SetHas(VALID_ALIGNS, alignRaw) ? alignRaw : 'start';
+  const align = _SetHas(VALID_ALIGNS, alignRaw) ? alignRaw : PLACEMENT_ALIGNS.START;
   return { side, align };
 }
 
@@ -115,18 +115,18 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
 
   if (resolvedSide === PLACEMENT_SIDES.BOTTOM || resolvedSide === PLACEMENT_SIDES.TOP) {
     rawTop = resolvedSide === PLACEMENT_SIDES.BOTTOM ? anchorRect.bottom + offset : anchorRect.top - offset - boxHeight;
-    if (align === 'end') {
+    if (align === PLACEMENT_ALIGNS.END) {
       rawLeft = anchorRect.right - boxWidth;
-    } else if (align === 'center') {
+    } else if (align === PLACEMENT_ALIGNS.CENTER) {
       rawLeft = anchorRect.left + (anchorRect.width - boxWidth) / 2;
     } else {
       rawLeft = anchorRect.left;
     }
   } else {
     rawLeft = resolvedSide === PLACEMENT_SIDES.RIGHT ? anchorRect.right + offset : anchorRect.left - offset - boxWidth;
-    if (align === 'end') {
+    if (align === PLACEMENT_ALIGNS.END) {
       rawTop = anchorRect.bottom - boxHeight;
-    } else if (align === 'center') {
+    } else if (align === PLACEMENT_ALIGNS.CENTER) {
       rawTop = anchorRect.top + (anchorRect.height - boxHeight) / 2;
     } else {
       rawTop = anchorRect.top;

@@ -122,7 +122,7 @@ function normalizeReconcileState(raw) {
 function evaluateReconcileEligibility({
   diag,
   state,
-  platform = process.platform,
+  platform = typeof process === 'object' && process ? process.platform : '',
   forceMacAutoRepatch = false,
   maxFailuresPerSha = DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES,
 } = {}) {

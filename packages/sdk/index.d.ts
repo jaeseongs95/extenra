@@ -240,7 +240,7 @@ export interface SettingsPageSpec {
   onClose?: () => void;
 }
 
-export type SecretsPersistenceMode = 'os-encrypted' | 'remote-bridge' | 'session-memory' | 'none';
+export type SecretsPersistenceMode = 'os-encrypted' | 'remote-bridge' | 'session-memory' | 'none' | 'unavailable';
 
 export interface NetSecretHeaderSpec {
   secretKey: string;

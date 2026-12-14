@@ -22,6 +22,8 @@ const _ReflectApply = Reflect.apply;
 const _ReflectConstruct = Reflect.construct;
 
 const _Error = Error;
+const _bootConsole = typeof console === 'object' && console ? console : null;
+const _bootConsoleWarn = _bootConsole && typeof _bootConsole.warn === 'function' ? _bootConsole.warn : null;
 
 const _ArrayIsArray = Array.isArray;
 const _ArrayJoin = _uncurry(Array.prototype.join);
@@ -444,7 +446,7 @@ function regexTestSafe(re, str) {
  * }}
  */
 function captureSafeTimers(win) {
-  const isCustomWin = Boolean(win && win !== _rootGlobal);
+  const isCustomWin = _Boolean(win && win !== _rootGlobal);
   const rawSetT = isCustomWin && typeof win.setTimeout === 'function' ? win.setTimeout : null;
   const rawClearT = isCustomWin && typeof win.clearTimeout === 'function' ? win.clearTimeout : null;
   const rawSetI = isCustomWin && typeof win.setInterval === 'function' ? win.setInterval : null;
@@ -474,6 +476,30 @@ function createSafeAbortController() {
       _AbortControllerAbort(ctrl);
     },
   });
+}
+
+/**
+ * Reports an operational warning using boot-captured console.warn without trusting
+ * tampered globals or throwing back into caller control flow.
+ *
+ * @param {string} tag
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function reportSafeWarn(tag, err) {
+  if (!_bootConsoleWarn) return false;
+  let detail = '';
+  try {
+    detail = err && typeof err.message === 'string' ? err.message : _String(err);
+  } catch (_fmtErr) {
+    detail = 'ERR_UNSERIALIZABLE_ERROR';
+  }
+  try {
+    _ReflectApply(_bootConsoleWarn, _bootConsole, [`[addon-host] ${tag}: ${detail}`]);
+    return true;
+  } catch (_warnErr) {
+    return false;
+  }
 }
 
 const out = _ObjectCreate(null);
@@ -559,5 +585,6 @@ out.freezeNullDict = freezeNullDict;
 out.regexTestSafe = regexTestSafe;
 out.captureSafeTimers = captureSafeTimers;
 out.createSafeAbortController = createSafeAbortController;
+out.reportSafeWarn = reportSafeWarn;
 
 module.exports = _ObjectFreeze(out);

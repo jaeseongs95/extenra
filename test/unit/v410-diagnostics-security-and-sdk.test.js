@@ -1282,7 +1282,8 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     `const s4 = "${'a'.repeat(40)}b".replace(/${evilRegexV2}/v, "");`,
   ].join('\n');
   const redosRes = scanUnsafeSinksAst(redosCode);
-  assert.equal(typeof redosRes.ok, 'boolean');
+  assert.equal(redosRes.ok, true);
+  assert.deepEqual(redosRes.violations, []);
 
   // 8. Standalone bundled Acorn 8.19 parser validates strict ECMAScript arrow params, yield/await scoping, and rest constraints
   const bundledAcorn = require('../../packages/sdk/dist/acorn.cjs');

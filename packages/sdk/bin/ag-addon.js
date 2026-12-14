@@ -19,11 +19,18 @@ function loadSinkAnalyzer() {
 
 function loadSdkDomainEnums() {
   const monoPath = path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'domain-enums.js');
+  let st = null;
   try {
-    const st = fs.lstatSync(monoPath);
-    if (st && !st.isSymbolicLink() && st.isFile()) return require(monoPath);
-  } catch (_err) {
-    // Fall back to standalone packaged SDK dist module.
+    st = fs.lstatSync(monoPath);
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
+  }
+  if (st && !st.isSymbolicLink() && st.isFile()) {
+    try {
+      return require(monoPath);
+    } catch (loadErr) {
+      if (!loadErr || loadErr.code !== 'MODULE_NOT_FOUND') throw loadErr;
+    }
   }
   return require(path.resolve(__dirname, '..', 'dist', 'domain-enums.cjs'));
 }
@@ -212,6 +219,7 @@ function writeFileAtomicNoFollow(targetPath, data) {
   let fdClosed = false;
   let committed = false;
   let primaryErr = null;
+  let secondaryErr = null;
   try {
     fs.writeFileSync(fd, data);
     fs.closeSync(fd);
@@ -227,13 +235,15 @@ function writeFileAtomicNoFollow(targetPath, data) {
       try {
         fs.closeSync(fd);
       } catch (closeErr) {
-        if (!primaryErr) primaryErr = closeErr;
+        secondaryErr = closeErr;
       }
     }
     if (!committed) {
-      cleanupTmpFileBestEffort(tmpPath);
+      const cleanupErr = cleanupTmpFileBestEffort(tmpPath);
+      if (cleanupErr && !secondaryErr) secondaryErr = cleanupErr;
     }
   }
+  if (!primaryErr && secondaryErr) throw secondaryErr;
 }
 
 /**
@@ -422,10 +432,15 @@ function tryLoadAcorn() {
     path.resolve(__dirname, '..', '..', '..', 'node_modules', 'acorn'),
   ];
   for (const candidate of candidates) {
+    if (path.isAbsolute(candidate)) {
+      const st = lstatOrNull(candidate);
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    }
     try {
       return require(candidate);
-    } catch (_err) {
-      // fall through
+    } catch (loadErr) {
+      if (loadErr && loadErr.code === 'MODULE_NOT_FOUND') continue;
+      throw loadErr;
     }
   }
   return null;

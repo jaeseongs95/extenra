@@ -1407,7 +1407,8 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     // Remaining IPC handlers: PORTAL_CLAIM, SAVE_SETTINGS, CONFIG_READ/WRITE, NET_FETCH, SECRETS_*, VERIFY_FRAME/CLAIM_NONCE errors
     assert.equal((await ipcHandle.get(IPC_CHANNELS.PORTAL_CLAIM)(ev, null)).reason, 'ERR_INVALID_PAYLOAD');
     assert.equal((await ipcHandle.get(IPC_CHANNELS.PORTAL_CLAIM)(ev, { docGenId: 999999 })).ok, false);
-    assert.equal(typeof (await ipcHandle.get(IPC_CHANNELS.PORTAL_CLAIM)(ev, { docGenId, claimId: 'c1', active: true })).ok, 'boolean');
+    const portalClaimRes = await ipcHandle.get(IPC_CHANNELS.PORTAL_CLAIM)(ev, { docGenId, claimId: 'c1', active: true });
+    assert.equal(portalClaimRes.ok, true);
 
     assert.equal((await ipcHandle.get(IPC_CHANNELS.SAVE_SETTINGS)(ev, null)).reason, 'ERR_INVALID_PAYLOAD');
     assert.equal((await ipcHandle.get(IPC_CHANNELS.SAVE_SETTINGS)(ev, { docGenId: 999999 })).ok, false);

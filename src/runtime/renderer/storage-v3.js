@@ -13,6 +13,7 @@
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
+const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
 
@@ -159,10 +160,10 @@ function populateMapFromObject(map, parsed) {
  * Creates and returns a configured storage v3 instance.
  *
  * @param {Record<string, unknown>} win
- * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null }} [options]
+ * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null, onError?: ((pluginId: string, detail: string) => void) | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null } = {}) {
+function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null, onError = null } = {}) {
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey, hydratedFromHost }
 
   function activeHostBridge() {
@@ -184,7 +185,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
         return win.localStorage;
       }
-    } catch (_e) {}
+    } catch (_e) {
+      return null;
+    }
     return null;
   }
 
@@ -195,11 +198,13 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         try {
           const mode = hb.getStoragePersistenceMode();
           if (typeof mode === 'string' && mode) return mode;
-        } catch (_e) {}
+        } catch (err) {
+          if (typeof onError === 'function') onError('storage', `persistence_mode_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
-      return 'host-file';
+      return STORAGE_PERSISTENCE_MODES.HOST_FILE;
     }
-    return resolveBackingStore() ? 'local-storage' : 'memory';
+    return resolveBackingStore() ? STORAGE_PERSISTENCE_MODES.LOCAL_STORAGE : STORAGE_PERSISTENCE_MODES.MEMORY;
   }
 
   function getBucket(pluginId, customNamespace) {
@@ -214,7 +219,11 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         try {
           const raw = store.getItem(storageKey);
           if (raw) populateMapFromObject(map, _JSONParse(raw));
-        } catch (_e) {}
+        } catch (err) {
+          if (typeof onError === 'function') {
+            onError(pluginId, `storage_hydrate_parse_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
+        }
       }
     }
     bucket = {
@@ -240,12 +249,18 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     return false;
   }
 
-  function persistRawJsonLocal(bucket, rawJson) {
+  function persistRawJsonLocal(pluginId, bucket, rawJson) {
     const store = resolveBackingStore();
-    if (!store) return;
+    if (!store) return false;
     try {
       store.setItem(bucket.storageKey, rawJson);
-    } catch (_e) {}
+      return true;
+    } catch (err) {
+      if (typeof onError === 'function') {
+        onError(pluginId, `storage_local_write_failed: ${err && err.message ? err.message : _String(err)}`);
+      }
+      return false;
+    }
   }
 
   function persistRawJsonDurable(pluginId, bucket, rawJson, returnValue) {
@@ -258,7 +273,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return returnValue;
       });
     }
-    persistRawJsonLocal(bucket, rawJson);
+    persistRawJsonLocal(pluginId, bucket, rawJson);
     return makeResolvedPromise(returnValue);
   }
 
@@ -301,7 +316,11 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     for (let i = 0; i < cbs.length; i += 1) {
       try {
         cbs[i](change);
-      } catch (_e) {}
+      } catch (err) {
+        if (typeof onError === 'function') {
+          onError(bucket.storageKey, `storage_listener_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
+      }
     }
   }
 

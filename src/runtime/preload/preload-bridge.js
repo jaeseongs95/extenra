@@ -420,7 +420,11 @@ try {
               pluginId: String(pluginId || ''),
               detail: String(detail || ''),
             });
-          } catch (_e) {}
+          } catch (reportErr) {
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+              console.warn('[extenra-preload] reportError IPC failed:', reportErr && reportErr.message ? reportErr.message : String(reportErr));
+            }
+          }
         },
         ping() {
           return ipcRenderer.invoke(IPC_PING, { docGenId });
@@ -428,6 +432,9 @@ try {
       });
     },
   });
-} catch (_exposeErr) {
-  // Fail-open: never crash host renderer preload if isolated world exposure fails.
+} catch (exposeErr) {
+  // Fail-open: never crash host renderer preload if isolated world exposure fails, but emit warning diagnostics.
+  if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn('[extenra-preload] isolated world bridge exposure failed:', exposeErr && exposeErr.message ? exposeErr.message : String(exposeErr));
+  }
 }

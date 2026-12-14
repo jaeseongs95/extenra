@@ -21,6 +21,7 @@ const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
@@ -297,37 +298,7 @@ function normalizeTrustedSourcesPolicy(raw) {
   };
 }
 
-/**
- * Loads trusted sources policy.
- *
- * @param {string} policyPath
- * @returns {Record<string, unknown>}
- */
-function loadTrustedSourcesPolicy(policyPath) {
-  if (!policyPath || typeof policyPath !== 'string') {
-    return {
-      ok: true,
-      missing: true,
-      path: null,
-      reason: null,
-      error: null,
-      policy: createDefaultTrustedSourcesPolicy(),
-    };
-  }
-  if (isUnsafePlatformPath(policyPath)) {
-    return {
-      ok: false,
-      missing: false,
-      path: policyPath,
-      reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
-      error: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
-      policy: null,
-    };
-  }
-  const readRes = readFileBoundedNoFollowSync(policyPath, {
-    maxBytes: MAX_TRUSTED_SOURCES_BYTES,
-    encoding: 'utf8',
-  });
+function parseTrustedSourcesPolicyReadRes(policyPath, readRes) {
   if (!readRes.ok) {
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
       return {
@@ -400,6 +371,74 @@ function loadTrustedSourcesPolicy(policyPath) {
       policy: null,
     };
   }
+}
+
+/**
+ * Asynchronously loads and normalizes the host `trusted-sources.json` verification policy file.
+ *
+ * @param {string | null} policyPath
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function loadTrustedSourcesPolicyAsync(policyPath) {
+  if (!policyPath || typeof policyPath !== 'string') {
+    return {
+      ok: true,
+      missing: true,
+      path: null,
+      reason: null,
+      error: null,
+      policy: createDefaultTrustedSourcesPolicy(),
+    };
+  }
+  if (isUnsafePlatformPath(policyPath)) {
+    return {
+      ok: false,
+      missing: false,
+      path: policyPath,
+      reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      error: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      policy: null,
+    };
+  }
+  const readRes = await readFileBoundedNoFollowAsync(policyPath, {
+    maxBytes: MAX_TRUSTED_SOURCES_BYTES,
+    encoding: 'utf8',
+  });
+  return parseTrustedSourcesPolicyReadRes(policyPath, readRes);
+}
+
+/**
+ * Loads trusted sources policy.
+ *
+ * @param {string} policyPath
+ * @returns {Record<string, unknown>}
+ */
+function loadTrustedSourcesPolicy(policyPath) {
+  if (!policyPath || typeof policyPath !== 'string') {
+    return {
+      ok: true,
+      missing: true,
+      path: null,
+      reason: null,
+      error: null,
+      policy: createDefaultTrustedSourcesPolicy(),
+    };
+  }
+  if (isUnsafePlatformPath(policyPath)) {
+    return {
+      ok: false,
+      missing: false,
+      path: policyPath,
+      reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      error: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      policy: null,
+    };
+  }
+  const readRes = readFileBoundedNoFollowSync(policyPath, {
+    maxBytes: MAX_TRUSTED_SOURCES_BYTES,
+    encoding: 'utf8',
+  });
+  return parseTrustedSourcesPolicyReadRes(policyPath, readRes);
 }
 
 /**
@@ -909,6 +948,7 @@ module.exports = {
   createDefaultTrustedSourcesPolicy,
   normalizeTrustedSourcesPolicy,
   loadTrustedSourcesPolicy,
+  loadTrustedSourcesPolicyAsync,
   saveTrustedSourcesPolicyAtomic,
   updateTrustedSourcesPolicy,
   evaluateTrustedSource,

@@ -244,8 +244,9 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (_err) {
-      return;
+    } catch (readErr) {
+      if (readErr && readErr.code === 'ENOENT') return;
+      throw readErr;
     }
     for (const ent of entries) {
       const full = path.join(dir, ent.name);
@@ -257,15 +258,15 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
             if (fs.readdirSync(full).length === 0) {
               fs.rmdirSync(full);
             }
-          } catch (_rmdirErr) {
-            // Best-effort pruning of empty stale subdirectories.
+          } catch (rmdirErr) {
+            if (!rmdirErr || rmdirErr.code !== 'ENOENT') throw rmdirErr;
           }
         }
       } else if (!desiredRelPaths.has(rel) && rel !== 'build-manifest.json') {
         try {
           fs.unlinkSync(full);
-        } catch (_unlinkErr) {
-          // Best-effort removal of stale output files.
+        } catch (unlinkErr) {
+          if (!unlinkErr || unlinkErr.code !== 'ENOENT') throw unlinkErr;
         }
       }
     }
@@ -427,26 +428,35 @@ function buildRemoteRuntimeBundleSource({
 
 ${kernelSrc}
 
+  const _Error = Error;
+  const _Boolean = Boolean;
+  const _ArrayIsArray = Array.isArray;
+  const _ObjectCreate = Object.create;
+  const _ObjectFreeze = Object.freeze;
+  const _ObjectDefineProperty = Object.defineProperty;
+  const _StrEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+
   const __remoteMods = {
 ${moduleEntries.join(',\n')}
   };
-  const __remoteCache = Object.create(null);
+  const __remoteCache = _ObjectCreate(null);
   function __remoteReq(id) {
-    const key = id.endsWith('.js') ? id : id + '.js';
+    const key = _StrEndsWith(id, '.js') ? id : id + '.js';
     if (__remoteCache[key]) return __remoteCache[key].exports;
     const fn = __remoteMods[key];
-    if (!fn) throw new Error('ERR_REMOTE_BUNDLE_MISSING_MOD:' + key);
+    if (!fn) throw new _Error('ERR_REMOTE_BUNDLE_MISSING_MOD:' + key);
     const mod = { exports: {} };
     __remoteCache[key] = mod;
     fn(mod, mod.exports, __remoteReq);
     return mod.exports;
   }
 
-  const REMOTE_WEB_PROFILE = Object.freeze(${serializeSafeInlineJson(browserProfile)});
-  const PACKED_ADDONS = Object.freeze([
+  const REMOTE_WEB_PROFILE = _ObjectFreeze(${serializeSafeInlineJson(browserProfile)});
+  const PACKED_ADDONS = _ObjectFreeze([
 ${addonLiterals.join(',\n')}
   ]);
 
+  const promiseSafeMod = __remoteReq('../../runtime/renderer/promise-safe.js');
   const bootstrapMod = __remoteReq('./remote-bootstrap.js');
   const originMod = __remoteReq('./origin-guard.js');
   const ttMod = __remoteReq('./trusted-types-guard.js');
@@ -460,7 +470,7 @@ ${addonLiterals.join(',\n')}
     const opts = overrides && typeof overrides === 'object' ? overrides : {};
     return bootstrapMod.bootRemoteWebHost({
       profile: opts.profile || REMOTE_WEB_PROFILE,
-      packedAddons: Array.isArray(opts.packedAddons) ? opts.packedAddons : PACKED_ADDONS,
+      packedAddons: _ArrayIsArray(opts.packedAddons) ? opts.packedAddons : PACKED_ADDONS,
       doc: opts.doc,
       win: opts.win,
       kernel: opts.kernel,
@@ -483,25 +493,26 @@ ${addonLiterals.join(',\n')}
   let __publicBootDone = false;
   function bootPublicRemoteWebHost() {
     if (__publicBootDone) {
-      return Promise.resolve({ ok: true, alreadyBooted: true, controller: null });
+      return promiseSafeMod.makeResolvedPromise({ ok: true, alreadyBooted: true, controller: null });
     }
     if (__publicBootPromise) {
-      return __publicBootPromise.then(function () {
+      return promiseSafeMod.safeResolveAndThen(__publicBootPromise, function () {
         return { ok: true, alreadyBooted: true, controller: null };
       });
     }
-    const p = Promise.resolve(
-      bootstrapMod.bootRemoteWebHost({
-        profile: REMOTE_WEB_PROFILE,
-        packedAddons: PACKED_ADDONS,
-        doc: root && root.document ? root.document : undefined,
-        win: root,
-        docGenId: 1,
-        capturedGm: __capturedGm,
-        allowLoopbackHttp: DEFAULT_ALLOW_LOOPBACK_HTTP,
-        drawerShadowMode: DEFAULT_DRAWER_SHADOW_MODE,
-      })
-    ).then(
+    const p = promiseSafeMod.invokePromiseSafe(
+      function () {
+        return bootstrapMod.bootRemoteWebHost({
+          profile: REMOTE_WEB_PROFILE,
+          packedAddons: PACKED_ADDONS,
+          doc: root && root.document ? root.document : undefined,
+          win: root,
+          docGenId: 1,
+          capturedGm: __capturedGm,
+          allowLoopbackHttp: DEFAULT_ALLOW_LOOPBACK_HTTP,
+          drawerShadowMode: DEFAULT_DRAWER_SHADOW_MODE,
+        });
+      },
       function (res) {
         if (res && res.ok) {
           __publicBootDone = true;
@@ -509,9 +520,9 @@ ${addonLiterals.join(',\n')}
           __publicBootPromise = null;
         }
         return {
-          ok: Boolean(res && res.ok),
-          alreadyBooted: Boolean(res && res.alreadyBooted),
-          crossWorld: Boolean(res && res.crossWorld),
+          ok: _Boolean(res && res.ok),
+          alreadyBooted: _Boolean(res && res.alreadyBooted),
+          crossWorld: _Boolean(res && res.crossWorld),
           reason: (res && res.reason) || null,
           error: (res && res.error) || null,
           profileId: REMOTE_WEB_PROFILE.id,
@@ -535,7 +546,7 @@ ${addonLiterals.join(',\n')}
     return bootstrapMod.getRegisteredAddons(win);
   }
 
-  const exported = Object.freeze({
+  const exported = _ObjectFreeze({
     REMOTE_WEB_PROFILE,
     PACKED_ADDONS,
     bootRemoteWebHost,
@@ -547,7 +558,7 @@ ${addonLiterals.join(',\n')}
     remoteHostBridge: bridgeMod,
   });
 
-  const publicFacade = Object.freeze({
+  const publicFacade = _ObjectFreeze({
     REMOTE_WEB_PROFILE,
     bootRemoteWebHost: bootPublicRemoteWebHost,
     registerAddon,
@@ -557,12 +568,12 @@ ${addonLiterals.join(',\n')}
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = exported;
   } else if (root && typeof root === 'object') {
-    Object.defineProperty(root, '__addonHostRemoteRuntime', {
-      value: publicFacade,
-      writable: false,
-      configurable: false,
-      enumerable: false,
-    });
+    const facadeDesc = _ObjectCreate(null);
+    facadeDesc.value = publicFacade;
+    facadeDesc.writable = false;
+    facadeDesc.configurable = false;
+    facadeDesc.enumerable = false;
+    _ObjectDefineProperty(root, '__addonHostRemoteRuntime', facadeDesc);
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 `;
@@ -1059,7 +1070,7 @@ const USERSCRIPT_GRANTS = Object.freeze(['GM_getValue', 'GM_setValue', 'GM_delet
 
 function buildUserscriptMetaHeader({
   profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  version = '5.0.1',
+  version,
   updateBaseUrl = null,
   userscriptFileName = 'antigravity-remote.user.js',
   metaFileName = 'antigravity-remote.meta.js',
@@ -1067,7 +1078,11 @@ function buildUserscriptMetaHeader({
 } = {}) {
   const browserProfile = toBrowserRemoteWebProfile(profile);
   const safeProfileName = sanitizeUserscriptHeaderValue(browserProfile.displayName || 'Remote Web', 'profileDisplayName');
-  const safeVersion = sanitizeUserscriptHeaderValue(String(version || '5.0.1'), 'version', { maxLen: 128 });
+  const resolvedVersion = version === undefined ? readPackageVersion() : typeof version === 'string' ? version.trim() : '';
+  if (!resolvedVersion) {
+    throw new Error('ERR_INVALID_PACKAGE_VERSION');
+  }
+  const safeVersion = sanitizeUserscriptHeaderValue(resolvedVersion, 'version', { maxLen: 128 });
   const safeNamespace = normalizeUserscriptNamespace(namespace);
   const safeUserscriptFile = sanitizeUserscriptHeaderValue(userscriptFileName, 'userscriptFileName', { maxLen: 128 });
   const safeMetaFile = sanitizeUserscriptHeaderValue(metaFileName, 'metaFileName', { maxLen: 128 });
@@ -1098,7 +1113,7 @@ function buildUserscriptSource(
   runtimeSource,
   {
     profile = ANTIGRAVITY_REMOTE_WEB_PROFILE,
-    version = '5.0.1',
+    version,
     updateBaseUrl = null,
     userscriptFileName = 'antigravity-remote.user.js',
     metaFileName = 'antigravity-remote.meta.js',

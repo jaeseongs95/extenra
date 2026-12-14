@@ -18,6 +18,7 @@ const {
   _StringTrim,
   _NumberIsFinite,
   pushSafeOwn,
+  reportSafeWarn,
   _Boolean,
   _Number,
 } = require('./primordials');
@@ -53,7 +54,9 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
     for (let i = 0; i < listeners.length; i += 1) {
       try {
         listeners[i]();
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('settings-page-coordinator.changeListener', cbErr);
+      }
     }
   }
 
@@ -64,7 +67,9 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
     if (prev && typeof prev.close === 'function') {
       try {
         prev.close();
-      } catch (_e) {}
+      } catch (closeErr) {
+        reportSafeWarn('settings-page-coordinator.closeActiveHandle', closeErr);
+      }
     }
   }
 

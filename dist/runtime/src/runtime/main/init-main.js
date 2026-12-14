@@ -48,6 +48,7 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
   readFileBoundedNoFollowSync,
 } = require('./fs-safety');
 
@@ -91,7 +92,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   function resolveDefaultAsset(relFromDistRoot, relFromSrcRuntimeMain) {
     const fromDist = path.resolve(__dirname, '..', '..', '..', relFromDistRoot);
     const st = !isUnsafePlatformPath(fromDist) && !hasUnsafeAncestorDirectory(fromDist) ? lstatSafeNoFollow(fromDist) : null;
-    if (st && !st.isSymbolicLink() && st.isFile() && !(typeof st.nlink === 'number' && st.nlink > 1)) {
+    if (st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st)) {
       return fromDist;
     }
     return path.resolve(__dirname, relFromSrcRuntimeMain);

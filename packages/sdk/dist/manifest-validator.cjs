@@ -382,6 +382,31 @@ const BUILD_MODES = freezeEnum({
   BUILD: 'build',
 });
 
+const PLACEMENT_ALIGNS = freezeEnum({
+  START: 'start',
+  CENTER: 'center',
+  END: 'end',
+});
+
+const RESERVED_SURFACE_IDS = freezeEnum({
+  VIEWPORT: 'viewport',
+  AUTO: 'auto',
+  ACTIVE: 'active',
+});
+
+const STORAGE_PERSISTENCE_MODES = freezeEnum({
+  HOST_FILE: 'host-file',
+  LOCAL_STORAGE: 'local-storage',
+  MEMORY: 'memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CLI_COMMAND_SOURCES = freezeEnum({
+  CLI_ENTRY: 'cli-entry',
+  PATH: 'path',
+  FALLBACK: 'fallback',
+});
+
 const RECONCILE_STATUSES = freezeEnum({
   UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
   DIAG_MISSING: 'DIAG_MISSING',
@@ -410,6 +435,10 @@ module.exports = _ObjectFreeze({
   THEME_MODES,
   PLACEMENT_ZONES,
   PLACEMENT_SIDES,
+  PLACEMENT_ALIGNS,
+  RESERVED_SURFACE_IDS,
+  STORAGE_PERSISTENCE_MODES,
+  CLI_COMMAND_SOURCES,
   REMOTE_DOCK_MODES,
   CONFIG_SCOPE_KINDS,
   CONFIG_SNAPSHOT_STATUSES,

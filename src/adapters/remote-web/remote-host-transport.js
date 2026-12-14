@@ -22,7 +22,7 @@ const {
   invokePromiseSafe,
   shadowThenableOnResolvedValue,
 } = require('../../runtime/renderer/promise-safe');
-const { captureSafeTimers } = require('../../runtime/renderer/primordials');
+const { captureSafeTimers, createSafeAbortController } = require('../../runtime/renderer/primordials');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 
@@ -58,7 +58,63 @@ const _StringRepeat = _FunctionCall.bind(String.prototype.repeat);
 const _Number = Number;
 const _NumberNaN = Number.NaN;
 const _Boolean = Boolean;
-const _AbortController = typeof AbortController === 'function' ? AbortController : null;
+const _ReflectApply = Reflect.apply;
+const _Response = typeof Response === 'function' ? Response : null;
+const _ResponseProto = _Response && _Response.prototype ? _Response.prototype : null;
+const _ResponseProtoText =
+  _ResponseProto && typeof _ResponseProto.text === 'function' ? _ResponseProto.text : null;
+const _ResponseStatusDesc = _ResponseProto ? _ObjectGetOwnPropertyDescriptor(_ResponseProto, 'status') : null;
+const _getResponseStatusGetter =
+  _ResponseStatusDesc && typeof _ResponseStatusDesc.get === 'function' ? _ResponseStatusDesc.get : null;
+
+function isNativeResponse(resp) {
+  if (!resp || typeof resp !== 'object' || !_getResponseStatusGetter) return false;
+  try {
+    _ReflectApply(_getResponseStatusGetter, resp, []);
+    return true;
+  } catch (_brandErr) {
+    return false;
+  }
+}
+
+function readSafeResponseText(resp) {
+  if (!resp || typeof resp !== 'object') return '';
+  if (_ResponseProtoText && isNativeResponse(resp)) {
+    return _ReflectApply(_ResponseProtoText, resp, []);
+  }
+  const ownText = _ObjectHasOwn(resp, 'text') ? resp.text : null;
+  return typeof ownText === 'function' ? _ReflectApply(ownText, resp, []) : '';
+}
+
+function readSafeResponseOk(resp) {
+  if (!resp || typeof resp !== 'object') return false;
+  if (_getResponseStatusGetter) {
+    try {
+      const status = _Number(_ReflectApply(_getResponseStatusGetter, resp, []));
+      return status >= 200 && status <= 299;
+    } catch (_brandErr) {
+      // Non-native mock Response object in tests; fall back to own property only.
+    }
+  }
+  if (_ObjectHasOwn(resp, 'ok')) return _Boolean(resp.ok);
+  if (_ObjectHasOwn(resp, 'status')) {
+    const ownStatus = _Number(resp.status);
+    return ownStatus >= 200 && ownStatus <= 299;
+  }
+  return false;
+}
+
+function readSafeResponseStatus(resp) {
+  if (!resp || typeof resp !== 'object') return 0;
+  if (_getResponseStatusGetter) {
+    try {
+      return _Number(_ReflectApply(_getResponseStatusGetter, resp, [])) || 0;
+    } catch (_brandErr) {
+      // Non-native mock Response object in tests; fall back to own property only.
+    }
+  }
+  return _ObjectHasOwn(resp, 'status') ? _Number(resp.status) || 0 : 0;
+}
 const _NumberIsFinite = Number.isFinite;
 const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
 const _RegExpTest = (re, str) => _RegExpExec(re, str) !== null;
@@ -426,11 +482,27 @@ function createMemoryStorageFallback() {
  * Creates and returns a configured chrome local storage adapter instance.
  *
  * @param {unknown} storageArea
+ * @param {((detail: string) => void) | null} [onStorageError=null]
  * @returns {Record<string, unknown>}
  */
-function createChromeLocalStorageAdapter(storageArea) {
+function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
   const cache = new _Map();
+  let lastStorageError = null;
+  const reportErr = (op, err) => {
+    lastStorageError = `${op}:${err && err.message ? err.message : _String(err)}`;
+    if (typeof onStorageError === 'function') {
+      try {
+        onStorageError(lastStorageError);
+      } catch (_cbErr) {
+        // Ignore secondary callback errors while keeping lastStorageError recorded.
+        lastStorageError = `${lastStorageError}:cb_failed`;
+      }
+    }
+  };
   return {
+    getLastError() {
+      return lastStorageError;
+    },
     hydrateKey(k) {
       const key = _String(k);
       const readPromise = hardenReturnedPromise(
@@ -478,8 +550,14 @@ function createChromeLocalStorageAdapter(storageArea) {
         const payload = _ObjectCreate(null);
         defineOwnDataProp(payload, key, val);
         const r = storageArea.set(payload);
-        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
-      } catch (_e) {}
+        if (r && typeof r.then === 'function') {
+          void safeResolveAndThen(r, undefined, (err) => reportErr('set_reject', err));
+        }
+        return true;
+      } catch (err) {
+        reportErr('set_throw', err);
+        return false;
+      }
     },
     removeItem(k) {
       const key = _String(k);
@@ -488,8 +566,14 @@ function createChromeLocalStorageAdapter(storageArea) {
         const keyArr = [];
         defineOwnDataProp(keyArr, 0, key);
         const r = storageArea.remove(keyArr);
-        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
-      } catch (_e) {}
+        if (r && typeof r.then === 'function') {
+          void safeResolveAndThen(r, undefined, (err) => reportErr('remove_reject', err));
+        }
+        return true;
+      } catch (err) {
+        reportErr('remove_throw', err);
+        return false;
+      }
     },
   };
 }
@@ -741,7 +825,6 @@ function createRemoteHostTransport(rawOpts) {
     (typeof globalThis !== 'undefined' ? getOwnFn(globalThis, 'GM_xmlhttpRequest') : null) ||
     getOwnFn(getOwnObj(win, 'GM'), 'xmlHttpRequest') ||
     null;
-  const capturedAbortController = _AbortController;
   const safeTimers = captureSafeTimers(win);
 
   let baseUrl = '';
@@ -790,7 +873,11 @@ function createRemoteHostTransport(rawOpts) {
       } else {
         store.setItem(storageKey, '');
       }
-    } catch (_err) {}
+      return true;
+    } catch (_err) {
+      lastError = 'ERR_REMOTE_STORAGE_CLEAR_FAILED';
+      return false;
+    }
   }
 
   function getStatus() {
@@ -817,7 +904,9 @@ function createRemoteHostTransport(rawOpts) {
     for (let i = 0; i < list.length; i += 1) {
       try {
         list[i](snap);
-      } catch (_err) {}
+      } catch (err) {
+        lastError = `ERR_REMOTE_LISTENER_FAILED:${err && err.message ? err.message : _String(err)}`;
+      }
     }
   }
 
@@ -840,29 +929,29 @@ function createRemoteHostTransport(rawOpts) {
     }
     let controller = null;
     try {
-      if (capturedAbortController) controller = new capturedAbortController();
+      controller = createSafeAbortController();
     } catch (_acErr) {
       controller = null;
     }
     let extAborted = !!(extSignal && extSignal.aborted);
+    const abortSafely = () => {
+      if (!controller) return;
+      try {
+        controller.abort();
+      } catch (_abortErr) {
+        lastError = 'ERR_REMOTE_ABORT_FAILED';
+      }
+    };
     const onExtAbort = () => {
       extAborted = true;
-      if (controller) {
-        try {
-          controller.abort();
-        } catch (_e) {}
-      }
+      abortSafely();
     };
     if (extSignal && typeof extSignal.addEventListener === 'function') {
       extSignal.addEventListener('abort', onExtAbort, { once: true });
     }
     const timer =
-      controller && typeof safeTimers.setTimeout === 'function'
-        ? safeTimers.setTimeout(() => {
-            try {
-              controller.abort();
-            } catch (_e) {}
-          }, timeoutMs)
+      controller && controller.signal && typeof safeTimers.setTimeout === 'function'
+        ? safeTimers.setTimeout(abortSafely, timeoutMs)
         : null;
 
     const cleanupFetch = () => {
@@ -870,7 +959,10 @@ function createRemoteHostTransport(rawOpts) {
       if (extSignal && typeof extSignal.removeEventListener === 'function') {
         try {
           extSignal.removeEventListener('abort', onExtAbort);
-        } catch (_e) {}
+        } catch (_rmErr) {
+          // Listener may already be detached by a closed signal.
+          extAborted = true;
+        }
       }
     };
 
@@ -893,7 +985,7 @@ function createRemoteHostTransport(rawOpts) {
     defineOwnDataProp(fetchInit, 'body', serializedBody);
     defineOwnDataProp(fetchInit, 'mode', 'cors');
     defineOwnDataProp(fetchInit, 'credentials', 'omit');
-    if (controller) {
+    if (controller && controller.signal) {
       defineOwnDataProp(fetchInit, 'signal', controller.signal);
     }
 
@@ -901,12 +993,13 @@ function createRemoteHostTransport(rawOpts) {
       () => activeFetch(targetUrl, fetchInit),
       (resp) =>
         invokePromiseSafe(
-          () => (resp && typeof resp.text === 'function' ? resp.text() : ''),
+          () => readSafeResponseText(resp),
           (text) => {
             cleanupFetch();
             const parsed = parseSafeJsonObject(text);
-            if (!resp || !resp.ok) {
-              const status = _Number(resp && resp.status) || 0;
+            const respOk = readSafeResponseOk(resp);
+            const status = readSafeResponseStatus(resp);
+            if (!resp || !respOk) {
               const safeReason = sanitizeTransportReason(
                 parsed && _ObjectHasOwn(parsed, 'reason') ? parsed.reason : null,
                 status
@@ -923,7 +1016,7 @@ function createRemoteHostTransport(rawOpts) {
             }
             return shadowThenableOnResolvedValue({
               ok: true,
-              status: _Number(resp.status) || 200,
+              status: status || 200,
               reason: null,
               data: parsed || {},
             });

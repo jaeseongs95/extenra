@@ -348,11 +348,26 @@ function createRemoteHostBridge({
     });
   }
 
+  function isNativeMapInstance(val) {
+    if (!val || typeof val !== 'object') return false;
+    try {
+      _MapSize(val);
+      return true;
+    } catch (_brandErr) {
+      return false;
+    }
+  }
+
   function readBindingEntries(collection) {
-    if (collection instanceof _Map) {
+    if (isNativeMapInstance(collection)) {
       const out = [];
       _MapForEach(collection, (val, key) => {
-        out[out.length] = [key, val];
+        const desc = _ObjectCreate(null);
+        desc.value = [key, val];
+        desc.enumerable = true;
+        desc.writable = true;
+        desc.configurable = true;
+        _ObjectDefineProperty(out, out.length, desc);
       });
       return out;
     }
@@ -499,7 +514,9 @@ function createRemoteHostBridge({
           defineOwnDataProperty(out, pid, clean);
         }
       }
-    } catch (_err) {}
+    } catch (err) {
+      recordErrorInternal('remote-host-bridge', `user_https_hosts_load_failed: ${err && err.message ? err.message : _String(err)}`);
+    }
     return out;
   }
 
@@ -633,7 +650,9 @@ function createRemoteHostBridge({
               }
               try {
                 store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(remoteRes.snapshot)));
-              } catch (_cacheErr) {}
+              } catch (cacheErr) {
+                recordErrorInternal(pluginId, `settings_cache_write_failed: ${cacheErr && cacheErr.message ? cacheErr.message : _String(cacheErr)}`);
+              }
             }
             return remoteRes.snapshot;
           }
@@ -775,8 +794,8 @@ function createRemoteHostBridge({
           if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
             try {
               store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(res.snapshot)));
-            } catch {
-              // Ignore local cache write failures when remote save succeeded.
+            } catch (cacheErr) {
+              recordErrorInternal(pluginId, `settings_cache_sync_failed: ${cacheErr && cacheErr.message ? cacheErr.message : _String(cacheErr)}`);
             }
             if (typeof onSettingsSaved === 'function') {
               onSettingsSaved(pluginId, res.snapshot);
@@ -1041,7 +1060,9 @@ function createRemoteHostBridge({
     let parsedUrl = null;
     try {
       parsedUrl = parseUrlSafe(syntax.url);
-    } catch (_uErr) {}
+    } catch (_uErr) {
+      parsedUrl = null;
+    }
     if (!parsedUrl || _getUrlProtocol(parsedUrl) !== 'https:' || _getUrlUsername(parsedUrl) || _getUrlPassword(parsedUrl)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }

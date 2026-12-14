@@ -253,7 +253,10 @@ function packRuntimeRelease({
     throw new Error(`ERR_PACKAGE_JSON_READ_FAILED:${pkgRead.kind || 'UNREADABLE'}`);
   }
   const pkg = JSON.parse(pkgRead.text);
-  const version = String(pkg.version || '').trim();
+  const version = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+  if (!version) {
+    throw new Error('ERR_INVALID_PACKAGE_VERSION');
+  }
   const distRuntimeDir = path.join(resolvedRepoRoot, 'dist', 'runtime');
 
   const integrity = verifyDistRuntimeTreeIntegrity(distRuntimeDir);

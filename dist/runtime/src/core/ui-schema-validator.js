@@ -359,11 +359,15 @@ const uiSchemaValidatorExports = {
   validateUiTree,
 };
 
-_ObjectDefineProperty(uiSchemaValidatorExports, 'CONTAINER_NODE_TYPES', {
-  enumerable: true,
-  get() {
-    return new _Set(CONTAINER_NODE_TYPE_LIST);
-  },
-});
+const containerGetterDesc = _ObjectCreate(null);
+containerGetterDesc.enumerable = true;
+containerGetterDesc.get = function getContainerNodeTypes() {
+  const copy = new _Set();
+  for (let i = 0; i < CONTAINER_NODE_TYPE_LIST.length; i += 1) {
+    _SetAdd(copy, CONTAINER_NODE_TYPE_LIST[i]);
+  }
+  return copy;
+};
+_ObjectDefineProperty(uiSchemaValidatorExports, 'CONTAINER_NODE_TYPES', containerGetterDesc);
 
 module.exports = uiSchemaValidatorExports;

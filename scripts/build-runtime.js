@@ -132,15 +132,19 @@ function buildRendererKernelBundleSource({ includeHostSettingsUi = true } = {}) 
   return `'use strict';
 // Auto-generated World 998 Renderer Kernel Bundle (zero external dependencies).
 (function() {
+  const _Error = Error;
+  const _StrEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+  const _ObjectCreate = Object.create;
+  const _ObjectDefineProperty = Object.defineProperty;
   const __mods = {
 ${entries.join(',\n')}
   };
-  const __cache = Object.create(null);
+  const __cache = _ObjectCreate(null);
   function __req(id) {
-    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    const key = _StrEndsWith(id, '.js') || _StrEndsWith(id, '.json') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
-    if (!fn) throw new Error('ERR_KERNEL_BUNDLE_MISSING_MOD:' + key);
+    if (!fn) throw new _Error('ERR_KERNEL_BUNDLE_MISSING_MOD:' + key);
     const mod = { exports: {} };
     __cache[key] = mod;
     fn(mod, mod.exports, __req);
@@ -149,12 +153,12 @@ ${entries.join(',\n')}
   const kernelMod = __req('./kernel.js');
   if (typeof globalThis !== 'undefined' && typeof globalThis.document !== 'undefined') {
     if (!globalThis.__addonHostKernel) {
-      Object.defineProperty(globalThis, '__addonHostKernel', {
-        value: kernelMod.createRendererKernel(globalThis.document, globalThis.window || globalThis),
-        writable: false,
-        configurable: false,
-        enumerable: false,
-      });
+      const kernelDesc = _ObjectCreate(null);
+      kernelDesc.value = kernelMod.createRendererKernel(globalThis.document, globalThis.window || globalThis);
+      kernelDesc.writable = false;
+      kernelDesc.configurable = false;
+      kernelDesc.enumerable = false;
+      _ObjectDefineProperty(globalThis, '__addonHostKernel', kernelDesc);
     }
   }
   if (typeof module !== 'undefined' && module.exports) {

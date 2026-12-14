@@ -1,6 +1,10 @@
 'use strict';
 
-const { CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const {
+  CORE_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
+  STORAGE_PERSISTENCE_MODES,
+} = require('../../core/domain-enums');
 
 /**
  * Host-Owned Durable Plugin KV Storage Store (`HOST_DATA_DIR/plugin-storage/<pluginId>.json`) — v3.4.0.
@@ -27,6 +31,7 @@ const {
   lstatSafeNoFollow,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
+  statNlinkExceedsOne,
 } = require('./fs-safety');
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -124,7 +129,7 @@ function resolvePluginFile(storageDir, pluginId, fsImpl) {
     if (st.isSymbolicLink() || !st.isFile()) {
       return { ok: false, reason: 'ERR_STORAGE_SYMLINK_FORBIDDEN', filePath: null, realDir: null };
     }
-    if (typeof st.nlink === 'number' && st.nlink > 1) {
+    if (statNlinkExceedsOne(st)) {
       return { ok: false, reason: 'ERR_STORAGE_HARDLINK_FORBIDDEN', filePath: null, realDir: null };
     }
     try {
@@ -281,7 +286,7 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
   function getStatus() {
     return Object.freeze({
       storageDir: storageDir ? path.resolve(storageDir) : null,
-      persistenceMode: storageDir ? 'host-file' : 'unavailable',
+      persistenceMode: storageDir ? STORAGE_PERSISTENCE_MODES.HOST_FILE : STORAGE_PERSISTENCE_MODES.UNAVAILABLE,
     });
   }
 

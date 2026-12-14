@@ -2285,7 +2285,7 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
     try {
       Module._load = function patchedLoad(request, parent, isMain) {
         if (request === 'acorn' || String(request).endsWith('acorn.cjs') || String(request).endsWith(`${path.sep}acorn`)) {
-          throw new Error('SIMULATED_MISSING_ACORN');
+          throw Object.assign(new Error('SIMULATED_MISSING_ACORN'), { code: 'MODULE_NOT_FOUND' });
         }
         return origLoad.apply(this, arguments);
       };

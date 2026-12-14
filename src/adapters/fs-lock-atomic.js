@@ -249,7 +249,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
       sentinelStat &&
       (sentinelStat.isSymbolicLink() ||
         !sentinelStat.isFile() ||
-        (typeof sentinelStat.nlink === 'number' && sentinelStat.nlink > 1))
+        statNlinkExceedsOne(sentinelStat))
     ) {
       return {
         ok: false,
@@ -264,7 +264,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
         return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
       }
       if (st.isFile()) {
-        if (typeof st.nlink === 'number' && st.nlink > 1) {
+        if (statNlinkExceedsOne(st)) {
           return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Hardlink lockPath forbidden' };
         }
         if (Date.now() - st.mtimeMs <= effectiveStaleMs) {

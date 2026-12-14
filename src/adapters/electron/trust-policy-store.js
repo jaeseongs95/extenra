@@ -28,6 +28,7 @@ const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
   readFileBoundedNoFollowSync,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
@@ -53,7 +54,7 @@ function resolveSafeNoFollowEntry(targetPath, expectedKind) {
   if (!stat) return { ok: false, code: 'MISSING' };
   if (stat.isSymbolicLink()) return { ok: false, code: BOUNDED_READ_FAILURE_KINDS.SYMLINK };
   if (expectedKind === 'dir' && !stat.isDirectory()) return { ok: false, code: 'NOT_DIR' };
-  if (expectedKind === 'file' && (!stat.isFile() || (typeof stat.nlink === 'number' && stat.nlink > 1))) {
+  if (expectedKind === 'file' && (!stat.isFile() || statNlinkExceedsOne(stat))) {
     return { ok: false, code: stat.isFile() ? BOUNDED_READ_FAILURE_KINDS.HARDLINK : 'NOT_FILE' };
   }
   try {
