@@ -3267,3 +3267,723 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
     rmSafe(tmpDir);
   }
 });
+
+test('Remote bridge server HTTP routes, bundle descriptor validation, remote-host-bridge XHR redirects/abort/storage/ports, and admin trust-pending contracts', async () => {
+  const http = require('node:http');
+  const { createRemoteBridgeServer, resolveRemoteBundleDescriptor } = require('../../src/runtime/main/remote-bridge-server');
+  const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
+
+  const tmpDir = makeTempDir('extenra-remote-contracts-');
+  const httpReq = (port, method, reqPath, headers = {}, body = null) =>
+    new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try { json = JSON.parse(text); } catch (_e) {}
+          resolve({ status: res.statusCode, text, json });
+        });
+      });
+      req.on('error', reject);
+      if (body !== null) req.write(body);
+      req.end();
+    });
+
+  try {
+    // 1. resolveRemoteBundleDescriptor (sync) edge cases
+    assert.equal(resolveRemoteBundleDescriptor('').reason, 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED');
+    assert.equal(resolveRemoteBundleDescriptor('\\\\evil\\share\\dist').reason, 'ERR_REMOTE_BUNDLE_UNSAFE_DIR');
+    const notDirDist = path.join(tmpDir, 'not-a-dir');
+    fs.writeFileSync(notDirDist, 'x', 'utf8');
+    assert.equal(resolveRemoteBundleDescriptor(notDirDist).reason, 'ERR_REMOTE_BUNDLE_UNSAFE_DIR');
+    const badDist = path.join(tmpDir, 'bad-dist');
+    fs.mkdirSync(badDist, { recursive: true });
+    assert.equal(resolveRemoteBundleDescriptor(badDist).reason, 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID');
+    fs.writeFileSync(path.join(badDist, 'build-manifest.json'), '[]', 'utf8');
+    assert.equal(resolveRemoteBundleDescriptor(badDist).reason, 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID');
+    fs.writeFileSync(
+      path.join(badDist, 'build-manifest.json'),
+      JSON.stringify({ userscript: { file: '../evil.user.js', metaFile: 'ok.meta.js' } }),
+      'utf8'
+    );
+    assert.equal(resolveRemoteBundleDescriptor(badDist).reason, 'ERR_REMOTE_BUNDLE_FILENAME_INVALID');
+    fs.writeFileSync(
+      path.join(badDist, 'build-manifest.json'),
+      JSON.stringify({ files: { 'extenra.user.js': 'a', 'extenra.meta.js': 'b' } }),
+      'utf8'
+    );
+    assert.equal(resolveRemoteBundleDescriptor(badDist).reason, 'ERR_REMOTE_BUNDLE_FILE_INVALID');
+    fs.writeFileSync(path.join(badDist, 'extenra.user.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
+    fs.writeFileSync(path.join(badDist, 'extenra.meta.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
+    const okDesc = resolveRemoteBundleDescriptor(badDist);
+    assert.equal(okDesc.ok, true);
+    assert.equal(okDesc.userscriptFile, 'extenra.user.js');
+
+    // 2. Remote bridge server routes: config write/backups/restore, net fetch snapshot throw tolerance, port-list/resolve guards, bundle endpoint
+    const addonsDir = path.join(tmpDir, 'addons.d');
+    const pluginsRootDir = path.join(tmpDir, 'plugins');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.net'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.noloop'), { recursive: true });
+    fs.writeFileSync(path.join(pluginsRootDir, 'demo.net', 'index.js'), 'module.exports = { mount() {} };\n', 'utf8');
+    fs.writeFileSync(path.join(pluginsRootDir, 'demo.noloop', 'index.js'), 'module.exports = { mount() {} };\n', 'utf8');
+    const crypto = require('node:crypto');
+    const netSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(pluginsRootDir, 'demo.net', 'index.js'))).digest('hex');
+    const trustPolicyPath = path.join(tmpDir, 'trust-policy.json');
+    fs.writeFileSync(
+      trustPolicyPath,
+      JSON.stringify({ schemaVersion: 1, approved: { 'demo.net': { pluginId: 'demo.net', version: '1.0.0', rendererSha256: netSha } } }),
+      'utf8'
+    );
+    const { normalizeManifest } = require('../../src/core/manifest-normalizer');
+    const netManifest = normalizeManifest({
+      schemaVersion: 3,
+      pluginId: 'demo.net',
+      displayName: 'Demo Net',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['renderer', 'settingsBridge', 'configBridge', 'net'],
+      entry: { rendererScript: 'index.js' },
+      settingsBridge: { fileName: 'demo-net.json' },
+      permissions: {
+        configBridge: { scopes: [{ scopeId: 's:rw', access: 'rw' }] },
+        net: { httpsHosts: ['example.com'], localLoopback: ['api'] },
+      },
+    });
+    const noLoopManifest = normalizeManifest({
+      schemaVersion: 3,
+      pluginId: 'demo.noloop',
+      displayName: 'Demo NoLoop',
+      version: '1.0.0',
+      trustLevel: 'restricted',
+      capabilities: ['renderer', 'net'],
+      entry: { rendererScript: 'index.js' },
+      permissions: { net: { httpsHosts: ['example.com'] } },
+    });
+    fs.writeFileSync(path.join(addonsDir, 'demo.net.json'), JSON.stringify(netManifest), 'utf8');
+    fs.writeFileSync(path.join(addonsDir, 'demo.noloop.json'), JSON.stringify(noLoopManifest), 'utf8');
+    const policyObj = JSON.parse(fs.readFileSync(trustPolicyPath, 'utf8'));
+
+    const bridgeDiags = [];
+    const srv = createRemoteBridgeServer({
+      configPath: path.join(tmpDir, 'remote-bridge-cfg.json'),
+      allowedOrigins: ['https://chat.example.com'],
+      addonsDir,
+      trustPolicyPath,
+      remoteDistDir: badDist,
+      planCurrentAddons: () => ({
+        active: [
+          {
+            pluginId: 'demo.net',
+            manifest: netManifest,
+            resolvedEntries: { rendererScript: path.join(pluginsRootDir, 'demo.net', 'index.js') },
+          },
+          {
+            pluginId: 'demo.noloop',
+            manifest: noLoopManifest,
+            resolvedEntries: { rendererScript: path.join(pluginsRootDir, 'demo.noloop', 'index.js') },
+          },
+        ],
+        disabled: [],
+        rejected: [],
+      }),
+      readCurrentPolicy: () => policyObj,
+      settingsBridge: {
+        readSnapshotForPlugin() { throw new Error('SNAP_READ_BOOM'); },
+      },
+      configBridge: {
+        writeScopeForPlugin: (_p, _b, scopeId, rawJson, opts) => ({ ok: true, scopeId, written: rawJson, expectedSha256: opts.expectedSha256 || null }),
+        listBackupsForPlugin: (_p, _b, scopeId) => ({ ok: true, scopeId, backups: [{ fileName: 'app.json.2026.bak' }] }),
+        restoreBackupForPlugin: async (_p, _b, scopeId, opts) => ({ ok: true, scopeId, restored: opts.backupFileName || 'latest' }),
+      },
+      netFetchBroker: {
+        fetchForPlugin: async (_b, url) => ({ ok: true, status: 200, url }),
+      },
+      portAllocator: {
+        listForPlugin: async () => ({ ok: true, ports: [{ target: 'api', port: 43210 }] }),
+        resolveForPlugin: async (_b, target) => ({ ok: true, target, port: 43210 }),
+      },
+      recordDiag: (_lvl, code, detail) => bridgeDiags.push(`${code}:${detail}`),
+    });
+    const started = await srv.configure({ enabled: true, port: 0, bindHost: '127.0.0.1' });
+    assert.equal(started.ok, true);
+    const srvPort = started.status.listeningPort;
+    const authHeaders = {
+      Authorization: `Bearer ${started.status.token}`,
+      Origin: 'https://chat.example.com',
+      'Content-Type': 'application/json',
+    };
+    try {
+      const badWrite = await httpReq(srvPort, 'POST', '/v1/config/write', authHeaders, JSON.stringify({ pluginId: 'demo.net', scopeId: 's:rw' }));
+      assert.equal(badWrite.status, 400);
+      assert.equal(badWrite.json.reason, 'ERR_INVALID_PAYLOAD');
+
+      const okWrite = await httpReq(
+        srvPort,
+        'POST',
+        '/v1/config/write',
+        authHeaders,
+        JSON.stringify({ pluginId: 'demo.net', scopeId: 's:rw', rawJson: '{"a":1}', expectedSha256: 'abc' })
+      );
+      assert.equal(okWrite.status, 200);
+      assert.equal(okWrite.json.ok, true);
+
+      const okBaks = await httpReq(srvPort, 'POST', '/v1/config/backups', authHeaders, JSON.stringify({ pluginId: 'demo.net', scopeId: 's:rw' }));
+      assert.equal(okBaks.status, 200);
+      assert.equal(okBaks.json.backups.length, 1);
+
+      const okRestore = await httpReq(
+        srvPort,
+        'POST',
+        '/v1/config/restore',
+        authHeaders,
+        JSON.stringify({ pluginId: 'demo.net', scopeId: 's:rw', backupFileName: 'app.json.2026.bak', expectedSha256: 'abc' })
+      );
+      assert.equal(okRestore.status, 200);
+      assert.equal(okRestore.json.ok, true);
+
+      const badPluginBaks = await httpReq(srvPort, 'POST', '/v1/config/backups', authHeaders, JSON.stringify({ pluginId: 'demo.missing', scopeId: 's:rw' }));
+      assert.equal(badPluginBaks.status, 403);
+
+      const okFetch = await httpReq(
+        srvPort,
+        'POST',
+        '/v1/net/fetch',
+        authHeaders,
+        JSON.stringify({ pluginId: 'demo.net', url: 'https://example.com/api' })
+      );
+      assert.equal(okFetch.status, 200);
+      assert.equal(okFetch.json.ok, true);
+      assert.ok(bridgeDiags.some((d) => d.includes('REMOTE_BRIDGE_SETTINGS_SNAPSHOT_ERR')));
+
+      const noLoopPort = await httpReq(srvPort, 'POST', '/v1/net/port-list', authHeaders, JSON.stringify({ pluginId: 'demo.noloop' }));
+      assert.equal(noLoopPort.status, 403);
+      assert.equal(noLoopPort.json.reason, 'ERR_PORT_ALLOC_NOT_DECLARED');
+
+      const missingPlugPort = await httpReq(srvPort, 'POST', '/v1/net/port-list', authHeaders, JSON.stringify({ pluginId: 'demo.missing' }));
+      assert.equal(missingPlugPort.status, 403);
+
+      const okPortList = await httpReq(srvPort, 'POST', '/v1/net/port-list', authHeaders, JSON.stringify({ pluginId: 'demo.net' }));
+      assert.equal(okPortList.status, 200);
+      assert.equal(okPortList.json.ports[0].port, 43210);
+
+      const badPortTarget = await httpReq(srvPort, 'POST', '/v1/net/port-resolve', authHeaders, JSON.stringify({ pluginId: 'demo.net', target: '' }));
+      assert.equal(badPortTarget.status, 400);
+
+      const bundleStatus = srv.getStatus();
+      assert.equal(bundleStatus.running, true);
+    } finally {
+      await srv.stop();
+    }
+
+    // Server without portAllocator returns 503 ERR_PORT_ALLOCATOR_UNAVAILABLE
+    const srvNoPort = createRemoteBridgeServer({
+      configPath: path.join(tmpDir, 'remote-bridge-noport.json'),
+      allowedOrigins: ['https://chat.example.com'],
+      addonsDir,
+      trustPolicyPath,
+      remoteDistDir: '\\\\evil\\share\\dist',
+    });
+    const stNoPort = await srvNoPort.configure({ enabled: true, port: 0, bindHost: '127.0.0.1' });
+    const noPortHeaders = {
+      Authorization: `Bearer ${stNoPort.status.token}`,
+      Origin: 'https://chat.example.com',
+      'Content-Type': 'application/json',
+    };
+    try {
+      const noAllocRes = await httpReq(stNoPort.status.listeningPort, 'POST', '/v1/net/port-list', noPortHeaders, JSON.stringify({ pluginId: 'demo.net' }));
+      assert.equal(noAllocRes.status, 503);
+      assert.equal(noAllocRes.json.reason, 'ERR_PORT_ALLOCATOR_UNAVAILABLE');
+    } finally {
+      await srvNoPort.stop();
+    }
+
+    // 3. remote-host-bridge: GM_xmlhttpRequest redirects (303 HEAD/POST, cross-origin strip, bad URL), abort, timeout, error, storage modes, ports
+    const origGmXhr = globalThis.GM_xmlhttpRequest;
+    const xhrSeen = [];
+    let xhrMode = 'redirect-cross';
+    globalThis.GM_xmlhttpRequest = (opts) => {
+      xhrSeen.push({ method: opts.method, url: opts.url, headers: { ...opts.headers }, data: opts.data });
+      if (xhrMode === 'throw') throw new Error('XHR_SYNC_BOOM');
+      if (xhrMode === 'error') {
+        process.nextTick(() => opts.onerror());
+        return { abort() {} };
+      }
+      if (xhrMode === 'timeout') {
+        process.nextTick(() => opts.ontimeout());
+        return { abort() {} };
+      }
+      if (xhrMode === 'abort') {
+        const handle = { aborted: false, abort() { this.aborted = true; } };
+        xhrSeen[xhrSeen.length - 1].handle = handle;
+        return handle;
+      }
+      if (xhrMode === 'bad-redirect') {
+        process.nextTick(() => opts.onload({ status: 302, responseHeaders: 'location: http://[::1\r\n' }));
+        return { abort() {} };
+      }
+      if (xhrMode === 'redirect-cross' && xhrSeen.length === 1) {
+        process.nextTick(() => opts.onload({ status: 303, responseHeaders: 'location: https://cdn.example.org/final\r\n' }));
+        return { abort() {} };
+      }
+      if (xhrMode === 'redirect-head' && opts.url.includes('start')) {
+        process.nextTick(() => opts.onload({ status: 303, responseHeaders: 'location: https://api.example.com/end\r\n' }));
+        return { abort() {} };
+      }
+      process.nextTick(() => opts.onload({ status: 200, statusText: 'OK', responseHeaders: 'content-type: application/json\r\n', responseText: '{"ok":true}' }));
+      return { abort() {} };
+    };
+    try {
+      const memMap = new Map();
+      const memStore = {
+        getItem: (k) => (memMap.has(k) ? memMap.get(k) : null),
+        setItem: (k, v) => memMap.set(k, String(v)),
+        removeItem: (k) => memMap.delete(k),
+      };
+      let connected = false;
+      const fakeTransport = {
+        getStatus: () => ({ connected }),
+        isConnected: () => connected,
+        resolveNetPort: async (_p, target) => ({ ok: true, target, port: 41000 }),
+        listNetPorts: async () => ({ ok: true, ports: [{ target: 'api', port: 41000 }] }),
+      };
+      const bridge = createRemoteHostBridge({
+        storage: memStore,
+        storageNamespace: 'remote-addon-host:v2',
+        remoteTransport: fakeTransport,
+      });
+      bridge.bindNetPlugin('demo.net', { httpsHosts: ['api.example.com', 'cdn.example.org'], localLoopback: ['api'] });
+      bridge.bindNetPlugin('demo.ext', { httpsHosts: ['api.example.com'], localLoopback: ['api'], externalDynamic: true });
+
+      // Cross-origin 303 POST -> GET drops body & Authorization header
+      const crossRes = await bridge.port.netFetch('demo.net', 'https://api.example.com/submit', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret-val', 'X-Custom': '1' },
+        body: '{"a":1}',
+      });
+      assert.equal(crossRes.ok, true);
+      assert.equal(xhrSeen.length, 2);
+      assert.equal(xhrSeen[1].method, 'GET');
+      assert.equal(xhrSeen[1].data, undefined);
+      assert.equal(xhrSeen[1].headers.Authorization, undefined);
+
+      // 303 on HEAD preserves HEAD
+      xhrMode = 'redirect-head';
+      const headRes = await bridge.port.netFetch('demo.net', 'https://api.example.com/start', { method: 'HEAD' });
+      assert.equal(headRes.ok, true);
+      assert.equal(xhrSeen[xhrSeen.length - 1].method, 'HEAD');
+
+      // Malformed redirect Location, error, timeout, sync throw, pre-aborted & in-flight abort
+      xhrMode = 'bad-redirect';
+      assert.equal((await bridge.port.netFetch('demo.net', 'https://api.example.com/bad')).reason, 'ERR_NET_REDIRECT_FORBIDDEN:ERR_NET_INVALID_URL');
+      xhrMode = 'error';
+      assert.equal((await bridge.port.netFetch('demo.net', 'https://api.example.com/err')).reason, 'ERR_REMOTE_NET_REQUEST_FAILED');
+      xhrMode = 'timeout';
+      assert.equal((await bridge.port.netFetch('demo.net', 'https://api.example.com/to')).reason, 'ERR_NET_TIMEOUT');
+      xhrMode = 'throw';
+      assert.equal((await bridge.port.netFetch('demo.net', 'https://api.example.com/th')).reason, 'ERR_REMOTE_NET_REQUEST_FAILED');
+
+      const preAc = new AbortController();
+      preAc.abort();
+      assert.equal((await bridge.port.netFetch('demo.net', 'https://api.example.com/ab', { signal: preAc.signal })).reason, 'ERR_NET_ABORTED');
+
+      xhrMode = 'abort';
+      const liveAc = new AbortController();
+      const abortP = bridge.port.netFetch('demo.net', 'https://api.example.com/live', { signal: liveAc.signal });
+      liveAc.abort();
+      const abortRes = await abortP;
+      assert.equal(abortRes.reason, 'ERR_NET_ABORTED');
+      assert.equal(xhrSeen[xhrSeen.length - 1].handle.aborted, true);
+
+      // Port guards (invalid plugin, undeclared, externalDynamic, empty target, undeclared target, disconnected, connected)
+      assert.equal((await bridge.port.resolveNetPort('bad id!', 'api')).reason, 'ERR_INVALID_PLUGIN_ID');
+      assert.equal((await bridge.port.resolveNetPort('demo.none', 'api')).reason, 'ERR_PORT_ALLOC_NOT_DECLARED');
+      assert.equal((await bridge.port.resolveNetPort('demo.ext', 'api')).reason, 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN');
+      assert.equal((await bridge.port.resolveNetPort('demo.net', '')).reason, 'ERR_PORT_TARGET_INVALID');
+      assert.equal((await bridge.port.resolveNetPort('demo.net', 'other')).reason, 'ERR_PORT_TARGET_NOT_DECLARED');
+      assert.equal((await bridge.port.resolveNetPort('demo.net', 'api')).reason, 'ERR_REMOTE_HOST_NOT_CONNECTED');
+      assert.equal((await bridge.port.listNetPorts('bad id!')).reason, 'ERR_INVALID_PLUGIN_ID');
+      assert.equal((await bridge.port.listNetPorts('demo.none')).reason, 'ERR_PORT_ALLOC_NOT_DECLARED');
+      assert.equal((await bridge.port.listNetPorts('demo.ext')).reason, 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN');
+      assert.equal((await bridge.port.listNetPorts('demo.net')).reason, 'ERR_REMOTE_HOST_NOT_CONNECTED');
+      connected = true;
+      assert.equal((await bridge.port.resolveNetPort('demo.net', 'api')).port, 41000);
+      assert.equal((await bridge.port.listNetPorts('demo.net')).ports[0].port, 41000);
+
+      // Storage persistence modes & unsafe/invalid/throwing readPluginStorage
+      assert.equal(bridge.port.getStoragePersistenceMode(), 'memory');
+      const lsBridge = createRemoteHostBridge({ win: { localStorage: memStore } });
+      assert.equal(lsBridge.port.getStoragePersistenceMode(), 'local-storage');
+      const extBridge = createRemoteHostBridge({
+        win: { chrome: { storage: { local: { get(_k, cb) { cb({}); }, set() {}, remove() {} } } } },
+      });
+      assert.equal(extBridge.port.getStoragePersistenceMode(), 'extension-storage');
+
+      memStore.setItem('remote-addon-host:v2:plugin-storage:demo.net', '{"__proto__":{"polluted":true}}');
+      assert.equal((await bridge.port.readPluginStorage('demo.net')).reason, 'ERR_STORAGE_UNSAFE_PROTO_KEY');
+      memStore.setItem('remote-addon-host:v2:plugin-storage:demo.net', '{bad-json');
+      assert.equal((await bridge.port.readPluginStorage('demo.net')).reason, 'ERR_STORAGE_INVALID_JSON');
+      const throwBridge = createRemoteHostBridge({
+        storage: { getItem() { throw new Error('STORE_BOOM'); }, setItem() {}, removeItem() {} },
+      });
+      assert.equal((await throwBridge.port.readPluginStorage('demo.net')).reason, 'ERR_STORAGE_READ_FAILED');
+    } finally {
+      if (origGmXhr === undefined) delete globalThis.GM_xmlhttpRequest;
+      else globalThis.GM_xmlhttpRequest = origGmXhr;
+    }
+
+    // 4. host-admin-service isPluginPendingTrustApproval & preferences contracts
+    const admin = createHostAdminService({
+      addonsDir,
+      pluginsRootDir,
+      trustPolicyPath,
+      hostVersion: '5.0.1',
+      readCurrentPolicy: () => JSON.parse(fs.readFileSync(trustPolicyPath, 'utf8')),
+    });
+    assert.equal(admin.isPluginPendingTrustApproval('bad id!'), false);
+    assert.equal(admin.isPluginPendingTrustApproval('demo.noloop'), false);
+    assert.equal(admin.isPluginPendingTrustApproval('demo.net'), false);
+    fs.writeFileSync(path.join(pluginsRootDir, 'demo.net', 'index.js'), 'module.exports = { mount() { return 2; } };\n', 'utf8');
+    assert.equal(admin.isPluginPendingTrustApproval('demo.net'), true);
+
+    // 5. Remote bundle HTTP serving (/bundle/<token>/...), CORS preflight, secrets 503, bridge session secrets & allowlists, admin settings/bridge helpers
+    const validDist = path.join(tmpDir, 'valid-bundle-dist');
+    fs.mkdirSync(validDist, { recursive: true });
+    fs.writeFileSync(
+      path.join(validDist, 'build-manifest.json'),
+      JSON.stringify({ userscript: { file: 'extenra.user.js', metaFile: 'extenra.meta.js' } }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(validDist, 'extenra.user.js'),
+      '// ==UserScript==\n// @name         Extenra Test\n// @version      5.0.1\n// ==/UserScript==\nconsole.log("ok");\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(validDist, 'extenra.meta.js'),
+      '// ==UserScript==\n// @name         Extenra Test\n// @version      5.0.1\n// ==/UserScript==\n',
+      'utf8'
+    );
+    const srvBundle = createRemoteBridgeServer({
+      configPath: path.join(tmpDir, 'remote-bridge-bundle.json'),
+      allowedOrigins: ['https://chat.example.com'],
+      addonsDir,
+      trustPolicyPath,
+      remoteDistDir: validDist,
+      planCurrentAddons: () => ({
+        active: [{ pluginId: 'demo.net', manifest: netManifest, resolvedEntries: { rendererScript: path.join(pluginsRootDir, 'demo.net', 'index.js') } }],
+        disabled: [],
+        rejected: [],
+      }),
+      readCurrentPolicy: () => policyObj,
+    });
+    const stB = await srvBundle.configure({ enabled: true, port: 0, bindHost: '127.0.0.1' });
+    const bPort = stB.status.listeningPort;
+    const bToken = stB.status.bundleToken;
+    const bAuth = { Authorization: `Bearer ${stB.status.token}`, Origin: 'https://chat.example.com', 'Content-Type': 'application/json' };
+    try {
+      const optRes = await httpReq(bPort, 'OPTIONS', `/bundle/${bToken}/extenra.user.js`, { Origin: 'https://chat.example.com' });
+      assert.equal(optRes.status, 204);
+      const userRes = await httpReq(bPort, 'GET', `/bundle/${bToken}/extenra.user.js`);
+      assert.equal(userRes.status, 200);
+      assert.match(userRes.text, /@downloadURL/);
+      const metaRes = await httpReq(bPort, 'GET', `/bundle/${bToken}/extenra.meta.js`);
+      assert.equal(metaRes.status, 200);
+      assert.match(metaRes.text, /@updateURL/);
+      const wrongFileRes = await httpReq(bPort, 'GET', `/bundle/${bToken}/other.js`);
+      assert.equal(wrongFileRes.status, 404);
+      const badTokRes = await httpReq(bPort, 'GET', '/bundle/wrongtoken000000/extenra.user.js');
+      assert.equal(badTokRes.status, 404);
+      const forbiddenOrig = await httpReq(bPort, 'GET', '/v1/health', { Origin: 'https://evil.example.net' });
+      assert.equal(forbiddenOrig.status, 403);
+      const noSecVault = await httpReq(bPort, 'POST', '/v1/secrets/list', bAuth, JSON.stringify({ pluginId: 'demo.net' }));
+      assert.equal(noSecVault.status, 503);
+    } finally {
+      await srvBundle.stop();
+    }
+
+    // Remote host bridge session secrets, user HTTPS allowlist, openExternal, and hydration helpers
+    const memMap2 = new Map();
+    const memStore2 = {
+      getItem: (k) => (memMap2.has(k) ? memMap2.get(k) : null),
+      setItem: (k, v) => memMap2.set(k, String(v)),
+      removeItem: (k) => memMap2.delete(k),
+    };
+    const openedUrls = [];
+    const bridge2 = createRemoteHostBridge({
+      storage: memStore2,
+      win: { open: (u) => { if (u.includes('throw')) throw new Error('WIN_OPEN_BOOM'); openedUrls.push(u); } },
+    });
+    bridge2.bindNetPlugin('demo.net', { httpsHosts: [], userApprovedHttps: true });
+    bridge2.bindSecretsPlugin('demo.net', { maxKeys: 4, maxBytes: 128, allowRead: true });
+    assert.equal(bridge2.addUserAllowedHttpsHost('demo.net', 'api.example.com').ok, true);
+    assert.deepEqual(bridge2.listUserAllowedHttpsHosts('demo.net'), ['api.example.com']);
+    assert.equal(bridge2.removeUserAllowedHttpsHost('demo.net', 'api.example.com').ok, true);
+    assert.deepEqual(bridge2.listUserAllowedHttpsHosts('demo.net'), []);
+    assert.equal((await bridge2.port.openExternal('https://example.com/docs')).ok, true);
+    assert.equal(openedUrls.length, 1);
+    assert.equal((await bridge2.port.openExternal('https://example.com/throw')).reason, 'ERR_OPEN_EXTERNAL_FAILED');
+    assert.equal((await bridge2.port.openExternal('javascript:alert(1)')).reason, 'ERR_INVALID_EXTERNAL_URL');
+    assert.equal((await bridge2.port.secretsSet('demo.net', 'apiKey', 'val-1')).ok, true);
+    assert.equal((await bridge2.port.secretsHas('demo.net', 'apiKey')).exists, true);
+    assert.equal((await bridge2.port.secretsGet('demo.net', 'apiKey')).value, 'val-1');
+    assert.deepEqual((await bridge2.port.secretsList('demo.net')).keys, ['apiKey']);
+    assert.equal((await bridge2.port.secretsDelete('demo.net', 'apiKey')).ok, true);
+    assert.equal((await bridge2.port.secretsHas('demo.net', 'apiKey')).exists, false);
+    assert.equal(bridge2.getStatus().mode, 'browser-local');
+    bridge2.dispose();
+
+    // Admin service locale, net approvals, remote addon preferences, clipboard & bridge helpers
+    const copied = [];
+    const admin2 = createHostAdminService({
+      addonsDir,
+      pluginsRootDir,
+      trustPolicyPath,
+      hostVersion: '5.0.1',
+      writeClipboardText: (t) => copied.push(t),
+      remoteBridgeServer: {
+        getStatus: () => ({ enabled: true, running: true, pairingCode: 'ag-bridge-v1:test', bundleUpdateUrl: 'http://127.0.0.1:1/bundle/t/a.user.js' }),
+        configure: async (patch) => ({ ok: true, status: { enabled: Boolean(patch.enabled), running: Boolean(patch.enabled) } }),
+        rotateToken: () => ({ ok: true, status: { enabled: true, running: true } }),
+      },
+    });
+    assert.equal(admin2.setHostLocale('ko').ok, true);
+    assert.equal(admin2.getHostLocale(), 'ko');
+    assert.equal(admin2.setHostLocale('invalid-locale-xx').ok, false);
+    assert.equal(admin2.setPluginNetApprovals('demo.net', { approvedHttpsHosts: ['api.example.com'] }).ok, true);
+    assert.deepEqual(admin2.getPluginNetApprovals('demo.net').approvedHttpsHosts, ['api.example.com']);
+    assert.equal(admin2.setPluginNetApprovals('bad id!', { approvedHttpsHosts: ['api.example.com'] }).ok, false);
+    assert.equal(admin2.setRemoteAddonPreference('demo.net', true).ok, true);
+    assert.equal((await admin2.configureRemoteBridge({ enabled: true })).ok, true);
+    assert.equal((await admin2.rotateRemoteBridgeToken()).ok, true);
+    assert.equal(admin2.copyRemotePairingCode().ok, true);
+    assert.equal(admin2.copyRemoteBundleUpdateUrl().ok, true);
+    assert.equal(copied.length, 2);
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
+
+test('Atomic lock heartbeat/identity protection, self-update swap rollback/unreadable loader, and remote transport chrome-promise/fallback contracts', async () => {
+  const crypto = require('node:crypto');
+  const zlib = require('node:zlib');
+  const { acquireExclusiveLockDetailed, releaseExclusiveLock } = require('../../src/adapters/fs-lock-atomic');
+  const { applyHostUpdate, REQUIRED_RUNTIME_FILES } = require('../../src/runtime/main/host-self-updater');
+  const { createDefaultTrustedSourcesPolicy } = require('../../src/runtime/main/trusted-asset-verifier');
+  const { createChromeLocalStorageAdapter, createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
+
+  const tmpDir = makeTempDir('extenra-lock-upd-trans-');
+  try {
+    // 1. fs-lock-atomic: non-dir busy, stale dir reclaim, owner.json inode replacement guard, and live heartbeat refresh
+    const fileLockPath = path.join(tmpDir, 'file-as-lock.lock');
+    fs.writeFileSync(fileLockPath, 'occupied', 'utf8');
+    const busyFileLock = acquireExclusiveLockDetailed(fileLockPath, 2000);
+    assert.equal(busyFileLock.ok, false);
+    assert.equal(busyFileLock.code, 'LOCK_BUSY');
+
+    const staleDirLock = path.join(tmpDir, 'stale-dir.lock');
+    fs.mkdirSync(staleDirLock);
+    const oldDate = new Date(Date.now() - 120_000);
+    fs.utimesSync(staleDirLock, oldDate, oldDate);
+    const reclaimed = acquireExclusiveLockDetailed(staleDirLock, 2000);
+    assert.equal(reclaimed.ok, true);
+    // Replace owner.json with a fresh inode holding the same token: cleanupOwnedLockDir must refuse deletion on inode mismatch
+    const ownerPath = path.join(staleDirLock, 'owner.json');
+    const origOwnerText = fs.readFileSync(ownerPath, 'utf8');
+    const altOwnerPath = path.join(staleDirLock, 'owner.alt.json');
+    fs.writeFileSync(altOwnerPath, origOwnerText, 'utf8');
+    fs.unlinkSync(ownerPath);
+    fs.renameSync(altOwnerPath, ownerPath);
+    releaseExclusiveLock(staleDirLock, reclaimed.token);
+    assert.equal(fs.existsSync(staleDirLock), true);
+    fs.rmSync(staleDirLock, { recursive: true, force: true });
+
+    // Live heartbeat refresh (staleMs=2000 -> interval=666ms) refreshes owned lock safely and stops cleanly on release
+    const hbLockPath = path.join(tmpDir, 'heartbeat.lock');
+    const hbLock = acquireExclusiveLockDetailed(hbLockPath, 2000);
+    assert.equal(hbLock.ok, true);
+    await new Promise((r) => setTimeout(r, 750));
+    assert.equal(fs.existsSync(path.join(hbLockPath, 'owner.json')), true);
+    releaseExclusiveLock(hbLockPath, hbLock.token);
+    assert.equal(fs.existsSync(hbLockPath), false);
+
+    // 2. host-self-updater: valid runtime tree swap rollback on rename failure, unreadable loader, bad loader anchors, and copy read error
+    const makeTarEntry = (name, buf) => {
+      const hdr = Buffer.alloc(512, 0);
+      hdr.write(name, 0, Math.min(name.length, 100), 'utf8');
+      hdr.write('0000644\0', 100, 8, 'ascii');
+      hdr.write('0000000\0', 108, 8, 'ascii');
+      hdr.write('0000000\0', 116, 8, 'ascii');
+      hdr.write(`${buf.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+      hdr.write('00000000000\0', 136, 12, 'ascii');
+      hdr.write('        ', 148, 8, 'ascii');
+      hdr[156] = '0'.charCodeAt(0);
+      hdr.write('ustar\0', 257, 6, 'ascii');
+      hdr.write('00', 263, 2, 'ascii');
+      let sum = 0;
+      for (let i = 0; i < 512; i += 1) sum += hdr[i];
+      hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+      const padLen = (512 - (buf.length % 512)) % 512;
+      return Buffer.concat([hdr, buf, Buffer.alloc(padLen, 0)]);
+    };
+    const reqFiles = REQUIRED_RUNTIME_FILES.filter((f) => f !== 'build-manifest.json').sort();
+    const filesMap = {};
+    const tarEntries = [];
+    const hasher = crypto.createHash('sha256');
+    for (const rel of reqFiles) {
+      const content = Buffer.from(`// runtime ${rel}\n`, 'utf8');
+      const sha = crypto.createHash('sha256').update(content).digest('hex');
+      filesMap[rel] = sha;
+      hasher.update(`${rel}\0${sha}\n`, 'utf8');
+      tarEntries.push(makeTarEntry(`pkg/dist/runtime/${rel}`, content));
+    }
+    const buildSha256 = hasher.digest('hex');
+    const buildSha8 = buildSha256.slice(0, 8);
+    tarEntries.push(
+      makeTarEntry(
+        'pkg/dist/runtime/build-manifest.json',
+        Buffer.from(
+          JSON.stringify({ schemaVersion: 1, hostVersion: '5.0.2', buildSha8, buildSha256, fileCount: reqFiles.length, files: filesMap }),
+          'utf8'
+        )
+      )
+    );
+    const validTarGz = zlib.gzipSync(Buffer.concat([...tarEntries, Buffer.alloc(1024, 0)]));
+    const validTarSha = crypto.createHash('sha256').update(validTarGz).digest('hex');
+    const validSumsBuf = Buffer.from(`${validTarSha}  extenra-runtime-v5.0.2.tar.gz\n`, 'utf8');
+    const trustedSourcesPolicy = {
+      ...createDefaultTrustedSourcesPolicy(),
+      hostSource: { owner: 'jaeseongs95', repo: 'extenra', publicKeyPem: null, requireSignature: false },
+    };
+    const relMeta = {
+      tag_name: 'v5.0.2',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/jaeseongs95/extenra/releases/tag/v5.0.2',
+      published_at: '2026-12-14T00:00:00Z',
+      assets: [
+        {
+          name: 'extenra-runtime-v5.0.2.tar.gz',
+          browser_download_url: 'https://release-assets.githubusercontent.com/extenra-runtime-v5.0.2.tar.gz',
+          digest: `sha256:${validTarSha}`,
+        },
+        { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
+      ],
+    };
+
+    const updRoot = path.join(tmpDir, 'self-upd-rb');
+    const runtimeBase = path.join(updRoot, 'runtime');
+    const existingTarget = path.join(runtimeBase, buildSha8);
+    fs.mkdirSync(existingTarget, { recursive: true });
+    fs.writeFileSync(path.join(existingTarget, 'sentinel.txt'), 'original-runtime', 'utf8');
+    const loaderPath = path.join(updRoot, 'addon-host-loader.js');
+    fs.writeFileSync(loaderPath, '// loader without expected anchors\n', 'utf8');
+
+    // (a) Swap fails on 2nd rename (stageTmp -> targetRuntimeDir) and restores original runtimeBackupDir cleanly
+    let swapRenameCount = 0;
+    const failSwapFs = {
+      ...fs.promises,
+      async rename(src, dst) {
+        if (path.resolve(dst) === path.resolve(existingTarget) && String(src).includes('.stage.')) {
+          swapRenameCount += 1;
+          throw Object.assign(new Error('EXDEV_SWAP_FAIL'), { code: 'EXDEV' });
+        }
+        return fs.promises.rename(src, dst);
+      },
+    };
+    const swapFailRes = await applyHostUpdate({
+      currentHostVersion: '5.0.1',
+      hostDataDir: updRoot,
+      loaderScriptPath: loaderPath,
+      runtimeBaseDir: runtimeBase,
+      trustedSourcesPolicy,
+      fsPromises: failSwapFs,
+      fetchJson: async () => ({ ok: true, status: 200, data: relMeta }),
+      fetchBuffer: async (u) => ({ ok: true, status: 200, buffer: String(u).endsWith('SHA256SUMS.txt') ? validSumsBuf : validTarGz }),
+    });
+    assert.equal(swapFailRes.ok, false);
+    assert.equal(swapRenameCount, 1);
+    assert.equal(fs.readFileSync(path.join(existingTarget, 'sentinel.txt'), 'utf8'), 'original-runtime');
+
+    // (b) Loader without patchable anchors fails closed and rolls back staged runtime
+    const badAnchorRes = await applyHostUpdate({
+      currentHostVersion: '5.0.1',
+      hostDataDir: updRoot,
+      loaderScriptPath: loaderPath,
+      runtimeBaseDir: runtimeBase,
+      trustedSourcesPolicy,
+      fetchJson: async () => ({ ok: true, status: 200, data: relMeta }),
+      fetchBuffer: async (u) => ({ ok: true, status: 200, buffer: String(u).endsWith('SHA256SUMS.txt') ? validSumsBuf : validTarGz }),
+    });
+    assert.equal(badAnchorRes.ok, false);
+    assert.equal(fs.readFileSync(path.join(existingTarget, 'sentinel.txt'), 'utf8'), 'original-runtime');
+
+    // (c) Unreadable loader script returns ERR_LOADER_SCRIPT_UNREADABLE
+    const unreadableLoaderFs = {
+      ...fs.promises,
+      async open(p, flags, mode) {
+        if (path.resolve(String(p)) === path.resolve(loaderPath)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        return fs.promises.open(p, flags, mode);
+      },
+    };
+    const unreadableRes = await applyHostUpdate({
+      currentHostVersion: '5.0.1',
+      hostDataDir: updRoot,
+      loaderScriptPath: loaderPath,
+      runtimeBaseDir: runtimeBase,
+      trustedSourcesPolicy,
+      fsPromises: unreadableLoaderFs,
+      fetchJson: async () => ({ ok: true, status: 200, data: relMeta }),
+      fetchBuffer: async (u) => ({ ok: true, status: 200, buffer: String(u).endsWith('SHA256SUMS.txt') ? validSumsBuf : validTarGz }),
+    });
+    assert.equal(unreadableRes.ok, false);
+    assert.equal(unreadableRes.reason, 'ERR_LOADER_SCRIPT_UNREADABLE');
+
+    // 3. remote-host-transport: Promise-based chrome.storage.local adapter + transport config/port/disconnect helpers
+    const promiseErrs = [];
+    let getMode = 'resolve';
+    const promiseChromeStore = {
+      get(keys) {
+        if (getMode === 'reject') return Promise.reject(new Error('GET_REJECT'));
+        if (getMode === 'throw') throw new Error('GET_THROW');
+        return Promise.resolve({ [keys[0]]: 'stored-val' });
+      },
+      set() { throw new Error('SET_SYNC_THROW'); },
+      remove() { return Promise.reject(new Error('REMOVE_REJECT')); },
+    };
+    const pAdapter = createChromeLocalStorageAdapter(promiseChromeStore, (d) => promiseErrs.push(d));
+    assert.equal(await pAdapter.hydrateKey('k1'), 'stored-val');
+    assert.equal(pAdapter.getItem('k1'), 'stored-val');
+    getMode = 'reject';
+    assert.equal(await pAdapter.hydrateKey('k2'), null);
+    getMode = 'throw';
+    assert.equal(await pAdapter.hydrateKey('k3'), null);
+    assert.equal(pAdapter.setItem('k1', 'v2'), false);
+    assert.equal(pAdapter.removeItem('k1'), true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(promiseErrs.some((e) => e.includes('set_throw:SET_SYNC_THROW')));
+    assert.ok(promiseErrs.some((e) => e.includes('remove_reject:REMOVE_REJECT')));
+
+    const seenTransportUrls = [];
+    const tr = createRemoteHostTransport({
+      storagePort: { getValue: () => null, setValue: () => {}, removeValue: () => {} },
+      fetchFn: async (u) => {
+        seenTransportUrls.push(String(u));
+        return new Response(JSON.stringify({ ok: true, hostVersion: '5.0.1', backups: [], ports: [], port: 41234 }), { status: 200 });
+      },
+    });
+    assert.equal((await tr.connect({ baseUrl: 'http://127.0.0.1:19384', token: 'a'.repeat(32) })).ok, true);
+    assert.equal((await tr.listConfigBackups('demo.net', 's:rw')).ok, true);
+    assert.equal((await tr.restoreConfigBackup('demo.net', 's:rw', { backupFileName: 'a.bak' })).ok, true);
+    assert.equal((await tr.resolveNetPort('demo.net', 'api')).port, 41234);
+    assert.equal((await tr.listNetPorts('demo.net')).ok, true);
+    tr.disconnect();
+    assert.equal(tr.isConnected(), false);
+    assert.ok(seenTransportUrls.some((u) => u.includes('/v1/config/backups')));
+    assert.ok(seenTransportUrls.some((u) => u.includes('/v1/net/port-resolve')));
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
