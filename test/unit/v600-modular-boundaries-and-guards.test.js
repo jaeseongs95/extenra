@@ -15,7 +15,7 @@ const {
   snapshotRendererBundleInMemory,
   computeBundleStatVector,
 } = require('../../src/runtime/shared/renderer-bundle-snapshot');
-const { validateAddonManifest } = require('../../src/core/manifest-validator');
+const { validateAddonManifest, validateRendererBundleStaticSpec } = require('../../src/core/manifest-validator');
 const { normalizeManifest } = require('../../src/core/manifest-normalizer');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 const { registerAddon } = require('../../src/adapters/remote-web/remote-bootstrap');
@@ -2336,6 +2336,383 @@ test('TC-V600-29: ag-addon remote-web surface targeting, build-remote trustPolic
     let deepObj = '1';
     for (let i = 0; i < 66; i += 1) deepObj = `{ n: ${deepObj} }`;
     assert.equal(verifyRemoteBundleAst(wrapMeta(deepObj)).ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-30: esm-cjs-transpiler enforces import specifiers, class/scope tracking, destructuring, and forbidden ESM constructs', () => {
+  const files = new Set(['index.mjs', 'dep.mjs', 'data.json', 'sub/child.mjs']);
+
+  // 1. Valid complex patterns: class decl, export class, export default class, static block, property this,
+  //    try/catch param shadowing, for-in/for-of local decl, nested destructuring with defaults/rest, JSON default re-export, BOM
+  const validComplex = [
+    '\uFEFFimport depDefault, { a as aliasA } from "./dep.mjs";',
+    'export { default as cfg } from "./data.json";',
+    'export { aliasB as renamedB } from "./dep.mjs";',
+    'const { x: [first = 1, ...restArr], ...restObj } = depDefault;',
+    'class InternalHelper {',
+    '  fieldVal = this.compute();',
+    '  static { const blockScoped = 1; void blockScoped; }',
+    '  compute() { return aliasA; }',
+    '}',
+    'export class PublicWidget extends InternalHelper {',
+    '  run(items, mapObj) {',
+    '    let localVar = 0;',
+    '    for (const k in mapObj) { localVar += k.length; }',
+    '    for (const v of items) { localVar += Number(v || 0); }',
+    '    try { throw new Error("probe"); } catch ({ message }) { return String(message) + String(localVar); }',
+    '  }',
+    '}',
+    'export const summary = { first, restArr, restObj };',
+    'export default class DefaultEntry { static tag() { return "ok"; } }',
+  ].join('\n');
+  const okOut = transpileSingleEsmModule(validComplex, 'index.mjs', files, acorn);
+  assert.match(okOut.cjsSource, /exports\.PublicWidget = PublicWidget;/);
+  assert.match(okOut.cjsSource, /exports\.default = DefaultEntry;/);
+  assert.match(okOut.cjsSource, /exports\.cfg = require\("\.\/data\.json"\);/);
+  assert.equal(okOut.deps.has('dep.mjs'), true);
+  assert.equal(okOut.deps.has('data.json'), true);
+
+  // 2. Relative resolution from nested subdir ('sub/child.mjs' -> '../dep.mjs')
+  const nestedOut = transpileSingleEsmModule('import { a } from "../dep.mjs"; export const out = a;', 'sub/child.mjs', files, acorn);
+  assert.equal(nestedOut.deps.has('dep.mjs'), true);
+
+  // 3. Reject unsafe/invalid import specifiers and JSON named re-export
+  assert.throws(
+    () => transpileSingleEsmModule('import x from "pkg";', 'index.mjs', files, acorn),
+    /non-relative-specifier/
+  );
+  assert.throws(
+    () => transpileSingleEsmModule('import x from "./dep\\\\a.mjs";', 'index.mjs', files, acorn),
+    /unsafe-specifier/
+  );
+  assert.throws(
+    () => transpileSingleEsmModule('import x from "./dep";', 'index.mjs', files, acorn),
+    /missing-explicit-extension/
+  );
+  assert.throws(
+    () => transpileSingleEsmModule('import x from "../../escape.mjs";', 'sub/child.mjs', files, acorn),
+    /specifier-escapes-root/
+  );
+  assert.throws(
+    () => transpileSingleEsmModule('import x from "./missing.mjs";', 'index.mjs', files, acorn),
+    /unresolved-import/
+  );
+  assert.throws(
+    () => transpileSingleEsmModule('export { named } from "./data.json";', 'index.mjs', files, acorn),
+    /json-named-reexport-forbidden/
+  );
+
+  // 4. Reject forbidden ESM features and mutable/mutated/dangerous/reserved bindings
+  const forbiddenCases = [
+    ['export * from "./dep.mjs";', /export-all-forbidden/],
+    ['const p = import("./dep.mjs");', /dynamic-import-forbidden/],
+    ['const u = import.meta.url;', /import-meta-forbidden/],
+    ['const r = await Promise.resolve(1);', /top-level-await-forbidden/],
+    ['const t = this;', /top-level-this-forbidden/],
+    ['const require = 1;', /forbidden-top-level-binding/],
+    ['export const __proto__ = 1;', /dangerous-export-name/],
+    ['export let mutableVal = 1;', /mutable-export-var/],
+    ['export function fnA() {} fnA = 2;', /mutated-export-binding/],
+    ['export default class MutDef {} MutDef = null;', /mutated-default-export/],
+    ['let x = 1; export { x };', /mutable-or-undeclared-export/],
+    ['function f() {} for (f of [1]) {} export { f };', /mutated-export-binding/],
+    ['const bad = {;', /parse-error/],
+  ];
+  for (const [src, re] of forbiddenCases) {
+    assert.throws(() => transpileSingleEsmModule(src, 'index.mjs', files, acorn), re, `Expected rejection for: ${src}`);
+  }
+});
+
+test('TC-V600-31: manifest-validator enforces rendererBundle static spec and on-disk confinement boundaries', () => {
+  // 1. Static spec rejections
+  assert.equal(validateRendererBundleStaticSpec(null).reason, 'ERR_MISSING_RENDERER_ENTRY');
+  assert.equal(validateRendererBundleStaticSpec([]).reason, 'ERR_MISSING_RENDERER_ENTRY');
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: 'src', entryFile: 'index.js', format: 'esm' }).reason,
+    'ERR_MANIFEST_SCHEMA_INVALID'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: 'data/sub', entryFile: 'index.js', format: 'cjs' }).reason,
+    'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: 'node_modules/pkg', entryFile: 'index.js', format: 'cjs' }).reason,
+    'ERR_BUNDLE_UNSAFE_PATH'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: './.', entryFile: 'index.js', format: 'cjs' }).reason,
+    'ERR_BUNDLE_UNSAFE_PATH'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: 'src', entryFile: 'e\u0301.js', format: 'cjs' }).reason,
+    'ERR_BUNDLE_UNSAFE_PATH'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: 'src', entryFile: 'index.txt', format: 'cjs' }).reason,
+    'ERR_BUNDLE_UNSAFE_PATH'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: 'src', entryFile: 'widget.test.js', format: 'cjs' }).reason,
+    'ERR_BUNDLE_UNSAFE_PATH'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({
+      rootDir: 'src',
+      entryFile: 'index.js',
+      format: 'cjs',
+      excludeDirs: 'not-array',
+    }).reason,
+    'ERR_MANIFEST_SCHEMA_INVALID'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({
+      rootDir: 'src',
+      entryFile: 'index.js',
+      format: 'cjs',
+      excludeDirs: Array.from({ length: 17 }, (_, i) => `d${i}`),
+    }).reason,
+    'ERR_MANIFEST_SCHEMA_INVALID'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({
+      rootDir: 'src',
+      entryFile: 'index.js',
+      format: 'cjs',
+      excludeDirs: ['sub/*'],
+    }).reason,
+    'ERR_BUNDLE_UNSAFE_PATH'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({
+      rootDir: 'src',
+      entryFile: 'sub/index.js',
+      format: 'cjs',
+      excludeDirs: ['sub'],
+    }).reason,
+    'ERR_BUNDLE_UNSAFE_PATH'
+  );
+  assert.equal(
+    validateRendererBundleStaticSpec({ rootDir: 'src', entryFile: 'index.js', format: 'cjs' }, 'src/hook.js').reason,
+    'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN'
+  );
+
+  // 2. On-disk confinement checks via validateAddonManifest + node fsPort
+  const tmpDir = makeTempDir('extenra-v600-mv-');
+  const fsPort = createNodeFileSystemPort();
+  try {
+    const rootDir = path.join(tmpDir, 'plugins');
+    const outsideDir = path.join(tmpDir, 'outside');
+    const pluginId = 'com.ex.mvconf';
+    const pluginDir = path.join(rootDir, pluginId);
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const manifest = createV4Manifest({ pluginId });
+
+    // Missing entry file
+    const missingEntryRes = validateAddonManifest(manifest, { pluginsRootDir: rootDir, fsPort, checkFilesExist: true });
+    assert.equal(missingEntryRes.ok, false);
+    assert.equal(missingEntryRes.reason, 'ERR_BUNDLE_MODULE_NOT_FOUND');
+
+    // Missing bundle root
+    const missingRootMan = createV4Manifest({
+      pluginId,
+      entry: { rendererBundle: { rootDir: 'absent', entryFile: 'index.js', format: 'cjs' } },
+    });
+    const missingRootRes = validateAddonManifest(missingRootMan, { pluginsRootDir: rootDir, fsPort, checkFilesExist: true });
+    assert.equal(missingRootRes.ok, false);
+    assert.equal(missingRootRes.reason, 'ERR_BUNDLE_ROOT_NOT_FOUND');
+
+    // Stubbed realpath escape outside pluginsRootDir -> ERR_PLUGIN_DIR_SYMLINK_ESCAPE
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    const realPluginDir = fs.realpathSync(pluginDir);
+    const realOutsideDir = fs.realpathSync(outsideDir);
+    const escapePort = {
+      ...fsPort,
+      realpathSync: (p) => (fs.realpathSync(p) === realPluginDir ? realOutsideDir : fs.realpathSync(p)),
+    };
+    const escapeRootRes = validateAddonManifest(manifest, {
+      pluginsRootDir: rootDir,
+      fsPort: escapePort,
+      checkFilesExist: true,
+    });
+    assert.equal(escapeRootRes.ok, false);
+    assert.equal(escapeRootRes.reason, 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE');
+
+    // Stubbed symlink on entry segment -> ERR_BUNDLE_SYMLINK_ESCAPE
+    const symPort = {
+      ...fsPort,
+      isSymbolicLinkSync: (p) => path.basename(p) === 'index.js',
+    };
+    const symEntryRes = validateAddonManifest(manifest, {
+      pluginsRootDir: rootDir,
+      fsPort: symPort,
+      checkFilesExist: true,
+    });
+    assert.equal(symEntryRes.ok, false);
+    assert.equal(symEntryRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
+
+    // Stubbed symlink on bundleRoot segment -> ERR_BUNDLE_SYMLINK_ESCAPE
+    const symRootPort = {
+      ...fsPort,
+      isSymbolicLinkSync: (p) => path.basename(p) === 'src',
+    };
+    const symRootRes = validateAddonManifest(manifest, {
+      pluginsRootDir: rootDir,
+      fsPort: symRootPort,
+      checkFilesExist: true,
+    });
+    assert.equal(symRootRes.ok, false);
+    assert.equal(symRootRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-32: renderer-bundle-snapshot enforces root validation, excludes, skipped extensions, file count/size limits, and JSON safety', () => {
+  const tmpDir = makeTempDir('extenra-v600-snap-');
+  try {
+    // 1. Invalid roots / format / data overlap / missing directories
+    assert.throws(
+      () => snapshotRendererBundleInMemory('', { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, { rootDir: 'src', entryFile: 'index.js', format: 'esm' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, { rootDir: 'src\\bad', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, { rootDir: 'data/sub', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN/
+    );
+    assert.throws(
+      () => snapshotRendererBundleInMemory(path.join(tmpDir, 'nope'), { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_ROOT_NOT_FOUND/
+    );
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, { rootDir: 'missing-src', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_ROOT_NOT_FOUND/
+    );
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, { rootDir: 'CON', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+
+    // 2. Excludes (node_modules + nested excludeDirs), test/spec/non-js skip, valid JSON
+    const exclPlug = path.join(tmpDir, 'excl-plug');
+    fs.mkdirSync(path.join(exclPlug, 'src', 'node_modules', 'pkg'), { recursive: true });
+    fs.mkdirSync(path.join(exclPlug, 'src', 'ignored', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(exclPlug, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(path.join(exclPlug, 'src', 'widget.spec.js'), 'throw new Error("skip");\n', 'utf8');
+    fs.writeFileSync(path.join(exclPlug, 'src', 'readme.txt'), 'ignored text\n', 'utf8');
+    fs.writeFileSync(path.join(exclPlug, 'src', 'node_modules', 'pkg', 'dep.js'), 'module.exports = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(exclPlug, 'src', 'ignored', 'deep', 'x.js'), 'module.exports = 2;\n', 'utf8');
+    const exclSnap = snapshotRendererBundleInMemory(exclPlug, {
+      rootDir: 'src',
+      entryFile: 'index.js',
+      format: 'cjs',
+      excludeDirs: ['ignored'],
+    });
+    assert.deepEqual(Array.from(exclSnap.files.keys()), ['index.js']);
+
+    // 3. Invalid JSON inside bundle fails closed
+    const badJsonPlug = path.join(tmpDir, 'bad-json');
+    fs.mkdirSync(path.join(badJsonPlug, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badJsonPlug, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(path.join(badJsonPlug, 'src', 'broken.json'), '{not-json', 'utf8');
+    assert.throws(
+      () => snapshotRendererBundleInMemory(badJsonPlug, { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }),
+      /JSON|SyntaxError|Unexpected|ERR_/i
+    );
+
+    // 4. Single file exceeding 2 MiB limit fails closed
+    const bigPlug = path.join(tmpDir, 'big-file');
+    fs.mkdirSync(path.join(bigPlug, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(bigPlug, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(path.join(bigPlug, 'src', 'huge.js'), `// ${'a'.repeat(2 * 1024 * 1024 + 64)}\n`, 'utf8');
+    assert.throws(
+      () => snapshotRendererBundleInMemory(bigPlug, { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/
+    );
+
+    // 5. File count exceeding MAX_BUNDLE_FILES (256) fails closed
+    const manyPlug = path.join(tmpDir, 'many-files');
+    fs.mkdirSync(path.join(manyPlug, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(manyPlug, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    for (let i = 0; i < 257; i += 1) {
+      fs.writeFileSync(path.join(manyPlug, 'src', `m${String(i).padStart(3, '0')}.js`), `exports.v = ${i};\n`, 'utf8');
+    }
+    assert.throws(
+      () => snapshotRendererBundleInMemory(manyPlug, { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }),
+      /ERR_BUNDLE_FILE_LIMIT_EXCEEDED/
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-33: js-sink-analyzer unified bound-call/bound-fn merging joins multi-branch argument lattices without losing sink reachability', () => {
+  // 1. Multiple bound function variants on same callee with identical and differing bound args join in place
+  const multiBoundFnSrc = [
+    'function runSink(prefix, suffix) { return globalThis[prefix + suffix]("1"); }',
+    'let fn = runSink.bind(null, "ev");',
+    'if (Math.random() > 0.2) fn = runSink.bind(null, "ev");',
+    'if (Math.random() > 0.4) fn = runSink.bind(null, "safe");',
+    'if (Math.random() > 0.6) fn = runSink.bind(null, "other");',
+    'if (Math.random() > 0.8) fn = runSink.bind(null, "ev", "al");',
+    'fn("al");',
+  ].join('\n');
+  const res1 = agAddonCli.scanUnsafeSinksAst(multiBoundFnSrc);
+  assert.equal(res1.ok, false, 'Expected joined bound function variants to still detect eval sink');
+
+  // 2. Cross-module bound method export joined across branches reaches globalThis sink
+  const mods = new Map([
+    [
+      'b.js',
+      [
+        'const a = "ev";',
+        'const b = "safe";',
+        'let getter = a.concat.bind(a, "al");',
+        'if (Math.random() > 0.25) getter = a.concat.bind(a, "al");',
+        'if (Math.random() > 0.5) getter = b.concat.bind(b, "1");',
+        'if (Math.random() > 0.75) getter = b.concat.bind(b, "2");',
+        'exports.getName = getter;',
+      ].join('\n'),
+    ],
+    ['index.js', 'const b = require("./b"); module.exports = () => globalThis[b.getName()]("1");'],
+  ]);
+  const res2 = analyzeModuleGraph(mods, 'index.js');
+  assert.equal(res2.ok, false, 'Expected cross-module bound method join to detect eval sink');
+
+  // 3. ag-addon desktop-only surface targeting and --from-esm with leading './' + trailing '/'
+  const tmpDir = makeTempDir('extenra-v600-desk-');
+  try {
+    const deskProj = path.join(tmpDir, 'desktop-only');
+    fs.mkdirSync(path.join(deskProj, 'esm'), { recursive: true });
+    fs.writeFileSync(path.join(deskProj, 'esm', 'index.mjs'), 'export default function(ctx) { ctx.events.emit("d", {}); }\n', 'utf8');
+    fs.writeFileSync(
+      path.join(deskProj, 'addon-manifest.json'),
+      JSON.stringify(
+        createV4Manifest({
+          pluginId: 'com.ex.deskonly',
+          compatibility: { surfaces: ['desktop'] },
+        }),
+        null,
+        2
+      ),
+      'utf8'
+    );
+    assert.equal(agAddonCli.cmdBuildOrPack(deskProj, 'build', { fromEsm: './esm/' }).ok, false);
+    assert.equal(agAddonCli.cmdBuildOrPack(deskProj, 'build', { fromEsm: 'esm/' }).ok, false);
+    const deskBuild = agAddonCli.cmdBuildOrPack(deskProj, 'build', { fromEsm: 'esm' });
+    assert.equal(deskBuild.ok, true, `Expected desktop-only --from-esm build ok: ${JSON.stringify(deskBuild.errors)}`);
+    const distCheck = agAddonCli.cmdCheck(path.join(deskProj, 'dist'));
+    assert.equal(distCheck.ok, true, `Expected desktop-only dist check ok: ${JSON.stringify(distCheck.errors)}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
