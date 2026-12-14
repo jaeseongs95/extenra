@@ -3987,3 +3987,534 @@ test('Atomic lock heartbeat/identity protection, self-update swap rollback/unrea
     rmSafe(tmpDir);
   }
 });
+
+test('Release packer, remote AST/header guards, net-fetch abort/timeout/DNS, update-manager stores, bundle size caps, and controller delegations enforce fail-closed boundaries', async () => {
+  const { packRuntimeRelease } = require('../../scripts/pack-runtime-release');
+  const { verifyRemoteBundleAst, normalizeHostLibUrl } = require('../../scripts/build-remote');
+  const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
+  const { createUpdateManager } = require('../../src/runtime/main/update-manager');
+  const { snapshotPluginBundleInMemory, snapshotPluginBundleInMemoryAsync } = require('../../src/runtime/main/trust-verifier');
+  const { readSettingsFileSnapshotAsync, writeSettingsFileSnapshotAsync } = require('../../src/runtime/main/settings-bridge');
+  const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
+  const { writeFileScopeSnapshotAsync } = require('../../src/runtime/main/config-bridge');
+
+  const tmpDir = makeTempDir('extenra-final-boundaries-');
+  try {
+    // 1. pack-runtime-release: unsafe UNC outDir, hardlink entry in dist/runtime
+    const fakeRepo = path.join(tmpDir, 'fake-repo');
+    const fakeRt = path.join(fakeRepo, 'dist', 'runtime');
+    fs.mkdirSync(path.dirname(fakeRt), { recursive: true });
+    fs.cpSync(path.join(__dirname, '..', '..', 'dist', 'runtime'), fakeRt, { recursive: true });
+    fs.writeFileSync(path.join(fakeRepo, 'package.json'), JSON.stringify({ name: 'extenra', version: '5.0.1' }), 'utf8');
+    const seedRt = path.join(tmpDir, 'rt-seed.js');
+    fs.writeFileSync(seedRt, '// seed\n', 'utf8');
+    fs.linkSync(seedRt, path.join(fakeRt, 'linked.js'));
+    assert.throws(
+      () => packRuntimeRelease({ repoRoot: fakeRepo, outDir: path.join(tmpDir, 'out-hl') }),
+      /ERR_UNSAFE_RUNTIME_ENTRY:HARDLINK/
+    );
+    fs.unlinkSync(path.join(fakeRt, 'linked.js'));
+    assert.throws(
+      () => packRuntimeRelease({ repoRoot: fakeRepo, outDir: '\\\\evil\\share\\rel' }),
+      /ERR_UNSAFE_RELEASE_PATH/
+    );
+
+    // 2. build-remote: verifyRemoteBundleAst eval-alias & constructor call, and control-char hostLibUrl rejection
+    const evalAliasAst = verifyRemoteBundleAst('const myEval = eval; myEval("1");');
+    assert.equal(evalAliasAst.ok, false);
+    assert.ok(evalAliasAst.violations.some((v) => v.includes('FORBIDDEN_EVAL_ALIAS')));
+    const ctorAst = verifyRemoteBundleAst('({}).constructor("return 1")();');
+    assert.equal(ctorAst.ok, false);
+    assert.ok(ctorAst.violations.some((v) => v.includes('FORBIDDEN_CONSTRUCTOR_CALL')));
+    assert.throws(
+      () => normalizeHostLibUrl('https://example.com/lib.js\n// @grant unsafe', { defaultUpdateBaseUrl: 'https://example.com' }),
+      /ERR_HOST_LIB_URL_UNSAFE/
+    );
+    assert.throws(
+      () => normalizeHostLibUrl('https://user:pass@example.com/lib.js', { defaultUpdateBaseUrl: 'https://example.com' }),
+      /ERR_HOST_LIB_URL_UNSAFE/
+    );
+    assert.throws(
+      () => normalizeHostLibUrl('https://example.com/lib.js#badhash', { defaultUpdateBaseUrl: 'https://example.com' }),
+      /ERR_HOST_LIB_URL_UNSAFE/
+    );
+
+    // 3. net-fetch-broker: pre-aborted signal, mid-DNS abort, empty DNS records, timeout expiry, and throwing abort controller isolation
+    const netBinding = { pluginId: 'demo.net', httpsHosts: ['example.com'], localLoopback: [], allowLoopback: false };
+    const brokerPreAbort = createNetFetchBroker({
+      lookupFn: async () => [{ address: '140.82.121.6', family: 4 }],
+    });
+    const preAc = new AbortController();
+    preAc.abort();
+    const preAbRes = await brokerPreAbort.fetchForPlugin(netBinding, 'https://example.com/a', { signal: preAc.signal });
+    assert.equal(preAbRes.ok, false);
+    assert.equal(preAbRes.reason, 'ERR_NET_ABORTED');
+    assert.equal(preAbRes.aborted, true);
+
+    let releaseSlowDns = null;
+    const brokerDnsAbort = createNetFetchBroker({
+      lookupFn: () => new Promise((resolve) => { releaseSlowDns = () => resolve([{ address: '140.82.121.6', family: 4 }]); }),
+    });
+    const dnsAc = new AbortController();
+    const dnsAbP = brokerDnsAbort.fetchForPlugin(netBinding, 'https://example.com/dns', { signal: dnsAc.signal });
+    await new Promise((r) => setTimeout(r, 10));
+    dnsAc.abort();
+    const dnsAbRes = await dnsAbP;
+    assert.equal(dnsAbRes.ok, false);
+    assert.equal(dnsAbRes.reason, 'ERR_NET_ABORTED');
+    if (releaseSlowDns) releaseSlowDns();
+
+    const brokerEmptyDns = createNetFetchBroker({
+      lookupFn: async () => [],
+    });
+    const emptyDnsRes = await brokerEmptyDns.fetchForPlugin(netBinding, 'https://example.com/empty');
+    assert.equal(emptyDnsRes.ok, false);
+
+    const brokerTimeout = createNetFetchBroker({
+      lookupFn: () => new Promise((resolve) => setTimeout(() => resolve([{ address: '140.82.121.6', family: 4 }]), 200)),
+    });
+    const timeoutRes = await brokerTimeout.fetchForPlugin(netBinding, 'https://example.com/slow', { timeoutMs: 20 });
+    assert.equal(timeoutRes.ok, false);
+    assert.equal(timeoutRes.reason, 'ERR_NET_TIMEOUT');
+
+    // 4. update-manager: unsafe path fail-closed, in-memory trusted sources without file & missing file, and disposed checkAllUpdates
+    const umUnsafe = createUpdateManager({
+      hostVersion: '5.0.1',
+      hostDataDir: '\\\\evil\\share\\data',
+      trustedSourcesPath: '\\\\evil\\share\\trusted-sources.json',
+      disableScheduler: true,
+    });
+    assert.equal(umUnsafe.getTrustedSources().allowUnlisted, undefined);
+    const { createDefaultTrustedSourcesPolicy } = require('../../src/runtime/main/trusted-asset-verifier');
+    const umMem = createUpdateManager({
+      hostVersion: '5.0.1',
+      hostDataDir: null,
+      trustedSourcesPath: null,
+      trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
+      disableScheduler: true,
+    });
+    assert.equal(umMem.getTrustedSources().policy.schemaVersion, 1);
+    assert.equal(umMem.updateTrustedSources({ allowCustomRepos: true }).ok, false);
+    umMem.dispose();
+    const dispChk = await umMem.checkAllUpdates();
+    assert.equal(dispChk.ok, false);
+
+    const umMissingPolicy = createUpdateManager({
+      hostVersion: '5.0.1',
+      hostDataDir: path.join(tmpDir, 'um-missing'),
+      trustedSourcesPath: path.join(tmpDir, 'um-missing', 'trusted-sources.json'),
+      trustedSourcesPolicy: createDefaultTrustedSourcesPolicy(),
+      disableScheduler: true,
+    });
+    assert.equal(umMissingPolicy.getTrustedSources().policy.schemaVersion, 1);
+    assert.equal(umMissingPolicy.updateTrustedSources({ trustedOwners: ['jaeseongs95'] }).ok, true);
+    umMissingPolicy.dispose();
+
+    // 5. trust-verifier: bundle single-file TOO_LARGE & hardlink rejection (sync & async)
+    const bigPlugDir = path.join(tmpDir, 'big-plug');
+    fs.mkdirSync(bigPlugDir, { recursive: true });
+    fs.writeFileSync(path.join(bigPlugDir, 'huge.js'), Buffer.alloc(8 * 1024 * 1024 + 64, 0x20));
+    assert.throws(() => snapshotPluginBundleInMemory(bigPlugDir), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
+    await assert.rejects(() => snapshotPluginBundleInMemoryAsync(bigPlugDir), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
+    fs.unlinkSync(path.join(bigPlugDir, 'huge.js'));
+    fs.linkSync(seedRt, path.join(bigPlugDir, 'linked.js'));
+    assert.throws(() => snapshotPluginBundleInMemory(bigPlugDir), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    await assert.rejects(() => snapshotPluginBundleInMemoryAsync(bigPlugDir), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    fs.unlinkSync(path.join(bigPlugDir, 'linked.js'));
+
+    // 6. settings-bridge, config-bridge, and secrets-vault async realpath escape, reserved path, and depth boundaries
+    const sbDir = path.join(tmpDir, 'sb-esc');
+    fs.mkdirSync(sbDir, { recursive: true });
+    fs.writeFileSync(path.join(sbDir, 'app.json'), '{"a":1}', 'utf8');
+    const escapeRpFs = {
+      promises: {
+        ...fs.promises,
+        async realpath(p) {
+          if (path.basename(String(p)) === 'app.json') return path.join(tmpDir, 'outside.json');
+          return fs.promises.realpath(p);
+        },
+      },
+    };
+    assert.equal(
+      (await readSettingsFileSnapshotAsync(sbDir, { fileName: 'app.json' }, { fsImpl: escapeRpFs })).reason,
+      'ERR_SETTINGS_REALPATH_ESCAPE'
+    );
+    assert.equal(
+      (
+        await readSettingsFileSnapshotAsync(
+          sbDir,
+          { fileName: 'app.json' },
+          { reservedFilePaths: [path.join(sbDir, 'nonexistent-reserved.json'), path.join(sbDir, 'app.json')] }
+        )
+      ).reason,
+      'ERR_SETTINGS_RESERVED_PATH'
+    );
+    assert.equal(
+      (
+        await writeSettingsFileSnapshotAsync(
+          sbDir,
+          { fileName: 'app.json' },
+          '{"a":2}',
+          {
+            fsImpl: {
+              promises: {
+                ...fs.promises,
+                async chmod() { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+              },
+            },
+          }
+        )
+      ).ok,
+      true
+    );
+
+    const cfgFile = path.join(tmpDir, 'cfg-depth', 'c.json');
+    fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', { path: '\\\\evil\\share\\c.json', maxBytes: 4096 }, 4096, '{}')).ok,
+      false
+    );
+    let flipCfgCount = 0;
+    const flipCfgFs = {
+      promises: {
+        ...fs.promises,
+        async lstat(p, opts) {
+          if (path.resolve(p) === path.resolve(path.dirname(cfgFile))) {
+            flipCfgCount += 1;
+            if (flipCfgCount === 1) return { isSymbolicLink: () => true, isDirectory: () => false };
+          }
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', { path: cfgFile, maxBytes: 4096 }, 4096, '{}', {}, { fsImpl: flipCfgFs })).reason,
+      'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN'
+    );
+
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(s, 'utf8'),
+      decryptString: (b) => b.toString('utf8'),
+    };
+    const vBinding = { maxKeys: 4, maxBytes: 1024, allowRead: true };
+    const unsafeVault = createSecretsVault({ vaultPath: '\\\\evil\\share\\v.json', safeStorage: fakeSafeStorage });
+    assert.equal((await unsafeVault.deleteSecretAsync('demo.net', vBinding, 'k')).ok, false);
+    const vEscapePath = path.join(sbDir, 'vault-esc.json');
+    fs.writeFileSync(vEscapePath, '{"schemaVersion":1,"plugins":{}}', 'utf8');
+    const escVault = createSecretsVault({
+      vaultPath: vEscapePath,
+      safeStorage: fakeSafeStorage,
+      fsImpl: {
+        promises: {
+          ...fs.promises,
+          async realpath(p) {
+            if (path.basename(String(p)) === 'vault-esc.json') return path.join(tmpDir, 'outside-vault.json');
+            return fs.promises.realpath(p);
+          },
+        },
+      },
+    });
+    assert.equal((await escVault.deleteSecretAsync('demo.net', vBinding, 'k')).reason, 'ERR_SECRETS_VAULT_PATH_ESCAPE');
+
+    // 7. init-main controller admin/bridge/update delegation methods
+    const initAddons = path.join(tmpDir, 'init-addons');
+    const initPlugins = path.join(tmpDir, 'init-plugins');
+    const initData = path.join(tmpDir, 'init-data');
+    fs.mkdirSync(initAddons, { recursive: true });
+    fs.mkdirSync(initPlugins, { recursive: true });
+    fs.mkdirSync(initData, { recursive: true });
+    const appStub = new EventEmitter();
+    appStub.isReady = () => true;
+    appStub.whenReady = () => Promise.resolve();
+    const ctrl = createHostRuntimeController(
+      {
+        addonsDir: initAddons,
+        pluginsRootDir: initPlugins,
+        settingsDataDir: initData,
+        trustPolicyPath: path.join(initData, 'trust-policy.json'),
+        hostVersion: '5.0.1',
+        kernelBundleSource: '/* test */',
+        profile: { id: 'test-host', supportedCapabilities: ['renderer'] },
+      },
+      {
+        app: appStub,
+        session: { defaultSession: { registerPreloadScript: () => 'p1' } },
+        ipcMain: { on: () => {}, handle: () => {}, removeHandler: () => {} },
+        disableUpdateScheduler: true,
+      }
+    );
+    ctrl.start();
+    assert.equal((await ctrl.configureRemoteBridge({ enabled: false })).ok, true);
+    assert.equal(typeof ctrl.rotateRemoteBridgeToken().ok, 'boolean');
+    assert.equal(typeof ctrl.copyRemoteBundleUpdateUrl().ok, 'boolean');
+    assert.equal((await ctrl.rebuildRemoteBundle()).ok, false);
+    assert.equal(ctrl.setRemoteAddonPreference('bad id!', true).ok, false);
+    assert.equal(typeof ctrl.bindPluginUpdateSource('bad id!', 'https://github.com/a/b').ok, 'boolean');
+    assert.equal(ctrl.updateTrustedSources({ allowCustomRepos: false }).ok, true);
+    assert.equal(ctrl.refreshSettingsBridge('missing.plugin'), 0);
+    assert.equal((await ctrl.applyHostUpdate()).ok, false);
+    assert.equal((await ctrl.applyPluginUpdate('missing.plugin')).ok, false);
+    await ctrl.dispose();
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
+
+test('Targeted boundary invariants: remote hydrateSettings secret/cache faults, service-bus-policy caps, async writeTemp/prepare/watcher/vault TOCTOU flips, and updater copy fault', async () => {
+  const { validateServicePermissions } = require('../../src/core/service-bus-policy');
+  const { createSettingsBridge, writeSettingsFileSnapshotAsync } = require('../../src/runtime/main/settings-bridge');
+  const { writeFileScopeSnapshotAsync } = require('../../src/runtime/main/config-bridge');
+  const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
+
+  const tmpDir = makeTempDir('extenra-top-uncov-');
+  try {
+    // 1. service-bus-policy: validateServicePermissions boundary matrix (non-object, caps, duplicates, invalid callers/consume)
+    assert.equal(validateServicePermissions('demo.svc', null).ok, true);
+    assert.equal(validateServicePermissions('demo.svc', []).reason, 'ERR_INVALID_SERVICE_PERMISSIONS');
+    const badProvide = validateServicePermissions('demo.svc', { provide: 'nope', consume: 'nope' });
+    assert.equal(badProvide.ok, false);
+    assert.ok(badProvide.errors.length >= 2);
+    const overProvide = validateServicePermissions('demo.svc', {
+      provide: Array.from({ length: 40 }, (_, i) => ({ name: `demo.svc:s${i}` })),
+      consume: Array.from({ length: 80 }, (_, i) => `other.svc:c${i}`),
+    });
+    assert.equal(overProvide.ok, false);
+    const edgeProvide = validateServicePermissions('demo.svc', {
+      provide: [
+        null,
+        { name: 'bad name!' },
+        { name: 'demo.svc.ok', allowedCallers: 'not-array' },
+        { name: 'demo.svc.dup', allowedCallers: ['*'] },
+        { name: 'demo.svc.dup', allowedCallers: ['*'] },
+        { name: 'demo.svc.manycallers', allowedCallers: Array.from({ length: 140 }, (_, i) => `p${i}.id`) },
+        { name: 'demo.svc.mix', allowedCallers: ['good.caller', 'good.caller', 'bad caller!'] },
+      ],
+      consume: [123, 'bad consume!', 'other.svc.api', 'other.svc.api'],
+    });
+    assert.equal(edgeProvide.ok, false);
+    assert.ok(edgeProvide.errors.some((e) => e.includes('Duplicate provided service')));
+    assert.ok(edgeProvide.errors.some((e) => e.includes('allowedCallers must be an array')));
+    assert.ok(edgeProvide.errors.some((e) => e.includes('exceeds maximum entries')));
+
+    // 2. remote-host-bridge hydrateSettings: secret rejection, cache write error tolerance, failed/rejected remote fallback
+    let remoteSnapResp = { ok: true, snapshot: { status: 'ok', data: { token: 'ghp_1234567890abcdefghijklmnopqrstuvwx' } } };
+    let rejectRemoteRead = false;
+    const recordedErrs = [];
+    const hBridge = createRemoteHostBridge({
+      storage: {
+        getItem: () => null,
+        setItem: () => { throw new Error('CACHE_QUOTA_ERR'); },
+        removeItem: () => {},
+      },
+      remoteTransport: {
+        isConnected: () => true,
+        getStatus: () => ({ connected: true }),
+        readSettings: async () => {
+          if (rejectRemoteRead) throw new Error('REMOTE_READ_NET_ERR');
+          return remoteSnapResp;
+        },
+      },
+      onError: (entry) => recordedErrs.push(String(entry && entry.detail ? entry.detail : entry)),
+    });
+    hBridge.bindSettingsPlugin('demo.set', { maxBytes: 4096, rejectSecrets: true });
+    assert.equal(await hBridge.hydrateSettings('demo.set'), null);
+    assert.ok(recordedErrs.some((m) => m.includes('ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN')));
+
+    remoteSnapResp = { ok: true, snapshot: { status: 'ok', data: { theme: 'light' } } };
+    const cachedSnap = await hBridge.hydrateSettings('demo.set');
+    assert.equal(cachedSnap.data.theme, 'light');
+    assert.ok(recordedErrs.some((m) => m.includes('settings_cache_write_failed: CACHE_QUOTA_ERR')));
+
+    remoteSnapResp = { ok: false, reason: 'ERR_OFFLINE' };
+    assert.equal(await hBridge.hydrateSettings('demo.set'), null);
+    rejectRemoteRead = true;
+    assert.equal(await hBridge.hydrateSettings('demo.set'), null);
+    hBridge.dispose();
+
+    // 3. settings-bridge async: prepareSettingsSnapshotWriteAsync TOCTOU post-mkdir symlink, target lstat EACCES, realpath fail/escape, watcher dispose & symlink
+    const sbDir = path.join(tmpDir, 'sb-toctou');
+    fs.mkdirSync(sbDir, { recursive: true });
+    const sbTarget = path.join(sbDir, 'prefs.json');
+    fs.writeFileSync(sbTarget, '{"a":1}', 'utf8');
+
+    let sbMkdirDone = false;
+    const sbPostMkdirSymFs = {
+      promises: {
+        ...fs.promises,
+        async mkdir(p, opts) {
+          sbMkdirDone = true;
+          return fs.promises.mkdir(p, opts);
+        },
+        async lstat(p, opts) {
+          if (sbMkdirDone && path.resolve(p) === path.resolve(sbDir)) {
+            return { isSymbolicLink: () => true, isDirectory: () => false };
+          }
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(sbDir, { fileName: 'prefs.json' }, '{"a":2}', { fsImpl: sbPostMkdirSymFs })).reason,
+      'ERR_SETTINGS_SYMLINK_FORBIDDEN'
+    );
+
+    let sbStatMkdirDone = false;
+    const sbTargetStatErrFs = {
+      promises: {
+        ...fs.promises,
+        async mkdir(p, opts) {
+          sbStatMkdirDone = true;
+          return fs.promises.mkdir(p, opts);
+        },
+        async lstat(p, opts) {
+          if (sbStatMkdirDone && path.resolve(p) === path.resolve(sbTarget)) {
+            throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+          }
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(sbDir, { fileName: 'prefs.json' }, '{"a":2}', { fsImpl: sbTargetStatErrFs })).reason,
+      'ERR_SETTINGS_STAT_FAILED'
+    );
+
+    const sbTargetRpErrFs = {
+      promises: {
+        ...fs.promises,
+        async realpath(p) {
+          if (path.resolve(p) === path.resolve(sbTarget)) throw new Error('RP_TARGET_ERR');
+          return fs.promises.realpath(p);
+        },
+      },
+    };
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(sbDir, { fileName: 'prefs.json' }, '{"a":2}', { fsImpl: sbTargetRpErrFs })).reason,
+      'ERR_SETTINGS_REALPATH_FAILED'
+    );
+
+    const sbTargetEscapeFs = {
+      promises: {
+        ...fs.promises,
+        async realpath(p) {
+          if (path.resolve(p) === path.resolve(sbTarget)) return path.join(tmpDir, 'escaped-prefs.json');
+          return fs.promises.realpath(p);
+        },
+      },
+    };
+    assert.equal(
+      (await writeSettingsFileSnapshotAsync(sbDir, { fileName: 'prefs.json' }, '{"a":2}', { fsImpl: sbTargetEscapeFs })).reason,
+      'ERR_SETTINGS_REALPATH_ESCAPE'
+    );
+
+    // ensureWatcherAsync hit with disposed=true via onSnapshotChange callback disposing bridge mid-finalize
+    let sbMidDispose = null;
+    sbMidDispose = createSettingsBridge({
+      settingsDataDir: sbDir,
+      onSnapshotChange: () => {
+        if (sbMidDispose) sbMidDispose.dispose();
+      },
+    });
+    assert.equal((await sbMidDispose.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"a":3}')).ok, true);
+
+    // 4. config-bridge async: writeTempConfigBufferAsync primary ENOSPC + close error, and close-only error after fsync noise
+    const cfgDir = path.join(tmpDir, 'cfg-tmp-fault');
+    const cfgFile = path.join(cfgDir, 'app.json');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(cfgFile, '{"v":1}', 'utf8');
+
+    const tmpWriteAndCloseFailFs = {
+      promises: {
+        ...fs.promises,
+        async open(p, flags, mode) {
+          const fh = await fs.promises.open(p, flags, mode);
+          if (String(p).includes('.tmp.')) {
+            return {
+              writeFile: async () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); },
+              sync: async () => {},
+              close: async () => {
+                await fh.close();
+                throw new Error('CLOSE_SECONDARY');
+              },
+            };
+          }
+          return fh;
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', { path: cfgFile, maxBytes: 4096 }, 4096, '{"v":2}', {}, { fsImpl: tmpWriteAndCloseFailFs })).reason,
+      'ERR_CONFIG_WRITE_FAILED'
+    );
+
+    const tmpSyncNoiseCloseFailFs = {
+      promises: {
+        ...fs.promises,
+        async open(p, flags, mode) {
+          const fh = await fs.promises.open(p, flags, mode);
+          if (String(p).includes('.tmp.')) {
+            return {
+              writeFile: (...a) => fh.writeFile(...a),
+              sync: async () => { throw new Error('FSYNC_UNSUPPORTED'); },
+              close: async () => {
+                await fh.close();
+                throw new Error('CLOSE_ONLY_ERR');
+              },
+            };
+          }
+          return fh;
+        },
+      },
+    };
+    assert.equal(
+      (await writeFileScopeSnapshotAsync('main', { path: cfgFile, maxBytes: 4096 }, 4096, '{"v":3}', {}, { fsImpl: tmpSyncNoiseCloseFailFs })).reason,
+      'ERR_CONFIG_WRITE_FAILED'
+    );
+
+    // 5. secrets-vault async: prepareVaultWriteAsync post-mkdir symlink, target lstat EACCES, realpath escape
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(s, 'utf8'),
+      decryptString: (b) => b.toString('utf8'),
+    };
+    const vBinding = { maxKeys: 4, maxBytes: 1024, allowRead: true };
+    const vDir = path.join(tmpDir, 'vault-toctou');
+    fs.mkdirSync(vDir, { recursive: true });
+    const vTarget = path.join(vDir, 'secrets.json');
+    fs.writeFileSync(vTarget, '{"schemaVersion":1,"plugins":{}}', 'utf8');
+
+    let vMkdirDone = false;
+    const vPostMkdirSymFs = {
+      promises: {
+        ...fs.promises,
+        async mkdir(p, opts) {
+          vMkdirDone = true;
+          return fs.promises.mkdir(p, opts);
+        },
+        async lstat(p, opts) {
+          if (vMkdirDone && path.resolve(p) === path.resolve(vDir)) {
+            return { isSymbolicLink: () => true, isDirectory: () => false };
+          }
+          return fs.promises.lstat(p, opts);
+        },
+      },
+    };
+    const vSymVault = createSecretsVault({ vaultPath: vTarget, safeStorage: fakeSafeStorage, fsImpl: vPostMkdirSymFs });
+    assert.equal((await vSymVault.setSecretAsync('demo.p', vBinding, 'k', 'v')).reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+
+    const vEscWriteFs = {
+      promises: {
+        ...fs.promises,
+        async realpath(p) {
+          if (path.resolve(p) === path.resolve(vTarget)) return path.join(tmpDir, 'outside-v.json');
+          return fs.promises.realpath(p);
+        },
+      },
+    };
+    const vEscWriteVault = createSecretsVault({ vaultPath: vTarget, safeStorage: fakeSafeStorage, fsImpl: vEscWriteFs });
+    assert.equal((await vEscWriteVault.setSecretAsync('demo.p', vBinding, 'k', 'v')).reason, 'ERR_SECRETS_VAULT_PATH_ESCAPE');
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
