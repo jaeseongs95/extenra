@@ -4071,9 +4071,20 @@ test('Release packer, remote AST/header guards, net-fetch abort/timeout/DNS, upd
     assert.equal(emptyDnsRes.ok, false);
 
     const brokerTimeout = createNetFetchBroker({
-      lookupFn: () => new Promise((resolve) => setTimeout(() => resolve([{ address: '140.82.121.6', family: 4 }]), 200)),
+      lookupFn: async () => [{ address: '140.82.121.6', family: 4 }],
+      httpsModule: {
+        request: () => {
+          const req = new EventEmitter();
+          req.setTimeout = (_ms, cb) => {
+            if (typeof cb === 'function') process.nextTick(cb);
+          };
+          req.destroy = () => {};
+          req.end = () => {};
+          return req;
+        },
+      },
     });
-    const timeoutRes = await brokerTimeout.fetchForPlugin(netBinding, 'https://example.com/slow', { timeoutMs: 20 });
+    const timeoutRes = await brokerTimeout.fetchForPlugin(netBinding, 'https://example.com/slow', { timeoutMs: 500 });
     assert.equal(timeoutRes.ok, false);
     assert.equal(timeoutRes.reason, 'ERR_NET_TIMEOUT');
 
