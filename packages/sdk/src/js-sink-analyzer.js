@@ -749,57 +749,60 @@ function cloneRecWithOwnerMemo(srcRec, depth, ownerTarget, srcToTarget, budget) 
   }
 }
 
-function joinBoundCallEntriesInPlace(dst, src, ownerTarget, mergeCtx) {
-  const prev = mergeCtx.activeCallEntries.get(src.tag);
-  mergeCtx.activeCallEntries.set(src.tag, dst);
+function joinBoundEntriesInPlace(dst, src, spec, activeMap, ownerTarget, mergeCtx) {
+  const keyVal = src[spec.keyProp];
+  const prev = activeMap.get(keyVal);
+  activeMap.set(keyVal, dst);
   let changed = false;
   try {
-    if (dst.thisArg && src.thisArg) {
-      changed = mergeSlotRecWithOwnBudget(dst.thisArg, src.thisArg, ownerTarget, mergeCtx) || changed;
+    if (dst[spec.thisProp] && src[spec.thisProp]) {
+      changed = mergeSlotRecWithOwnBudget(dst[spec.thisProp], src[spec.thisProp], ownerTarget, mergeCtx) || changed;
     }
     const len = Math.min(dst.args.length, src.args.length);
     for (let k = 0; k < len; k += 1) {
       changed = mergeSlotRecWithOwnBudget(dst.args[k], src.args[k], ownerTarget, mergeCtx) || changed;
     }
   } finally {
-    if (prev === undefined) mergeCtx.activeCallEntries.delete(src.tag);
-    else mergeCtx.activeCallEntries.set(src.tag, prev);
+    if (prev === undefined) activeMap.delete(keyVal);
+    else activeMap.set(keyVal, prev);
   }
   return changed;
 }
 
-function mergeSingleBoundCall(target, sbc, depth, ownerTarget, mergeCtx) {
-  const { srcToTarget, budget, activeCallEntries } = mergeCtx;
-  if (activeCallEntries.has(sbc.tag)) {
-    return joinBoundCallEntriesInPlace(activeCallEntries.get(sbc.tag), sbc, ownerTarget, mergeCtx);
+function mergeSingleBoundEntry(target, src, depth, ownerTarget, mergeCtx, spec) {
+  const { srcToTarget, budget } = mergeCtx;
+  const activeMap = mergeCtx[spec.activeMapProp];
+  const keyVal = src[spec.keyProp];
+  if (activeMap.has(keyVal)) {
+    return joinBoundEntriesInPlace(activeMap.get(keyVal), src, spec, activeMap, ownerTarget, mergeCtx);
   }
   const subSeen = buildPreseededPairSeen(srcToTarget);
-  if (target.some((tbc) => isBoundCallEntrySubset(sbc, tbc, 0, new Set(subSeen), { count: 0 }, true))) {
+  if (target.some((t) => spec.isSubset(src, t, 0, new Set(subSeen), { count: 0 }, true))) {
     return false;
   }
-  const hasThis = Boolean(sbc.thisArg);
+  const hasThis = Boolean(src[spec.thisProp]);
   const matching = target.filter(
-    (tbc) => tbc.tag === sbc.tag && tbc.args.length === sbc.args.length && Boolean(tbc.thisArg) === hasThis
+    (t) => t[spec.keyProp] === keyVal && t.args.length === src.args.length && Boolean(t[spec.thisProp]) === hasThis
   );
-  if (sbc.args.length === 0 && matching.length > 0) {
-    return joinBoundCallEntriesInPlace(matching[0], sbc, ownerTarget, mergeCtx);
+  if (src.args.length === 0 && matching.length > 0) {
+    return joinBoundEntriesInPlace(matching[0], src, spec, activeMap, ownerTarget, mergeCtx);
   }
   const sameArgs = matching.find(
-    (tbc) =>
-      isArgRecListSubset(sbc.args, tbc.args, 0, new Set(subSeen), { count: 0 }, true) &&
-      isArgRecListSubset(tbc.args, sbc.args, 0, new Set(subSeen), { count: 0 }, true)
+    (t) =>
+      isArgRecListSubset(src.args, t.args, 0, new Set(subSeen), { count: 0 }, true) &&
+      isArgRecListSubset(t.args, src.args, 0, new Set(subSeen), { count: 0 }, true)
   );
   if (sameArgs) {
-    return joinBoundCallEntriesInPlace(sameArgs, sbc, ownerTarget, mergeCtx);
+    return joinBoundEntriesInPlace(sameArgs, src, spec, activeMap, ownerTarget, mergeCtx);
   }
-  if ((matching.length >= 2 || target.length >= MAX_BOUND_CALLS) && matching.length > 0) {
-    return joinBoundCallEntriesInPlace(matching[0], sbc, ownerTarget, mergeCtx);
+  if ((matching.length >= 2 || target.length >= spec.maxCount) && matching.length > 0) {
+    return joinBoundEntriesInPlace(matching[0], src, spec, activeMap, ownerTarget, mergeCtx);
   }
-  if (target.length < MAX_BOUND_CALLS) {
+  if (target.length < spec.maxCount) {
     target.push({
-      tag: sbc.tag,
-      thisArg: sbc.thisArg ? cloneRecWithOwnerMemo(sbc.thisArg, depth, ownerTarget, srcToTarget, budget) : null,
-      args: sbc.args.map((a) => cloneRecWithOwnerMemo(a, depth, ownerTarget, srcToTarget, budget)),
+      [spec.keyProp]: keyVal,
+      [spec.thisProp]: src[spec.thisProp] ? cloneRecWithOwnerMemo(src[spec.thisProp], depth, ownerTarget, srcToTarget, budget) : null,
+      args: src.args.map((a) => cloneRecWithOwnerMemo(a, depth, ownerTarget, srcToTarget, budget)),
     });
     return true;
   }
@@ -820,14 +823,34 @@ function createDefaultMergeCtx() {
   };
 }
 
-function mergeBoundCalls(target, source, depth, ownerTarget, mergeCtx) {
+const BOUND_CALL_MERGE_SPEC = Object.freeze({
+  keyProp: 'tag',
+  thisProp: 'thisArg',
+  activeMapProp: 'activeCallEntries',
+  maxCount: MAX_BOUND_CALLS,
+  isSubset: (a, b, d, s, bg, p) => isBoundCallEntrySubset(a, b, d, s, bg, p),
+});
+
+const BOUND_FN_MERGE_SPEC = Object.freeze({
+  keyProp: 'fnNode',
+  thisProp: 'boundThisRec',
+  activeMapProp: 'activeFnEntries',
+  maxCount: MAX_FN_NODES,
+  isSubset: (a, b, d, s, bg, p) => isBoundFnEntrySubset(a, b, d, s, bg, p),
+});
+
+function mergeBoundEntryList(target, source, depth, ownerTarget, mergeCtx, spec) {
   if (!source || source.length === 0) return false;
   const ctx = mergeCtx || createDefaultMergeCtx();
   let changed = false;
   for (let i = 0; i < source.length; i += 1) {
-    changed = mergeSingleBoundCall(target, source[i], depth, ownerTarget, ctx) || changed;
+    changed = mergeSingleBoundEntry(target, source[i], depth, ownerTarget, ctx, spec) || changed;
   }
   return changed;
+}
+
+function mergeBoundCalls(target, source, depth, ownerTarget, mergeCtx) {
+  return mergeBoundEntryList(target, source, depth, ownerTarget, mergeCtx, BOUND_CALL_MERGE_SPEC);
 }
 
 function mergeRegexVals(target, source) {
@@ -857,75 +880,8 @@ function mergeFnNodes(target, source) {
   return changed;
 }
 
-function joinBoundFnEntriesInPlace(dst, src, ownerTarget, mergeCtx) {
-  const prev = mergeCtx.activeFnEntries.get(src.fnNode);
-  mergeCtx.activeFnEntries.set(src.fnNode, dst);
-  let changed = false;
-  try {
-    if (dst.boundThisRec && src.boundThisRec) {
-      changed = mergeSlotRecWithOwnBudget(dst.boundThisRec, src.boundThisRec, ownerTarget, mergeCtx) || changed;
-    }
-    const len = Math.min(dst.args.length, src.args.length);
-    for (let k = 0; k < len; k += 1) {
-      changed = mergeSlotRecWithOwnBudget(dst.args[k], src.args[k], ownerTarget, mergeCtx) || changed;
-    }
-  } finally {
-    if (prev === undefined) mergeCtx.activeFnEntries.delete(src.fnNode);
-    else mergeCtx.activeFnEntries.set(src.fnNode, prev);
-  }
-  return changed;
-}
-
-function mergeSingleBoundFn(target, sbf, depth, ownerTarget, mergeCtx) {
-  const { srcToTarget, budget, activeFnEntries } = mergeCtx;
-  if (activeFnEntries.has(sbf.fnNode)) {
-    return joinBoundFnEntriesInPlace(activeFnEntries.get(sbf.fnNode), sbf, ownerTarget, mergeCtx);
-  }
-  const subSeen = buildPreseededPairSeen(srcToTarget);
-  if (target.some((tbf) => isBoundFnEntrySubset(sbf, tbf, 0, new Set(subSeen), { count: 0 }, true))) {
-    return false;
-  }
-  const hasThis = Boolean(sbf.boundThisRec);
-  const matching = target.filter(
-    (tbf) => tbf.fnNode === sbf.fnNode && tbf.args.length === sbf.args.length && Boolean(tbf.boundThisRec) === hasThis
-  );
-  if (sbf.args.length === 0 && matching.length > 0) {
-    return joinBoundFnEntriesInPlace(matching[0], sbf, ownerTarget, mergeCtx);
-  }
-  const sameArgs = matching.find(
-    (tbf) =>
-      isArgRecListSubset(sbf.args, tbf.args, 0, new Set(subSeen), { count: 0 }, true) &&
-      isArgRecListSubset(tbf.args, sbf.args, 0, new Set(subSeen), { count: 0 }, true)
-  );
-  if (sameArgs) {
-    return joinBoundFnEntriesInPlace(sameArgs, sbf, ownerTarget, mergeCtx);
-  }
-  if ((matching.length >= 2 || target.length >= MAX_FN_NODES) && matching.length > 0) {
-    return joinBoundFnEntriesInPlace(matching[0], sbf, ownerTarget, mergeCtx);
-  }
-  if (target.length < MAX_FN_NODES) {
-    target.push({
-      fnNode: sbf.fnNode,
-      args: sbf.args.map((a) => cloneRecWithOwnerMemo(a, depth, ownerTarget, srcToTarget, budget)),
-      boundThisRec: sbf.boundThisRec ? cloneRecWithOwnerMemo(sbf.boundThisRec, depth, ownerTarget, srcToTarget, budget) : null,
-    });
-    return true;
-  }
-  if (ownerTarget && !ownerTarget.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
-    ownerTarget.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
-    return true;
-  }
-  return false;
-}
-
 function mergeBoundFnNodes(target, source, depth, ownerTarget, mergeCtx) {
-  if (!source || source.length === 0) return false;
-  const ctx = mergeCtx || createDefaultMergeCtx();
-  let changed = false;
-  for (let i = 0; i < source.length; i += 1) {
-    changed = mergeSingleBoundFn(target, source[i], depth, ownerTarget, ctx) || changed;
-  }
-  return changed;
+  return mergeBoundEntryList(target, source, depth, ownerTarget, mergeCtx, BOUND_FN_MERGE_SPEC);
 }
 
 function mergeIntoOverflowSlot(target, fieldName, valRec, depth, mergeCtx = null) {

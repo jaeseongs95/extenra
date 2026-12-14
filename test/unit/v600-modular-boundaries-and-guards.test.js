@@ -2237,3 +2237,106 @@ test('TC-V600-28: ag-addon CLI option parser edges and trust-verifier readVerifi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-29: ag-addon remote-web surface targeting, build-remote trustPolicyPath/allowUnpinnedTrusted, and static JSON AST literal guards', () => {
+  const tmpDir = makeTempDir('extenra-v6-rwtrust-');
+  try {
+    // 1. ag-addon check & pack with remote-web hostSurfaces and nested subdirectories
+    const rwProj = path.join(tmpDir, 'rw-proj');
+    fs.mkdirSync(path.join(rwProj, 'src', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(rwProj, 'src', 'sub', 'util.js'), 'exports.msg = "remote-ok";\n', 'utf8');
+    fs.writeFileSync(
+      path.join(rwProj, 'src', 'index.js'),
+      'const u = require("./sub/util"); module.exports = (ctx) => { ctx.events.emit("rw:ok", { m: u.msg }); };\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(rwProj, 'addon-manifest.json'),
+      JSON.stringify(
+        createV4Manifest({
+          pluginId: 'com.ex.rwsurf',
+          compatibility: { surfaces: ['remote-web'] },
+        }),
+        null,
+        2
+      ),
+      'utf8'
+    );
+    const rwCheck = agAddonCli.cmdCheck(rwProj);
+    assert.equal(rwCheck.ok, true, `Expected remote-web check ok: ${JSON.stringify(rwCheck.errors)}`);
+    const rwPack = agAddonCli.cmdBuildOrPack(rwProj, 'pack');
+    assert.equal(rwPack.ok, true, `Expected remote-web pack ok: ${JSON.stringify(rwPack.errors)}`);
+
+    // 2. buildAddonUserscript with trustLevel: trusted across policy approved, unapproved, corrupt policy, and allowUnpinnedTrusted true/false
+    const trPlug = path.join(tmpDir, 'trusted-remote');
+    fs.mkdirSync(path.join(trPlug, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(trPlug, 'src', 'index.js'), 'module.exports = (ctx) => { ctx.events.emit("ok", {}); };\n', 'utf8');
+    const trManPath = path.join(trPlug, 'addon-manifest.json');
+    const trManifest = createV4Manifest({
+      pluginId: 'com.ex.trrem',
+      trustLevel: 'trusted',
+      permissions: { net: { httpsHosts: ['example.com'], localLoopback: [43123], userApprovedHttps: true } },
+    });
+    fs.writeFileSync(trManPath, JSON.stringify(trManifest, null, 2), 'utf8');
+    const trSnap = snapshotRendererBundleInMemory(trPlug, trManifest.entry.rendererBundle);
+
+    const goodPolicyPath = path.join(tmpDir, 'trust-good.json');
+    fs.writeFileSync(
+      goodPolicyPath,
+      JSON.stringify({ schemaVersion: 2, approved: { 'com.ex.trrem': { rendererBundleSha256: trSnap.bundleSha256 } } }),
+      'utf8'
+    );
+    const badPolicyPath = path.join(tmpDir, 'trust-bad.json');
+    fs.writeFileSync(badPolicyPath, '{corrupt', 'utf8');
+    const emptyPolicyPath = path.join(tmpDir, 'trust-empty.json');
+    fs.writeFileSync(emptyPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
+
+    const baseOpts = {
+      manifestPath: trManPath,
+      pluginDir: trPlug,
+      hostLibUrl: 'https://example.invalid/host.js',
+      hostLibSha256: 'a'.repeat(64),
+    };
+    const pinnedRes = buildAddonUserscript({ ...baseOpts, targetDir: path.join(tmpDir, 'out-pin'), trustPolicyPath: goodPolicyPath });
+    assert.equal(pinnedRes.buildManifest.trustPinned, true);
+
+    assert.throws(
+      () => buildAddonUserscript({ ...baseOpts, targetDir: path.join(tmpDir, 'out-corrupt'), trustPolicyPath: badPolicyPath }),
+      /ERR_ADDON_TRUST_NOT_APPROVED/
+    );
+    assert.throws(
+      () => buildAddonUserscript({ ...baseOpts, targetDir: path.join(tmpDir, 'out-unapp'), trustPolicyPath: emptyPolicyPath }),
+      /ERR_ADDON_TRUST_NOT_APPROVED/
+    );
+
+    const unpinnedDemoted = buildAddonUserscript({ ...baseOpts, targetDir: path.join(tmpDir, 'out-demote'), allowUnpinnedTrusted: false });
+    assert.equal(unpinnedDemoted.buildManifest.trustPinned, false);
+    const unpinnedAllowed = buildAddonUserscript({ ...baseOpts, targetDir: path.join(tmpDir, 'out-allow'), allowUnpinnedTrusted: true });
+    assert.equal(unpinnedAllowed.buildManifest.trustPinned, true);
+
+    // 3. verifyRemoteBundleAst static JSON literal guards: spread in array, duplicate keys in object, computed nested key, >64 depth
+    const validReg = `function(defineJs, defineJson) {
+      'use strict';
+      defineJs("index.js", function(${REMOTE_PARAM_STR}) {
+        'use strict';
+        module.exports = function() {};
+      });
+    }`;
+    const wrapMeta = (metaExpr) => `
+      (function(d) {
+        'use strict';
+        const rt = globalThis.__addonHostRemoteRuntime;
+        if (!rt) { return; }
+        rt.registerAddon(d);
+      })({ pluginMeta: ${metaExpr}, entryKey: "index.js", registerModules: ${validReg} });
+    `;
+    assert.equal(verifyRemoteBundleAst(wrapMeta('{ a: [...[1]] }')).ok, false);
+    assert.equal(verifyRemoteBundleAst(wrapMeta('{ a: 1, a: 2 }')).ok, false);
+    assert.equal(verifyRemoteBundleAst(wrapMeta('{ ["k"]: 1 }')).ok, false);
+    let deepObj = '1';
+    for (let i = 0; i < 66; i += 1) deepObj = `{ n: ${deepObj} }`;
+    assert.equal(verifyRemoteBundleAst(wrapMeta(deepObj)).ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
