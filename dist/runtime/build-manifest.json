@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "99525a0a",
-  "buildSha256": "99525a0a6077513f13c6710baf9a563c2c4b4acdd56a076ff03db92297d94aa9",
+  "buildSha8": "f0bfaf14",
+  "buildSha256": "f0bfaf1439f1379d457472b0056a3db7bbc11a3d2551680cd77d2950bdb31f38",
   "fileCount": 57,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -59,7 +59,7 @@
     "src/runtime/main/update-survival-hook.js": "4f88b9aa22ab787ad668796ee8a0f4a56a5768f7a3c456818dcd57ac5c3c0cc2",
     "src/runtime/shared/constants.js": "dd876a9158c17d684d096e9fa2754e36e134ca932338f416064d8ced8ad198ea",
     "src/runtime/shared/plugin-module-emitter.js": "7701556bb5e6f803df1129385adda1ddecdcc62d2d2d3073226fa3380f65ca7b",
-    "src/runtime/shared/renderer-bundle-snapshot.js": "6537c874b1d3a824fcda2887114008f910100ade5a565c564d46318bf8d491a6",
+    "src/runtime/shared/renderer-bundle-snapshot.js": "edc02a5000bf24bb62ec1abd7d8b4597be947ce74ea9c9837e26e82f18ae3b4e",
     "src/runtime/shared/safe-json.js": "40d624c5dabb7d44f21510bda5e545fa7a04dc00d5206e81d0ad7b483b171a1b"
   }
 }

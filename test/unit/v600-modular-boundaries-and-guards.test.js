@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const acorn = require('acorn');
 const { analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
-const { verifyRemoteBundleAst } = require('../../scripts/build-remote');
+const { verifyRemoteBundleAst, buildRemoteRuntimeBundleSource, buildAddonUserscript } = require('../../scripts/build-remote');
 const { REMOTE_WRAPPER_PARAMS } = require('../../src/runtime/shared/plugin-module-emitter');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const {
@@ -1851,6 +1851,188 @@ test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot uns
   } finally {
     fs.readdirSync = origReaddir;
     fs.lstatSync = origLstat;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-24: build-remote rejects missing snapshots, integrity mismatches, unresolved descriptors, and malformed guard/boot/outer AST shapes', () => {
+  const tmpDir = makeTempDir('extenra-v6-br-');
+  try {
+    // 1. buildRemoteRuntimeBundleSource rejects packedAddon without bundleSnapshot
+    assert.throws(
+      () => buildRemoteRuntimeBundleSource({ packedAddons: [{ pluginMeta: { pluginId: 'com.ex.nosnap' } }] }),
+      /ERR_PACKED_ADDON_BUNDLE_INVALID/
+    );
+
+    // 2. buildAddonUserscript rejects manifest integrity SHA-256 mismatch and missing rendererBundle
+    const badShaPlug = path.join(tmpDir, 'bad-sha');
+    fs.mkdirSync(path.join(badShaPlug, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badShaPlug, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    const badShaManPath = path.join(badShaPlug, 'addon-manifest.json');
+    fs.writeFileSync(
+      badShaManPath,
+      JSON.stringify(
+        createV4Manifest({
+          pluginId: 'com.ex.badsha',
+          integrity: { rendererBundleSha256: '0'.repeat(64) },
+        }),
+        null,
+        2
+      ),
+      'utf8'
+    );
+    assert.throws(
+      () =>
+        buildAddonUserscript({
+          manifestPath: badShaManPath,
+          pluginDir: badShaPlug,
+          targetDir: path.join(tmpDir, 'out1'),
+          hostLibUrl: 'https://example.invalid/host.js',
+          hostLibSha256: 'a'.repeat(64),
+        }),
+      /ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH/
+    );
+
+    const mhOnlyPlug = path.join(tmpDir, 'mh-only-remote');
+    fs.mkdirSync(path.join(mhOnlyPlug, 'main'), { recursive: true });
+    fs.writeFileSync(path.join(mhOnlyPlug, 'main', 'hook.js'), 'module.exports = () => {};\n', 'utf8');
+    const mhManPath = path.join(mhOnlyPlug, 'addon-manifest.json');
+    fs.writeFileSync(
+      mhManPath,
+      JSON.stringify({
+        schemaVersion: 4,
+        apiVersion: 3,
+        pluginId: 'com.ex.mhrem',
+        displayName: 'MH',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['mainHook'],
+        entry: { mainHookScript: 'main/hook.js' },
+        isolation: { noTranslate: true, i18nSelfManaged: false },
+      }),
+      'utf8'
+    );
+    assert.throws(
+      () =>
+        buildAddonUserscript({
+          manifestPath: mhManPath,
+          pluginDir: mhOnlyPlug,
+          targetDir: path.join(tmpDir, 'out2'),
+          hostLibUrl: 'https://example.invalid/host.js',
+          hostLibSha256: 'a'.repeat(64),
+        }),
+      /ERR_UNSUPPORTED_HOST_CAPABILITY/
+    );
+
+    // 3. verifyRemoteBundleAst negative guards: unresolved identifier arg, bad missing guard, bad typeof guard, bad rt ternary, bad warn args/callee, outer fn/class capture
+    const validReg = `function(defineJs, defineJson) {
+      'use strict';
+      defineJs("index.js", function(${REMOTE_PARAM_STR}) {
+        'use strict';
+        module.exports = function() {};
+      });
+    }`;
+    const validDesc = `{ pluginMeta: { pluginId: "com.ex.g" }, entryKey: "index.js", registerModules: ${validReg} }`;
+
+    const badWrappers = [
+      // Unresolved descriptor identifier
+      `(function() { const rt = globalThis.__addonHostRemoteRuntime; rt.registerAddon(undeclaredDesc); })();`,
+      // Missing guard with non-warn statement before return
+      `(function(d) { const rt = globalThis.__addonHostRemoteRuntime; if (!rt) { void 0; return; } rt.registerAddon(d); })(${validDesc});`,
+      // Invalid typeof guard property name
+      `(function(d) { const rt = globalThis.__addonHostRemoteRuntime; if (!rt || typeof rt.notAllowed !== 'function') { return; } rt.registerAddon(d); })(${validDesc});`,
+      // Invalid rt ternary alternate (not null)
+      `(function(d) { const rt = typeof globalThis !== 'undefined' ? globalThis.__addonHostRemoteRuntime : {}; if (!rt) { return; } rt.registerAddon(d); })(${validDesc});`,
+      // Invalid boot warn argument (raw param object instead of literal/reason/error)
+      `(function(d) { const rt = globalThis.__addonHostRemoteRuntime; if (!rt) { return; } rt.registerAddon(d); Promise.resolve(rt.bootRemoteWebHost()).then(function(res) { if (typeof console !== 'undefined' && typeof console.warn === 'function') { console.warn(res); } }); })(${validDesc});`,
+      // Invalid boot callback callee (console.log instead of console.warn)
+      `(function(d) { const rt = globalThis.__addonHostRemoteRuntime; if (!rt) { return; } rt.registerAddon(d); Promise.resolve(rt.bootRemoteWebHost()).then(function(res) { if (typeof console !== 'undefined' && typeof console.warn === 'function') { console.log('[x]'); } }); })(${validDesc});`,
+      // Invalid boot callback statement (variable declaration instead of call)
+      `(function(d) { const rt = globalThis.__addonHostRemoteRuntime; if (!rt) { return; } rt.registerAddon(d); Promise.resolve(rt.bootRemoteWebHost()).then(function(res) { if (typeof console !== 'undefined' && typeof console.warn === 'function') { const k = 1; } }); })(${validDesc});`,
+      // Outer FunctionDeclaration / ClassDeclaration lexical capture
+      `(function(d) { function outerLeak() {} class OuterCls {} const rt = globalThis.__addonHostRemoteRuntime; if (!rt) { return; } rt.registerAddon(d); })({
+        pluginMeta: { pluginId: "com.ex.leak" },
+        entryKey: "index.js",
+        registerModules: function(defineJs, defineJson) {
+          defineJs("index.js", function(${REMOTE_PARAM_STR}) {
+            module.exports = function() { return [outerLeak, OuterCls]; };
+          });
+        }
+      });`,
+    ];
+    for (const src of badWrappers) {
+      const res = verifyRemoteBundleAst(src);
+      assert.equal(res.ok, false, `Expected AST rejection for wrapper: ${src.slice(0, 90)}`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-25: renderer-bundle-snapshot enforces realpath confinement escape, mainHook realpath overlap, mid-read size growth, and statVector realpath errors', () => {
+  const tmpDir = makeTempDir('extenra-v6-snap2-');
+  const origRealpath = fs.realpathSync;
+  const origRead = fs.readSync;
+  try {
+    const pluginDir = path.join(tmpDir, 'p2');
+    fs.mkdirSync(path.join(pluginDir, 'src', 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'main'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'src', 'sub', 'helper.js'), 'exports.x = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'main', 'hook.js'), 'module.exports = () => {};\n', 'utf8');
+    const spec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const realIndex = origRealpath.call(fs, path.join(pluginDir, 'src', 'index.js'));
+    const realSub = origRealpath.call(fs, path.join(pluginDir, 'src', 'sub'));
+    const realHook = origRealpath.call(fs, path.join(pluginDir, 'main', 'hook.js'));
+
+    // 1. mainHookScript resolving via realpath into rendererBundleRoot fails closed
+    fs.realpathSync = (p, opts) => {
+      if (path.basename(String(p)) === 'hook.js') {
+        return realIndex;
+      }
+      return origRealpath.call(fs, p, opts);
+    };
+    assert.throws(
+      () => snapshotRendererBundleInMemory(pluginDir, spec, { mainHookScript: 'main/hook.js' }),
+      /ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN/
+    );
+    fs.realpathSync = origRealpath;
+
+    // 2. Entry realpath escaping bundle root fails closed
+    fs.realpathSync = (p, opts) => {
+      if (path.basename(String(p)) === 'helper.js') {
+        return realHook;
+      }
+      return origRealpath.call(fs, p, opts);
+    };
+    assert.throws(() => snapshotRendererBundleInMemory(pluginDir, spec), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    fs.realpathSync = origRealpath;
+
+    // 3. computeBundleStatVector returns null when subdirectory realpathSync throws
+    fs.realpathSync = (p, opts) => {
+      if (path.resolve(String(p)).toLowerCase() === realSub.toLowerCase()) {
+        throw new Error('EACCES');
+      }
+      return origRealpath.call(fs, p, opts);
+    };
+    assert.equal(computeBundleStatVector(pluginDir, spec), null);
+    fs.realpathSync = origRealpath;
+
+    // 4. Mid-read file growth exceeding 512 KiB budget triggers ERR_BUNDLE_SIZE_LIMIT_EXCEEDED
+    let grewOnce = false;
+    fs.readSync = (fd, buf, offset, length, position) => {
+      if (!grewOnce && length >= 1024) {
+        grewOnce = true;
+        buf.fill(65, offset, offset + length);
+        return length;
+      }
+      return origRead.call(fs, fd, buf, offset, length, position);
+    };
+    assert.throws(() => snapshotRendererBundleInMemory(pluginDir, spec), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
+    fs.readSync = origRead;
+  } finally {
+    fs.realpathSync = origRealpath;
+    fs.readSync = origRead;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

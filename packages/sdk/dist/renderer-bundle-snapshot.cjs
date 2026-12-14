@@ -1748,14 +1748,17 @@ function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) 
     if (!mhPosix.startsWith('..') && hasPathPrefixCaseInsensitive(mhPosix, relFromPlugin)) {
       throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
     }
+    let realMh = null;
     try {
-      const realMh = fs.realpathSync(mhCand);
+      realMh = fs.realpathSync(mhCand);
+    } catch (_missingMh) {
+      // Main hook file existence is verified separately when mainHook runs.
+    }
+    if (realMh) {
       const mhRelBundle = toPosixPath(path.relative(realBundleRoot, realMh));
       if (mhRelBundle === '' || (!mhRelBundle.startsWith('..') && !path.isAbsolute(mhRelBundle))) {
         throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
       }
-    } catch (_missingMh) {
-      // Main hook file existence is verified separately when mainHook runs.
     }
   }
 
