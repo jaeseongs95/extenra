@@ -162,7 +162,7 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
 // ============================================================================
 // TC-V396-02: @extenra/sdk branch/loop union tracking, String['fromCodePoint'], & AssignmentPattern
 // ============================================================================
-test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional branches/loops and detects bracket String.fromCodePoint & AssignmentPattern in both modes', () => {
+test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional branches/loops and detects bracket String.fromCodePoint & AssignmentPattern via unified Acorn AST', () => {
   const dangerousVectors = [
     'let k = "innerHTML"; if (false) { k = "safe"; } el[k] = x;',
     'let k = "innerHTML"; if (cond) { k = "textContent"; } else { k = "title"; } el[k] = x;',
@@ -185,23 +185,22 @@ test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional
     'function run(R = Reflect) { const { apply } = R; apply(fn, null, []); }',
     'const arrow = (R = Reflect) => { const { get } = R; get(obj, "eval"); };',
     'function runStr(k = "eval") { globalThis[k]("1"); }',
+    'let k = "eval"; k = dynamicVal(); globalThis[k]();',
   ];
   for (const code of dangerousVectors) {
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: false }).ok, false, `Acorn AST must reject: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must reject: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must reject: ${code}`);
   }
 
   const benignVectors = [
     'let mode = "eval"; mode = "safeName"; if (a === "eval") { log(mode); }',
-    'let k = "eval"; k = dynamicVal(); globalThis[k]();',
+    'let k = "eval"; k = dynamicVal(); handlers[k]();',
     'let k = "eval"; k = "safeName"; el.setAttribute("data-mode", k);',
     'function localOnly() { let inner = "eval"; inner = "safeName"; el.setAttribute("data-mode", inner); }',
     'function localUninit() { let inner; inner = "eval"; inner = "safeName"; el.setAttribute("data-mode", inner); }',
     'const obj = { if: 1, else: 2, while: 3, function: 4 };',
   ];
   for (const code of benignVectors) {
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: false }).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
+    assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
   }
 });
 
@@ -698,11 +697,15 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
 // ============================================================================
 // TC-V396-08: addon-release.yml blocks empty string "" addon-dir & pins current SDK version
 // ============================================================================
-test('TC-V396-08: addon-release.yml rejects empty string addon-dir and pins current @extenra/sdk version', () => {
-  const pkgVer = require('../../package.json').version;
+test('TC-V396-08: addon-release.yml rejects empty string addon-dir, pins Node 24 upload-artifact, and uses lockfile-installed SDK CLI', () => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
   assert.ok(wf.includes('""|-*|*..*|/*'));
-  assert.ok(wf.includes(`@extenra/sdk@${pkgVer}`));
+  assert.ok(wf.includes('timeout-minutes:'));
+  assert.ok(wf.includes('npm ci'));
+  assert.ok(wf.includes('npm exec --no -- extenra-addon check -- "$ADDON_DIR"'));
+  assert.ok(wf.includes('npm exec --no -- extenra-addon pack -- "$ADDON_DIR"'));
+  assert.ok(wf.includes('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'));
+  assert.equal(wf.includes('npx --yes @extenra/sdk'), false);
 });
 
 // ============================================================================

@@ -1,6 +1,6 @@
 # Installation and Operations Guide
 
-[한국어](installation-and-operations.ko.md) · [Documentation Index](guide.md)
+**English** | [한국어](installation-and-operations.ko.md) · [Documentation Index](guide.md)
 
 This guide covers day-to-day operational tasks for Extenra desktop and Remote Web hosts: installation, upgrading, auto-update reconciliation, SHA-256 trust pinning, Remote Host Bridge pairing, and rollback.
 

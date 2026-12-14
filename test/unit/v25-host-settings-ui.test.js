@@ -477,10 +477,10 @@ test('TC-V25-001: SOLID #0 vendor neutrality & Acorn AST 0 violations for v2.5.0
     assert.equal(/\bAGY_/.test(src), false, `${label} must not hardcode vendor env/marker prefixes`);
   }
 
-  const uiAst = verifyRemoteBundleAst(settingsUiSrc);
+  const uiAst = verifyRemoteBundleAst(settingsUiSrc, { isHostBundle: true });
   assert.equal(uiAst.ok, true, `host-settings-ui.js AST violations: ${JSON.stringify(uiAst.violations)}`);
 
-  const kernelBundleAst = verifyRemoteBundleAst(buildRendererKernelBundleSource());
+  const kernelBundleAst = verifyRemoteBundleAst(buildRendererKernelBundleSource(), { isHostBundle: true });
   assert.equal(kernelBundleAst.ok, true, `kernel bundle AST violations: ${JSON.stringify(kernelBundleAst.violations)}`);
 });
 
@@ -796,8 +796,6 @@ test('TC-V25-006: Built-in host-settings-ui mounts Korean Settings tab, toggles 
       built: true,
       buildSha8: '1a25fb86',
       needsRebuild: !currentRemoteEnabled,
-      hasBookmarklet: true,
-      bookmarkletText: 'javascript:void(0)',
       buildCommand: 'addon-host --build-remote',
     },
   });
@@ -1041,8 +1039,13 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
     fs.mkdirSync(posixBinDir, { recursive: true });
     fs.mkdirSync(unicodeCliDir, { recursive: true });
 
-    // Tier 1 (Windows PATHEXT): addon-host.cmd found on PATH
-    fs.writeFileSync(path.join(winBinDir, 'addon-host.cmd'), '@echo off\r\n', 'utf8');
+    // Tier 1 (Windows PATHEXT): npm-style addon-host.cmd shim pointing to a real JS entry runs with shell:false
+    fs.writeFileSync(path.join(winBinDir, 'addon-host-entry.js'), "'use strict';\n", 'utf8');
+    fs.writeFileSync(
+      path.join(winBinDir, 'addon-host.cmd'),
+      '@echo off\r\n"%_prog%" "%dp0%\\addon-host-entry.js" %*\r\n',
+      'utf8'
+    );
     assert.equal(
       isCommandOnPath('addon-host', {
         pathEnv: `"${winBinDir}"`,
@@ -1060,6 +1063,20 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
     assert.equal(tier1Win.source, 'path');
     assert.equal(tier1Win.runnable, true);
     assert.equal(tier1Win.command, `addon-host --build-remote --out-dir "${remoteDistDir}"`);
+
+    // Bare .cmd without resolvable JS entry stays non-runnable so shell:true is never required
+    const bareWinBinDir = path.join(tmpDir, 'win-bin-bare');
+    fs.mkdirSync(bareWinBinDir, { recursive: true });
+    fs.writeFileSync(path.join(bareWinBinDir, 'addon-host.cmd'), '@echo off\r\n', 'utf8');
+    const bareWin = resolveBuildRemoteCommand({
+      remoteDistDir,
+      pathEnv: bareWinBinDir,
+      pathExtEnv: '.EXE;.CMD',
+      platform: 'win32',
+    });
+    assert.equal(bareWin.source, 'path');
+    assert.equal(bareWin.runnable, false);
+    assert.equal(bareWin.cliMetaError, 'ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE');
 
     // Tier 1 (POSIX +x): addon-host found on PATH (skip drive-letter paths on win32 where ':' is POSIX delimiter)
     if (process.platform !== 'win32') {

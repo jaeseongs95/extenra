@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Pre-Ready-safe Electron Preload Registrar (D-R4-2).
+ * Pre-Ready-safe Electron Preload Registrar.
  *
  * STRICT INVARIANTS:
  * - NEVER accesses `session.defaultSession` before `app.isReady()`.
@@ -12,17 +12,41 @@
  *   `session.defaultSession` after `app.whenReady()`.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { PRELOAD_SCRIPT_ID } = require('../shared/constants');
+const { DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  statNlinkExceedsOne,
+} = require('./fs-safety');
 
+function isSafeRegularPreloadFile(preloadPath) {
+  if (!preloadPath || typeof preloadPath !== 'string' || !path.isAbsolute(preloadPath)) return false;
+  if (isUnsafePlatformPath(preloadPath)) return false;
+  try {
+    if (hasUnsafeAncestorDirectory(preloadPath)) return false;
+    const st = lstatSafeNoFollow(preloadPath, undefined, { bigint: true });
+    return Boolean(st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st));
+  } catch (_err) {
+    return false;
+  }
+}
+
+/**
+ * Creates and returns a configured preload registrar instance.
+ *
+ * @param {{ app?: unknown, sessionModule?: unknown, preloadPath?: unknown, preloadId?: unknown, recordDiag?: unknown }} options
+ * @returns {Record<string, unknown>}
+ */
 function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = PRELOAD_SCRIPT_ID, recordDiag = () => {} }) {
   let registeredId = null;
   let scheduled = false;
 
   function registerNow() {
-    if (!preloadPath || !path.isAbsolute(preloadPath) || !fs.existsSync(preloadPath)) {
-      recordDiag('error', 'PRELOAD_SCRIPT_MISSING', preloadPath || '');
+    if (!isSafeRegularPreloadFile(preloadPath)) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCRIPT_MISSING', preloadPath || '');
       return { ok: false, reason: 'ERR_PRELOAD_SCRIPT_MISSING' };
     }
     if (!app || typeof app.isReady !== 'function' || !app.isReady()) {
@@ -30,7 +54,7 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
     }
     const defaultSes = sessionModule && sessionModule.defaultSession;
     if (!defaultSes || typeof defaultSes.registerPreloadScript !== 'function') {
-      recordDiag('error', 'PRELOAD_API_UNAVAILABLE', 'session.defaultSession.registerPreloadScript missing');
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_API_UNAVAILABLE', 'session.defaultSession.registerPreloadScript missing');
       return { ok: false, reason: 'ERR_REGISTER_PRELOAD_API_UNAVAILABLE' };
     }
 
@@ -49,10 +73,10 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
         filePath: preloadPath,
         id: preloadId,
       });
-      recordDiag('info', 'PRELOAD_REGISTERED_DEFAULT_SESSION', registeredId);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'PRELOAD_REGISTERED_DEFAULT_SESSION', registeredId);
       return { ok: true, id: registeredId, alreadyRegistered: false };
     } catch (err) {
-      recordDiag('error', 'PRELOAD_REGISTER_FAILED', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_REGISTER_FAILED', err && err.message ? err.message : String(err));
       return { ok: false, reason: 'ERR_PRELOAD_REGISTER_FAILED', error: err && err.message ? err.message : String(err) };
     }
   }
@@ -68,7 +92,7 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
         .then(() => (registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow()));
     }
     scheduled = true;
-    // R-4: Register synchronously BEFORE host app.on('ready') listeners create initial windows
+    // Register synchronously BEFORE host app.on('ready') listeners create initial windows
     if (typeof app.prependOnceListener === 'function') {
       app.prependOnceListener('ready', () => {
         if (!registeredId) registerNow();

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * SOLID #0 Zero-Vendor-Literal CI Gate (v3.0.0).
+ * SOLID #0 Zero-Vendor-Literal CI Gate (v5.0.1).
  *
  * Scans `src/core/`, `src/runtime/`, `src/cli/`, and `src/adapters/remote-web/`
  * (excluding generated files) to ensure ZERO host-vendor-specific literals,
@@ -14,12 +14,12 @@ const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-const SCAN_DIRS = [
-  path.join(REPO_ROOT, 'src', 'core'),
-  path.join(REPO_ROOT, 'src', 'runtime'),
-  path.join(REPO_ROOT, 'src', 'cli'),
-  path.join(REPO_ROOT, 'src', 'adapters', 'remote-web'),
-];
+const SCAN_REL_DIRS = Object.freeze([
+  ['src', 'core'],
+  ['src', 'runtime'],
+  ['src', 'cli'],
+  ['src', 'adapters', 'remote-web'],
+]);
 
 const FORBIDDEN_PATTERNS = [
   { id: 'VENDOR_DOMAIN', re: /antigravity\.google\.com/i },
@@ -34,7 +34,7 @@ const FORBIDDEN_PATTERNS = [
 ];
 
 // Explicit allowlist for Symbol.for / preload ID constants in src/runtime/shared/constants.js
-// (kept strictly for backwards-compatible Symbol identity across v2/v3).
+// (kept strictly for stable runtime host/preload Symbol identity).
 const ALLOWLIST_REL_PATHS = new Set(['src/runtime/shared/constants.js']);
 
 /**
@@ -78,7 +78,8 @@ function scanSolidZero(rootDir = REPO_ROOT) {
     }
   }
 
-  for (const dir of SCAN_DIRS) {
+  const scanDirs = SCAN_REL_DIRS.map((segs) => path.join(rootDir, ...segs));
+  for (const dir of scanDirs) {
     walk(dir);
   }
 

@@ -24,13 +24,21 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
+const { HOST_VERSION } = require('../shared/constants');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { readVerifiedRendererScript } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
+  statNlinkExceedsOne,
+  toBigIntStatField,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
+  readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
 
@@ -42,6 +50,9 @@ const MAX_CONFIG_BYTES = 32768;
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_BUNDLE_MANIFEST_BYTES = 256 * 1024;
 const MAX_BUNDLE_FILE_BYTES = 16 * 1024 * 1024;
+const AUTH_FAILURE_WINDOW_MS = 60 * 1000;
+const MAX_AUTH_FAILURES_PER_WINDOW = 20;
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$/i;
@@ -50,13 +61,13 @@ const EXTENSION_ORIGIN_RE = /^(?:chrome-extension|extension|moz-extension|safari
 
 function sanitizeRemoteConfigEntry(entry, fallbackScopeId, { forceRawTextNull = false } = {}) {
   if (!entry || typeof entry !== 'object') return entry;
-  if (entry.status === 'corrupt') {
+  if (entry.status === CONFIG_SNAPSHOT_STATUSES.CORRUPT) {
     const corruptCode = 'ERR_CONFIG_CORRUPT_DESKTOP_RECOVERY_REQUIRED';
     return {
       ...entry,
       ok: false,
       ...(fallbackScopeId && !entry.scopeId ? { scopeId: fallbackScopeId } : {}),
-      status: 'error',
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
       data: null,
       rawText: null,
       sha256: typeof entry.sha256 === 'string' ? entry.sha256 : null,
@@ -79,10 +90,21 @@ function sanitizeRemoteConfigEntry(entry, fallbackScopeId, { forceRawTextNull = 
   return sanitized;
 }
 
+/**
+ * Generates bridge token.
+ *
+ * @returns {string}
+ */
 function generateBridgeToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
+/**
+ * Normalizes origin.
+ *
+ * @param {string} rawOrigin
+ * @returns {string | null}
+ */
 function normalizeOrigin(rawOrigin) {
   if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return null;
   const trimmed = rawOrigin.trim();
@@ -100,6 +122,12 @@ function normalizeOrigin(rawOrigin) {
   return parsed.origin;
 }
 
+/**
+ * Normalizes public url.
+ *
+ * @param {string} rawUrl
+ * @returns {Record<string, unknown>}
+ */
 function normalizePublicUrl(rawUrl) {
   if (rawUrl === null || rawUrl === undefined) return { ok: true, value: '' };
   if (typeof rawUrl !== 'string') return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PUBLIC_URL' };
@@ -162,6 +190,12 @@ function normalizeAllowedOrigins(rawList) {
   return out;
 }
 
+/**
+ * Encodes pairing code.
+ *
+ * @param {{ url?: unknown, token?: unknown }} options
+ * @returns {string | null}
+ */
 function encodePairingCode({ url, token }) {
   if (typeof url !== 'string' || !url || typeof token !== 'string' || token.length < 32) {
     return null;
@@ -170,6 +204,12 @@ function encodePairingCode({ url, token }) {
   return `${PAIRING_CODE_PREFIX}${Buffer.from(payload, 'utf8').toString('base64url')}`;
 }
 
+/**
+ * Decodes pairing code.
+ *
+ * @param {string} rawCode
+ * @returns {Record<string, unknown>}
+ */
 function decodePairingCode(rawCode) {
   if (typeof rawCode !== 'string') return { ok: false, reason: 'ERR_INVALID_PAIRING_CODE' };
   const trimmed = rawCode.trim();
@@ -229,53 +269,84 @@ function defaultBridgeConfig() {
   };
 }
 
-function readRemoteBridgeConfigFile(configPath) {
+function resolveBridgeConfigReadErrorCode(kind) {
+  if (kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) return 'ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN';
+  if (kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) return 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE';
+  if (
+    kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+    kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+    kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
+  ) {
+    return 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE';
+  }
+  return 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED';
+}
+
+function buildBridgeConfigReadOptions(options) {
+  const readOpts = {
+    maxBytes: MAX_CONFIG_BYTES,
+    encoding: 'utf8',
+  };
+  if (options && options.fsImpl) {
+    readOpts.fsImpl = options.fsImpl;
+  }
+  return readOpts;
+}
+
+function buildParsedBridgeConfigResult(parsed) {
+  const bindHost = normalizeBindHost(parsed.bindHost) || DEFAULT_REMOTE_BRIDGE_BIND_HOST;
+  const port = normalizePort(parsed.port, { allowZero: true });
+  const pubCheck = normalizePublicUrl(parsed.publicUrl);
+  const token = isValidBridgeTokenString(parsed.token) ? parsed.token.trim() : generateBridgeToken();
+  const hasSavedBundleToken = isValidBridgeTokenString(parsed.bundleToken);
+  const bundleToken = hasSavedBundleToken ? parsed.bundleToken.trim() : generateBridgeToken();
+  const allowedOrigins = normalizeAllowedOrigins(parsed.allowedOrigins);
+  return {
+    ok: true,
+    exists: true,
+    needsBundleTokenPersist: !hasSavedBundleToken,
+    config: {
+      schemaVersion: 1,
+      enabled: parsed.enabled === true,
+      bindHost,
+      port: port !== null ? port : DEFAULT_REMOTE_BRIDGE_PORT,
+      publicUrl: pubCheck.ok ? pubCheck.value : '',
+      token,
+      bundleToken,
+      allowedOrigins,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    },
+    error: null,
+  };
+}
+
+/**
+ * Reads remote bridge config file.
+ *
+ * @param {string} configPath
+ * @param {{ fsImpl?: typeof fs }} [options]
+ * @returns {Record<string, unknown>}
+ */
+function readRemoteBridgeConfigFile(configPath, options = {}) {
   const fallback = defaultBridgeConfig();
   if (!configPath || typeof configPath !== 'string') {
     return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
   }
-  if (isUnsafePlatformPath(configPath)) {
-    return {
-      ok: false,
-      exists: true,
-      config: fallback,
-      needsBundleTokenPersist: false,
-      error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
-    };
-  }
   try {
-    if (hasUnsafeAncestorDirectory(configPath)) {
+    const readRes = readFileBoundedNoFollowSync(configPath, buildBridgeConfigReadOptions(options));
+    if (!readRes.ok) {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+        return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
+      }
       return {
         ok: false,
         exists: true,
         config: fallback,
         needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
+        error: resolveBridgeConfigReadErrorCode(readRes.kind),
       };
     }
-    const lstat = lstatSafeNoFollow(configPath);
-    if (!lstat) {
-      return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
-    }
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
-      };
-    }
-    if (lstat.size > MAX_CONFIG_BYTES) {
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE',
-      };
-    }
-    const parsed = parseSafeJson(fs.readFileSync(configPath, 'utf8'));
+    const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return {
         ok: false,
@@ -285,37 +356,14 @@ function readRemoteBridgeConfigFile(configPath) {
         error: 'ERR_REMOTE_BRIDGE_CONFIG_INVALID_ROOT',
       };
     }
-    const bindHost = normalizeBindHost(parsed.bindHost) || DEFAULT_REMOTE_BRIDGE_BIND_HOST;
-    const port = normalizePort(parsed.port, { allowZero: true });
-    const pubCheck = normalizePublicUrl(parsed.publicUrl);
-    const token = isValidBridgeTokenString(parsed.token) ? parsed.token.trim() : generateBridgeToken();
-    const hasSavedBundleToken = isValidBridgeTokenString(parsed.bundleToken);
-    const bundleToken = hasSavedBundleToken ? parsed.bundleToken.trim() : generateBridgeToken();
-    const allowedOrigins = normalizeAllowedOrigins(parsed.allowedOrigins);
-    return {
-      ok: true,
-      exists: true,
-      needsBundleTokenPersist: !hasSavedBundleToken,
-      config: {
-        schemaVersion: 1,
-        enabled: parsed.enabled === true,
-        bindHost,
-        port: port !== null ? port : DEFAULT_REMOTE_BRIDGE_PORT,
-        publicUrl: pubCheck.ok ? pubCheck.value : '',
-        token,
-        bundleToken,
-        allowedOrigins,
-        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-      },
-      error: null,
-    };
-  } catch (err) {
+    return buildParsedBridgeConfigResult(parsed);
+  } catch (_err) {
     return {
       ok: false,
       exists: true,
       needsBundleTokenPersist: false,
       config: fallback,
-      error: err && err.message ? err.message : String(err),
+      error: 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED',
     };
   }
 }
@@ -330,6 +378,52 @@ function isSafeBundleFilename(name) {
   );
 }
 
+function isValidBundleRegularStat(st, maxBytes) {
+  if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return false;
+  const sizeBig = typeof st.size === 'bigint' ? st.size : BigInt(st.size);
+  return sizeBig > 0n && sizeBig <= BigInt(maxBytes);
+}
+
+function parseRemoteBundleManifestRead(manRead) {
+  if (!manRead.ok || typeof manRead.text !== 'string') {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+  }
+  const parsed = parseSafeJson(manRead.text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+  }
+  const fileKeys = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
+  const userscriptFile =
+    parsed.userscript && typeof parsed.userscript.file === 'string'
+      ? parsed.userscript.file
+      : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.user.js')) || null;
+  const metaFile =
+    parsed.userscript && typeof parsed.userscript.metaFile === 'string'
+      ? parsed.userscript.metaFile
+      : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.meta.js')) || null;
+  if (!isSafeBundleFilename(userscriptFile) || !isSafeBundleFilename(metaFile)) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILENAME_INVALID' };
+  }
+  return { ok: true, userscriptFile, metaFile };
+}
+
+function buildResolvedBundleDescriptor(userscriptFile, metaFile, userscriptPath, scriptStat) {
+  const mtimeMs = Number.isFinite(Number(scriptStat.mtimeMs)) ? Number(scriptStat.mtimeMs) : 1000;
+  return {
+    ok: true,
+    userscriptFile,
+    metaFile,
+    userscriptPath,
+    mtimeSec: Math.max(1, Math.floor(mtimeMs / 1000)),
+  };
+}
+
+/**
+ * Resolves remote bundle descriptor.
+ *
+ * @param {string} remoteDistDir
+ * @returns {Record<string, unknown>}
+ */
 function resolveRemoteBundleDescriptor(remoteDistDir) {
   if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim()) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED' };
@@ -347,39 +441,51 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
     }
     const manifestPath = path.join(absDir, 'build-manifest.json');
-    const manStat = lstatSafeNoFollow(manifestPath);
-    if (!manStat || manStat.isSymbolicLink() || !manStat.isFile() || manStat.size <= 0 || manStat.size > MAX_BUNDLE_MANIFEST_BYTES) {
+    if (!isValidBundleRegularStat(lstatSafeNoFollow(manifestPath, fs, { bigint: true }), MAX_BUNDLE_MANIFEST_BYTES)) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
     }
-    const parsed = parseSafeJson(fs.readFileSync(manifestPath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
-    }
-    const fileKeys = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
-    const userscriptFile =
-      parsed.userscript && typeof parsed.userscript.file === 'string'
-        ? parsed.userscript.file
-        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.user.js')) || null;
-    const metaFile =
-      parsed.userscript && typeof parsed.userscript.metaFile === 'string'
-        ? parsed.userscript.metaFile
-        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.meta.js')) || null;
-    if (!isSafeBundleFilename(userscriptFile) || !isSafeBundleFilename(metaFile)) {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILENAME_INVALID' };
-    }
-    const userscriptPath = path.join(absDir, userscriptFile);
-    const scriptStat = lstatSafeNoFollow(userscriptPath);
-    if (!scriptStat || scriptStat.isSymbolicLink() || !scriptStat.isFile() || scriptStat.size <= 0 || scriptStat.size > MAX_BUNDLE_FILE_BYTES) {
+    const parsedMan = parseRemoteBundleManifestRead(
+      readFileBoundedNoFollowSync(manifestPath, { maxBytes: MAX_BUNDLE_MANIFEST_BYTES, encoding: 'utf8' })
+    );
+    if (!parsedMan.ok) return parsedMan;
+    const userscriptPath = path.join(absDir, parsedMan.userscriptFile);
+    const scriptStat = lstatSafeNoFollow(userscriptPath, fs, { bigint: true });
+    if (!isValidBundleRegularStat(scriptStat, MAX_BUNDLE_FILE_BYTES)) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
     }
-    const mtimeMs = Number.isFinite(scriptStat.mtimeMs) ? scriptStat.mtimeMs : 1000;
-    return {
-      ok: true,
-      userscriptFile,
-      metaFile,
-      userscriptPath,
-      mtimeSec: Math.max(1, Math.floor(mtimeMs / 1000)),
-    };
+    return buildResolvedBundleDescriptor(parsedMan.userscriptFile, parsedMan.metaFile, userscriptPath, scriptStat);
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' };
+  }
+}
+
+async function resolveRemoteBundleDescriptorAsync(remoteDistDir) {
+  if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim() || isUnsafePlatformPath(remoteDistDir)) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_DIR_UNCONFIGURED' };
+  }
+  try {
+    if (await hasUnsafeAncestorDirectoryAsync(remoteDistDir)) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
+    }
+    const absDir = path.resolve(remoteDistDir);
+    const dirStat = await lstatSafeNoFollowAsync(absDir);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
+    }
+    const manifestPath = path.join(absDir, 'build-manifest.json');
+    if (!isValidBundleRegularStat(await lstatSafeNoFollowAsync(manifestPath, fs.promises, { bigint: true }), MAX_BUNDLE_MANIFEST_BYTES)) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+    }
+    const parsedMan = parseRemoteBundleManifestRead(
+      await readFileBoundedNoFollowAsync(manifestPath, { maxBytes: MAX_BUNDLE_MANIFEST_BYTES, encoding: 'utf8' })
+    );
+    if (!parsedMan.ok) return parsedMan;
+    const userscriptPath = path.join(absDir, parsedMan.userscriptFile);
+    const scriptStat = await lstatSafeNoFollowAsync(userscriptPath, fs.promises, { bigint: true });
+    if (!isValidBundleRegularStat(scriptStat, MAX_BUNDLE_FILE_BYTES)) {
+      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
+    }
+    return buildResolvedBundleDescriptor(parsedMan.userscriptFile, parsedMan.metaFile, userscriptPath, scriptStat);
   } catch (_err) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' };
   }
@@ -409,6 +515,13 @@ function parseUserscriptDirective(line) {
   };
 }
 
+/**
+ * Rewrites userscript for auto update.
+ *
+ * @param {string} rawSource
+ * @param {{ baseUrl?: unknown, bundleToken?: unknown, userscriptFile?: unknown, metaFile?: unknown, buildEpochSec?: unknown }} [options]
+ * @returns {Record<string, unknown> | null}
+ */
 function rewriteUserscriptForAutoUpdate(
   rawSource,
   { baseUrl, bundleToken, userscriptFile, metaFile, buildEpochSec } = {}
@@ -470,6 +583,13 @@ function rewriteUserscriptForAutoUpdate(
   };
 }
 
+/**
+ * Writes remote bridge config file atomic.
+ *
+ * @param {string} configPath
+ * @param {Record<string, unknown>} data
+ * @returns {Record<string, unknown>}
+ */
 function writeRemoteBridgeConfigFileAtomic(configPath, data) {
   return writeAtomicUtf8FileSafe(configPath, JSON.stringify(data, null, 2) + '\n', {
     maxBytes: MAX_CONFIG_BYTES,
@@ -523,6 +643,14 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
         finish({ ok: false, status: 400, reason });
       }
     });
+    req.on('aborted', () => {
+      finish({ ok: false, status: 400, reason: 'ERR_REMOTE_BRIDGE_READ_ABORTED' });
+    });
+    req.on('close', () => {
+      if (!req.complete) {
+        finish({ ok: false, status: 400, reason: 'ERR_REMOTE_BRIDGE_READ_ABORTED' });
+      }
+    });
     req.on('error', () => {
       finish({ ok: false, status: 400, reason: 'ERR_REMOTE_BRIDGE_READ_FAILED' });
     });
@@ -537,7 +665,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
  */
 function createRemoteBridgeServer({
   configPath = null,
-  hostVersion = '5.0.0',
+  hostVersion = HOST_VERSION,
   buildSha8 = 'dev',
   profileId = null,
   remoteDistDir = null,
@@ -560,7 +688,7 @@ function createRemoteBridgeServer({
   const baseAllowedOrigins = normalizeAllowedOrigins(allowedOrigins);
   const initialLoaded = readRemoteBridgeConfigFile(configPath);
   if (!initialLoaded.ok) {
-    recordDiag('warn', 'REMOTE_BRIDGE_CONFIG_READ_ERR', initialLoaded.error || '');
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CONFIG_READ_ERR', initialLoaded.error || '');
   }
   let config = initialLoaded.config;
   let needsBundleTokenPersist = Boolean(initialLoaded.needsBundleTokenPersist && configPath);
@@ -570,16 +698,77 @@ function createRemoteBridgeServer({
   let lastError = null;
   let disposed = false;
   const verifiedPluginCache = new Map();
+  const authFailuresByClient = new Map();
+
+  function getClientRateLimitKey(req) {
+    const addr = req && req.socket && typeof req.socket.remoteAddress === 'string' ? req.socket.remoteAddress : 'local';
+    return addr || 'local';
+  }
+
+  function isClientRateLimited(req) {
+    const key = getClientRateLimitKey(req);
+    const rec = authFailuresByClient.get(key);
+    if (!rec) return false;
+    const now = Date.now();
+    if (now - rec.windowStart > AUTH_FAILURE_WINDOW_MS) {
+      authFailuresByClient.delete(key);
+      return false;
+    }
+    return rec.count >= MAX_AUTH_FAILURES_PER_WINDOW;
+  }
+
+  function recordAuthFailure(req) {
+    const key = getClientRateLimitKey(req);
+    const now = Date.now();
+    const rec = authFailuresByClient.get(key);
+    if (!rec || now - rec.windowStart > AUTH_FAILURE_WINDOW_MS) {
+      if (authFailuresByClient.size >= 256) authFailuresByClient.clear();
+      authFailuresByClient.set(key, { count: 1, windowStart: now });
+      return;
+    }
+    rec.count += 1;
+  }
+
+  function clearAuthFailures(req) {
+    authFailuresByClient.delete(getClientRateLimitKey(req));
+  }
+
+  function isHostHeaderAllowed(req) {
+    const rawHost = req && req.headers && typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+    if (!rawHost) return true;
+    if (/[\s\r\n\0/\\@]/.test(rawHost)) return false;
+    const parsedHost = URL.parse(`http://${rawHost}`);
+    if (!parsedHost || !parsedHost.hostname) return false;
+    const hostname = String(parsedHost.hostname).toLowerCase();
+    if (LOOPBACK_HOSTNAMES.has(hostname)) return true;
+    if (config.publicUrl) {
+      const pubParsed = URL.parse(config.publicUrl);
+      if (pubParsed && String(pubParsed.hostname || '').toLowerCase() === hostname) {
+        return true;
+      }
+    }
+    if (config.bindHost === '0.0.0.0') {
+      return true;
+    }
+    return false;
+  }
 
   function statSignature(filePath) {
     if (!filePath || typeof filePath !== 'string') return 'NONE';
     if (isUnsafePlatformPath(filePath)) return null;
     try {
       if (hasUnsafeAncestorDirectory(filePath)) return null;
-      const st = lstatSafeNoFollow(filePath);
-      if (!st) return 'ENOENT';
+      const st = lstatSafeNoFollow(filePath, fs, { bigint: true });
+      if (!st) return BOUNDED_READ_FAILURE_KINDS.ENOENT;
       if (st.isSymbolicLink()) return null;
-      return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+      if (st.isFile() && statNlinkExceedsOne(st)) return null;
+      const dev = toBigIntStatField(st.dev);
+      const ino = toBigIntStatField(st.ino);
+      const size = toBigIntStatField(st.size);
+      const nlink = toBigIntStatField(st.nlink);
+      const mtime = typeof st.mtimeNs === 'bigint' ? st.mtimeNs.toString() : String(st.mtimeMs);
+      const ctime = typeof st.ctimeNs === 'bigint' ? st.ctimeNs.toString() : String(st.ctimeMs);
+      return `${dev}:${ino}:${nlink}:${size}:${mtime}:${ctime}`;
     } catch (_err) {
       return null;
     }
@@ -618,14 +807,22 @@ function createRemoteBridgeServer({
   function writeJsonResponse(res, statusCode, payload, corsOrigin = null) {
     let outPayload = payload;
     if (outPayload && typeof outPayload === 'object' && !Array.isArray(outPayload)) {
-      if (outPayload.ok === false && !outPayload.diagnostic) {
-        const httpStatus = statusCode >= 400 ? statusCode : null;
-        const diag = normalizeHostDiagnostic({
-          code: outPayload.reason || outPayload.hostRefreshReason,
-          httpStatus,
-        });
-        outPayload = { ...outPayload, diagnostic: diag };
-        if (outPayload.hostRefreshed === false && outPayload.hostRefreshReason && !outPayload.hostRefreshDiagnostic) {
+      const httpStatus = statusCode >= 400 ? statusCode : null;
+      const needDiag = outPayload.ok === false && !outPayload.diagnostic;
+      const needRefreshDiag =
+        outPayload.hostRefreshed === false &&
+        typeof outPayload.hostRefreshReason === 'string' &&
+        outPayload.hostRefreshReason.length > 0 &&
+        !outPayload.hostRefreshDiagnostic;
+      if (needDiag || needRefreshDiag) {
+        outPayload = { ...outPayload };
+        if (needDiag) {
+          outPayload.diagnostic = normalizeHostDiagnostic({
+            code: outPayload.reason || outPayload.hostRefreshReason,
+            httpStatus,
+          });
+        }
+        if (needRefreshDiag) {
           outPayload.hostRefreshDiagnostic = normalizeHostDiagnostic({
             code: outPayload.hostRefreshReason,
             httpStatus,
@@ -654,7 +851,7 @@ function createRemoteBridgeServer({
 
   function resolveVerifiedPlugin(pluginId) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
     const cleanId = pluginId.trim();
     const canUseCache = Boolean(addonsDir && trustPolicyPath);
@@ -697,13 +894,13 @@ function createRemoteBridgeServer({
     if (rendererScript) {
       try {
         if (!hasUnsafeAncestorDirectory(rendererScript)) {
-          rendererStat = lstatSafeNoFollow(rendererScript);
+          rendererStat = lstatSafeNoFollow(rendererScript, fs, { bigint: true });
         }
       } catch (_stErr) {
         rendererStat = null;
       }
     }
-    if (!rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile()) {
+    if (!rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile() || statNlinkExceedsOne(rendererStat)) {
       verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_RENDERER_MISSING' };
     }
@@ -713,7 +910,7 @@ function createRemoteBridgeServer({
       verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: verified.reason || 'ERR_TRUST_POLICY_NOT_APPROVED' };
     }
-    const isTrusted = verified.effectiveTrustLevel === 'trusted';
+    const isTrusted = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
     const settingsSpec =
       isTrusted &&
       manifest.settingsBridge &&
@@ -764,16 +961,17 @@ function createRemoteBridgeServer({
       typeof manifest.permissions.net === 'object'
         ? manifest.permissions.net
         : null;
-    const netBinding = netPerm
-      ? {
-          pluginId: cleanId,
-          httpsHosts: Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [],
-          userApprovedHttps: isTrusted && netPerm.userApprovedHttps === true,
-          localLoopback: isTrusted && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [],
-          allowLoopback: isTrusted && Array.isArray(netPerm.localLoopback) && netPerm.localLoopback.length > 0,
-          secretsBinding,
-        }
-      : null;
+    let netBinding = null;
+    if (netPerm) {
+      netBinding = {
+        pluginId: cleanId,
+        httpsHosts: Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [],
+        userApprovedHttps: isTrusted && netPerm.userApprovedHttps === true,
+        localLoopback: isTrusted && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [],
+        allowLoopback: isTrusted && Array.isArray(netPerm.localLoopback) && netPerm.localLoopback.length > 0,
+        secretsBinding,
+      };
+    }
 
     const verifiedResult = {
       ok: true,
@@ -887,7 +1085,7 @@ function createRemoteBridgeServer({
     }
   }
 
-  function handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin) {
+  async function handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin) {
     const bundleCorsOrigin = hasOriginHeader ? resolveBundleCorsOrigin(rawOrigin) : null;
     if (hasOriginHeader && !bundleCorsOrigin) {
       writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_ORIGIN_FORBIDDEN' });
@@ -898,12 +1096,18 @@ function createRemoteBridgeServer({
       return;
     }
     const routeMatch = pathname.match(BUNDLE_ROUTE_RE);
+    if (isClientRateLimited(req)) {
+      writeJsonResponse(res, 429, { ok: false, reason: 'ERR_REMOTE_BRIDGE_RATE_LIMITED' });
+      return;
+    }
     if (!routeMatch || !constantTimeTokenMatch(config.bundleToken, routeMatch[1])) {
+      recordAuthFailure(req);
       writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BRIDGE_NOT_FOUND' });
       return;
     }
+    clearAuthFailures(req);
     const requestedFile = routeMatch[2];
-    const desc = resolveRemoteBundleDescriptor(remoteDistDir);
+    const desc = await resolveRemoteBundleDescriptorAsync(remoteDistDir);
     if (!desc.ok || (requestedFile !== desc.userscriptFile && requestedFile !== desc.metaFile)) {
       writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' });
       return;
@@ -923,10 +1127,12 @@ function createRemoteBridgeServer({
     const baseUrl = config.publicUrl || (activePort ? `http://127.0.0.1:${activePort}` : '');
     let rewritten = null;
     try {
-      const stat = fs.lstatSync(desc.userscriptPath);
-      if (!stat.isSymbolicLink() && stat.isFile() && stat.size > 0 && stat.size <= MAX_BUNDLE_FILE_BYTES) {
-        const rawSource = fs.readFileSync(desc.userscriptPath, 'utf8');
-        rewritten = rewriteUserscriptForAutoUpdate(rawSource, {
+      const bundleRead = await readFileBoundedNoFollowAsync(desc.userscriptPath, {
+        maxBytes: MAX_BUNDLE_FILE_BYTES,
+        encoding: 'utf8',
+      });
+      if (bundleRead.ok && typeof bundleRead.text === 'string' && bundleRead.text.length > 0) {
+        rewritten = rewriteUserscriptForAutoUpdate(bundleRead.text, {
           baseUrl,
           bundleToken: config.bundleToken,
           userscriptFile: desc.userscriptFile,
@@ -954,346 +1160,339 @@ function createRemoteBridgeServer({
     res.end(method === 'HEAD' ? undefined : body);
   }
 
-  async function handleRequest(req, res) {
-    const rawOrigin = req && req.headers ? req.headers.origin : null;
-    const hasOriginHeader = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
-    const method = String((req && req.method) || 'GET').toUpperCase();
-
-    const parsedUrl = URL.parse(String((req && req.url) || '/'), 'http://127.0.0.1');
-    if (!parsedUrl) {
-      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_REMOTE_BRIDGE_BAD_URL' });
-      return;
-    }
-    const pathname = parsedUrl.pathname;
-
-    if (pathname.startsWith('/bundle/')) {
-      handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin);
-      return;
-    }
-
-    const allowedCorsOrigin = hasOriginHeader && isOriginAllowed(rawOrigin) ? normalizeOrigin(rawOrigin) : null;
-
-    if (hasOriginHeader && !allowedCorsOrigin) {
-      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_ORIGIN_FORBIDDEN' });
-      return;
-    }
-
-    if (method === 'OPTIONS') {
-      const headers = {
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer',
-      };
-      if (allowedCorsOrigin) {
-        headers['Access-Control-Allow-Origin'] = allowedCorsOrigin;
-        headers['Vary'] = 'Origin, Access-Control-Request-Private-Network';
-        headers['Access-Control-Allow-Headers'] = 'Authorization, Content-Type';
-        headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-        headers['Access-Control-Max-Age'] = '600';
-        const reqPna = req && req.headers ? req.headers['access-control-request-private-network'] : null;
-        if (typeof reqPna === 'string' && reqPna.trim().toLowerCase() === 'true') {
-          headers['Access-Control-Allow-Private-Network'] = 'true';
-        }
+  function writeCorsPreflightResponse(req, res, allowedCorsOrigin) {
+    const headers = {
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    };
+    if (allowedCorsOrigin) {
+      headers['Access-Control-Allow-Origin'] = allowedCorsOrigin;
+      headers['Vary'] = 'Origin, Access-Control-Request-Private-Network';
+      headers['Access-Control-Allow-Headers'] = 'Authorization, Content-Type';
+      headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+      headers['Access-Control-Max-Age'] = '600';
+      const reqPna = req && req.headers ? req.headers['access-control-request-private-network'] : null;
+      if (typeof reqPna === 'string' && reqPna.trim().toLowerCase() === 'true') {
+        headers['Access-Control-Allow-Private-Network'] = 'true';
       }
-      res.writeHead(204, headers);
-      res.end();
-      return;
     }
+    res.writeHead(204, headers);
+    res.end();
+  }
 
-    const authHeader = req && req.headers && typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  function authenticateBridgeRequest(req, res, allowedCorsOrigin) {
+    if (isClientRateLimited(req)) {
+      writeJsonResponse(res, 429, { ok: false, reason: 'ERR_REMOTE_BRIDGE_RATE_LIMITED' }, allowedCorsOrigin);
+      return false;
+    }
+    const authHeader =
+      req && req.headers && typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
     const bearerPrefix = 'Bearer ';
     const providedToken = authHeader.startsWith(bearerPrefix) ? authHeader.slice(bearerPrefix.length).trim() : '';
     if (!constantTimeTokenMatch(config.token, providedToken)) {
+      recordAuthFailure(req);
       writeJsonResponse(res, 401, { ok: false, reason: 'ERR_REMOTE_BRIDGE_UNAUTHORIZED' }, allowedCorsOrigin);
+      return false;
+    }
+    clearAuthFailures(req);
+    return true;
+  }
+
+  function verifySettingsRoute(res, payload, methodName, allowedCorsOrigin) {
+    if (!settingsBridge || typeof settingsBridge[methodName] !== 'function') {
+      writeJsonResponse(res, 503, { ok: false, reason: 'ERR_SETTINGS_BRIDGE_UNAVAILABLE', snapshot: null }, allowedCorsOrigin);
+      return null;
+    }
+    const verified = resolveVerifiedPlugin(payload.pluginId);
+    if (!verified.ok) {
+      writeJsonResponse(res, 403, { ok: false, reason: verified.reason, snapshot: null }, allowedCorsOrigin);
+      return null;
+    }
+    if (!verified.settingsSpec) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null }, allowedCorsOrigin);
+      return null;
+    }
+    return verified;
+  }
+
+  function handleSettingsReadRoute(res, payload, allowedCorsOrigin) {
+    const verified = verifySettingsRoute(res, payload, 'readSnapshotForPlugin', allowedCorsOrigin);
+    if (!verified) return;
+    const snapshot = settingsBridge.readSnapshotForPlugin(verified.pluginId, verified.settingsSpec);
+    writeJsonResponse(res, 200, { ok: true, reason: null, snapshot }, allowedCorsOrigin);
+  }
+
+  async function handleSettingsSaveRoute(res, payload, allowedCorsOrigin) {
+    const verified = verifySettingsRoute(res, payload, 'writeSnapshotForPlugin', allowedCorsOrigin);
+    if (!verified) return;
+    const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
+    if (rawJson === null) {
+      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null }, allowedCorsOrigin);
       return;
     }
+    const writeFn =
+      typeof settingsBridge.writeSnapshotForPluginAsync === 'function'
+        ? settingsBridge.writeSnapshotForPluginAsync
+        : settingsBridge.writeSnapshotForPlugin;
+    const result = await writeFn(verified.pluginId, verified.settingsSpec, rawJson);
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
 
+  function handleConfigReadRoute(res, payload, allowedCorsOrigin) {
+    const checked = verifyConfigBridgeRoute(res, payload, 'readScopeForPlugin', allowedCorsOrigin, (reason) => ({
+      ok: false,
+      reason,
+    }));
+    if (!checked) return;
+    const result = configBridge.readScopeForPlugin(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
+    writeJsonResponse(
+      res,
+      200,
+      sanitizeRemoteConfigEntry(result, checked.scopeId, { forceRawTextNull: true }),
+      allowedCorsOrigin
+    );
+  }
+
+  async function handleConfigWriteRoute(res, payload, allowedCorsOrigin) {
+    const checked = verifyConfigBridgeRoute(res, payload, 'writeScopeForPlugin', allowedCorsOrigin, (reason) => ({
+      ok: false,
+      reason,
+    }));
+    if (!checked) return;
+    const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
+    if (rawJson === null) {
+      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
+      return;
+    }
+    const opts = {};
+    if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+      opts.expectedSha256 = payload.expectedSha256;
+    }
+    const writeFn =
+      typeof configBridge.writeScopeForPluginWithRefresh === 'function'
+        ? configBridge.writeScopeForPluginWithRefresh
+        : configBridge.writeScopeForPlugin;
+    const result = await writeFn(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId, rawJson, opts);
+    writeJsonResponse(res, 200, sanitizeRemoteConfigEntry(result, checked.scopeId), allowedCorsOrigin);
+  }
+
+  function handleConfigBackupsRoute(res, payload, allowedCorsOrigin) {
+    const checked = verifyConfigBridgeRoute(res, payload, 'listBackupsForPlugin', allowedCorsOrigin, (reason) => ({
+      ok: false,
+      scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '',
+      backups: [],
+      reason,
+    }));
+    if (!checked) return;
+    const result = configBridge.listBackupsForPlugin(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
+
+  async function handleConfigRestoreRoute(res, payload, allowedCorsOrigin) {
+    const checked = verifyConfigBridgeRoute(res, payload, 'restoreBackupForPlugin', allowedCorsOrigin, (reason) => ({
+      ok: false,
+      reason,
+      currentSha256: null,
+      snapshot: null,
+    }));
+    if (!checked) return;
+    const restoreOpts = {};
+    if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
+      restoreOpts.backupFileName = payload.backupFileName.trim();
+    }
+    if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
+      restoreOpts.expectedSha256 = payload.expectedSha256;
+    }
+    const result = await configBridge.restoreBackupForPlugin(
+      checked.verified.pluginId,
+      checked.verified.configBinding,
+      checked.scopeId,
+      restoreOpts
+    );
+    writeJsonResponse(res, 200, sanitizeRemoteConfigEntry(result, checked.scopeId), allowedCorsOrigin);
+  }
+
+  async function handleNetFetchRoute(res, payload, allowedCorsOrigin) {
+    if (!netFetchBroker || typeof netFetchBroker.fetchForPlugin !== 'function') {
+      writeJsonResponse(res, 503, { ok: false, reason: 'ERR_NET_BROKER_UNAVAILABLE' }, allowedCorsOrigin);
+      return;
+    }
+    const verified = resolveVerifiedPlugin(payload.pluginId);
+    if (!verified.ok) {
+      writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
+      return;
+    }
+    if (!verified.netBinding) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_NET_NOT_DECLARED' }, allowedCorsOrigin);
+      return;
+    }
+    const url = typeof payload.url === 'string' ? payload.url : '';
+    if (!url) {
+      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
+      return;
+    }
+    if (verified.settingsSpec && settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function') {
+      try {
+        settingsBridge.readSnapshotForPlugin(verified.pluginId, verified.settingsSpec);
+      } catch (snapErr) {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.WARN,
+          'REMOTE_BRIDGE_SETTINGS_SNAPSHOT_ERR',
+          `${verified.pluginId}: ${snapErr && snapErr.message ? snapErr.message : String(snapErr)}`
+        );
+      }
+    }
+    const result = await netFetchBroker.fetchForPlugin(verified.netBinding, url, {
+      method: payload.method,
+      headers: payload.headers,
+      secretHeaders: payload.secretHeaders,
+      body: payload.body,
+      timeoutMs: payload.timeoutMs,
+    });
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
+
+  async function handleNetPortRoute(res, pathname, payload, allowedCorsOrigin) {
+    if (!portAllocator) {
+      writeJsonResponse(res, 503, { ok: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }, allowedCorsOrigin);
+      return;
+    }
+    const verified = resolveVerifiedPlugin(payload.pluginId);
+    if (!verified.ok) {
+      writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
+      return;
+    }
+    if (!verified.netBinding || verified.netBinding.allowLoopback !== true) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }, allowedCorsOrigin);
+      return;
+    }
+    if (pathname === '/v1/net/port-list') {
+      const result = await portAllocator.listForPlugin(verified.netBinding, { includeToken: false });
+      writeJsonResponse(res, 200, result, allowedCorsOrigin);
+      return;
+    }
+    const target = typeof payload.target === 'string' ? payload.target.trim() : '';
+    if (!target) {
+      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_PORT_TARGET_INVALID' }, allowedCorsOrigin);
+      return;
+    }
+    const result = await portAllocator.resolveForPlugin(verified.netBinding, target, { includeToken: false });
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
+
+  async function handleSecretsRoute(res, pathname, payload, allowedCorsOrigin) {
+    if (!secretsVault) {
+      writeJsonResponse(res, 503, { ok: false, reason: 'ERR_SECRETS_VAULT_UNAVAILABLE' }, allowedCorsOrigin);
+      return;
+    }
+    const verified = resolveVerifiedPlugin(payload.pluginId);
+    if (!verified.ok) {
+      writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
+      return;
+    }
+    if (!verified.secretsBinding) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }, allowedCorsOrigin);
+      return;
+    }
+    const secretHandlers = {
+      '/v1/secrets/set': () => {
+        const setFn =
+          typeof secretsVault.setSecretAsync === 'function' ? secretsVault.setSecretAsync : secretsVault.setSecret;
+        return setFn(verified.pluginId, verified.secretsBinding, payload.key, payload.value);
+      },
+      '/v1/secrets/get': () => secretsVault.getSecret(verified.pluginId, verified.secretsBinding, payload.key),
+      '/v1/secrets/has': () => secretsVault.hasSecret(verified.pluginId, verified.secretsBinding, payload.key),
+      '/v1/secrets/delete': () => {
+        const delFn =
+          typeof secretsVault.deleteSecretAsync === 'function'
+            ? secretsVault.deleteSecretAsync
+            : secretsVault.deleteSecret;
+        return delFn(verified.pluginId, verified.secretsBinding, payload.key);
+      },
+      '/v1/secrets/list': () => secretsVault.listSecretKeys(verified.pluginId, verified.secretsBinding),
+    };
+    const result = await secretHandlers[pathname]();
+    writeJsonResponse(res, 200, result, allowedCorsOrigin);
+  }
+
+  const postRouteHandlers = Object.assign(Object.create(null), {
+    '/v1/settings/read': (res, payload, cors) => handleSettingsReadRoute(res, payload, cors),
+    '/v1/settings/save': (res, payload, cors) => handleSettingsSaveRoute(res, payload, cors),
+    '/v1/config/read': (res, payload, cors) => handleConfigReadRoute(res, payload, cors),
+    '/v1/config/write': (res, payload, cors) => handleConfigWriteRoute(res, payload, cors),
+    '/v1/config/refresh': (res, payload, cors) => handleConfigRefreshRoute(res, payload, cors),
+    '/v1/config/action': (res, payload, cors) => handleConfigActionRoute(res, payload, cors),
+    '/v1/config/backups': (res, payload, cors) => handleConfigBackupsRoute(res, payload, cors),
+    '/v1/config/restore': (res, payload, cors) => handleConfigRestoreRoute(res, payload, cors),
+    '/v1/net/fetch': (res, payload, cors) => handleNetFetchRoute(res, payload, cors),
+    '/v1/net/port-resolve': (res, payload, cors) => handleNetPortRoute(res, '/v1/net/port-resolve', payload, cors),
+    '/v1/net/port-list': (res, payload, cors) => handleNetPortRoute(res, '/v1/net/port-list', payload, cors),
+    '/v1/secrets/set': (res, payload, cors) => handleSecretsRoute(res, '/v1/secrets/set', payload, cors),
+    '/v1/secrets/get': (res, payload, cors) => handleSecretsRoute(res, '/v1/secrets/get', payload, cors),
+    '/v1/secrets/has': (res, payload, cors) => handleSecretsRoute(res, '/v1/secrets/has', payload, cors),
+    '/v1/secrets/delete': (res, payload, cors) => handleSecretsRoute(res, '/v1/secrets/delete', payload, cors),
+    '/v1/secrets/list': (res, payload, cors) => handleSecretsRoute(res, '/v1/secrets/list', payload, cors),
+  });
+
+  async function dispatchAuthenticatedRequest(req, res, method, pathname, allowedCorsOrigin) {
     if (method === 'GET' && pathname === '/v1/ping') {
       const plan = planCurrentAddons();
-      const activePlugins = Array.isArray(plan && plan.active) ? plan.active.map((a) => a.pluginId) : [];
+      const activePlugins = Array.isArray(plan?.active) ? plan.active.map((a) => a.pluginId) : [];
       writeJsonResponse(
         res,
         200,
-        {
-          ok: true,
-          bridgeVersion: 1,
-          hostVersion,
-          buildSha8,
-          profileId,
-          activePlugins,
-        },
+        { ok: true, bridgeVersion: 1, hostVersion, buildSha8, profileId, activePlugins },
         allowedCorsOrigin
       );
       return;
     }
-
     if (method !== 'POST') {
       writeJsonResponse(res, 405, { ok: false, reason: 'ERR_REMOTE_BRIDGE_METHOD_NOT_ALLOWED' }, allowedCorsOrigin);
       return;
     }
-
     const bodyRes = await readJsonBody(req, MAX_BODY_BYTES);
     if (!bodyRes.ok) {
       writeJsonResponse(res, bodyRes.status || 400, { ok: false, reason: bodyRes.reason }, allowedCorsOrigin);
       return;
     }
-    const payload = bodyRes.body || {};
-
-    if (pathname === '/v1/settings/read') {
-      if (!settingsBridge || typeof settingsBridge.readSnapshotForPlugin !== 'function') {
-        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_SETTINGS_BRIDGE_UNAVAILABLE', snapshot: null }, allowedCorsOrigin);
-        return;
-      }
-      const verified = resolveVerifiedPlugin(payload.pluginId);
-      if (!verified.ok) {
-        writeJsonResponse(res, 403, { ok: false, reason: verified.reason, snapshot: null }, allowedCorsOrigin);
-        return;
-      }
-      if (!verified.settingsSpec) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null }, allowedCorsOrigin);
-        return;
-      }
-      const snapshot = settingsBridge.readSnapshotForPlugin(verified.pluginId, verified.settingsSpec);
-      writeJsonResponse(res, 200, { ok: true, reason: null, snapshot }, allowedCorsOrigin);
+    const handler = postRouteHandlers[pathname];
+    if (typeof handler === 'function') {
+      await handler(res, bodyRes.body || {}, allowedCorsOrigin);
       return;
     }
-
-    if (pathname === '/v1/settings/save') {
-      if (!settingsBridge || typeof settingsBridge.writeSnapshotForPlugin !== 'function') {
-        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_SETTINGS_BRIDGE_UNAVAILABLE', snapshot: null }, allowedCorsOrigin);
-        return;
-      }
-      const verified = resolveVerifiedPlugin(payload.pluginId);
-      if (!verified.ok) {
-        writeJsonResponse(res, 403, { ok: false, reason: verified.reason, snapshot: null }, allowedCorsOrigin);
-        return;
-      }
-      if (!verified.settingsSpec) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', snapshot: null }, allowedCorsOrigin);
-        return;
-      }
-      const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
-      if (rawJson === null) {
-        writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD', snapshot: null }, allowedCorsOrigin);
-        return;
-      }
-      const result = settingsBridge.writeSnapshotForPlugin(verified.pluginId, verified.settingsSpec, rawJson);
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
-      return;
-    }
-
-    if (pathname === '/v1/config/read') {
-      if (!configBridge || typeof configBridge.readScopeForPlugin !== 'function') {
-        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_CONFIG_BRIDGE_UNAVAILABLE' }, allowedCorsOrigin);
-        return;
-      }
-      const verified = resolveVerifiedPlugin(payload.pluginId);
-      if (!verified.ok) {
-        writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
-        return;
-      }
-      if (!verified.configBinding) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' }, allowedCorsOrigin);
-        return;
-      }
-      const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
-      if (!scopeId) {
-        writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
-        return;
-      }
-      const result = configBridge.readScopeForPlugin(verified.pluginId, verified.configBinding, scopeId);
-      writeJsonResponse(
-        res,
-        200,
-        sanitizeRemoteConfigEntry(result, scopeId, { forceRawTextNull: true }),
-        allowedCorsOrigin
-      );
-      return;
-    }
-
-    if (pathname === '/v1/config/write') {
-      if (!configBridge || typeof configBridge.writeScopeForPlugin !== 'function') {
-        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_CONFIG_BRIDGE_UNAVAILABLE' }, allowedCorsOrigin);
-        return;
-      }
-      const verified = resolveVerifiedPlugin(payload.pluginId);
-      if (!verified.ok) {
-        writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
-        return;
-      }
-      if (!verified.configBinding) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_CONFIG_BRIDGE_NOT_BOUND' }, allowedCorsOrigin);
-        return;
-      }
-      const scopeId = typeof payload.scopeId === 'string' ? payload.scopeId : '';
-      const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
-      if (!scopeId || rawJson === null) {
-        writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
-        return;
-      }
-      const opts = {};
-      if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
-        opts.expectedSha256 = payload.expectedSha256;
-      }
-      const writeFn =
-        typeof configBridge.writeScopeForPluginWithRefresh === 'function'
-          ? configBridge.writeScopeForPluginWithRefresh
-          : configBridge.writeScopeForPlugin;
-      const result = await writeFn(verified.pluginId, verified.configBinding, scopeId, rawJson, opts);
-      writeJsonResponse(res, 200, sanitizeRemoteConfigEntry(result, scopeId), allowedCorsOrigin);
-      return;
-    }
-
-    if (pathname === '/v1/config/refresh') {
-      await handleConfigRefreshRoute(res, payload, allowedCorsOrigin);
-      return;
-    }
-
-    if (pathname === '/v1/config/action') {
-      await handleConfigActionRoute(res, payload, allowedCorsOrigin);
-      return;
-    }
-
-    if (pathname === '/v1/config/backups') {
-      const checked = verifyConfigBridgeRoute(res, payload, 'listBackupsForPlugin', allowedCorsOrigin, (reason) => ({
-        ok: false,
-        scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '',
-        backups: [],
-        reason,
-      }));
-      if (!checked) return;
-      const result = configBridge.listBackupsForPlugin(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
-      return;
-    }
-
-    if (pathname === '/v1/config/restore') {
-      const checked = verifyConfigBridgeRoute(res, payload, 'restoreBackupForPlugin', allowedCorsOrigin, (reason) => ({
-        ok: false,
-        reason,
-        currentSha256: null,
-        snapshot: null,
-      }));
-      if (!checked) return;
-      const restoreOpts = {};
-      if (typeof payload.backupFileName === 'string' && payload.backupFileName.trim()) {
-        restoreOpts.backupFileName = payload.backupFileName.trim();
-      }
-      if (Object.hasOwn(payload, 'expectedSha256') && payload.expectedSha256 !== undefined) {
-        restoreOpts.expectedSha256 = payload.expectedSha256;
-      }
-      const result = await configBridge.restoreBackupForPlugin(
-        checked.verified.pluginId,
-        checked.verified.configBinding,
-        checked.scopeId,
-        restoreOpts
-      );
-      writeJsonResponse(res, 200, sanitizeRemoteConfigEntry(result, checked.scopeId), allowedCorsOrigin);
-      return;
-    }
-
-    if (pathname === '/v1/net/fetch') {
-      if (!netFetchBroker || typeof netFetchBroker.fetchForPlugin !== 'function') {
-        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_NET_BROKER_UNAVAILABLE' }, allowedCorsOrigin);
-        return;
-      }
-      const verified = resolveVerifiedPlugin(payload.pluginId);
-      if (!verified.ok) {
-        writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
-        return;
-      }
-      if (!verified.netBinding) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_NET_NOT_DECLARED' }, allowedCorsOrigin);
-        return;
-      }
-      const url = typeof payload.url === 'string' ? payload.url : '';
-      if (!url) {
-        writeJsonResponse(res, 400, { ok: false, reason: 'ERR_INVALID_PAYLOAD' }, allowedCorsOrigin);
-        return;
-      }
-      // Ensure plugin's latest settings snapshot is hydrated before dynamic loopback port resolution
-      if (verified.settingsSpec && settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function') {
-        try {
-          settingsBridge.readSnapshotForPlugin(verified.pluginId, verified.settingsSpec);
-        } catch (_snapErr) {}
-      }
-      const result = await netFetchBroker.fetchForPlugin(verified.netBinding, url, {
-        method: payload.method,
-        headers: payload.headers,
-        secretHeaders: payload.secretHeaders,
-        body: payload.body,
-        timeoutMs: payload.timeoutMs,
-      });
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
-      return;
-    }
-
-    if (pathname === '/v1/net/port-resolve' || pathname === '/v1/net/port-list') {
-      if (!portAllocator) {
-        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }, allowedCorsOrigin);
-        return;
-      }
-      const verified = resolveVerifiedPlugin(payload.pluginId);
-      if (!verified.ok) {
-        writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
-        return;
-      }
-      if (!verified.netBinding || verified.netBinding.allowLoopback !== true) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' }, allowedCorsOrigin);
-        return;
-      }
-      if (pathname === '/v1/net/port-list') {
-        const result = await portAllocator.listForPlugin(verified.netBinding, { includeToken: false });
-        writeJsonResponse(res, 200, result, allowedCorsOrigin);
-        return;
-      }
-      const target = typeof payload.target === 'string' ? payload.target.trim() : '';
-      if (!target) {
-        writeJsonResponse(res, 400, { ok: false, reason: 'ERR_PORT_TARGET_INVALID' }, allowedCorsOrigin);
-        return;
-      }
-      const result = await portAllocator.resolveForPlugin(verified.netBinding, target, { includeToken: false });
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
-      return;
-    }
-
-    if (
-      pathname === '/v1/secrets/set' ||
-      pathname === '/v1/secrets/get' ||
-      pathname === '/v1/secrets/has' ||
-      pathname === '/v1/secrets/delete' ||
-      pathname === '/v1/secrets/list'
-    ) {
-      if (!secretsVault) {
-        writeJsonResponse(res, 503, { ok: false, reason: 'ERR_SECRETS_VAULT_UNAVAILABLE' }, allowedCorsOrigin);
-        return;
-      }
-      const verified = resolveVerifiedPlugin(payload.pluginId);
-      if (!verified.ok) {
-        writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
-        return;
-      }
-      if (!verified.secretsBinding) {
-        writeJsonResponse(res, 403, { ok: false, reason: 'ERR_SECRETS_NOT_DECLARED' }, allowedCorsOrigin);
-        return;
-      }
-      let result;
-      if (pathname === '/v1/secrets/set') {
-        result = secretsVault.setSecret(verified.pluginId, verified.secretsBinding, payload.key, payload.value);
-      } else if (pathname === '/v1/secrets/get') {
-        result = secretsVault.getSecret(verified.pluginId, verified.secretsBinding, payload.key);
-      } else if (pathname === '/v1/secrets/has') {
-        result = secretsVault.hasSecret(verified.pluginId, verified.secretsBinding, payload.key);
-      } else if (pathname === '/v1/secrets/delete') {
-        result = secretsVault.deleteSecret(verified.pluginId, verified.secretsBinding, payload.key);
-      } else {
-        result = secretsVault.listSecretKeys(verified.pluginId, verified.secretsBinding);
-      }
-      writeJsonResponse(res, 200, result, allowedCorsOrigin);
-      return;
-    }
-
     writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BRIDGE_NOT_FOUND' }, allowedCorsOrigin);
+  }
+
+  async function handleRequest(req, res) {
+    if (!isHostHeaderAllowed(req)) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_HOST_FORBIDDEN' });
+      return;
+    }
+    const rawOrigin = req?.headers?.origin ?? null;
+    const hasOriginHeader = typeof rawOrigin === 'string' && rawOrigin.trim().length > 0;
+    const method = String(req?.method || 'GET').toUpperCase();
+    const parsedUrl = URL.parse(String(req?.url || '/'), 'http://127.0.0.1');
+    if (!parsedUrl) {
+      writeJsonResponse(res, 400, { ok: false, reason: 'ERR_REMOTE_BRIDGE_BAD_URL' });
+      return;
+    }
+    const pathname = parsedUrl.pathname;
+    if (pathname.startsWith('/bundle/')) {
+      await handleBundleRequest(req, res, pathname, method, hasOriginHeader, rawOrigin);
+      return;
+    }
+    const allowedCorsOrigin = hasOriginHeader && isOriginAllowed(rawOrigin) ? normalizeOrigin(rawOrigin) : null;
+    if (hasOriginHeader && !allowedCorsOrigin) {
+      writeJsonResponse(res, 403, { ok: false, reason: 'ERR_REMOTE_BRIDGE_ORIGIN_FORBIDDEN' });
+      return;
+    }
+    if (method === 'OPTIONS') {
+      writeCorsPreflightResponse(req, res, allowedCorsOrigin);
+      return;
+    }
+    if (!authenticateBridgeRequest(req, res, allowedCorsOrigin)) return;
+    await dispatchAuthenticatedRequest(req, res, method, pathname, allowedCorsOrigin);
   }
 
   function stop() {
@@ -1337,7 +1536,7 @@ function createRemoteBridgeServer({
     return new Promise((resolve) => {
       const nextServer = httpModule.createServer((req, res) => {
         Promise.resolve(handleRequest(req, res)).catch((err) => {
-          recordDiag('warn', 'REMOTE_BRIDGE_REQ_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_REQ_ERR', err && err.message ? err.message : String(err));
           try {
             if (!res.headersSent) {
               writeJsonResponse(res, 500, { ok: false, reason: 'ERR_REMOTE_BRIDGE_INTERNAL' });
@@ -1355,7 +1554,7 @@ function createRemoteBridgeServer({
             ? err.message.trim()
             : 'ERR_REMOTE_BRIDGE_LISTEN_FAILED';
         lastError = safeReason;
-        recordDiag('warn', 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
         try {
           nextServer.close();
         } catch (_closeErr) {}
@@ -1376,7 +1575,7 @@ function createRemoteBridgeServer({
               ? err.message.trim()
               : 'ERR_REMOTE_BRIDGE_SERVER_ERROR';
           lastError = safeReason;
-          recordDiag('warn', 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
         });
         const addr = nextServer.address();
         server = nextServer;

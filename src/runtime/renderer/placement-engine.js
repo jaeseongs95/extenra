@@ -12,34 +12,81 @@
  * - Live `resize` + `scroll` repositioning with deterministic disposer cleanup.
  */
 
+const { PLACEMENT_ZONES, PLACEMENT_SIDES, PLACEMENT_ALIGNS } = require('../../core/domain-enums');
+const {
+  _Set,
+  _SetAdd,
+  _SetHas,
+  _ArrayIsArray,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringSplit,
+  _StringIncludes,
+  _NumberIsFinite,
+  _MathMax,
+  _MathMin,
+  _MathRound,
+  _MathFloor,
+  _MathCeil,
+  _MathAbs,
+  _Number,
+} = require('./primordials');
+const _NativeResizeObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
+    ? globalThis.ResizeObserver
+    : null;
+function resolveResizeObserver(win) {
+  if (win && win !== globalThis && typeof win.ResizeObserver === 'function') return win.ResizeObserver;
+  return _NativeResizeObserver || (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : null);
+}
+
 const DEFAULT_OFFSET_PX = 8;
 const DEFAULT_VIEWPORT_MARGIN_PX = 8;
 const DEFAULT_MOBILE_BREAKPOINT_PX = 640;
+const VALID_PLACEMENT_SIDES = (() => {
+  const s = new _Set();
+  _SetAdd(s, PLACEMENT_SIDES.TOP);
+  _SetAdd(s, PLACEMENT_SIDES.BOTTOM);
+  _SetAdd(s, PLACEMENT_SIDES.LEFT);
+  _SetAdd(s, PLACEMENT_SIDES.RIGHT);
+  return s;
+})();
+const VALID_ALIGNS = (() => {
+  const s = new _Set();
+  _SetAdd(s, PLACEMENT_ALIGNS.START);
+  _SetAdd(s, PLACEMENT_ALIGNS.CENTER);
+  _SetAdd(s, PLACEMENT_ALIGNS.END);
+  return s;
+})();
 
 function toFiniteNumber(value, fallback) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
+  const n = _Number(value);
+  return _NumberIsFinite(n) ? n : fallback;
 }
 
 function clamp(val, min, max) {
   if (max < min) return min;
-  return Math.max(min, Math.min(max, val));
+  return _MathMax(min, _MathMin(max, val));
 }
 
 function parsePrefer(rawPrefer) {
-  const raw = typeof rawPrefer === 'string' ? rawPrefer.trim().toLowerCase() : 'bottom-start';
-  const [sideRaw, alignRaw] = raw.split('-');
-  const side = ['top', 'bottom', 'left', 'right'].includes(sideRaw) ? sideRaw : 'bottom';
-  const align = ['start', 'center', 'end'].includes(alignRaw) ? alignRaw : 'start';
+  const raw = typeof rawPrefer === 'string' ? _StringToLowerCase(_StringTrim(rawPrefer)) : 'bottom-start';
+  const parts = _StringSplit(raw, '-');
+  const sideRaw = parts[0];
+  const alignRaw = parts[1];
+  const side = _SetHas(VALID_PLACEMENT_SIDES, sideRaw) ? sideRaw : PLACEMENT_SIDES.BOTTOM;
+  const align = _SetHas(VALID_ALIGNS, alignRaw) ? alignRaw : PLACEMENT_ALIGNS.START;
   return { side, align };
 }
 
 function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, prefer, offset, margin }) {
   const { side, align } = parsePrefer(prefer);
   const minLeft = bounds.left + margin;
-  const maxLeft = Math.max(minLeft, bounds.right - margin - boxWidth);
+  const maxLeft = _MathMax(minLeft, bounds.right - margin - boxWidth);
   const minTop = bounds.top + margin;
-  const maxTop = Math.max(minTop, bounds.bottom - margin - boxHeight);
+  const maxTop = _MathMax(minTop, bounds.bottom - margin - boxHeight);
 
   let resolvedSide = side;
   let flipped = false;
@@ -49,37 +96,37 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
   const spaceLeft = anchorRect.left - (bounds.left + margin);
   const spaceRight = bounds.right - margin - anchorRect.right;
 
-  if (side === 'bottom' && spaceBottom < boxHeight + offset && spaceTop > spaceBottom) {
-    resolvedSide = 'top';
+  if (side === PLACEMENT_SIDES.BOTTOM && spaceBottom < boxHeight + offset && spaceTop > spaceBottom) {
+    resolvedSide = PLACEMENT_SIDES.TOP;
     flipped = true;
-  } else if (side === 'top' && spaceTop < boxHeight + offset && spaceBottom > spaceTop) {
-    resolvedSide = 'bottom';
+  } else if (side === PLACEMENT_SIDES.TOP && spaceTop < boxHeight + offset && spaceBottom > spaceTop) {
+    resolvedSide = PLACEMENT_SIDES.BOTTOM;
     flipped = true;
-  } else if (side === 'right' && spaceRight < boxWidth + offset && spaceLeft > spaceRight) {
-    resolvedSide = 'left';
+  } else if (side === PLACEMENT_SIDES.RIGHT && spaceRight < boxWidth + offset && spaceLeft > spaceRight) {
+    resolvedSide = PLACEMENT_SIDES.LEFT;
     flipped = true;
-  } else if (side === 'left' && spaceLeft < boxWidth + offset && spaceRight > spaceLeft) {
-    resolvedSide = 'right';
+  } else if (side === PLACEMENT_SIDES.LEFT && spaceLeft < boxWidth + offset && spaceRight > spaceLeft) {
+    resolvedSide = PLACEMENT_SIDES.RIGHT;
     flipped = true;
   }
 
   let rawLeft = minLeft;
   let rawTop = minTop;
 
-  if (resolvedSide === 'bottom' || resolvedSide === 'top') {
-    rawTop = resolvedSide === 'bottom' ? anchorRect.bottom + offset : anchorRect.top - offset - boxHeight;
-    if (align === 'end') {
+  if (resolvedSide === PLACEMENT_SIDES.BOTTOM || resolvedSide === PLACEMENT_SIDES.TOP) {
+    rawTop = resolvedSide === PLACEMENT_SIDES.BOTTOM ? anchorRect.bottom + offset : anchorRect.top - offset - boxHeight;
+    if (align === PLACEMENT_ALIGNS.END) {
       rawLeft = anchorRect.right - boxWidth;
-    } else if (align === 'center') {
+    } else if (align === PLACEMENT_ALIGNS.CENTER) {
       rawLeft = anchorRect.left + (anchorRect.width - boxWidth) / 2;
     } else {
       rawLeft = anchorRect.left;
     }
   } else {
-    rawLeft = resolvedSide === 'right' ? anchorRect.right + offset : anchorRect.left - offset - boxWidth;
-    if (align === 'end') {
+    rawLeft = resolvedSide === PLACEMENT_SIDES.RIGHT ? anchorRect.right + offset : anchorRect.left - offset - boxWidth;
+    if (align === PLACEMENT_ALIGNS.END) {
       rawTop = anchorRect.bottom - boxHeight;
-    } else if (align === 'center') {
+    } else if (align === PLACEMENT_ALIGNS.CENTER) {
       rawTop = anchorRect.top + (anchorRect.height - boxHeight) / 2;
     } else {
       rawTop = anchorRect.top;
@@ -88,24 +135,32 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
 
   const left = clamp(rawLeft, minLeft, maxLeft);
   const top = clamp(rawTop, minTop, maxTop);
-  const shifted = Math.abs(left - rawLeft) > 0.5 || Math.abs(top - rawTop) > 0.5;
+  const shifted = _MathAbs(left - rawLeft) > 0.5 || _MathAbs(top - rawTop) > 0.5;
 
   return {
-    left: Math.round(left),
-    top: Math.round(top),
+    left: _MathRound(left),
+    top: _MathRound(top),
     resolvedSide,
     flipped,
     shifted,
   };
 }
 
+/**
+ * Creates and returns a configured placement engine instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ surfaceGeometry?: unknown | null, uiAnchors?: Record<string, unknown> }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {} } = {}) {
   function resolveAnchorElement(spec) {
     if (!spec || typeof spec !== 'object') return null;
     if (spec.anchorEl && typeof spec.anchorEl.getBoundingClientRect === 'function') {
       return spec.anchorEl;
     }
-    if (typeof spec.anchorKey === 'string' && spec.anchorKey && uiAnchors && Array.isArray(uiAnchors[spec.anchorKey])) {
+    if (typeof spec.anchorKey === 'string' && spec.anchorKey && uiAnchors && _ObjectHasOwn(uiAnchors, spec.anchorKey) && _ArrayIsArray(uiAnchors[spec.anchorKey])) {
       const sels = uiAnchors[spec.anchorKey];
       for (let i = 0; i < sels.length; i += 1) {
         try {
@@ -142,43 +197,49 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
   }
 
   function computePlacement(spec = {}, overlaySize = {}) {
-    const requestedZone = typeof spec.zone === 'string' ? spec.zone.trim().toLowerCase() : 'surface-center';
-    const margin = Math.max(0, toFiniteNumber(spec.margin, DEFAULT_VIEWPORT_MARGIN_PX));
-    const offset = Math.max(0, toFiniteNumber(spec.offset, DEFAULT_OFFSET_PX));
-    const mobileBp = Math.max(0, toFiniteNumber(spec.mobileBreakpointPx, DEFAULT_MOBILE_BREAKPOINT_PX));
+    const requestedZone = typeof spec.zone === 'string' ? _StringToLowerCase(_StringTrim(spec.zone)) : PLACEMENT_ZONES.SURFACE_CENTER;
+    const margin = _MathMax(0, toFiniteNumber(spec.margin, DEFAULT_VIEWPORT_MARGIN_PX));
+    const offset = _MathMax(0, toFiniteNumber(spec.offset, DEFAULT_OFFSET_PX));
+    const mobileBp = _MathMax(0, toFiniteNumber(spec.mobileBreakpointPx, DEFAULT_MOBILE_BREAKPOINT_PX));
     const anchorEl = resolveAnchorElement(spec);
     const bounds = getSurfaceRect(spec, anchorEl);
     const vw = bounds.viewport.width;
     const rawVh = bounds.viewport.height;
     const vvHeight =
-      win && win.visualViewport && Number.isFinite(Number(win.visualViewport.height)) && Number(win.visualViewport.height) > 0
-        ? Number(win.visualViewport.height)
+      win && win.visualViewport && _NumberIsFinite(_Number(win.visualViewport.height)) && _Number(win.visualViewport.height) > 0
+        ? _Number(win.visualViewport.height)
         : 0;
-    const effectiveVh = vvHeight > 0 && rawVh > 0 ? Math.min(rawVh, vvHeight) : vvHeight || rawVh;
+    const effectiveVh = vvHeight > 0 && rawVh > 0 ? _MathMin(rawVh, vvHeight) : vvHeight || rawVh;
     const boundedBottom =
-      bounds.bottom > 0 && effectiveVh > 0 ? Math.min(bounds.bottom, effectiveVh) : effectiveVh || bounds.bottom;
+      bounds.bottom > 0 && effectiveVh > 0 ? _MathMin(bounds.bottom, effectiveVh) : effectiveVh || bounds.bottom;
     const safeBottom =
-      effectiveVh > 0 && boundedBottom - bounds.top < Math.min(180, effectiveVh * 0.35)
+      effectiveVh > 0 && boundedBottom - bounds.top < _MathMin(180, effectiveVh * 0.35)
         ? effectiveVh
         : boundedBottom;
-    const minSafeTop = Math.ceil(bounds.top + margin);
-    const maxSafeBottom = Math.floor(safeBottom - margin);
-    const surfaceSpanH = Math.max(120, maxSafeBottom - minSafeTop);
+    const minSafeTop = _MathCeil(bounds.top + margin);
+    const maxSafeBottom = _MathFloor(safeBottom - margin);
+    const surfaceSpanH = _MathMax(120, maxSafeBottom - minSafeTop);
 
-    const maxW = Math.max(200, Math.min(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
-    const maxH = Math.max(120, Math.min(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
-    const explicitW = Number.isFinite(Number(spec.width)) && Number(spec.width) > 0 ? Number(spec.width) : null;
-    const explicitH = Number.isFinite(Number(spec.height)) && Number(spec.height) > 0 ? Number(spec.height) : null;
-    const boxWidth = Math.min(maxW, Math.max(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
-    const boxHeight = Math.min(maxH, Math.max(80, explicitH || toFiniteNumber(overlaySize.height, 220)));
+    const maxW = _MathMax(200, _MathMin(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
+    const maxH = _MathMax(120, _MathMin(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
+    const explicitW = _NumberIsFinite(_Number(spec.width)) && _Number(spec.width) > 0 ? _Number(spec.width) : null;
+    const explicitH = _NumberIsFinite(_Number(spec.height)) && _Number(spec.height) > 0 ? _Number(spec.height) : null;
+    const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
+    const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(overlaySize.height, 220)));
 
     // Responsive mobile bottom-sheet auto-switch
     const isMobileViewport = vw > 0 && vw <= mobileBp && spec.disableMobileSheet !== true;
-    if (requestedZone === 'sheet' || (isMobileViewport && (requestedZone === 'anchor' || requestedZone === 'corner' || requestedZone === 'drawer'))) {
-      return Object.freeze({
-        zone: 'sheet',
+    if (
+      requestedZone === PLACEMENT_ZONES.SHEET ||
+      (isMobileViewport &&
+        (requestedZone === PLACEMENT_ZONES.ANCHOR ||
+          requestedZone === PLACEMENT_ZONES.CORNER ||
+          requestedZone === PLACEMENT_ZONES.DRAWER))
+    ) {
+      return _ObjectFreeze({
+        zone: PLACEMENT_ZONES.SHEET,
         requestedZone,
-        autoMobileSheet: requestedZone !== 'sheet',
+        autoMobileSheet: requestedZone !== PLACEMENT_ZONES.SHEET,
         surfaceId: bounds.surfaceId,
         left: 0,
         right: 0,
@@ -186,54 +247,54 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         top: null,
         width: vw,
         maxWidth: vw,
-        maxHeight: Math.max(120, Math.round(effectiveVh * 0.85)),
+        maxHeight: _MathMax(120, _MathRound(effectiveVh * 0.85)),
         flipped: false,
         shifted: false,
       });
     }
 
-    if (requestedZone === 'drawer') {
-      const side = spec.side === 'left' ? 'left' : 'right';
-      const drawerWidth = Math.min(Math.max(260, toFiniteNumber(spec.width, 380)), Math.max(260, vw - 24));
-      return Object.freeze({
-        zone: 'drawer',
+    if (requestedZone === PLACEMENT_ZONES.DRAWER) {
+      const side = spec.side === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
+      const drawerWidth = _MathMin(_MathMax(260, toFiniteNumber(spec.width, 380)), _MathMax(260, vw - 24));
+      return _ObjectFreeze({
+        zone: PLACEMENT_ZONES.DRAWER,
         requestedZone,
         autoMobileSheet: false,
         side,
         surfaceId: bounds.surfaceId,
-        left: side === 'left' ? Math.round(bounds.left) : Math.round(bounds.right - drawerWidth),
-        top: Math.round(bounds.top),
-        width: Math.round(drawerWidth),
-        height: Math.round(bounds.height),
-        maxWidth: Math.round(drawerWidth),
-        maxHeight: Math.round(bounds.height),
+        left: side === PLACEMENT_SIDES.LEFT ? _MathRound(bounds.left) : _MathRound(bounds.right - drawerWidth),
+        top: _MathRound(bounds.top),
+        width: _MathRound(drawerWidth),
+        height: _MathRound(bounds.height),
+        maxWidth: _MathRound(drawerWidth),
+        maxHeight: _MathRound(bounds.height),
         flipped: false,
         shifted: false,
       });
     }
 
-    if (requestedZone === 'corner') {
-      const corner = typeof spec.corner === 'string' ? spec.corner.toLowerCase() : 'bottom-right';
-      const isLeft = corner.includes('left');
-      const isTop = corner.includes('top');
+    if (requestedZone === PLACEMENT_ZONES.CORNER) {
+      const corner = typeof spec.corner === 'string' ? _StringToLowerCase(spec.corner) : 'bottom-right';
+      const isLeft = _StringIncludes(corner, PLACEMENT_SIDES.LEFT);
+      const isTop = _StringIncludes(corner, PLACEMENT_SIDES.TOP);
       const left = isLeft ? bounds.left + margin : bounds.right - margin - boxWidth;
       const top = isTop ? bounds.top + margin : bounds.bottom - margin - boxHeight;
-      return Object.freeze({
-        zone: 'corner',
+      return _ObjectFreeze({
+        zone: PLACEMENT_ZONES.CORNER,
         requestedZone,
         autoMobileSheet: false,
         corner,
         surfaceId: bounds.surfaceId,
-        left: Math.round(clamp(left, bounds.left + margin, bounds.right - margin - boxWidth)),
-        top: Math.round(clamp(top, bounds.top + margin, bounds.bottom - margin - boxHeight)),
-        maxWidth: Math.round(maxW),
-        maxHeight: Math.round(maxH),
+        left: _MathRound(clamp(left, bounds.left + margin, bounds.right - margin - boxWidth)),
+        top: _MathRound(clamp(top, bounds.top + margin, bounds.bottom - margin - boxHeight)),
+        maxWidth: _MathRound(maxW),
+        maxHeight: _MathRound(maxH),
         flipped: false,
         shifted: false,
       });
     }
 
-    if (requestedZone === 'anchor') {
+    if (requestedZone === PLACEMENT_ZONES.ANCHOR) {
       let rect = null;
       if (anchorEl) {
         try {
@@ -244,16 +305,16 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
       if (
         rect &&
-        Number.isFinite(Number(rect.left)) &&
-        Number.isFinite(Number(rect.top))
+        _NumberIsFinite(_Number(rect.left)) &&
+        _NumberIsFinite(_Number(rect.top))
       ) {
         const anchorRect = {
-          left: Number(rect.left),
-          top: Number(rect.top),
-          width: Math.max(0, Number(rect.width) || 0),
-          height: Math.max(0, Number(rect.height) || 0),
-          right: Number.isFinite(Number(rect.right)) ? Number(rect.right) : Number(rect.left) + (Math.max(0, Number(rect.width) || 0)),
-          bottom: Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : Number(rect.top) + (Math.max(0, Number(rect.height) || 0)),
+          left: _Number(rect.left),
+          top: _Number(rect.top),
+          width: _MathMax(0, _Number(rect.width) || 0),
+          height: _MathMax(0, _Number(rect.height) || 0),
+          right: _NumberIsFinite(_Number(rect.right)) ? _Number(rect.right) : _Number(rect.left) + (_MathMax(0, _Number(rect.width) || 0)),
+          bottom: _NumberIsFinite(_Number(rect.bottom)) ? _Number(rect.bottom) : _Number(rect.top) + (_MathMax(0, _Number(rect.height) || 0)),
         };
         const pos = computeAnchoredPosition({
           anchorRect,
@@ -264,41 +325,41 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           offset,
           margin,
         });
-        return Object.freeze({
-          zone: 'anchor',
+        return _ObjectFreeze({
+          zone: PLACEMENT_ZONES.ANCHOR,
           requestedZone,
           autoMobileSheet: false,
           surfaceId: bounds.surfaceId,
           left: pos.left,
           top: pos.top,
-          width: explicitW ? Math.round(boxWidth) : undefined,
+          width: explicitW ? _MathRound(boxWidth) : undefined,
           resolvedSide: pos.resolvedSide,
           flipped: pos.flipped,
           shifted: pos.shifted,
-          maxWidth: Math.round(maxW),
-          maxHeight: Math.round(maxH),
+          maxWidth: _MathRound(maxW),
+          maxHeight: _MathRound(maxH),
         });
       }
     }
 
     // Default: surface-center
-    const minLeft = Math.max(margin, Math.min(bounds.left + margin, Math.max(margin, vw - margin - boxWidth)));
-    const maxLeft = Math.max(minLeft, Math.min(bounds.right, vw) - margin - boxWidth);
+    const minLeft = _MathMax(margin, _MathMin(bounds.left + margin, _MathMax(margin, vw - margin - boxWidth)));
+    const maxLeft = _MathMax(minLeft, _MathMin(bounds.right, vw) - margin - boxWidth);
     const centerLeft = clamp(bounds.centerX - boxWidth / 2, minLeft, maxLeft);
     const effectiveCenterY = bounds.top + (safeBottom - bounds.top) / 2;
-    const centerTop = Math.floor(
-      clamp(effectiveCenterY - boxHeight / 2, minSafeTop, Math.max(minSafeTop, maxSafeBottom - boxHeight))
+    const centerTop = _MathFloor(
+      clamp(effectiveCenterY - boxHeight / 2, minSafeTop, _MathMax(minSafeTop, maxSafeBottom - boxHeight))
     );
-    return Object.freeze({
-      zone: 'surface-center',
+    return _ObjectFreeze({
+      zone: PLACEMENT_ZONES.SURFACE_CENTER,
       requestedZone,
       autoMobileSheet: false,
       surfaceId: bounds.surfaceId,
-      left: Math.round(centerLeft),
+      left: _MathRound(centerLeft),
       top: centerTop,
-      width: explicitW ? Math.round(boxWidth) : undefined,
-      maxWidth: Math.round(maxW),
-      maxHeight: Math.floor(maxH),
+      width: explicitW ? _MathRound(boxWidth) : undefined,
+      maxWidth: _MathRound(maxW),
+      maxHeight: _MathFloor(maxH),
       safeBottom: maxSafeBottom,
       flipped: false,
       shifted: false,
@@ -310,7 +371,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     el.style.position = 'fixed';
     el.style.margin = '0';
     el.setAttribute('data-addon-host-placement-zone', placement.zone);
-    if (placement.zone === 'sheet') {
+    if (placement.zone === PLACEMENT_ZONES.SHEET) {
       el.style.left = '0px';
       el.style.right = '0px';
       el.style.bottom = '0px';
@@ -326,7 +387,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       if (placement.width) {
         el.style.width = `${placement.width}px`;
       }
-      if (placement.zone === 'drawer' && placement.height) {
+      if (placement.zone === PLACEMENT_ZONES.DRAWER && placement.height) {
         el.style.height = `${placement.height}px`;
       }
       el.style.maxWidth = `${placement.maxWidth}px`;
@@ -359,11 +420,11 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         } catch (_e) {}
         let placement = computePlacement(spec, measured);
         applyPlacementStyles(el, placement);
-        if (placement.zone === 'surface-center' && el && typeof el.getBoundingClientRect === 'function') {
+        if (placement.zone === PLACEMENT_ZONES.SURFACE_CENTER && el && typeof el.getBoundingClientRect === 'function') {
           try {
             const postRect = el.getBoundingClientRect();
-            const safeMaxBottom = Number.isFinite(placement.safeBottom) ? placement.safeBottom : null;
-            const heightShifted = postRect && postRect.height > 0 && Math.abs(postRect.height - (measured.height || 0)) > 0.5;
+            const safeMaxBottom = _NumberIsFinite(placement.safeBottom) ? placement.safeBottom : null;
+            const heightShifted = postRect && postRect.height > 0 && _MathAbs(postRect.height - (measured.height || 0)) > 0.5;
             const bottomOverflow = safeMaxBottom !== null && postRect && postRect.bottom > safeMaxBottom;
             if (heightShifted || bottomOverflow) {
               placement = computePlacement(spec, { width: postRect.width, height: postRect.height });
@@ -382,18 +443,38 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       }
     };
 
+    const scheduleSync = () => {
+      if (disposed) return;
+      if (win && typeof win.requestAnimationFrame === 'function') {
+        if (rafId !== null) return;
+        try {
+          rafId = win.requestAnimationFrame(() => {
+            rafId = null;
+            if (!disposed) sync();
+          });
+          return;
+        } catch (_e) {
+          rafId = null;
+        }
+      }
+      sync();
+    };
+
+    const scrollListenerOpts = { capture: true, passive: true };
+    const resizeListenerOpts = { passive: true };
+
     const initial = sync();
     if (win && typeof win.addEventListener === 'function') {
-      win.addEventListener('resize', sync);
-      win.addEventListener('scroll', sync, true);
+      win.addEventListener('resize', scheduleSync, resizeListenerOpts);
+      win.addEventListener('scroll', scheduleSync, scrollListenerOpts);
     }
     if (win && win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
       try {
-        win.visualViewport.addEventListener('resize', sync);
+        win.visualViewport.addEventListener('resize', scheduleSync, resizeListenerOpts);
       } catch (_e) {}
     }
 
-    const RO = (win && win.ResizeObserver) || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+    const RO = resolveResizeObserver(win);
     if (typeof RO === 'function' && el) {
       try {
         resizeObserver = new RO(() => {
@@ -410,17 +491,10 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     }
 
     if (win && typeof win.requestAnimationFrame === 'function') {
-      try {
-        rafId = win.requestAnimationFrame(() => {
-          rafId = null;
-          if (!disposed) sync();
-        });
-      } catch (_e) {
-        rafId = null;
-      }
+      scheduleSync();
     }
 
-    return Object.freeze({
+    return _ObjectFreeze({
       initial,
       reposition: sync,
       dispose() {
@@ -440,20 +514,20 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         }
         if (win && typeof win.removeEventListener === 'function') {
           try {
-            win.removeEventListener('resize', sync);
-            win.removeEventListener('scroll', sync, true);
+            win.removeEventListener('resize', scheduleSync, resizeListenerOpts);
+            win.removeEventListener('scroll', scheduleSync, scrollListenerOpts);
           } catch (_e) {}
         }
         if (win && win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
           try {
-            win.visualViewport.removeEventListener('resize', sync);
+            win.visualViewport.removeEventListener('resize', scheduleSync, resizeListenerOpts);
           } catch (_e) {}
         }
       },
     });
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     computePlacement,
     applyPlacementStyles,
     trackElementPlacement,

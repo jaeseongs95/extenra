@@ -4,11 +4,13 @@
  * Pure vendor- & runtime-neutral Tier-2 Declarative UI Schema Validator &
  * Static JSON Predicate Evaluator (v3.0.0 — SOLID #0).
  *
- * - Closed set of 17 semantic UI primitives (zero raw HTML, zero script tags, zero eval).
+ * - Closed set of 18 semantic UI primitives (zero raw HTML, zero script tags, zero eval).
  * - Static JSON `visibleWhen` / `disabledWhen` predicates (`{ field, eq | neq | in | truthy }`
  *   plus bounded `{ all }` / `{ any }` combinators).
  * - Enforces max tree depth (12) and max node count (256) to prevent DoS.
  */
+
+const { UI_NODE_TYPE, CORE_ERROR_CODES } = require('./domain-enums');
 
 // Capture JS primordials at module load so shared World 998 prototype tampering
 // cannot leak Object.prototype properties or break declarative UI predicate evaluation.
@@ -37,31 +39,34 @@ function pushErrorSafe(errors, msg) {
 }
 
 const ALLOWED_UI_NODE_TYPES = _ObjectFreeze([
-  'stack',
-  'row',
-  'section',
-  'heading',
-  'text',
-  'badge',
-  'divider',
-  'alert',
-  'button',
-  'toggle',
-  'input',
-  'textarea',
-  'select',
-  'segmented',
-  'tabs',
-  'slider',
-  'progress',
-  'list',
+  UI_NODE_TYPE.STACK,
+  UI_NODE_TYPE.ROW,
+  UI_NODE_TYPE.SECTION,
+  UI_NODE_TYPE.HEADING,
+  UI_NODE_TYPE.TEXT,
+  UI_NODE_TYPE.BADGE,
+  UI_NODE_TYPE.DIVIDER,
+  UI_NODE_TYPE.ALERT,
+  UI_NODE_TYPE.BUTTON,
+  UI_NODE_TYPE.TOGGLE,
+  UI_NODE_TYPE.INPUT,
+  UI_NODE_TYPE.TEXTAREA,
+  UI_NODE_TYPE.SELECT,
+  UI_NODE_TYPE.SEGMENTED,
+  UI_NODE_TYPE.TABS,
+  UI_NODE_TYPE.SLIDER,
+  UI_NODE_TYPE.PROGRESS,
+  UI_NODE_TYPE.LIST,
 ]);
 
 const ALLOWED_UI_NODE_TYPE_SET = new _Set(ALLOWED_UI_NODE_TYPES);
-const CONTAINER_NODE_TYPES = new _Set(['stack', 'row', 'section']);
+const CONTAINER_NODE_TYPE_LIST = _ObjectFreeze([UI_NODE_TYPE.STACK, UI_NODE_TYPE.ROW, UI_NODE_TYPE.SECTION]);
+const CONTAINER_NODE_TYPES = new _Set(CONTAINER_NODE_TYPE_LIST);
 const MAX_TREE_DEPTH = 12;
 const MAX_TREE_NODES = 256;
 const MAX_CONDITION_DEPTH = 4;
+const MAX_CONDITION_NODES = 256;
+const MAX_CONDITION_IN_ITEMS = 256;
 const SAFE_NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const FORBIDDEN_STATE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 
@@ -70,6 +75,7 @@ function ownProp(obj, key) {
 }
 
 function arrayIncludesSafe(list, val) {
+  if (list.length > MAX_CONDITION_IN_ITEMS) return false;
   for (let i = 0; i < list.length; i += 1) {
     if (!_ObjectHasOwn(list, i)) continue;
     const item = list[i];
@@ -112,26 +118,36 @@ function readStateField(state, fieldPath) {
  *
  * @param {Record<string, unknown>} cond
  * @param {number} [depth=0]
+ * @param {{ count: number }} [budget]
  * @returns {{ ok: boolean, reason?: string }}
  */
-function validateUiCondition(cond, depth = 0) {
+function validateUiCondition(cond, depth, budget) {
   if (cond === undefined || cond === null) return { ok: true };
   if (typeof cond !== 'object' || _ArrayIsArray(cond)) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
   }
-  if (depth > MAX_CONDITION_DEPTH) {
+  const currentDepth = typeof depth === 'number' ? depth : 0;
+  if (currentDepth > MAX_CONDITION_DEPTH) {
     return { ok: false, reason: 'ERR_UI_CONDITION_TOO_DEEP' };
+  }
+  const activeBudget = budget || { count: 0 };
+  activeBudget.count += 1;
+  if (activeBudget.count > MAX_CONDITION_NODES) {
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
   }
   const allList = ownProp(cond, 'all');
   if (allList !== undefined) {
     if (!_ArrayIsArray(allList)) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
+    }
+    if (allList.length > MAX_CONDITION_NODES - activeBudget.count) {
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < allList.length; i += 1) {
       if (!_ObjectHasOwn(allList, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
-      const r = validateUiCondition(allList[i], depth + 1);
+      const r = validateUiCondition(allList[i], currentDepth + 1, activeBudget);
       if (!r.ok) return r;
     }
     return { ok: true };
@@ -139,13 +155,16 @@ function validateUiCondition(cond, depth = 0) {
   const anyList = ownProp(cond, 'any');
   if (anyList !== undefined) {
     if (!_ArrayIsArray(anyList)) {
-      return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
+    }
+    if (anyList.length > MAX_CONDITION_NODES - activeBudget.count) {
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
     }
     for (let i = 0; i < anyList.length; i += 1) {
       if (!_ObjectHasOwn(anyList, i)) {
-        return { ok: false, reason: 'ERR_UI_CONDITION_INVALID' };
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
       }
-      const r = validateUiCondition(anyList[i], depth + 1);
+      const r = validateUiCondition(anyList[i], currentDepth + 1, activeBudget);
       if (!r.ok) return r;
     }
     return { ok: true };
@@ -162,8 +181,18 @@ function validateUiCondition(cond, depth = 0) {
   if (opsCount !== 1) {
     return { ok: false, reason: 'ERR_UI_CONDITION_SINGLE_OPERATOR_REQUIRED' };
   }
-  if (hasIn && !_ArrayIsArray(cond.in)) {
-    return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
+  if (hasIn) {
+    if (!_ArrayIsArray(cond.in)) {
+      return { ok: false, reason: 'ERR_UI_CONDITION_IN_MUST_BE_ARRAY' };
+    }
+    if (cond.in.length > MAX_CONDITION_IN_ITEMS) {
+      return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
+    }
+    for (let i = 0; i < cond.in.length; i += 1) {
+      if (!_ObjectHasOwn(cond.in, i)) {
+        return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
+      }
+    }
   }
   if (hasTruthy && typeof cond.truthy !== 'boolean') {
     return { ok: false, reason: 'ERR_UI_CONDITION_TRUTHY_MUST_BE_BOOLEAN' };
@@ -177,24 +206,29 @@ function validateUiCondition(cond, depth = 0) {
  * @param {Record<string, unknown>} cond
  * @param {Record<string, unknown>} state
  * @param {number} [depth=0]
+ * @param {{ count: number }} [budget]
  * @returns {boolean}
  */
-function evaluateUiCondition(cond, state, depth = 0) {
+function evaluateUiCondition(cond, state, depth, budget) {
   if (cond === undefined || cond === null) return true;
-  if (typeof cond !== 'object' || _ArrayIsArray(cond) || depth > MAX_CONDITION_DEPTH) return false;
+  const currentDepth = typeof depth === 'number' ? depth : 0;
+  if (typeof cond !== 'object' || _ArrayIsArray(cond) || currentDepth > MAX_CONDITION_DEPTH) return false;
+  const activeBudget = budget || { count: 0 };
+  activeBudget.count += 1;
+  if (activeBudget.count > MAX_CONDITION_NODES) return false;
   const allList = ownProp(cond, 'all');
   if (allList !== undefined) {
-    if (!_ArrayIsArray(allList)) return false;
+    if (!_ArrayIsArray(allList) || allList.length > MAX_CONDITION_NODES - activeBudget.count) return false;
     for (let i = 0; i < allList.length; i += 1) {
-      if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, depth + 1)) return false;
+      if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, currentDepth + 1, activeBudget)) return false;
     }
     return true;
   }
   const anyList = ownProp(cond, 'any');
   if (anyList !== undefined) {
-    if (!_ArrayIsArray(anyList)) return false;
+    if (!_ArrayIsArray(anyList) || anyList.length > MAX_CONDITION_NODES - activeBudget.count) return false;
     for (let i = 0; i < anyList.length; i += 1) {
-      if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, depth + 1)) return true;
+      if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, currentDepth + 1, activeBudget)) return true;
     }
     return false;
   }
@@ -227,13 +261,13 @@ function validateUiTree(tree) {
   const seenIds = new _Set();
 
   function walk(node, depth, pathLabel) {
-    if (!node || typeof node !== 'object' || _ArrayIsArray(node)) {
-      pushErrorSafe(errors, `${pathLabel}: node must be an object`);
-      return;
-    }
     nodeCount += 1;
     if (nodeCount > MAX_TREE_NODES) {
       pushErrorSafe(errors, `ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
+      return;
+    }
+    if (!node || typeof node !== 'object' || _ArrayIsArray(node)) {
+      pushErrorSafe(errors, `${pathLabel}: node must be an object`);
       return;
     }
     if (depth > MAX_TREE_DEPTH) {
@@ -273,13 +307,17 @@ function validateUiTree(tree) {
     if (errorVal !== undefined && errorVal !== null && typeof errorVal !== 'string') {
       pushErrorSafe(errors, `${pathLabel}.error: must be a string or null`);
     }
-    if (nodeType === 'select' || nodeType === 'segmented' || nodeType === 'tabs') {
+    if (
+      nodeType === UI_NODE_TYPE.SELECT ||
+      nodeType === UI_NODE_TYPE.SEGMENTED ||
+      nodeType === UI_NODE_TYPE.TABS
+    ) {
       const optionsVal = ownProp(node, 'options');
       if (!_ArrayIsArray(optionsVal)) {
         pushErrorSafe(errors, `${pathLabel}: ${nodeType} node requires options array`);
       }
     }
-    if (nodeType === 'list') {
+    if (nodeType === UI_NODE_TYPE.LIST) {
       const itemsVal = ownProp(node, 'items');
       if (itemsVal !== undefined && !_ArrayIsArray(itemsVal)) {
         pushErrorSafe(errors, `${pathLabel}: list node items must be an array`);
@@ -291,6 +329,9 @@ function validateUiTree(tree) {
         pushErrorSafe(errors, `${pathLabel}: non-container node "${nodeType}" cannot have children`);
       } else if (!_ArrayIsArray(childrenVal)) {
         pushErrorSafe(errors, `${pathLabel}: children must be an array`);
+      } else if (childrenVal.length > MAX_TREE_NODES - nodeCount) {
+        nodeCount = MAX_TREE_NODES + 1;
+        pushErrorSafe(errors, `ERR_UI_TREE_MAX_NODES_EXCEEDED (${MAX_TREE_NODES})`);
       } else {
         for (let i = 0; i < childrenVal.length; i += 1) {
           if (nodeCount > MAX_TREE_NODES) break;
@@ -307,13 +348,26 @@ function validateUiTree(tree) {
   return { ok: true, nodeCount };
 }
 
-module.exports = {
+const uiSchemaValidatorExports = {
   ALLOWED_UI_NODE_TYPES,
-  CONTAINER_NODE_TYPES,
   MAX_TREE_DEPTH,
   MAX_TREE_NODES,
+  MAX_CONDITION_IN_ITEMS,
   readStateField,
   validateUiCondition,
   evaluateUiCondition,
   validateUiTree,
 };
+
+const containerGetterDesc = _ObjectCreate(null);
+containerGetterDesc.enumerable = true;
+containerGetterDesc.get = function getContainerNodeTypes() {
+  const copy = new _Set();
+  for (let i = 0; i < CONTAINER_NODE_TYPE_LIST.length; i += 1) {
+    _SetAdd(copy, CONTAINER_NODE_TYPE_LIST[i]);
+  }
+  return copy;
+};
+_ObjectDefineProperty(uiSchemaValidatorExports, 'CONTAINER_NODE_TYPES', containerGetterDesc);
+
+module.exports = uiSchemaValidatorExports;

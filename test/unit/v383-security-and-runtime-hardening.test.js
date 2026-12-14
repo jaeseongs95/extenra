@@ -27,7 +27,7 @@ function createTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('TC-V383-I0021: detectManifestPermissionExpansion catches isolation, compatibility, and uiSlots vectors', () => {
+test('TC-V383-01: detectManifestPermissionExpansion catches isolation, compatibility, and uiSlots vectors', () => {
   const base = {
     schemaVersion: 3,
     pluginId: 'plug-a',
@@ -93,7 +93,7 @@ test('TC-V383-I0021: detectManifestPermissionExpansion catches isolation, compat
   }
 });
 
-test('TC-V383-I0025: estimateUtf8Length & exportText size limits remain immune to TextEncoder poisoning', async () => {
+test('TC-V383-02: estimateUtf8Length & exportText size limits remain immune to TextEncoder poisoning', async () => {
   const sample = 'Aé한😀'; // 1 + 2 + 3 + 4 = 10 UTF-8 bytes
   assert.equal(estimateUtf8Length(sample), 10);
 
@@ -124,7 +124,7 @@ test('TC-V383-I0025: estimateUtf8Length & exportText size limits remain immune t
   }
 });
 
-test('TC-V383-I0028: AST and token fallback detect string-key/array destructuring, .call/.apply/.bind, Reflect.apply, timer aliases, and .constructor escapes', () => {
+test('TC-V383-03: unified Acorn AST detects string-key/array destructuring, .call/.apply/.bind, Reflect.apply, timer aliases, and .constructor escapes', () => {
   const badSnippets = [
     'const { "eval": e } = globalThis; e("1+1");',
     'const { "Function": F } = globalThis; F("return 1")();',
@@ -148,10 +148,8 @@ test('TC-V383-I0028: AST and token fallback detect string-key/array destructurin
   ];
 
   for (const code of badSnippets) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `AST must reject: ${code}`);
-    assert.equal(fbRes.ok, false, `Fallback must reject: ${code}`);
   }
 
   const benignSnippets = [
@@ -164,14 +162,12 @@ test('TC-V383-I0028: AST and token fallback detect string-key/array destructurin
     'el.setAttribute.call(el, "data-safe", "1");',
   ];
   for (const code of benignSnippets) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+    const astRes = scanUnsafeSinksAst(code);
     assert.deepEqual(astRes, { ok: true, violations: [] }, `AST false positive: ${code}`);
-    assert.deepEqual(fbRes, { ok: true, violations: [] }, `Fallback false positive: ${code}`);
   }
 });
 
-test('TC-V383-I0039: loadTrustPolicyFile and remote-bridge config reject symlink / NTFS junction ancestor directories', () => {
+test('TC-V383-04: loadTrustPolicyFile and remote-bridge config reject symlink / NTFS junction ancestor directories', () => {
   const root = createTmpDir('extenra-v383-ancestor-');
   try {
     const outsideDir = path.join(root, 'outside-real');

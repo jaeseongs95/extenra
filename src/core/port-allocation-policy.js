@@ -1,5 +1,7 @@
 'use strict';
 
+const { CORE_ERROR_CODES } = require('./domain-enums');
+
 /**
  * Pure vendor- & runtime-neutral Loopback Port Allocation Policy Engine (v3.9.0 — SOLID #0).
  *
@@ -45,9 +47,10 @@ const PORT_HEADER_LEASE_ID = 'X-Addon-Host-Lease-Id';
 const PORT_HEADER_LEASE_TOKEN = 'X-Addon-Host-Lease-Token';
 
 const FORBIDDEN_TARGET_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
 const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
 
 /**
  * Validates whether a numeric TCP port lies within the unprivileged loopback allocation range.
@@ -68,7 +71,13 @@ function isValidPortNumber(port) {
 function isValidPortPluginId(pluginId) {
   if (typeof pluginId !== 'string') return false;
   const trimmed = pluginId.trim();
-  if (!trimmed || trimmed.includes('..') || FORBIDDEN_TARGET_NAMES.has(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.includes('..') ||
+    trimmed.endsWith('.') ||
+    FORBIDDEN_PLUGIN_IDS.has(trimmed) ||
+    trimmed.startsWith('host.')
+  ) {
     return false;
   }
   if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(trimmed)) return false;
@@ -98,14 +107,21 @@ function isValidPortTargetName(name) {
 function isPortDenied(port, extraDeniedPorts = null) {
   if (!isValidPortNumber(port)) return true;
   if (RESERVED_DENY_PORT_SET.has(port)) return true;
-  if (!extraDeniedPorts) return false;
+  if (extraDeniedPorts === null || extraDeniedPorts === undefined) return false;
   if (extraDeniedPorts instanceof Set) {
     return extraDeniedPorts.has(port);
   }
   if (Array.isArray(extraDeniedPorts)) {
     return extraDeniedPorts.includes(port);
   }
-  return false;
+  if (typeof extraDeniedPorts === 'object' && typeof extraDeniedPorts[Symbol.iterator] === 'function') {
+    for (const denied of extraDeniedPorts) {
+      if (denied === port) return true;
+    }
+    return false;
+  }
+  // Fail-closed on non-iterable malformed extraDeniedPorts argument
+  return true;
 }
 
 /**
@@ -124,13 +140,13 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
   }
   if (pluginId.includes('..') || pluginId.includes('/') || pluginId.includes('\\') || FORBIDDEN_TARGET_NAMES.has(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginBinding.allowLoopback !== true) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' };
   }
   if (!isValidPortPluginId(pluginId)) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (!isValidPortTargetName(targetName)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_INVALID' };
@@ -154,18 +170,24 @@ function sanitizePublicLeaseView(lease) {
   if (!lease || typeof lease !== 'object') {
     return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
   }
+  const port = lease.port;
+  if (!isValidPortNumber(port)) {
+    return Object.freeze({ ok: false, reason: 'ERR_PORT_LEASE_UNAVAILABLE' });
+  }
+  const preferredPort = lease.preferredPort;
+  const hostPid = lease.hostPid;
   return Object.freeze({
     ok: true,
     pluginId: lease.pluginId,
     target: lease.target,
     host: '127.0.0.1',
-    port: lease.port,
-    origin: `http://127.0.0.1:${lease.port}`,
+    port,
+    origin: `http://127.0.0.1:${port}`,
     leaseId: lease.leaseId,
-    preferredPort: isValidPortNumber(lease.preferredPort) ? lease.preferredPort : null,
+    preferredPort: isValidPortNumber(preferredPort) ? preferredPort : null,
     fallbackUsed: Boolean(lease.fallbackUsed),
     allocatedAt: lease.allocatedAt,
-    hostPid: Number.isInteger(lease.hostPid) ? lease.hostPid : null,
+    hostPid: Number.isInteger(hostPid) ? hostPid : null,
     reason: null,
   });
 }

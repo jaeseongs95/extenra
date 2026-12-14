@@ -915,7 +915,7 @@ test('TC-V23-006: CLI --profile remote-web, --build-remote, and src/index.js int
     assert.equal(buildJson.addonCount, 0);
     assert.equal(buildJson.astViolations, 0);
 
-    // 4. F6 regression: corrupt build-manifest.json marks remote-web diagnoseHost unhealthy
+    // 4. Regression: corrupt build-manifest.json marks remote-web diagnoseHost unhealthy
     fs.mkdirSync(remoteDistDir, { recursive: true });
     fs.writeFileSync(path.join(remoteDistDir, 'build-manifest.json'), '{ corrupt json', 'utf8');
     const diagRes = spawnSync(process.execPath, [binPath, '--profile', 'remote-web', '--doctor'], {
@@ -932,7 +932,7 @@ test('TC-V23-006: CLI --profile remote-web, --build-remote, and src/index.js int
   }
 });
 
-test('TC-V23-007: F5 regressions — custom backupDir ancestor symlink blocked & ERR_CONFIG_WRITE_FAILED preserves currentSha256', () => {
+test('TC-V23-007: Regressions — custom backupDir ancestor symlink blocked & ERR_CONFIG_WRITE_FAILED preserves currentSha256', () => {
   const tmpDir = makeTmpDir();
   try {
     const targetPath = path.join(tmpDir, 'mcp_config.json');

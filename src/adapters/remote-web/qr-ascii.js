@@ -355,6 +355,12 @@ function computePenalty(modules) {
   return penalty;
 }
 
+/**
+ * Encodes qr matrix.
+ *
+ * @param {string} text
+ * @returns {Record<string, unknown>}
+ */
 function encodeQrMatrix(text) {
   if (typeof text !== 'string' || text.length === 0) {
     throw new Error('ERR_QR_EMPTY_TEXT');
@@ -432,6 +438,10 @@ function encodeQrMatrix(text) {
  * Default (`invert: false`) assumes dark terminal background with light text:
  * light quiet zone rendered with bright blocks (`█`) and dark modules with spaces (` `),
  * producing a standard high-contrast black-on-white scannable QR code on dark terminals.
+ *
+ * @param {string} matrixOrText
+ * @param {{ quietZone?: number, invert?: boolean }} [options]
+ * @returns {string}
  */
 function renderQrAscii(matrixOrText, { quietZone = 2, invert = false } = {}) {
   const qr = typeof matrixOrText === 'string' ? encodeQrMatrix(matrixOrText) : matrixOrText;

@@ -15,15 +15,25 @@ const extensionManifest = require('./extension-manifest');
 const qrAscii = require('./qr-ascii');
 const remoteLanServer = require('./remote-lan-server');
 
-module.exports = {
-  ...originGuard,
-  ...trustedTypesGuard,
-  ...domGuard,
-  ...remoteHostTransport,
-  ...remoteHostBridge,
-  ...addonCollector,
-  ...remoteBootstrap,
-  ...extensionManifest,
-  ...qrAscii,
-  ...remoteLanServer,
-};
+const remoteWebExports = {};
+for (const mod of [
+  originGuard,
+  trustedTypesGuard,
+  domGuard,
+  remoteHostTransport,
+  remoteHostBridge,
+  addonCollector,
+  remoteBootstrap,
+  extensionManifest,
+  qrAscii,
+  remoteLanServer,
+]) {
+  for (const key of Object.getOwnPropertyNames(mod)) {
+    const desc = Object.getOwnPropertyDescriptor(mod, key);
+    if (desc) {
+      Object.defineProperty(remoteWebExports, key, desc);
+    }
+  }
+}
+
+module.exports = Object.freeze(remoteWebExports);

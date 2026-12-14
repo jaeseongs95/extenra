@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * Internal Unpackaged Electron Dev/CI/Test Boot Strategy: EnvLauncherTransport (D-R4-1).
+ * Internal Unpackaged Electron Dev/CI/Test Boot Strategy: EnvLauncherTransport.
  *
  * STRICT SCOPE: Unpackaged Electron (`node_modules/electron`) CI, test, and dev harnesses ONLY.
  * Packaged Electron apps block `NODE_OPTIONS=--require` inside `NodeBindings::Initialize`.
  *
- * Guarantees (verified empirically in Phase 1 P1-1):
+ * Guarantees:
  * - Always uses `shell: false`.
  * - Formats Windows paths inside double-quoted `NODE_OPTIONS` with forward slashes (`/`) so
  *   Node's C-style escape parser never strips backslashes.
@@ -16,9 +16,17 @@
  *   unrelated user flags and paths with spaces.
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
+/**
+ * Handles scrub own require from node options within env launcher transport.
+ *
+ * @param {Record<string, unknown>} rawNodeOptions
+ * @param {string} targetPath
+ * @returns {string}
+ */
 function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
   const input = String(rawNodeOptions || '');
   const tokens = [];
@@ -47,13 +55,31 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
     s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))
       ? s.slice(1, -1)
       : s;
+  const probeCaseInsensitive = (target) => {
+    let cur = path.resolve(target);
+    for (let depth = 0; depth < 16; depth += 1) {
+      try {
+        const stOrig = fs.lstatSync(cur, { bigint: true });
+        const lower = cur.toLowerCase();
+        const alt = lower === cur ? cur.toUpperCase() : lower;
+        if (alt === cur) return false;
+        const stAlt = fs.lstatSync(alt, { bigint: true });
+        return stOrig.dev === stAlt.dev && stOrig.ino === stAlt.ino;
+      } catch (_probeErr) {
+        const parent = path.dirname(cur);
+        if (!parent || parent === cur) return false;
+        cur = parent;
+      }
+    }
+    return false;
+  };
   const normalizeForCompare = (p) => {
     const raw = String(p || '');
     if (/^[A-Za-z]:[\\/]/.test(raw)) {
       return path.win32.normalize(raw).replace(/\\/g, '/').toLowerCase();
     }
     const resolved = path.resolve(raw).replace(/\\/g, '/');
-    return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+    return probeCaseInsensitive(raw) ? resolved.toLowerCase() : resolved;
   };
   const normTarget = normalizeForCompare(targetPath);
   const out = [];
@@ -73,6 +99,13 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
   return out.join(' ');
 }
 
+/**
+ * Builds node options with require.
+ *
+ * @param {Record<string, unknown>} existingNodeOptions
+ * @param {string} bootstrapFilePath
+ * @returns {string}
+ */
 function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
   const raw = String(bootstrapFilePath || '');
   const absPath = /^[A-Za-z]:[\\/]/.test(raw) ? path.win32.normalize(raw) : path.resolve(raw);
@@ -84,6 +117,12 @@ function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
   return existing ? `${existing} --require ${posixQuoted}` : `--require ${posixQuoted}`;
 }
 
+/**
+ * Builds unpackaged bootstrap source.
+ *
+ * @param {string} loaderScriptPath
+ * @returns {string}
+ */
 function buildUnpackagedBootstrapSource(loaderScriptPath) {
   const absLoader = path.resolve(loaderScriptPath);
   return `'use strict';
@@ -106,6 +145,11 @@ try {
 `;
 }
 
+/**
+ * Creates and returns a configured env launcher transport instance.
+ *
+ * @returns {Record<string, unknown>}
+ */
 function createEnvLauncherTransport() {
   return Object.freeze({
     id: 'env-launcher-unpackaged',
@@ -113,11 +157,22 @@ function createEnvLauncherTransport() {
     buildNodeOptionsWithRequire,
     buildUnpackagedBootstrapSource,
     launchUnpackaged({ electronExecPath, appArgs = [], bootstrapFilePath, env = process.env, cwd = undefined }) {
-      const nextEnv = {
-        ...env,
-        NODE_OPTIONS: buildNodeOptionsWithRequire(env.NODE_OPTIONS, bootstrapFilePath),
-      };
-      delete nextEnv.ELECTRON_RUN_AS_NODE;
+      const nextEnv = {};
+      let existingNodeOptions = '';
+      if (env && typeof env === 'object') {
+        for (const [k, v] of Object.entries(env)) {
+          const upper = k.toUpperCase();
+          if (upper === 'ELECTRON_RUN_AS_NODE') continue;
+          if (upper === 'NODE_OPTIONS') {
+            if (typeof v === 'string' && v.trim()) {
+              existingNodeOptions = existingNodeOptions ? `${existingNodeOptions} ${v.trim()}` : v.trim();
+            }
+            continue;
+          }
+          nextEnv[k] = v;
+        }
+      }
+      nextEnv.NODE_OPTIONS = buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath);
       return spawn(electronExecPath, appArgs, {
         cwd,
         env: nextEnv,

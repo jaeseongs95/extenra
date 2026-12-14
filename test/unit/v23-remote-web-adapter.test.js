@@ -204,7 +204,7 @@ test('TC-RW-001: src/adapters/remote-web/ has zero vendor literals, zero HTML si
     for (const re of nodeForbidden) {
       assert.equal(re.test(src), false, `Node/Electron import ${re} leaked into browser module ${name}`);
     }
-    const astCheck = verifyRemoteBundleAst(src);
+    const astCheck = verifyRemoteBundleAst(src, { isHostBundle: true });
     assert.equal(astCheck.ok, true, `AST violation in ${name}: ${JSON.stringify(astCheck.violations)}`);
   }
 });
@@ -638,7 +638,7 @@ test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and r
   okRes.controller.dispose();
 });
 
-test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 extension, omits oversized bookmarklet, and enforces expanded Acorn AST security gate', () => {
+test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 extension, and enforces expanded Acorn AST security gate', () => {
   // Negative AST security checks (direct + computed + global/Reflect + v2.6.0 TrustedTypes/CSP sinks)
   assert.equal(verifyRemoteBundleAst('el.innerHTML = "<b>x</b>";').ok, false);
   assert.equal(verifyRemoteBundleAst('el["outerHTML"] = "x";').ok, false);
@@ -704,7 +704,7 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
     assert.equal(hostLibA.includes('==UserScript=='), false);
     assert.ok(metaA.includes('// ==UserScript=='));
     assert.ok(metaA.includes('// @inject-into  content'));
-    assert.equal(verifyRemoteBundleAst(hostLibA).ok, true);
+    assert.equal(verifyRemoteBundleAst(hostLibA, { isHostBundle: true }).ok, true);
     assert.doesNotThrow(() => acorn.parse(hostLibA, { ecmaVersion: 'latest', sourceType: 'script' }));
 
     // MV3 unpacked browser extension output is deterministic, AST-clean, and ISOLATED world
@@ -726,7 +726,7 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
     assert.equal('host_permissions' in extManifest, false);
     assert.equal('background' in extManifest, false);
     assert.equal('web_accessible_resources' in extManifest, false);
-    const extAst = verifyRemoteBundleAst(extScriptA);
+    const extAst = verifyRemoteBundleAst(extScriptA, { isHostBundle: true });
     assert.equal(extAst.ok, true, `extension content-script AST failed: ${JSON.stringify(extAst.violations)}`);
     assert.doesNotThrow(() => acorn.parse(extScriptA, { ecmaVersion: 'latest', sourceType: 'script' }));
 
@@ -746,8 +746,8 @@ test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 e
   }
 });
 
-test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-char URL & extra attr), F4 (re-boot after dispose)', async () => {
-  // F3: control-char URL obfuscation & invalid extraNoTranslateAttributes
+test('TC-RW-010: Regressions (check:remote mode mismatch, control-char URL & extra attr, re-boot after dispose)', async () => {
+  // control-char URL obfuscation & invalid extraNoTranslateAttributes
   const { doc: guardDoc } = makeMockDom('https://antigravity.google.com/workspace');
   assert.throws(
     () => createElementSafe(guardDoc, 'a', { href: '\u0000javascript:alert(1)' }),
@@ -770,7 +770,7 @@ test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-
   assert.equal(hostEl.getAttribute('x"y'), null);
   assert.equal(hostEl.getAttribute('123-invalid'), null);
 
-  // F2: --no-addons --check skips drift comparison when on-disk manifest is packed mode, but still detects host-only drift
+  // --no-addons --check skips drift comparison when on-disk manifest is packed mode, but still detects host-only drift
   const tmpOutDir = makeTmpDir('agy-v23-f2-check-');
   try {
     const buildRemoteScript = path.join(REPO_ROOT, 'scripts', 'build-remote.js');
@@ -801,7 +801,7 @@ test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-
     fs.rmSync(tmpOutDir, { recursive: true, force: true });
   }
 
-  // F4: Re-booting after controller.dispose() against the same singleton kernel succeeds & swaps active bridge
+  // Re-booting after controller.dispose() against the same singleton kernel succeeds & swaps active bridge
   const { doc, win } = makeMockDom('https://antigravity.google.com/workspace');
   const sharedKernel = createRendererKernel(doc, win);
   function makeMemStore() {
@@ -860,7 +860,7 @@ test('TC-RW-010: Audit regressions F2 (check:remote mode mismatch), F3 (control-
   boot2.controller.dispose();
 });
 
-test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json paths, preserves explicit null, and filters F7 extraNoTranslateAttributes', async () => {
+test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json paths, preserves explicit null, and filters unsafe extraNoTranslateAttributes', async () => {
   const tmpHome = makeTmpDir('agy-v24-cli-default-paths-');
   const tmpOutDir = makeTmpDir('agy-v24-cli-out-');
   try {
@@ -949,7 +949,7 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
     assert.equal(nullRes.buildManifest.addonCount, 0);
     assert.equal(nullRes.buildManifest.rejectedCount, 2);
 
-    // 3. F7: bootRemoteWebHost filters unsafe profile.extraNoTranslateAttributes BEFORE kernel.boot
+    // bootRemoteWebHost filters unsafe profile.extraNoTranslateAttributes BEFORE kernel.boot
     const { doc, win } = makeMockDom('https://antigravity.google.com/workspace');
     const kernel = createRendererKernel(doc, win);
     let mountedHostEl = null;
@@ -965,13 +965,13 @@ test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json pa
         {
           pluginMeta: {
             pluginId: 'f7-slot-addon',
-            displayName: 'F7 Slot',
+            displayName: 'Extra Attr Slot',
             version: '1.0.0',
             trustLevel: 'restricted',
             uiSlots: [{ slot: 'status-bar', slotId: 'f7.bar', anchor: 'status-bar', shadow: false }],
           },
           run(handle) {
-            const modal = handle.ui.openModal({ title: 'F7', tree: { type: 'text', text: 'ok' } });
+            const modal = handle.ui.openModal({ title: 'Attr Test', tree: { type: 'text', text: 'ok' } });
             mountedHostEl = modal && modal.element ? modal.element : doc.body.children[doc.body.children.length - 1];
           },
         },
@@ -1056,7 +1056,7 @@ test('TC-RW-013: Remote Web kernel slimming removes host-settings-ui; bootRemote
   );
   assert.equal(remoteKernelSrc.includes('ah-sync-card'), false);
   assert.equal(remoteKernelSrc.includes('copy-extension-path'), false);
-  const remoteAst = verifyRemoteBundleAst(remoteKernelSrc);
+  const remoteAst = verifyRemoteBundleAst(remoteKernelSrc, { isHostBundle: true });
   assert.equal(remoteAst.ok, true, `Slimmed kernel AST failed: ${JSON.stringify(remoteAst.violations)}`);
 
   // Cross-world duplicate-boot guard + failed addon early drawer mount & single error entry

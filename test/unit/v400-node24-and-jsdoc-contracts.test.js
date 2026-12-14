@@ -106,6 +106,37 @@ function parseTopLevelObjectTypeKeys(typeStr) {
   return spec ? spec.allKeys : null;
 }
 
+function parseNestedArrayObjectTypeSpecs(typeStr) {
+  const s = String(typeStr || '').trim();
+  if (!s.startsWith('{') || !s.endsWith('}')) return [];
+  const inner = s.slice(1, -1);
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '{' || ch === '<' || ch === '(' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === '>' || ch === ')' || ch === ']') depth -= 1;
+    if ((ch === ',' || ch === ';') && depth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  const nestedSpecs = [];
+  for (const part of parts) {
+    const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*Array\s*<\s*(\{[\s\S]*\})\s*>$/.exec(part);
+    if (!m) continue;
+    const itemSpec = parseTopLevelObjectTypeKeySpecs(m[2]);
+    if (itemSpec && itemSpec.allKeys.length > 0) {
+      nestedSpecs.push({ propName: m[1], allKeys: itemSpec.allKeys, requiredKeys: itemSpec.requiredKeys });
+    }
+  }
+  return nestedSpecs;
+}
+
 function parseJsDocTags(commentVal) {
   const cleaned = commentVal.replace(/^\s*\*\s?/gm, '');
   const params = [];
@@ -135,9 +166,25 @@ function parseJsDocTags(commentVal) {
 
 function collectFunctionReturnInfo(fnNode) {
   const objKeySets = [];
+  const pushedObjKeysByVar = new Map();
   let returnsNull = false;
   let returnsPromiseNew = false;
   let returnsNonObj = false;
+  function recordPushedObject(varName, objExpr) {
+    if (!varName || !objExpr || objExpr.type !== 'ObjectExpression') return;
+    if (objExpr.properties.some((p) => p.type === 'SpreadElement')) return;
+    let list = pushedObjKeysByVar.get(varName);
+    if (!list) {
+      list = [];
+      pushedObjKeysByVar.set(varName, list);
+    }
+    const ks = new Set();
+    for (const p of objExpr.properties) {
+      if (p.type === 'Property' && !p.computed && p.key.type === 'Identifier') ks.add(p.key.name);
+      else if (p.type === 'Property' && !p.computed && p.key.type === 'Literal') ks.add(String(p.key.value));
+    }
+    list.push(ks);
+  }
   function walk(n) {
     if (!n || typeof n !== 'object') return;
     if (
@@ -145,6 +192,29 @@ function collectFunctionReturnInfo(fnNode) {
       (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression')
     ) {
       return;
+    }
+    if (n.type === 'CallExpression') {
+      if (
+        n.callee &&
+        n.callee.type === 'MemberExpression' &&
+        !n.callee.computed &&
+        n.callee.object &&
+        n.callee.object.type === 'Identifier' &&
+        n.callee.property &&
+        n.callee.property.name === 'push' &&
+        n.arguments[0]
+      ) {
+        recordPushedObject(n.callee.object.name, n.arguments[0]);
+      } else if (
+        n.callee &&
+        n.callee.type === 'Identifier' &&
+        /^push/.test(n.callee.name) &&
+        n.arguments.length >= 2 &&
+        n.arguments[0] &&
+        n.arguments[0].type === 'Identifier'
+      ) {
+        recordPushedObject(n.arguments[0].name, n.arguments[1]);
+      }
     }
     if (n.type === 'ReturnStatement') {
       const arg = n.argument;
@@ -186,7 +256,7 @@ function collectFunctionReturnInfo(fnNode) {
     }
   }
   walk(fnNode.body);
-  return { objKeySets, returnsNull, returnsPromiseNew, returnsNonObj };
+  return { objKeySets, pushedObjKeysByVar, returnsNull, returnsPromiseNew, returnsNonObj };
 }
 
 function collectExportedTypeNames(targetPath) {
@@ -438,10 +508,6 @@ test('TC-V400-02: Node 24 modernized APIs preserve exact security, abort, hashin
 
   const sinkCheck = scanUnsafeSinksAst('const a = ["HTML", "inner"]; a.reverse(); el[a.join("")] = x;');
   assert.equal(sinkCheck.ok, false);
-  const sinkFallback = scanUnsafeSinksAst('const a = ["HTML", "inner"]; a.reverse(); el[a.join("")] = x;', {
-    forceFallback: true,
-  });
-  assert.equal(sinkFallback.ok, false);
 });
 
 // ============================================================================
@@ -477,6 +543,14 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
     const doc = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     assert.match(doc, /24\.0\.0/, `${rel} must document Node.js 24.0.0+ requirement`);
     assert.doesNotMatch(doc, /Node\.js\s*`?(?:>=\s*)?20\.0\.0`?/i, `${rel} must not retain stale Node 20 prerequisite`);
+  }
+
+  const distManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'dist', 'runtime', 'build-manifest.json'), 'utf8'));
+  for (const rel of ['README.md', 'README.ko.md']) {
+    const doc = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const m = /"installedBuildSha8"\s*:\s*"([a-f0-9]{8})"/.exec(doc);
+    assert.ok(m, `${rel} must include installedBuildSha8 example`);
+    assert.equal(m[1], distManifest.buildSha8, `${rel} installedBuildSha8 (${m[1]}) drifted from dist/runtime/build-manifest.json (${distManifest.buildSha8})`);
   }
 
   // 1) Coverage + full AST JSDoc contract verification across ALL production JS files
@@ -521,7 +595,10 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
           const doc = parseJsDocTags(docComment.value);
           const fnName = node.id.name;
           const fnLine = node.loc.start.line;
-          if (doc.params.length > 0 && doc.params.length !== node.params.length) {
+          if (/\bPublic adapter helper\b/.test(docComment.value)) {
+            violations.push(`${relFile}:${fnLine} ${fnName}(): mechanical stub JSDoc is forbidden`);
+          }
+          if (doc.params.length !== node.params.length) {
             violations.push(`${relFile}:${fnLine} ${fnName}(): @param count=${doc.params.length} != actual=${node.params.length}`);
           }
           for (let i = 0; i < Math.min(doc.params.length, node.params.length); i += 1) {
@@ -529,6 +606,36 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
             const pDoc = doc.params[i];
             if (pAst.type === 'Identifier' && pDoc.name && pDoc.name !== pAst.name) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): param[${i}] '${pDoc.name}' != '${pAst.name}'`);
+            }
+            if (pAst.type === 'Identifier' && (pDoc.type === 'string' || pDoc.type === 'number' || pDoc.type === 'boolean')) {
+              const primitiveProto = pDoc.type === 'string' ? String.prototype : pDoc.type === 'number' ? Number.prototype : Boolean.prototype;
+              const accessedProps = new Set();
+              const scanMemberProps = (n) => {
+                if (!n || typeof n !== 'object') return;
+                if (n !== node && (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression')) {
+                  const shadows = (n.params || []).some((sp) => {
+                    const id = sp.type === 'AssignmentPattern' ? sp.left : sp;
+                    return id && id.type === 'Identifier' && id.name === pAst.name;
+                  });
+                  if (shadows) return;
+                }
+                if (n.type === 'MemberExpression' && !n.computed && n.object && n.object.type === 'Identifier' && n.object.name === pAst.name && n.property && n.property.type === 'Identifier') {
+                  accessedProps.add(n.property.name);
+                }
+                for (const key of Object.keys(n)) {
+                  if (key === 'loc' || key === 'start' || key === 'end') continue;
+                  const val = n[key];
+                  if (Array.isArray(val)) val.forEach(scanMemberProps);
+                  else if (val && typeof val.type === 'string') scanMemberProps(val);
+                }
+              };
+              scanMemberProps(node.body);
+              const nonPrimitiveProps = Array.from(accessedProps).filter((prop) => prop !== 'length' && !(prop in primitiveProto));
+              if (nonPrimitiveProps.length > 0) {
+                violations.push(
+                  `${relFile}:${fnLine} ${fnName}(): param[${i}] '${pAst.name}' annotated as @param {${pDoc.type}} but accessed as object (${nonPrimitiveProps.join(', ')})`
+                );
+              }
             }
             if (pAst.type === 'ObjectPattern') {
               const actualKeys = new Set(
@@ -551,11 +658,17 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
             if (docIsPromise && !node.async && !retInfo.returnsPromiseNew && !retInfo.returnsNonObj) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): sync function annotated with Promise @returns`);
             }
-            if (node.async && !docIsPromise && doc.returnsType !== 'unknown' && doc.returnsType !== 'any') {
+            if (node.async && !docIsPromise) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): async function missing Promise<...> in @returns`);
             }
-            if (retInfo.returnsNull && !/\bnull\b|\bunknown\b|\bany\b/.test(doc.returnsType)) {
+            if (retInfo.returnsNull && !/\bnull\b/.test(doc.returnsType)) {
               violations.push(`${relFile}:${fnLine} ${fnName}(): returns null omitted from @returns`);
+            }
+            if (
+              (doc.returnsType === 'unknown' || doc.returnsType === 'any') &&
+              (node.async || retInfo.returnsNull || retInfo.objKeySets.length > 0)
+            ) {
+              violations.push(`${relFile}:${fnLine} ${fnName}(): @returns {${doc.returnsType}} hides concrete return shape`);
             }
             const docRetSpec = parseTopLevelObjectTypeKeySpecs(doc.returnsType);
             if (docRetSpec && retInfo.objKeySets.length > 0 && !retInfo.returnsNonObj) {
@@ -568,6 +681,21 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
               if (extraInDoc.length > 0 || missingInDoc.length > 0 || missingRequired.length > 0) {
                 violations.push(
                   `${relFile}:${fnLine} ${fnName}(): @returns keys mismatch extra=[${extraInDoc}] missing=[${missingInDoc}] requiredMissingInBranch=[${missingRequired}]`
+                );
+              }
+            }
+            const nestedSpecs = parseNestedArrayObjectTypeSpecs(doc.returnsType);
+            for (const ns of nestedSpecs) {
+              const pushedSets = retInfo.pushedObjKeysByVar.get(ns.propName);
+              if (!pushedSets || pushedSets.length === 0) continue;
+              const unionNested = new Set();
+              for (const s of pushedSets) for (const k of s) unionNested.add(k);
+              const docNestedSet = new Set(ns.allKeys);
+              const extraNested = ns.allKeys.filter((k) => !unionNested.has(k));
+              const missingNested = Array.from(unionNested).filter((k) => !docNestedSet.has(k));
+              if (extraNested.length > 0 || missingNested.length > 0) {
+                violations.push(
+                  `${relFile}:${fnLine} ${fnName}(): @returns.${ns.propName}[] keys mismatch extra=[${extraNested}] missing=[${missingNested}]`
                 );
               }
             }
@@ -584,6 +712,62 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
   }
   assert.ok(auditedFunctions >= 100, `Expected >= 100 audited JSDoc functions, got ${auditedFunctions}`);
   assert.deepEqual(violations, [], `JSDoc AST contract mismatches:\n${violations.join('\n')}`);
+
+  // 1b) Every exported top-level function across src/** (index, core, profiles, adapters, runtime, cli) must carry JSDoc
+  const requiredJsDocFiles = walkJsFiles(path.join(REPO_ROOT, 'src'));
+  const missingPublicJsDoc = [];
+  for (const file of requiredJsDocFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    const comments = [];
+    const ast = acorn.parse(src, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+      locations: true,
+      onComment: comments,
+    });
+    const jsdocs = comments.filter((c) => c.type === 'Block' && c.value.startsWith('*'));
+    const declMap = new Map();
+    const exportedNames = new Set();
+    for (const node of ast.body) {
+      if (node.type === 'FunctionDeclaration' && node.id) {
+        const hasDoc = jsdocs.some((c) => c.end <= node.start && src.slice(c.end, node.start).trim() === '');
+        declMap.set(node.id.name, hasDoc);
+      }
+      if (
+        node.type === 'ExpressionStatement' &&
+        node.expression.type === 'AssignmentExpression' &&
+        node.expression.left.type === 'MemberExpression' &&
+        node.expression.left.object.type === 'Identifier' &&
+        node.expression.left.object.name === 'module' &&
+        node.expression.left.property.name === 'exports'
+      ) {
+        let rhs = node.expression.right;
+        if (rhs.type === 'CallExpression' && rhs.arguments[0] && rhs.arguments[0].type === 'ObjectExpression') {
+          rhs = rhs.arguments[0];
+        }
+        if (rhs.type === 'ObjectExpression') {
+          for (const p of rhs.properties) {
+            if (p.type !== 'Property') continue;
+            if (p.value.type === 'Identifier') exportedNames.add(p.value.name);
+            else if (
+              (p.value.type === 'ArrowFunctionExpression' || p.value.type === 'FunctionExpression') &&
+              p.key &&
+              p.key.type === 'Identifier'
+            ) {
+              missingPublicJsDoc.push(`${path.relative(REPO_ROOT, file).replace(/\\/g, '/')}:${p.key.name} (undocumented inline export)`);
+            }
+          }
+        }
+      }
+    }
+    for (const key of exportedNames) {
+      if (declMap.has(key) && !declMap.get(key)) {
+        missingPublicJsDoc.push(`${path.relative(REPO_ROOT, file).replace(/\\/g, '/')}:${key}`);
+      }
+    }
+  }
+  assert.deepEqual(missingPublicJsDoc, [], `Exported functions missing JSDoc:\n${missingPublicJsDoc.join('\n')}`);
 
   // 2) Core Port @typedef sync/parameter contract parity (kills M9-ADV)
   const hostPortsSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'core', 'host-ports.js'), 'utf8');
@@ -668,7 +852,7 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
 // ============================================================================
 // TC-V400-04: World 998 & Remote Web prototype-tampering security
 // ============================================================================
-test('TC-V400-04: World 998 net-policy, ui-schema-validator, modal-portal, and Remote Web GM masking resist prototype tampering', () => {
+test('TC-V400-04: World 998 net-policy, ui-schema-validator, native overlays, and Remote Web GM masking resist prototype tampering', () => {
   // 1) net-policy resists URL.parse, global URL, URL.prototype getter, Object.hasOwn, and Set.prototype.has tampering
   const origGlobalUrl = globalThis.URL;
   const origUrlParse = origGlobalUrl.parse;

@@ -1,5 +1,17 @@
 'use strict';
 
+const CORE_ERROR_CODES =
+  typeof require === 'function'
+    ? require('./domain-enums').CORE_ERROR_CODES
+    : Object.freeze(
+        Object.assign(Object.create(null), {
+          INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+          SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+          BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+          INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+        })
+      );
+
 /**
  * Pure vendor- & runtime-neutral Service Bus & Event Bus Security Policy (v3.0.0 — SOLID #0).
  *
@@ -11,7 +23,7 @@
  *   and rejecting functions / circular references / excessive nesting depth.
  */
 
-// NEW-BLK-01 / R3-BLK-01..04: Capture JS primordials at module load so shared World 998 prototype tampering cannot bypass policy checks.
+// Capture JS primordials at module load so shared World 998 prototype tampering cannot bypass policy checks.
 const _Error = Error;
 const _String = String;
 const _ObjectFreeze = Object.freeze;
@@ -19,10 +31,17 @@ const _ObjectKeys = Object.keys;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
 const _NumberIsFinite = Number.isFinite;
 const _Date = Date;
 const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
+const _NodeProto = typeof Node === 'function' ? Node.prototype : null;
+const _nodeTypeDesc = _NodeProto ? _ObjectGetOwnPropertyDescriptor(_NodeProto, 'nodeType') : null;
+const _nodeTypeGetter =
+  _nodeTypeDesc && typeof _nodeTypeDesc.get === 'function'
+    ? Function.prototype.call.bind(_nodeTypeDesc.get)
+    : null;
 const _Set = Set;
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
@@ -30,15 +49,27 @@ const _WeakSet = WeakSet;
 const _WeakSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
 const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
 const _WeakSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
-// R3-BLK-04: Capture RegExp.prototype.exec directly (RegExp.prototype.test delegates dynamically to this.exec).
+// Capture RegExp.prototype.exec directly so shared-realm prototype hooks cannot intercept matches.
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _RegExpCtor = RegExp;
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
-const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9._-]{1,63}$/;
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
+const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
 const FORBIDDEN_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 12;
+const MAX_PAYLOAD_NODES = 4096;
+const MAX_PROVIDED_SERVICES = 64;
+const MAX_CONSUMED_SERVICES = 128;
+const MAX_ALLOWED_CALLERS = 128;
 
 function defineSafeDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -67,8 +98,29 @@ function isNativeDate(val) {
   }
 }
 
+function isDomNodeObject(val) {
+  if (_nodeTypeGetter) {
+    try {
+      if (typeof _nodeTypeGetter(val) === 'number') {
+        return true;
+      }
+    } catch (_e) {
+      // Not a genuine DOM Node instance
+    }
+  }
+  // Reject own-property DOM node mocks (e.g., non-browser tests) without reading Object.prototype.
+  return (
+    _ObjectHasOwn(val, 'nodeType') &&
+    _ObjectHasOwn(val, 'nodeName') &&
+    typeof val.nodeType === 'number' &&
+    typeof val.nodeName === 'string'
+  );
+}
+
 /**
  * Validates a namespaced inter-addon service name (`<pluginId>.<service>`).
+ * Rejects reserved `host` plugin namespaces, checks `host.*` well-known slots before prefix
+ * matching, and requires a single dot-free service segment to prevent cross-plugin hijacking.
  *
  * @param {string} pluginId
  * @param {string} serviceName
@@ -76,21 +128,38 @@ function isNativeDate(val) {
  * @returns {{ ok: boolean, serviceName?: string, isWellKnownHostService?: boolean, reason?: string }}
  */
 function validateServiceName(pluginId, serviceName, opts) {
-  // R3-BLK-03: Never read inherited Object.prototype.allowWellKnownHostServices
+  // Read only own property to ignore inherited prototype values.
   const allowWellKnownHostServices = !!getOwn(opts, 'allowWellKnownHostServices');
   if (typeof pluginId !== 'string' || !pluginId) {
-    return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
+  }
+  if (pluginId === 'host' || _StringStartsWith(pluginId, 'host.') || _RegExpExec(WINDOWS_DOS_DEVICE_RE, pluginId) !== null) {
+    return { ok: false, reason: 'ERR_FORBIDDEN_PLUGIN_ID' };
+  }
+  if (
+    _RegExpExec(PLUGIN_ID_RE, pluginId) === null ||
+    _StringIndexOf(pluginId, '..') !== -1 ||
+    _StringEndsWith(pluginId, '.') ||
+    _SetHas(FORBIDDEN_KEYS, pluginId)
+  ) {
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (typeof serviceName !== 'string' || _RegExpExec(SERVICE_NAME_RE, serviceName) === null) {
     return { ok: false, reason: 'ERR_INVALID_SERVICE_NAME' };
   }
+  if (_StringStartsWith(serviceName, 'host.')) {
+    if (allowWellKnownHostServices && _SetHas(WELL_KNOWN_HOST_SERVICE_SET, serviceName)) {
+      return { ok: true, serviceName, isWellKnownHostService: true };
+    }
+    return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
+  }
   if (_StringStartsWith(serviceName, `${pluginId}.`)) {
-    return { ok: true, serviceName, isWellKnownHostService: false };
+    const suffix = _StringSlice(serviceName, pluginId.length + 1);
+    if (_RegExpExec(SERVICE_SEGMENT_RE, suffix) !== null) {
+      return { ok: true, serviceName, isWellKnownHostService: false };
+    }
   }
-  if (allowWellKnownHostServices && _SetHas(WELL_KNOWN_HOST_SERVICE_SET, serviceName)) {
-    return { ok: true, serviceName, isWellKnownHostService: true };
-  }
-  return { ok: false, reason: 'ERR_SERVICE_NAMESPACE_MISMATCH' };
+  return { ok: false, reason: CORE_ERROR_CODES.SERVICE_NAMESPACE_MISMATCH };
 }
 
 /**
@@ -104,8 +173,8 @@ function validateServiceName(pluginId, serviceName, opts) {
 function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
   if (typeof callerPluginId !== 'string' || !callerPluginId) return false;
   if (callerPluginId === providerPluginId) return true;
-  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0) {
-    return false; // Default-deny
+  if (!_ArrayIsArray(allowedCallers) || allowedCallers.length === 0 || allowedCallers.length > MAX_ALLOWED_CALLERS) {
+    return false; // Default-deny / fail-closed on oversized or sparse arrays
   }
   for (let i = 0; i < allowedCallers.length; i += 1) {
     if (!_ObjectHasOwn(allowedCallers, i)) continue;
@@ -118,18 +187,26 @@ function isCallerAllowed(providerPluginId, callerPluginId, allowedCallers) {
 }
 
 /**
- * Deep-clones and sanitizes an untrusted service-bus payload, stripping unsafe prototype keys and capping recursion depth.
+ * Deep-clones and sanitizes an untrusted service-bus payload, stripping unsafe prototype keys
+ * and enforcing strict recursion depth and total visited node budgets.
  *
  * @param {unknown} value
  * @param {number} [maxDepth=MAX_PAYLOAD_DEPTH]
+ * @param {number} [maxNodes=MAX_PAYLOAD_NODES]
  * @returns {unknown}
  */
-function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
+function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH, maxNodes = MAX_PAYLOAD_NODES) {
   const seen = new _WeakSet();
+  const nodeBudget = typeof maxNodes === 'number' && _NumberIsFinite(maxNodes) && maxNodes >= 1 ? maxNodes : MAX_PAYLOAD_NODES;
+  let visitedNodes = 0;
 
   function clone(val, depth) {
     if (depth > maxDepth) {
       throw new _Error('ERR_BUS_PAYLOAD_TOO_DEEP');
+    }
+    visitedNodes += 1;
+    if (visitedNodes > nodeBudget) {
+      throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
     }
     if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'string') {
       return val;
@@ -144,13 +221,16 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
       if (_WeakSetHas(seen, val)) {
         throw new _Error('ERR_BUS_PAYLOAD_CIRCULAR');
       }
-      // Reject DOM nodes or host objects cleanly
-      if (typeof val.nodeType === 'number' && typeof val.nodeName === 'string') {
+      // Reject DOM nodes or host objects using brand check & own-property guard (prototype-pollution safe)
+      if (isDomNodeObject(val)) {
         throw new _Error('ERR_BUS_PAYLOAD_DOM_NODE_FORBIDDEN');
       }
       _WeakSetAdd(seen, val);
       try {
         if (_ArrayIsArray(val)) {
+          if (val.length > nodeBudget - visitedNodes) {
+            throw new _Error(CORE_ERROR_CODES.BUS_PAYLOAD_TOO_LARGE);
+          }
           const arr = [];
           for (let i = 0; i < val.length; i += 1) {
             const elem = _ObjectHasOwn(val, i) ? val[i] : undefined;
@@ -158,7 +238,7 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
           }
           return arr;
         }
-        // R3-NB-03: Use internal [[DateValue]] brand check via captured Date.prototype.getTime (immune to Date[Symbol.hasInstance])
+        // Use internal [[DateValue]] brand check via captured Date.prototype.getTime
         if (isNativeDate(val)) {
           return new _Date(_DateGetTime(val));
         }
@@ -188,83 +268,130 @@ function sanitizeBusPayload(value, maxDepth = MAX_PAYLOAD_DEPTH) {
  *
  * @param {string} pluginId
  * @param {Record<string, unknown> | null | undefined} servicesPerm
- * @returns {{ ok: boolean, provide?: Array<{ name: string, allowedCallers: string[], isWellKnownHostService: boolean }>, consume?: string[], reason?: string, errors?: string[] }}
+ * @returns {{ ok: boolean, provide?: Array<{ name: string, allowedCallers: string[] }>, consume?: string[], reason?: string, errors?: string[] }}
  */
 function validateServicePermissions(pluginId, servicesPerm) {
   if (servicesPerm === null || servicesPerm === undefined) {
     return { ok: true, provide: [], consume: [] };
   }
   if (typeof servicesPerm !== 'object' || _ArrayIsArray(servicesPerm)) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors: ['permissions.services must be an object'] };
+    return {
+      ok: false,
+      reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS,
+      errors: ['permissions.services must be an object'],
+    };
   }
   const errors = [];
   const provide = [];
   const seenProvide = new _Set();
 
   const rawProvide = getOwn(servicesPerm, 'provide');
-  if (_ArrayIsArray(rawProvide)) {
-    for (let i = 0; i < rawProvide.length; i += 1) {
-      const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
-      if (!entry || typeof entry !== 'object') {
-        pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
-        continue;
-      }
-      const entryName = getOwn(entry, 'name');
-      const nameOpts = _ObjectCreate(null);
-      nameOpts.allowWellKnownHostServices = true;
-      const check = validateServiceName(pluginId, entryName, nameOpts);
-      if (!check.ok) {
-        pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
-        continue;
-      }
-      if (_SetHas(seenProvide, entryName)) {
-        pushSafe(errors, `Duplicate provided service "${entryName}"`);
-        continue;
-      }
-      _SetAdd(seenProvide, entryName);
-      const callersCopy = [];
-      const rawCallers = getOwn(entry, 'allowedCallers');
-      if (_ArrayIsArray(rawCallers)) {
-        for (let j = 0; j < rawCallers.length; j += 1) {
-          if (_ObjectHasOwn(rawCallers, j)) {
-            pushSafe(callersCopy, rawCallers[j]);
+  if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
+    pushSafe(errors, 'permissions.services.provide must be an array');
+  } else if (_ArrayIsArray(rawProvide)) {
+    if (rawProvide.length > MAX_PROVIDED_SERVICES) {
+      pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawProvide.length; i += 1) {
+        const entry = _ObjectHasOwn(rawProvide, i) ? rawProvide[i] : undefined;
+        if (!entry || typeof entry !== 'object' || _ArrayIsArray(entry)) {
+          pushSafe(errors, `permissions.services.provide[${i}] must be an object`);
+          continue;
+        }
+        const entryName = getOwn(entry, 'name');
+        const nameOpts = _ObjectCreate(null);
+        nameOpts.allowWellKnownHostServices = true;
+        const check = validateServiceName(pluginId, entryName, nameOpts);
+        if (!check.ok) {
+          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          continue;
+        }
+        if (_SetHas(seenProvide, entryName)) {
+          pushSafe(errors, `Duplicate provided service "${entryName}"`);
+          continue;
+        }
+        _SetAdd(seenProvide, entryName);
+        const callersCopy = [];
+        const seenCallers = new _Set();
+        const rawCallers = getOwn(entry, 'allowedCallers');
+        if (rawCallers !== undefined && !_ArrayIsArray(rawCallers)) {
+          pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
+          continue;
+        }
+        if (_ArrayIsArray(rawCallers)) {
+          if (rawCallers.length > MAX_ALLOWED_CALLERS) {
+            pushSafe(
+              errors,
+              `permissions.services.provide[${i}].allowedCallers exceeds maximum entries (${MAX_ALLOWED_CALLERS})`
+            );
+            continue;
+          }
+          for (let j = 0; j < rawCallers.length; j += 1) {
+            const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
+            if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+            } else if (!_SetHas(seenCallers, caller)) {
+              _SetAdd(seenCallers, caller);
+              pushSafe(callersCopy, caller);
+            }
           }
         }
+        pushSafe(provide, {
+          name: entryName,
+          allowedCallers: callersCopy,
+        });
       }
-      pushSafe(provide, {
-        name: entryName,
-        allowedCallers: callersCopy,
-      });
     }
   }
 
   const consume = [];
   const seenConsume = new _Set();
   const rawConsume = getOwn(servicesPerm, 'consume');
-  if (_ArrayIsArray(rawConsume)) {
-    for (let i = 0; i < rawConsume.length; i += 1) {
-      const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
-      if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-        pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
-      } else if (!_SetHas(seenConsume, name)) {
-        _SetAdd(seenConsume, name);
-        pushSafe(consume, name);
+  if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
+    pushSafe(errors, 'permissions.services.consume must be an array');
+  } else if (_ArrayIsArray(rawConsume)) {
+    if (rawConsume.length > MAX_CONSUMED_SERVICES) {
+      pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
+    } else {
+      for (let i = 0; i < rawConsume.length; i += 1) {
+        const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
+        if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
+          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+        } else if (!_SetHas(seenConsume, name)) {
+          _SetAdd(seenConsume, name);
+          pushSafe(consume, name);
+        }
       }
     }
   }
 
   if (errors.length > 0) {
-    return { ok: false, reason: 'ERR_INVALID_SERVICE_PERMISSIONS', errors };
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_SERVICE_PERMISSIONS, errors };
   }
   return { ok: true, provide, consume };
 }
 
-module.exports = {
+const serviceBusPolicyExports = {
   WELL_KNOWN_HOST_SERVICES,
-  SERVICE_NAME_RE,
   MAX_PAYLOAD_DEPTH,
+  MAX_PAYLOAD_NODES,
   validateServiceName,
   isCallerAllowed,
   sanitizeBusPayload,
   validateServicePermissions,
 };
+
+_ObjectDefineProperty(serviceBusPolicyExports, 'SERVICE_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SERVICE_NAME_RE.source, SERVICE_NAME_RE.flags);
+  },
+});
+_ObjectDefineProperty(serviceBusPolicyExports, 'ALLOWED_CALLER_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(ALLOWED_CALLER_RE.source, ALLOWED_CALLER_RE.flags);
+  },
+});
+
+module.exports = serviceBusPolicyExports;

@@ -7,13 +7,32 @@
  * `antigravity-remote-web`) into the host-agnostic CLI factory (`src/cli/main.js`).
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
+const { HOST_SURFACES, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS } = require('../src/core/domain-enums');
 const { spawnSync } = require('node:child_process');
 const { assertSupportedNodeVersion } = require('../src/core/node-version-guard');
 
 // Lazy-load downstream host, CLI, adapter, and profile modules only AFTER assertSupportedNodeVersion()
 // passes so Node < 24 always fails fast with ERR_UNSUPPORTED_NODE_VERSION before loading any host modules.
+function loadFsSafety() {
+  return require('../src/adapters/fs-safety');
+}
+
+function loadSafeJson() {
+  return require('../src/runtime/shared/safe-json');
+}
+
+function isSafeExistingDirectory(dirPath) {
+  const { isUnsafePlatformPath, hasUnsafeAncestorDirectory, lstatSafeNoFollow } = loadFsSafety();
+  if (!dirPath || typeof dirPath !== 'string' || isUnsafePlatformPath(dirPath)) return false;
+  try {
+    if (hasUnsafeAncestorDirectory(dirPath)) return false;
+    const st = lstatSafeNoFollow(dirPath);
+    return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
+  } catch (_err) {
+    return false;
+  }
+}
 function loadHostProfilePort() {
   return require('../src/core/host-profile-port');
 }
@@ -46,25 +65,35 @@ function createRemoteWebHostLifecyclePort() {
     },
 
     getHostStatus(ctx) {
+      const { readFileBoundedNoFollowSync } = loadFsSafety();
+      const { parseSafeJson } = loadSafeJson();
       const { activeProfile, paths } = ctx;
       const distDir = paths && paths.REMOTE_DIST_DIR ? paths.REMOTE_DIST_DIR : null;
       const manifestPath = distDir ? path.join(distDir, 'build-manifest.json') : null;
       let buildManifest = null;
-      if (manifestPath && fs.existsSync(manifestPath)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-          if (
-            !parsed ||
-            typeof parsed !== 'object' ||
-            Array.isArray(parsed) ||
-            typeof parsed.buildSha8 !== 'string' ||
-            !parsed.buildSha8
-          ) {
+      if (manifestPath) {
+        const readRes = readFileBoundedNoFollowSync(manifestPath, {
+          maxBytes: 1024 * 1024,
+          encoding: 'utf8',
+        });
+        if (readRes.ok && typeof readRes.text === 'string') {
+          try {
+            const parsed = parseSafeJson(readRes.text);
+            if (
+              !parsed ||
+              typeof parsed !== 'object' ||
+              Array.isArray(parsed) ||
+              typeof parsed.buildSha8 !== 'string' ||
+              !parsed.buildSha8
+            ) {
+              buildManifest = { corrupt: true };
+            } else {
+              buildManifest = parsed;
+            }
+          } catch (_err) {
             buildManifest = { corrupt: true };
-          } else {
-            buildManifest = parsed;
           }
-        } catch (_err) {
+        } else if (readRes.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
           buildManifest = { corrupt: true };
         }
       }
@@ -72,10 +101,10 @@ function createRemoteWebHostLifecyclePort() {
       return {
         installed: Boolean(buildManifest && !manifestCorrupt && buildManifest.buildSha8),
         manifestCorrupt,
-        mode: 'remote-web',
+        mode: HOST_SURFACES.REMOTE_WEB,
         hostProfileId: activeProfile.id,
         compatibleHostProfiles: activeProfile.compatibleHostProfiles || [],
-        supportedCapabilities: activeProfile.supportedCapabilities || ['renderer'],
+        supportedCapabilities: activeProfile.supportedCapabilities || [CAPABILITIES.RENDERER],
         allowedOrigins: activeProfile.allowedOrigins || [],
         remoteDistDir: distDir,
         buildSha8: buildManifest && !manifestCorrupt ? buildManifest.buildSha8 || null : null,
@@ -86,13 +115,13 @@ function createRemoteWebHostLifecyclePort() {
     diagnoseHost(ctx) {
       const status = this.getHostStatus(ctx);
       const { paths } = ctx;
-      const addonsDirExists = Boolean(paths && paths.ADDONS_DIR && fs.existsSync(paths.ADDONS_DIR));
-      const pluginsRootExists = Boolean(paths && paths.PLUGINS_ROOT_DIR && fs.existsSync(paths.PLUGINS_ROOT_DIR));
+      const addonsDirExists = Boolean(paths && paths.ADDONS_DIR && isSafeExistingDirectory(paths.ADDONS_DIR));
+      const pluginsRootExists = Boolean(paths && paths.PLUGINS_ROOT_DIR && isSafeExistingDirectory(paths.PLUGINS_ROOT_DIR));
       const healthy = !status.manifestCorrupt && (addonsDirExists || pluginsRootExists || status.installed);
       return {
         healthy,
         manifestCorrupt: status.manifestCorrupt,
-        mode: 'remote-web',
+        mode: HOST_SURFACES.REMOTE_WEB,
         addonsDirExists,
         pluginsRootExists,
         remoteBundleBuilt: status.installed,
@@ -265,9 +294,9 @@ async function main(argv = process.argv.slice(2), options = {}) {
   if (profIdx !== -1) {
     const candidate = args[profIdx + 1];
     if (
-      candidate === 'remote-web' ||
+      candidate === HOST_SURFACES.REMOTE_WEB ||
       candidate === 'antigravity-remote-web' ||
-      candidate === 'desktop' ||
+      candidate === HOST_SURFACES.DESKTOP ||
       candidate === 'antigravity-desktop'
     ) {
       selectedProfileAlias = candidate;
@@ -276,7 +305,7 @@ async function main(argv = process.argv.slice(2), options = {}) {
   }
 
   const isRemoteWeb =
-    selectedProfileAlias === 'remote-web' || selectedProfileAlias === 'antigravity-remote-web';
+    selectedProfileAlias === HOST_SURFACES.REMOTE_WEB || selectedProfileAlias === 'antigravity-remote-web';
 
   const { createCliApp } = require('../src/cli/main');
   const { createElectronHostLifecyclePort } = require('../src/adapters/electron/electron-host-lifecycle-port');

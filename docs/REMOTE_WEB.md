@@ -1,6 +1,6 @@
 # Remote Web Host (`antigravity-remote-web`)
 
-[한국어](REMOTE_WEB.ko.md) · [Documentation Index](guide.md)
+**English** | [한국어](REMOTE_WEB.ko.md) · [Documentation Index](guide.md)
 
 **Extenra** (`extenra`) delivers a **universal Remote Web Host** (`antigravity-remote-web`) built directly on top of the shared renderer kernel (`src/runtime/renderer/kernel.js`) and `HostBridgePort` contract.
 

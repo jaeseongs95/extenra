@@ -17,6 +17,12 @@ const SAFE_SCRIPT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MV3_NUMERIC_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 
+/**
+ * Normalizes mv3 version.
+ *
+ * @param {string} rawVersion
+ * @returns {string}
+ */
 function normalizeMv3Version(rawVersion) {
   if (typeof rawVersion !== 'string' || !rawVersion.trim()) {
     throw new SecurityPolicyError('ERR_INVALID_EXTENSION_VERSION', 'Extension version must be a non-empty string.');
@@ -50,6 +56,12 @@ function normalizeMv3Version(rawVersion) {
   return segments.join('.');
 }
 
+/**
+ * Builds extension match patterns.
+ *
+ * @param {string[]} allowedOrigins
+ * @returns {string[]}
+ */
 function buildExtensionMatchPatterns(allowedOrigins) {
   if (!Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {
     throw new SecurityPolicyError(
@@ -124,7 +136,7 @@ function buildExtensionMatchPatterns(allowedOrigins) {
       'MV3 extension requires at least one valid HTTPS match pattern.'
     );
   }
-  return Object.freeze(Array.from(patterns).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  return Object.freeze(Array.from(patterns).sort((a, b) => (a < b ? -1 : Number(a > b))));
 }
 
 /**

@@ -134,6 +134,7 @@ export interface PlacementSpec {
 
 export interface OverlayOptions {
   title?: string;
+  getTitle?: () => string;
   placement?: PlacementSpec;
   tree?: UiNode;
   state?: Record<string, unknown>;
@@ -239,7 +240,7 @@ export interface SettingsPageSpec {
   onClose?: () => void;
 }
 
-export type SecretsPersistenceMode = 'os-encrypted' | 'remote-bridge' | 'session-memory' | 'none';
+export type SecretsPersistenceMode = 'os-encrypted' | 'remote-bridge' | 'session-memory' | 'none' | 'unavailable';
 
 export interface NetSecretHeaderSpec {
   secretKey: string;
@@ -591,7 +592,74 @@ export interface AddonContextV3 {
   };
 }
 
+export interface AddonManifestCompatibility {
+  hostProfile?: string;
+  hostProfiles?: string[];
+  excludeHostProfiles?: string[];
+  surfaces?: SurfaceKind[];
+  minHostVersion?: string;
+}
+
+export interface AddonManifestIntegrity {
+  rendererSha256?: string | null;
+  mainHookBundleSha256?: string | null;
+}
+
+export interface AddonManifestUiPermissions {
+  toasts?: boolean;
+  dialogs?: boolean;
+  overlays?: boolean;
+  commands?: boolean;
+  statusItems?: boolean;
+  sectionActions?: boolean;
+  settingsPages?: boolean;
+  canvas?: boolean;
+}
+
+export type AddonManifestUiSlotKind =
+  | 'title-bar'
+  | 'sidebar'
+  | 'overview-pane'
+  | 'status-bar'
+  | 'composer-toolbar'
+  | 'settings-pane'
+  | 'page-section'
+  | 'aux-pane'
+  | 'modal'
+  | 'overlay'
+  | 'theme'
+  | 'document-transform'
+  | 'custom';
+
+export interface AddonManifestUiSlot {
+  slot: AddonManifestUiSlotKind;
+  slotId: string;
+  anchor?: string;
+  exclusive?: boolean;
+  scope?: 'addon-owned-slot' | 'native-host-only';
+  shadow?: boolean;
+}
+
+export interface AddonManifestIsolation {
+  noTranslate?: boolean;
+  i18nSelfManaged?: boolean;
+  respectsNoTranslate?: boolean;
+  storageNamespace?: string;
+  ipcChannelPrefix?: string;
+}
+
+export interface AddonManifestConfigScope {
+  scopeId: string;
+  access: 'ro' | 'rw';
+  maxBytes?: number;
+}
+
+export interface AddonManifestConfigBridge {
+  scopes: AddonManifestConfigScope[];
+}
+
 export interface AddonManifestV3 {
+  $schema?: string;
   schemaVersion: 3;
   apiVersion?: 3;
   pluginId: string;
@@ -599,13 +667,15 @@ export interface AddonManifestV3 {
   description?: string;
   version: string;
   trustLevel?: TrustLevel;
+  compatibility?: AddonManifestCompatibility;
   capabilities: Array<'renderer' | 'mainHook'>;
   entry: {
     rendererScript?: string | null;
     mainHookScript?: string | null;
   };
+  integrity?: AddonManifestIntegrity;
   permissions?: {
-    ui?: Record<string, boolean>;
+    ui?: AddonManifestUiPermissions;
     storage?: { maxBytes?: number; namespace?: string };
     secrets?: { maxKeys?: number; maxBytes?: number; allowRead?: boolean };
     events?: { subscribe?: string[]; emit?: string[] };
@@ -622,9 +692,7 @@ export interface AddonManifestV3 {
       documentTransform?: boolean;
       anchors?: string[];
     };
-    configBridge?: {
-      scopes: Array<{ scopeId: string; access: 'ro' | 'rw'; maxBytes?: number }>;
-    };
+    configBridge?: AddonManifestConfigBridge;
   };
   settingsBridge?: {
     fileName: string;
@@ -632,9 +700,10 @@ export interface AddonManifestV3 {
     /** Reject plaintext secret-like keys/values in settings files (default: true). */
     rejectSecrets?: boolean;
   };
+  configBridge?: AddonManifestConfigBridge;
   update?: AddonManifestUpdateSpec;
-  uiSlots?: Array<Record<string, unknown>>;
-  isolation?: Record<string, unknown>;
+  uiSlots?: AddonManifestUiSlot[];
+  isolation?: AddonManifestIsolation;
   loadOrder?: number;
 }
 

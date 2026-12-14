@@ -22,6 +22,8 @@ const { createToastAndDialogManager } = require('./toast-manager');
 const { createServiceBus } = require('./service-bus');
 const { createEventBus } = require('./event-bus');
 const { createStorageV3 } = require('./storage-v3');
+const _consoleWarn =
+  typeof console === 'object' && console && typeof console.warn === 'function' ? console.warn.bind(console) : null;
 const { createStatusItemRegistry } = require('./status-item-registry');
 const { createSectionActionRegistry } = require('./section-action-registry');
 const { createSettingsPageCoordinator } = require('./settings-page-coordinator');
@@ -29,6 +31,13 @@ const { createAddonContextV3 } = require('./context-v3');
 const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
+const { safeJsonStringify } = require('../../core/primordial-json');
+const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { HOST_VERSION } = require('../shared/constants');
+const { captureSafeTimers,
+  _NumberNaN,
+  _Boolean,
+} = require('./primordials');
 const {
   hardenReturnedPromise,
   isNativePromise,
@@ -38,7 +47,7 @@ const {
   shadowThenableOnResolvedValue,
 } = require('./promise-safe');
 
-// I4: Capture JS primordials BEFORE any plugin executes in shared Isolated World 998
+// Capture JS primordials BEFORE any plugin executes in shared Isolated World 998
 const _Error = Error;
 const _String = String;
 const _Number = Number;
@@ -51,9 +60,8 @@ const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProper
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
-const _ArrayPush = Function.prototype.call.bind(Array.prototype.push);
-const _ArrayShift = Function.prototype.call.bind(Array.prototype.shift);
 const _ArraySlice = Function.prototype.call.bind(Array.prototype.slice);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
@@ -79,30 +87,46 @@ const _Uint8Array = Uint8Array;
 const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
 const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
+const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
-const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
 const _MathRound = Math.round;
-const _DateNow = Date.now;
-const _JSONStringify = JSON.stringify;
 const _GlobalCrypto = typeof globalThis !== 'undefined' && globalThis.crypto ? globalThis.crypto : null;
 const _CryptoGetRandomValues =
   _GlobalCrypto && typeof _GlobalCrypto.getRandomValues === 'function'
     ? Function.prototype.bind.call(_GlobalCrypto.getRandomValues, _GlobalCrypto)
     : null;
 
-const FORBIDDEN_CLONE_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_CLONE_KEYS = (() => {
+  const s = new _Set();
+  _SetAdd(s, '__proto__');
+  _SetAdd(s, 'constructor');
+  _SetAdd(s, 'prototype');
+  return s;
+})();
 const UI_GRID_MERGE_STYLE_ATTR = 'data-addon-host-ui-grid-merge';
 const UNSAFE_GRID_MERGE_SELECTOR_RE = /[{};@\r\n\\]|\/\*|\*\/|<\/style/i;
 
+/**
+ * Checks whether safe grid merge selector.
+ *
+ * @param {string} selector
+ * @returns {boolean}
+ */
 function isSafeGridMergeSelector(selector) {
   if (typeof selector !== 'string') return false;
   const trimmed = _StringTrim(selector);
   if (!trimmed || trimmed.length > 256) return false;
-  return !UNSAFE_GRID_MERGE_SELECTOR_RE.test(trimmed);
+  return _RegExpExec(UNSAFE_GRID_MERGE_SELECTOR_RE, trimmed) === null;
 }
 
+/**
+ * Builds ui grid merge css.
+ *
+ * @param {unknown} uiGridMerges
+ * @returns {string}
+ */
 function buildUiGridMergeCss(uiGridMerges) {
   if (!_ArrayIsArray(uiGridMerges) || uiGridMerges.length === 0) return '';
   const blocks = [];
@@ -129,11 +153,18 @@ function buildUiGridMergeCss(uiGridMerges) {
       `${sel} > ${rawWrap}:has(> ${rawGrid}), ${sel} > ${rawWrap}:has(> ${rawGrid}) > ${rawGrid}, ${sel} > ${t} { display: contents; }` +
       `${sel} > ${rawWrap}:has(> ${rawGrid}) > :not(${rawGrid}) { grid-column: 1 / -1; order: 10; }` +
       `}`;
-    _ArrayPush(blocks, rule);
+    pushSafeOwn(blocks, rule);
   }
   return _ArrayJoin(blocks, '\n');
 }
 
+/**
+ * Applies ui grid merges.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {unknown} uiGridMerges
+ * @returns {boolean}
+ */
 function applyUiGridMerges(doc, uiGridMerges) {
   const css = buildUiGridMergeCss(uiGridMerges);
   if (!css || !doc || typeof doc.createElement !== 'function') return false;
@@ -164,6 +195,20 @@ function defineSafeOwnProp(target, key, value) {
   _ObjectDefineProperty(target, key, desc);
 }
 
+function pushSafeOwn(arr, value) {
+  defineSafeOwnProp(arr, arr.length, value);
+}
+
+function shiftSafeOwn(arr) {
+  if (arr.length === 0) return undefined;
+  const first = arr[0];
+  for (let i = 1; i < arr.length; i += 1) {
+    defineSafeOwnProp(arr, i - 1, arr[i]);
+  }
+  arr.length -= 1;
+  return first;
+}
+
 function deepFreezeClone(value, seen = new _WeakMap()) {
   if (value === null || typeof value !== 'object') {
     return value;
@@ -190,44 +235,64 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
   return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
-function sanitizeJsonPayload(value, seen = new _WeakSet()) {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
-    return value;
+const MAX_SANITIZE_JSON_DEPTH = 64;
+const MAX_SANITIZE_JSON_NODES = 32768;
+const MAX_SANITIZE_JSON_ARRAY_LENGTH = 32768;
+
+function sanitizeJsonArray(value, activeSeen, currentDepth, activeBudget) {
+  const len = value.length;
+  if (len > MAX_SANITIZE_JSON_ARRAY_LENGTH || len > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
-  if (typeof value === 'number') {
-    return _NumberIsFinite(value) ? value : null;
+  const out = [];
+  for (let i = 0; i < len; i++) {
+    const elem = _ObjectHasOwn(value, i) ? value[i] : undefined;
+    const item = sanitizeJsonPayload(elem, activeSeen, currentDepth + 1, activeBudget);
+    defineSafeOwnProp(out, i, item === undefined ? null : item);
   }
-  if (typeof value !== 'object') {
-    return undefined;
+  return out;
+}
+
+function sanitizeJsonObject(value, activeSeen, currentDepth, activeBudget) {
+  const out = {};
+  const keys = _ObjectKeys(value);
+  if (keys.length > MAX_SANITIZE_JSON_NODES - activeBudget.visited + 1) {
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
   }
-  if (_WeakSetHas(seen, value)) {
-    throw new _Error('ERR_SETTINGS_INVALID_JSON');
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
+      throw new _Error(CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY);
+    }
+    const nextVal = sanitizeJsonPayload(value[k], activeSeen, currentDepth + 1, activeBudget);
+    if (nextVal !== undefined) {
+      defineSafeOwnProp(out, k, nextVal);
+    }
   }
-  _WeakSetAdd(seen, value);
+  return out;
+}
+
+function sanitizeJsonPayload(value, seen, depth, budget) {
+  const activeSeen = seen || new _WeakSet();
+  const currentDepth = typeof depth === 'number' ? depth : 0;
+  const activeBudget = budget || { visited: 0 };
+  activeBudget.visited += 1;
+  if (currentDepth > MAX_SANITIZE_JSON_DEPTH || activeBudget.visited > MAX_SANITIZE_JSON_NODES) {
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
+  }
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+  if (typeof value === 'number') return _NumberIsFinite(value) ? value : null;
+  if (typeof value !== 'object') return undefined;
+  if (_WeakSetHas(activeSeen, value)) {
+    throw new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON);
+  }
+  _WeakSetAdd(activeSeen, value);
   try {
-    if (_ArrayIsArray(value)) {
-      const out = [];
-      for (let i = 0; i < value.length; i++) {
-        const item = sanitizeJsonPayload(value[i], seen);
-        defineSafeOwnProp(out, i, item === undefined ? null : item);
-      }
-      return out;
-    }
-    const out = {};
-    const keys = _ObjectKeys(value);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) {
-        throw new _Error('ERR_SETTINGS_UNSAFE_PROTO_KEY');
-      }
-      const nextVal = sanitizeJsonPayload(value[k], seen);
-      if (nextVal !== undefined) {
-        defineSafeOwnProp(out, k, nextVal);
-      }
-    }
-    return out;
+    return _ArrayIsArray(value)
+      ? sanitizeJsonArray(value, activeSeen, currentDepth, activeBudget)
+      : sanitizeJsonObject(value, activeSeen, currentDepth, activeBudget);
   } finally {
-    _WeakSetDelete(seen, value);
+    _WeakSetDelete(activeSeen, value);
   }
 }
 
@@ -235,21 +300,27 @@ function parseCommandShortcut(shortcut) {
   if (typeof shortcut !== 'string') return null;
   const trimmed = _StringTrim(shortcut);
   if (!trimmed) return null;
-  const parts = _StringSplit(trimmed, '+');
   let ctrl = false;
   let shift = false;
   let alt = false;
   let meta = false;
   let key = '';
-  for (let i = 0; i < parts.length; i += 1) {
-    const token = _StringToLowerCase(_StringTrim(parts[i]));
-    if (!token) continue;
-    if (token === 'ctrl' || token === 'control') ctrl = true;
-    else if (token === 'shift') shift = true;
-    else if (token === 'alt' || token === 'option') alt = true;
-    else if (token === 'meta' || token === 'cmd' || token === 'command') meta = true;
-    else if (token === 'mod') ctrl = true;
-    else key = token;
+  let pos = 0;
+  const len = trimmed.length;
+  while (pos <= len) {
+    const plusIdx = _StringIndexOf(trimmed, '+', pos);
+    const end = plusIdx === -1 ? len : plusIdx;
+    const token = _StringToLowerCase(_StringTrim(_StringSlice(trimmed, pos, end)));
+    if (token) {
+      if (token === 'ctrl' || token === 'control') ctrl = true;
+      else if (token === 'shift') shift = true;
+      else if (token === 'alt' || token === 'option') alt = true;
+      else if (token === 'meta' || token === 'cmd' || token === 'command') meta = true;
+      else if (token === 'mod') ctrl = true;
+      else key = token;
+    }
+    if (plusIdx === -1) break;
+    pos = plusIdx + 1;
   }
   if (!key || (!ctrl && !alt && !meta)) return null;
   return _ObjectFreeze({ ctrl, shift, alt, meta, key });
@@ -267,8 +338,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let booted = false;
   let docGenId = 0;
   let hostProfileId = null;
-  let hostVersion = '5.0.0';
-  let hostSurface = 'desktop';
+  let hostVersion = HOST_VERSION;
+  let hostSurface = HOST_SURFACES.DESKTOP;
   let hostToken = null;
   let hostBridge = null;
   let extraNoTranslateAttributes = [];
@@ -289,12 +360,13 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let sectionActionRegistry = null;
   let settingsPageCoordinator = null;
   let hostSettingsUi = null;
+  let bootSafeTimers = null;
 
   const pluginDisposers = new _Map(); // pluginId -> Set<Function>
   const pluginMarkDisposed = new _Map(); // pluginId -> Set<Function>
-  const disposingPlugins = new _Set(); // pluginId (I10: re-entrancy guard during onDispose)
+  const disposingPlugins = new _Set(); // pluginId (re-entrancy guard during onDispose)
   const pluginActions = new _Map(); // pluginId -> Map<actionId, object>
-  const pluginTrustLevels = new _Map(); // pluginId -> 'trusted' | 'restricted' (I4)
+  const pluginTrustLevels = new _Map(); // pluginId -> 'trusted' | 'restricted'
   const pluginSettingsAllowed = new _Set(); // pluginId (trusted + settingsBridge declared)
   const pluginSettingsSnapshots = new _Map(); // pluginId -> frozen snapshot
   const pluginSettingsListeners = new _Map(); // pluginId -> Set<Function>
@@ -302,7 +374,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   const pluginUpdateListeners = new _Map(); // pluginId -> Set<Function>
   const pluginConfigScopes = new _Map(); // pluginId -> Map<scopeId, { scopeId, access, maxBytes }>
   const pluginV3Contexts = new _Map(); // pluginId -> AddonContextV3
-  const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (S-1 CSP-safe two-phase execution)
+  const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (CSP-safe two-phase execution)
   const recordedErrors = [];
   let nonceSeq = 0;
 
@@ -332,13 +404,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   }
 
   function reportPluginError(pluginId, detail) {
-    const entry = { pluginId: _String(pluginId || 'unknown'), detail: _String(detail || '') };
-    _ArrayPush(recordedErrors, entry);
-    if (recordedErrors.length > 200) _ArrayShift(recordedErrors);
+    const entry = {};
+    defineSafeOwnProp(entry, 'pluginId', _String(pluginId || 'unknown'));
+    defineSafeOwnProp(entry, 'detail', _String(detail || ''));
+    pushSafeOwn(recordedErrors, entry);
+    if (recordedErrors.length > 200) shiftSafeOwn(recordedErrors);
     if (hostBridge && typeof hostBridge.reportError === 'function') {
       try {
         hostBridge.reportError(entry.pluginId, entry.detail);
-      } catch (_e) {}
+      } catch (err) {
+        if (_consoleWarn) _consoleWarn('[extenra] hostBridge.reportError failed:', err && err.message ? err.message : _String(err));
+      }
     }
   }
 
@@ -362,8 +438,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       : [];
     uiAnchors = cfg.uiAnchors && typeof cfg.uiAnchors === 'object' ? cfg.uiAnchors : {};
 
-    // v2.3.0 HostBridgePort: accept direct cfg.hostBridge injection (e.g. Remote Web adapter)
-    // OR T-A Option A1 single-claim Electron preload bootstrap (`claim(nonce)`).
+    // HostBridgePort: accept direct cfg.hostBridge injection (e.g. Remote Web adapter)
+    // or single-claim Electron preload bootstrap (`claim(nonce)`).
     if (cfg.hostBridge !== undefined && cfg.hostBridge !== null) {
       try {
         hostBridge = wrapHostBridgePort(cfg.hostBridge);
@@ -390,11 +466,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostProfileId = hostBridge.profileId;
     }
     hostSurface =
-      cfg.surface === 'remote-web' ||
-      (typeof hostProfileId === 'string' && hostProfileId.indexOf('remote') !== -1)
-        ? 'remote-web'
-        : 'desktop';
+      cfg.surface === HOST_SURFACES.REMOTE_WEB ||
+      (typeof hostProfileId === 'string' && _StringIndexOf(hostProfileId, 'remote') !== -1)
+        ? HOST_SURFACES.REMOTE_WEB
+        : HOST_SURFACES.DESKTOP;
 
+    bootSafeTimers = captureSafeTimers(win);
     styleManager = createStyleManager(doc);
     slotManager = createSlotManager(doc, {
       uiAnchors: cfg.uiAnchors || {},
@@ -413,7 +490,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
         try {
           hostBridge.setPortalClaim(claimId, active);
-        } catch (_e) {}
+        } catch (err) {
+          reportPluginError('host', `portal_claim_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
     };
     regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
@@ -425,7 +504,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           ? (nextLocale) => {
               try {
                 observeAsyncValue(hostBridge.setHostLocale(nextLocale), undefined, () => undefined);
-              } catch (_e) {}
+              } catch (err) {
+                reportPluginError('host', `set_host_locale_failed: ${err && err.message ? err.message : _String(err)}`);
+              }
             }
           : null,
     });
@@ -435,7 +516,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       onPortalClaimChange,
     });
     eventBus = createEventBus({ reportPluginError });
-    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge });
+    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: reportPluginError });
     serviceBus = createServiceBus({
       onServiceRegistryChange: (serviceName) => {
         if (serviceName === 'host.statusbar' && statusItemRegistry) {
@@ -520,12 +601,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     _SetAdd(disposingPlugins, pluginId);
     try {
-      // I10: Run registered onDispose callbacks BEFORE marking handle disposed so cleanup calls (e.g. removeStyle) succeed cleanly
+      // Run registered onDispose callbacks BEFORE marking handle disposed so cleanup calls (e.g. removeStyle) succeed cleanly
       const set = _MapGet(pluginDisposers, pluginId);
       if (set) {
         const fns = [];
         _SetForEach(set, (fn) => {
-          _ArrayPush(fns, fn);
+          pushSafeOwn(fns, fn);
         });
         for (let i = 0; i < fns.length; i++) {
           try {
@@ -541,12 +622,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (markers) {
         const marks = [];
         _SetForEach(markers, (mark) => {
-          _ArrayPush(marks, mark);
+          pushSafeOwn(marks, mark);
         });
         for (let i = 0; i < marks.length; i++) {
           try {
             marks[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportPluginError(pluginId, `dispose_mark_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
         }
         _SetClear(markers);
         _MapDelete(pluginMarkDisposed, pluginId);
@@ -599,37 +682,49 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (!booted) {
       throw new _Error('ERR_KERNEL_NOT_BOOTED');
     }
-    const pluginId = pluginMeta.pluginId;
-    const effectiveTrustLevel = pluginMeta.trustLevel || 'restricted';
-    const hasSettingsBridge = !!(pluginMeta.hasSettingsBridge && effectiveTrustLevel === 'trusted');
+    const pluginId = _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
+    const rawTrustLevel = _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : null;
+    const effectiveTrustLevel = rawTrustLevel || TRUST_LEVELS.RESTRICTED;
+    const rawHasSettingsBridge = _ObjectHasOwn(pluginMeta, 'hasSettingsBridge') ? pluginMeta.hasSettingsBridge : false;
+    const hasSettingsBridge = !!(rawHasSettingsBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED);
     const scopeMap = new _Map();
     const declaredConfigScopes = [];
-    if (pluginMeta.hasConfigBridge && effectiveTrustLevel === 'trusted' && _ArrayIsArray(pluginMeta.configScopes)) {
-      for (let i = 0; i < pluginMeta.configScopes.length; i += 1) {
-        const s = pluginMeta.configScopes[i];
-        if (!s || typeof s.scopeId !== 'string' || !s.scopeId) continue;
-        const access = s.access === 'rw' ? 'rw' : 'ro';
-        const maxBytes = _NumberIsFinite(s.maxBytes) ? s.maxBytes : 262144;
-        const scopeSpec = {
-          scopeId: s.scopeId,
-          access,
-          maxBytes,
-        };
-        if (typeof s.displayPath === 'string' && s.displayPath) {
-          scopeSpec.displayPath = s.displayPath;
+    const rawHasConfigBridge = _ObjectHasOwn(pluginMeta, 'hasConfigBridge') ? pluginMeta.hasConfigBridge : false;
+    const rawConfigScopes = _ObjectHasOwn(pluginMeta, 'configScopes') ? pluginMeta.configScopes : null;
+    if (rawHasConfigBridge && effectiveTrustLevel === TRUST_LEVELS.TRUSTED && _ArrayIsArray(rawConfigScopes)) {
+      for (let i = 0; i < rawConfigScopes.length; i += 1) {
+        if (!_ObjectHasOwn(rawConfigScopes, i)) continue;
+        const s = rawConfigScopes[i];
+        if (!s || typeof s !== 'object') continue;
+        const scopeId = _ObjectHasOwn(s, 'scopeId') ? s.scopeId : null;
+        if (typeof scopeId !== 'string' || !scopeId) continue;
+        const rawAccess = _ObjectHasOwn(s, 'access') ? s.access : null;
+        const access = rawAccess === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY;
+        const rawMaxBytes = _ObjectHasOwn(s, 'maxBytes') ? s.maxBytes : _NumberNaN;
+        const maxBytes = _NumberIsFinite(rawMaxBytes) ? rawMaxBytes : 262144;
+        const scopeSpec = {};
+        defineSafeOwnProp(scopeSpec, 'scopeId', scopeId);
+        defineSafeOwnProp(scopeSpec, 'access', access);
+        defineSafeOwnProp(scopeSpec, 'maxBytes', maxBytes);
+        const displayPath = _ObjectHasOwn(s, 'displayPath') ? s.displayPath : null;
+        if (typeof displayPath === 'string' && displayPath) {
+          defineSafeOwnProp(scopeSpec, 'displayPath', displayPath);
         }
-        if (typeof s.supportsRefresh === 'boolean') {
-          scopeSpec.supportsRefresh = s.supportsRefresh;
+        const supportsRefresh = _ObjectHasOwn(s, 'supportsRefresh') ? s.supportsRefresh : null;
+        if (typeof supportsRefresh === 'boolean') {
+          defineSafeOwnProp(scopeSpec, 'supportsRefresh', supportsRefresh);
         }
-        if (typeof s.supportsBackups === 'boolean') {
-          scopeSpec.supportsBackups = s.supportsBackups;
+        const supportsBackups = _ObjectHasOwn(s, 'supportsBackups') ? s.supportsBackups : null;
+        if (typeof supportsBackups === 'boolean') {
+          defineSafeOwnProp(scopeSpec, 'supportsBackups', supportsBackups);
         }
-        if (_ArrayIsArray(s.actions)) {
-          scopeSpec.actions = deepFreezeClone(s.actions);
+        const rawActions = _ObjectHasOwn(s, 'actions') ? s.actions : null;
+        if (_ArrayIsArray(rawActions)) {
+          defineSafeOwnProp(scopeSpec, 'actions', deepFreezeClone(rawActions));
         }
         const frozenEntry = _ObjectFreeze(scopeSpec);
-        _MapSet(scopeMap, s.scopeId, frozenEntry);
-        _ArrayPush(declaredConfigScopes, frozenEntry);
+        _MapSet(scopeMap, scopeId, frozenEntry);
+        pushSafeOwn(declaredConfigScopes, frozenEntry);
       }
     }
     const frozenConfigScopes = _ObjectFreeze(declaredConfigScopes);
@@ -670,7 +765,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           const dyn = a.getLabel();
           if (typeof dyn === 'string' && dyn) return dyn;
-        } catch (_e) {}
+        } catch (err) {
+          reportPluginError('host', `action_label_failed: ${err && err.message ? err.message : _String(err)}`);
+        }
       }
       return a ? a.label : '';
     };
@@ -717,7 +814,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           if (typeof win.removeEventListener === 'function') {
             try {
               win.removeEventListener('keydown', onKey, false);
-            } catch (_e) {}
+            } catch (err) {
+              reportPluginError(pluginId, `shortcut_unbind_failed: ${err && err.message ? err.message : _String(err)}`);
+            }
           }
         };
         addPluginDisposer(pluginId, unbindShortcut);
@@ -748,11 +847,15 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const out = [];
       _MapForEach(pluginActions, (map) => {
         _MapForEach(map, (a) => {
-          const ownerTrust = _MapGet(pluginTrustLevels, a.pluginId) || 'restricted';
-          if (effectiveTrustLevel !== 'trusted' && ownerTrust === 'trusted' && a.pluginId !== pluginId) {
+          const ownerTrust = _MapGet(pluginTrustLevels, a.pluginId) || TRUST_LEVELS.RESTRICTED;
+          if (effectiveTrustLevel !== TRUST_LEVELS.TRUSTED && ownerTrust === TRUST_LEVELS.TRUSTED && a.pluginId !== pluginId) {
             return;
           }
-          _ArrayPush(out, { pluginId: a.pluginId, actionId: a.actionId, label: resolveActionLabel(a) });
+          const cmdItem = {};
+          defineSafeOwnProp(cmdItem, 'pluginId', a.pluginId);
+          defineSafeOwnProp(cmdItem, 'actionId', a.actionId);
+          defineSafeOwnProp(cmdItem, 'label', resolveActionLabel(a));
+          pushSafeOwn(out, cmdItem);
         });
       });
       return out;
@@ -760,8 +863,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
     const invokeCommand = (targetPluginId, actionId, ...args) => {
       assertActive();
-      const targetTrust = _MapGet(pluginTrustLevels, targetPluginId) || 'restricted';
-      if (effectiveTrustLevel !== 'trusted' && targetTrust === 'trusted' && targetPluginId !== pluginId) {
+      const targetTrust = _MapGet(pluginTrustLevels, targetPluginId) || TRUST_LEVELS.RESTRICTED;
+      if (effectiveTrustLevel !== TRUST_LEVELS.TRUSTED && targetTrust === TRUST_LEVELS.TRUSTED && targetPluginId !== pluginId) {
         throw new _Error(`ERR_ACTION_TRUST_FORBIDDEN:${targetPluginId}:${actionId}`);
       }
       const map = _MapGet(pluginActions, targetPluginId);
@@ -793,7 +896,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           shadowThenableOnResolvedValue({
             ok: false,
             scopeId,
-            status: 'error',
+            status: CONFIG_SNAPSHOT_STATUSES.ERROR,
             data: null,
             rawText: null,
             sha256: null,
@@ -804,71 +907,67 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       });
     };
 
+    const serializeConfigWritePayload = (nextDataOrRawJson) => {
+      if (typeof nextDataOrRawJson === 'string') return { ok: true, rawJson: nextDataOrRawJson };
+      if (!nextDataOrRawJson || typeof nextDataOrRawJson !== 'object' || _ArrayIsArray(nextDataOrRawJson)) {
+        return { ok: false, errorCode: 'ERR_CONFIG_MUST_BE_OBJECT' };
+      }
+      try {
+        const rawJson = safeJsonStringify(sanitizeJsonPayload(nextDataOrRawJson));
+        if (typeof rawJson !== 'string') return { ok: false, errorCode: 'ERR_CONFIG_INVALID_JSON' };
+        return { ok: true, rawJson };
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
+        if (msg === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY) return { ok: false, errorCode: 'ERR_CONFIG_UNSAFE_PROTO_KEY' };
+        if (msg === CORE_ERROR_CODES.SETTINGS_INVALID_JSON) return { ok: false, errorCode: 'ERR_CONFIG_INVALID_JSON' };
+        return { ok: false, errorCode: msg };
+      }
+    };
+
+    const buildConfigWriteForwardOpts = (opts) => {
+      const forwardOpts = _ObjectCreate(null);
+      if (!opts || typeof opts !== 'object' || !_ObjectHasOwn(opts, 'expectedSha256') || opts.expectedSha256 === undefined) {
+        return { ok: true, forwardOpts };
+      }
+      if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
+        return { ok: false, errorCode: 'ERR_INVALID_EXPECTED_SHA256' };
+      }
+      defineSafeOwnProp(forwardOpts, 'expectedSha256', opts.expectedSha256);
+      return { ok: true, forwardOpts };
+    };
+
+    const normalizeConfigWriteResult = (res) => {
+      if (res && typeof res === 'object') return deepFreezeClone(res);
+      return _ObjectFreeze(
+        shadowThenableOnResolvedValue({
+          ok: false,
+          reason: 'ERR_CONFIG_WRITE_FAILED',
+          currentSha256: null,
+          snapshot: null,
+          diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_WRITE_FAILED' })),
+        })
+      );
+    };
+
     const writeConfigScope = (scopeId, nextDataOrRawJson, opts) => {
       assertActive();
-      if (!hasConfigBridge) {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
-      }
-      if (typeof scopeId !== 'string' || !scopeId) {
-        return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
-      }
+      if (!hasConfigBridge) return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_NOT_DECLARED'));
+      if (typeof scopeId !== 'string' || !scopeId) return makeRejectedPromise(new _Error('ERR_INVALID_CONFIG_SCOPE_ID'));
       const boundScopes = _MapGet(pluginConfigScopes, pluginId);
       const scopeEntry = boundScopes ? _MapGet(boundScopes, scopeId) : null;
-      if (!scopeEntry) {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
-      }
-      if (scopeEntry.access !== 'rw') {
-        return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
-      }
+      if (!scopeEntry) return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
+      if (scopeEntry.access !== ACCESS_MODES.READ_WRITE) return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
       if (!hostBridge || typeof hostBridge.writeConfigScope !== 'function') {
         return makeRejectedPromise(new _Error('ERR_CONFIG_BRIDGE_UNAVAILABLE'));
       }
-      let rawJson;
-      if (typeof nextDataOrRawJson === 'string') {
-        rawJson = nextDataOrRawJson;
-      } else if (nextDataOrRawJson && typeof nextDataOrRawJson === 'object' && !_ArrayIsArray(nextDataOrRawJson)) {
-        try {
-          const clean = sanitizeJsonPayload(nextDataOrRawJson);
-          rawJson = _JSONStringify(clean);
-        } catch (err) {
-          const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
-          return makeRejectedPromise(
-            new _Error(
-              msg === 'ERR_SETTINGS_UNSAFE_PROTO_KEY'
-                ? 'ERR_CONFIG_UNSAFE_PROTO_KEY'
-                : msg === 'ERR_SETTINGS_INVALID_JSON'
-                  ? 'ERR_CONFIG_INVALID_JSON'
-                  : msg
-            )
-          );
-        }
-      } else {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_MUST_BE_OBJECT'));
-      }
-      if (typeof rawJson !== 'string') {
-        return makeRejectedPromise(new _Error('ERR_CONFIG_INVALID_JSON'));
-      }
-      const forwardOpts = {};
-      if (opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
-        if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
-          return makeRejectedPromise(new _Error('ERR_INVALID_EXPECTED_SHA256'));
-        }
-        forwardOpts.expectedSha256 = opts.expectedSha256;
-      }
-      return safeResolveAndThen(hostBridge.writeConfigScope(pluginId, scopeId, rawJson, forwardOpts), (res) => {
-        if (res && typeof res === 'object') {
-          return deepFreezeClone(res);
-        }
-        return _ObjectFreeze(
-          shadowThenableOnResolvedValue({
-            ok: false,
-            reason: 'ERR_CONFIG_WRITE_FAILED',
-            currentSha256: null,
-            snapshot: null,
-            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_CONFIG_WRITE_FAILED' })),
-          })
-        );
-      });
+      const payload = serializeConfigWritePayload(nextDataOrRawJson);
+      if (!payload.ok) return makeRejectedPromise(new _Error(payload.errorCode));
+      const optsCheck = buildConfigWriteForwardOpts(opts);
+      if (!optsCheck.ok) return makeRejectedPromise(new _Error(optsCheck.errorCode));
+      return safeResolveAndThen(
+        hostBridge.writeConfigScope(pluginId, scopeId, payload.rawJson, optsCheck.forwardOpts),
+        normalizeConfigWriteResult
+      );
     };
 
     const refreshConfigScope = (scopeId) => {
@@ -884,7 +983,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (!scopeEntry) {
         return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`));
       }
-      if (scopeEntry.access !== 'rw') {
+      if (scopeEntry.access !== ACCESS_MODES.READ_WRITE) {
         return makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`));
       }
       if (!hostBridge || typeof hostBridge.refreshConfigScope !== 'function') {
@@ -969,7 +1068,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (!scopeEntry) {
         return { err: makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_NOT_DECLARED:${scopeId}`)) };
       }
-      if (scopeEntry.access !== 'rw') {
+      if (scopeEntry.access !== ACCESS_MODES.READ_WRITE) {
         return { err: makeRejectedPromise(new _Error(`ERR_CONFIG_SCOPE_READ_ONLY:${scopeId}`)) };
       }
       if (!hostBridge || typeof hostBridge[bridgeMethod] !== 'function') {
@@ -980,7 +1079,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
     const listConfigBackups = (scopeId) => {
       const guard = resolveRwConfigBridgeScope(scopeId, 'listConfigBackups', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
-      if (guard.err) return guard.err;
+      if (guard.err !== null) return guard.err;
       return safeResolveAndThen(hostBridge.listConfigBackups(pluginId, scopeId), (res) => {
         if (res && typeof res === 'object') {
           return deepFreezeClone(res);
@@ -999,17 +1098,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
     const restoreConfigBackup = (scopeId, opts = {}) => {
       const guard = resolveRwConfigBridgeScope(scopeId, 'restoreConfigBackup', 'ERR_CONFIG_BACKUPS_UNAVAILABLE');
-      if (guard.err) return guard.err;
-      const forwardOpts = {};
+      if (guard.err !== null) return guard.err;
+      const forwardOpts = _ObjectCreate(null);
       if (opts && typeof opts === 'object') {
-        if (typeof opts.backupFileName === 'string' && _StringTrim(opts.backupFileName)) {
-          forwardOpts.backupFileName = _StringTrim(opts.backupFileName);
+        if (_ObjectHasOwn(opts, 'backupFileName') && typeof opts.backupFileName === 'string' && _StringTrim(opts.backupFileName)) {
+          defineSafeOwnProp(forwardOpts, 'backupFileName', _StringTrim(opts.backupFileName));
         }
         if (_ObjectHasOwn(opts, 'expectedSha256') && opts.expectedSha256 !== undefined) {
           if (opts.expectedSha256 !== null && typeof opts.expectedSha256 !== 'string') {
             return makeRejectedPromise(new _Error('ERR_INVALID_EXPECTED_SHA256'));
           }
-          forwardOpts.expectedSha256 = opts.expectedSha256;
+          defineSafeOwnProp(forwardOpts, 'expectedSha256', opts.expectedSha256);
         }
       }
       return safeResolveAndThen(hostBridge.restoreConfigBackup(pluginId, scopeId, forwardOpts), (res) => {
@@ -1052,7 +1151,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const ev = _ObjectFreeze(shadowThenableOnResolvedValue({ action, key }));
       const cbs = [];
       _SetForEach(subs, (cb) => {
-        _ArrayPush(cbs, cb);
+        pushSafeOwn(cbs, cb);
       });
       for (let i = 0; i < cbs.length; i += 1) {
         try {
@@ -1136,7 +1235,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof target.removeEventListener === 'function') {
           try {
             target.removeEventListener(type, safeListener, opts);
-          } catch (_e) {}
+          } catch (err) {
+            reportPluginError(pluginId, `listener_remove_failed: ${err && err.message ? err.message : _String(err)}`);
+          }
         }
       };
       addPluginDisposer(pluginId, remove);
@@ -1196,56 +1297,45 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return unsub;
     };
 
+    const normalizeSaveSettingsResult = (res) => {
+      if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
+        return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: deepFreezeClone(res.snapshot) }));
+      }
+      if (res && typeof res === 'object') {
+        const reason = _ObjectHasOwn(res, 'reason') && res.reason ? res.reason : 'ERR_SETTINGS_SAVE_FAILED';
+        const diag =
+          _ObjectHasOwn(res, 'diagnostic') && res.diagnostic && typeof res.diagnostic === 'object'
+            ? deepFreezeDiagnostic(res.diagnostic)
+            : null;
+        return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: false, reason, snapshot: null, diagnostic: diag }));
+      }
+      return _ObjectFreeze(
+        shadowThenableOnResolvedValue({
+          ok: false,
+          reason: 'ERR_SETTINGS_SAVE_FAILED',
+          snapshot: null,
+          diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SETTINGS_SAVE_FAILED' })),
+        })
+      );
+    };
+
     const saveSettingsFn = (nextData) => {
       assertActive();
-      if (!hasSettingsBridge) {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
-      }
+      if (!hasSettingsBridge) return makeRejectedPromise(new _Error('ERR_SETTINGS_BRIDGE_NOT_DECLARED'));
       if (!nextData || typeof nextData !== 'object' || _ArrayIsArray(nextData)) {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_MUST_BE_OBJECT'));
+        return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT));
       }
       if (!hostBridge || typeof hostBridge.saveSettings !== 'function') {
         return makeRejectedPromise(new _Error('ERR_SETTINGS_SAVE_UNAVAILABLE'));
       }
       let rawJson;
       try {
-        const clean = sanitizeJsonPayload(nextData);
-        rawJson = _JSONStringify(clean);
+        rawJson = safeJsonStringify(sanitizeJsonPayload(nextData));
       } catch (err) {
-        return makeRejectedPromise(new _Error(err && err.message ? err.message : 'ERR_SETTINGS_INVALID_JSON'));
+        return makeRejectedPromise(new _Error(err && err.message ? err.message : CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       }
-      if (typeof rawJson !== 'string') {
-        return makeRejectedPromise(new _Error('ERR_SETTINGS_INVALID_JSON'));
-      }
-      return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), (res) => {
-        if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
-          const frozen = deepFreezeClone(res.snapshot);
-          return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: frozen }));
-        }
-        if (res && typeof res === 'object') {
-          const reason = _ObjectHasOwn(res, 'reason') && res.reason ? res.reason : 'ERR_SETTINGS_SAVE_FAILED';
-          const diag =
-            _ObjectHasOwn(res, 'diagnostic') && res.diagnostic && typeof res.diagnostic === 'object'
-              ? deepFreezeDiagnostic(res.diagnostic)
-              : null;
-          return _ObjectFreeze(
-            shadowThenableOnResolvedValue({
-              ok: false,
-              reason,
-              snapshot: null,
-              diagnostic: diag,
-            })
-          );
-        }
-        return _ObjectFreeze(
-          shadowThenableOnResolvedValue({
-            ok: false,
-            reason: 'ERR_SETTINGS_SAVE_FAILED',
-            snapshot: null,
-            diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SETTINGS_SAVE_FAILED' })),
-          })
-        );
-      });
+      if (typeof rawJson !== 'string') return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
+      return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), normalizeSaveSettingsResult);
     };
 
     const v3Context = createAddonContextV3({
@@ -1295,6 +1385,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       disposeSelf: disposeSelfFn,
       runSafe: runSafeFn,
       addManagedListener: addManagedListenerFn,
+      safeTimers: bootSafeTimers,
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 
@@ -1310,17 +1401,30 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       typeof initialStorageSnapshot === 'object' &&
       !_ArrayIsArray(initialStorageSnapshot)
     ) {
-      const storagePerm = pluginMeta && pluginMeta.permissions && pluginMeta.permissions.storage;
-      const isoMeta = pluginMeta && pluginMeta.isolation;
+      const permsMeta =
+        pluginMeta && _ObjectHasOwn(pluginMeta, 'permissions') && pluginMeta.permissions && typeof pluginMeta.permissions === 'object'
+          ? pluginMeta.permissions
+          : null;
+      const storagePerm =
+        permsMeta && _ObjectHasOwn(permsMeta, 'storage') && permsMeta.storage && typeof permsMeta.storage === 'object'
+          ? permsMeta.storage
+          : null;
+      const isoMeta =
+        pluginMeta && _ObjectHasOwn(pluginMeta, 'isolation') && pluginMeta.isolation && typeof pluginMeta.isolation === 'object'
+          ? pluginMeta.isolation
+          : null;
+      const ownPluginId = pluginMeta && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
       const storageNs =
-        (storagePerm && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
-        (isoMeta && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
-        pluginMeta.pluginId;
-      storageV3.hydrateBucket(pluginMeta.pluginId, initialStorageSnapshot, storageNs);
+        (storagePerm && _ObjectHasOwn(storagePerm, 'namespace') && typeof storagePerm.namespace === 'string' && storagePerm.namespace) ||
+        (isoMeta && _ObjectHasOwn(isoMeta, 'storageNamespace') && typeof isoMeta.storageNamespace === 'string' && isoMeta.storageNamespace) ||
+        ownPluginId;
+      storageV3.hydrateBucket(ownPluginId, initialStorageSnapshot, storageNs);
     }
     const handle = createPluginHandle(pluginMeta, token, initialSettingsSnapshot);
+    const stagedPluginId =
+      pluginMeta && typeof pluginMeta === 'object' && _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
     const runNonce = generateRunNonce();
-    _MapSet(stagedHandles, runNonce, { pluginId: pluginMeta.pluginId, handle });
+    _MapSet(stagedHandles, runNonce, { pluginId: stagedPluginId, handle });
     return shadowThenableOnResolvedValue({ ok: true, runNonce });
   }
 
@@ -1340,7 +1444,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
     const cbs = [];
     _SetForEach(subs, (cb) => {
-      _ArrayPush(cbs, cb);
+      pushSafeOwn(cbs, cb);
     });
     let delivered = 0;
     for (let i = 0; i < cbs.length; i++) {
@@ -1367,8 +1471,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return entry.handle;
   }
 
-  // D-0013 / R1-F2 / R2-F3: Primordial-captured plugin runner immune to global
-  // Promise.prototype.then/catch/finally/constructor, Promise.resolve/reject, and Symbol.species pollution.
+  // Primordial-captured plugin runner immune to global Promise prototype and Symbol.species pollution.
   function runStagedPlugin(runNonce, runnerFn) {
     if (typeof runNonce !== 'string' || !_MapHas(stagedHandles, runNonce)) {
       throw new _Error('ERR_INVALID_OR_CONSUMED_RUN_NONCE');
@@ -1380,10 +1483,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const detail = err && err.message ? _String(err.message) : _String(err);
       try {
         disposePluginInternal(pluginId);
-      } catch (_d) {}
+      } catch (disposeErr) {
+        if (_consoleWarn) _consoleWarn('[extenra] disposePluginInternal failed:', disposeErr && disposeErr.message ? disposeErr.message : _String(disposeErr));
+      }
       try {
         reportPluginError(pluginId, detail);
-      } catch (_r) {}
+      } catch (reportErr) {
+        if (_consoleWarn) _consoleWarn('[extenra] reportPluginError failed:', reportErr && reportErr.message ? reportErr.message : _String(reportErr));
+      }
       return shadowThenableOnResolvedValue({ ok: false, error: detail });
     };
     if (typeof runnerFn !== 'function') {
@@ -1433,12 +1540,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const out = [];
     _MapForEach(pluginActions, (map) => {
       _MapForEach(map, (a) => {
-        _ArrayPush(out, {
-          pluginId: a.pluginId,
-          actionId: a.actionId,
-          label: typeof a.getLabel === 'function' ? _String(a.getLabel() || a.label) : a.label,
-          runnable: typeof a.run === 'function',
-        });
+        const item = {};
+        defineSafeOwnProp(item, 'pluginId', a.pluginId);
+        defineSafeOwnProp(item, 'actionId', a.actionId);
+        defineSafeOwnProp(item, 'label', typeof a.getLabel === 'function' ? _String(a.getLabel() || a.label) : a.label);
+        defineSafeOwnProp(item, 'runnable', typeof a.run === 'function');
+        pushSafeOwn(out, item);
       });
     });
     return shadowThenableOnResolvedValue(out);
@@ -1489,15 +1596,15 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           ? {
               currentVersion: hostInfo.currentVersion || hostVersion,
               latestVersion: hostInfo.latestVersion || hostVersion,
-              updateAvailable: Boolean(hostInfo.updateAvailable),
-              restartRequired: Boolean(hostInfo.restartRequired),
+              updateAvailable: _Boolean(hostInfo.updateAvailable),
+              restartRequired: _Boolean(hostInfo.restartRequired),
               stagedVersion: hostInfo.stagedVersion || null,
             }
           : null,
       });
       const cbs = [];
       _SetForEach(subs, (cb) => {
-        _ArrayPush(cbs, cb);
+        pushSafeOwn(cbs, cb);
       });
       for (let i = 0; i < cbs.length; i += 1) {
         delivered += 1;
@@ -1583,9 +1690,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     getHostLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en'),
     setHostLocale: (locale, token, opts) => {
       assertHostToken(token);
-      return themeAndI18n && typeof themeAndI18n.setLocale === 'function'
-        ? themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined)
-        : 'en';
+      if (!themeAndI18n || typeof themeAndI18n.setLocale !== 'function') return 'en';
+      return themeAndI18n.setLocale(locale, opts && typeof opts === 'object' ? opts : undefined);
     },
     listHostActions,
     invokeHostAction,

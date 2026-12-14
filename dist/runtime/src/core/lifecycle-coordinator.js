@@ -2,9 +2,9 @@
 
 /**
  * Vendor- & runtime-neutral Addon Lifecycle Coordinator.
- * - Validates every v1/v2 manifest against precompiled standalone JSON schemas,
+ * - Validates every AddonManifest.v3 manifest against precompiled standalone JSON schema,
  *   injected FileSystemPort confinement, host compatibility, and Default-Deny trust policy.
- * - Normalizes every active manifest into the unified v2 representation.
+ * - Normalizes every active manifest into the unified v3 representation.
  * - Deterministic sorting by (loadOrder ASC, pluginId ASC).
  * - Filters out disabled plugins via injected `isEnabled(pluginId)` read-only gate.
  * - Isolates invalid manifests and slot/namespace/IPC conflicts without blocking healthy peers.
@@ -22,10 +22,10 @@ const { createSlotRegistry } = require('./slot-registry');
  * @property {string | null} [pluginsRootDir=null]
  * @property {boolean} [checkFilesExist=false]
  * @property {string | null} [hostProfileId=null]
+ * @property {string | null} [hostSurface=null]
  * @property {string[] | null} [compatibleHostProfiles=null]
  * @property {string[] | null} [supportedCapabilities=null]
  * @property {string} [hostVersion]
- * @property {boolean} [strictTrustPolicy=true]
  * @property {string[] | null} [forbiddenNetHosts=null]
  * @property {import('./fs-port').FileSystemPort | null} [fsPort=null]
  * @property {(pluginId: string) => boolean} [isEnabled]
@@ -52,10 +52,10 @@ function planAddonExecution(
     pluginsRootDir = null,
     checkFilesExist = false,
     hostProfileId = null,
+    hostSurface = null,
     compatibleHostProfiles = null,
     supportedCapabilities = null,
     hostVersion = undefined,
-    strictTrustPolicy = true,
     forbiddenNetHosts = null,
     fsPort = null,
     isEnabled = () => true,
@@ -71,10 +71,10 @@ function planAddonExecution(
       pluginsRootDir,
       checkFilesExist,
       hostProfileId,
+      hostSurface,
       compatibleHostProfiles,
       supportedCapabilities,
       hostVersion,
-      strictTrustPolicy,
       forbiddenNetHosts,
       fsPort,
     });
@@ -94,7 +94,7 @@ function planAddonExecution(
     if (a.loadOrder !== b.loadOrder) return a.loadOrder - b.loadOrder;
     if (a.pluginId < b.pluginId) return -1;
     if (a.pluginId > b.pluginId) return 1;
-    return a.source < b.source ? -1 : a.source > b.source ? 1 : 0;
+    return a.source < b.source ? -1 : Number(a.source > b.source);
   });
 
   const slotRegistry = createSlotRegistry();
@@ -116,8 +116,14 @@ function planAddonExecution(
     let enabled = false;
     try {
       enabled = Boolean(isEnabled(item.pluginId));
-    } catch (_err) {
-      enabled = false;
+    } catch (err) {
+      rejected.push({
+        source: item.source,
+        pluginId: item.pluginId,
+        reason: 'ERR_LIFECYCLE_ENABLE_CHECK_FAILED',
+        errors: [err && err.message ? err.message : String(err)],
+      });
+      continue;
     }
     if (!enabled) {
       disabled.push({

@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Extenra v3.8.4 Wave 16 Regression Suite.
- * Covers all 10 Wave 16 findings across:
+ * Extenra v3.8.4 Hardening Regression Suite.
+ * Covers all 10 Hardening findings across:
  * - Main-process FS safety (`fs-safety.js`) & all 8 consumer modules
  * - Renderer World 998 `browser-io.js` primordial hardening + `objUrl` leak guard
  * - Manifest normalization parity & `update.channel` expansion check
@@ -231,8 +231,8 @@ test('TC-V384-MANIFEST-01: manifest-normalizer preserves isolation.storageNamesp
   assert.ok(expRes.details.includes('update.channel:prerelease'));
 });
 
-test('TC-V384-SDK-01: AST and token fallback both catch all Wave 16 obfuscated sinks without false positives', () => {
-  const wave16Bad = [
+test('TC-V384-SDK-01: unified Acorn AST catches all Hardening obfuscated sinks without false positives', () => {
+  const forbiddenPatternInputs = [
     'setTimeout.bind(null)("alert(1)", 0);',
     'document.createElement.bind(document)("script");',
     'el.setAttribute.bind(el)("onclick", "1");',
@@ -254,14 +254,12 @@ test('TC-V384-SDK-01: AST and token fallback both catch all Wave 16 obfuscated s
     'const { a: { b: { c: { d: { e: { f: { g: { h: { i: { eval: e } } } } } } } } } } = globalThis;',
   ];
 
-  for (const code of wave16Bad) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+  for (const code of forbiddenPatternInputs) {
+    const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `AST must reject: ${code}`);
-    assert.equal(fbRes.ok, false, `Fallback must reject: ${code}`);
   }
 
-  const wave16Safe = [
+  const allowedPatternInputs = [
     'setTimeout.bind(null)(() => console.log("ok"), 0);',
     'document.createElement.bind(document)("div");',
     'el.setAttribute.bind(el)("data-id", "123");',
@@ -270,11 +268,9 @@ test('TC-V384-SDK-01: AST and token fallback both catch all Wave 16 obfuscated s
     'const { a: { b: { c: { d: { e: { f: { g: { h: { i: { label: l } } } } } } } } } } = config;',
   ];
 
-  for (const code of wave16Safe) {
-    const astRes = scanUnsafeSinksAst(code, { forceFallback: false });
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
+  for (const code of allowedPatternInputs) {
+    const astRes = scanUnsafeSinksAst(code);
     assert.deepEqual(astRes, { ok: true, violations: [] }, `AST false positive: ${code}`);
-    assert.deepEqual(fbRes, { ok: true, violations: [] }, `Fallback false positive: ${code}`);
   }
 });
 

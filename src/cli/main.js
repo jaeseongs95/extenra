@@ -1,5 +1,14 @@
 'use strict';
 
+const { CORE_ERROR_CODES, UPDATE_TARGETS, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  statNlinkExceedsOne,
+  readFileBoundedNoFollowSync,
+} = require('../runtime/main/fs-safety');
+
 /**
  * Zero-Daemon Host-Agnostic CLI Factory (SOLID: SRP / OCP / LSP / ISP / DIP — v2.0.0).
  *
@@ -51,9 +60,19 @@ function createCliApp({
   const baseProfile = lifecycle.validateProfile(defaultProfile);
 
   function loadHostProfileFromFile(profilePath) {
+    if (!profilePath || typeof profilePath !== 'string' || isUnsafePlatformPath(profilePath)) {
+      throw new Error('ERR_PROFILE_UNSAFE_PATH');
+    }
     const abs = path.resolve(profilePath);
-    if (!fs.existsSync(abs)) {
+    if (hasUnsafeAncestorDirectory(abs)) {
+      throw new Error(`ERR_PROFILE_SYMLINK_FORBIDDEN:${abs}`);
+    }
+    const st = lstatSafeNoFollow(abs, fs, { bigint: true });
+    if (!st) {
       throw new Error(`ERR_PROFILE_NOT_FOUND:${abs}`);
+    }
+    if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+      throw new Error(`ERR_PROFILE_SYMLINK_FORBIDDEN:${abs}`);
     }
     const mod = require(abs);
     const candidate = (mod && (mod.HOST_PROFILE || mod.default)) || mod;
@@ -133,11 +152,34 @@ function createCliApp({
   }
 
   function readManifestFile(manifestFilePath) {
-    if (!manifestFilePath || String(manifestFilePath).startsWith('-') || !fs.existsSync(manifestFilePath)) {
+    if (!manifestFilePath || typeof manifestFilePath !== 'string' || manifestFilePath.startsWith('-')) {
       return { ok: false, reason: 'ERR_MANIFEST_FILE_NOT_FOUND' };
     }
+    if (isUnsafePlatformPath(manifestFilePath)) {
+      return { ok: false, reason: 'ERR_MANIFEST_UNSAFE_PATH' };
+    }
+    const abs = path.resolve(manifestFilePath);
+    if (hasUnsafeAncestorDirectory(abs)) {
+      return { ok: false, reason: 'ERR_MANIFEST_SYMLINK_FORBIDDEN' };
+    }
+    const readRes = readFileBoundedNoFollowSync(abs, { maxBytes: 1024 * 1024, encoding: 'utf8' });
+    if (!readRes.ok) {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+        return { ok: false, reason: 'ERR_MANIFEST_FILE_NOT_FOUND' };
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
+        return { ok: false, reason: 'ERR_MANIFEST_HARDLINK_FORBIDDEN' };
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK || readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
+        return { ok: false, reason: 'ERR_MANIFEST_SYMLINK_FORBIDDEN' };
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
+        return { ok: false, reason: 'ERR_MANIFEST_FILE_TOO_LARGE' };
+      }
+      return { ok: false, reason: 'ERR_MANIFEST_READ_FAILED' };
+    }
     try {
-      return { ok: true, manifest: JSON.parse(fs.readFileSync(manifestFilePath, 'utf8')) };
+      return { ok: true, manifest: JSON.parse(readRes.text) };
     } catch (_err) {
       return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
     }
@@ -157,7 +199,7 @@ function createCliApp({
 
   function unregisterAddonManifestFromCtx(ctx, pluginId) {
     if (!pluginId || String(pluginId).startsWith('-')) {
-      return { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
+      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
     return store.unregisterManifest(ctx, pluginId, { hostVersion });
   }
@@ -225,6 +267,200 @@ function createCliApp({
     ].join('\n');
   }
 
+  function emitCliJson(out, checkOk = true) {
+    process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+    if (checkOk && (!out || !out.ok)) process.exitCode = 1;
+    return out;
+  }
+
+  function readCliFlagVal(args, flag) {
+    const idx = args.indexOf(flag);
+    return idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('-') ? args[idx + 1] : null;
+  }
+
+  function resolveUpdateTarget(args) {
+    if (args.includes('--host')) return UPDATE_TARGETS.HOST;
+    if (args.includes('--plugins')) return UPDATE_TARGETS.PLUGINS;
+    return UPDATE_TARGETS.ALL;
+  }
+
+  async function executeUpdatePluginOrBind(ctx, sub, args, refVal, allowDowngrade) {
+    if (sub === 'plugin') {
+      const pluginId = args[2];
+      if (!pluginId || pluginId.startsWith('-')) return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
+      if (typeof store.updatePlugin !== 'function') return { ok: false, reason: 'ERR_PLUGIN_UPDATE_UNSUPPORTED' };
+      return store.updatePlugin(ctx, pluginId, { ref: refVal, allowDowngrade, hostVersion });
+    }
+    const pluginId = args[2];
+    const repoUrl = args[3];
+    if (!pluginId || !repoUrl || pluginId.startsWith('-') || repoUrl.startsWith('-')) return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
+    if (typeof store.bindPluginSource !== 'function') return { ok: false, reason: 'ERR_UPDATE_BIND_UNSUPPORTED' };
+    return store.bindPluginSource(ctx, pluginId, repoUrl, { hostVersion });
+  }
+
+  async function executeUpdateSubcommand(ctx, args) {
+    const sub = args[1];
+    const refVal = readCliFlagVal(args, '--ref');
+    const allowDowngrade = args.includes('--allow-downgrade');
+    if (sub === 'check') {
+      if (typeof store.checkUpdates !== 'function') return { ok: false, reason: 'ERR_UPDATE_CHECK_UNSUPPORTED' };
+      return store.checkUpdates(ctx, { hostVersion, target: resolveUpdateTarget(args), pluginId: readCliFlagVal(args, '--plugin') });
+    }
+    if (sub === 'host') {
+      if (typeof lifecycle.updateHost !== 'function') return { ok: false, reason: 'ERR_HOST_UPDATE_UNSUPPORTED' };
+      return lifecycle.updateHost(ctx, { ref: refVal, allowDowngrade, hostVersion });
+    }
+    if (sub === 'plugin' || sub === 'bind') {
+      return executeUpdatePluginOrBind(ctx, sub, args, refVal, allowDowngrade);
+    }
+    throw new Error(`Unsupported update subcommand: ${String(sub || '')}`);
+  }
+
+  function readBoundedPubkeyPem(pubkeyPath) {
+    if (isUnsafePlatformPath(pubkeyPath)) {
+      throw new Error('ERR_PUBKEY_UNSAFE_PATH');
+    }
+    const abs = path.resolve(pubkeyPath);
+    if (hasUnsafeAncestorDirectory(abs)) {
+      throw new Error('ERR_PUBKEY_SYMLINK_FORBIDDEN');
+    }
+    const readRes = readFileBoundedNoFollowSync(abs, { maxBytes: 64 * 1024, encoding: 'utf8' });
+    if (!readRes.ok) {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
+        throw new Error('ERR_PUBKEY_HARDLINK_FORBIDDEN');
+      }
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK || readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
+        throw new Error('ERR_PUBKEY_SYMLINK_FORBIDDEN');
+      }
+      throw new Error(`ERR_PUBKEY_READ_FAILED:${readRes.kind || 'UNKNOWN'}`);
+    }
+    return readRes.text;
+  }
+
+  function buildAddRepoTrustPayload(args, repo) {
+    const pubkeyPath = readCliFlagVal(args, '--pubkey');
+    const publicKeyPem = pubkeyPath ? readBoundedPubkeyPem(pubkeyPath) : null;
+    const idsRaw = readCliFlagVal(args, '--plugin-ids');
+    const allowedPluginIds = idsRaw ? idsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    return {
+      addRepo: {
+        repo,
+        ...(publicKeyPem ? { publicKeyPem } : {}),
+        requireSignature: args.includes('--require-sig'),
+        allowedPluginIds,
+      },
+    };
+  }
+
+  function executeTrustSourceRepoAction(ctx, sub, args) {
+    const repo = args[2];
+    if (!repo || repo.startsWith('-')) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
+    const payload = sub === 'add-repo' ? buildAddRepoTrustPayload(args, repo) : { removeRepo: repo };
+    return store.manageTrustedSources(ctx, payload, { hostVersion });
+  }
+
+  function executeTrustSourceSubcommand(ctx, args) {
+    if (typeof store.manageTrustedSources !== 'function') {
+      return { ok: false, reason: 'ERR_TRUSTED_SOURCES_UNSUPPORTED' };
+    }
+    const sub = args[1];
+    if (sub === 'list') return store.manageTrustedSources(ctx, null, { hostVersion });
+    if (sub === 'add-owner' || sub === 'remove-owner') {
+      const owner = args[2];
+      if (!owner || owner.startsWith('-')) return { ok: false, reason: 'ERR_INVALID_GITHUB_OWNER' };
+      const patch = sub === 'add-owner' ? { addOwner: owner } : { removeOwner: owner };
+      return store.manageTrustedSources(ctx, patch, { hostVersion });
+    }
+    if (sub === 'add-repo' || sub === 'remove-repo') {
+      return executeTrustSourceRepoAction(ctx, sub, args);
+    }
+    throw new Error(`Unsupported trust-source subcommand: ${String(sub || '')}`);
+  }
+
+  function executeTrustSubcommand(ctx, args) {
+    if (!trust) return { ok: false, reason: 'ERR_TRUST_POLICY_PORT_NOT_CONFIGURED' };
+    const sub = args[1];
+    if (sub === 'approve') return trust.approvePlugin(ctx, args[2]);
+    if (sub === 'revoke') return trust.revokePlugin(ctx, args[2]);
+    if (sub === 'list') return trust.listApproved(ctx);
+    throw new Error(`Unsupported trust subcommand: ${String(sub || '')}`);
+  }
+
+  async function executeInstallGitHubFlag(ctx, args, ghIdx) {
+    const repoUrl = args[ghIdx + 1];
+    if (!repoUrl || repoUrl.startsWith('-')) return { ok: false, reason: 'ERR_MISSING_GITHUB_URL' };
+    if (typeof store.installFromGitHub !== 'function') return { ok: false, reason: 'ERR_GITHUB_INSTALL_UNSUPPORTED' };
+    return store.installFromGitHub(ctx, repoUrl, { ref: readCliFlagVal(args, '--ref'), hostVersion });
+  }
+
+  async function executeReconcileFlag(ctx, args) {
+    if (typeof lifecycle.reconcileHost !== 'function') return { ok: false, reason: 'ERR_RECONCILE_UNSUPPORTED' };
+    const parentPidRaw = readCliFlagVal(args, '--parent-pid');
+    const waitTimeoutRaw = readCliFlagVal(args, '--wait-timeout');
+    return lifecycle.reconcileHost(ctx, {
+      hostVersion,
+      handoff: args.includes('--handoff'),
+      relaunch: args.includes('--relaunch'),
+      forceMacAutoRepatch: args.includes('--force-macos'),
+      parentPid: parentPidRaw ? Number.parseInt(parentPidRaw, 10) : null,
+      prevBundleSha: readCliFlagVal(args, '--prev-bundle-sha'),
+      ackFilePath: readCliFlagVal(args, '--ack-file'),
+      waitTimeoutMs: waitTimeoutRaw ? Number.parseInt(waitTimeoutRaw, 10) : undefined,
+    });
+  }
+
+  function dispatchManifestFlags(ctx, args) {
+    const valIdx = args.indexOf('--validate');
+    if (valIdx !== -1) return { handled: true, out: validateAddonManifestFileFromCtx(ctx, args[valIdx + 1]) };
+    const regIdx = args.indexOf('--register');
+    if (regIdx !== -1) return { handled: true, out: registerAddonManifestFileFromCtx(ctx, args[regIdx + 1]) };
+    const unregIdx = args.indexOf('--unregister');
+    if (unregIdx !== -1) return { handled: true, out: unregisterAddonManifestFromCtx(ctx, args[unregIdx + 1]) };
+    return { handled: false, out: null };
+  }
+
+  async function dispatchLifecycleFlags(ctx, args) {
+    if (args.includes('--upgrade')) {
+      if (typeof lifecycle.upgradeHost !== 'function') return { handled: true, out: { ok: false, reason: 'ERR_UPGRADE_UNSUPPORTED' } };
+      return { handled: true, out: lifecycle.upgradeHost(ctx, { refreshOrig: args.includes('--refresh-orig'), hostVersion }) };
+    }
+    if (args.includes('--install')) {
+      return { handled: true, out: lifecycle.installHost(ctx, { refreshOrig: args.includes('--refresh-orig'), hostVersion }) };
+    }
+    if (args.includes('--reconcile')) {
+      return { handled: true, out: await executeReconcileFlag(ctx, args) };
+    }
+    if (args.includes('--launch')) {
+      if (typeof lifecycle.launchHost !== 'function') return { handled: true, out: { ok: false, reason: 'ERR_LAUNCH_UNSUPPORTED' } };
+      return { handled: true, out: await lifecycle.launchHost(ctx, { hostVersion, forceMacAutoRepatch: args.includes('--force-macos') }) };
+    }
+    if (args.includes('--rollback')) {
+      return { handled: true, out: lifecycle.rollbackHost(ctx, { force: args.includes('--force') }) };
+    }
+    return { handled: false, out: null };
+  }
+
+  async function dispatchNamedSubcommands(ctx, args) {
+    if (args[0] === 'update') return { handled: true, out: await executeUpdateSubcommand(ctx, args) };
+    if (args[0] === 'trust-source') return { handled: true, out: executeTrustSourceSubcommand(ctx, args) };
+    if (args[0] === 'trust') return { handled: true, out: executeTrustSubcommand(ctx, args) };
+    return { handled: false, out: null };
+  }
+
+  function extractProfileFromArgs(args, fallbackProfile) {
+    let effectiveProfile = fallbackProfile || baseProfile;
+    const profIdx = args.indexOf('--profile');
+    if (profIdx !== -1) {
+      const profileFile = args[profIdx + 1];
+      if (!profileFile || profileFile.startsWith('-')) {
+        throw new Error('ERR_MISSING_PROFILE_PATH');
+      }
+      effectiveProfile = loadHostProfileFromFile(profileFile);
+      args.splice(profIdx, 2);
+    }
+    return effectiveProfile;
+  }
+
   async function runCli(argv = process.argv.slice(2), overrides = null, profile = baseProfile) {
     const args = Array.isArray(argv) ? argv.slice() : [];
     if (args.includes('--help') || args.includes('-h')) {
@@ -237,294 +473,28 @@ function createCliApp({
       return { ok: true, version: hostVersion };
     }
 
-    let effectiveProfile = profile || baseProfile;
-    const profIdx = args.indexOf('--profile');
-    if (profIdx !== -1) {
-      const profileFile = args[profIdx + 1];
-      if (!profileFile || profileFile.startsWith('-')) {
-        throw new Error('ERR_MISSING_PROFILE_PATH');
-      }
-      effectiveProfile = loadHostProfileFromFile(profileFile);
-      args.splice(profIdx, 2);
-    }
-
-    // R7-F1: Resolve opaque host context strictly ONCE per CLI invocation
+    const effectiveProfile = extractProfileFromArgs(args, profile);
+    // Resolve opaque host context strictly ONCE per CLI invocation
     const ctx = resolveContext(overrides, effectiveProfile);
 
-    function readFlagVal(flag) {
-      const idx = args.indexOf(flag);
-      return idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('-') ? args[idx + 1] : null;
-    }
-
-    async function handleUpdateSubcommand() {
-      const sub = args[1];
-      const refVal = readFlagVal('--ref');
-      const allowDowngrade = args.includes('--allow-downgrade');
-      let out;
-      if (sub === 'check') {
-        if (typeof store.checkUpdates !== 'function') {
-          out = { ok: false, reason: 'ERR_UPDATE_CHECK_UNSUPPORTED' };
-        } else {
-          const target = args.includes('--host') ? 'host' : args.includes('--plugins') ? 'plugins' : 'all';
-          out = await store.checkUpdates(ctx, { hostVersion, target, pluginId: readFlagVal('--plugin') });
-        }
-      } else if (sub === 'host') {
-        if (typeof lifecycle.updateHost !== 'function') {
-          out = { ok: false, reason: 'ERR_HOST_UPDATE_UNSUPPORTED' };
-        } else {
-          out = await lifecycle.updateHost(ctx, { ref: refVal, allowDowngrade, hostVersion });
-        }
-      } else if (sub === 'plugin') {
-        const pluginId = args[2];
-        if (!pluginId || pluginId.startsWith('-')) {
-          out = { ok: false, reason: 'ERR_INVALID_PLUGIN_ID' };
-        } else if (typeof store.updatePlugin !== 'function') {
-          out = { ok: false, reason: 'ERR_PLUGIN_UPDATE_UNSUPPORTED' };
-        } else {
-          out = await store.updatePlugin(ctx, pluginId, { ref: refVal, allowDowngrade, hostVersion });
-        }
-      } else if (sub === 'bind') {
-        const pluginId = args[2];
-        const repoUrl = args[3];
-        if (!pluginId || !repoUrl || pluginId.startsWith('-') || repoUrl.startsWith('-')) {
-          out = { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
-        } else if (typeof store.bindPluginSource !== 'function') {
-          out = { ok: false, reason: 'ERR_UPDATE_BIND_UNSUPPORTED' };
-        } else {
-          out = store.bindPluginSource(ctx, pluginId, repoUrl, { hostVersion });
-        }
-      } else {
-        throw new Error(`Unsupported update subcommand: ${String(sub || '')}`);
-      }
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    function handleTrustSourceSubcommand() {
-      if (typeof store.manageTrustedSources !== 'function') {
-        const out = { ok: false, reason: 'ERR_TRUSTED_SOURCES_UNSUPPORTED' };
-        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-        process.exitCode = 1;
-        return out;
-      }
-      const sub = args[1];
-      let out;
-      if (sub === 'list') {
-        out = store.manageTrustedSources(ctx, null, { hostVersion });
-      } else if (sub === 'add-owner' || sub === 'remove-owner') {
-        const owner = args[2];
-        if (!owner || owner.startsWith('-')) {
-          out = { ok: false, reason: 'ERR_INVALID_GITHUB_OWNER' };
-        } else {
-          out = store.manageTrustedSources(
-            ctx,
-            sub === 'add-owner' ? { addOwner: owner } : { removeOwner: owner },
-            { hostVersion }
-          );
-        }
-      } else if (sub === 'add-repo') {
-        const repo = args[2];
-        if (!repo || repo.startsWith('-')) {
-          out = { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
-        } else {
-          const pubkeyPath = readFlagVal('--pubkey');
-          const publicKeyPem = pubkeyPath ? fs.readFileSync(path.resolve(pubkeyPath), 'utf8') : null;
-          const idsRaw = readFlagVal('--plugin-ids');
-          const allowedPluginIds = idsRaw ? idsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
-          out = store.manageTrustedSources(
-            ctx,
-            {
-              addRepo: {
-                repo,
-                ...(publicKeyPem ? { publicKeyPem } : {}),
-                requireSignature: args.includes('--require-sig'),
-                allowedPluginIds,
-              },
-            },
-            { hostVersion }
-          );
-        }
-      } else if (sub === 'remove-repo') {
-        const repo = args[2];
-        out =
-          !repo || repo.startsWith('-')
-            ? { ok: false, reason: 'ERR_INVALID_GITHUB_URL' }
-            : store.manageTrustedSources(ctx, { removeRepo: repo }, { hostVersion });
-      } else {
-        throw new Error(`Unsupported trust-source subcommand: ${String(sub || '')}`);
-      }
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    if (args[0] === 'update') {
-      return handleUpdateSubcommand();
-    }
-
-    if (args[0] === 'trust-source') {
-      return handleTrustSourceSubcommand();
-    }
-
-    if (args[0] === 'trust') {
-      if (!trust) {
-        const out = { ok: false, reason: 'ERR_TRUST_POLICY_PORT_NOT_CONFIGURED' };
-        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-        process.exitCode = 1;
-        return out;
-      }
-      const sub = args[1];
-      let out;
-      if (sub === 'approve') {
-        out = trust.approvePlugin(ctx, args[2]);
-      } else if (sub === 'revoke') {
-        out = trust.revokePlugin(ctx, args[2]);
-      } else if (sub === 'list') {
-        out = trust.listApproved(ctx);
-      } else {
-        throw new Error(`Unsupported trust subcommand: ${String(sub || '')}`);
-      }
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
+    const sub = await dispatchNamedSubcommands(ctx, args);
+    if (sub.handled) return emitCliJson(sub.out);
 
     if (args.includes('--status') || args.length === 0) {
-      const out = buildStatusReportFromCtx(ctx, effectiveProfile);
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      return out;
+      return emitCliJson(buildStatusReportFromCtx(ctx, effectiveProfile), false);
     }
-
     if (args.includes('--doctor')) {
-      const out = buildDoctorReportFromCtx(ctx, effectiveProfile);
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      return out;
+      return emitCliJson(buildDoctorReportFromCtx(ctx, effectiveProfile), false);
     }
 
-    const valIdx = args.indexOf('--validate');
-    if (valIdx !== -1) {
-      const out = validateAddonManifestFileFromCtx(ctx, args[valIdx + 1]);
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    const regIdx = args.indexOf('--register');
-    if (regIdx !== -1) {
-      const out = registerAddonManifestFileFromCtx(ctx, args[regIdx + 1]);
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    const unregIdx = args.indexOf('--unregister');
-    if (unregIdx !== -1) {
-      const out = unregisterAddonManifestFromCtx(ctx, args[unregIdx + 1]);
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out.ok) process.exitCode = 1;
-      return out;
-    }
+    const manifestRes = dispatchManifestFlags(ctx, args);
+    if (manifestRes.handled) return emitCliJson(manifestRes.out);
 
     const ghIdx = args.indexOf('--install-github');
-    if (ghIdx !== -1) {
-      const repoUrl = args[ghIdx + 1];
-      if (!repoUrl || repoUrl.startsWith('-')) {
-        const out = { ok: false, reason: 'ERR_MISSING_GITHUB_URL' };
-        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-        process.exitCode = 1;
-        return out;
-      }
-      if (typeof store.installFromGitHub !== 'function') {
-        const out = { ok: false, reason: 'ERR_GITHUB_INSTALL_UNSUPPORTED' };
-        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-        process.exitCode = 1;
-        return out;
-      }
-      const refIdx = args.indexOf('--ref');
-      const refVal = refIdx !== -1 && args[refIdx + 1] && !args[refIdx + 1].startsWith('-') ? args[refIdx + 1] : null;
-      const out = await store.installFromGitHub(ctx, repoUrl, { ref: refVal, hostVersion });
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
+    if (ghIdx !== -1) return emitCliJson(await executeInstallGitHubFlag(ctx, args, ghIdx));
 
-    if (args.includes('--upgrade')) {
-      if (typeof lifecycle.upgradeHost !== 'function') {
-        const out = { ok: false, reason: 'ERR_UPGRADE_UNSUPPORTED' };
-        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-        process.exitCode = 1;
-        return out;
-      }
-      const out = lifecycle.upgradeHost(ctx, {
-        refreshOrig: args.includes('--refresh-orig'),
-        hostVersion,
-      });
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    if (args.includes('--install')) {
-      const out = lifecycle.installHost(ctx, {
-        refreshOrig: args.includes('--refresh-orig'),
-        hostVersion,
-      });
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    if (args.includes('--reconcile')) {
-      if (typeof lifecycle.reconcileHost !== 'function') {
-        const out = { ok: false, reason: 'ERR_RECONCILE_UNSUPPORTED' };
-        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-        process.exitCode = 1;
-        return out;
-      }
-      const readFlagVal = (flag) => {
-        const idx = args.indexOf(flag);
-        return idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('--') ? args[idx + 1] : null;
-      };
-      const parentPidRaw = readFlagVal('--parent-pid');
-      const waitTimeoutRaw = readFlagVal('--wait-timeout');
-      const out = await lifecycle.reconcileHost(ctx, {
-        hostVersion,
-        handoff: args.includes('--handoff'),
-        relaunch: args.includes('--relaunch'),
-        forceMacAutoRepatch: args.includes('--force-macos'),
-        parentPid: parentPidRaw ? Number.parseInt(parentPidRaw, 10) : null,
-        prevBundleSha: readFlagVal('--prev-bundle-sha'),
-        ackFilePath: readFlagVal('--ack-file'),
-        waitTimeoutMs: waitTimeoutRaw ? Number.parseInt(waitTimeoutRaw, 10) : undefined,
-      });
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    if (args.includes('--launch')) {
-      if (typeof lifecycle.launchHost !== 'function') {
-        const out = { ok: false, reason: 'ERR_LAUNCH_UNSUPPORTED' };
-        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-        process.exitCode = 1;
-        return out;
-      }
-      const out = await lifecycle.launchHost(ctx, {
-        hostVersion,
-        forceMacAutoRepatch: args.includes('--force-macos'),
-      });
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
-
-    if (args.includes('--rollback')) {
-      const out = lifecycle.rollbackHost(ctx, { force: args.includes('--force') });
-      process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-      if (!out || !out.ok) process.exitCode = 1;
-      return out;
-    }
+    const lifeRes = await dispatchLifecycleFlags(ctx, args);
+    if (lifeRes.handled) return emitCliJson(lifeRes.out);
 
     throw new Error(`Unsupported CLI arguments: ${args.join(' ')}`);
   }

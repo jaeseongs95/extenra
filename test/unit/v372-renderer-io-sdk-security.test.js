@@ -7,7 +7,7 @@
  * - browser-io.js: user activation guard, safe export filename/MIME allowlists, importText boundaries
  * - context-v3.js: ctx.updates (Desktop user-gesture enforcement, bridge & remote fallback, status listener),
  *   overlays/modals/escape stack, env/layout/remote-bridge, lifecycle timers/disposal, net/secrets/dom/config/settings
- * - packages/sdk/bin/ag-addon.js: Acorn AST + fallback lexer destructuring & parenthesized/template timer sinks,
+ * - packages/sdk/bin/ag-addon.js: Unified Acorn AST destructuring & parenthesized/template timer sinks,
  *   zero false positives on benign code, path containment boundaries, runSdkCli `--` & option-injection defense
  * - CI/Workflow hardening invariants: actions/checkout persist-credentials: false, minimal permissions, ADDON_DIR validation
  */
@@ -1135,11 +1135,11 @@ test('TC-V372-CTX-03: context-v3 covers env/layout/remote-bridge, events, servic
 });
 
 // ============================================================================
-// 3. packages/sdk/bin/ag-addon.js: AST & Fallback Scanners + CLI Option Guard
+// 3. packages/sdk/bin/ag-addon.js: Unified Acorn AST Scanner + CLI Option Guard
 // ============================================================================
 
-test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, parenthesized/template timer strings, and produce zero false positives on benign code', () => {
-  // 1. Destructured & timer bypass payloads caught by BOTH Acorn AST AND fallback lexer
+test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, parenthesized/template timer strings, and produce zero false positives on benign code', () => {
+  // 1. Destructured & timer bypass payloads caught by unified Acorn AST scanner
   const bothScannersReject = [
     'const { eval: e } = globalThis; e("1+1");',
     'const { Function: F } = window; new F("return 1")();',
@@ -1163,10 +1163,6 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
     const astRes = scanUnsafeSinksAst(code);
     assert.equal(astRes.ok, false, `Acorn AST MUST reject: ${code}`);
     assert.ok(astRes.violations.length > 0);
-
-    const fbRes = scanUnsafeSinksAst(code, { forceFallback: true });
-    assert.equal(fbRes.ok, false, `Fallback lexer MUST reject: ${code}`);
-    assert.ok(fbRes.violations.length > 0);
   }
 
   // 2. AST ObjectPattern catches nested destructuring and computed/string destructuring keys
@@ -1183,14 +1179,13 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
     assert.ok(astRes.violations.some((v) => /destructuring|dynamic code|HTML sink/i.test(v)));
   }
 
-  // 3. Fallback lexer edge cases: regex after keyword, division, escaped template, dynamic bracket, syntax errors
-  const fallbackSafeEdge = [
+  // 3. Acorn AST scanner syntax edge cases: regex after keyword, division, escaped template, dynamic bracket, syntax errors
+  const astSafeEdgeCases = [
     'function f(a, b) { const r = a / b; const m = `ok\\n\\x41`; const v = obj[dynKey]; return /abc/g.test(m) ? r : v; }',
     'export const value = 42;',
   ];
-  for (const code of fallbackSafeEdge) {
+  for (const code of astSafeEdgeCases) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `AST must accept safe code: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback must accept safe code: ${code}`);
   }
 
   const syntaxErrorCases = [
@@ -1202,10 +1197,9 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
   ];
   for (const bad of syntaxErrorCases) {
     assert.equal(scanUnsafeSinksAst(bad).ok, false, `AST must reject syntax error: ${bad}`);
-    assert.equal(scanUnsafeSinksAst(bad, { forceFallback: true }).ok, false, `Fallback must reject syntax error: ${bad}`);
   }
 
-  // 4. Benign code MUST produce ZERO false positives in BOTH scanners
+  // 4. Benign code MUST produce ZERO false positives in the Acorn AST scanner
   const benignCases = [
     'setTimeout(() => { console.log("ok"); }, 0);',
     'setInterval(onTick, 1000);',
@@ -1215,11 +1209,6 @@ test('TC-V372-SDK-01: AST and fallback scanners detect destructured sinks, paren
   ];
   for (const code of benignCases) {
     assert.deepEqual(scanUnsafeSinksAst(code), { ok: true, violations: [] }, `AST false positive on: ${code}`);
-    assert.deepEqual(
-      scanUnsafeSinksAst(code, { forceFallback: true }),
-      { ok: true, violations: [] },
-      `Fallback false positive on: ${code}`
-    );
   }
 });
 
@@ -1404,8 +1393,8 @@ test('TC-V372-CI-01: ci.yml, sonarqube.yml, and addon-release.yml enforce persis
   );
   assert.match(templateContent, /ADDON_DIR:\s*\$\{\{\s*inputs\.addon-dir\s*\}\}/);
   assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*-\*\|\*\.\.\*[\s\S]*exit\s+1/);
-  assert.match(templateContent, /@extenra\/sdk@[0-9]+\.[0-9]+\.[0-9]+\s+check\s+--\s+"\$ADDON_DIR"/);
-  assert.match(templateContent, /@extenra\/sdk@[0-9]+\.[0-9]+\.[0-9]+\s+pack\s+--\s+"\$ADDON_DIR"/);
+  assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+check\s+--\s+"\$ADDON_DIR"/);
+  assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+pack\s+--\s+"\$ADDON_DIR"/);
   // Ensure run: block does not directly interpolate ${{ inputs.addon-dir }}
   const runMatch = templateContent.match(/run:\s*\|([\s\S]*?)(?:\r?\n\s*-\s+name:|\r?\n\s*-\s+uses:|$)/);
   assert.ok(runMatch, 'addon-release.yml must have a run: | block');

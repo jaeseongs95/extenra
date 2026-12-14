@@ -36,6 +36,7 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
   const root = makeTmpDir('extenra-v397-alloc-');
   const origLstat = fs.lstatSync;
   const origReadFile = fs.readFileSync;
+  const origOpen = fs.openSync;
   let nextPort = 49200;
   const probePortFn = async (port) => ({ ok: true, port: port || (nextPort += 1) });
   let allocator = null;
@@ -76,17 +77,20 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     assert.equal(fs.existsSync(allocPath), true);
     const savedAllocRaw = origReadFile.call(fs, allocPath, 'utf8');
 
-    // (1b) Pre-snapshot readFileSync EBUSY on existing port-allocations.json during p2 allocation
-    //      must fail closed BEFORE writing and MUST NOT delete existing port-allocations.json (I-0114)
-    fs.readFileSync = (p, ...rest) => {
+    // (1b) Pre-snapshot read EBUSY on existing port-allocations.json during p2 allocation
+    //      must fail closed BEFORE writing and MUST NOT delete existing port-allocations.json
+    const failAllocEbusy = (origFn) => (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === allocPath.toLowerCase()) {
         const err = new Error('EBUSY simulated on pre-snapshot read');
         err.code = 'EBUSY';
         throw err;
       }
-      return origReadFile.call(fs, p, ...rest);
+      return origFn.call(fs, p, ...rest);
     };
+    fs.openSync = failAllocEbusy(origOpen);
+    fs.readFileSync = failAllocEbusy(origReadFile);
     const r2Busy = await allocator.allocateForPlugin(binding2, 'api');
+    fs.openSync = origOpen;
     fs.readFileSync = origReadFile;
     assert.equal(r2Busy.ok, false, 'allocateForPlugin must fail closed on pre-snapshot read EBUSY');
     assert.equal(r2Busy.reason, 'ERR_PORT_ALLOC_READ_FAILED:EBUSY');
@@ -113,7 +117,7 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     assert.equal(fs.existsSync(p2LeasePath), false);
 
     // (2) removeStaleLeaseFiles: lstatSync EACCES on port-leases dir during stale-file sweep
-    //     must fail closed, restore port-allocations.json, keep p1 lease file & in-memory lease intact (I-0060/I-0113)
+    //     must fail closed, restore port-allocations.json, keep p1 lease file & in-memory lease intact (REG/REG)
     let portLeasesStatCalls = 0;
     fs.lstatSync = (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === portLeasesDir.toLowerCase()) {
@@ -208,6 +212,7 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     assert.equal(fs.lstatSync(allocPath).isDirectory(), true);
   } finally {
     fs.lstatSync = origLstat;
+    fs.openSync = origOpen;
     fs.readFileSync = origReadFile;
     if (allocator) await allocator.dispose();
     rmSafe(root);
@@ -548,7 +553,7 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
     'const s = "alert(1)"; const fn = () => setTimeout(s, 10);',
     'function run(R = Reflect) { const { apply } = R; apply(fn, null, []); }',
     'let k = "inner"; el[k += "HTML"] = x;',
-    // Loop-carried reassignment, destructuring, for-of, for-in (I-0073)
+    // Loop-carried reassignment, destructuring, for-of, for-in (REG)
     'let k = "safe"; for (const x of [1, 2]) { el[k] = y; k = "innerHTML"; }',
     'let k = "safe"; while (cond) { el[k] = y; k = "innerHTML"; }',
     'let k = "safe"; for (let i = 0; i < 2; i++) { el[k] = y; k = "innerHTML"; }',
@@ -562,7 +567,7 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
     'let k; for (k in { innerHTML: 1 }) { el[k] = x; }',
     'for (const k in { innerHTML: 1 }) { el[k] = x; }',
     'for (const [k] of [["innerHTML"]]) { el[k] = x; }',
-    // String.fromCodePoint/fromCharCode/raw & Reflect aliases (I-0086)
+    // String.fromCodePoint/fromCharCode/raw & Reflect aliases (REG)
     'const f = String.fromCodePoint; el[f(105, 110, 110, 101, 114, 72, 84, 77, 76)] = x;',
     'const { fromCodePoint: f } = String; el[f(105, 110, 110, 101, 114, 72, 84, 77, 76)] = x;',
     'const { String: { fromCodePoint: f } } = globalThis; el[f(105, 110, 110, 101, 114, 72, 84, 77, 76)] = x;',
@@ -578,14 +583,14 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
     'const s = Reflect.set; s.call(null, el, "innerHTML", x);',
     'const s = Reflect.set; s.apply(null, [el, "innerHTML", x]);',
     'Reflect.set.call(null, el, "innerHTML", x);',
-    // Block-scope let/const/class/for shadowing isolation (I-0115)
+    // Block-scope let/const/class/for shadowing isolation (REG)
     'let k = "innerHTML"; { let k = "textContent"; } el[k] = x;',
     'const k = "eval"; { const k = "x"; } globalThis[k]("1");',
     'let k = "innerHTML"; for (const k of []) {} el[k] = x;',
     'let k = "innerHTML"; for (let k = "safe"; false;) {} el[k] = x;',
     'let k = "innerHTML"; { class k {} } el[k] = x;',
     'let k = "innerHTML"; switch (v) { case 1: { const k = "safe"; break; } } el[k] = x;',
-    // Hoisted / closure forward-declared outer bindings (I-0116)
+    // Hoisted / closure forward-declared outer bindings (REG)
     'function g(el, x) { el[k] = x; } const k = "innerHTML"; g(document.body, p);',
     'function g(el, x) { el[k] = x; } let k = "innerHTML"; g(document.body, p);',
     'const g = (x) => { document.body[k] = x; }; const k = "innerHTML"; g(p);',
@@ -593,7 +598,6 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
   ];
   for (const code of dangerousVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, false, `Acorn AST must block: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, false, `Fallback lexer must block: ${code}`);
   }
 
   // Minified esbuild-style scope isolation & parameter shadowing must NOT produce false positives
@@ -609,7 +613,6 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
   ];
   for (const code of benignMinifiedVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
-    assert.equal(scanUnsafeSinksAst(code, { forceFallback: true }).ok, true, `Fallback lexer false positive: ${code}`);
   }
 });
 
@@ -661,7 +664,7 @@ test('TC-V397-06: placement-engine surface-center keeps dialogBottom <= safeBott
 });
 
 // ============================================================================
-// TC-V397-07: update-manager dispose() awaits in-flight scheduler ticks and blocks post-dispose writes (I-0124)
+// TC-V397-07: update-manager dispose() awaits in-flight scheduler ticks and blocks post-dispose writes (REG)
 // ============================================================================
 test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-creates deleted state files', async () => {
   const root = makeTmpDir('extenra-v397-um-dispose-');
@@ -832,8 +835,12 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
     fs.mkdirSync(fakeBinDir, { recursive: true });
     const extenraBinName = process.platform === 'win32' ? 'extenra.cmd' : 'extenra';
     const extenraBinPath = path.join(fakeBinDir, extenraBinName);
-    fs.writeFileSync(extenraBinPath, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', 'utf8');
-    if (process.platform !== 'win32') {
+    const extenraJsEntry = path.join(fakeBinDir, 'extenra-entry.js');
+    if (process.platform === 'win32') {
+      fs.writeFileSync(extenraJsEntry, "'use strict';\n", 'utf8');
+      fs.writeFileSync(extenraBinPath, '@echo off\r\n"%_prog%" "%dp0%\\extenra-entry.js" %*\r\n', 'utf8');
+    } else {
+      fs.writeFileSync(extenraBinPath, '#!/bin/sh\n', 'utf8');
       fs.chmodSync(extenraBinPath, 0o755);
     }
     const resolvedAlias = resolveBuildRemoteCommand({
@@ -848,12 +855,16 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
     assert.equal(resolvedAlias.cliMetaError, null);
     assert.ok(resolvedAlias.command.startsWith('extenra --build-remote'));
 
-    // execBuildRemoteCli uses the resolved alias (`extenra`)
+    // execBuildRemoteCli uses the resolved alias (`extenra` on POSIX, node + resolved JS entry on Windows with shell:false)
     const cpMod = require('node:child_process');
     const origExecFile = cpMod.execFile;
     let spawnedBin = null;
+    let spawnedArgs = null;
+    let spawnedOpts = null;
     cpMod.execFile = (bin, args, opts, cb) => {
       spawnedBin = bin;
+      spawnedArgs = args;
+      spawnedOpts = opts;
       cb(null, 'ok', '');
     };
     try {
@@ -871,7 +882,13 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
       assert.equal(stAlias.remoteBundle.canRebuildInApp, true);
       const rebAlias = await svcAlias.rebuildRemoteBundle();
       assert.equal(rebAlias.ok, true);
-      assert.equal(spawnedBin, 'extenra');
+      assert.equal(spawnedOpts && spawnedOpts.shell, false);
+      if (process.platform === 'win32') {
+        assert.equal(spawnedBin, process.execPath);
+        assert.equal(path.resolve(spawnedArgs[0]), path.resolve(extenraJsEntry));
+      } else {
+        assert.equal(spawnedBin, 'extenra');
+      }
     } finally {
       cpMod.execFile = origExecFile;
     }

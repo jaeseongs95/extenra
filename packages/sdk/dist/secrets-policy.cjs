@@ -1,4 +1,472 @@
 'use strict';
+// Auto-generated @extenra/sdk standalone secrets-policy bundle (zero external dependencies).
+(function() {
+  const __mods = {
+  "./domain-enums.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Pure vendor- & runtime-neutral frozen domain enumerations (Single Source of Truth).
+ *
+ * ZERO Node.js built-in imports, ZERO external dependencies, ZERO vendor literals.
+ * All enumerations are deeply frozen at module load time for safe use across Main,
+ * Isolated World 998, Remote Web, SDK, and build tooling.
+ */
+
+const _ObjectFreeze = Object.freeze;
+const _ObjectCreate = Object.create;
+const _ObjectKeys = Object.keys;
+
+/**
+ * Creates a null-prototype deeply frozen enum dictionary from a literal map.
+ *
+ * @template {Record<string, string>} T
+ * @param {T} entries
+ * @returns {Readonly<T>}
+ */
+function freezeEnum(entries) {
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    out[k] = entries[k];
+  }
+  return _ObjectFreeze(out);
+}
+
+const TRUST_LEVELS = freezeEnum({
+  RESTRICTED: 'restricted',
+  TRUSTED: 'trusted',
+});
+
+const CAPABILITIES = freezeEnum({
+  RENDERER: 'renderer',
+  MAIN_HOOK: 'mainHook',
+});
+
+const HOST_SURFACES = freezeEnum({
+  DESKTOP: 'desktop',
+  REMOTE_WEB: 'remote-web',
+});
+
+const ACCESS_MODES = freezeEnum({
+  READ_ONLY: 'ro',
+  READ_WRITE: 'rw',
+});
+
+const SLOT_KINDS = freezeEnum({
+  TITLE_BAR: 'title-bar',
+  SIDEBAR: 'sidebar',
+  OVERVIEW_PANE: 'overview-pane',
+  STATUS_BAR: 'status-bar',
+  COMPOSER_TOOLBAR: 'composer-toolbar',
+  SETTINGS_PANE: 'settings-pane',
+  PAGE_SECTION: 'page-section',
+  AUX_PANE: 'aux-pane',
+  MODAL: 'modal',
+  OVERLAY: 'overlay',
+  THEME: 'theme',
+  DOCUMENT_TRANSFORM: 'document-transform',
+  CUSTOM: 'custom',
+});
+
+const SLOT_SCOPES = freezeEnum({
+  ADDON_OWNED: 'addon-owned-slot',
+  NATIVE_HOST_ONLY: 'native-host-only',
+});
+
+const DIAGNOSTIC_CATEGORY = freezeEnum({
+  AUTH: 'auth',
+  NETWORK: 'network',
+  TIMEOUT: 'timeout',
+  VALIDATION: 'validation',
+  PERMISSION: 'permission',
+  CONFLICT: 'conflict',
+  FILESYSTEM: 'filesystem',
+  UNAVAILABLE: 'unavailable',
+  RATE_LIMIT: 'rate_limit',
+  INTERNAL: 'internal',
+});
+
+const UI_NODE_TYPE = freezeEnum({
+  STACK: 'stack',
+  ROW: 'row',
+  SECTION: 'section',
+  HEADING: 'heading',
+  TEXT: 'text',
+  BADGE: 'badge',
+  DIVIDER: 'divider',
+  ALERT: 'alert',
+  BUTTON: 'button',
+  TOGGLE: 'toggle',
+  INPUT: 'input',
+  TEXTAREA: 'textarea',
+  SELECT: 'select',
+  SEGMENTED: 'segmented',
+  TABS: 'tabs',
+  SLIDER: 'slider',
+  PROGRESS: 'progress',
+  LIST: 'list',
+});
+
+const STYLE_SCOPES = freezeEnum({
+  OWNER: 'owner',
+  GLOBAL: 'global',
+});
+
+const DIALOG_MODES = freezeEnum({
+  CONFIRM: 'confirm',
+  PROMPT: 'prompt',
+});
+
+const UI_BUTTON_VARIANTS = freezeEnum({
+  PRIMARY: 'primary',
+  DANGER: 'danger',
+  WARNING: 'warning',
+});
+
+const THEME_MODES = freezeEnum({
+  DARK: 'dark',
+  LIGHT: 'light',
+});
+
+const PLACEMENT_ZONES = freezeEnum({
+  SHEET: 'sheet',
+  ANCHOR: 'anchor',
+  CORNER: 'corner',
+  DRAWER: 'drawer',
+  SURFACE_CENTER: 'surface-center',
+});
+
+const PLACEMENT_SIDES = freezeEnum({
+  TOP: 'top',
+  BOTTOM: 'bottom',
+  LEFT: 'left',
+  RIGHT: 'right',
+});
+
+const REMOTE_DOCK_MODES = freezeEnum({
+  DRAWER: 'drawer',
+  PINNED: 'pinned',
+});
+
+const CONFIG_SCOPE_KINDS = freezeEnum({
+  FILE: 'file',
+  PLUGIN_FILES: 'plugin-files',
+});
+
+const CONFIG_SNAPSHOT_STATUSES = freezeEnum({
+  OK: 'ok',
+  MISSING: 'missing',
+  CORRUPT: 'corrupt',
+  ERROR: 'error',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CONFIG_ACTION_KINDS = freezeEnum({
+  STATE_MAP: 'state-map',
+  OAUTH_START: 'oauth-start',
+  OAUTH_COMPLETE: 'oauth-complete',
+  OAUTH_DISCONNECT: 'oauth-disconnect',
+  SERVER_REFRESH: 'server-refresh',
+});
+
+const UPDATE_CHANNELS = freezeEnum({
+  STABLE: 'stable',
+  PRERELEASE: 'prerelease',
+});
+
+const ASSET_VERIFICATION_TIERS = freezeEnum({
+  ED25519_SIGNED: 'ed25519-signed',
+  RELEASE_CHECKSUM_VERIFIED: 'release-checksum-verified',
+  RELEASE_DIGEST_VERIFIED: 'release-digest-verified',
+  TRUSTED_RELEASE_TAG: 'trusted-release-tag',
+  BRANCH_TARBALL: 'branch-tarball',
+});
+
+const LOCK_ERROR_CODES = freezeEnum({
+  PATH_MISSING: 'ERR_LOCK_PATH_MISSING',
+  SYMLINK_REJECTED: 'ERR_LOCK_SYMLINK_REJECTED',
+  LOCK_BUSY: 'LOCK_BUSY',
+  FS_ERROR: 'ERR_LOCK_FS_ERROR',
+  LOCK_TIMEOUT: 'ERR_LOCK_TIMEOUT',
+  LOCK_FAILED: 'ERR_LOCK_FAILED',
+  TARGET_LOCKED_APP_RUNNING: 'ERR_TARGET_LOCKED_APP_RUNNING',
+});
+
+const LOCK_RECLAIM_STATES = freezeEnum({
+  RETRY: 'RETRY',
+  BUSY: 'BUSY',
+});
+
+const TRUST_VERIFICATION_MODES = freezeEnum({
+  STRICT: 'strict',
+  PERMISSIVE: 'permissive',
+});
+
+const REMOTE_STORAGE_BACKENDS = freezeEnum({
+  GM_SYNC: 'gm-sync',
+  GM_ASYNC: 'gm-async',
+  CHROME_STORAGE_LOCAL: 'chrome-storage-local',
+  LOCAL_STORAGE: 'localStorage',
+  MEMORY_EPHEMERAL: 'memory-ephemeral',
+  GM_STORAGE: 'gm-storage',
+  EXTENSION_STORAGE: 'extension-storage',
+  LOCAL_STORAGE_PERSISTENCE: 'local-storage',
+  MEMORY: 'memory',
+});
+
+const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
+  UNSAFE_PATH: 'UNSAFE_PATH',
+  TOO_LARGE: 'TOO_LARGE',
+  ENOENT: 'ENOENT',
+  SYMLINK: 'SYMLINK',
+  NOT_REGULAR: 'NOT_REGULAR',
+  HARDLINK: 'HARDLINK',
+  READ_FAILED: 'READ_FAILED',
+  STAT_FAILED: 'STAT_FAILED',
+});
+
+const CORE_ERROR_CODES = freezeEnum({
+  INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+  ENTRY_ESCAPES_PLUGIN_DIR: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR',
+  MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
+  UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
+  NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
+  NET_URL_TOO_LONG: 'ERR_NET_URL_TOO_LONG',
+  NET_HTTPS_REQUIRED: 'ERR_NET_HTTPS_REQUIRED',
+  NET_INVALID_URL: 'ERR_NET_INVALID_URL',
+  NET_URL_SYNTAX_FORBIDDEN: 'ERR_NET_URL_SYNTAX_FORBIDDEN',
+  NET_URL_FRAGMENT_FORBIDDEN: 'ERR_NET_URL_FRAGMENT_FORBIDDEN',
+  NET_URL_MATRIX_FORBIDDEN: 'ERR_NET_URL_MATRIX_FORBIDDEN',
+  NET_HOST_FORBIDDEN: 'ERR_NET_HOST_FORBIDDEN',
+  NET_HOST_NOT_ALLOWED: 'ERR_NET_HOST_NOT_ALLOWED',
+  NET_METHOD_FORBIDDEN: 'ERR_NET_METHOD_FORBIDDEN',
+  NET_LOOPBACK_PORT_NOT_ALLOWED: 'ERR_NET_LOOPBACK_PORT_NOT_ALLOWED',
+  NET_LOOPBACK_NOT_SUPPORTED: 'ERR_NET_LOOPBACK_NOT_SUPPORTED',
+  NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
+  NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
+  NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
+  NET_CONNECTION_REFUSED: 'ERR_NET_CONNECTION_REFUSED',
+  NET_CONNECTION_RESET: 'ERR_NET_CONNECTION_RESET',
+  NET_DNS_RESOLUTION_FAILED: 'ERR_NET_DNS_RESOLUTION_FAILED',
+  NET_TIMEOUT: 'ERR_NET_TIMEOUT',
+  NET_REQUEST_FAILED: 'ERR_NET_REQUEST_FAILED',
+  NET_ABORTED: 'ERR_NET_ABORTED',
+  RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
+  RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
+  SETTINGS_UNSAFE_PROTO_KEY: 'ERR_SETTINGS_UNSAFE_PROTO_KEY',
+  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
+  FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
+  FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
+  FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
+  FS_NO_SPACE: 'ERR_FS_NO_SPACE',
+  FS_TOO_MANY_OPEN_FILES: 'ERR_FS_TOO_MANY_OPEN_FILES',
+  AUTH_REQUIRED: 'ERR_AUTH_REQUIRED',
+  PERMISSION_DENIED: 'ERR_PERMISSION_DENIED',
+  TIMEOUT: 'ERR_TIMEOUT',
+  CONFLICT: 'ERR_CONFLICT',
+  RATE_LIMITED: 'ERR_RATE_LIMITED',
+  INVALID_REQUEST: 'ERR_INVALID_REQUEST',
+  SERVICE_UNAVAILABLE: 'ERR_SERVICE_UNAVAILABLE',
+  MCP_AUTH_REQUIRED: 'ERR_MCP_AUTH_REQUIRED',
+  MCP_CONNECTION_FAILED: 'ERR_MCP_CONNECTION_FAILED',
+  MCP_TIMEOUT: 'ERR_MCP_TIMEOUT',
+  MCP_RATE_LIMITED: 'ERR_MCP_RATE_LIMITED',
+  MCP_PROCESS_UNAVAILABLE: 'ERR_MCP_PROCESS_UNAVAILABLE',
+  MCP_PROTOCOL_ERROR: 'ERR_MCP_PROTOCOL_ERROR',
+  MCP_UPSTREAM_UNAVAILABLE: 'ERR_MCP_UPSTREAM_UNAVAILABLE',
+  MCP_RUNTIME_ERROR: 'ERR_MCP_RUNTIME_ERROR',
+  INCOMPATIBLE_HOST_PROFILE: 'ERR_INCOMPATIBLE_HOST_PROFILE',
+  DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
+  SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+  BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+  INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+  UI_CONDITION_INVALID: 'ERR_UI_CONDITION_INVALID',
+  UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
+  SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
+  NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
+  JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
+  JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
+  JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
+  JSON_ARRAY_TOO_LARGE: 'ERR_JSON_ARRAY_TOO_LARGE',
+  UNKNOWN: 'ERR_UNKNOWN',
+});
+
+const LIFECYCLE_STATES = freezeEnum({
+  PENDING: 'PENDING',
+  ACTIVATING: 'ACTIVATING',
+  ACTIVE: 'ACTIVE',
+  FAILED: 'FAILED',
+  DISPOSING: 'DISPOSING',
+  DISPOSED: 'DISPOSED',
+});
+
+const PORTAL_ARBITER_MODES = freezeEnum({
+  ARMED: 'ARMED',
+  DISABLED: 'DISABLED',
+  ACTIVE_ARBITER: 'ACTIVE_ARBITER',
+  DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
+});
+
+const REMOTE_ADDON_STATUSES = freezeEnum({
+  ACTIVE: 'active',
+  FAILED: 'failed',
+  PENDING: 'pending',
+  REJECTED: 'rejected',
+  DUPLICATE: 'duplicate',
+});
+
+const NET_CHANNELS = freezeEnum({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
+const SECRETS_PERSISTENCE_MODES = freezeEnum({
+  NONE: 'none',
+  OS_ENCRYPTED: 'os-encrypted',
+  REMOTE_BRIDGE: 'remote-bridge',
+  SESSION_MEMORY: 'session-memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const SETTINGS_PAGE_KINDS = freezeEnum({
+  SCHEMA: 'schema',
+  CANVAS: 'canvas',
+});
+
+const OVERLAY_KINDS = freezeEnum({
+  POPUP: 'popup',
+  MODAL: 'modal',
+  PANEL: 'panel',
+});
+
+const UPDATE_TARGETS = freezeEnum({
+  ALL: 'all',
+  HOST: 'host',
+  PLUGINS: 'plugins',
+});
+
+const UPDATE_BIND_SOURCES = freezeEnum({
+  INSTALLED: 'installed',
+  MANIFEST: 'manifest',
+  USER: 'user',
+});
+
+const DIAGNOSTIC_LOG_LEVELS = freezeEnum({
+  INFO: 'info',
+  WARN: 'warn',
+  ERROR: 'error',
+});
+
+const DESKTOP_ADDON_STATUSES = freezeEnum({
+  PENDING: 'pending',
+  DISABLED: 'disabled',
+  REJECTED: 'rejected',
+  FAILED: 'failed',
+  ACTIVE: 'active',
+});
+
+const SHADOW_MODES = freezeEnum({
+  OPEN: 'open',
+  CLOSED: 'closed',
+});
+
+const BUILD_MODES = freezeEnum({
+  CHECK: 'check',
+  BUILD: 'build',
+});
+
+const PLACEMENT_ALIGNS = freezeEnum({
+  START: 'start',
+  CENTER: 'center',
+  END: 'end',
+});
+
+const RESERVED_SURFACE_IDS = freezeEnum({
+  VIEWPORT: 'viewport',
+  AUTO: 'auto',
+  ACTIVE: 'active',
+});
+
+const STORAGE_PERSISTENCE_MODES = freezeEnum({
+  HOST_FILE: 'host-file',
+  LOCAL_STORAGE: 'local-storage',
+  MEMORY: 'memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CLI_COMMAND_SOURCES = freezeEnum({
+  CLI_ENTRY: 'cli-entry',
+  PATH: 'path',
+  FALLBACK: 'fallback',
+});
+
+const RECONCILE_STATUSES = freezeEnum({
+  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
+  DIAG_MISSING: 'DIAG_MISSING',
+  NO_TARGET: 'NO_TARGET',
+  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
+  ALREADY_PATCHED: 'ALREADY_PATCHED',
+  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
+  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
+  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
+  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
+});
+
+module.exports = _ObjectFreeze({
+  freezeEnum,
+  TRUST_LEVELS,
+  CAPABILITIES,
+  HOST_SURFACES,
+  ACCESS_MODES,
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  DIAGNOSTIC_CATEGORY,
+  UI_NODE_TYPE,
+  STYLE_SCOPES,
+  DIALOG_MODES,
+  UI_BUTTON_VARIANTS,
+  THEME_MODES,
+  PLACEMENT_ZONES,
+  PLACEMENT_SIDES,
+  PLACEMENT_ALIGNS,
+  RESERVED_SURFACE_IDS,
+  STORAGE_PERSISTENCE_MODES,
+  CLI_COMMAND_SOURCES,
+  REMOTE_DOCK_MODES,
+  CONFIG_SCOPE_KINDS,
+  CONFIG_SNAPSHOT_STATUSES,
+  CONFIG_ACTION_KINDS,
+  UPDATE_CHANNELS,
+  ASSET_VERIFICATION_TIERS,
+  LOCK_ERROR_CODES,
+  LOCK_RECLAIM_STATES,
+  TRUST_VERIFICATION_MODES,
+  REMOTE_STORAGE_BACKENDS,
+  BOUNDED_READ_FAILURE_KINDS,
+  CORE_ERROR_CODES,
+  LIFECYCLE_STATES,
+  PORTAL_ARBITER_MODES,
+  REMOTE_ADDON_STATUSES,
+  NET_CHANNELS,
+  SECRETS_PERSISTENCE_MODES,
+  SETTINGS_PAGE_KINDS,
+  OVERLAY_KINDS,
+  UPDATE_TARGETS,
+  UPDATE_BIND_SOURCES,
+  DIAGNOSTIC_LOG_LEVELS,
+  DESKTOP_ADDON_STATUSES,
+  SHADOW_MODES,
+  BUILD_MODES,
+  RECONCILE_STATUSES,
+});
+
+  },
+  "./secrets-policy.js": function(module, exports, require) {
+'use strict';
 
 /**
  * Pure vendor- & runtime-neutral Secrets Storage, Header Injection & Settings Plaintext Guard (v4.1.0 — SOLID #0).
@@ -8,6 +476,8 @@
  * (e.g., `RegExp.prototype.test`, `Object.prototype` setters, `Array.prototype.push`, `Set.prototype.has`)
  * cannot exfiltrate `allowRead: false` secrets or bypass header/settings validation.
  */
+
+const { TRUST_LEVELS, CORE_ERROR_CODES } = require('./domain-enums');
 
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
@@ -26,7 +496,6 @@ const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWi
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _RegExpTest = Function.prototype.call.bind(RegExp.prototype.test);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
 const _sharedTextEncoder = new TextEncoder();
@@ -36,7 +505,12 @@ const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyD
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const HEADER_CTRL_RE = /[\r\n\0]/;
-const FORBIDDEN_SECRET_KEYS = new _Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEY_LIST = _ObjectFreeze(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_SECRET_KEYS = new _Set(FORBIDDEN_SECRET_KEY_LIST);
+const MAX_SECRET_SCAN_NODES = 131072;
+const MAX_SECRET_SCAN_KEYS = 262144;
+const _RegExpCtor = RegExp;
+const _ArrayIndexRe = /^(?:0|[1-9]\d*)$/;
 const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'cookie',
   'cookie2',
@@ -106,11 +580,11 @@ const NORMALIZED_SECRET_FIELD_SET = new _Set(NORMALIZED_SECRET_FIELD_LIST);
 
 const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
-  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,160}|AIza[0-9A-Za-z_-]{20,64}|gh[pousr]_[A-Za-z0-9]{20,100}|github_pat_[A-Za-z0-9_]{20,120}|xox[baprs]-[A-Za-z0-9-]{10,128}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/;
-const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{6,512}\.[A-Za-z0-9_-]{4,512}\b/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]{0,502}|[^\s"',;}\])]{8,512})/gi;
+  /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/;
+const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
-  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:(?!%26)[^&#\s"'<>]){4,512})/gi;
+  /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26)){4,})/gi;
 
 function defineHeaderProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -194,9 +668,9 @@ function containsPlaintextSecretSignature(str) {
   if (typeof str !== 'string' || str.length < 8) return false;
   const trimmed = _StringTrim(str);
   if (!trimmed || isSentinelMaskValue(trimmed)) return false;
-  if (_RegExpTest(PLAINTEXT_PEM_RE, trimmed)) return true;
-  if (_RegExpTest(PLAINTEXT_KNOWN_TOKEN_RE, trimmed)) return true;
-  if (_RegExpTest(PLAINTEXT_JWT_RE, trimmed)) return true;
+  if (_RegExpExec(PLAINTEXT_PEM_RE, trimmed) !== null) return true;
+  if (_RegExpExec(PLAINTEXT_KNOWN_TOKEN_RE, trimmed) !== null) return true;
+  if (_RegExpExec(PLAINTEXT_JWT_RE, trimmed) !== null) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
@@ -215,6 +689,8 @@ function findPlaintextSecretInObject(data, options) {
   const rawMaxDepth = options && typeof options === 'object' && _ObjectHasOwn(options, 'maxDepth') ? options.maxDepth : 32;
   const depthLimit = _NumberIsInteger(rawMaxDepth) && rawMaxDepth > 0 ? rawMaxDepth : 32;
   const visited = new _Set();
+  let scannedNodes = 0;
+  let scannedKeys = 0;
 
   function walk(node, currentPath, depth) {
     if (node === null || node === undefined) return null;
@@ -229,29 +705,35 @@ function findPlaintextSecretInObject(data, options) {
     if (depth > depthLimit) {
       return currentPath || '$';
     }
+    scannedNodes += 1;
+    if (scannedNodes > MAX_SECRET_SCAN_NODES) {
+      return currentPath || '$';
+    }
     _SetAdd(visited, node);
 
-    if (_ArrayIsArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        if (!_ObjectHasOwn(node, i)) continue;
-        const hit = walk(node[i], `${currentPath}[${i}]`, depth + 1);
-        if (hit) return hit;
-      }
-      return null;
-    }
-
+    const isArr = _ArrayIsArray(node);
+    // Use Object.keys for both arrays and objects: skips sparse array holes in O(actual keys)
+    // AND catches non-index enumerable secret properties attached to arrays (e.g., arr.apiKey).
     const keys = _ObjectKeys(node);
+    if (scannedKeys + keys.length > MAX_SECRET_SCAN_KEYS) {
+      return currentPath || '$';
+    }
+    scannedKeys += keys.length;
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
       if (!_ObjectHasOwn(node, k)) continue;
-      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      const isIndexKey = isArr && _RegExpExec(_ArrayIndexRe, k) !== null;
+      const propPath = currentPath ? `${currentPath}.${k}` : k;
+      const nextPath = isIndexKey ? `${currentPath}[${k}]` : propPath;
       const val = node[k];
-      const normKey = normalizeFieldNameForSecretCheck(k);
-      if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
-        if (typeof val === 'string') {
-          const trimmed = _StringTrim(val);
-          if (trimmed && !isSentinelMaskValue(trimmed)) {
-            return nextPath;
+      if (!isIndexKey) {
+        const normKey = normalizeFieldNameForSecretCheck(k);
+        if (_SetHas(NORMALIZED_SECRET_FIELD_SET, normKey)) {
+          if (typeof val === 'string') {
+            const trimmed = _StringTrim(val);
+            if (trimmed && !isSentinelMaskValue(trimmed)) {
+              return nextPath;
+            }
           }
         }
       }
@@ -266,7 +748,7 @@ function findPlaintextSecretInObject(data, options) {
     return {
       found: true,
       path: hitPath,
-      reason: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+      reason: CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN,
     };
   }
   return { found: false, path: null, reason: null };
@@ -294,7 +776,7 @@ function validateSecretKey(rawKey) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
   const key = _StringTrim(rawKey);
-  if (!key || _SetHas(FORBIDDEN_SECRET_KEYS, key) || !_RegExpTest(SECRET_KEY_RE, key)) {
+  if (!key || _SetHas(FORBIDDEN_SECRET_KEYS, key) || _RegExpExec(SECRET_KEY_RE, key) === null) {
     return { ok: false, reason: 'ERR_SECRETS_INVALID_KEY' };
   }
   return { ok: true, key };
@@ -339,7 +821,9 @@ function validateSecretValue(rawValue, options) {
  */
 function validateSecretsPermissions(secretsPerm, options) {
   const trustLevel =
-    options && typeof options === 'object' && _ObjectHasOwn(options, 'trustLevel') ? options.trustLevel : 'restricted';
+    options && typeof options === 'object' && _ObjectHasOwn(options, 'trustLevel')
+      ? options.trustLevel
+      : TRUST_LEVELS.RESTRICTED;
   if (secretsPerm === null || secretsPerm === undefined) {
     return {
       ok: true,
@@ -356,10 +840,10 @@ function validateSecretsPermissions(secretsPerm, options) {
       errors: ['permissions.secrets must be an object'],
     };
   }
-  if (trustLevel !== 'trusted') {
+  if (trustLevel !== TRUST_LEVELS.TRUSTED) {
     return {
       ok: false,
-      reason: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+      reason: CORE_ERROR_CODES.RESTRICTED_SECRETS_FORBIDDEN,
       errors: ['permissions.secrets requires trustLevel: "trusted" and host trust approval'],
     };
   }
@@ -453,7 +937,7 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
   for (let i = 0; i < keys.length; i += 1) {
     const rawHeaderName = _StringTrim(_String(keys[i] || ''));
     const lower = _StringToLowerCase(rawHeaderName);
-    if (!rawHeaderName || !_RegExpTest(HEADER_NAME_RE, rawHeaderName) || isForbiddenSecretHeaderName(lower)) {
+    if (!rawHeaderName || _RegExpExec(HEADER_NAME_RE, rawHeaderName) === null || isForbiddenSecretHeaderName(lower)) {
       return { ok: false, reason: `ERR_NET_SECRET_HEADER_FORBIDDEN:${rawHeaderName || 'empty'}` };
     }
     if (_SetHas(seenLower, lower)) {
@@ -471,14 +955,14 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
       secretKeyRaw = _ObjectHasOwn(spec, 'secretKey') ? spec.secretKey : undefined;
       const rawPrefix = _ObjectHasOwn(spec, 'prefix') ? spec.prefix : undefined;
       if (rawPrefix !== undefined) {
-        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawPrefix)) {
+        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawPrefix) !== null) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_PREFIX' };
         }
         prefix = rawPrefix;
       }
       const rawSuffix = _ObjectHasOwn(spec, 'suffix') ? spec.suffix : undefined;
       if (rawSuffix !== undefined) {
-        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpTest(HEADER_CTRL_RE, rawSuffix)) {
+        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawSuffix) !== null) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_SUFFIX' };
         }
         suffix = rawSuffix;
@@ -542,7 +1026,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpTest(HEADER_CTRL_RE, lookupVal)) {
+    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',
@@ -557,10 +1041,8 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
   return { ok: true, reason: null, headers, injectedHeaderNames };
 }
 
-module.exports = {
-  SECRET_KEY_RE,
-  HEADER_NAME_RE,
-  FORBIDDEN_SECRET_KEYS,
+const secretsPolicyExports = {
+  FORBIDDEN_SECRET_KEYS: FORBIDDEN_SECRET_KEY_LIST,
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
   DEFAULT_MAX_SECRET_BYTES,
@@ -569,7 +1051,7 @@ module.exports = {
   MAX_SINGLE_SECRET_VALUE_BYTES,
   MAX_SECRET_HEADERS_PER_REQUEST,
   SENSITIVE_REDIRECT_STRIP_HEADERS,
-  NORMALIZED_SECRET_FIELD_SET,
+  NORMALIZED_SECRET_FIELD_LIST,
   findPlaintextSecretInObject,
   utf8ByteLength,
   validateSecretKey,
@@ -578,3 +1060,34 @@ module.exports = {
   normalizeSecretHeadersSpec,
   resolveSecretHeaders,
 };
+
+_ObjectDefineProperty(secretsPolicyExports, 'SECRET_KEY_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(SECRET_KEY_RE.source, SECRET_KEY_RE.flags);
+  },
+});
+_ObjectDefineProperty(secretsPolicyExports, 'HEADER_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExpCtor(HEADER_NAME_RE.source, HEADER_NAME_RE.flags);
+  },
+});
+
+module.exports = secretsPolicyExports;
+
+  }
+  };
+  const __cache = Object.create(null);
+  function __req(id) {
+    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    if (__cache[key]) return __cache[key].exports;
+    const fn = __mods[key];
+    if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);
+    const mod = { exports: {} };
+    __cache[key] = mod;
+    fn(mod, mod.exports, __req);
+    return mod.exports;
+  }
+  module.exports = __req("./secrets-policy.js");
+})();

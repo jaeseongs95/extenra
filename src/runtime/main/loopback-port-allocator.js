@@ -34,10 +34,18 @@ const {
   sanitizePublicLeaseView,
 } = require('../../core/port-allocation-policy');
 const { evaluateTrustDecision } = require('../../core/trust-policy-port');
+const {
+  TRUST_LEVELS,
+  CAPABILITIES,
+  CORE_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
+  DIAGNOSTIC_LOG_LEVELS,
+} = require('../../core/domain-enums');
 const { readVerifiedRendererScript, snapshotPluginBundleInMemory } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
 } = require('./fs-safety');
@@ -48,6 +56,12 @@ function makeLeaseKey(pluginId, target) {
   return `${pluginId}\0${target}`;
 }
 
+/**
+ * Provides the default implementation for probe loopback port.
+ *
+ * @param {number} [port]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 function defaultProbeLoopbackPort(port = 0) {
   return new Promise((resolve) => {
     const srv = net.createServer();
@@ -86,6 +100,12 @@ function defaultProbeLoopbackPort(port = 0) {
   });
 }
 
+/**
+ * Acquires free port.
+ *
+ * @param {{ preferredPort?: unknown | null, deniedPorts?: Set<unknown>, probePortFn?: unknown }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function acquireFreePort({ preferredPort = null, deniedPorts = new Set(), probePortFn = defaultProbeLoopbackPort } = {}) {
   if (isValidPortNumber(preferredPort) && !isPortDenied(preferredPort, deniedPorts)) {
     try {
@@ -185,7 +205,13 @@ function createLoopbackPortAllocator({
           if (isValidPortNumber(p)) denied.add(p);
         }
       }
-    } catch (_err) {}
+    } catch (err) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'ERR_EXTRA_DENIED_PORTS_FAILED',
+        err && err.message ? err.message : String(err)
+      );
+    }
     for (const lease of leasesByKey.values()) {
       if (isValidPortNumber(lease.port)) denied.add(lease.port);
     }
@@ -284,25 +310,28 @@ function createLoopbackPortAllocator({
   }
 
   function readExistingRegularUtf8(filePath, errPrefix = 'ERR_PORT_ALLOC') {
-    try {
-      if (!filePath || isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) {
-        return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
-      }
-      const st = lstatSafeNoFollow(filePath);
-      if (!st) {
-        return { ok: true, exists: false, raw: null, reason: null };
-      }
-      if (st.isSymbolicLink() || !st.isFile()) {
-        return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
-      }
-      return { ok: true, exists: true, raw: fs.readFileSync(filePath, 'utf8'), reason: null };
-    } catch (err) {
-      if (err && err.code === 'ENOENT') {
-        return { ok: true, exists: false, raw: null, reason: null };
-      }
-      const detail = err && err.code ? `${errPrefix}_READ_FAILED:${err.code}` : `${errPrefix}_READ_FAILED`;
-      return { ok: false, exists: null, raw: null, reason: detail };
+    const readRes = readFileBoundedNoFollowSync(filePath, {
+      maxBytes: 1024 * 1024,
+      encoding: 'utf8',
+    });
+    if (readRes.ok) {
+      return { ok: true, exists: true, raw: readRes.text, reason: null };
     }
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+      return { ok: true, exists: false, raw: null, reason: null };
+    }
+    if (
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
+      readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE
+    ) {
+      return { ok: false, exists: null, raw: null, reason: `${errPrefix}_NON_REGULAR_OR_SYMLINK` };
+    }
+    const err = readRes.err;
+    const detail = err && err.code ? `${errPrefix}_READ_FAILED:${err.code}` : `${errPrefix}_READ_FAILED`;
+    return { ok: false, exists: null, raw: null, reason: detail };
   }
 
   function restorePersistedFileBestEffort(filePath, prevSnap, atomicOpts) {
@@ -353,7 +382,7 @@ function createLoopbackPortAllocator({
     if (!clearAll) {
       const sortedEntries = Array.from(leasesByKey.values()).sort((a, b) => {
         if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
-        return a.target < b.target ? -1 : a.target > b.target ? 1 : 0;
+        return a.target < b.target ? -1 : Number(a.target > b.target);
       });
       for (let i = 0; i < sortedEntries.length; i += 1) {
         const lease = sortedEntries[i];
@@ -439,11 +468,11 @@ function createLoopbackPortAllocator({
     const activePluginIds = new Set(pluginBuckets.keys());
     for (const [pluginId, targets] of pluginBuckets.entries()) {
       if (!isValidPortPluginId(pluginId)) {
-        return failWithCompensation('ERR_INVALID_PLUGIN_ID');
+        return failWithCompensation(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
       }
       const pluginFilePath = path.join(portLeasesDir, `${pluginId}.json`);
       if (path.dirname(path.resolve(pluginFilePath)) !== path.resolve(portLeasesDir)) {
-        return failWithCompensation('ERR_INVALID_PLUGIN_ID');
+        return failWithCompensation(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
       }
       const prevLeaseSnap = readExistingRegularUtf8(pluginFilePath, 'ERR_PORT_LEASE');
       if (!prevLeaseSnap || !prevLeaseSnap.ok) {
@@ -546,7 +575,7 @@ function createLoopbackPortAllocator({
       }
     }
     recordDiag(
-      'info',
+      DIAGNOSTIC_LOG_LEVELS.INFO,
       'LOOPBACK_PORT_ALLOCATED',
       `${pluginId}:${target} -> 127.0.0.1:${lease.port}${lease.fallbackUsed ? ` (fallback from ${lease.preferredPort})` : ''}`
     );
@@ -622,7 +651,7 @@ function createLoopbackPortAllocator({
       }
       if (typeof pluginId !== 'string' || !pluginId.trim()) return { ok: true, count: 0 };
       const cleanId = pluginId.trim();
-      if (!isValidPortPluginId(cleanId)) return { ok: false, count: 0, reason: 'ERR_INVALID_PLUGIN_ID' };
+      if (!isValidPortPluginId(cleanId)) return { ok: false, count: 0, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
       const releaseTs = nowFn();
       const removed = [];
       for (const [k, lease] of leasesByKey.entries()) {
@@ -663,13 +692,13 @@ function createLoopbackPortAllocator({
     }
     const cleanId = pluginBinding.pluginId.trim();
     if (cleanId.includes('..') || cleanId.includes('/') || cleanId.includes('\\') || cleanId === '__proto__' || cleanId === 'constructor' || cleanId === 'prototype') {
-      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: 'ERR_INVALID_PLUGIN_ID' });
+      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     if (pluginBinding.allowLoopback !== true) {
       return Object.freeze({ ok: false, ports: Object.freeze([]), reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' });
     }
     if (!isValidPortPluginId(cleanId)) {
-      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: 'ERR_INVALID_PLUGIN_ID' });
+      return Object.freeze({ ok: false, ports: Object.freeze([]), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
     const out = [];
     for (const lease of leasesByKey.values()) {
@@ -677,13 +706,13 @@ function createLoopbackPortAllocator({
         out.push(formatLeaseResult(lease, { includeToken }));
       }
     }
-    out.sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
+    out.sort((a, b) => (a.target < b.target ? -1 : Number(a.target > b.target)));
     return Object.freeze({ ok: true, ports: Object.freeze(out), reason: null });
   }
 
   function isTrustedAddonEligible(addon, policy, strictTrustPolicy) {
     const manifest = addon && addon.manifest;
-    if (!manifest || manifest.trustLevel !== 'trusted') return false;
+    if (!manifest || manifest.trustLevel !== TRUST_LEVELS.TRUSTED) return false;
     if (!isValidPortPluginId(addon.pluginId)) return false;
     if (!strictTrustPolicy) return true;
     const approved = policy && policy.approved && typeof policy.approved === 'object' ? policy.approved : null;
@@ -729,11 +758,11 @@ function createLoopbackPortAllocator({
         const checkMainManifest = {
           ...manifest,
           pluginId: addon.pluginId,
-          capabilities: caps.includes('mainHook') ? caps : [...caps, 'mainHook'],
+          capabilities: caps.includes(CAPABILITIES.MAIN_HOOK) ? caps : [...caps, CAPABILITIES.MAIN_HOOK],
         };
         const dec = evaluateTrustDecision(checkMainManifest, { mainHookBundleSha256: snap.bundleSha256 }, policy, {
           strictTrustPolicy: true,
-          checkTarget: 'mainHook',
+          checkTarget: CAPABILITIES.MAIN_HOOK,
         });
         if (!dec || !dec.ok || snap.bundleSha256 !== rec.mainHookBundleSha256) return false;
       } catch (_err) {

@@ -1,18 +1,18 @@
 'use strict';
 (function initAddonHub() {
   function detectBrowserEnv(ua) {
-    var s = String(ua || '');
-    var isSafari = /Safari\//i.test(s) && !/Chrome\/|Chromium\/|Edg\/|Firefox\/|OPR\//i.test(s);
-    var isMobile = /iPhone|iPad|iPod|Android/i.test(s);
-    return { isSafari: isSafari, isMobile: isMobile };
+    const s = String(ua || '');
+    const isSafari = /Safari\//i.test(s) && !/Chrome\/|Chromium\/|Edg\/|Firefox\/|OPR\//i.test(s);
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(s);
+    return { isSafari, isMobile };
   }
 
   function applyHubRouting(doc, nav) {
-    var env = detectBrowserEnv(nav && nav.userAgent);
-    var badge = doc.getElementById('hub-env-badge');
-    var safariNotice = doc.getElementById('hub-safari-notice');
-    var modularSection = doc.getElementById('hub-remote-modular');
-    var modularBtn = doc.getElementById('btn-modular-lib');
+    const env = detectBrowserEnv(nav && nav.userAgent);
+    const badge = doc.getElementById('hub-env-badge');
+    const safariNotice = doc.getElementById('hub-safari-notice');
+    const modularSection = doc.getElementById('hub-remote-modular');
+    const modularBtn = doc.getElementById('btn-modular-lib');
 
     if (badge) {
       badge.textContent = env.isSafari
@@ -23,8 +23,16 @@
     }
     if (env.isSafari) {
       if (safariNotice) safariNotice.removeAttribute('hidden');
-      if (modularSection) modularSection.setAttribute('hidden', 'true');
-      if (modularBtn) modularBtn.setAttribute('aria-disabled', 'true');
+      if (modularSection) {
+        modularSection.setAttribute('hidden', '');
+        modularSection.setAttribute('aria-hidden', 'true');
+      }
+      if (modularBtn) {
+        modularBtn.setAttribute('aria-disabled', 'true');
+        modularBtn.setAttribute('aria-hidden', 'true');
+        modularBtn.setAttribute('tabindex', '-1');
+        if (typeof modularBtn.removeAttribute === 'function') modularBtn.removeAttribute('href');
+      }
     }
     return env;
   }
@@ -33,6 +41,6 @@
     applyHubRouting(document, navigator);
   }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { detectBrowserEnv: detectBrowserEnv, applyHubRouting: applyHubRouting };
+    module.exports = { detectBrowserEnv, applyHubRouting };
   }
 })();

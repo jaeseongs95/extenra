@@ -5,22 +5,63 @@
  */
 
 const { isElementInsideIgnored } = require('./ignore-guard');
+const {
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _SetSize,
+  _ArrayIsArray,
+  _ArraySlice,
+  _ObjectFreeze,
+  _Error,
+  _String,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringToUpperCase,
+  _NumberIsFinite,
+  _MathFloor,
+  _MathMax,
+  pushSafeOwn,
+  captureSafeTimers,
+  reportSafeWarn,
+  _Number,
+  _Boolean,
+} = require('./primordials');
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
+function resolveMutationObserver(win) {
+  if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
+  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+}
 
 function isEditableElement(el) {
   if (!el || el.nodeType !== 1) return false;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  const tag = typeof el.tagName === 'string' ? _StringToUpperCase(el.tagName) : '';
   if (tag === 'TEXTAREA' || tag === 'INPUT') return true;
   if (el.isContentEditable === true) return true;
   if (typeof el.getAttribute === 'function') {
     const ce = el.getAttribute('contenteditable');
     if (ce !== null) {
-      const norm = String(ce).trim().toLowerCase();
+      const norm = _StringToLowerCase(_StringTrim(_String(ce)));
       if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
     }
   }
   return false;
 }
 
+/**
+ * Checks whether node inside editable.
+ *
+ * @param {Record<string, unknown>} node
+ * @returns {boolean}
+ */
 function isNodeInsideEditable(node) {
   let cur = node;
   let guard = 0;
@@ -32,14 +73,23 @@ function isNodeInsideEditable(node) {
   return false;
 }
 
+/**
+ * Creates and returns a configured region observer instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {{ extraNoTranslateAttributes?: unknown[] }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
-  const observersByPlugin = new Map(); // pluginId -> Set<{ disconnect }>
-  const sharedRegionEntries = new Set();
+  const timers = captureSafeTimers(win);
+  const observersByPlugin = new _Map(); // pluginId -> Set<{ disconnect }>
+  const sharedRegionEntries = new _Set();
   let sharedRegionObserver = null;
   let sharedRegionTarget = null;
 
   function ensureSharedRegionObserver() {
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs = resolveMutationObserver(win);
     const root = doc && (doc.body || doc.documentElement);
     if (typeof MutationObs !== 'function' || !root) return;
     if (sharedRegionObserver && sharedRegionTarget === root) return;
@@ -50,8 +100,10 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     }
     sharedRegionTarget = root;
     sharedRegionObserver = new MutationObs(() => {
-      for (const entry of Array.from(sharedRegionEntries)) {
-        entry.scheduleCheck();
+      const snapshot = [];
+      _SetForEach(sharedRegionEntries, (entry) => { pushSafeOwn(snapshot, entry); });
+      for (let i = 0; i < snapshot.length; i += 1) {
+        snapshot[i].scheduleCheck();
       }
     });
     try {
@@ -60,7 +112,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   }
 
   function releaseSharedRegionObserverIfIdle() {
-    if (sharedRegionEntries.size === 0 && sharedRegionObserver) {
+    if (_SetSize(sharedRegionEntries) === 0 && sharedRegionObserver) {
       if (typeof sharedRegionObserver.disconnect === 'function') {
         try {
           sharedRegionObserver.disconnect();
@@ -72,22 +124,22 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   }
 
   function trackHandle(pluginId, handle) {
-    let set = observersByPlugin.get(pluginId);
+    let set = _MapGet(observersByPlugin, pluginId);
     if (!set) {
-      set = new Set();
-      observersByPlugin.set(pluginId, set);
+      set = new _Set();
+      _MapSet(observersByPlugin, pluginId, set);
     }
-    set.add(handle);
+    _SetAdd(set, handle);
     return handle;
   }
 
   function untrackHandle(pluginId, handle) {
-    const ownerSet = observersByPlugin.get(pluginId);
-    if (ownerSet) ownerSet.delete(handle);
+    const ownerSet = _MapGet(observersByPlugin, pluginId);
+    if (ownerSet) _SetDelete(ownerSet, handle);
   }
 
   function observeRegion(pluginId, selector, callback, { debounceMs = 50 } = {}) {
-    if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
     let timer = null;
     let disconnected = false;
     let lastMatch = null;
@@ -105,7 +157,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         lastMatch = el;
         try {
           callback(el);
-        } catch (_err) {}
+        } catch (cbErr) {
+          reportSafeWarn(`region-observer.observeRegion(${pluginId})`, cbErr);
+        }
       } else if (!el) {
         lastMatch = null;
       }
@@ -116,22 +170,22 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     const entry = {
       scheduleCheck() {
         if (disconnected) return;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(checkNow, debounceMs);
+        if (timer && timers.clearTimeout) timers.clearTimeout(timer);
+        timer = timers.setTimeout ? timers.setTimeout(checkNow, debounceMs) : null;
       },
     };
-    sharedRegionEntries.add(entry);
+    _SetAdd(sharedRegionEntries, entry);
     ensureSharedRegionObserver();
 
-    const handle = Object.freeze({
+    const handle = _ObjectFreeze({
       disconnect() {
         disconnected = true;
         lastMatch = null;
         if (timer) {
-          clearTimeout(timer);
+          if (timers.clearTimeout) timers.clearTimeout(timer);
           timer = null;
         }
-        sharedRegionEntries.delete(entry);
+        _SetDelete(sharedRegionEntries, entry);
         releaseSharedRegionObserverIfIdle();
         untrackHandle(pluginId, handle);
       },
@@ -158,18 +212,18 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       deferDuringComposition = true,
     } = {}
   ) {
-    if (typeof callback !== 'function') throw new Error('ERR_OBSERVER_CALLBACK_REQUIRED');
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    const MutationObs = resolveMutationObserver(win);
     const effectiveMaxPending =
-      Number.isFinite(Number(maxPendingRecords)) && Number(maxPendingRecords) >= 1
-        ? Math.floor(Number(maxPendingRecords))
+      _NumberIsFinite(_Number(maxPendingRecords)) && _Number(maxPendingRecords) >= 1
+        ? _MathFloor(_Number(maxPendingRecords))
         : 1000;
-    const effectiveMaxWaitMs =
-      maxWaitMs !== null && maxWaitMs !== undefined && Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0
-        ? Math.floor(Number(maxWaitMs))
-        : debounceMs > 0
-          ? Math.max(debounceMs * 4, 250)
-          : 250;
+    let effectiveMaxWaitMs = 250;
+    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(_Number(maxWaitMs)) && _Number(maxWaitMs) > 0) {
+      effectiveMaxWaitMs = _MathFloor(_Number(maxWaitMs));
+    } else if (debounceMs > 0) {
+      effectiveMaxWaitMs = _MathMax(debounceMs * 4, 250);
+    }
     let targetEl = null;
     if (typeof targetOrSelector === 'string') {
       try {
@@ -190,11 +244,11 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
 
     const clearTimers = () => {
       if (timer) {
-        clearTimeout(timer);
+        if (timers.clearTimeout) timers.clearTimeout(timer);
         timer = null;
       }
       if (maxWaitTimer) {
-        clearTimeout(maxWaitTimer);
+        if (timers.clearTimeout) timers.clearTimeout(maxWaitTimer);
         maxWaitTimer = null;
       }
     };
@@ -212,18 +266,20 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       pending = [];
       try {
         callback(batch);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn(`region-observer.observeMutations(${pluginId})`, cbErr);
+      }
     };
 
     const scheduleMaxWait = (force = false) => {
-      if (!maxWaitTimer) {
-        maxWaitTimer = setTimeout(() => flush(force), effectiveMaxWaitMs);
+      if (!maxWaitTimer && timers.setTimeout) {
+        maxWaitTimer = timers.setTimeout(() => flush(force), effectiveMaxWaitMs);
       }
     };
 
     const filterBatch = (records) => {
       if (!ignoreHostOwned && !ignoreEditable) {
-        return Array.isArray(records) ? records.slice() : [];
+        return _ArrayIsArray(records) ? _ArraySlice(records) : [];
       }
       const out = [];
       for (let i = 0; i < (records ? records.length : 0); i += 1) {
@@ -235,7 +291,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         if (ignoreEditable && t && isNodeInsideEditable(t)) {
           continue;
         }
-        out.push(rec);
+        pushSafeOwn(out, rec);
       }
       return out;
     };
@@ -266,7 +322,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         const filtered = filterBatch(records);
         if (filtered.length === 0) return;
         for (let i = 0; i < filtered.length && pending.length < effectiveMaxPending; i += 1) {
-          pending.push(filtered[i]);
+          pushSafeOwn(pending, filtered[i]);
         }
         if (composing) {
           scheduleMaxWait(true);
@@ -276,23 +332,23 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
           flush(false);
           return;
         }
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => flush(false), debounceMs);
+        if (timer && timers.clearTimeout) timers.clearTimeout(timer);
+        timer = timers.setTimeout ? timers.setTimeout(() => flush(false), debounceMs) : null;
         scheduleMaxWait(false);
       });
       const obsOpts = {
-        childList: Boolean(childList),
-        subtree: Boolean(subtree),
-        attributes: Boolean(attributes),
-        characterData: Boolean(characterData),
-        ...(Array.isArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
+        childList: _Boolean(childList),
+        subtree: _Boolean(subtree),
+        attributes: _Boolean(attributes),
+        characterData: _Boolean(characterData),
+        ...(_ArrayIsArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
       };
       try {
         mo.observe(targetEl, obsOpts);
       } catch (_e) {}
     }
 
-    const handle = Object.freeze({
+    const handle = _ObjectFreeze({
       takeRecords() {
         return mo && typeof mo.takeRecords === 'function' ? mo.takeRecords() : [];
       },
@@ -337,13 +393,15 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
   }
 
   function disposePluginObservers(pluginId) {
-    const set = observersByPlugin.get(pluginId);
+    const set = _MapGet(observersByPlugin, pluginId);
     if (!set) return;
-    for (const h of Array.from(set)) h.disconnect();
-    observersByPlugin.delete(pluginId);
+    const handles = [];
+    _SetForEach(set, (h) => { pushSafeOwn(handles, h); });
+    for (let i = 0; i < handles.length; i += 1) handles[i].disconnect();
+    _MapDelete(observersByPlugin, pluginId);
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     observeRegion,
     observeMutations,
     disposePluginObservers,

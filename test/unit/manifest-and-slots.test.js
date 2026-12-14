@@ -121,14 +121,14 @@ test('TC-002: valid AddonManifest.v3 manifests pass and default strictTrustPolic
   }
 });
 
-test('TC-003 (F4 & NB3): invalid schema, duplicate slotId in manifest, compatibility mismatch, and document-transform without native-host-only fail closed', () => {
+test('TC-003: invalid schema, duplicate slotId in manifest, compatibility mismatch, and document-transform without native-host-only fail closed', () => {
   assert.equal(validateAddonManifest({ ...STATUSBAR_MANIFEST, extraKey: true }).reason, 'ERR_MANIFEST_SCHEMA_INVALID');
   assert.equal(validateAddonManifest({ ...STATUSBAR_MANIFEST, version: 'v3.1' }).reason, 'ERR_MANIFEST_SCHEMA_INVALID');
   assert.equal(
     validateAddonManifest({ ...STATUSBAR_MANIFEST, entry: { rendererScript: null, mainHookScript: null } }).reason,
     'ERR_MISSING_RENDERER_ENTRY'
   );
-  // F4: compatibility.hostProfile & minHostVersion enforcement
+  // compatibility.hostProfile & minHostVersion enforcement
   assert.equal(
     validateAddonManifest(KO_TRANSLATOR_MANIFEST, { hostProfileId: 'other-host', hostVersion: '1.0.0' }).reason,
     'ERR_INCOMPATIBLE_HOST_PROFILE'
@@ -140,7 +140,7 @@ test('TC-003 (F4 & NB3): invalid schema, duplicate slotId in manifest, compatibi
     ).reason,
     'ERR_INCOMPATIBLE_HOST_VERSION'
   );
-  // NB2: Strict SemVer 2.0.0 prerelease precedence & fail-closed on unparseable versions
+  // Strict SemVer 2.0.0 prerelease precedence & fail-closed on unparseable versions
   assert.ok(compareSemver('1.0.1-alpha.1', '1.0.1-beta.1') < 0);
   assert.ok(compareSemver('1.0.1-beta.1', '1.0.1') < 0);
   assert.equal(compareSemver('not-a-semver', '1.0.0'), null);
@@ -158,7 +158,7 @@ test('TC-003 (F4 & NB3): invalid schema, duplicate slotId in manifest, compatibi
     ).reason,
     'ERR_INCOMPATIBLE_HOST_VERSION'
   );
-  // R7-NB4: explicit hostVersion: null fails closed; prerelease minHostVersion is accepted by schema & compared
+  // explicit hostVersion: null fails closed; prerelease minHostVersion is accepted by schema & compared
   assert.equal(
     validateAddonManifest(
       { ...KO_TRANSLATOR_MANIFEST, compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '1.0.0' } },
@@ -184,7 +184,7 @@ test('TC-003 (F4 & NB3): invalid schema, duplicate slotId in manifest, compatibi
     ).reason,
     'ERR_MANIFEST_SCHEMA_INVALID'
   );
-  // F4: document-transform MUST explicitly specify scope: "native-host-only"
+  // document-transform MUST explicitly specify scope: "native-host-only"
   assert.equal(
     validateAddonManifest({
       ...KO_TRANSLATOR_MANIFEST,
@@ -192,7 +192,7 @@ test('TC-003 (F4 & NB3): invalid schema, duplicate slotId in manifest, compatibi
     }).reason,
     'ERR_DOCUMENT_TRANSFORM_SCOPE_REQUIRED'
   );
-  // NB3: duplicate slotId inside the same manifest
+  // duplicate slotId inside the same manifest
   assert.equal(
     validateAddonManifest({
       ...STATUSBAR_MANIFEST,
@@ -205,7 +205,7 @@ test('TC-003 (F4 & NB3): invalid schema, duplicate slotId in manifest, compatibi
   );
 });
 
-test('TC-004 (F1): path traversal, absolute paths, and <pluginsRoot>/<pluginId> symlink escape are rejected', () => {
+test('TC-004: path traversal, absolute paths, and <pluginsRoot>/<pluginId> symlink escape are rejected', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-manifest-'));
   const nodeFsPort = createNodeFileSystemPort();
   try {
@@ -244,7 +244,7 @@ test('TC-004 (F1): path traversal, absolute paths, and <pluginsRoot>/<pluginId> 
     assert.equal(abs.ok, false);
     assert.equal(abs.reason, 'ERR_ENTRY_ESCAPES_PLUGIN_DIR');
 
-    // F1: symlinked <pluginsRoot>/<pluginId> pointing outside pluginsRoot must be rejected
+    // symlinked <pluginsRoot>/<pluginId> pointing outside pluginsRoot must be rejected
     const outsidePluginDir = path.join(dir, 'outside-evil-plugin');
     fs.mkdirSync(path.join(outsidePluginDir, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(outsidePluginDir, 'dist', 'renderer.js'), '// escaped\n', 'utf8');
@@ -262,7 +262,7 @@ test('TC-004 (F1): path traversal, absolute paths, and <pluginsRoot>/<pluginId> 
   }
 });
 
-test('TC-005 (F4 & NB3): slot, storageNamespace, and ipcChannelPrefix collision detection; custom slots coexist', () => {
+test('TC-005: slot, storageNamespace, and ipcChannelPrefix collision detection; custom slots coexist', () => {
   const coexist = detectSlotConflicts([KO_TRANSLATOR_MANIFEST, STATUSBAR_MANIFEST, MCP_MANAGER_MANIFEST]);
   assert.equal(coexist.ok, true);
 
@@ -279,7 +279,7 @@ test('TC-005 (F4 & NB3): slot, storageNamespace, and ipcChannelPrefix collision 
   assert.equal(dupExclusive.ok, false);
   assert.equal(dupExclusive.conflicts[0].kind, 'EXCLUSIVE_SLOT_CONFLICT');
 
-  // F4 & R2-F2: storageNamespace conflict (including implicit default pluginId when storageNamespace omitted)
+  // storageNamespace conflict (including implicit default pluginId when storageNamespace omitted)
   const dupNs = detectSlotConflicts([
     STATUSBAR_MANIFEST,
     {
@@ -307,7 +307,7 @@ test('TC-005 (F4 & NB3): slot, storageNamespace, and ipcChannelPrefix collision 
   assert.equal(dupImplicitNs.ok, false);
   assert.equal(dupImplicitNs.conflicts[0].code, 'ERR_NAMESPACE_CONFLICT');
 
-  // F4: ipcChannelPrefix overlap conflict
+  // ipcChannelPrefix overlap conflict
   const dupIpc = detectSlotConflicts([
     MCP_MANAGER_MANIFEST,
     {
@@ -320,7 +320,7 @@ test('TC-005 (F4 & NB3): slot, storageNamespace, and ipcChannelPrefix collision 
   assert.equal(dupIpc.ok, false);
   assert.equal(dupIpc.conflicts[0].code, 'ERR_IPC_PREFIX_CONFLICT');
 
-  // NB3: Two plugins using `custom` slot with distinct slotIds coexist even with exclusive:true
+  // Two plugins using `custom` slot with distinct slotIds coexist even with exclusive:true
   const customCoexist = detectSlotConflicts([
     {
       ...STATUSBAR_MANIFEST,
@@ -338,7 +338,7 @@ test('TC-005 (F4 & NB3): slot, storageNamespace, and ipcChannelPrefix collision 
   assert.equal(customCoexist.ok, true);
 });
 
-test('TC-021a (P1): trustLevel policy blocks mainHook & document-transform for restricted addons and under strictTrustPolicy', () => {
+test('TC-021a: trustLevel policy blocks mainHook & document-transform for restricted addons and under strictTrustPolicy', () => {
   // Explicit trustLevel: "restricted" with mainHook -> fail closed
   const restrictedMain = validateAddonManifest({
     ...MCP_MANAGER_MANIFEST,
@@ -388,7 +388,7 @@ test('TC-021a (P1): trustLevel policy blocks mainHook & document-transform for r
   );
 });
 
-test('TC-023b (P2): createManifestValidator works purely with an in-memory FileSystemPort without OS fs access', () => {
+test('TC-023b: createManifestValidator works purely with an in-memory FileSystemPort without OS fs access', () => {
   const virtualFiles = new Set([
     '/mem/plugins/antigravity-statusbar/dist/renderer.js',
     '/mem/plugins/evil-link/dist/renderer.js',

@@ -1,4 +1,5 @@
 'use strict';
+const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 /**
  * Zero-dependency Ephemeral LAN QR Userscript Delivery Server (v2.7.0 — SOLID #0).
@@ -19,6 +20,11 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { renderQrAscii } = require('./qr-ascii');
+const {
+  lstatSafeNoFollow,
+  readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
+} = require('../fs-safety');
 
 const DEFAULT_TTL_SEC = 300;
 const MIN_TTL_SEC = 5;
@@ -37,11 +43,20 @@ function escapeHtmlText(value) {
 
 function isRegularNonSymlinkFile(filePath) {
   try {
-    const st = fs.lstatSync(filePath);
-    return st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size <= MAX_ASSET_BYTES;
+    const st = lstatSafeNoFollow(filePath);
+    return Boolean(st && st.isFile() && !st.isSymbolicLink() && (typeof st.nlink !== 'number' || st.nlink <= 1) && st.size > 0 && st.size <= MAX_ASSET_BYTES);
   } catch (_err) {
     return false;
   }
+}
+
+function formatHostForUrl(rawHost) {
+  const host = String(rawHost || '').trim();
+  if (!host) return '127.0.0.1';
+  if (host.includes(':') && !host.startsWith('[')) {
+    return `[${host}]`;
+  }
+  return host;
 }
 
 function isPrivateLanIpv4(addr) {
@@ -56,6 +71,12 @@ function isPrivateLanIpv4(addr) {
   return false;
 }
 
+/**
+ * Handles pick lan ipv4 address within remote lan server.
+ *
+ * @param {unknown} [networkInterfaces]
+ * @returns {Record<string, unknown>}
+ */
 function pickLanIpv4Address(networkInterfaces = null) {
   const ifaces = networkInterfaces || os.networkInterfaces();
   const privateCandidates = [];
@@ -95,20 +116,36 @@ function pickLanIpv4Address(networkInterfaces = null) {
   return '127.0.0.1';
 }
 
+/**
+ * Resolves dist assets.
+ *
+ * @param {string} distDir
+ * @returns {Record<string, unknown>}
+ */
 function resolveDistAssets(distDir) {
   if (!distDir || typeof distDir !== 'string') {
     throw new Error('ERR_REMOTE_DIST_DIR_REQUIRED');
   }
   const absDir = path.resolve(distDir);
-  if (!fs.existsSync(absDir)) {
+  let dirStat = null;
+  try {
+    dirStat = lstatSafeNoFollow(absDir);
+  } catch (_err) {
+    dirStat = null;
+  }
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     throw new Error(`ERR_REMOTE_DIST_NOT_FOUND:${absDir}`);
   }
 
   let manifest = null;
   const manifestPath = path.join(absDir, 'build-manifest.json');
-  if (isRegularNonSymlinkFile(manifestPath)) {
+  const manifestRead = readFileBoundedNoFollowSync(manifestPath, {
+    maxBytes: MAX_ASSET_BYTES,
+    encoding: 'utf8',
+  });
+  if (manifestRead.ok && typeof manifestRead.text === 'string') {
     try {
-      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      manifest = JSON.parse(manifestRead.text);
     } catch (_err) {
       manifest = null;
     }
@@ -217,12 +254,14 @@ function startRemoteLanServer({
     ? Math.max(MIN_TTL_SEC, Math.min(MAX_TTL_SEC, Math.floor(Number(ttlSec))))
     : DEFAULT_TTL_SEC;
 
-  const displayHost =
-    typeof advertiseHost === 'string' && advertiseHost.trim()
-      ? advertiseHost.trim()
-      : bindHost && bindHost !== '0.0.0.0' && bindHost !== '::'
-        ? bindHost
-        : pickLanIpv4Address();
+  let displayHost;
+  if (typeof advertiseHost === 'string' && advertiseHost.trim()) {
+    displayHost = advertiseHost.trim();
+  } else if (bindHost && bindHost !== '0.0.0.0' && bindHost !== '::') {
+    displayHost = bindHost;
+  } else {
+    displayHost = pickLanIpv4Address();
+  }
 
   const userscriptRoute = `/${effectiveToken}/${assets.userscript.fileName}`;
   const metaRoute = assets.meta ? `/${effectiveToken}/${assets.meta.fileName}` : null;
@@ -295,7 +334,7 @@ function startRemoteLanServer({
     }
 
     const pathOnly = rawUrl.split('?')[0];
-    // SEC-09: Constant-time session token verification before dispatching any route.
+    // Constant-time session token verification before dispatching any route.
     const secondSlash = pathOnly.startsWith('/') ? pathOnly.indexOf('/', 1) : -1;
     const candidateToken = secondSlash > 1 ? pathOnly.slice(1, secondSlash) : '';
     const relPath = secondSlash > 1 ? pathOnly.slice(secondSlash + 1) : null;
@@ -324,50 +363,69 @@ function startRemoteLanServer({
     }
 
     const assetEntry = assetByRelName.get(relPath);
-    if (!assetEntry || !isRegularNonSymlinkFile(assetEntry.filePath)) {
+    if (!assetEntry) {
       setSecurityHeaders(res, 'text/plain; charset=utf-8');
       res.statusCode = 404;
       res.end('Not Found\n');
       return;
     }
 
-    let body;
-    try {
-      body = fs.readFileSync(assetEntry.filePath);
-    } catch (_readErr) {
-      setSecurityHeaders(res, 'text/plain; charset=utf-8');
-      res.statusCode = 500;
-      res.end('Internal Server Error\n');
-      return;
-    }
-
-    setSecurityHeaders(res, assetEntry.contentType, {
-      'Content-Length': String(body.length),
-    });
-    res.statusCode = 200;
-
-    if (method === 'GET' && assetEntry.isUserscript) {
-      downloadCount += 1;
-      if (typeof onDownload === 'function') {
-        try {
-          onDownload({ count: downloadCount, remoteAddress: req.socket ? req.socket.remoteAddress : null });
-        } catch (_cbErr) {
-          // Callback errors must not abort transfer.
+    void readFileBoundedNoFollowAsync(assetEntry.filePath, {
+      maxBytes: MAX_ASSET_BYTES,
+      headOnly: method === 'HEAD',
+    })
+      .then((readRes) => {
+        if (res.writableEnded || res.destroyed) return;
+        if (!readRes.ok || !readRes.stat || readRes.stat.size <= 0) {
+          setSecurityHeaders(res, 'text/plain; charset=utf-8');
+          const notFound =
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
+            readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
+            (readRes.stat && readRes.stat.size <= 0);
+          res.statusCode = notFound ? 404 : 500;
+          res.end(notFound ? 'Not Found\n' : 'Internal Server Error\n');
+          return;
         }
-      }
-      if (once) {
-        res.on('finish', () => {
-          if (!onceTimer && !closed) {
-            onceTimer = setTimeout(() => {
-              void close('once_completed');
-            }, 150);
-          }
-        });
-      }
-    }
 
-    if (method === 'HEAD') res.end();
-    else res.end(body);
+        const contentLength = method === 'HEAD' ? readRes.stat.size : readRes.buffer.length;
+        setSecurityHeaders(res, assetEntry.contentType, {
+          'Content-Length': String(contentLength),
+        });
+        res.statusCode = 200;
+
+        if (method === 'GET' && assetEntry.isUserscript) {
+          downloadCount += 1;
+          if (typeof onDownload === 'function') {
+            try {
+              onDownload({ count: downloadCount, remoteAddress: req.socket ? req.socket.remoteAddress : null });
+            } catch (_cbErr) {
+              // Callback errors must not abort transfer.
+            }
+          }
+          if (once) {
+            res.on('finish', () => {
+              if (!onceTimer && !closed) {
+                onceTimer = setTimeout(() => {
+                  void close('once_completed');
+                }, 150);
+              }
+            });
+          }
+        }
+
+        if (method === 'HEAD') res.end();
+        else res.end(readRes.buffer);
+      })
+      .catch(() => {
+        if (res.writableEnded || res.destroyed) return;
+        setSecurityHeaders(res, 'text/plain; charset=utf-8');
+        res.statusCode = 500;
+        res.end('Internal Server Error\n');
+      });
   });
 
   function close(reason = 'manual') {
@@ -403,7 +461,7 @@ function startRemoteLanServer({
       server.removeListener('error', reject);
       const addr = server.address();
       const actualPort = addr && typeof addr === 'object' ? addr.port : port;
-      const baseOrigin = `http://${displayHost}:${actualPort}`;
+      const baseOrigin = `http://${formatHostForUrl(displayHost)}:${actualPort}`;
       const installUrl = `${baseOrigin}${rootRoute}`;
       const userscriptUrl = `${baseOrigin}${userscriptRoute}`;
       const metaUrl = metaRoute ? `${baseOrigin}${metaRoute}` : null;

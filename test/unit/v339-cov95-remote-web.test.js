@@ -210,6 +210,10 @@ function makeFakeDom({ href = 'https://antigravity.google.com/workspace', allowS
         el.focusedCount += 1;
         doc.activeElement = el;
       },
+      setSelectionRange(start, end) {
+        el.selectionStart = start;
+        el.selectionEnd = end;
+      },
       querySelector(sel) {
         return el.querySelectorAll(sel)[0] || null;
       },
@@ -221,18 +225,32 @@ function makeFakeDom({ href = 'https://antigravity.google.com/workspace', allowS
           .filter(Boolean);
         const matchOne = (node, p) => {
           if (!node || node.nodeType !== 1) return false;
-          const attrM = p.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+          const notMatches = [];
+          const base = p.replace(/:not\(\[([^=\]]+)(?:="([^"]*)")?\]\)/g, (_m, k, v) => {
+            notMatches.push([k, v]);
+            return '';
+          });
+          for (const [k, v] of notMatches) {
+            const actual = node.getAttribute(k);
+            if (actual !== null && (v === undefined || actual === v)) return false;
+            if (k === 'disabled' && node.disabled === true) return false;
+          }
+          const attrM = base.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
           if (attrM) {
             const val = node.getAttribute(attrM[1]);
             return val !== null && (attrM[2] === undefined || val === attrM[2]);
           }
-          if (p.startsWith('.')) {
-            return String(node.className || '').split(/\s+/).includes(p.slice(1));
+          if (base.startsWith('.')) {
+            return String(node.className || '').split(/\s+/).includes(base.slice(1));
           }
-          if (p.startsWith('#')) {
-            return node.getAttribute('id') === p.slice(1);
+          if (base.startsWith('#')) {
+            return node.getAttribute('id') === base.slice(1);
           }
-          return node.tagName.toLowerCase() === p.toLowerCase();
+          const tagWithAttr = base.match(/^([a-z0-9-]+)\[([^=\]]+)\]$/i);
+          if (tagWithAttr) {
+            return node.tagName.toLowerCase() === tagWithAttr[1].toLowerCase() && node.getAttribute(tagWithAttr[2]) !== null;
+          }
+          return node.tagName.toLowerCase() === base.toLowerCase();
         };
         const walk = (n) => {
           for (const c of n.childNodes || []) {
@@ -667,7 +685,7 @@ test('LAN-SERVER: pickLanIpv4Address edge branches and resolveDistAssets validat
 test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit token, throwing callbacks, and once mode', async () => {
   const tmpDir = makeTmpDir('extenra-lan-http-');
   let srv = null;
-  const origReadFileSync = fs.readFileSync;
+  const origPromisesOpen = fs.promises.open;
   try {
     const usPath = path.join(tmpDir, 'demo.user.js');
     fs.writeFileSync(usPath, '// ==UserScript==\nconsole.log("ok");\n', 'utf8');
@@ -723,20 +741,20 @@ test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit toke
     const trav2 = await httpRequest(`http://127.0.0.1:${srv.port}/wrongtoken/demo.user.js`, 'GET');
     assert.equal(trav2.statusCode, 404);
 
-    // Simulate fs.readFileSync failure -> HTTP 500
+    // Simulate fs.promises.open failure (readFileBoundedNoFollowAsync) -> HTTP 500
     let err500;
     try {
-      fs.readFileSync = function patchedRead(p, ...args) {
-        if (String(p) === usPath) {
+      fs.promises.open = async function patchedOpenAsync(p, ...args) {
+        if (path.resolve(String(p)) === path.resolve(usPath)) {
           const err = new Error('EACCES mock');
           err.code = 'EACCES';
           throw err;
         }
-        return origReadFileSync.call(fs, p, ...args);
+        return origPromisesOpen.call(fs.promises, p, ...args);
       };
       err500 = await httpRequest(srv.userscriptUrl, 'GET');
     } finally {
-      fs.readFileSync = origReadFileSync;
+      fs.promises.open = origPromisesOpen;
     }
     assert.equal(err500.statusCode, 500);
 
@@ -753,7 +771,7 @@ test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit toke
     const secondClose = await srv.close('already');
     assert.equal(secondClose.ok, true);
   } finally {
-    fs.readFileSync = origReadFileSync;
+    fs.promises.open = origPromisesOpen;
     if (srv) await srv.close('cleanup');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1955,9 +1973,68 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   const ctrl = boot.controller;
   const sr = ctrl.drawerUi.shadowRoot;
 
-  // Open drawer via pill click, test Escape keydown, open again and click closeBtn
+  // Open drawer from an external opener to verify focus trap (Tab/Shift+Tab) and close focus restore
   const pillBtn = sr.querySelector('.rah-pill');
   const closeBtn = sr.querySelector('[aria-label="Close remote addon host panel"]');
+  const externalOpener = doc.createElement('button');
+  externalOpener.isConnected = true;
+  doc.body.appendChild(externalOpener);
+  externalOpener.focus();
+  ctrl.drawerUi.setOpen(true);
+  const drawerEl = sr.querySelector('#rah-drawer-panel');
+  const focusables = drawerEl.querySelectorAll(
+    'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+  );
+  assert.ok(focusables.length >= 2);
+  let tabPrevented = 0;
+  sr.activeElement = focusables[0];
+  win.dispatchWinEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    isTrusted: true,
+    preventDefault() {
+      tabPrevented += 1;
+    },
+  });
+  assert.equal(tabPrevented, 1);
+  assert.equal(doc.activeElement, focusables[focusables.length - 1]);
+
+  sr.activeElement = focusables[focusables.length - 1];
+  win.dispatchWinEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: false,
+    isTrusted: true,
+    preventDefault() {
+      tabPrevented += 1;
+    },
+  });
+  assert.equal(tabPrevented, 2);
+  assert.equal(doc.activeElement, focusables[0]);
+
+  // Verify focused input value and caret selection survive live drawer re-render
+  const draftNetInput = sr.querySelector('[data-rah-net-input="ui-interactive-addon"]');
+  if (draftNetInput) {
+    draftNetInput.value = 'https://draft.example.com';
+    draftNetInput.selectionStart = 2;
+    draftNetInput.selectionEnd = 8;
+    sr.activeElement = draftNetInput;
+    ctrl.drawerUi.render();
+    const restoredNetInput = sr.querySelector('[data-rah-net-input="ui-interactive-addon"]');
+    assert.equal(restoredNetInput.value, 'https://draft.example.com');
+    assert.equal(restoredNetInput.selectionStart, 2);
+    assert.equal(restoredNetInput.selectionEnd, 8);
+  }
+  sr.activeElement = null;
+
+  // Escape closes drawer and restores focus to externalOpener
+  win.dispatchWinEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(pillBtn.getAttribute('aria-expanded'), 'false');
+  assert.ok(externalOpener.focusedCount >= 2);
+  doc.activeElement = null;
+
+  // Open drawer via pill click, test Escape keydown, open again and click closeBtn
   pillBtn.click({ isTrusted: false }); // ignored
   pillBtn.click({ isTrusted: true }); // opens
   assert.equal(pillBtn.getAttribute('aria-expanded'), 'true');
@@ -2030,10 +2107,10 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   assert.ok(bridgeErrEl);
 
   pairInput.value = '';
-  pairBtn.click({ isTrusted: true }); // ERR_INVALID_PAIRING_CODE
+  pairBtn.click({ isTrusted: true }); // localized ERR_INVALID_PAIRING_CODE (ko)
   assert.equal(transportCalls.pair.length, 0);
   assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
-  assert.equal(bridgeErrEl.textContent, 'ERR_INVALID_PAIRING_CODE');
+  assert.equal(bridgeErrEl.textContent, '올바른 페어링 코드를 입력하세요.');
 
   rejectConnect = true;
   pairInput.value = 'ag-bridge-v1:abc';
@@ -2127,7 +2204,7 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
 // 8. scripts/build-remote.js
 // ============================================================================
 
-test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarklet comment stripping, and CLI parser', () => {
+test('BUILD-REMOTE: URL/connect normalization, AST security verifier, and CLI parser', () => {
   // normalizeUpdateBaseUrl
   assert.equal(buildRemoteMod.normalizeUpdateBaseUrl(null), null);
   assert.equal(buildRemoteMod.normalizeUpdateBaseUrl('https://cdn.example.com/dist///'), 'https://cdn.example.com/dist');
@@ -2189,11 +2266,16 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarkle
     assert.ok(res.violations.includes(expected), `Expected ${expected} in ${JSON.stringify(res.violations)}`);
   }
 
-  // Safe code covering non-document write, non-eval Reflect.apply, non-worker new, non-literal setAttribute
+  // Safe code covering non-document write, non-eval Reflect.apply, non-worker new, static setAttribute
+  // while dynamic setAttribute(attrVar, ...) fails closed for addons and is allowed only for host bundles
   const safeRes = buildRemoteMod.verifyRemoteBundleAst(
-    'other.write("x"); Reflect.apply(other.fn, null, []); new Date(); el.setAttribute(attrVar, "1");'
+    'other.write("x"); Reflect.apply(other.fn, null, []); new Date(); el.setAttribute("data-safe", "1");'
   );
   assert.equal(safeRes.ok, true);
+  const dynAttrAddonRes = buildRemoteMod.verifyRemoteBundleAst('el.setAttribute(attrVar, "1");');
+  assert.equal(dynAttrAddonRes.ok, false);
+  const dynAttrHostRes = buildRemoteMod.verifyRemoteBundleAst('el.setAttribute(attrVar, "1");', { isHostBundle: true });
+  assert.equal(dynAttrHostRes.ok, true);
 
   // buildRemoteRuntimeBundleSource with packedAddons: null & closed shadow mode
   const closedBundle = buildRemoteMod.buildRemoteRuntimeBundleSource({
@@ -2204,7 +2286,7 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarkle
 
   // buildModularAddonUserscriptMetaHeader with minimal manifest fields
   const minMeta = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-    manifest: { pluginId: 'min-p' },
+    manifest: { schemaVersion: 3, pluginId: 'min-p' },
     hostLibUrl: 'https://cdn.example.com/lib.js',
   });
   assert.ok(minMeta.includes('@version      1.0.0'));
@@ -2247,7 +2329,7 @@ test('BUILD-REMOTE: URL/connect normalization, AST security verifier, bookmarkle
   assert.equal(parsedArgs.namespace, 'https://ns.example.com');
 });
 
-test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', (t) => {
+test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', async (t) => {
   const tmpDir = makeTmpDir('extenra-build-remote-');
   const origWriteFileSync = fs.writeFileSync;
   const origReaddirSync = fs.readdirSync;
@@ -2309,7 +2391,13 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       junctionCreated = false;
       junctionErr = err;
     }
-    if (junctionCreated) {
+    await t.test('directory junction escape outside pluginDir is rejected', (sub) => {
+      if (!junctionCreated) {
+        sub.skip(
+          `OS denied symlink/junction creation (${junctionErr && junctionErr.code ? junctionErr.code : 'unknown'})`
+        );
+        return;
+      }
       const escManifest = path.join(pluginDir, 'escape.json');
       fs.writeFileSync(
         escManifest,
@@ -2330,11 +2418,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
         /ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR/
       );
       assert.equal(fs.existsSync(path.join(outDir, 'escape-addon.user.js')), false);
-    } else {
-      t.diagnostic(
-        `Skipping directory junction escape assertion: OS denied symlink/junction creation (${junctionErr && junctionErr.code ? junctionErr.code : 'unknown'})`
-      );
-    }
+    });
 
     // Valid trusted v3 addon with allowUnpinnedTrusted: true, permissions.net, permissions.dom, settingsBridge
     const rendererPath = path.join(pluginDir, 'renderer.js');
@@ -2384,19 +2468,20 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.writeFileSync(path.join(syncDir, 'stale-sub', 'old.js'), 'old', 'utf8');
 
     let ebusyOnce = true;
+    const origRenameSync = fs.renameSync;
     try {
-      fs.writeFileSync = function patchedWrite(p, data, enc) {
-        if (ebusyOnce && String(p).endsWith('fresh.js')) {
+      fs.renameSync = function patchedRename(srcP, dstP) {
+        if (ebusyOnce && String(dstP).endsWith('fresh.js')) {
           ebusyOnce = false;
           const err = new Error('EBUSY mock');
           err.code = 'EBUSY';
           throw err;
         }
-        return origWriteFileSync.call(fs, p, data, enc);
+        return origRenameSync.call(fs, srcP, dstP);
       };
       buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh.js': 'var x = 1;\n' });
     } finally {
-      fs.writeFileSync = origWriteFileSync;
+      fs.renameSync = origRenameSync;
     }
     assert.equal(ebusyOnce, false);
     assert.equal(fs.existsSync(path.join(syncDir, 'fresh.js')), true);
@@ -2433,7 +2518,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
       fs.writeFileSync = origWriteFileSync;
     }
 
-    // pruneStale readdirSync throw is caught cleanly
+    // pruneStale non-ENOENT readdirSync throw propagates fail-closed
     try {
       fs.readdirSync = function patchedReaddir(p, opts) {
         if (String(p) === syncDir) {
@@ -2441,7 +2526,10 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
         }
         return origReaddirSync.call(fs, p, opts);
       };
-      buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh2.js': 'var a = 1;\n' });
+      assert.throws(
+        () => buildRemoteMod.syncRemoteDistInPlace(syncDir, { 'fresh2.js': 'var a = 1;\n' }),
+        /readdir_boom/
+      );
     } finally {
       fs.readdirSync = origReaddirSync;
     }
@@ -2480,7 +2568,7 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
           remotePrefsPath: null,
           strictTrustPolicy: false,
         }),
-      /REMOTE_RUNTIME_AST_VIOLATIONS/
+      /PACKED_ADDON_AST_VIOLATIONS|REMOTE_RUNTIME_AST_VIOLATIONS/
     );
   } finally {
     fs.writeFileSync = origWriteFileSync;
@@ -2961,7 +3049,7 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
 
     // 2. buildModularAddonUserscriptMetaHeader with updateBaseUrl
     const withUpd = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-      manifest: { pluginId: 'upd-p', displayName: 'Upd', version: '1.0.0' },
+      manifest: { schemaVersion: 3, pluginId: 'upd-p', displayName: 'Upd', version: '1.0.0' },
       hostLibUrl: 'https://cdn.example.com/lib.js',
       updateBaseUrl: 'https://upd.example.com/rel/',
     });
@@ -3045,7 +3133,7 @@ test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.documen
     );
     assert.throws(
       () => buildRemoteMod.buildAddonUserscript({ manifestPath: badAstManifest, pluginDir: badAstDir, targetDir: outDir }),
-      /MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
+      /PACKED_ADDON_AST_VIOLATIONS|MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
     );
 
     // 5. buildDistRemote packed mode with 1 valid addon + 1 rejected addon

@@ -4,22 +4,22 @@
  * TC-V2-008: Panel #7 Blocking Remediation Regression Suite
  *
  * Covers every verified P0/P1 blocking action from Independent Deliberation Panel #7:
- *   - S-1: CSP-safe two-phase staged-handle hostToken isolation under syntax breakout
- *   - S-2: 4 owner-CSS isolation bypasses (@\media, @layer a; body, nested :has, string line-continuation)
- *   - S-3: Pre-trust OOM DoS short-circuit, stat.size pre-check, and directory count limit
- *   - S-4: Fail-closed verifyClaimedEvent on omitted/non-integer docGenId + error detail truncation
- *   - R-1: Aborted navigation non-bricking & unconditional same-URL reload() rotation
- *   - R-2: Popover mounted inside active modal <dialog> to avoid Chromium inertness
- *   - R-3: mountSlot() isConnected detach recovery & stale ShadowRoot cleanup
- *   - R-4: app.prependOnceListener('ready') ordering & KERNEL_BOOT_NO_BRIDGE diagnostic warning
- *   - R-5: ignore-guard.js DOM-node-first classification for <a>/<form>/<area>/<base>
- *   - R-6: ModalPortal shadow downgrade guard, close/toggle stack sync, IME Escape guard,
+ *   - CSP-safe two-phase staged-handle hostToken isolation under syntax breakout
+ *   - 4 owner-CSS isolation bypasses (@\media, @layer a; body, nested :has, string line-continuation)
+ *   - Pre-trust OOM DoS short-circuit, stat.size pre-check, and directory count limit
+ *   - Fail-closed verifyClaimedEvent on omitted/non-integer docGenId + error detail truncation
+ *   - Aborted navigation non-bricking & unconditional same-URL reload() rotation
+ *   - Popover mounted inside active modal <dialog> to avoid Chromium inertness
+ *   - mountSlot() isConnected detach recovery & stale ShadowRoot cleanup
+ *   - app.prependOnceListener('ready') ordering & KERNEL_BOOT_NO_BRIDGE diagnostic warning
+ *   - ignore-guard.js DOM-node-first classification for <a>/<form>/<area>/<base>
+ *   - ModalPortal shadow downgrade guard, close/toggle stack sync, IME Escape guard,
  *          and StyleManager Map<slotId, Set<ShadowRoot>> multi-surface isolation
- *   - O-1: Linux CI Electron flags in test/e2e/e2e-isolated-runtime.cjs
- *   - O-2: Fail-closed ERR_DIST_RUNTIME_MISSING & corrupt staged runtime atomic re-staging
- *   - O-3: --status/--doctor installed buildSha8, staged runtime presence, and trustPolicy health
- *   - O-4: Legacy V1->V2 .orig migration writes zero files inside vendor resources/
- *   - S-5 / O-5: v2.0.0 documentation accuracy & Option S1 require()-blocking wording
+ *   - Linux CI Electron flags in test/e2e/e2e-isolated-runtime.cjs
+ *   - Fail-closed ERR_DIST_RUNTIME_MISSING & corrupt staged runtime atomic re-staging
+ *   - --status/--doctor installed buildSha8, staged runtime presence, and trustPolicy health
+ *   - Legacy V1->V2 .orig migration writes zero files inside vendor resources/
+ *   - v2.0.0 documentation accuracy & Option S1 require()-blocking wording
  */
 
 const test = require('node:test');
@@ -227,7 +227,7 @@ function buildMinimalSyntheticAsar(targetPath, version = '2.34.0') {
   return full;
 }
 
-test('TC-V2-008a (S-1): CSP-safe two-phase staged-handle isolates hostToken from restricted plugin syntax breakout', async () => {
+test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restricted plugin syntax breakout', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-s1-'));
   try {
     const evilScript = path.join(dir, 'evil.js');
@@ -344,7 +344,7 @@ test('TC-V2-008a (S-1): CSP-safe two-phase staged-handle isolates hostToken from
   }
 });
 
-test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
+test('TC-V2-008b: closes all 4 owner-CSS isolation bypasses', () => {
   // (a) Backslash escape inside @-rule (@\media)
   const r1 = validateSafeCssText('@\\media all { body { display: none !important; } }', { scope: 'owner' });
   assert.equal(r1.ok, false);
@@ -380,7 +380,7 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
   assert.equal(r6.ok, false);
   assert.equal(r6.reason, 'ERR_FORBIDDEN_CSS_NESTING');
 
-  // (g) Audit F4: Unquoted <bad-url-token> quote desynchronization (raw, single-space hex, CRLF hex) + global @import CRLF hex
+  // Unquoted <bad-url-token> quote desynchronization (raw, single-space hex, CRLF hex) + global @import CRLF hex
   const r7 = validateSafeCssText('.a { background: url(x") } body { display: none !important; } /* "); }', { scope: 'owner' });
   assert.equal(r7.ok, false);
   assert.equal(r7.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
@@ -394,7 +394,7 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
   assert.equal(r7GlobalImportCrlf.ok, false);
   assert.equal(r7GlobalImportCrlf.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
 
-  // (h) Audit F6: Unquoted backslash-quote (`\"`) scanner quote desynchronization
+  // Unquoted backslash-quote (`\"`) scanner quote desynchronization
   const r8a = validateSafeCssText('.a { x: \\"; } body { background: red !important; } /* "; }', { scope: 'owner' });
   assert.equal(r8a.ok, false);
   assert.equal(r8a.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
@@ -402,13 +402,13 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
   assert.equal(r8b.ok, false);
   assert.equal(r8b.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
 
-  // (h2) Audit F8: Comment-stripping uses space (' '), NEVER coalescing `//**/*` into a live `/*` comment
+  // Comment-stripping uses space (' '), NEVER coalescing `//**/*` into a live `/*` comment
   const f8Css = '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }';
-  const scopedF8 = scopeCssToOwner(f8Css, 'evil');
-  assert.equal(scopedF8.includes('/ * "*/'), true, 'F8: comment strip must insert space so //**/* becomes / *, never /*');
-  assert.equal(/^\[data-addon-host-owner="evil"\]\s+\.a\s*\{\s*x:\s*\/ \* "\*\/ \}/.test(scopedF8), true);
+  const scopedComment = scopeCssToOwner(f8Css, 'evil');
+  assert.equal(scopedComment.includes('/ * "*/'), true, 'comment strip must insert space so //**/* becomes / *, never /*');
+  assert.equal(/^\[data-addon-host-owner="evil"\]\s+\.a\s*\{\s*x:\s*\/ \* "\*\/ \}/.test(scopedComment), true);
 
-  // (h3) Audit F9: Unquoted hex-escaped quote (`\22` / `\27`) + `\75 rl(x")` bad-url-token desync
+  // Unquoted hex-escaped quote (`\22` / `\27`) + `\75 rl(x")` bad-url-token desync
   const rF9a = validateSafeCssText('.a { x: \\22 ; } .b { background: \\75 rl(x") } body { background: rgb(255, 0, 0) !important; } /* "); }', { scope: 'owner' });
   assert.equal(rF9a.ok, false);
   assert.equal(rF9a.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
@@ -416,20 +416,20 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
   assert.equal(rF9b.ok, false);
   assert.equal(rF9b.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
 
-  // (h4) Audit F10: Unquoted `url(http://x/*)` comment desync hiding escaped dangerous constructs in `scope: 'global'`
+  // Unquoted `url(http://x/*)` comment desync hiding escaped dangerous constructs in `scope: 'global'`
   const rF10a = validateSafeCssText('.a { background: url(http://x/*); } .b { background: url("\\6a avascript:alert(1)"); } /* */); }', { scope: 'global' });
   assert.equal(rF10a.ok, false);
   const rF10b = validateSafeCssText('.a { background: \\75 rl(http://x/*); } .b { x: \\65 xpression(1); } /* */); }', { scope: 'global' });
   assert.equal(rF10b.ok, false);
 
-  // (i) Audit F7: Functional pseudo-class comma sibling escape (`:is(*, .x) ~ *`) + paren-safe scoping
+  // Functional pseudo-class comma sibling escape (`:is(*, .x) ~ *`) + paren-safe scoping
   for (const sibPayload of [
     '[data-addon-host-owner="evil"]:is(*, .x) ~ #victim { background: red !important; }',
     'body:is(*, .x) ~ * { background: red !important; }',
     'html:where(.a, .b) + div { display: none; }',
   ]) {
     const rSib = validateSafeCssText(sibPayload, { scope: 'owner' });
-    assert.equal(rSib.ok, false, `Expected F7 sibling escape rejection for: ${sibPayload}`);
+    assert.equal(rSib.ok, false, `Expected sibling escape rejection for: ${sibPayload}`);
     assert.equal(rSib.reason, 'ERR_FORBIDDEN_CSS_SELECTOR');
   }
   assert.equal(
@@ -437,7 +437,7 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
     '[data-addon-host-owner="evil"] :is(.a, .b) { color: blue; }'
   );
 
-  // (j) Audit F5: CSS Nesting Level 1 implicit-& relative sibling combinators & nested @media inside rule
+  // CSS Nesting Level 1 implicit-& relative sibling combinators & nested @media inside rule
   for (const nestedPayload of [
     'body { ~ * { display: none !important; } }',
     '[data-addon-host-owner="evil"] { + * { display: none !important; } }',
@@ -449,7 +449,7 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
     assert.equal(rNested.reason, 'ERR_FORBIDDEN_CSS_NESTING');
   }
 
-  // (k) Audit F11: Full LIFO {}/()/[] block stack & paren/bracket-aware top-level char/brace scanning
+  // Full LIFO {}/()/[] block stack & paren/bracket-aware top-level char/brace scanning
   // 1) Forgiving `:is(...)` / `:where(...)` with inner `;` MUST stay fully prefixed under ownerPrefix
   assert.equal(
     scopeCssToOwner(':is(body, a;) { background: rgb(255, 0, 0) !important; }', 'evil'),
@@ -464,14 +464,14 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
     '@media all {[data-addon-host-owner="evil"] :is(body, a;) { background: rgb(255, 0, 0) !important; } }'
   );
   // 2) Sibling-combinator bypass via `{x}` or `;` inside `:is(...)` MUST be rejected
-  for (const f11Sib of [
+  for (const nestedSib of [
     '[data-addon-host-owner="evil"]:is(*, a{x}) ~ * { background: rgb(255, 0, 0) !important; }',
     'body:is(*, a{x}) ~ * { background: rgb(255, 0, 0) !important; }',
     '[data-addon-host-owner="evil"]:is(a;, *) ~ * { background: rgb(255, 0, 0) !important; }',
   ]) {
-    const rF11Sib = validateSafeCssText(f11Sib, { scope: 'owner' });
-    assert.equal(rF11Sib.ok, false, `Expected F11 sibling escape rejection for: ${f11Sib}`);
-    assert.equal(rF11Sib.reason, 'ERR_FORBIDDEN_CSS_SELECTOR');
+    const rNestedSib = validateSafeCssText(nestedSib, { scope: 'owner' });
+    assert.equal(rNestedSib.ok, false, `Expected sibling escape rejection for: ${nestedSib}`);
+    assert.equal(rNestedSib.reason, 'ERR_FORBIDDEN_CSS_SELECTOR');
   }
   // 3) Unbalanced/mismatched ()/[] and unquoted CDO/CDC tokens MUST be rejected
   for (const badSyntax of [
@@ -482,10 +482,10 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
     'body { color: red; } -->',
   ]) {
     const rBad = validateSafeCssText(badSyntax, { scope: 'owner' });
-    assert.equal(rBad.ok, false, `Expected F11 syntax rejection for: ${badSyntax}`);
+    assert.equal(rBad.ok, false, `Expected syntax rejection for: ${badSyntax}`);
     assert.equal(rBad.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
   }
-  // 4) NB-7: Hyphenated custom element tag starting with body- is NOT mangled into ownerPrefix
+  // 4) REG: Hyphenated custom element tag starting with body- is NOT mangled into ownerPrefix
   assert.equal(
     scopeCssToOwner('body-panel { color: green; }', 'evil'),
     '[data-addon-host-owner="evil"] body-panel { color: green; }'
@@ -502,7 +502,7 @@ test('TC-V2-008b (S-2): closes all 4 owner-CSS isolation bypasses', () => {
   );
 });
 
-test('TC-V2-008c (S-3 & S-4): pre-trust mainHook OOM DoS guards + fail-closed verifyClaimedEvent & error cap', () => {
+test('TC-V2-008c: pre-trust mainHook OOM DoS guards + fail-closed verifyClaimedEvent & error cap', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-s34-'));
   try {
     // S-3a: Unapproved mainHook short-circuits BEFORE touching disk (nonexistent dir would throw if walked)
@@ -526,7 +526,7 @@ test('TC-V2-008c (S-3 & S-4): pre-trust mainHook OOM DoS guards + fail-closed ve
     fs.closeSync(fd);
     assert.throws(() => snapshotPluginBundleInMemory(bigDir), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
 
-    // NB-3: Oversized renderer script rejected by readVerifiedRendererScript before readFileSync
+    // REG: Oversized renderer script rejected by readVerifiedRendererScript before readFileSync
     const bigRendererCheck = readVerifiedRendererScript(
       bigFile,
       { pluginId: 'big-r', trustLevel: 'restricted', capabilities: ['renderer'] },
@@ -543,7 +543,7 @@ test('TC-V2-008c (S-3 & S-4): pre-trust mainHook OOM DoS guards + fail-closed ve
     }
     assert.throws(() => snapshotPluginBundleInMemory(manyDir), /ERR_BUNDLE_DIR_LIMIT_EXCEEDED/);
 
-    // S-4: verifyClaimedEvent fails closed on undefined / null / non-integer docGenId
+    // verifyClaimedEvent fails closed on undefined / null / non-integer docGenId
     const ses = { id: 'default' };
     const resolver = createHostOriginResolver({
       profile: ANTIGRAVITY_HOST_PROFILE,
@@ -561,7 +561,7 @@ test('TC-V2-008c (S-3 & S-4): pre-trust mainHook OOM DoS guards + fail-closed ve
     assert.equal(resolver.verifyClaimedEvent(ev, String(v.docGenId)).reason, 'ERR_STALE_DOCUMENT_GENERATION');
     assert.equal(resolver.verifyClaimedEvent(ev, v.docGenId).ok, true);
 
-    // S-4: recordRendererError truncates detail <= 2048 and pluginId <= 128
+    // recordRendererError truncates detail <= 2048 and pluginId <= 128
     const inj = createRendererInjector({
       kernelBundleSource: '',
       originResolver: resolver,
@@ -577,7 +577,7 @@ test('TC-V2-008c (S-3 & S-4): pre-trust mainHook OOM DoS guards + fail-closed ve
   }
 });
 
-test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge/PortalArbiter, same-URL did-navigate rotates, and preload registers before app.on(ready)', async () => {
+test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbiter, same-URL did-navigate rotates, and preload registers before app.on(ready)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-r14-'));
   try {
     // R-4a: prependOnceListener('ready') runs BEFORE synchronous app.on('ready') window creation
@@ -612,7 +612,7 @@ test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge
     fakeApp.emit('ready');
     assert.deepEqual(order, ['preload-registered', 'host-window-created']);
 
-    // R-1: Aborted did-start-navigation keeps bridge + PortalArbiter + SPA reconcile alive; same-URL did-navigate rotates
+    // Aborted did-start-navigation keeps bridge + PortalArbiter + SPA reconcile alive; same-URL did-navigate rotates
     const ses = { id: 'default' };
     const resolver = createHostOriginResolver({
       profile: ANTIGRAVITY_HOST_PROFILE,
@@ -692,7 +692,7 @@ test('TC-V2-008d (R-1 & R-4): aborted did-start-navigation preserves live bridge
   }
 });
 
-test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowRoot StyleManager (v5.0.0 without retired modal-portal)', () => {
+test('TC-V2-008e: mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowRoot StyleManager (v5.0.0 without retired modal-portal)', () => {
   const { doc, anchorEl } = createMockDocAndWin();
   const styleManager = createStyleManager(doc);
   const slotManager = createSlotManager(doc, {
@@ -710,7 +710,7 @@ test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard
     isolation: { noTranslate: true },
   };
 
-  // R-3: React anchor unmount sets isConnected = false while parentNode stays non-null
+  // React anchor unmount sets isConnected = false while parentNode stays non-null
   const root1 = slotManager.mountSlot(restrictedMeta, 'p-ui.sec');
   const host1 = anchorEl.children[0];
   assert.ok(host1.shadowRoot);
@@ -718,7 +718,7 @@ test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard
   const root2 = slotManager.mountSlot(restrictedMeta, 'p-ui.sec');
   assert.notEqual(root2, root1, 'mountSlot must remount when isConnected === false');
 
-  // R-5: <a> and <form> elements have `.target` property and MUST NOT be misclassified as Events
+  // <a> and <form> elements have `.target` property and MUST NOT be misclassified as Events
   const slotContainer = createMockElement('div');
   slotContainer.setAttribute('data-addon-host-slot', 'p-ui.sec');
   const anchorNode = createMockElement('a');
@@ -745,10 +745,10 @@ test('TC-V2-008e (R-3, R-5, R-6): mountSlot isConnected, <a>/<form> ignore-guard
   styleManager.unregisterShadowRoot('p-ui', 'p-ui.mod', sr2);
 });
 
-test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', () => {
+test('TC-V2-008f: CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-o15-'));
   try {
-    // O-1: test/e2e/e2e-isolated-runtime.cjs exports and uses Linux CI Electron flags
+    // test/e2e/e2e-isolated-runtime.cjs exports and uses Linux CI Electron flags
     const { CI_ELECTRON_FLAGS } = require('../e2e/e2e-isolated-runtime.cjs');
     assert.ok(Array.isArray(CI_ELECTRON_FLAGS), 'CI_ELECTRON_FLAGS must be exported as an array');
     assert.ok(CI_ELECTRON_FLAGS.includes('--no-sandbox'), 'CI_ELECTRON_FLAGS must include --no-sandbox');
@@ -793,14 +793,14 @@ test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runt
     assert.equal(fs.existsSync(overrides.LOADER_SCRIPT_PATH), false);
     assert.deepEqual(fs.readFileSync(asarPath), pureAsarBuf);
 
-    // O-4: Legacy V1 resources/app.asar.v2.34.0.orig WITHOUT .json migrates with ZERO writes inside vendor resources/
+    // Legacy V1 resources/app.asar.v2.34.0.orig WITHOUT .json migrates with ZERO writes inside vendor resources/
     const legacyOrigPath = path.join(resourcesDir, 'app.asar.v2.34.0.orig');
     fs.writeFileSync(legacyOrigPath, pureAsarBuf);
     const resourcesBefore = fs.readdirSync(resourcesDir).sort();
     const resInst = installAsarAddonHost(ctx.paths, ANTIGRAVITY_HOST_PROFILE);
     assert.equal(resInst.status, 'INSTALLED');
     const resourcesAfter = fs.readdirSync(resourcesDir).sort();
-    assert.deepEqual(resourcesAfter, resourcesBefore, 'O-4: must NOT write .orig.json into vendor resources/');
+    assert.deepEqual(resourcesAfter, resourcesBefore, 'must NOT write .orig.json into vendor resources/');
     assert.equal(fs.existsSync(`${legacyOrigPath}.json`), false);
     assert.equal(fs.existsSync(resInst.backupPath), true);
     assert.equal(fs.existsSync(`${resInst.backupPath}.json`), true);
@@ -822,7 +822,7 @@ test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runt
     assert.equal(fs.existsSync(path.join(corruptRuntimeDir, 'main', 'init-main.js')), true);
     assert.equal(fs.existsSync(path.join(corruptRuntimeDir, 'junk.txt')), false);
 
-    // O-3: getHostStatus & diagnoseHost detect installed loader buildSha8 & missing loader/runtime
+    // getHostStatus & diagnoseHost detect installed loader buildSha8 & missing loader/runtime
     assert.equal(lifecycle.getHostStatus(ctx).installedBuildSha8, realBuildInfo.buildSha8);
     assert.equal(lifecycle.diagnoseHost(ctx).healthy, true);
 
@@ -878,7 +878,7 @@ test('TC-V2-008f (O-1, O-2, O-3, O-4, S-5, O-5): CI flags, fail-closed dist/runt
     assert.equal(docCorrupt.healthy, false);
     assert.equal(docCorrupt.trustPolicy.ok, false);
 
-    // S-5 & O-5: Documentation reflects current architecture & security boundaries accurately without overstated sandbox wording
+    // Documentation reflects current architecture & security boundaries accurately without overstated sandbox wording
     const archDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ARCHITECTURE.md'), 'utf8');
     const archDocKo = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ARCHITECTURE.ko.md'), 'utf8');
     const tcDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TEST_CASES.md'), 'utf8');

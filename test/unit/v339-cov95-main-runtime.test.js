@@ -383,12 +383,12 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
 
     assert.ok(diags.some((d) => d.c === 'REMOTE_BRIDGE_CONFIG_READ_ERR'));
 
-    // Startup error path (with close throwing too)
+    // Startup error path (with close throwing too) enforces Zero-Raw-Echo closed code
     fake.setListenBehavior('error');
     fake.setCloseThrows(true);
     const failStart = await bridge.start();
     assert.equal(failStart.ok, false);
-    assert.equal(failStart.reason, 'EADDRINUSE_FAKE');
+    assert.equal(failStart.reason, 'ERR_REMOTE_BRIDGE_LISTEN_FAILED');
 
     // Now start cleanly with address() returning null so port falls back to config.port
     fake.setListenBehavior('ok');
@@ -397,9 +397,9 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const okStart = await bridge.start();
     assert.equal(okStart.ok, true);
 
-    // Runtime server error event after listen
+    // Runtime server error event after listen enforces Zero-Raw-Echo closed code
     fake.getLastServer().emit('error', new Error('RUNTIME_SRV_ERR'));
-    assert.equal(bridge.getStatus().error, 'RUNTIME_SRV_ERR');
+    assert.equal(bridge.getStatus().error, 'ERR_REMOTE_BRIDGE_SERVER_ERROR');
 
     const token = bridge.getStatus({ includeSecrets: true }).token;
 
@@ -642,13 +642,14 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     // readFileScopeSnapshot: realTarget is reserved even though resolvedTarget wasn't
     const reservedTarget = path.join(tmpDir, 'secret-target.json');
     fs.writeFileSync(reservedTarget, '{"s":1}', 'utf8');
+    const realReservedTarget = fs.realpathSync(reservedTarget);
     const reservedKey = process.platform === 'win32' || process.platform === 'darwin'
-      ? path.resolve(reservedTarget).toLowerCase()
-      : path.resolve(reservedTarget);
+      ? realReservedTarget.toLowerCase()
+      : realReservedTarget;
     const reservedRealpathFs = {
       ...fs,
       realpathSync(p) {
-        if (path.resolve(p) === path.resolve(dataFile)) return path.resolve(reservedTarget);
+        if (path.resolve(p) === path.resolve(dataFile)) return realReservedTarget;
         return fs.realpathSync(p);
       },
     };
@@ -661,17 +662,19 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     );
 
     // readRegularFileBounded TOCTOU branches via 2nd lstatSync / fstatSync / readSync / openSync
+    const realDataFile = fs.realpathSync(dataFile);
+    const isDataFilePath = (p) => path.resolve(p) === path.resolve(dataFile) || path.resolve(p) === realDataFile;
     let lstatCalls = 0;
     const toctouSymlinkFs = {
       ...fs,
-      lstatSync(p) {
-        if (path.resolve(p) === path.resolve(dataFile)) {
+      lstatSync(p, opts) {
+        if (isDataFilePath(p)) {
           lstatCalls += 1;
           if (lstatCalls === 2) {
             return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, size: 10 };
           }
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 4096, { fsImpl: toctouSymlinkFs }).reason, 'ERR_CONFIG_SYMLINK_FORBIDDEN');
@@ -679,14 +682,14 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     lstatCalls = 0;
     const toctouNonFileFs = {
       ...fs,
-      lstatSync(p) {
-        if (path.resolve(p) === path.resolve(dataFile)) {
+      lstatSync(p, opts) {
+        if (isDataFilePath(p)) {
           lstatCalls += 1;
           if (lstatCalls === 2) {
             return { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true, size: 10 };
           }
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 4096, { fsImpl: toctouNonFileFs }).reason, 'ERR_CONFIG_NOT_REGULAR_FILE');
@@ -753,9 +756,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
 
     const pluginScanFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (path.basename(p) === 'p-err-lstat') throw new Error('LSTAT_SKIP');
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
       realpathSync(p) {
         if (path.basename(p) === 'p-err-rp') throw new Error('RP_SKIP');
@@ -799,10 +802,10 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     let ancCalls = 0;
     const postAncFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         ancCalls += 1;
         if (ancCalls >= 3) return { isSymbolicLink: () => true, isDirectory: () => false };
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(
@@ -874,11 +877,11 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       writeFileScopeSnapshot('s1', { path: dataFile, backupDir }, 4096, '{"a":2}', {}, {
         fsImpl: {
           ...fs,
-          lstatSync(p) {
+          lstatSync(p, opts) {
             if (path.resolve(p) === path.resolve(backupDir)) {
               return { isSymbolicLink: () => true, isDirectory: () => false };
             }
-            return fs.lstatSync(p);
+            return fs.lstatSync(p, opts);
           },
         },
       }).reason,
@@ -904,13 +907,13 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       writeFileScopeSnapshot('s1', { path: dataFile, backupDir }, 4096, '{"a":2}', {}, {
         fsImpl: {
           ...fs,
-          lstatSync(p) {
+          lstatSync(p, opts) {
             if (path.resolve(p) === path.resolve(backupDir)) {
               const e = new Error('EACCES');
               e.code = 'EACCES';
               throw e;
             }
-            return fs.lstatSync(p);
+            return fs.lstatSync(p, opts);
           },
         },
       }).reason,
@@ -990,9 +993,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       reservedFilePaths: 'not-an-array',
       fsImpl: {
         ...fs,
-        lstatSync(p) {
+        lstatSync(p, opts) {
           if (path.resolve(p) === path.resolve(dataFile)) return {};
-          return fs.lstatSync(p);
+          return fs.lstatSync(p, opts);
         },
       },
       recordDiag: (l, c, d) => diags.push({ l, c, d }),
@@ -1223,7 +1226,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
     );
     assert.equal(
       mkVaultWithFs({
-        readFileSync() {
+        openSync() {
           const e = new Error('GONE');
           e.code = 'ENOENT';
           throw e;
@@ -1233,7 +1236,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
     );
     assert.equal(
       mkVaultWithFs({
-        readFileSync() {
+        openSync() {
           const e = new Error('IO');
           e.code = 'EIO';
           throw e;
@@ -1273,7 +1276,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
       let lsCalls = 0;
       let rpCalls2 = 0;
       const vMode = mkVaultWithFs({
-        lstatSync(p) {
+        lstatSync(p, opts) {
           lsCalls += 1;
           if (lsCalls >= 2) {
             if (mode === 'symlink') return { isSymbolicLink: () => true, isFile: () => false };
@@ -1284,7 +1287,7 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
               throw e;
             }
           }
-          return fs.lstatSync(p);
+          return fs.lstatSync(p, opts);
         },
         realpathSync(p) {
           rpCalls2 += 1;
@@ -1647,7 +1650,7 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
       assert.equal(ipcHandle2.get(ch)(claimEv, { docGenId, pluginId: 'p-net', key: 'k', value: 'v' }).reason, 'ERR_SECRETS_NOT_DECLARED');
     }
 
-    // SEC-07: Plugin-writable settingsBridge MUST NOT self-approve dynamic loopback ports or HTTPS hosts
+    // SECURITY: Plugin-writable settingsBridge MUST NOT self-approve dynamic loopback ports or HTTPS hosts
     const deniedLoopFetch = await ipcHandle2.get(IPC_CHANNELS.NET_FETCH)(claimEv, {
       docGenId,
       pluginId: 'p-net',
@@ -1749,8 +1752,10 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     fs.mkdirSync(binDir, { recursive: true });
     const fakeLinuxBin = path.join(binDir, 'my-cli');
     fs.writeFileSync(fakeLinuxBin, '#!/bin/sh\n', { mode: 0o755 });
+    const fakeWinEntry = path.join(binDir, 'my-cli-entry.js');
+    fs.writeFileSync(fakeWinEntry, "'use strict';\n", 'utf8');
     const fakeWinBin = path.join(binDir, 'my-cli.cmd');
-    fs.writeFileSync(fakeWinBin, '@echo off\n', 'utf8');
+    fs.writeFileSync(fakeWinBin, '@echo off\r\n"%_prog%" "%dp0%\\my-cli-entry.js" %*\r\n', 'utf8');
     fs.mkdirSync(path.join(binDir, 'dir-as-cmd.cmd'), { recursive: true });
 
     if (process.platform === 'win32') {
@@ -2006,12 +2011,12 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
       childProcess.execFile = (_file, _args, _opts, cb) => cb(new Error('CMD_FAIL'), '', 'stderr msg');
       const rebErr = await svc.rebuildRemoteBundle();
       assert.equal(rebErr.ok, false);
-      assert.equal(rebErr.reason, 'stderr msg');
+      assert.equal(rebErr.reason, 'ERR_BUILD_REMOTE_EXEC_FAILED');
     } finally {
       childProcess.execFile = origExecFile;
     }
 
-    // rebuildRemoteBundle when runBuildRemote throws
+    // rebuildRemoteBundle when runBuildRemote throws enforces Zero-Raw-Echo closed code
     const svcThrow = createHostAdminService({
       runBuildRemote: async () => {
         throw new Error('REBUILD_BOOM');
@@ -2020,7 +2025,7 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     });
     const rebThrow = await svcThrow.rebuildRemoteBundle();
     assert.equal(rebThrow.ok, false);
-    assert.equal(rebThrow.reason, 'REBUILD_BOOM');
+    assert.equal(rebThrow.reason, 'ERR_BUILD_REMOTE_FAILED');
   } finally {
     rmDirSafe(tmpDir);
   }
@@ -2211,7 +2216,7 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
         if (path.resolve(p) === path.resolve(tmpDir)) return dirExists;
         return fs.existsSync(p);
       },
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (!dirExists && path.resolve(p) === path.resolve(tmpDir)) {
           const e = new Error('ENOENT');
           e.code = 'ENOENT';
@@ -2222,7 +2227,7 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
           e.code = 'EBUSY';
           throw e;
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
       watch(_dir, _opts, listener) {
         if (watchMode === 'throw') {
@@ -3155,11 +3160,11 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
       {
         fsImpl: {
           ...fs,
-          lstatSync(p) {
+          lstatSync(p, opts) {
             if (path.resolve(p) === path.resolve(cbBakDir)) {
               return { isSymbolicLink: () => false, isDirectory: () => false };
             }
-            return fs.lstatSync(p);
+            return fs.lstatSync(p, opts);
           },
         },
       }
@@ -3245,7 +3250,7 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
       childProcess.execFile = (_bin, _args, _opts, cb) => cb(new Error('EXEC_ERR'), '', '');
       const failCli = await svcCli.rebuildRemoteBundle();
       assert.equal(failCli.ok, false);
-      assert.equal(failCli.reason, 'EXEC_ERR');
+      assert.equal(failCli.reason, 'ERR_BUILD_REMOTE_EXEC_FAILED');
     } finally {
       childProcess.execFile = origExecFile;
     }

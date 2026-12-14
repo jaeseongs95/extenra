@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * True Zero-node_modules Isolated Electron 45.4.1 E2E Harness (F4 / Rev 5).
+ * True Zero-node_modules Isolated Electron 45.4.1 E2E Harness.
  *
  * Copies ONLY `dist/runtime/` and a generated thin `addon-host-loader.js` shim into
  * an isolated `os.tmpdir()` directory with ZERO `node_modules` anywhere in its ancestor path,
@@ -373,7 +373,8 @@ app.whenReady().then(async () => {
         const v2Btn = v2Host.shadowRoot.querySelector('.v2-btn');
         if (!v2Btn) return null;
         return {
-          v1Text: v1.textContent,
+          v1Text: v1.shadowRoot ? (v1.shadowRoot.querySelector('.addon-host-slot-root')?.textContent || v1.shadowRoot.textContent) : v1.textContent,
+          v1InShadow: Boolean(v1.shadowRoot),
           v1Translate: v1.getAttribute('translate'),
           v2BtnText: v2Btn.textContent,
           v2BtnColor: getComputedStyle(v2Btn).color,
@@ -554,6 +555,7 @@ app.whenReady().then(async () => {
     assert.equal(out.isolatedWorld998Bootstrap, 'undefined');
     assert.match(out.doubleClaimErr, /ERR_BRIDGE_ALREADY_CLAIMED/);
     assert.equal(out.mounted.v1Text, 'V1_LIGHT_OK');
+    assert.equal(out.mounted.v1InShadow, true, 'Restricted addon slot must be forced into Shadow DOM');
     assert.equal(out.mounted.v1Translate, 'no');
     assert.equal(out.mounted.v2BtnText, 'V2_SHADOW_OK');
     assert.equal(out.mounted.v2BtnColor, 'rgb(20, 40, 60)');

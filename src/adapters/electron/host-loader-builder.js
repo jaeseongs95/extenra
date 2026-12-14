@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Thin Entry Shim Builder & Manifest Collector (v2.0.0 — replaces the 2,638-line v1 template).
+ * Thin Entry Shim Builder & Manifest Collector (v5.0.1).
  *
  * - Zero local development repository paths leaked into generated `addon-host-loader.js`.
  * - Zero runtime `require('ajv')`.
@@ -13,35 +13,43 @@
 
 const path = require('node:path');
 const { planAddonExecution } = require('../../core/lifecycle-coordinator');
+const { CONFIG_SCOPE_KINDS, ACCESS_MODES, CONFIG_ACTION_KINDS, PLACEMENT_SIDES, freezeEnum } = require('../../core/domain-enums');
+const { HOST_VERSION } = require('../../runtime/shared/constants');
+const { serializeSafeInlineJson } = require('../../runtime/shared/safe-json');
 const { createNodeFileSystemPort } = require('../node-fs-port');
-const { isPluginEnabledInConfig } = require('./config-reader');
+const { isPluginEnabledInConfig } = require('../config-reader');
 const { assertValidElectronHostProfile } = require('./electron-host-profile-port');
 const {
   DEFAULT_ALLOWED_PROTOCOLS,
   DEFAULT_ALLOWED_HOSTS,
   isAllowedRendererUrl,
 } = require('../../runtime/main/host-origin-resolver');
-const { loadRawManifestsFromDir } = require('../../runtime/main/init-main');
+const { loadRawManifestsFromDir } = require('../manifest-loader');
 
-function serializeSafeInlineJson(value) {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-}
+const SAFE_INSET_SIDES = Object.freeze([
+  PLACEMENT_SIDES.TOP,
+  PLACEMENT_SIDES.RIGHT,
+  PLACEMENT_SIDES.BOTTOM,
+  PLACEMENT_SIDES.LEFT,
+]);
 
+/**
+ * Collects executable addons.
+ *
+ * @param {Record<string, unknown>} paths
+ * @param {{ checkFilesExist?: boolean, hostProfileId?: string | null, hostSurface?: string | null, compatibleHostProfiles?: string[] | null, supportedCapabilities?: string[] | null, forbiddenNetHosts?: string[] | null, hostVersion?: string, fsPort?: Record<string, unknown> | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function collectExecutableAddons(
   paths,
   {
     checkFilesExist = true,
     hostProfileId = null,
+    hostSurface = null,
     compatibleHostProfiles = undefined,
     supportedCapabilities = undefined,
     forbiddenNetHosts = undefined,
     hostVersion = undefined,
-    strictTrustPolicy = true,
     fsPort = null,
   } = {}
 ) {
@@ -51,11 +59,11 @@ function collectExecutableAddons(
     pluginsRootDir: paths.PLUGINS_ROOT_DIR,
     checkFilesExist,
     hostProfileId,
+    hostSurface,
     compatibleHostProfiles,
     supportedCapabilities,
     forbiddenNetHosts,
     hostVersion,
-    strictTrustPolicy,
     fsPort: activeFsPort,
     isEnabled: (pluginId) => isPluginEnabledInConfig(paths.CONFIG_JSON_PATH, pluginId),
   });
@@ -65,12 +73,12 @@ function arraysEqualStrings(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-const SHIM_ACTION_KIND_CODES = Object.freeze({
-  'state-map': 's',
-  'oauth-start': 'a',
-  'oauth-complete': 'c',
-  'oauth-disconnect': 'd',
-  'server-refresh': 'r',
+const SHIM_ACTION_KIND_CODES = freezeEnum({
+  [CONFIG_ACTION_KINDS.STATE_MAP]: 's',
+  [CONFIG_ACTION_KINDS.OAUTH_START]: 'a',
+  [CONFIG_ACTION_KINDS.OAUTH_COMPLETE]: 'c',
+  [CONFIG_ACTION_KINDS.OAUTH_DISCONNECT]: 'd',
+  [CONFIG_ACTION_KINDS.SERVER_REFRESH]: 'r',
 });
 
 function compactScopeActionsForShim(actions, baseRpcSpec = null) {
@@ -84,10 +92,13 @@ function compactScopeActionsForShim(actions, baseRpcSpec = null) {
     }
     if (!spec || typeof spec !== 'object' || typeof spec.kind !== 'string') continue;
     const method = typeof spec.method === 'string' ? spec.method : '';
-    if (!method && spec.kind !== 'server-refresh') continue;
-    const prefix = spec.access === 'ro' ? 'ro:' : '';
+    if (!method && spec.kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH) continue;
+    const prefix = spec.access === ACCESS_MODES.READ_ONLY ? 'ro:' : '';
     const kindCode = SHIM_ACTION_KIND_CODES[spec.kind] || spec.kind;
-    if (spec.kind === 'server-refresh' && (!method || (baseRpcPath && baseRpcPath.endsWith(`/${method}`)))) {
+    if (
+      spec.kind === CONFIG_ACTION_KINDS.SERVER_REFRESH &&
+      (!method || (baseRpcPath && baseRpcPath.endsWith(`/${method}`)))
+    ) {
       out[id] = `${prefix}${kindCode}`;
       continue;
     }
@@ -100,10 +111,14 @@ function compactScopeActionsForShim(actions, baseRpcSpec = null) {
 function isDefaultScopeDisplayPath(entry) {
   if (typeof entry.displayPath !== 'string' || !entry.displayPath.startsWith('~/')) return false;
   const suffix = entry.displayPath.slice(1);
-  if (entry.kind === 'file' && typeof entry.path === 'string') {
+  if (entry.kind === CONFIG_SCOPE_KINDS.FILE && typeof entry.path === 'string') {
     return entry.path.replace(/\\/g, '/').endsWith(suffix);
   }
-  if (entry.kind === 'plugin-files' && typeof entry.rootDir === 'string' && typeof entry.fileName === 'string') {
+  if (
+    entry.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES &&
+    typeof entry.rootDir === 'string' &&
+    typeof entry.fileName === 'string'
+  ) {
     const marker = `/<plugin>/${entry.fileName}`;
     return suffix.endsWith(marker) && entry.rootDir.replace(/\\/g, '/').endsWith(suffix.slice(0, suffix.length - marker.length));
   }
@@ -120,7 +135,7 @@ function compactConfigScopesForShim(scopes) {
     if (entry.maxPlugins === 128) delete entry.maxPlugins;
     if (entry.maxBackups === 10) delete entry.maxBackups;
     if (entry.ancestorSymlinkDepth === 2) delete entry.ancestorSymlinkDepth;
-    if (entry.allowRawRecovery === true) delete entry.allowRawRecovery;
+    if (entry.allowRawRecovery === false) delete entry.allowRawRecovery;
     if (isDefaultScopeDisplayPath(entry)) delete entry.displayPath;
     if (entry.scopeActions) {
       const compactActions = compactScopeActionsForShim(entry.scopeActions, entry.postWriteRpc);
@@ -160,7 +175,7 @@ function compactUiSurfacesForShim(uiSurfaces, uiAnchors) {
     }
     if (raw.safeInsets && typeof raw.safeInsets === 'object') {
       const insets = {};
-      for (const side of ['top', 'right', 'bottom', 'left']) {
+      for (const side of SAFE_INSET_SIDES) {
         if (Number.isFinite(raw.safeInsets[side]) && raw.safeInsets[side] > 0) {
           insets[side] = raw.safeInsets[side];
         }
@@ -184,7 +199,7 @@ function scanStringValueLiterals(text) {
   return out;
 }
 
-// BLK-03: Token-aware replacement that ONLY replaces JSON string values, NEVER object keys
+// Token-aware replacement that ONLY replaces JSON string values, NEVER object keys
 function replaceStringValueLiterals(text, repMap) {
   if (!repMap || repMap.size === 0) return text;
   const tokenRe = /"(?:\\.|[^"\\])*"/g;
@@ -215,6 +230,46 @@ const KEEP_QUOTED_KEYS = new Set([
   'remotePrefsPath',
   'remoteDistDir',
 ]);
+
+function compactBooleanLiterals(text) {
+  let out = '';
+  let i = 0;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'") {
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (text[i] === '\\') {
+          i += 2;
+        } else if (text[i] === ch) {
+          i += 1;
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      out += text.slice(start, i);
+      continue;
+    }
+    if (ch === ':') {
+      if (text.startsWith(':true', i) && !/[A-Za-z0-9_$]/.test(text[i + 5] || '')) {
+        out += ':!0';
+        i += 5;
+        continue;
+      }
+      if (text.startsWith(':false', i) && !/[A-Za-z0-9_$]/.test(text[i + 6] || '')) {
+        out += ':!1';
+        i += 6;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
 
 function applyRepMapToTargets(state, repMap) {
   for (let i = 0; i < state.strBindings.length; i += 1) {
@@ -607,9 +662,9 @@ function serializeDeduplicatedConfigJs(obj) {
     arrBindings[i] = compactSafeSingleQuotes(arrBindings[i]);
   }
   for (let i = 0; i < objBindings.length; i += 1) {
-    objBindings[i] = compactSafeSingleQuotes(unquoteSafeObjectKeys(objBindings[i]));
+    objBindings[i] = compactBooleanLiterals(compactSafeSingleQuotes(unquoteSafeObjectKeys(objBindings[i])));
   }
-  expr = compactSafeSingleQuotes(unquoteSafeObjectKeys(expr));
+  expr = compactBooleanLiterals(compactSafeSingleQuotes(unquoteSafeObjectKeys(expr)));
 
   const defs = [];
   const merged = [...baseDefs, ...strBindings, ...arrBindings, ...objBindings];
@@ -618,11 +673,19 @@ function serializeDeduplicatedConfigJs(obj) {
   return { defs, expr };
 }
 
+/**
+ * Builds host loader script source.
+ *
+ * @param {Record<string, unknown>} paths
+ * @param {Record<string, unknown>} profile
+ * @param {{ hostVersion?: string, strictTrustPolicy?: boolean, mainHookTimeoutMs?: number, rendererExecTimeoutMs?: number, runtimeEntryDir?: string | null, buildSha8?: string }} [options]
+ * @returns {string}
+ */
 function buildHostLoaderScriptSource(
   paths,
   profile,
   {
-    hostVersion = '5.0.0',
+    hostVersion = HOST_VERSION,
     strictTrustPolicy = true,
     mainHookTimeoutMs = 5000,
     rendererExecTimeoutMs = 10000,
@@ -737,15 +800,11 @@ function buildHostLoaderScriptSource(
   const runtimeLookupExpr = relRuntimeDir
     ? `path.resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
     : serializeSafeInlineJson(path.resolve(runtimeEntryDir || path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime')));
-  const pathLine = relRuntimeDir ? "const path=require('node:path');\n" : '';
+  const pathLine = relRuntimeDir ? "const path=require('node:path');" : '';
 
-  return `'use strict';
-// Auto-generated thin v${hostCfg.hostVersion} entry shim.
-${pathLine}${cfgPrefix}const H=${cfgExpr};
-const RUNTIME_DIR=${runtimeLookupExpr};
-const R=require(RUNTIME_DIR+'/main/init-main.js');
-module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};
-`;
+  const header = `// Auto-generated thin v${hostVersion} entry shim.\n`;
+  const body = `'use strict';${pathLine}${cfgPrefix}const H=${cfgExpr};\nconst RUNTIME_DIR=${runtimeLookupExpr};\nconst R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};\n`;
+  return Buffer.byteLength(header + body, 'utf8') < 4096 ? header + body : body;
 }
 
 module.exports = {

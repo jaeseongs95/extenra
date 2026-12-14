@@ -1,6 +1,6 @@
 # Documentation Index
 
-[한국어](guide.ko.md) · [README](../README.md)
+**English** | [한국어](guide.ko.md) · [README](../README.md)
 
 This index organizes Extenra documentation by task intent using the Diátaxis framework so you can jump directly to tutorials, operational guides, technical references, or architecture explanations.
 

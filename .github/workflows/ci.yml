@@ -11,12 +11,13 @@ on:
 
 jobs:
   test:
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -33,13 +34,28 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=moderate
+
       - name: Pre-download Electron binary (prevents parallel test worker ETXTBSY/EBUSY race)
         run: node -e "require('electron')"
 
-      - name: Run full v2 verification suite (Linux headless Electron via xvfb-run)
+      - name: Verify standalone @extenra/sdk npm pack (zero node_modules)
+        shell: bash
+        run: |
+          TMP_PACK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_PACK_DIR"' EXIT
+          TGZ="$(npm pack ./packages/sdk --pack-destination "$TMP_PACK_DIR" | tail -n 1)"
+          tar -xzf "$TMP_PACK_DIR/$TGZ" -C "$TMP_PACK_DIR"
+          node -e "const sdk = require(process.argv[1]); const host = sdk.createTestHost(); if (!host || host.surface !== 'desktop') process.exit(1);" "$TMP_PACK_DIR/package"
+          node "$TMP_PACK_DIR/package/bin/ag-addon.js" init "$TMP_PACK_DIR/demo" demo-addon
+          node "$TMP_PACK_DIR/package/bin/ag-addon.js" check "$TMP_PACK_DIR/demo"
+          node "$TMP_PACK_DIR/package/bin/ag-addon.js" pack "$TMP_PACK_DIR/demo"
+
+      - name: Run full v3 verification suite (Linux headless Electron via xvfb-run)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:all
 
-      - name: Run full v2 verification suite (Windows native Electron)
-        if: runner.os == 'Windows'
+      - name: Run full v3 verification suite (Windows / macOS native Electron)
+        if: runner.os != 'Linux'
         run: npm run test:all

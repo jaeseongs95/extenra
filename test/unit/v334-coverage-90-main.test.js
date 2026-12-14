@@ -79,7 +79,10 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
     fs.mkdirSync(subDir, { recursive: true });
     fs.writeFileSync(reservedFile, '{"secret":1}', 'utf8');
 
-    const reservedKey = (process.platform === 'win32' ? reservedFile.toLowerCase() : reservedFile);
+    const reservedKey =
+      process.platform === 'win32' || process.platform === 'darwin'
+        ? path.resolve(reservedFile).toLowerCase()
+        : path.resolve(reservedFile);
     const reservedKeys = new Set([reservedKey]);
 
     // readFileScopeSnapshot error & edge branches
@@ -104,24 +107,24 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
     // Synthetic fsImpl faults: lstat EACCES, symlink target, realpath error, realpath escape
     const errStatFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (path.resolve(p) === path.resolve(validFile)) {
           const e = new Error('EACCES');
           e.code = 'EACCES';
           throw e;
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: validFile }, 4096, { fsImpl: errStatFs }).reason, 'ERR_CONFIG_STAT_FAILED');
 
     const symlinkFs = {
       ...fs,
-      lstatSync(p) {
+      lstatSync(p, opts) {
         if (path.resolve(p) === path.resolve(validFile)) {
           return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, size: 10 };
         }
-        return fs.lstatSync(p);
+        return fs.lstatSync(p, opts);
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: validFile }, 4096, { fsImpl: symlinkFs }).reason, 'ERR_CONFIG_SYMLINK_FORBIDDEN');
@@ -210,7 +213,7 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
       'ERR_CONFIG_READ_FAILED'
     );
     const mockEntries = ['sym-dir', 'esc-dir', 'res-dir', 'stat-err', 'sym-file', 'dir-as-file', 'rp-fail', 'rp-esc', 'big-file'];
-    const reservedPfKey = (process.platform === 'win32'
+    const reservedPfKey = (process.platform === 'win32' || process.platform === 'darwin'
       ? path.join(pfRootRes, 'res-dir', 'mcp.json').toLowerCase()
       : path.join(pfRootRes, 'res-dir', 'mcp.json'));
     const fakeDirStat = { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
@@ -587,7 +590,7 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
       });
       assert.equal(saveRes2.ok, true);
       assert.equal(saveRes2.snapshot.data.sidecarPort, loopPort);
-      // SEC-07: Writing sidecarPort / approvedHttpsHosts via plugin-writable settingsBridge MUST NOT self-approve net access
+      // SECURITY: Writing sidecarPort / approvedHttpsHosts via plugin-writable settingsBridge MUST NOT self-approve net access
       const selfApprovedLoop = await fakeIpc.handlers.get(IPC_CHANNELS.NET_FETCH)(okEv, {
         docGenId: claimedDocGenId,
         pluginId: 'cov-plugin',

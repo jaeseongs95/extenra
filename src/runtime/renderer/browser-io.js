@@ -9,9 +9,11 @@
  * - Primordial-safe & prototype-pollution resilient (Electron 45 Chromium World 998 hardened).
  */
 
-const { makeResolvedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { _Error } = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
+const { CORE_ERROR_CODES } = require('../../core/domain-enums');
 
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
@@ -169,9 +171,13 @@ function makeIoFailure(payload) {
     }
   }
   defineSafeIoProp(out, 'ok', false);
+  const rawOwnDiag =
+    payload && typeof payload === 'object' && _ObjectHasOwn(payload, 'diagnostic')
+      ? payload.diagnostic
+      : null;
   const diag =
-    payload && payload.diagnostic && typeof payload.diagnostic === 'object'
-      ? deepFreezeDiagnostic(payload.diagnostic)
+    rawOwnDiag && typeof rawOwnDiag === 'object'
+      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: out.reason || CORE_ERROR_CODES.UNKNOWN }))
       : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: out.reason }));
   defineSafeIoProp(out, 'diagnostic', diag);
   shadowThenableOnResolvedValue(out);
@@ -182,7 +188,7 @@ function normalizeIoResult(res, fallbackReason) {
   if (!res || typeof res !== 'object') {
     return makeIoFailure({ ok: false, reason: fallbackReason });
   }
-  if (res.ok === false) {
+  if (_ObjectHasOwn(res, 'ok') && res.ok === false) {
     return makeIoFailure(res);
   }
   return res;
@@ -261,6 +267,12 @@ function isWindowsReservedExportName(name) {
   return !!(stem && _ObjectHasOwn(WINDOWS_RESERVED_EXPORT_MAP, toLowerAsciiSafe(stem)));
 }
 
+/**
+ * Returns whether active user gesture.
+ *
+ * @param {Record<string, unknown>} win
+ * @returns {boolean}
+ */
 function hasActiveUserGesture(win) {
   if (_NavigatorUserActivationGet) {
     try {
@@ -295,6 +307,12 @@ function hasActiveUserGesture(win) {
   }
 }
 
+/**
+ * Sanitizes download filename.
+ *
+ * @param {string} rawName
+ * @returns {string}
+ */
 function sanitizeDownloadFilename(rawName) {
   const base = typeof rawName === 'string' ? _StringTrim(rawName) : '';
   let cleaned = '';
@@ -318,6 +336,12 @@ function sanitizeDownloadFilename(rawName) {
   return capped || 'export.json';
 }
 
+/**
+ * Validates safe export filename.
+ *
+ * @param {string} rawName
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeExportFilename(rawName) {
   const safeName = sanitizeDownloadFilename(rawName);
   if (isWindowsReservedExportName(safeName)) {
@@ -335,6 +359,12 @@ function validateSafeExportFilename(rawName) {
   return { ok: true, filename: safeName };
 }
 
+/**
+ * Validates safe export mime.
+ *
+ * @param {string} rawMime
+ * @returns {Record<string, unknown>}
+ */
 function validateSafeExportMime(rawMime) {
   const trimmed = typeof rawMime === 'string' ? _StringTrim(rawMime) : '';
   if (!trimmed) {
@@ -349,6 +379,12 @@ function validateSafeExportMime(rawMime) {
   return { ok: true, mimeType: `${base};charset=utf-8` };
 }
 
+/**
+ * Estimates utf8 length.
+ *
+ * @param {string} str
+ * @returns {number}
+ */
 function estimateUtf8Length(str) {
   let bytes = 0;
   for (let i = 0; i < str.length; i += 1) {
@@ -372,6 +408,14 @@ function estimateUtf8Length(str) {
   return bytes;
 }
 
+/**
+ * Creates and returns a configured browser io instance.
+ *
+ * @param {Document} doc
+ * @param {Window & typeof globalThis} win
+ * @param {{ hostBridge?: Record<string, unknown> | null, assertActive?: () => void }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
   const isNativeWin = !!(_WindowProto && win && _ObjectIsPrototypeOf(_WindowProto, win));
   const isNativeDoc = !!(_DocumentProto && doc && _ObjectIsPrototypeOf(_DocumentProto, doc));
@@ -453,7 +497,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     const UrlCtor = isNativeWin ? _URL : _URL || (win && win.URL) || null;
-    if (!UrlCtor) {
+    if (typeof UrlCtor !== 'function') {
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     let parsed;
@@ -537,10 +581,11 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     }
     const BlobCtor = isNativeWin ? _Blob : (win && win.Blob) || _Blob;
     const hasNativeUrl = !!(_URL && _URLCreateObjectURL);
-    const UrlApi = isNativeWin ? (hasNativeUrl ? _URL : null) : (win && win.URL) || _URL;
+    const nativeUrlApi = hasNativeUrl ? _URL : null;
+    const UrlApi = isNativeWin ? nativeUrlApi : (win && win.URL) || _URL;
     const canCreateDoc = isNativeDoc ? !!(_DocCreateElement && _ElemSetAttribute) : !!(doc && typeof doc.createElement === 'function');
     const canCreateUrl = !!(UrlApi && (isNativeWin ? _URLCreateObjectURL : typeof UrlApi.createObjectURL === 'function'));
-    if (!canCreateDoc || !BlobCtor || !canCreateUrl) {
+    if (!canCreateDoc || typeof BlobCtor !== 'function' || !canCreateUrl) {
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_UNAVAILABLE' }));
     }
     const nameCheck = validateSafeExportFilename(filename);
@@ -612,8 +657,8 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       return file.text();
     }
     const FileReaderCtor = isNativeWin ? _FileReader : (win && win.FileReader) || _FileReader;
-    if (!FileReaderCtor) {
-      return _Promise.reject(new Error('ERR_FILE_READ_UNAVAILABLE'));
+    if (typeof FileReaderCtor !== 'function') {
+      return makeRejectedPromise(new _Error('ERR_FILE_READ_UNAVAILABLE'));
     }
     return new _Promise((resolve, reject) => {
       const reader = new FileReaderCtor();
@@ -624,7 +669,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
             : reader.result;
         resolve(typeof res === 'string' ? res : '');
       };
-      const onError = () => reject(new Error('ERR_FILE_READ_FAILED'));
+      const onError = () => reject(new _Error('ERR_FILE_READ_FAILED'));
       if (isNativeWin && _EventTargetProto && _ObjectIsPrototypeOf(_EventTargetProto, reader) && _EventTargetAddListener && _FileReaderReadAsText) {
         _ReflectApply(_EventTargetAddListener, reader, ['load', onLoad]);
         _ReflectApply(_EventTargetAddListener, reader, ['error', onError]);
@@ -723,7 +768,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
             finish({ ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' });
             return;
           }
-          invokePromiseSafe(
+          void invokePromiseSafe(
             () => readFileAsText(file),
             (text) => {
               const safeText = typeof text === 'string' ? text : '';

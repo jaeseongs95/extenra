@@ -43,6 +43,12 @@ function resolveMainFilename(deps) {
   return '';
 }
 
+/**
+ * Validates post write rpc spec.
+ *
+ * @param {Record<string, unknown>} spec
+ * @returns {Record<string, unknown> | null}
+ */
 function validatePostWriteRpcSpec(spec) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   if (spec.kind !== undefined && spec.kind !== 'loopback-connect-rpc') return null;
@@ -91,6 +97,14 @@ function pathMatchesSibling(modulePath, siblingName, mainDir) {
   return normDir === mainDir.toLowerCase();
 }
 
+/**
+ * Resolves cached host module.
+ *
+ * @param {Record<string, unknown>} validSpec
+ * @param {unknown} requireCache
+ * @param {string} mainFilename
+ * @returns {Record<string, unknown> | null}
+ */
 function resolveCachedHostModule(validSpec, requireCache, mainFilename) {
   if (!requireCache || typeof requireCache !== 'object') return null;
   const entries = Object.entries(requireCache);
@@ -273,6 +287,14 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
   });
 }
 
+/**
+ * Derives sibling rpc spec.
+ *
+ * @param {Record<string, unknown>} baseSpec
+ * @param {string} methodName
+ * @param {Record<string, unknown>} [body]
+ * @returns {Record<string, unknown> | null}
+ */
 function deriveSiblingRpcSpec(baseSpec, methodName, body = {}) {
   const valid = validatePostWriteRpcSpec(baseSpec);
   if (!valid || typeof methodName !== 'string' || !SAFE_RPC_METHOD_RE.test(methodName)) return null;
@@ -286,6 +308,13 @@ function deriveSiblingRpcSpec(baseSpec, methodName, body = {}) {
   };
 }
 
+/**
+ * Invokes post write rpc.
+ *
+ * @param {Record<string, unknown>} spec
+ * @param {Record<string, unknown>} [deps]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function invokePostWriteRpc(spec, deps = {}) {
   const validSpec = validatePostWriteRpcSpec(spec);
   if (!validSpec) {
@@ -304,6 +333,13 @@ async function invokePostWriteRpc(spec, deps = {}) {
   return sendLoopbackConnectRpc(validSpec, creds, deps);
 }
 
+/**
+ * Invokes loopback connect rpc json.
+ *
+ * @param {Record<string, unknown>} spec
+ * @param {Record<string, unknown>} [deps]
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function invokeLoopbackConnectRpcJson(spec, deps = {}) {
   const res = await invokePostWriteRpc(spec, { ...deps, collectJson: true });
   return {

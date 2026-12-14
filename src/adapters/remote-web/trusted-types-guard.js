@@ -11,96 +11,155 @@
 
 const { SecurityPolicyError, isSameOriginUrl } = require('./origin-guard');
 
-const POLICY_NAME_RE = /^[a-z][a-z0-9-]{2,63}$/;
-const FORBIDDEN_POLICY_NAMES = Object.freeze([
+const _String = String;
+const _Boolean = Boolean;
+const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
+const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _RegExp = RegExp;
+const _WeakMap = WeakMap;
+const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
+const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
+const _Map = Map;
+const _MapHas = Function.prototype.call.bind(Map.prototype.has);
+const _MapGet = Function.prototype.call.bind(Map.prototype.get);
+const _MapSet = Function.prototype.call.bind(Map.prototype.set);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+
+const POLICY_NAME_RE_SOURCE = '^[a-z][a-z0-9-]{2,63}$';
+const INTERNAL_POLICY_NAME_RE = /^[a-z][a-z0-9-]{2,63}$/;
+const FORBIDDEN_POLICY_NAMES = _ObjectFreeze([
   'default',
   'dompurify',
   'angular',
   'goog#html',
   'lit-html',
 ]);
+const FORBIDDEN_POLICY_MAP = _ObjectFreeze(
+  (() => {
+    const m = _ObjectCreate(null);
+    for (let i = 0; i < FORBIDDEN_POLICY_NAMES.length; i += 1) {
+      m[FORBIDDEN_POLICY_NAMES[i]] = true;
+    }
+    return m;
+  })()
+);
 
-const policyCacheByWindow = new WeakMap();
+const policyCacheByWindow = new _WeakMap();
 
+function getOwn(obj, key) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
+/**
+ * Asserts that valid policy name.
+ *
+ * @param {string} policyName
+ * @returns {void}
+ */
 function assertValidPolicyName(policyName) {
-  if (typeof policyName !== 'string' || !policyName.trim()) {
+  if (typeof policyName !== 'string') {
     throw new SecurityPolicyError('ERR_INVALID_TRUSTED_TYPES_POLICY_NAME', 'TrustedTypes policy name must be a non-empty string');
   }
-  const normalized = policyName.trim();
-  const lower = normalized.toLowerCase();
-  if (FORBIDDEN_POLICY_NAMES.includes(lower)) {
+  const normalized = _StringTrim(policyName);
+  if (!normalized) {
+    throw new SecurityPolicyError('ERR_INVALID_TRUSTED_TYPES_POLICY_NAME', 'TrustedTypes policy name must be a non-empty string');
+  }
+  const lower = _StringToLowerCase(normalized);
+  if (_ObjectHasOwn(FORBIDDEN_POLICY_MAP, lower)) {
     throw new SecurityPolicyError(
       'ERR_FORBIDDEN_TRUSTED_TYPES_POLICY',
       `Refusing to register forbidden TrustedTypes policy "${normalized}"`
     );
   }
-  if (!POLICY_NAME_RE.test(normalized)) {
+  if (_RegExpExec(INTERNAL_POLICY_NAME_RE, normalized) === null) {
     throw new SecurityPolicyError(
       'ERR_INVALID_TRUSTED_TYPES_POLICY_NAME',
-      `TrustedTypes policy name "${normalized}" does not match ${POLICY_NAME_RE}`
+      `TrustedTypes policy name "${normalized}" does not match /${POLICY_NAME_RE_SOURCE}/`
     );
   }
   return normalized;
 }
 
-function createScopedTrustedTypesGuard(win, { policyName = 'remote-web-addon-host', allowedOrigin = null, allowLoopbackHttp = false } = {}) {
+/**
+ * Creates and returns a configured scoped trusted types guard instance.
+ *
+ * @param {Record<string, unknown>} win
+ * @param {Record<string, unknown>} opts
+ * @returns {Record<string, unknown>}
+ */
+function createScopedTrustedTypesGuard(win, opts) {
+  const rawPolicyName = getOwn(opts, 'policyName');
+  const policyName = rawPolicyName === undefined ? 'remote-web-addon-host' : rawPolicyName;
+  const allowedOrigin = getOwn(opts, 'allowedOrigin') || null;
+  const allowLoopbackHttp = getOwn(opts, 'allowLoopbackHttp') === true;
+
   const validName = assertValidPolicyName(policyName);
   const tt = win && win.trustedTypes && typeof win.trustedTypes.createPolicy === 'function' ? win.trustedTypes : null;
 
   let policy = null;
   let createError = null;
 
+  const sameOriginOpts = _ObjectCreate(null);
+  sameOriginOpts.allowLoopbackHttp = allowLoopbackHttp;
+
   if (tt) {
-    let perWin = policyCacheByWindow.get(win);
+    let perWin = _WeakMapGet(policyCacheByWindow, win);
     if (!perWin) {
-      perWin = new Map();
-      policyCacheByWindow.set(win, perWin);
+      perWin = new _Map();
+      _WeakMapSet(policyCacheByWindow, win, perWin);
     }
-    if (perWin.has(validName)) {
-      policy = perWin.get(validName);
+    if (_MapHas(perWin, validName)) {
+      policy = _MapGet(perWin, validName);
     } else {
       try {
-        policy = tt.createPolicy(validName, {
-          createHTML() {
-            throw new SecurityPolicyError('ERR_HTML_SINK_FORBIDDEN', 'Remote web addon host forbids HTML string sinks');
-          },
-          createScript() {
-            throw new SecurityPolicyError('ERR_DYNAMIC_SCRIPT_SINK_FORBIDDEN', 'Remote web addon host forbids dynamic script strings');
-          },
-          createScriptURL(urlStr) {
-            const origin =
-              allowedOrigin ||
-              (win && win.location && typeof win.location.origin === 'string' ? win.location.origin : null);
-            if (!origin || !isSameOriginUrl(String(urlStr || ''), origin, { allowLoopbackHttp })) {
-              throw new SecurityPolicyError('ERR_UNTRUSTED_SCRIPT_URL', `Blocked non-same-origin script URL: ${String(urlStr || '')}`);
-            }
-            return String(urlStr);
-          },
-        });
-        perWin.set(validName, policy);
+        const policyRules = _ObjectCreate(null);
+        policyRules.createHTML = function createHTML() {
+          throw new SecurityPolicyError('ERR_HTML_SINK_FORBIDDEN', 'Remote web addon host forbids HTML string sinks');
+        };
+        policyRules.createScript = function createScript() {
+          throw new SecurityPolicyError('ERR_DYNAMIC_SCRIPT_SINK_FORBIDDEN', 'Remote web addon host forbids dynamic script strings');
+        };
+        policyRules.createScriptURL = function createScriptURL(urlStr) {
+          const origin =
+            allowedOrigin ||
+            (win && win.location && typeof win.location.origin === 'string' ? win.location.origin : null);
+          const safeUrlStr = _String(urlStr || '');
+          if (!origin || !isSameOriginUrl(safeUrlStr, origin, sameOriginOpts)) {
+            throw new SecurityPolicyError('ERR_UNTRUSTED_SCRIPT_URL', `Blocked non-same-origin script URL: ${safeUrlStr}`);
+          }
+          return safeUrlStr;
+        };
+        policy = tt.createPolicy(validName, policyRules);
+        _MapSet(perWin, validName, policy);
       } catch (err) {
-        createError = err && err.message ? err.message : String(err);
+        createError = err && err.message ? err.message : _String(err);
         policy = null;
       }
     }
   }
 
-  return Object.freeze({
+  return _ObjectFreeze({
     policyName: validName,
-    supported: Boolean(tt),
-    hasPolicy: Boolean(policy),
+    supported: _Boolean(tt),
+    hasPolicy: _Boolean(policy),
     createError,
     createSafeScriptUrl(urlStr) {
       const origin =
         allowedOrigin ||
         (win && win.location && typeof win.location.origin === 'string' ? win.location.origin : null);
-      if (!origin || !isSameOriginUrl(String(urlStr || ''), origin, { allowLoopbackHttp })) {
-        throw new SecurityPolicyError('ERR_UNTRUSTED_SCRIPT_URL', `Blocked non-same-origin script URL: ${String(urlStr || '')}`);
+      const safeUrlStr = _String(urlStr || '');
+      if (!origin || !isSameOriginUrl(safeUrlStr, origin, sameOriginOpts)) {
+        throw new SecurityPolicyError('ERR_UNTRUSTED_SCRIPT_URL', `Blocked non-same-origin script URL: ${safeUrlStr}`);
       }
       if (policy && typeof policy.createScriptURL === 'function') {
-        return policy.createScriptURL(String(urlStr));
+        return policy.createScriptURL(safeUrlStr);
       }
-      return String(urlStr);
+      return safeUrlStr;
     },
     assertNoHtmlSink() {
       throw new SecurityPolicyError('ERR_HTML_SINK_FORBIDDEN', 'Remote web addon host forbids HTML string sinks');
@@ -108,9 +167,17 @@ function createScopedTrustedTypesGuard(win, { policyName = 'remote-web-addon-hos
   });
 }
 
-module.exports = {
-  POLICY_NAME_RE,
+const trustedTypesGuardExports = {
   FORBIDDEN_POLICY_NAMES,
   assertValidPolicyName,
   createScopedTrustedTypesGuard,
 };
+
+_ObjectDefineProperty(trustedTypesGuardExports, 'POLICY_NAME_RE', {
+  enumerable: true,
+  get() {
+    return new _RegExp(POLICY_NAME_RE_SOURCE);
+  },
+});
+
+module.exports = _ObjectFreeze(trustedTypesGuardExports);

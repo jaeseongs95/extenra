@@ -8,32 +8,61 @@
  * - Zero vendor literals, zero Node built-ins.
  */
 
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _DateNow = Date.now;
+const { THEME_MODES } = require('../../core/domain-enums');
+const {
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _DateNow,
+  _NumberIsFinite,
+  _String,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringStartsWith,
+  _StringSplit,
+  _StringReplace,
+  _ArrayIsArray,
+  _ArrayJoin,
+  _RegExpExec,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
+  _Error,
+  freezeNullDict,
+  pushSafeOwn,
+  regexTestSafe,
+  reportSafeWarn,
+} = require('./primordials');
+
 const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _String = String;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _Set = Set;
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _NativeMutationObserver =
+  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
+    ? globalThis.MutationObserver
+    : null;
 
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
 const _SAFE_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+const _LIGHT_WORD_RE = /\blight\b/i;
+const _DARK_WORD_RE = /\bdark\b/i;
+const _TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
 
+/**
+ * Normalizes host locale.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
 function normalizeHostLocale(value) {
   if (typeof value !== 'string') return null;
   const trimmed = _StringTrim(value);
   if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-  if (lower === 'ko' || lower.startsWith('ko-')) return 'ko';
-  if (lower === 'en' || lower.startsWith('en-')) return 'en';
-  if (_SAFE_LOCALE_RE.test(trimmed)) return trimmed;
+  const lower = _StringToLowerCase(trimmed);
+  if (lower === 'ko' || _StringStartsWith(lower, 'ko-')) return 'ko';
+  if (lower === 'en' || _StringStartsWith(lower, 'en-')) return 'en';
+  if (regexTestSafe(_SAFE_LOCALE_RE, trimmed)) return trimmed;
   return null;
 }
 
@@ -43,7 +72,9 @@ function readStoredHostLocale(win) {
     if (storage && typeof storage.getItem === 'function') {
       return normalizeHostLocale(storage.getItem(HOST_LOCALE_STORAGE_KEY));
     }
-  } catch (_e) {}
+  } catch (_e) {
+    return null;
+  }
   return null;
 }
 
@@ -54,7 +85,9 @@ function writeStoredHostLocale(win, locale) {
       storage.setItem(HOST_LOCALE_STORAGE_KEY, locale);
       return true;
     }
-  } catch (_e) {}
+  } catch (_e) {
+    return false;
+  }
   return false;
 }
 
@@ -84,14 +117,14 @@ function detectModeFromComputedBackground(doc, win) {
       const rgb = parseOpaqueRgb(style && style.backgroundColor);
       if (rgb) {
         const luminance = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
-        return luminance < 128 ? 'dark' : 'light';
+        return luminance < 128 ? THEME_MODES.DARK : THEME_MODES.LIGHT;
       }
     } catch (_e) {}
   }
   return null;
 }
 
-const DARK_TOKENS = _ObjectFreeze({
+const DARK_TOKENS = freezeNullDict({
   '--ag-bg': '#0d1117',
   '--ag-surface': '#161b24',
   '--ag-surface-alt': '#11161f',
@@ -107,23 +140,26 @@ const DARK_TOKENS = _ObjectFreeze({
   '--ag-accent-fg': '#082f49',
   '--ag-accent-subtle': 'rgba(56, 189, 248, 0.14)',
   '--ag-primary': '#2563eb',
-  '--ag-primary-hover': '#3b82f6',
+  '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
   '--ag-focus-ring': 'rgba(59, 130, 246, 0.32)',
   '--ag-scrollbar-thumb': 'rgba(148, 163, 184, 0.28)',
   '--ag-scrollbar-thumb-hover': 'rgba(148, 163, 184, 0.46)',
-  '--ag-danger': '#ef4444',
+  '--ag-danger': '#f87171',
+  '--ag-danger-solid': '#b91c1c',
+  '--ag-danger-fg': '#ffffff',
   '--ag-danger-subtle': 'rgba(239, 68, 68, 0.14)',
   '--ag-success': '#4ade80',
   '--ag-success-subtle': 'rgba(74, 222, 128, 0.14)',
   '--ag-warning': '#fbbf24',
+  '--ag-warning-hover-fg': '#0f172a',
   '--ag-warning-subtle': 'rgba(251, 191, 36, 0.14)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 20px 48px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.06)',
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
 });
 
-const LIGHT_TOKENS = Object.freeze({
+const LIGHT_TOKENS = freezeNullDict({
   '--ag-bg': '#ffffff',
   '--ag-surface': '#f8fafc',
   '--ag-surface-alt': '#f1f5f9',
@@ -135,46 +171,63 @@ const LIGHT_TOKENS = Object.freeze({
   '--ag-border-strong': 'rgba(15, 23, 42, 0.2)',
   '--ag-text': '#0f172a',
   '--ag-text-muted': '#475569',
-  '--ag-accent': '#0284c7',
+  '--ag-accent': '#0369a1',
   '--ag-accent-fg': '#ffffff',
-  '--ag-accent-subtle': 'rgba(2, 132, 199, 0.12)',
+  '--ag-accent-subtle': 'rgba(3, 105, 161, 0.12)',
   '--ag-primary': '#2563eb',
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
   '--ag-focus-ring': 'rgba(37, 99, 235, 0.24)',
   '--ag-scrollbar-thumb': 'rgba(100, 116, 139, 0.3)',
   '--ag-scrollbar-thumb-hover': 'rgba(100, 116, 139, 0.5)',
-  '--ag-danger': '#dc2626',
+  '--ag-danger': '#b91c1c',
+  '--ag-danger-solid': '#b91c1c',
+  '--ag-danger-fg': '#ffffff',
   '--ag-danger-subtle': 'rgba(220, 38, 38, 0.1)',
-  '--ag-success': '#16a34a',
-  '--ag-success-subtle': 'rgba(22, 163, 74, 0.1)',
-  '--ag-warning': '#d97706',
-  '--ag-warning-subtle': 'rgba(217, 119, 6, 0.1)',
+  '--ag-success': '#166534',
+  '--ag-success-subtle': 'rgba(21, 128, 61, 0.1)',
+  '--ag-warning': '#92400e',
+  '--ag-warning-hover-fg': '#ffffff',
+  '--ag-warning-subtle': 'rgba(180, 83, 9, 0.1)',
   '--ag-radius': '12px',
   '--ag-shadow': '0 16px 40px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06)',
   '--ag-font': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif',
 });
 
 function buildTokenCssRaw(mode) {
-  const isLight = mode === 'light';
+  const isLight = mode === THEME_MODES.LIGHT;
   const tokens = isLight ? LIGHT_TOKENS : DARK_TOKENS;
   const keys = _ObjectKeys(tokens);
-  const lines = [`  color-scheme: ${isLight ? 'light' : 'dark'};`];
+  const lines = [`  color-scheme: ${isLight ? THEME_MODES.LIGHT : THEME_MODES.DARK};`];
   for (let i = 0; i < keys.length; i += 1) {
-    lines[lines.length] = `  ${keys[i]}: ${tokens[keys[i]]};`;
+    pushSafeOwn(lines, `  ${keys[i]}: ${tokens[keys[i]]};`);
   }
-  return `:host {\n${lines.join('\n')}\n}`;
+  return `:host {\n${_ArrayJoin(lines, '\n')}\n}`;
 }
 
-const DARK_TOKEN_CSS = buildTokenCssRaw('dark');
-const LIGHT_TOKEN_CSS = buildTokenCssRaw('light');
-const DARK_SNAPSHOT = _ObjectFreeze({ mode: 'dark', tokens: DARK_TOKENS });
-const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: 'light', tokens: LIGHT_TOKENS });
+const DARK_TOKEN_CSS = buildTokenCssRaw(THEME_MODES.DARK);
+const LIGHT_TOKEN_CSS = buildTokenCssRaw(THEME_MODES.LIGHT);
+const DARK_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.DARK, tokens: DARK_TOKENS });
+const LIGHT_SNAPSHOT = _ObjectFreeze({ mode: THEME_MODES.LIGHT, tokens: LIGHT_TOKENS });
 
+/**
+ * Builds token css.
+ *
+ * @param {string} mode
+ * @returns {string}
+ */
 function buildTokenCss(mode) {
-  return mode === 'light' ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
+  return mode === THEME_MODES.LIGHT ? LIGHT_TOKEN_CSS : DARK_TOKEN_CSS;
 }
 
+/**
+ * Creates and returns a configured theme and i18n instance.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {Record<string, unknown>} win
+ * @param {Record<string, unknown>} [opts]
+ * @returns {Record<string, unknown>}
+ */
 function createThemeAndI18n(doc, win, opts = {}) {
   const listeners = new _Set();
   const localeListeners = new _Set();
@@ -205,12 +258,12 @@ function createThemeAndI18n(doc, win, opts = {}) {
       const docEl = doc && doc.documentElement;
       const explicit =
         docEl && typeof docEl.getAttribute === 'function'
-          ? String(docEl.getAttribute('data-theme') || docEl.getAttribute('data-color-scheme') || '').toLowerCase()
+          ? _StringToLowerCase(_String(docEl.getAttribute('data-theme') || docEl.getAttribute('data-color-scheme') || ''))
           : '';
-      if (explicit === 'light' || explicit === 'dark') return explicit;
+      if (explicit === THEME_MODES.LIGHT || explicit === THEME_MODES.DARK) return explicit;
       if (docEl && docEl.className && typeof docEl.className === 'string') {
-        if (/\blight\b/i.test(docEl.className) && !/\bdark\b/i.test(docEl.className)) return 'light';
-        if (/\bdark\b/i.test(docEl.className)) return 'dark';
+        if (regexTestSafe(_LIGHT_WORD_RE, docEl.className) && !regexTestSafe(_DARK_WORD_RE, docEl.className)) return THEME_MODES.LIGHT;
+        if (regexTestSafe(_DARK_WORD_RE, docEl.className)) return THEME_MODES.DARK;
       }
       const now = _DateNow();
       let bgMode;
@@ -225,10 +278,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
       if (bgMode) return bgMode;
       if (win && typeof win.matchMedia === 'function') {
         const mq = win.matchMedia('(prefers-color-scheme: light)');
-        if (mq && mq.matches) return 'light';
+        if (mq && mq.matches) return THEME_MODES.LIGHT;
       }
     } catch (_e) {}
-    return 'dark';
+    return THEME_MODES.DARK;
   }
 
   let currentMode = detectMode();
@@ -239,11 +292,13 @@ function createThemeAndI18n(doc, win, opts = {}) {
     const next = detectMode();
     if (next === currentMode) return;
     currentMode = next;
-    const snap = next === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
+    const snap = next === THEME_MODES.LIGHT ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
     _SetForEach(listeners, (cb) => {
       try {
         cb(snap);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('theme-i18n.listener', cbErr);
+      }
     });
   };
 
@@ -257,7 +312,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
   } catch (_e) {}
 
   try {
-    const MutationObs = (win && win.MutationObserver) || globalThis.MutationObserver;
+    const MutationObs =
+      (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
+      _NativeMutationObserver ||
+      (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
       themeObserver = new MutationObs(() => handleMediaChange());
       const obsOpts = {
@@ -280,7 +338,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
   function getSnapshot() {
     const mode = detectMode();
     currentMode = mode;
-    return mode === 'light' ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
+    return mode === THEME_MODES.LIGHT ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
   }
 
   function getLocale() {
@@ -288,12 +346,12 @@ function createThemeAndI18n(doc, win, opts = {}) {
     try {
       const docLang =
         doc && doc.documentElement && typeof doc.documentElement.lang === 'string'
-          ? doc.documentElement.lang.trim()
+          ? _StringTrim(doc.documentElement.lang)
           : '';
       if (docLang) return docLang;
       const navLang =
         win && win.navigator && typeof win.navigator.language === 'string'
-          ? win.navigator.language.trim()
+          ? _StringTrim(win.navigator.language)
           : '';
       if (navLang) return navLang;
     } catch (_e) {}
@@ -304,7 +362,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     _SetForEach(localeListeners, (cb) => {
       try {
         cb(nextLocale);
-      } catch (_e) {}
+      } catch (cbErr) {
+        reportSafeWarn('theme-i18n.localeListener', cbErr);
+      }
     });
   }
 
@@ -328,7 +388,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
   }
 
   function onLocaleDidChange(cb, registerDisposer) {
-    if (typeof cb !== 'function') throw new Error('ERR_INVALID_I18N_LISTENER');
+    if (typeof cb !== 'function') throw new _Error('ERR_INVALID_I18N_LISTENER');
     _SetAdd(localeListeners, cb);
     const unsub = () => _SetDelete(localeListeners, cb);
     if (typeof registerDisposer === 'function') registerDisposer(unsub);
@@ -351,25 +411,25 @@ function createThemeAndI18n(doc, win, opts = {}) {
   } catch (_e) {}
 
   function translate(key, dictOrParams = null, params = null) {
-    const locale = getLocale().toLowerCase();
-    const shortLocale = locale.split('-')[0];
-    let template = String(key || '');
+    const locale = _StringToLowerCase(_String(getLocale()));
+    const shortLocale = _StringSplit(locale, '-')[0];
+    let template = _String(key || '');
     let vars = params;
-    if (dictOrParams && typeof dictOrParams === 'object' && !Array.isArray(dictOrParams)) {
-      if (typeof dictOrParams[locale] === 'string') {
+    if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
+      if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
         template = dictOrParams[locale];
-      } else if (typeof dictOrParams[shortLocale] === 'string') {
+      } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
         template = dictOrParams[shortLocale];
-      } else if (typeof dictOrParams.en === 'string') {
+      } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
         template = dictOrParams.en;
       } else {
         vars = dictOrParams;
       }
     }
     if (vars && typeof vars === 'object') {
-      template = template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, k) => {
-        if (Object.prototype.hasOwnProperty.call(vars, k) && vars[k] !== undefined && vars[k] !== null) {
-          return String(vars[k]);
+      template = _StringReplace(template, _TEMPLATE_VAR_RE, (_m, k) => {
+        if (_ObjectHasOwn(vars, k) && vars[k] !== undefined && vars[k] !== null) {
+          return _String(vars[k]);
         }
         return '';
       });
@@ -383,7 +443,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
       getTokens: () => getSnapshot().tokens,
       getTokenCss: () => buildTokenCss(getSnapshot().mode),
       onDidChange(cb) {
-        if (typeof cb !== 'function') throw new Error('ERR_INVALID_THEME_LISTENER');
+        if (typeof cb !== 'function') throw new _Error('ERR_INVALID_THEME_LISTENER');
         _SetAdd(listeners, cb);
         const unsub = () => _SetDelete(listeners, cb);
         if (typeof registerDisposer === 'function') registerDisposer(unsub);
@@ -393,8 +453,8 @@ function createThemeAndI18n(doc, win, opts = {}) {
   }
 
   function getLanguage() {
-    const loc = _String(getLocale() || 'en').toLowerCase();
-    const short = loc.split('-')[0];
+    const loc = _StringToLowerCase(_String(getLocale() || 'en'));
+    const short = _StringSplit(loc, '-')[0];
     return short || 'en';
   }
 
@@ -404,16 +464,16 @@ function createThemeAndI18n(doc, win, opts = {}) {
       const k = _String(key || '');
       if (!k) return '';
       const lang = getLanguage();
-      const fullLoc = _String(getLocale() || 'en').toLowerCase();
+      const fullLoc = _StringToLowerCase(_String(getLocale() || 'en'));
       const langDict =
-        (safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
-        (safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
-      const enDict = safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
+        (_ObjectHasOwn(safeBundles, fullLoc) && safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
+        (_ObjectHasOwn(safeBundles, lang) && safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+      const enDict = _ObjectHasOwn(safeBundles, 'en') && safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
       const tpl =
-        (langDict && Object.prototype.hasOwnProperty.call(langDict, k) && typeof langDict[k] === 'string'
+        (langDict && _ObjectHasOwn(langDict, k) && typeof langDict[k] === 'string'
           ? langDict[k]
           : null) ||
-        (enDict && Object.prototype.hasOwnProperty.call(enDict, k) && typeof enDict[k] === 'string'
+        (enDict && _ObjectHasOwn(enDict, k) && typeof enDict[k] === 'string'
           ? enDict[k]
           : k);
       return translate(tpl, params);

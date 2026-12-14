@@ -10,7 +10,7 @@
  *  - TC-V500-04: Unconditional service-bus manifest permissions.services.provide enforcement
  *  - TC-V500-05: Canonical servers[name].diagnostic without legacy .error, redactErrorText retired, no hostBridge diagnostic synthesis
  *  - TC-V500-06: Standalone bundled packages/sdk/dist/acorn.cjs AST verification + fail-closed ERR_SDK_ACORN_UNAVAILABLE
- *  - TC-V500-07: Retired surfaces removed + preserved ecosystem boundaries & R-2 v3 popup-inside-modal inertness guard
+ *  - TC-V500-07: Retired surfaces removed + preserved ecosystem boundaries & v3 popup-inside-modal inertness guard
  *  - TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/update failure boundaries
  */
 
@@ -441,7 +441,7 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
   assert.deepEqual(noAcornRes.violations, ['ERR_SDK_ACORN_UNAVAILABLE']);
 });
 
-test('TC-V500-07: retired modules/exports/flags removed while preserved ecosystem boundaries and R-2 popup-in-modal guard hold', () => {
+test('TC-V500-07: retired modules/exports/flags removed while preserved ecosystem boundaries and popup-in-modal guard hold', () => {
   // 1. Deleted legacy files
   for (const rel of [
     'src/runtime/renderer/v2-compat-adapter.js',
@@ -455,13 +455,13 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
 
   // 2. Retired exports & CLI bins
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(rootPkg.version, '5.0.0');
+  assert.match(rootPkg.version, /^5\.0\.\d+$/);
   assert.equal('antigravity-addons' in rootPkg.bin, false, 'antigravity-addons bin alias must be removed');
   assert.equal(rootPkg.bin.extenra, 'bin/addon-host.js');
   assert.equal(rootPkg.bin['addon-host'], 'bin/addon-host.js');
 
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'package.json'), 'utf8'));
-  assert.equal(sdkPkg.version, '5.0.0');
+  assert.equal(sdkPkg.version, rootPkg.version);
   assert.equal(sdkPkg.bin['extenra-addon'], 'bin/ag-addon.js');
   assert.equal(sdkPkg.bin['ag-addon'], 'bin/ag-addon.js');
 
@@ -768,7 +768,9 @@ test('TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/u
   assert.equal(nullUpdRes.ok, true);
   assert.equal(nullUpdRes.applied, false);
   const clipRes = await nullCtx.clipboard.writeText('probe-null-clipboard');
-  assert.equal(typeof clipRes.ok, 'boolean');
+  assert.equal(clipRes.ok, false);
+  assert.equal(clipRes.reason, 'ERR_CLIPBOARD_WRITE_FAILED');
+  assert.equal(clipRes.diagnostic.code, 'ERR_CLIPBOARD_WRITE_FAILED');
 
   // 3. Remote Web connected test host blocks desktop-only port mutations with canonical diagnostic
   const remoteHost = createTestHost({
