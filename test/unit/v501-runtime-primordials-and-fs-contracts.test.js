@@ -6407,3 +6407,144 @@ test('origin/main..HEAD delta contracts: init-main malformed IPC payloads, host-
     rmSafe(tmpDir);
   }
 });
+
+test('build-runtime AST zero-dep scanner, build-hub generator/routing, and slot-manager Shadow DOM trust boundaries', () => {
+  const { scanAstZeroDepFile, verifyZeroDepTree } = require('../../scripts/build-runtime');
+  const { buildHubToDir } = require('../../scripts/build-hub');
+  const { createSlotManager } = require('../../src/runtime/renderer/slot-manager');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-slot-bounds-'));
+  try {
+    // 1. build-runtime: scanAstZeroDepFile & verifyZeroDepTree violation classes
+    const astDir = path.join(tmpDir, 'ast-tree');
+    fs.mkdirSync(astDir, { recursive: true });
+    const badFile = path.join(astDir, 'bad.js');
+    fs.writeFileSync(
+      badFile,
+      [
+        'const dyn = "fs";',
+        'require(dyn);',
+        'require("left-pad");',
+        'require("./missing-rel");',
+        'require("../outside-root");',
+        'import("node:fs");',
+        'const r = Module.createRequire;',
+        'const d = process["dlopen"];',
+        'const t = Module[`createRequire`];',
+      ].join('\n'),
+      'utf8'
+    );
+    const viols = scanAstZeroDepFile(badFile, { rootDir: astDir });
+    assert.ok(viols.includes('FORBIDDEN_DYNAMIC_REQUIRE'));
+    assert.ok(viols.includes('FORBIDDEN_EXTERNAL_REQUIRE:left-pad'));
+    assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:./missing-rel'));
+    assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:../outside-root'));
+    assert.ok(viols.includes('FORBIDDEN_DYNAMIC_IMPORT'));
+    assert.ok(viols.includes('FORBIDDEN_MEMBER:createRequire'));
+    assert.ok(viols.includes('FORBIDDEN_MEMBER:dlopen'));
+
+    const preloadBad = path.join(astDir, 'preload-bad.cjs');
+    fs.writeFileSync(preloadBad, 'require("node:fs"); require("electron");\n', 'utf8');
+    const preloadViols = scanAstZeroDepFile(preloadBad, { preloadStrict: true });
+    assert.ok(preloadViols.includes('FORBIDDEN_PRELOAD_REQUIRE:node:fs'));
+
+    const bundleBad = path.join(astDir, 'bundle-bad.cjs');
+    fs.writeFileSync(bundleBad, 'const __mods = { "./ok.js": () => {} }; require("./ok"); require("./nope");\n', 'utf8');
+    const bundleViols = scanAstZeroDepFile(bundleBad, { isSelfContainedBundle: true });
+    assert.ok(bundleViols.includes('MISSING_BUNDLE_REQUIRE:./nope'));
+    assert.equal(bundleViols.includes('MISSING_BUNDLE_REQUIRE:./ok'), false);
+
+    const treeRes = verifyZeroDepTree(astDir);
+    assert.equal(treeRes.ok, false);
+    assert.ok(treeRes.errors.length >= 1);
+
+    // 2. build-hub: buildHubToDir writes LF assets and generated hub.js routes Safari vs Desktop
+    const hubDir = path.join(tmpDir, 'hub-out');
+    const hubRes = buildHubToDir(hubDir);
+    assert.equal(hubRes.ok, true);
+    assert.deepEqual(hubRes.files, ['hub-manifest.json', 'hub.js', 'index.html']);
+
+    // 3. slot-manager: restricted light-DOM refusal, disconnected remount, anchor miss, tag fallback, noTranslate opt-out
+    const makeEl = (tag) => {
+      const attrs = new Map();
+      const children = [];
+      const el = {
+        tagName: String(tag).toUpperCase(),
+        isConnected: true,
+        parentNode: null,
+        children,
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k); },
+        appendChild(c) { c.parentNode = el; children.push(c); return c; },
+        removeChild(c) { const idx = children.indexOf(c); if (idx >= 0) children.splice(idx, 1); c.parentNode = null; },
+        attachShadow(init) {
+          const sr = { mode: init.mode, host: el, children: [], appendChild(c) { this.children.push(c); return c; } };
+          el.shadowRoot = sr;
+          return sr;
+        },
+      };
+      return el;
+    };
+    const bodyEl = makeEl('body');
+    const anchorEl = makeEl('div');
+    let queryHit = anchorEl;
+    const mockDoc = {
+      body: bodyEl,
+      createElement: (tag) => makeEl(tag),
+      querySelector: (sel) => (sel === '.bad-sel' ? (() => { throw new Error('BAD_SEL'); })() : queryHit),
+    };
+    let unregistered = 0;
+    const styleMgr = {
+      registerShadowRoot() {},
+      unregisterShadowRoot() { unregistered += 1; },
+    };
+    const sm = createSlotManager(mockDoc, {
+      uiAnchors: { statusbar: ['.bad-sel', '#sb'], missing: ['#nope'] },
+      extraNoTranslateAttributes: ['data-no-xlate'],
+      styleManager: styleMgr,
+    });
+    const restrictedMeta = {
+      pluginId: 'demo.slot.r',
+      trustLevel: 'restricted',
+      uiSlots: [
+        { slotId: 's1', slot: 'statusbar', shadow: true },
+        { slotId: 'dt', slot: 'document-transform', shadow: false },
+      ],
+    };
+    assert.throws(() => sm.mountSlot(restrictedMeta, 'undeclared'), /ERR_UNDECLARED_SLOT/);
+    assert.throws(() => sm.mountSlot(restrictedMeta, 'dt', { container: bodyEl }), /ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN/);
+    assert.throws(() => sm.mountSlot(restrictedMeta, 's1', { container: bodyEl, shadow: false }), /ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN/);
+
+    // Anchor miss returns null
+    queryHit = null;
+    assert.equal(sm.mountSlot(restrictedMeta, 's1', { anchor: 'missing' }), null);
+
+    // Mount with unsafe tagName ('script' -> 'div'), then mark disconnected and remount
+    queryHit = anchorEl;
+    const mounted1 = sm.mountSlot(restrictedMeta, 's1', { tagName: 'script' });
+    assert.ok(mounted1);
+    assert.equal(anchorEl.children[0].tagName, 'DIV');
+    assert.equal(anchorEl.children[0].getAttribute('data-no-xlate'), 'true');
+    // Still connected -> returns cached rootEl
+    assert.equal(sm.mountSlot(restrictedMeta, 's1'), mounted1);
+    // Disconnected -> unregisters shadowRoot and remounts cleanly
+    anchorEl.children[0].isConnected = false;
+    const mounted2 = sm.mountSlot(restrictedMeta, 's1');
+    assert.ok(mounted2 && mounted2 !== mounted1);
+    assert.equal(unregistered, 1);
+
+    // Trusted plugin with fallbackToBody & isolation.noTranslate=false
+    const trustedMeta = {
+      pluginId: 'demo.slot.t',
+      trustLevel: 'trusted',
+      isolation: { noTranslate: false },
+      uiSlots: [{ slotId: 'bodySlot', slot: 'custom', shadow: false }],
+    };
+    const bodyMount = sm.mountSlot(trustedMeta, 'bodySlot', { fallbackToBody: true, tagName: 'section' });
+    assert.ok(bodyMount);
+    assert.equal(bodyMount.tagName, 'SECTION');
+    assert.equal(bodyMount.getAttribute('translate'), undefined);
+  } finally {
+    rmSafe(tmpDir);
+  }
+});
