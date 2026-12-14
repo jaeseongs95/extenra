@@ -6548,3 +6548,166 @@ test('build-runtime AST zero-dep scanner, build-hub generator/routing, and slot-
     rmSafe(tmpDir);
   }
 });
+
+test('createTestHost full desktop contract: config backups/refresh/actions, secrets quota/headers, port rotation, clipboard/external, and updates', async () => {
+  const { createTestHost } = require('../../packages/sdk/src/test-host');
+
+  const clipboardSeen = [];
+  const externalSeen = [];
+  let refreshMode = 'ok';
+  let actionMode = 'obj';
+  let netSeen = null;
+
+  const host = createTestHost({
+    surface: 'desktop',
+    hostVersion: '5.0.1',
+    configScopes: {
+      's:rw': { access: 'rw', data: { count: 1 }, actions: ['get-states', 'refresh-server', 'custom'] },
+      's:failref': { access: 'rw', data: { count: 0 }, hostRefreshed: false, hostRefreshReason: 'ERR_REFRESH_DENIED' },
+    },
+    onClipboardWrite: (text) => {
+      clipboardSeen.push(text);
+      return { ok: true, reason: null };
+    },
+    onOpenExternal: (url) => {
+      externalSeen.push(url);
+      return { ok: true, reason: null };
+    },
+    onConfigScopeRefresh: async (scopeId) => {
+      if (refreshMode === 'fail') return { hostRefreshed: false, hostRefreshReason: 'ERR_CUSTOM_REFRESH' };
+      return { hostRefreshed: true, scopeId };
+    },
+    onConfigScopeAction: async (scopeId, actionId, payload) => {
+      if (actionMode === 'null') return null;
+      return { ok: true, echoed: { scopeId, actionId, payload } };
+    },
+    onOpenHostBridgeDialog: () => ({ ok: true, opened: true }),
+    onPluginUpdateRequest: async (pid) => ({ ok: true, applied: true, pluginId: pid }),
+    updateState: {
+      'demo.th.full': { updateAvailable: true, latestVersion: '2.0.0', releaseTag: 'v2.0.0' },
+    },
+    netHandler: async (pluginId, url, init) => {
+      netSeen = { pluginId, url, headers: init.headers };
+      return { ok: true, status: 200, bodyText: 'pong' };
+    },
+  });
+
+  const ctx = await host.mountPlugin({
+    schemaVersion: 3,
+    pluginId: 'demo.th.full',
+    displayName: 'TH Full',
+    version: '1.0.0',
+    trustLevel: 'trusted',
+    capabilities: ['renderer', 'settingsBridge', 'configBridge', 'net', 'secrets'],
+    entry: { rendererScript: 'index.js' },
+    settingsBridge: { enabled: true, fileName: 'full.json' },
+    permissions: {
+      configBridge: {
+        scopes: [
+          { scopeId: 's:rw', access: 'rw' },
+          { scopeId: 's:failref', access: 'rw' },
+        ],
+      },
+      net: { httpsHosts: ['api.example.com'], localLoopback: ['svc'] },
+      secrets: { maxKeys: 2, maxBytes: 16, allowRead: true },
+    },
+  });
+
+  // Config backups: empty -> write creates backup -> list -> missing backup -> restore valid
+  assert.equal((await ctx.configBridge.restoreBackup('s:rw')).reason, 'ERR_CONFIG_NO_BACKUPS_AVAILABLE');
+  const wr1 = await ctx.configBridge.write('s:rw', { count: 2 });
+  assert.equal(wr1.ok, true);
+  assert.equal(wr1.hostRefreshed, true);
+  refreshMode = 'fail';
+  const wr2 = await ctx.configBridge.write('s:rw', { count: 3 });
+  assert.equal(wr2.hostRefreshed, false);
+  assert.equal(wr2.hostRefreshReason, 'ERR_CUSTOM_REFRESH');
+
+  const backupsRes = await ctx.configBridge.listBackups('s:rw');
+  assert.equal(backupsRes.ok, true);
+  assert.ok(backupsRes.backups.length >= 1);
+  assert.equal((await ctx.configBridge.restoreBackup('s:rw', { backupFileName: 'nope.bak' })).reason, 'ERR_CONFIG_BACKUP_NOT_FOUND');
+  refreshMode = 'ok';
+  const restRes = await ctx.configBridge.restoreBackup('s:rw', { backupFileName: backupsRes.backups[0].fileName });
+  assert.equal(restRes.ok, true);
+  assert.equal(restRes.restoredFrom, backupsRes.backups[0].fileName);
+
+  // Config refresh & actions (custom callback returning object & null)
+  assert.equal((await ctx.configBridge.refresh('s:rw')).hostRefreshed, true);
+  refreshMode = 'fail';
+  assert.equal((await ctx.configBridge.refresh('s:rw')).ok, false);
+  const actObj = await ctx.configBridge.invokeAction('s:rw', 'custom', { x: 1 });
+  assert.equal(actObj.ok, true);
+  actionMode = 'null';
+  const actNull = await ctx.configBridge.invokeAction('s:rw', 'custom', {});
+  assert.equal(actNull.ok, false);
+
+  // Clipboard, openExternal, openHostBridgeDialog
+  assert.equal((await ctx.clipboard.writeText('copied-text')).ok, true);
+  assert.deepEqual(clipboardSeen, ['copied-text']);
+  assert.equal((await ctx.env.openExternal('https://api.example.com/docs')).ok, true);
+  assert.deepEqual(externalSeen, ['https://api.example.com/docs']);
+  assert.equal(ctx.ui.openHostBridgeDialog().ok, true);
+
+  // Secrets quota (maxKeys, maxBytes), allowRead get, and netFetch secretHeaders injection
+  assert.equal((await ctx.secrets.set('k1', '12345678')).ok, true);
+  assert.equal(await ctx.secrets.get('k1'), '12345678');
+  assert.equal(await ctx.secrets.get('missing_k'), undefined);
+  assert.equal((await ctx.secrets.set('k2', '1234567890')).reason, 'ERR_SECRETS_QUOTA_EXCEEDED');
+  assert.equal((await ctx.secrets.set('k2', 'ab')).ok, true);
+  assert.equal((await ctx.secrets.set('k3', 'c')).reason, 'ERR_SECRETS_MAX_KEYS_EXCEEDED');
+
+  const missingHdrFetch = await ctx.net.fetch('https://api.example.com/x', {
+    secretHeaders: { Authorization: { secretKey: 'no_such_key', prefix: 'Bearer ' } },
+  });
+  assert.equal(missingHdrFetch.ok, false);
+  const okHdrFetch = await ctx.net.fetch('https://api.example.com/x', {
+    secretHeaders: { Authorization: { secretKey: 'k1', prefix: 'Bearer ' } },
+  });
+  assert.equal(okHdrFetch.ok, true);
+  assert.equal(netSeen.headers.Authorization, 'Bearer 12345678');
+
+  // Port allocation, forceRotate, resolve, list, release
+  const pAlloc1 = await ctx.net.allocatePort('svc');
+  assert.equal(pAlloc1.ok, true);
+  const pAlloc2 = await ctx.net.allocatePort('svc', { forceRotate: true });
+  assert.equal(pAlloc2.ok, true);
+  assert.notEqual(pAlloc2.port, pAlloc1.port);
+  const pRes = await ctx.net.resolvePort('svc');
+  assert.equal(pRes.port, pAlloc2.port);
+  const pList = await ctx.net.listPorts();
+  assert.equal(pList.ports.length, 1);
+  assert.equal((await ctx.net.releasePort('svc')).released, true);
+
+  // Updates status / check / request (custom handler) + emitUpdateStatus
+  assert.equal((await ctx.updates.getStatus()).updateAvailable, true);
+  assert.equal((await ctx.updates.check()).latestVersion, '2.0.0');
+  assert.equal((await ctx.updates.requestUpdate()).applied, true);
+  host.emitUpdateStatus('demo.th.full', { updateAvailable: false, latestVersion: '2.0.0' });
+  assert.equal((await ctx.updates.getStatus()).updateAvailable, false);
+  host.disposePlugin('demo.th.full');
+
+  // Default testHost without custom callbacks: default actions ('get-states', 'refresh-server', unsupported), default refresh fail, default updates
+  const defaultHost = createTestHost({
+    surface: 'desktop',
+    configScopes: {
+      's:def': { access: 'rw', data: { ok: 1 }, hostRefreshed: false, hostRefreshReason: 'ERR_DEF_REFRESH' },
+    },
+  });
+  const ctxDef = await defaultHost.mountPlugin({
+    schemaVersion: 3,
+    pluginId: 'demo.th.def',
+    displayName: 'TH Def',
+    version: '1.0.0',
+    trustLevel: 'trusted',
+    capabilities: ['renderer', 'configBridge'],
+    entry: { rendererScript: 'index.js' },
+    permissions: { configBridge: { scopes: [{ scopeId: 's:def', access: 'rw' }] } },
+  });
+  assert.equal((await ctxDef.configBridge.refresh('s:def')).reason, 'ERR_DEF_REFRESH');
+  assert.equal((await ctxDef.configBridge.invokeAction('s:def', 'get-states', {})).ok, true);
+  assert.equal((await ctxDef.configBridge.invokeAction('s:def', 'refresh-server', { serverName: 'srv' })).ok, false);
+  assert.equal((await ctxDef.configBridge.invokeAction('s:def', 'unknown-act', {})).reason, 'ERR_CONFIG_ACTION_NOT_SUPPORTED');
+  assert.equal((await ctxDef.updates.requestUpdate()).reason, 'ERR_ALREADY_UP_TO_DATE');
+  defaultHost.disposePlugin('demo.th.def');
+});
