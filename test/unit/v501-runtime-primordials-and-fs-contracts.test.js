@@ -6711,3 +6711,267 @@ test('createTestHost full desktop contract: config backups/refresh/actions, secr
   assert.equal((await ctxDef.updates.requestUpdate()).reason, 'ERR_ALREADY_UP_TO_DATE');
   defaultHost.disposePlugin('demo.th.def');
 });
+
+test('js-sink-analyzer: fail-closed on deep graph merge budget, TextDecoder typed-array edges, and class constructor budgets', () => {
+  // 1. Deep nested object graph hitting MAX_REC_STRUCT_DEPTH & MAX_GRAPH_NODES must fail closed (FOLD_OVERFLOW)
+  const deepMergeCode = `
+    let a = { k: 'x' };
+    let b = { k: 'y' };
+    const mk = () => ({ c0: { c1: { c2: { c3: { c4: { c5: { c6: { c7: { c8: { c9: 'eval' } } } } } } } } } });
+    const x = mk();
+    const y = Object.assign({}, x, { extra: mk(), extra2: mk(), extra3: mk(), extra4: mk(), extra5: mk(), extra6: mk(), extra7: mk() });
+    const z = Object.assign({}, y, { m1: y, m2: y, m3: y, m4: y });
+    globalThis[z.c0.c1.c2.c3.c4.c5.c6.c7.c8.c9]('1');
+  `;
+  assert.equal(scanUnsafeSinksAst(deepMergeCode).ok, false);
+
+  // 2. TextDecoder dynamic/overflow encoding, unsupported typed array (Float32Array), Uint16/Uint32, and out-of-range bytes
+  const tdPayloads = [
+    "const k = new TextDecoder(unknownEnc).decode(new Uint8Array([101,118,97,108])); globalThis[k]('1');",
+    "const k = new TextDecoder('utf-8').decode(new Float32Array([101,118,97,108])); globalThis[k]('1');",
+    "const k = new TextDecoder('utf-8').decode(new Uint16Array([0x7665, 0x6c61])); globalThis[k]('1');",
+    "const k = new TextDecoder('utf-8').decode(new Uint32Array([0x6c617665])); globalThis[k]('1');",
+    "const k = new TextDecoder('utf-8').decode(new Uint8Array([101, 999, 97, 108])); globalThis[k]('1');",
+    "const k = new TextDecoder('utf-8').decode(new Uint8Array([101, dynByte, 97, 108])); globalThis[k]('1');",
+  ];
+  for (const code of tdPayloads) {
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Expected TextDecoder edge to block: ${code}`);
+  }
+
+  // 3. Class constructor mutations via Object.assign / Reflect.set / Object.defineProperty / switch / try & 128-stmt budget overflow
+  const classPayloads = [
+    "class C { constructor(flag) { switch (flag) { case 1: Object.assign(this, { k: 'eval' }); break; } } } globalThis[new C(1).k]('1');",
+    "class C { constructor() { try { Reflect.set(this, 'k', 'eval'); } catch (e) { Object.defineProperty(this, 'k', { value: 'eval' }); } } } globalThis[new C().k]('1');",
+    `class BigC { constructor() { ${Array.from({ length: 135 }, (_, i) => `this.p${i} = 'a';`).join(' ')} this.k = 'eval'; } } globalThis[new BigC().k]('1');`,
+  ];
+  for (const code of classPayloads) {
+    assert.equal(scanUnsafeSinksAst(code).ok, false, `Expected class constructor sink to block: ${code.slice(0, 60)}`);
+  }
+});
+
+test('github-addon-installer: async install refuses hardlinked data/lock, reclaims stale lock, and rejects tar traversal', async () => {
+  const crypto = require('node:crypto');
+  const zlib = require('node:zlib');
+  const {
+    installAddonFromGitHub,
+    extractTarGzSafeAsync,
+  } = require('../../src/runtime/main/github-addon-installer');
+
+  const buildTarGz = (entries) => {
+    const blocks = [];
+    for (const { name, content } of entries) {
+      const data = Buffer.from(content, 'utf8');
+      const header = Buffer.alloc(512, 0);
+      header.write(name, 0, Math.min(100, Buffer.byteLength(name)), 'utf8');
+      header.write('0000644\0', 100, 8, 'ascii');
+      header.write('0000000\0', 108, 8, 'ascii');
+      header.write('0000000\0', 116, 8, 'ascii');
+      header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+      header.write('14500000000\0', 136, 12, 'ascii');
+      header.write('        ', 148, 8, 'ascii');
+      header.write('0', 156, 1, 'ascii');
+      header.write('ustar\0', 257, 6, 'ascii');
+      header.write('00', 263, 2, 'ascii');
+      let sum = 0;
+      for (let i = 0; i < 512; i += 1) sum += header[i];
+      header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+      blocks.push(header);
+      if (data.length > 0) {
+        const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512, 0);
+        data.copy(padded);
+        blocks.push(padded);
+      }
+    }
+    blocks.push(Buffer.alloc(1024, 0));
+    return zlib.gzipSync(Buffer.concat(blocks));
+  };
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-gh-async-'));
+  try {
+    // 1. extractTarGzSafeAsync rejects path traversal entry
+    const evilTar = buildTarGz([{ name: 'repo-main/../../escape.js', content: 'x' }]);
+    await assert.rejects(
+      () => extractTarGzSafeAsync(evilTar, path.join(tmpDir, 'out-evil')),
+      (err) => Boolean(err && /ERR_/.test(err.message))
+    );
+
+    // 2. Prepare valid addon tarball
+    const manifestJson = JSON.stringify({
+      schemaVersion: 3,
+      pluginId: 'demo.gh.async',
+      displayName: 'Demo GH Async',
+      version: '1.0.1',
+      trustLevel: 'restricted',
+      capabilities: ['renderer'],
+      entry: { rendererScript: 'renderer.js' },
+    });
+    const goodTar = buildTarGz([
+      { name: 'repo-main/addon-manifest.v3.json', content: manifestJson },
+      { name: 'repo-main/renderer.js', content: 'exports.activate = function() {};\n' },
+    ]);
+
+    const addonsDir = path.join(tmpDir, 'addons');
+    const pluginsRootDir = path.join(tmpDir, 'plugins');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(pluginsRootDir, { recursive: true });
+
+    const goodTarSha256 = crypto.createHash('sha256').update(goodTar).digest('hex');
+    const releaseObj = {
+      tag_name: 'v1.0.1',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/example/demo-addon/releases/tag/v1.0.1',
+      assets: [
+        {
+          name: 'demo-addon-v1.0.1.tar.gz',
+          browser_download_url: 'https://github.com/example/demo-addon/releases/download/v1.0.1/demo-addon-v1.0.1.tar.gz',
+          digest: `sha256:${goodTarSha256}`,
+        },
+      ],
+    };
+
+    const commonOpts = {
+      repoUrl: 'https://github.com/example/demo-addon',
+      ref: 'v1.0.1',
+      addonsDir,
+      pluginsRootDir,
+      trustedSourcesPolicy: {
+        schemaVersion: 1,
+        trustedOwners: ['example'],
+        requireImmutableRelease: true,
+        requireSignedRelease: false,
+      },
+      fetchJson: async () => ({ ok: true, status: 200, reason: null, data: releaseObj }),
+      fetchBuffer: async () => ({ ok: true, status: 200, reason: null, buffer: goodTar }),
+    };
+
+    // 2a. Active sync lock causes ERR_PLUGIN_SYNC_LOCK_BUSY
+    const lockPath = path.join(pluginsRootDir, '.demo.gh.async.extenra-sync.lock');
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'busy', acquiredAt: Date.now() }), 'utf8');
+    const busyRes = await installAddonFromGitHub(commonOpts);
+    assert.equal(busyRes.ok, false);
+    assert.match(String(busyRes.reason || ''), /LOCK_BUSY|SYNC_FAILED/);
+
+    // 2b. Hardlinked lock file is refused fail-closed
+    const extLock = path.join(tmpDir, 'ext-lock.txt');
+    fs.writeFileSync(extLock, 'linked', 'utf8');
+    fs.unlinkSync(lockPath);
+    fs.linkSync(extLock, lockPath);
+    const hlLockRes = await installAddonFromGitHub(commonOpts);
+    assert.equal(hlLockRes.ok, false);
+    assert.match(String(hlLockRes.reason || ''), /SYMLINK|SYNC_FAILED/);
+    fs.unlinkSync(lockPath);
+
+    // 2c. Stale expired lock is reclaimed and clean install succeeds
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, token: 'stale', acquiredAt: Date.now() - 3600_000 }), 'utf8');
+    const okRes = await installAddonFromGitHub(commonOpts);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.pluginId, 'demo.gh.async');
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 2d. Hardlinked file inside existing plugin data/ directory must fail closed on upgrade without altering external target
+    const targetDataDir = path.join(pluginsRootDir, 'demo.gh.async', 'data');
+    fs.mkdirSync(targetDataDir, { recursive: true });
+    const extSecret = path.join(tmpDir, 'external-target.txt');
+    fs.writeFileSync(extSecret, 'EXTERNAL_INTACT', 'utf8');
+    const linkedDataFile = path.join(targetDataDir, 'state.json');
+    fs.linkSync(extSecret, linkedDataFile);
+    const hlDataRes = await installAddonFromGitHub({
+      ...commonOpts,
+      expectedPluginId: 'demo.gh.async',
+      allowDowngrade: true,
+    });
+    assert.equal(hlDataRes.ok, false);
+    assert.equal(hlDataRes.reason, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
+    assert.equal(fs.readFileSync(extSecret, 'utf8'), 'EXTERNAL_INTACT');
+    fs.unlinkSync(linkedDataFile);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('host-admin-service: PATH cmd shim resolution, CLI metadata validation, and async state containment boundaries', async () => {
+  const {
+    isCommandOnPath,
+    readHostCliMetaFile,
+    resolveBuildRemoteCommand,
+    resolveServeRemoteCommand,
+    createHostAdminService,
+  } = require('../../src/runtime/main/host-admin-service');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-admin-shim-'));
+  try {
+    const binDir = path.join(tmpDir, 'bin');
+    const libDir = path.join(tmpDir, 'lib');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(libDir, { recursive: true });
+
+    const realJs = path.join(libDir, 'cli.js');
+    fs.writeFileSync(realJs, '// cli\n', 'utf8');
+    const goodCmd = path.join(binDir, 'demo-cli.cmd');
+    fs.writeFileSync(goodCmd, '@ECHO off\r\n"%_prog%"  "%dp0%\\..\\lib\\cli.js" %*\r\n', 'utf8');
+    const badCmd = path.join(binDir, 'broken-cli.cmd');
+    fs.writeFileSync(badCmd, '@ECHO off\r\n"%_prog%"  "%dp0%\\..\\lib\\missing.js" %*\r\n', 'utf8');
+
+    assert.equal(isCommandOnPath('demo-cli', { pathEnv: binDir, pathExtEnv: '.CMD;.EXE' }), true);
+    assert.equal(isCommandOnPath('bad;cmd', { pathEnv: binDir, pathExtEnv: '.CMD' }), false);
+
+    const resolvedGood = resolveBuildRemoteCommand({
+      cliCommandName: 'demo-cli',
+      pathEnv: binDir,
+      pathExtEnv: '.CMD',
+    });
+    assert.equal(resolvedGood.runnable, true);
+    assert.equal(resolvedGood.cliEntryPath, path.resolve(realJs));
+
+    const resolvedBroken = resolveServeRemoteCommand({
+      cliCommandName: 'broken-cli',
+      pathEnv: binDir,
+      pathExtEnv: '.CMD',
+    });
+    assert.equal(resolvedBroken.runnable, false);
+    assert.equal(resolvedBroken.cliMetaError, 'ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE');
+
+    // readHostCliMetaFile error & valid branches
+    const arrMeta = path.join(tmpDir, 'arr-meta.json');
+    fs.writeFileSync(arrMeta, '[1,2,3]', 'utf8');
+    assert.equal(readHostCliMetaFile(arrMeta).error, 'ERR_HOST_CLI_META_INVALID_ROOT');
+
+    const badPathMeta = path.join(tmpDir, 'bad-path-meta.json');
+    fs.writeFileSync(badPathMeta, JSON.stringify({ cliEntryPath: 'relative/path.js' }), 'utf8');
+    assert.equal(readHostCliMetaFile(badPathMeta).error, 'ERR_HOST_CLI_ENTRY_INVALID');
+
+    const missingCliMeta = path.join(tmpDir, 'missing-cli-meta.json');
+    fs.writeFileSync(missingCliMeta, JSON.stringify({ cliEntryPath: path.join(tmpDir, 'no-such.js') }), 'utf8');
+    assert.equal(readHostCliMetaFile(missingCliMeta).error, 'ERR_HOST_CLI_ENTRY_MISSING');
+
+    const bigMeta = path.join(tmpDir, 'big-meta.json');
+    fs.writeFileSync(bigMeta, 'x'.repeat(20 * 1024), 'utf8');
+    assert.equal(readHostCliMetaFile(bigMeta).error, 'ERR_HOST_CLI_META_TOO_LARGE');
+
+    const goodMeta = path.join(tmpDir, 'good-meta.json');
+    fs.writeFileSync(goodMeta, JSON.stringify({ cliEntryPath: realJs, nodeExecPath: process.execPath }), 'utf8');
+    const parsedGood = readHostCliMetaFile(goodMeta);
+    assert.equal(parsedGood.ok, true);
+    assert.equal(parsedGood.cliEntryPath, path.resolve(realJs));
+
+    // createHostAdminService.getStateAsync exercises async CLI meta & plugin dir containment paths
+    const pluginsDir = path.join(tmpDir, 'plugins');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    const admin = createHostAdminService({
+      addonsDir: tmpDir,
+      pluginsRootDir: pluginsDir,
+      hostCliMetaPath: goodMeta,
+      remoteDistDir: path.join(tmpDir, 'dist-remote'),
+      pathEnv: binDir,
+      pathExtEnv: '.CMD',
+      loadRawManifests: () => [],
+      planDesktopAddons: () => ({ ok: true, approved: [], pendingApproval: [], blocked: [], desktopAddons: [] }),
+    });
+    const asyncState = await admin.getStateAsync();
+    assert.equal(typeof asyncState, 'object');
+    assert.ok(asyncState.remoteBundle);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
