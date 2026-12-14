@@ -1,7 +1,7 @@
 {
   "name": "@extenra/sdk",
-  "version": "5.0.1",
-  "description": "Extenra Developer SDK, TypeScript types, declarative UI builder h(), Desktop/Remote test host harness, and extenra-addon / ag-addon CLI for AddonManifest.v3 plugins.",
+  "version": "6.0.0",
+  "description": "Extenra Developer SDK, TypeScript types, declarative UI builder h(), Desktop/Remote test host harness, and extenra-addon / ag-addon CLI for AddonManifest.v4 modular plugins.",
   "license": "MIT",
   "main": "src/index.js",
   "types": "index.d.ts",

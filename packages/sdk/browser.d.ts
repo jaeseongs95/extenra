@@ -38,6 +38,8 @@ export {
   type AddonUpdatesApi,
   type AddonContextV3,
   type AddonManifestCompatibility,
+  type RendererEntryMode,
+  type RendererBundleSpec,
   type AddonManifestIntegrity,
   type AddonManifestUiPermissions,
   type AddonManifestUiSlotKind,
@@ -45,6 +47,6 @@ export {
   type AddonManifestIsolation,
   type AddonManifestConfigScope,
   type AddonManifestConfigBridge,
-  type AddonManifestV3,
+  type AddonManifestV4,
   type AddonDefinition,
 } from './index';

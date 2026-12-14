@@ -352,7 +352,7 @@ export interface PluginUpdateRequestResult {
   readonly pluginId: string;
   readonly version?: string | null;
   readonly requiresTrustApproval?: boolean;
-  readonly liveRendererSha256?: string | null;
+  readonly liveRendererBundleSha256?: string | null;
   readonly verifiedTier?: string | null;
   readonly signatureVerified?: boolean;
   readonly reason: string | null;
@@ -600,8 +600,17 @@ export interface AddonManifestCompatibility {
   minHostVersion?: string;
 }
 
+export type RendererEntryMode = 'none' | 'bundle';
+
+export interface RendererBundleSpec {
+  rootDir: string;
+  entryFile: string;
+  format: 'cjs';
+  excludeDirs?: string[];
+}
+
 export interface AddonManifestIntegrity {
-  rendererSha256?: string | null;
+  rendererBundleSha256?: string | null;
   mainHookBundleSha256?: string | null;
 }
 
@@ -658,9 +667,9 @@ export interface AddonManifestConfigBridge {
   scopes: AddonManifestConfigScope[];
 }
 
-export interface AddonManifestV3 {
+export interface AddonManifestV4 {
   $schema?: string;
-  schemaVersion: 3;
+  schemaVersion: 4;
   apiVersion?: 3;
   pluginId: string;
   displayName: string;
@@ -670,7 +679,7 @@ export interface AddonManifestV3 {
   compatibility?: AddonManifestCompatibility;
   capabilities: Array<'renderer' | 'mainHook'>;
   entry: {
-    rendererScript?: string | null;
+    rendererBundle?: RendererBundleSpec | null;
     mainHookScript?: string | null;
   };
   integrity?: AddonManifestIntegrity;
@@ -708,7 +717,7 @@ export interface AddonManifestV3 {
 }
 
 export interface AddonDefinition {
-  manifest?: AddonManifestV3;
+  manifest?: AddonManifestV4;
   setup(ctx: AddonContextV3): void | Promise<void>;
 }
 
@@ -767,12 +776,30 @@ export interface TestHostOptions {
   onPluginUpdateRequest?: (pluginId: string) => Partial<PluginUpdateRequestResult> | Promise<Partial<PluginUpdateRequestResult>>;
 }
 
+export interface MountedBundleResult {
+  readonly ok: boolean;
+  readonly pluginId: string;
+  readonly entryKey: string;
+  readonly execRes: Record<string, unknown>;
+}
+
+export interface MountedPluginDirResult extends MountedBundleResult {
+  readonly manifest: AddonManifestV4;
+  readonly rendererBundleSha256: string;
+  readonly fileCount: number;
+}
+
 export interface TestHostHandle {
   readonly surface: SurfaceKind;
   readonly kernel: Record<string, unknown>;
   readonly doc: Record<string, unknown>;
   readonly win: Record<string, unknown>;
-  mountPlugin(manifest: AddonManifestV3, setupFn: (ctx: AddonContextV3) => unknown): Promise<AddonContextV3>;
+  mountPlugin(manifest: AddonManifestV4, setupFn: (ctx: AddonContextV3) => unknown): Promise<AddonContextV3>;
+  mountPlugin(
+    manifest: AddonManifestV4,
+    bundle: { files: Map<string, string | Buffer> | Record<string, string | Buffer>; entryKey?: string } | Record<string, string | Buffer>
+  ): Promise<MountedBundleResult>;
+  mountPluginDir(pluginDir: string, opts?: { manifest?: string }): Promise<MountedPluginDirResult>;
   disposePlugin(pluginId: string): boolean;
   setViewport(width: number, height: number): void;
   setLocale(locale: string): string;

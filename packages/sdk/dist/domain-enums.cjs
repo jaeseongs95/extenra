@@ -44,6 +44,11 @@ const CAPABILITIES = freezeEnum({
   MAIN_HOOK: 'mainHook',
 });
 
+const RENDERER_ENTRY_MODES = freezeEnum({
+  NONE: 'none',
+  BUNDLE: 'bundle',
+});
+
 const HOST_SURFACES = freezeEnum({
   DESKTOP: 'desktop',
   REMOTE_WEB: 'remote-web',
@@ -420,6 +425,7 @@ module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
   CAPABILITIES,
+  RENDERER_ENTRY_MODES,
   HOST_SURFACES,
   ACCESS_MODES,
   SLOT_KINDS,
