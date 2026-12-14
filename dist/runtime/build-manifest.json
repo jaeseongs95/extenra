@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "019182a8",
-  "buildSha256": "019182a8a204a0cc8af09f6639a1f9c8dd08849f964339f95ff0f0356c641b07",
+  "buildSha8": "c610af8f",
+  "buildSha256": "c610af8f40f9ce2726d2e590007a03fae310f195c67d9efbbe0d3b6a985a28ae",
   "fileCount": 55,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -34,7 +34,7 @@
     "src/core/trust-policy-port.js": "60dc56f085b48d1b4e02262595448f010ecdd046e00c4f7bedbdc76d3870d52d",
     "src/core/ui-schema-validator.js": "40cc2935d604440be3ba6319e3106baeb704e2dd75b91ce7a363c7a057dc99c7",
     "src/core/update-survival-port.js": "4581def56d0c99551bd454387cfcb278fbb8f63c60be5b71db2034edb834ca56",
-    "src/runtime/main/config-bridge.js": "6d4bf55c42af69148ac37629abb82f845ae75e80623a122c6acae9429212aee0",
+    "src/runtime/main/config-bridge.js": "cfa94f5a2e92a00ecbc077526e7f02b0c9fb6d02bdfcd82f21f904b82e30b6f5",
     "src/runtime/main/config-post-write-rpc.js": "034d4a4065497eb911b4f315f09a62e62c13a833716aaab67481c7a1eb7bea4f",
     "src/runtime/main/config-scope-actions.js": "f5ce67d3b3b2f135bdd2f422bee5750e94edb96b0e55103f00be9a3c199ceebe",
     "src/runtime/main/fs-safety.js": "d1a86c0bd215dc4bc265eb78f06c995fe92b051bc131ee06e753616facbfd10b",

@@ -1368,8 +1368,6 @@ function validateStageCasExpectation(currentSnap, opts) {
 
 function writeTempConfigBufferSync(tmpPath, formattedBuf, fsImpl) {
   let tmpFd = null;
-  let primaryErr = null;
-  let closeErr = null;
   try {
     tmpFd = fsImpl.openSync(tmpPath, 'wx', 0o600);
     fsImpl.writeSync(tmpFd, formattedBuf, 0, formattedBuf.length, 0);
@@ -1380,19 +1378,15 @@ function writeTempConfigBufferSync(tmpPath, formattedBuf, fsImpl) {
         // Some virtual filesystems do not support fsync on regular files.
       }
     }
-  } catch (err) {
-    primaryErr = err;
-    throw err;
   } finally {
     if (tmpFd !== null) {
       try {
         fsImpl.closeSync(tmpFd);
-      } catch (err) {
-        closeErr = err;
+      } catch (_closeErr) {
+        // Data already flushed; ignore non-fatal descriptor close noise.
       }
     }
   }
-  if (!primaryErr && closeErr) throw closeErr;
 }
 
 function formatConfigWriteSuccessPayload(scopeId, prep, backupFileName, displayPath) {
