@@ -1985,7 +1985,7 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
     assert.ok(packRes.rendererBundleSha256);
     assert.ok(packRes.mainHookBundleSha256);
 
-    // 4. Hardlinked source files fail closed and atomic dist swap never overwrites external hardlinked target
+    // 4. Hardlinked source files and hardlinked target files inside dist/ fail closed without mutating external links
     const srcRendererBuild = path.join(projDir, 'src', 'renderer.js');
     const hlSrcRendererBuild = path.join(tmpDir, 'hl-src-renderer-build.js');
     fs.linkSync(srcRendererBuild, hlSrcRendererBuild);
@@ -1993,15 +1993,38 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
     assert.equal(hlSrcRes.ok, false);
     fs.unlinkSync(hlSrcRendererBuild);
 
+    const distManifest = path.join(projDir, 'dist', 'meta', 'addon-manifest.json');
+    const hlManifest = path.join(tmpDir, 'hl-manifest.json');
+    fs.linkSync(distManifest, hlManifest);
+    const prevManifestSentinel = fs.readFileSync(hlManifest, 'utf8');
+    const hlManifestRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
+    assert.equal(hlManifestRes.ok, false);
+    assert.ok(hlManifestRes.errors.some((e) => /hardlink/i.test(e)));
+    assert.equal(fs.readFileSync(hlManifest, 'utf8'), prevManifestSentinel);
+    assert.equal(fs.lstatSync(hlManifest).nlink, 2);
+    fs.unlinkSync(hlManifest);
+
     const distRenderer = path.join(projDir, 'dist', 'src', 'renderer.js');
     const hlDistSentinel = path.join(tmpDir, 'hl-dist-sentinel.js');
     fs.linkSync(distRenderer, hlDistSentinel);
     const prevSentinel = fs.readFileSync(hlDistSentinel, 'utf8');
     const swapRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
-    assert.equal(swapRes.ok, true);
-    assert.equal(fs.readFileSync(hlDistSentinel, 'utf8'), prevSentinel, 'atomic staging swap must not mutate external hardlink');
-    assert.equal(fs.lstatSync(hlDistSentinel).nlink, 1);
+    assert.equal(swapRes.ok, false);
+    assert.ok(swapRes.errors.some((e) => /hardlink/i.test(e)));
+    assert.equal(fs.readFileSync(hlDistSentinel, 'utf8'), prevSentinel, 'fail-closed guard must not mutate external hardlink');
+    assert.equal(fs.lstatSync(hlDistSentinel).nlink, 2);
     fs.unlinkSync(hlDistSentinel);
+
+    const distSums = path.join(projDir, 'dist', 'SHA256SUMS.txt');
+    const hlSums = path.join(tmpDir, 'hl-sums.txt');
+    fs.linkSync(distSums, hlSums);
+    const prevSumsSentinel = fs.readFileSync(hlSums, 'utf8');
+    const hlSumsRes = agAddonCli.cmdBuildOrPack(projDir, 'build', { manifest: 'meta/addon-manifest.json' });
+    assert.equal(hlSumsRes.ok, false);
+    assert.ok(hlSumsRes.errors.some((e) => /hardlink/i.test(e)));
+    assert.equal(fs.readFileSync(hlSums, 'utf8'), prevSumsSentinel);
+    assert.equal(fs.lstatSync(hlSums).nlink, 2);
+    fs.unlinkSync(hlSums);
 
     // 5. Non-regular file or junction at dist/ target fails closed without replacement
     fs.rmSync(path.join(projDir, 'dist'), { recursive: true, force: true });
