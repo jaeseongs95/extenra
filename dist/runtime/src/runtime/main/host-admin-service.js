@@ -25,6 +25,7 @@ const {
   HOST_SURFACES,
   CAPABILITIES,
   RENDERER_ENTRY_MODES,
+  ADDON_DISABLE_REASONS,
   BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
   LIFECYCLE_STATES,
@@ -34,9 +35,15 @@ const {
   DIAGNOSTIC_LOG_LEVELS,
 } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
-const { snapshotRendererBundleInMemory } = require('../shared/renderer-bundle-snapshot');
 const {
+  snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
+  extractSnapshotErrorReason,
+} = require('../shared/renderer-bundle-snapshot');
+const {
+  TRUST_POLICY_SCHEMA_VERSION,
   readVerifiedRendererBundle,
+  readVerifiedRendererBundleAsync,
   loadTrustPolicyFile,
   loadTrustPolicyFileAsync,
   snapshotPluginBundleInMemory,
@@ -82,8 +89,12 @@ function hasOwnKey(obj, key) {
 function toSafeClosedCode(raw, fallbackCode) {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (trimmed && isStrictDiagnosticCode(trimmed)) {
-      return trimmed;
+    if (trimmed) {
+      const colonIdx = trimmed.indexOf(':');
+      const codeCand = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+      if (isStrictDiagnosticCode(codeCand)) {
+        return codeCand;
+      }
     }
   }
   return fallbackCode;
@@ -1228,7 +1239,7 @@ function createHostAdminService({
   isEnabledInDesktopConfig = () => true,
   loadRawManifests = () => [],
   planDesktopAddons = () => ({ active: [], disabled: [], rejected: [] }),
-  readCurrentPolicy = () => ({ schemaVersion: 1, approved: {} }),
+  readCurrentPolicy = () => ({ schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} }),
   getLifecycleStates = () => ({}),
   onPolicyOrAddonsChanged = null,
   githubInstaller = null,
@@ -1286,28 +1297,22 @@ function createHostAdminService({
     ? profile.remoteSupportedCapabilities
     : [CAPABILITIES.RENDERER];
 
-  function verifyTrustedAddonPinning({
-    safePluginRoot,
-    activeManifest,
-    policy,
+  function finalizeTrustedAddonPinningResult({
+    verified,
+    hasRendererBundle,
     approvedEntry,
     hasMainHookEntry,
     liveMainHookBundleSha256,
   }) {
-    const hasRendererBundle = Boolean(activeManifest.entry?.rendererBundle);
     let trustApproved = false;
     let trustRejectReason = null;
     let liveRendererBundleSha256 = null;
     let rendererBundleFileCount = null;
     if (hasRendererBundle) {
-      if (!safePluginRoot) {
+      if (!verified) {
         trustApproved = false;
         trustRejectReason = 'ERR_BUNDLE_ROOT_NOT_FOUND';
       } else {
-        const verified = readVerifiedRendererBundle(safePluginRoot, activeManifest, policy, {
-          strictTrustPolicy,
-          mainHookScript: activeManifest.entry?.mainHookScript || null,
-        });
         trustApproved = Boolean(verified.ok);
         liveRendererBundleSha256 = typeof verified.bundleSha256 === 'string' ? verified.bundleSha256 : null;
         rendererBundleFileCount = verified.snapshot ? verified.snapshot.fileCount : null;
@@ -1334,6 +1339,56 @@ function createHostAdminService({
     return { trustApproved, trustRejectReason, liveRendererBundleSha256, rendererBundleFileCount };
   }
 
+  function verifyTrustedAddonPinning({
+    safePluginRoot,
+    activeManifest,
+    policy,
+    approvedEntry,
+    hasMainHookEntry,
+    liveMainHookBundleSha256,
+  }) {
+    const hasRendererBundle = Boolean(activeManifest.entry?.rendererBundle);
+    const verified =
+      hasRendererBundle && safePluginRoot
+        ? readVerifiedRendererBundle(safePluginRoot, activeManifest, policy, {
+            strictTrustPolicy,
+            mainHookScript: activeManifest.entry?.mainHookScript || null,
+          })
+        : null;
+    return finalizeTrustedAddonPinningResult({
+      verified,
+      hasRendererBundle,
+      approvedEntry,
+      hasMainHookEntry,
+      liveMainHookBundleSha256,
+    });
+  }
+
+  async function verifyTrustedAddonPinningAsync({
+    safePluginRoot,
+    activeManifest,
+    policy,
+    approvedEntry,
+    hasMainHookEntry,
+    liveMainHookBundleSha256,
+  }) {
+    const hasRendererBundle = Boolean(activeManifest.entry?.rendererBundle);
+    const verified =
+      hasRendererBundle && safePluginRoot
+        ? await readVerifiedRendererBundleAsync(safePluginRoot, activeManifest, policy, {
+            strictTrustPolicy,
+            mainHookScript: activeManifest.entry?.mainHookScript || null,
+          })
+        : null;
+    return finalizeTrustedAddonPinningResult({
+      verified,
+      hasRendererBundle,
+      approvedEntry,
+      hasMainHookEntry,
+      liveMainHookBundleSha256,
+    });
+  }
+
   function snapshotLiveMainHookSha(hasMainHookEntry, safePluginRoot) {
     if (!hasMainHookEntry || !safePluginRoot) return null;
     try {
@@ -1350,6 +1405,21 @@ function createHostAdminService({
     }
     try {
       const snap = snapshotRendererBundleInMemory(safePluginRoot, bundleSpec, {
+        mainHookScript: activeManifest.entry?.mainHookScript || null,
+      });
+      return { liveRendererBundleSha256: snap.bundleSha256, rendererBundleFileCount: snap.fileCount };
+    } catch (_snapErr) {
+      return { liveRendererBundleSha256: null, rendererBundleFileCount: null };
+    }
+  }
+
+  async function snapshotLiveRendererBundleMetaAsync(safePluginRoot, activeManifest) {
+    const bundleSpec = activeManifest.entry?.rendererBundle;
+    if (!safePluginRoot || !bundleSpec) {
+      return { liveRendererBundleSha256: null, rendererBundleFileCount: null };
+    }
+    try {
+      const snap = await snapshotRendererBundleInMemoryAsync(safePluginRoot, bundleSpec, {
         mainHookScript: activeManifest.entry?.mainHookScript || null,
       });
       return { liveRendererBundleSha256: snap.bundleSha256, rendererBundleFileCount: snap.fileCount };
@@ -1395,7 +1465,7 @@ function createHostAdminService({
 
   function deriveDesktopAddonStatus(desktopDisabled, desktopRejected, trustLevel, trustApproved, trustRejectReason, liveState, desktopActive) {
     if (desktopDisabled) {
-      return { desktopStatus: DESKTOP_ADDON_STATUSES.DISABLED, desktopReason: desktopDisabled.reason || 'DISABLED_IN_CONFIG' };
+      return { desktopStatus: DESKTOP_ADDON_STATUSES.DISABLED, desktopReason: desktopDisabled.reason || ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG };
     }
     if (desktopRejected) {
       return { desktopStatus: DESKTOP_ADDON_STATUSES.REJECTED, desktopReason: desktopRejected.reason || 'ERR_REJECTED' };
@@ -1655,7 +1725,7 @@ function createHostAdminService({
     }
 
     if (trustLevel === TRUST_LEVELS.TRUSTED) {
-      const trusted = verifyTrustedAddonPinning({
+      const trusted = await verifyTrustedAddonPinningAsync({
         safePluginRoot,
         activeManifest,
         policy,
@@ -1665,7 +1735,7 @@ function createHostAdminService({
       });
       return { approvedEntry, hasMainHookEntry, rendererMode, liveMainHookBundleSha256, ...trusted };
     }
-    const { liveRendererBundleSha256, rendererBundleFileCount } = snapshotLiveRendererBundleMeta(
+    const { liveRendererBundleSha256, rendererBundleFileCount } = await snapshotLiveRendererBundleMetaAsync(
       safePluginRoot,
       activeManifest
     );
@@ -2250,12 +2320,13 @@ function createHostAdminService({
     let rendererBundleSha256 = null;
     if (rendererMode === RENDERER_ENTRY_MODES.BUNDLE) {
       try {
-        const snap = snapshotRendererBundleInMemory(realPluginRoot, entry.rendererBundle, {
+        const snap = await snapshotRendererBundleInMemoryAsync(realPluginRoot, entry.rendererBundle, {
           mainHookScript: entry.mainHookScript || null,
         });
         rendererBundleSha256 = snap.bundleSha256;
       } catch (snapErr) {
-        const reason = toSafeClosedCode(snapErr && snapErr.message, 'ERR_BUNDLE_ROOT_NOT_FOUND');
+        const extracted = extractSnapshotErrorReason(snapErr, 'ERR_BUNDLE_ROOT_NOT_FOUND');
+        const reason = toSafeClosedCode(extracted, 'ERR_BUNDLE_ROOT_NOT_FOUND');
         return { ok: false, reason, pluginId: cleanId, state: await getStateAsync() };
       }
       if (requireExpectedHashes && !expectedBundleSha) {
@@ -2364,14 +2435,14 @@ function createHostAdminService({
     if (!loaded.ok) {
       return makeAdminFailure(loaded.reason, { state: await getStateAsync() }, 'ERR_TRUST_POLICY_READ_FAILED');
     }
-    const policy = loaded.policy || { schemaVersion: 1, approved: {} };
+    const policy = loaded.policy || { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
     const existed = Object.hasOwn(policy.approved || {}, cleanId);
     if (existed) {
       const nextApproved = { ...(policy.approved || {}) };
       delete nextApproved[cleanId];
       const writeRes = await writeJsonFileAtomicAsync(
         effectiveTrustPolicyPath,
-        { schemaVersion: 1, approved: nextApproved },
+        { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: nextApproved },
         { maxBytes: 512 * 1024, tmpPrefix: 'trust-policy', errPrefix: 'ERR_TRUST_POLICY' }
       );
       if (!writeRes.ok) {

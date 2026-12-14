@@ -45,6 +45,7 @@ const { readVerifiedRendererBundle, snapshotPluginBundleInMemory } = require('./
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   readFileBoundedNoFollowSync,
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
@@ -859,7 +860,7 @@ function createLoopbackPortAllocator({
       let needsClearPersist = false;
       if (!changed && wantedBindings.length === 0 && allocationsFilePath) {
         try {
-          needsClearPersist = Boolean(lstatSafeNoFollow(allocationsFilePath));
+          needsClearPersist = Boolean(await lstatSafeNoFollowAsync(allocationsFilePath, fs.promises, { bigint: true }));
         } catch (_statErr) {
           restoreReconcileState();
           return {

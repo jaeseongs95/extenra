@@ -47,7 +47,7 @@ function resolveSafeNoFollowEntry(targetPath, expectedKind) {
   }
   let stat;
   try {
-    stat = lstatSafeNoFollow(targetPath);
+    stat = lstatSafeNoFollow(targetPath, fs, { bigint: true });
   } catch (_err) {
     return { ok: false, code: 'UNSAFE' };
   }

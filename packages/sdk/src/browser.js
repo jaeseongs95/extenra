@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * `@extenra/sdk/browser` Entry (v5.0.1 — Zero Node built-ins, pure browser-safe CommonJS).
+ * `@extenra/sdk/browser` Entry (v6.0.0 — Zero Node built-ins, pure browser-safe CommonJS).
  *
  * Exports:
  * - `defineAddon(def)`: ergonomic plugin definition wrapper with runtime contract check.
@@ -9,7 +9,7 @@
  */
 
 /**
- * Wraps and freezes an `AddonManifest.v3` plugin definition with runtime contract validation.
+ * Wraps and freezes an `AddonManifest.v4` plugin definition with runtime contract validation.
  *
  * @param {import('../index').AddonDefinition} definition
  * @returns {Readonly<import('../index').AddonDefinition & { apiVersion: 3 }>}

@@ -116,13 +116,13 @@ function normalizeReconcileState(raw) {
 /**
  * Evaluates whether automatic post-update ASAR reconciliation is eligible to run right now.
  *
- * @param {{ diag?: Record<string, unknown> | null, state?: Record<string, unknown> | null, platform?: string, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number }} [params]
+ * @param {{ diag?: Record<string, unknown> | null, state?: Record<string, unknown> | null, detectOnly?: boolean, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number }} [params]
  * @returns {{ eligible: boolean, reason: string, asarSha256: string | null, status?: string | null, rolledBackAt?: string, appVersion?: string | null, priorFailure?: Record<string, unknown> }}
  */
 function evaluateReconcileEligibility({
   diag,
   state,
-  platform = typeof process === 'object' && process ? process.platform : '',
+  detectOnly = false,
   forceMacAutoRepatch = false,
   maxFailuresPerSha = DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES,
 } = {}) {
@@ -162,7 +162,7 @@ function evaluateReconcileEligibility({
     };
   }
 
-  if (platform === 'darwin' && !forceMacAutoRepatch) {
+  if (detectOnly && !forceMacAutoRepatch) {
     return {
       eligible: false,
       reason: RECONCILE_STATUSES.MACOS_DETECT_ONLY,

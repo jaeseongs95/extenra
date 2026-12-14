@@ -17,6 +17,7 @@
 const {
   TRUST_LEVELS,
   RENDERER_ENTRY_MODES,
+  RENDERER_BUNDLE_FORMATS,
   SLOT_KINDS,
   SLOT_SCOPES,
   ACCESS_MODES,
@@ -116,7 +117,7 @@ function normalizeRendererBundleSpec(rawBundle) {
   return {
     rootDir,
     entryFile,
-    format: 'cjs',
+    format: RENDERER_BUNDLE_FORMATS.CJS,
     excludeDirs,
   };
 }

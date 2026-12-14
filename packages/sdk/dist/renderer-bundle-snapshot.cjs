@@ -51,6 +51,15 @@ const RENDERER_ENTRY_MODES = freezeEnum({
   BUNDLE: 'bundle',
 });
 
+const RENDERER_BUNDLE_FORMATS = freezeEnum({
+  CJS: 'cjs',
+});
+
+const ADDON_DISABLE_REASONS = freezeEnum({
+  DISABLED_IN_CONFIG: 'DISABLED_IN_CONFIG',
+  SKIPPED_DISABLED: 'SKIPPED_DISABLED',
+});
+
 const HOST_SURFACES = freezeEnum({
   DESKTOP: 'desktop',
   REMOTE_WEB: 'remote-web',
@@ -428,6 +437,488 @@ module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
   RENDERER_ENTRY_MODES,
+  RENDERER_BUNDLE_FORMATS,
+  ADDON_DISABLE_REASONS,
+  HOST_SURFACES,
+  ACCESS_MODES,
+  SLOT_KINDS,
+  SLOT_SCOPES,
+  DIAGNOSTIC_CATEGORY,
+  UI_NODE_TYPE,
+  STYLE_SCOPES,
+  DIALOG_MODES,
+  UI_BUTTON_VARIANTS,
+  THEME_MODES,
+  PLACEMENT_ZONES,
+  PLACEMENT_SIDES,
+  PLACEMENT_ALIGNS,
+  RESERVED_SURFACE_IDS,
+  STORAGE_PERSISTENCE_MODES,
+  CLI_COMMAND_SOURCES,
+  REMOTE_DOCK_MODES,
+  CONFIG_SCOPE_KINDS,
+  CONFIG_SNAPSHOT_STATUSES,
+  CONFIG_ACTION_KINDS,
+  UPDATE_CHANNELS,
+  ASSET_VERIFICATION_TIERS,
+  LOCK_ERROR_CODES,
+  LOCK_RECLAIM_STATES,
+  TRUST_VERIFICATION_MODES,
+  REMOTE_STORAGE_BACKENDS,
+  BOUNDED_READ_FAILURE_KINDS,
+  CORE_ERROR_CODES,
+  LIFECYCLE_STATES,
+  PORTAL_ARBITER_MODES,
+  REMOTE_ADDON_STATUSES,
+  NET_CHANNELS,
+  SECRETS_PERSISTENCE_MODES,
+  SETTINGS_PAGE_KINDS,
+  OVERLAY_KINDS,
+  UPDATE_TARGETS,
+  UPDATE_BIND_SOURCES,
+  DIAGNOSTIC_LOG_LEVELS,
+  DESKTOP_ADDON_STATUSES,
+  SHADOW_MODES,
+  BUILD_MODES,
+  RECONCILE_STATUSES,
+});
+
+  },
+  "../../core/domain-enums.js": function(module, exports, require) {
+'use strict';
+
+/**
+ * Pure vendor- & runtime-neutral frozen domain enumerations (Single Source of Truth).
+ *
+ * ZERO Node.js built-in imports, ZERO external dependencies, ZERO vendor literals.
+ * All enumerations are deeply frozen at module load time for safe use across Main,
+ * Isolated World 998, Remote Web, SDK, and build tooling.
+ */
+
+const _ObjectFreeze = Object.freeze;
+const _ObjectCreate = Object.create;
+const _ObjectKeys = Object.keys;
+
+/**
+ * Creates a null-prototype deeply frozen enum dictionary from a literal map.
+ *
+ * @template {Record<string, string>} T
+ * @param {T} entries
+ * @returns {Readonly<T>}
+ */
+function freezeEnum(entries) {
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    out[k] = entries[k];
+  }
+  return _ObjectFreeze(out);
+}
+
+const TRUST_LEVELS = freezeEnum({
+  RESTRICTED: 'restricted',
+  TRUSTED: 'trusted',
+});
+
+const CAPABILITIES = freezeEnum({
+  RENDERER: 'renderer',
+  MAIN_HOOK: 'mainHook',
+});
+
+const RENDERER_ENTRY_MODES = freezeEnum({
+  NONE: 'none',
+  BUNDLE: 'bundle',
+});
+
+const RENDERER_BUNDLE_FORMATS = freezeEnum({
+  CJS: 'cjs',
+});
+
+const ADDON_DISABLE_REASONS = freezeEnum({
+  DISABLED_IN_CONFIG: 'DISABLED_IN_CONFIG',
+  SKIPPED_DISABLED: 'SKIPPED_DISABLED',
+});
+
+const HOST_SURFACES = freezeEnum({
+  DESKTOP: 'desktop',
+  REMOTE_WEB: 'remote-web',
+});
+
+const ACCESS_MODES = freezeEnum({
+  READ_ONLY: 'ro',
+  READ_WRITE: 'rw',
+});
+
+const SLOT_KINDS = freezeEnum({
+  TITLE_BAR: 'title-bar',
+  SIDEBAR: 'sidebar',
+  OVERVIEW_PANE: 'overview-pane',
+  STATUS_BAR: 'status-bar',
+  COMPOSER_TOOLBAR: 'composer-toolbar',
+  SETTINGS_PANE: 'settings-pane',
+  PAGE_SECTION: 'page-section',
+  AUX_PANE: 'aux-pane',
+  MODAL: 'modal',
+  OVERLAY: 'overlay',
+  THEME: 'theme',
+  DOCUMENT_TRANSFORM: 'document-transform',
+  CUSTOM: 'custom',
+});
+
+const SLOT_SCOPES = freezeEnum({
+  ADDON_OWNED: 'addon-owned-slot',
+  NATIVE_HOST_ONLY: 'native-host-only',
+});
+
+const DIAGNOSTIC_CATEGORY = freezeEnum({
+  AUTH: 'auth',
+  NETWORK: 'network',
+  TIMEOUT: 'timeout',
+  VALIDATION: 'validation',
+  PERMISSION: 'permission',
+  CONFLICT: 'conflict',
+  FILESYSTEM: 'filesystem',
+  UNAVAILABLE: 'unavailable',
+  RATE_LIMIT: 'rate_limit',
+  INTERNAL: 'internal',
+});
+
+const UI_NODE_TYPE = freezeEnum({
+  STACK: 'stack',
+  ROW: 'row',
+  SECTION: 'section',
+  HEADING: 'heading',
+  TEXT: 'text',
+  BADGE: 'badge',
+  DIVIDER: 'divider',
+  ALERT: 'alert',
+  BUTTON: 'button',
+  TOGGLE: 'toggle',
+  INPUT: 'input',
+  TEXTAREA: 'textarea',
+  SELECT: 'select',
+  SEGMENTED: 'segmented',
+  TABS: 'tabs',
+  SLIDER: 'slider',
+  PROGRESS: 'progress',
+  LIST: 'list',
+});
+
+const STYLE_SCOPES = freezeEnum({
+  OWNER: 'owner',
+  GLOBAL: 'global',
+});
+
+const DIALOG_MODES = freezeEnum({
+  CONFIRM: 'confirm',
+  PROMPT: 'prompt',
+});
+
+const UI_BUTTON_VARIANTS = freezeEnum({
+  PRIMARY: 'primary',
+  DANGER: 'danger',
+  WARNING: 'warning',
+});
+
+const THEME_MODES = freezeEnum({
+  DARK: 'dark',
+  LIGHT: 'light',
+});
+
+const PLACEMENT_ZONES = freezeEnum({
+  SHEET: 'sheet',
+  ANCHOR: 'anchor',
+  CORNER: 'corner',
+  DRAWER: 'drawer',
+  SURFACE_CENTER: 'surface-center',
+});
+
+const PLACEMENT_SIDES = freezeEnum({
+  TOP: 'top',
+  BOTTOM: 'bottom',
+  LEFT: 'left',
+  RIGHT: 'right',
+});
+
+const REMOTE_DOCK_MODES = freezeEnum({
+  DRAWER: 'drawer',
+  PINNED: 'pinned',
+});
+
+const CONFIG_SCOPE_KINDS = freezeEnum({
+  FILE: 'file',
+  PLUGIN_FILES: 'plugin-files',
+});
+
+const CONFIG_SNAPSHOT_STATUSES = freezeEnum({
+  OK: 'ok',
+  MISSING: 'missing',
+  CORRUPT: 'corrupt',
+  ERROR: 'error',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CONFIG_ACTION_KINDS = freezeEnum({
+  STATE_MAP: 'state-map',
+  OAUTH_START: 'oauth-start',
+  OAUTH_COMPLETE: 'oauth-complete',
+  OAUTH_DISCONNECT: 'oauth-disconnect',
+  SERVER_REFRESH: 'server-refresh',
+});
+
+const UPDATE_CHANNELS = freezeEnum({
+  STABLE: 'stable',
+  PRERELEASE: 'prerelease',
+});
+
+const ASSET_VERIFICATION_TIERS = freezeEnum({
+  ED25519_SIGNED: 'ed25519-signed',
+  RELEASE_CHECKSUM_VERIFIED: 'release-checksum-verified',
+  RELEASE_DIGEST_VERIFIED: 'release-digest-verified',
+  TRUSTED_RELEASE_TAG: 'trusted-release-tag',
+  BRANCH_TARBALL: 'branch-tarball',
+});
+
+const LOCK_ERROR_CODES = freezeEnum({
+  PATH_MISSING: 'ERR_LOCK_PATH_MISSING',
+  SYMLINK_REJECTED: 'ERR_LOCK_SYMLINK_REJECTED',
+  LOCK_BUSY: 'LOCK_BUSY',
+  FS_ERROR: 'ERR_LOCK_FS_ERROR',
+  LOCK_TIMEOUT: 'ERR_LOCK_TIMEOUT',
+  LOCK_FAILED: 'ERR_LOCK_FAILED',
+  TARGET_LOCKED_APP_RUNNING: 'ERR_TARGET_LOCKED_APP_RUNNING',
+});
+
+const LOCK_RECLAIM_STATES = freezeEnum({
+  RETRY: 'RETRY',
+  BUSY: 'BUSY',
+});
+
+const TRUST_VERIFICATION_MODES = freezeEnum({
+  STRICT: 'strict',
+  PERMISSIVE: 'permissive',
+});
+
+const REMOTE_STORAGE_BACKENDS = freezeEnum({
+  GM_SYNC: 'gm-sync',
+  GM_ASYNC: 'gm-async',
+  CHROME_STORAGE_LOCAL: 'chrome-storage-local',
+  LOCAL_STORAGE: 'localStorage',
+  MEMORY_EPHEMERAL: 'memory-ephemeral',
+  GM_STORAGE: 'gm-storage',
+  EXTENSION_STORAGE: 'extension-storage',
+  LOCAL_STORAGE_PERSISTENCE: 'local-storage',
+  MEMORY: 'memory',
+});
+
+const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
+  UNSAFE_PATH: 'UNSAFE_PATH',
+  TOO_LARGE: 'TOO_LARGE',
+  ENOENT: 'ENOENT',
+  SYMLINK: 'SYMLINK',
+  NOT_REGULAR: 'NOT_REGULAR',
+  HARDLINK: 'HARDLINK',
+  READ_FAILED: 'READ_FAILED',
+  STAT_FAILED: 'STAT_FAILED',
+});
+
+const CORE_ERROR_CODES = freezeEnum({
+  INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
+  ENTRY_ESCAPES_PLUGIN_DIR: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR',
+  MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
+  UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
+  NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
+  NET_URL_TOO_LONG: 'ERR_NET_URL_TOO_LONG',
+  NET_HTTPS_REQUIRED: 'ERR_NET_HTTPS_REQUIRED',
+  NET_INVALID_URL: 'ERR_NET_INVALID_URL',
+  NET_URL_SYNTAX_FORBIDDEN: 'ERR_NET_URL_SYNTAX_FORBIDDEN',
+  NET_URL_FRAGMENT_FORBIDDEN: 'ERR_NET_URL_FRAGMENT_FORBIDDEN',
+  NET_URL_MATRIX_FORBIDDEN: 'ERR_NET_URL_MATRIX_FORBIDDEN',
+  NET_HOST_FORBIDDEN: 'ERR_NET_HOST_FORBIDDEN',
+  NET_HOST_NOT_ALLOWED: 'ERR_NET_HOST_NOT_ALLOWED',
+  NET_METHOD_FORBIDDEN: 'ERR_NET_METHOD_FORBIDDEN',
+  NET_LOOPBACK_PORT_NOT_ALLOWED: 'ERR_NET_LOOPBACK_PORT_NOT_ALLOWED',
+  NET_LOOPBACK_NOT_SUPPORTED: 'ERR_NET_LOOPBACK_NOT_SUPPORTED',
+  NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
+  NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
+  NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
+  NET_CONNECTION_REFUSED: 'ERR_NET_CONNECTION_REFUSED',
+  NET_CONNECTION_RESET: 'ERR_NET_CONNECTION_RESET',
+  NET_DNS_RESOLUTION_FAILED: 'ERR_NET_DNS_RESOLUTION_FAILED',
+  NET_TIMEOUT: 'ERR_NET_TIMEOUT',
+  NET_REQUEST_FAILED: 'ERR_NET_REQUEST_FAILED',
+  NET_ABORTED: 'ERR_NET_ABORTED',
+  RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
+  RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
+  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
+  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
+  SETTINGS_UNSAFE_PROTO_KEY: 'ERR_SETTINGS_UNSAFE_PROTO_KEY',
+  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
+  FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
+  FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
+  FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
+  FS_NO_SPACE: 'ERR_FS_NO_SPACE',
+  FS_TOO_MANY_OPEN_FILES: 'ERR_FS_TOO_MANY_OPEN_FILES',
+  AUTH_REQUIRED: 'ERR_AUTH_REQUIRED',
+  PERMISSION_DENIED: 'ERR_PERMISSION_DENIED',
+  TIMEOUT: 'ERR_TIMEOUT',
+  CONFLICT: 'ERR_CONFLICT',
+  RATE_LIMITED: 'ERR_RATE_LIMITED',
+  INVALID_REQUEST: 'ERR_INVALID_REQUEST',
+  SERVICE_UNAVAILABLE: 'ERR_SERVICE_UNAVAILABLE',
+  MCP_AUTH_REQUIRED: 'ERR_MCP_AUTH_REQUIRED',
+  MCP_CONNECTION_FAILED: 'ERR_MCP_CONNECTION_FAILED',
+  MCP_TIMEOUT: 'ERR_MCP_TIMEOUT',
+  MCP_RATE_LIMITED: 'ERR_MCP_RATE_LIMITED',
+  MCP_PROCESS_UNAVAILABLE: 'ERR_MCP_PROCESS_UNAVAILABLE',
+  MCP_PROTOCOL_ERROR: 'ERR_MCP_PROTOCOL_ERROR',
+  MCP_UPSTREAM_UNAVAILABLE: 'ERR_MCP_UPSTREAM_UNAVAILABLE',
+  MCP_RUNTIME_ERROR: 'ERR_MCP_RUNTIME_ERROR',
+  INCOMPATIBLE_HOST_PROFILE: 'ERR_INCOMPATIBLE_HOST_PROFILE',
+  DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
+  SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
+  BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
+  INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
+  UI_CONDITION_INVALID: 'ERR_UI_CONDITION_INVALID',
+  UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
+  SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
+  NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
+  JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
+  JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
+  JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
+  JSON_ARRAY_TOO_LARGE: 'ERR_JSON_ARRAY_TOO_LARGE',
+  UNKNOWN: 'ERR_UNKNOWN',
+});
+
+const LIFECYCLE_STATES = freezeEnum({
+  PENDING: 'PENDING',
+  ACTIVATING: 'ACTIVATING',
+  ACTIVE: 'ACTIVE',
+  FAILED: 'FAILED',
+  DISPOSING: 'DISPOSING',
+  DISPOSED: 'DISPOSED',
+});
+
+const PORTAL_ARBITER_MODES = freezeEnum({
+  ARMED: 'ARMED',
+  DISABLED: 'DISABLED',
+  ACTIVE_ARBITER: 'ACTIVE_ARBITER',
+  DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
+});
+
+const REMOTE_ADDON_STATUSES = freezeEnum({
+  ACTIVE: 'active',
+  FAILED: 'failed',
+  PENDING: 'pending',
+  REJECTED: 'rejected',
+  DUPLICATE: 'duplicate',
+});
+
+const NET_CHANNELS = freezeEnum({
+  HTTPS: 'https',
+  LOCAL_LOOPBACK: 'localLoopback',
+});
+
+const SECRETS_PERSISTENCE_MODES = freezeEnum({
+  NONE: 'none',
+  OS_ENCRYPTED: 'os-encrypted',
+  REMOTE_BRIDGE: 'remote-bridge',
+  SESSION_MEMORY: 'session-memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const SETTINGS_PAGE_KINDS = freezeEnum({
+  SCHEMA: 'schema',
+  CANVAS: 'canvas',
+});
+
+const OVERLAY_KINDS = freezeEnum({
+  POPUP: 'popup',
+  MODAL: 'modal',
+  PANEL: 'panel',
+});
+
+const UPDATE_TARGETS = freezeEnum({
+  ALL: 'all',
+  HOST: 'host',
+  PLUGINS: 'plugins',
+});
+
+const UPDATE_BIND_SOURCES = freezeEnum({
+  INSTALLED: 'installed',
+  MANIFEST: 'manifest',
+  USER: 'user',
+});
+
+const DIAGNOSTIC_LOG_LEVELS = freezeEnum({
+  INFO: 'info',
+  WARN: 'warn',
+  ERROR: 'error',
+});
+
+const DESKTOP_ADDON_STATUSES = freezeEnum({
+  PENDING: 'pending',
+  DISABLED: 'disabled',
+  REJECTED: 'rejected',
+  FAILED: 'failed',
+  ACTIVE: 'active',
+});
+
+const SHADOW_MODES = freezeEnum({
+  OPEN: 'open',
+  CLOSED: 'closed',
+});
+
+const BUILD_MODES = freezeEnum({
+  CHECK: 'check',
+  BUILD: 'build',
+});
+
+const PLACEMENT_ALIGNS = freezeEnum({
+  START: 'start',
+  CENTER: 'center',
+  END: 'end',
+});
+
+const RESERVED_SURFACE_IDS = freezeEnum({
+  VIEWPORT: 'viewport',
+  AUTO: 'auto',
+  ACTIVE: 'active',
+});
+
+const STORAGE_PERSISTENCE_MODES = freezeEnum({
+  HOST_FILE: 'host-file',
+  LOCAL_STORAGE: 'local-storage',
+  MEMORY: 'memory',
+  UNAVAILABLE: 'unavailable',
+});
+
+const CLI_COMMAND_SOURCES = freezeEnum({
+  CLI_ENTRY: 'cli-entry',
+  PATH: 'path',
+  FALLBACK: 'fallback',
+});
+
+const RECONCILE_STATUSES = freezeEnum({
+  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
+  DIAG_MISSING: 'DIAG_MISSING',
+  NO_TARGET: 'NO_TARGET',
+  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
+  ALREADY_PATCHED: 'ALREADY_PATCHED',
+  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
+  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
+  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
+  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
+});
+
+module.exports = _ObjectFreeze({
+  freezeEnum,
+  TRUST_LEVELS,
+  CAPABILITIES,
+  RENDERER_ENTRY_MODES,
+  RENDERER_BUNDLE_FORMATS,
+  ADDON_DISABLE_REASONS,
   HOST_SURFACES,
   ACCESS_MODES,
   SLOT_KINDS,
@@ -1567,13 +2058,17 @@ const {
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
   statSizeExceedsLimit,
   hasSameFileIdentity,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
 } = require('../../adapters/fs-safety');
 const { parseSafeJson } = require('./safe-json');
+const { RENDERER_BUNDLE_FORMATS } = require('../../core/domain-enums');
 
 const ALLOWED_RENDERER_BUNDLE_EXTS = new Set(['.js', '.cjs', '.json']);
 const TEST_SPEC_FILE_RE = /\.(?:test|spec)\.(?:js|cjs)$/i;
@@ -1689,7 +2184,22 @@ function computeRendererBundleSha256(files, format, entryKey) {
   return hasher.digest('hex');
 }
 
-function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) {
+/**
+ * Extracts a closed `ERR_*` diagnostic code from a bundle snapshot error, stripping any `:detail` suffix.
+ *
+ * @param {unknown} err
+ * @param {string} [fallback='ERR_BUNDLE_SNAPSHOT_FAILED']
+ * @returns {string}
+ */
+function extractSnapshotErrorReason(err, fallback = 'ERR_BUNDLE_SNAPSHOT_FAILED') {
+  const raw = err && typeof err.message === 'string' ? err.message.trim() : '';
+  if (!raw) return fallback;
+  const colonIdx = raw.indexOf(':');
+  const code = colonIdx > 0 ? raw.slice(0, colonIdx) : raw;
+  return /^ERR_[A-Z0-9_]+$/.test(code) ? code : fallback;
+}
+
+function validateBundleRootSpecArgs(pluginRootDir, bundleSpec) {
   if (
     typeof pluginRootDir !== 'string' ||
     !pluginRootDir.trim() ||
@@ -1698,7 +2208,7 @@ function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) 
   ) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
-  if (!bundleSpec || typeof bundleSpec !== 'object' || bundleSpec.format !== 'cjs') {
+  if (!bundleSpec || typeof bundleSpec !== 'object' || bundleSpec.format !== RENDERER_BUNDLE_FORMATS.CJS) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
   const rootPosix = normalizePosixRelStrict(bundleSpec.rootDir);
@@ -1709,6 +2219,40 @@ function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) 
   if (hasPathPrefixCaseInsensitive(rootPosix, 'data')) {
     throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
   }
+  return { rootPosix, entryPosix };
+}
+
+function assertRealBundleRootConfined(realPluginRoot, realBundleRoot) {
+  const relFromPlugin = toPosixPath(path.relative(realPluginRoot, realBundleRoot));
+  if (!relFromPlugin || relFromPlugin.startsWith('..') || path.isAbsolute(relFromPlugin)) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+  }
+  if (hasPathPrefixCaseInsensitive(relFromPlugin, 'data')) {
+    throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
+  }
+  return relFromPlugin;
+}
+
+function checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScript) {
+  if (typeof mainHookScript !== 'string' || !mainHookScript.trim()) return null;
+  const mhCand = path.resolve(realPluginRoot, mainHookScript.trim());
+  const mhPosix = toPosixPath(path.relative(realPluginRoot, mhCand));
+  if (!mhPosix.startsWith('..') && hasPathPrefixCaseInsensitive(mhPosix, relFromPlugin)) {
+    throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
+  }
+  return mhCand;
+}
+
+function assertRealMainHookNoOverlap(realBundleRoot, realMh) {
+  if (!realMh) return;
+  const mhRelBundle = toPosixPath(path.relative(realBundleRoot, realMh));
+  if (mhRelBundle === '' || (!mhRelBundle.startsWith('..') && !path.isAbsolute(mhRelBundle))) {
+    throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
+  }
+}
+
+function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) {
+  const { rootPosix, entryPosix } = validateBundleRootSpecArgs(pluginRootDir, bundleSpec);
   if (hasUnsafeAncestorDirectory(pluginRootDir)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
   }
@@ -1734,58 +2278,104 @@ function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) 
   }
 
   const realBundleRoot = fs.realpathSync(walkCur);
-  const relFromPlugin = toPosixPath(path.relative(realPluginRoot, realBundleRoot));
-  if (!relFromPlugin || relFromPlugin.startsWith('..') || path.isAbsolute(relFromPlugin)) {
-    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
-  }
-  if (hasPathPrefixCaseInsensitive(relFromPlugin, 'data')) {
-    throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
-  }
-
-  if (typeof mainHookScript === 'string' && mainHookScript.trim()) {
-    const mhCand = path.resolve(realPluginRoot, mainHookScript.trim());
-    const mhPosix = toPosixPath(path.relative(realPluginRoot, mhCand));
-    if (!mhPosix.startsWith('..') && hasPathPrefixCaseInsensitive(mhPosix, relFromPlugin)) {
-      throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
-    }
+  const relFromPlugin = assertRealBundleRootConfined(realPluginRoot, realBundleRoot);
+  const mhCand = checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScript);
+  if (mhCand) {
     let realMh = null;
     try {
       realMh = fs.realpathSync(mhCand);
-    } catch (_missingMh) {
-      // Main hook file existence is verified separately when mainHook runs.
-    }
-    if (realMh) {
-      const mhRelBundle = toPosixPath(path.relative(realBundleRoot, realMh));
-      if (mhRelBundle === '' || (!mhRelBundle.startsWith('..') && !path.isAbsolute(mhRelBundle))) {
-        throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
+    } catch (missingErr) {
+      if (missingErr && missingErr.code !== 'ENOENT' && missingErr.code !== 'ENOTDIR') {
+        throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE', { cause: missingErr });
       }
     }
+    assertRealMainHookNoOverlap(realBundleRoot, realMh);
   }
 
   const bundleRootStat = lstatSafeNoFollow(realBundleRoot, fs, { bigint: true });
   return { realPluginRoot, realBundleRoot, bundleRootStat, rootPosix, entryPosix };
 }
 
-function verifyEntryConfinement(realBundleRoot, entName, entryStat, realFull) {
+async function resolveValidatedBundleRootsAsync(pluginRootDir, bundleSpec, mainHookScript) {
+  const fsp = fs.promises;
+  const { rootPosix, entryPosix } = validateBundleRootSpecArgs(pluginRootDir, bundleSpec);
+  if (await hasUnsafeAncestorDirectoryAsync(pluginRootDir, { fsPromises: fsp })) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+  }
+  const pluginStat = await lstatSafeNoFollowAsync(pluginRootDir, fsp, { bigint: true });
+  if (!pluginStat) throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
+  if (pluginStat.isSymbolicLink() || !pluginStat.isDirectory()) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+  }
+  const realPluginRoot = await fsp.realpath(pluginRootDir);
+
+  const rootSegs = rootPosix.split('/');
+  let walkCur = realPluginRoot;
+  for (let i = 0; i < rootSegs.length; i += 1) {
+    walkCur = path.join(walkCur, rootSegs[i]);
+    if (isUnsafePlatformPath(walkCur) || hasTrailingDotOrSpaceSegment(walkCur)) {
+      throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+    }
+    const segStat = await lstatSafeNoFollowAsync(walkCur, fsp, { bigint: true });
+    if (!segStat) throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
+    if (segStat.isSymbolicLink() || !segStat.isDirectory()) {
+      throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+    }
+  }
+
+  const realBundleRoot = await fsp.realpath(walkCur);
+  const relFromPlugin = assertRealBundleRootConfined(realPluginRoot, realBundleRoot);
+  const mhCand = checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScript);
+  if (mhCand) {
+    let realMh = null;
+    try {
+      realMh = await fsp.realpath(mhCand);
+    } catch (missingErr) {
+      if (missingErr && missingErr.code !== 'ENOENT' && missingErr.code !== 'ENOTDIR') {
+        throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE', { cause: missingErr });
+      }
+    }
+    assertRealMainHookNoOverlap(realBundleRoot, realMh);
+  }
+
+  const bundleRootStat = await lstatSafeNoFollowAsync(realBundleRoot, fsp, { bigint: true });
+  return { realPluginRoot, realBundleRoot, bundleRootStat, rootPosix, entryPosix };
+}
+
+function assertEntryRelConfined(realBundleRoot, entName, realFull) {
   const relFromRoot = path.relative(realBundleRoot, realFull);
   if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
   }
+  return toPosixPath(relFromRoot);
+}
+
+function verifyEntryConfinement(realBundleRoot, entName, entryStat, realFull) {
+  const posixRel = assertEntryRelConfined(realBundleRoot, entName, realFull);
   const st = lstatSafeNoFollow(realFull, fs, { bigint: true });
   if (!st || st.isSymbolicLink() || !hasSameFileIdentity(entryStat, st)) {
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
   }
-  return { st, posixRel: toPosixPath(relFromRoot) };
+  return { st, posixRel };
 }
 
-function readSnapshotBundleFile(realFull, entName, posixRel, st, ctx) {
+async function verifyEntryConfinementAsync(realBundleRoot, entName, entryStat, realFull) {
+  const posixRel = assertEntryRelConfined(realBundleRoot, entName, realFull);
+  const st = await lstatSafeNoFollowAsync(realFull, fs.promises, { bigint: true });
+  if (!st || st.isSymbolicLink() || !hasSameFileIdentity(entryStat, st)) {
+    throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
+  }
+  return { st, posixRel };
+}
+
+function prepareSnapshotFileRead(entName, posixRel, st, ctx) {
   if (statNlinkExceedsOne(st)) {
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
   }
   const lowerName = entName.toLowerCase();
   const ext = path.extname(lowerName);
   if (!ALLOWED_RENDERER_BUNDLE_EXTS.has(ext) || TEST_SPEC_FILE_RE.test(lowerName)) {
-    return;
+    return null;
   }
   const lowerPosix = posixRel.toLowerCase();
   if (ctx.seenLowerFiles.has(lowerPosix)) {
@@ -1800,7 +2390,10 @@ function readSnapshotBundleFile(realFull, entName, posixRel, st, ctx) {
   if (statSizeExceedsLimit(st, MAX_SINGLE_FILE_BYTES) || statSizeExceedsLimit(st, remaining)) {
     throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
   }
-  const readRes = readFileBoundedNoFollowSync(realFull, { maxBytes: maxForFile });
+  return { ext, maxForFile };
+}
+
+function commitSnapshotFileBuffer(realFull, entName, posixRel, ext, readRes, ctx) {
   if (!readRes.ok || !readRes.buffer) {
     if (readRes.kind === 'TOO_LARGE') throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
@@ -1814,6 +2407,20 @@ function readSnapshotBundleFile(realFull, entName, posixRel, st, ctx) {
   }
   ctx.totalBytes += buf.length;
   ctx.files.set(posixRel, { buf, sha256: sha256Hex(buf), realPath: realFull });
+}
+
+function readSnapshotBundleFile(realFull, entName, posixRel, st, ctx) {
+  const prep = prepareSnapshotFileRead(entName, posixRel, st, ctx);
+  if (!prep) return;
+  const readRes = readFileBoundedNoFollowSync(realFull, { maxBytes: prep.maxForFile });
+  commitSnapshotFileBuffer(realFull, entName, posixRel, prep.ext, readRes, ctx);
+}
+
+async function readSnapshotBundleFileAsync(realFull, entName, posixRel, st, ctx) {
+  const prep = prepareSnapshotFileRead(entName, posixRel, st, ctx);
+  if (!prep) return;
+  const readRes = await readFileBoundedNoFollowAsync(realFull, { maxBytes: prep.maxForFile });
+  commitSnapshotFileBuffer(realFull, entName, posixRel, prep.ext, readRes, ctx);
 }
 
 /**
@@ -1893,7 +2500,94 @@ function snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, { mainHookScr
     realPluginRoot,
     realBundleRoot,
     entryKey: entryPosix,
-    format: 'cjs',
+    format: RENDERER_BUNDLE_FORMATS.CJS,
+    files: ctx.files,
+    fileCount: ctx.files.size,
+    totalBytes: ctx.totalBytes,
+    bundleSha256,
+  };
+}
+
+/**
+ * Asynchronously reads a modular CJS renderer bundle ONCE into memory via `node:fs/promises`
+ * with the exact same Zero-TOCTOU & cross-OS invariants as {@link snapshotRendererBundleInMemory}.
+ *
+ * @param {string} pluginRootDir
+ * @param {{ rootDir: string, entryFile: string, format: 'cjs', excludeDirs?: string[] }} bundleSpec
+ * @param {{ mainHookScript?: string | null }} [options]
+ * @returns {Promise<{ realPluginRoot: string, realBundleRoot: string, entryKey: string, format: 'cjs', files: Map<string, { buf: Buffer, sha256: string, realPath: string }>, fileCount: number, totalBytes: number, bundleSha256: string }>}
+ */
+async function snapshotRendererBundleInMemoryAsync(pluginRootDir, bundleSpec, { mainHookScript = null } = {}) {
+  const fsp = fs.promises;
+  const { realPluginRoot, realBundleRoot, bundleRootStat, entryPosix } = await resolveValidatedBundleRootsAsync(
+    pluginRootDir,
+    bundleSpec,
+    mainHookScript
+  );
+  const excludeLowerSet = buildExcludeSet(bundleSpec);
+  const ctx = {
+    files: new Map(),
+    visitedDirs: new Set([makeCycleKey(bundleRootStat, realBundleRoot)]),
+    seenLowerDirs: new Set(),
+    seenLowerFiles: new Set(),
+    totalBytes: 0,
+  };
+
+  async function walkAsync(dirPath) {
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
+    const siblingLower = new Set();
+    for (let i = 0; i < entries.length; i += 1) {
+      const ent = entries[i];
+      const relCand = toPosixPath(path.relative(realBundleRoot, path.join(dirPath, ent.name)));
+      if (isExcludedRelDir(relCand, excludeLowerSet)) continue;
+      if (!validateSegmentName(ent.name)) {
+        throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+      }
+      const sibLow = ent.name.toLowerCase();
+      if (siblingLower.has(sibLow)) {
+        throw new Error('ERR_RENDERER_BUNDLE_CASE_COLLISION');
+      }
+      siblingLower.add(sibLow);
+
+      const full = path.join(dirPath, ent.name);
+      if (isUnsafePlatformPath(full) || hasTrailingDotOrSpaceSegment(full)) {
+        throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+      }
+      const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
+      const entryStat = isSymEnt ? null : await lstatSafeNoFollowAsync(full, fsp, { bigint: true });
+      if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
+        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+      }
+      const realFull = await fsp.realpath(full);
+      const { st, posixRel } = await verifyEntryConfinementAsync(realBundleRoot, ent.name, entryStat, realFull);
+      if (st.isDirectory()) {
+        const lowDir = posixRel.toLowerCase();
+        if (ctx.seenLowerDirs.has(lowDir)) throw new Error('ERR_RENDERER_BUNDLE_CASE_COLLISION');
+        ctx.seenLowerDirs.add(lowDir);
+        const cycKey = makeCycleKey(st, realFull);
+        if (ctx.visitedDirs.has(cycKey)) throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${ent.name}`);
+        if (ctx.visitedDirs.size >= MAX_BUNDLE_DIRS) throw new Error('ERR_BUNDLE_DIR_LIMIT_EXCEEDED');
+        ctx.visitedDirs.add(cycKey);
+        await walkAsync(realFull);
+      } else if (st.isFile()) {
+        await readSnapshotBundleFileAsync(realFull, ent.name, posixRel, st, ctx);
+      } else {
+        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+      }
+    }
+  }
+
+  await walkAsync(realBundleRoot);
+  if (!ctx.files.has(entryPosix)) {
+    throw new Error('ERR_BUNDLE_MODULE_NOT_FOUND');
+  }
+  const bundleSha256 = computeRendererBundleSha256(ctx.files, bundleSpec.format, entryPosix);
+  return {
+    realPluginRoot,
+    realBundleRoot,
+    entryKey: entryPosix,
+    format: RENDERER_BUNDLE_FORMATS.CJS,
     files: ctx.files,
     fileCount: ctx.files.size,
     totalBytes: ctx.totalBytes,
@@ -1903,17 +2597,18 @@ function snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, { mainHookScr
 
 /**
  * Computes a fail-closed composite stat vector for non-security cache validation.
- * Returns `null` on ANY symlink, hardlink, cycle, limit, case/NFC, or path anomaly to force
- * uncached fail-closed snapshot evaluation.
+ * Returns `null` on ANY symlink, hardlink (including non-JS files), cycle, realpath confinement
+ * breach, mainHook overlap, limit, case/NFC, or path anomaly to force uncached fail-closed snapshot evaluation.
  *
  * @param {string} pluginRootDir
  * @param {{ rootDir: string, entryFile: string, format: 'cjs', excludeDirs?: string[] }} bundleSpec
+ * @param {{ mainHookScript?: string | null }} [options]
  * @returns {{ cacheKey: string, statVector: string, realBundleRoot: string } | null}
  */
-function computeBundleStatVector(pluginRootDir, bundleSpec) {
+function computeBundleStatVector(pluginRootDir, bundleSpec, { mainHookScript = null } = {}) {
   let rootInfo;
   try {
-    rootInfo = resolveValidatedBundleRoots(pluginRootDir, bundleSpec, null);
+    rootInfo = resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript);
   } catch (_err) {
     return null;
   }
@@ -1958,48 +2653,56 @@ function computeBundleStatVector(pluginRootDir, bundleSpec) {
         anomaly = true;
         return;
       }
-      const st = lstatSafeNoFollow(full, fs, { bigint: true });
-      if (!st || st.isSymbolicLink()) {
+      const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
+      const entryStat = isSymEnt ? null : lstatSafeNoFollow(full, fs, { bigint: true });
+      if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
+        anomaly = true;
+        return;
+      }
+      let realFull;
+      let st;
+      let posixRel;
+      try {
+        realFull = fs.realpathSync(full);
+        ({ st, posixRel } = verifyEntryConfinement(realBundleRoot, ent.name, entryStat, realFull));
+      } catch (_rpErr) {
         anomaly = true;
         return;
       }
       if (st.isDirectory()) {
-        const lowDir = relCand.toLowerCase();
+        const lowDir = posixRel.toLowerCase();
         if (seenLowerDirs.has(lowDir)) {
           anomaly = true;
           return;
         }
         seenLowerDirs.add(lowDir);
-        let realSub;
-        try {
-          realSub = fs.realpathSync(full);
-        } catch (_rpErr) {
-          anomaly = true;
-          return;
-        }
-        const cycKey = makeCycleKey(st, realSub);
+        const cycKey = makeCycleKey(st, realFull);
         if (visitedDirs.has(cycKey) || visitedDirs.size >= MAX_BUNDLE_DIRS) {
           anomaly = true;
           return;
         }
         visitedDirs.add(cycKey);
         dirCount += 1;
-        walkStat(realSub);
+        walkStat(realFull);
       } else if (st.isFile()) {
+        if (statNlinkExceedsOne(st)) {
+          anomaly = true;
+          return;
+        }
         const lowerName = ent.name.toLowerCase();
         const ext = path.extname(lowerName);
         if (ALLOWED_RENDERER_BUNDLE_EXTS.has(ext) && !TEST_SPEC_FILE_RE.test(lowerName)) {
-          if (statNlinkExceedsOne(st) || fileSigs.length >= MAX_BUNDLE_FILES) {
+          if (fileSigs.length >= MAX_BUNDLE_FILES) {
             anomaly = true;
             return;
           }
-          const lowFile = relCand.toLowerCase();
+          const lowFile = posixRel.toLowerCase();
           if (seenLowerFiles.has(lowFile)) {
             anomaly = true;
             return;
           }
           seenLowerFiles.add(lowFile);
-          fileSigs.push(`${relCand}\0${st.dev}:${st.ino}:${st.nlink}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
+          fileSigs.push(`${posixRel}\0${st.dev}:${st.ino}:${st.nlink}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
         }
       } else {
         anomaly = true;
@@ -2024,8 +2727,10 @@ module.exports = {
   MAX_SINGLE_FILE_BYTES,
   MAX_BUNDLE_TOTAL_BYTES,
   sha256Hex,
+  extractSnapshotErrorReason,
   computeRendererBundleSha256,
   snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
 };
 

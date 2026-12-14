@@ -52,6 +52,7 @@ const {
   freezeEnum,
   TRUST_LEVELS: SDK_TRUST_LEVELS,
   CAPABILITIES: SDK_CAPABILITIES,
+  RENDERER_BUNDLE_FORMATS: SDK_RENDERER_BUNDLE_FORMATS,
   HOST_SURFACES: SDK_HOST_SURFACES,
   CORE_ERROR_CODES: SDK_CORE_ERROR_CODES,
 } = loadMonorepoOrSdkDist(['src', 'core', 'domain-enums.js'], 'domain-enums.cjs');
@@ -84,11 +85,16 @@ const SDK_CLI_ERROR = freezeEnum({
 
 function lstatOrNull(filePath) {
   try {
-    return fs.lstatSync(filePath);
+    return fs.lstatSync(filePath, { bigint: true });
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
     throw err;
   }
+}
+
+function isHardlinkedStat(st) {
+  if (!st || st.nlink === undefined || st.nlink === null) return false;
+  return typeof st.nlink === 'bigint' ? st.nlink > 1n : st.nlink > 1;
 }
 
 const MIN_SDK_NODE_MAJOR = 24;
@@ -211,7 +217,7 @@ function assertWritableRegularNoFollow(targetPath, verb) {
   if (st.isSymbolicLink() || !st.isFile()) {
     throw new Error(`Refusing to ${verb} non-regular or symlink target: ${path.basename(targetPath)}`);
   }
-  if (typeof st.nlink === 'number' && st.nlink > 1) {
+  if (isHardlinkedStat(st)) {
     throw new Error(`Refusing to ${verb} hardlinked target: ${path.basename(targetPath)}`);
   }
 }
@@ -353,7 +359,7 @@ function inspectSegmentEntry(rootReal, cursor, isLast, expectDir, rel, label) {
     if (!st.isFile()) {
       return { ok: false, error: `Non-regular file entry forbidden in ${label} path: ${rel}` };
     }
-    if (typeof st.nlink === 'number' && st.nlink > 1) {
+    if (isHardlinkedStat(st)) {
       return { ok: false, error: `Hardlinked file entry forbidden in ${label} path: ${rel}` };
     }
   }
@@ -481,14 +487,14 @@ function scanUnsafeSinksAst(source) {
   return scanWithAcornAst(acorn, source);
 }
 
-function resolveTargetSurfaceForManifest(manifest) {
+function resolveTargetSurfaceForManifest(manifest, emitterSurfaces) {
   const surfaces = manifest && manifest.compatibility && Array.isArray(manifest.compatibility.surfaces)
     ? manifest.compatibility.surfaces
     : null;
   if (surfaces && surfaces.length === 1 && surfaces[0] === SDK_HOST_SURFACES.DESKTOP) {
-    return 'desktop';
+    return emitterSurfaces.DESKTOP;
   }
-  return 'remote';
+  return emitterSurfaces.REMOTE;
 }
 
 /**
@@ -555,7 +561,7 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
       rendererBundle: {
         rootDir: 'src',
         entryFile: 'index.js',
-        format: 'cjs',
+        format: SDK_RENDERER_BUNDLE_FORMATS.CJS,
       },
     },
     permissions: {
@@ -674,7 +680,7 @@ function resolveProjectManifest(dir, explicitManifest = null) {
     if (!probe.ok) return { ok: false, error: probe.error };
     const st = lstatOrNull(probe.resolvedPath);
     if (st) {
-      if (st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) {
+      if (st.isSymbolicLink() || !st.isFile() || isHardlinkedStat(st)) {
         return { ok: false, error: `Invalid manifest entry (must be regular non-symlink, non-hardlinked file): ${candidate}` };
       }
       existing.push({ candidate, resolvedPath: fs.realpathSync(probe.resolvedPath), normalizedRel: probe.normalizedRel });
@@ -704,6 +710,7 @@ function checkManifestEntries(dir, manifest, errors) {
   if (bundleSpec && typeof bundleSpec === 'object') {
     const { snapshotRendererBundleInMemory } = loadBundleSnapshotModule();
     const {
+      EMITTER_SURFACES,
       DESKTOP_WRAPPER_PARAMS,
       REMOTE_WRAPPER_PARAMS,
       emitRegisterModulesFunctionSource,
@@ -718,8 +725,8 @@ function checkManifestEntries(dir, manifest, errors) {
         });
         rendererBundleSha256 = bundleSnapshot.bundleSha256;
         rendererBundleFileCount = bundleSnapshot.fileCount;
-        const surface = resolveTargetSurfaceForManifest(manifest);
-        const wrapperParams = surface === 'desktop' ? DESKTOP_WRAPPER_PARAMS : REMOTE_WRAPPER_PARAMS;
+        const surface = resolveTargetSurfaceForManifest(manifest, EMITTER_SURFACES);
+        const wrapperParams = surface === EMITTER_SURFACES.DESKTOP ? DESKTOP_WRAPPER_PARAMS : REMOTE_WRAPPER_PARAMS;
         emitRegisterModulesFunctionSource(bundleSnapshot, { surface });
         const graphRes = loadSinkAnalyzerModule().analyzeModuleGraph(
           bundleSnapshot.files,
@@ -929,8 +936,11 @@ function swapStagingDirToDist(projectRootReal, stageDir) {
     if (backedUp && !lstatOrNull(distDir) && lstatOrNull(backupDir)) {
       try {
         fs.renameSync(backupDir, distDir);
-      } catch (_rollbackErr) {
-        // Best-effort rollback of existing dist directory.
+      } catch (rollbackErr) {
+        throw new Error(
+          `Failed to swap dist (${swapErr && swapErr.message ? swapErr.message : String(swapErr)}) and rollback from ${path.basename(backupDir)} failed (${rollbackErr && rollbackErr.message ? rollbackErr.message : String(rollbackErr)})`,
+          { cause: new AggregateError([swapErr, rollbackErr], 'dist swap and rollback failed') }
+        );
       }
     }
     throw swapErr;
@@ -938,8 +948,10 @@ function swapStagingDirToDist(projectRootReal, stageDir) {
   if (backedUp) {
     try {
       fs.rmSync(backupDir, { recursive: true, force: true });
-    } catch (_rmBakErr) {
-      // Best-effort cleanup of backup directory after successful swap.
+    } catch (rmBakErr) {
+      if (rmBakErr && rmBakErr.code !== 'ENOENT') {
+        process.stderr.write(`[ag-addon] backup cleanup warning (${path.basename(backupDir)}): ${rmBakErr.message || String(rmBakErr)}\n`);
+      }
     }
   }
   return distDir;
@@ -953,7 +965,7 @@ function pathsOverlapCaseInsensitive(relA, relB) {
 
 function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, options) {
   const bundleSpec = manifest.entry && manifest.entry.rendererBundle;
-  if (!bundleSpec || typeof bundleSpec !== 'object' || bundleSpec.format !== 'cjs') {
+  if (!bundleSpec || typeof bundleSpec !== 'object' || bundleSpec.format !== SDK_RENDERER_BUNDLE_FORMATS.CJS) {
     return { ok: false, reason: SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX, errors: ['--from-esm requires AddonManifest.v4 entry.rendererBundle with format: "cjs"'] };
   }
   const esmCheck = resolveContainedRelativePath(dir, fromEsmRel, { mustExist: true, expectDir: true, label: '--from-esm' });
@@ -1183,8 +1195,10 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
     if (lstatOrNull(stageDir)) {
       try {
         fs.rmSync(stageDir, { recursive: true, force: true });
-      } catch (_rmErr) {
-        // Best-effort staging cleanup.
+      } catch (rmErr) {
+        if (rmErr && rmErr.code !== 'ENOENT') {
+          process.stderr.write(`[ag-addon] staging cleanup warning (${path.basename(stageDir)}): ${rmErr.message || String(rmErr)}\n`);
+        }
       }
     }
   }

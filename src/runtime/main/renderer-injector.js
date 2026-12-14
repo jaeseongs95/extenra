@@ -15,7 +15,7 @@ const crypto = require('node:crypto');
 const { HOST_VERSION, ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared/constants');
 const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = require('../shared/plugin-module-emitter');
-const { readVerifiedRendererBundle } = require('./trust-verifier');
+const { readVerifiedRendererBundleAsync } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
 const { redactSensitiveText } = require('../../core/text-redactor');
 const { TRUST_LEVELS, ACCESS_MODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
@@ -577,7 +577,7 @@ function createRendererInjector({
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_BUNDLE_MISSING', addon.pluginId);
       return true;
     }
-    const verified = readVerifiedRendererBundle(pluginRootDir, addon.manifest, policy, {
+    const verified = await readVerifiedRendererBundleAsync(pluginRootDir, addon.manifest, policy, {
       strictTrustPolicy,
       mainHookScript: addon.resolvedEntries.mainHookScript || null,
     });

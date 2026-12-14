@@ -341,7 +341,9 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
     };
     ctrl.attachWebContents(fakeWc);
     for (const fn of wcListeners.get('dom-ready') || []) fn();
-    await new Promise((r) => setTimeout(r, 40));
+    for (let i = 0; i < 1000 && ctrl.getAddonLifecycleStates()['ipc-p1'] !== 'ACTIVE'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
     // Verify & claim frame
     const verifyEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame, returnValue: null };
@@ -451,7 +453,9 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
     };
     minCtrl.attachWebContents(minWc);
     for (const fn of minWcListeners.get('dom-ready') || []) fn();
-    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 1000 && minCtrl.getAddonLifecycleStates()['ipc-p1'] !== 'ACTIVE'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     minSync.get(IPC_CHANNELS.VERIFY_FRAME)({ sender: minWc, senderFrame: minWc.mainFrame, returnValue: null });
     const minClaimEv = { sender: minWc, senderFrame: minWc.mainFrame, returnValue: null };
     minSync.get(IPC_CHANNELS.CLAIM_NONCE)(minClaimEv, minNonce);

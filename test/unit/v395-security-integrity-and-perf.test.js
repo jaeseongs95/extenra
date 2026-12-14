@@ -975,6 +975,7 @@ test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enfor
       async function attachAndClaim(id, url) {
         const wcListeners = new Map();
         let capturedClaimNonce = null;
+        let pluginExecuted = false;
         const wc = {
           id,
           session: defaultSess,
@@ -993,12 +994,15 @@ test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enfor
             const nm = /"claimNonce":"([^"]+)"/.exec(code);
             if (nm) capturedClaimNonce = nm[1];
             if (code.includes('stagePluginHandle')) return { ok: true, runNonce: `rn-${id}-abc` };
+            if (code.includes('runStagedModuleBundle')) pluginExecuted = true;
             return { ok: true };
           },
         };
         controller.attachWebContents(wc);
         for (const fn of wcListeners.get('dom-ready') || []) fn();
-        await new Promise((r) => setTimeout(r, 80));
+        for (let i = 0; i < 1000 && !(capturedClaimNonce && pluginExecuted); i += 1) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
 
         const verifyEv = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
         ipcListeners.get(IPC_CHANNELS.VERIFY_FRAME)(verifyEv);

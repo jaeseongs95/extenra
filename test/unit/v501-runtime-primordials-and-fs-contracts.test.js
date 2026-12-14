@@ -1278,7 +1278,9 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     };
     app3.emit('web-contents-created', {}, wc3);
     wc3.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 80));
+    for (let i = 0; i < 1000 && ctrl3.getAddonLifecycleStates()['demo.trusted'] !== 'ACTIVE'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     const ev3 = { sender: wc3, senderFrame: wc3.mainFrame, returnValue: null };
     ipcOn3.get(IPC_CHANNELS.CLAIM_NONCE)(ev3, nonce3);
     const gen3 = ev3.returnValue.docGenId;

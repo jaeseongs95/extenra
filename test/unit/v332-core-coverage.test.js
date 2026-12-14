@@ -242,7 +242,7 @@ test('TC-CORE-03: host-profile-port, update-survival-port, fs-port, host-ports, 
   assert.equal(
     evaluateReconcileEligibility({
       diag: { asarExists: true, status: 'UPDATED_UNPATCHED', updatedUnpatched: true, asarSha256: sha },
-      platform: 'darwin',
+      detectOnly: true,
     }).reason,
     'MACOS_DETECT_ONLY'
   );

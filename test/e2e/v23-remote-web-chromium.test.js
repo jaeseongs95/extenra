@@ -134,7 +134,7 @@ async function clickShadowTrusted(win, _worldId, selector, index = 0) {
 `;
 
 test(
-  'TC-RW-E2E (Real Chromium): packed AddonManifest.v3 plugins + ShadowRoot CSS isolation + Drawer Escape + settingsBridge persistence across reload + disallowed-origin abort',
+  'TC-RW-E2E (Real Chromium): packed AddonManifest.v4 plugins + ShadowRoot CSS isolation + Drawer Escape + settingsBridge persistence across reload + disallowed-origin abort',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
   () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v23-rw-e2e-'));

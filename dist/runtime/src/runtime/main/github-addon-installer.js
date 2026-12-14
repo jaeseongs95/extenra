@@ -42,9 +42,12 @@ const {
 const { HOST_VERSION } = require('../shared/constants');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { parseSafeJson } = require('../shared/safe-json');
-const { snapshotRendererBundleInMemory } = require('../shared/renderer-bundle-snapshot');
+const {
+  snapshotRendererBundleInMemoryAsync,
+  extractSnapshotErrorReason,
+} = require('../shared/renderer-bundle-snapshot');
 const { isTransientLockError } = require('./settings-bridge');
-const { sha256Hex, snapshotPluginBundleInMemory } = require('./trust-verifier');
+const { sha256Hex, snapshotPluginBundleInMemoryAsync } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
@@ -63,7 +66,7 @@ const {
   isFilesystemCaseInsensitiveAtPathAsync,
 } = require('./fs-safety');
 const {
-  loadTrustedSourcesPolicy,
+  loadTrustedSourcesPolicyAsync,
   evaluateTrustedSource,
   verifyGitHubReleaseMetadata,
   verifyReleaseChecksumsAndSignature,
@@ -99,8 +102,8 @@ const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 function toSafeClosedErrorCode(rawErr, fallbackCode) {
-  const msg = rawErr && typeof rawErr.message === 'string' ? rawErr.message : '';
-  return isStrictDiagnosticCode(msg) ? msg : fallbackCode;
+  const codeCand = extractSnapshotErrorReason(rawErr, '');
+  return codeCand && isStrictDiagnosticCode(codeCand) ? codeCand : fallbackCode;
 }
 
 const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
@@ -2276,28 +2279,28 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   return { expanded: details.length > 0, details };
 }
 
-function validateInstallTargetDirs(addonsDir, pluginsRootDir) {
+async function validateInstallTargetDirsAsync(addonsDir, pluginsRootDir) {
   if (!addonsDir || !pluginsRootDir) return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
   if (
     isUnsafePlatformPath(addonsDir) ||
     isUnsafePlatformPath(pluginsRootDir) ||
-    hasUnsafeAncestorDirectory(addonsDir) ||
-    hasUnsafeAncestorDirectory(pluginsRootDir)
+    (await hasUnsafeAncestorDirectoryAsync(addonsDir)) ||
+    (await hasUnsafeAncestorDirectoryAsync(pluginsRootDir))
   ) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
   }
-  const preRootStat = lstatSafeNoFollow(pluginsRootDir);
+  const preRootStat = await lstatSafeNoFollowAsync(pluginsRootDir, fs.promises, { bigint: true });
   if (preRootStat && (preRootStat.isSymbolicLink() || !preRootStat.isDirectory())) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
   }
-  const preAddonsStat = lstatSafeNoFollow(addonsDir);
+  const preAddonsStat = await lstatSafeNoFollowAsync(addonsDir, fs.promises, { bigint: true });
   if (preAddonsStat && (preAddonsStat.isSymbolicLink() || !preAddonsStat.isDirectory())) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
   }
   return { ok: true };
 }
 
-function resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPolicy) {
+async function resolveInstallTrustedSourcesPolicyAsync(trustedSourcesPath, trustedSourcesPolicy) {
   if (trustedSourcesPolicy) {
     try {
       return { ok: true, policy: normalizeTrustedSourcesPolicy(trustedSourcesPolicy) };
@@ -2306,7 +2309,7 @@ function resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPo
       return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
     }
   }
-  const loadedPolicy = loadTrustedSourcesPolicy(trustedSourcesPath);
+  const loadedPolicy = await loadTrustedSourcesPolicyAsync(trustedSourcesPath);
   if (!loadedPolicy.ok || !loadedPolicy.policy) {
     const code = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
     return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
@@ -2425,16 +2428,16 @@ async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ct
   const entry = preCheck.manifest.entry || {};
   if (entry.rendererBundle) {
     try {
-      snapshotRendererBundleInMemory(extractDir, entry.rendererBundle, {
+      await snapshotRendererBundleInMemoryAsync(extractDir, entry.rendererBundle, {
         mainHookScript: entry.mainHookScript || null,
       });
     } catch (snapErr) {
-      const msg = snapErr && snapErr.message ? String(snapErr.message) : '';
+      const code = extractSnapshotErrorReason(snapErr, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
       const isMissing =
-        msg.startsWith('ERR_BUNDLE_ROOT_NOT_FOUND') ||
-        msg.startsWith('ERR_BUNDLE_MODULE_NOT_FOUND') ||
-        msg.startsWith('ERR_BUNDLE_ROOT_MISSING') ||
-        msg.startsWith('ERR_BUNDLE_ENTRY_MISSING');
+        code === 'ERR_BUNDLE_ROOT_NOT_FOUND' ||
+        code === 'ERR_BUNDLE_MODULE_NOT_FOUND' ||
+        code === 'ERR_BUNDLE_ROOT_MISSING' ||
+        code === 'ERR_BUNDLE_ENTRY_MISSING';
       const reason = isMissing
         ? 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING'
         : toSafeClosedErrorCode(snapErr, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
@@ -2448,7 +2451,7 @@ async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ct
   }
   if (entry.mainHookScript) {
     const targetMainPath = resolveContainedRelativeFile(extractDir, entry.mainHookScript);
-    const mainStat = targetMainPath ? await lstatSafeNoFollowAsync(targetMainPath) : null;
+    const mainStat = targetMainPath ? await lstatSafeNoFollowAsync(targetMainPath, fs.promises, { bigint: true }) : null;
     if (!mainStat || !mainStat.isFile()) {
       return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: entry.mainHookScript };
     }
@@ -2462,7 +2465,7 @@ async function verifyDeclaredManifestIntegrityAsync(extractDir, preCheck, plugin
   const declaredBundleSha = typeof integrity.rendererBundleSha256 === 'string' ? integrity.rendererBundleSha256 : null;
   if (declaredBundleSha && entry.rendererBundle) {
     try {
-      const snap = snapshotRendererBundleInMemory(extractDir, entry.rendererBundle, {
+      const snap = await snapshotRendererBundleInMemoryAsync(extractDir, entry.rendererBundle, {
         mainHookScript: entry.mainHookScript || null,
       });
       if (snap.bundleSha256 !== declaredBundleSha) {
@@ -2473,8 +2476,11 @@ async function verifyDeclaredManifestIntegrityAsync(extractDir, preCheck, plugin
     }
   }
   const declaredMainSha = typeof integrity.mainHookBundleSha256 === 'string' ? integrity.mainHookBundleSha256 : null;
-  if (declaredMainSha && entry.mainHookScript && snapshotPluginBundleInMemory(extractDir).bundleSha256 !== declaredMainSha) {
-    return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+  if (declaredMainSha && entry.mainHookScript) {
+    const mainSnap = await snapshotPluginBundleInMemoryAsync(extractDir);
+    if (mainSnap.bundleSha256 !== declaredMainSha) {
+      return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+    }
   }
   return { ok: true };
 }
@@ -2547,13 +2553,15 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
   }
 }
 
-function computeInstalledAddonEntryHashes(targetPluginDir, entry) {
+async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
   let liveRendererBundleSha256 = null;
   if (entry.rendererBundle) {
     try {
-      liveRendererBundleSha256 = snapshotRendererBundleInMemory(targetPluginDir, entry.rendererBundle, {
-        mainHookScript: entry.mainHookScript || null,
-      }).bundleSha256;
+      liveRendererBundleSha256 = (
+        await snapshotRendererBundleInMemoryAsync(targetPluginDir, entry.rendererBundle, {
+          mainHookScript: entry.mainHookScript || null,
+        })
+      ).bundleSha256;
     } catch (_snapErr) {
       liveRendererBundleSha256 = null;
     }
@@ -2561,7 +2569,7 @@ function computeInstalledAddonEntryHashes(targetPluginDir, entry) {
   let mainHookBundleSha256 = null;
   if (entry.mainHookScript) {
     try {
-      mainHookBundleSha256 = snapshotPluginBundleInMemory(targetPluginDir).bundleSha256;
+      mainHookBundleSha256 = (await snapshotPluginBundleInMemoryAsync(targetPluginDir)).bundleSha256;
     } catch (_snapErr) {
       mainHookBundleSha256 = null;
     }
@@ -2706,8 +2714,8 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
   };
 }
 
-function buildGitHubInstallSuccessResult({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag }) {
-  const { liveRendererBundleSha256, mainHookBundleSha256 } = computeInstalledAddonEntryHashes(
+async function buildGitHubInstallSuccessResultAsync({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag }) {
+  const { liveRendererBundleSha256, mainHookBundleSha256 } = await computeInstalledAddonEntryHashesAsync(
     targetPluginDir,
     prepared.preCheck.manifest.entry || {}
   );
@@ -2769,10 +2777,10 @@ async function installAddonFromGitHub({
 } = {}) {
   const parsed = parseGitHubRepoUrl(repoUrl, ref);
   if (!parsed.ok) return { ok: false, reason: parsed.reason };
-  const dirCheck = validateInstallTargetDirs(addonsDir, pluginsRootDir);
+  const dirCheck = await validateInstallTargetDirsAsync(addonsDir, pluginsRootDir);
   if (!dirCheck.ok) return dirCheck;
 
-  const policyRes = resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPolicy);
+  const policyRes = await resolveInstallTrustedSourcesPolicyAsync(trustedSourcesPath, trustedSourcesPolicy);
   if (!policyRes.ok) return policyRes;
   const fetched = await fetchAndVerifyGitHubAddonSource({
     parsed,
@@ -2828,11 +2836,17 @@ async function installAddonFromGitHub({
     });
     if (!commitRes.ok) return commitRes;
 
-    return buildGitHubInstallSuccessResult({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag });
+    return await buildGitHubInstallSuccessResultAsync({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag });
   } finally {
     try {
       await removePathWithRetries(tmpRoot, { maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
-    } catch (_cleanupErr) {}
+    } catch (cleanupErr) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'GITHUB_INSTALL_TMP_CLEANUP_ERR',
+        cleanupErr && cleanupErr.message ? cleanupErr.message : String(cleanupErr)
+      );
+    }
   }
 }
 

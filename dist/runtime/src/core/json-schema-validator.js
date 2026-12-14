@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest.v3.
+ * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest.v4.
  *
  * Pure JavaScript with ZERO Node.js built-ins, ZERO external packages, and ZERO vendor literals.
  * Supports all validation keywords used by `schemas/addon-manifest.v4.schema.json`:

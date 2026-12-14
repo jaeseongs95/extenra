@@ -221,13 +221,13 @@ const FOCUSABLE_SELECTOR =
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} win
- * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null }} [options]
+ * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null, onError?: Function | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createToastAndDialogManager(
   doc,
   win,
-  { themeAndI18n = null, extraNoTranslateAttributes = [], onPortalClaimChange = null } = {}
+  { themeAndI18n = null, extraNoTranslateAttributes = [], onPortalClaimChange = null, onError = null } = {}
 ) {
   let toastHostEl = null;
   let toastShadowRoot = null;
@@ -395,7 +395,15 @@ function createToastAndDialogManager(
         if (ev && ev.isTrusted === false) return;
         try {
           spec.action.onClick();
-        } catch (_e) {}
+        } catch (err) {
+          if (typeof onError === 'function') {
+            try {
+              onError(pluginMeta.pluginId, `toast_action_failed: ${err && err.message ? err.message : _String(err)}`);
+            } catch (_reportErr) {
+              // Isolate diagnostic callback errors during toast click handling.
+            }
+          }
+        }
         dismiss();
       });
       actionsRow.appendChild(actBtn);

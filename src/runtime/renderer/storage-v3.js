@@ -16,6 +16,7 @@ const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { _String } = require('./primordials');
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectCreate = Object.create;

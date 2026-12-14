@@ -677,7 +677,7 @@ function createRemoteBridgeServer({
   allowLoopbackOrigin = false,
   strictTrustPolicy = true,
   planCurrentAddons = () => ({ active: [], disabled: [], rejected: [] }),
-  readCurrentPolicy = () => ({ schemaVersion: 1, approved: {} }),
+  readCurrentPolicy = () => ({ schemaVersion: 2, approved: {} }),
   settingsBridge = null,
   configBridge = null,
   netFetchBroker = null,
@@ -863,7 +863,9 @@ function createRemoteBridgeServer({
         const curManifestSig = statSignature(cached.manifestPath);
         const curConfigSig = statSignature(configJsonPath);
         const curPolicySig = statSignature(trustPolicyPath);
-        const curBundleVec = computeBundleStatVector(cached.pluginRootDir, cached.bundleSpec);
+        const curBundleVec = computeBundleStatVector(cached.pluginRootDir, cached.bundleSpec, {
+          mainHookScript: cached.mainHookScript || null,
+        });
         const curBundleCacheKey = curBundleVec ? curBundleVec.cacheKey : null;
         if (
           curAddonsDirSig &&
@@ -993,7 +995,8 @@ function createRemoteBridgeServer({
       const manifestSig = statSignature(manifestPath);
       const configSig = statSignature(configJsonPath);
       const policySig = statSignature(trustPolicyPath);
-      const bundleVec = computeBundleStatVector(pluginRootDir, bundleSpec);
+      const mainHookScript = manifest.entry && typeof manifest.entry.mainHookScript === 'string' ? manifest.entry.mainHookScript : null;
+      const bundleVec = computeBundleStatVector(pluginRootDir, bundleSpec, { mainHookScript });
       const bundleCacheKey = bundleVec ? bundleVec.cacheKey : null;
       if (addonDirSig && manifestSig && configSig && policySig && bundleCacheKey) {
         verifiedPluginCache.set(cleanId, {
@@ -1004,6 +1007,7 @@ function createRemoteBridgeServer({
           policySig,
           pluginRootDir,
           bundleSpec,
+          mainHookScript,
           bundleCacheKey,
           result: verifiedResult,
         });

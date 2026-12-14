@@ -453,7 +453,9 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
 
     // Trigger dom-ready -> boots kernel & injects cov-plugin
     for (const fn of wcListeners.get('dom-ready') || []) fn();
-    await new Promise((r) => setTimeout(r, 80));
+    for (let i = 0; i < 1000 && ctrl.getAddonLifecycleStates()['cov-plugin'] !== 'ACTIVE'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
     // Verify frame & claim nonce via IPC listeners
     const verifyFn = fakeIpc.listeners.get(IPC_CHANNELS.VERIFY_FRAME);

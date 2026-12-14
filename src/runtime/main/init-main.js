@@ -10,6 +10,7 @@
  *   HostOriginResolver, MainHookRunner, and RendererInjector.
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { HOST_VERSION, MAIN_INIT_SYMBOL, ISOLATED_WORLD_ID, IPC_CHANNELS } = require('../shared/constants');
 const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, UPDATE_TARGETS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
@@ -91,7 +92,10 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   function resolveDefaultAsset(relFromDistRoot, relFromSrcRuntimeMain) {
     const fromDist = path.resolve(__dirname, '..', '..', '..', relFromDistRoot);
-    const st = !isUnsafePlatformPath(fromDist) && !hasUnsafeAncestorDirectory(fromDist) ? lstatSafeNoFollow(fromDist) : null;
+    const st =
+      !isUnsafePlatformPath(fromDist) && !hasUnsafeAncestorDirectory(fromDist)
+        ? lstatSafeNoFollow(fromDist, fs, { bigint: true })
+        : null;
     if (st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st)) {
       return fromDist;
     }

@@ -2177,6 +2177,7 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
     for (const jsonMode of [false, true]) {
       let capturedUrl = null;
       const chunks = [];
+      let pendingFetch = null;
       const origWrite = process.stdout.write;
       process.stdout.write = function wrappedServeStdout(chunk, encoding, cb) {
         const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -2188,14 +2189,16 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
             if (line) {
               try {
                 capturedUrl = JSON.parse(line).userscriptUrl;
-                httpGetText(capturedUrl).catch(() => {});
-              } catch (_e) {}
+                pendingFetch = httpGetText(capturedUrl);
+              } catch (_e) {
+                capturedUrl = null;
+              }
             }
           } else {
             const m = all.match(/Direct Userscript URL\s*:\s*(http:\/\/\S+)/);
             if (m) {
               capturedUrl = m[1];
-              httpGetText(capturedUrl).catch(() => {});
+              pendingFetch = httpGetText(capturedUrl);
             }
           }
         }
@@ -2221,6 +2224,9 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
         const serveRes = await addonHostBin.main(args);
         assert.equal(serveRes.ok, true);
         assert.equal(serveRes.downloads, 1);
+        assert.ok(pendingFetch, 'Expected captured userscript URL to trigger HTTP fetch');
+        const fetchedRes = await pendingFetch;
+        assert.equal(fetchedRes.statusCode, 200);
       } finally {
         clearInterval(keepAlive);
         process.stdout.write = origWrite;

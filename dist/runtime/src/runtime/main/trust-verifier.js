@@ -30,7 +30,9 @@ const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/
 const { parseSafeJson } = require('../shared/safe-json');
 const {
   computeRendererBundleSha256,
+  extractSnapshotErrorReason: extractRawSnapshotErrorCode,
   snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
 } = require('../shared/renderer-bundle-snapshot');
 const {
@@ -110,6 +112,12 @@ function parseTrustPolicyReadRes(readRes) {
   return { ok: true, policy: { schemaVersion: 2, approved }, missing: false };
 }
 
+const TRUST_POLICY_SCHEMA_VERSION = 2;
+
+function createEmptyTrustPolicy() {
+  return { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
+}
+
 /**
  * Loads and validates the host's SHA-256 trust policy JSON file with no-follow and size checks.
  *
@@ -118,14 +126,14 @@ function parseTrustPolicyReadRes(readRes) {
  */
 function loadTrustPolicyFile(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
-    return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+    return { ok: true, policy: createEmptyTrustPolicy(), missing: true };
   }
   if (isUnsafePlatformPath(trustPolicyPath)) {
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_UNSAFE_PLATFORM_PATH',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
   try {
@@ -139,7 +147,7 @@ function loadTrustPolicyFile(trustPolicyPath) {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_TRUST_POLICY_READ_FAILED',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
 }
@@ -152,14 +160,14 @@ function loadTrustPolicyFile(trustPolicyPath) {
  */
 async function loadTrustPolicyFileAsync(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
-    return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+    return { ok: true, policy: createEmptyTrustPolicy(), missing: true };
   }
   if (isUnsafePlatformPath(trustPolicyPath)) {
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_UNSAFE_PLATFORM_PATH',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
   try {
@@ -173,7 +181,7 @@ async function loadTrustPolicyFileAsync(trustPolicyPath) {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_TRUST_POLICY_READ_FAILED',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
 }
@@ -429,39 +437,11 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
 }
 
 function extractSnapshotErrorReason(err) {
-  const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-  const colonIdx = rawMsg.indexOf(':');
-  const codeCand = colonIdx > 0 ? rawMsg.slice(0, colonIdx) : rawMsg;
+  const codeCand = extractRawSnapshotErrorCode(err, 'ERR_BUNDLE_SNAPSHOT_FAILED');
   return isStrictDiagnosticCode(codeCand) ? codeCand : 'ERR_BUNDLE_SNAPSHOT_FAILED';
 }
 
-/**
- * Reads a modular CJS renderer bundle ONCE into memory, verifies manifest integrity and host
- * trust-policy SHA-256 pinning, and returns the verified snapshot for zero-TOCTOU execution.
- *
- * @param {string} pluginRootDir
- * @param {Record<string, unknown>} manifest
- * @param {Record<string, unknown> | null} policy
- * @param {{ strictTrustPolicy?: boolean }} [options]
- * @returns {Record<string, unknown>}
- */
-function readVerifiedRendererBundle(pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
-  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
-  const bundleSpec = entry && entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
-  if (!bundleSpec) {
-    return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
-  }
-
-  let snapshot;
-  try {
-    snapshot = snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, {
-      mainHookScript: entry.mainHookScript || null,
-    });
-  } catch (err) {
-    const reason = extractSnapshotErrorReason(err);
-    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
-  }
-
+function finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy) {
   const expectedManifestSha =
     manifest && manifest.integrity && typeof manifest.integrity.rendererBundleSha256 === 'string'
       ? manifest.integrity.rendererBundleSha256
@@ -500,6 +480,66 @@ function readVerifiedRendererBundle(pluginRootDir, manifest, policy, { strictTru
     effectiveTrustLevel: decision.effectiveTrustLevel,
     pinned: decision.pinned,
   };
+}
+
+/**
+ * Reads a modular CJS renderer bundle ONCE into memory, verifies manifest integrity and host
+ * trust-policy SHA-256 pinning, and returns the verified snapshot for zero-TOCTOU execution.
+ *
+ * @param {string} pluginRootDir
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {Record<string, unknown>}
+ */
+function readVerifiedRendererBundle(pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
+  const bundleSpec = entry && entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+  if (!bundleSpec) {
+    return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
+  }
+
+  let snapshot;
+  try {
+    snapshot = snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, {
+      mainHookScript: entry.mainHookScript || null,
+    });
+  } catch (err) {
+    const reason = extractSnapshotErrorReason(err);
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+  }
+
+  return finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy);
+}
+
+/**
+ * Asynchronously reads a modular CJS renderer bundle ONCE into memory via `node:fs/promises`,
+ * verifies manifest integrity and host trust-policy SHA-256 pinning, and returns the verified snapshot.
+ *
+ * @param {string} pluginRootDir
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
+  const bundleSpec = entry && entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+  if (!bundleSpec) {
+    return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
+  }
+
+  let snapshot;
+  try {
+    snapshot = await snapshotRendererBundleInMemoryAsync(pluginRootDir, bundleSpec, {
+      mainHookScript: entry.mainHookScript || null,
+    });
+  } catch (err) {
+    const reason = extractSnapshotErrorReason(err);
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+  }
+
+  return finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy);
 }
 
 /**
@@ -548,8 +588,7 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
   try {
     snapshot = snapshotPluginBundleInMemory(pluginRootDir);
   } catch (err) {
-    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_BUNDLE_SNAPSHOT_FAILED';
+    const reason = extractSnapshotErrorReason(err);
     return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
   }
 
@@ -634,6 +673,7 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
 }
 
 module.exports = {
+  TRUST_POLICY_SCHEMA_VERSION,
   SAFE_MAIN_HOOK_BUILTINS,
   sha256Hex,
   loadTrustPolicyFile,
@@ -642,8 +682,10 @@ module.exports = {
   snapshotPluginBundleInMemoryAsync,
   computeRendererBundleSha256,
   snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
   executeInMemoryMainHookBundle,
   readVerifiedRendererBundle,
+  readVerifiedRendererBundleAsync,
   loadVerifiedMainHookModule,
 };

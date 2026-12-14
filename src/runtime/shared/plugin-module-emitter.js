@@ -44,7 +44,7 @@ const EMITTER_SURFACES = Object.freeze({
 const MAX_JSON_MODULE_DEPTH = 64;
 const MAX_BUNDLE_FILES = 256;
 const MAX_BUNDLE_TOTAL_BYTES = 8 * 1024 * 1024;
-const SHEBANG_PREFIX_RE = /^#![^\r\n]*(?:\r\n|\n|\r)?/;
+const SHEBANG_PREFIX_RE = /^#![^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029])?/;
 const FORBIDDEN_RAW_SOURCE_RE = /[\u2028\u2029]|<\/script|<!--|-->/i;
 const SAFE_MODULE_KEY_RE = /^(?!\/)(?![A-Za-z]:)(?!.*(?:^|\/)\.\.?(?:\/|$))[^\0\r\n\\]{1,512}$/;
 
@@ -82,11 +82,11 @@ function preprocessModuleSource(bufOrStr, filename = 'module.js') {
   if (raw.charCodeAt(0) === 0xfeff) {
     raw = raw.slice(1);
   }
-  if (raw.startsWith('#!')) {
-    raw = raw.replace(SHEBANG_PREFIX_RE, '');
-  }
   if (FORBIDDEN_RAW_SOURCE_RE.test(raw)) {
     throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:forbidden-raw-sequence`);
+  }
+  if (raw.startsWith('#!')) {
+    raw = raw.replace(SHEBANG_PREFIX_RE, '');
   }
   return raw;
 }

@@ -19,8 +19,10 @@ const ALLOWED_ESM_EXTS = new Set(['.mjs', '.js', '.json']);
 const MAX_ESM_FILES = 256;
 const MAX_ESM_DIRS = 256;
 
-function createEsmError(detail) {
-  const err = new Error(`ERR_SDK_ESM_UNSUPPORTED_SYNTAX:${detail}`);
+function createEsmError(detail, cause) {
+  const err = cause === undefined
+    ? new Error(`ERR_SDK_ESM_UNSUPPORTED_SYNTAX:${detail}`)
+    : new Error(`ERR_SDK_ESM_UNSUPPORTED_SYNTAX:${detail}`, { cause });
   err.code = 'ERR_SDK_ESM_UNSUPPORTED_SYNTAX';
   return err;
 }
@@ -378,7 +380,10 @@ function transpileSingleEsmModule(sourceText, fromRelPosix, allInputFiles, acorn
   try {
     ast = acornInst.parse(cleaned, { ecmaVersion: 'latest', sourceType: 'module' });
   } catch (parseErr) {
-    throw createEsmError(`parse-error:${fromRelPosix}:${parseErr && parseErr.message ? parseErr.message : String(parseErr)}`);
+    throw createEsmError(
+      `parse-error:${fromRelPosix}:${parseErr && parseErr.message ? parseErr.message : String(parseErr)}`,
+      parseErr
+    );
   }
 
   const { topDecls, mutatedTopNames } = analyzeTopLevelDeclsAndMutations(ast);

@@ -143,6 +143,7 @@ function buildSdkDistFileMap() {
     './renderer-bundle-snapshot.js',
     [
       { id: '../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+      { id: '../../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
       { id: '../../adapters/fs-safety.js', abs: path.join(adaptersDir, 'fs-safety.js') },
       { id: './safe-json.js', abs: path.join(sharedDir, 'safe-json.js') },
       { id: './renderer-bundle-snapshot.js', abs: path.join(sharedDir, 'renderer-bundle-snapshot.js') },

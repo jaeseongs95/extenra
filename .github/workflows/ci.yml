@@ -71,10 +71,10 @@ jobs:
           node "$TMP_PACK_DIR/package/bin/ag-addon.js" check "$TMP_PACK_DIR/demo"
           node "$TMP_PACK_DIR/package/bin/ag-addon.js" pack "$TMP_PACK_DIR/demo"
 
-      - name: Run full v3 verification suite (Linux headless Electron via xvfb-run)
+      - name: Run full v6 verification suite (Linux headless Electron via xvfb-run)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:all
 
-      - name: Run full v3 verification suite (Windows / macOS native Electron)
+      - name: Run full v6 verification suite (Windows / macOS native Electron)
         if: runner.os != 'Linux'
         run: npm run test:all

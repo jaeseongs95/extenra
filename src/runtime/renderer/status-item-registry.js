@@ -16,7 +16,7 @@
  *   to `onClick` and enforces `ev.isTrusted !== false`.
  */
 
-const { HOST_SURFACES, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
+const { HOST_SURFACES, THEME_MODES, SHADOW_MODES, PLACEMENT_SIDES } = require('../../core/domain-enums');
 const { _Set, _SetAdd, _SetForEach, _StringStartsWith, _StringToLowerCase } = require('./primordials');
 
 const FALLBACK_BAR_CSS = `
@@ -391,7 +391,7 @@ function createStatusItemRegistry(
     record.icon = typeof rawIcon === 'string' ? rawIcon : '';
     record.tooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
     record.badge = rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : '';
-    record.align = rawAlign === 'left' ? 'left' : 'right';
+    record.align = rawAlign === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
     record.priority = rawPriority !== undefined && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
     record.onClick = typeof rawOnClick === 'function' ? rawOnClick : null;
     record.unsubLocale = null;

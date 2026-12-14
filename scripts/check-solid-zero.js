@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * SOLID #0 Zero-Vendor-Literal CI Gate (v5.0.1).
+ * SOLID #0 Zero-Vendor-Literal CI Gate (v6.0.0).
  *
  * Scans `src/core/`, `src/runtime/`, `src/cli/`, and `src/adapters/remote-web/`
  * (excluding generated files) to ensure ZERO host-vendor-specific literals,

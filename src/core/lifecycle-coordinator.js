@@ -2,9 +2,9 @@
 
 /**
  * Vendor- & runtime-neutral Addon Lifecycle Coordinator.
- * - Validates every AddonManifest.v3 manifest against precompiled standalone JSON schema,
+ * - Validates every AddonManifest.v4 manifest against precompiled standalone JSON schema,
  *   injected FileSystemPort confinement, host compatibility, and Default-Deny trust policy.
- * - Normalizes every active manifest into the unified v3 representation.
+ * - Normalizes every active manifest into the unified v4 representation.
  * - Deterministic sorting by (loadOrder ASC, pluginId ASC).
  * - Filters out disabled plugins via injected `isEnabled(pluginId)` read-only gate.
  * - Isolates invalid manifests and slot/namespace/IPC conflicts without blocking healthy peers.
@@ -12,6 +12,7 @@
 
 const { validateAddonManifest } = require('./manifest-validator');
 const { createSlotRegistry } = require('./slot-registry');
+const { ADDON_DISABLE_REASONS } = require('./domain-enums');
 
 /**
  * @typedef {'SKIPPED_DISABLED'} DisabledAddonReason
@@ -129,7 +130,7 @@ function planAddonExecution(
       disabled.push({
         source: item.source,
         pluginId: item.pluginId,
-        reason: 'SKIPPED_DISABLED',
+        reason: ADDON_DISABLE_REASONS.SKIPPED_DISABLED,
       });
       continue;
     }

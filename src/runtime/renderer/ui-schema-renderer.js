@@ -671,7 +671,7 @@ function setStateField(state, fieldPath, nextVal) {
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} containerEl
- * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, themeAndI18n?: unknown | null }} [options]
+ * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, onError?: unknown | null, themeAndI18n?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSchemaUiController(doc, containerEl, {
@@ -679,6 +679,7 @@ function createSchemaUiController(doc, containerEl, {
   state = {},
   onChange = null,
   onAction = null,
+  onError = null,
   themeAndI18n = null,
 } = {}) {
   const validation = validateUiTree(tree);
@@ -691,6 +692,15 @@ function createSchemaUiController(doc, containerEl, {
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
   const refsByNode = new _WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
+  function reportCallbackError(kind, err) {
+    if (typeof onError !== 'function') return;
+    try {
+      onError(err, kind);
+    } catch (_reportErr) {
+      // Never allow host diagnostic callback error to break schema UI controller.
+    }
+  }
+
   function emitChange(field, value) {
     if (field) {
       setStateField(currentState, field, value);
@@ -698,7 +708,9 @@ function createSchemaUiController(doc, containerEl, {
     if (typeof onChange === 'function') {
       try {
         onChange({ field, value, state: { ...currentState } });
-      } catch (_e) {}
+      } catch (err) {
+        reportCallbackError('onChange', err);
+      }
     }
     // Re-evaluate visibleWhen / disabledWhen across all mounted nodes in place
     syncVisibilityAndDisabled(currentTree);
@@ -708,7 +720,9 @@ function createSchemaUiController(doc, containerEl, {
     if (typeof onAction === 'function') {
       try {
         onAction({ actionId, payload, state: { ...currentState } });
-      } catch (_e) {}
+      } catch (err) {
+        reportCallbackError('onAction', err);
+      }
     }
   }
 

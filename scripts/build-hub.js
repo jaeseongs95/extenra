@@ -463,7 +463,11 @@ function main() {
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch (_e) {}
+    } catch (rmErr) {
+      if (rmErr && rmErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-hub] cleanup rmSync warning: ${rmErr.message || String(rmErr)}\n`);
+      }
+    }
   }
 }
 

@@ -373,7 +373,7 @@ export interface AddonContextV3 {
     readonly displayName: string;
     readonly version: string;
     readonly trustLevel: TrustLevel;
-    readonly sourceSchemaVersion: 3;
+    readonly sourceSchemaVersion: 4;
   };
   readonly env: {
     readonly surface: SurfaceKind;

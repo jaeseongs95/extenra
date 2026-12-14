@@ -27,7 +27,7 @@ const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
 const { sha256Hex } = require('./trust-verifier');
 const {
-  loadTrustedSourcesPolicy,
+  loadTrustedSourcesPolicyAsync,
   normalizeTrustedSourcesPolicy,
   evaluateTrustedSource,
   verifyGitHubReleaseMetadata,
@@ -112,7 +112,7 @@ function toClosedUpdateReason(err, fallbackCode) {
   return isStrictDiagnosticCode(msg) ? msg : fallbackCode;
 }
 
-function loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy) {
+async function loadActiveTrustedPolicyAsync(trustedSourcesPath, trustedSourcesPolicy) {
   if (trustedSourcesPolicy) {
     try {
       return { ok: true, policy: normalizeTrustedSourcesPolicy(trustedSourcesPolicy) };
@@ -121,7 +121,7 @@ function loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy) {
       return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null };
     }
   }
-  return loadTrustedSourcesPolicy(trustedSourcesPath);
+  return await loadTrustedSourcesPolicyAsync(trustedSourcesPath);
 }
 
 /**
@@ -139,7 +139,7 @@ async function checkHostUpdate({
   fetchJson = null,
 } = {}) {
   const checkedAt = new Date().toISOString();
-  const loadedPolicy = loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy);
+  const loadedPolicy = await loadActiveTrustedPolicyAsync(trustedSourcesPath, trustedSourcesPolicy);
   if (!loadedPolicy.ok || !loadedPolicy.policy) {
     const reason = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
     return {
@@ -933,7 +933,7 @@ async function applyHostUpdate({
   if (!pathCheck.ok) return pathCheck;
   const { effectiveLoaderPath, effectiveRuntimeBase } = pathCheck;
 
-  const loadedPolicy = loadActiveTrustedPolicy(trustedSourcesPath, trustedSourcesPolicy);
+  const loadedPolicy = await loadActiveTrustedPolicyAsync(trustedSourcesPath, trustedSourcesPolicy);
   if (!loadedPolicy.ok || !loadedPolicy.policy) {
     const reason = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
     return { ok: false, reason, diagnostic: loadedPolicy.diagnostic || normalizeHostDiagnostic({ code: reason }) };

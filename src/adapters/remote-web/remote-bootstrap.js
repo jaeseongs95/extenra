@@ -6,10 +6,10 @@
  * - Pure Browser + Node CJS (ZERO Node built-in imports, ZERO vendor literals).
  * - Fail-closed origin enforcement BEFORE creating any DOM element or booting kernel.
  * - Zero HTML sinks (100% `createElementSafe` + `textContent`).
- * - Zero `eval` / `new Function` (packed addons execute via pre-compiled `addon.run(handle)`).
+ * - Zero `eval` / `new Function` (packed addons execute via pre-compiled modular `registerModules`).
  * - Mounts an unobtrusive, keyboard-accessible Shadow-DOM dark-mode status/settings drawer
  *   and semantic fallback anchor dock (`[data-remote-addon-host-slot-host="..."]`) so
- *   compliant AddonManifest.v3 plugins render even when page-specific selectors differ.
+ *   compliant AddonManifest.v4 plugins render even when page-specific selectors differ.
  */
 
 const { assertAllowedOrigin } = require('./origin-guard');

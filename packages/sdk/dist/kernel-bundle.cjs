@@ -130,6 +130,15 @@ const RENDERER_ENTRY_MODES = freezeEnum({
   BUNDLE: 'bundle',
 });
 
+const RENDERER_BUNDLE_FORMATS = freezeEnum({
+  CJS: 'cjs',
+});
+
+const ADDON_DISABLE_REASONS = freezeEnum({
+  DISABLED_IN_CONFIG: 'DISABLED_IN_CONFIG',
+  SKIPPED_DISABLED: 'SKIPPED_DISABLED',
+});
+
 const HOST_SURFACES = freezeEnum({
   DESKTOP: 'desktop',
   REMOTE_WEB: 'remote-web',
@@ -507,6 +516,8 @@ module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
   RENDERER_ENTRY_MODES,
+  RENDERER_BUNDLE_FORMATS,
+  ADDON_DISABLE_REASONS,
   HOST_SURFACES,
   ACCESS_MODES,
   SLOT_KINDS,
@@ -7548,7 +7559,7 @@ const _Boolean = Boolean;
  *
  * - `mountSlot(pluginMeta, slotId, opts)`:
  *   - Enforces manifest slot ownership (`slotId` must be declared in `pluginMeta.uiSlots`).
- *   - Resolves `shadow` from normalized v3 manifest (`document-transform` ALWAYS `false`).
+ *   - Resolves `shadow` from normalized v4 manifest (`document-transform` ALWAYS `false`).
  *   - `shadow: true`: creates open `ShadowRoot` on host wrapper element and returns
  *     inner `<div class="addon-host-slot-root" data-addon-host-owner="...">` (`HTMLElement`),
  *     preserving `.style`/`.classList`/`.setAttribute()` while exposing `ShadowRoot` via `el.getRootNode()`.
@@ -10742,7 +10753,7 @@ function setStateField(state, fieldPath, nextVal) {
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} containerEl
- * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, themeAndI18n?: unknown | null }} [options]
+ * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, onError?: unknown | null, themeAndI18n?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSchemaUiController(doc, containerEl, {
@@ -10750,6 +10761,7 @@ function createSchemaUiController(doc, containerEl, {
   state = {},
   onChange = null,
   onAction = null,
+  onError = null,
   themeAndI18n = null,
 } = {}) {
   const validation = validateUiTree(tree);
@@ -10762,6 +10774,15 @@ function createSchemaUiController(doc, containerEl, {
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
   const refsByNode = new _WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
+  function reportCallbackError(kind, err) {
+    if (typeof onError !== 'function') return;
+    try {
+      onError(err, kind);
+    } catch (_reportErr) {
+      // Never allow host diagnostic callback error to break schema UI controller.
+    }
+  }
+
   function emitChange(field, value) {
     if (field) {
       setStateField(currentState, field, value);
@@ -10769,7 +10790,9 @@ function createSchemaUiController(doc, containerEl, {
     if (typeof onChange === 'function') {
       try {
         onChange({ field, value, state: { ...currentState } });
-      } catch (_e) {}
+      } catch (err) {
+        reportCallbackError('onChange', err);
+      }
     }
     // Re-evaluate visibleWhen / disabledWhen across all mounted nodes in place
     syncVisibilityAndDisabled(currentTree);
@@ -10779,7 +10802,9 @@ function createSchemaUiController(doc, containerEl, {
     if (typeof onAction === 'function') {
       try {
         onAction({ actionId, payload, state: { ...currentState } });
-      } catch (_e) {}
+      } catch (err) {
+        reportCallbackError('onAction', err);
+      }
     }
   }
 
@@ -12025,13 +12050,13 @@ const FOCUSABLE_SELECTOR =
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} win
- * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null }} [options]
+ * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null, onError?: Function | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createToastAndDialogManager(
   doc,
   win,
-  { themeAndI18n = null, extraNoTranslateAttributes = [], onPortalClaimChange = null } = {}
+  { themeAndI18n = null, extraNoTranslateAttributes = [], onPortalClaimChange = null, onError = null } = {}
 ) {
   let toastHostEl = null;
   let toastShadowRoot = null;
@@ -12199,7 +12224,15 @@ function createToastAndDialogManager(
         if (ev && ev.isTrusted === false) return;
         try {
           spec.action.onClick();
-        } catch (_e) {}
+        } catch (err) {
+          if (typeof onError === 'function') {
+            try {
+              onError(pluginMeta.pluginId, `toast_action_failed: ${err && err.message ? err.message : _String(err)}`);
+            } catch (_reportErr) {
+              // Isolate diagnostic callback errors during toast click handling.
+            }
+          }
+        }
         dismiss();
       });
       actionsRow.appendChild(actBtn);
@@ -12705,7 +12738,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     if (!nameCheck.ok) {
       throw new _Error(`${nameCheck.reason}:${serviceName}`);
     }
-    // Unconditionally enforce manifest declaration of provided services (v5.0.0 v3-only)
+    // Unconditionally enforce manifest declaration of provided services (v6.0.0 v4-only)
     if (!declaredEntry) {
       throw new _Error(`ERR_SERVICE_NOT_DECLARED:${serviceName}`);
     }
@@ -13157,6 +13190,7 @@ const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { _String } = require('./primordials');
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectCreate = Object.create;
@@ -14650,7 +14684,7 @@ module.exports = {
  *   to `onClick` and enforces `ev.isTrusted !== false`.
  */
 
-const { HOST_SURFACES, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
+const { HOST_SURFACES, THEME_MODES, SHADOW_MODES, PLACEMENT_SIDES } = require('../../core/domain-enums');
 const { _Set, _SetAdd, _SetForEach, _StringStartsWith, _StringToLowerCase } = require('./primordials');
 
 const FALLBACK_BAR_CSS = `
@@ -15025,7 +15059,7 @@ function createStatusItemRegistry(
     record.icon = typeof rawIcon === 'string' ? rawIcon : '';
     record.tooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
     record.badge = rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : '';
-    record.align = rawAlign === 'left' ? 'left' : 'right';
+    record.align = rawAlign === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
     record.priority = rawPriority !== undefined && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
     record.onClick = typeof rawOnClick === 'function' ? rawOnClick : null;
     record.unsubLocale = null;
@@ -16933,7 +16967,7 @@ function detectLayoutMode(win) {
 }
 
 /**
- * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v3` renderer addon.
+ * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v4` renderer addon.
  *
  * @param {Record<string, unknown>} options
  * @returns {Readonly<Record<string, unknown>>}
@@ -16980,6 +17014,7 @@ function createAddonContextV3({
   emitSecretsChange,
   onUpdateStatusChange,
   openHostBridgeDialog,
+  onPluginError = null,
   assertActive,
   addDisposer,
   disposeSelf,
@@ -17302,6 +17337,10 @@ function createAddonContextV3({
         state: opts.state || {},
         onChange: opts.onChange || null,
         onAction: opts.onAction || null,
+        onError:
+          typeof onPluginError === 'function'
+            ? (err, kind) => onPluginError(`overlay_${kind || 'callback'}_failed: ${err && err.message ? err.message : _String(err)}`)
+            : null,
         themeAndI18n,
       });
     }
@@ -18768,7 +18807,7 @@ module.exports = {
 'use strict';
 
 /**
- * Isolated World 998 Renderer Kernel (v5.0.0 — AddonManifest.v3 only).
+ * Isolated World 998 Renderer Kernel (v6.0.0 — AddonManifest.v4 only).
  *
  * - Claims `window.__addonHostBootstrap.claim(cfg.claimNonce)` ONCE per document generation.
  * - Composes modular `ignore-guard`, `style-manager`, `slot-manager`, `surface-geometry`,
@@ -18801,9 +18840,12 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
-const { captureSafeTimers,
+const {
+  captureSafeTimers,
   _NumberNaN,
   _Boolean,
+  _ArraySlice,
+  _StringSplit,
 } = require('./primordials');
 const {
   hardenReturnedPromise,
@@ -18827,7 +18869,6 @@ const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProper
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
-const _ArraySlice = Function.prototype.call.bind(Array.prototype.slice);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -18854,7 +18895,6 @@ const _Uint8Array = Uint8Array;
 const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
 const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
@@ -19445,6 +19485,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       themeAndI18n,
       extraNoTranslateAttributes,
       onPortalClaimChange,
+      onError: reportPluginError,
     });
     eventBus = createEventBus({ reportPluginError });
     storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: reportPluginError });
@@ -20277,6 +20318,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostVersion,
       uiAnchors,
       hostBridge,
+      onPluginError: (detail) => reportPluginError(pluginId, detail),
       extraNoTranslateAttributes,
       styleManager,
       slotManager,

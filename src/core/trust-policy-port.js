@@ -184,8 +184,8 @@ function evaluateTrustDecision(
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-    } else if (hasRendererBundle) {
-      // Legacy v5.0.x `rendererSha256`-only records fail closed and require explicit v6.0.0 re-approval.
+    } else {
+      // Fail-closed for any non-NONE renderer mode (including unnormalized manifests).
       if (Object.hasOwn(record, 'rendererSha256') && record.rendererSha256 !== undefined) {
         return {
           ok: false,
@@ -193,7 +193,7 @@ function evaluateTrustDecision(
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
+      if (!hasRendererBundle || !record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN',

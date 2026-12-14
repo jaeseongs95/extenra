@@ -35,6 +35,7 @@ const {
   lstatSafeNoFollow,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
+  statNlinkExceedsOne,
 } = require('../src/adapters/fs-safety');
 const {
   ANTIGRAVITY_REMOTE_WEB_PROFILE,
@@ -185,11 +186,8 @@ function writeFileLf(filePath, content) {
   if (hasUnsafeAncestorDirectory(resolved)) {
     throw new Error('ERR_UNSAFE_OUTPUT_PATH:SYMLINK_ANCESTOR');
   }
-  const existing = lstatSafeNoFollow(resolved);
-  if (
-    existing &&
-    (existing.isSymbolicLink() || !existing.isFile() || (typeof existing.nlink === 'number' && existing.nlink > 1))
-  ) {
+  const existing = lstatSafeNoFollow(resolved, fs, { bigint: true });
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || statNlinkExceedsOne(existing))) {
     throw new Error('ERR_UNSAFE_OUTPUT_PATH:SYMLINK_OR_HARDLINK');
   }
   const parentDir = path.dirname(resolved);
@@ -223,11 +221,19 @@ function writeFileLf(filePath, content) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch (_closeErr) {}
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          process.stderr.write(`[build-remote] cleanup closeSync warning: ${closeErr.message || String(closeErr)}\n`);
+        }
+      }
     }
     try {
       fs.unlinkSync(tmpPath);
-    } catch (_unlinkErr) {}
+    } catch (unlinkErr) {
+      if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-remote] cleanup unlinkSync warning: ${unlinkErr.message || String(unlinkErr)}\n`);
+      }
+    }
     throw err;
   }
 }
@@ -1263,9 +1269,11 @@ function readStaticPropKey(prop) {
   return null;
 }
 
+const FORBIDDEN_STATIC_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function isPureStaticJsonLiteralAst(node, depth = 0) {
   if (!node || typeof node !== 'object' || depth > MAX_JSON_MODULE_DEPTH) return false;
-  if (node.type === 'Literal') return !node.regex;
+  if (node.type === 'Literal') return !node.regex && !node.bigint;
   if (node.type === 'UnaryExpression') {
     return node.operator === '-' && node.argument && node.argument.type === 'Literal' && typeof node.argument.value === 'number';
   }
@@ -1284,7 +1292,7 @@ function isPureStaticJsonLiteralAst(node, depth = 0) {
       const prop = node.properties[i];
       if (!prop || prop.type !== 'Property' || prop.kind !== 'init' || prop.computed) return false;
       const keyName = readStaticPropKey(prop);
-      if (keyName === null || seen.has(keyName)) return false;
+      if (keyName === null || FORBIDDEN_STATIC_JSON_KEYS.has(keyName) || seen.has(keyName)) return false;
       seen.add(keyName);
       if (!isPureStaticJsonLiteralAst(prop.value, depth + 1)) return false;
     }
@@ -1528,7 +1536,7 @@ function resolveStaticDescriptorArg(argNode, ctx) {
 }
 
 function inspectHostIifePackedAddonsArg(callNode, ctx) {
-  if (!ctx.isHostBundle || callNode.callee?.type !== 'FunctionExpression') return;
+  if (!ctx.isHostBundle || ctx.fnStack.length !== 0 || callNode.callee?.type !== 'FunctionExpression') return;
   const secondArg = callNode.arguments[1];
   if (
     secondArg?.type === 'CallExpression' &&
@@ -1551,14 +1559,20 @@ function inspectRemoteVarDeclarator(node, ctx) {
     ctx.evalAliases.add(node.id.name);
     ctx.violations.push(`FORBIDDEN_EVAL_ALIAS:${node.id.name}`);
   }
-  if (
-    ctx.isHostBundle &&
-    node.id.name === 'PACKED_ADDONS' &&
-    node.init.type === 'CallExpression' &&
-    node.init.arguments[0]?.type === 'ArrayExpression'
-  ) {
-    for (const el of node.init.arguments[0].elements) {
-      if (el) inspectPackedAddonObjectNode(el, ctx);
+  if (ctx.isHostBundle && node.id.name === 'PACKED_ADDONS') {
+    if (ctx.fnStack.length > 0) {
+      ctx.violations.push('FORBIDDEN_HOST_CLOSURE_ADDON_DESCRIPTOR:PACKED_ADDONS');
+    }
+    if (
+      node.init.type === 'CallExpression' &&
+      node.init.callee?.type === 'MemberExpression' &&
+      node.init.callee.object?.name === 'Object' &&
+      node.init.callee.property?.name === 'freeze' &&
+      node.init.arguments[0]?.type === 'ArrayExpression'
+    ) {
+      for (const el of node.init.arguments[0].elements) {
+        if (el) inspectPackedAddonObjectNode(el, ctx);
+      }
     }
   }
 }
@@ -1690,6 +1704,9 @@ function inspectRemoteAstNode(node, parent, ctx) {
     isObjectExpressionWithKey(node, 'registerModules') &&
     !isHostBootstrapSanitizerObject(ctx)
   ) {
+    if (ctx.isHostBundle && ctx.fnStack.length > 0) {
+      ctx.violations.push('FORBIDDEN_HOST_CLOSURE_ADDON_DESCRIPTOR');
+    }
     inspectPackedAddonObjectNode(node, ctx);
   } else if (node.type === 'ImportExpression') ctx.violations.push('FORBIDDEN_DYNAMIC_IMPORT');
   else if (node.type === 'ImportDeclaration') ctx.violations.push('FORBIDDEN_STATIC_IMPORT');
@@ -1818,9 +1835,11 @@ function isAllowedBootWarnArg(argNode, paramName) {
     argNode.test.operator === '&&' &&
     argNode.test.left?.name === paramName &&
     argNode.test.right?.type === 'MemberExpression' &&
+    !argNode.test.right.computed &&
     argNode.test.right.object?.name === paramName &&
     argNode.test.right.property?.name === 'message' &&
     argNode.consequent?.type === 'MemberExpression' &&
+    !argNode.consequent.computed &&
     argNode.consequent.object?.name === paramName &&
     argNode.consequent.property?.name === 'message' &&
     argNode.alternate?.type === 'CallExpression' &&
@@ -2211,8 +2230,12 @@ function verifyRemoteBundleAst(code, { isHostBundle = false } = {}) {
     validateNonHostOuterWrapper(parsed.ast, ctx.extractedDescriptors, violations);
     const outerDeclaredNames = collectOuterDeclaredNames(parsed.ast, prunedSubtrees);
     for (const ext of ctx.extractedDescriptors) {
+      const extOuterNames = new Set(outerDeclaredNames);
+      for (const p of ext.registerModulesNode.params || []) {
+        if (p && p.type === 'Identifier') extOuterNames.add(p.name);
+      }
       for (const fnNode of ext.preParsedJsAsts.values()) {
-        checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violations);
+        checkModuleFreeOuterLexicalCapture(fnNode, extOuterNames, violations);
       }
       const graphRes = analyzeModuleGraph(ext.jsonFilesMap, ext.entryKey, {
         preParsedJsAsts: ext.preParsedJsAsts,
@@ -2228,9 +2251,29 @@ function verifyRemoteBundleAst(code, { isHostBundle = false } = {}) {
       }
     }
   } else if (isHostBundle) {
+    const hostPrunedForOuter = new WeakSet();
+    for (const stmt of parsed.ast.body || []) {
+      const expr = stmt && stmt.type === 'ExpressionStatement' ? stmt.expression : null;
+      if (expr && expr.type === 'CallExpression' && expr.callee?.type === 'FunctionExpression') {
+        hostPrunedForOuter.add(expr.callee);
+      }
+    }
     for (const ext of ctx.extractedDescriptors) {
+      hostPrunedForOuter.add(ext.registerModulesNode);
+    }
+    const hostOuterDeclaredNames = collectOuterDeclaredNames(parsed.ast, hostPrunedForOuter);
+    for (const ext of ctx.extractedDescriptors) {
+      const extOuterNames = new Set(hostOuterDeclaredNames);
+      for (const p of ext.registerModulesNode.params || []) {
+        if (p && p.type === 'Identifier') extOuterNames.add(p.name);
+      }
+      for (const fnNode of ext.preParsedJsAsts.values()) {
+        checkModuleFreeOuterLexicalCapture(fnNode, extOuterNames, violations);
+      }
       const graphRes = analyzeModuleGraph(ext.jsonFilesMap, ext.entryKey, {
         preParsedJsAsts: ext.preParsedJsAsts,
+        outerProgramAst: parsed.ast,
+        prunedSubtrees: hostPrunedForOuter,
         wrapperParams: REMOTE_WRAPPER_PARAMS,
         acorn,
       });
@@ -2568,12 +2611,15 @@ function main() {
           }) + '\n'
         );
       } finally {
-        try {
-          fs.rmSync(tmpA, { recursive: true, force: true });
-        } catch (_eA) {}
-        try {
-          fs.rmSync(tmpB, { recursive: true, force: true });
-        } catch (_eB) {}
+        for (const tmpDir of [tmpA, tmpB]) {
+          try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          } catch (rmErr) {
+            if (rmErr && rmErr.code !== 'ENOENT') {
+              process.stderr.write(`[build-remote] cleanup rmSync warning: ${rmErr.message || String(rmErr)}\n`);
+            }
+          }
+        }
       }
       return;
     }

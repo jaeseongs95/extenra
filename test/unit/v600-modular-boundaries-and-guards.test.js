@@ -6,15 +6,32 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const vm = require('node:vm');
 const acorn = require('acorn');
 const { analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
 const { verifyRemoteBundleAst, buildRemoteRuntimeBundleSource, buildAddonUserscript } = require('../../scripts/build-remote');
-const { REMOTE_WRAPPER_PARAMS } = require('../../src/runtime/shared/plugin-module-emitter');
+const {
+  REMOTE_WRAPPER_PARAMS,
+  preprocessModuleSource,
+  emitRegisterModulesFunctionSource,
+} = require('../../src/runtime/shared/plugin-module-emitter');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
+const { createSchemaUiController } = require('../../src/runtime/renderer/ui-schema-renderer');
+const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
 const {
   snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
 } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const {
+  readVerifiedRendererBundleAsync,
+  loadVerifiedMainHookModule,
+} = require('../../src/runtime/main/trust-verifier');
+const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
+const { evaluateTrustDecision } = require('../../src/core/trust-policy-port');
+const { isStrictDiagnosticCode } = require('../../src/core/diagnostic-normalizer');
+const { packRuntimeRelease } = require('../../scripts/pack-runtime-release');
 const { validateAddonManifest, validateRendererBundleStaticSpec } = require('../../src/core/manifest-validator');
 const { normalizeManifest } = require('../../src/core/manifest-normalizer');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
@@ -820,7 +837,7 @@ test('TC-V600-13: esm-cjs-transpiler, ag-addon CLI options, and test-host mountP
 
     const emptyDir = path.join(tmpDir, 'empty-dir');
     fs.mkdirSync(emptyDir, { recursive: true });
-    await assert.rejects(() => desktopHost.mountPluginDir(emptyDir), /ERR_MANIFEST_NOT_FOUND/);
+    await assert.rejects(() => desktopHost.mountPluginDir(emptyDir), /ERR_MANIFEST_FILE_NOT_FOUND/);
 
     const ambigDir = path.join(tmpDir, 'ambig-dir');
     fs.mkdirSync(ambigDir, { recursive: true });
@@ -2716,4 +2733,564 @@ test('TC-V600-33: js-sink-analyzer unified bound-call/bound-fn merging joins mul
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('TC-V600-34: js-sink-analyzer blocks regex replace callbacks, Annex B __lookupSetter__/__lookupGetter__, and reflective protocol URI sinks', () => {
+  // 1. Regex replace/replaceAll callback vectors fail closed (single-file and cross-module)
+  const regexCallbackPayloads = [
+    "const k = 'x'.replace(/[a-z]/, (m) => ({ x: 'eval', '[a-z]': 'safe' })[m]); globalThis[k]('1');",
+    "const k = 'x'.replace(/./, (m) => ({ x: 'innerHTML', '.': 'id' })[m]); document.body[k] = '<b>x</b>';",
+    "const k = 'eval'.replace(/(ev)(al)/, (m, a, b) => (a ? a + b : 'safe')); globalThis[k]('1');",
+    "const k = 'x'.replaceAll(/[a-z]/g, (m) => ({ x: 'eval', '[a-z]': 'safe' })[m]); globalThis[k]('1');",
+  ];
+  for (const src of regexCallbackPayloads) {
+    assert.equal(agAddonCli.scanUnsafeSinksAst(src).ok, false, `Expected regex replace callback rejection: ${src}`);
+  }
+  const graphRegexRes = analyzeModuleGraph(
+    new Map([
+      ['a.js', "exports.getKey = () => 'x'.replace(/[a-z]/, (m) => ({ x: 'eval', '[a-z]': 'safe' })[m]);"],
+      ['index.js', "const { getKey } = require('./a'); module.exports = () => globalThis[getKey()]('1');"],
+    ]),
+    'index.js'
+  );
+  assert.equal(graphRegexRes.ok, false);
+
+  // 2. Annex B __lookupSetter__ / __lookupGetter__ vectors (direct, prototype, .call, Reflect.apply, cross-module)
+  const lookupAccessorPayloads = [
+    "document.body.__lookupSetter__('innerHTML').call(document.body, '<b>x</b>');",
+    "Element.prototype.__lookupSetter__('innerHTML').call(document.body, '<b>x</b>');",
+    "Object.prototype.__lookupSetter__.call(document.body, 'innerHTML').call(document.body, '<b>x</b>');",
+    "Reflect.apply(Object.prototype.__lookupSetter__, document.body, ['innerHTML']).call(document.body, '<b>x</b>');",
+    "HTMLIFrameElement.prototype.__lookupSetter__('srcdoc').call(el, '<b>x</b>');",
+    "document.__lookupSetter__('location').call(document, 'javascript:void(0)');",
+    "const k = 'in' + 'XXXX'.replace('XXXX', () => 'nerHTML'); document.body.__lookupSetter__(k).call(document.body, '<b>x</b>');",
+  ];
+  for (const src of lookupAccessorPayloads) {
+    assert.equal(agAddonCli.scanUnsafeSinksAst(src).ok, false, `Expected lookup accessor rejection: ${src}`);
+  }
+  const graphLookupRes = analyzeModuleGraph(
+    new Map([
+      ['a.js', "exports.setHtml = (el, v) => el.__lookupSetter__('innerHTML').call(el, v);"],
+      ['index.js', "const { setHtml } = require('./a'); module.exports = () => setHtml(document.body, '<b>x</b>');"],
+    ]),
+    'index.js'
+  );
+  assert.equal(graphLookupRes.ok, false);
+
+  // 3. Reflective protocol URI sinks (Reflect.set, Object.assign, defineProperty, defineProperties, cross-module)
+  const protocolPayloads = [
+    "Reflect.set(location, 'protocol', 'javascript:');",
+    "Reflect.set(location, 'protocol', 'javascript');",
+    "Object.assign(location, { protocol: 'javascript:' });",
+    "Object.defineProperty(location, 'protocol', { value: 'javascript:' });",
+    "Object.defineProperties(location, { protocol: { value: 'javascript:' } });",
+    "const a = document.createElement('a'); Reflect.set(a, 'protocol', 'javascript:');",
+    "const a = document.createElement('a'); Object.assign(a, { protocol: 'javascript:' });",
+  ];
+  for (const src of protocolPayloads) {
+    assert.equal(agAddonCli.scanUnsafeSinksAst(src).ok, false, `Expected protocol sink rejection: ${src}`);
+  }
+  const graphProtoRes = analyzeModuleGraph(
+    new Map([
+      ['a.js', "exports.p = 'javascript:';"],
+      ['index.js', "const { p } = require('./a'); module.exports = () => Reflect.set(location, 'protocol', p);"],
+    ]),
+    'index.js'
+  );
+  assert.equal(graphProtoRes.ok, false);
+});
+
+test('TC-V600-35: plugin-module-emitter enforces raw forbidden sequences before shebang stripping and rejects all 5 breakout sequences directly', () => {
+  // 1. Hashbang + U+2028/U+2029 parser differential and </script bypass vectors
+  const shebangVectors = [
+    '#!foo\u2028</script>\nmodule.exports = {};',
+    '#!foo\u2028/*\nglobalThis.__p = 1;\n//*/\nmodule.exports = {};',
+    '#!foo\u2029module.exports = {};',
+  ];
+  for (const src of shebangVectors) {
+    assert.throws(() => preprocessModuleSource(src, 'index.js'), /ERR_BUNDLE_SYNTAX_INVALID/);
+    assert.throws(
+      () =>
+        emitRegisterModulesFunctionSource(
+          { files: new Map([['index.js', { buf: Buffer.from(src, 'utf8') }]]), entryKey: 'index.js' },
+          { surface: 'remote' }
+        ),
+      /ERR_BUNDLE_SYNTAX_INVALID/
+    );
+  }
+
+  // 2. Direct emitRegisterModulesFunctionSource check for every forbidden raw sequence (kills FORBIDDEN_RAW_SOURCE_RE mutations)
+  const rawForbiddenSamples = [
+    'const s = "</script>"; module.exports = s;',
+    'const s = "</SCRIPT>"; module.exports = s;',
+    'const s = "<!--"; module.exports = s;',
+    'const s = "-->"; module.exports = s;',
+    'const s = "\u2028"; module.exports = s;',
+    'const s = "\u2029"; module.exports = s;',
+  ];
+  for (const src of rawForbiddenSamples) {
+    assert.throws(
+      () =>
+        emitRegisterModulesFunctionSource(
+          { files: new Map([['index.js', { buf: Buffer.from(src, 'utf8') }]]), entryKey: 'index.js' },
+          { surface: 'remote' }
+        ),
+      /ERR_BUNDLE_SYNTAX_INVALID/,
+      `Expected forbidden sequence rejection for: ${src}`
+    );
+  }
+});
+
+test('TC-V600-36: verifyRemoteBundleAst blocks host-closure descriptors, registerModules param capture, dangerous JSON keys/BigInt, and computed boot warn members', () => {
+  const validBody = `function(${REMOTE_PARAM_STR}) { 'use strict'; module.exports = function() {}; }`;
+
+  // 1. Host bundle descriptor inside host closure capturing __capturedGm
+  const hostClosureSrc = `
+    (function(__hostMods, __packedAddons) {
+      'use strict';
+      const __capturedGm = { GM_xmlhttpRequest() {} };
+      const PACKED_ADDONS = Object.freeze([{
+        pluginMeta: { pluginId: "com.ex.hcap" },
+        entryKey: "index.js",
+        registerModules: function(defineJs, defineJson) {
+          'use strict';
+          defineJs("index.js", function(${REMOTE_PARAM_STR}) {
+            'use strict';
+            module.exports = function() { __capturedGm.GM_xmlhttpRequest({}); };
+          });
+        }
+      }]);
+      void PACKED_ADDONS;
+    })({}, Object.freeze([]));
+  `;
+  assert.equal(verifyRemoteBundleAst(hostClosureSrc, { isHostBundle: true }).ok, false);
+
+  // 2. Non-host module capturing registerModules parameter defineJs / defineJson
+  const captureDefineJsSrc = `
+    (function(d) {
+      'use strict';
+      const rt = globalThis.__addonHostRemoteRuntime;
+      if (!rt) { return; }
+      rt.registerAddon(d);
+    })({
+      pluginMeta: { pluginId: "com.ex.defcap" },
+      entryKey: "index.js",
+      registerModules: function(defineJs, defineJson) {
+        'use strict';
+        defineJs("index.js", function(${REMOTE_PARAM_STR}) {
+          'use strict';
+          module.exports = function() { return defineJs; };
+        });
+      }
+    });
+  `;
+  assert.equal(verifyRemoteBundleAst(captureDefineJsSrc).ok, false);
+
+  // 3. Static JSON literal forbidden keys (__proto__, constructor, prototype) and BigInt literal (1n)
+  const wrapMeta = (metaExpr) => `
+    (function(d) {
+      'use strict';
+      const rt = globalThis.__addonHostRemoteRuntime;
+      if (!rt) { return; }
+      rt.registerAddon(d);
+    })({
+      pluginMeta: ${metaExpr},
+      entryKey: "index.js",
+      registerModules: function(defineJs, defineJson) {
+        'use strict';
+        defineJs("index.js", ${validBody});
+      }
+    });
+  `;
+  assert.equal(verifyRemoteBundleAst(wrapMeta('{ "__proto__": { trustLevel: "trusted" } }')).ok, false);
+  assert.equal(verifyRemoteBundleAst(wrapMeta('{ "constructor": 1 }')).ok, false);
+  assert.equal(verifyRemoteBundleAst(wrapMeta('{ "prototype": 1 }')).ok, false);
+  assert.equal(verifyRemoteBundleAst(wrapMeta('{ count: 1n }')).ok, false);
+
+  // 4. Computed err[message] inside boot catch console.warn guard
+  const computedWarnSrc = `
+    (function(d) {
+      'use strict';
+      const rt = globalThis.__addonHostRemoteRuntime;
+      if (!rt) { return; }
+      rt.registerAddon(d);
+      Promise.resolve(rt.bootRemoteWebHost()).catch(function(err) {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[extenra]', err && err[message] ? err[message] : String(err));
+        }
+      });
+    })({
+      pluginMeta: { pluginId: "com.ex.cwarn" },
+      entryKey: "index.js",
+      registerModules: function(defineJs, defineJson) {
+        'use strict';
+        defineJs("index.js", ${validBody});
+      }
+    });
+  `;
+  assert.equal(verifyRemoteBundleAst(computedWarnSrc).ok, false);
+});
+
+test('TC-V600-37: kernel-bundle, Remote Web transport, storage-v3, and UI callbacks resist Symbol.split, Symbol.species, Object.prototype.then, and non-Error throws', async () => {
+  // 1. Live VM test against committed dist/runtime/renderer/kernel-bundle.cjs for Symbol.split & Symbol.species immunity
+  const kernelBundleSrc = fs.readFileSync(
+    path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'),
+    'utf8'
+  );
+  const vmSandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    crypto: globalThis.crypto,
+    module: { exports: {} },
+  };
+  vmSandbox.exports = vmSandbox.module.exports;
+  const ctxVm = vm.createContext(vmSandbox);
+  vm.runInContext(kernelBundleSrc, ctxVm);
+  const resVm = await vm.runInContext(
+    `(async () => {
+      const k = module.exports.createRendererKernel({ hostSurface: 'desktop', hostBridge: { reportPluginError() {} } });
+      const { hostToken } = k.boot({ surface: 'desktop' });
+      let splitHits = 0;
+      String.prototype[Symbol.split] = function() { splitHits += 1; return ['hijacked.js']; };
+      let speciesHits = 0;
+      Object.defineProperty(Array, Symbol.species, {
+        configurable: true,
+        get() { speciesHits += 1; return Array; }
+      });
+      const stagedB = k.stagePluginHandle({ pluginId: 'com.ex.b', displayName: 'B', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] }, hostToken, null);
+      let got = null;
+      const runB = await k.runStagedModuleBundle(stagedB.runNonce, (defineJs) => {
+        defineJs('helper.js', (m) => { m.exports = { tag: 'REAL_HELPER' }; });
+        defineJs('hijacked.js', (m) => { m.exports = { tag: 'HIJACKED' }; });
+        defineJs('index.js', (m, _e, req) => { got = req('./helper.js').tag; m.exports = () => {}; });
+      }, 'index.js');
+      const stagedC = k.stagePluginHandle({ pluginId: 'com.ex.c', displayName: 'C', version: '1.0.0', trustLevel: 'restricted', capabilities: ['renderer'] }, hostToken, null);
+      const runC = await k.runStagedModuleBundle(stagedC.runNonce, (defineJs) => {
+        defineJs('../escape/../index.js', (m) => { m.exports = () => {}; });
+      }, '../escape/../index.js');
+      const errs = k.getErrors();
+      return { splitHits, speciesHits, got, runBOk: runB.ok, runCOk: runC.ok, errsIsArr: Array.isArray(errs) };
+    })()`,
+    ctxVm
+  );
+  assert.equal(resVm.splitHits, 0);
+  assert.equal(resVm.speciesHits, 0);
+  assert.equal(resVm.got, 'REAL_HELPER');
+  assert.equal(resVm.runBOk, true);
+  assert.equal(resVm.runCOk, false);
+  assert.equal(resVm.errsIsArr, true);
+
+  // 2. Remote Web createRemoteHostTransport shadows Object.prototype.then before freeze
+  const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
+  const transport = createRemoteHostTransport({ win: { location: { origin: 'https://example.com' } } });
+  assert.equal(Object.prototype.hasOwnProperty.call(transport, 'then'), true);
+  assert.equal(transport.then, undefined);
+  let protoThenHits = 0;
+  Object.defineProperty(Object.prototype, 'then', {
+    configurable: true,
+    writable: true,
+    value() {
+      protoThenHits += 1;
+    },
+  });
+  try {
+    const resolvedTransport = await Promise.resolve(transport);
+    assert.equal(resolvedTransport, transport);
+    assert.equal(protoThenHits, 0);
+  } finally {
+    delete Object.prototype.then;
+  }
+
+  // 3. storage-v3 handles non-Error throws without ReferenceError across all catch paths
+  const storageErrors = [];
+  const throwingLs = {
+    getItem() {
+      throw 'RAW_GET_ERR';
+    },
+    setItem() {
+      throw 'RAW_SET_ERR';
+    },
+  };
+  const s3Host = createStorageV3(
+    { localStorage: throwingLs },
+    {
+      getHostBridge: () => ({
+        getStoragePersistenceMode() {
+          throw 'RAW_MODE_ERR';
+        },
+        writePluginStorage() {
+          return Promise.resolve({ ok: true });
+        },
+      }),
+      onError(pid, msg) {
+        storageErrors.push({ pid, msg });
+      },
+    }
+  );
+  const psHost = s3Host.createPluginStorage('com.ex.s3host', { maxBytes: 4096 });
+  assert.equal(psHost.getPersistenceMode(), 'host-file');
+  assert.equal(storageErrors.some((e) => e.msg.includes('RAW_MODE_ERR')), true);
+
+  const s3Local = createStorageV3(
+    { localStorage: throwingLs },
+    {
+      getHostBridge: () => null,
+      onError(pid, msg) {
+        storageErrors.push({ pid, msg });
+      },
+    }
+  );
+  const psLocal = s3Local.createPluginStorage('com.ex.s3local', { maxBytes: 4096 });
+  assert.equal(psLocal.getPersistenceMode(), 'local-storage');
+  await psLocal.set('k', 'v');
+  assert.equal(storageErrors.some((e) => e.msg.includes('RAW_GET_ERR')), true);
+  assert.equal(storageErrors.some((e) => e.msg.includes('RAW_SET_ERR')), true);
+
+  // 4. ui-schema-renderer & toast-manager report isolated callback errors to onError
+  const uiCallbackErrors = [];
+  const host = createTestHost({ surface: 'desktop' });
+  const container = host.doc.createElement('div');
+  const ctrl = createSchemaUiController(host.doc, container, {
+    tree: {
+      type: 'stack',
+      children: [{ type: 'button', id: 'btn1', label: 'Go', actionId: 'act1' }],
+    },
+    onAction() {
+      throw new Error('ACTION_BOOM');
+    },
+    onError(err, kind) {
+      uiCallbackErrors.push({ kind, msg: err && err.message });
+    },
+  });
+  const btn = container.querySelector('button');
+  btn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(uiCallbackErrors.some((e) => e.kind === 'onAction' && e.msg === 'ACTION_BOOM'), true);
+  assert.ok(ctrl.getElementById('btn1'));
+
+  const toastErrors = [];
+  const createdButtons = [];
+  const origCreateEl = host.doc.createElement.bind(host.doc);
+  host.doc.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (String(tag).toLowerCase() === 'button') createdButtons.push(el);
+    return el;
+  };
+  const tm = createToastAndDialogManager(host.doc, host.win, {
+    onError(pid, msg) {
+      toastErrors.push({ pid, msg });
+    },
+  });
+  tm.showToast(
+    { pluginId: 'com.ex.toast', displayName: 'T' },
+    {
+      message: 'hi',
+      action: {
+        label: 'Run',
+        onClick() {
+          throw new Error('TOAST_BOOM');
+        },
+      },
+    }
+  );
+  const toastBtn = createdButtons.find((b) => b.className === 'ag-toast-btn');
+  assert.ok(toastBtn, 'Expected toast action button to be created');
+  toastBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(toastErrors.some((e) => e.pid === 'com.ex.toast' && e.msg.includes('TOAST_BOOM')), true);
+  tm.dispose();
+});
+
+test('TC-V600-38: trust-policy v2 persistence on revoke, async snapshot zero-sync I/O, colon diagnostic preservation, and computeBundleStatVector non-JS hardlink parity', async () => {
+  const tmpDir = makeTempDir('extenra-v600-main-');
+  try {
+    const pluginsRoot = path.join(tmpDir, 'plugins');
+    const addonsDir = path.join(tmpDir, 'addons.d');
+    const policyPath = path.join(tmpDir, 'trust-policy.json');
+    const pluginId = 'com.ex.v2trust';
+    const pluginDir = path.join(pluginsRoot, pluginId);
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
+    const manifest = createV4Manifest({ pluginId, trustLevel: 'trusted' });
+    fs.writeFileSync(path.join(addonsDir, `${pluginId}.json`), JSON.stringify(manifest, null, 2), 'utf8');
+
+    // 1. Async snapshot & readVerifiedRendererBundleAsync perform 0 sync FS syscalls
+    const syncHits = [];
+    const origLstat = fs.lstatSync;
+    const origReaddir = fs.readdirSync;
+    const origOpen = fs.openSync;
+    fs.lstatSync = (...a) => {
+      syncHits.push('lstatSync');
+      return origLstat.apply(fs, a);
+    };
+    fs.readdirSync = (...a) => {
+      syncHits.push('readdirSync');
+      return origReaddir.apply(fs, a);
+    };
+    fs.openSync = (...a) => {
+      syncHits.push('openSync');
+      return origOpen.apply(fs, a);
+    };
+    let asyncSnap;
+    try {
+      asyncSnap = await snapshotRendererBundleInMemoryAsync(pluginDir, manifest.entry.rendererBundle);
+      const asyncVer = await readVerifiedRendererBundleAsync(
+        pluginDir,
+        manifest,
+        { schemaVersion: 2, approved: { [pluginId]: { rendererBundleSha256: asyncSnap.bundleSha256 } } },
+        { strictTrustPolicy: true }
+      );
+      assert.equal(asyncVer.ok, true);
+    } finally {
+      fs.lstatSync = origLstat;
+      fs.readdirSync = origReaddir;
+      fs.openSync = origOpen;
+    }
+    assert.equal(syncHits.length, 0, `Expected 0 sync FS calls in async bundle snapshot/verify, got: ${syncHits.join(',')}`);
+
+    // 2. approveAddonTrust -> revokeAddonTrust preserves trust-policy.json schemaVersion === 2
+    const admin = createHostAdminService({
+      addonsDir,
+      pluginsRootDir: pluginsRoot,
+      trustPolicyPath: policyPath,
+      profile: { id: 'test-host', supportedCapabilities: ['renderer', 'mainHook'] },
+      planDesktopAddons: () => ({ active: [], disabled: [], rejected: [] }),
+      loadRawManifests: () => [{ source: path.join(addonsDir, `${pluginId}.json`), manifest }],
+      readCurrentPolicy: () => ({ schemaVersion: 2, approved: {} }),
+    });
+    const appRes = await admin.approveAddonTrust(pluginId, { expectedRendererBundleSha256: asyncSnap.bundleSha256 });
+    assert.equal(appRes.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(policyPath, 'utf8')).schemaVersion, 2);
+    const revRes = await admin.revokeAddonTrust(pluginId);
+    assert.equal(revRes.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(policyPath, 'utf8')).schemaVersion, 2);
+
+    // 3. computeBundleStatVector rejects non-JS hardlink (nlink=2) and mainHook overlap identically to snapshot
+    const outsideNote = path.join(tmpDir, 'outside-note.txt');
+    const linkedNote = path.join(pluginDir, 'src', 'note.txt');
+    fs.writeFileSync(outsideNote, 'secret', 'utf8');
+    fs.linkSync(outsideNote, linkedNote);
+    assert.equal(computeBundleStatVector(pluginDir, manifest.entry.rendererBundle), null);
+    assert.throws(() => snapshotRendererBundleInMemory(pluginDir, manifest.entry.rendererBundle), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+
+    // 4. Colon-suffixed ERR_BUNDLE_SYMLINK_ESCAPE:<name> is preserved across approveAddonTrust and loadVerifiedMainHookModule
+    const symAppRes = await admin.approveAddonTrust(pluginId);
+    assert.equal(symAppRes.ok, false);
+    assert.equal(symAppRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
+
+    const mhRes = loadVerifiedMainHookModule(
+      path.join(pluginDir, 'hook.js'),
+      pluginDir,
+      manifest,
+      { schemaVersion: 2, approved: { [pluginId]: { mainHookBundleSha256: 'a'.repeat(64) } } },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(mhRes.ok, false);
+    assert.equal(mhRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
+    fs.unlinkSync(linkedNote);
+
+    // 5. computeBundleStatVector rejects mainHookScript overlap inside rendererBundle rootDir
+    assert.equal(computeBundleStatVector(pluginDir, manifest.entry.rendererBundle, { mainHookScript: 'src/hook.js' }), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-39: SDK TS contract v4, strict diagnostic ERR_MANIFEST_FILE_NOT_FOUND, {cause} preservation, pack closeSync cleanup, and trust-policy-port dual-field & unnormalized rejection', async () => {
+  // 1. packages/sdk/index.d.ts declares sourceSchemaVersion: 4 matching runtime
+  const dts = fs.readFileSync(path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'index.d.ts'), 'utf8');
+  assert.match(dts, /readonly\s+sourceSchemaVersion:\s*4\s*;/);
+
+  // 2. test-host mountPluginDir emits strict registered code ERR_MANIFEST_FILE_NOT_FOUND and rethrows non-ENOENT errors
+  assert.equal(isStrictDiagnosticCode('ERR_MANIFEST_FILE_NOT_FOUND'), true);
+  const tmpDir = makeTempDir('extenra-v600-c39-');
+  try {
+    const emptyDir = path.join(tmpDir, 'empty-plug');
+    fs.mkdirSync(emptyDir, { recursive: true });
+    const host = createTestHost({ surface: 'desktop' });
+    await assert.rejects(() => host.mountPluginDir(emptyDir), /ERR_MANIFEST_FILE_NOT_FOUND/);
+
+    const origLstat = fs.lstatSync;
+    fs.lstatSync = (p, ...rest) => {
+      if (String(p).includes('empty-plug') && String(p).endsWith('.json')) {
+        const e = new Error('Simulated EACCES');
+        e.code = 'EACCES';
+        throw e;
+      }
+      return origLstat.call(fs, p, ...rest);
+    };
+    try {
+      await assert.rejects(() => host.mountPluginDir(emptyDir), /Simulated EACCES/);
+    } finally {
+      fs.lstatSync = origLstat;
+    }
+
+    // 3. esm-cjs-transpiler preserves { cause } on parse error
+    try {
+      transpileSingleEsmModule('const broken = {;', 'index.mjs', new Set(['index.mjs']), acorn);
+      assert.fail('Expected parse-error throw');
+    } catch (err) {
+      assert.match(err.message, /parse-error/);
+      assert.ok(err.cause instanceof Error, 'Expected original parse error in err.cause');
+    }
+
+    // 4. pack-runtime-release cleans up .tmp.* file when fs.closeSync throws EIO
+    const packOutDir = path.join(tmpDir, 'pack-out');
+    fs.mkdirSync(packOutDir, { recursive: true });
+    const origOpen = fs.openSync;
+    const origClose = fs.closeSync;
+    let targetFd = null;
+    fs.openSync = (p, ...rest) => {
+      const fd = origOpen.call(fs, p, ...rest);
+      if (String(p).includes('.tmp.')) targetFd = fd;
+      return fd;
+    };
+    fs.closeSync = (fd) => {
+      if (targetFd !== null && fd === targetFd) {
+        targetFd = null;
+        origClose.call(fs, fd);
+        const e = new Error('SIMULATED_EIO_CLOSE');
+        e.code = 'EIO';
+        throw e;
+      }
+      return origClose.call(fs, fd);
+    };
+    try {
+      assert.throws(() => packRuntimeRelease({ outDir: packOutDir }), /SIMULATED_EIO_CLOSE/);
+    } finally {
+      fs.openSync = origOpen;
+      fs.closeSync = origClose;
+    }
+    const leftovers = fs.readdirSync(packOutDir).filter((f) => f.includes('.tmp.'));
+    assert.deepEqual(leftovers, [], 'Expected zero leftover .tmp files after closeSync EIO');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 5. trust-policy-port fails closed on unnormalized rendererMode:'bundle' with null rendererBundle AND dual-field legacy+v6 pin records
+  const sha = 'a'.repeat(64);
+  const unnormRes = evaluateTrustDecision(
+    { pluginId: 'com.ex.u', trustLevel: 'trusted', rendererMode: 'bundle', entry: { rendererBundle: null }, capabilities: ['renderer'] },
+    {},
+    { approved: { 'com.ex.u': {} } }
+  );
+  assert.equal(unnormRes.ok, false);
+  assert.equal(unnormRes.reason, 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN');
+
+  const dualFieldRes = evaluateTrustDecision(
+    {
+      pluginId: 'com.ex.dual',
+      trustLevel: 'trusted',
+      rendererMode: 'bundle',
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+      capabilities: ['renderer'],
+    },
+    { rendererBundleSha256: sha },
+    { approved: { 'com.ex.dual': { rendererSha256: sha, rendererBundleSha256: sha } } }
+  );
+  assert.equal(dualFieldRes.ok, false);
+  assert.equal(dualFieldRes.reason, 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN');
 });

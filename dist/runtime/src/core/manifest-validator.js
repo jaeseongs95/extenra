@@ -37,6 +37,7 @@ const { validateSecretsPermissions } = require('./secrets-policy');
 const {
   TRUST_LEVELS,
   CAPABILITIES,
+  RENDERER_BUNDLE_FORMATS,
   HOST_SURFACES,
   SLOT_KINDS,
   SLOT_SCOPES,
@@ -371,7 +372,7 @@ function validateRendererBundleStaticSpec(bundleSpec, mainHookScript) {
   if (!bundleSpec || typeof bundleSpec !== 'object' || Array.isArray(bundleSpec)) {
     return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
-  if (bundleSpec.format !== 'cjs') {
+  if (bundleSpec.format !== RENDERER_BUNDLE_FORMATS.CJS) {
     return { ok: false, reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID };
   }
   const rootParsed = parseSafePosixSubpath(bundleSpec.rootDir);

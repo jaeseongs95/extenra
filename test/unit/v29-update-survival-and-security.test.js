@@ -123,7 +123,7 @@ test('TC-V29-01: UpdateSurvival eligibility preserves intentional rollback, trip
   assert.equal(forcedRollbackRes.eligible, false);
   assert.equal(forcedRollbackRes.reason, 'INTENTIONAL_ROLLBACK_PRESERVED');
 
-  // 2. macOS (`darwin`) MUST default to detect-only (no automatic re-patch)
+  // 2. macOS detect-only policy MUST default to detect-only (no automatic re-patch)
   const macRes = evaluateReconcileEligibility({
     diag: {
       asarExists: true,
@@ -134,7 +134,7 @@ test('TC-V29-01: UpdateSurvival eligibility preserves intentional rollback, trip
       appVersion: '2.35.2',
     },
     state: normalizeReconcileState(null),
-    platform: 'darwin',
+    detectOnly: true,
   });
   assert.equal(macRes.eligible, false);
   assert.equal(macRes.reason, 'MACOS_DETECT_ONLY');

@@ -52,7 +52,7 @@ function clampMaxBytes(raw) {
 }
 
 function lstatOrNull(fsImpl, targetPath) {
-  return lstatSafeNoFollow(targetPath, fsImpl);
+  return lstatSafeNoFollow(targetPath, fsImpl, { bigint: true });
 }
 
 function isInsideDir(baseReal, targetReal) {

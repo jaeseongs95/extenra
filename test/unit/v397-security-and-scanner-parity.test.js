@@ -187,18 +187,23 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     assert.equal(eligRec.ok, true);
     assert.equal(eligRec.leaseCount, 0, 'trusted addon whose ancestor lstat fails EACCES must fail closed');
 
-    // (4) reconcileActiveAddons: allocationsFilePath lstatSync throws EACCES on empty clear path
+    // (4) reconcileActiveAddons: allocationsFilePath async lstat throws EACCES on empty clear path
     fs.writeFileSync(allocPath, '{"allocations":{}}\n', 'utf8');
-    fs.lstatSync = (p, ...rest) => {
+    const origLstatAsync = fs.promises.lstat;
+    fs.promises.lstat = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === allocPath.toLowerCase()) {
         const err = new Error('EACCES alloc stat');
         err.code = 'EACCES';
         throw err;
       }
-      return origLstat.call(fs, p, ...rest);
+      return origLstatAsync.call(fs.promises, p, ...rest);
     };
-    const recRes = await allocator.reconcileActiveAddons([]);
-    fs.lstatSync = origLstat;
+    let recRes;
+    try {
+      recRes = await allocator.reconcileActiveAddons([]);
+    } finally {
+      fs.promises.lstat = origLstatAsync;
+    }
     assert.equal(recRes.ok, false);
     assert.equal(recRes.reason, 'ERR_PORT_ALLOC_STAT_FAILED');
 

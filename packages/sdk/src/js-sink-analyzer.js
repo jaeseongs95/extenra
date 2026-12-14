@@ -266,6 +266,8 @@ const OBJECT_SPECIAL_METHODS = new Set([
   'entries',
   '__defineGetter__',
   '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
 ]);
 const ARRAY_SPECIAL_METHODS = new Set(['from', 'of']);
 const DOM_CALL_METHODS = new Set([
@@ -1898,7 +1900,7 @@ function isDocumentNode(node, state) {
 }
 
 const PROTO_FLAG_TAG_RULES = [
-  [OBJ_FLAG.OBJECT_PROTO, new Set(['__defineGetter__', '__defineSetter__']), TAG_PREFIX.OBJECT],
+  [OBJ_FLAG.OBJECT_PROTO, new Set(['__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']), TAG_PREFIX.OBJECT],
   [OBJ_FLAG.MAP_PROTO, new Set(['set', 'get']), TAG_PREFIX.MAP_PROTO],
   [OBJ_FLAG.SET_PROTO, new Set(['add']), TAG_PREFIX.SET_PROTO],
 ];
@@ -2498,11 +2500,24 @@ function resolveReplaceCallbackStrings(replRec, matchStr, state) {
   if (!replRec || !state) return [];
   const out = [];
   const argRecs = [makeStringRec(matchStr)];
+  const evalFn = (fnNode, callArgs) => {
+    if (Array.isArray(fnNode.params) && fnNode.params.length > 1) {
+      markFoldOverflow(state);
+      return;
+    }
+    const retRec = evalUserFnCallReturnRec(fnNode, callArgs, state, 1);
+    if (retRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) || retRec.flags.has(OBJ_FLAG.NON_EXACT_STRING)) {
+      markFoldOverflow(state);
+    }
+    const strs = recToCoercibleStrings(retRec);
+    if (strs.length === 0) markFoldOverflow(state);
+    out.push(...strs);
+  };
   for (const fnNode of replRec.fnNodes) {
-    out.push(...recToCoercibleStrings(evalUserFnCallReturnRec(fnNode, argRecs, state, 1)));
+    evalFn(fnNode, argRecs);
   }
   for (const bf of replRec.boundFnNodes) {
-    out.push(...recToCoercibleStrings(evalUserFnCallReturnRec(bf.fnNode, bf.args.concat(argRecs), state, 1)));
+    evalFn(bf.fnNode, bf.args.concat(argRecs));
   }
   return dedupeStrings(out);
 }
@@ -2513,27 +2528,40 @@ function resolveEffectiveRepls(staticRepls, hasCallback, replRec, matchStr, stat
 }
 
 function applyReplaceRegexPatterns(prop, baseVals, regexVals, staticRepls, hasCallback, replRec, state, out) {
+  if (regexVals.length > 0 && hasCallback) {
+    markFoldOverflow(state);
+    return;
+  }
   for (const rx of regexVals) {
-    if (!isLinearTimeSafeRegex(rx.pattern, rx.flags)) continue;
+    if (!isLinearTimeSafeRegex(rx.pattern, rx.flags)) {
+      continue;
+    }
     try {
       const re = new RegExp(rx.pattern, rx.flags);
-      const repls = resolveEffectiveRepls(staticRepls, hasCallback, replRec, rx.pattern, state);
-      if (repls.length > 0 && (prop !== 'replaceAll' || re.global)) applyReplaceAcrossBases(prop, baseVals, re, repls, out);
+      if (staticRepls.length > 0 && (prop !== 'replaceAll' || re.global)) {
+        applyReplaceAcrossBases(prop, baseVals, re, staticRepls, out);
+      }
     } catch (_err) {
-      // ignore invalid regex
+      markFoldOverflow(state);
     }
   }
 }
 
 function evalStringReplaceLikeFromRecs(prop, baseVals, argRecs, state = null) {
   if (argRecs.length < 2) return [];
+  const patRec = argRecs[0];
   const replRec = argRecs[1];
   const hasCallback = Boolean(replRec && (replRec.fnNodes.length > 0 || replRec.boundFnNodes.length > 0));
   const staticRepls = recToCoercibleStrings(replRec);
   if (staticRepls.length === 0 && !hasCallback) return [];
+  const patStrings = recToCoercibleStrings(patRec);
+  if (hasCallback && patRec.regexVals.length === 0 && patStrings.length === 0) {
+    markFoldOverflow(state);
+    return [];
+  }
   const out = [];
-  applyReplaceRegexPatterns(prop, baseVals, argRecs[0].regexVals, staticRepls, hasCallback, replRec, state, out);
-  for (const pat of recToCoercibleStrings(argRecs[0])) {
+  applyReplaceRegexPatterns(prop, baseVals, patRec.regexVals, staticRepls, hasCallback, replRec, state, out);
+  for (const pat of patStrings) {
     const repls = resolveEffectiveRepls(staticRepls, hasCallback, replRec, pat, state);
     if (repls.length > 0) applyReplaceAcrossBases(prop, baseVals, pat, repls, out);
   }
@@ -7940,8 +7968,11 @@ function checkUrlAttrValue(methodName, lower, valRec, violations) {
   if (valRec.flags.has(OBJ_FLAG.NON_EXACT_STRING)) {
     violations.push(`Forbidden dynamic dangerous URI attribute sink: ${methodName}(${lower})`);
   }
+  const allowBareProtocol = lower === 'protocol';
   for (const attrVal of recToUriStrings(valRec)) {
-    if (isDangerousUriString(attrVal)) violations.push(`Forbidden dangerous URI attribute sink: ${methodName}(${lower})`);
+    if (isDangerousUriString(attrVal, { allowBareProtocol })) {
+      violations.push(`Forbidden dangerous URI attribute sink: ${methodName}(${lower})`);
+    }
   }
 }
 
@@ -8023,7 +8054,7 @@ function checkGetOwnPropertyDescriptorsArg(argRec, rawArg, violations, state) {
 function checkDangerousUriPropValue(sinkLabel, propName, valRec, violations) {
   if (!valRec || typeof propName !== 'string') return;
   const lower = propName.trim().toLowerCase();
-  if (URL_ATTR_NAMES.has(lower)) {
+  if (URL_ATTR_NAMES.has(lower) || URL_PROP_NAMES.has(lower)) {
     checkUrlAttrValue(sinkLabel, lower, valRec, violations);
   }
 }
@@ -8104,6 +8135,13 @@ function collectDescriptorTargetFlags(argRec, rawTarget, state) {
   return out;
 }
 
+function isDangerousAccessorProp(name) {
+  if (isDangerousDescriptorProp(name)) return true;
+  if (typeof name !== 'string') return false;
+  const lower = name.trim().toLowerCase();
+  return URL_ATTR_NAMES.has(lower) || URL_PROP_NAMES.has(lower);
+}
+
 function checkSingleDescriptorCallArgs(methodName, argRecs, rawArgs, violations, state) {
   const keyRec = argRecs[1];
   if (keyRec && keyRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
@@ -8111,13 +8149,17 @@ function checkSingleDescriptorCallArgs(methodName, argRecs, rawArgs, violations,
   }
   const propNames = recToCoercibleStrings(keyRec);
   const isUnresolved = propNames.length === 0 || Boolean(keyRec && keyRec.flags.has(OBJ_FLAG.NON_EXACT_STRING));
-  if (isUnresolved) {
-    const targetFlags = collectDescriptorTargetFlags(argRecs[0], rawArgs && rawArgs[0], state);
-    if (isPrivilegedComputedReceiverFlags(targetFlags)) {
-      violations.push(`Forbidden unresolved dynamic descriptor sink: ${methodName}`);
-    }
+  const targetFlags = collectDescriptorTargetFlags(argRecs[0], rawArgs && rawArgs[0], state);
+  const isPrivTarget = isPrivilegedComputedReceiverFlags(targetFlags);
+  if (isUnresolved && isPrivTarget) {
+    violations.push(`Forbidden unresolved dynamic descriptor sink: ${methodName}`);
   }
   checkSinglePropDescriptorSink(methodName, propNames, violations);
+  if (methodName === 'getOwnPropertyDescriptor' && isPrivTarget) {
+    for (const k of propNames) {
+      if (isDangerousAccessorProp(k)) violations.push(`Forbidden descriptor sink: ${methodName}(${k})`);
+    }
+  }
   if (methodName === 'defineProperty' && argRecs[2]) {
     for (const k of propNames) checkDescriptorUriValue(methodName, k, argRecs[2], violations, state);
   }
@@ -8140,6 +8182,11 @@ function checkLegacyAccessorArgs(methodName, argRecs, rawCallee, violations, sta
     }
   }
   checkSinglePropDescriptorSink(methodName, propNames, violations);
+  if (methodName === '__lookupSetter__' || methodName === '__lookupGetter__') {
+    for (const k of propNames) {
+      if (isDangerousAccessorProp(k)) violations.push(`Forbidden descriptor sink: ${methodName}(${k})`);
+    }
+  }
   if (methodName === '__defineGetter__' && argRecs[1]) {
     const synthDesc = createEmptyRec();
     setPropOnTargetRec(synthDesc, 'get', argRecs[1]);
@@ -8156,7 +8203,10 @@ function checkObjectDescriptorOrAssignArgs(methodName, argRecs, rawArgs, violati
     checkGetOwnPropertyDescriptorsArg(argRecs[0], rawArgs && rawArgs[0], violations, state);
   } else if (methodName === 'assign' && argRecs.length >= 2) {
     checkObjectAssignSources(argRecs, rawArgs, violations, state);
-  } else if ((methodName === '__defineGetter__' || methodName === '__defineSetter__') && argRecs.length >= 2) {
+  } else if (
+    ((methodName === '__defineGetter__' || methodName === '__defineSetter__') && argRecs.length >= 2) ||
+    ((methodName === '__lookupGetter__' || methodName === '__lookupSetter__') && argRecs.length >= 1)
+  ) {
     checkLegacyAccessorArgs(methodName, argRecs, rawCallee, violations, state);
   }
 }
@@ -9572,7 +9622,7 @@ const MAX_BUNDLE_FP_ROUNDS = 6;
 const MAX_BUNDLE_AST_NODES = 250000;
 const MAX_JSON_MODULE_DEPTH = 64;
 const DEFAULT_DESKTOP_WRAPPER_PARAMS = Object.freeze(['module', 'exports', 'require']);
-const BUNDLE_SHEBANG_PREFIX_RE = /^#![^\r\n]*(?:\r\n|\n|\r)?/;
+const BUNDLE_SHEBANG_PREFIX_RE = /^#![^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029])?/;
 const BUNDLE_FORBIDDEN_RAW_SOURCE_RE = /[\u2028\u2029]|<\/script|<!--|-->/i;
 const BUNDLE_DANGEROUS_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -10049,10 +10099,10 @@ function preprocessBundleModuleSource(bufOrStr, modKey) {
     throw new Error(`ERR_BUNDLE_SYNTAX_INVALID:${modKey}:non-string-source`);
   }
   if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
-  if (raw.startsWith('#!')) raw = raw.replace(BUNDLE_SHEBANG_PREFIX_RE, '');
   if (BUNDLE_FORBIDDEN_RAW_SOURCE_RE.test(raw)) {
     throw new Error(`ERR_BUNDLE_SYNTAX_INVALID:${modKey}:forbidden-raw-sequence`);
   }
+  if (raw.startsWith('#!')) raw = raw.replace(BUNDLE_SHEBANG_PREFIX_RE, '');
   return raw;
 }
 
@@ -10061,7 +10111,9 @@ function parseAndVerifyWrappedModuleAst(cleaned, wrapperParams, modKey, acornIns
     try {
       vmInst.compileFunction(`'use strict';\n${cleaned}\n`, wrapperParams, { filename: modKey });
     } catch (vmErr) {
-      throw new Error(`ERR_BUNDLE_SYNTAX_INVALID:${modKey}:${vmErr && vmErr.message ? vmErr.message : String(vmErr)}`);
+      throw new Error(`ERR_BUNDLE_SYNTAX_INVALID:${modKey}:${vmErr && vmErr.message ? vmErr.message : String(vmErr)}`, {
+        cause: vmErr,
+      });
     }
   }
   const wrapped = `(function(${wrapperParams.join(', ')}) {\n'use strict';\n${cleaned}\n})`;
@@ -10069,7 +10121,9 @@ function parseAndVerifyWrappedModuleAst(cleaned, wrapperParams, modKey, acornIns
   try {
     ast = acornInst.parse(wrapped, { ecmaVersion: 'latest', sourceType: 'script' });
   } catch (parseErr) {
-    throw new Error(`ERR_BUNDLE_SYNTAX_INVALID:${modKey}:${parseErr && parseErr.message ? parseErr.message : String(parseErr)}`);
+    throw new Error(`ERR_BUNDLE_SYNTAX_INVALID:${modKey}:${parseErr && parseErr.message ? parseErr.message : String(parseErr)}`, {
+      cause: parseErr,
+    });
   }
   const stmt = ast && Array.isArray(ast.body) && ast.body.length === 1 ? ast.body[0] : null;
   const fnExpr = stmt && stmt.type === 'ExpressionStatement' ? stmt.expression : null;

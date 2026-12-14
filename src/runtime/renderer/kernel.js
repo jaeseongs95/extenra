@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Isolated World 998 Renderer Kernel (v5.0.0 — AddonManifest.v3 only).
+ * Isolated World 998 Renderer Kernel (v6.0.0 — AddonManifest.v4 only).
  *
  * - Claims `window.__addonHostBootstrap.claim(cfg.claimNonce)` ONCE per document generation.
  * - Composes modular `ignore-guard`, `style-manager`, `slot-manager`, `surface-geometry`,
@@ -34,9 +34,12 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
-const { captureSafeTimers,
+const {
+  captureSafeTimers,
   _NumberNaN,
   _Boolean,
+  _ArraySlice,
+  _StringSplit,
 } = require('./primordials');
 const {
   hardenReturnedPromise,
@@ -60,7 +63,6 @@ const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProper
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
-const _ArraySlice = Function.prototype.call.bind(Array.prototype.slice);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -87,7 +89,6 @@ const _Uint8Array = Uint8Array;
 const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
 const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
 const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
@@ -678,6 +679,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       themeAndI18n,
       extraNoTranslateAttributes,
       onPortalClaimChange,
+      onError: reportPluginError,
     });
     eventBus = createEventBus({ reportPluginError });
     storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: reportPluginError });
@@ -1510,6 +1512,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostVersion,
       uiAnchors,
       hostBridge,
+      onPluginError: (detail) => reportPluginError(pluginId, detail),
       extraNoTranslateAttributes,
       styleManager,
       slotManager,

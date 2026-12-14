@@ -52,6 +52,15 @@ const RENDERER_ENTRY_MODES = freezeEnum({
   BUNDLE: 'bundle',
 });
 
+const RENDERER_BUNDLE_FORMATS = freezeEnum({
+  CJS: 'cjs',
+});
+
+const ADDON_DISABLE_REASONS = freezeEnum({
+  DISABLED_IN_CONFIG: 'DISABLED_IN_CONFIG',
+  SKIPPED_DISABLED: 'SKIPPED_DISABLED',
+});
+
 const HOST_SURFACES = freezeEnum({
   DESKTOP: 'desktop',
   REMOTE_WEB: 'remote-web',
@@ -429,6 +438,8 @@ module.exports = _ObjectFreeze({
   TRUST_LEVELS,
   CAPABILITIES,
   RENDERER_ENTRY_MODES,
+  RENDERER_BUNDLE_FORMATS,
+  ADDON_DISABLE_REASONS,
   HOST_SURFACES,
   ACCESS_MODES,
   SLOT_KINDS,
@@ -478,7 +489,7 @@ module.exports = _ObjectFreeze({
 'use strict';
 
 /**
- * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest.v3.
+ * Minimal, zero-dependency JSON Schema Draft-07 subset validator for AddonManifest.v4.
  *
  * Pure JavaScript with ZERO Node.js built-ins, ZERO external packages, and ZERO vendor literals.
  * Supports all validation keywords used by `schemas/addon-manifest.v4.schema.json`:
@@ -977,6 +988,7 @@ module.exports = {
 const {
   TRUST_LEVELS,
   RENDERER_ENTRY_MODES,
+  RENDERER_BUNDLE_FORMATS,
   SLOT_KINDS,
   SLOT_SCOPES,
   ACCESS_MODES,
@@ -1076,7 +1088,7 @@ function normalizeRendererBundleSpec(rawBundle) {
   return {
     rootDir,
     entryFile,
-    format: 'cjs',
+    format: RENDERER_BUNDLE_FORMATS.CJS,
     excludeDirs,
   };
 }
@@ -1486,8 +1498,8 @@ function evaluateTrustDecision(
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-    } else if (hasRendererBundle) {
-      // Legacy v5.0.x `rendererSha256`-only records fail closed and require explicit v6.0.0 re-approval.
+    } else {
+      // Fail-closed for any non-NONE renderer mode (including unnormalized manifests).
       if (Object.hasOwn(record, 'rendererSha256') && record.rendererSha256 !== undefined) {
         return {
           ok: false,
@@ -1495,7 +1507,7 @@ function evaluateTrustDecision(
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
+      if (!hasRendererBundle || !record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN',
@@ -3423,6 +3435,7 @@ const { validateSecretsPermissions } = require('./secrets-policy');
 const {
   TRUST_LEVELS,
   CAPABILITIES,
+  RENDERER_BUNDLE_FORMATS,
   HOST_SURFACES,
   SLOT_KINDS,
   SLOT_SCOPES,
@@ -3757,7 +3770,7 @@ function validateRendererBundleStaticSpec(bundleSpec, mainHookScript) {
   if (!bundleSpec || typeof bundleSpec !== 'object' || Array.isArray(bundleSpec)) {
     return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
-  if (bundleSpec.format !== 'cjs') {
+  if (bundleSpec.format !== RENDERER_BUNDLE_FORMATS.CJS) {
     return { ok: false, reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID };
   }
   const rootParsed = parseSafePosixSubpath(bundleSpec.rootDir);

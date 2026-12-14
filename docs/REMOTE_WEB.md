@@ -113,16 +113,21 @@ Optional flags:
       permissions: { ui: { settingsPages: true } },
     },
     entryKey: 'index.js',
-    registerModules(defineJs) {
-      defineJs('index.js', function (module) {
-        module.exports = function activate(ctx) {
-          ctx.ui.registerSettingsPage({
-            id: 'settings',
-            title: 'My Addon Settings',
-            schema: { type: 'stack', children: [{ type: 'text', text: 'Configured via AddonContextV3.' }] },
-          });
-        };
-      });
+    registerModules: function (defineJs, defineJson) {
+      'use strict';
+      defineJs(
+        'index.js',
+        function (module, exports, require, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_addStyle, GM_info, GM_openInTab, GM_registerMenuCommand, GM_notification, GM_download, GM_cookie, unsafeWindow, __addonHostRemoteRuntime) {
+          'use strict';
+          module.exports = function activate(ctx) {
+            ctx.ui.registerSettingsPage({
+              id: 'settings',
+              title: 'My Addon Settings',
+              schema: { type: 'stack', children: [{ type: 'text', text: 'Configured via AddonContextV3.' }] },
+            });
+          };
+        }
+      );
     },
   });
   rt.bootRemoteWebHost();

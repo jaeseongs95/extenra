@@ -20,6 +20,15 @@ const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
 const PRELOAD_BRIDGE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'preload', 'preload-bridge.cjs');
 
+async function waitUntil(pred, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return Boolean(pred());
+}
+
 function createFakeDomEnv({ url = 'http://127.0.0.1:4173/home', anchors = {} } = {}) {
   function makeNode(tag) {
     const attrs = Object.create(null);
@@ -559,7 +568,7 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     // Concurrent dom-ready + did-finish-load serialize cleanly and inject once in loadOrder
     wc.emit('dom-ready');
     wc.emit('did-finish-load');
-    await new Promise((r) => setTimeout(r, 60));
+    await waitUntil(() => Array.isArray(env.win.__ORDER__) && env.win.__ORDER__.length >= 2 && env.win.__BOOM_RUN_COUNT__ === 1);
 
     assert.equal(env.win.__EVIL_RAN__, undefined);
     assert.deepEqual(Array.from(env.win.__ORDER__), ['first', 'second']);
@@ -590,7 +599,7 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'plugin-second': { enabled: false } } }), 'utf8');
     await controller.reconcileMainHooks();
     wc.emit('did-finish-load');
-    await new Promise((r) => setTimeout(r, 40));
+    await waitUntil(() => env.win.__SECOND_DISPOSED__ === true);
 
     assert.equal(env.win.__BOOM_RUN_COUNT__, 1);
     assert.equal(globalThis.__TC008_HOOK_STATE__.disposed, 1);
@@ -684,7 +693,8 @@ test('TC-015 (TOCTOU Navigation Guard): mid-loop redirect to disallowed origin a
     });
     controller.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 60));
+    await waitUntil(() => env.win.__P1_RAN__ === true);
+    await new Promise((r) => setTimeout(r, 40));
 
     assert.equal(env.win.__P1_RAN__, true);
     assert.equal(env.win.__P2_RAN__, undefined, 'p-two MUST NOT execute after navigation to disallowed origin');
@@ -744,7 +754,7 @@ test('TC-017 (Custom Protocol & Document Generation Rotation): custom scheme pas
     const wcOk = createMockWebContents({ id: 10, url: 'app://internal.local/main', session: deps.defaultSession, ctx: envOk.ctx });
     controller.attachWebContents(wcOk);
     wcOk.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 40));
+    await waitUntil(() => envOk.win.__CUSTOM_RUNS__ === 1);
     assert.equal(envOk.win.__CUSTOM_RUNS__, 1);
 
     // 2) Disallowed custom host & about:blank fail closed
@@ -764,7 +774,7 @@ test('TC-017 (Custom Protocol & Document Generation Rotation): custom scheme pas
     wcNext.setURL('app://internal.local/next');
     wcNext.emit('did-navigate', {}, 'app://internal.local/next');
     wcNext.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 40));
+    await waitUntil(() => envNext.win.__CUSTOM_RUNS__ === 1);
     assert.equal(envNext.win.__CUSTOM_RUNS__, 1);
 
     await controller.dispose();
@@ -973,7 +983,7 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     const wc = createMockWebContents({ id: 21, session: deps.defaultSession, ctx: env.ctx });
     controller.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 60));
+    await waitUntil(() => env.win.__ROOT_IS_SHADOW_CHILD__ === true && env.win.__GLOBAL_SCOPE__ === 'global');
 
     assert.equal(env.win.__ROOT_IS_SHADOW_CHILD__, true, 'Option B2: rootEl.getRootNode() must be ShadowRoot');
     assert.equal(env.win.__ROOT_TAG__, 'DIV', 'Option B2: returned mountSlot value is inner HTMLElement');
@@ -1157,7 +1167,10 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     const wc = createMockWebContents({ id: 22, session: deps.defaultSession, ctx: env.ctx });
     controller.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 220));
+    await waitUntil(() => {
+      const st = controller.getAddonLifecycleStates();
+      return st['healthy-peer'] === 'ACTIVE' && st['async-fail-renderer'] === 'FAILED';
+    });
 
     const states = controller.getAddonLifecycleStates();
     assert.equal(globalThis.__TC022_HOOK_RUNS__, 1, 'startup whenReady must not double-reconcile after explicit reconcileMainHooks');
@@ -1182,7 +1195,7 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     // Disable healthy-peer -> managed listener auto-detached & state DISPOSED
     fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'healthy-peer': { enabled: false } } }), 'utf8');
     wc.emit('did-finish-load');
-    await new Promise((r) => setTimeout(r, 40));
+    await waitUntil(() => controller.getAddonLifecycleStates()['healthy-peer'] === 'DISPOSED');
     assert.equal(targetListeners.size, 0);
     assert.equal(controller.getAddonLifecycleStates()['healthy-peer'], 'DISPOSED');
 
@@ -1550,7 +1563,7 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     const wc = createMockWebContents({ id: 25, session: deps.defaultSession, ctx: env.ctx });
     controller.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 60));
+    await waitUntil(() => env.win.__ACTION_RESULT__ === 'RAN_OK' && env.win.__KO_HANDLE__);
 
     // Anchor miss returns null cleanly (never falls back to modal)
     assert.equal(env.win.__MISSING_ANCHOR__, null);

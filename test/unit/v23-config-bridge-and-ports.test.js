@@ -778,7 +778,9 @@ test('v2.3.0 Main IPC CONFIG_READ / CONFIG_WRITE enforces claimed origin and tru
     };
     events['did-navigate']({}, 'https://127.0.0.1:4567/app');
     events['did-finish-load']();
-    await new Promise((r) => setTimeout(r, 60));
+    for (let i = 0; i < 1000 && controller.getAddonLifecycleStates()['mcp-manager'] !== 'ACTIVE'; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     assert.ok(capturedNonce && capturedNonce.length >= 16);
 
     const claimEv = { sender: mockWc, senderFrame: mockWc.mainFrame, returnValue: null };

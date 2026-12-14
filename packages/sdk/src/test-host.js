@@ -472,7 +472,7 @@ function createMockDocumentAndWindow({
 }
 
 /**
- * Creates a real-kernel Desktop/Remote Web parity test host for verifying `AddonManifest.v3` plugins without Electron.
+ * Creates a real-kernel Desktop/Remote Web parity test host for verifying `AddonManifest.v4` plugins without Electron.
  *
  * @param {import('../index').TestHostOptions} [options]
  * @returns {import('../index').TestHostHandle}
@@ -1170,14 +1170,15 @@ function createTestHost({
       .map((name) => path.join(absDir, name))
       .filter((p) => {
         try {
-          const st = fs.lstatSync(p);
+          const st = fs.lstatSync(p, { bigint: true });
           return !st.isSymbolicLink() && st.isFile();
-        } catch (_e) {
-          return false;
+        } catch (err) {
+          if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
+          throw err;
         }
       });
     if (found.length > 1) throw new Error('ERR_AMBIGUOUS_MANIFEST');
-    if (found.length === 0) throw new Error('ERR_MANIFEST_NOT_FOUND');
+    if (found.length === 0) throw new Error('ERR_MANIFEST_FILE_NOT_FOUND');
     return JSON.parse(fs.readFileSync(found[0], 'utf8'));
   }
 
