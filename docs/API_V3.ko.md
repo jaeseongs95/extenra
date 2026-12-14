@@ -1,8 +1,36 @@
-# AddonManifest.v3 & `AddonContextV3` API 레퍼런스
+# AddonManifest.v4 & `AddonContextV3` API 레퍼런스
 
 [English](API_V3.md) | **한국어** · [문서 목차](guide.ko.md)
 
-Extenra는 단일 `schemaVersion: 3` 계약 위에서 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추상화**(`AddonManifest.v3` + `AddonContextV3`)를 제공합니다.
+Extenra는 단일 `schemaVersion: 4` 모듈형 번들 계약 위에서 엄격한 권한 게이팅을 갖춘 **API-First 3-Tier 점진적 추상화**(`AddonManifest.v4` + `AddonContextV3`)를 제공합니다.
+
+## 0. `AddonManifest.v4` 모듈형 번들 계약
+
+`v6.0.0`부터 모든 렌더러 애드온은 `entry.rendererBundle`로 다중 파일 CommonJS/JSON 번들 디렉터리를 선언합니다:
+
+```json
+{
+  "schemaVersion": 4,
+  "apiVersion": 3,
+  "pluginId": "example-addon",
+  "displayName": "Example Addon",
+  "version": "1.0.0",
+  "capabilities": ["renderer"],
+  "entry": {
+    "rendererBundle": {
+      "rootDir": "src",
+      "entryFile": "index.js",
+      "format": "cjs"
+    }
+  },
+  "integrity": {
+    "rendererBundleSha256": "<64-hex-merkle-digest>"
+  }
+}
+```
+
+- 상대 경로 `require('./helper')` 및 `require('./data.json')` 호출은 `rootDir` 내부로만 격리 해석되며 JSON 모듈은 깊은 동결(deep-freeze) 상태로 제공됩니다.
+- 구버전 `schemaVersion: 3`, `entry.rendererScript`, `integrity.rendererSha256`은 `v6.0.0`에서 실패 닫힘(fail-closed)으로 거부됩니다. 자세한 결정 배경은 [ADR-0002](architecture/decisions/0002-multi-file-modular-renderer-addons.ko.md)를 참고하세요.
 
 ## 1. 3-Tier 호스트 UI 구조
 
@@ -33,7 +61,7 @@ Extenra는 단일 `schemaVersion: 3` 계약 위에서 엄격한 권한 게이팅
 | `security` | 상시 제공 Fail-Closed 오류 정규화기(`sanitizeError(err, opts?)` — 동결된 `SanitizedError`: `{ code, reason, category, httpStatus, retryable, safeSummary }`, `reason === code` 반환) 및 선형 시간 텍스트 마스킹 도우미(`redactText(text)`) |
 | `updates` | 자기 자신 전용 업데이트 상태·검증 API(`getStatus()`, `check()`, `requestUpdate()`, `onStatusChange(cb)`); Desktop에서는 신뢰 소스 검증·스테이징을 수행하며 Remote Web에서는 `supported: false` (`ERR_UPDATE_DESKTOP_ONLY`) 반환 |
 
-### `AddonManifest.v3` 선택적 업데이트 메타데이터
+### `AddonManifest.v4` 선택적 업데이트 메타데이터
 플러그인은 사용자가 별도로 소스를 연결하기 전에도 호스트가 신뢰 소스를 조회할 수 있도록 최상위 `update` 필드(`{ github: "owner/repo", assetName?: "bundle.tar.gz", checksumAsset?: "SHA256SUMS.txt", channel?: "stable" | "prerelease" }`)를 선택적으로 선언할 수 있습니다(`trusted-sources.json` 정책 적용).
 
 ### 권한 게이팅 네임스페이스
@@ -83,6 +111,6 @@ Extenra는 단일 `schemaVersion: 3` 계약 위에서 엄격한 권한 게이팅
 
 - 전체 TypeScript 타입 정의(`packages/sdk/index.d.ts`, `browser.d.ts`, `test-host.d.ts`) 및 이중 진입점(`@extenra/sdk`, `@extenra/sdk/browser`, `@extenra/sdk/test-host`, `@extenra/sdk/cli`)
 - `defineAddon()` 및 `h()` 선언형 UI 트리 빌더
-- 단독 설치 환경에서 동작하는 무의존성 `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` 패리티 테스트 하네스
-- `--manifest <path>` 옵션과 `addon-manifest.v3.json` / `addon-manifest.json` 자동 탐지를 지원하는 `extenra-addon` / `ag-addon` CLI(`init`, `check`, `dev`, `build`, `pack`) — 상세 명세는 [CLI 및 설정 레퍼런스](cli-reference.ko.md) 참고
+- 단독 설치 환경에서 동작하는 무의존성 `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` 패리티 테스트 하네스(`mountPlugin()` 및 `mountPluginDir(pluginDir)` 지원)
+- `--manifest <path>` 옵션, 선택적 `--from-esm <dir>` 트랜스파일러 및 `addon-manifest.v4.json` / `addon-manifest.json` 자동 탐지를 지원하는 `extenra-addon` / `ag-addon` CLI(`init`, `check`, `dev`, `build`, `pack`) — 상세 명세는 [CLI 및 설정 레퍼런스](cli-reference.ko.md) 참고
 - 재사용 가능한 GitHub Actions 워크플로 템플릿(`packages/sdk/templates/addon-release.yml`)

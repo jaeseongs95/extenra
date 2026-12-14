@@ -6,7 +6,7 @@ Extenra uses a hexagonal (Ports & Adapters) architecture to keep vendor-neutral 
 
 ## Context
 
-Desktop applications often overwrite bundled resources during automatic updates, while users increasingly work across both desktop apps and mobile/remote browsers. Extenra solves this by introducing a single vendor-neutral addon runtime (`AddonManifest.v3`) that runs inside a content-addressed staged runtime on Desktop and as isolated userscripts or MV3 extensions on Remote Web.
+Desktop applications often overwrite bundled resources during automatic updates, while users increasingly work across both desktop apps and mobile/remote browsers. Extenra solves this by introducing a single vendor-neutral modular addon runtime (`AddonManifest.v4`) that runs inside a content-addressed staged runtime on Desktop and as isolated userscripts or MV3 extensions on Remote Web.
 
 ## Component Overview
 
@@ -29,7 +29,7 @@ flowchart LR
 
 ### 1. Core Policy (`src/core/`)
 - **Vendor- and runtime-neutral**: Zero Electron, ASAR, Antigravity, or direct Node.js `fs`/`path` imports (`FileSystemPort` dependency injection).
-- **Manifest Validation & Normalization**: Pure zero-dependency JSON Schema Draft-07 validator (`json-schema-validator.js`) validating `AddonManifest.v3` schemas, SemVer 2.0.0 compatibility, explicit `trustLevel` (`trusted` \| `restricted`), and realpath confinement.
+- **Manifest Validation & Normalization**: Pure zero-dependency JSON Schema Draft-07 validator (`json-schema-validator.js`) validating `AddonManifest.v4` modular bundle schemas, SemVer 2.0.0 compatibility, explicit `trustLevel` (`trusted` \| `restricted`), and realpath confinement.
 - **Policies & Coordination**: Default-deny SHA-256 trust evaluator (`trust-policy-port.js`), exclusive slot/namespace collision detector (`slot-registry.js`), network egress rules (`net-policy.js`), Tier-2 UI schema validation (`ui-schema-validator.js`), service ACL sanitization (`service-bus-policy.js`), and deterministic `loadOrder` lifecycle planning (`lifecycle-coordinator.js`).
 
 ### 2. Host-Agnostic CLI (`src/cli/`)
@@ -61,5 +61,6 @@ flowchart LR
 ## Related Documentation
 
 - [Security Model & Trust Boundaries](security-model.md)
-- [AddonManifest.v3 & `AddonContextV3` API Reference](API_V3.md)
+- [AddonManifest.v4 & `AddonContextV3` API Reference](API_V3.md)
+- [ADR-0002: Multi-File Modular Renderer Addons](architecture/decisions/0002-multi-file-modular-renderer-addons.md)
 - [Remote Web Delivery Guide](REMOTE_WEB.md)
