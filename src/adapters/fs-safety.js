@@ -224,9 +224,9 @@ function isAllowedSystemAliasTarget(dirPath, linkTarget) {
 function isAllowedSystemAliasSymlinkSync(dirPath, st, fsImpl) {
   if (!st || typeof st.isSymbolicLink !== 'function' || !st.isSymbolicLink()) return false;
   if (!SYSTEM_ALIAS_SYMLINK_DIRS.has(dirPath)) return false;
-  if (!fsImpl || typeof fsImpl.readlinkSync !== 'function') return false;
+  const readlinkFn = fsImpl && typeof fsImpl.readlinkSync === 'function' ? fsImpl.readlinkSync.bind(fsImpl) : fs.readlinkSync;
   try {
-    return isAllowedSystemAliasTarget(dirPath, fsImpl.readlinkSync(dirPath));
+    return isAllowedSystemAliasTarget(dirPath, readlinkFn(dirPath));
   } catch (_err) {
     return false;
   }
@@ -235,9 +235,10 @@ function isAllowedSystemAliasSymlinkSync(dirPath, st, fsImpl) {
 async function isAllowedSystemAliasSymlinkAsync(dirPath, st, fsPromises) {
   if (!st || typeof st.isSymbolicLink !== 'function' || !st.isSymbolicLink()) return false;
   if (!SYSTEM_ALIAS_SYMLINK_DIRS.has(dirPath)) return false;
-  if (!fsPromises || typeof fsPromises.readlink !== 'function') return false;
+  const readlinkFn =
+    fsPromises && typeof fsPromises.readlink === 'function' ? fsPromises.readlink.bind(fsPromises) : fs.promises.readlink;
   try {
-    return isAllowedSystemAliasTarget(dirPath, await fsPromises.readlink(dirPath));
+    return isAllowedSystemAliasTarget(dirPath, await readlinkFn(dirPath));
   } catch (_err) {
     return false;
   }

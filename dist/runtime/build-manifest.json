@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "bb9972fb",
-  "buildSha256": "bb9972fb2d2f998a471dc5fb73a62fd161c1d5a7b93c98dd957a83a40d3f61f7",
+  "buildSha8": "1707f303",
+  "buildSha256": "1707f303711c7a9036b9a4baeec93abfc2a5d33e804ed9e47e92202a4cd568d0",
   "fileCount": 55,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -10,7 +10,7 @@
     "schemas/addon-manifest.v3.schema.json": "336d4bce7474a7d3812598a84282a73a2575d86b093db7f6c8e526506a878d3f",
     "src/adapters/config-reader.js": "52833daf7bea330d91a3fe9184855b07660075e7ebc1a7a966a524b19babdda3",
     "src/adapters/electron/config-reader.js": "9bd68daa1e7dc6ae45aca548670f4cb077a5a4a96e08aa0a4f570998b950817a",
-    "src/adapters/fs-safety.js": "bf73ea6b561f9aac17311b280b29e80dfad92b21c6f3f2a99caa9bfd83a16d9d",
+    "src/adapters/fs-safety.js": "bb1a82ff0091ac523ed11414c7122b08c57d7c53b90594048d61412c55a06944",
     "src/adapters/manifest-loader.js": "c37769004beafe5771f011702c643c1fdc8d97fc438aa38d74dae418161977d2",
     "src/adapters/node-fs-port.js": "192d22aa40a3d4c05d3a6e65546d5dcc458e5786f3538ca14818fbd7b4e5280a",
     "src/core/diagnostic-code-allowlist.js": "2e3e8d1bbac83edcb425b78970cf7d837167f529eb3ac2540fbba8ae9b07b314",

@@ -1178,11 +1178,15 @@ test('fs-safety: TOCTOU inode/hardlink/symlink/growth detection, macOS /var allo
     await assert.rejects(() => lstatSafeNoFollowAsync('\\\\server\\share\\x'), /ERR_UNSAFE_PLATFORM_PATH/);
     assert.equal(await hasUnsafeAncestorDirectoryAsync('\\\\server\\share\\x'), true);
 
-    // macOS /var symlink dir exception is honored on darwin and rejected on non-darwin
+    // OS-neutral /var -> /private/var system alias symlink is allowed only when readlink resolves to /private/var
     const darwinFs = {
       lstatSync(p) {
         if (p === '/var') return { isSymbolicLink: () => true, isDirectory: () => false };
         return { isSymbolicLink: () => false, isDirectory: () => true };
+      },
+      readlinkSync(p) {
+        if (p === '/var') return 'private/var';
+        throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
       },
     };
     const darwinFsPromises = {
@@ -1190,18 +1194,35 @@ test('fs-safety: TOCTOU inode/hardlink/symlink/growth detection, macOS /var allo
         if (p === '/var') return { isSymbolicLink: () => true, isDirectory: () => false };
         return { isSymbolicLink: () => false, isDirectory: () => true };
       },
+      async readlink(p) {
+        if (p === '/var') return 'private/var';
+        throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
+      },
     };
     assert.equal(
-      hasUnsafeAncestorDirectory('/var/extenra-test/file.json', { fsImpl: darwinFs, platform: 'darwin' }),
+      hasUnsafeAncestorDirectory('/var/extenra-test/file.json', { fsImpl: darwinFs }),
       false
     );
     assert.equal(
       await hasUnsafeAncestorDirectoryAsync('/var/extenra-test/file.json', {
         fsPromises: darwinFsPromises,
-        platform: 'darwin',
       }),
       false
     );
+    if (path.sep === '/') {
+      assert.equal(
+        hasUnsafeAncestorDirectory('/var/extenra-test/file.json', {
+          fsImpl: { ...darwinFs, readlinkSync: () => '/evil/var' },
+        }),
+        true
+      );
+      assert.equal(
+        await hasUnsafeAncestorDirectoryAsync('/var/extenra-test/file.json', {
+          fsPromises: { ...darwinFsPromises, async readlink() { return '/evil/var'; } },
+        }),
+        true
+      );
+    }
 
     const filePath = path.join(tmp, 'target.json');
     fs.writeFileSync(filePath, '{"ok":true}', 'utf8');
