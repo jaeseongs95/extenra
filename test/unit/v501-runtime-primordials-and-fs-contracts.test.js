@@ -6909,9 +6909,9 @@ test('host-admin-service: PATH cmd shim resolution, CLI metadata validation, and
     const realJs = path.join(libDir, 'cli.js');
     fs.writeFileSync(realJs, '// cli\n', 'utf8');
     const goodCmd = path.join(binDir, 'demo-cli.cmd');
-    fs.writeFileSync(goodCmd, '@ECHO off\r\n"%_prog%"  "%dp0%\\..\\lib\\cli.js" %*\r\n', 'utf8');
+    fs.writeFileSync(goodCmd, '@ECHO off\r\n"%_prog%"  "%dp0%/../lib/cli.js" %*\r\n', 'utf8');
     const badCmd = path.join(binDir, 'broken-cli.cmd');
-    fs.writeFileSync(badCmd, '@ECHO off\r\n"%_prog%"  "%dp0%\\..\\lib\\missing.js" %*\r\n', 'utf8');
+    fs.writeFileSync(badCmd, '@ECHO off\r\n"%_prog%"  "%dp0%/../lib/missing.js" %*\r\n', 'utf8');
 
     assert.equal(isCommandOnPath('demo-cli', { pathEnv: binDir, pathExtEnv: '.CMD;.EXE' }), true);
     assert.equal(isCommandOnPath('bad;cmd', { pathEnv: binDir, pathExtEnv: '.CMD' }), false);
